@@ -698,6 +698,131 @@ func testKnowledgeSyncMerge() {
     print("PASS: knowledge sync 2/3: other Macs' changes applied once, waits for SKILL.md, tombstones, user first (also over an AI delete), undone edits, held conflicts, profile clears, conflict-merge candidates, review Mac and takeover")
 }
 
+/// 연동 A③: a skill renamed on one Mac to a name another skill has here, or a line refused for good, never stops the cursor.
+func testKnowledgeSyncNameClash() {
+    let fm = FileManager.default
+    let root = URL(fileURLWithPath: AccountStore.home).appendingPathComponent("knowledge-names-" + UUID().uuidString)
+    defer { try? fm.removeItem(at: root) }
+    let folder = root.appendingPathComponent("sync")
+    try? fm.createDirectory(at: folder, withIntermediateDirectories: true)
+    final class Mac {
+        let sync: KnowledgeSync, skills: SkillStore, inbox: KnowledgeCandidates, support: URL
+        var memory = MemoryData()
+        init(_ id: String, _ name: String, root: URL, folder: URL) {
+            var on = DeviceSyncSettings(); on.folder = folder.path; on.deviceName = name; on.syncsKnowledge = true
+            support = root.appendingPathComponent(id)
+            let skillsDir = support.appendingPathComponent("skills")
+            skills = SkillStore(folder: { skillsDir })
+            inbox = KnowledgeCandidates(root: support)
+            var box: Mac?
+            sync = KnowledgeSync(sync: DeviceSync(deviceID: id, persist: false, settings: on), skills: skills,
+                                 memory: { box?.memory }, updateMemory: { edit in guard let mac = box else { return false }; edit(&mac.memory); return true },
+                                 candidates: inbox, local: support)
+            box = self
+        }
+        func skill(_ name: String) -> SkillDetail? { skills.read(name) }
+        func rows() -> [KnowledgeCandidate] { inbox.globalRows() ?? [] }
+        func names() -> [String] { skills.list().map(\.name).sorted() }
+    }
+    let mini = Mac("mac-a", "Mac mini", root: root, folder: folder), book = Mac("mac-b", "MacBook", root: root, folder: folder)
+    let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+    func at(_ s: TimeInterval) -> Date { t0.addingTimeInterval(s) }
+    func clashes(_ mac: Mac) -> [KnowledgeCandidate] {
+        mac.rows().filter { $0.origin == "sync" && ($0.evidence.contains("이름 충돌 병합") || $0.evidence.contains("Name conflict merge")) }
+    }
+    let bookChanges = book.sync.myFolder(folder).appendingPathComponent("changes.jsonl")
+
+    _ = mini.skills.save(name: "lens-cleaning", description: "Clean a lens", body: "Blow off dust", by: .user, now: at(1))
+    _ = mini.sync.syncNow(now: at(10)); _ = book.sync.syncNow(now: at(11)); _ = mini.sync.syncNow(now: at(12))
+    let lensID = mini.skill("lens-cleaning")!.record.id
+
+    // The Mac mini's user makes "plot-style" while the MacBook's user renames lens-cleaning to "plot-style"; the MacBook
+    // also adds a fact and a skill after it. The Mac mini's cursor stands right at the rename line, as the old code left it.
+    _ = mini.skills.save(name: "plot-style", description: "Plot figures", body: "Use 12 pt", by: .user, now: at(50))
+    let plotID = mini.skill("plot-style")!.record.id
+    let renameLine = KnowledgeSync.lines(bookChanges).count
+    _ = book.skills.save(name: "plot-style", description: "Clean a lens", body: "Blow off dust", by: .user, id: lensID, now: at(60))
+    book.memory.items = [MemoryItem(text: "Uses Caltrain", createdAt: at(61))]
+    _ = book.skills.save(name: "trip-plan", description: "Plan trips", body: "Caltrain first", by: .user, now: at(62))
+    expect(book.sync.syncNow(now: at(70)) == 3, "the MacBook writes the rename and the two lines after it")
+    var stuck = mini.sync.loadCursor(); stuck.read["mac-b"] = renameLine; mini.sync.saveCursor(stuck)
+    _ = mini.sync.syncNow(now: at(80))
+    let bookLines = KnowledgeSync.lines(bookChanges).count
+    expect(mini.sync.loadCursor().read["mac-b"] == bookLines, "the cursor moves past the rename line")
+    expect(mini.skill("plot-style")?.record.id == plotID && mini.skill("plot-style")?.document.body == "Use 12 pt"
+           && mini.skill("plot-style")?.record.userLocked == true,
+           "the user's 🔒 skill that had the name first keeps it, untouched")
+    expect(mini.skill("plot-style-2")?.record.id == lensID && mini.skill("plot-style-2")?.document.body == "Blow off dust"
+           && mini.skill("lens-cleaning") == nil, "the renamed skill is applied under a free name")
+    expect(mini.memory.items.map(\.text) == ["Uses Caltrain"] && mini.skill("trip-plan")?.document.body == "Caltrain first",
+           "the lines after it are applied")
+    let clash = clashes(mini)
+    expect(clash.count == 1 && clash.first?.content["name"] == "plot-style-2" && clash.first?.content["replaces"] == "plot-style"
+           && clash.first?.state == .pending && clash.first?.evidence.contains("Use 12 pt") == true,
+           "one name-conflict-merge candidate for the review, with both skills")
+
+    // The MacBook takes the new name as a change on its own version: the same two skills, no conflict on top.
+    _ = book.sync.syncNow(now: at(90)); _ = mini.sync.syncNow(now: at(91)); _ = book.sync.syncNow(now: at(92))
+    expect(book.skill("plot-style")?.record.id == plotID && book.skill("plot-style-2")?.record.id == lensID
+           && book.names() == mini.names() && book.names() == ["plot-style", "plot-style-2", "trip-plan"], "both Macs end alike")
+    expect(book.rows().filter { $0.origin == "sync" }.map(\.id) == clash.map(\.id)
+           && mini.rows().filter { $0.origin == "sync" }.map(\.id) == clash.map(\.id),
+           "only the one candidate, the same on both Macs")
+    expect(mini.sync.loadCursor().renamed == nil, "the renamed line went out")
+
+    // Later changes to either skill still go across.
+    _ = book.skills.save(name: "plot-style-2", description: "Clean a lens", body: "Blow off dust, then wipe", by: .user, id: lensID, now: at(100))
+    _ = book.sync.syncNow(now: at(101)); _ = mini.sync.syncNow(now: at(102))
+    expect(mini.skill("plot-style-2")?.document.body == "Blow off dust, then wipe" && mini.sync.loadCursor().read["mac-b"] == KnowledgeSync.lines(bookChanges).count,
+           "a later edit of the renamed skill reaches the Mac mini")
+
+    // The user's rename beats an AI's skill that has the name here: the AI's skill moves, its text and author kept.
+    _ = book.sync.syncNow(now: at(103))
+    _ = mini.skills.save(name: "data-plot", description: "Plot data", body: "AI notes", by: .ai, now: at(200))
+    let aiID = mini.skill("data-plot")!.record.id
+    let tripID = book.skill("trip-plan")!.record.id
+    _ = book.skills.save(name: "data-plot", description: "Plan trips", body: "Caltrain first", by: .user, id: tripID, now: at(210))
+    _ = book.sync.syncNow(now: at(220)); _ = mini.sync.syncNow(now: at(221)); _ = book.sync.syncNow(now: at(222)); _ = mini.sync.syncNow(now: at(223))
+    for mac in [mini, book] {
+        expect(mac.skill("data-plot")?.record.id == tripID && mac.skill("data-plot-2")?.record.id == aiID
+               && mac.skill("data-plot-2")?.document.body == "AI notes" && mac.skill("data-plot-2")?.record.createdBy == .ai
+               && mac.skill("data-plot-2")?.record.userLocked == false, "the user's rename keeps the name, the AI's skill moves (\(mac.sync.deviceID))")
+    }
+    expect(clashes(mini).count == 2, "a second name-conflict-merge candidate")
+
+    // A line refused for good (a newer app's longer description) goes to the inbox; the lines after it still apply.
+    let longID = UUID().uuidString
+    let text = SkillDocument(name: "long-skill", description: String(repeating: "d", count: SkillDocument.maxDescriptionLength + 10), body: "b").render()
+    let skillFile = book.sync.myFolder(folder).appendingPathComponent("skills/\(longID)/SKILL.md")
+    try! fm.createDirectory(at: skillFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try! Data(text.utf8).write(to: skillFile)
+    let crafted = KnowledgeChange(kind: .skill, op: .add, id: longID, at: at(300), by: .user, base: nil, hash: SkillDocument.hash(text),
+                                  name: "long-skill", enabled: true, device: "mac-b")
+    let encoder = KnowledgeSync.encoder(); encoder.outputFormatting = [.sortedKeys]
+    var row = try! encoder.encode(crafted); row.append(10)
+    expect(KnowledgeSync.append(row, to: bookChanges), "a line this Mac's store refuses")
+    book.memory.items.append(MemoryItem(text: "Walks to the lab", createdAt: at(301)))
+    _ = book.sync.syncNow(now: at(302)); _ = mini.sync.syncNow(now: at(303))
+    expect(mini.sync.loadCursor().read["mac-b"] == KnowledgeSync.lines(bookChanges).count && mini.skill("long-skill") == nil
+           && mini.memory.items.contains { $0.text == "Walks to the lab" }, "the refused line is passed, the next one applied")
+    expect(mini.rows().contains { $0.origin == "sync" && $0.content["name"] == "long-skill" && $0.state == .pending },
+           "the refused version waits in the inbox for the review")
+
+    // A store this Mac cannot read waits: nothing is passed.
+    _ = book.skills.save(name: "wait-skill", description: "Waits", body: "b", by: .user, now: at(400))
+    _ = book.sync.syncNow(now: at(401))
+    let index = mini.support.appendingPathComponent("skills/skills.json"), kept = try! Data(contentsOf: index)
+    let before = mini.sync.loadCursor().read["mac-b"]
+    try! Data("{broken".utf8).write(to: index)
+    _ = mini.sync.syncNow(now: at(402))
+    expect(mini.sync.loadCursor().read["mac-b"] == before, "an unreadable store keeps the cursor where it was")
+    try! kept.write(to: index)
+    _ = mini.sync.syncNow(now: at(403))
+    expect(mini.skill("wait-skill") != nil && mini.sync.loadCursor().read["mac-b"] == KnowledgeSync.lines(bookChanges).count,
+           "readable again: the line applies")
+    print("PASS: knowledge sync A③: rename onto a taken name applies under a free name, both skills kept, cursor moves on, later lines applied, name-conflict-merge candidate, both Macs alike, refused lines to the inbox")
+}
+
 /// Sync files iCloud Drive has not brought down yet (".<name>.icloud" stand-ins) are "not known yet", never "no file".
 func testKnowledgeSyncPlaceholders() {
     let fm = FileManager.default

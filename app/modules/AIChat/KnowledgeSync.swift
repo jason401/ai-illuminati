@@ -246,6 +246,7 @@ final class KnowledgeSync {
         // Skills: the file first, so a line never names a SKILL.md that is not there.
         let history = skills.history(), listed = skills.list()
         let skillRestores = Self.skillRestores(history)
+        let renamed = loadCursor().renamed ?? [:]   // saved from another Mac's version under another name (KnowledgeMerge.swift)
         for summary in listed {
             // One that cannot be read now stays as it was written, not a delete.
             let id = summary.id.uuidString
@@ -266,7 +267,8 @@ final class KnowledgeSync {
                 line(.skill, .add, id, at: restored, by: by, base: nil, hash: current.hash, name: current.name, enabled: current.enabled, lifecycleAt: restored)
             } else if before?.hash != current.hash {
                 let (by, at) = Self.author(summary, detail.record, history, toggle: false)
-                line(.skill, before == nil ? .add : .modify, id, at: at, by: by, base: before?.hash, hash: current.hash, name: current.name, enabled: current.enabled)
+                line(.skill, before == nil ? .add : .modify, id, at: at, by: by, base: renamed[id] ?? before?.hash, hash: current.hash,
+                     name: current.name, enabled: current.enabled)
             }
             if let before, before.enabled != current.enabled {
                 let (by, at) = Self.author(summary, detail.record, history, toggle: true)
@@ -328,6 +330,13 @@ final class KnowledgeSync {
         }
         if old == nil || state != was {
             guard let encoded = try? Self.encoder().encode(state), (try? encoded.write(to: stateFile, options: .atomic)) != nil else { return nil }
+        }
+        // A renamed skill's line is out: later lines go on the hashes as usual. Not out yet (not readable, not written): kept.
+        if !renamed.isEmpty {
+            var cursor = loadCursor()
+            let left = (cursor.renamed ?? [:]).filter { id, _ in state.skills[id] != nil && state.skills[id]?.hash == was.skills[id]?.hash }
+            cursor.renamed = left.isEmpty ? nil : left
+            saveCursor(cursor)
         }
         return incomplete ? nil : lines.count
     }

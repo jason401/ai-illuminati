@@ -33,12 +33,21 @@ import AIProjects
 // KnowledgeSync.fetch asks for it and says "not known yet". That Mac's lines then wait with its cursor where it was, no
 // review Mac is claimed or taken over on it, and while this Mac's own files are not here it neither applies nor writes.
 // While any Mac's lines wait, an AI's or a review's delete waits too: those lines may hold the user's change it loses to.
+// Two different skills that want one name (renamed to it on one Mac while another skill had it here) both stay: the name
+// goes to the user's over an AI's, else to the older version, else the smaller id (keepsName, the same on both Macs), the
+// other takes "<name>-2", "-3"… with its text, author and 🔒 as they were, and a "name conflict merge" candidate asks the
+// review whether they are one skill. Waiting is only for what cannot be read yet (a file not here, a store this Mac cannot
+// read or write): a line refused for good (a newer app's limits, a folder in the way) goes to the inbox and the cursor
+// moves on, else every later line of that Mac would wait behind it forever.
 
 // This Mac only: <support>/knowledge-sync.json.
 struct KnowledgeCursor: Codable, Equatable {
     var read: [String: Int] = [:]      // another Mac → how many of its lines are applied
     var alias: [String: String] = [:]  // "skill:<its id>" → this Mac's item made on both Macs before they synced
     var conflicts: [KnowledgeCandidate]?   // candidates of lines read but not in the inbox yet (written with `read`)
+    // A skill here (id) → the other Mac's version it was saved from under another name: its next line goes out on that
+    // hash, so the other Mac takes the new name as a change on its own version, not one made beside it.
+    var renamed: [String: String]?
 }
 
 // <folder>/knowledge/<deviceID>/device.json: the Mac and when it last passed (at most hourly).
@@ -285,6 +294,14 @@ extension KnowledgeSync {
         if a.at != b.at { return a.at > b.at }
         return a.device < b.device
     }
+
+    // Which of two different skills keeps a name both want (the other takes "<name>-2"…): the user's over an AI's or a
+    // review's, else the older version, else the smaller id. Both Macs weigh the same two, so both agree.
+    static func keepsName(_ a: (by: SkillAuthor, at: Date, id: String), over b: (by: SkillAuthor, at: Date, id: String)) -> Bool {
+        if (a.by == .user) != (b.by == .user) { return a.by == .user }
+        if a.at != b.at { return a.at < b.at }
+        return a.id < b.id
+    }
 }
 
 // One merge: the history graph of every item, the tombstones, and the changes it makes.
@@ -376,7 +393,8 @@ private struct Merger {
         return max(made[key]?[mine] ?? .distantPast, mineAt()) >= at
     }
 
-    // false: not applied yet (a SKILL.md not here or not matching its line, a store not writable): read again next time.
+    // false: not applied yet (a SKILL.md not here or not matching its line, a store this Mac cannot read or write): read
+    // again next time. A line refused for good is a candidate and true.
     mutating func apply(_ content: KnowledgeChange?, toggle: KnowledgeChange?, from mac: KnowledgeRemote.Mac) -> Bool {
         guard let line = content ?? toggle else { return true }
         switch line.kind {
@@ -412,6 +430,7 @@ private struct Merger {
                     lost(.skill, key, kept: nil, lost: ours, by: line, from: mac)
                 }
                 return Self.done(skills.delete(here.name, by: line.by, now: line.changedAt)) || Self.done(skills.delete(here.name, by: .user, now: line.changedAt))
+                    || usable
             }
             if deleted.contains(key) { return true }
             // This Mac's own delete not written out yet: decided next pass, once its line is there to weigh against this one.
@@ -419,8 +438,9 @@ private struct Merger {
             if detail == nil, let restore = restores[key], line.changedAt < restore.changedAt { return true }
             guard let text = mac.skills[id], let hash = line.hash, SkillDocument.hash(text) == hash else { return false }
             guard let doc = SkillDocument.parse(text) else { return true }
-            if detail == nil, let same = skills.read(doc.name) {
-                // Made on both Macs before they synced: one skill, under this Mac's id.
+            if detail == nil, let same = skills.read(doc.name), !known(same.record.id, by: mac) {
+                // Made on both Macs before they synced: one skill, under this Mac's id. One the other Mac's lines already
+                // name is a skill of its own there too: two skills that want one name (put).
                 cursor.alias["skill:" + id] = "skill:" + same.id.uuidString
                 key = "skill:" + same.id.uuidString
                 detail = same
@@ -443,27 +463,30 @@ private struct Merger {
                 if mine == hash || !created && behind(hash, at: line.changedAt, mine: mine, mineAt: { version(here, key).at }, key, extra: extra) {
                     // Already here, or this Mac went past it.
                 } else if created || isAncestor(mine, of: hash, key, extra: extra) {
-                    guard save(theirs, over: here) else { return false }
+                    if case .wait = put(theirs, id: here.record.id, over: here, now: theirs.at, line: line, from: mac) { return false }
                 } else {
                     let ours = version(here, key)
                     if KnowledgeSync.wins(theirs.tuple, over: ours.tuple) {
-                        guard save(theirs, over: here) else { return false }
-                        lost(.skill, key, kept: theirs, lost: ours, by: line, from: mac)
+                        switch put(theirs, id: here.record.id, over: here, now: theirs.at, line: line, from: mac) {
+                        case .wait: return false
+                        case .skipped: break
+                        case .saved(let record):
+                            var kept = theirs; kept.name = record.name
+                            lost(.skill, key, kept: kept, lost: ours, by: line, from: mac)
+                        }
                     } else {
                         lost(.skill, key, kept: ours, lost: theirs, by: line, from: mac)
                     }
                 }
             } else {
-                let outcome = skills.save(name: doc.name, description: doc.description, body: doc.body, by: line.by,
-                                          id: UUID(uuidString: id), now: line.at)
-                if case .refused = outcome {
-                    guard skills.tombstones().contains(where: { $0.id.uuidString == id }) else { return false }
-                    // Deleted here by an AI beside the user's change (else `deleted` skipped it): SkillDirectory does not take
-                    // a deleted id again, so it comes back under a new one, the old id its alias.
-                    guard Self.done(skills.save(name: doc.name, description: doc.description, body: doc.body, by: line.by, now: line.at)),
-                          let back = skills.read(doc.name) else { return false }
-                    cursor.alias["skill:" + id] = "skill:" + back.id.uuidString
-                    key = "skill:" + back.id.uuidString
+                // Deleted here by an AI beside the user's change (else `deleted` skipped it): SkillDirectory does not take a
+                // deleted id again, so it comes back under a new one, the old id its alias.
+                let gone = skills.tombstones().contains { $0.id.uuidString == id }
+                switch put(theirs, id: gone ? nil : UUID(uuidString: id), over: nil, now: line.at, line: line, from: mac) {
+                case .wait: return false
+                case .skipped: return true
+                case .saved(let record):
+                    if gone { cursor.alias["skill:" + id] = "skill:" + record.id.uuidString; key = "skill:" + record.id.uuidString }
                 }
                 created = true
             }
@@ -477,16 +500,103 @@ private struct Merger {
             guard KnowledgeSync.wins((line.by, line.at, mac.id), over: (by, at, sync.deviceID)) else { return true }
         }
         return Self.done(skills.setEnabled(here.name, enabled, by: line.by, now: line.at))
-            || Self.done(skills.setEnabled(here.name, enabled, by: .user, now: line.at))
+            || Self.done(skills.setEnabled(here.name, enabled, by: .user, now: line.at)) || usable
     }
 
-    private func save(_ v: Version, over here: SkillDetail) -> Bool {
-        Self.done(sync.skills.save(name: v.name, description: v.description, body: v.body, by: v.by, id: here.record.id,
-                                   now: v.at, approved: here.record.contentHash))
+    private enum Placed { case saved(SkillRecord), skipped, wait }
+
+    // Saves another Mac's version (`here`: its copy on this Mac, nil: new; `id` nil: a new id). A name another skill here
+    // has: both stay, the one keepsName picks keeps it and the other moves to a free one, its text, author and 🔒 kept
+    // (approved: its own hash); a "name conflict merge" candidate goes to the inbox. Refused on a store this Mac reads and
+    // writes: a candidate, and the line counts as read (`.skipped`); else it waits.
+    private mutating func put(_ v: Version, id: UUID?, over here: SkillDetail?, now: Date, line: KnowledgeChange,
+                              from mac: KnowledgeRemote.Mac) -> Placed {
+        let skills = sync.skills
+        var name = v.name, moved: (kept: Version, moved: Version, other: UUID)?
+        if let other = skills.read(v.name), other.record.id != id {
+            var ours = version(other, "skill:" + other.id.uuidString)
+            if KnowledgeSync.keepsName((v.by, v.at, line.id), over: (ours.by, ours.at, other.id.uuidString)) {
+                let to = freeName(v.name, for: other.id, keeping: nil)
+                let outcome = skills.save(name: to, description: other.document.description, body: other.document.body, by: ours.by,
+                                          id: other.id, now: ours.at, approved: other.record.contentHash)
+                guard Self.done(outcome) else { return unapplied(v, outcome, here: here, line: line, from: mac) }
+                ours.name = to
+                moved = (v, ours, other.id)
+            } else {
+                name = freeName(v.name, for: id, keeping: here?.name)
+                var theirs = v; theirs.name = name
+                moved = (ours, theirs, other.id)
+            }
+        } else if !free(v.name, for: id) {
+            name = freeName(v.name, for: id, keeping: here?.name)   // a folder in the way, not a skill
+        }
+        let outcome = skills.save(name: name, description: v.description, body: v.body, by: v.by, id: id, now: now,
+                                  approved: here?.record.contentHash)
+        guard let record = Self.record(outcome) else { return unapplied(v, outcome, here: here, line: line, from: mac) }
+        if name != v.name { cursor.renamed = (cursor.renamed ?? [:]).merging([record.id.uuidString: v.hash]) { $1 } }
+        if let moved { clash(v.name, kept: moved.kept, moved: moved.moved, ids: [line.id, moved.other.uuidString], from: mac) }
+        return .saved(record)
+    }
+
+    // `name`, or the first of "<name>-2", "-3"… no other skill or folder here has (one this skill already got that way stays).
+    private func freeName(_ name: String, for id: UUID?, keeping current: String?) -> String {
+        func suffixed(_ n: Int) -> String {
+            let tail = "-\(n)"
+            var head = String(name.prefix(SkillDocument.maxSlugLength - tail.count))
+            while head.hasSuffix("-") { head.removeLast() }
+            return head + tail
+        }
+        if let current, let dash = current.lastIndex(of: "-"), let n = Int(current[current.index(after: dash)...]), n >= 2,
+           suffixed(n) == current { return current }
+        return (2...999).lazy.map(suffixed).first { free($0, for: id) } ?? suffixed(1_000)
+    }
+
+    private func free(_ name: String, for id: UUID?) -> Bool {
+        if let there = sync.skills.read(name) { return there.id == id }
+        let folder = sync.skills.root.appendingPathComponent(name)
+        return (try? FileManager.default.contentsOfDirectory(atPath: folder.path))?.isEmpty ?? true
+    }
+
+    // The other Mac still has this skill here (its last line for it, under its id or an alias, is not a delete): a skill of
+    // its own there too. One it deleted (an AI's delete beside the user's change, brought back there under a new id) is not.
+    private func known(_ id: UUID, by mac: KnowledgeRemote.Mac) -> Bool {
+        let key = "skill:" + id.uuidString
+        guard case let line?? = mac.lines.last(where: { $0.map { $0.kind == .skill && local(.skill, $0.id) == key } ?? false })
+        else { return false }
+        return line.op != .delete
+    }
+
+    // A store this Mac reads and writes: a save refused there is the line's, and a retry would refuse it again.
+    private var usable: Bool {
+        let fm = FileManager.default, root = sync.skills.root
+        let index = root.appendingPathComponent("skills.json"), log = root.appendingPathComponent("skills-history.jsonl")
+        if fm.fileExists(atPath: index.path),
+           (try? Data(contentsOf: index)).flatMap({ try? JSONSerialization.jsonObject(with: $0) }) == nil { return false }
+        if fm.fileExists(atPath: log.path), (try? String(contentsOf: log, encoding: .utf8)) == nil { return false }
+        return !fm.fileExists(atPath: root.path) || fm.isWritableFile(atPath: root.path)
+    }
+
+    private mutating func unapplied(_ v: Version, _ outcome: SkillOutcome, here: SkillDetail?, line: KnowledgeChange,
+                                    from mac: KnowledgeRemote.Mac) -> Placed {
+        guard usable else { return .wait }
+        let why: String
+        switch outcome { case .refused(let m), .needsApproval(_, let m): why = m; default: why = "" }
+        var content = ["name": v.name, "description": v.description, "body": v.body, "scope": "global"]
+        if let here { content["replaces"] = here.name }
+        let where_ = "\(v.mac) (\(v.by.rawValue))"
+        inbox(KnowledgeSync.stableID("knowledge-unapplied|" + line.id + "|" + v.hash), .skill, content,
+              L("다른 Mac의 이 버전(\(where_))을 이 Mac에 저장하지 못했어요: \(why) 연동은 다음 변경으로 넘어갔어요. 쓸 만한 내용이면 add나 modify로 반영해 주세요.",
+                "This version from another Mac (\(where_)) could not be saved here: \(why) Sync moved on to the next change. Add or modify it if it is useful."),
+              from: mac)
+        return .skipped
     }
 
     static func done(_ outcome: SkillOutcome) -> Bool {
         switch outcome { case .saved, .updated, .deleted: return true; default: return false }
+    }
+
+    static func record(_ outcome: SkillOutcome) -> SkillRecord? {
+        switch outcome { case .saved(let r): return r; case .updated(let rs): return rs.first; default: return nil }
     }
 
     static func hash(_ detail: SkillDetail) -> String { SkillDocument.hash(detail.document.render()) }
@@ -649,6 +759,23 @@ private struct Merger {
             evidence = L("다른 Mac에서 지운 항목을 이 사이 \(where_)에서 고쳤어요. 지운 것은 되살리지 않았어요; 고친 내용이 쓸모 있으면 새로 add해 주세요.",
                          "Another Mac deleted this item while \(where_) changed it. It was not brought back; add the change anew if it is useful.")
         }
+        inbox(id, kind, content, evidence, from: mac)
+    }
+
+    // Two skills that wanted one name: the one that moved goes to the inbox, for the review to merge them (modify) when they
+    // are one skill, or give the moved one a name of its own. Its id comes from the name and both ids, alike on both Macs.
+    private mutating func clash(_ name: String, kept: Version, moved: Version, ids: [String], from mac: KnowledgeRemote.Mac) {
+        let keptWhere = "\(kept.mac) (\(kept.by.rawValue))", movedWhere = "\(moved.mac) (\(moved.by.rawValue))"
+        inbox(KnowledgeSync.stableID("knowledge-name|" + name + "|" + ids.sorted().joined(separator: "|")), .skill,
+              ["name": moved.name, "description": moved.description, "body": moved.body, "scope": "global", "replaces": name],
+              L("이름 충돌 병합: 두 Mac에서 서로 다른 스킬이 같은 이름 '\(name)'을 쓰게 됐어요. 둘 다 남겨서 '\(name)'(\(keptWhere))은 그대로 두고 이 스킬(\(movedWhere))은 '\(moved.name)'으로 저장했어요. 같은 일을 하는 스킬이면 하나로 합쳐 '\(name)'을 modify하고, 다른 스킬이면 '\(moved.name)'에 맞는 이름을 지어 modify해 주세요.\n'\(name)'의 지금 본문:\n\(String(kept.body.prefix(1_500)))",
+                "Name conflict merge: two different skills on two Macs came to use the name '\(name)'. Both were kept: '\(name)' (\(keptWhere)) stays and this skill (\(movedWhere)) was saved as '\(moved.name)'. If they do the same job, merge them into '\(name)' with modify; if not, give '\(moved.name)' a fitting name with modify.\nBody of '\(name)' now:\n\(String(kept.body.prefix(1_500)))"),
+              from: mac)
+    }
+
+    private mutating func inbox(_ id: UUID, _ kind: KnowledgeCandidate.Kind, _ content: [String: String], _ evidence: String,
+                                from mac: KnowledgeRemote.Mac) {
+        guard !conflicts.contains(where: { $0.id == id }) else { return }
         let names = [mac.name, L("이 Mac", "this Mac")].joined(separator: " ↔ ")
         conflicts.append(KnowledgeCandidate(id: id, kind: kind, content: content, evidence: evidence, accountID: "sync",
                                             accountName: L("Mac 동기화", "Mac sync") + " (\(names))", chatID: id, turnID: id,

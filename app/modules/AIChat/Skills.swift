@@ -27,6 +27,7 @@ public final class SkillStore: ObservableObject {
         }
     }
 
+    var root: URL { directory.root }   // knowledge sync: whether a name's folder is in the way, whether the store reads
     public func list() -> [SkillSummary] { directory.list() }
     public func read(_ name: String) -> SkillDetail? { directory.read(name) }
     public func tombstones() -> [SkillTombstone] { directory.tombstones() }

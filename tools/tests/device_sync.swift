@@ -790,22 +790,38 @@ func testKnowledgeSyncNameClash() {
     }
     expect(clashes(mini).count == 2, "a second name-conflict-merge candidate")
 
-    // A line refused for good (a newer app's longer description) goes to the inbox; the lines after it still apply.
+    // Both users made a different "fit-model" before either Mac saw the other's: never merged into one by a guess, so
+    // neither 🔒 text is overwritten; the older one keeps the name on both Macs.
+    _ = mini.skills.save(name: "fit-model", description: "Fit a model", body: "Least squares", by: .user, now: at(250))
+    _ = book.skills.save(name: "fit-model", description: "Fit a model", body: "Bayesian", by: .user, now: at(251))
+    let miniFit = mini.skill("fit-model")!.record.id, bookFit = book.skill("fit-model")!.record.id
+    _ = book.sync.syncNow(now: at(260)); _ = mini.sync.syncNow(now: at(261)); _ = book.sync.syncNow(now: at(262)); _ = mini.sync.syncNow(now: at(263))
+    for mac in [mini, book] {
+        expect(mac.skill("fit-model")?.record.id == miniFit && mac.skill("fit-model")?.document.body == "Least squares"
+               && mac.skill("fit-model-2")?.record.id == bookFit && mac.skill("fit-model-2")?.document.body == "Bayesian",
+               "two users' skills under one name both stay (\(mac.sync.deviceID))")
+    }
+    expect(clashes(mini).count == 3 && mini.sync.loadCursor().alias["skill:" + bookFit.uuidString] == nil
+           && book.sync.loadCursor().alias["skill:" + miniFit.uuidString] == nil, "a name-conflict-merge candidate, no alias")
+
+    // A line refused for good (a newer app's longer description) goes to the inbox; the lines after it still apply. It is
+    // the user's and wants the AI's "data-plot-2": that skill keeps its name, as nothing can take it.
     let longID = UUID().uuidString
-    let text = SkillDocument(name: "long-skill", description: String(repeating: "d", count: SkillDocument.maxDescriptionLength + 10), body: "b").render()
+    let text = SkillDocument(name: "data-plot-2", description: String(repeating: "d", count: SkillDocument.maxDescriptionLength + 10), body: "b").render()
     let skillFile = book.sync.myFolder(folder).appendingPathComponent("skills/\(longID)/SKILL.md")
     try! fm.createDirectory(at: skillFile.deletingLastPathComponent(), withIntermediateDirectories: true)
     try! Data(text.utf8).write(to: skillFile)
     let crafted = KnowledgeChange(kind: .skill, op: .add, id: longID, at: at(300), by: .user, base: nil, hash: SkillDocument.hash(text),
-                                  name: "long-skill", enabled: true, device: "mac-b")
+                                  name: "data-plot-2", enabled: true, device: "mac-b")
     let encoder = KnowledgeSync.encoder(); encoder.outputFormatting = [.sortedKeys]
     var row = try! encoder.encode(crafted); row.append(10)
     expect(KnowledgeSync.append(row, to: bookChanges), "a line this Mac's store refuses")
     book.memory.items.append(MemoryItem(text: "Walks to the lab", createdAt: at(301)))
     _ = book.sync.syncNow(now: at(302)); _ = mini.sync.syncNow(now: at(303))
-    expect(mini.sync.loadCursor().read["mac-b"] == KnowledgeSync.lines(bookChanges).count && mini.skill("long-skill") == nil
-           && mini.memory.items.contains { $0.text == "Walks to the lab" }, "the refused line is passed, the next one applied")
-    expect(mini.rows().contains { $0.origin == "sync" && $0.content["name"] == "long-skill" && $0.state == .pending },
+    expect(mini.sync.loadCursor().read["mac-b"] == KnowledgeSync.lines(bookChanges).count && mini.skill("data-plot-2")?.record.id == aiID
+           && mini.skill("data-plot-3") == nil && mini.memory.items.contains { $0.text == "Walks to the lab" },
+           "the refused line is passed, the skill it wanted the name of not moved, the next one applied")
+    expect(mini.rows().contains { $0.origin == "sync" && $0.content["name"] == "data-plot-2" && $0.state == .pending },
            "the refused version waits in the inbox for the review")
 
     // A store this Mac cannot read waits: nothing is passed.
@@ -816,8 +832,12 @@ func testKnowledgeSyncNameClash() {
     try! Data("{broken".utf8).write(to: index)
     _ = mini.sync.syncNow(now: at(402))
     expect(mini.sync.loadCursor().read["mac-b"] == before, "an unreadable store keeps the cursor where it was")
-    try! kept.write(to: index)
+    // Valid JSON the store does not take (another shape) is not readable either.
+    try! Data(#"{"skills": 5}"#.utf8).write(to: index)
     _ = mini.sync.syncNow(now: at(403))
+    expect(mini.sync.loadCursor().read["mac-b"] == before, "a skills.json of another shape keeps the cursor too")
+    try! kept.write(to: index)
+    _ = mini.sync.syncNow(now: at(404))
     expect(mini.skill("wait-skill") != nil && mini.sync.loadCursor().read["mac-b"] == KnowledgeSync.lines(bookChanges).count,
            "readable again: the line applies")
     print("PASS: knowledge sync A③: rename onto a taken name applies under a free name, both skills kept, cursor moves on, later lines applied, name-conflict-merge candidate, both Macs alike, refused lines to the inbox")

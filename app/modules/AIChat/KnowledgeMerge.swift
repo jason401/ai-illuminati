@@ -36,9 +36,10 @@ import AIProjects
 // Two different skills that want one name (renamed to it on one Mac while another skill had it here) both stay: the name
 // goes to the user's over an AI's, else to the older version, else the smaller id (keepsName, the same on both Macs), the
 // other takes "<name>-2", "-3"… with its text, author and 🔒 as they were, and a "name conflict merge" candidate asks the
-// review whether they are one skill. Waiting is only for what cannot be read yet (a file not here, a store this Mac cannot
-// read or write): a line refused for good (a newer app's limits, a folder in the way) goes to the inbox and the cursor
-// moves on, else every later line of that Mac would wait behind it forever.
+// review whether they are one skill (one name on both Macs is one skill only when the other Mac never had this one and not
+// both are the user's different texts). Waiting is only for what cannot be read yet (a file not here, a store this Mac
+// cannot read or write): a line refused for good (a newer app's limits, a 🔒 skill's approval) goes to the inbox and the
+// cursor moves on, else every later line of that Mac would wait behind it forever.
 
 // This Mac only: <support>/knowledge-sync.json.
 struct KnowledgeCursor: Codable, Equatable {
@@ -394,7 +395,7 @@ private struct Merger {
     }
 
     // false: not applied yet (a SKILL.md not here or not matching its line, a store this Mac cannot read or write): read
-    // again next time. A line refused for good is a candidate and true.
+    // again next time. A line refused for good (Merger.invalid, an approval) is a candidate and true.
     mutating func apply(_ content: KnowledgeChange?, toggle: KnowledgeChange?, from mac: KnowledgeRemote.Mac) -> Bool {
         guard let line = content ?? toggle else { return true }
         switch line.kind {
@@ -429,8 +430,8 @@ private struct Merger {
                     if ours.by == .user, line.by != .user { return true }
                     lost(.skill, key, kept: nil, lost: ours, by: line, from: mac)
                 }
+                // Refused even as the user's: the store, not the line (it waits).
                 return Self.done(skills.delete(here.name, by: line.by, now: line.changedAt)) || Self.done(skills.delete(here.name, by: .user, now: line.changedAt))
-                    || usable
             }
             if deleted.contains(key) { return true }
             // This Mac's own delete not written out yet: decided next pass, once its line is there to weigh against this one.
@@ -438,9 +439,11 @@ private struct Merger {
             if detail == nil, let restore = restores[key], line.changedAt < restore.changedAt { return true }
             guard let text = mac.skills[id], let hash = line.hash, SkillDocument.hash(text) == hash else { return false }
             guard let doc = SkillDocument.parse(text) else { return true }
-            if detail == nil, let same = skills.read(doc.name), !known(same.record.id, by: mac) {
+            if detail == nil, let same = skills.read(doc.name), !known(same.record.id, by: mac),
+               Self.hash(same) == hash || line.by != .user || version(same, "skill:" + same.id.uuidString).by != .user {
                 // Made on both Macs before they synced: one skill, under this Mac's id. One the other Mac's lines already
-                // name is a skill of its own there too: two skills that want one name (put).
+                // name is a skill of its own there too, and two different ones the user made are never one by a guess (a
+                // 🔒 text would lose to the other): two skills that want one name (put).
                 cursor.alias["skill:" + id] = "skill:" + same.id.uuidString
                 key = "skill:" + same.id.uuidString
                 detail = same
@@ -500,7 +503,7 @@ private struct Merger {
             guard KnowledgeSync.wins((line.by, line.at, mac.id), over: (by, at, sync.deviceID)) else { return true }
         }
         return Self.done(skills.setEnabled(here.name, enabled, by: line.by, now: line.at))
-            || Self.done(skills.setEnabled(here.name, enabled, by: .user, now: line.at)) || usable
+            || Self.done(skills.setEnabled(here.name, enabled, by: .user, now: line.at))
     }
 
     private enum Placed { case saved(SkillRecord), skipped, wait }
@@ -512,16 +515,20 @@ private struct Merger {
     private mutating func put(_ v: Version, id: UUID?, over here: SkillDetail?, now: Date, line: KnowledgeChange,
                               from mac: KnowledgeRemote.Mac) -> Placed {
         let skills = sync.skills
-        var name = v.name, moved: (kept: Version, moved: Version, other: UUID)?
+        var name = v.name, moved: (kept: Version, moved: Version, other: UUID)?, undoMove: (() -> Void)?
+        // Refused for good, before anything moves: no other skill gives up its name for a version that cannot be saved.
+        if let why = Self.invalid(v) { return unapplied(v, .refused(why), here: here, line: line, from: mac) }
         if let other = skills.read(v.name), other.record.id != id {
             var ours = version(other, "skill:" + other.id.uuidString)
             if KnowledgeSync.keepsName((v.by, v.at, line.id), over: (ours.by, ours.at, other.id.uuidString)) {
                 let to = freeName(v.name, for: other.id, keeping: nil)
                 let outcome = skills.save(name: to, description: other.document.description, body: other.document.body, by: ours.by,
                                           id: other.id, now: ours.at, approved: other.record.contentHash)
-                guard Self.done(outcome) else { return unapplied(v, outcome, here: here, line: line, from: mac) }
+                guard let record = Self.record(outcome) else { return unapplied(v, outcome, here: here, line: line, from: mac) }
                 ours.name = to
                 moved = (v, ours, other.id)
+                undoMove = { _ = skills.save(name: v.name, description: other.document.description, body: other.document.body,
+                                             by: ours.by, id: other.id, now: ours.at, approved: record.contentHash) }
             } else {
                 name = freeName(v.name, for: id, keeping: here?.name)
                 var theirs = v; theirs.name = name
@@ -532,7 +539,10 @@ private struct Merger {
         }
         let outcome = skills.save(name: name, description: v.description, body: v.body, by: v.by, id: id, now: now,
                                   approved: here?.record.contentHash)
-        guard let record = Self.record(outcome) else { return unapplied(v, outcome, here: here, line: line, from: mac) }
+        guard let record = Self.record(outcome) else {
+            undoMove?()   // the other skill takes its name back
+            return unapplied(v, outcome, here: here, line: line, from: mac)
+        }
         if name != v.name { cursor.renamed = (cursor.renamed ?? [:]).merging([record.id.uuidString: v.hash]) { $1 } }
         if let moved { clash(v.name, kept: moved.kept, moved: moved.moved, ids: [line.id, moved.other.uuidString], from: mac) }
         return .saved(record)
@@ -553,8 +563,9 @@ private struct Merger {
 
     private func free(_ name: String, for id: UUID?) -> Bool {
         if let there = sync.skills.read(name) { return there.id == id }
-        let folder = sync.skills.root.appendingPathComponent(name)
-        return (try? FileManager.default.contentsOfDirectory(atPath: folder.path))?.isEmpty ?? true
+        // As SkillDirectory weighs it: a file there, or a folder it cannot list, is in the way too.
+        let folder = sync.skills.root.appendingPathComponent(name).path, fm = FileManager.default
+        return !fm.fileExists(atPath: folder) || (try? fm.contentsOfDirectory(atPath: folder).isEmpty) == true
     }
 
     // The other Mac still has this skill here (its last line for it, under its id or an alias, is not a delete): a skill of
@@ -566,19 +577,24 @@ private struct Merger {
         return line.op != .delete
     }
 
-    // A store this Mac reads and writes: a save refused there is the line's, and a retry would refuse it again.
-    private var usable: Bool {
-        let fm = FileManager.default, root = sync.skills.root
-        let index = root.appendingPathComponent("skills.json"), log = root.appendingPathComponent("skills-history.jsonl")
-        if fm.fileExists(atPath: index.path),
-           (try? Data(contentsOf: index)).flatMap({ try? JSONSerialization.jsonObject(with: $0) }) == nil { return false }
-        if fm.fileExists(atPath: log.path), (try? String(contentsOf: log, encoding: .utf8)) == nil { return false }
-        return !fm.fileExists(atPath: root.path) || fm.isWritableFile(atPath: root.path)
+    // Why this version can never be saved here (SkillDirectory.save's own limits, e.g. a newer app's longer description);
+    // nil: valid, so a refusal is the store's (unreadable, a folder it cannot write) and the line waits for it.
+    static func invalid(_ v: Version) -> String? {
+        let description = v.description.replacingOccurrences(of: "\r\n", with: " ").replacingOccurrences(of: "\r", with: " ")
+            .replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !SkillDocument.isValidSlug(v.name) { return L("이름이 이 앱의 규칙에 맞지 않아요.", "Its name breaks this app's rules.") }
+        if description.isEmpty || description.count > SkillDocument.maxDescriptionLength {
+            return L("설명이 비었거나 너무 길어요 (최대 \(SkillDocument.maxDescriptionLength)자).",
+                     "Its description is empty or too long (at most \(SkillDocument.maxDescriptionLength) characters).")
+        }
+        if v.body.utf8.count > SkillDocument.maxBodyBytes { return L("본문이 너무 길어요.", "Its body is too large.") }
+        return nil
     }
 
+    // Refused for good (invalid here, or a 🔒 skill's approval): a candidate, and the line counts as read. Else it waits.
     private mutating func unapplied(_ v: Version, _ outcome: SkillOutcome, here: SkillDetail?, line: KnowledgeChange,
                                     from mac: KnowledgeRemote.Mac) -> Placed {
-        guard usable else { return .wait }
+        if case .refused = outcome, Self.invalid(v) == nil { return .wait }
         let why: String
         switch outcome { case .refused(let m), .needsApproval(_, let m): why = m; default: why = "" }
         var content = ["name": v.name, "description": v.description, "body": v.body, "scope": "global"]

@@ -3106,6 +3106,7 @@ runTest("testDeviceSync", testDeviceSync)
 runTest("testKnowledgeSync", testKnowledgeSync)
 runTest("testKnowledgeSyncMerge", testKnowledgeSyncMerge)
 runTest("testKnowledgeSyncPlaceholders", testKnowledgeSyncPlaceholders)
+runTest("testKnowledgeSyncReviewHost", testKnowledgeSyncReviewHost)
 
 runTest("testClaudeAgentStream", testClaudeAgentStream)
 runTest("testAgentRooms", testAgentRooms)

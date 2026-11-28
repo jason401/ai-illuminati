@@ -746,3 +746,78 @@ func testKnowledgeSyncPlaceholders() {
     try! hostData.write(to: hostFile)
     print("PASS: knowledge sync: .icloud stand-ins wait (no takeover, no claim, cursor kept, own files not overwritten), then apply")
 }
+
+/// The review Mac goes only on proof that it went quiet (its device.json read, a week old), or when it turns sync off.
+func testKnowledgeSyncReviewHost() {
+    let fm = FileManager.default
+    let root = URL(fileURLWithPath: AccountStore.home).appendingPathComponent("knowledge-host-" + UUID().uuidString)
+    defer { try? fm.removeItem(at: root) }
+    let folder = root.appendingPathComponent("sync")
+    try? fm.createDirectory(at: folder, withIntermediateDirectories: true)
+    final class Mac {
+        let sync: KnowledgeSync
+        var memory = MemoryData()
+        init(_ id: String, _ name: String, root: URL, folder: URL) {
+            var on = DeviceSyncSettings(); on.folder = folder.path; on.deviceName = name; on.syncsKnowledge = true
+            let support = root.appendingPathComponent(id)
+            var box: Mac?
+            sync = KnowledgeSync(sync: DeviceSync(deviceID: id, persist: false, settings: on),
+                                 skills: SkillStore(folder: { support.appendingPathComponent("skills") }),
+                                 memory: { box?.memory }, updateMemory: { edit in guard let mac = box else { return false }; edit(&mac.memory); return true },
+                                 candidates: KnowledgeCandidates(root: support), local: support)
+            box = self
+        }
+    }
+    let mini = Mac("mac-a", "Mac mini", root: root, folder: folder), book = Mac("mac-b", "MacBook", root: root, folder: folder)
+    let t0 = Date(timeIntervalSince1970: 1_800_000_000), day: TimeInterval = 86_400, week = KnowledgeSync.quiet
+    func at(_ s: TimeInterval) -> Date { t0.addingTimeInterval(s) }
+    let hostFile = KnowledgeSync.hostFile(folder)
+    func host() -> String? { KnowledgeSync.host(folder)?.device }
+
+    mini.memory.items = [MemoryItem(text: "Uses Caltrain", createdAt: at(1))]
+    _ = mini.sync.syncNow(now: at(10)); _ = book.sync.syncNow(now: at(11)); _ = mini.sync.syncNow(now: at(12))
+    expect(host() == "mac-a" && mini.sync.isReviewHost && !book.sync.isReviewHost, "the Mac mini claimed the reviews")
+
+    // host.json's `since` alone (8 days ago) is no proof: without the review Mac's device.json nobody takes over.
+    let claim = KnowledgeHost(device: "mac-a", name: "Mac mini", since: at(0))
+    let me = ["mac-b": KnowledgeDevice(name: "MacBook", since: at(0), at: at(8 * day))]
+    expect(KnowledgeSync.reviewHost([claim], devices: me, me: "mac-b", now: at(8 * day)) == ("mac-a", false),
+           "no device.json, a claim 8 days old: no takeover")
+    var both = me; both["mac-a"] = KnowledgeDevice(name: "Mac mini", since: at(0), at: at(0))
+    expect(KnowledgeSync.reviewHost([claim], devices: both, me: "mac-b", now: at(8 * day)) == ("mac-b", true),
+           "its device.json read with a last pass 8 days ago: takeover")
+
+    let miniInfo = mini.sync.myFolder(folder).appendingPathComponent("device.json"), infoData = try! Data(contentsOf: miniInfo)
+    try! fm.removeItem(at: miniInfo)
+    expect(book.sync.syncNow(now: at(8 * day)) != nil && host() == "mac-a" && !book.sync.isReviewHost,
+           "device.json not there and host.json 8 days old: the Mac mini keeps the reviews")
+    expect(book.sync.loadCursor().missing?["mac-a"] == at(8 * day), "the MacBook notes since when it finds no device.json")
+    try! Data("{not json".utf8).write(to: miniInfo)
+    expect(book.sync.syncNow(now: at(8 * day + 100)) != nil && host() == "mac-a" && book.sync.loadCursor().missing == nil,
+           "a broken device.json is no proof either")
+    try! infoData.write(to: miniInfo)
+    expect(book.sync.syncNow(now: at(8 * day + 200)) != nil && host() == "mac-b" && book.sync.isReviewHost,
+           "its device.json read, last pass 8 days ago: the MacBook takes over")
+    _ = mini.sync.syncNow(now: at(8 * day + 300))
+    expect(!mini.sync.isReviewHost, "the Mac mini back leaves the reviews to the MacBook")
+
+    // The review Mac turns sync off: host.json goes (its own files stay) and the other Mac claims the reviews at once.
+    let bookFolder = book.sync.myFolder(folder)
+    book.sync.releaseHost(folder)
+    expect(!fm.fileExists(atPath: hostFile.path) && fm.fileExists(atPath: bookFolder.appendingPathComponent("changes.jsonl").path),
+           "turning sync off lets host.json go and leaves the MacBook's files")
+    _ = mini.sync.syncNow(now: at(8 * day + 400))
+    expect(host() == "mac-a" && mini.sync.isReviewHost, "the Mac mini takes the reviews over on its next pass")
+    book.sync.releaseHost(folder)
+    expect(host() == "mac-a", "a Mac that is not the review Mac leaves host.json as it is")
+
+    // The review Mac's folder gone for good (deleted by hand): taken over only after a week of the MacBook finding none.
+    try! fm.removeItem(at: mini.sync.myFolder(folder))
+    let gone = 9 * day
+    expect(book.sync.syncNow(now: at(gone)) != nil && host() == "mac-a" && book.sync.loadCursor().missing?["mac-a"] == at(gone),
+           "no folder: the clock starts, no takeover")
+    expect(book.sync.syncNow(now: at(gone + week - 3_600)) != nil && host() == "mac-a" && !book.sync.isReviewHost, "within the week it stays")
+    expect(book.sync.syncNow(now: at(gone + week + 3_600)) != nil && host() == "mac-b" && book.sync.isReviewHost,
+           "a week without its device.json anywhere: the MacBook takes over")
+    print("PASS: knowledge sync review Mac: no takeover on host.json's age alone or an unread device.json, takeover on a week-old one, released when sync is turned off, a folder gone for a week")
+}

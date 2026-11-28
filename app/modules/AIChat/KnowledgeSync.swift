@@ -7,6 +7,7 @@ import AIProjects
 // DeviceSync uses (iCloud Drive/AI Illuminati Sync by default), on their own switch (DeviceSyncSettings.syncsKnowledge):
 //   <folder>/knowledge/host.json                         the Mac that holds the knowledge review meetings: the first
 //                                                        one to turn this on, until it is quiet for a week (KnowledgeMerge.swift)
+//                                                        or turns sync off
 //   <folder>/knowledge/<deviceID>/device.json            this Mac's name, when it started syncing and last passed
 //   <folder>/knowledge/<deviceID>/candidates.jsonl       its global candidate inbox, for the review Mac
 //   <folder>/knowledge/<deviceID>/changes.jsonl          one KnowledgeChange per add, modify, delete (tombstone),
@@ -73,6 +74,7 @@ final class KnowledgeSync {
     private let lock = NSLock()
     private var allowed = false   // the switch as the io queue sees it: turned off, a pass already queued writes nothing
     private var hostCache: String?   // the review Mac as the last pass found it
+    private var syncing: URL?        // the sync folder while sync is on (main thread): left, host.json goes
     static let delay: TimeInterval = 3   // several changes in a row become one pass
     static let retry: TimeInterval = 60  // iCloud Drive away or a write failed: try again
 
@@ -118,7 +120,7 @@ final class KnowledgeSync {
             MemoryStore.shared.$data.dropFirst().sink { [weak self] _ in self?.schedule() },
             sync.$settings.sink { [weak self] settings in
                 if !settings.syncsKnowledge { self?.allow(false) }   // at once, before a queued pass runs
-                DispatchQueue.main.async { self?.schedule() }        // after didSet
+                DispatchQueue.main.async { self?.follow() }          // after didSet
             },
         ]
     }
@@ -129,6 +131,15 @@ final class KnowledgeSync {
         guard sync.settings.syncsKnowledge else { return true }
         lock.lock(); defer { lock.unlock() }
         return hostCache == deviceID
+    }
+
+    // Sync turned off here or moved to another folder: the folder left behind gets its host.json back (io, after a pass
+    // already running there).
+    private func follow() {
+        let folder = sync.settings.syncsKnowledge ? sync.folder : nil
+        if let left = syncing, left != folder { io.async { self.releaseHost(left) } }
+        syncing = folder
+        schedule()
     }
 
     private func wake() { if sync.settings.syncsKnowledge, scheduled == nil { schedule() } }
@@ -314,6 +325,19 @@ final class KnowledgeSync {
     private func takeOver(_ target: Target, now: Date) {
         guard let data = try? Self.encoder().encode(KnowledgeHost(device: deviceID, name: target.name, since: now)) else { return }
         try? data.write(to: Self.hostFile(target.folder), options: .atomic)
+    }
+
+    // This Mac leaves the sync folder: as the review Mac it lets host.json go, and the next Mac to pass there claims the
+    // reviews. Its own folder stays (turning sync off leaves the files), so without this the others would wait a week of
+    // its old device.json. A host file not downloaded yet is left: it may name another Mac by now.
+    func releaseHost(_ folder: URL) {
+        let fm = FileManager.default
+        for file in (try? fm.contentsOfDirectory(at: Self.folder(folder), includingPropertiesForKeys: nil)) ?? []
+        where file.lastPathComponent.hasPrefix("host") && file.pathExtension == "json" {
+            guard Self.fetch(file).data.flatMap({ try? Self.decoder().decode(KnowledgeHost.self, from: $0) })?.device == deviceID else { continue }
+            try? fm.removeItem(at: file)
+        }
+        lock.lock(); hostCache = nil; lock.unlock()
     }
 
     // device.json: when this Mac last passed (hourly at most, so iCloud Drive is not kept busy), and since when it syncs.

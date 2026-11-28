@@ -179,10 +179,18 @@ final class KnowledgeSync {
 
     @discardableResult
     private func pass(_ target: Target, memory data: MemoryData?, remote: KnowledgeRemote, shared: [KnowledgeCandidate]?, now: Date = Date()) -> Int? {
-        // This Mac's own files not downloaded yet: writing now would start its history and state over (KnowledgeMerge.swift).
-        guard isAllowed, !remote.myPending else { return nil }
+        guard isAllowed else { return nil }
         let fm = FileManager.default
         let mine = myFolder(target.folder)
+        // This Mac's own files not downloaded yet (state.json and changes.jsonl again: they may have gone since `read`):
+        // writing now would start its history and state over (KnowledgeMerge.swift). The review Mac host.json names still
+        // counts, with no claim or takeover (those write), so not this Mac on a takeover.
+        let stateFile = mine.appendingPathComponent("state.json")
+        let stateData = Self.fetch(stateFile)
+        guard !remote.myPending, stateData.presence != .pending, Self.presence(mine.appendingPathComponent("changes.jsonl")) != .pending else {
+            if remote.hostKnown { lock.lock(); hostCache = remote.takeOver ? nil : remote.host; lock.unlock() }
+            return nil
+        }
         do { try fm.createDirectory(at: mine.appendingPathComponent("skills"), withIntermediateDirectories: true) } catch { return nil }
         // A host file not downloaded yet: no claim, no takeover, and the review Mac stays as the last pass found it.
         if remote.hostKnown {
@@ -193,8 +201,7 @@ final class KnowledgeSync {
         }
         heartbeat(mine, name: target.name, info: remote.myInfo, now: now)
         if let shared { share(shared, to: mine, was: remote.myCandidates) }
-        let stateFile = mine.appendingPathComponent("state.json")
-        let old = (try? Data(contentsOf: stateFile)).flatMap { try? Self.decoder().decode(KnowledgeState.self, from: $0) }
+        let old = stateData.data.flatMap { try? Self.decoder().decode(KnowledgeState.self, from: $0) }
         let initial: Bool? = old == nil ? true : nil
         let was = old ?? KnowledgeState()
         var state = KnowledgeState()

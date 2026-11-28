@@ -29,6 +29,7 @@ import AIProjects
 // A file iCloud Drive has not brought down yet (a ".<name>.icloud" stand-in, or one not current) is never taken as no file:
 // KnowledgeSync.fetch asks for it and says "not known yet". That Mac's lines then wait with its cursor where it was, no
 // review Mac is claimed or taken over on it, and while this Mac's own files are not here it neither applies nor writes.
+// While any Mac's lines wait, an AI's or a review's delete waits too: those lines may hold the user's change it loses to.
 
 // This Mac only: <support>/knowledge-sync.json.
 struct KnowledgeCursor: Codable, Equatable {
@@ -53,7 +54,7 @@ struct KnowledgeRemote {
         var skills: [String: String] = [:]     // SKILL.md of the skills its unread lines name
         var candidates: [KnowledgeCandidate] = []
         var info: KnowledgeDevice?
-        var pending = false                    // its changes.jsonl not downloaded yet: its lines are not known
+        var pending = false                    // its changes.jsonl or device.json not downloaded yet: its lines wait
     }
     var others: [Mac] = []
     var mine: [KnowledgeChange] = []
@@ -148,7 +149,7 @@ extension KnowledgeSync {
             if infoFile.presence == .pending { unsure.insert(name) }
             let info = infoFile.data.flatMap(Self.device)
             var mac = KnowledgeRemote.Mac(id: name, name: info?.name ?? name, lines: Self.lines(changes.data), info: info)
-            mac.pending = changes.presence == .pending
+            mac.pending = changes.presence == .pending || infoFile.presence == .pending
             for line in mac.lines.dropFirst(min(cursor.read[name] ?? 0, mac.lines.count)).compactMap({ $0 })
             where line.kind == .skill && line.hash != nil && mac.skills[line.id] == nil {
                 let file = entry.appendingPathComponent("skills").appendingPathComponent(line.id).appendingPathComponent("SKILL.md")
@@ -196,7 +197,8 @@ extension KnowledgeSync {
         guard !remote.myPending else { return nil }   // this Mac's own lines and state are what every decision weighs against
         let cursor = loadCursor()
         var merger = Merger(sync: self, remote: remote, cursor: cursor, now: now)
-        // A Mac whose changes.jsonl is not here yet: its lines wait and its cursor stays (an empty file would reset it).
+        // A Mac whose changes.jsonl or device.json is not here yet: its lines wait and its cursor stays (an empty file would
+        // reset it).
         for mac in remote.others.sorted(by: { $0.id < $1.id }) where !mac.pending {
             let start = min(cursor.read[mac.id] ?? 0, mac.lines.count)
             // Per item, its unread lines: the last change of its text and the last switch decide.
@@ -267,10 +269,12 @@ private struct Merger {
     private var made: [String: [String: Date]] = [:]             // item → hash → when its latest line made it
     private var userMade: [String: Set<String>] = [:]            // item → the hashes a user's add or modify made
     private var mineLast: [String: KnowledgeChange] = [:]        // this Mac's last line per item
+    private var unsure = false                                   // a Mac's lines not known yet (they wait)
     static let none = "-"                                        // the hash of "nothing" (a profile cleared)
 
     init(sync: KnowledgeSync, remote: KnowledgeRemote, cursor: KnowledgeCursor, now: Date) {
         self.sync = sync; self.remote = remote; self.cursor = cursor; self.now = now
+        unsure = remote.others.contains(where: \.pending)
         for line in remote.mine { mineLast[line.kind.rawValue + ":" + line.id] = line }
         var removed: [String: Date] = [:], added: [String: Date] = [:], kept: Set<String> = []
         let all = (remote.mine.map(Optional.some) + remote.others.flatMap(\.lines)).compactMap { $0 }
@@ -353,6 +357,7 @@ private struct Merger {
         if let line = content {
             if line.op == .delete {
                 guard let here = detail, !overruled(line, key) else { return true }
+                if unsure, line.by != .user { return false }   // the waiting lines may overrule it
                 let hash = Self.hash(here)
                 if hash != line.base, !isAncestor(hash, of: line.base ?? Self.none, key, extra: unexported(key, hash)) {
                     // Changed here since: the delete still goes (a deleted skill never comes back), the change to the inbox;
@@ -462,6 +467,7 @@ private struct Merger {
         let pendingDelete = here == nil && remote.myState?.memory[id(key)] != nil
         if line.op == .delete {
             guard let item = here, !overruled(line, key) else { return true }
+            if unsure, line.by != .user { return false }
             let hash = SkillDocument.hash(item.text)
             if hash != line.base, !isAncestor(hash, of: line.base ?? Self.none, key, extra: unexported(key, hash)) {
                 let ours = factVersion(item, key, data)

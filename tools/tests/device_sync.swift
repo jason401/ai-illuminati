@@ -700,5 +700,49 @@ func testKnowledgeSyncPlaceholders() {
     _ = mini.sync.syncNow(now: at(week + 600))
     expect(mini.has("Prefers drip coffee") && mini.sync.isReviewHost && !book.sync.isReviewHost
            && KnowledgeSync.host(folder)?.device == "mac-a", "the review Mac stays the Mac mini")
+
+    // Only its device.json not downloaded: its lines wait all the same.
+    mini.memory.items.append(MemoryItem(text: "Walks to the lab", createdAt: at(week + 650)))
+    _ = mini.sync.syncNow(now: at(week + 700))
+    let miniInfo = miniFolder.appendingPathComponent("device.json")
+    let readBefore = book.sync.loadCursor().read["mac-a"]
+    hide([miniInfo])
+    _ = book.sync.syncNow(now: at(week + 800))
+    expect(!book.has("Walks to the lab") && book.sync.loadCursor().read["mac-a"] == readBefore, "a device.json stand-in alone holds that Mac's lines")
+    bring([miniInfo])
+    _ = book.sync.syncNow(now: at(week + 900))
+    expect(book.has("Walks to the lab"), "applied once device.json is here")
+
+    // A review deletes a fact on the Mac mini while the user changed it on the iMac. With the iMac's lines not here yet,
+    // the MacBook does not apply the delete: those lines are what overrule it.
+    let imac = Mac("mac-c", "iMac", root: root, folder: folder)
+    _ = imac.sync.syncNow(now: at(week + 1_000))
+    guard let fact = mini.memory.items.first(where: { $0.text == "Uses Caltrain" }), imac.has("Uses Caltrain") else {
+        return expect(false, "the iMac has the fact")
+    }
+    mini.memory.history.append(MemoryChange(old: fact, new: nil, at: at(week + 1_100), meeting: UUID()))
+    mini.memory.items.removeAll { $0.id == fact.id }
+    _ = mini.sync.syncNow(now: at(week + 1_200))
+    let i = imac.memory.items.firstIndex { $0.id == fact.id }!
+    imac.memory.history.append(MemoryChange(old: imac.memory.items[i], new: "Uses Caltrain daily", at: at(week + 1_250)))
+    imac.memory.items[i].text = "Uses Caltrain daily"
+    _ = imac.sync.syncNow(now: at(week + 1_300))
+    expect(imac.has("Uses Caltrain daily"), "the iMac keeps the user's change over the review's delete")
+    let imacChanges = imac.sync.myFolder(folder).appendingPathComponent("changes.jsonl")
+    hide([imacChanges])
+    _ = book.sync.syncNow(now: at(week + 1_400))
+    expect(book.has("Uses Caltrain"), "a review's delete waits while another Mac's lines are not known")
+    bring([imacChanges])
+    _ = book.sync.syncNow(now: at(week + 1_500))
+    expect(book.has("Uses Caltrain daily") && !KnowledgeSync.lines(bookChanges).contains { $0?.id == fact.id.uuidString && $0?.op == .delete },
+           "then the user's change stays and the delete never went out from the MacBook")
+
+    // This Mac's own file not downloaded while host.json names another review Mac: it stops holding the reviews anyway.
+    let hostData = try! Data(contentsOf: hostFile)
+    try! KnowledgeSync.encoder().encode(KnowledgeHost(device: "mac-b", name: "MacBook", since: at(5))).write(to: hostFile)
+    hide([miniChanges])
+    expect(mini.sync.syncNow(now: at(week + 1_600)) == nil && !mini.sync.isReviewHost, "the new review Mac counts without a pass")
+    bring([miniChanges])
+    try! hostData.write(to: hostFile)
     print("PASS: knowledge sync: .icloud stand-ins wait (no takeover, no claim, cursor kept, own files not overwritten), then apply")
 }

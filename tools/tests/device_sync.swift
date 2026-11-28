@@ -765,9 +765,11 @@ func testKnowledgeSyncNameClash() {
     _ = book.sync.syncNow(now: at(90)); _ = mini.sync.syncNow(now: at(91)); _ = book.sync.syncNow(now: at(92))
     expect(book.skill("plot-style")?.record.id == plotID && book.skill("plot-style-2")?.record.id == lensID
            && book.names() == mini.names() && book.names() == ["plot-style", "plot-style-2", "trip-plan"], "both Macs end alike")
-    expect(book.rows().filter { $0.origin == "sync" }.map(\.id) == clash.map(\.id)
+    // The MacBook meets no clash (its rename and the new skill come in one batch: settle), so the candidate stays the
+    // review Mac's own.
+    expect(book.rows().filter { $0.origin == "sync" }.allSatisfy { row in clash.contains { $0.id == row.id } }
            && mini.rows().filter { $0.origin == "sync" }.map(\.id) == clash.map(\.id),
-           "only the one candidate, the same on both Macs")
+           "only the one candidate, no other on either Mac")
     expect(mini.sync.loadCursor().renamed == nil, "the renamed line went out")
 
     // Later changes to either skill still go across.
@@ -840,7 +842,59 @@ func testKnowledgeSyncNameClash() {
     _ = mini.sync.syncNow(now: at(404))
     expect(mini.skill("wait-skill") != nil && mini.sync.loadCursor().read["mac-b"] == KnowledgeSync.lines(bookChanges).count,
            "readable again: the line applies")
-    print("PASS: knowledge sync A③: rename onto a taken name applies under a free name, both skills kept, cursor moves on, later lines applied, name-conflict-merge candidate, both Macs alike, refused lines to the inbox")
+
+    // Deleted and made again under its name in one pass (an AI's skill_delete then skill_save; the user's, and a fact
+    // forgotten and saved again): the pass writes the adds first, yet the new one is never merged into the one going away.
+    _ = book.sync.syncNow(now: at(405)); _ = mini.sync.syncNow(now: at(406))
+    _ = book.skills.save(name: "notes", description: "Take notes", body: "Old way", by: .ai, now: at(410))
+    _ = book.skills.save(name: "memo-style", description: "Write memos", body: "Short", by: .user, now: at(411))
+    let jazz = MemoryItem(text: "Likes jazz", createdAt: at(412))
+    book.memory.items.append(jazz)
+    _ = book.sync.syncNow(now: at(413)); _ = mini.sync.syncNow(now: at(414)); _ = book.sync.syncNow(now: at(415))
+    let oldNotes = book.skill("notes")!.record.id, oldMemo = book.skill("memo-style")!.record.id
+    let clashCount = clashes(mini).count
+    _ = book.skills.delete("notes", by: .ai, now: at(420))
+    _ = book.skills.save(name: "notes", description: "Take notes", body: "New way", by: .ai, now: at(421))
+    _ = book.skills.delete("memo-style", now: at(422))
+    _ = book.skills.save(name: "memo-style", description: "Write memos", body: "Bullet points", by: .user, now: at(423))
+    let jazzAt = book.memory.items.firstIndex { $0.id == jazz.id }!
+    book.memory.history.append(MemoryChange(old: book.memory.items.remove(at: jazzAt), at: at(424)))
+    let jazzAgain = MemoryItem(text: "Likes jazz", createdAt: at(425))
+    book.memory.items.append(jazzAgain)
+    _ = book.sync.syncNow(now: at(430)); _ = mini.sync.syncNow(now: at(431)); _ = book.sync.syncNow(now: at(432)); _ = mini.sync.syncNow(now: at(433))
+    let newNotes = book.skill("notes")!.record.id, newMemo = book.skill("memo-style")!.record.id
+    expect(newNotes != oldNotes && newMemo != oldMemo, "the MacBook has two new skills under the old names")
+    for mac in [mini, book] {
+        expect(mac.skill("notes")?.record.id == newNotes && mac.skill("notes")?.document.body == "New way"
+               && mac.skill("memo-style")?.record.id == newMemo && mac.skill("memo-style")?.document.body == "Bullet points"
+               && mac.skill("memo-style-2") == nil && mac.memory.items.filter { $0.text == "Likes jazz" }.map(\.id) == [jazzAgain.id],
+               "deleted and made again: the new ones, under their own ids and names (\(mac.sync.deviceID))")
+    }
+    expect(clashes(mini).count == clashCount && mini.sync.loadCursor().alias["skill:" + newNotes.uuidString] == nil
+           && mini.sync.loadCursor().alias["memory:" + jazzAgain.id.uuidString] == nil, "no alias, no name-conflict candidate")
+    _ = book.skills.save(name: "notes", description: "Take notes", body: "Newest way", by: .ai, now: at(440))
+    _ = book.sync.syncNow(now: at(441)); _ = mini.sync.syncNow(now: at(442))
+    expect(mini.skill("notes")?.document.body == "Newest way", "a later edit of the new skill reaches the Mac mini")
+
+    // Two names swapped in one pass: the first to come waits under a free name until the other left its name.
+    _ = book.sync.syncNow(now: at(443))
+    _ = book.skills.save(name: "alpha", description: "First", body: "A", by: .user, now: at(450))
+    _ = book.skills.save(name: "beta", description: "Second", body: "B", by: .user, now: at(451))
+    _ = book.sync.syncNow(now: at(452)); _ = mini.sync.syncNow(now: at(453)); _ = book.sync.syncNow(now: at(454))
+    let alphaID = book.skill("alpha")!.record.id, betaID = book.skill("beta")!.record.id
+    _ = book.skills.save(name: "swap-tmp", description: "First", body: "A", by: .user, id: alphaID, now: at(460))
+    _ = book.skills.save(name: "alpha", description: "Second", body: "B", by: .user, id: betaID, now: at(461))
+    _ = book.skills.save(name: "beta", description: "First", body: "A", by: .user, id: alphaID, now: at(462))
+    _ = book.sync.syncNow(now: at(463)); _ = mini.sync.syncNow(now: at(464)); _ = book.sync.syncNow(now: at(465)); _ = mini.sync.syncNow(now: at(466))
+    for mac in [mini, book] {
+        expect(mac.skill("beta")?.record.id == alphaID && mac.skill("beta")?.document.body == "A"
+               && mac.skill("alpha")?.record.id == betaID && mac.skill("alpha")?.document.body == "B"
+               && mac.skill("alpha-2") == nil && mac.skill("beta-2") == nil && mac.names() == book.names(),
+               "the names swapped, no -2 (\(mac.sync.deviceID))")
+    }
+    expect(clashes(mini).count == clashCount && mini.sync.loadCursor().renamed == nil
+           && mini.sync.loadCursor().read["mac-b"] == KnowledgeSync.lines(bookChanges).count, "no candidate, nothing left renamed, cursor past it")
+    print("PASS: knowledge sync A③: rename onto a taken name applies under a free name, both skills kept, cursor moves on, later lines applied, name-conflict-merge candidate, both Macs alike, refused lines to the inbox, deleted and made again under its name, names swapped")
 }
 
 /// Sync files iCloud Drive has not brought down yet (".<name>.icloud" stand-ins) are "not known yet", never "no file".

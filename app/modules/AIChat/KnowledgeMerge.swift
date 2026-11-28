@@ -40,6 +40,9 @@ import AIProjects
 // both are the user's different texts). Waiting is only for what cannot be read yet (a file not here, a store this Mac
 // cannot read or write): a line refused for good (a newer app's limits, a 🔒 skill's approval) goes to the inbox and the
 // cursor moves on, else every later line of that Mac would wait behind it forever.
+// A Mac's unread lines apply deletes first (a pass writes adds first), and an item a line deletes is never the one a new
+// item of the same name or text is merged into. Two names swapped in one pass: the first to come takes a free name until
+// the other has left its name (Merger.settle), so neither ends as "<name>-2".
 
 // This Mac only: <support>/knowledge-sync.json.
 struct KnowledgeCursor: Codable, Equatable {
@@ -258,8 +261,13 @@ extension KnowledgeSync {
                 case .delete: content[key] = line; toggle[key] = nil
                 }
             }
+            // Deletes first: a pass writes its adds before its deletes, and a skill deleted with another made under its name
+            // (or a fact forgotten and saved again) must not have the new one taken for the one going away.
+            let ordered = order.filter { content[$0]?.op == .delete } + order.filter { content[$0]?.op != .delete }
+            merger.batch = ordered.compactMap { content[$0] }
             var stop = mac.lines.count
-            for key in order where !merger.apply(content[key], toggle: toggle[key], from: mac) { stop = min(stop, first[key]!) }
+            for key in ordered where !merger.apply(content[key], toggle: toggle[key], from: mac) { stop = min(stop, first[key]!) }
+            for key in merger.settle(from: mac) { stop = min(stop, first[key]!) }
             merger.cursor.read[mac.id] = stop
         }
         // The candidates go into the cursor file with the lines they came from, then into the inbox: a quit or an inbox that
@@ -315,6 +323,9 @@ private struct Merger {
     var cursor: KnowledgeCursor
     let now: Date
     var conflicts: [KnowledgeCandidate] = []
+    var batch: [KnowledgeChange] = []                            // the content lines of the Mac being applied
+    // Saved under a free name while the skill holding theirs leaves it in the same batch (two names swapped): settle.
+    private var parked: [(id: UUID, version: Version, line: KnowledgeChange)] = []
     private var parents: [String: [String: Set<String>]] = [:]   // item → hash → the hashes it was made on
     private var deleted: Set<String> = []                        // items with a tombstone
     private var restores: [String: KnowledgeChange] = [:]        // latest explicit restoration per item
@@ -440,10 +451,12 @@ private struct Merger {
             guard let text = mac.skills[id], let hash = line.hash, SkillDocument.hash(text) == hash else { return false }
             guard let doc = SkillDocument.parse(text) else { return true }
             if detail == nil, let same = skills.read(doc.name), !known(same.record.id, by: mac),
+               !deleted.contains("skill:" + same.id.uuidString),
                Self.hash(same) == hash || line.by != .user || version(same, "skill:" + same.id.uuidString).by != .user {
                 // Made on both Macs before they synced: one skill, under this Mac's id. One the other Mac's lines already
-                // name is a skill of its own there too, and two different ones the user made are never one by a guess (a
-                // 🔒 text would lose to the other): two skills that want one name (put).
+                // name is a skill of its own there too, one a line deletes is going away (deleted and made again under its
+                // name), and two different ones the user made are never one by a guess (a 🔒 text would lose to the
+                // other): two skills that want one name (put).
                 cursor.alias["skill:" + id] = "skill:" + same.id.uuidString
                 key = "skill:" + same.id.uuidString
                 detail = same
@@ -465,7 +478,9 @@ private struct Merger {
                 let extra = unexported(key, mine)
                 if mine == hash || !created && behind(hash, at: line.changedAt, mine: mine, mineAt: { version(here, key).at }, key, extra: extra) {
                     // Already here, or this Mac went past it.
-                } else if created || isAncestor(mine, of: hash, key, extra: extra) {
+                } else if created || isAncestor(mine, of: hash, key, extra: extra)
+                            || cursor.renamed?[here.record.id.uuidString] == hash {
+                    // (Renamed: their version, saved here under another name; read again, it tries its name again.)
                     if case .wait = put(theirs, id: here.record.id, over: here, now: theirs.at, line: line, from: mac) { return false }
                 } else {
                     let ours = version(here, key)
@@ -513,12 +528,21 @@ private struct Merger {
     // (approved: its own hash); a "name conflict merge" candidate goes to the inbox. Refused on a store this Mac reads and
     // writes: a candidate, and the line counts as read (`.skipped`); else it waits.
     private mutating func put(_ v: Version, id: UUID?, over here: SkillDetail?, now: Date, line: KnowledgeChange,
-                              from mac: KnowledgeRemote.Mac) -> Placed {
+                              from mac: KnowledgeRemote.Mac, park: Bool = true) -> Placed {
         let skills = sync.skills
-        var name = v.name, moved: (kept: Version, moved: Version, other: UUID)?, undoMove: (() -> Void)?
+        var name = v.name, moved: (kept: Version, moved: Version, other: UUID)?, undoMove: (() -> Void)?, parks = false
         // Refused for good, before anything moves: no other skill gives up its name for a version that cannot be saved.
         if let why = Self.invalid(v) { return unapplied(v, .refused(why), here: here, line: line, from: mac) }
-        if let other = skills.read(v.name), other.record.id != id {
+        if let other = skills.read(v.name), other.record.id != id, park, batch.contains(where: {
+            $0.kind == .skill && $0.op != .delete && $0.name != v.name && local(.skill, $0.id) == "skill:" + other.id.uuidString
+        }) {
+            // The other skill leaves this name later in the same batch (two names swapped, or renamed with a new skill
+            // in its place): a free name for now, this one once the batch is through (settle). No clash.
+            name = freeName(v.name, for: id, keeping: here?.name)
+            parks = true
+        } else if let other = skills.read(v.name), other.record.id != id {
+            // A delete waiting for the lines not here yet: the name frees once it applies, so this waits with it.
+            if unsure, deleted.contains("skill:" + other.id.uuidString) { return .wait }
             var ours = version(other, "skill:" + other.id.uuidString)
             if KnowledgeSync.keepsName((v.by, v.at, line.id), over: (ours.by, ours.at, other.id.uuidString)) {
                 let to = freeName(v.name, for: other.id, keeping: nil)
@@ -544,8 +568,29 @@ private struct Merger {
             return unapplied(v, outcome, here: here, line: line, from: mac)
         }
         if name != v.name { cursor.renamed = (cursor.renamed ?? [:]).merging([record.id.uuidString: v.hash]) { $1 } }
+        else if cursor.renamed?[record.id.uuidString] != nil {   // their version as it is, name too: it goes out as usual
+            cursor.renamed?[record.id.uuidString] = nil
+            if cursor.renamed?.isEmpty == true { cursor.renamed = nil }
+        }
+        if parks { parked.append((record.id, v, line)) }
         if let moved { clash(v.name, kept: moved.kept, moved: moved.moved, ids: [line.id, moved.other.uuidString], from: mac) }
         return .saved(record)
+    }
+
+    // After a Mac's batch: each parked skill takes its name, now free. Still taken (the other's line did not move it): the
+    // usual clash. Returns the lines (by the other Mac's key) that wait.
+    mutating func settle(from mac: KnowledgeRemote.Mac) -> [String] {
+        let waiting = parked
+        parked = []
+        var wait: [String] = []
+        for (id, v, line) in waiting {
+            guard let here = sync.skills.list().first(where: { $0.id == id }).flatMap({ sync.skills.read($0.name) }),
+                  here.name != v.name, Self.hash(here) == SkillDocument.hash(SkillDocument.render(name: here.name, description: v.description, body: v.body))
+            else { continue }   // gone or changed since: nothing to finish
+            if case .wait = put(v, id: id, over: here, now: v.at, line: line, from: mac, park: false) { wait.append("skill:" + line.id) }
+        }
+        batch = []
+        return wait
     }
 
     // `name`, or the first of "<name>-2", "-3"… no other skill or folder here has (one this skill already got that way stays).
@@ -668,7 +713,8 @@ private struct Merger {
         if pendingDelete, !deleted.contains(key) { return false }   // weighed next pass, against its line
         guard !deleted.contains(key), let text = line.text, let hash = line.hash else { return true }
         if here == nil, let restore = restores[key], line.changedAt < restore.changedAt { return true }
-        if here == nil, let same = data.items.first(where: { $0.text.lowercased() == text.lowercased() }) {
+        // The same text made on both Macs before they synced: one fact. Not one a line deletes (forgotten and saved again).
+        if here == nil, let same = data.items.first(where: { $0.text.lowercased() == text.lowercased() && !deleted.contains("memory:" + $0.id.uuidString) }) {
             cursor.alias["memory:" + line.id] = "memory:" + same.id.uuidString
             key = "memory:" + same.id.uuidString
             here = same

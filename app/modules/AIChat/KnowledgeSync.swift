@@ -331,10 +331,12 @@ final class KnowledgeSync {
         if old == nil || state != was {
             guard let encoded = try? Self.encoder().encode(state), (try? encoded.write(to: stateFile, options: .atomic)) != nil else { return nil }
         }
-        // A renamed skill's line is out: later lines go on the hashes as usual. Not out yet (not readable, not written): kept.
+        // A renamed skill's line is out: later lines go on the hashes as usual. Not out yet (not readable, its SKILL.md not
+        // written, a new one too): kept. Deleted: gone.
         if !renamed.isEmpty {
             var cursor = loadCursor()
-            let left = (cursor.renamed ?? [:]).filter { id, _ in state.skills[id] != nil && state.skills[id]?.hash == was.skills[id]?.hash }
+            let out = Set(lines.filter { $0.kind == .skill && ($0.op == .add || $0.op == .modify) }.map(\.id))
+            let left = (cursor.renamed ?? [:]).filter { id, _ in !out.contains(id) && listed.contains { $0.id.uuidString == id } }
             cursor.renamed = left.isEmpty ? nil : left
             saveCursor(cursor)
         }

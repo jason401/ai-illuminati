@@ -378,6 +378,7 @@ SkillHistoryEntry.actor | var actor: String?
 SkillHistoryEntry.at | var at: Date
 SkillHistoryEntry.batch | var batch: UUID?
 SkillHistoryEntry.by | var by: SkillAuthor
+SkillHistoryEntry.changeAt | var changeAt: Date { get }
 SkillHistoryEntry.id | var id: UUID
 SkillHistoryEntry.init(from:) | init(from decoder: any Decoder) throws
 SkillHistoryEntry.init(id:at:action:by:actor:skillID:name:items:undoes:turn:batch:) | init(id: UUID = UUID(), at: Date = Date(), action: SkillAction, by: SkillAuthor, actor: String? = nil, skillID: UUID? = nil, name: String? = nil, items: [SkillHistoryItem], undoes: UUID? = nil, turn: UUID? = nil, batch: UUID? = nil)
@@ -423,6 +424,7 @@ SkillSummary.init(record:description:externallyModified:) | init(record: SkillRe
 SkillSummary.name | var name: String { get }
 SkillSummary.record | var record: SkillRecord
 SkillTombstone | struct SkillTombstone
+SkillTombstone.changeAt | var changeAt: Date { get }
 SkillTombstone.deletedAt | var deletedAt: Date
 SkillTombstone.id | var id: UUID
 SkillTombstone.init(from:) | init(from decoder: any Decoder) throws

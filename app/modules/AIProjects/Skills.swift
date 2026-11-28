@@ -351,6 +351,8 @@ public struct SkillTombstone: Codable, Equatable {
     public var id: UUID
     public var name: String?
     public var deletedAt: Date
+    var preciseAt: Double?
+    public var changeAt: Date { preciseAt.map(Date.init(timeIntervalSinceReferenceDate:)) ?? deletedAt }
 
     public init(id: UUID, name: String? = nil, deletedAt: Date = Date()) {
         self.id = id
@@ -449,6 +451,8 @@ public struct SkillHistoryEntry: Codable, Identifiable, Equatable {
     public var undoes: UUID?
     public var turn: UUID?
     public var batch: UUID?     // a knowledge review meeting's id: its changes are undone together
+    var preciseAt: Double?
+    public var changeAt: Date { preciseAt.map(Date.init(timeIntervalSinceReferenceDate:)) ?? at }
 
     public init(id: UUID = UUID(), at: Date = Date(), action: SkillAction, by: SkillAuthor, actor: String? = nil,
                 skillID: UUID? = nil, name: String? = nil, items: [SkillHistoryItem], undoes: UUID? = nil, turn: UUID? = nil,
@@ -882,6 +886,7 @@ public final class SkillDirectory {
 
     public func delete(_ name: String, by: SkillAuthor = .user,
                        actor: String? = nil, now: Date = Date(), turn: UUID? = nil) -> SkillOutcome {
+        let eventAt = now
         let now = Self.isoSecond(now)
         guard SkillDocument.isValidSlug(name) else {
             return .refused(L("올바른 스킬 이름이 아니에요.", "Invalid skill name."))
@@ -919,7 +924,8 @@ public final class SkillDirectory {
         }
         if turn != nil && priorRaw == nil { return cannotRestore() }
         if let i = trackedIndex { index.skills.remove(at: i) }
-        let tombstone = SkillTombstone(id: effective.id, name: effective.name, deletedAt: now)
+        var tombstone = SkillTombstone(id: effective.id, name: effective.name, deletedAt: now)
+        tombstone.preciseAt = eventAt.timeIntervalSinceReferenceDate
         index.tombstones.append(tombstone)
         let before = SkillSnapshot(record: effective, markdown: priorRaw)
         let entry = SkillHistoryEntry(at: now, action: .delete, by: by, actor: actor,
@@ -944,7 +950,7 @@ public final class SkillDirectory {
         var changed = false
         defer { if changed { onChange?() } }
         lock.lock(); defer { lock.unlock() }
-        let outcome = undoLocked(by: by, actor: actor, now: Self.isoSecond(now), change: change)
+        let outcome = undoLocked(by: by, actor: actor, now: now, change: change)
         if case .undone = outcome { changed = true }
         return outcome
     }
@@ -970,7 +976,7 @@ public final class SkillDirectory {
         let targets = history.filter { $0.batch == batch && $0.action != .undo && !undone.contains($0.id) }
         var restored: [SkillRecord] = []
         for entry in targets.reversed() {
-            let outcome = undoLocked(by: by, actor: actor, now: Self.isoSecond(now), change: entry.id)
+            let outcome = undoLocked(by: by, actor: actor, now: now, change: entry.id)
             guard case .undone(let done) = outcome else { return outcome }
             changed = true
             restored += done.items.compactMap { $0.after?.record }
@@ -1018,6 +1024,8 @@ public final class SkillDirectory {
     }
 
     private func undoLocked(by: SkillAuthor, actor: String?, now: Date, change: UUID?) -> SkillOutcome {
+        let eventAt = now
+        let now = Self.isoSecond(now)
         guard var index = loadIndex(), let history = loadHistory() else {
             return .refused(L("스킬 저장소를 읽지 못해서 되돌리지 못했어요.", "The skill store could not be read."))
         }
@@ -1175,9 +1183,10 @@ public final class SkillDirectory {
                     break
                 }
             }
-            let undoEntry = SkillHistoryEntry(at: now, action: .undo, by: by, actor: actor,
+            var undoEntry = SkillHistoryEntry(at: now, action: .undo, by: by, actor: actor,
                                               skillID: target.skillID, name: target.name,
                                               items: reverseItems, undoes: target.id)
+            if target.action == .delete { undoEntry.preciseAt = eventAt.timeIntervalSinceReferenceDate }
             try persist(index: index, append: undoEntry, tx: &tx)
             tx.commit()
             return .undone(undoEntry)

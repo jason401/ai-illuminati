@@ -24,6 +24,7 @@ public struct MemoryItem: Codable, Identifiable, Equatable {
     public var roomTitle: String?
     public var by: String?        // the AI that saved it
     var meeting: UUID?     // the knowledge review that added it; nil: the user typed it or asked for it
+    var restoredAt: Date?  // Undo of a forget, independent of the original save date
 
     // What the AI sees and passes back: the first 8 characters of the id.
     var shortID: String { String(id.uuidString.prefix(8)).lowercased() }
@@ -47,6 +48,27 @@ public struct MemoryData: Codable, Equatable {
     public var autoPropose = true
     public var enabled = true     // off: memory is neither given to the AIs nor added to
     var history: [MemoryChange] = []   // newest last, at most MemoryStore.maxHistory
+
+    // Undo only the latest change of a fact, while it is still as the change left it.
+    mutating func undo(_ change: UUID, now: Date) -> Bool {
+        guard let h = history.firstIndex(where: { $0.id == change }) else { return false }
+        let entry = history[h]
+        guard !history[(h + 1)...].contains(where: { $0.old.id == entry.old.id }) else { return false }
+        let key = entry.old.text.lowercased()
+        guard !items.contains(where: { $0.id != entry.old.id && $0.text.lowercased() == key }) else { return false }
+        if let new = entry.new {
+            guard let i = items.firstIndex(where: { $0.id == entry.old.id }), items[i].text == new else { return false }
+            items[i] = entry.old
+        } else {
+            guard !items.contains(where: { $0.id == entry.old.id }), items.count < MemoryStore.maxItems else { return false }
+            var item = entry.old
+            item.restoredAt = now
+            let at = items.firstIndex { $0.createdAt > item.createdAt } ?? items.endIndex
+            items.insert(item, at: at)
+        }
+        history.remove(at: h)
+        return true
+    }
 }
 
 // Older memory.json files have no history (and may miss other keys): every key is optional.
@@ -258,24 +280,7 @@ public final class MemoryStore: ObservableObject {
     @discardableResult
     func undo(_ change: UUID) -> Bool {
         var done = false
-        let saved = update { data in
-            guard let h = data.history.firstIndex(where: { $0.id == change }) else { return }
-            let entry = data.history[h]
-            guard !data.history[(h + 1)...].contains(where: { $0.old.id == entry.old.id }) else { return }
-            let key = entry.old.text.lowercased()
-            guard !data.items.contains(where: { $0.id != entry.old.id && $0.text.lowercased() == key }) else { return }
-            if let new = entry.new {
-                guard let i = data.items.firstIndex(where: { $0.id == entry.old.id }), data.items[i].text == new else { return }
-                data.items[i] = entry.old
-            } else {
-                guard !data.items.contains(where: { $0.id == entry.old.id }), data.items.count < Self.maxItems else { return }
-                // Back where it was among the others (by save date).
-                let at = data.items.firstIndex { $0.createdAt > entry.old.createdAt } ?? data.items.endIndex
-                data.items.insert(entry.old, at: at)
-            }
-            data.history.remove(at: h)
-            done = true
-        }
+        let saved = update { done = $0.undo(change, now: Date()) }
         return saved && done
     }
 

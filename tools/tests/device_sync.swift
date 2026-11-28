@@ -603,12 +603,84 @@ func testKnowledgeSyncMerge() {
     expect(book.rows().first { $0.id == fromBook.id }?.state == .applied && book.sync.shareable().contains(fromBook.id),
            "the outcome reaches the Mac that proposed it")
 
+    // The receiver already applied the forget and echoed its tombstone before the sender undoes it.
+    func forget(_ mac: Mac, _ id: UUID, at time: Date) -> UUID {
+        let i = mac.memory.items.firstIndex { $0.id == id }!
+        let change = MemoryChange(old: mac.memory.items.remove(at: i), at: time)
+        mac.memory.history.append(change)
+        return change.id
+    }
+    let restoredFact = MemoryItem(text: "Walks to the lab", createdAt: at(541))
+    mini.memory.items.append(restoredFact)
+    _ = mini.sync.syncNow(now: at(542)); _ = book.sync.syncNow(now: at(543))
+    let miniChanges = mini.sync.myFolder(folder).appendingPathComponent("changes.jsonl")
+    let firstAdd = KnowledgeSync.lines(miniChanges).compactMap { $0 }.last
+    expect(firstAdd?.createdAt == nil && firstAdd?.lifecycleAt == nil && firstAdd?.changedAt == at(541)
+           && book.memory.items.first { $0.id == restoredFact.id }?.createdAt == at(541),
+           "a legacy add without the new fields uses its line date for creation and comparison")
+    let forgotten = forget(mini, restoredFact.id, at: at(548.1))
+    _ = mini.sync.syncNow(now: at(548.2)); _ = book.sync.syncNow(now: at(548.3))
+    expect(text(book, restoredFact.id) == nil, "the first forget already reached the MacBook")
+    expect(mini.memory.undo(forgotten, now: at(548.4)), "undo restores the forgotten fact locally")
+    _ = mini.sync.syncNow(now: at(548.5)); _ = book.sync.syncNow(now: at(548.6))
+    let restoredAdd = KnowledgeSync.lines(miniChanges).compactMap { $0 }.last
+    expect(restoredAdd?.op == .add && restoredAdd?.changedAt == at(548.4) && restoredAdd?.createdAt == at(541),
+           "the restore row carries its own change time and the original date")
+    expect(text(mini, restoredFact.id) == restoredFact.text && text(book, restoredFact.id) == restoredFact.text
+           && mini.memory.items.first { $0.id == restoredFact.id }?.createdAt == at(541)
+           && book.memory.items.first { $0.id == restoredFact.id }?.createdAt == at(541),
+           "both Macs keep the restored fact at its original creation date")
+    _ = forget(book, restoredFact.id, at: at(548.7))
+    _ = book.sync.syncNow(now: at(548.8)); _ = mini.sync.syncNow(now: at(548.9))
+    expect(text(mini, restoredFact.id) == nil && text(book, restoredFact.id) == nil,
+           "a later forget wins even in the same second as the restore")
+
+    let legacyFact = MemoryItem(text: "Takes the stairs", createdAt: at(550))
+    mini.memory.items.append(legacyFact)
+    _ = mini.sync.syncNow(now: at(551)); _ = book.sync.syncNow(now: at(552))
+    _ = forget(book, legacyFact.id, at: at(553))
+    _ = book.sync.syncNow(now: at(554))
+    var legacyRows = try! Data(contentsOf: bookChanges).split(separator: 10)
+    var legacyDelete = try! KnowledgeSync.decoder().decode(KnowledgeChange.self, from: legacyRows.removeLast())
+    expect(legacyDelete.id == legacyFact.id.uuidString && legacyDelete.op == .delete, "the last row is the test tombstone")
+    legacyDelete.lifecycleAt = nil
+    let rowEncoder = KnowledgeSync.encoder(); rowEncoder.outputFormatting = [.sortedKeys]
+    legacyRows.append(try! rowEncoder.encode(legacyDelete))
+    var legacyLog = Data()
+    for row in legacyRows { legacyLog.append(row); legacyLog.append(10) }
+    try! legacyLog.write(to: bookChanges)
+    _ = mini.sync.syncNow(now: at(555))
+    expect(text(mini, legacyFact.id) == nil, "a legacy forget without a lifecycle timestamp still deletes")
+
+    // Skills already dated the Undo in history. The receiver must clear the local tombstone under the same id.
+    _ = mini.skills.save(name: "prepare-sample", description: "Prepare a sample", body: "Rinse once", by: .user, now: at(556))
+    _ = mini.skills.setEnabled("prepare-sample", false, now: at(557))
+    let sampleID = mini.skills.read("prepare-sample")!.record.id
+    _ = mini.sync.syncNow(now: at(558)); _ = book.sync.syncNow(now: at(559))
+    _ = mini.skills.delete("prepare-sample", now: at(560.2))
+    _ = mini.sync.syncNow(now: at(560.3)); _ = book.sync.syncNow(now: at(560.4))
+    expect(book.body("prepare-sample") == nil && book.skills.tombstones().contains { $0.id == sampleID },
+           "the MacBook already has the deleted skill's local tombstone")
+    // The Undo lands in the delete's second: only the exact times tell them apart.
+    if case .undone = mini.skills.undo(now: at(560.7), change: mini.skills.history().last?.id) {} else { expect(false, "undo the skill delete") }
+    _ = mini.sync.syncNow(now: at(564)); _ = book.sync.syncNow(now: at(565))
+    expect(mini.body("prepare-sample") == "Rinse once" && book.body("prepare-sample") == "Rinse once"
+           && book.skills.read("prepare-sample")?.record.id == sampleID && book.skills.read("prepare-sample")?.record.enabled == false
+           && !book.skills.tombstones().contains { $0.id == sampleID }, "the skill returns with its id and enabled state on the other Mac")
+    _ = book.skills.delete("prepare-sample", now: at(566))
+    _ = book.sync.syncNow(now: at(567)); _ = mini.sync.syncNow(now: at(568))
+    expect(mini.body("prepare-sample") == nil && book.body("prepare-sample") == nil, "the later skill delete reaches both Macs")
+    let newMac = Mac("mac-c", "iMac", root: root, folder: folder)
+    _ = newMac.sync.syncNow(now: at(569))
+    expect(text(newMac, restoredFact.id) == nil && newMac.body("prepare-sample") == nil,
+           "a fresh Mac does not revive items with a delete after their restore")
+
     // The review Mac quiet for over a week: the other Mac takes over, and the old one no longer holds reviews.
     let week = KnowledgeSync.quiet
-    expect(book.sync.syncNow(now: at(540 + week - 3_600)) != nil && !book.sync.isReviewHost, "within a week the review Mac stays")
-    _ = book.sync.syncNow(now: at(540 + week + 3_600))
+    expect(book.sync.syncNow(now: at(569 + week - 3_600)) != nil && !book.sync.isReviewHost, "within a week the review Mac stays")
+    _ = book.sync.syncNow(now: at(569 + week + 3_600))
     expect(book.sync.isReviewHost && KnowledgeSync.host(folder)?.device == "mac-b", "after a week without a pass the next Mac takes over")
-    _ = mini.sync.syncNow(now: at(540 + week + 7_200))
+    _ = mini.sync.syncNow(now: at(569 + week + 7_200))
     expect(!mini.sync.isReviewHost && book.sync.isReviewHost, "the old review Mac comes back and leaves the reviews to the new one")
     let early = KnowledgeHost(device: "mac-c", name: "iMac", since: at(0)), late = KnowledgeHost(device: "mac-a", name: "Mac mini", since: at(5))
     let devices = ["mac-c": KnowledgeDevice(name: "iMac", since: at(0), at: at(9))]

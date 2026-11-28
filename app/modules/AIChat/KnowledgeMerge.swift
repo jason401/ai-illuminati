@@ -17,9 +17,10 @@ import AIProjects
 // - both by the user, or both not: the latest stays for now and the other goes to the inbox as a "conflict merge"
 //   candidate with both versions, for the review to make one of them. The user is not asked to pick.
 // Both Macs decide the same way (the same rule on the same two lines) and make the same candidate (its id comes from the
-// two hashes), so they end up alike. A deleted item never comes back: a tombstone line or this Mac's own delete beats
+// two hashes), so they end up alike. A tombstone line or this Mac's own delete beats
 // any change made beside it (that change's text goes to the inbox), except an AI's or a review's delete beside the user's
 // change: the user's change stays (on the Mac that deleted it, a skill comes back under a new id, its old id an alias).
+// Undo is an add under the original id. It beats earlier tombstones, and a later delete still beats the Undo.
 // On/off goes the same way, the latest switch winning, the user's over an AI's.
 // The candidate inbox (global one only) goes to <folder>/knowledge/<deviceID>/candidates.jsonl: the review Mac adds the
 // other Macs' pending candidates to its own inbox, and every Mac takes a further state (waiting, applied, dropped) from
@@ -298,6 +299,8 @@ private struct Merger {
     var conflicts: [KnowledgeCandidate] = []
     private var parents: [String: [String: Set<String>]] = [:]   // item → hash → the hashes it was made on
     private var deleted: Set<String> = []                        // items with a tombstone
+    private var restores: [String: KnowledgeChange] = [:]        // latest explicit restoration per item
+    private let skillRestores: [String: Date]
     private var made: [String: [String: Date]] = [:]             // item → hash → when its latest line made it
     private var userMade: [String: Set<String>] = [:]            // item → the hashes a user's add or modify made
     private var mineLast: [String: KnowledgeChange] = [:]        // this Mac's last line per item
@@ -306,6 +309,7 @@ private struct Merger {
 
     init(sync: KnowledgeSync, remote: KnowledgeRemote, cursor: KnowledgeCursor, now: Date) {
         self.sync = sync; self.remote = remote; self.cursor = cursor; self.now = now
+        skillRestores = KnowledgeSync.skillRestores(sync.skills.history())
         unsure = remote.others.contains(where: \.pending)
         for line in remote.mine { mineLast[line.kind.rawValue + ":" + line.id] = line }
         var removed: [String: Date] = [:], added: [String: Date] = [:], kept: Set<String> = []
@@ -314,7 +318,7 @@ private struct Merger {
             let key = local(line.kind, line.id)
             guard line.op == .add || line.op == .modify || (line.kind == .profile && line.op == .delete) else { continue }
             let hash = line.hash ?? Self.none
-            made[key, default: [:]][hash] = max(made[key]?[hash] ?? line.at, line.at)
+            made[key, default: [:]][hash] = max(made[key]?[hash] ?? line.changedAt, line.changedAt)
             if line.by == .user, line.kind != .profile { userMade[key, default: []].insert(hash) }
             // A line without a base (an add) has no parent: "nothing" as its parent would make a cleared profile look older.
             if let base = line.base { parents[key, default: [:]][hash, default: []].insert(base) }
@@ -322,15 +326,23 @@ private struct Merger {
         for line in all {
             let key = local(line.kind, line.id)
             if line.kind != .profile, line.op == .delete {
-                if overruled(line, key) { kept.insert(key) } else { removed[key] = max(removed[key] ?? line.at, line.at) }
+                if overruled(line, key) { kept.insert(key) } else { removed[key] = max(removed[key] ?? line.changedAt, line.changedAt) }
             }
-            if line.op == .add { added[key] = max(added[key] ?? line.at, line.at) }
+            if line.op == .add { added[key] = max(added[key] ?? line.changedAt, line.changedAt) }
+            if let at = line.restoredAt, at > (restores[key]?.changedAt ?? .distantPast) {
+                restores[key] = line
+            }
         }
-        // A tombstone holds unless the item was added again later (Undo brings a deleted fact back under its id).
-        deleted = Set(removed.filter { key, at in (added[key] ?? .distantPast) <= at }.keys)
+        // Where the log records an Undo, only its timestamp can supersede a tombstone. For old logs use the add date.
+        deleted = Set(removed.filter { key, at in (restores[key]?.changedAt ?? added[key] ?? .distantPast) <= at }.keys)
         for t in sync.skills.tombstones() where !kept.contains("skill:" + t.id.uuidString) && !kept.contains(local(.skill, t.id.uuidString)) {
-            deleted.insert("skill:" + t.id.uuidString)
+            let key = local(.skill, t.id.uuidString)
+            if (restores[key]?.changedAt ?? .distantPast) <= t.changeAt { deleted.insert("skill:" + t.id.uuidString) }
         }
+    }
+
+    private func supersededDelete(_ line: KnowledgeChange, _ key: String, localRestore: Date?) -> Bool {
+        max(restores[key]?.changedAt ?? .distantPast, localRestore ?? .distantPast) > line.changedAt
     }
 
     // An AI's or a review's delete made beside the user's change (one it did not see): the user's change stays.
@@ -388,7 +400,8 @@ private struct Merger {
         var created = false
         if let line = content {
             if line.op == .delete {
-                guard let here = detail, !overruled(line, key) else { return true }
+                guard let here = detail, !overruled(line, key),
+                      !supersededDelete(line, key, localRestore: skillRestores[here.record.id.uuidString]) else { return true }
                 if unsure, line.by != .user { return false }   // the waiting lines may overrule it
                 let hash = Self.hash(here)
                 if hash != line.base, !isAncestor(hash, of: line.base ?? Self.none, key, extra: unexported(key, hash)) {
@@ -398,11 +411,12 @@ private struct Merger {
                     if ours.by == .user, line.by != .user { return true }
                     lost(.skill, key, kept: nil, lost: ours, by: line, from: mac)
                 }
-                return Self.done(skills.delete(here.name, by: line.by, now: line.at)) || Self.done(skills.delete(here.name, by: .user, now: line.at))
+                return Self.done(skills.delete(here.name, by: line.by, now: line.changedAt)) || Self.done(skills.delete(here.name, by: .user, now: line.changedAt))
             }
             if deleted.contains(key) { return true }
             // This Mac's own delete not written out yet: decided next pass, once its line is there to weigh against this one.
             if detail == nil, remote.myState?.skills[String(key.dropFirst("skill:".count))] != nil { return false }
+            if detail == nil, let restore = restores[key], line.changedAt < restore.changedAt { return true }
             guard let text = mac.skills[id], let hash = line.hash, SkillDocument.hash(text) == hash else { return false }
             guard let doc = SkillDocument.parse(text) else { return true }
             if detail == nil, let same = skills.read(doc.name) {
@@ -411,14 +425,24 @@ private struct Merger {
                 key = "skill:" + same.id.uuidString
                 detail = same
             }
-            let theirs = Merger.Version(by: line.by, at: line.at, device: mac.id, mac: mac.name, hash: hash,
+            if detail == nil, let restore = restores[key], let tombstone = skills.tombstones().last(where: {
+                "skill:" + $0.id.uuidString == key
+            }), restore.changedAt > tombstone.changeAt,
+               let deletion = skills.history().last(where: { $0.items.contains { $0.tombstone == tombstone } }),
+               case .undone = skills.undo(by: restore.by, now: restore.changedAt, change: deletion.id), let restored = current() {
+                // This Mac's own delete undone too: the same id, its on/off and the files beside it come back.
+                // If that Undo is refused (changed since), the save below brings it back under a new id instead.
+                detail = restored
+                created = true
+            }
+            let theirs = Merger.Version(by: line.by, at: line.changedAt, device: mac.id, mac: mac.name, hash: hash,
                                         name: doc.name, description: doc.description, body: doc.body)
             if let here = detail {
                 let mine = Self.hash(here)
                 let extra = unexported(key, mine)
-                if mine == hash || behind(hash, at: line.at, mine: mine, mineAt: { version(here, key).at }, key, extra: extra) {
+                if mine == hash || !created && behind(hash, at: line.changedAt, mine: mine, mineAt: { version(here, key).at }, key, extra: extra) {
                     // Already here, or this Mac went past it.
-                } else if isAncestor(mine, of: hash, key, extra: extra) {
+                } else if created || isAncestor(mine, of: hash, key, extra: extra) {
                     guard save(theirs, over: here) else { return false }
                 } else {
                     let ours = version(here, key)
@@ -479,7 +503,7 @@ private struct Merger {
     private func version(_ here: SkillDetail, _ key: String) -> Version {
         let hash = Self.hash(here)
         var by: SkillAuthor, at: Date
-        if let line = mineLast[key], line.hash == hash { by = line.by; at = line.at }
+        if let line = mineLast[key], line.hash == hash { by = line.by; at = line.changedAt }
         else if let summary = sync.skills.list().first(where: { $0.id == here.record.id }) {
             (by, at) = KnowledgeSync.author(summary, here.record, sync.skills.history(), toggle: false)
         } else { (by, at) = (here.record.createdBy, here.record.updatedAt) }
@@ -498,7 +522,8 @@ private struct Merger {
         // A fact this Mac removed and has not written out yet is a tombstone too.
         let pendingDelete = here == nil && remote.myState?.memory[id(key)] != nil
         if line.op == .delete {
-            guard let item = here, !overruled(line, key) else { return true }
+            guard let item = here, !overruled(line, key),
+                  !supersededDelete(line, key, localRestore: item.restoredAt) else { return true }
             if unsure, line.by != .user { return false }
             let hash = SkillDocument.hash(item.text)
             if hash != line.base, !isAncestor(hash, of: line.base ?? Self.none, key, extra: unexported(key, hash)) {
@@ -507,25 +532,29 @@ private struct Merger {
                 lost(.memory, key, kept: nil, lost: ours, by: line, from: mac)
             }
             return sync.updateMemory { data in
-                guard let i = data.items.firstIndex(where: { $0.id == item.id }) else { return }
-                data.history.append(MemoryChange(old: data.items[i], new: nil, at: line.at, meeting: meeting))
+                guard let i = data.items.firstIndex(where: { $0.id == item.id }),
+                      (data.items[i].restoredAt ?? .distantPast) <= line.changedAt else { return }
+                data.history.append(MemoryChange(old: data.items[i], new: nil, at: line.changedAt, meeting: meeting))
                 data.items.remove(at: i)
                 Self.trim(&data)
             }
         }
         if pendingDelete, !deleted.contains(key) { return false }   // weighed next pass, against its line
         guard !deleted.contains(key), let text = line.text, let hash = line.hash else { return true }
+        if here == nil, let restore = restores[key], line.changedAt < restore.changedAt { return true }
         if here == nil, let same = data.items.first(where: { $0.text.lowercased() == text.lowercased() }) {
             cursor.alias["memory:" + line.id] = "memory:" + same.id.uuidString
             key = "memory:" + same.id.uuidString
             here = same
         }
-        let theirs = Version(by: line.by, at: line.at, device: mac.id, mac: mac.name, hash: hash, text: text)
+        let restore = restores[key].flatMap { line.changedAt >= $0.changedAt ? $0 : nil }
+        let theirs = Version(by: line.by, at: line.changedAt, device: mac.id, mac: mac.name, hash: hash, text: text)
         guard let item = here else {
             guard let uuid = UUID(uuidString: line.id) else { return true }
             return sync.updateMemory { data in
                 guard !data.items.contains(where: { $0.id == uuid }) else { return }
-                data.items.append(MemoryItem(id: uuid, text: text, createdAt: line.at, meeting: meeting))
+                data.items.append(MemoryItem(id: uuid, text: text, createdAt: restore?.createdAt ?? line.at, meeting: meeting,
+                                             restoredAt: restore?.restoredAt))
             }
         }
         let mine = SkillDocument.hash(item.text), extra = unexported(key, mine)
@@ -535,10 +564,17 @@ private struct Merger {
                 data.history.append(MemoryChange(old: data.items[i], new: v.text, at: v.at, meeting: v.by == .meeting ? KnowledgeSync.syncedMeeting : nil))
                 data.items[i].text = v.text
                 data.items[i].meeting = v.by == .meeting ? KnowledgeSync.syncedMeeting : nil
+                if let at = restore?.restoredAt, at > (data.items[i].restoredAt ?? .distantPast) { data.items[i].restoredAt = at }
                 Self.trim(&data)
             }
         }
-        if mine == hash || behind(hash, at: line.at, mine: mine, mineAt: { factVersion(item, key, data).at }, key, extra: extra) { return true }
+        if mine == hash, let at = restore?.restoredAt, at > (item.restoredAt ?? .distantPast) {
+            return sync.updateMemory { data in
+                guard let i = data.items.firstIndex(where: { $0.id == item.id }) else { return }
+                if at > (data.items[i].restoredAt ?? .distantPast) { data.items[i].restoredAt = at }
+            }
+        }
+        if mine == hash || behind(hash, at: line.changedAt, mine: mine, mineAt: { factVersion(item, key, data).at }, key, extra: extra) { return true }
         if isAncestor(mine, of: hash, key, extra: extra) { return put(theirs) }
         let ours = factVersion(item, key, data)
         if KnowledgeSync.wins(theirs.tuple, over: ours.tuple) {
@@ -553,12 +589,13 @@ private struct Merger {
     private func factVersion(_ item: MemoryItem, _ key: String, _ data: MemoryData) -> Version {
         let hash = SkillDocument.hash(item.text)
         let by: SkillAuthor, at: Date
-        if let line = mineLast[key], line.hash == hash { by = line.by; at = line.at }
+        if let line = mineLast[key], line.hash == hash { by = line.by; at = line.changedAt }
         else {
             by = item.meeting == nil ? .user : .meeting
             at = data.history.last { $0.old.id == item.id && $0.new == item.text }?.at ?? item.createdAt
         }
-        return Version(by: by, at: at, device: sync.deviceID, mac: L("이 Mac", "this Mac"), hash: hash, text: item.text)
+        return Version(by: by, at: max(at, item.restoredAt ?? .distantPast), device: sync.deviceID,
+                       mac: L("이 Mac", "this Mac"), hash: hash, text: item.text)
     }
 
     static func trim(_ data: inout MemoryData) {

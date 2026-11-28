@@ -36,6 +36,11 @@ struct KnowledgeChange: Codable, Equatable {
     var text: String?       // a fact's or the profile's text after it
     var initial: Bool?      // part of the first full export
     var device: String
+    var createdAt: Date?    // a restored fact's original save date
+    var lifecycleAt: Double?  // exact timestamp of a delete or a restored add (ISO dates have whole seconds)
+
+    var changedAt: Date { lifecycleAt.map(Date.init(timeIntervalSinceReferenceDate:)) ?? at }
+    var restoredAt: Date? { op == .add && lifecycleAt != nil ? changedAt : nil }
 }
 
 struct KnowledgeState: Codable, Equatable {
@@ -221,15 +226,26 @@ final class KnowledgeSync {
         var state = KnowledgeState()
         var lines: [KnowledgeChange] = []
         func line(_ kind: KnowledgeChange.Kind, _ op: KnowledgeChange.Op, _ id: String, at: Date, by: SkillAuthor, base: String?,
-                  hash: String?, name: String? = nil, enabled: Bool? = nil, text: String? = nil) {
+                  hash: String?, name: String? = nil, enabled: Bool? = nil, text: String? = nil, createdAt: Date? = nil,
+                  lifecycleAt: Date? = nil) {
             lines.append(KnowledgeChange(kind: kind, op: op, id: id, at: at, by: by, base: base, hash: hash, name: name,
-                                         enabled: enabled, text: text, initial: initial, device: deviceID))
+                                         enabled: enabled, text: text, initial: initial, device: deviceID, createdAt: createdAt,
+                                         lifecycleAt: lifecycleAt?.timeIntervalSinceReferenceDate))
+        }
+        var exportedRestores: [KnowledgeChange.Kind: [String: Date]] = [:]
+        for row in remote.mine {
+            guard let at = row.restoredAt else { continue }
+            exportedRestores[row.kind, default: [:]][row.id] = max(exportedRestores[row.kind]?[row.id] ?? .distantPast, at)
+        }
+        func newRestore(_ kind: KnowledgeChange.Kind, _ id: String, _ at: Date) -> Bool {
+            at > (exportedRestores[kind]?[id] ?? .distantPast)
         }
         func skillFolder(_ id: String) -> URL { mine.appendingPathComponent("skills").appendingPathComponent(id) }
         var incomplete = false
 
         // Skills: the file first, so a line never names a SKILL.md that is not there.
         let history = skills.history(), listed = skills.list()
+        let skillRestores = Self.skillRestores(history)
         for summary in listed {
             // One that cannot be read now stays as it was written, not a delete.
             let id = summary.id.uuidString
@@ -245,7 +261,10 @@ final class KnowledgeSync {
                 } catch { if let before { state.skills[id] = before }; incomplete = true; continue }
             }
             state.skills[id] = current
-            if before?.hash != current.hash {
+            if let restored = skillRestores[id], before == nil || newRestore(.skill, id, restored) {
+                let (by, _) = Self.author(summary, detail.record, history, toggle: false)
+                line(.skill, .add, id, at: restored, by: by, base: nil, hash: current.hash, name: current.name, enabled: current.enabled, lifecycleAt: restored)
+            } else if before?.hash != current.hash {
                 let (by, at) = Self.author(summary, detail.record, history, toggle: false)
                 line(.skill, before == nil ? .add : .modify, id, at: at, by: by, base: before?.hash, hash: current.hash, name: current.name, enabled: current.enabled)
             }
@@ -259,8 +278,10 @@ final class KnowledgeSync {
             // An unreadable skills.json lists nothing: without a tombstone, an empty list is not taken as every skill deleted.
             guard !listed.isEmpty || tombstones.contains(where: { $0.id.uuidString == id }) else { state.skills[id] = before; continue }
             let deleted = history.last { entry in entry.items.contains { $0.after == nil && $0.before?.record.id.uuidString == id } }
-            let at = tombstones.last { $0.id.uuidString == id }?.deletedAt ?? deleted?.at ?? now
-            line(.skill, .delete, id, at: at, by: deleted?.by ?? .user, base: before.hash, hash: nil, name: before.name)
+            let tombstone = tombstones.last { $0.id.uuidString == id }
+            let at = tombstone?.deletedAt ?? deleted?.at ?? now
+            line(.skill, .delete, id, at: at, by: deleted?.by ?? .user, base: before.hash, hash: nil, name: before.name,
+                 lifecycleAt: tombstone?.changeAt ?? deleted?.changeAt ?? now)
             try? fm.removeItem(at: skillFolder(id))
         }
 
@@ -276,7 +297,13 @@ final class KnowledgeSync {
             for item in data.items {
                 let id = item.id.uuidString, hash = SkillDocument.hash(item.text)
                 state.memory[id] = hash
-                guard let before = was.memory[id] else {
+                let before = was.memory[id]
+                if let restored = item.restoredAt, before == nil || newRestore(.memory, id, restored) {
+                    line(.memory, .add, id, at: restored, by: item.meeting == nil ? .user : .meeting, base: nil, hash: hash, text: item.text,
+                         createdAt: item.createdAt, lifecycleAt: restored)
+                    continue
+                }
+                guard let before else {
                     line(.memory, .add, id, at: item.createdAt, by: item.meeting == nil ? .user : .meeting, base: nil, hash: hash, text: item.text)
                     continue
                 }
@@ -286,7 +313,8 @@ final class KnowledgeSync {
             }
             for (id, before) in was.memory.sorted(by: { $0.key < $1.key }) where state.memory[id] == nil {
                 let change = data.history.last { $0.old.id.uuidString == id && $0.new == nil }
-                line(.memory, .delete, id, at: change?.at ?? now, by: change?.meeting == nil ? .user : .meeting, base: before, hash: nil)
+                let at = change?.at ?? now
+                line(.memory, .delete, id, at: at, by: change?.meeting == nil ? .user : .meeting, base: before, hash: nil, lifecycleAt: at)
             }
         } else { state.memory = was.memory; state.profile = was.profile }
 
@@ -302,6 +330,16 @@ final class KnowledgeSync {
             guard let encoded = try? Self.encoder().encode(state), (try? encoded.write(to: stateFile, options: .atomic)) != nil else { return nil }
         }
         return incomplete ? nil : lines.count
+    }
+
+    static func skillRestores(_ history: [SkillHistoryEntry]) -> [String: Date] {
+        var result: [String: Date] = [:]
+        for entry in history where entry.action == .undo {
+            for item in entry.items where item.before == nil {
+                if let id = item.after?.record.id.uuidString { result[id] = entry.changeAt }
+            }
+        }
+        return result
     }
 
     // Who made the skill's text (or its on/off) as it is now: the latest history line that changed that, so an AI's

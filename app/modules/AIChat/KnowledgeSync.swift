@@ -179,14 +179,18 @@ final class KnowledgeSync {
 
     @discardableResult
     private func pass(_ target: Target, memory data: MemoryData?, remote: KnowledgeRemote, shared: [KnowledgeCandidate]?, now: Date = Date()) -> Int? {
-        guard isAllowed else { return nil }
+        // This Mac's own files not downloaded yet: writing now would start its history and state over (KnowledgeMerge.swift).
+        guard isAllowed, !remote.myPending else { return nil }
         let fm = FileManager.default
         let mine = myFolder(target.folder)
         do { try fm.createDirectory(at: mine.appendingPathComponent("skills"), withIntermediateDirectories: true) } catch { return nil }
-        if remote.takeOver { takeOver(target, now: now) } else if remote.host == nil { claimHost(target, now: now) }
-        // A takeover holds only once host.json says so: else the old review Mac, back, would hold reviews too.
-        let host = remote.takeOver ? (Self.host(target.folder)?.device == deviceID ? deviceID : nil) : remote.host ?? Self.host(target.folder)?.device
-        lock.lock(); hostCache = host; lock.unlock()
+        // A host file not downloaded yet: no claim, no takeover, and the review Mac stays as the last pass found it.
+        if remote.hostKnown {
+            if remote.takeOver { takeOver(target, now: now) } else if remote.host == nil { claimHost(target, now: now) }
+            // A takeover holds only once host.json says so: else the old review Mac, back, would hold reviews too.
+            let host = remote.takeOver ? (Self.host(target.folder)?.device == deviceID ? deviceID : nil) : remote.host ?? Self.host(target.folder)?.device
+            lock.lock(); hostCache = host; lock.unlock()
+        }
         heartbeat(mine, name: target.name, info: remote.myInfo, now: now)
         if let shared { share(shared, to: mine, was: remote.myCandidates) }
         let stateFile = mine.appendingPathComponent("state.json")
@@ -213,7 +217,7 @@ final class KnowledgeSync {
             let current = KnowledgeState.Skill(name: summary.name, hash: SkillDocument.hash(text), enabled: detail.record.enabled)
             let before = was.skills[id]
             let file = skillFolder(id).appendingPathComponent("SKILL.md")
-            if before?.hash != current.hash || !fm.fileExists(atPath: file.path) {
+            if before?.hash != current.hash || Self.presence(file) == .missing {
                 do {
                     try fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
                     try Data(text.utf8).write(to: file, options: .atomic)
@@ -294,7 +298,7 @@ final class KnowledgeSync {
     // The first Mac to turn this on holds the review meetings; a host.json already there stays as it is.
     private func claimHost(_ target: Target, now: Date) {
         let file = Self.hostFile(target.folder)
-        guard !FileManager.default.fileExists(atPath: file.path),
+        guard Self.presence(file) == .missing,
               let data = try? Self.encoder().encode(KnowledgeHost(device: deviceID, name: target.name, since: now)) else { return }
         try? data.write(to: file, options: .withoutOverwriting)
     }
@@ -322,7 +326,7 @@ final class KnowledgeSync {
     }
 
     static func host(_ sync: URL) -> KnowledgeHost? {
-        (try? Data(contentsOf: hostFile(sync))).flatMap { try? decoder().decode(KnowledgeHost.self, from: $0) }
+        fetch(hostFile(sync)).data.flatMap { try? decoder().decode(KnowledgeHost.self, from: $0) }
     }
 
     // A last line cut short by an earlier write is ended first, so the next line is not glued onto it.

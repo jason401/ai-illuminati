@@ -26,6 +26,9 @@ import AIProjects
 // the others, so the review's outcome reaches the Mac that proposed it.
 // The review Mac is host.json's (KnowledgeSync.claimHost); when it has not passed for 7 days (device.json's `at`), the
 // Mac that turned sync on first among those seen in that week takes over and rewrites host.json.
+// A file iCloud Drive has not brought down yet (a ".<name>.icloud" stand-in, or one not current) is never taken as no file:
+// KnowledgeSync.fetch asks for it and says "not known yet". That Mac's lines then wait with its cursor where it was, no
+// review Mac is claimed or taken over on it, and while this Mac's own files are not here it neither applies nor writes.
 
 // This Mac only: <support>/knowledge-sync.json.
 struct KnowledgeCursor: Codable, Equatable {
@@ -50,6 +53,7 @@ struct KnowledgeRemote {
         var skills: [String: String] = [:]     // SKILL.md of the skills its unread lines name
         var candidates: [KnowledgeCandidate] = []
         var info: KnowledgeDevice?
+        var pending = false                    // its changes.jsonl not downloaded yet: its lines are not known
     }
     var others: [Mac] = []
     var mine: [KnowledgeChange] = []
@@ -58,6 +62,13 @@ struct KnowledgeRemote {
     var myCandidates: Data?
     var host: String?          // the review Mac (nil: none yet, this pass claims it)
     var takeOver = false       // the review Mac went quiet and this Mac is next
+    var hostKnown = true       // false: a host file is not downloaded yet, so neither `host` nor "none yet" is known
+    var myPending = false      // one of this Mac's own files is not downloaded yet: nothing is applied or written
+}
+
+// A file in the sync folder as iCloud Drive has it on this Mac.
+enum KnowledgeFile: Equatable {
+    case here, missing, pending
 }
 
 extension KnowledgeSync {
@@ -80,64 +91,99 @@ extension KnowledgeSync {
 
     // MARK: Reading (io queue)
 
+    // Every file sync reads goes through here. Not downloaded yet (macOS 13 and earlier show a ".<name>.icloud" stand-in,
+    // later ones a dataless file; a copy older than iCloud's is not current either): iCloud is asked for it and the answer
+    // is "not known yet, next pass", never "no file".
+    static func presence(_ file: URL) -> KnowledgeFile {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: file.path) else {
+            let stub = file.deletingLastPathComponent().appendingPathComponent("." + file.lastPathComponent + ".icloud")
+            guard fm.fileExists(atPath: stub.path) else { return .missing }
+            DeviceSync.download(file)
+            return .pending
+        }
+        if let status = (try? file.resourceValues(forKeys: [.ubiquitousItemDownloadingStatusKey]))?.ubiquitousItemDownloadingStatus,
+           status != .current {
+            DeviceSync.download(file)
+            return .pending
+        }
+        return .here
+    }
+
+    // The file's data; nil with `.missing` or `.pending` (one that is there but cannot be read yet is pending too).
+    static func fetch(_ file: URL) -> (data: Data?, presence: KnowledgeFile) {
+        let presence = presence(file)
+        guard presence == .here else { return (nil, presence) }
+        guard let data = try? Data(contentsOf: file) else { return (nil, .pending) }
+        return (data, .here)
+    }
+
     func read(_ target: Target, now: Date) -> KnowledgeRemote {
         let fm = FileManager.default, root = Self.folder(target.folder)
         let cursor = loadCursor()
         var remote = KnowledgeRemote()
         let mine = myFolder(target.folder)
-        remote.mine = Self.lines(mine.appendingPathComponent("changes.jsonl")).compactMap { $0 }
-        remote.myState = (try? Data(contentsOf: mine.appendingPathComponent("state.json"))).flatMap { try? Self.decoder().decode(KnowledgeState.self, from: $0) }
-        remote.myInfo = Self.info(mine)
-        remote.myCandidates = try? Data(contentsOf: mine.appendingPathComponent("candidates.jsonl"))
+        let own = ["changes.jsonl", "state.json", "device.json", "candidates.jsonl"].map { Self.fetch(mine.appendingPathComponent($0)) }
+        remote.myPending = own.contains { $0.presence == .pending }
+        remote.mine = Self.lines(own[0].data).compactMap { $0 }
+        remote.myState = own[1].data.flatMap { try? Self.decoder().decode(KnowledgeState.self, from: $0) }
+        remote.myInfo = own[2].data.flatMap(Self.device)
+        remote.myCandidates = own[3].data
         let entries = (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey])) ?? []
-        var hosts: [KnowledgeHost] = []
+        var hosts: [KnowledgeHost] = [], unsure: Set<String> = []
         for entry in entries {
-            let name = entry.lastPathComponent
+            var name = entry.lastPathComponent
+            let stub = name.hasPrefix("."), placeholder = stub && name.hasSuffix(".icloud")
+            if placeholder { name = String(name.dropFirst().dropLast(".icloud".count)) }
             if name.hasPrefix("host"), name.hasSuffix(".json") {   // host.json, and copies iCloud made of two Macs' writes
-                DeviceSync.download(entry)
-                if let host = (try? Data(contentsOf: entry)).flatMap({ try? Self.decoder().decode(KnowledgeHost.self, from: $0) }) { hosts.append(host) }
+                let file = Self.fetch(root.appendingPathComponent(name))
+                if file.presence == .pending { remote.hostKnown = false }
+                if let host = file.data.flatMap({ try? Self.decoder().decode(KnowledgeHost.self, from: $0) }) { hosts.append(host) }
                 continue
             }
-            guard name != deviceID, !name.hasPrefix("."), (try? entry.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true else { continue }
-            let changes = entry.appendingPathComponent("changes.jsonl"), shared = entry.appendingPathComponent("candidates.jsonl")
-            let infoFile = entry.appendingPathComponent("device.json")
-            [changes, shared, infoFile].forEach(DeviceSync.download)
-            let info = Self.info(entry)
-            var mac = KnowledgeRemote.Mac(id: name, name: info?.name ?? name, lines: Self.lines(changes), info: info)
+            guard name != deviceID, !stub, (try? entry.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true else { continue }
+            let changes = Self.fetch(entry.appendingPathComponent("changes.jsonl"))
+            let infoFile = Self.fetch(entry.appendingPathComponent("device.json"))
+            let shared = Self.fetch(entry.appendingPathComponent("candidates.jsonl"))
+            if infoFile.presence == .pending { unsure.insert(name) }
+            let info = infoFile.data.flatMap(Self.device)
+            var mac = KnowledgeRemote.Mac(id: name, name: info?.name ?? name, lines: Self.lines(changes.data), info: info)
+            mac.pending = changes.presence == .pending
             for line in mac.lines.dropFirst(min(cursor.read[name] ?? 0, mac.lines.count)).compactMap({ $0 })
             where line.kind == .skill && line.hash != nil && mac.skills[line.id] == nil {
                 let file = entry.appendingPathComponent("skills").appendingPathComponent(line.id).appendingPathComponent("SKILL.md")
-                DeviceSync.download(file)
-                mac.skills[line.id] = try? String(contentsOf: file, encoding: .utf8)
+                mac.skills[line.id] = Self.fetch(file).data.flatMap { String(data: $0, encoding: .utf8) }
             }
-            mac.candidates = ((try? Data(contentsOf: shared)) ?? Data()).split(separator: 10)
+            mac.candidates = (shared.data ?? Data()).split(separator: 10)
                 .compactMap { try? Self.decoder().decode(KnowledgeCandidate.self, from: Data($0)) }
             remote.others.append(mac)
         }
         var devices = Dictionary(remote.others.compactMap { mac in mac.info.map { (mac.id, $0) } }, uniquingKeysWith: { a, _ in a })
         devices[deviceID] = KnowledgeDevice(name: target.name, since: remote.myInfo?.since ?? now, at: now)
-        (remote.host, remote.takeOver) = Self.reviewHost(hosts, devices: devices, me: deviceID, now: now)
+        if remote.hostKnown { (remote.host, remote.takeOver) = Self.reviewHost(hosts, devices: devices, me: deviceID, now: now, unsure: unsure) }
         return remote
     }
 
     // Complete lines only: a last line still being written is read next time.
-    static func lines(_ file: URL) -> [KnowledgeChange?] {
-        guard let data = try? Data(contentsOf: file), !data.isEmpty else { return [] }
+    static func lines(_ file: URL) -> [KnowledgeChange?] { lines(try? Data(contentsOf: file)) }
+
+    static func lines(_ data: Data?) -> [KnowledgeChange?] {
+        guard let data, !data.isEmpty else { return [] }
         var rows = data.split(separator: 10, omittingEmptySubsequences: false)
         rows.removeLast()   // after the last newline: empty, or a line not ended yet
         return rows.map { $0.isEmpty ? nil : try? decoder().decode(KnowledgeChange.self, from: Data($0)) }
     }
 
-    static func info(_ folder: URL) -> KnowledgeDevice? {
-        (try? Data(contentsOf: folder.appendingPathComponent("device.json"))).flatMap { try? decoder().decode(KnowledgeDevice.self, from: $0) }
-    }
+    static func device(_ data: Data) -> KnowledgeDevice? { try? decoder().decode(KnowledgeDevice.self, from: data) }
 
     // host.json's Mac while it passed in the last week; else the Mac seen in that week that turned sync on first (ties: the
     // smaller id), which takes over. Two Macs that claimed at once (iCloud keeps both files): the earlier claim.
-    static func reviewHost(_ hosts: [KnowledgeHost], devices: [String: KnowledgeDevice], me: String, now: Date) -> (String?, Bool) {
+    // `unsure`: Macs whose device.json is not downloaded yet; one of them may be the review Mac still passing, or next in line.
+    static func reviewHost(_ hosts: [KnowledgeHost], devices: [String: KnowledgeDevice], me: String, now: Date,
+                           unsure: Set<String> = []) -> (String?, Bool) {
         guard let claimed = hosts.min(by: { ($0.since, $0.device) < ($1.since, $1.device) }) else { return (nil, false) }
         let seen = max(devices[claimed.device]?.at ?? claimed.since, claimed.since)
-        if claimed.device == me || now.timeIntervalSince(seen) <= quiet { return (claimed.device, false) }
+        if claimed.device == me || now.timeIntervalSince(seen) <= quiet || !unsure.isEmpty { return (claimed.device, false) }
         let next = devices.filter { $0.key == me || now.timeIntervalSince($0.value.at) <= quiet }
             .min { ($0.value.since, $0.key) < ($1.value.since, $1.key) }?.key ?? me
         return (next, next == me)
@@ -147,9 +193,11 @@ extension KnowledgeSync {
 
     // Applies the other Macs' unread lines and their candidate rows; returns this Mac's inbox rows to share (nil: unreadable).
     func merge(_ remote: KnowledgeRemote, now: Date) -> [KnowledgeCandidate]? {
+        guard !remote.myPending else { return nil }   // this Mac's own lines and state are what every decision weighs against
         let cursor = loadCursor()
         var merger = Merger(sync: self, remote: remote, cursor: cursor, now: now)
-        for mac in remote.others.sorted(by: { $0.id < $1.id }) {
+        // A Mac whose changes.jsonl is not here yet: its lines wait and its cursor stays (an empty file would reset it).
+        for mac in remote.others.sorted(by: { $0.id < $1.id }) where !mac.pending {
             let start = min(cursor.read[mac.id] ?? 0, mac.lines.count)
             // Per item, its unread lines: the last change of its text and the last switch decide.
             var order: [String] = [], first: [String: Int] = [:]
@@ -176,7 +224,7 @@ extension KnowledgeSync {
         if merger.cursor != cursor { saveCursor(merger.cursor) }
         if !pending.isEmpty, candidates.merge(pending, adding: true) { merger.cursor.conflicts = nil; saveCursor(merger.cursor) }
         // Other Macs' rows: their state everywhere; their pending ones into the review Mac's inbox.
-        let host = remote.host == nil || remote.host == deviceID
+        let host = remote.hostKnown && (remote.host == nil || remote.host == deviceID)
         let rows = remote.others.flatMap { mac in mac.candidates.map { row -> KnowledgeCandidate in
             var row = row; row.origin = row.origin ?? mac.id; return row
         } }

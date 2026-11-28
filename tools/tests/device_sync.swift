@@ -625,3 +625,80 @@ func testKnowledgeSyncMerge() {
     expect(eligible.contains(remoteRow.id) && !eligible.contains(orphan.id), "another Mac's candidate is reviewed here; one whose chat is gone is not")
     print("PASS: knowledge sync 2/3: other Macs' changes applied once, waits for SKILL.md, tombstones, user first (also over an AI delete), undone edits, held conflicts, profile clears, conflict-merge candidates, review Mac and takeover")
 }
+
+/// Sync files iCloud Drive has not brought down yet (".<name>.icloud" stand-ins) are "not known yet", never "no file".
+func testKnowledgeSyncPlaceholders() {
+    let fm = FileManager.default
+    let root = URL(fileURLWithPath: AccountStore.home).appendingPathComponent("knowledge-icloud-" + UUID().uuidString)
+    defer { try? fm.removeItem(at: root) }
+    let folder = root.appendingPathComponent("sync")
+    try? fm.createDirectory(at: folder, withIntermediateDirectories: true)
+    final class Mac {
+        let sync: KnowledgeSync
+        var memory = MemoryData()
+        init(_ id: String, _ name: String, root: URL, folder: URL) {
+            var on = DeviceSyncSettings(); on.folder = folder.path; on.deviceName = name; on.syncsKnowledge = true
+            let support = root.appendingPathComponent(id)
+            var box: Mac?
+            sync = KnowledgeSync(sync: DeviceSync(deviceID: id, persist: false, settings: on),
+                                 skills: SkillStore(folder: { support.appendingPathComponent("skills") }),
+                                 memory: { box?.memory }, updateMemory: { edit in guard let mac = box else { return false }; edit(&mac.memory); return true },
+                                 candidates: KnowledgeCandidates(root: support), local: support)
+            box = self
+        }
+        func has(_ text: String) -> Bool { memory.items.contains { $0.text == text } }
+    }
+    let mini = Mac("mac-a", "Mac mini", root: root, folder: folder), book = Mac("mac-b", "MacBook", root: root, folder: folder)
+    let t0 = Date(timeIntervalSince1970: 1_800_000_000), week = KnowledgeSync.quiet
+    func at(_ s: TimeInterval) -> Date { t0.addingTimeInterval(s) }
+    // What iCloud shows before a file is downloaded: only ".<name>.icloud" beside where it goes.
+    func stub(_ file: URL) -> URL { file.deletingLastPathComponent().appendingPathComponent("." + file.lastPathComponent + ".icloud") }
+    func hide(_ files: [URL]) { for file in files { try! fm.moveItem(at: file, to: stub(file)) } }
+    func bring(_ files: [URL]) { for file in files { try! fm.moveItem(at: stub(file), to: file) } }
+
+    mini.memory.items = [MemoryItem(text: "Uses Caltrain", createdAt: at(1))]
+    _ = mini.sync.syncNow(now: at(10)); _ = book.sync.syncNow(now: at(11)); _ = mini.sync.syncNow(now: at(12))
+    let read = book.sync.loadCursor().read["mac-a"] ?? 0
+    expect(book.has("Uses Caltrain") && read > 0 && KnowledgeSync.host(folder)?.device == "mac-a", "both Macs synced once, the Mac mini holds the reviews")
+
+    // A week later the Mac mini passes again, but only stand-ins of its device.json and changes.jsonl reached the MacBook.
+    mini.memory.items.append(MemoryItem(text: "Takes the 22 bus", createdAt: at(week)))
+    expect(mini.sync.syncNow(now: at(week + 100)) == 1, "the Mac mini writes its new fact and passes")
+    let miniFolder = mini.sync.myFolder(folder), miniChanges = miniFolder.appendingPathComponent("changes.jsonl")
+    let miniFiles = [miniFolder.appendingPathComponent("device.json"), miniChanges]
+    hide(miniFiles)
+    expect(KnowledgeSync.presence(miniChanges) == .pending && KnowledgeSync.fetch(miniChanges).data == nil
+           && KnowledgeSync.presence(miniFolder.appendingPathComponent("state.json")) == .here
+           && KnowledgeSync.presence(miniFolder.appendingPathComponent("nothing.json")) == .missing, "a stand-in is pending, not missing")
+    expect(book.sync.syncNow(now: at(week + 200)) != nil, "the MacBook still passes")
+    expect(KnowledgeSync.host(folder)?.device == "mac-a" && !book.sync.isReviewHost,
+           "a device.json not downloaded is not a review Mac gone quiet: no takeover")
+    expect(book.sync.loadCursor().read["mac-a"] == read && !book.has("Takes the 22 bus"), "its lines wait and the cursor stays where it was")
+
+    // host.json not downloaded either: nobody claims the reviews over it.
+    let hostFile = KnowledgeSync.hostFile(folder)
+    hide([hostFile])
+    expect(book.sync.syncNow(now: at(week + 300)) != nil && !fm.fileExists(atPath: hostFile.path) && !book.sync.isReviewHost,
+           "a host.json stand-in is not \"no review Mac yet\"")
+
+    // This Mac's own changes.jsonl evicted: nothing is applied or written over it until it is back.
+    let bookChanges = book.sync.myFolder(folder).appendingPathComponent("changes.jsonl")
+    let bookLines = KnowledgeSync.lines(bookChanges).count
+    hide([bookChanges])
+    book.memory.items.append(MemoryItem(text: "Prefers drip coffee", createdAt: at(week + 350)))
+    expect(book.sync.syncNow(now: at(week + 400)) == nil && !fm.fileExists(atPath: bookChanges.path), "no pass over its own stand-in")
+    bring([bookChanges])
+
+    // The real files arrive: everything goes on as usual.
+    bring(miniFiles + [hostFile])
+    // Two lines: its own new fact, and the Mac mini's one it just applied (each Mac writes what it has).
+    expect(book.sync.syncNow(now: at(week + 500)) == 2 && KnowledgeSync.lines(bookChanges).count == bookLines + 2
+           && KnowledgeSync.lines(bookChanges).compactMap { $0 }.contains { $0.text == "Prefers drip coffee" && $0.initial == nil },
+           "the MacBook's own fact goes out on its kept history")
+    expect(book.has("Takes the 22 bus") && book.sync.loadCursor().read["mac-a"] == KnowledgeSync.lines(miniChanges).count,
+           "the Mac mini's line is applied and the cursor moves on")
+    _ = mini.sync.syncNow(now: at(week + 600))
+    expect(mini.has("Prefers drip coffee") && mini.sync.isReviewHost && !book.sync.isReviewHost
+           && KnowledgeSync.host(folder)?.device == "mac-a", "the review Mac stays the Mac mini")
+    print("PASS: knowledge sync: .icloud stand-ins wait (no takeover, no claim, cursor kept, own files not overwritten), then apply")
+}

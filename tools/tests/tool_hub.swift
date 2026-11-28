@@ -5,6 +5,16 @@ import AIProjects
 import AIChat
 @testable import AIIntegrations
 
+private final class HubFace: FacePipe {
+    var isRunning = true
+    func send(_ message: [String: Any]) {}
+    func request(_ method: String, _ params: [String: Any], timeout: TimeInterval) -> [String: Any]? {
+        guard method == "tools/list" else { return ["result": [:] as [String: Any]] }
+        return ["result": ["tools": ["set_expression", "mail_messages", "calendar_events", "show_photo"].map { ["name": $0] }]]
+    }
+    func close() { isRunning = false }
+}
+
 private final class HubFixture: ToolProvider {
     let label: String
     var active = true
@@ -83,4 +93,24 @@ func testToolHub() {
     expect(!error(reply("tools", key: consulted)), "revocation preserves sessions of other runs")
     instant = instant.addingTimeInterval(7201)
     expect(error(reply("tools", key: consulted)) && error(reply("call", key: consulted)), "expired sessions cannot list or call")
+
+    // AI Face's mail and calendar tools read Mail (about 17 s): the bridge's slow list has them, never the face or the display.
+    let file = FaceLink.file, folder = FaceLink.faceFolder
+    defer { FaceLink.file = file; FaceLink.faceFolder = folder }
+    FaceLink.faceFolder = AccountStore.home + "/AI Face hub"
+    FaceLink.file = URL(fileURLWithPath: AccountStore.home + "/hub-mcp.json")
+    let script = FaceLink.faceFolder + "/ai_face_mcp.py"
+    try! FileManager.default.createDirectory(atPath: FaceLink.faceFolder, withIntermediateDirectories: true)
+    try! Data("# never started".utf8).write(to: URL(fileURLWithPath: script))
+    let entry: [String: Any] = ["mcpServers": ["ai-face": ["command": "/bin/sh", "args": [script]]]]
+    try! JSONSerialization.data(withJSONObject: entry).write(to: FaceLink.file)
+    let face = FaceLink(open: { _ in HubFace() })
+    face.refresh(); _ = face.call("no_such_tool", [:])   // connected (a call waits for the link's queue)
+    let faceHub = ToolHub(providers: { [face] }, listenOnRegister: false)
+    let listed = faceHub.handle(["op": "tools", "session": faceHub.register(room: UUID(), roots: [])])
+    let slow = listed["slow"] as? [String] ?? []
+    expect(names(listed).count == 4 && Set(slow) == ["mail_messages", "calendar_events"],
+           "AI Face's slow tools are marked slow for the bridge, set_expression and show_* are not")
+    try! FileManager.default.removeItem(at: FaceLink.file)
+    face.refresh(); _ = face.call("no_such_tool", [:])
 }

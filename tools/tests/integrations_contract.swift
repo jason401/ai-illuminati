@@ -71,7 +71,7 @@ final class FakeFace: FacePipe {
     var calls: [[String: Any]] = []
     var notes: [String] = []
     func send(_ message: [String: Any]) { notes.append(message["method"] as? String ?? "") }
-    func request(_ method: String, _ params: [String: Any]) -> [String: Any]? {
+    func request(_ method: String, _ params: [String: Any], timeout: TimeInterval) -> [String: Any]? {
         guard isRunning else { return nil }
         switch method {
         case "initialize": return ["result": ["protocolVersion": "2025-06-18"]]
@@ -96,6 +96,9 @@ func connectFace() {
     let entry: [String: Any] = ["mcpServers": ["ai-face": ["command": "/bin/sh", "args": [script.path]]]]
     try! JSONSerialization.data(withJSONObject: entry).write(to: FaceLink.file)
 }
+// tools() never waits: it starts a missing connection in the background. A call waits for everything before it on the
+// link's queue and connects first, so a refused name is the test's way to let the link settle.
+func settle(_ face: FaceLink) { face.refresh(); _ = face.call("no_such_tool", [:]) }
 do {
     var opened: [FaceLink.Server] = []
     var pipes: [FakeFace] = []
@@ -112,12 +115,13 @@ do {
     expect(FaceLink.extract("Done.\n<face>happy</face>") == ("Done.", "happy"), "the tag is read without AI Face")
     connectFace()
     expect(FaceLink.active()?.command == "/bin/sh" && FaceLink.active()?.args == [script.path], "AI Face's own server is found")
+    settle(face)
     expect(face.tools().compactMap { $0["name"] as? String } == ["set_expression", "calendar_events"] && opened.count == 1,
            "AI Face's tools come through one connection")
     expect(pipes[0].notes == ["notifications/initialized"], "the connection is initialized the MCP way")
     expect(face.moods() == ["happy", "sad"], "the moods come from set_expression")
     face.show("sad"); face.show("furious")
-    _ = face.tools()   // same queue: the calls above are done
+    settle(face)   // same queue: the calls above are done
     expect(pipes[0].calls.count == 1 && (pipes[0].calls[0]["arguments"] as? [String: String]) == ["emotion": "sad"], "a mood AI Face does not offer is dropped")
     expect(face.call("no_such_tool", [:])["isError"] as? Bool == true && pipes[0].calls.count == 1, "a tool AI Face does not list is refused")
     // AI Face quits in the middle of a call: an error reply, the link drops, and the next use connects again.
@@ -125,6 +129,7 @@ do {
     let dropped = face.call("calendar_events", [:])
     expect(dropped["isError"] as? Bool == true && ((dropped["content"] as? [[String: Any]])?.first?["text"] as? String) == "AI Face did not answer",
            "a call to a dying AI Face ends with an error reply")
+    settle(face)
     expect(face.tools().count == 2 && opened.count == 2 && pipes.count == 2, "the next use connects again")
     // AI Face gone for good (the server cannot start): every use returns at once and nothing is shown.
     pipes[1].isRunning = false
@@ -135,14 +140,82 @@ do {
            "with AI Face gone the link offers nothing and refuses calls")
     expect(Date().timeIntervalSince(started) < 5, "and nothing waits on it")
     // Switched off in Settings: not even tried.
+    settle(face)   // the background tries started above end before counting
     reachable = true
     let tries = opened.count
     UserDefaults.app.set(["ai-face"], forKey: "mcpOff")
     expect(FaceLink.active() == nil && face.tools().isEmpty && opened.count == tries, "switched off: no connection is tried")
     UserDefaults.app.removeObject(forKey: "mcpOff")
+    settle(face)
     expect(FaceLink.active() != nil && face.tools().count == 2, "switched on again")
     try! fm.removeItem(at: FaceLink.file)
-    expect(face.tools().isEmpty && pipes.last?.isRunning == false, "Disconnect in AI Face ends the connection")
+    expect(face.tools().isEmpty, "Disconnect in AI Face: no tools at once")
+    settle(face)
+    expect(pipes.last?.isRunning == false, "Disconnect in AI Face ends the connection")
+}
+
+// MARK: Slow AI Face tools (mail_messages takes about 17 s) get the long wait; setup and the face keep the short one
+
+final class SlowFace: FacePipe {
+    let lock = NSLock()
+    var isRunning = true
+    var delay: TimeInterval = 0
+    var waits: [String: TimeInterval] = [:]   // method or tool name → the timeout it was given
+    let started = DispatchSemaphore(value: 0)
+    func send(_ message: [String: Any]) {}
+    func request(_ method: String, _ params: [String: Any], timeout: TimeInterval) -> [String: Any]? {
+        guard isRunning else { return nil }
+        let name = params["name"] as? String ?? method
+        lock.withLock { waits[name] = timeout }
+        switch method {
+        case "initialize": return ["result": [:] as [String: Any]]
+        case "tools/list":
+            let schema: [String: Any] = ["type": "object", "properties": ["emotion": ["type": "string", "enum": ["happy", "sad"]]]]
+            return ["result": ["tools": [["name": "set_expression", "inputSchema": schema], ["name": "mail_messages"], ["name": "show_clock"]]]]
+        default:
+            started.signal()
+            // Like FaceProcess: past its timeout the request gives up (nil); a slower answer is never seen.
+            Thread.sleep(forTimeInterval: min(delay, timeout))
+            return delay > timeout ? nil : ["result": ["content": [["type": "text", "text": "mail of \(name)"]], "isError": false]]
+        }
+    }
+    func wait(_ name: String) -> TimeInterval? { lock.withLock { waits[name] } }
+    func close() { isRunning = false }
+}
+do {
+    connectFace()
+    var pipes: [SlowFace] = []
+    // Scaled down 50 times so nothing waits long: quick 0.2 s stands for 10 s, slow 2 s for 100 s.
+    let face = FaceLink(open: { _ in let pipe = SlowFace(); pipes.append(pipe); return pipe }, quick: 0.2, slow: 2)
+    settle(face)
+    expect(pipes.count == 1 && pipes[0].wait("initialize") == 0.2 && pipes[0].wait("tools/list") == 0.2, "setup keeps the short wait")
+    expect(face.slowTools == ["mail_messages"], "every AI Face tool but the face and the display is slow")
+    // (a) An answer later than the short wait still arrives.
+    pipes[0].delay = 0.5
+    let mail = face.call("mail_messages", ["days": 1])
+    expect(mail["isError"] as? Bool == false && pipes[0].wait("mail_messages") == 2 && pipes.count == 1,
+           "a mail call slower than the short wait gets its answer and keeps the connection")
+    // (b) The face keeps the short wait, also as a tool call; a face that is too slow drops the link as before.
+    let expression = face.call("set_expression", ["emotion": "happy"])
+    expect(expression["isError"] as? Bool == true && pipes[0].wait("set_expression") == 0.2, "set_expression keeps the short wait")
+    settle(face)
+    expect(pipes.count == 2 && pipes[1].isRunning, "the link connects again after a face that did not answer")
+    pipes[1].delay = 0.1
+    face.show("sad"); settle(face)
+    expect(pipes[1].wait("set_expression") == 0.2, "the face after a reply keeps the short wait")
+    // (c) While a slow call runs, the tool list, the moods and the slow names come at once.
+    pipes[1].delay = 1.5
+    let done = DispatchSemaphore(value: 0)
+    var slowReply: [String: Any] = [:]
+    DispatchQueue.global().async { slowReply = face.call("mail_messages", [:]); done.signal() }
+    expect(pipes[1].started.wait(timeout: .now() + 2) == .success, "the slow call started")
+    let asked = Date()
+    let listed = face.tools().count, moods = face.moods(), slow = face.slowTools
+    expect(Date().timeIntervalSince(asked) < 0.3 && listed == 3 && moods == ["happy", "sad"] && slow == ["mail_messages"],
+           "the tool list does not wait behind a slow call")
+    expect(done.wait(timeout: .now() + 5) == .success && slowReply["isError"] as? Bool == false, "and the slow call still ends with its answer")
+    try! fm.removeItem(at: FaceLink.file)
+    settle(face)
 }
 
 print("PASS: integrations contract")

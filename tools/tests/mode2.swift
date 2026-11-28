@@ -1925,8 +1925,9 @@ do {
            "models are not given AI Face directly")
     ToolHub.shared.startLegacyFaceSocket(at: FaceLink.socketPath)   // main.swift opens it before the link starts
     FaceLink.shared.start()
-    expect(FaceLink.shared.tools().map { $0["name"] as? String } == ["set_expression", "calendar_events"], "every AI Face tool is offered (AI Face decides)")
+    // tools() never waits for the link; a call does (and connects first), so the refused call comes first here.
     expect(FaceLink.shared.call("no_such_tool", [:])["isError"] as? Bool == true, "a tool AI Face does not list is refused")
+    expect(FaceLink.shared.tools().map { $0["name"] as? String } == ["set_expression", "calendar_events"], "every AI Face tool is offered (AI Face decides)")
     // A model's call: bridge → app socket → the app's AI Face connection.
     let bridge = Process(), toBridge = Pipe(), fromBridge = Pipe()
     bridge.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
@@ -1948,6 +1949,7 @@ do {
     FaceLink.shared.on = false
     expect(FaceLink.active() == nil && FaceLink.shared.tools().isEmpty && manifest(plain)["face"] == nil, "the switch in Settings turns AI Face off")
     FaceLink.shared.on = true
+    _ = FaceLink.shared.call("no_such_tool", [:])
     expect(FaceLink.shared.tools().count == 2, "and on again")
     // AI Face's server quits (AI Face restarted) with the same setup: the next use starts it again (I). Only this test's server
     // matches: its path is inside the test home.
@@ -1956,6 +1958,7 @@ do {
     killer.arguments = ["-f", face.path + "/../AI Face/ai_face_mcp.py"]
     try! killer.run(); killer.waitUntilExit()
     usleep(300_000)
+    _ = FaceLink.shared.call("no_such_tool", [:])
     expect(killer.terminationStatus == 0 && FaceLink.shared.tools().count == 2, "a restarted AI Face is connected again on the next use")
     // Codex's own AI Face server (added as "gpt") is switched off in every Codex run.
     let codexHome = FileManager.default.temporaryDirectory.appendingPathComponent("mode2-codex-" + UUID().uuidString)
@@ -1999,7 +2002,7 @@ do {
     expect(FaceLink.extract("Done.\n<face>happy</fa").text == "Done." && Discussion.extractState(FaceLink.extract("Done.\n<face>happy</face>\n<chat-st").text).reply == "Done.", "a tag still arriving before the chat state is not shown")
     expect(FaceLink.shared.moods() == ["happy", "sad"] && FaceLink.rule(FaceLink.shared.moods()).contains("one of: happy, sad"), "the rule lists AI Face's moods")
     FaceLink.shared.show("sad"); FaceLink.shared.show("furious")
-    _ = FaceLink.shared.tools()   // same queue: the calls above are done
+    _ = FaceLink.shared.call("no_such_tool", [:])   // same queue: the calls above are done
     let shown = ((try? String(contentsOf: calls, encoding: .utf8)) ?? "").components(separatedBy: "\n").filter { $0.contains("\"sad\"") || $0.contains("furious") }
     expect(shown.count == 1 && shown[0].contains("\"sad\"") && shown[0].contains("\"agent\": \"illuminati\""), "the app sets the tagged mood; one AI Face does not offer is dropped")
     // AI Face set up but its server quits at once (broken or gone): the chat goes on as before, tag removed, no wait (I).

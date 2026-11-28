@@ -852,8 +852,14 @@ Injected so tests need no real Keychain, network or socket (the defaults do what
 - Sockets: `OAuthLoopback.make(port, label)` (internal) returns an `OAuthCallback` (MCP's sign-in, including the registered port
   reuse); the tool socket and AI Face's older socket stay ToolHub's (main.swift opens them right before
   `FaceLink.shared.start()`, which no longer does; stage 1 checks the order).
-- AI Face: `FaceLink(open:)` takes the connection (`FacePipe`); the default `FaceProcess` is the old process code moved as it was
-  (AIFACE_AGENT=illuminati, 10 s per reply).
+- AI Face: `FaceLink(open:quick:slow:)` takes the connection (`FacePipe`) and the two waits; the default `FaceProcess` is the old
+  process code moved as it was (AIFACE_AGENT=illuminati). `FacePipe.request(_:_:timeout:)` gets the wait per request: 10 s
+  (`quick`) for initialize, tools/list and set_expression, 100 s (`slow`) for the other AI Face tools, which read Mail and
+  Calendar (mail_messages about 17 s; AI Face stops at 90 s, the bridge waits 125 s for slow tools); a timed-out request sends
+  `notifications/cancelled` and the call drops the link as before. Tests pass short waits (2026-11-28).
+- AI Face's tool list: `tools()` and `moods()` read a lock-held copy and return at once (without a connection they start one in
+  the background), so a mail call holding the link's queue does not hold the bridge's tool list. `slowTools` (public, like
+  `ExternalMCP.slowTools`): the listed tools but set_expression and show_*, which ToolHub marks slow for the bridge.
 
 Storage unchanged: MCP secrets "AI Illuminati MCP" in numbered chunks; `mcp.json`, `mcp-servers.json`, `mcpOff` the same keys and
 files. The removed Drive left its keys (`driveFolders`, `pausedDriveFolders`, `driveWriteRules`, `driveWorkspaceMCP`, …), `drive.log`

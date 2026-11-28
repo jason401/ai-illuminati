@@ -57,7 +57,7 @@ FaceLink.connected | @Published var connected: Bool { get set }
 FaceLink.extract(_:) | static func extract(_ text: String) -> (text: String, mood: String?)
 FaceLink.faceFolder | static var faceFolder: String
 FaceLink.file | static var file: URL
-FaceLink.init(open:) | init(open: ((FaceLink.Server) -> (any FacePipe)?)? = nil)
+FaceLink.init(open:quick:slow:) | init(open: ((FaceLink.Server) -> (any FacePipe)?)? = nil, quick: TimeInterval = 10, slow: TimeInterval = 100)
 FaceLink.isOn | static var isOn: Bool { get }
 FaceLink.moods() | func moods() -> [String]
 FaceLink.on | @Published var on: Bool { get set }
@@ -65,13 +65,14 @@ FaceLink.refresh() | func refresh()
 FaceLink.rule(_:) | static func rule(_ moods: [String]) -> String
 FaceLink.shared | static let shared: FaceLink
 FaceLink.show(_:) | func show(_ mood: String)
+FaceLink.slowTools | var slowTools: [String] { get }
 FaceLink.socketPath | static var socketPath: String
 FaceLink.start() | func start()
 FaceLink.tools() | func tools() -> [[String : Any]]
 FacePipe | protocol FacePipe : AnyObject
 FacePipe.close() | func close()
 FacePipe.isRunning | var isRunning: Bool { get }
-FacePipe.request(_:_:) | func request(_ method: String, _ params: [String : Any]) -> [String : Any]?
+FacePipe.request(_:_:timeout:) | func request(_ method: String, _ params: [String : Any], timeout: TimeInterval) -> [String : Any]?
 FacePipe.send(_:) | func send(_ message: [String : Any])
 GoogleDrive | final class GoogleDrive
 GoogleDrive.account | var account: String? { get }

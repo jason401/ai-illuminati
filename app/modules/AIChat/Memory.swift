@@ -153,10 +153,12 @@ public final class MemoryStore: ObservableObject {
     // proposals still stop for any "기억하지 마" in the message (asksNotToSave).
     static func asksToRemember(_ text: String) -> Bool {
         var asked = false
-        for parts in RequestParts.sentences(text.lowercased()) {
-            let negated = RequestParts.negations(parts, parts.map { asksNotToSave($0.text) })
-            if zip(parts, negated).contains(where: { RequestParts.takesBack($0.0.text, negated: $0.1) }) { asked = false; continue }
-            asked = asked || zip(parts, negated).contains { part, negated in
+        for sentence in RequestParts.sentences(text.lowercased()) {
+            let negated = RequestParts.negations(sentence, sentence.map { asksNotToSave($0.text) })
+            guard let kept = RequestParts.standing(sentence, negated) else { asked = false; continue }
+            let (parts, live) = kept
+            if parts.count < sentence.count { asked = false }
+            asked = asked || zip(parts, live).contains { part, negated in
                 !negated && part.text.range(of: "기억\\s*해|기억해\\s*(줘|둬|놔)|기억\\s*해\\s*(줘|둬|놔)|기억해\\s*줄래|remember|" + keep, options: .regularExpression) != nil
             }
         }

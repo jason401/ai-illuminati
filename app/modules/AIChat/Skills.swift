@@ -66,11 +66,11 @@ public final class SkillStore: ObservableObject {
     }
 }
 
-// A message's sentences, each cut into the parts a comma, "근데/but" or a finished "…해 줘" joins, so a "~지 마" stops
-// only its own part: "스킬로 만들어, 근데 파일은 건드리지 마" still asks for the skill.
+// A message's sentences, each cut into the parts a comma, "근데/but", a finished "…해 줘" or a "~지 말고" joins, so a
+// "~지 마" stops only its own part: "스킬로 만들어, 근데 파일은 건드리지 마", "파일은 건드리지 말고 스킬로 만들어 줘".
 enum RequestParts {
     struct Part { var text: String; var contrast = false }
-    private static let joint = try! NSRegularExpression(pattern: #"[,，、]|(?<=줘|주세요|줘요)\s+|(?<!\w)(?:근데|그런데|하지만|그렇지만|그러나|다만|but|though|although|however)(?!\w)"#
+    private static let joint = try! NSRegularExpression(pattern: #"[,，、]|(?<=줘|주세요|줘요|지\s?말고)\s+|(?<!\w)(?:근데|그런데|하지만|그렇지만|그러나|다만|but|though|although|however)(?!\w)"#
         + #"|(?<!\w)단(?=\s*[,，:]|\s+[가-힣]+(?:은|는|이|가)(?!\w))|(?<=[어아해요라줘]\s)단(?=\s)|\band\s+(?=(?:please\s+)?(?:don['’]?t|do\s+not|never)\b)"#)
     private static let alone = #"^\s*(?:아니\S*|아냐|아뇨|no|nope|wait|actually)\s*$"#
     private static let retraction = #"^\s*(?:아니|아냐|아뇨|no\b|nope\b|wait\b|actually\b|scratch that\b)|^\s*(?:그냥\s*)?(?:하지|그러지)\s*(?:마|말)"#
@@ -124,6 +124,13 @@ enum RequestParts {
         guard negated, part.range(of: retraction, options: .regularExpression) != nil else { return false }
         guard let target, part.range(of: target, options: .regularExpression) == nil else { return true }
         return !namesObject(part)
+    }
+
+    // "아니, 그러지 말고 스킬로 만들어 줘": a take-back ending in "말고" drops what came before but asks for what follows.
+    static func standing(_ parts: [Part], _ negated: [Bool], target: String? = nil) -> (parts: [Part], negated: [Bool])? {
+        guard let back = parts.indices.last(where: { takesBack(parts[$0].text, negated: negated[$0], target: target) }) else { return (parts, negated) }
+        guard parts[back].text.range(of: #"말고\s*$"#, options: .regularExpression) != nil else { return nil }
+        return (Array(parts[(back + 1)...]), Array(negated[(back + 1)...]))
     }
 
     private static let korean = try! NSRegularExpression(pattern: #"([가-힣]+)(?:은|는|을|를|도)(?![가-힣])"#)
@@ -196,15 +203,21 @@ public final class SkillLink: ToolProvider {
             + "|" + skill + #"(?:로\s*)?"# + modifier + #"(?:만들어|고쳐|바꿔|(?:작성|추가|저장|등록|수정|업데이트|편집)"# + doIt + ")" + #"\s*"# + ending
         let delete = prefix + #"(?:delete|remove|erase|drop)\s+"# + target
             + "|" + skill + modifier + #"(?:지워|지우고|없애|삭제(?:\s*하고|"# + doIt + #")?|제거"# + doIt + ")" + #"\s*"# + ending
-        let negation = #"하지\s*(?:마|말)|지\s*(?:마|말아|말고)|\b(?:don['’]?t|do not|never)\s+(?:do|make|turn|convert|store|create|add|save|update|edit|modify|rewrite|revise|fix|change|replace|delete|remove|erase|drop)\b"#
+        // A rule the skill is about is not a "don't" to the AI: "force push 하지 말라는 규칙을 스킬로 만들어 줘".
+        let rule = #"(?!라는|라고|란|라던|자는|자고|\s*것|기|아야)"#
+        let negation = #"하지\s*(?:마|말)"# + rule + #"|지\s*(?:마"# + rule + #"|말아(?!야)|말고)|\b(?:don['’]?t|do not|never)\s+(?:do|make|turn|convert|store|create|add|save|update|edit|modify|rewrite|revise|fix|change|replace|delete|remove|erase|drop)\b"#
         var edits: Set<Edit> = []
-        for parts in RequestParts.sentences(text) {
-            let negated = RequestParts.negations(parts, parts.map { $0.text.range(of: negation, options: .regularExpression) != nil })
+        for sentence in RequestParts.sentences(text) {
+            let negated = RequestParts.negations(sentence, sentence.map { $0.text.range(of: negation, options: .regularExpression) != nil })
             // "스킬로 만들어. 아니, 만들지 마.": a take-back also drops the sentences before it.
-            if zip(parts, negated).contains(where: { RequestParts.takesBack($0.0.text, negated: $0.1, target: "스킬|skill") }) { edits = []; continue }
-            for (part, negated) in zip(parts, negated) where !negated {
-                if part.text.range(of: save, options: .regularExpression) != nil { edits.insert(.save) }
-                if part.text.range(of: delete, options: .regularExpression) != nil { edits.insert(.delete) }
+            guard let kept = RequestParts.standing(sentence, negated, target: "스킬|skill") else { edits = []; continue }
+            let (parts, live) = kept
+            if parts.count < sentence.count { edits = [] }
+            // "Turn this, the build steps, into a skill": with no "~지 마" left, a request may span its parts.
+            let asked = parts.indices.filter { !live[$0] }.map { parts[$0].text } + (live.contains(true) || parts.count < 2 ? [] : [parts.map(\.text).joined(separator: " ")])
+            for part in asked {
+                if part.range(of: save, options: .regularExpression) != nil { edits.insert(.save) }
+                if part.range(of: delete, options: .regularExpression) != nil { edits.insert(.delete) }
             }
         }
         return edits

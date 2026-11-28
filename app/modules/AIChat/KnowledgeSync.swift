@@ -7,7 +7,7 @@ import AIProjects
 // DeviceSync uses (iCloud Drive/AI Illuminati Sync by default), on their own switch (DeviceSyncSettings.syncsKnowledge):
 //   <folder>/knowledge/host.json                         the Mac that holds the knowledge review meetings: the first
 //                                                        one to turn this on, until it is quiet for a week (KnowledgeMerge.swift)
-//                                                        or turns sync off
+//                                                        or turns sync off (device.json `left`)
 //   <folder>/knowledge/<deviceID>/device.json            this Mac's name, when it started syncing and last passed
 //   <folder>/knowledge/<deviceID>/candidates.jsonl       its global candidate inbox, for the review Mac
 //   <folder>/knowledge/<deviceID>/changes.jsonl          one KnowledgeChange per add, modify, delete (tombstone),
@@ -66,7 +66,7 @@ final class KnowledgeSync {
     let local: URL                  // this Mac's own record of what it read (KnowledgeMerge.swift)
     // The global inbox candidates proposed here that may go to the other Macs (set by the app: chat there, not Enterprise).
     var shareable: () -> Set<UUID> = { [] }
-    private let io = DispatchQueue(label: "knowledge-sync")
+    let io = DispatchQueue(label: "knowledge-sync")
     private var subscriptions: [AnyCancellable] = []
     private var timer: Timer?
     private var activation: NSObjectProtocol?
@@ -108,6 +108,7 @@ final class KnowledgeSync {
             return Set(KnowledgeReviewLink.eligible(discussion).filter { !$0.inProject && $0.row.origin == nil }.map(\.row.id))
         }
         KnowledgeReviewLink.isReviewHost = { [weak self] in self?.isReviewHost ?? true }
+        KnowledgeReviewLink.takesSynced = { [weak self] in self?.sync.settings.syncsKnowledge ?? true }
         let ticker = Timer(timeInterval: DeviceSync.interval, repeats: true) { [weak self] _ in self?.wake() }
         ticker.tolerance = 30
         RunLoop.main.add(ticker, forMode: .common)
@@ -133,13 +134,14 @@ final class KnowledgeSync {
         return hostCache == deviceID
     }
 
-    // Sync turned off here or moved to another folder: the folder left behind gets its host.json back (io, after a pass
-    // already running there).
-    private func follow() {
+    private func follow() { leaveIfMoved(); schedule() }
+
+    // Sync turned off here or moved to another folder (main thread): the folder left behind gets its host.json back (io,
+    // after a pass already running there).
+    func leaveIfMoved(now: Date = Date()) {
         let folder = sync.settings.syncsKnowledge ? sync.folder : nil
-        if let left = syncing, left != folder { io.async { self.releaseHost(left) } }
+        if let left = syncing, left != folder { io.async { self.releaseHost(left, now: now) } }
         syncing = folder
-        schedule()
     }
 
     private func wake() { if sync.settings.syncsKnowledge, scheduled == nil { schedule() } }
@@ -158,7 +160,8 @@ final class KnowledgeSync {
             self.io.async {
                 let remote = self.read(target, now: Date())
                 DispatchQueue.main.async {
-                    guard self.target != nil, self.isAllowed else { return }
+                    // Still this folder: one left meanwhile has its host.json let go, and this read must not claim it again.
+                    guard self.target?.folder == target.folder, self.isAllowed else { return }
                     let shared = self.merge(remote, now: Date())
                     let memory = self.memory()   // read now, while it is on
                     self.io.async {
@@ -205,7 +208,7 @@ final class KnowledgeSync {
         do { try fm.createDirectory(at: mine.appendingPathComponent("skills"), withIntermediateDirectories: true) } catch { return nil }
         // A host file not downloaded yet: no claim, no takeover, and the review Mac stays as the last pass found it.
         if remote.hostKnown {
-            if remote.takeOver { takeOver(target, now: now) } else if remote.host == nil { claimHost(target, now: now) }
+            if remote.takeOver, let quiet = remote.quiet { takeOver(target, from: quiet, now: now) } else if remote.host == nil { claimHost(target, now: now) }
             // A takeover holds only once host.json says so: else the old review Mac, back, would hold reviews too.
             let host = remote.takeOver ? (Self.host(target.folder)?.device == deviceID ? deviceID : nil) : remote.host ?? Self.host(target.folder)?.device
             lock.lock(); hostCache = host; lock.unlock()
@@ -321,17 +324,28 @@ final class KnowledgeSync {
         try? data.write(to: file, options: .withoutOverwriting)
     }
 
-    // The review Mac went quiet for a week: this Mac, next in line, holds the reviews from now on.
-    private func takeOver(_ target: Target, now: Date) {
-        guard let data = try? Self.encoder().encode(KnowledgeHost(device: deviceID, name: target.name, since: now)) else { return }
+    // The review Mac went quiet: this Mac, next in line, holds the reviews from now on. Read again right before: since the
+    // pass read, the review Mac may have passed or another Mac taken over, and this write would undo that.
+    private func takeOver(_ target: Target, from quiet: KnowledgeHost, now: Date) {
+        let root = Self.folder(target.folder)
+        guard let claims = Self.claims(root), Self.claimed(claims) == quiet,
+              Self.wentQuiet(Self.fetch(root.appendingPathComponent(quiet.device).appendingPathComponent("device.json")).data.flatMap(Self.device),
+                             quiet, now: now),
+              let data = try? Self.encoder().encode(KnowledgeHost(device: deviceID, name: target.name, since: now)) else { return }
         try? data.write(to: Self.hostFile(target.folder), options: .atomic)
     }
 
     // This Mac leaves the sync folder: as the review Mac it lets host.json go, and the next Mac to pass there claims the
     // reviews. Its own folder stays (turning sync off leaves the files), so without this the others would wait a week of
-    // its old device.json. A host file not downloaded yet is left: it may name another Mac by now.
-    func releaseHost(_ folder: URL) {
+    // its old device.json. A host file not downloaded yet (it may name another Mac by now) or not removed is left, so
+    // device.json says `left` too: proof enough for the next Mac to take over.
+    func releaseHost(_ folder: URL, now: Date = Date()) {
         let fm = FileManager.default
+        let infoFile = myFolder(folder).appendingPathComponent("device.json")
+        if var info = Self.fetch(infoFile).data.flatMap(Self.device), info.left == nil {
+            info.left = now
+            if let data = try? Self.encoder().encode(info) { try? data.write(to: infoFile, options: .atomic) }
+        }
         for file in (try? fm.contentsOfDirectory(at: Self.folder(folder), includingPropertiesForKeys: nil)) ?? []
         where file.lastPathComponent.hasPrefix("host") && file.pathExtension == "json" {
             guard Self.fetch(file).data.flatMap({ try? Self.decoder().decode(KnowledgeHost.self, from: $0) })?.device == deviceID else { continue }
@@ -342,7 +356,7 @@ final class KnowledgeSync {
 
     // device.json: when this Mac last passed (hourly at most, so iCloud Drive is not kept busy), and since when it syncs.
     private func heartbeat(_ mine: URL, name: String, info: KnowledgeDevice?, now: Date) {
-        if let info, info.name == name, now.timeIntervalSince(info.at) < Self.heartbeat, info.at <= now { return }
+        if let info, info.name == name, info.left == nil, now.timeIntervalSince(info.at) < Self.heartbeat, info.at <= now { return }
         let next = KnowledgeDevice(name: name, since: info?.since ?? now, at: now)
         if let data = try? Self.encoder().encode(next) { try? data.write(to: mine.appendingPathComponent("device.json"), options: .atomic) }
     }

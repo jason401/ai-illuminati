@@ -454,6 +454,9 @@ public enum KnowledgeReviewLink {
     // Hook for iCloud sync (연동 TODO): when sync is on, only the designated review-host Mac runs automatic reviews.
     // Defaults to true until the sync TODO connects it.
     public static var isReviewHost: () -> Bool = { true }
+    // Rows from other Macs or sync conflicts (`origin`) only while sync is on: a Mac that turned it off holds reviews of its
+    // own again, and the new review Mac takes those rows.
+    static var takesSynced: () -> Bool = { true }
 
     // Who may meet for a review: the cloud AIs `meetingTeam` picks, but only those with enough left for a chat
     // (`AutoPick.enough(.chat)`), so a review the app opens on its own never takes the user's last 10%. Meetings the
@@ -653,7 +656,7 @@ public enum KnowledgeReviewLink {
             let folder = file.deletingLastPathComponent().resolvingSymlinksInPath().path
             // From another Mac or a sync conflict (연동 2/3): its chat is not here; the Mac that shared it checked it.
             if row.origin != nil {
-                guard folder == global, row.kind == .skill || memoryOn else { return nil }
+                guard folder == global, takesSynced(), row.kind == .skill || memoryOn else { return nil }
                 return .init(row: row, project: nil, inProject: false)
             }
             guard let chat = chats[row.chatID], chat.enterpriseLock == nil, row.kind == .skill || memoryOn else { return nil }

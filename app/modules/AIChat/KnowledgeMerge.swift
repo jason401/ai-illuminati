@@ -25,8 +25,9 @@ import AIProjects
 // other Macs' pending candidates to its own inbox, and every Mac takes a further state (waiting, applied, dropped) from
 // the others, so the review's outcome reaches the Mac that proposed it.
 // The review Mac is host.json's (KnowledgeSync.claimHost); when its device.json, read here, says it has not passed for 7
-// days, the Mac that turned sync on first among those seen in that week takes over and rewrites host.json. Not read is
-// never quiet (reviewHost); a review Mac that turns sync off lets host.json go (KnowledgeSync.releaseHost).
+// days or turned sync off, the Mac that turned sync on first among those seen in that week takes over and rewrites
+// host.json. Not read is never quiet (reviewHost); a review Mac that turns sync off lets host.json go and marks its
+// device.json `left` (KnowledgeSync.releaseHost).
 // A file iCloud Drive has not brought down yet (a ".<name>.icloud" stand-in, or one not current) is never taken as no file:
 // KnowledgeSync.fetch asks for it and says "not known yet". That Mac's lines then wait with its cursor where it was, no
 // review Mac is claimed or taken over on it, and while this Mac's own files are not here it neither applies nor writes.
@@ -37,7 +38,6 @@ struct KnowledgeCursor: Codable, Equatable {
     var read: [String: Int] = [:]      // another Mac → how many of its lines are applied
     var alias: [String: String] = [:]  // "skill:<its id>" → this Mac's item made on both Macs before they synced
     var conflicts: [KnowledgeCandidate]?   // candidates of lines read but not in the inbox yet (written with `read`)
-    var missing: [String: Date]?           // a review Mac → since when this Mac finds no device.json of it at all
 }
 
 // <folder>/knowledge/<deviceID>/device.json: the Mac and when it last passed (at most hourly).
@@ -45,6 +45,7 @@ struct KnowledgeDevice: Codable, Equatable {
     var name: String
     var since: Date   // first pass: the earliest one takes over a review Mac that went quiet
     var at: Date
+    var left: Date?   // when it turned sync off (or moved to another folder); its next pass here clears it
 }
 
 // One read of the sync folder: the other Macs' lines and what goes with them, and this Mac's own.
@@ -66,7 +67,7 @@ struct KnowledgeRemote {
     var host: String?          // the review Mac (nil: none yet, this pass claims it)
     var takeOver = false       // the review Mac went quiet and this Mac is next
     var hostKnown = true       // false: a host file is not downloaded yet, so neither `host` nor "none yet" is known
-    var missing: [String: Date]?   // review Macs without a device.json (no file, no folder), since when; nil: not known
+    var quiet: KnowledgeHost?  // with `takeOver`: the claim shown quiet, read again right before it is replaced
     var myPending = false      // one of this Mac's own files is not downloaded yet: nothing is applied or written
 }
 
@@ -133,25 +134,18 @@ extension KnowledgeSync {
         remote.myState = own[1].data.flatMap { try? Self.decoder().decode(KnowledgeState.self, from: $0) }
         remote.myInfo = own[2].data.flatMap(Self.device)
         remote.myCandidates = own[3].data
-        let listing = try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey])
-        var hosts: [KnowledgeHost] = [], unsure: Set<String> = [], folders: Set<String> = [], noInfo: Set<String> = []
-        for entry in listing ?? [] {
-            var name = entry.lastPathComponent
-            let stub = name.hasPrefix("."), placeholder = stub && name.hasSuffix(".icloud")
-            if placeholder { name = String(name.dropFirst().dropLast(".icloud".count)) }
-            if name.hasPrefix("host"), name.hasSuffix(".json") {   // host.json, and copies iCloud made of two Macs' writes
-                let file = Self.fetch(root.appendingPathComponent(name))
-                if file.presence == .pending { remote.hostKnown = false }
-                if let host = file.data.flatMap({ try? Self.decoder().decode(KnowledgeHost.self, from: $0) }) { hosts.append(host) }
-                continue
-            }
-            guard name != deviceID, !stub, (try? entry.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true else { continue }
+        let entries = (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey])) ?? []
+        let claims = Self.claims(root, entries)
+        let hosts = claims ?? []
+        remote.hostKnown = claims != nil
+        var unsure: Set<String> = []
+        for entry in entries {
+            let name = entry.lastPathComponent
+            guard name != deviceID, !name.hasPrefix("."), (try? entry.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true else { continue }
             let changes = Self.fetch(entry.appendingPathComponent("changes.jsonl"))
             let infoFile = Self.fetch(entry.appendingPathComponent("device.json"))
             let shared = Self.fetch(entry.appendingPathComponent("candidates.jsonl"))
             if infoFile.presence == .pending { unsure.insert(name) }
-            if infoFile.presence == .missing { noInfo.insert(name) }
-            folders.insert(name)
             let info = infoFile.data.flatMap(Self.device)
             var mac = KnowledgeRemote.Mac(id: name, name: info?.name ?? name, lines: Self.lines(changes.data), info: info)
             mac.pending = changes.presence == .pending || infoFile.presence == .pending
@@ -166,16 +160,37 @@ extension KnowledgeSync {
         }
         var devices = Dictionary(remote.others.compactMap { mac in mac.info.map { (mac.id, $0) } }, uniquingKeysWith: { a, _ in a })
         devices[deviceID] = KnowledgeDevice(name: target.name, since: remote.myInfo?.since ?? now, at: now)
-        // A review Mac with no device.json at all (no file or no folder; a stand-in or a broken one is not this): kept from
-        // the first pass that finds it so, since a live Mac writes it again at its next pass.
-        if remote.hostKnown, listing != nil {
-            let gone = Set(hosts.map(\.device)).filter { $0 != deviceID && (noInfo.contains($0) || !folders.contains($0)) }
-            remote.missing = Dictionary(uniqueKeysWithValues: gone.map { ($0, cursor.missing?[$0] ?? now) })
-        }
         if remote.hostKnown {
-            (remote.host, remote.takeOver) = Self.reviewHost(hosts, devices: devices, me: deviceID, now: now, unsure: unsure, missing: remote.missing ?? [:])
+            (remote.host, remote.takeOver) = Self.reviewHost(hosts, devices: devices, me: deviceID, now: now, unsure: unsure)
+            if remote.takeOver { remote.quiet = Self.claimed(hosts) }
         }
         return remote
+    }
+
+    // host.json, and copies iCloud made of two Macs' writes; nil when one is not downloaded yet (then no host is known).
+    static func claims(_ root: URL, _ entries: [URL]? = nil) -> [KnowledgeHost]? {
+        let entries = entries ?? (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
+        var hosts: [KnowledgeHost] = []
+        for entry in entries {
+            var name = entry.lastPathComponent
+            if name.hasPrefix("."), name.hasSuffix(".icloud") { name = String(name.dropFirst().dropLast(".icloud".count)) }
+            guard name.hasPrefix("host"), name.hasSuffix(".json") else { continue }
+            let file = fetch(root.appendingPathComponent(name))
+            if file.presence == .pending { return nil }
+            if let host = file.data.flatMap({ try? decoder().decode(KnowledgeHost.self, from: $0) }) { hosts.append(host) }
+        }
+        return hosts
+    }
+
+    // Two Macs that claimed at once: the earlier claim.
+    static func claimed(_ hosts: [KnowledgeHost]) -> KnowledgeHost? { hosts.min { ($0.since, $0.device) < ($1.since, $1.device) } }
+
+    // Proof the review Mac went quiet: its device.json, read, says it turned sync off after this claim, or last passed
+    // (or the claim was made) over a week ago. No device.json read (none, a stand-in, a broken one) is never proof.
+    static func wentQuiet(_ info: KnowledgeDevice?, _ claim: KnowledgeHost, now: Date) -> Bool {
+        guard let info else { return false }
+        if let left = info.left, left >= claim.since { return true }
+        return now.timeIntervalSince(max(info.at, claim.since)) > quiet
     }
 
     // Complete lines only: a last line still being written is read next time.
@@ -190,19 +205,19 @@ extension KnowledgeSync {
 
     static func device(_ data: Data) -> KnowledgeDevice? { try? decoder().decode(KnowledgeDevice.self, from: data) }
 
-    // host.json's Mac until it is shown quiet for a week; then the Mac seen in that week that turned sync on first (ties: the
-    // smaller id), which takes over. Two Macs that claimed at once (iCloud keeps both files): the earlier claim.
-    // Quiet only from what proves it: its device.json read here with a last pass over a week old, or no device.json at all
-    // through a week of this Mac's passes (`missing`: since when). One not read (a stand-in, a broken file) or host.json's
-    // `since` alone never lets it go: a live review Mac whose file is still on its way would lose the reviews to a Mac just
-    // turned on, and two Macs would hold them. `since` only holds a fresh takeover while the new Mac's device.json comes.
+    // host.json's Mac until it is shown quiet (`wentQuiet`); then the Mac seen in that week that turned sync on first and
+    // still syncs (ties: the smaller id), which takes over. Two Macs that claimed at once (iCloud keeps both files): the
+    // earlier claim. Quiet only from its device.json read here: one not read (none at all, a stand-in, a broken file) or
+    // host.json's `since` alone never lets it go, since a live review Mac whose file is still on its way would lose the
+    // reviews to a Mac just turned on, and two Macs would hold them. A folder deleted by hand comes back at the review
+    // Mac's next pass; one whose Mac is gone for good waits for the user to remove host.json too (the next Mac claims).
+    // `since` only holds a fresh takeover while the new Mac's device.json comes.
     // `unsure`: Macs whose device.json is not downloaded yet; one of them may be the review Mac still passing, or next in line.
     static func reviewHost(_ hosts: [KnowledgeHost], devices: [String: KnowledgeDevice], me: String, now: Date,
-                           unsure: Set<String> = [], missing: [String: Date] = [:]) -> (String?, Bool) {
-        guard let claimed = hosts.min(by: { ($0.since, $0.device) < ($1.since, $1.device) }) else { return (nil, false) }
-        guard claimed.device != me, unsure.isEmpty, let last = devices[claimed.device]?.at ?? missing[claimed.device],
-              now.timeIntervalSince(max(last, claimed.since)) > quiet else { return (claimed.device, false) }
-        let next = devices.filter { $0.key == me || now.timeIntervalSince($0.value.at) <= quiet }
+                           unsure: Set<String> = []) -> (String?, Bool) {
+        guard let claimed = claimed(hosts) else { return (nil, false) }
+        guard claimed.device != me, unsure.isEmpty, wentQuiet(devices[claimed.device], claimed, now: now) else { return (claimed.device, false) }
+        let next = devices.filter { $0.key == me || $0.value.left == nil && now.timeIntervalSince($0.value.at) <= quiet }
             .min { ($0.value.since, $0.key) < ($1.value.since, $1.key) }?.key ?? me
         return (next, next == me)
     }
@@ -240,7 +255,6 @@ extension KnowledgeSync {
         // cannot be written in between leaves them there for the next pass, not lost with the lines already read.
         let pending = (cursor.conflicts ?? []) + merger.conflicts.filter { row in !(cursor.conflicts ?? []).contains { $0.id == row.id } }
         merger.cursor.conflicts = pending.isEmpty ? nil : pending
-        if let missing = remote.missing { merger.cursor.missing = missing.isEmpty ? nil : missing }
         if merger.cursor != cursor { saveCursor(merger.cursor) }
         if !pending.isEmpty, candidates.merge(pending, adding: true) { merger.cursor.conflicts = nil; saveCursor(merger.cursor) }
         // Other Macs' rows: their state everywhere; their pending ones into the review Mac's inbox.

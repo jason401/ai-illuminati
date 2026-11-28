@@ -856,10 +856,12 @@ Injected so tests need no real Keychain, network or socket (the defaults do what
   process code moved as it was (AIFACE_AGENT=illuminati). `FacePipe.request(_:_:timeout:)` gets the wait per request: 10 s
   (`quick`) for initialize, tools/list and set_expression, 100 s (`slow`) for the other AI Face tools, which read Mail and
   Calendar (mail_messages about 17 s; AI Face stops at 90 s, the bridge waits 125 s for slow tools); a timed-out request sends
-  `notifications/cancelled` and the call drops the link as before. Tests pass short waits (2026-11-28).
+  `notifications/cancelled` and the call drops the link as before. The wait counts from the ask, also in line behind another
+  chat's call (the bridge's 125 s does too); running out in line fails that call but keeps the link. Tests pass short waits (2026-11-28).
 - AI Face's tool list: `tools()` and `moods()` read a lock-held copy and return at once (without a connection they start one in
-  the background), so a mail call holding the link's queue does not hold the bridge's tool list. `slowTools` (public, like
-  `ExternalMCP.slowTools`): the listed tools but set_expression and show_*, which ToolHub marks slow for the bridge.
+  the background), so a mail call holding the link's queue does not hold the bridge's tool list. `FaceLink.slowTools(_:)` (public
+  static): of one `tools()` answer, all but set_expression and show_*; ToolHub marks them slow from the same list it sends, so a
+  link dropped between two reads cannot leave mail_messages listed but not slow.
 
 Storage unchanged: MCP secrets "AI Illuminati MCP" in numbered chunks; `mcp.json`, `mcp-servers.json`, `mcpOff` the same keys and
 files. The removed Drive left its keys (`driveFolders`, `pausedDriveFolders`, `driveWriteRules`, `driveWorkspaceMCP`, …), `drive.log`

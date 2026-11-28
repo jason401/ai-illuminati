@@ -191,22 +191,29 @@ public final class FaceLink: ObservableObject {
         return tools
     }
 
-    /// The tools the bridge should wait longer for: all but the face and the display (set_expression, show_*).
-    public var slowTools: [String] {
-        tools().compactMap { $0["name"] as? String }.filter { $0 != "set_expression" && !$0.hasPrefix("show_") }
+    /// Of these AI Face tools (one `tools()` answer, so a list and its slow names always agree), the ones the bridge
+    /// should wait longer for: all but the face and the display (set_expression, show_*).
+    public static func slowTools(_ tools: [[String: Any]]) -> [String] {
+        tools.compactMap { $0["name"] as? String }.filter { $0 != "set_expression" && !$0.hasPrefix("show_") }
     }
 
     /// One tool call, answered as an MCP tool result ({content, isError}).
     public func call(_ name: String, _ arguments: [String: Any]) -> [String: Any] {
         func failure(_ text: String) -> [String: Any] { ["content": [["type": "text", "text": text]], "isError": true] }
+        // The wait counts from the ask, also while another chat's call holds the link: the bridge stops waiting 125 s
+        // after it asked, not after this call got its turn.
+        let wait = name == "set_expression" ? quick : slow, deadline = Date().addingTimeInterval(wait)
         return queue.sync {
             guard ensure() else { return failure("AI Face is not connected") }
             guard faceTools.contains(where: { $0["name"] as? String == name }) else { return failure("Unknown AI Face tool: \(name)") }
-            let reply = request("tools/call", ["name": name, "arguments": arguments], timeout: name == "set_expression" ? quick : slow)
+            let left = deadline.timeIntervalSinceNow
+            guard left > 0 else { return failure("AI Face was busy with another call; try again") }
+            let reply = request("tools/call", ["name": name, "arguments": arguments], timeout: left)
             if let result = reply?["result"] as? [String: Any] { return result }
             let message = (reply?["error"] as? [String: Any])?["message"] as? String
-            // No answer: start AI Face's server again now, so the next answer's tool list has it (tools() does not wait).
-            if reply == nil { disconnect(); refresh() }
+            // No answer in most of the wait: start AI Face's server again now, so the next answer's tool list has it
+            // (tools() does not wait). When the line took most of it, AI Face is not stuck; the late answer is skipped by its id.
+            if reply == nil && left > wait / 2 { disconnect(); refresh() }
             return failure(message ?? "AI Face did not answer")
         }
     }

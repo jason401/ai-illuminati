@@ -65,7 +65,7 @@ FaceLink.refresh() | func refresh()
 FaceLink.rule(_:) | static func rule(_ moods: [String]) -> String
 FaceLink.shared | static let shared: FaceLink
 FaceLink.show(_:) | func show(_ mood: String)
-FaceLink.slowTools | var slowTools: [String] { get }
+FaceLink.slowTools(_:) | static func slowTools(_ tools: [[String : Any]]) -> [String]
 FaceLink.socketPath | static var socketPath: String
 FaceLink.start() | func start()
 FaceLink.tools() | func tools() -> [[String : Any]]

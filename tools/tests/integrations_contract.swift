@@ -161,7 +161,7 @@ final class SlowFace: FacePipe {
     var isRunning = true
     var delay: TimeInterval = 0
     var waits: [String: TimeInterval] = [:]   // method or tool name → the timeout it was given
-    let started = DispatchSemaphore(value: 0)
+    let mailStarted = DispatchSemaphore(value: 0)   // only mail_messages: a face request must not count as a mail call
     func send(_ message: [String: Any]) {}
     func request(_ method: String, _ params: [String: Any], timeout: TimeInterval) -> [String: Any]? {
         guard isRunning else { return nil }
@@ -173,7 +173,7 @@ final class SlowFace: FacePipe {
             let schema: [String: Any] = ["type": "object", "properties": ["emotion": ["type": "string", "enum": ["happy", "sad"]]]]
             return ["result": ["tools": [["name": "set_expression", "inputSchema": schema], ["name": "mail_messages"], ["name": "show_clock"]]]]
         default:
-            started.signal()
+            if name == "mail_messages" { mailStarted.signal() }
             // Like FaceProcess: past its timeout the request gives up (nil); a slower answer is never seen.
             Thread.sleep(forTimeInterval: min(delay, timeout))
             return delay > timeout ? nil : ["result": ["content": [["type": "text", "text": "mail of \(name)"]], "isError": false]]
@@ -189,15 +189,16 @@ do {
     let face = FaceLink(open: { _ in let pipe = SlowFace(); pipes.append(pipe); return pipe }, quick: 0.2, slow: 2)
     settle(face)
     expect(pipes.count == 1 && pipes[0].wait("initialize") == 0.2 && pipes[0].wait("tools/list") == 0.2, "setup keeps the short wait")
-    expect(face.slowTools == ["mail_messages"], "every AI Face tool but the face and the display is slow")
+    expect(FaceLink.slowTools(face.tools()) == ["mail_messages"], "every AI Face tool but the face and the display is slow")
     // (a) An answer later than the short wait still arrives.
     pipes[0].delay = 0.5
     let mail = face.call("mail_messages", ["days": 1])
-    expect(mail["isError"] as? Bool == false && pipes[0].wait("mail_messages") == 2 && pipes.count == 1,
+    expect(mail["isError"] as? Bool == false && (1.9...2).contains(pipes[0].wait("mail_messages") ?? 0) && pipes.count == 1,
            "a mail call slower than the short wait gets its answer and keeps the connection")
     // (b) The face keeps the short wait, also as a tool call; a face that is too slow drops the link as before.
     let expression = face.call("set_expression", ["emotion": "happy"])
-    expect(expression["isError"] as? Bool == true && pipes[0].wait("set_expression") == 0.2, "set_expression keeps the short wait")
+    expect(expression["isError"] as? Bool == true && (0.15...0.2).contains(pipes[0].wait("set_expression") ?? 0),
+           "set_expression keeps the short wait")
     settle(face)
     expect(pipes.count == 2 && pipes[1].isRunning, "the link connects again after a face that did not answer")
     pipes[1].delay = 0.1
@@ -208,12 +209,20 @@ do {
     let done = DispatchSemaphore(value: 0)
     var slowReply: [String: Any] = [:]
     DispatchQueue.global().async { slowReply = face.call("mail_messages", [:]); done.signal() }
-    expect(pipes[1].started.wait(timeout: .now() + 2) == .success, "the slow call started")
+    expect(pipes[1].mailStarted.wait(timeout: .now() + 2) == .success, "the slow call started")
     let asked = Date()
-    let listed = face.tools().count, moods = face.moods(), slow = face.slowTools
+    let listed = face.tools().count, moods = face.moods(), slow = FaceLink.slowTools(face.tools())
     expect(Date().timeIntervalSince(asked) < 0.3 && listed == 3 && moods == ["happy", "sad"] && slow == ["mail_messages"],
            "the tool list does not wait behind a slow call")
     expect(done.wait(timeout: .now() + 5) == .success && slowReply["isError"] as? Bool == false, "and the slow call still ends with its answer")
+    // (e) The wait counts from the ask: a call in line behind another gets only what is left of its own wait, and
+    // running out in line keeps the link.
+    DispatchQueue.global().async { _ = face.call("mail_messages", [:]); done.signal() }
+    expect(pipes[1].mailStarted.wait(timeout: .now() + 2) == .success, "the first slow call started")
+    let queued = face.call("mail_messages", [:])
+    expect(queued["isError"] as? Bool == true && (pipes[1].wait("mail_messages") ?? 2) < 1 && pipes.count == 2 && pipes[1].isRunning,
+           "a call in line gets only the rest of its wait and does not drop the link")
+    expect(done.wait(timeout: .now() + 5) == .success, "the first call ends")
     try! fm.removeItem(at: FaceLink.file)
     settle(face)
 }

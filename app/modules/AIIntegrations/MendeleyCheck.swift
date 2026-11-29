@@ -22,7 +22,8 @@ public struct MendeleyPDF: Equatable {
     public enum Review: Equatable {
         case identify            // the file does not say which paper it is (a scan, no DOI and no clear title, several DOIs)
         case conflictingDOI      // the same title under another DOI: an author's version and the published one
-        case similar             // a near title, or the same title with another first author or year
+        case similar             // a near title; the same title with another first author or year, or no year to compare;
+                                 // or the document has a DOI the file does not show (perhaps an author's version)
         case multiple            // more than one document fits
         case lookupFailed(String)   // the library could not be read whole, even on a second try
     }
@@ -50,9 +51,12 @@ extension Mendeley {
     public func checkPDF(at file: URL, as paper: MendeleyPDF.Paper? = nil) -> (pdf: MendeleyPDF?, check: MendeleyPDF.Check) {
         guard let data = try? Data(contentsOf: file, options: .mappedIfSafe), var pdf = Self.identify(data) else { return (nil, .notPDF) }
         if let paper {
-            pdf.paper = MendeleyPDF.Paper(title: paper.title ?? pdf.paper.title, authors: paper.authors.isEmpty ? pdf.paper.authors : paper.authors,
-                                          year: paper.year ?? pdf.paper.year, doi: paper.doi.flatMap(Self.doi) ?? pdf.paper.doi)
-            pdf.settled = pdf.paper.doi != nil || (pdf.paper.title != nil && !pdf.paper.authors.isEmpty)
+            // Empty fields keep the file's value; a typed DOI that is no DOI leaves it unsettled rather than ignored.
+            let title = Self.squeeze(paper.title ?? ""), authors = paper.authors.map(Self.squeeze).filter { !$0.isEmpty }
+            let typed = Self.squeeze(paper.doi ?? ""), doi = Self.doi(typed)
+            pdf.paper = MendeleyPDF.Paper(title: title.isEmpty ? pdf.paper.title : title, authors: authors.isEmpty ? pdf.paper.authors : authors,
+                                          year: paper.year ?? pdf.paper.year, doi: doi ?? pdf.paper.doi)
+            pdf.settled = (typed.isEmpty || doi != nil) && (pdf.paper.doi != nil || (pdf.paper.title != nil && !pdf.paper.authors.isEmpty))
         }
         guard Self.isOn() else { return (pdf, .needsReview(.lookupFailed(L("Mendeley가 꺼져 있어요.", "Mendeley is switched off.")), [])) }
         return (pdf, compare(pdf))
@@ -70,8 +74,9 @@ extension Mendeley {
         func review(_ why: MendeleyPDF.Review, _ ids: Set<String>) -> MendeleyPDF.Check { .needsReview(why, ids.sorted().map(match)) }
 
         // The same bytes attached somewhere settle it, whatever the file says about itself.
-        let holders = Set(files.filter { ($0["filehash"] as? String)?.lowercased() == pdf.sha1 }.compactMap { $0["document_id"] as? String })
-        if !holders.isSubset(of: byID.keys) {
+        let hashed = files.filter { ($0["filehash"] as? String)?.lowercased() == pdf.sha1 }
+        let holders = Set(hashed.compactMap { $0["document_id"] as? String })
+        if hashed.contains(where: { $0["document_id"] as? String == nil }) || !holders.isSubset(of: byID.keys) {
             return review(.lookupFailed(L("첨부 파일의 문서가 목록에 없어요(휴지통이거나 목록 누락).", "A file's document is not in the list (trash, or the list is short).")), holders)
         }
         var related: [String: Relation] = [:]
@@ -79,7 +84,11 @@ extension Mendeley {
         // Few candidates: each read again in full, so one short list entry does not decide it.
         if related.count <= 20 {
             for id in related.keys {
-                guard let full = try? twice({ try get("/documents/" + id, ["view": "all"], accept: Self.documentType).json }) else {
+                guard Self.safeID(id), let full = try? twice({ () throws -> [String: Any] in
+                    let reply = try get("/documents/" + id, ["view": "all"], accept: Self.documentType)
+                    guard (200...299).contains(reply.status), let json = reply.json else { throw MCPSession.Failure(message: "HTTP \(reply.status)") }
+                    return json
+                }) else {
                     return review(.lookupFailed(L("후보 문서를 다시 읽지 못했어요.", "Could not read a candidate again.")), Set(related.keys))
                 }
                 byID[id] = full
@@ -98,7 +107,16 @@ extension Mendeley {
         if related.values.contains(.conflict) { return review(.conflictingDOI, candidates) }
         if related.values.contains(.similar) { return review(.similar, candidates) }
         guard let id = same.first else { return .newCandidate }
-        let attached = files.filter { $0["document_id"] as? String == id && Self.isPDF($0) }
+        var mine = files.filter { $0["document_id"] as? String == id }
+        // The document says it has a file the list did not show: its files are asked by document (a documented filter).
+        if mine.isEmpty, byID[id]?["file_attached"] as? Bool == true {
+            guard Self.safeID(id), let again = try? whole("/files", ["document_id": id], accept: Self.fileType),
+                  case let found = again.filter({ $0["document_id"] as? String == id }), !found.isEmpty else {
+                return review(.lookupFailed(L("항목에 파일이 있다고 나오는데 파일 목록에 없어요.", "The item says it has a file, but the file list has none.")), [id])
+            }
+            mine = found
+        }
+        let attached = mine.filter(Self.isPDF)
         if attached.isEmpty { return .existingWithoutPDF(match(id)) }
         guard attached.allSatisfy({ ($0["filehash"] as? String)?.count == 40 }) else {
             return review(.lookupFailed(L("기존 PDF의 해시가 없어요.", "An attached PDF has no hash.")), [id])
@@ -107,10 +125,11 @@ extension Mendeley {
     }
 
     /// Every item of a list, following Link rel="next". Throws when a page failed or was no list, a next link came after
-    /// an empty page, or the items (by id) are fewer than Mendeley-Count says; the whole list is asked once more first.
+    /// an empty page, could not be read or repeated an earlier page, or the items (by id) are fewer than Mendeley-Count
+    /// says; the whole list is asked once more first.
     func whole(_ path: String, _ query: [String: String], accept: String) throws -> [[String: Any]] {
         try twice { () throws -> [[String: Any]] in
-            var items: [[String: Any]] = [], reply = try get(path, query, accept: accept)
+            var items: [[String: Any]] = [], reply = try get(path, query, accept: accept), seen = Set<URL>()
             let expected = reply.header("Mendeley-Count").flatMap { Int($0.trimmingCharacters(in: .whitespaces)) }
             while true {
                 guard (200...299).contains(reply.status), let page = (try? JSONSerialization.jsonObject(with: reply.body)) as? [[String: Any]] else {
@@ -118,8 +137,12 @@ extension Mendeley {
                 }
                 items += page
                 guard items.count <= Self.lookupMost else { throw MCPSession.Failure(message: "The library is larger than \(Self.lookupMost) items.") }
-                guard let next = Self.next(reply.header("Link")) else { break }
+                guard let next = Self.next(reply.header("Link")) else {
+                    if (reply.header("Link") ?? "").contains("rel=\"next\"") { throw MCPSession.Failure(message: "Mendeley sent a next link that could not be read.") }
+                    break
+                }
                 guard !page.isEmpty else { throw MCPSession.Failure(message: "Mendeley sent an empty page before the end.") }
+                guard seen.insert(next).inserted else { throw MCPSession.Failure(message: "Mendeley sent the same next page twice.") }
                 reply = try get(next, accept: accept)
             }
             let ids = Set(items.compactMap { $0["id"] as? String })
@@ -135,7 +158,7 @@ extension Mendeley {
     }
 
     static func isPDF(_ file: [String: Any]) -> Bool {
-        (file["mime_type"] as? String ?? "").contains("pdf") || (file["file_name"] as? String ?? "").lowercased().hasSuffix(".pdf")
+        (file["mime_type"] as? String ?? "").lowercased().contains("pdf") || (file["file_name"] as? String ?? "").lowercased().hasSuffix(".pdf")
     }
 
     // MARK: One library document against the file
@@ -155,11 +178,13 @@ extension Mendeley {
             if ours == theirs { return .same }
             return nearTitle ? .conflict : .unrelated
         }
-        // A DOI on one side only, or none: title, first author and year.
+        // The document has a DOI and the file shows none: perhaps an author's version of it, so never picked alone.
+        if theirs != nil { return nearTitle ? .similar : .unrelated }
+        // No DOI on the document: title, first author and year, both years known.
         let first = (document["authors"] as? [[String: Any]])?.first.flatMap { $0["last_name"] as? String }.map(nameKey) ?? ""
         let author = paper.authors.first.map(lastName) ?? ""
         let year = (document["year"] as? NSNumber)?.intValue
-        if sameTitle, !author.isEmpty, author == first, paper.year == nil || year == nil || paper.year == year { return .same }
+        if sameTitle, !author.isEmpty, author == first, let year, paper.year == year { return .same }
         return nearTitle ? .similar : .unrelated
     }
 
@@ -196,7 +221,7 @@ extension Mendeley {
             found.removeLast()
         }
         if found.hasPrefix("10.48550/arxiv.") { found = found.replacingOccurrences(of: "v\\d+$", with: "", options: .regularExpression) }
-        return found
+        return found.hasSuffix("/") ? nil : found
     }
 
     static func identify(_ data: Data) -> MendeleyPDF? {
@@ -216,7 +241,12 @@ extension Mendeley {
         var metadata = xmpDOIs(data) + info.filter { $0.key.lowercased().hasSuffix("doi") }.values.compactMap(doi)
         if let subject = info["Subject"] { metadata += found(subject) }
         metadata = unique(metadata)
-        let (labelled, bare) = pageDOIs(text)
+        var (labelled, bare) = pageDOIs(text)
+        // arXiv's own stamp ("arXiv:2401.01234v2 [physics.app-ph] 3 Jan 2024") names the preprint; a cited arXiv id has no category.
+        if let hit = text.range(of: "arxiv:\\s*\\d{4}\\.\\d{4,5}(v\\d+)?\\s*\\[[a-z.-]+\\]", options: [.regularExpression, .caseInsensitive]),
+           let id = doi("10.48550/arxiv." + String(text[hit]).lowercased().replacingOccurrences(of: "^arxiv:\\s*|\\s*\\[.*$", with: "", options: .regularExpression)) {
+            labelled = unique(labelled + [id]); bare.removeAll { $0 == id }
+        }
         var chosen: String?, choices: [String] = []
         if metadata.count == 1, labelled.isEmpty || labelled.contains(metadata[0]) { chosen = metadata[0] }
         else if !metadata.isEmpty { choices = unique(metadata + labelled) }
@@ -252,27 +282,32 @@ extension Mendeley {
         var stream: CGPDFStreamRef?, format = CGPDFDataFormat.raw
         guard CGPDFDictionaryGetStream(catalog, "Metadata", &stream), let stream, let bytes = CGPDFStreamCopyData(stream, &format), format == .raw else { return [] }
         let xmp = String(decoding: bytes as Data, as: UTF8.self)
-        let regex = try! NSRegularExpression(pattern: "(?is)(?:prism:doi|pdfx:doi|crossmark:doi)\\s*(?:=\\s*\"([^\"]*)\"|>([^<]*)<)|<dc:identifier>(.*?)</dc:identifier>")
+        let regex = try! NSRegularExpression(pattern: "(?is)(?:prism:doi|pdfx:doi|crossmark:doi|dc:identifier)\\s*=\\s*\"([^\"]*)\"|<(?:prism:doi|pdfx:doi|crossmark:doi)\\b[^>]*>([^<]*)<|<dc:identifier\\b[^>]*>(.*?)</dc:identifier>")
         return regex.matches(in: xmp, range: NSRange(xmp.startIndex..., in: xmp)).flatMap { hit in
             (1...3).compactMap { Range(hit.range(at: $0), in: xmp).map { String(xmp[$0]) } }.flatMap(found)
         }
     }
 
-    /// The first page's DOIs: "labelled" ones follow DOI, doi.org/ or Digital Object Identifier. Lines after a references
-    /// heading and numbered reference or footnote lines are skipped.
+    /// The first page's DOIs: "labelled" ones follow DOI, doi.org/ or Digital Object Identifier, not inside brackets or
+    /// after "see"/"available at" and the like (a cited work or data set). Lines after a references heading and numbered
+    /// reference or footnote lines are skipped.
     static func pageDOIs(_ text: String) -> (labelled: [String], bare: [String]) {
-        // A DOI broken at the line end goes on in lower case or digits on the next line.
-        let text = text.replacingOccurrences(of: "(10\\.\\d{4,9}/\\S*[./_-])[ \\t]*\\n[ \\t]*(?=[a-z0-9])", with: "$1", options: .regularExpression)
+        // A DOI broken at the line end goes on with one lower-case or digit token alone on the next line, not "0041-624X/© 2024".
+        let text = text.replacingOccurrences(of: "(10\\.\\d{4,9}/\\S*[./_-])[ \\t]*\\n[ \\t]*(?=[a-z0-9][-._;()a-z0-9]*[ \\t]*(?:\\n|$))", with: "$1", options: .regularExpression)
         let regex = try! NSRegularExpression(pattern: doiPattern)
         var labelled: [String] = [], bare: [String] = []
         for line in text.components(separatedBy: .newlines) {
-            if line.range(of: "^\\s*(references|bibliography|literature cited|works cited)\\s*$", options: [.regularExpression, .caseInsensitive]) != nil { break }
+            if line.range(of: "^\\s*((\\d{1,2}|[ivx]{1,5})\\.?\\s+)?(references|bibliography|literature cited|works cited)\\s*:?\\s*$",
+                          options: [.regularExpression, .caseInsensitive]) != nil { break }
             if line.range(of: "^\\s*(\\[\\d{1,3}\\]|\\d{1,3}\\.\\s)", options: .regularExpression) != nil { continue }
             for hit in regex.matches(in: line, range: NSRange(line.startIndex..., in: line)) {
                 guard let range = Range(hit.range, in: line), let value = doi(String(line[range])) else { continue }
                 let before = String(line[..<range.lowerBound].suffix(32)).lowercased()
                 let label = before.range(of: "(doi\\s*:?|doi\\.org/|digital object identifier\\s*:?)\\s*$", options: .regularExpression) != nil
-                if label { labelled.append(value) } else { bare.append(value) }
+                let lead = String(line[..<range.lowerBound]).lowercased()
+                let cited = lead.filter { $0 == "(" || $0 == "[" }.count > lead.filter { $0 == ")" || $0 == "]" }.count
+                    || lead.range(of: "\\b(see|cf\\.|available (at|from)|data|dataset|code|software|repository)\\b", options: .regularExpression) != nil
+                if label && !cited { labelled.append(value) } else { bare.append(value) }
             }
         }
         let tagged = unique(labelled)
@@ -298,8 +333,9 @@ extension Mendeley {
         func words(_ text: String) -> Int { text.split(separator: " ").filter { $0.contains { $0.isLetter } }.count }
         let sizes = lines.map(\.size).filter { $0 > 0 }.sorted()
         guard !sizes.isEmpty else { return (nil, nil) }
-        let body = sizes[sizes.count / 2], top = lines.prefix(40).filter { words($0.text) >= 1 }.map(\.size).max() ?? 0
-        guard top >= body * 1.2, let start = lines.prefix(40).firstIndex(where: { $0.size >= top - 0.5 && words($0.text) >= 1 }) else { return (nil, nil) }
+        // Two words at least, so a large one-word masthead ("NATURE", "ARTICLE") is not taken for the title.
+        let body = sizes[sizes.count / 2], top = lines.prefix(40).filter { words($0.text) >= 2 }.map(\.size).max() ?? 0
+        guard top >= body * 1.2, let start = lines.prefix(40).firstIndex(where: { $0.size >= top - 0.5 && words($0.text) >= 2 }) else { return (nil, nil) }
         var end = start
         while end + 1 < lines.count, lines[end + 1].size >= top - 0.5 { end += 1 }
         var title = ""

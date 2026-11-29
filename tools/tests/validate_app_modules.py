@@ -80,7 +80,7 @@ def falsify(base):
          "inactive providers are absent from both listing and calls"),
         ("A4 consulted Convene filter removed", " && $0 !== ConveneLink.shared", "",
          "consulted provider identities exclude Peer, Convene and Delegate before their own gates"),
-        ("A5 expired sessions accepted", "session.1 > now()", "true",
+        ("A5 expired sessions accepted", "session.expires > now() else", "true else",
          "expired sessions cannot list or call"),
     ]
     results = []
@@ -165,6 +165,11 @@ print("PASS: localization trial")
     combined = base / "combined"
     shutil.copytree(ROOT / "app", combined / "app")
     shutil.copytree(ROOT / "tools", combined / "tools", ignore=shutil.ignore_patterns("__pycache__"))
+    # The module checks also read the rules, the module docs, the hashed hooks and the registered commands.
+    for name in ("docs", ".githooks"):
+        shutil.copytree(ROOT / name, combined / name)
+    for name in ("AGENTS.md", ".ai-illuminati.json"):
+        shutil.copy2(ROOT / name, combined / name)
     (combined / "tools/tests/accounts_contract.swift").write_text(accounts)
     (combined / "tools/tests/localization_trial.swift").write_text(localization)
     for result in results:

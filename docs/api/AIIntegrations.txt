@@ -153,7 +153,9 @@ Mendeley.disconnect() | func disconnect()
 Mendeley.error | @Published var error: String? { get set }
 Mendeley.hasSecret | var hasSecret: Bool { get }
 Mendeley.isOn() | static func isOn() -> Bool
+Mendeley.lookup(_:) | func lookup(_ paper: MendeleyPDF.Paper) -> MendeleyBib.Outcome
 Mendeley.name | static let name: String
+Mendeley.recheck(_:with:) | func recheck(_ pdf: MendeleyPDF, with record: MendeleyBib.Record) -> MendeleyPDF.Check
 Mendeley.redirect | var redirect: String { get }
 Mendeley.setClient(id:secret:redirect:) | func setClient(id: String, secret: String, redirect: String) throws
 Mendeley.setOn(_:) | func setOn(_ on: Bool)
@@ -165,6 +167,59 @@ Mendeley.signingIn | @Published var signingIn: Bool { get set }
 Mendeley.toolNames | static let toolNames: [String]
 Mendeley.tools(for:) | func tools(for account: Account?) -> [[String : Any]]
 Mendeley.usedBy(_:) | static func usedBy(_ account: Account) -> Bool
+MendeleyBib | struct MendeleyBib
+MendeleyBib.Agreement | enum Agreement
+MendeleyBib.Agreement.differs | case differs
+MendeleyBib.Agreement.near | case near
+MendeleyBib.Agreement.same | case same
+MendeleyBib.Agreement.unknown | case unknown
+MendeleyBib.Author | struct Author
+MendeleyBib.Author.first | var first: String
+MendeleyBib.Author.init(first:last:) | init(first: String, last: String)
+MendeleyBib.Author.last | var last: String
+MendeleyBib.Field | enum Field
+MendeleyBib.Field.doi | case doi
+MendeleyBib.Field.firstAuthor | case firstAuthor
+MendeleyBib.Field.init(rawValue:) | init?(rawValue: String)
+MendeleyBib.Field.title | case title
+MendeleyBib.Field.year | case year
+MendeleyBib.Origin | enum Origin
+MendeleyBib.Origin.catalog | case catalog
+MendeleyBib.Origin.crossref | case crossref
+MendeleyBib.Origin.init(rawValue:) | init?(rawValue: String)
+MendeleyBib.Origin.typed | case typed
+MendeleyBib.Outcome | enum Outcome
+MendeleyBib.Outcome.choose(_:_:) | case choose(MendeleyBib.Reason, [MendeleyBib.Record])
+MendeleyBib.Outcome.failed(_:) | case failed(String)
+MendeleyBib.Outcome.found(_:) | case found(MendeleyBib.Record)
+MendeleyBib.Outcome.manual(_:) | case manual(String)
+MendeleyBib.Reason | enum Reason
+MendeleyBib.Reason.similar | case similar
+MendeleyBib.Reason.unverified | case unverified
+MendeleyBib.Reason.versions | case versions
+MendeleyBib.Reason.wrongDOI | case wrongDOI
+MendeleyBib.Record | struct Record
+MendeleyBib.Record.agreement | var agreement: [MendeleyBib.Field : MendeleyBib.Agreement]
+MendeleyBib.Record.arxiv | var arxiv: String?
+MendeleyBib.Record.authors | var authors: [MendeleyBib.Author]
+MendeleyBib.Record.document | var document: [String : Any] { get }
+MendeleyBib.Record.doi | var doi: String?
+MendeleyBib.Record.evidence | var evidence: [String]
+MendeleyBib.Record.fromCatalog | var fromCatalog: [String]
+MendeleyBib.Record.hasPreprint | var hasPreprint: [String]
+MendeleyBib.Record.isbn | var isbn: String?
+MendeleyBib.Record.issn | var issn: String?
+MendeleyBib.Record.issue | var issue: String?
+MendeleyBib.Record.origin | var origin: MendeleyBib.Origin
+MendeleyBib.Record.pages | var pages: String?
+MendeleyBib.Record.preprintOf | var preprintOf: [String]
+MendeleyBib.Record.publisher | var publisher: String?
+MendeleyBib.Record.source | var source: String?
+MendeleyBib.Record.title | var title: String
+MendeleyBib.Record.type | var type: String
+MendeleyBib.Record.typed(title:authors:year:source:doi:) | static func typed(title: String, authors: [MendeleyBib.Author], year: Int?, source: String? = nil, doi: String? = nil) -> MendeleyBib.Record
+MendeleyBib.Record.volume | var volume: String?
+MendeleyBib.Record.year | var year: Int?
 MendeleyPDF | struct MendeleyPDF
 MendeleyPDF.Check | enum Check
 MendeleyPDF.Check.existingWithOtherPDF(_:) | case existingWithOtherPDF(MendeleyPDF.Match)

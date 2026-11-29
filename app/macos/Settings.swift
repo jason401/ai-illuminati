@@ -1682,7 +1682,7 @@ private struct MCPSettings: View {
                              "Tools the AI uses in plain chat and project work. Debate, collaboration and vote modes use no MCP tools.")) {
             // Always on: a dimmed switch that cannot be turned off.
             MCPRowLayout(name: "illuminati", status: L("늘 켜짐", "Always on"), color: .green,
-                         controls: AnyView(Toggle("illuminati", isOn: .constant(true)).labelsHidden().toggleStyle(.switch).disabled(true))) {
+                         toggle: AnyView(Toggle("illuminati", isOn: .constant(true)).labelsHidden().toggleStyle(.switch).disabled(true))) {
                 MCPAllAIs()
             }
             .help(L("앱 기본 도구: 연결한 폴더 읽기·쓰기, 다른 채팅 찾기, Git, 다른 AI 의견, 할 일 등.",
@@ -1691,7 +1691,7 @@ private struct MCPSettings: View {
             if link.configured {
                 MCPRowLayout(name: "ai-face", status: !link.on ? L("꺼짐", "Off") : link.connected ? L("연결됨", "Connected") : L("연결 중…", "Connecting…"),
                              color: link.on && link.connected ? .green : .secondary,
-                             controls: AnyView(Toggle("ai-face", isOn: $link.on).labelsHidden().toggleStyle(.switch))) {
+                             toggle: AnyView(Toggle("ai-face", isOn: $link.on).labelsHidden().toggleStyle(.switch))) {
                     MCPAllAIs()
                 }
                 .help(L("AI Face: 일반 채팅의 AI가 표정을 바꿔요. 캘린더·메일·폴더 권한은 AI Face 설정에서 정해요.",
@@ -1766,7 +1766,8 @@ private struct MCPRowLayout<Trailing: View>: View {
     var subtitle: String? = nil
     let status: String
     let color: Color
-    var controls: AnyView? = nil
+    var action: AnyView? = nil  // a button before the switch (Sign In, Enter Key…), its own item of line 1
+    var toggle: AnyView? = nil
     var menu: AnyView? = nil
     @ViewBuilder var trailing: Trailing
 
@@ -1776,7 +1777,8 @@ private struct MCPRowLayout<Trailing: View>: View {
                 Text(name).fontWeight(.medium).lineLimit(1)
                 if let subtitle { Text(subtitle).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle) }
                 Spacer(minLength: 4)
-                if let controls { controls } else { Toggle(name, isOn: .constant(false)).labelsHidden().toggleStyle(.switch).hidden() }
+                if let action { action }
+                if let toggle { toggle } else { Toggle(name, isOn: .constant(false)).labelsHidden().toggleStyle(.switch).hidden() }
                 if let menu { menu } else {
                     Menu {} label: { Image(systemName: "ellipsis.circle") }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().hidden()
                 }
@@ -1834,20 +1836,20 @@ private struct MCPServerRow: View {
     var body: some View {
         let label = self.label
         MCPRowLayout(name: server.name, subtitle: isDrive ? GoogleDrive.shared.account ?? "Google Drive" : nil,
-                     status: label.0, color: label.1, controls: AnyView(controls), menu: AnyView(menu)) { usedBy }
+                     status: label.0, color: label.1, action: action, toggle: AnyView(toggle), menu: AnyView(menu)) { usedBy }
             .help(details)
     }
 
-    private var controls: some View {
-        HStack(spacing: 6) {
-            if status?.state == .needsLogin, status?.signingIn != true {
-                if status?.oauth == true { Button(L("로그인", "Sign In"), action: signIn) }
-                else { Button(L("키 입력…", "Enter Key…"), action: enterKey) }
-            }
-            Toggle(server.name, isOn: Binding(get: { ExternalMCP.isOn(server.name) && status?.state != .off },
-                                              set: { ExternalMCP.shared.setOn(server.name, $0) }))
-                .labelsHidden().toggleStyle(.switch)
-        }
+    private var action: AnyView? {
+        guard status?.state == .needsLogin, status?.signingIn != true else { return nil }
+        return status?.oauth == true ? AnyView(Button(L("로그인", "Sign In"), action: signIn))
+            : AnyView(Button(L("키 입력…", "Enter Key…"), action: enterKey))
+    }
+
+    private var toggle: some View {
+        Toggle(server.name, isOn: Binding(get: { ExternalMCP.isOn(server.name) && status?.state != .off },
+                                          set: { ExternalMCP.shared.setOn(server.name, $0) }))
+            .labelsHidden().toggleStyle(.switch)
     }
 
     private var menu: some View {

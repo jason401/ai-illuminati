@@ -216,6 +216,8 @@ public enum CloudModels {
     public static func loadGemini(_ account: Account, done: @escaping ([Choice]) -> Void) {
         guard ToolHome.agyInstalled else { return done([]) }
         DispatchQueue.global(qos: .utility).async {
+            // Offline, agy would open a Google sign-in page in the browser (see GeminiUsage.read).
+            guard GeminiUsage.googleReachable() else { return DispatchQueue.main.async { done([]) } }
             let process = Process()
             process.executableURL = URL(fileURLWithPath: ToolHome.path + "/.local/bin/agy")
             process.arguments = ["models"]

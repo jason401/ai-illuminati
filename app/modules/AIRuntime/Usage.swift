@@ -375,8 +375,9 @@ public enum ClaudeUsage {
 // The "Gemini Models" lines are this row's gauge; other model groups are listed underneath.
 // The login email comes from agy's logs ("applyAuthResult: email=..." each start).
 public enum GeminiUsage {
-    static func forget() { cache = nil }
+    static func forget() { cache = nil; retryAt = nil }
     private static var cache: (AIUsage, Date)?
+    private static var retryAt: Date?   // no agy run before this, after a failed one
 
     public static func read(_ account: Account) -> AIUsage {
         if let (cached, at) = cache, Date().timeIntervalSince(at) < 300 { return cached }
@@ -392,10 +393,25 @@ public enum GeminiUsage {
             return result
         }
         result.detail = email
-        guard let output = runUsage() else {
-            result.note = L("agy에서 사용량을 가져오지 못했어요", "Could not retrieve usage from agy")
-            return result
+        // agy opens a Google sign-in page in the browser whenever it cannot renew its token (offline, a captive
+        // Wi-Fi, a slow keychain), and the 60 s menu timer started it again after each 45 s timeout: a new page
+        // every minute. So skip it while Google is unreachable, and wait 10 minutes after a failed run.
+        func waiting(_ note: String) -> AIUsage {
+            var last = cache?.0 ?? result
+            last.note = note
+            return last
         }
+        if let retryAt, Date() < retryAt {
+            return waiting(L("agy에서 사용량을 가져오지 못해 10분 뒤 다시 확인해요", "Could not retrieve usage from agy. Checking again in 10 minutes"))
+        }
+        guard googleReachable() else {
+            return waiting(L("인터넷에 연결되지 않아 사용량 확인을 미뤘어요", "Offline. Usage check postponed"))
+        }
+        guard let output = runUsage() else {
+            retryAt = Date().addingTimeInterval(600)
+            return waiting(L("agy에서 사용량을 가져오지 못했어요", "Could not retrieve usage from agy"))
+        }
+        retryAt = nil
         for line in output.split(separator: "\n") {
             let cols = line.split(separator: "\t").map { $0.trimmingCharacters(in: .whitespaces) }
             guard cols.count >= 3, let left = Double(cols[2].replacingOccurrences(of: "%", with: "")) else { continue }
@@ -448,6 +464,22 @@ public enum GeminiUsage {
         process.waitUntilExit()
         guard process.terminationStatus == 0 else { return nil }
         return String(data: data, encoding: .utf8)
+    }
+
+    // Whether agy could renew its login: any HTTPS reply from Google's token server. Offline and a captive Wi-Fi
+    // (wrong certificate) both fail here in a few seconds, without starting agy.
+    static func googleReachable() -> Bool {
+        var request = URLRequest(url: URL(string: "https://oauth2.googleapis.com/")!)
+        request.httpMethod = "HEAD"
+        request.timeoutInterval = 5
+        let done = DispatchSemaphore(value: 0)
+        var reached = false
+        URLSession.shared.dataTask(with: request) { _, response, _ in
+            reached = response is HTTPURLResponse
+            done.signal()
+        }.resume()
+        done.wait()
+        return reached
     }
 
     private static func loggedInEmail() -> String? {

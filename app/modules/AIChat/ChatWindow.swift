@@ -19,6 +19,10 @@ enum ChatViewSize {
     static let sidebarWidth: CGFloat = 250
     static let sidebarChatRowHeight: CGFloat = 30
     static let sidebarCompactRowHeight: CGFloat = 26
+    static let sidebarChatIconWidth: CGFloat = 14
+    static let sidebarChatSpacing: CGFloat = 4
+    static func chatRowInset(depth: Int) -> CGFloat { 10 + CGFloat(depth) * 12 }
+    static func titleInset(depth: Int) -> CGFloat { chatRowInset(depth: depth) + sidebarChatIconWidth + sidebarChatSpacing }
     static let sidebarFits = sidebarWidth + 1 + minSize.width
     // The notes sit beside a chat that keeps at least this much.
     static let wide: CGFloat = 700
@@ -265,7 +269,7 @@ struct ChatView<Model: ChatSettings>: View {
                             ForEach(grouped.projects) { projectGroup($0) }
                         }
                         if !discussion.sidebarSearching { SpaceSidebarSection(discussion: discussion); sharedFolders }
-                        // Pinned chats stay here too (at the top), as in a project folder: Pinned is a shortcut.
+                        // Loose pinned chats stay at the top of Recents too.
                         let recents = grouped.loose
                         if !recents.isEmpty {
                             SidebarHeader(title: L("최근", "Recents"), fold: "recents")
@@ -401,7 +405,7 @@ struct ChatView<Model: ChatSettings>: View {
         let key = "unread." + chat.id.uuidString
         let title = chat.conversation.title
         return Button(action: { discussion.open(chat.id) }) {
-            HStack(spacing: 6) {
+            HStack(spacing: ChatViewSize.sidebarChatSpacing) {
                 Group {
                     if chat.failed {
                         Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 10)).foregroundColor(.orange)
@@ -409,14 +413,14 @@ struct ChatView<Model: ChatSettings>: View {
                         Circle().fill(Color.accentColor).frame(width: 6, height: 6)
                     }
                 }
-                .frame(width: 14)
+                .frame(width: ChatViewSize.sidebarChatIconWidth)
                 Text(title).lineLimit(1).truncationMode(.tail).frame(maxWidth: .infinity, alignment: .leading)
                 if let project = chat.project {
                     Text(project).font(.system(size: 10)).foregroundColor(.secondary).lineLimit(1)
                         .frame(maxWidth: 72, alignment: .trailing)
                 }
             }
-            .font(.system(size: 12)).padding(.horizontal, 10).frame(height: ChatViewSize.sidebarCompactRowHeight)
+            .font(.system(size: 12)).padding(.horizontal, ChatViewSize.chatRowInset(depth: 0)).frame(height: ChatViewSize.sidebarCompactRowHeight)
             .background(discussion.hoverKey == key ? Color.primary.opacity(0.05) : .clear, in: RoundedRectangle(cornerRadius: 8))
             .contentShape(Rectangle())
         }
@@ -586,12 +590,12 @@ struct ChatView<Model: ChatSettings>: View {
                 if todoIDs.contains(room.id) { todoRoom(room, pieces: rooms.pieces[room.id]) } else { chatGroup(room, depth: 1) }
             }
             ForEach(rooms.going) { todoRoom($0, pieces: rooms.pieces[$0.id]) }
-            // Its own chats: pinned ones and the newest page (and the open chat); every match while searching.
+            // Its own chats: the newest page and the open chat, or every match while searching.
             let key = "project-chats." + group.id, page = SidebarFold.projectPage
             let current = discussion.viewingRemote == nil && !discussion.viewingBoard ? discussion.current.meetingOf?.room ?? discussion.currentID : nil
             let chats = SidebarFold.listedChats(rooms.chats, limit: discussion.sidebarSearching ? .max : folds.limit(key, page: page), open: current)
             ForEach(chats.rows) { chatGroup($0, depth: 1) }
-            if !discussion.sidebarSearching { moreRow(key, page: page, total: chats.unpinned, listed: chats.listed, indent: 22) }
+            if !discussion.sidebarSearching { moreRow(key, page: page, total: chats.total, listed: chats.listed, depth: 1) }
             if !rooms.finished.isEmpty {
                 // Finished TODOs show a page; search shows every match, folding keeps only the open chat's group.
                 let unfolded = folds.openFinished.contains(group.id) || discussion.sidebarSearching
@@ -604,7 +608,7 @@ struct ChatView<Model: ChatSettings>: View {
                     let key = "project-finished." + group.id
                     let finished = SidebarFold.listedFinished(rooms.finished, limit: folds.limit(key, page: page), keep: keep)
                     ForEach(finished.rows) { todoRoom($0, pieces: rooms.pieces[$0.id]) }
-                    moreRow(key, page: page, total: finished.total, listed: finished.listed, indent: 22)
+                    moreRow(key, page: page, total: finished.total, listed: finished.listed, depth: 1)
                 } else {
                     ForEach(unfolded ? rooms.finished : rooms.finished.filter(keep)) { todoRoom($0, pieces: rooms.pieces[$0.id]) }
                 }
@@ -856,20 +860,20 @@ struct ChatView<Model: ChatSettings>: View {
             : todo != nil && conversation.title.hasPrefix(todoPrefix) ? String(conversation.title.dropFirst(todoPrefix.count)) : conversation.title
         let piecePrefix = pieceNumber.map { n in ((1...20).contains(n) ? String(UnicodeScalar(0x245F + n)!) : "(\(n))") + " " } ?? ""
         let running = discussion.runningRooms.contains(conversation.id)
-        return HStack(spacing: 4) {
+        return HStack(spacing: ChatViewSize.sidebarChatSpacing) {
             // The leading slot: a ring in the answering AI's color while it answers, else the TODO or work chat
             // mark. Kept the same width either way, so the title never moves when an answer starts or ends.
             if running {
-                RunningRing(color: answering(conversation.id)).frame(width: 14).help(L("답하는 중", "Answering"))
+                RunningRing(color: answering(conversation.id)).frame(width: ChatViewSize.sidebarChatIconWidth).help(L("답하는 중", "Answering"))
             } else if let todo {
-                Image(systemName: "checkmark.square").font(.system(size: 10)).foregroundColor(todo.color).frame(width: 14)
+                Image(systemName: "checkmark.square").font(.system(size: 10)).foregroundColor(todo.color).frame(width: ChatViewSize.sidebarChatIconWidth)
                     .help(L("TODO 작업방 · ", "TODO chat · ") + todo.title)
             } else if conversation.isProjectChat && depth == 0 {
                 Image(systemName: "chevron.left.forwardslash.chevron.right")
-                    .font(.system(size: 9, weight: .semibold)).foregroundColor(.secondary).frame(width: 14)
+                    .font(.system(size: 9, weight: .semibold)).foregroundColor(.secondary).frame(width: ChatViewSize.sidebarChatIconWidth)
                     .help(L("작업방: Git 프로젝트가 연결된 대화", "Work chat: a Git project is linked"))
             } else {
-                Color.clear.frame(width: 14, height: 1)
+                Color.clear.frame(width: ChatViewSize.sidebarChatIconWidth, height: 1)
             }
             HStack(spacing: 5) {
                 // Answering: the title turns a soft blue (same weight, so it does not change width or cut off elsewhere).
@@ -906,7 +910,7 @@ struct ChatView<Model: ChatSettings>: View {
             }
         }
         .font(.system(size: 13))
-        .padding(.leading, 10 + CGFloat(depth) * 12).padding(.trailing, 10).frame(height: ChatViewSize.sidebarChatRowHeight)
+        .padding(.leading, ChatViewSize.chatRowInset(depth: depth)).padding(.trailing, 10).frame(height: ChatViewSize.sidebarChatRowHeight)
         .background(selected ? Color.primary.opacity(0.10) : hovered ? Color.primary.opacity(0.05) : .clear,
                     in: RoundedRectangle(cornerRadius: 8))
         .contentShape(Rectangle())
@@ -952,12 +956,15 @@ struct ChatView<Model: ChatSettings>: View {
                     let all = discussion.sidebarSearching || !search.isEmpty
                     let key = "device." + device.id, page = SidebarFold.devicePage
                     let listed = all ? chats : SidebarFold.listed(chats, limit: folds.limit(key, page: page), open: discussion.viewingRemote?.chat.id)
-                    ForEach(listed) { remoteRow($0).padding(.leading, 14) }
-                    if !all { moreRow(key, page: page, total: chats.count, listed: listed.count, indent: 24) }
-                    if chats.isEmpty {
-                        Text(L("저장된 사본이 없어요", "No saved copies")).font(.system(size: 11)).foregroundColor(.secondary)
-                            .padding(.leading, 24).frame(height: 22)
+                    VStack(alignment: .leading, spacing: 1) {
+                        ForEach(listed) { remoteRow($0) }
+                        if !all { moreRow(key, page: page, total: chats.count, listed: listed.count) }
+                        if chats.isEmpty {
+                            Text(L("저장된 사본이 없어요", "No saved copies")).font(.system(size: 11)).foregroundColor(.secondary)
+                                .padding(.leading, ChatViewSize.chatRowInset(depth: 0)).frame(height: 22)
+                        }
                     }
+                    .padding(.horizontal, 14)
                 }
             }
         }
@@ -1003,30 +1010,34 @@ struct ChatView<Model: ChatSettings>: View {
     }
 
     // "Show more (n)" under a shortened list, and "Show less" once it was lengthened.
-    @ViewBuilder private func moreRow(_ key: String, page: Int, total: Int, listed: Int, indent: CGFloat = 10) -> some View {
+    @ViewBuilder private func moreRow(_ key: String, page: Int, total: Int, listed: Int, depth: Int = 0) -> some View {
         let hidden = total - listed
         let expanded = folds.limit(key, page: page) > page && total > page
         if hidden > 0 || expanded {
-            HStack(spacing: 12) {
-                if hidden > 0 { Button(L("더 보기 (\(hidden))", "Show more (\(hidden))")) { folds.showMore(key, page: page) } }
-                if expanded { Button(L("접기", "Show less")) { folds.showLess(key) } }
+            VStack(alignment: .leading, spacing: 0) {
+                if hidden > 0 {
+                    Button(L("더 보기 (\(hidden))", "Show more (\(hidden))")) { folds.showMore(key, page: page) }.frame(height: 22)
+                }
+                if expanded {
+                    Button(L("접기", "Show less")) { folds.showLess(key) }.frame(height: 22)
+                }
             }
-            .buttonStyle(.link).font(.system(size: 11)).padding(.leading, indent).frame(height: 22)
+            .buttonStyle(.link).font(.system(size: 11)).padding(.leading, ChatViewSize.titleInset(depth: depth))
         }
     }
 
     private func remoteRow(_ chat: RemoteChat) -> some View {
         let selected = discussion.viewingRemote?.chat.id == chat.id
         let hovered = discussion.hoverKey == "remote." + chat.id
-        return HStack(spacing: 4) {
+        return HStack(spacing: ChatViewSize.sidebarChatSpacing) {
             Image(systemName: chat.status == .ready ? "desktopcomputer" : chat.status == .downloading ? "icloud.and.arrow.down" : "exclamationmark.triangle")
-                .font(.system(size: 10)).foregroundColor(.secondary).frame(width: 14)
+                .font(.system(size: 10)).foregroundColor(.secondary).frame(width: ChatViewSize.sidebarChatIconWidth)
             Text(chat.title).lineLimit(1).truncationMode(.tail)
                 .foregroundColor(chat.status == .ready ? .primary : .secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
         .font(.system(size: 13))
-        .padding(.horizontal, 10).frame(height: 30)
+        .padding(.horizontal, ChatViewSize.chatRowInset(depth: 0)).frame(height: 30)
         .background(selected ? Color.primary.opacity(0.10) : hovered ? Color.primary.opacity(0.05) : .clear, in: RoundedRectangle(cornerRadius: 8))
         .contentShape(Rectangle())
         .onTapGesture { discussion.openRemote(chat) }

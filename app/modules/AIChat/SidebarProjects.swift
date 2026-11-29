@@ -14,7 +14,7 @@ public struct ProjectGroup: Identifiable, Equatable {
     public var name: String
     public var bindings: [ProjectBinding]     // every root of it, newest chat first
     public var lists: [UUID]                  // its TODO lists
-    public var chats: [Conversation]          // its chats (pinned ones first), each with its meetings under it
+    public var chats: [Conversation]          // its chats, newest first, each with its meetings under it
     public var todoRooms: [Conversation]      // the chats its TODOs work in
     var pinned: Bool
     var updatedAt: Date
@@ -92,7 +92,6 @@ public enum SidebarProjects {
             groups[key(project)]!.lists.append(list.id)
         }
         for (id, name) in names where groups[id] != nil { groups[id]!.name = name }
-        for id in groups.keys { groups[id]!.chats.sort { ($0.pinned == true) != ($1.pinned == true) ? $0.pinned == true : newerFirst($0, $1) } }
         let projects = groups.values.sorted { a, b in
             if a.pinned != b.pinned { return a.pinned }
             if a.updatedAt != b.updatedAt { return a.updatedAt > b.updatedAt }
@@ -102,8 +101,7 @@ public enum SidebarProjects {
         return (projects, pinnedFirst)
     }
 
-    // Pinned chats, loose or in a project (not TODO chats), newest first, for Pinned at the top. A shortcut: each also
-    // stays in its own list (Recents or its project folder), at the top there.
+    // Pinned at the top links to pinned chats, newest first. Each stays in Recents or its project's paged list.
     static func pinned(_ grouped: (projects: [ProjectGroup], loose: [Conversation])) -> [Conversation] {
         (grouped.loose + grouped.projects.flatMap(\.chats)).filter { $0.pinned == true }.sorted(by: newerFirst)
     }
@@ -199,9 +197,8 @@ public final class SidebarFold: ObservableObject {
         openFinished = Set(defaults.stringArray(forKey: Self.openFinishedKey) ?? [])
     }
 
-    // Long lists (Recents, each Mac under Other Macs) show the newest page; "Show more" adds a page.
-    // Kept in memory only: a restart starts short again.
-    // A project folder's own chats and finished TODOs too: pinned ones always, plus the newest page.
+    // Long lists show a page and "Show more" adds a page. Limits reset on restart.
+    // A project's own chats share the newest page, including pins. Finished TODOs also keep older pinned rows.
     static let recentsPage = 10, devicePage = 5, projectPage = 5
     @Published private(set) var listLimits: [String: Int] = [:]
     func limit(_ key: String, page: Int) -> Int { listLimits[key] ?? page }
@@ -212,10 +209,9 @@ public final class SidebarFold: ObservableObject {
     static func listed<Row: Identifiable>(_ rows: [Row], limit: Int, open: Row.ID?) -> [Row] {
         rows.enumerated().filter { $0.offset < limit || $0.element.id == open }.map(\.element)
     }
-    static func listedChats(_ chats: [Conversation], limit: Int, open: UUID?) -> (rows: [Conversation], unpinned: Int, listed: Int) {
-        let pinned = chats.filter { $0.pinned == true }, rest = chats.filter { $0.pinned != true }
-        let listed = Self.listed(rest, limit: limit, open: open)
-        return (pinned + listed, rest.count, listed.count)
+    static func listedChats(_ chats: [Conversation], limit: Int, open: UUID?) -> (rows: [Conversation], total: Int, listed: Int) {
+        let rows = Self.listed(chats, limit: limit, open: open)
+        return (rows, chats.count, rows.count)
     }
 
     // Preserve recency order; older pinned/open rows add only themselves, so "Show less" still shortens.

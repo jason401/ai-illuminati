@@ -58,7 +58,7 @@ public enum RemoteChats {
             let listed = SidebarFold.listedChats(rooms.chats, limit: limit(key, page), open: nil)
             let chats = rooms.running + rooms.going + listed.rows
             var folder: [String: Any] = ["folder": group.name, "id": key, "project": group.id, "fold": key, "folded": folds.isFolded(key)]
-            if let more = more(key, page: page, total: listed.unpinned, listed: listed.listed) { folder["more"] = more }
+            if let more = more(key, page: page, total: listed.total, listed: listed.listed) { folder["more"] = more }
             let count = group.chats.reduce(0) { $0 + (waiting[$1.id] ?? 0) }
             if count > 0 { folder["approvals"] = count }
             return [folder] + chats.map { row($0, depth: 1) }

@@ -1029,11 +1029,11 @@ func testSidebarProjects() {
     let docs = ProjectBinding(root: "/tmp/side-docs", common: "/tmp/side-docs", remote: "", remoteURL: "", kind: ProjectBinding.documentsKind)
     let docsGroup = SidebarProjects.group([chat("docs", docs, minutes: 4)], todo: TodoData(), pinned: []).projects.first
     expect(docsGroup.map(SidebarProjects.isGit) == false, "a documents project's folder has no branch badge")
-    expect(repo?.chats.map(\.title) == ["A", "B"] && repo?.todoRooms.map(\.title) == ["TODO · fix"] && repo?.name == "Main repo"
+    expect(repo?.chats.map(\.title) == ["B", "A"] && repo?.todoRooms.map(\.title) == ["TODO · fix"] && repo?.name == "Main repo"
            && repo?.bindings.map(\.root) == ["/tmp/side-repo-wt", "/tmp/side-repo"] && repo?.lists.count == 1,
-           "worktrees share the folder (each root kept), the pinned chat on top, the TODO chat apart: \(String(describing: repo))")
+           "worktrees share the folder (each root kept), newest chat first, the TODO chat apart: \(String(describing: repo))")
     expect(grouped.loose.map(\.title) == ["plain pinned", "plain"], "chats without a project stay in Pinned and Recents")
-    expect(SidebarProjects.pinned(grouped).map(\.title) == ["plain pinned", "A"] && repo?.chats.map(\.title) == ["A", "B"],
+    expect(SidebarProjects.pinned(grouped).map(\.title) == ["plain pinned", "A"] && repo?.chats.contains { $0.id == a.id } == true,
            "a pinned project chat shows in Pinned at the top and stays in its folder: \(SidebarProjects.pinned(grouped).map(\.title))")
     let all = grouped.projects.flatMap { $0.chats + $0.todoRooms } + grouped.loose
     expect(all.count == chats.count && Set(all.map(\.id)).count == chats.count, "every chat shows once")
@@ -1169,11 +1169,18 @@ func testSidebarProjects() {
     expect(SidebarFold.listed(rows, limit: 10, open: nil).map(\.id) == Array(0..<10), "the newest page is listed")
     expect(SidebarFold.listed(rows, limit: 10, open: 20).map(\.id) == Array(0..<10) + [20], "an older open chat is listed too, alone")
     expect(SidebarFold.listed(Array(rows.prefix(3)), limit: 10, open: 1).count == 3, "a short list is listed whole")
-    var folder = (0..<8).map { _ in Conversation() }; folder[0].pinned = true
-    let paged = SidebarFold.listedChats(folder, limit: SidebarFold.projectPage, open: folder[7].id)
-    let expected: [UUID] = [0, 1, 2, 3, 4, 5, 7].map { folder[$0].id }
-    expect(paged.rows.map(\.id) == expected && paged.unpinned == 7 && paged.listed == 6,
-           "a project folder lists its pinned chats, the newest page and the open chat")
+    var folder = (0..<8).map { _ in Conversation() }
+    folder[1].pinned = true
+    folder[6].pinned = true
+    let folderIDs = folder.map(\.id)
+    let page = SidebarFold.projectPage
+    let paged = SidebarFold.listedChats(folder, limit: page, open: folder[7].id)
+    let expected = Array(folderIDs.prefix(page)) + [folderIDs[7]]
+    expect(paged.rows.map(\.id) == expected && paged.total == 8 && paged.listed == 6,
+           "a pin takes one place on the newest page, an older pin stays hidden, and only the open chat is added")
+    let expanded = SidebarFold.listedChats(folder, limit: page * 2, open: folder[7].id)
+    expect(expanded.rows.map(\.id) == folderIDs && expanded.listed == expanded.total,
+           "Show more reveals the older pin in place and lists the open chat once")
     var finishedRooms = (0..<12).map { _ in Conversation() }
     let finishedPage = SidebarFold.listedFinished(finishedRooms, limit: 5, keep: { _ in false })
     expect(finishedPage.rows.map(\.id) == finishedRooms.prefix(5).map(\.id)

@@ -189,7 +189,37 @@ func testPhoneServer() {
     expect(memory?["total"] as? Int == 1 && memory?["notes"] == nil, "phone server: how many project memory notes are in use, not their text")
     expect(call("GET", "/api/project?id=nowhere").0 == 404 && call("POST", "/api/project?id=" + key, ["name": "x"]).0 == 404,
            "phone server: an unknown project, and nothing to change through it")
-    chat.conversations.removeAll { $0.id == infoRoom }   // the list checks below count loose chats only
+    // The project page includes pins in recency order and in the hidden count.
+    let projectPage = SidebarFold.projectPage
+    let base = Date()
+    let projectChats = (0..<(projectPage + 1)).map { i -> Conversation in
+        var c = Conversation()
+        c.title = "Project chat \(i)"
+        c.workspace = chat.conversation(infoRoom).workspace
+        c.updatedAt = base.addingTimeInterval(-Double(i))
+        c.pinned = i == 1 || i == projectPage
+        return c
+    }
+    chat.conversations.removeAll { $0.id == infoRoom }
+    chat.conversations += projectChats.reversed()
+    let folderKey = "project." + key
+    func projectRows(_ path: String) -> (rows: [String], hidden: Int?, oldPinInPinned: Bool) {
+        let sections = call("GET", path).1["sections"] as? [[String: Any]] ?? []
+        let projects = sections.first { $0["fold"] as? String == "projects" }?["chats"] as? [[String: Any]] ?? []
+        let pins = sections.first { $0["fold"] as? String == "pinned" }?["chats"] as? [[String: Any]] ?? []
+        guard let folder = projects.firstIndex(where: { $0["id"] as? String == folderKey }) else { return ([], nil, false) }
+        let rows = projects.dropFirst(folder + 1).prefix { $0["depth"] as? Int == 1 }
+        let more = projects[folder]["more"] as? [String: Any]
+        return (rows.compactMap { $0["id"] as? String }, more?["hidden"] as? Int,
+                pins.contains { $0["id"] as? String == projectChats.last?.id.uuidString })
+    }
+    let projectIDs = projectChats.map { $0.id.uuidString }
+    let shortProject = projectRows("/api/chats"), longProject = projectRows("/api/chats?n.\(folderKey)=\(projectPage * 2)")
+    expect(shortProject.rows == Array(projectIDs.prefix(projectPage)) && shortProject.hidden == 1 && shortProject.oldPinInPinned,
+           "phone server: the older pin stays in Pinned and counts among the hidden project chats")
+    expect(longProject.rows == projectIDs && longProject.hidden == 0, "phone server: Show more reveals the older pin in recency order")
+    let projectChatIDs = Set(projectChats.map(\.id))
+    chat.conversations.removeAll { projectChatIDs.contains($0.id) }
     let infoPage = String(decoding: RemotePage.html(), as: UTF8.self)
     expect(infoPage.contains("data-info=") && infoPage.contains("function renderInfo(d)") && infoPage.contains("'/api/project?id='")
            && !infoPage.contains("api('/api/project', {"), "phone page: an info button on each project folder opens its info, only to read")
@@ -271,7 +301,7 @@ func testPhoneServer() {
         expect(newList.contains { ($0["chats"] as? [[String: Any]] ?? []).contains { $0["id"] as? String == newRoom.uuidString } }, "phone server: the list has the new chat")
     }
 
-    // Long lists start at the sidebar's page, "Show more" (?n.<key>=) lengthens one; pinned chats are never cut.
+    // Recents starts at the sidebar's page, with pins first. "Show more" (?n.<key>=) lengthens it.
     for i in 0..<14 { var c = Conversation(); c.title = "older \(i)"; c.turns = [ChatTurn(question: "q")]; chat.conversations.append(c) }
     var pinned = Conversation(); pinned.title = "pinned"; pinned.turns = [ChatTurn(question: "q")]; pinned.pinned = true
     chat.conversations.append(pinned)

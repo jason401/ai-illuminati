@@ -1680,18 +1680,19 @@ private struct MCPSettings: View {
         SettingsCard(title: L("앱에 들어 있는 서버", "Built in"),
                      help: L("일반 채팅과 프로젝트 작업의 AI가 쓰는 도구예요. 다른 모드(토론·협업·투표)는 MCP 도구를 쓰지 않아요.",
                              "Tools the AI uses in plain chat and project work. Debate, collaboration and vote modes use no MCP tools.")) {
-            SettingsRow(title: "illuminati") {
-                Text(L("늘 켜짐", "Always on")).foregroundStyle(.green)
+            // Always on: a dimmed switch that cannot be turned off.
+            MCPRowLayout(name: "illuminati", status: L("늘 켜짐", "Always on"), color: .green,
+                         controls: AnyView(Toggle("illuminati", isOn: .constant(true)).labelsHidden().toggleStyle(.switch).disabled(true))) {
+                MCPAllAIs()
             }
             .help(L("앱 기본 도구: 연결한 폴더 읽기·쓰기, 다른 채팅 찾기, Git, 다른 AI 의견, 할 일 등.",
                     "The app's own tools: linked folders, other chats, Git, a second opinion, TODOs and more."))
             Divider()
             if link.configured {
-                SettingsRow(title: "ai-face") {
-                    Text(!link.on ? L("꺼짐", "Off") : link.connected ? L("연결됨", "Connected") : L("연결 중…", "Connecting…"))
-                        .foregroundStyle(link.on && link.connected ? .green : .secondary)
-                    Spacer()
-                    Toggle("ai-face", isOn: $link.on).labelsHidden().toggleStyle(.switch)
+                MCPRowLayout(name: "ai-face", status: !link.on ? L("꺼짐", "Off") : link.connected ? L("연결됨", "Connected") : L("연결 중…", "Connecting…"),
+                             color: link.on && link.connected ? .green : .secondary,
+                             controls: AnyView(Toggle("ai-face", isOn: $link.on).labelsHidden().toggleStyle(.switch))) {
+                    MCPAllAIs()
                 }
                 .help(L("AI Face: 일반 채팅의 AI가 표정을 바꿔요. 캘린더·메일·폴더 권한은 AI Face 설정에서 정해요.",
                         "AI Face: the AI in plain chat sets the face. Calendar, mail and folder access is set in AI Face."))
@@ -1750,12 +1751,54 @@ private struct MCPSettings: View {
                      enterKey: { draft.open(server, askKey: true) }, showTools: { tools.server = server.name })
     }
 
-    // A server that is not set up: one short line, with how to add it on hover.
+    // A server that is not set up: the same frame, no switch, nobody uses it yet; how to add it on hover.
     private func note(_ name: String, _ status: String, help: String) -> some View {
-        SettingsRow(title: name) {
-            Text(status).foregroundStyle(.secondary)
+        MCPRowLayout(name: name, status: status, color: .secondary) { MCPAllAIs().hidden() }
+            .help(help)
+    }
+}
+
+// One frame for every server row of the MCP tab, so names, switches and states line up: line 1 the name, its
+// controls and the ⋯ menu; line 2 the state and which AIs use it. Two lines, so the state is never squeezed out by
+// the controls. A row without a switch or menu keeps their place (hidden twins), so every switch stands at one x.
+private struct MCPRowLayout<Trailing: View>: View {
+    let name: String
+    var subtitle: String? = nil
+    let status: String
+    let color: Color
+    var controls: AnyView? = nil
+    var menu: AnyView? = nil
+    @ViewBuilder var trailing: Trailing
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+                Text(name).fontWeight(.medium).lineLimit(1)
+                if let subtitle { Text(subtitle).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle) }
+                Spacer(minLength: 4)
+                if let controls { controls } else { Toggle(name, isOn: .constant(false)).labelsHidden().toggleStyle(.switch).hidden() }
+                if let menu { menu } else {
+                    Menu {} label: { Image(systemName: "ellipsis.circle") }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().hidden()
+                }
+            }
+            HStack(spacing: 5) {
+                Circle().fill(color).frame(width: 6, height: 6)
+                Text(status).foregroundStyle(color).lineLimit(1).truncationMode(.tail)
+                Spacer(minLength: 4)
+                trailing
+            }
+            .font(.system(size: 11))
         }
-        .help(help)
+        .padding(.horizontal, 10).padding(.vertical, 6)
+    }
+}
+
+// The app's own servers: no AI to pick, so "All AIs" greyed, no ⌄, in the place and size of the "Used by" menu.
+private struct MCPAllAIs: View {
+    var body: some View {
+        Menu {} label: { Text(L("모든 AI", "All AIs")).lineLimit(1) }
+            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().controlSize(.small)
+            .disabled(true)
     }
 }
 
@@ -1788,38 +1831,23 @@ private struct MCPServerRow: View {
         }
     }
 
-    // Two lines, so the state is never squeezed out by the controls: the name and its controls, then the state and
-    // which AIs use it.
     var body: some View {
         let label = self.label
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 6) {
-                Text(server.name).fontWeight(.medium).lineLimit(1)
-                if isDrive, let account = GoogleDrive.shared.account {
-                    Text(account).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-                } else if isDrive {
-                    Text("Google Drive").foregroundStyle(.secondary).lineLimit(1)
-                }
-                Spacer(minLength: 4)
-                if status?.state == .needsLogin, status?.signingIn != true {
-                    if status?.oauth == true { Button(L("로그인", "Sign In"), action: signIn) }
-                    else { Button(L("키 입력…", "Enter Key…"), action: enterKey) }
-                }
-                Toggle(server.name, isOn: Binding(get: { ExternalMCP.isOn(server.name) && status?.state != .off },
-                                                  set: { ExternalMCP.shared.setOn(server.name, $0) }))
-                    .labelsHidden().toggleStyle(.switch)
-                menu
+        MCPRowLayout(name: server.name, subtitle: isDrive ? GoogleDrive.shared.account ?? "Google Drive" : nil,
+                     status: label.0, color: label.1, controls: AnyView(controls), menu: AnyView(menu)) { usedBy }
+            .help(details)
+    }
+
+    private var controls: some View {
+        HStack(spacing: 6) {
+            if status?.state == .needsLogin, status?.signingIn != true {
+                if status?.oauth == true { Button(L("로그인", "Sign In"), action: signIn) }
+                else { Button(L("키 입력…", "Enter Key…"), action: enterKey) }
             }
-            HStack(spacing: 5) {
-                Circle().fill(label.1).frame(width: 6, height: 6)
-                Text(label.0).foregroundStyle(label.1).lineLimit(1).truncationMode(.tail)
-                Spacer(minLength: 4)
-                usedBy
-            }
-            .font(.system(size: 11))
+            Toggle(server.name, isOn: Binding(get: { ExternalMCP.isOn(server.name) && status?.state != .off },
+                                              set: { ExternalMCP.shared.setOn(server.name, $0) }))
+                .labelsHidden().toggleStyle(.switch)
         }
-        .padding(.horizontal, 10).padding(.vertical, 6)
-        .help(details)
     }
 
     private var menu: some View {

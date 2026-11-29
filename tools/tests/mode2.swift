@@ -4306,6 +4306,281 @@ func testMendeleyLookup() {
 }
 runTest("testMendeleyLookup", testMendeleyLookup)
 
+// Mendeley register (MendeleyRegister.swift): only confirmed writes, each after a fresh read, kept per profile. A fake
+// library per account behind the fake network (writes that apply but lose their answer, refused writes, failing lists),
+// PDFs made here in a temporary folder; never the real Keychain, an account or the real save progress.
+func testMendeleyRegister() {
+    expect(!(MCPSecrets.store is MCPKeychain), "tests never touch the real Keychain")
+    expect(SaveLog.folder.path.hasPrefix(AccountStore.supportDir) && !AccountStore.supportDir.hasPrefix(NSHomeDirectory() + "/Library/Application Support/AI Illuminati"),
+           "the save progress is in the test home")
+    let transport = MCPHTTP.transport, manager = FileManager.default
+    let folder = manager.temporaryDirectory.appendingPathComponent("mendeley-register-" + UUID().uuidString)
+    try? manager.createDirectory(at: folder, withIntermediateDirectories: true)
+    try? manager.removeItem(at: SaveLog.folder)
+    defer { MCPHTTP.transport = transport; Mendeley.shared.disconnect(); try? manager.removeItem(at: folder); try? manager.removeItem(at: SaveLog.folder) }
+
+    struct Library { var profile: String; var docs: [[String: Any]] = []; var files: [[String: Any]] = []; var folders: [String: [String]] = [:] }
+    var libraries = ["t-a": Library(profile: "p-a"), "t-b": Library(profile: "p-b")]
+    var requests: [URLRequest] = [], made = 0, listFails = 0, failListsAfterLoss = 0
+    var lose: Set<String> = [], refuse: [String: Int] = [:], slow = false
+    let lock = NSLock()
+    func reply(_ status: Int, _ body: Any? = nil, headers: [String: String] = [:]) -> MCPHTTP.Reply {
+        MCPHTTP.Reply(status: status, headers: headers, body: body.map { try! JSONSerialization.data(withJSONObject: $0) } ?? Data(), messages: [])
+    }
+    MCPHTTP.transport = { request, _, _, _ in
+        let url = request.url!, method = request.httpMethod ?? "GET", path = url.path
+        if slow, method == "POST" { usleep(300_000) }   // outside the fake's lock: only the save's own lock keeps two saves apart
+        lock.lock(); defer { lock.unlock() }
+        requests.append(request)
+        let token = String((request.value(forHTTPHeaderField: "Authorization") ?? "").dropFirst("Bearer ".count))
+        guard var library = libraries[token] else { return reply(401) }
+        defer { libraries[token] = library }
+        let query = Dictionary((URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []).map { ($0.name, $0.value ?? "") }) { x, _ in x }
+        func write(_ kind: String, _ apply: () -> MCPHTTP.Reply) throws -> MCPHTTP.Reply {
+            if let status = refuse[kind] { refuse[kind] = nil; return reply(status, ["message": "refused"]) }
+            let answer = apply()
+            if lose.remove(kind) != nil { listFails = failListsAfterLoss; throw MCPSession.Failure(message: "The server did not answer in time.") }
+            return answer
+        }
+        let body = request.httpBody ?? Data(), json = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] ?? [:]
+        switch (method, path) {
+        case ("GET", "/profiles/me"): return reply(200, ["id": library.profile, "display_name": "Test"])
+        case ("GET", "/documents"):
+            if listFails > 0 { listFails -= 1; return reply(500, ["message": "busy"]) }
+            return reply(200, library.docs, headers: ["mendeley-count": "\(library.docs.count)"])
+        case ("GET", "/files"):
+            let list = query["document_id"].map { id in library.files.filter { $0["document_id"] as? String == id } } ?? library.files
+            return reply(200, list, headers: ["mendeley-count": "\(list.count)"])
+        case ("POST", "/documents"):
+            return try write("documents") {
+                made += 1
+                var doc = json; doc["id"] = "d-new-\(made)"; doc["created"] = "2026-11-29T00:00:00Z"
+                library.docs.append(doc)
+                return reply(201, doc, headers: ["location": "https://api.mendeley.com/documents/d-new-\(made)"])
+            }
+        case ("POST", "/files"):
+            let link = request.value(forHTTPHeaderField: "Link") ?? ""
+            guard let start = link.firstIndex(of: "<"), let end = link.firstIndex(of: ">"), link.hasSuffix("; rel=\"document\""),
+                  let id = URL(string: String(link[link.index(after: start)..<end]))?.lastPathComponent,
+                  let index = library.docs.firstIndex(where: { $0["id"] as? String == id }) else { return reply(400, ["message": "no document link"]) }
+            return try write("files") {
+                made += 1
+                library.files.append(["id": "f-\(made)", "document_id": id, "filehash": Mendeley.sha1(body), "mime_type": "application/pdf", "file_name": "Kim - 2024.pdf"])
+                library.docs[index]["file_attached"] = true
+                return reply(201, headers: ["location": "https://api.mendeley.com/files/f-\(made)"])   // no body, as documented
+            }
+        default:
+            let parts = path.split(separator: "/").map(String.init)
+            if method == "GET", parts.count == 2, parts[0] == "documents" {
+                return library.docs.first { $0["id"] as? String == parts[1] }.map { reply(200, $0) } ?? reply(404, ["message": "no such document"])
+            }
+            if parts.count >= 2, parts[0] == "folders", let members = library.folders[parts[1]] {
+                if method == "GET", parts.count == 2 { return reply(200, ["id": parts[1], "name": "Folder " + parts[1]]) }
+                if method == "GET", parts.count == 3 { return reply(200, members.map { ["id": $0] }, headers: ["mendeley-count": "\(members.count)"]) }
+                if method == "POST", parts.count == 3, let id = json["id"] as? String {
+                    return try write("folder") { library.folders[parts[1]]!.append(id); return reply(201) }
+                }
+            }
+            return reply(404, ["message": "no " + path])
+        }
+    }
+    func posts(_ from: Int = 0) -> [URLRequest] { lock.locked { Array(requests.dropFirst(from)).filter { $0.httpMethod == "POST" } } }
+    func mark() -> Int { lock.locked { requests.count } }
+    func library(_ token: String = "t-a") -> Library { lock.locked { libraries[token]! } }
+
+    let titles = ["Standing wave radiation force in soft tissue", "Lamb wave focusing in thin glass plates", "Transparent acoustic lens for imaging",
+                  "Retinal stimulation with focused ultrasound", "Hydrophone calibration near the source", "Surface acoustic wave sensors on lithium niobate",
+                  "Bioheat transfer during sonication", "Pulse echo measurement of the mouse eye", "Two photon imaging through a transducer",
+                  "Schlieren views of a converging beam", "Laser vibrometry of piezoelectric cylinders", "Neuromodulation dose in the retina"]
+    // One paper: its PDF in the temporary folder (a Korean name with a quote), the record step 2 would give.
+    func paper(_ n: Int, name: String? = nil) -> (file: URL, data: Data, record: MendeleyBib.Record) {
+        let data = mendeleyTestPDF([[(titles[n], 720, 20), ("Younghun Kim, Martin Prieto", 690, 12), ("DOI: 10.1109/TUFFC.2024.\(1000 + n)", 660, 9),
+                                     ("Acoustic radiation force pushes soft tissue toward the pressure nodes of the standing wave.", 560, 10)]])
+        let file = folder.appendingPathComponent(name ?? "paper \(n).pdf")
+        try? data.write(to: file)
+        return (file, data, MendeleyBib.Record.typed(title: titles[n], authors: [.init(first: "Younghun", last: "Kim")], year: 2024, source: "IEEE TUFFC",
+                                                     doi: "10.1109/TUFFC.2024.\(1000 + n)"))
+    }
+    func save(_ p: (file: URL, data: Data, record: MendeleyBib.Record), profile: String = "p-a", to target: MendeleySave.Target? = nil,
+              folder: String? = nil, addPDF: Bool = false) -> MendeleySave {
+        MendeleySave(file: p.file, sha1: Mendeley.sha1(p.data), profile: profile, target: target ?? .new(p.record), folder: folder, addPDF: addPDF)
+    }
+    func skipped(_ outcome: MendeleySaved.Outcome?) -> Bool { if case .skipped? = outcome { return true }; return false }
+    func failed(_ outcome: MendeleySaved.Outcome?) -> Bool { if case .failed? = outcome { return true }; return false }
+    func confirm(_ outcome: MendeleySaved.Outcome?) -> Bool { if case .confirm? = outcome { return true }; return false }
+    func unclear(_ outcome: MendeleySaved.Outcome?) -> Bool { if case .unclear? = outcome { return true }; return false }
+    func allSkipped(_ result: MendeleySaved) -> Bool { !result.steps.isEmpty && result.steps.values.allSatisfy(skipped) && result.retry.isEmpty }
+    func docs(_ doi: String, _ token: String = "t-a") -> [[String: Any]] {
+        library(token).docs.filter { ($0["identifiers"] as? [String: Any])?["doi"] as? String == doi.lowercased() }
+    }
+
+    try? MCPSecrets.store.set(Mendeley.loginKey, #"{"access":"t-a","expires":9999999999}"#)
+    var mendeley = Mendeley()
+    mendeley.setOn(true)
+    lock.locked { libraries["t-a"]!.folders = ["fo-1": [], "fo-2": []]; libraries["t-b"]!.folders = ["fo-1": []] }
+    expect((try? mendeley.profileID()) == "p-a", "the signed-in profile")
+
+    // A new item, its PDF and the folder; each write right after a read that shows it missing.
+    let first = paper(0, name: "논문 초안 \"v2\".pdf")
+    let original = (data: first.data, date: (try? manager.attributesOfItem(atPath: first.file.path))?[.modificationDate] as? Date)
+    let new = save(first, folder: "fo-1")
+    var start = mark(), result = mendeley.register(new)
+    expect(result.steps == [.document: .done, .file: .done, .folder: .done] && result.retry.isEmpty && result.problem == nil && result.document == "d-new-1",
+           "a new save: item, PDF, folder: \(result)")
+    let sent = posts(start)
+    expect(sent.map { $0.url!.path } == ["/documents", "/files", "/folders/fo-1/documents"], "three writes, in order: \(sent.map { $0.url!.path })")
+    if sent.count == 3 {
+        let body = (try? JSONSerialization.jsonObject(with: sent[0].httpBody ?? Data())) as? NSDictionary
+        expect(body == first.record.document as NSDictionary && sent[0].value(forHTTPHeaderField: "Content-Type") == Mendeley.documentType,
+               "POST /documents is the confirmed record as JSON: \(String(describing: body))")
+        let disposition = sent[1].value(forHTTPHeaderField: "Content-Disposition") ?? ""
+        expect(sent[1].httpBody == first.data && sent[1].value(forHTTPHeaderField: "Content-Type") == "application/pdf"
+               && sent[1].value(forHTTPHeaderField: "Link") == "<https://api.mendeley.com/documents/d-new-1>; rel=\"document\"", "POST /files: the confirmed bytes, linked to the item")
+        expect(disposition.allSatisfy(\.isASCII) && disposition.hasPrefix("attachment; filename=\"") && disposition.contains("filename*=UTF-8''%EB%85%BC%EB%AC%B8")
+               && disposition.components(separatedBy: "\"").count == 3, "a UTF-8 file name stays a safe ASCII header: \(disposition)")
+        expect((try? JSONSerialization.jsonObject(with: sent[2].httpBody ?? Data())) as? [String: String] == ["id": "d-new-1"], "the folder gets the item's id")
+        let order = lock.locked { Array(requests.dropFirst(start)) }.map { "\($0.httpMethod ?? "") \($0.url!.path)" }
+        for (write, read) in [("POST /documents", "GET /documents"), ("POST /files", "GET /files"), ("POST /folders/fo-1/documents", "GET /folders/fo-1/documents")] {
+            expect(order.firstIndex(of: write).map { order[..<$0].contains(read) } == true, "\(write) comes after \(read): \(order)")
+        }
+    }
+    let named = Mendeley.disposition("e\u{301}tude.pdf")   // a decomposed name (as macOS keeps them)
+    expect(named.hasPrefix("attachment; filename=\"etude.pdf\"; filename*=UTF-8''%C3%A9tude.pdf"), "NFC, Latin fallback: \(named)")
+    expect(Mendeley.disposition("plain.pdf") == "attachment; filename=\"plain.pdf\"" && Mendeley.disposition("a\r\nb") == "attachment; filename=\"ab.pdf\"",
+           "an ASCII name as is; line breaks never reach the header")
+
+    // Again, after a restart and with the progress lost: nothing written twice, the same item reused.
+    start = mark(); result = mendeley.register(new)
+    expect(allSkipped(result) && posts(start).isEmpty && result.document == "d-new-1", "the same save again: all skipped: \(result)")
+    mendeley = Mendeley()
+    start = mark(); result = mendeley.register(new)
+    expect(allSkipped(result) && posts(start).isEmpty, "after a restart: all skipped: \(result)")
+    try? manager.removeItem(at: SaveLog.folder.appendingPathComponent("p-a.json"))
+    start = mark(); result = mendeley.register(new)
+    expect(allSkipped(result) && posts(start).isEmpty && result.document == "d-new-1",
+           "without the progress the library's own item and file are found and reused: \(result)")
+    expect(docs("10.1109/TUFFC.2024.1000").count == 1 && library().files.count == 1 && library().folders["fo-1"] == ["d-new-1"], "one item, one file, once in the folder")
+
+    // An existing item: its metadata kept, the PDF attached; the same bytes already there are skipped; another PDF needs a yes.
+    let existing: [String: Any] = ["id": "d-ex", "type": "journal", "title": "An item the user keeps notes on", "notes": "<p>mine</p>", "tags": ["keep"],
+                                   "authors": [["first_name": "A", "last_name": "Writer"]], "year": 2020]
+    lock.locked { libraries["t-a"]!.docs.append(existing) }
+    let second = paper(1)
+    start = mark(); result = mendeley.register(save(second, to: .existing("d-ex")))
+    expect(skipped(result.steps[.document]) && result.steps[.file] == .done && result.steps[.folder] == nil && result.retry.isEmpty
+           && posts(start).map { $0.url!.path } == ["/files"], "an existing item gets the PDF: \(result)")
+    expect(library().docs.first { $0["id"] as? String == "d-ex" }.map { NSDictionary(dictionary: $0.filter { $0.key != "file_attached" }) == existing as NSDictionary } == true,
+           "the item's metadata is untouched")
+    start = mark(); result = mendeley.register(save(second, to: .existing("d-ex")))
+    expect(skipped(result.steps[.file]) && posts(start).isEmpty, "a PDF already attached is skipped: \(result)")
+    let third = paper(2)
+    start = mark(); result = mendeley.register(save(third, to: .existing("d-ex")))
+    expect(confirm(result.steps[.file]) && result.retry.isEmpty && posts(start).isEmpty, "another PDF on the item needs a confirmation: \(result)")
+    start = mark(); result = mendeley.register(save(third, to: .existing("d-ex"), folder: "fo-2", addPDF: true))
+    expect(result.steps[.file] == .done && result.steps[.folder] == .done && library().files.filter { $0["document_id"] as? String == "d-ex" }.count == 2,
+           "confirmed in step 4: a second PDF: \(result)")
+    start = mark(); result = mendeley.register(save(second, to: .existing("d-new-1")))
+    expect(confirm(result.steps[.file]) && posts(start).isEmpty, "the same bytes on another item: asked, not attached twice: \(result)")
+    start = mark(); result = mendeley.register(save(paper(3), to: .existing("d-gone")))
+    expect(confirm(result.steps[.document]) && result.steps[.file] == .waiting && posts(start).isEmpty, "a missing item: nothing written: \(result)")
+
+    // Two saves of one request at once (separate instances, slow writes): one writes, the other finds it done.
+    let fourth = paper(4)
+    slow = true
+    var parallel: [MendeleySaved] = []
+    DispatchQueue.concurrentPerform(iterations: 3) { _ in
+        let one = Mendeley().register(save(fourth, folder: "fo-1"))
+        lock.locked { parallel.append(one) }
+    }
+    slow = false
+    expect(docs("10.1109/TUFFC.2024.1004").count == 1 && library().files.filter { $0["filehash"] as? String == Mendeley.sha1(fourth.data) }.count == 1
+           && parallel.filter { $0.steps[.document] == .done }.count == 1 && parallel.filter(allSkipped).count == 2,
+           "concurrent saves are one save: \(parallel)")
+
+    // The item's answer lost: a read finds it, so it is not sent again.
+    let fifth = paper(5)
+    lose = ["documents"]
+    start = mark(); result = mendeley.register(save(fifth, folder: "fo-1"))
+    expect(result.steps == [.document: .done, .file: .done, .folder: .done] && posts(start).filter { $0.url!.path == "/documents" }.count == 1
+           && docs("10.1109/TUFFC.2024.1005").count == 1, "a lost answer is looked up: \(result)")
+    // Lost, and the library cannot be read after it: unclear, the rest waits; the retry looks first and never posts again.
+    let sixth = paper(6)
+    lose = ["documents"]; failListsAfterLoss = 4
+    start = mark(); result = mendeley.register(save(sixth, folder: "fo-2"))
+    failListsAfterLoss = 0
+    expect(unclear(result.steps[.document]) && result.steps[.file] == .waiting && result.steps[.folder] == .waiting && result.retry == [.document, .file, .folder],
+           "unclear: nothing more is written: \(result)")
+    listFails = 0
+    mendeley = Mendeley()   // and a restart in between
+    result = mendeley.register(save(sixth, folder: "fo-2"))
+    expect(result.steps == [.document: .done, .file: .done, .folder: .done] && posts(start).filter { $0.url!.path == "/documents" }.count == 1
+           && docs("10.1109/TUFFC.2024.1006").count == 1, "the retry finds the item it sent: \(result)")
+
+    // Only the PDF fails (a 500 that wrote nothing): the folder still goes in; the retry sends only the PDF.
+    let seventh = paper(7)
+    refuse = ["files": 500]
+    result = mendeley.register(save(seventh, folder: "fo-1"))
+    expect(result.steps[.document] == .done && failed(result.steps[.file]) && result.steps[.folder] == .done && result.retry == [.file], "only the PDF failed: \(result)")
+    start = mark(); result = mendeley.register(save(seventh, folder: "fo-1"))
+    expect(skipped(result.steps[.document]) && result.steps[.file] == .done && skipped(result.steps[.folder]) && posts(start).map { $0.url!.path } == ["/files"],
+           "the retry sends only the PDF: \(result)")
+    // The PDF's answer lost: found on the item.
+    let eighth = paper(8)
+    lose = ["files"]
+    start = mark(); result = mendeley.register(save(eighth))
+    expect(result.steps[.file] == .done && posts(start).filter { $0.url!.path == "/files" }.count == 1
+           && library().files.filter { $0["filehash"] as? String == Mendeley.sha1(eighth.data) }.count == 1, "a lost PDF answer is looked up: \(result)")
+    // Only the folder fails; the retry sends only that.
+    let ninth = paper(9)
+    refuse = ["folder": 503]
+    result = mendeley.register(save(ninth, folder: "fo-2"))
+    expect(result.steps[.document] == .done && result.steps[.file] == .done && failed(result.steps[.folder]) && result.retry == [.folder], "only the folder failed: \(result)")
+    start = mark(); result = mendeley.register(save(ninth, folder: "fo-2"))
+    expect(result.steps[.folder] == .done && posts(start).map { $0.url!.path } == ["/folders/fo-2/documents"], "the retry sends only the folder: \(result)")
+    start = mark(); result = mendeley.register(save(ninth, folder: "fo-missing"))
+    expect(confirm(result.steps[.folder]) && posts(start).isEmpty, "a folder that does not exist is not made: \(result)")
+    // A refused item (4xx): nothing written, safe to ask again.
+    let tenth = paper(10)
+    refuse = ["documents": 400]
+    result = mendeley.register(save(tenth))
+    expect(failed(result.steps[.document]) && result.steps[.file] == .waiting && result.retry == [.document, .file] && docs("10.1109/TUFFC.2024.1010").isEmpty,
+           "a refused item: \(result)")
+
+    // Another account signed in: the save confirmed in the first one writes nothing there; its own save has its own progress.
+    try? MCPSecrets.store.set(Mendeley.loginKey, #"{"access":"t-b","expires":9999999999}"#)
+    mendeley = Mendeley()
+    start = mark(); result = mendeley.register(new)
+    expect(result.problem != nil && result.steps.isEmpty && posts(start).isEmpty, "a save from another account is refused: \(result)")
+    expect((try? mendeley.profileID()) == "p-b", "the second profile")
+    result = mendeley.register(save(first, profile: "p-b", folder: "fo-1"))
+    expect(result.steps == [.document: .done, .file: .done, .folder: .done] && docs("10.1109/TUFFC.2024.1000", "t-b").count == 1 && result.document != "d-new-1",
+           "the second account gets its own item: \(result)")
+    try? MCPSecrets.store.set(Mendeley.loginKey, #"{"access":"t-a","expires":9999999999}"#)
+    mendeley = Mendeley()
+    start = mark(); result = mendeley.register(new)
+    expect(allSkipped(result) && posts(start).isEmpty && docs("10.1109/TUFFC.2024.1000").count == 1, "back in the first account: nothing again: \(result)")
+    let progress = ((try? manager.contentsOfDirectory(atPath: SaveLog.folder.path)) ?? []).filter { $0.hasSuffix(".json") }.sorted()
+    let mode = (try? manager.attributesOfItem(atPath: SaveLog.folder.appendingPathComponent("p-a.json").path))?[.posixPermissions] as? Int
+    expect(progress == ["p-a.json", "p-b.json"] && mode == 0o600, "progress per profile, owner only: \(progress) \(String(describing: mode))")
+
+    // The file changed after it was confirmed: nothing is sent.
+    try? Data("%PDF-1.4 changed".utf8).write(to: third.file)
+    start = mark(); result = mendeley.register(save(third, to: .existing("d-ex"), addPDF: true))
+    expect(result.problem != nil && posts(start).isEmpty, "changed bytes are refused: \(result)")
+
+    // The user's file is never written; only the three documented writes, no delete, change or folder creation.
+    expect((try? Data(contentsOf: first.file)) == original.data
+           && (try? manager.attributesOfItem(atPath: first.file.path))?[.modificationDate] as? Date == original.date, "the user's PDF is untouched")
+    let api = lock.locked { requests }.filter { $0.url?.host == "api.mendeley.com" }
+    expect(api.allSatisfy { $0.httpMethod == "GET" || ($0.httpMethod == "POST" && $0.url!.path.range(of: "^/(documents|files|folders/[^/]+/documents)$", options: .regularExpression) != nil) },
+           "GET and the three POSTs only")
+    let source = (try? String(contentsOfFile: "app/modules/AIIntegrations/MendeleyRegister.swift", encoding: .utf8)) ?? ""
+    expect(!source.isEmpty && !["DELETE", "PATCH", "\"PUT\"", "post(\"/folders\""].contains(where: source.contains)
+           && source.components(separatedBy: "method: \"POST\"").count == 2, "MendeleyRegister.swift: one POST helper, nothing else")
+    print("PASS: Mendeley register (new, existing, same file, other PDF, concurrent, lost answers, partial failures, restart, account switch)")
+}
+runTest("testMendeleyRegister", testMendeleyRegister)
+
 // Chat Markdown: one ~ is a range, not strikethrough; headings and tables are drawn.
 func testChatMarkdown() {
     func struck(_ text: String) -> Bool { ChatMarkdown.inline(text).runs.contains { $0.inlinePresentationIntent?.contains(.strikethrough) == true } }

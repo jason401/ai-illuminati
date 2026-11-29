@@ -159,7 +159,7 @@ public final class Mendeley: ObservableObject {
     }
 
     /// A usable access token: the saved one, or a new one from the refresh token. `stale`: that token was just refused.
-    private func access(stale: String? = nil) throws -> String {
+    func access(stale: String? = nil) throws -> String {
         let expired = fail(L("Mendeley 로그인이 끝났어요. 설정 → MCP → mendeley에서 다시 로그인해 주세요.",
                              "The Mendeley login has ended. Sign in again in Settings → MCP → mendeley."))
         guard let saved = currentLogin() else { throw expired }

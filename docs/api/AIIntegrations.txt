@@ -155,8 +155,10 @@ Mendeley.hasSecret | var hasSecret: Bool { get }
 Mendeley.isOn() | static func isOn() -> Bool
 Mendeley.lookup(_:) | func lookup(_ paper: MendeleyPDF.Paper) -> MendeleyBib.Outcome
 Mendeley.name | static let name: String
+Mendeley.profileID() | func profileID() throws -> String
 Mendeley.recheck(_:with:) | func recheck(_ pdf: MendeleyPDF, with record: MendeleyBib.Record) -> MendeleyPDF.Check
 Mendeley.redirect | var redirect: String { get }
+Mendeley.register(_:) | func register(_ save: MendeleySave) -> MendeleySaved
 Mendeley.setClient(id:secret:redirect:) | func setClient(id: String, secret: String, redirect: String) throws
 Mendeley.setOn(_:) | func setOn(_ on: Bool)
 Mendeley.setUsed(by:_:) | func setUsed(by account: Account, _ used: Bool)
@@ -249,3 +251,31 @@ MendeleyPDF.scanned | let scanned: Bool
 MendeleyPDF.settled | var settled: Bool
 MendeleyPDF.sha1 | let sha1: String
 MendeleyPDF.titleChoices | let titleChoices: [String]
+MendeleySave | struct MendeleySave
+MendeleySave.Target | enum Target
+MendeleySave.Target.existing(_:) | case existing(String)
+MendeleySave.Target.new(_:) | case new(MendeleyBib.Record)
+MendeleySave.addPDF | let addPDF: Bool
+MendeleySave.file | let file: URL
+MendeleySave.folder | let folder: String?
+MendeleySave.init(file:sha1:profile:target:folder:addPDF:) | init(file: URL, sha1: String, profile: String, target: MendeleySave.Target, folder: String? = nil, addPDF: Bool = false)
+MendeleySave.profile | let profile: String
+MendeleySave.sha1 | let sha1: String
+MendeleySave.target | let target: MendeleySave.Target
+MendeleySaved | struct MendeleySaved
+MendeleySaved.Outcome | enum Outcome
+MendeleySaved.Outcome.confirm(_:) | case confirm(String)
+MendeleySaved.Outcome.done | case done
+MendeleySaved.Outcome.failed(_:) | case failed(String)
+MendeleySaved.Outcome.skipped(_:) | case skipped(String)
+MendeleySaved.Outcome.unclear(_:) | case unclear(String)
+MendeleySaved.Outcome.waiting | case waiting
+MendeleySaved.Step | enum Step
+MendeleySaved.Step.document | case document
+MendeleySaved.Step.file | case file
+MendeleySaved.Step.folder | case folder
+MendeleySaved.Step.init(rawValue:) | init?(rawValue: String)
+MendeleySaved.document | var document: String? { get }
+MendeleySaved.problem | var problem: String? { get }
+MendeleySaved.retry | var retry: [MendeleySaved.Step] { get }
+MendeleySaved.steps | var steps: [MendeleySaved.Step : MendeleySaved.Outcome] { get }

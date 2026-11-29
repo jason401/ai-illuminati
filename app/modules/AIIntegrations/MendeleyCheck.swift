@@ -62,7 +62,8 @@ extension Mendeley {
         return (pdf, compare(pdf))
     }
 
-    func compare(_ pdf: MendeleyPDF) -> MendeleyPDF.Check {
+    /// `versions`: other DOIs of the same work (a preprint's, the published one's); a document under one is a conflict.
+    func compare(_ pdf: MendeleyPDF, versions: Set<String> = []) -> MendeleyPDF.Check {
         let documents: [[String: Any]], files: [[String: Any]]
         do {
             documents = try whole("/documents", ["view": "client", "limit": "500"], accept: Self.documentType)
@@ -79,8 +80,12 @@ extension Mendeley {
         if hashed.contains(where: { $0["document_id"] as? String == nil }) || !holders.isSubset(of: byID.keys) {
             return review(.lookupFailed(L("첨부 파일의 문서가 목록에 없어요(휴지통이거나 목록 누락).", "A file's document is not in the list (trash, or the list is short).")), holders)
         }
+        func relate(_ document: [String: Any]) -> Relation {
+            let relation = Self.relation(pdf.paper, document)
+            return relation == .unrelated && Self.documentDOI(document).map(versions.contains) == true ? .conflict : relation
+        }
         var related: [String: Relation] = [:]
-        for (id, document) in byID { let relation = Self.relation(pdf.paper, document); if relation != .unrelated { related[id] = relation } }
+        for (id, document) in byID { let relation = relate(document); if relation != .unrelated { related[id] = relation } }
         // Few candidates: each read again in full, so one short list entry does not decide it.
         if related.count <= 20 {
             for id in related.keys {
@@ -92,7 +97,7 @@ extension Mendeley {
                     return review(.lookupFailed(L("후보 문서를 다시 읽지 못했어요.", "Could not read a candidate again.")), Set(related.keys))
                 }
                 byID[id] = full
-                let relation = Self.relation(pdf.paper, full)
+                let relation = relate(full)
                 related[id] = relation == .unrelated ? nil : relation
             }
         }
@@ -165,13 +170,17 @@ extension Mendeley {
 
     enum Relation { case same, conflict, similar, unrelated }
 
-    static func relation(_ paper: MendeleyPDF.Paper, _ document: [String: Any]) -> Relation {
+    /// The DOI the document stands for: a published DOI wins over its arXiv id, so a preprint is never taken for it.
+    static func documentDOI(_ document: [String: Any]) -> String? {
         let ids = document["identifiers"] as? [String: Any] ?? [:]
         let arxiv = (ids["arxiv"] as? String).flatMap { arxivID in
             doi("10.48550/arxiv." + arxivID.lowercased().replacingOccurrences(of: "arxiv:", with: "").trimmingCharacters(in: .whitespaces))
         }
-        // The DOI the document stands for: a published DOI wins over its arXiv id, so a preprint is never taken for it.
-        let theirs = (ids["doi"] as? String).flatMap(doi) ?? arxiv
+        return (ids["doi"] as? String).flatMap(doi) ?? arxiv
+    }
+
+    static func relation(_ paper: MendeleyPDF.Paper, _ document: [String: Any]) -> Relation {
+        let theirs = documentDOI(document)
         let title = (document["title"] as? String).map(titleKey) ?? "", mine = paper.title.map(titleKey) ?? ""
         let sameTitle = !mine.isEmpty && mine == title, nearTitle = !mine.isEmpty && !title.isEmpty && similar(mine, title)
         if let ours = paper.doi, let theirs {

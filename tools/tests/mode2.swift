@@ -4154,6 +4154,16 @@ func testMendeleyLookup() {
     searchItems = []
     outcome = mendeley.lookup(paperA)
     expect({ if case .manual = outcome { return true }; return false }(), "unknown DOI and no title hit: manual: \(outcome)")
+    // A comment or erratum: a near title by another first author is another work, not the file's.
+    works[doiA] = work(doiA, "Comment on: " + titleA, "Lee", 2024)
+    outcome = mendeley.lookup(paperA)
+    expect(reason(outcome) == .wrongDOI && dois(outcome) == [doiA], "near title, other author: a choice: \(outcome)")
+    // An arXiv-only record of another paper: search hits without a DOI stay beside it.
+    reset()
+    catalogIDs["2401.09999"] = [entry("Hydrophone calibration at megahertz frequencies", "Lee", 2021, arxiv: "2401.09999")]
+    catalogHits = [entry(titleA, "Kim", 2024)]
+    outcome = mendeley.lookup(.init(title: titleA, authors: ["Younghun Kim"], year: 2024, doi: "10.48550/arxiv.2401.09999"))
+    expect(reason(outcome) == .wrongDOI && dois(outcome) == ["2401.09999", "?"], "the DOI-less hit is kept: \(outcome)")
 
     // No DOI: one hit with title, first author and year; without a year or with same-named works it asks.
     reset()
@@ -4188,6 +4198,9 @@ func testMendeleyLookup() {
     searchItems = [works[preprint]!, works[doiA]!]
     outcome = mendeley.lookup(.init(title: titleA, authors: ["Younghun Kim"], year: 2024))
     expect(reason(outcome) == .versions && Set(dois(outcome)) == [preprint, doiA], "no DOI, two versions found: \(outcome)")
+    searchItems = [works[preprint]!]
+    outcome = mendeley.lookup(.init(title: titleA, authors: ["Younghun Kim"], year: 2024))
+    expect(reason(outcome) == .versions && dois(outcome) == [preprint, doiA], "no DOI, the preprint alone: its final offered too: \(outcome)")
 
     // Catalog complement: arXiv DOIs are not Crossref's; the catalog answers by arXiv id, and by title when Crossref finds nothing.
     reset()
@@ -4198,6 +4211,19 @@ func testMendeleyLookup() {
                && (arxiv.document["identifiers"] as? [String: String]) == ["arxiv": "2401.01234"], "the catalog's arXiv record: \(arxiv)")
     } else { expect(false, "arXiv via the catalog: \(outcome)") }
     expect(requests.contains { $0.url?.query?.contains("arxiv=2401.01234") == true }, "asked by arXiv id")
+    // The catalog's record for the arXiv id is the published paper's: preprint or published, the user says which.
+    catalogIDs["2401.01234"] = [entry(titleA, "Kim", 2024, doi: doiA, arxiv: " arXiv: 2401.01234 ")]
+    works[doiA] = work(doiA, titleA, "Kim", 2024)
+    outcome = mendeley.lookup(.init(title: titleA, authors: ["Younghun Kim"], year: 2024, doi: "10.48550/arxiv.2401.01234"))
+    expect(reason(outcome) == .versions && dois(outcome) == ["10.48550/arxiv.2401.01234", doiA], "arXiv id under a published DOI: \(outcome)")
+    if case .choose(_, let pair) = outcome {
+        expect(pair[0].type == "working_paper" && pair[0].source == nil && pair[0].arxiv == "2401.01234" && pair[0].preprintOf == [doiA]
+               && pair[1].origin == .crossref, "the preprint without journal fields, the published from Crossref: \(pair)")
+    }
+    works = [:]
+    catalogHits = [entry(titleA, "Kim", 2023, arxiv: "")]
+    outcome = mendeley.lookup(.init(title: titleA, authors: ["Younghun Kim"], year: 2024))
+    expect(dois(outcome) == ["?"], "an empty arXiv id is none: \(outcome)")
     reset()
     catalogHits = [entry(paperB.title!, "Kim", 2025, doi: "10.1016/j.ultras.2025.100001")]
     outcome = mendeley.lookup(paperB)
@@ -4220,6 +4246,13 @@ func testMendeleyLookup() {
     catalogDown = true
     outcome = mendeley.lookup(paperA)
     expect({ if case .failed(let why) = outcome { return why.contains("503") }; return false }(), "both down: failed: \(outcome)")
+    // Crossref has no record (404) and the catalog could not be asked: no answer, neither manual nor a wrong DOI.
+    crossrefDown = 0; works = [:]
+    for paper in [MendeleyPDF.Paper(doi: "10.48550/arxiv.2401.01234"), .init(title: titleA, authors: ["Younghun Kim"], doi: "10.48550/arxiv.2401.01234")] {
+        outcome = mendeley.lookup(paper)
+        expect({ if case .failed(let why) = outcome { return why.contains("500") || why.contains("busy") }; return false }(), "404 and the catalog down: failed: \(outcome)")
+    }
+    crossrefDown = -1
     catalogDown = false; catalogIDs = [:]
     outcome = mendeley.lookup(paperB)
     expect({ if case .failed = outcome { return true }; return false }(), "Crossref down and the catalog without it: failed, not manual: \(outcome)")
@@ -4245,6 +4278,21 @@ func testMendeleyLookup() {
     expect({ if case .existingWithoutPDF(let m) = mendeley.recheck(pdf, with: final) { return m.document == "d-a" }; return false }(), "the same DOI: already there")
     library = []
     expect(mendeley.recheck(pdf, with: final) == .newCandidate, "not there: new")
+    // A DOI set by hand is normalized; an organisation or many-word family name stays whole.
+    var edited = final; edited.doi = doiA.uppercased()
+    library = [["id": "d-a", "title": titleA, "authors": [["last_name": "Kim"]], "year": 2024, "identifiers": ["doi": doiA]]]
+    expect({ if case .existingWithoutPDF = mendeley.recheck(pdf, with: edited) { return true }; return false }(), "an upper-case DOI still matches")
+    let group = MendeleyBib.Record.typed(title: titleA, authors: [.init(first: "", last: "Ultrasound Consortium")], year: 2024)
+    library = [["id": "d-g", "title": titleA, "authors": [["last_name": "Ultrasound Consortium"]], "year": 2024]]
+    expect({ if case .existingWithoutPDF(let m) = mendeley.recheck(pdf, with: group) { return m.document == "d-g" }; return false }(), "an organisation as author")
+    let waals = MendeleyBib.Record.typed(title: titleA, authors: [.init(first: "Johannes", last: "van der Waals")], year: 2024)
+    library = [["id": "d-w", "title": titleA, "authors": [["first_name": "J", "last_name": "van der Waals"]], "year": 2024]]
+    expect({ if case .existingWithoutPDF(let m) = mendeley.recheck(pdf, with: waals) { return m.document == "d-w" }; return false }(), "a many-word family name")
+    // The library has the preprint under its own DOI and an older title: a review, not a new paper.
+    var linked = final; linked.hasPreprint = [preprint]
+    library = [["id": "d-v", "title": "Radiation force of standing waves in tissue", "authors": [["last_name": "Kim"]], "year": 2023, "identifiers": ["doi": preprint]]]
+    expect({ if case .needsReview(.conflictingDOI, let m) = mendeley.recheck(pdf, with: linked) { return m.map(\.document) == ["d-v"] }; return false }(),
+           "a version DOI in the library, whatever its title")
     expect(requests.filter { $0.url?.host == "api.mendeley.com" }.allSatisfy { $0.httpMethod == "GET" }, "the recheck only reads")
 
     // The manual path keeps only what was typed.

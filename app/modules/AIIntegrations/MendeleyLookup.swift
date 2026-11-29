@@ -94,34 +94,41 @@ extension Mendeley {
         func failed() -> MendeleyBib.Outcome {
             .failed(L("서지 조회에 실패했어요: ", "The bibliographic lookup failed: ") + Self.unique(failures).joined(separator: " / "))
         }
+        // A preprint's offer: it and its published versions (Crossref's relations), the user says which the PDF is.
+        func withFinals(_ preprint: MendeleyBib.Record) -> MendeleyBib.Outcome {
+            let finals = preprint.preprintOf.prefix(2).compactMap { try? crossrefWork($0) }.map(rate)
+            return .choose(.versions, [preprint] + finals)
+        }
         let nothing = L("Crossref와 Mendeley 카탈로그 어디에도 없어요. 제목·저자·연도·출처를 직접 확인해 넣어 주세요.",
                         "Neither Crossref nor the Mendeley catalog has it. Check the title, authors, year and source and type them.")
 
         if let doi = paper.doi.flatMap(Self.doi) {
             // The DOI's own record: Crossref, else the catalog. A failure of both is no answer, never "not found".
-            var record: MendeleyBib.Record?, asked = false
-            do { record = try crossrefWork(doi); asked = true } catch { note(error) }
+            var record: MendeleyBib.Record?
+            do { record = try crossrefWork(doi) } catch { note(error) }
             if record == nil {
-                do { record = try catalogDOI(doi); asked = true } catch { note(error) }
+                do { record = try catalogDOI(doi) } catch { note(error) }
             } else if let found = record, found.authors.isEmpty || found.year == nil || found.source == nil {
                 record = (try? catalogDOI(doi)).map { found.filled(from: $0) } ?? found   // the catalog fills what Crossref left empty
             }
             guard let found = record.map(rate) else {
-                if !asked { return failed() }
+                // One index not asked is no answer: neither "not found" nor a wrong DOI.
+                if !failures.isEmpty { return failed() }
                 // No index knows this DOI: perhaps misread or a cited work's. The title may still find it, but only as a choice.
                 guard let hits = search() else { return failed() }
                 return hits.isEmpty ? .manual(nothing) : .choose(.wrongDOI, hits)
             }
-            let wrong = found.agreement[.title] == .differs || (found.agreement[.title] == .unknown && found.agreement[.firstAuthor] == .differs)
-            if wrong {
-                let others = (search() ?? []).filter { $0.doi != found.doi }
+            // A near title by another first author is another work too (a comment, a reply, an erratum).
+            let title = found.agreement[.title], byline = found.agreement[.firstAuthor]
+            if title == .differs || (title != .same && byline == .differs) {
+                let others = (search() ?? []).filter { !$0.sameID(as: found) }
                 return .choose(.wrongDOI, [found] + others)
             }
-            if !found.preprintOf.isEmpty {
-                let finals = found.preprintOf.prefix(2).compactMap { try? crossrefWork($0) }.map(rate)
-                return .choose(.versions, [found] + finals)
+            // The catalog's record for an arXiv id is often the published paper's, under its own DOI: the file may be either.
+            if found.agreement[.doi] == .differs, let published = found.doi {
+                return .choose(.versions, [rate(found.preprint(doi)), (try? crossrefWork(published)).map(rate) ?? found])
             }
-            return .found(found)
+            return found.preprintOf.isEmpty ? .found(found) : withFinals(found)
         }
 
         guard title != nil else { return .manual(L("파일에서 DOI도 제목도 찾지 못했어요. 서지를 직접 넣어 주세요.", "The file shows no DOI and no title. Type the record.")) }
@@ -134,21 +141,24 @@ extension Mendeley {
         }
         // Taken alone only as the one hit, with title, first author and year: same-named works or a second record ask.
         if sure.count == 1, hits.count == 1 {
-            return sure[0].preprintOf.isEmpty ? .found(sure[0]) : .choose(.versions, sure)
+            return sure[0].preprintOf.isEmpty ? .found(sure[0]) : withFinals(sure[0])
         }
         if strong.count == 1, hits.count == 1, paper.year == nil { return .choose(.unverified, strong) }
         return .choose(.similar, hits)
     }
 
     /// The library checked again with the chosen record's DOI, title, authors and year (an author's version or preprint
-    /// under another DOI is a review, as in step 1). Never on the main thread.
+    /// under another DOI is a review, as in step 1; so is a library item under one of the record's version DOIs, whatever
+    /// its title). Never on the main thread.
     public func recheck(_ pdf: MendeleyPDF, with record: MendeleyBib.Record) -> MendeleyPDF.Check {
         var pdf = pdf
-        pdf.paper = MendeleyPDF.Paper(title: record.title, authors: record.authors.map { Self.squeeze($0.first + " " + $0.last) },
-                                      year: record.year, doi: record.doi ?? record.arxiv.flatMap { Self.doi("10.48550/arxiv." + $0) })
+        let arxiv = record.arxiv.flatMap { Self.doi("10.48550/arxiv." + $0) }, doi = record.doi.flatMap(Self.doi) ?? arxiv
+        // "Last, First": lastName keeps a many-word family name or an organisation whole.
+        pdf.paper = MendeleyPDF.Paper(title: record.title, authors: record.authors.map { Self.squeeze($0.last + ", " + $0.first) }, year: record.year, doi: doi)
         pdf.settled = true
         guard Self.isOn() else { return .needsReview(.lookupFailed(L("Mendeley가 꺼져 있어요.", "Mendeley is switched off.")), []) }
-        return compare(pdf)
+        let versions = Set((record.preprintOf + record.hasPreprint + [arxiv].compactMap { $0 }).compactMap(Self.doi)).subtracting([doi].compactMap { $0 })
+        return compare(pdf, versions: versions)
     }
 
     static func related(_ record: MendeleyBib.Record) -> Bool { [.same, .near].contains(record.agreement[.title]) }
@@ -255,7 +265,10 @@ extension Mendeley {
         guard let title = text("title") else { return nil }
         let ids = document["identifiers"] as? [String: Any] ?? [:]
         let doi = (ids["doi"] as? String).flatMap(doi)
-        let arxiv = (ids["arxiv"] as? String).map { $0.lowercased().replacingOccurrences(of: "arxiv:", with: "").replacingOccurrences(of: "v\\d+$", with: "", options: .regularExpression) }
+        let arxiv = (ids["arxiv"] as? String).map {
+            $0.lowercased().replacingOccurrences(of: "arxiv:", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+                .replacingOccurrences(of: "v\\d+$", with: "", options: .regularExpression)
+        }.flatMap { $0.isEmpty ? nil : $0 }
         let authors = (document["authors"] as? [[String: Any]] ?? []).compactMap { person -> MendeleyBib.Author? in
             (person["last_name"] as? String).map { .init(first: squeeze(person["first_name"] as? String ?? ""), last: squeeze($0)) }
         }
@@ -269,6 +282,18 @@ extension Mendeley {
 }
 
 private extension MendeleyBib.Record {
+    /// The same work by a known identifier; records without one are never taken for each other.
+    func sameID(as other: MendeleyBib.Record) -> Bool { (doi != nil && doi == other.doi) || (arxiv != nil && arxiv == other.arxiv) }
+
+    /// The arXiv preprint of the catalog's published record: its title and authors, the arXiv DOI, no journal fields.
+    func preprint(_ arxivDOI: String) -> MendeleyBib.Record {
+        var record = self
+        record.type = "working_paper"; record.doi = arxivDOI; record.preprintOf = [doi].compactMap { $0 }; record.hasPreprint = []
+        record.source = nil; record.volume = nil; record.issue = nil; record.pages = nil; record.publisher = nil; record.issn = nil; record.isbn = nil
+        record.evidence = (arxiv.map { ["https://arxiv.org/abs/" + $0] } ?? []) + ["https://doi.org/" + arxivDOI]
+        return record
+    }
+
     /// Crossref's record with the empty fields the catalog's record for the same DOI has; the names are kept in `fromCatalog`.
     func filled(from other: MendeleyBib.Record) -> MendeleyBib.Record {
         guard other.doi == doi else { return self }

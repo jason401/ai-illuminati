@@ -21,7 +21,8 @@ final class MendeleyTools: ToolProvider {
     }
     static var approvalWait: TimeInterval = 300
 
-    private struct Pending { let plan: MendeleyPlan; let room: UUID; let asker: String?; let made: Date; var tries = 0 }
+    // busy: a call holds it (card open or writing); a second call with the same id is turned away, not shown a second card.
+    private struct Pending { let plan: MendeleyPlan; let room: UUID; let asker: String?; let made: Date; var tries = 0, busy = false }
     private let lock = NSLock()
     private var pending: [String: Pending] = [:]
 
@@ -103,7 +104,8 @@ final class MendeleyTools: ToolProvider {
         let authors = (arguments["authors"] as? [String] ?? (arguments["authors"] as? String).map { $0.components(separatedBy: ";") } ?? [])
             .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         let paper = MendeleyPDF.Paper(title: string("title"), authors: authors, year: (arguments["year"] as? NSNumber)?.intValue, doi: string("doi"))
-        let ask = MendeleyAsk(choice: (arguments["choice"] as? NSNumber)?.intValue, paper: paper, source: string("source"), folder: string("folder"))
+        let ask = MendeleyAsk(choice: (arguments["choice"] as? NSNumber)?.intValue, paper: paper, source: string("source"), folder: string("folder"),
+                              scope: "\(context.room)|\(context.asker?.id ?? "")")
         let plan = Mendeley.shared.plan(file, ask)
         var text = plan.preview
         switch plan.stage {
@@ -111,7 +113,7 @@ final class MendeleyTools: ToolProvider {
             if Mendeley.savesPDFs() {
                 let id = String(UUID().uuidString.prefix(8)).lowercased()
                 lock.withLock {
-                    pending = pending.filter { Date().timeIntervalSince($0.value.made) < 86400 }
+                    pending = pending.filter { $0.value.busy || Date().timeIntervalSince($0.value.made) < 86400 }
                     pending[id] = Pending(plan: plan, room: context.room, asker: context.asker?.id, made: Date())
                 }
                 text += "\nsave_id: \(id) (call mendeley_save_pdf with it only if the user asked to save; the app asks the user once)"
@@ -129,19 +131,28 @@ final class MendeleyTools: ToolProvider {
     private func save(_ arguments: [String: Any], _ context: ToolContext) -> [String: Any] {
         let id = (arguments["save_id"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let again = L(" mendeley_pdf_check로 다시 확인해 주세요.", " Check it again with mendeley_pdf_check.")
-        guard let entry = lock.withLock({ pending[id] }), entry.room == context.room, entry.asker == context.asker?.id,
-              let save = entry.plan.save else {
-            return ToolHub.failure(L("이 채팅에서 확인한 저장이 아니에요.", "That is not a save checked in this chat.") + again)
+        var running = false
+        // Taken under the lock before any card: one call per id at a time.
+        let claimed = lock.withLock { () -> Pending? in
+            guard var entry = pending[id], entry.room == context.room, entry.asker == context.asker?.id, entry.plan.save != nil else { return nil }
+            guard !entry.busy else { running = true; return nil }
+            entry.busy = true; pending[id] = entry
+            return entry
+        }
+        guard let entry = claimed, let save = entry.plan.save else {
+            return ToolHub.failure(running ? L("이 저장은 이미 진행 중이에요. 끝날 때까지 기다려 주세요.", "This save is already under way; wait for it to finish.")
+                                           : L("이 채팅에서 확인한 저장이 아니에요.", "That is not a save checked in this chat.") + again)
         }
         func drop() { lock.withLock { _ = pending.removeValue(forKey: id) } }
-        // Still the attached file, the settings and login it was checked with, and the same bytes: else a new check and a new card.
-        func changed() -> String? {
+        // Still the attached file, this chat's access, the settings and login it was checked with, and the same bytes: else a new check and a new card.
+        func access() -> String? {
             guard Self.attachments(context.roots).contains(where: { $0.path == entry.plan.file.path }), !ExternalMCP.isEnterprise(context.room),
                   context.asker.map(Mendeley.usedBy) ?? true else {
                 return L("이 채팅의 첨부나 권한이 바뀌었어요.", "This chat's attachment or access changed.")
             }
-            return Mendeley.shared.current(entry.plan)
+            return nil
         }
+        func changed() -> String? { access() ?? Mendeley.shared.current(entry.plan) }
         if let why = changed() { drop(); return ToolHub.failure(why + again) }
         var request = ProjectApproval(room: context.room, run: context.projectRun ?? UUID(),
                                       title: entry.tries == 0 ? L("Mendeley에 PDF 저장", "Save the PDF to Mendeley") : L("Mendeley 저장 다시 시도", "Try the Mendeley save again"),
@@ -153,9 +164,10 @@ final class MendeleyTools: ToolProvider {
         }
         // The card may have been open a while: everything is looked at again right before the first write.
         if let why = changed() { drop(); return ToolHub.failure(why + again) }
-        let saved = Mendeley.shared.register(save)
+        // And again right before each write (register asks): a chat locked or saving switched off meanwhile stops what is left.
+        let saved = Mendeley.shared.register(save, still: access)
         lock.withLock {
-            if saved.problem == nil, !saved.retry.isEmpty { pending[id]?.tries += 1 } else { pending.removeValue(forKey: id) }
+            if saved.problem == nil, !saved.retry.isEmpty { pending[id]?.tries += 1; pending[id]?.busy = false } else { pending.removeValue(forKey: id) }
         }
         var text = Mendeley.report(saved)
         if saved.problem == nil, !saved.retry.isEmpty { text += "\n(To retry, call mendeley_save_pdf with save_id \(id) again when the user asks.)" }

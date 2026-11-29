@@ -160,7 +160,7 @@ Mendeley.plan(_:_:) | func plan(_ file: URL, _ ask: MendeleyAsk = MendeleyAsk())
 Mendeley.profileID() | func profileID() throws -> String
 Mendeley.recheck(_:with:) | func recheck(_ pdf: MendeleyPDF, with record: MendeleyBib.Record) -> MendeleyPDF.Check
 Mendeley.redirect | var redirect: String { get }
-Mendeley.register(_:) | func register(_ save: MendeleySave) -> MendeleySaved
+Mendeley.register(_:still:) | func register(_ save: MendeleySave, still: @escaping () -> String? = { nil }) -> MendeleySaved
 Mendeley.report(_:) | static func report(_ saved: MendeleySaved) -> String
 Mendeley.savesPDFs() | static func savesPDFs() -> Bool
 Mendeley.setClient(id:secret:redirect:) | func setClient(id: String, secret: String, redirect: String) throws
@@ -177,8 +177,9 @@ Mendeley.usedBy(_:) | static func usedBy(_ account: Account) -> Bool
 MendeleyAsk | struct MendeleyAsk
 MendeleyAsk.choice | var choice: Int?
 MendeleyAsk.folder | var folder: String?
-MendeleyAsk.init(choice:paper:source:folder:) | init(choice: Int? = nil, paper: MendeleyPDF.Paper? = nil, source: String? = nil, folder: String? = nil)
+MendeleyAsk.init(choice:paper:source:folder:scope:) | init(choice: Int? = nil, paper: MendeleyPDF.Paper? = nil, source: String? = nil, folder: String? = nil, scope: String = "")
 MendeleyAsk.paper | var paper: MendeleyPDF.Paper?
+MendeleyAsk.scope | var scope: String
 MendeleyAsk.source | var source: String?
 MendeleyBib | struct MendeleyBib
 MendeleyBib.Agreement | enum Agreement

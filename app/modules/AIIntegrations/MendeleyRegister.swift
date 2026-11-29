@@ -71,8 +71,9 @@ extension Mendeley {
         return id
     }
 
-    /// Runs a confirmed save; what an earlier run finished is skipped. Never on the main thread.
-    public func register(_ save: MendeleySave) -> MendeleySaved {
+    /// Runs a confirmed save; what an earlier run finished is skipped. `still` is asked again right before every write (the
+    /// caller's own rules: the chat may still save); a reason from it, or saving switched off, stops that write. Never on the main thread.
+    public func register(_ save: MendeleySave, still: @escaping () -> String? = { nil }) -> MendeleySaved {
         var saved = MendeleySaved()
         func stop(_ text: String) -> MendeleySaved { saved.problem = text; return saved }
         guard Self.isOn() else { return stop(L("Mendeley가 꺼져 있어요.", "Mendeley is switched off.")) }
@@ -87,6 +88,10 @@ extension Mendeley {
         }
         // The login the profile is read with; a sign-in after this (another account) stops every write and every progress note.
         let pin = loginGeneration
+        // The lock may wait and the reads take a while: the switch and the caller's rules are looked at for each POST.
+        let gate = { () -> String? in
+            Self.isOn() && Self.savesPDFs() ? still() : L("Mendeley PDF 저장이 꺼졌어요.", "Saving PDFs to Mendeley was switched off.")
+        }
         let profile: String
         do { profile = try profileID() } catch {
             saved.steps[.document] = .failed(Self.message(error)); saved.steps[.file] = .waiting
@@ -94,7 +99,7 @@ extension Mendeley {
             return saved
         }
         guard profile == save.profile, loginGeneration == pin else { return stop(Self.switched) }
-        guard let log = SaveLog(profile: profile), var result = log.locked({ write(save, data: data, log: log, pin: pin) }) else {
+        guard let log = SaveLog(profile: profile), var result = log.locked({ write(save, data: data, log: log, pin: pin, gate: gate) }) else {
             return stop(L("등록 상태를 저장할 곳을 열지 못했어요.", "Could not open the save progress."))
         }
         if loginGeneration != pin {
@@ -103,6 +108,8 @@ extension Mendeley {
             for (step, outcome) in result.steps {
                 switch outcome { case .done, .unclear: break; default: result.steps[step] = .failed(Self.switched) }
             }
+        } else if result.problem == nil, !result.retry.isEmpty, let why = gate() {
+            result.problem = why   // a retry waits for the user to check again, not for the same id
         }
         return result
     }
@@ -116,7 +123,7 @@ extension Mendeley {
     }
 
     // Under the profile's lock: the progress is read again here, so a save that waited sees what the other one did.
-    private func write(_ save: MendeleySave, data: Data, log: SaveLog, pin: Int) -> MendeleySaved {
+    private func write(_ save: MendeleySave, data: Data, log: SaveLog, pin: Int, gate: () -> String?) -> MendeleySaved {
         var saved = MendeleySaved(), entry = log.entry(save.key)
         // Nothing goes into this profile's progress once another account is signed in.
         @discardableResult func keep(_ change: (inout SaveLog.Entry) -> Void) -> Bool {
@@ -164,7 +171,7 @@ extension Mendeley {
                     saved.steps[.document] = .unclear(L("라이브러리에 아직 없어요.", "Not in the library yet.") + Self.notYet)
                 case .absent:
                     guard sending("document") else { saved.steps[.document] = .failed(unsaved); break }
-                    let answer = post("/documents", body: body, headers: ["Content-Type": Self.documentType, "Accept": Self.documentType], pin: pin)
+                    let answer = post("/documents", body: body, headers: ["Content-Type": Self.documentType, "Accept": Self.documentType], pin: pin, gate: gate)
                     if case .answered(let reply) = answer, (200...299).contains(reply.status), let id = reply.json?["id"] as? String, Self.safeID(id) {
                         adopt(id); document = id; saved.steps[.document] = .done
                     } else if let refused = answer.refused {
@@ -199,17 +206,17 @@ extension Mendeley {
             keep { $0.marks["file"] = .done }
             saved.steps[.file] = .skipped(L("같은 PDF가 이미 붙어 있어요.", "The same PDF is attached already."))
         } else {
-            saved.steps[.file] = attach(save, data, to: document, entry: entry, pin: pin, keep: keep, sending: sending, unsaved: unsaved)
+            saved.steps[.file] = attach(save, data, to: document, entry: entry, pin: pin, gate: gate, keep: keep, sending: sending, unsaved: unsaved)
         }
         if let folder = save.folder {
             if case .confirm? = saved.steps[.file] { saved.steps[.folder] = .waiting; return saved }
             saved.steps[.folder] = entry.marks["folder:" + folder] == .done ? .skipped(L("이전 실행에서 폴더에 넣었어요.", "An earlier run put it in the folder."))
-                : place(document, in: folder, entry: entry, pin: pin, keep: keep, sending: sending, unsaved: unsaved)
+                : place(document, in: folder, entry: entry, pin: pin, gate: gate, keep: keep, sending: sending, unsaved: unsaved)
         }
         return saved
     }
 
-    private func attach(_ save: MendeleySave, _ data: Data, to document: String, entry: SaveLog.Entry, pin: Int,
+    private func attach(_ save: MendeleySave, _ data: Data, to document: String, entry: SaveLog.Entry, pin: Int, gate: () -> String?,
                         keep: ((inout SaveLog.Entry) -> Void) -> Bool, sending: (String) -> Bool, unsaved: String) -> MendeleySaved.Outcome {
         let sent = entry.marks["file"] == .sending
         // The latest lists right before the write: the item's files, and the same bytes anywhere.
@@ -239,7 +246,7 @@ extension Mendeley {
         guard sending("file") else { return .failed(unsaved) }
         let answer = post("/files", body: data, headers: ["Content-Type": "application/pdf", "Accept": Self.fileType,
                                                           "Content-Disposition": Self.disposition(save.file.lastPathComponent),
-                                                          "Link": "<\(Self.api.absoluteString)/documents/\(document)>; rel=\"document\""], timeout: 120, pin: pin)
+                                                          "Link": "<\(Self.api.absoluteString)/documents/\(document)>; rel=\"document\""], timeout: 120, pin: pin, gate: gate)
         if case .answered(let reply) = answer, (200...299).contains(reply.status) {
             _ = keep { $0.marks["file"] = .done; $0.file = reply.json?["id"] as? String }
             return .done
@@ -252,7 +259,7 @@ extension Mendeley {
         return .failed(answer.lost + L(" 항목에 붙지 않아서 다시 시도해도 돼요.", " It is not on the item, so trying again is safe."))
     }
 
-    private func place(_ document: String, in folder: String, entry: SaveLog.Entry, pin: Int,
+    private func place(_ document: String, in folder: String, entry: SaveLog.Entry, pin: Int, gate: () -> String?,
                        keep: ((inout SaveLog.Entry) -> Void) -> Bool, sending: (String) -> Bool, unsaved: String) -> MendeleySaved.Outcome {
         let mark = "folder:" + folder, sent = entry.marks[mark] == .sending
         // Only one of the user's own folders: the profile's folder list, and none that belongs to a group.
@@ -278,7 +285,7 @@ extension Mendeley {
         if entry.landing(mark) { return .unclear(L("폴더에 아직 없어요.", "Not in the folder yet.") + Self.notYet) }
         guard sending(mark) else { return .failed(unsaved) }
         let body = (try? JSONSerialization.data(withJSONObject: ["id": document])) ?? Data()
-        let answer = post("/folders/\(folder)/documents", body: body, headers: ["Content-Type": Self.documentType], pin: pin)
+        let answer = post("/folders/\(folder)/documents", body: body, headers: ["Content-Type": Self.documentType], pin: pin, gate: gate)
         if case .answered(let reply) = answer, (200...299).contains(reply.status) { _ = keep { $0.marks[mark] = .done }; return .done }
         if let refused = answer.refused { _ = keep { $0.marks[mark] = nil }; return .failed(refused) }
         guard let again = try? members() else { return .unclear(answer.lost) }
@@ -316,7 +323,8 @@ extension Mendeley {
         catch { return .unknown(Self.message(error)) }
     }
 
-    // MARK: POST (a refused token is refreshed once: a 401 is turned away before anything is written; only the pinned login's token)
+    // MARK: POST (a refused token is refreshed once: a 401 is turned away before anything is written; only the pinned login's token,
+    // and only while `gate` still says yes)
 
     enum Answer {
         case answered(MCPHTTP.Reply), lost(String), notSent(String)
@@ -347,12 +355,13 @@ extension Mendeley {
         }
     }
 
-    func post(_ path: String, body: Data, headers: [String: String], timeout: TimeInterval = 60, pin: Int) -> Answer {
+    func post(_ path: String, body: Data, headers: [String: String], timeout: TimeInterval = 60, pin: Int, gate: () -> String? = { nil }) -> Answer {
         let url = Self.api.appendingPathComponent(path)
         // Read first, compared after: the generation and the login change together, so an unchanged one means the same login.
         func pinned(_ stale: String?) throws -> String {
             let token = try stale.map { try access(stale: $0) } ?? access()
             guard loginGeneration == pin else { throw MCPSession.Failure(message: Self.switched) }
+            if let why = gate() { throw MCPSession.Failure(message: why) }
             return token
         }
         var token: String

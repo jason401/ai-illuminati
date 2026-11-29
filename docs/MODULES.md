@@ -924,7 +924,9 @@ Public names and why (found by the compiler: a script opened what an app file as
   preview the chat and the card show (`preview`, `stage`, `sha1`, `file`) and the `save` Allow runs, checks right before the
   write that it still holds (`current`), and shows the outcome (`report`); Settings' menu and the tools read and set the switch.
   The offered list per file, the line and reason texts (`recordLine`, `reason`, `review`) and the typed-name split (`author`)
-  stay internal (testMendeleySave, mode2).
+  stay internal (testMendeleySave, mode2). Review fixes: `MendeleyAsk.scope` (the chat and AI a numbered list was shown to, so a
+  number from another chat never picks from it) and `register(_:still:)` (the app's own rules, Enterprise lock and attachment,
+  asked again right before every POST together with the saving switch).
 - `GoogleDrive` (2026-11-25): Shared folders' Google Drive row (App, GoogleDriveFolder.swift) needs `shared`, `server` (its
   outside MCP name, to read `ExternalMCP` status and switch it), `connect`/`disconnect` (the + menu, "Sign In Again", right-click),
   `signingIn`/`error`/`connectedAt`/`account` (what the row shows), `setWritable`/`isWritable` (the pencil). The sign-in itself

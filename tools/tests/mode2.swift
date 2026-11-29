@@ -4708,6 +4708,7 @@ func testMendeleySave() {
     struct Library { var profile: String; var docs: [[String: Any]] = []; var files: [[String: Any]] = []; var folders: [String: [String]] = ["fo-1": [], "fo-g1": []] }
     var libraries = ["t-a": Library(profile: "p-a"), "t-b": Library(profile: "p-b")]
     var works: [String: [String: Any]] = [:], requests: [URLRequest] = [], refuse: [String: Int] = [:], made = 0
+    var wrote: (String) -> Void = { _ in }   // runs after a write lands (the chat locked, another sign-in)
     let lock = NSLock()
     func reply(_ status: Int, _ body: Any? = nil, headers: [String: String] = [:]) -> MCPHTTP.Reply {
         MCPHTTP.Reply(status: status, headers: headers, body: body.map { try! JSONSerialization.data(withJSONObject: $0) } ?? Data(), messages: [])
@@ -4728,6 +4729,7 @@ func testMendeleySave() {
         let body = request.httpBody ?? Data(), json = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] ?? [:]
         func write(_ kind: String, _ apply: () -> MCPHTTP.Reply) -> MCPHTTP.Reply {
             if let status = refuse[kind] { refuse[kind] = nil; return reply(status, ["message": "refused"]) }
+            defer { wrote(kind) }
             return apply()
         }
         switch (method, path) {
@@ -4960,9 +4962,112 @@ func testMendeleySave() {
     expect(result.error && cards.count == 7 && posts(start).isEmpty, "switched off during the card: nothing written: \(result.text)")
     MendeleyTools.approve = { request in cards.append(request); return answer }
 
+    // Review fixes. One call per save id: a second call while the card is open gets no card of its own.
+    mendeley.setSavesPDFs(true)
+    let eighth = paper(7)
+    attached = [eighth]
+    key = session()
+    shown = call(MendeleyTools.checkName, ["folder": "fo-1"], session: key).text
+    id = saveID(shown) ?? ""
+    let opened = DispatchSemaphore(value: 0), answered = DispatchSemaphore(value: 0)
+    func pump(_ signal: DispatchSemaphore) -> Bool {   // the tool call may need the main thread on its way
+        let until = Date().addingTimeInterval(10)
+        while signal.wait(timeout: .now()) == .timedOut { guard Date() < until else { return false }; RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+        return true
+    }
+    MendeleyTools.approve = { request in cards.append(request); opened.signal(); answered.wait(); return false }
+    var held: (text: String, error: Bool)?
+    let heldDone = DispatchSemaphore(value: 0)
+    DispatchQueue.global().async { [key] in held = call(MendeleyTools.saveName, ["save_id": id], session: key); heldDone.signal() }
+    expect(pump(opened), "the first call shows its card: \(shown) \(String(describing: held))")
+    start = mark(); result = call(MendeleyTools.saveName, ["save_id": id], session: key)
+    expect(result.error && (result.text.contains("진행 중") || result.text.contains("under way")) && cards.count == 8, "the same id at once: refused, no second card: \(result.text)")
+    answered.signal()
+    expect(pump(heldDone) && held?.error == false && posts(start).isEmpty, "the card's cancel writes nothing, for either call")
+    expect(call(MendeleyTools.saveName, ["save_id": id], session: key).error && cards.count == 8, "and the id is gone")
+    MendeleyTools.approve = { request in cards.append(request); return answer }
+
+    // The chat locked after the item was made: the PDF and the folder are not sent; the chat says what is in the library.
+    id = saveID(call(MendeleyTools.checkName, ["folder": "fo-1"], session: key).text) ?? ""
+    lock.locked { wrote = { kind in if kind == "documents" { ExternalMCP.isEnterprise = { _ in true } } } }
+    start = mark(); result = call(MendeleyTools.saveName, ["save_id": id], session: key)
+    lock.locked { wrote = { _ in } }
+    ExternalMCP.isEnterprise = { _ in false }
+    expect(result.error && posts(start) == ["/documents"] && (result.text.contains("일부만") || result.text.contains("only in part"))
+           && result.text.contains(L("- 항목: 완료", "- Item: done")) && (result.text.contains("중단: ") || result.text.contains("Stopped: ")) && !result.text.contains("save_id"),
+           "locked between writes: no more POSTs, the done step and why it stopped: \(result.text) \(posts(start))")
+    expect(call(MendeleyTools.saveName, ["save_id": id], session: key).error, "a stopped save is checked again, not retried by id")
+    // Another account signed in after the item was made: the item is reported, not "nothing was saved".
+    attached = [paper(4, name: "another version.pdf", version: " Another.")]
+    key = session()
+    shown = call(MendeleyTools.checkName, [:], session: key).text
+    id = saveID(shown) ?? ""
+    lock.locked { wrote = { kind in if kind == "files" { try? mendeley.keep(.init(access: "t-b", refresh: nil, expires: 9999999999)) } } }
+    result = call(MendeleyTools.saveName, ["save_id": id], session: key)
+    lock.locked { wrote = { _ in } }
+    try? mendeley.keep(.init(access: "t-a", refresh: nil, expires: 9999999999))
+    expect(id.count == 8 && result.error && !(result.text.contains("저장하지 않았어요") || result.text.contains("Nothing was saved"))
+           && result.text.contains(L("- PDF: 완료", "- PDF: done")) && (result.text.contains("다른 Mendeley 계정") || result.text.contains("Another Mendeley account")),
+           "another account after the PDF went out: the PDF is reported: \(shown) \(result.text)")
+
+    // A number means the list this chat saw, and these bytes found in the library win over a pick.
+    attached = [sixth]
+    key = session()
+    expect(call(MendeleyTools.checkName, [:], session: key).text.contains("1. "), "the list again")
+    shown = call(MendeleyTools.checkName, ["choice": 1], session: session(in: UUID())).text
+    expect(saveID(shown) == nil && shown.contains("1. "), "another chat's number is not this chat's list: it is shown its own: \(shown)")
+    lock.locked {
+        libraries["t-a"]!.files.append(["id": "f-pre", "document_id": "d-pre", "filehash": Mendeley.sha1(try! Data(contentsOf: sixth)), "mime_type": "application/pdf"])
+    }
+    shown = call(MendeleyTools.checkName, ["choice": 1], session: key).text
+    expect(saveID(shown) == nil && (shown.contains("이미 저장돼 있어요") || shown.contains("Already saved")), "saved meanwhile: shown as stored, the old pick ignored: \(shown)")
+
+    // From the chat itself: the PDF attached with the chat's Attach file, the tool session the CLI bridge gets, the real card.
+    let chat = Discussion(model: AppModel())
+    chat.attachFiles([paper(6, name: "chat attach.pdf", version: " Chat.")])
+    let binding = chat.current.workspace ?? WorkspaceBinding(roots: [])
+    expect(binding.roots.contains { !$0.directory && $0.path.hasSuffix("/chat attach.pdf") }, "the chat links the PDF whole: \(binding.roots.map(\.path))")
+    guard let link = ToolHub.link(WorkspaceInvocation(binding: binding, room: chat.currentID, account: account)) else { expect(false, "the chat gets a tool session"); return }
+    func viaChat(_ name: String, _ arguments: [String: Any] = [:]) -> (text: String, error: Bool) {
+        let result = ToolHub.shared.handle(["op": "call", "session": link.session, "name": name, "arguments": arguments])
+        return ((result["content"] as? [[String: Any]])?.compactMap { $0["text"] as? String }.joined() ?? "", result["isError"] as? Bool == true)
+    }
+    MendeleyTools.approve = approve
+    let wait = MendeleyTools.approvalWait
+    MendeleyTools.approvalWait = 30
+    ProjectCenter.shared.resume()
+    func throughCard(allow: Bool) -> (card: ProjectApproval?, result: (text: String, error: Bool)?) {
+        let id = saveID(viaChat(MendeleyTools.checkName).text) ?? ""
+        var result: (text: String, error: Bool)?
+        let done = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async { result = viaChat(MendeleyTools.saveName, ["save_id": id]); done.signal() }
+        var card: ProjectApproval?
+        let until = Date().addingTimeInterval(10)
+        while card == nil && Date() < until {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+            card = ProjectCenter.shared.requests.first { $0.room == chat.currentID }
+        }
+        if let card { ProjectCenter.shared.decide(card.id, allow: allow) }
+        while done.wait(timeout: .now()) == .timedOut && Date() < until { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+        return (card, result)
+    }
+    start = mark()
+    var through = throughCard(allow: false)
+    expect(through.card?.allowLabel == L("저장", "Save") && through.card?.detail.contains("chat attach.pdf") == true && through.card?.alwaysAllow == nil
+           && through.result?.error == false && (through.result?.text.contains("취소") == true || through.result?.text.contains("cancelled") == true) && posts(start).isEmpty,
+           "the chat's card, Cancel: nothing written: \(String(describing: through.result))")
+    start = mark()
+    through = throughCard(allow: true)
+    expect(through.card != nil && through.result?.error == false && posts(start) == ["/documents", "/files"]
+           && (through.result?.text.contains("저장 완료") == true || through.result?.text.contains("Saved to Mendeley") == true),
+           "the chat's card, Save: written: \(String(describing: through.result)) \(posts(start))")
+    MendeleyTools.approvalWait = wait
+    MendeleyTools.approve = { request in cards.append(request); return answer }
+    ProjectCenter.shared.cancel(room: chat.currentID)
+
     // The read tools are as they were; the user's files untouched.
     expect(call("mendeley_folders", session: session()).text.contains("fo-1"), "the read tools still work")
-    print("PASS: Mendeley save (off by default, one card, cancel, new/existing/same/other PDF, partial retry, choices, typed, Enterprise, bound to the attachment)")
+    print("PASS: Mendeley save (off by default, one card, cancel, new/existing/same/other PDF, partial retry, choices, typed, Enterprise, bound to the attachment, one call per id, stops between writes, the chat's attach and card)")
 }
 runTest("testMendeleySave", testMendeleySave)
 

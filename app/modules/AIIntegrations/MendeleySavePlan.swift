@@ -26,11 +26,12 @@ public struct MendeleyPlan: Equatable {
 }
 
 /// What the user picked or typed after a first check: a number from the offered list, the paper's record when the file
-/// did not settle it, an existing personal folder (its name or id).
+/// did not settle it, an existing personal folder (its name or id). `scope` is who was shown the list (the app: chat and
+/// AI), so a number only ever means a list that chat saw.
 public struct MendeleyAsk: Equatable {
-    public var choice: Int?, paper: MendeleyPDF.Paper?, source: String?, folder: String?
-    public init(choice: Int? = nil, paper: MendeleyPDF.Paper? = nil, source: String? = nil, folder: String? = nil) {
-        self.choice = choice; self.paper = paper; self.source = source; self.folder = folder
+    public var choice: Int?, paper: MendeleyPDF.Paper?, source: String?, folder: String?, scope: String
+    public init(choice: Int? = nil, paper: MendeleyPDF.Paper? = nil, source: String? = nil, folder: String? = nil, scope: String = "") {
+        self.choice = choice; self.paper = paper; self.source = source; self.folder = folder; self.scope = scope
     }
 }
 
@@ -41,7 +42,7 @@ extension Mendeley {
 
     enum Offer: Equatable { case record(MendeleyBib.Record), item(MendeleyPDF.Match) }
     private static let offerLock = NSLock()
-    private static var offered: [String: [Offer]] = [:]   // by the file's SHA-1: the list the user was shown, so a number means what they saw
+    private static var offered: [String: [Offer]] = [:]   // by scope, login and the file's SHA-1: the list shown there, so a number means what they saw
 
     /// The plan for `file` with what the user said so far. Never on the main thread.
     public func plan(_ file: URL, _ ask: MendeleyAsk = MendeleyAsk()) -> MendeleyPlan {
@@ -60,8 +61,12 @@ extension Mendeley {
         guard let pdf = found else { return finish(.stopped(L("PDF가 아니에요.", "Not a PDF."))) }
         plan.sha1 = pdf.sha1
         lines[0] += " · SHA-1 " + String(pdf.sha1.prefix(12))
+        let offerKey = "\(ask.scope)|\(plan.generation)|\(pdf.sha1)"
         func offer(_ why: String, _ list: [Offer], also: [String] = []) -> MendeleyPlan {
-            Self.offerLock.locked { Self.offered[pdf.sha1] = list }
+            Self.offerLock.locked {
+                if Self.offered.count > 200 { Self.offered = [:] }
+                Self.offered[offerKey] = list
+            }
             var more = [why]
             for (n, item) in list.enumerated() {
                 switch item {
@@ -79,8 +84,10 @@ extension Mendeley {
             return finish(.type, more)
         }
 
-        // A number picks from the list this file was shown last; without one (or a stale one) the file is checked as it is.
-        let picked = ask.choice.flatMap { n in Self.offerLock.locked { Self.offered[pdf.sha1] }.flatMap { n >= 1 && n <= $0.count ? $0[n - 1] : nil } }
+        // A number picks from the list this chat was shown last for this file; without one (or a stale one) the file is checked
+        // as it is. These bytes found in the library now win over any pick.
+        var picked = ask.choice.flatMap { n in Self.offerLock.locked { Self.offered[offerKey] }.flatMap { n >= 1 && n <= $0.count ? $0[n - 1] : nil } }
+        if case .sameAttachment = first { picked = nil }
         var check = first, record: MendeleyBib.Record?
         switch picked {
         case .item(let match)?: check = .existingWithoutPDF(match)   // whether it has a PDF is read below
@@ -121,16 +128,16 @@ extension Mendeley {
         }
 
         // An existing item: the library's own title, authors and DOI, and whether a PDF is on it now.
-        var shown = (title: pdf.paper.title ?? "", authors: pdf.paper.authors.joined(separator: "; "), year: pdf.paper.year, doi: pdf.paper.doi)
+        var fields = (title: pdf.paper.title ?? "", authors: pdf.paper.authors.joined(separator: "; "), year: pdf.paper.year, doi: pdf.paper.doi)
         if case .new(let record) = target {
-            shown = (record.title, record.authors.map { $0.first.isEmpty ? $0.last : "\($0.last), \($0.first)" }.joined(separator: "; "), record.year,
+            fields = (record.title, record.authors.map { $0.first.isEmpty ? $0.last : "\($0.last), \($0.first)" }.joined(separator: "; "), record.year,
                      record.doi ?? record.arxiv.map { "arXiv:" + $0 })
         }
         if case .existing(let id) = target {
             do {
                 if let document = try get("/documents/" + id, ["view": "client"], accept: Self.documentType).json {
-                    shown = (document["title"] as? String ?? shown.title, Self.authors(document, most: 6), (document["year"] as? NSNumber)?.intValue ?? shown.year,
-                             (document["identifiers"] as? [String: Any])?["doi"] as? String ?? shown.doi)
+                    fields = (document["title"] as? String ?? fields.title, Self.authors(document, most: 6), (document["year"] as? NSNumber)?.intValue ?? fields.year,
+                             (document["identifiers"] as? [String: Any])?["doi"] as? String ?? fields.doi)
                 }
                 other = try whole("/files", ["document_id": id], accept: Self.fileType).contains { $0["document_id"] as? String == id && Self.isPDF($0) }
             } catch { return finish(.stopped(Self.message(error))) }
@@ -156,9 +163,9 @@ extension Mendeley {
         let profile: String
         do { profile = try profileID() } catch { return finish(.stopped(Self.message(error))) }
 
-        lines += [L("제목: ", "Title: ") + (shown.title.isEmpty ? "-" : shown.title),
-                  L("저자: ", "Authors: ") + (shown.authors.isEmpty ? "-" : shown.authors) + (shown.year.map { " (\($0))" } ?? ""),
-                  "DOI: " + (shown.doi ?? L("없음", "none"))]
+        lines += [L("제목: ", "Title: ") + (fields.title.isEmpty ? "-" : fields.title),
+                  L("저자: ", "Authors: ") + (fields.authors.isEmpty ? "-" : fields.authors) + (fields.year.map { " (\($0))" } ?? ""),
+                  "DOI: " + (fields.doi ?? L("없음", "none"))]
         var actions: [String] = []
         switch target {
         case .new(let record):
@@ -191,7 +198,9 @@ extension Mendeley {
 
     /// One save's outcome for the chat, step by step, and what a retry would do.
     public static func report(_ saved: MendeleySaved) -> String {
-        if let problem = saved.problem { return L("저장하지 않았어요: ", "Nothing was saved: ") + problem }
+        // Stopped before anything went out: nothing to list. Stopped after a write (another account, switched off): what is in the library is said.
+        let wrote = saved.steps.values.contains { if case .done = $0 { return true }; if case .unclear = $0 { return true }; return false }
+        if let problem = saved.problem, !wrote { return L("저장하지 않았어요: ", "Nothing was saved: ") + problem }
         let names: [MendeleySaved.Step: String] = [.document: L("항목", "Item"), .file: "PDF", .folder: L("폴더", "Folder")]
         var lines: [String] = [], finished = true, asks = false
         for step in MendeleySaved.Step.allCases {
@@ -208,8 +217,11 @@ extension Mendeley {
             lines.append("- \(names[step]!): " + text)
         }
         if let document = saved.document { lines.append(L("항목 id: ", "Item id: ") + document) }
-        let head = finished ? L("Mendeley 저장 완료", "Saved to Mendeley") : L("Mendeley 저장이 일부만 끝났어요", "The Mendeley save finished only in part")
-        if !saved.retry.isEmpty {
+        let head = finished && saved.problem == nil ? L("Mendeley 저장 완료", "Saved to Mendeley") : L("Mendeley 저장이 일부만 끝났어요", "The Mendeley save finished only in part")
+        if let problem = saved.problem {
+            lines.append(L("중단: ", "Stopped: ") + problem + L(" 완료된 단계는 라이브러리에 남아 있어요. 다시 확인해서 새로 저장해 주세요.",
+                                                             " The finished steps stay in the library. Check again and save anew."))
+        } else if !saved.retry.isEmpty {
             lines.append(L("다시 시도하면 끝난 단계는 건너뛰고 남은 단계(", "Trying again skips what is done and finishes the rest (")
                          + saved.retry.map { names[$0]! }.joined(separator: ", ") + L(")만 해요.", ")."))
         } else if asks {

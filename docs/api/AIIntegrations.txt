@@ -148,6 +148,7 @@ Mendeley.active | var active: Bool { get }
 Mendeley.call(_:_:account:) | func call(_ name: String, _ arguments: [String : Any], account: Account? = nil) -> [String : Any]
 Mendeley.checkPDF(at:as:) | func checkPDF(at file: URL, as paper: MendeleyPDF.Paper? = nil) -> (pdf: MendeleyPDF?, check: MendeleyPDF.Check)
 Mendeley.clientID | var clientID: String { get }
+Mendeley.current(_:) | func current(_ plan: MendeleyPlan) -> String?
 Mendeley.defaultRedirect | static let defaultRedirect: String
 Mendeley.disconnect() | func disconnect()
 Mendeley.error | @Published var error: String? { get set }
@@ -155,12 +156,16 @@ Mendeley.hasSecret | var hasSecret: Bool { get }
 Mendeley.isOn() | static func isOn() -> Bool
 Mendeley.lookup(_:) | func lookup(_ paper: MendeleyPDF.Paper) -> MendeleyBib.Outcome
 Mendeley.name | static let name: String
+Mendeley.plan(_:_:) | func plan(_ file: URL, _ ask: MendeleyAsk = MendeleyAsk()) -> MendeleyPlan
 Mendeley.profileID() | func profileID() throws -> String
 Mendeley.recheck(_:with:) | func recheck(_ pdf: MendeleyPDF, with record: MendeleyBib.Record) -> MendeleyPDF.Check
 Mendeley.redirect | var redirect: String { get }
 Mendeley.register(_:) | func register(_ save: MendeleySave) -> MendeleySaved
+Mendeley.report(_:) | static func report(_ saved: MendeleySaved) -> String
+Mendeley.savesPDFs() | static func savesPDFs() -> Bool
 Mendeley.setClient(id:secret:redirect:) | func setClient(id: String, secret: String, redirect: String) throws
 Mendeley.setOn(_:) | func setOn(_ on: Bool)
+Mendeley.setSavesPDFs(_:) | func setSavesPDFs(_ on: Bool)
 Mendeley.setUsed(by:_:) | func setUsed(by account: Account, _ used: Bool)
 Mendeley.shared | static let shared: Mendeley
 Mendeley.signIn() | func signIn()
@@ -169,6 +174,12 @@ Mendeley.signingIn | @Published var signingIn: Bool { get set }
 Mendeley.toolNames | static let toolNames: [String]
 Mendeley.tools(for:) | func tools(for account: Account?) -> [[String : Any]]
 Mendeley.usedBy(_:) | static func usedBy(_ account: Account) -> Bool
+MendeleyAsk | struct MendeleyAsk
+MendeleyAsk.choice | var choice: Int?
+MendeleyAsk.folder | var folder: String?
+MendeleyAsk.init(choice:paper:source:folder:) | init(choice: Int? = nil, paper: MendeleyPDF.Paper? = nil, source: String? = nil, folder: String? = nil)
+MendeleyAsk.paper | var paper: MendeleyPDF.Paper?
+MendeleyAsk.source | var source: String?
 MendeleyBib | struct MendeleyBib
 MendeleyBib.Agreement | enum Agreement
 MendeleyBib.Agreement.differs | case differs
@@ -251,6 +262,18 @@ MendeleyPDF.scanned | let scanned: Bool
 MendeleyPDF.settled | var settled: Bool
 MendeleyPDF.sha1 | let sha1: String
 MendeleyPDF.titleChoices | let titleChoices: [String]
+MendeleyPlan | struct MendeleyPlan
+MendeleyPlan.Stage | enum Stage
+MendeleyPlan.Stage.choose | case choose
+MendeleyPlan.Stage.ready | case ready
+MendeleyPlan.Stage.stopped(_:) | case stopped(String)
+MendeleyPlan.Stage.stored | case stored
+MendeleyPlan.Stage.type | case type
+MendeleyPlan.file | let file: URL
+MendeleyPlan.preview | var preview: String { get }
+MendeleyPlan.save | var save: MendeleySave? { get }
+MendeleyPlan.sha1 | var sha1: String { get }
+MendeleyPlan.stage | var stage: MendeleyPlan.Stage { get }
 MendeleySave | struct MendeleySave
 MendeleySave.Target | enum Target
 MendeleySave.Target.existing(_:) | case existing(String)

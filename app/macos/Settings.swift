@@ -1938,8 +1938,9 @@ private struct MCPServerRow: View {
     }
 }
 
-// Mendeley's row (Mendeley.swift, the app's own read-only tools): set up the app registered at dev.mendeley.com, sign in
-// in the browser, then the switch and "Used by" as for an outside server. No pencil: there are no write tools.
+// Mendeley's row (Mendeley.swift, the app's own tools): set up the app registered at dev.mendeley.com, sign in in the
+// browser, then the switch and "Used by" as for an outside server. The library tools only read; saving a chat's PDF
+// (MendeleyTools.swift) is off until "Allow Saving PDFs" in the menu, and even then each save asks on its card.
 private struct MendeleyRow: View {
     let accounts: [Account]
     let setup: () -> Void
@@ -1951,15 +1952,16 @@ private struct MendeleyRow: View {
         if mendeley.clientID.isEmpty { return (L("설정 안 함", "Not set up"), .secondary) }
         if !mendeley.signedIn { return (L("로그인 필요", "Sign-in needed"), .orange) }
         if !Mendeley.isOn() { return (L("꺼짐", "Off"), .secondary) }
-        return (L("연결됨 · 도구 \(Mendeley.toolNames.count)개 · 읽기만", "Connected · \(Mendeley.toolNames.count) tools · read only"), .green)
+        return (L("연결됨 · 도구 \(Mendeley.toolNames.count)개 · ", "Connected · \(Mendeley.toolNames.count) tools · ")
+                + (Mendeley.savesPDFs() ? L("PDF 저장 허용(매번 확인)", "PDF saving allowed (asks each time)") : L("읽기만", "read only")), .green)
     }
 
     var body: some View {
         let label = self.label
         MCPRowLayout(name: Mendeley.name, subtitle: "Mendeley", status: label.0, color: label.1, action: action,
                      toggle: mendeley.signedIn ? AnyView(toggle) : nil, menu: AnyView(menu)) { usedBy }
-            .help(L("내 Mendeley 라이브러리를 읽기만 하는 앱 도구: 검색, 문서 정보, 폴더, 하이라이트·노트, BibTeX, PDF 본문. 쓰기·삭제 도구는 없어요. 검색어와 id는 api.mendeley.com으로 가요.",
-                    "The app's read-only tools for your Mendeley library: search, details, folders, highlights and notes, BibTeX, PDF text. No tool writes or deletes. Search words and ids go to api.mendeley.com."))
+            .help(L("내 Mendeley 라이브러리를 읽는 앱 도구: 검색, 문서 정보, 폴더, 하이라이트·노트, BibTeX, PDF 본문. 검색어와 id는 api.mendeley.com으로 가요. ⋯ 메뉴의 'PDF 저장 허용'을 켜면 채팅에 첨부한 PDF를 저장할 수 있고, 저장할 때마다 미리보기 카드로 한 번 확인해요. 지우거나 고치는 도구는 없어요.",
+                    "The app's tools that read your Mendeley library: search, details, folders, highlights and notes, BibTeX, PDF text. Search words and ids go to api.mendeley.com. With 'Allow Saving PDFs' in the ⋯ menu, a PDF attached to a chat can be saved, each time after one preview card. No tool deletes or changes anything."))
     }
 
     private var action: AnyView? {
@@ -1978,6 +1980,10 @@ private struct MendeleyRow: View {
             Button(mendeley.signedIn ? L("다시 로그인", "Sign In Again") : L("로그인", "Sign In")) { mendeley.signIn() }
                 .disabled(mendeley.signingIn || mendeley.clientID.isEmpty)
             if mendeley.signedIn {
+                Divider()
+                // Off by default; on, each save still shows its preview card once (no "always").
+                Toggle(L("PDF 저장 허용 (저장마다 확인)", "Allow Saving PDFs (asks each time)"),
+                       isOn: Binding(get: { Mendeley.savesPDFs() }, set: { mendeley.setSavesPDFs($0) }))
                 Divider()
                 Button(L("로그아웃…", "Sign Out…")) { signOut() }
             }

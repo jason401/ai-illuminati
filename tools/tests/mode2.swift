@@ -4437,6 +4437,10 @@ func testMendeleyRegister() {
     try? MCPSecrets.store.set(Mendeley.loginKey, #"{"access":"t-a","expires":9999999999}"#)
     var mendeley = Mendeley()
     mendeley.setOn(true)
+    mendeley.setSavesPDFs(false)
+    expect(mendeley.register(save(paper(0))).problem != nil && posts().isEmpty, "nothing is written while saving is off (the default)")
+    mendeley.setSavesPDFs(true)
+    defer { mendeley.setSavesPDFs(false) }
     lock.locked { libraries["t-a"]!.folders = ["fo-1": [], "fo-2": [], "fo-g1": []]; libraries["t-b"]!.folders = ["fo-1": []] }
     expect((try? mendeley.profileID()) == "p-a", "the signed-in profile")
 
@@ -4683,6 +4687,284 @@ func testMendeleyRegister() {
     print("PASS: Mendeley register (new, existing, same file, other PDF, concurrent, lost and late answers, partial failures, restart, account switch)")
 }
 runTest("testMendeleyRegister", testMendeleyRegister)
+
+// Mendeley PDF save in the chat (MendeleySavePlan.swift + MendeleyTools.swift, step 4/4): from a chat's attached PDF through
+// ToolHub to the preview, the one card and the writes. PDFs in a temporary folder, a fake library and Crossref behind the
+// fake network, the card replaced; never the real Keychain, an account, a chat or the real settings.
+func testMendeleySave() {
+    expect(!(MCPSecrets.store is MCPKeychain), "tests never touch the real Keychain")
+    expect(!AccountStore.supportDir.hasPrefix(NSHomeDirectory() + "/Library/Application Support/AI Illuminati"), "the test home")
+    let transport = MCPHTTP.transport, isEnterprise = ExternalMCP.isEnterprise, approve = MendeleyTools.approve, manager = FileManager.default
+    let folder = manager.temporaryDirectory.appendingPathComponent("mendeley-save-" + UUID().uuidString)
+    try? manager.createDirectory(at: folder, withIntermediateDirectories: true)
+    try? manager.removeItem(at: SaveLog.folder)
+    let mendeley = Mendeley.shared
+    defer {
+        MCPHTTP.transport = transport; ExternalMCP.isEnterprise = isEnterprise; MendeleyTools.approve = approve
+        mendeley.setSavesPDFs(false); mendeley.disconnect(); try? manager.removeItem(at: folder); try? manager.removeItem(at: SaveLog.folder)
+    }
+
+    // The fake: one library per token, Crossref works by DOI (searches find nothing), the catalog empty.
+    struct Library { var profile: String; var docs: [[String: Any]] = []; var files: [[String: Any]] = []; var folders: [String: [String]] = ["fo-1": [], "fo-g1": []] }
+    var libraries = ["t-a": Library(profile: "p-a"), "t-b": Library(profile: "p-b")]
+    var works: [String: [String: Any]] = [:], requests: [URLRequest] = [], refuse: [String: Int] = [:], made = 0
+    let lock = NSLock()
+    func reply(_ status: Int, _ body: Any? = nil, headers: [String: String] = [:]) -> MCPHTTP.Reply {
+        MCPHTTP.Reply(status: status, headers: headers, body: body.map { try! JSONSerialization.data(withJSONObject: $0) } ?? Data(), messages: [])
+    }
+    MCPHTTP.transport = { request, _, _, _ in
+        lock.lock(); defer { lock.unlock() }
+        requests.append(request)
+        let url = request.url!, method = request.httpMethod ?? "GET", path = url.path
+        if url.host == "api.crossref.org" {
+            if path == "/works" { return reply(200, ["status": "ok", "message": ["items": []]]) }
+            let doi = String((path.removingPercentEncoding ?? path).dropFirst("/works/".count)).lowercased()
+            return works[doi].map { reply(200, ["status": "ok", "message": $0]) } ?? reply(404, nil)
+        }
+        let token = String((request.value(forHTTPHeaderField: "Authorization") ?? "").dropFirst("Bearer ".count))
+        guard url.host == "api.mendeley.com", var library = libraries[token] else { return reply(401) }
+        defer { libraries[token] = library }
+        let query = Dictionary((URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []).map { ($0.name, $0.value ?? "") }) { x, _ in x }
+        let body = request.httpBody ?? Data(), json = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] ?? [:]
+        func write(_ kind: String, _ apply: () -> MCPHTTP.Reply) -> MCPHTTP.Reply {
+            if let status = refuse[kind] { refuse[kind] = nil; return reply(status, ["message": "refused"]) }
+            return apply()
+        }
+        switch (method, path) {
+        case ("GET", "/profiles/me"): return reply(200, ["id": library.profile])
+        case ("GET", "/catalog"), ("GET", "/search/catalog"): return reply(200, [] as [Any])
+        case ("GET", "/documents"): return reply(200, library.docs, headers: ["mendeley-count": "\(library.docs.count)"])
+        case ("GET", "/files"):
+            let list = query["document_id"].map { id in library.files.filter { $0["document_id"] as? String == id } } ?? library.files
+            return reply(200, list, headers: ["mendeley-count": "\(list.count)"])
+        case ("GET", "/folders"):
+            let list = library.folders.keys.sorted().map { id -> [String: Any] in
+                id.hasPrefix("fo-g") ? ["id": id, "name": "Group " + id, "group_id": "g-1"] : ["id": id, "name": "Folder " + id]
+            }
+            return reply(200, list, headers: ["mendeley-count": "\(list.count)"])
+        case ("POST", "/documents"):
+            return write("documents") {
+                made += 1; var doc = json; doc["id"] = "d-new-\(made)"; library.docs.append(doc); return reply(201, doc)
+            }
+        case ("POST", "/files"):
+            let link = request.value(forHTTPHeaderField: "Link") ?? ""
+            guard let start = link.firstIndex(of: "<"), let end = link.firstIndex(of: ">"),
+                  let id = URL(string: String(link[link.index(after: start)..<end]))?.lastPathComponent,
+                  let index = library.docs.firstIndex(where: { $0["id"] as? String == id }) else { return reply(400, ["message": "no document link"]) }
+            return write("files") {
+                made += 1
+                library.files.append(["id": "f-\(made)", "document_id": id, "filehash": Mendeley.sha1(body), "mime_type": "application/pdf", "file_name": "paper.pdf"])
+                library.docs[index]["file_attached"] = true
+                return reply(201)
+            }
+        default:
+            let parts = path.split(separator: "/").map(String.init)
+            if method == "GET", parts.count == 2, parts[0] == "documents" {
+                return library.docs.first { $0["id"] as? String == parts[1] }.map { reply(200, $0) } ?? reply(404, ["message": "no such document"])
+            }
+            if parts.count == 3, parts[0] == "folders", let members = library.folders[parts[1]] {
+                if method == "GET" { return reply(200, members.map { ["id": $0] }, headers: ["mendeley-count": "\(members.count)"]) }
+                if method == "POST", let id = json["id"] as? String { return write("folder") { library.folders[parts[1]]!.append(id); return reply(201) } }
+            }
+            return reply(404, ["message": "no " + path])
+        }
+    }
+    func mark() -> Int { lock.locked { requests.count } }
+    func posts(_ from: Int = 0) -> [String] { lock.locked { Array(requests.dropFirst(from)) }.filter { $0.httpMethod == "POST" }.map { $0.url!.path } }
+    func library(_ token: String = "t-a") -> Library { lock.locked { libraries[token]! } }
+
+    let titles = ["Standing wave radiation force in soft tissue", "Lamb wave focusing in thin glass plates", "Transparent acoustic lens for imaging",
+                  "Retinal stimulation with focused ultrasound", "Hydrophone calibration near the source", "Bioheat transfer during sonication",
+                  "Pulse echo measurement of the mouse eye", "Schlieren views of a converging beam"]
+    // One paper: a PDF in the temporary folder that names its DOI on page 1, and Crossref's record for that DOI.
+    func paper(_ n: Int, name: String? = nil, version: String = "") -> URL {
+        let doi = "10.1109/TUFFC.2024.\(2000 + n)"
+        let data = mendeleyTestPDF([[(titles[n], 720, 20), ("Younghun Kim, Martin Prieto", 690, 12), ("DOI: " + doi, 660, 9),
+                                     ("Acoustic radiation force pushes soft tissue toward the pressure nodes." + version, 560, 10)]])
+        let file = folder.appendingPathComponent(name ?? "paper \(n)\(version.isEmpty ? "" : " v2").pdf")
+        try? data.write(to: file)
+        lock.locked {
+            works[doi.lowercased()] = ["DOI": doi, "title": [titles[n]], "type": "journal-article", "container-title": ["IEEE TUFFC"], "issued": ["date-parts": [[2024, 3]]],
+                                       "author": [["given": "Younghun", "family": "Kim", "sequence": "first"], ["given": "Martin", "family": "Prieto"]]]
+        }
+        return file
+    }
+    func item(_ id: String, _ n: Int, doi: String? = nil) -> [String: Any] {
+        ["id": id, "type": "journal", "title": titles[n], "authors": [["first_name": "Younghun", "last_name": "Kim"]], "year": 2024,
+         "identifiers": ["doi": (doi ?? "10.1109/TUFFC.2024.\(2000 + n)").lowercased()]]
+    }
+
+    // The chat: one room, the answering AI, the PDFs the user attached (single-file roots) beside a linked folder.
+    let room = UUID(), account = Account(id: "mendeley-save-ai", provider: .claude, name: "Claude")
+    var attached: [URL] = []
+    func context(_ origin: ToolOrigin = .member, in chat: UUID? = nil) -> ToolContext {
+        ToolContext(room: chat ?? room, roots: [WorkspaceRoot(path: folder.path, directory: true)] + attached.map { WorkspaceRoot(path: $0.path, directory: false) },
+                    asker: account, origin: origin)
+    }
+    let hub = ToolHub(providers: { [MendeleyTools.shared] }, listenOnRegister: false)
+    func session(_ origin: ToolOrigin = .member, in chat: UUID? = nil) -> String {
+        let made = context(origin, in: chat)
+        return hub.register(room: made.room, roots: made.roots, asker: account, origin: origin)
+    }
+    func names(_ key: String) -> [String] { (hub.handle(["op": "tools", "session": key])["tools"] as? [[String: Any]] ?? []).compactMap { $0["name"] as? String } }
+    func call(_ name: String, _ arguments: [String: Any] = [:], session key: String? = nil) -> (text: String, error: Bool) {
+        let result = hub.handle(["op": "call", "session": key ?? session(), "name": name, "arguments": arguments])
+        return ((result["content"] as? [[String: Any]])?.compactMap { $0["text"] as? String }.joined() ?? "", result["isError"] as? Bool == true)
+    }
+    func saveID(_ text: String) -> String? {
+        text.range(of: "save_id: [0-9a-f]{8}", options: .regularExpression).map { String(text[$0].dropFirst("save_id: ".count)) }
+    }
+    var cards: [ProjectApproval] = [], answer = true
+    MendeleyTools.approve = { request in cards.append(request); return answer }
+    ExternalMCP.isEnterprise = { _ in false }
+
+    mendeley.disconnect()
+    try? mendeley.keep(.init(access: "t-a", refresh: nil, expires: 9999999999))
+    mendeley.setOn(true)
+    mendeley.setUsed(by: account, true)
+    UserDefaults.app.removeObject(forKey: "mendeleySavesPDFs")
+
+    // Off by default: the check previews, nothing offers or does a write.
+    let first = paper(0, name: "논문 \"초안\".pdf")
+    attached = [first]
+    var key = session()
+    expect(!Mendeley.savesPDFs() && names(key).contains(MendeleyTools.checkName) && !names(key).contains(MendeleyTools.saveName)
+           && names(key).contains("mendeley_folders"), "saving is off by default; the check and the read tools are there: \(names(key))")
+    let slow = hub.handle(["op": "tools", "session": key])["slow"] as? [String] ?? []
+    expect(slow.contains(MendeleyTools.checkName), "the check is slow for the bridge (it reads the whole library)")
+    var start = mark(), result = call(MendeleyTools.checkName, ["folder": "folder FO-1"], session: key)
+    expect(!result.error && saveID(result.text) == nil && result.text.contains(titles[0]) && (result.text.contains("PDF 저장이 꺼져") || result.text.contains("switched off"))
+           && posts(start).isEmpty, "off: a preview, no save id, no write: \(result.text)")
+    expect(call(MendeleyTools.saveName, ["save_id": "00000000"], session: key).error && cards.isEmpty, "off: the save tool is not callable")
+
+    // On: one preview, one card, the writes it showed.
+    mendeley.setSavesPDFs(true)
+    key = session()
+    expect(names(key).contains(MendeleyTools.saveName), "on: the save tool is offered")
+    let check = call(MendeleyTools.checkName, ["folder": "folder FO-1"], session: key)
+    let preview = check.text
+    for part in [first.lastPathComponent, "SHA-1 " + String(Mendeley.sha1(try! Data(contentsOf: first)).prefix(12)), titles[0], "Kim, Younghun", "10.1109/tuffc.2024.2000", "Crossref"] {
+        expect(preview.contains(part), "the preview shows \(part): \(preview)")
+    }
+    expect(preview.contains(L("항목: 새 항목", "Item: new")) && preview.contains(L("다른 PDF: 없음", "Other PDF: none"))
+           && preview.contains(L("Folder fo-1 (내 기존 폴더)", "Folder fo-1 (your existing folder)")) && preview.contains(L("할 일: ", "Will do: ")), "new item, no other PDF, the folder, the actions: \(preview)")
+    guard let firstID = saveID(preview) else { expect(false, "a ready preview gives a save id: \(preview)"); return }
+    start = mark(); result = call(MendeleyTools.saveName, ["save_id": firstID], session: key)
+    expect(cards.count == 1 && cards[0].room == room && cards[0].detail == preview.components(separatedBy: "\nsave_id:")[0] && cards[0].alwaysAllow == nil,
+           "one card, with the preview, no always-allow: \(cards.map(\.detail))")
+    expect(!result.error && result.text.contains(L("Mendeley 저장 완료", "Saved to Mendeley")) && posts(start) == ["/documents", "/files", "/folders/fo-1/documents"],
+           "saved: item, PDF, folder: \(result.text) \(posts(start))")
+    expect(library().docs.count == 1 && library().files.count == 1 && library().folders["fo-1"] == ["d-new-1"], "the library has it once")
+    expect(call(MendeleyTools.saveName, ["save_id": firstID], session: key).error && cards.count == 1, "a finished save id is used up")
+
+    // The same file again: shown as stored, no card, no write.
+    start = mark(); result = call(MendeleyTools.checkName, [:], session: key)
+    expect(!result.error && saveID(result.text) == nil && (result.text.contains("이미 저장돼 있어요") || result.text.contains("Already saved")) && posts(start).isEmpty,
+           "already saved: only the lookup: \(result.text)")
+
+    // Cancelled on the card: nothing written, the id gone.
+    let second = paper(1)
+    attached = [first, second]
+    key = session()
+    expect(call(MendeleyTools.checkName, [:], session: key).error, "two PDFs: the AI must name one")
+    var id = saveID(call(MendeleyTools.checkName, ["attachment": second.lastPathComponent], session: key).text) ?? ""
+    answer = false
+    start = mark(); result = call(MendeleyTools.saveName, ["save_id": id], session: key)
+    answer = true
+    expect(!result.error && (result.text.contains("취소") || result.text.contains("cancelled")) && posts(start).isEmpty && cards.count == 2, "cancelled: \(result.text)")
+    expect(call(MendeleyTools.saveName, ["save_id": id], session: key).error && cards.count == 2, "a cancelled save is not asked again")
+
+    // An existing item without a PDF, then one with another PDF (another version): one card each, its yes included.
+    let third = paper(2), fourth = paper(3), fourthV2 = paper(3, version: " Revised.")
+    lock.locked {
+        libraries["t-a"]!.docs += [item("d-ex", 2), item("d-other", 3)]
+        libraries["t-a"]!.files.append(["id": "f-old", "document_id": "d-other", "filehash": Mendeley.sha1(try! Data(contentsOf: fourth)), "mime_type": "application/pdf"])
+    }
+    attached = [third, fourthV2]
+    key = session()
+    var shown = call(MendeleyTools.checkName, ["attachment": third.lastPathComponent], session: key).text
+    expect(shown.contains(L("항목: 기존 항목 d-ex", "Item: existing d-ex")) && shown.contains(L("다른 PDF: 없음", "Other PDF: none"))
+           && shown.contains(L("폴더: 넣지 않음", "Folder: none")), "an existing item without a PDF: \(shown)")
+    start = mark(); result = call(MendeleyTools.saveName, ["save_id": saveID(shown) ?? ""], session: key)
+    expect(!result.error && posts(start) == ["/files"] && cards.count == 3, "only the PDF goes onto the existing item: \(result.text)")
+    shown = call(MendeleyTools.checkName, ["attachment": fourthV2.lastPathComponent], session: key).text
+    expect(shown.contains(L("항목: 기존 항목 d-other", "Item: existing d-other")) && shown.contains(L("다른 PDF: 있음", "Other PDF: yes")), "another PDF is said: \(shown)")
+    start = mark(); result = call(MendeleyTools.saveName, ["save_id": saveID(shown) ?? ""], session: key)
+    expect(!result.error && posts(start) == ["/files"] && cards.count == 4 && library().files.filter { $0["document_id"] as? String == "d-other" }.count == 2,
+           "the one card covered the second PDF: \(result.text)")
+
+    // A partial failure, then the retry from the chat: the same id, one more card, only the missing step.
+    let fifth = paper(4)
+    attached = [fifth]
+    key = session()
+    id = saveID(call(MendeleyTools.checkName, ["folder": "fo-1"], session: key).text) ?? ""
+    lock.locked { refuse = ["files": 500] }
+    result = call(MendeleyTools.saveName, ["save_id": id], session: key)
+    expect(result.error && (result.text.contains("일부만") || result.text.contains("only in part")) && result.text.contains(id), "partial: told, with the retry: \(result.text)")
+    start = mark(); result = call(MendeleyTools.saveName, ["save_id": id], session: key)
+    expect(!result.error && posts(start) == ["/files"] && cards.count == 6 && cards[5].title == L("Mendeley 저장 다시 시도", "Try the Mendeley save again"),
+           "the retry asks once more and sends only the PDF: \(result.text) \(posts(start))")
+    expect(library().docs.filter { ($0["identifiers"] as? [String: Any])?["doi"] as? String == "10.1109/tuffc.2024.2004" }.count == 1, "one item after the retry")
+
+    // Picking from a list, and typing what the file does not say.
+    let sixth = paper(5)
+    lock.locked { libraries["t-a"]!.docs.append(item("d-pre", 5, doi: "10.48550/arxiv.2401.00001")) }
+    attached = [sixth]
+    key = session()
+    shown = call(MendeleyTools.checkName, [:], session: key).text
+    expect(saveID(shown) == nil && shown.contains("1. ") && shown.contains("d-pre"), "the same title under another DOI: a choice: \(shown)")
+    shown = call(MendeleyTools.checkName, ["choice": 1], session: key).text
+    expect(saveID(shown) != nil && shown.contains(L("항목: 기존 항목 d-pre", "Item: existing d-pre")), "the pick is the item: \(shown)")
+    let scan = folder.appendingPathComponent("scan.pdf")
+    try? mendeleyTestPDF([[]]).write(to: scan)
+    attached = [scan]
+    key = session()
+    shown = call(MendeleyTools.checkName, [:], session: key).text
+    expect(saveID(shown) == nil && (shown.contains("제목·저자·연도") || shown.contains("title, authors and year")), "a scan: the user types it: \(shown)")
+    shown = call(MendeleyTools.checkName, ["title": "Thermal dose of transcranial sonication", "authors": ["Kim, Younghun"], "year": 2023, "source": "Ultrasonics"], session: key).text
+    expect(saveID(shown) != nil && shown.contains(L("직접 입력", "typed by you")) && shown.contains("Thermal dose of transcranial sonication"), "typed: a new item from it: \(shown)")
+
+    // Bound to the chat's attachment and the checked bytes; Enterprise, consulted AIs and other chats get nothing.
+    expect(call(MendeleyTools.checkName, ["attachment": "/etc/hosts"], session: key).error, "a path that is not an attachment is refused")
+    attached = [first]
+    expect(call(MendeleyTools.checkName, ["attachment": folder.appendingPathComponent("scan.pdf").path], session: session()).error, "a file not attached (only in a linked folder) is refused")
+    let seventh = paper(6)
+    attached = [seventh]
+    key = session()
+    id = saveID(call(MendeleyTools.checkName, [:], session: key).text) ?? ""
+    expect(call(MendeleyTools.saveName, ["save_id": id], session: session(in: UUID())).error, "another chat cannot use the save id")
+    expect(!names(session(.consulted)).contains(MendeleyTools.checkName) && call(MendeleyTools.saveName, ["save_id": id], session: session(.consulted)).error,
+           "a consulted AI gets no save tools")
+    ExternalMCP.isEnterprise = { _ in true }
+    let locked = session()
+    expect(!names(locked).contains(MendeleyTools.checkName) && !names(locked).contains(MendeleyTools.saveName) && names(locked).contains("mendeley_folders"),
+           "Enterprise: read tools only: \(names(locked))")
+    start = mark()
+    expect(call(MendeleyTools.saveName, ["save_id": id], session: locked).error && call(MendeleyTools.checkName, [:], session: locked).error
+           && MendeleyTools.shared.call(MendeleyTools.saveName, ["save_id": id], context: context())["isError"] as? Bool == true, "Enterprise: refused at the call too")
+    expect(posts(start).isEmpty && cards.count == 6, "Enterprise: no card, no write")
+    ExternalMCP.isEnterprise = { _ in false }
+    let bytes = try! Data(contentsOf: seventh)
+    try? (bytes + Data("% changed".utf8)).write(to: seventh)
+    start = mark(); result = call(MendeleyTools.saveName, ["save_id": id], session: key)
+    expect(result.error && (result.text.contains("바뀌었") || result.text.contains("changed")) && cards.count == 6 && posts(start).isEmpty, "changed bytes: check again, no card: \(result.text)")
+    try? bytes.write(to: seventh)
+    id = saveID(call(MendeleyTools.checkName, [:], session: key).text) ?? ""
+    try? mendeley.keep(.init(access: "t-b", refresh: nil, expires: 9999999999))
+    start = mark(); result = call(MendeleyTools.saveName, ["save_id": id], session: key)
+    expect(result.error && cards.count == 6 && posts(start).isEmpty && library("t-b").docs.isEmpty, "another account: check again, no card: \(result.text)")
+    try? mendeley.keep(.init(access: "t-a", refresh: nil, expires: 9999999999))
+    id = saveID(call(MendeleyTools.checkName, [:], session: key).text) ?? ""
+    MendeleyTools.approve = { request in cards.append(request); mendeley.setSavesPDFs(false); return true }   // switched off while the card was open
+    start = mark(); result = call(MendeleyTools.saveName, ["save_id": id], session: key)
+    expect(result.error && cards.count == 7 && posts(start).isEmpty, "switched off during the card: nothing written: \(result.text)")
+    MendeleyTools.approve = { request in cards.append(request); return answer }
+
+    // The read tools are as they were; the user's files untouched.
+    expect(call("mendeley_folders", session: session()).text.contains("fo-1"), "the read tools still work")
+    print("PASS: Mendeley save (off by default, one card, cancel, new/existing/same/other PDF, partial retry, choices, typed, Enterprise, bound to the attachment)")
+}
+runTest("testMendeleySave", testMendeleySave)
 
 // Chat Markdown: one ~ is a range, not strikethrough; headings and tables are drawn.
 func testChatMarkdown() {

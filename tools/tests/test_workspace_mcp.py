@@ -24,8 +24,9 @@ class WorkspaceTests(unittest.TestCase):
                 sock.settimeout.reset_mock()
                 self.ws.ask_hub({'name': 'git_status'})
                 sock.settimeout.assert_called_once_with(3610)
-                # Sub-room tools wait for an approval card, work trees or reports (delegate_result up to 300 s).
-                for name in ('delegate_plan', 'delegate_result', 'sub_report'):
+                # Sub-room tools wait for an approval card, work trees or reports (delegate_result up to 300 s); a Mendeley
+                # save waits for its card and uploads the PDF.
+                for name in ('delegate_plan', 'delegate_result', 'sub_report', 'mendeley_save_pdf'):
                     sock.settimeout.reset_mock()
                     self.ws.ask_hub({'name': name})
                     sock.settimeout.assert_called_once_with(3610)

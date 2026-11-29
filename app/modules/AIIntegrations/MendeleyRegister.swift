@@ -76,6 +76,7 @@ extension Mendeley {
         var saved = MendeleySaved()
         func stop(_ text: String) -> MendeleySaved { saved.problem = text; return saved }
         guard Self.isOn() else { return stop(L("Mendeley가 꺼져 있어요.", "Mendeley is switched off.")) }
+        guard Self.savesPDFs() else { return stop(L("Mendeley PDF 저장이 꺼져 있어요.", "Saving PDFs to Mendeley is switched off.")) }
         guard active else { return stop(L("Mendeley에 로그인되어 있지 않아요.", "Not signed in to Mendeley.")) }
         var ids = [save.profile] + [save.folder].compactMap { $0 }
         if case .existing(let id) = save.target { ids.append(id) }

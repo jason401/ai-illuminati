@@ -159,7 +159,7 @@ final class ToolHub {
         if scope != nil && context.origin == .member { available.append(ScreenTools.shared) }
         switch message["op"] as? String {
         case "tools":
-            // Outside servers' tools may take minutes, Mac hands may wait for a card, AI Face reads Mail (about 17 s) and Mendeley downloads PDFs;
+            // Outside servers' tools may take minutes, Mac hands may wait for a card, AI Face reads Mail (about 17 s) and Mendeley downloads PDFs or reads the whole library;
             // the bridge waits longer for exactly these names. AI Face's come from the same list it gave here.
             var face: [String] = []
             let tools = available.filter { $0.active }.flatMap { provider -> [[String: Any]] in
@@ -167,7 +167,7 @@ final class ToolHub {
                 if provider is FaceLink { face += FaceLink.slowTools(listed) }
                 return listed
             }
-            let slow = Set(ExternalMCP.shared.slowTools).union(MacControl.handNames).union(face).union(Mendeley.toolNames)
+            let slow = Set(ExternalMCP.shared.slowTools).union(MacControl.handNames).union(face).union(Mendeley.toolNames).union(MendeleyTools.saveNames)
             return ["tools": tools, "slow": tools.compactMap { $0["name"] as? String }.filter(slow.contains)]
         case "call":
             let name = message["name"] as? String ?? ""

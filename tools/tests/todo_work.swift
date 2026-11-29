@@ -1118,8 +1118,9 @@ func testSidebarProjects() {
     let splitGoing = SidebarProjects.runningFirst(splitGroup, todo: splitData, running: [], groupPieces: true)
     expect(splitGoing.going.map(\.id) == [unsplit.id, parent.id] && splitGoing.finishedChats.isEmpty,
            "a completed piece belongs to its going finish and is outside the cleanup scope")
-    expect(pieceRows.map { SidebarProjects.visiblePieces($0, todo: splitData, running: [], open: nil).map(\.id) } == [second.id],
-           "an ongoing split displays its open pieces")
+    expect(pieceRows.map { SidebarProjects.visiblePieces($0, open: nil, contextOnly: false, expanded: true).map(\.id) } == [first.id, second.id]
+           && pieceRows.map { SidebarProjects.visiblePieces($0, open: first.id, contextOnly: false, expanded: false).isEmpty } == true,
+           "ongoing splits expand to show all pieces, including finished ones, and can be folded")
     let splitLifted = SidebarProjects.runningFirst(splitGroup, todo: splitData, running: [second.id], groupPieces: true)
     expect(splitLifted.running.map(\.id) == [parent.id] && splitLifted.going.map(\.id) == [unsplit.id]
            && splitLifted.finished.isEmpty && splitLifted.finishedChats.isEmpty,
@@ -1128,6 +1129,11 @@ func testSidebarProjects() {
     expect(flat.running.map(\.id) == [second.id] && flat.finished.map(\.id) == [first.id] && flat.pieces.isEmpty,
            "the flat list still shows pieces individually during search")
     try! splitStore.change(plan[1].id) { $0.state = .cancelled }
+    try! splitStore.change(finish.id) { $0.state = .review }
+    let finishInReview = SidebarProjects.runningFirst(splitGroup, todo: splitStore.current, running: [], groupPieces: true)
+    expect(finishInReview.going.contains { $0.id == parent.id }
+           && finishInReview.pieces[parent.id].map { SidebarProjects.visiblePieces($0, open: nil, contextOnly: false, expanded: true).map(\.id) } == [first.id, second.id],
+           "a finish in review keeps its progress and all of its pieces even after every piece ends")
     try! splitStore.change(finish.id) { $0.state = .done }
     let finishedData = splitStore.current
     let finishedSplit = SidebarProjects.runningFirst(splitGroup, todo: finishedData, running: [], groupPieces: true)
@@ -1135,16 +1141,20 @@ func testSidebarProjects() {
            && finishedSplit.pieces[parent.id]?.finished == 2 && finishedSplit.pieces[parent.id]?.rows.last?.state == .cancelled
            && finishedSplit.going.map(\.id) == [unsplit.id],
            "cleanup sees all three chats and progress counts a cancelled piece without changing its status")
+    let selectedPieces = finishedSplit.pieces[parent.id].map { SidebarProjects.visiblePieces($0, open: second.id, contextOnly: true, expanded: false) } ?? []
     expect(SidebarProjects.visibleFinished(finishedSplit.finished, pieces: finishedSplit.pieces, open: second.id, searching: false).map(\.id) == [parent.id]
-           && pieceRows.map { SidebarProjects.visiblePieces($0, todo: finishedData, running: [], open: second.id).map(\.id) } == [second.id],
-           "opening a finished piece shows its parent and the one selected piece")
+           && selectedPieces.map(\.id) == [second.id] && selectedPieces.map(\.number) == [2],
+           "the finished context shared by folded and open folders shows the parent and the originally numbered piece without expanding the split")
+    expect(SidebarProjects.visibleFinished(finishInReview.finished, pieces: finishInReview.pieces, open: second.id, searching: false).isEmpty,
+           "a finished piece of an ongoing split does not show as finished context in a folded folder")
     try! splitStore.change(plan[1].id) { $0.state = .review }
     let awaiting = SidebarProjects.runningFirst(splitGroup, todo: splitStore.current, running: [], groupPieces: true)
     expect(awaiting.going.map(\.id) == [unsplit.id, parent.id] && awaiting.finishedChats.isEmpty,
            "a finish with a piece still waiting for review stays with ongoing work and is protected from cleanup")
     let liftedFinished = SidebarProjects.runningFirst(splitGroup, todo: finishedData, running: [first.id], groupPieces: true)
-    expect(liftedFinished.running.map(\.id) == [parent.id] && liftedFinished.finished.isEmpty && liftedFinished.finishedChats.isEmpty,
-           "when a piece answers again, its entire group stays out of cleanup")
+    expect(liftedFinished.running.map(\.id) == [parent.id] && liftedFinished.finishedChats.isEmpty
+           && SidebarProjects.visibleFinished(liftedFinished.finished, pieces: liftedFinished.pieces, open: second.id, searching: false).isEmpty,
+           "a split that is answering again stays out of the folded folder's finished context and cleanup")
 
     // Folds and pins are kept, in the test's own defaults; old pinned project chats pin their project once.
     // A path as the suite name keeps the plist in a temp folder; a plain name leaves an empty one in ~/Library/Preferences.

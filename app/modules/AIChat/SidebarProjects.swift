@@ -170,9 +170,9 @@ public enum SidebarProjects {
         return rooms.filter { $0.id == open || pieces[$0.id]?.rows.contains { $0.id == open } == true }
     }
 
-    static func visiblePieces(_ pieces: TodoPieceGroup, todo: TodoData, running: Set<UUID>, open: UUID?) -> [TodoPieceGroup.Row] {
-        let ongoing = Set(todoRooms(pieces.rows.map(\.chat), todo: todo).going.map(\.id))
-        return pieces.rows.filter { $0.id == open || running.contains($0.id) || ongoing.contains($0.id) }
+    static func visiblePieces(_ pieces: TodoPieceGroup, open: UUID?, contextOnly: Bool, expanded: Bool) -> [TodoPieceGroup.Row] {
+        if contextOnly { return pieces.rows.filter { $0.id == open } }
+        return expanded ? pieces.rows : []
     }
 
     // Finished TODO chats that may be deleted: every TODO of the chat done or cancelled, not pinned, not protected

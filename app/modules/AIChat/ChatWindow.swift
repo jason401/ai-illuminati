@@ -582,45 +582,43 @@ struct ChatView<Model: ChatSettings>: View {
         let open = !folds.isFolded("project." + group.id)
         let openTodo = discussion.openTodoChat
         projectRow(group, open: open)
-        if open {
-            // Chats answering now come first, then TODO chats still going, so the work running now is in sight right away.
+        if open || group.todoRooms.contains(where: { $0.id == openTodo }) {
             let todoIDs = Set(group.todoRooms.map(\.id))
             let running = discussion.runningRooms.union(discussion.runningTodoRooms.intersection(todoIDs))
             let rooms = SidebarProjects.runningFirst(group, todo: todos.snapshot, running: running,
                                                      groupPieces: !discussion.sidebarSearching)
-            ForEach(rooms.running) { room in
-                if todoIDs.contains(room.id) { todoRoom(room, pieces: rooms.pieces[room.id]) } else { chatGroup(room, depth: 1) }
+            if open {
+                // Chats answering now come first, then ongoing TODO chats.
+                ForEach(rooms.running) { room in
+                    if todoIDs.contains(room.id) { todoRoom(room, pieces: rooms.pieces[room.id]) } else { chatGroup(room, depth: 1) }
+                }
+                ForEach(rooms.going) { todoRoom($0, pieces: rooms.pieces[$0.id]) }
+                // Its own chats: the newest page and the open chat, or every match while searching.
+                let key = SidebarFold.projectChatsPrefix + group.id, page = folds.projectPage
+                let current = discussion.viewingRemote == nil && !discussion.viewingBoard ? discussion.current.meetingOf?.room ?? discussion.currentID : nil
+                let chats = SidebarFold.listedChats(rooms.chats, limit: discussion.sidebarSearching ? .max : folds.limit(key, page: page), open: current)
+                ForEach(chats.rows) { chatGroup($0, depth: 1) }
+                if !discussion.sidebarSearching { moreRow(key, page: page, total: chats.total, listed: chats.listed, depth: 1) }
             }
-            ForEach(rooms.going) { todoRoom($0, pieces: rooms.pieces[$0.id]) }
-            // Its own chats: the newest page and the open chat, or every match while searching.
-            let key = SidebarFold.projectChatsPrefix + group.id, page = folds.projectPage
-            let current = discussion.viewingRemote == nil && !discussion.viewingBoard ? discussion.current.meetingOf?.room ?? discussion.currentID : nil
-            let chats = SidebarFold.listedChats(rooms.chats, limit: discussion.sidebarSearching ? .max : folds.limit(key, page: page), open: current)
-            ForEach(chats.rows) { chatGroup($0, depth: 1) }
-            if !discussion.sidebarSearching { moreRow(key, page: page, total: chats.total, listed: chats.listed, depth: 1) }
             ForEach(SidebarProjects.visibleFinished(rooms.finished, pieces: rooms.pieces, open: openTodo,
-                                                     searching: discussion.sidebarSearching)) {
-                todoRoom($0, pieces: rooms.pieces[$0.id])
+                                                     searching: open && discussion.sidebarSearching)) {
+                todoRoom($0, pieces: rooms.pieces[$0.id], contextOnly: true)
             }
-        } else if let room = group.todoRooms.first(where: { $0.id == openTodo }),
-                  !SidebarProjects.todoRooms([room], todo: todos.snapshot).finished.isEmpty {
-            todoRoom(room, pieces: nil)
         }
     }
 
-    private func todoRoom(_ room: Conversation, pieces: TodoPieceGroup?) -> some View {
+    private func todoRoom(_ room: Conversation, pieces: TodoPieceGroup?, contextOnly: Bool = false) -> some View {
         chatGroup(room, depth: 1, todo: todos.snapshot.items.first { $0.room == room.id }?.state, pieceNumber: nil) {
-            if let pieces { todoPieces(pieces, parent: room.id) }
+            if let pieces { todoPieces(pieces, parent: room.id, contextOnly: contextOnly) }
         }
     }
 
-    @ViewBuilder private func todoPieces(_ pieces: TodoPieceGroup, parent: UUID) -> some View {
+    @ViewBuilder private func todoPieces(_ pieces: TodoPieceGroup, parent: UUID, contextOnly: Bool) -> some View {
         let current = discussion.openTodoChat
         let running = discussion.runningTodoRooms
-        let rows = SidebarProjects.visiblePieces(pieces, todo: todos.snapshot, running: running, open: current)
-        if !rows.isEmpty {
-            let automatic = rows.contains { $0.id == current || running.contains($0.id) }
-            let shown = folds.piecesShown(parent, automatically: automatic)
+        let automatic = pieces.rows.contains { $0.id == current || running.contains($0.id) }
+        let shown = !contextOnly && folds.piecesShown(parent, automatically: automatic)
+        if !contextOnly {
             Button(action: { folds.togglePieces(parent, automatically: automatic) }) {
                 HStack(spacing: 5) {
                     Image(systemName: shown ? "chevron.down" : "chevron.right").font(.system(size: 8, weight: .semibold)).frame(width: 14)
@@ -634,9 +632,9 @@ struct ChatView<Model: ChatSettings>: View {
             }
             .buttonStyle(.plainHit)
             .accessibilityValue(shown ? L("펼쳐짐", "Expanded") : L("접힘", "Collapsed"))
-            ForEach(shown ? rows : rows.filter { $0.id == current }) {
-                chatGroup($0.chat, depth: 2, todo: $0.state, pieceNumber: $0.number)
-            }
+        }
+        ForEach(SidebarProjects.visiblePieces(pieces, open: current, contextOnly: contextOnly, expanded: shown)) {
+            chatGroup($0.chat, depth: 2, todo: $0.state, pieceNumber: $0.number)
         }
     }
 

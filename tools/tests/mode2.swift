@@ -1696,6 +1696,27 @@ do {
     try? FileManager.default.removeItem(at: got!.1!)
     expect(chat.pendingImages.count == 1 && FileManager.default.fileExists(atPath: chat.pendingImages[0].url.path), "dropped picture attached after its folder is gone")
     print("PASS: dropped pictures (Finder files, image data into a temporary folder, attached and folder removed)")
+
+    // A lone screenshot on the clipboard (PNG/TIFF only) turns Paste on; named pasteboards, never .general.
+    let shot = NSPasteboard(name: NSPasteboard.Name("ai-illuminati-paste-test-\(UUID().uuidString)"))
+    shot.clearContents(); shot.setData(png, forType: .png)
+    let text = NSPasteboard(name: NSPasteboard.Name("ai-illuminati-paste-test-\(UUID().uuidString)"))
+    text.clearContents(); text.setString("hi", forType: .string)
+    let editor = ChatInputTextView()
+    editor.isRichText = false
+    let pasteItem = NSMenuItem(title: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+    let copyItem = NSMenuItem(title: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+    expect(!editor.canPasteImages(pasteItem, from: shot), "no image paste without an attach handler")
+    editor.onPasteImages = { _ in true }
+    expect(editor.canPasteImages(pasteItem, from: shot), "Paste turns on for a PNG-only clipboard")
+    expect(!editor.canPasteImages(pasteItem, from: text), "plain text is left to the text view")
+    expect(!editor.canPasteImages(copyItem, from: shot), "other menu items are left to the text view")
+    shot.clearContents(); shot.setData(NSImage(data: png)!.tiffRepresentation!, forType: .tiff)
+    expect(editor.canPasteImages(pasteItem, from: shot), "Paste turns on for a TIFF-only clipboard")
+    editor.isEditable = false
+    expect(!editor.canPasteImages(pasteItem, from: shot), "no image paste into a read-only box")
+    shot.releaseGlobally(); text.releaseGlobally()
+    print("PASS: pasting a lone screenshot (Paste enabled only for PNG/TIFF, editable box with an attach handler)")
 }
 
 // Mode 0 plain chat: automatic account choice (10% rule, most weekly left, Gemini left out, school/personal

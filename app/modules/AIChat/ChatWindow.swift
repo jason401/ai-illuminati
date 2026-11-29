@@ -3125,6 +3125,20 @@ final class ChatInputTextView: NSTextView {
         super.paste(sender)
     }
 
+    // A plain-text view does not read PNG/TIFF, so AppKit greys out Paste for a lone screenshot and paste(_:)
+    // never runs. Turn it on only for the image types paste(_:) attaches; types only, no data(forType:), since
+    // menus validate often and reading can pull a large image, a lazy promise or a Universal Clipboard download.
+    func canPasteImages(_ item: NSValidatedUserInterfaceItem, from board: NSPasteboard = .general) -> Bool {
+        item.action == #selector(paste(_:)) && isEditable && onPasteImages != nil
+            && board.availableType(from: [.png, .tiff]) != nil
+    }
+    override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
+        canPasteImages(item) || super.validateUserInterfaceItem(item)
+    }
+    override func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        canPasteImages(menuItem) || super.validateMenuItem(menuItem)
+    }
+
     // Like chat apps: Return sends, Shift+Return (or Option+Return) starts a new line; ⌘Return also
     // sends. While Korean (or other) text is still being composed, Return only finishes the character.
     override func keyDown(with event: NSEvent) {

@@ -318,11 +318,13 @@ Discussion.crew(lock:allowed:) | func crew(lock: EnterpriseLock?, allowed: [Stri
 Discussion.current | var current: Conversation { get }
 Discussion.currentID | @Published var currentID: UUID { get set }
 Discussion.deleteAll() | func deleteAll()
+Discussion.deleteFinishedTodoChats(project:olderThan:) | func deleteFinishedTodoChats(project: String, olderThan days: Int?)
 Discussion.discardPendingImages() | func discardPendingImages()
 Discussion.disconnectProjectFolder(_:name:) | func disconnectProjectFolder(_ key: String, name: String)
 Discussion.draftsFile | static var draftsFile: URL?
 Discussion.ended(_:) | func ended(_ room: UUID) -> TodoTurnEnd
 Discussion.fillSpaceLocks() | func fillSpaceLocks()
+Discussion.finishedTodoChatCounts(project:) | func finishedTodoChatCounts(project: String) -> (old: Int, all: Int)
 Discussion.folder(_:) | func folder(_ room: UUID) -> URL
 Discussion.hover(_:_:) | func hover(_ key: String, _ inside: Bool)
 Discussion.hoverKey | @Published var hoverKey: String? { get set }

@@ -577,15 +577,17 @@ struct ChatView<Model: ChatSettings>: View {
     }
 
     // A project folder: click to open its TODO board, double-click or the chevron to fold or unfold, + for a new chat in it,
-    // right-click to pin. Inside: the chats answering now, the chats its TODOs still work in, then its chats (each with its meetings), then finished TODOs.
+    // right-click to pin. Inside: answering chats, ongoing TODOs, regular chats, and any finished chat in view.
     @ViewBuilder private func projectGroup(_ group: ProjectGroup) -> some View {
         let open = !folds.isFolded("project." + group.id)
+        let openTodo = discussion.openTodoChat
         projectRow(group, open: open)
         if open {
             // Chats answering now come first, then TODO chats still going, so the work running now is in sight right away.
-            let rooms = SidebarProjects.runningFirst(group, todo: todos.snapshot, running: discussion.runningRooms,
-                                                     groupPieces: !discussion.sidebarSearching)
             let todoIDs = Set(group.todoRooms.map(\.id))
+            let running = discussion.runningRooms.union(discussion.runningTodoRooms.intersection(todoIDs))
+            let rooms = SidebarProjects.runningFirst(group, todo: todos.snapshot, running: running,
+                                                     groupPieces: !discussion.sidebarSearching)
             ForEach(rooms.running) { room in
                 if todoIDs.contains(room.id) { todoRoom(room, pieces: rooms.pieces[room.id]) } else { chatGroup(room, depth: 1) }
             }
@@ -596,29 +598,14 @@ struct ChatView<Model: ChatSettings>: View {
             let chats = SidebarFold.listedChats(rooms.chats, limit: discussion.sidebarSearching ? .max : folds.limit(key, page: page), open: current)
             ForEach(chats.rows) { chatGroup($0, depth: 1) }
             if !discussion.sidebarSearching { moreRow(key, page: page, total: chats.total, listed: chats.listed, depth: 1) }
-            if !rooms.finished.isEmpty {
-                // Finished TODOs show a page; search shows every match, folding keeps only the open chat's group.
-                let unfolded = folds.openFinished.contains(group.id) || discussion.sidebarSearching
-                let keep: (Conversation) -> Bool = { room in
-                    room.id == discussion.currentID || discussion.meetings(of: room.id).contains { $0.id == discussion.currentID }
-                        || rooms.pieces[room.id]?.rows.contains { $0.id == openTodoChat } == true
-                }
-                finishedRow(group, finished: rooms.finishedChats, open: unfolded)
-                if unfolded && !discussion.sidebarSearching {
-                    let key = "project-finished." + group.id, page = SidebarFold.finishedPage
-                    let finished = SidebarFold.listedFinished(rooms.finished, limit: folds.limit(key, page: page), keep: keep)
-                    ForEach(finished.rows) { todoRoom($0, pieces: rooms.pieces[$0.id]) }
-                    moreRow(key, page: page, total: finished.total, listed: finished.listed, depth: 1)
-                } else {
-                    ForEach(unfolded ? rooms.finished : rooms.finished.filter(keep)) { todoRoom($0, pieces: rooms.pieces[$0.id]) }
-                }
+            ForEach(SidebarProjects.visibleFinished(rooms.finished, pieces: rooms.pieces, open: openTodo,
+                                                     searching: discussion.sidebarSearching)) {
+                todoRoom($0, pieces: rooms.pieces[$0.id])
             }
+        } else if let room = group.todoRooms.first(where: { $0.id == openTodo }),
+                  !SidebarProjects.todoRooms([room], todo: todos.snapshot).finished.isEmpty {
+            todoRoom(room, pieces: nil)
         }
-    }
-
-    private var openTodoChat: UUID? {
-        guard discussion.showingChat else { return nil }
-        return discussion.current.meetingOf?.room ?? discussion.current.subOf?.room ?? discussion.currentID
     }
 
     private func todoRoom(_ room: Conversation, pieces: TodoPieceGroup?) -> some View {
@@ -628,63 +615,29 @@ struct ChatView<Model: ChatSettings>: View {
     }
 
     @ViewBuilder private func todoPieces(_ pieces: TodoPieceGroup, parent: UUID) -> some View {
-        let current = openTodoChat
-        let automatic = pieces.rows.contains { $0.id == current || discussion.runningRooms.contains($0.id) }
-        let shown = folds.piecesShown(parent, automatically: automatic)
-        Button(action: { folds.togglePieces(parent, automatically: automatic) }) {
-            HStack(spacing: 5) {
-                Image(systemName: shown ? "chevron.down" : "chevron.right").font(.system(size: 8, weight: .semibold)).frame(width: 14)
-                Image(systemName: "list.number").font(.system(size: 10)).frame(width: 14)
-                Text(L("조각 \(pieces.total)개 · \(pieces.finished)/\(pieces.total) 끝남",
-                       "\(pieces.total) pieces · \(pieces.finished)/\(pieces.total) done"))
-                    .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+        let current = discussion.openTodoChat
+        let running = discussion.runningTodoRooms
+        let rows = SidebarProjects.visiblePieces(pieces, todo: todos.snapshot, running: running, open: current)
+        if !rows.isEmpty {
+            let automatic = rows.contains { $0.id == current || running.contains($0.id) }
+            let shown = folds.piecesShown(parent, automatically: automatic)
+            Button(action: { folds.togglePieces(parent, automatically: automatic) }) {
+                HStack(spacing: 5) {
+                    Image(systemName: shown ? "chevron.down" : "chevron.right").font(.system(size: 8, weight: .semibold)).frame(width: 14)
+                    Image(systemName: "list.number").font(.system(size: 10)).frame(width: 14)
+                    Text(L("조각 \(pieces.total)개 · \(pieces.finished)/\(pieces.total) 끝남",
+                           "\(pieces.total) pieces · \(pieces.finished)/\(pieces.total) done"))
+                        .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .font(.system(size: 12)).foregroundColor(.secondary)
+                .padding(.leading, 28).padding(.trailing, 10).frame(minHeight: 24).contentShape(Rectangle())
             }
-            .font(.system(size: 12)).foregroundColor(.secondary)
-            .padding(.leading, 28).padding(.trailing, 10).frame(minHeight: 24).contentShape(Rectangle())
-        }
-        .buttonStyle(.plainHit)
-        .accessibilityValue(shown ? L("펼쳐짐", "Expanded") : L("접힘", "Collapsed"))
-        if shown {
-            ForEach(pieces.rows) { chatGroup($0.chat, depth: 2, todo: $0.state, pieceNumber: $0.number) }
-        }
-    }
-
-    // The fold row of a project's finished TODO chats.
-    // Right-click: permanently delete the old ones or all (not while searching: the list then holds only the matches).
-    private func finishedRow(_ group: ProjectGroup, finished: [Conversation], open: Bool) -> some View {
-        let count = finished.count
-        let key = "finished." + group.id
-        let hovered = discussion.hoverKey == key
-        return HStack(spacing: 5) {
-            Image(systemName: "chevron.right").font(.system(size: 8, weight: .semibold)).foregroundColor(.secondary)
-                .rotationEffect(.degrees(open ? 90 : 0)).frame(width: 14)
-            Image(systemName: "checkmark.circle").font(.system(size: 10)).foregroundColor(.secondary).frame(width: 14)
-            Text(L("끝난 TODO", "Finished TODOs")).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
-            Text("\(count)").font(.system(size: 10)).foregroundColor(.secondary)
-        }
-        .font(.system(size: 12)).foregroundColor(.secondary)
-        .padding(.leading, 22).padding(.trailing, 10).frame(height: 26)
-        .background(hovered ? Color.primary.opacity(0.05) : .clear, in: RoundedRectangle(cornerRadius: 8))
-        .contentShape(Rectangle())
-        .onTapGesture { folds.toggleFinished(group.id) }
-        .onHover { inside in discussion.hover(key, inside) }
-        .contextMenu {
-            if !discussion.sidebarSearching {
-                let protected = discussion.runningRooms.union([discussion.currentID] + [discussion.current.meetingOf?.room].compactMap { $0 })
-                let old = SidebarProjects.deletable(finished, todo: todos.snapshot, meetings: { discussion.meetings(of: $0) },
-                                                    before: Date().addingTimeInterval(-30 * 86400), protected: protected).count
-                let all = SidebarProjects.deletable(finished, todo: todos.snapshot, protected: protected).count
-                Button(L("30일 지난 채팅 영구 삭제… (\(old)개)", "Delete chats older than 30 days… (\(old))")) {
-                    discussion.deleteFinishedTodoChats(finished, olderThan: 30)
-                }.disabled(old == 0)
-                Button(L("끝난 TODO 채팅 모두 영구 삭제… (\(all)개)", "Delete all finished TODO chats… (\(all))")) {
-                    discussion.deleteFinishedTodoChats(finished, olderThan: nil)
-                }.disabled(all == 0)
-                Divider()
-                Text(L("TODO 기록은 할 일 보드에 남아요. 고정한 채팅은 빼요.", "The TODOs stay on the board. Pinned chats are kept."))
+            .buttonStyle(.plainHit)
+            .accessibilityValue(shown ? L("펼쳐짐", "Expanded") : L("접힘", "Collapsed"))
+            ForEach(shown ? rows : rows.filter { $0.id == current }) {
+                chatGroup($0.chat, depth: 2, todo: $0.state, pieceNumber: $0.number)
             }
         }
-        .help(open ? L("끝난 TODO 채팅 접기", "Fold the finished TODO chats") : L("끝난 TODO 채팅 펼치기", "Unfold the finished TODO chats"))
     }
 
     private func projectRow(_ group: ProjectGroup, open: Bool) -> some View {
@@ -807,19 +760,21 @@ struct ChatView<Model: ChatSettings>: View {
         let children = ChatChildren(subs: subs.count, meetings: meetings.count, agents: agents.count,
                                     working: attached.filter { discussion.childWorking($0) }.count)
         let shown = children.total > 0 && discussion.childrenShown(conversation.id)
+        let selectedChild = todo != nil && discussion.openTodoChat == conversation.id && discussion.currentID != conversation.id ? discussion.currentID : nil
         chatRow(conversation, children: children, shown: shown, depth: depth, todo: todo, pieceNumber: pieceNumber)
         below()
-        if shown {
-            ForEach(subs) { SubRoomRow(room: $0, discussion: discussion, depth: depth) }
+        if shown || selectedChild != nil {
+            ForEach(shown ? subs : subs.filter { $0.id == selectedChild }) { SubRoomRow(room: $0, discussion: discussion, depth: depth) }
             let all = discussion.meetingsAll.contains(conversation.id)
             // The open meeting or record stays listed even when it is older than the newest 5 or 8.
             let listed = all ? meetings : meetings.enumerated().filter { $0.offset < 5 || $0.element.id == discussion.currentID }.map(\.element)
-            ForEach(listed) { meetingRow($0, depth: depth) }
-            if meetings.count > 5 && !all {
+            ForEach(shown ? listed : listed.filter { $0.id == selectedChild }) { meetingRow($0, depth: depth) }
+            if shown && meetings.count > 5 && !all {
                 Button(L("회의 전체 보기 (\(meetings.count))", "Show all meetings (\(meetings.count))")) { discussion.meetingsAll.insert(conversation.id) }
                     .buttonStyle(.link).font(.system(size: 11)).padding(.leading, 47 + CGFloat(depth) * 12).frame(height: 22)
             }
-            ForEach(agents.enumerated().filter { $0.offset < 8 || $0.element.id == discussion.currentID }.map(\.element)) {
+            ForEach(agents.enumerated().filter { (shown && ($0.offset < 8 || $0.element.id == discussion.currentID))
+                || $0.element.id == selectedChild }.map(\.element)) {
                 AgentRoomRow(room: $0, discussion: discussion, depth: depth)
             }
         }

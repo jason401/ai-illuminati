@@ -110,8 +110,7 @@ public enum SidebarProjects {
         a.updatedAt != b.updatedAt ? a.updatedAt > b.updatedAt : a.id.uuidString < b.id.uuidString
     }
 
-    // TODO chats in a folder: the ones still going (or waiting for the user) always listed; the finished ones
-    // (every TODO of the chat done or cancelled) go under "Finished TODOs", folded by default and paged when open.
+    // A TODO chat is finished only when every TODO linked to it is done or cancelled.
     static func todoRooms(_ rooms: [Conversation], todo: TodoData) -> (going: [Conversation], finished: [Conversation]) {
         var going: [Conversation] = [], finished: [Conversation] = []
         for room in rooms {
@@ -146,15 +145,16 @@ public enum SidebarProjects {
     }
 
     // A folder's answering chats come first. The Mac can also lift a finish when one of its nested pieces answers.
-    // The finished heading and delete menu use the individual chats in the finished section.
+    // The board's cleanup uses the individual chats from idle, finished groups.
     static func runningFirst(_ group: ProjectGroup, todo: TodoData, running: Set<UUID>, groupPieces: Bool = false)
         -> (running: [Conversation], going: [Conversation], chats: [Conversation], finished: [Conversation],
             finishedChats: [Conversation], pieces: [UUID: TodoPieceGroup]) {
         let rooms = todoRooms(group.todoRooms, todo: todo)
         let split = groupPieces ? splitPieces(group.todoRooms, todo: todo) : (top: group.todoRooms, pieces: [:])
-        let top = Set(split.top.map(\.id))
-        let going = rooms.going.filter { top.contains($0.id) }
-        let finished = rooms.finished.filter { top.contains($0.id) }
+        let ongoing = Set(rooms.going.map(\.id))
+        let active = ongoing.union(split.pieces.filter { $0.value.rows.contains { ongoing.contains($0.id) } }.keys)
+        let going = split.top.filter { active.contains($0.id) }
+        let finished = split.top.filter { !active.contains($0.id) }
         let answering = running.union(split.pieces.filter { $0.value.rows.contains { running.contains($0.id) } }.keys)
         let lifted = (going + group.chats + finished).filter { answering.contains($0.id) }
         let rest = { (rows: [Conversation]) in rows.filter { !answering.contains($0.id) } }
@@ -163,12 +163,23 @@ public enum SidebarProjects {
         return (lifted, rest(going), rest(group.chats), finishedRows, finishedChats, split.pieces)
     }
 
+    // Search passes in matching rooms. In the project list, keep the finished group containing the open chat.
+    static func visibleFinished(_ rooms: [Conversation], pieces: [UUID: TodoPieceGroup], open: UUID?, searching: Bool) -> [Conversation] {
+        if searching { return rooms }
+        guard let open else { return [] }
+        return rooms.filter { $0.id == open || pieces[$0.id]?.rows.contains { $0.id == open } == true }
+    }
+
+    static func visiblePieces(_ pieces: TodoPieceGroup, todo: TodoData, running: Set<UUID>, open: UUID?) -> [TodoPieceGroup.Row] {
+        let ongoing = Set(todoRooms(pieces.rows.map(\.chat), todo: todo).going.map(\.id))
+        return pieces.rows.filter { $0.id == open || running.contains($0.id) || ongoing.contains($0.id) }
+    }
+
     // Finished TODO chats that may be deleted: every TODO of the chat done or cancelled, not pinned, not protected
     // (running, open, or the parent of the open meeting), and, with a cutoff, nothing in it (the chat, its TODOs'
     // finishing, its meetings) newer than the cutoff. The TODOs stay on the board as the record.
     static func deletable(_ rooms: [Conversation], todo: TodoData, meetings: (UUID) -> [Conversation] = { _ in [] },
                           before cutoff: Date? = nil, protected: Set<UUID> = []) -> [Conversation] {
-        let finishedStates: Set<TodoItem.State> = [.done, .cancelled]
         return rooms.filter { room in
             let items = todo.items.filter { $0.room == room.id }
             guard !items.isEmpty, items.allSatisfy({ finishedStates.contains($0.state) }), room.pinned != true, !protected.contains(room.id) else { return false }
@@ -185,10 +196,9 @@ public final class SidebarFold: ObservableObject {
     private let defaults: UserDefaults
     @Published private(set) var folded: Set<String>
     @Published private(set) var pinnedProjects: Set<String>
-    @Published private(set) var openFinished: Set<String>   // projects whose "Finished TODOs" row is unfolded
     @Published private var pieceVisibility: [UUID: Bool] = [:]
     @Published var dropProject: String?             // the project folder a dragged chat is over
-    private static let foldedKey = "sidebar.folded", pinnedKey = "sidebar.pinnedProjects", openFinishedKey = "sidebar.openFinishedTodos", adoptedKey = "sidebar.pinsAdopted"
+    private static let foldedKey = "sidebar.folded", pinnedKey = "sidebar.pinnedProjects", adoptedKey = "sidebar.pinsAdopted"
     private static let projectPageKey = "sidebar.projectPage", defaultProjectPage = 3
     public static let projectPageRange = 1...20
     @Published private var projectPageSize: Int
@@ -213,13 +223,12 @@ public final class SidebarFold: ObservableObject {
         self.defaults = defaults
         folded = Set(defaults.stringArray(forKey: Self.foldedKey) ?? [])
         pinnedProjects = Set(defaults.stringArray(forKey: Self.pinnedKey) ?? [])
-        openFinished = Set(defaults.stringArray(forKey: Self.openFinishedKey) ?? [])
         projectPageSize = Self.clampedProjectPage(defaults.object(forKey: Self.projectPageKey) as? Int ?? Self.defaultProjectPage)
     }
 
     // Long lists show a page and "Show more" adds a page. Limits reset on restart.
-    // A project's own chats share the newest page, including pins. Finished TODOs also keep older pinned rows.
-    static let recentsPage = 10, devicePage = 5, topSectionPage = 5, finishedPage = 5
+    // A project's own chats share the newest page, including pins.
+    static let recentsPage = 10, devicePage = 5, topSectionPage = 5
     static let projectChatsPrefix = "project-chats."
     @Published private(set) var listLimits: [String: Int] = [:]
     func limit(_ key: String, page: Int) -> Int { listLimits[key] ?? page }
@@ -233,20 +242,6 @@ public final class SidebarFold: ObservableObject {
     static func listedChats(_ chats: [Conversation], limit: Int, open: UUID?) -> (rows: [Conversation], total: Int, listed: Int) {
         let rows = Self.listed(chats, limit: limit, open: open)
         return (rows, chats.count, rows.count)
-    }
-
-    // Preserve recency order; older pinned/open rows add only themselves, so "Show less" still shortens.
-    static func listedFinished(_ rooms: [Conversation], limit: Int, keep: (Conversation) -> Bool)
-        -> (rows: [Conversation], total: Int, listed: Int) {
-        let rows = rooms.enumerated().filter {
-            $0.offset < limit || $0.element.pinned == true || keep($0.element)
-        }.map(\.element)
-        return (rows, rooms.count, rows.count)
-    }
-
-    func toggleFinished(_ project: String) {
-        if openFinished.contains(project) { openFinished.remove(project) } else { openFinished.insert(project) }
-        defaults.set(openFinished.sorted(), forKey: Self.openFinishedKey)
     }
 
     func piecesShown(_ parent: UUID, automatically: Bool) -> Bool { pieceVisibility[parent] ?? automatically }
@@ -266,20 +261,17 @@ public final class SidebarFold: ObservableObject {
 
     // A deleted project: its pin and fold are forgotten (a folder linked again starts fresh).
     func forget(_ project: String) {
-        pinnedProjects.remove(project); folded.remove("project." + project); openFinished.remove(project)
+        pinnedProjects.remove(project); folded.remove("project." + project)
         defaults.set(pinnedProjects.sorted(), forKey: Self.pinnedKey)
         defaults.set(folded.sorted(), forKey: Self.foldedKey)
-        defaults.set(openFinished.sorted(), forKey: Self.openFinishedKey)
     }
 
     // A project that got a new key (its work folder disconnected) keeps its pin and fold.
     func rekey(_ old: String, to new: String) {
         if pinnedProjects.remove(old) != nil { pinnedProjects.insert(new) }
         if folded.remove("project." + old) != nil { folded.insert("project." + new) }
-        if openFinished.remove(old) != nil { openFinished.insert(new) }
         defaults.set(pinnedProjects.sorted(), forKey: Self.pinnedKey)
         defaults.set(folded.sorted(), forKey: Self.foldedKey)
-        defaults.set(openFinished.sorted(), forKey: Self.openFinishedKey)
     }
 
     // Once, when the sidebar first groups by project: a pinned project chat pins its project's folder (the chat

@@ -732,17 +732,45 @@ public final class Discussion: ObservableObject {
         return failed
     }
 
-    // Permanently deletes a project's finished TODO chats (all, or those quiet for `days`), after asking. Their TODOs
-    // stay on the board (title, result, files, time); the chats' messages, sessions, results and Undo backups go.
-    func deleteFinishedTodoChats(_ rooms: [Conversation], olderThan days: Int?) {
+    var runningTodoRooms: Set<UUID> {
+        guard !runningRooms.isEmpty else { return [] }
+        return runningRooms.union(conversations.compactMap { runningRooms.contains($0.id) ? $0.sidebarParent : nil })
+    }
+
+    var openTodoChat: UUID? { showingChat ? current.sidebarParent ?? currentID : nil }
+
+    private func finishedTodoCleanupScope(project: String, todo: TodoData) -> (rooms: [Conversation], protected: Set<UUID>) {
+        let chats = listedConversations.filter { $0.hasContent && $0.workspace?.project.map(SidebarProjects.key) == project }
+        let running = runningTodoRooms
+        let protected = running.union([currentID, current.sidebarParent ?? currentID])
+        let group = SidebarProjects.group(chats, todo: todo, pinned: [], withLists: false).projects.first
+        let rooms = group.map { SidebarProjects.runningFirst($0, todo: todo, running: running, groupPieces: true).finishedChats } ?? []
+        return (rooms, protected)
+    }
+
+    public func finishedTodoChatCounts(project: String) -> (old: Int, all: Int) {
+        let todo = TodoStore.shared.snapshot
+        let scope = finishedTodoCleanupScope(project: project, todo: todo)
+        let old = SidebarProjects.deletable(scope.rooms, todo: todo, meetings: meetings(of:),
+                                            before: Date().addingTimeInterval(-30 * 86400), protected: scope.protected).count
+        let all = SidebarProjects.deletable(scope.rooms, todo: todo, protected: scope.protected).count
+        return (old, all)
+    }
+
+    // The project board uses the same confirmation for either cutoff. The TODO records stay on the board.
+    public func deleteFinishedTodoChats(project: String, olderThan days: Int?) {
+        deleteFinishedTodoChats(project: project, olderThan: days) { $0.runModal() == .alertFirstButtonReturn }
+    }
+
+    func deleteFinishedTodoChats(project: String, olderThan days: Int?, confirm: (NSAlert) -> Bool) {
+        func candidates(before cutoff: Date?) -> [Conversation] {
+            let todo = TodoStore.shared.current
+            let scope = finishedTodoCleanupScope(project: project, todo: todo)
+            return SidebarProjects.deletable(scope.rooms, todo: todo, meetings: meetings(of:), before: cutoff, protected: scope.protected)
+        }
         guard !importingMaterials else { return }
-        // Checked again now: a TODO may have been sent back, a chat pinned or opened since the menu was drawn.
-        var protected = runningRooms.union([currentID])
-        if let parent = current.meetingOf?.room { protected.insert(parent) }
-        let ids = Set(rooms.map(\.id))
         let cutoff = days.map { Date().addingTimeInterval(-Double($0) * 86400) }
-        let chosen = SidebarProjects.deletable(conversations.filter { ids.contains($0.id) }, todo: TodoStore.shared.current,
-                                               meetings: { self.meetings(of: $0) }, before: cutoff, protected: protected)
+        let chosen = Set(candidates(before: cutoff).map(\.id))
         guard !chosen.isEmpty else { return }
         let alert = NSAlert()
         alert.messageText = L("끝난 TODO 채팅 \(chosen.count)개를 영구 삭제할까요?", "Permanently delete \(chosen.count) finished TODO chats?")
@@ -751,8 +779,11 @@ public final class Discussion: ObservableObject {
         alert.addButton(withTitle: L("영구 삭제", "Delete"))
         alert.addButton(withTitle: L("취소", "Cancel"))
         alert.buttons.first?.hasDestructiveAction = true
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-        let failed = removeChats(chosen)
+        guard confirm(alert), !importingMaterials else { return }
+        // The modal can yield to an update. Keep only confirmed rooms that are still eligible.
+        let stillEligible = candidates(before: cutoff).filter { chosen.contains($0.id) }
+        guard !stillEligible.isEmpty else { return }
+        let failed = removeChats(stillEligible)
         if failed > 0 {
             let failure = NSAlert()
             failure.messageText = L("\(failed)개 채팅을 지우지 못했어요", "Could not delete \(failed) chats")

@@ -325,6 +325,7 @@ public struct Conversation: Identifiable, Codable {
     // Something worth keeping: messages, materials or a linked folder. A chat with only settings is
     // "blank": it is not kept in the list once you leave it.
     public var hasContent: Bool { !turns.isEmpty || !(documents ?? []).isEmpty || workspace != nil }
+    var sidebarParent: UUID? { meetingOf?.room ?? subOf?.room ?? agentOf?.room }
     public init(id: UUID = UUID(), title: String = L("새 대화", "New chat"), createdAt: Date = Date(), updatedAt: Date = Date(), turns: [ChatTurn] = [], summary: String = "", configuration: ChatConfiguration? = nil, documents: [RoomDocument]? = nil, workspace: WorkspaceBinding? = nil, pinned: Bool? = nil, origin: SyncOrigin? = nil, shareToDevices: Bool? = nil, enterpriseLock: EnterpriseLock? = nil, meetingOf: MeetingLink? = nil) {
         self.id = id
         self.title = title

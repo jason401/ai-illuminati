@@ -1053,7 +1053,7 @@ func testSidebarProjects() {
     expect(SidebarProjects.folderName(tree) == "side-repo" && SidebarProjects.key(ProjectBinding(root: "/x", common: "", remote: "", remoteURL: "")) == "/x",
            "a folder is named after its repository; no common dir falls back to the root")
 
-    // Finished TODO chats go together (folded row); a chat with a TODO still going stays out.
+    // A chat with any open TODO still belongs with ongoing work.
     var rooms: [Conversation] = [], data = TodoData()
     for (i, state) in [TodoItem.State.done, .running, .done, .cancelled, .needsYou, .review].enumerated() {
         let room = chat("t\(i)", main, minutes: Double(20 - i))
@@ -1078,6 +1078,12 @@ func testSidebarProjects() {
     let idle = SidebarProjects.runningFirst(liftGroup, todo: data, running: [])
     expect(idle.running.isEmpty && idle.going.map(\.title) == split.going.map(\.title) && idle.chats.map(\.title) == ["p0", "p1"],
            "nothing answering: the folder looks as before")
+    func visibleFinished(open: UUID? = nil, searching: Bool = false) -> [UUID] {
+        SidebarProjects.visibleFinished(idle.finished, pieces: idle.pieces, open: open, searching: searching).map(\.id)
+    }
+    expect(visibleFinished().isEmpty && visibleFinished(open: rooms[3].id) == [rooms[3].id]
+           && visibleFinished(searching: true) == [rooms[0].id, rooms[3].id],
+           "finished TODO rows are hidden unless open or already matched by search")
 
     let splitStore = TodoStore(url: todoStoreFile("sidebar-split"))
     let finish = try! splitStore.add(title: "Finish", project: main, projectName: "Main repo")
@@ -1111,11 +1117,13 @@ func testSidebarProjects() {
            "pieces stay flat when the parent chat or the finish TODO is missing")
     let splitGoing = SidebarProjects.runningFirst(splitGroup, todo: splitData, running: [], groupPieces: true)
     expect(splitGoing.going.map(\.id) == [unsplit.id, parent.id] && splitGoing.finishedChats.isEmpty,
-           "a completed piece stays under its going finish and only counts in that group")
+           "a completed piece belongs to its going finish and is outside the cleanup scope")
+    expect(pieceRows.map { SidebarProjects.visiblePieces($0, todo: splitData, running: [], open: nil).map(\.id) } == [second.id],
+           "an ongoing split displays its open pieces")
     let splitLifted = SidebarProjects.runningFirst(splitGroup, todo: splitData, running: [second.id], groupPieces: true)
     expect(splitLifted.running.map(\.id) == [parent.id] && splitLifted.going.map(\.id) == [unsplit.id]
            && splitLifted.finished.isEmpty && splitLifted.finishedChats.isEmpty,
-           "an answering piece lifts its parent once without leaving an empty finished section")
+           "an answering piece lifts its parent once")
     let flat = SidebarProjects.runningFirst(splitGroup, todo: splitData, running: [second.id], groupPieces: false)
     expect(flat.running.map(\.id) == [second.id] && flat.finished.map(\.id) == [first.id] && flat.pieces.isEmpty,
            "the flat list still shows pieces individually during search")
@@ -1126,10 +1134,17 @@ func testSidebarProjects() {
     expect(finishedSplit.finished.map(\.id) == [parent.id] && finishedSplit.finishedChats.map(\.id) == [parent.id, first.id, second.id]
            && finishedSplit.pieces[parent.id]?.finished == 2 && finishedSplit.pieces[parent.id]?.rows.last?.state == .cancelled
            && finishedSplit.going.map(\.id) == [unsplit.id],
-           "the finished section counts all three chats and progress counts a cancelled piece without changing its status")
+           "cleanup sees all three chats and progress counts a cancelled piece without changing its status")
+    expect(SidebarProjects.visibleFinished(finishedSplit.finished, pieces: finishedSplit.pieces, open: second.id, searching: false).map(\.id) == [parent.id]
+           && pieceRows.map { SidebarProjects.visiblePieces($0, todo: finishedData, running: [], open: second.id).map(\.id) } == [second.id],
+           "opening a finished piece shows its parent and the one selected piece")
+    try! splitStore.change(plan[1].id) { $0.state = .review }
+    let awaiting = SidebarProjects.runningFirst(splitGroup, todo: splitStore.current, running: [], groupPieces: true)
+    expect(awaiting.going.map(\.id) == [unsplit.id, parent.id] && awaiting.finishedChats.isEmpty,
+           "a finish with a piece still waiting for review stays with ongoing work and is protected from cleanup")
     let liftedFinished = SidebarProjects.runningFirst(splitGroup, todo: finishedData, running: [first.id], groupPieces: true)
     expect(liftedFinished.running.map(\.id) == [parent.id] && liftedFinished.finished.isEmpty && liftedFinished.finishedChats.isEmpty,
-           "when a piece answers again, its entire finished group leaves the finished heading and cleanup list")
+           "when a piece answers again, its entire group stays out of cleanup")
 
     // Folds and pins are kept, in the test's own defaults; old pinned project chats pin their project once.
     // A path as the suite name keeps the plist in a temp folder; a plain name leaves an empty one in ~/Library/Preferences.
@@ -1150,17 +1165,15 @@ func testSidebarProjects() {
     fold.togglePin(common)
     fold.adoptPins(chats)
     expect(fold.pinnedProjects.isEmpty, "the pins are adopted once; unpinning stays")
-    expect(fold.openFinished.isEmpty, "finished TODO chats start folded")
-    fold.toggleFinished(common)
     let again = SidebarFold(defaults: defaults)
     expect(!again.piecesShown(parent.id, automatically: false), "piece folding stays in memory")
-    expect(again.isFolded("recents") && again.isFolded("project." + common) && !again.isFolded("pinned") && again.pinnedProjects.isEmpty
-           && again.openFinished == [common], "folds, pins and the unfolded finished row come back after a restart")
-    // A deleted project's fold, pin and unfolded finished row are forgotten; others stay.
+    expect(again.isFolded("recents") && again.isFolded("project." + common) && !again.isFolded("pinned") && again.pinnedProjects.isEmpty,
+           "folds and pins come back after a restart")
+    // A deleted project's fold and pin are forgotten.
     again.togglePin(common); again.togglePin("other")
     again.forget(common)
     let forgotten = SidebarFold(defaults: defaults)
-    expect(!forgotten.isFolded("project." + common) && forgotten.isFolded("recents") && forgotten.pinnedProjects == ["other"] && forgotten.openFinished.isEmpty,
+    expect(!forgotten.isFolded("project." + common) && forgotten.isFolded("recents") && forgotten.pinnedProjects == ["other"],
            "a deleted project's sidebar state is forgotten")
 
     // Recents and each Mac show a page; "Show more" adds one, the open chat stays listed, nothing is saved.
@@ -1189,25 +1202,8 @@ func testSidebarProjects() {
     expect(projectRows().rows.map(\.id) == folderIDs, "another page reveals the older pin and lists the open chat once")
     again.showLess(projectKey)
     expect(projectRows().rows.map(\.id) == paged.rows.map(\.id), "Show less restores the default page")
-    var finishedRooms = (0..<12).map { _ in Conversation() }
-    let finishedPage = SidebarFold.listedFinished(finishedRooms, limit: 5, keep: { _ in false })
-    expect(finishedPage.rows.map(\.id) == finishedRooms.prefix(5).map(\.id)
-           && finishedPage.total == 12 && finishedPage.listed == 5, "finished TODOs show the newest page")
-    let keptPage = SidebarFold.listedFinished(finishedRooms, limit: 5, keep: { $0.id == finishedRooms[8].id })
-    let keptMore = SidebarFold.listedFinished(finishedRooms, limit: 10, keep: { $0.id == finishedRooms[8].id })
-    expect(keptPage.rows.map(\.id) == Array(finishedRooms.prefix(5)).map(\.id) + [finishedRooms[8].id]
-           && keptPage.listed == 6 && keptMore.listed == 10 && keptMore.rows.count > keptPage.rows.count,
-           "an older open finished TODO adds only itself and Show less still shortens")
-    finishedRooms[10].pinned = true
-    let pinnedFinished = SidebarFold.listedFinished(finishedRooms, limit: 5, keep: { _ in false })
-    expect(pinnedFinished.rows.map(\.id) == finishedRooms.prefix(5).map(\.id) + [finishedRooms[10].id]
-           && pinnedFinished.listed == 6 && pinnedFinished.total == 12, "older pinned finished TODOs stay once, in recency order")
-    let shortFinished = SidebarFold.listedFinished(Array(finishedRooms.prefix(3)), limit: 5, keep: { _ in false })
-    expect(shortFinished.rows.map(\.id) == finishedRooms.prefix(3).map(\.id)
-           && shortFinished.total == 3 && shortFinished.listed == 3, "short finished lists stay whole")
-    let finishedKey = "project-finished." + common
     let otherProjectKey = SidebarFold.projectChatsPrefix + "other"
-    again.showMore(finishedKey, page: SidebarFold.finishedPage)
+    again.showMore("recents", page: SidebarFold.recentsPage)
     again.showMore(projectKey, page: again.projectPage)
     again.showMore(otherProjectKey, page: again.projectPage)
     var updates = 0
@@ -1215,7 +1211,7 @@ func testSidebarProjects() {
     again.projectPage = 4
     expect(updates > 0 && !again.isFolded("project." + common) && again.limit(otherProjectKey, page: again.projectPage) == 4
            && again.limit(projectKey, page: again.projectPage) == 4
-           && again.limit(finishedKey, page: SidebarFold.finishedPage) == 10,
+           && again.limit("recents", page: SidebarFold.recentsPage) == 20,
            "changing the size refreshes open folders and keeps pagination in other sections")
     observation.cancel()
     let resized = projectRows()
@@ -1234,8 +1230,7 @@ func testSidebarProjects() {
            && projectRows().listed == folder.count, "maximum is twenty and short folders fit on one page")
     expect(SidebarFold.topSectionPage == 5 && Discussion.maxRunning == 5,
            "Pinned, Unread and Working keep their five-row limits")
-    again.showLess(finishedKey)
-    expect(again.limit(finishedKey, page: SidebarFold.finishedPage) == 5, "finished TODO Show less returns to five")
+    again.showLess("recents")
     again.showMore("recents", page: SidebarFold.recentsPage); again.showMore("recents", page: SidebarFold.recentsPage)
     expect(again.limit("recents", page: SidebarFold.recentsPage) == 30 && again.limit("device.x", page: SidebarFold.devicePage) == 5,
            "Show more adds a page to that list only")
@@ -1252,7 +1247,7 @@ func testSidebarProjects() {
     expect(start.current.item(mine.id)?.state == .ready && start.current.item(theirs.id)?.state == .draft, "one project's start leaves the other drafts")
     start.startDrafts()
     expect(start.current.item(theirs.id)?.state == .ready, "the start on every project's board takes them all")
-    print("PASS: sidebar by project (worktrees in one folder, TODO chats apart, folders for TODO-only projects, pinned projects first, finished TODO chats folded together, folds and pins kept, adopted once, one project's start)")
+    print("PASS: sidebar by project (worktrees, pins, paging, active TODOs, finished chat visibility, split context, one project's start)")
 }
 
 // Photos and files on a TODO: copied in before saving, removed with it, refused while it runs, and given to the AI
@@ -1791,16 +1786,25 @@ func testTodoTime() {
 // pinned or protected ones (running, open), and with a cutoff only those with nothing newer (chat, TODO, meeting).
 func testFinishedTodoCleanup() {
     let project = ProjectBinding(root: "/tmp/clean-repo", common: "/tmp/clean-repo/.git", remote: "origin", remoteURL: "")
+    let other = ProjectBinding(root: "/tmp/clean-other", common: "/tmp/clean-other/.git", remote: "origin", remoteURL: "")
     let now = Date(), old = now.addingTimeInterval(-40 * 86400), cutoff = now.addingTimeInterval(-30 * 86400)
-    func chat(_ title: String, updated: Date, pinned: Bool = false) -> Conversation {
-        var c = Conversation(); c.title = title; c.updatedAt = updated; if pinned { c.pinned = true }; return c
+    func chat(_ title: String, updated: Date, pinned: Bool = false, in project: ProjectBinding) -> Conversation {
+        var c = Conversation(); c.title = title; c.updatedAt = updated; c.pinned = pinned
+        c.workspace = WorkspaceBinding(roots: [], project: project)
+        return c
     }
-    let oldDone = chat("old done", updated: old), talkedLately = chat("talked lately", updated: now), mixed = chat("mixed", updated: old)
-    let pinned = chat("pinned", updated: old, pinned: true), open = chat("open", updated: old), withMeeting = chat("meeting lately", updated: old)
-    let freshDone = chat("fresh done", updated: old)
+    var oldDone = chat("old done", updated: old, in: project)
+    oldDone.turns = [ChatTurn(question: "Completed cleanup search fixture")]
+    let talkedLately = chat("talked lately", updated: now, in: project)
+    let mixed = chat("mixed", updated: old, in: project), pinned = chat("pinned", updated: old, pinned: true, in: project)
+    let open = chat("open", updated: old, in: project), withMeeting = chat("meeting lately", updated: old, in: project)
+    let freshDone = chat("fresh done", updated: old, in: project), unrelated = chat("other project", updated: old, in: other)
     let store = TodoStore(url: todoStoreFile("cleanup"))
+    let savedStore = TodoStore.shared
+    TodoStore.shared = store
+    defer { TodoStore.shared = savedStore }
     func todo(_ room: Conversation, _ state: TodoItem.State, finished: Date) {
-        let item = try! store.add(title: room.title, project: project, projectName: "Clean")
+        let item = try! store.add(title: room.title, project: room.workspace!.project!, projectName: "Clean")
         try! store.update { data in
             let i = data.items.firstIndex { $0.id == item.id }!
             data.items[i].room = room.id; data.items[i].state = state; data.items[i].finishedAt = finished; data.items[i].updatedAt = finished
@@ -1809,15 +1813,75 @@ func testFinishedTodoCleanup() {
     for room in [oldDone, talkedLately, pinned, open, withMeeting] { todo(room, .done, finished: old) }
     todo(mixed, .cancelled, finished: old); todo(mixed, .review, finished: old)
     todo(freshDone, .done, finished: now)
-    var meeting = Conversation(); meeting.updatedAt = now
+    todo(unrelated, .cancelled, finished: old)
+    var meeting = Conversation()
+    meeting.updatedAt = now
+    meeting.meetingOf = MeetingLink(room: withMeeting.id, turn: UUID())
+    meeting.turns = [ChatTurn(question: "A later meeting")]
     let rooms = [oldDone, talkedLately, mixed, pinned, open, withMeeting, freshDone]
     let meetings: (UUID) -> [Conversation] = { $0 == withMeeting.id ? [meeting] : [] }
     let aged = SidebarProjects.deletable(rooms, todo: store.current, meetings: meetings, before: cutoff, protected: [open.id]).map(\.title)
     expect(aged == ["old done"], "30 days: only a chat quiet in every part (chat, TODO finish, meetings), not pinned, open or half finished: \(aged)")
     let all = SidebarProjects.deletable(rooms, todo: store.current, protected: [open.id]).map(\.title)
     expect(all == ["old done", "talked lately", "meeting lately", "fresh done"], "all: every finished, unpinned, unprotected chat: \(all)")
-    expect(SidebarProjects.deletable([chat("no todo", updated: old)], todo: store.current).isEmpty, "a chat with no TODO is never a finished TODO chat")
-    print("PASS: finished TODO chat cleanup (all done or cancelled, pinned and open kept, 30 days counts chat, TODO and meetings)")
+    expect(SidebarProjects.deletable([chat("no todo", updated: old, in: project)], todo: store.current).isEmpty, "a chat with no TODO is never a finished TODO chat")
+
+    let host = Discussion(model: AppModel())
+    var sub = Conversation()
+    sub.subOf = SubRoomLink(room: open.id, split: UUID().uuidString, n: 1)
+    sub.meetingOf = MeetingLink(room: open.id, turn: UUID())
+    sub.turns = [ChatTurn(question: "The selected sub-room")]
+    let fixtures = rooms + [meeting, sub, unrelated], ids = Set(fixtures.map(\.id))
+    fixtures.forEach(ChatStore.save)
+    defer { fixtures.forEach { try? ChatStore.delete($0) } }
+    host.conversations = fixtures
+    host.open(meeting.id)
+    expect(host.openTodoChat == withMeeting.id, "an open meeting keeps its finished TODO parent in the sidebar")
+    host.open(sub.id)
+    expect(host.openTodoChat == open.id, "an open sub-room keeps its finished TODO parent in the sidebar")
+    let key = SidebarProjects.key(project)
+    host.openBoard(project: key, tab: .todo)
+    expect(host.openTodoChat == nil, "the board hides the previous chat's selection context")
+    let counts = host.finishedTodoChatCounts(project: key)
+    expect(counts.old == 1 && counts.all == 4, "the board counts this project and protects the selected sub-room's parent")
+    let phoneProjects = RemoteChats.list(host).first { $0["fold"] as? String == "projects" }?["chats"] as? [[String: Any]] ?? []
+    let phoneIDs = phoneProjects.compactMap { $0["id"] as? String }
+    expect(phoneIDs.contains(mixed.id.uuidString) && !phoneIDs.contains(oldDone.id.uuidString),
+           "the iPhone project list still shows open TODO work and omits finished chats")
+    let query = "Completed cleanup search fixture"
+    expect(ChatSearch.search(query, in: host.listedConversations).first?.id == oldDone.id, "sidebar search can find the hidden chat")
+    let account = Account(id: "cleanup-reader", provider: .claude, name: "Reader", dir: nil, school: false)
+    let context = ToolContext(room: mixed.id, roots: [], asker: account)
+    func chatTool(_ name: String, _ args: [String: Any]) -> String {
+        let result = ChatLink.shared.call(name, args, context: context)
+        return (result["content"] as? [[String: Any]])?.first?["text"] as? String ?? ""
+    }
+    expect(chatTool("search_chats", ["query": query, "project_only": true]).contains(oldDone.id.uuidString)
+           && chatTool("read_chat", ["id": oldDone.id.uuidString]).contains(query),
+           "another chat can find and read the completed TODO through the existing tools")
+    let todosBefore = store.current
+    var asked = 0
+    host.deleteFinishedTodoChats(project: key, olderThan: nil) { alert in
+        asked += 1
+        expect(alert.buttons.count == 2 && alert.buttons[0].hasDestructiveAction, "cleanup asks for explicit confirmation")
+        return false
+    }
+    func savedIDs() -> Set<UUID> { Set(ChatStore.loadAll().map(\.id)).intersection(ids) }
+    expect(asked == 1 && savedIDs() == ids && Set(host.conversations.map(\.id)) == ids && store.current == todosBefore,
+           "cancelling the board action preserves all chat files, rows and TODOs")
+    host.deleteFinishedTodoChats(project: key, olderThan: 30) { _ in true }
+    expect(savedIDs() == ids.subtracting([oldDone.id]) && store.current == todosBefore,
+           "confirming the 30-day action deletes only the eligible chat files and keeps TODO records")
+    host.runningRooms = [meeting.id]
+    host.deleteFinishedTodoChats(project: key, olderThan: nil) { _ in
+        host.open(freshDone.id)
+        return true
+    }
+    expect(savedIDs() == ids.subtracting([oldDone.id, talkedLately.id]) && store.current == todosBefore,
+           "the all action keeps the active meeting's chat, the new selection, the other project and the original protected rooms")
+    expect(host.currentID == freshDone.id && host.openTodoChat == freshDone.id,
+           "opening the finished TODO's existing chat selects it")
+    print("PASS: finished TODO board cleanup (project scope, cancel, both cutoffs, protected chats, TODO records kept)")
 }
 
 // todo_add: any chat writes a draft TODO for a project the user names; Enterprise chats only their organization's.

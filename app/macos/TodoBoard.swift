@@ -174,9 +174,12 @@ struct TodoBoardView: View {
                                             project: discussion.boardProject.map { projectInfo.names[$0] ?? projects.first?.name ?? lists.first.map(title) ?? "" }, lists: Set(lists.map(\.id)))
                         }
                         if !lists.isEmpty {
-                            Toggle(L("완료·취소된 것도 보기", "Show done and cancelled"), isOn: $draft.showDone)
-                                .toggleStyle(.checkbox).font(.system(size: 12))
-                                .frame(maxWidth: .infinity, alignment: .trailing)
+                            HStack(spacing: 10) {
+                                Toggle(L("완료·취소된 것도 보기", "Show done and cancelled"), isOn: $draft.showDone)
+                                    .toggleStyle(.checkbox).font(.system(size: 12))
+                                if let project = discussion.boardProject { finishedChatMenu(project) }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .trailing)
                         }
                     }
                     .padding(.bottom, lists.isEmpty ? 0 : 6)
@@ -200,6 +203,26 @@ struct TodoBoardView: View {
         .onDisappear { draft.endEdit(); draft.endDrag(); splitCommits.watch(false) }   // an edit left open would hold the TODO back
         .onAppear { splitCommits.watch(true) }
         .onChange(of: store.snapshot) { splitCommits.refresh($0) }
+    }
+
+    private func finishedChatMenu(_ project: String) -> some View {
+        let counts = discussion.finishedTodoChatCounts(project: project)
+        return Menu {
+            Button(L("30일 지난 채팅 영구 삭제… (\(counts.old)개)", "Delete chats older than 30 days… (\(counts.old))"), role: .destructive) {
+                discussion.deleteFinishedTodoChats(project: project, olderThan: 30)
+            }.disabled(counts.old == 0)
+            Button(L("끝난 TODO 채팅 모두 영구 삭제… (\(counts.all)개)", "Delete all finished TODO chats… (\(counts.all))"), role: .destructive) {
+                discussion.deleteFinishedTodoChats(project: project, olderThan: nil)
+            }.disabled(counts.all == 0)
+            Divider()
+            Text(L("TODO 기록은 할 일 보드에 남아요. 고정한 채팅은 빼요.", "The TODOs stay on the board. Pinned chats are kept."))
+        } label: {
+            Image(systemName: "ellipsis.circle").frame(width: 22, height: 22)
+        }
+        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+        .help(L("끝난 TODO 채팅 관리", "Manage finished TODO chats"))
+        .accessibilityLabel(L("끝난 TODO 채팅 관리", "Manage finished TODO chats"))
+        .disabled(discussion.importingMaterials)
     }
 
     // A list is shown with the name the user gave its project, else the name it was made with.

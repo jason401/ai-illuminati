@@ -1087,7 +1087,7 @@ func testKnowledgeReview() {
     expect(global.read("review-output")?.document.body == "Check the diff, then run the tests." && global.read("review-output-better") == nil
            && outcome("review-output-better")?.result == .applied, "modify merges into the existing skill instead of adding one")
     expect(global.read("locked-steps") == lockedBefore && outcome("locked-steps")?.result == .waiting,
-           "a 🔒 skill is never changed: the decision waits for approval")
+           "a 🔒 skill the user wrote in the Skills window is not changed: the decision waits for approval")
     expect(global.read("plot-results") == nil && scoped.read("plot-results", project: key)?.record.createdBy == .meeting
            && outcome("plot-results")?.project == key, "a global skill with a file name goes to the proposing chat's project")
     expect(global.read("tune-drive") == nil && outcome("tune-drive")?.result == .refused,
@@ -1271,6 +1271,24 @@ private func testKnowledgeApproval() {
     if case .needsApproval = global.save(name: "mine-apply", description: "x", body: "y", by: .meeting, approved: "not-the-hash") {} else {
         expect(false, "a meeting save against another hash still waits")
     }
+
+    // A 🔒 skill an AI saved in a chat at the user's request: the review changes it at once, it stays 🔒, Undo restores it.
+    _ = global.save(name: "asked-steps", description: "Steps the user asked for", body: "step 1\nstep 2", by: .user, actor: "Claude", turn: UUID())
+    let asked = propose(.skill, ["name": "asked-steps"])
+    let askedMeeting = UUID()
+    guard let askedDecisions = KnowledgeReview.decisions(from: """
+          [{"candidate":"\(cid(asked))","action":"modify","target":"\(sid("asked-steps"))","body":"step 1\\nstep 2\\nstep 3","reason":"보완"}]
+          """),
+          case .applied(let askedRecord) = KnowledgeReview.apply(askedDecisions, meeting: askedMeeting, attendees: ["a", "b"],
+                                                                 candidates: [KnowledgeReview.Candidate(row: asked, project: nil, inProject: false)])
+    else { expect(false, "the asked-for skill's review applies"); return }
+    let askedNow = global.read("asked-steps")
+    expect(askedRecord.outcomes.first?.result == .applied && askedNow?.document.body == "step 1\nstep 2\nstep 3"
+           && askedNow?.record.userLocked == true && !KnowledgeInbox.shared.items.contains { $0.review == askedMeeting }
+           && global.history().last?.by == .meeting && global.history().last?.batch == askedMeeting,
+           "a chat-saved 🔒 skill is changed by the review without the Inbox, keeps its line breaks and stays locked")
+    expect(KnowledgeReview.undo(askedMeeting) == nil && global.read("asked-steps")?.document.body == "step 1\nstep 2",
+           "the review's Undo restores the chat-saved skill")
 
     // Apply: saved by the meeting, still 🔒 and the user's, in history under the review.
     expect(KnowledgeApproval.decide(rows[0].id, apply: true) == .applied, "Apply saves the skill")

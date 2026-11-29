@@ -11,7 +11,8 @@ import AIWorkspace
 // cleanup: the meeting changes nothing itself, it returns a JSON list the app checks before applying; a list that does
 // not decode applies nothing. Skills are saved as by=meeting, on and "new", in each store's history under the meeting's
 // id (the batch), so the Skills window undoes one whole review; memory goes through remember and change (memory_replace).
-// A locked skill (🔒) or a fact the user made is never changed here: the decision waits for the user's approval.
+// A locked skill (🔒) an AI saved in a chat at the user's request is changed like any other. One the user wrote in the
+// Skills window, changed on disk or never saved through the app, and a fact the user made, wait for the user's approval.
 // Every review is recorded in <support>/knowledge-reviews.json.
 public struct KnowledgeDecision: Codable, Equatable {
     public enum Action: String, Codable { case add, modify, drop }
@@ -200,6 +201,14 @@ public enum KnowledgeReview {
         return patterns.contains { text.range(of: $0, options: [.regularExpression, .caseInsensitive]) != nil }
     }
 
+    // The user's own 🔒 skill: written or edited in the Skills window (a user save without a chat turn), changed on
+    // disk, or with no history here. A chat save at the user's request carries its turn, so it is not one.
+    static func userWrote(_ skill: SkillDetail, project: String?) -> Bool {
+        if skill.externallyModified { return true }
+        let history = (project.map { ProjectSkillStore.shared.history($0) } ?? SkillStore.shared.history()).filter { $0.skillID == skill.id }
+        return history.isEmpty || history.contains { $0.by == .user && $0.turn == nil && ($0.action == .add || $0.action == .update) }
+    }
+
     private static func short(_ id: UUID) -> String { String(id.uuidString.prefix(8)).lowercased() }
 
     // "c:1a2b3c4d" ("M: 1A2B3C4D" too), the full id or its first 8+ characters, when exactly one matches.
@@ -255,7 +264,8 @@ public enum KnowledgeReview {
                 for s in shown {
                     let detail = s.scope == "global" ? SkillStore.shared.read(s.skill.name)
                         : c.project.flatMap { ProjectSkillStore.shared.read(s.skill.name, project: $0) }
-                    let body = detail.map { String($0.document.body.prefix(similarBodyShown)).replacingOccurrences(of: "\n", with: " ") } ?? ""
+                    // Line breaks stay: a modify copies this body, and a flattened one came back as one paragraph.
+                    let body = detail.map { String($0.document.body.prefix(similarBodyShown)).replacingOccurrences(of: "\n", with: "\n  ") } ?? ""
                     lines.append("- [s:\(short(s.skill.id))] \(s.scope) · \(s.skill.name)\(s.skill.record.userLocked ? " 🔒" : "")"
                                  + (s.skill.record.enabled ? "" : " (off)") + " — \(s.skill.description)\n  body: \(body)")
                 }
@@ -284,7 +294,8 @@ public enum KnowledgeReview {
     - A global skill holds a reusable procedure only, with no data: no file names, measurements, results or people's
       names in its name, description or body. Give such a skill project scope (when a project is known) or remove the data.
     - Skill names are lowercase letters, digits and hyphens. A fact is one short line in the user's language, no secrets.
-    - 🔒 skills and the user's own facts may be modified too: the app keeps that change for the user's approval.
+    - Keep a skill body's line breaks: one rule or step per line, as in the saved skill.
+    - 🔒 skills and the user's own facts may be modified too: the app applies it or keeps it for the user's approval.
     """
 
     static var resultPrompt: String { """
@@ -365,11 +376,21 @@ public enum KnowledgeReview {
                     }
                 }
                 guard !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { refuse("The skill has no body."); break }
-                let result = project.map {
-                    ProjectSkillStore.shared.save(name: name, description: description, body: body, by: .meeting, project: $0,
-                                                  id: id, actor: by, isNew: true, now: now, batch: meeting)
-                } ?? SkillStore.shared.save(name: name, description: description, body: body, by: .meeting, id: id,
-                                            actor: by, isNew: true, now: now, batch: meeting)
+                func save(approved: String? = nil) -> SkillOutcome {
+                    project.map {
+                        ProjectSkillStore.shared.save(name: name, description: description, body: body, by: .meeting, project: $0,
+                                                      id: id, actor: by, isNew: true, now: now, batch: meeting, approved: approved)
+                    } ?? SkillStore.shared.save(name: name, description: description, body: body, by: .meeting, id: id,
+                                                actor: by, isNew: true, now: now, batch: meeting, approved: approved)
+                }
+                var result = save()
+                // A 🔒 skill an AI saved in a chat at the user's request is kept up by the reviews without asking (the
+                // user wants no approval step for those); the review's Undo takes it back and the skill stays 🔒.
+                if case .needsApproval(let skill, _) = result,
+                   let saved = project.map({ ProjectSkillStore.shared.read(skill.name, project: $0) }) ?? SkillStore.shared.read(skill.name),
+                   !userWrote(saved, project: project) {
+                    result = save(approved: saved.record.contentHash)
+                }
                 var done: SkillRecord?
                 if case .saved(let skill) = result { done = skill } else if case .updated(let skills) = result { done = skills.first }
                 switch result {

@@ -489,7 +489,7 @@ private struct SkillRow: View {
                 HStack(spacing: 5) {
                     Text(row.skill.name).font(.system(size: 12, weight: .medium)).lineLimit(1)
                     if record.userLocked {
-                        Text("🔒").font(.system(size: 10)).help(L("사용자가 저장한 스킬: AI나 회의가 바꾸려면 승인이 필요해요.", "Saved by you: AIs and meetings need your approval to change it."))
+                        Text("🔒").font(.system(size: 10)).help(L("사용자 스킬: 다른 Mac과 충돌하면 이쪽이 이겨요. 채팅에서 요청해 저장한 건 회의가 바로 고치고(회의 Undo로 되돌림), 여기서 직접 쓴 건 승인을 받아요.", "Your skill: it wins sync conflicts. Reviews change one saved at your request in a chat at once (the review's Undo takes it back); one you wrote here needs your approval."))
                     }
                     if record.isNew {
                         Text(L("새", "new")).font(.system(size: 9, weight: .semibold)).foregroundStyle(.white)

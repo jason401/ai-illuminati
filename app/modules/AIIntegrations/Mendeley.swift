@@ -26,6 +26,7 @@ public final class Mendeley: ObservableObject {
     private let lock = NSLock()
     private var login: Login?
     private var loaded = false
+    private var generation = 0   // one more for every sign-in or sign-out (not a refresh): a save stays in the account it checked
 
     struct Login: Codable { var access: String; var refresh: String?; var expires: Double? }
     struct Cancelled: Error {}
@@ -126,15 +127,18 @@ public final class Mendeley: ObservableObject {
     public func disconnect() { forget(); error = nil; signedIn = false }
 
     private func forget() {
-        lock.locked { login = nil; loaded = true }
+        lock.locked { login = nil; loaded = true; generation += 1 }
         try? MCPSecrets.store.set(Self.loginKey, nil)
         try? FileManager.default.removeItem(at: Self.cacheFolder)
     }
 
-    private func keep(_ new: Login) throws {
+    func keep(_ new: Login) throws {
         try MCPSecrets.store.set(Self.loginKey, String(decoding: try JSONEncoder().encode(new), as: UTF8.self))
-        lock.locked { login = new; loaded = true }
+        lock.locked { login = new; loaded = true; generation += 1 }
     }
+
+    /// Changes only when someone signs in or out; a token read while it still has a value was that login's.
+    var loginGeneration: Int { lock.locked { generation } }
 
     private func currentLogin() -> Login? {
         lock.locked {

@@ -2,6 +2,7 @@ import Foundation
 import Cocoa
 import UniformTypeIdentifiers
 import CoreText
+import CryptoKit
 import AIAccounts
 import AILocalization
 import AISpaces
@@ -3762,6 +3763,222 @@ func testMendeley() {
     print("PASS: Mendeley (read-only tools, sign-in with the registered redirect, refresh, PDF text and highlights, Enterprise note)")
 }
 runTest("testMendeley", testMendeley)
+
+// Mendeley PDF check (MendeleyCheck.swift): which paper a picked PDF is and what the library already has, before any
+// write. PDFs made here, a fake library behind the fake network; never the real Keychain, an account or settings.
+func mendeleyTestPDF(_ pages: [[(String, Double, Double)]], info: [CFString: Any] = [:], xmp: String? = nil) -> Data {
+    let data = NSMutableData()
+    var box = CGRect(x: 0, y: 0, width: 612, height: 792)
+    let context = CGContext(consumer: CGDataConsumer(data: data)!, mediaBox: &box, info as CFDictionary)!
+    if let xmp { context.addDocumentMetadata(Data(xmp.utf8) as CFData) }
+    for page in pages {
+        context.beginPDFPage(nil)
+        if page.isEmpty { context.setFillColor(gray: 0.3, alpha: 1); context.fill(CGRect(x: 72, y: 72, width: 400, height: 600)) }   // a "scan"
+        for (text, y, size) in page {
+            let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [.font: NSFont(name: "Helvetica", size: size)!]))
+            context.textPosition = CGPoint(x: 72, y: y)
+            CTLineDraw(line, context)
+        }
+        context.endPDFPage()
+    }
+    context.closePDF()
+    return data as Data
+}
+
+func testMendeleyPDF() {
+    expect(!(MCPSecrets.store is MCPKeychain), "tests never touch the real Keychain")
+    let body = [("Acoustic radiation force from a standing wave pushes soft tissue toward the pressure nodes.", 560.0, 10.0),
+                ("We measure the displacement with a laser vibrometer and compare it with the model.", 546.0, 10.0)]
+    let references = [("References", 720.0, 12.0), ("[1] A. Author, J. Acoust. Soc. Am., doi:10.1121/1.5000000", 700.0, 9.0),
+                      ("B. Writer, Ultrasonics, https://doi.org/10.1016/j.ultras.2020.106000", 686.0, 9.0)]
+    // A: its DOI labelled on the first page (broken over two lines), a cited work's DOI in a page-1 footnote, references after.
+    let paperA = mendeleyTestPDF([[("Standing wave radiation force", 720, 22), ("in soft tissue", 694, 22),
+                                   ("Younghun Kim1, Butrus T. Khuri-Yakub2*", 660, 12),
+                                   ("© 2024 IEEE. Digital Object Identifier 10.1109/TUFFC.2024.", 640, 9), ("1234567", 628, 9)] + body
+                                  + [("[3] J. Smith, J. Acoust. Soc. Am. 140, doi:10.1121/1.9999999", 100, 8)], references],
+                                 info: [kCGPDFContextTitle: "Microsoft Word - draft3.docx"])
+    // B: no DOI of its own, only the references' DOIs on page 2; the authors in the metadata.
+    let paperB = mendeleyTestPDF([[("Lamb wave focusing in thin glass plates", 720, 20)] + body, references],
+                                 info: [kCGPDFContextAuthor: "Younghun Kim; Martin Prieto"])
+    let xmp = { (doi: String) in
+        "<?xpacket begin=\"\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?><x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">"
+        + "<rdf:Description xmlns:prism=\"http://prismstandard.org/namespaces/basic/2.0/\"><prism:doi>\(doi)</prism:doi></rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end=\"w\"?>"
+    }
+    // C: the DOI in XMP and the Subject, and labelled on the page; D: XMP and page disagree; G: one unlabelled DOI on page 1.
+    let paperC = mendeleyTestPDF([[("Transparent acoustic lens for imaging", 720, 20), ("Younghun Kim and Martin Prieto", 690, 12),
+                                   ("Available online 3 March 2024. https://doi.org/10.1016/j.ultras.2024.107000.", 660, 9)] + body],
+                                 info: [kCGPDFContextSubject: "Ultrasonics 140 (2024) 107000. doi:10.1016/J.ULTRAS.2024.107000"],
+                                 xmp: xmp("10.1016/J.ULTRAS.2024.107000"))
+    let paperD = mendeleyTestPDF([[("Transparent acoustic lens for imaging", 720, 20), ("Younghun Kim and Martin Prieto", 690, 12),
+                                   ("DOI: 10.1109/IUS.2025.0000042", 660, 9)] + body], xmp: xmp("10.1016/J.ULTRAS.2024.107000"))
+    let paperG = mendeleyTestPDF([[("Retinal stimulation with focused ultrasound", 720, 20), ("Younghun Kim, Wendy Liu", 690, 12),
+                                   ("Our earlier device (see 10.1121/1.7777777 for details) used a lower frequency.", 600, 10)] + body])
+    let scan = mendeleyTestPDF([[]])
+
+    guard let a = Mendeley.identify(paperA), let b = Mendeley.identify(paperB), let c = Mendeley.identify(paperC),
+          let d = Mendeley.identify(paperD), let g = Mendeley.identify(paperG), let s = Mendeley.identify(scan) else {
+        expect(false, "the test PDFs are read"); return
+    }
+    expect(a.sha1 == Insecure.SHA1.hash(data: paperA).map { String(format: "%02x", $0) }.joined() && a.sha1.count == 40, "the file's SHA-1, Mendeley's filehash")
+    expect(a.paper.doi == "10.1109/tuffc.2024.1234567" && a.doiChoices.isEmpty && a.settled && !a.scanned,
+           "the labelled DOI, joined over the line break; not the footnote's or the references': \(a)")
+    expect(a.paper.title == "Standing wave radiation force in soft tissue" && a.paper.authors == ["Younghun Kim", "Butrus T. Khuri-Yakub"]
+           && a.paper.year == 2024, "title in the largest type, authors under it, the copyright year; a Word file name is no title: \(a.paper)")
+    expect(b.paper.doi == nil && b.doiChoices.isEmpty && b.paper.authors == ["Younghun Kim", "Martin Prieto"]
+           && b.paper.title == "Lamb wave focusing in thin glass plates" && b.settled, "a reference's DOI is never the file's: \(b)")
+    expect(c.paper.doi == "10.1016/j.ultras.2024.107000" && c.settled && c.paper.year == 2024, "XMP, Subject and page agree: \(c)")
+    expect(d.paper.doi == nil && !d.settled && Set(d.doiChoices) == ["10.1016/j.ultras.2024.107000", "10.1109/ius.2025.0000042"],
+           "metadata and page disagree: the user picks: \(d)")
+    expect(g.paper.doi == nil && !g.settled && g.doiChoices == ["10.1121/1.7777777"], "an unlabelled DOI is only offered: \(g)")
+    expect(s.scanned && !s.settled && s.paper.doi == nil, "a scan asks for a pick or typing: \(s)")
+    expect(Mendeley.identify(Data("%PDF-1.4 not really".utf8)) == nil && Mendeley.identify(Data("hello".utf8)) == nil, "not a PDF")
+    for (raw, want) in [("https://doi.org/10.1109/TUFFC.2024.1234567", "10.1109/tuffc.2024.1234567"), ("doi:10.1109/tuffc.2024.1234567.", "10.1109/tuffc.2024.1234567"),
+                        ("http://dx.doi.org/10.1002%2F(SICI)1097-0177(200006)218%3A2", "10.1002/(sici)1097-0177(200006)218:2"),
+                        (" DOI 10.1016/J.ULTRAS.2024.107000) ", "10.1016/j.ultras.2024.107000"), ("10.48550/arXiv.2401.01234v3", "10.48550/arxiv.2401.01234")] {
+        expect(Mendeley.doi(raw) == want, "DOI form \(raw) → \(Mendeley.doi(raw) ?? "nil")")
+    }
+
+    // The fake library: documents two to a page with Link rel=next and Mendeley-Count, files on one page.
+    let transport = MCPHTTP.transport
+    try? MCPSecrets.store.set(Mendeley.loginKey, #"{"access":"t-1","expires":9999999999}"#)
+    let mendeley = Mendeley()
+    defer { MCPHTTP.transport = transport; Mendeley.shared.disconnect() }
+    mendeley.setOn(true)
+    var docs: [[String: Any]] = [], files: [[String: Any]] = [], full: [String: [String: Any]] = [:]
+    var pageTwoFails = 0, extraCount = 0, garbage = false, requests: [URLRequest] = [], pageTwoAsked = 0
+    let lock = NSLock()
+    func reply(_ status: Int, _ body: Any? = nil, raw: String? = nil, headers: [String: String] = [:]) -> MCPHTTP.Reply {
+        MCPHTTP.Reply(status: status, headers: headers, body: raw.map { Data($0.utf8) } ?? body.map { try! JSONSerialization.data(withJSONObject: $0) } ?? Data(), messages: [])
+    }
+    MCPHTTP.transport = { request, _, _, _ in
+        lock.lock(); defer { lock.unlock() }
+        requests.append(request)
+        let url = request.url!
+        let query = Dictionary((URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []).map { ($0.name, $0.value ?? "") }) { x, _ in x }
+        guard request.value(forHTTPHeaderField: "Authorization") == "Bearer t-1" else { return reply(401) }
+        switch url.path {
+        case "/documents":
+            let page = Int(query["marker"] ?? "0") ?? 0
+            if page == 1 {
+                pageTwoAsked += 1
+                if pageTwoFails != 0 { pageTwoFails -= 1; return reply(500, ["message": "busy"]) }
+                if garbage { return reply(200, raw: "<html>maintenance</html>") }
+            }
+            let slice = Array(docs.dropFirst(page * 2).prefix(2))
+            var headers = ["mendeley-count": "\(docs.count + extraCount)"]
+            if docs.count > (page + 1) * 2 { headers["link"] = "<https://api.mendeley.com/documents?limit=500&marker=\(page + 1)&view=client>; rel=\"next\"" }
+            return reply(200, slice, headers: headers)
+        case "/files": return reply(200, files, headers: ["mendeley-count": "\(files.count)"])
+        default:
+            let id = String(url.path.dropFirst("/documents/".count))
+            guard url.path.hasPrefix("/documents/"), let found = full[id] ?? docs.first(where: { $0["id"] as? String == id }) else { return reply(404) }
+            return reply(200, found)
+        }
+    }
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("mendeley-pdf-" + UUID().uuidString)
+    try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    func check(_ data: Data, as paper: MendeleyPDF.Paper? = nil) -> MendeleyPDF.Check {
+        let file = folder.appendingPathComponent(UUID().uuidString + ".pdf")
+        try? data.write(to: file)
+        return mendeley.checkPDF(at: file, as: paper).check
+    }
+    func document(_ id: String, _ title: String, _ last: String, _ year: Int? = nil, doi: String? = nil, arxiv: String? = nil) -> [String: Any] {
+        var ids: [String: Any] = [:]
+        if let doi { ids["doi"] = doi }
+        if let arxiv { ids["arxiv"] = arxiv }
+        var made: [String: Any] = ["id": id, "title": title, "authors": [["first_name": "X", "last_name": last]], "identifiers": ids]
+        if let year { made["year"] = year }
+        return made
+    }
+    func ids(_ result: MendeleyPDF.Check) -> [String] {
+        switch result {
+        case .sameAttachment(let m), .existingWithoutPDF(let m), .existingWithOtherPDF(let m): return [m.document]
+        case .needsReview(_, let list): return list.map(\.document)
+        default: return []
+        }
+    }
+    func pdfFile(_ document: String, _ hash: String) -> [String: Any] {
+        ["id": "f-" + document, "document_id": document, "filehash": hash, "mime_type": "application/pdf", "file_name": "x.pdf", "size": 1]
+    }
+    let fillers = [document("d-u1", "Lamb waves in plates", "Prieto", 2023, doi: "10.1/zzz"), document("d-u2", "Hydrophone calibration", "Lee", 2021)]
+    let target = document("d-a", "Standing-wave radiation force in soft tissue", "Kim", 2024, doi: "https://doi.org/10.1109/TUFFC.2024.1234567")
+
+    // DOI variants on the third document (page 2), the same bytes attached (filehash in upper case).
+    docs = fillers + [target]; files = [pdfFile("d-a", a.sha1.uppercased()), pdfFile("d-u1", String(repeating: "c", count: 40))]
+    var result = check(paperA)
+    guard case .sameAttachment(let held) = result, held.document == "d-a", held.line.contains("Standing-wave") else { expect(false, "same attachment: \(result)"); return }
+    expect(requests.allSatisfy { $0.httpMethod == "GET" } && requests.contains { $0.url?.query?.contains("marker=1") == true }
+           && !requests.contains { ($0.url?.query ?? "").contains("doi=") || ($0.url?.query ?? "").contains("filehash=") },
+           "GET only, every page, no doi or filehash filter")
+    files = [pdfFile("d-a", String(repeating: "a", count: 40))]
+    expect(check(paperA) == .existingWithOtherPDF(.init(document: "d-a", line: Mendeley.line(target))), "another PDF on the item (another version)")
+    var target2 = target; target2["identifiers"] = ["doi": "doi:10.1109/tuffc.2024.1234567."]
+    docs = fillers + [target2]; files = []
+    expect(ids(check(paperA)) == ["d-a"] && { if case .existingWithoutPDF = check(paperA) { return true }; return false }(), "item without a PDF, DOI written another way")
+    docs = fillers; files = []
+    expect(check(paperA) == .newCandidate, "nothing related: new")
+
+    // Wrong matches are never picked on their own.
+    docs = fillers + [document("d-s", "Standing wave radiation force in soft tissue: a review", "Lee", 2024)]
+    result = check(paperA)
+    expect(result == .needsReview(.similar, [.init(document: "d-s", line: Mendeley.line(docs[2]))]), "a near title without DOI: review: \(result)")
+    docs = fillers + [document("d-c", "Standing wave radiation force in soft tissue", "Kim", 2024, doi: "10.1109/TUFFC.2023.0000001")]
+    expect({ if case .needsReview(.conflictingDOI, _) = check(paperA) { return true }; return false }(), "the same title under another DOI")
+    docs = fillers + [document("d-p", "Standing wave radiation force in soft tissue", "Kim", 2023, arxiv: "2401.01234v2")]
+    expect({ if case .needsReview(.conflictingDOI, _) = check(paperA) { return true }; return false }(), "the arXiv preprint item is not the published PDF")
+    docs = fillers + [target, document("d-a2", "Radiation force (duplicate)", "Kim", doi: "10.1109/tuffc.2024.1234567")]
+    result = check(paperA)
+    expect({ if case .needsReview(.multiple, _) = result { return true }; return false }() && Set(ids(result)) == ["d-a", "d-a2"], "two items with the DOI: \(result)")
+    docs = fillers + [target, document("d-v", "Standing wave radiation force in tissue", "Kim", 2023)]
+    expect({ if case .needsReview(.similar, _) = check(paperA) { return true }; return false }(), "the DOI item plus a near one")
+
+    // No DOI on either side: title, first author and year; another first author only asks.
+    docs = fillers + [document("d-b", "Lamb Wave Focusing in Thin-Glass Plates", "Kim", 2025)]
+    expect(ids(check(paperB)) == ["d-b"] && { if case .existingWithoutPDF = check(paperB) { return true }; return false }(), "title, first author, year")
+    docs = fillers + [document("d-b", "Lamb wave focusing in thin glass plates", "Prieto", 2025)]
+    expect({ if case .needsReview(.similar, _) = check(paperB) { return true }; return false }(), "the same title by another first author")
+    // A short list entry is read again in full: its DOI settles it.
+    docs = fillers + [document("d-r", "Standing wave radiation force in tissue", "Kim")]
+    full = ["d-r": document("d-r", "Standing wave radiation force in tissue", "Kim", 2024, doi: "10.1109/TUFFC.2024.1234567")]
+    expect(ids(check(paperA)) == ["d-r"] && { if case .existingWithoutPDF = check(paperA) { return true }; return false }(), "the full entry decides")
+    full = [:]
+
+    // The file does not say: the bytes may still settle it; else the user picks or types.
+    docs = fillers + [target]; files = [pdfFile("d-u2", s.sha1)]
+    expect(ids(check(scan)) == ["d-u2"] && { if case .sameAttachment = check(scan) { return true }; return false }(), "a scan found by its hash")
+    files = []
+    expect(check(scan) == .needsReview(.identify, []), "a scan: pick or type")
+    expect({ if case .needsReview(.identify, _) = check(paperD) { return true }; return false }(), "two DOIs: pick")
+    expect({ if case .existingWithoutPDF = check(scan, as: .init(doi: "https://doi.org/10.1109/TUFFC.2024.1234567")) { return true }; return false }(),
+           "a typed DOI is matched")
+    files = [pdfFile("d-gone", a.sha1)]
+    expect({ if case .needsReview(.lookupFailed, _) = check(paperA) { return true }; return false }(), "a file whose document is not listed")
+
+    // Interrupted lookups: one failed page is asked again; a lasting failure, a short count or a broken page never says "new".
+    docs = fillers + [target]; files = [pdfFile("d-a", a.sha1)]
+    pageTwoFails = 1; pageTwoAsked = 0
+    expect({ if case .sameAttachment = check(paperA) { return true }; return false }() && pageTwoAsked == 2, "one failure: the list is read again")
+    docs = fillers + [document("d-u3", "Bioheat", "Pennes", 1948)]; files = []
+    pageTwoFails = -1
+    result = check(paperA)
+    expect({ if case .needsReview(.lookupFailed, _) = result { return true }; return false }(), "a page that keeps failing: \(result)")
+    pageTwoFails = 0; extraCount = 1
+    expect({ if case .needsReview(.lookupFailed, _) = check(paperA) { return true }; return false }(), "fewer items than Mendeley-Count")
+    extraCount = 0; garbage = true
+    expect({ if case .needsReview(.lookupFailed, _) = check(paperA) { return true }; return false }(), "a page that is not a list")
+    garbage = false
+    expect(check(paperA) == .newCandidate, "and all pages again: new")
+    expect(check(Data("not a pdf".utf8)) == .notPDF, "not a PDF file")
+    mendeley.setOn(false)
+    expect({ if case .needsReview(.lookupFailed, _) = check(paperA) { return true }; return false }(), "switched off: no lookup")
+    mendeley.setOn(true)
+    let source = (try? String(contentsOfFile: "app/modules/AIIntegrations/MendeleyCheck.swift", encoding: .utf8)) ?? ""
+    expect(!source.isEmpty && source.range(of: #"method: "(?!GET")"#, options: .regularExpression) == nil
+           && !["DELETE", "PATCH", "\"PUT\"", "\"POST\"", "MCPHTTP.send"].contains(where: source.contains), "no write in MendeleyCheck.swift")
+    print("PASS: Mendeley PDF check (DOI forms, reference DOIs, wrong matches, same file, other version, paging and failed lookups)")
+}
+runTest("testMendeleyPDF", testMendeleyPDF)
 
 // Chat Markdown: one ~ is a range, not strikethrough; headings and tables are drawn.
 func testChatMarkdown() {

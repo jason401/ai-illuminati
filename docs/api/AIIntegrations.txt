@@ -146,6 +146,7 @@ MacControl.tools(_:) | static func tools(_ account: Account?) -> [[String : Any]
 Mendeley | final class Mendeley
 Mendeley.active | var active: Bool { get }
 Mendeley.call(_:_:account:) | func call(_ name: String, _ arguments: [String : Any], account: Account? = nil) -> [String : Any]
+Mendeley.checkPDF(at:as:) | func checkPDF(at file: URL, as paper: MendeleyPDF.Paper? = nil) -> (pdf: MendeleyPDF?, check: MendeleyPDF.Check)
 Mendeley.clientID | var clientID: String { get }
 Mendeley.defaultRedirect | static let defaultRedirect: String
 Mendeley.disconnect() | func disconnect()
@@ -164,3 +165,32 @@ Mendeley.signingIn | @Published var signingIn: Bool { get set }
 Mendeley.toolNames | static let toolNames: [String]
 Mendeley.tools(for:) | func tools(for account: Account?) -> [[String : Any]]
 Mendeley.usedBy(_:) | static func usedBy(_ account: Account) -> Bool
+MendeleyPDF | struct MendeleyPDF
+MendeleyPDF.Check | enum Check
+MendeleyPDF.Check.existingWithOtherPDF(_:) | case existingWithOtherPDF(MendeleyPDF.Match)
+MendeleyPDF.Check.existingWithoutPDF(_:) | case existingWithoutPDF(MendeleyPDF.Match)
+MendeleyPDF.Check.needsReview(_:_:) | case needsReview(MendeleyPDF.Review, [MendeleyPDF.Match])
+MendeleyPDF.Check.newCandidate | case newCandidate
+MendeleyPDF.Check.notPDF | case notPDF
+MendeleyPDF.Check.sameAttachment(_:) | case sameAttachment(MendeleyPDF.Match)
+MendeleyPDF.Match | struct Match
+MendeleyPDF.Match.document | let document: String
+MendeleyPDF.Match.line | let line: String
+MendeleyPDF.Paper | struct Paper
+MendeleyPDF.Paper.authors | var authors: [String]
+MendeleyPDF.Paper.doi | var doi: String?
+MendeleyPDF.Paper.init(title:authors:year:doi:) | init(title: String? = nil, authors: [String] = [], year: Int? = nil, doi: String? = nil)
+MendeleyPDF.Paper.title | var title: String?
+MendeleyPDF.Paper.year | var year: Int?
+MendeleyPDF.Review | enum Review
+MendeleyPDF.Review.conflictingDOI | case conflictingDOI
+MendeleyPDF.Review.identify | case identify
+MendeleyPDF.Review.lookupFailed(_:) | case lookupFailed(String)
+MendeleyPDF.Review.multiple | case multiple
+MendeleyPDF.Review.similar | case similar
+MendeleyPDF.doiChoices | let doiChoices: [String]
+MendeleyPDF.paper | var paper: MendeleyPDF.Paper
+MendeleyPDF.scanned | let scanned: Bool
+MendeleyPDF.settled | var settled: Bool
+MendeleyPDF.sha1 | let sha1: String
+MendeleyPDF.titleChoices | let titleChoices: [String]

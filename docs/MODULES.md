@@ -812,7 +812,7 @@ Public names and why: the moved types were already public (C1a, C1b reasons). Ne
 internal and the synthesized `Codable` is unchanged), `CollabLog.add`, `smallTalk(_:)`, `asksOthers(_:)` (Peer).
 Internal (boundary): `CollabLog.maxBytes`, `CollabLog.file`, the `Summary` counts, `RoomDocuments.read`.
 
-### AIIntegrations (`app/modules/AIIntegrations/`: ExternalMCP, RemoteMCP, GoogleDrive, Mendeley, OAuthLoopback, FaceLink, MacControl, Failure), step I (2026-11-12)
+### AIIntegrations (`app/modules/AIIntegrations/`: ExternalMCP, RemoteMCP, GoogleDrive, Mendeley, MendeleyCheck, OAuthLoopback, FaceLink, MacControl, Failure), step I (2026-11-12)
 Google Drive (GoogleAuth, DriveLink, DriveMCP, GoogleMCP and the app's DriveUI/DriveTools) was removed on 2026-11-25, to be
 made again; what the remote MCP sign-in shared with it (the `/usr/bin/security` runner, form encoding, the loopback callback)
 stayed as `OAuthLoopback.swift`, internal. Made again on 2026-11-25 as `GoogleDrive.swift` (docs/GOOGLE_MCP_PLAN.md): Google's
@@ -877,6 +877,7 @@ and the Keychain item "AI Illuminati Google" unread; AutoGuard still keeps that 
 | Outside MCP: rules block/ask/allow, Enterprise chats read tools only (the user's Read mark, else the server's `readOnlyHint`), approval, secrets in chunks | ExternalMCPTools, Settings | "an unknown outside tool is refused without asking", MCP secrets block | testExternalMCP, testRemoteMCP |
 | Google Drive: only the official Drive MCP server; sign-in through the sheet with PKCE and no secret or `resource`, the account kept with the login; the pencil blocks or allows the write tools; disconnect removes the server and its login and revokes it at Google; no Drive/Docs/Sheets/Slides REST address or client secret in the sources | GoogleDriveFolder (App) | none | testGoogleDrive |
 | Mendeley: the user's library as read-only tools (search, documents, details, folders, highlights and notes, BibTeX, PDF text and search); only GET requests to api.mendeley.com besides the token address; sign-in in the browser on the registered loopback redirect with the user's Client ID and Secret (HTTP Basic), the login in the Keychain, refreshed once when refused, signed out when the refresh fails; PDFs fetched from the 303 address without the token, read with PDFKit, kept in a capped owner-only cache; switch and per-AI "Used by"; Enterprise chats get the tools with the note | MendeleyTools, ToolHub, Settings | none | testMendeley |
+| Mendeley PDF check (register step 1/4, MendeleyCheck.swift): a picked file is a PDF (header and PDFKit), its SHA-1 is Mendeley's `filehash`; the paper's DOI only from the file's metadata (XMP, a DOI key, Subject) or a labelled DOI on the first page, never from references or numbered footnotes; title in the first page's largest type, authors, published/copyright year; a scan, conflicting or unlabelled DOIs leave it unsettled with choices; the library read whole (GET /documents and GET /files, every page, Link rel=next, Mendeley-Count, asked once more on a failure), no doi/filehash filter; DOIs compared normalized, title + first author + year only without a DOI; another DOI for the same title (author's version), near titles and several fits never chosen; answers same attachment / item without PDF / item with another PDF / new / review; any short or failed list is review, never new | none yet (App connects in step 2) | none | testMendeleyPDF |
 | AI Face: one connection, its tools and moods, unknown moods dropped; missing, off or dying AI Face: error replies at once, reconnect on the next use | ToolHub, ChatLinksApp (`ChatApp.face`), RunConditionsApp (`codexOff`) | the AI Face block (fake `FacePipe`) | mode2 "AI Face link", and new there: a dead AI Face server while a plain chat answers (reply shown, tag removed, usual moods in the rule, no wait) |
 
 Public names and why (found by the compiler: a script opened what an app file asked for, the rest by hand for the contract test):
@@ -894,6 +895,11 @@ Public names and why (found by the compiler: a script opened what an app file as
   downloads), `active`, `tools(for:)`, `call(_:_:account:)`, the switch (`isOn`/`setOn`) and "Used by" (`usedBy`/`setUsed`),
   `clientID`/`redirect`/`hasSecret`/`defaultRedirect`/`setClient` (the setup sheet), `signIn`/`disconnect`/`signingIn`/`error`/`signedIn`
   (the row). The sign-in itself (`run`), requests, text formatting and the PDF cache stay internal (testMendeley, mode2).
+- `MendeleyPDF` and `Mendeley.checkPDF(at:as:)` (2026-11-29, register step 1/4): the app's coming step that hands over the PDF the user
+  picked in a chat needs the answer (`MendeleyPDF.Check`: same attachment, item without PDF, item with another PDF, new, review with
+  `Review` and `Match` for the screen) and what the file says (`sha1`, `paper`, `doiChoices`, `titleChoices`, `scanned`, `settled`), and
+  gives back the user's pick or typing as a `MendeleyPDF.Paper` (its `init`). Reading the PDF (`identify`), the whole-list reads
+  (`whole`), the comparison and DOI form (`relation`, `doi`) stay internal (testMendeleyPDF, mode2).
 - `GoogleDrive` (2026-11-25): Shared folders' Google Drive row (App, GoogleDriveFolder.swift) needs `shared`, `server` (its
   outside MCP name, to read `ExternalMCP` status and switch it), `connect`/`disconnect` (the + menu, "Sign In Again", right-click),
   `signingIn`/`error`/`connectedAt`/`account` (what the row shows), `setWritable`/`isWritable` (the pencil). The sign-in itself

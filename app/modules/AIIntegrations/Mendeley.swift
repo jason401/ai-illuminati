@@ -197,7 +197,7 @@ public final class Mendeley: ObservableObject {
         return try get(address.url!, accept: accept)
     }
 
-    private func get(_ url: URL, accept: String) throws -> MCPHTTP.Reply {
+    func get(_ url: URL, accept: String) throws -> MCPHTTP.Reply {
         guard url.scheme == "https", url.host == Self.api.host else { throw fail("Refused an address outside api.mendeley.com.") }
         var token = try access()
         for attempt in 0..<2 {

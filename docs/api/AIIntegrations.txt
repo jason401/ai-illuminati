@@ -143,3 +143,24 @@ MacControl.end(_:) | static func end(_ scope: UUID)
 MacControl.handNames | static let handNames: Set<String>
 MacControl.perform(_:_:scope:) | @MainActor static func perform(_ name: String, _ arguments: [String : Any], scope: UUID? = nil) async -> [String : Any]
 MacControl.tools(_:) | static func tools(_ account: Account?) -> [[String : Any]]
+Mendeley | final class Mendeley
+Mendeley.active | var active: Bool { get }
+Mendeley.call(_:_:account:) | func call(_ name: String, _ arguments: [String : Any], account: Account? = nil) -> [String : Any]
+Mendeley.clientID | var clientID: String { get }
+Mendeley.defaultRedirect | static let defaultRedirect: String
+Mendeley.disconnect() | func disconnect()
+Mendeley.error | @Published var error: String? { get set }
+Mendeley.hasSecret | var hasSecret: Bool { get }
+Mendeley.isOn() | static func isOn() -> Bool
+Mendeley.name | static let name: String
+Mendeley.redirect | var redirect: String { get }
+Mendeley.setClient(id:secret:redirect:) | func setClient(id: String, secret: String, redirect: String) throws
+Mendeley.setOn(_:) | func setOn(_ on: Bool)
+Mendeley.setUsed(by:_:) | func setUsed(by account: Account, _ used: Bool)
+Mendeley.shared | static let shared: Mendeley
+Mendeley.signIn() | func signIn()
+Mendeley.signedIn | @Published var signedIn: Bool { get set }
+Mendeley.signingIn | @Published var signingIn: Bool { get set }
+Mendeley.toolNames | static let toolNames: [String]
+Mendeley.tools(for:) | func tools(for account: Account?) -> [[String : Any]]
+Mendeley.usedBy(_:) | static func usedBy(_ account: Account) -> Bool

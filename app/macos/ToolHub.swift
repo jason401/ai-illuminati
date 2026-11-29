@@ -70,7 +70,7 @@ private final class ScreenTools: ToolProvider {
 // One app-side gateway. Per-answer capabilities keep other chat modes and arbitrary local
 // pointer paths out; they grant the CLI no credentials and no network access.
 final class ToolHub {
-    static var appProviders: [ToolProvider] { [FaceLink.shared, GitLink.shared, PlanLink.shared, PeerLink.shared, ConveneLink.shared, DelegateLink.shared, ChatLink.shared, MemoryLink.shared, ProjectMakerLink.shared, TaskLink.shared, TodoAddLink.shared, StorageLink.shared, ExternalMCP.shared, SkillLink.shared] }
+    static var appProviders: [ToolProvider] { [FaceLink.shared, GitLink.shared, PlanLink.shared, PeerLink.shared, ConveneLink.shared, DelegateLink.shared, ChatLink.shared, MemoryLink.shared, ProjectMakerLink.shared, TaskLink.shared, TodoAddLink.shared, StorageLink.shared, ExternalMCP.shared, MendeleyTools.shared, SkillLink.shared] }
     static let shared: ToolHub = {
         let hub = ToolHub(providers: { appProviders })
         MacControl.approve = ScreenTools.approve
@@ -159,7 +159,7 @@ final class ToolHub {
         if scope != nil && context.origin == .member { available.append(ScreenTools.shared) }
         switch message["op"] as? String {
         case "tools":
-            // Outside servers' tools may take minutes, Mac hands may wait for a card and AI Face reads Mail (about 17 s);
+            // Outside servers' tools may take minutes, Mac hands may wait for a card, AI Face reads Mail (about 17 s) and Mendeley downloads PDFs;
             // the bridge waits longer for exactly these names. AI Face's come from the same list it gave here.
             var face: [String] = []
             let tools = available.filter { $0.active }.flatMap { provider -> [[String: Any]] in
@@ -167,7 +167,7 @@ final class ToolHub {
                 if provider is FaceLink { face += FaceLink.slowTools(listed) }
                 return listed
             }
-            let slow = Set(ExternalMCP.shared.slowTools).union(MacControl.handNames).union(face)
+            let slow = Set(ExternalMCP.shared.slowTools).union(MacControl.handNames).union(face).union(Mendeley.toolNames)
             return ["tools": tools, "slow": tools.compactMap { $0["name"] as? String }.filter(slow.contains)]
         case "call":
             let name = message["name"] as? String ?? ""

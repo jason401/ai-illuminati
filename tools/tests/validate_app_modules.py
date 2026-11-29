@@ -51,7 +51,7 @@ def compile_hub(folder, modules, source):
     (folder / "ToolHub.swift").write_text(source)
     argv = ["xcrun", "swiftc", "-swift-version", "5", "-module-cache-path", folder / "cache",
             "-I", modules, "-o", folder / "run", folder / "main.swift", folder / "ToolHub.swift",
-            ROOT / "app/macos/ExternalMCPTools.swift",
+            ROOT / "app/macos/ExternalMCPTools.swift", ROOT / "app/macos/MendeleyTools.swift",
             ROOT / "tools/tests/tool_hub.swift", *sorted(modules.glob("lib*.a"))]
     run(argv)
 
@@ -73,7 +73,7 @@ def falsify(base):
     print(run([folder / "run"], env=test_env(folder / "home")), end="", flush=True)
     mutations = [
         ("A1 provider order", "PeerLink.shared, ConveneLink.shared", "ConveneLink.shared, PeerLink.shared",
-         "the app supplies all 14 providers in their original order"),
+         "the app supplies all 15 providers in order"),
         ("A2 last duplicate wins", "available.first(where:", "available.last(where:",
          "a duplicate tool is called on the first eligible provider"),
         ("A3 inactive provider callable", "$0.active && $0.tools(context:", "$0.tools(context:",

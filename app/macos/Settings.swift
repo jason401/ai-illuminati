@@ -1673,6 +1673,7 @@ private struct MCPSettings: View {
     @ObservedObject var draft = MCPServerDraft.shared
     @ObservedObject var tools = MCPToolsChoice.shared
     @ObservedObject var drive = GoogleDrive.shared
+    @ObservedObject var mendeleyDraft = MendeleyDraft.shared
 
     private var importable: [MCPServerEntry] { ExternalMCP.claudeDesktopServers(existing: external.servers) }
 
@@ -1711,10 +1712,12 @@ private struct MCPSettings: View {
                      help: L("Google Drive: 사이드바 공동 폴더 + → Google Drive…로 연결하면 여기에 보여요.",
                              "Google Drive: connect it from Shared folders + → Google Drive… in the sidebar and it shows here."))
             }
+            Divider()
+            MendeleyRow(accounts: model.accounts.filter { $0.provider != .ollama }, setup: { mendeleyDraft.open() })
         }
         SettingsCard(title: L("직접 추가한 서버", "Added by you"),
-                     help: L("명령 서버는 이 Mac에서 내 권한으로 실행되고, URL 서버는 앱이 이 Mac에서 직접 연결해요(VPN·학교 내부 서버도 돼요). 켜 둔 서버의 도구는 일반 채팅과 프로젝트 작업의 AI가 쓸 수 있어요(엔터프라이즈 채팅은 빼고). URL 서버의 쓰기 도구는 기본으로 쓸 때마다 물어봐요.",
-                             "Command servers run on this Mac as you; URL servers are reached by the app from this Mac (VPN and campus servers work too). The AI in plain chat and project work may use the tools of a server that is on (not in Enterprise chats). Write tools of URL servers ask each time by default.")
+                     help: L("명령 서버는 이 Mac에서 내 권한으로 실행되고, URL 서버는 앱이 이 Mac에서 직접 연결해요(VPN·학교 내부 서버도 돼요). 켜 둔 서버의 도구는 일반 채팅과 프로젝트 작업의 AI가 쓸 수 있어요(엔터프라이즈 채팅은 읽기 도구만). URL 서버의 쓰기 도구는 기본으로 쓸 때마다 물어봐요.",
+                             "Command servers run on this Mac as you; URL servers are reached by the app from this Mac (VPN and campus servers work too). The AI in plain chat and project work may use the tools of a server that is on (Enterprise chats: read tools only). Write tools of URL servers ask each time by default.")
                         + "\n" + L("‘쓰는 AI’에서 서버마다 쓸 AI를 골라요. 브라우저 MCP(chrome-devtools-mcp, Playwright MCP 등)를 넣으면 ChatGPT도 크롬을 쓸 수 있어요.",
                                     "Pick which AIs use each server under “Used by”. Add a browser MCP server (chrome-devtools-mcp, Playwright MCP, …) and ChatGPT can use Chrome too.")) {
             if let error = external.loadError {
@@ -1740,6 +1743,7 @@ private struct MCPSettings: View {
             .padding(.horizontal, 10).padding(.vertical, 6)
         }
         .sheet(isPresented: $draft.showing) { MCPServerEditor(draft: draft) }
+        .sheet(isPresented: $mendeleyDraft.showing) { MendeleySetup(draft: mendeleyDraft) }
         .sheet(isPresented: Binding(get: { tools.server != nil }, set: { if !$0 { tools.server = nil } })) {
             MCPToolsSheet(server: tools.server ?? "", external: external, done: { tools.server = nil })
         }
@@ -1921,6 +1925,135 @@ private struct MCPServerRow: View {
         alert.addButton(withTitle: L("취소", "Cancel"))
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         do { try ExternalMCP.shared.remove(server.name) } catch { NSAlert(error: error).runModal() }
+    }
+}
+
+// Mendeley's row (Mendeley.swift, the app's own read-only tools): set up the app registered at dev.mendeley.com, sign in
+// in the browser, then the switch and "Used by" as for an outside server. No pencil: there are no write tools.
+private struct MendeleyRow: View {
+    let accounts: [Account]
+    let setup: () -> Void
+    @ObservedObject var mendeley = Mendeley.shared
+
+    private var label: (String, Color) {
+        if mendeley.signingIn { return (L("브라우저에서 로그인 중…", "Signing in in the browser…"), .secondary) }
+        if let error = mendeley.error { return (error, .orange) }
+        if mendeley.clientID.isEmpty { return (L("설정 안 함", "Not set up"), .secondary) }
+        if !mendeley.signedIn { return (L("로그인 필요", "Sign-in needed"), .orange) }
+        if !Mendeley.isOn() { return (L("꺼짐", "Off"), .secondary) }
+        return (L("연결됨 · 도구 \(Mendeley.toolNames.count)개 · 읽기만", "Connected · \(Mendeley.toolNames.count) tools · read only"), .green)
+    }
+
+    var body: some View {
+        let label = self.label
+        MCPRowLayout(name: Mendeley.name, subtitle: "Mendeley", status: label.0, color: label.1, action: action,
+                     toggle: mendeley.signedIn ? AnyView(toggle) : nil, menu: AnyView(menu)) { usedBy }
+            .help(L("내 Mendeley 라이브러리를 읽기만 하는 앱 도구: 검색, 문서 정보, 폴더, 하이라이트·노트, BibTeX, PDF 본문. 쓰기·삭제 도구는 없어요. 검색어와 id는 api.mendeley.com으로 가요.",
+                    "The app's read-only tools for your Mendeley library: search, details, folders, highlights and notes, BibTeX, PDF text. No tool writes or deletes. Search words and ids go to api.mendeley.com."))
+    }
+
+    private var action: AnyView? {
+        if mendeley.signingIn { return nil }
+        if mendeley.clientID.isEmpty { return AnyView(Button(L("설정…", "Set Up…"), action: setup)) }
+        return mendeley.signedIn ? nil : AnyView(Button(L("로그인", "Sign In")) { mendeley.signIn() })
+    }
+
+    private var toggle: some View {
+        Toggle(Mendeley.name, isOn: Binding(get: { Mendeley.isOn() }, set: { mendeley.setOn($0) })).labelsHidden().toggleStyle(.switch)
+    }
+
+    private var menu: some View {
+        Menu {
+            Button(L("설정…", "Set Up…"), action: setup)
+            Button(mendeley.signedIn ? L("다시 로그인", "Sign In Again") : L("로그인", "Sign In")) { mendeley.signIn() }
+                .disabled(mendeley.signingIn || mendeley.clientID.isEmpty)
+            if mendeley.signedIn {
+                Divider()
+                Button(L("로그아웃…", "Sign Out…")) { signOut() }
+            }
+        } label: { Image(systemName: "ellipsis.circle") }
+            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+    }
+
+    private var usedBy: some View {
+        let used = accounts.filter(Mendeley.usedBy).count
+        let title = used == accounts.count ? L("모든 AI", "All AIs") : used == 0 ? L("쓰는 AI 없음", "No AI") : L("AI \(used)개", "\(used) AIs")
+        return Menu {
+            ForEach(accounts, id: \.id) { account in
+                Toggle(account.name, isOn: Binding(get: { Mendeley.usedBy(account) }, set: { mendeley.setUsed(by: account, $0) }))
+            }
+        } label: { Text(title).lineLimit(1) }
+            .menuStyle(.borderlessButton).fixedSize().controlSize(.small)
+            .disabled(accounts.isEmpty || !mendeley.signedIn)
+            .help(L("쓰는 AI: Mendeley 도구가 보이는 AI", "Used by: the AIs that see the Mendeley tools"))
+    }
+
+    private func signOut() {
+        let alert = NSAlert()
+        alert.messageText = L("Mendeley에서 로그아웃할까요?", "Sign out of Mendeley?")
+        alert.informativeText = L("이 Mac의 로그인과 받아 둔 PDF를 지워요. 앱 등록(Client ID·Secret)은 남아서 다시 로그인만 하면 돼요. Mendeley 라이브러리는 그대로예요.",
+                                  "The login and the PDFs kept on this Mac are deleted. The app registration (Client ID and Secret) stays, so signing in again is enough. Your Mendeley library stays as it is.")
+        alert.addButton(withTitle: L("로그아웃", "Sign Out"))
+        alert.addButton(withTitle: L("취소", "Cancel"))
+        if alert.runModal() == .alertFirstButtonReturn { mendeley.disconnect() }
+    }
+}
+
+final class MendeleyDraft: ObservableObject {
+    static let shared = MendeleyDraft()
+    @Published var showing = false
+    @Published var clientID = ""
+    @Published var secret = ""
+    @Published var redirect = ""
+    @Published var error: String?
+    var hasSecret = false
+
+    func open() {
+        clientID = Mendeley.shared.clientID; redirect = Mendeley.shared.redirect
+        secret = ""; hasSecret = Mendeley.shared.hasSecret; error = nil
+        showing = true
+    }
+
+    /// Saves, then signs in at once (the browser opens).
+    func save() {
+        do {
+            try Mendeley.shared.setClient(id: clientID, secret: secret, redirect: redirect)
+            showing = false
+            Mendeley.shared.signIn()
+        } catch { self.error = (error as? MCPSession.Failure)?.message ?? error.localizedDescription }
+    }
+}
+
+private struct MendeleySetup: View {
+    @ObservedObject var draft: MendeleyDraft
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(L("Mendeley 연결", "Connect Mendeley")).font(.headline)
+            Text(L("dev.mendeley.com → My Apps → Register a new app에서 앱을 등록하고, 아래 Redirect URL을 그대로 넣으세요. 받은 ID와 Secret을 여기에 넣으면 브라우저에서 로그인해요.",
+                   "Register an app at dev.mendeley.com → My Apps → Register a new app with the redirect URL below, then enter its ID and Secret here. Signing in opens the browser."))
+                .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            field("Redirect", TextField(Mendeley.defaultRedirect, text: $draft.redirect))
+            field("ID", TextField("12345", text: $draft.clientID))
+            field("Secret", SecureField(draft.hasSecret ? L("저장됨 · 바꿀 때만 입력", "Saved · enter only to change") : "", text: $draft.secret))
+            Text(L("Secret과 로그인은 키체인에만 저장돼요. Mendeley 로그인 권한은 하나(all)뿐이지만, 앱에는 읽기 요청만 있어요. AI는 토큰을 못 보고 정해진 읽기 도구만 써요.",
+                   "The Secret and the login are kept only in the Keychain. Mendeley has one sign-in permission (all), but the app only ever reads. The AIs never see the token; they get fixed read tools only."))
+                .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if let error = draft.error { Text(error).font(.system(size: 11)).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
+            HStack {
+                Button("dev.mendeley.com") { NSWorkspace.shared.open(URL(string: "https://dev.mendeley.com/myapps.html")!) }
+                Spacer()
+                Button(L("취소", "Cancel")) { draft.showing = false }.keyboardShortcut(.cancelAction)
+                Button(L("저장하고 로그인", "Save and Sign In")) { draft.save() }.keyboardShortcut(.defaultAction)
+                    .disabled(draft.clientID.trimmingCharacters(in: .whitespaces).isEmpty || (draft.secret.isEmpty && !draft.hasSecret))
+            }
+        }
+        .font(.system(size: 12)).controlSize(.small)
+        .padding(14).frame(width: 400)
+    }
+
+    private func field<F: View>(_ title: String, _ control: F) -> some View {
+        HStack { Text(title).frame(width: 56, alignment: .leading); control.textFieldStyle(.roundedBorder) }
     }
 }
 

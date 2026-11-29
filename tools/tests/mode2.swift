@@ -1,6 +1,7 @@
 import Foundation
 import Cocoa
 import UniformTypeIdentifiers
+import CoreText
 import AIAccounts
 import AILocalization
 import AISpaces
@@ -3599,6 +3600,168 @@ func testGoogleDrive() {
     print("PASS: Google Drive (official Drive MCP, sheet sign-in without a secret, pencil, disconnect, no REST)")
 }
 runTest("testGoogleDrive", testGoogleDrive)
+
+// Mendeley (Mendeley.swift): the app's own read-only tools. Fake network, fake loopback, a PDF made here; never the real
+// Keychain or an account.
+private final class FakeMendeleyCallback: OAuthCallback {
+    let redirect = "http://127.0.0.1:8585/"
+    var done: ((Result<[String: String], Error>) -> Void)?
+    func start(_ completion: @escaping (Result<[String: String], Error>) -> Void) { done = completion }
+    func cancel() {}
+}
+
+func testMendeley() {
+    expect(!(MCPSecrets.store is MCPKeychain), "tests never touch the real Keychain")
+    let mendeley = Mendeley.shared
+    mendeley.disconnect()
+    let transport = MCPHTTP.transport, make = OAuthLoopback.make, browser = MCPOAuth.openBrowser, isEnterprise = ExternalMCP.isEnterprise
+    defer { MCPHTTP.transport = transport; OAuthLoopback.make = make; MCPOAuth.openBrowser = browser; ExternalMCP.isEnterprise = isEnterprise; mendeley.disconnect() }
+
+    // A one-page PDF with known text at a known place (PDF points from the lower left).
+    let pdfData = NSMutableData()
+    var box = CGRect(x: 0, y: 0, width: 612, height: 792)
+    let pdfContext = CGContext(consumer: CGDataConsumer(data: pdfData)!, mediaBox: &box, nil)!
+    pdfContext.beginPDFPage(nil)
+    for (text, y) in [("Acoustic radiation force pushes tissue.", 700.0), ("Standing waves double the force.", 600.0)] {
+        let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [.font: NSFont.systemFont(ofSize: 12)]))
+        pdfContext.textPosition = CGPoint(x: 72, y: y)
+        CTLineDraw(line, pdfContext)
+    }
+    pdfContext.endPDFPage(); pdfContext.closePDF()
+
+    // The fake Mendeley: every request recorded; tokens a-1, then a-2 after one refused call.
+    var requests: [URLRequest] = [], refuseOnce = true, refreshAnswer = 200
+    let lock = NSLock()
+    func reply(_ status: Int, _ body: Any? = nil, text: String? = nil, headers: [String: String] = [:]) -> MCPHTTP.Reply {
+        let data = text.map { Data($0.utf8) } ?? body.map { try! JSONSerialization.data(withJSONObject: $0) } ?? Data()
+        return MCPHTTP.Reply(status: status, headers: headers, body: data, messages: [])
+    }
+    MCPHTTP.transport = { request, _, _, _ in
+        lock.lock(); requests.append(request); lock.unlock()
+        let url = request.url!, path = url.path, auth = request.value(forHTTPHeaderField: "Authorization") ?? ""
+        let query = Dictionary((URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []).map { ($0.name, $0.value ?? "") }) { a, _ in a }
+        if url.host == "s3.example.com" { return MCPHTTP.Reply(status: auth.isEmpty ? 200 : 403, headers: [:], body: pdfData as Data, messages: []) }
+        if path == "/oauth/token" {
+            let form = String(decoding: request.httpBody ?? Data(), as: UTF8.self)
+            guard auth == "Basic " + Data("cid-1:sec-1".utf8).base64EncodedString() else { return reply(401, ["error": "invalid_client"]) }
+            if form.contains("grant_type=authorization_code") {
+                return form.contains("code=c-1") && form.contains("redirect_uri=http%3A%2F%2Flocalhost%3A8585%2Fcallback")
+                    ? reply(200, ["access_token": "a-1", "refresh_token": "r-1", "expires_in": 3600]) : reply(400, ["error": "invalid_grant"])
+            }
+            return refreshAnswer == 200 && form.contains("refresh_token=r-1") ? reply(200, ["access_token": "a-2", "refresh_token": "r-2", "expires_in": 3600])
+                : reply(refreshAnswer, ["error": "invalid_grant"])
+        }
+        guard auth.hasPrefix("Bearer ") else { return reply(401) }
+        if path == "/folders", auth == "Bearer a-1", refuseOnce { refuseOnce = false; return reply(401) }
+        let accept = request.value(forHTTPHeaderField: "Accept") ?? ""
+        switch path {
+        case "/search/documents":
+            return reply(200, [["id": "d-1", "title": "Radiation force in tissue", "year": 2024, "source": "IEEE TUFFC", "file_attached": true,
+                                "authors": [["first_name": "Younghun", "last_name": "Kim"]], "identifiers": ["doi": "10.1/x"]]],
+                         headers: query["marker"] == nil ? ["link": "<https://api.mendeley.com/search/documents?marker=2>; rel=\"next\""] : [:])
+        case "/documents":
+            if accept == Mendeley.bibtexType { return reply(200, text: "@article{kim2024, folder = {\(query["folder_id"] ?? "")}}") }
+            return reply(200, [["id": "d-2", "title": "Lamb waves", "authors": []]])
+        case "/documents/d-1":
+            if accept == Mendeley.bibtexType { return reply(200, text: "@article{kim2024, title = {Radiation force in tissue}}") }
+            return reply(200, ["id": "d-1", "title": "Radiation force in tissue", "type": "journal", "abstract": "ARF.", "notes": "<p>check <b>Eq. 4</b></p>",
+                               "authors": [["first_name": "Younghun", "last_name": "Kim"]], "tags": ["ARF"]])
+        case "/folders": return reply(200, [["id": "fo-1", "name": "LW paper"], ["id": "fo-2", "name": "Refs", "parent_id": "fo-1"]])
+        case "/files": return reply(200, [["id": "f-1", "file_name": "kim.pdf", "mime_type": "application/pdf"]])
+        case "/files/f-1": return reply(303, headers: ["location": "https://s3.example.com/f-1.pdf?sig=1"])
+        case "/annotations":
+            return reply(200, [["type": "note", "text": "<p>Overall: good</p>"],
+                               ["type": "highlight", "positions": [["page": 1, "top_left": ["x": 70, "y": 714], "bottom_right": ["x": 400, "y": 696]]]],
+                               ["type": "sticky_note", "text": "units?", "positions": [["page": 1, "top_left": ["x": 70, "y": 614], "bottom_right": ["x": 80, "y": 604]]]]])
+        default: return reply(404, ["message": "no " + path])
+        }
+    }
+
+    // Set up and sign in: the registered redirect's port, scope all, the code traded with Basic auth.
+    expect((try? mendeley.setClient(id: "cid-1", secret: "sec-1", redirect: "https://example.com/cb")) == nil, "a redirect off this Mac is refused")
+    expect((try? mendeley.setClient(id: "cid-1", secret: "sec-1", redirect: Mendeley.defaultRedirect)) != nil && mendeley.clientID == "cid-1" && mendeley.hasSecret,
+           "the app registration is saved")
+    let callback = FakeMendeleyCallback()
+    var port: UInt16 = 0, shown: [String: String] = [:]
+    OAuthLoopback.make = { asked, _ in port = asked; return callback }
+    MCPOAuth.openBrowser = { link in
+        shown = Dictionary((URLComponents(url: link, resolvingAgainstBaseURL: false)?.queryItems ?? []).map { ($0.name, $0.value ?? "") }) { a, _ in a }
+        callback.done?(.success(["state": shown["state"] ?? "", "code": "c-1"]))
+    }
+    expect(mendeley.tools(for: nil).isEmpty && !mendeley.active, "no tools before a sign-in")
+    expect((try? mendeley.run(id: "cid-1", secret: "sec-1", redirect: Mendeley.defaultRedirect)) != nil, "signed in")
+    expect(port == 8585 && shown["client_id"] == "cid-1" && shown["redirect_uri"] == Mendeley.defaultRedirect && shown["scope"] == "all"
+           && shown["response_type"] == "code" && shown["state"]?.isEmpty == false, "the sign-in asks with the registered redirect: \(shown)")
+    MCPOAuth.openBrowser = { link in
+        callback.done?(.success(["state": "other", "code": "c-1"]))
+    }
+    expect((try? mendeley.run(id: "cid-1", secret: "sec-1", redirect: Mendeley.defaultRedirect)) == nil, "an answer for another request is refused")
+
+    // The tools: eight, all read-only, per AI and behind the switch.
+    let tools = mendeley.tools(for: nil)
+    expect(tools.compactMap { $0["name"] as? String } == Mendeley.toolNames && Mendeley.toolNames.count == 8
+           && tools.allSatisfy { ($0["annotations"] as? [String: Any])?["readOnlyHint"] as? Bool == true }, "eight read-only tools")
+    let account = Account(id: "mendeley-ai", provider: .claude, name: "Claude")
+    mendeley.setUsed(by: account, false)
+    expect(mendeley.tools(for: account).isEmpty && mendeley.call("mendeley_folders", [:], account: account)["isError"] as? Bool == true
+           && !mendeley.tools(for: nil).isEmpty, "an AI that does not use Mendeley sees and calls nothing")
+    mendeley.setUsed(by: account, true)
+    mendeley.setOn(false)
+    expect(MendeleyTools.shared.tools(context: ToolContext(room: UUID(), roots: [])).isEmpty && !MendeleyTools.shared.active, "the switch hides every tool")
+    mendeley.setOn(true)
+    ExternalMCP.isEnterprise = { _ in true }
+    let locked = MendeleyTools.shared.tools(context: ToolContext(room: UUID(), roots: [], asker: account))
+    expect(locked.count == 8 && locked.allSatisfy { ($0["description"] as? String ?? "").hasPrefix(ExternalMCP.enterpriseNote) },
+           "Enterprise chats get the read tools, told that their arguments leave this Mac")
+    ExternalMCP.isEnterprise = isEnterprise
+
+    func text(_ name: String, _ arguments: [String: Any] = [:]) -> String {
+        let result = MendeleyTools.shared.call(name, arguments, context: ToolContext(room: UUID(), roots: [], asker: account))
+        let body = (result["content"] as? [[String: Any]])?.compactMap { $0["text"] as? String }.joined() ?? ""
+        return (result["isError"] as? Bool == true ? "ERROR " : "") + body
+    }
+    let search = text("mendeley_search", ["query": "radiation force", "limit": 2])
+    expect(search.hasPrefix(Mendeley.dataNote) && search.contains("d-1 · Kim, Y. (2024) Radiation force in tissue. IEEE TUFFC · doi:10.1/x · PDF")
+           && search.components(separatedBy: "\n").count == 3, "search follows the next link up to the limit: \(search)")
+    let folders = text("mendeley_folders")
+    expect(folders.contains("fo-1 · LW paper") && folders.contains("fo-2 · Refs (in fo-1)"), "folders, after one refused token was refreshed: \(folders)")
+    let detail = text("mendeley_document", ["id": "d-1"])
+    expect(detail.contains("abstract: ARF.") && detail.contains("the user's notes: check Eq. 4") && detail.contains("files: f-1 kim.pdf"), "details: \(detail)")
+    expect(text("mendeley_documents", ["folder_id": "fo-1"]).contains("d-2 · "), "a folder's documents")
+    expect(text("mendeley_bibtex", ["document_id": "d-1"]).contains("@article{kim2024, title") && text("mendeley_bibtex", ["folder_id": "fo-1"]).contains("folder = {fo-1}"),
+           "BibTeX of a document and a folder")
+    let notes = text("mendeley_annotations", ["document_id": "d-1"])
+    expect(notes.contains("p.1 highlight: “Acoustic radiation force pushes tissue.”") && notes.contains("p.1 sticky note: units?")
+           && notes.contains("document note: Overall: good"), "highlights read from the PDF, notes as plain text: \(notes)")
+    let page = text("mendeley_pdf_text", ["document_id": "d-1", "pages": "1"])
+    expect(page.contains("PDF: 1 pages.") && page.contains("--- page 1 ---") && page.contains("Standing waves double the force."), "PDF text: \(page)")
+    expect(text("mendeley_pdf_search", ["document_id": "d-1", "query": "STANDING waves"]).contains("p.1: …"), "PDF search, case-insensitive")
+    expect(text("mendeley_pdf_text", ["document_id": "d-1", "max_chars": 10]).contains("[Page 1 cut at 10 characters"), "a character limit")
+    expect(text("mendeley_document", ["id": "../oauth/token"]).hasPrefix("ERROR"), "an id is never a path")
+    let cached = (try? FileManager.default.contentsOfDirectory(atPath: Mendeley.cacheFolder.path)) ?? []
+    let downloads = requests.filter { $0.url?.host == "s3.example.com" }
+    expect(cached == ["f-1.pdf"] && downloads.count == 1 && downloads.allSatisfy { $0.value(forHTTPHeaderField: "Authorization") == nil },
+           "the PDF is fetched once, without the token, and kept: \(cached), \(downloads.count)")
+
+    // Only reads: every API request but the token one is a GET, and the source has no other method.
+    let api = requests.filter { $0.url?.host == "api.mendeley.com" }
+    expect(api.allSatisfy { $0.url?.path == "/oauth/token" ? $0.httpMethod == "POST" : $0.httpMethod == "GET" }
+           && api.filter { $0.url?.path == "/oauth/token" }.count == 2, "GET only, besides sign-in and one refresh")
+    let source = (try? String(contentsOfFile: "app/modules/AIIntegrations/Mendeley.swift", encoding: .utf8)) ?? ""
+    expect(!source.isEmpty && source.range(of: #"method: "(?!GET")"#, options: .regularExpression) == nil
+           && !["DELETE", "PATCH", "\"PUT\"", "\"POST\""].contains(where: source.contains), "no write method in Mendeley.swift")
+
+    // A refresh token that no longer works signs out, with a message for the AI.
+    Mendeley.shared.disconnect()
+    try? MCPSecrets.store.set(Mendeley.loginKey, #"{"access":"a-2","refresh":"r-2","expires":1}"#)
+    let fresh = Mendeley()
+    refreshAnswer = 400
+    let ended = fresh.call("mendeley_folders", [:])
+    expect(ended["isError"] as? Bool == true && ("\(ended)".contains("다시 로그인") || "\(ended)".contains("Sign in again")), "an ended login says so: \(ended)")
+    expect(MCPSecrets.store.get(Mendeley.loginKey) == nil && !fresh.active, "and is removed")
+    print("PASS: Mendeley (read-only tools, sign-in with the registered redirect, refresh, PDF text and highlights, Enterprise note)")
+}
+runTest("testMendeley", testMendeley)
 
 // Chat Markdown: one ~ is a range, not strikethrough; headings and tables are drawn.
 func testChatMarkdown() {

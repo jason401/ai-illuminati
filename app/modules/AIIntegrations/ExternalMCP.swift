@@ -8,8 +8,8 @@ import AIWorkspace
 // (Streamable HTTP, RemoteMCP.swift). They are kept in
 // mcp-servers.json, not in mcp.json: AI Face writes that file, and two writers of one file lose each other's
 // changes. The app itself runs each server it is switched on for (as the user, outside the CLI sandbox, like
-// Claude desktop) and offers its tools through the app's gateway to plain chat and project work, never to Enterprise
-// chats. A tool is named "<server>__<tool>"; server names have no "_", so the name is unambiguous, and the app
+// Claude desktop) and offers its tools through the app's gateway to plain chat and project work; Enterprise chats get
+// only the tools that read (`reads`), since their data must not leave through a tool that writes. A tool is named "<server>__<tool>"; server names have no "_", so the name is unambiguous, and the app
 // keeps an explicit map from that name back to the server and its own tool name.
 public struct MCPServerEntry: Equatable, Identifiable {
     public var name: String
@@ -293,7 +293,8 @@ public final class ExternalMCP: ObservableObject {
         public var oauth = false                 // needsLogin: a browser sign-in (else an API key)
         public var signedIn = false              // remote: holds an OAuth token
         public var rules: [String: MCPToolRule] = [:]
-        public var readOnly: Set<String> = []
+        public var readOnly: Set<String> = []    // read tools: the user's mark, else the server's (Enterprise chats get only these)
+        public var declaredReadOnly: Set<String> = []   // the ones the server itself marks read-only
         public var changed: [String] = []        // tools that changed since they were last seen
         public var signingIn = false
     }
@@ -320,6 +321,7 @@ public final class ExternalMCP: ObservableObject {
     private var known: [MCPServerEntry] = []
     private var offered: [[String: Any]] = []
     private var routes: [String: (server: String, tool: String)] = [:]
+    private var reads: Set<String> = []          // offered names of the read tools
     private var timer: Timer?
 
     // MARK: Settings (mcp-servers.json; the on/off switch is the shared "mcpOff" list)
@@ -592,12 +594,19 @@ public final class ExternalMCP: ObservableObject {
         lock.locked { rebuild() }
         publish()
     }
+    /// Settings → Tools: whether one tool only reads, so Enterprise chats may use it (the server's own mark is the default).
+    public func setReadOnly(_ server: String, _ tool: String, _ reads: Bool) {
+        let declared = lock.locked { lists[server]?.first { $0["name"] as? String == tool }.map(MCPPermissions.declaresRead) ?? false }
+        MCPPermissions.setReads(server, tool, reads == declared ? nil : reads)
+        lock.locked { rebuild() }
+        publish()
+    }
     public func acknowledgeChanges(_ server: String) { MCPPermissions.acknowledge(server); publish() }
 
     // Under `lock`. The tools as the models see them, and the map back to each server's own name.
     private var skipped: [String: [String]] = [:]
     private func rebuild() {
-        var offered: [[String: Any]] = [], routes: [String: (server: String, tool: String)] = [:]
+        var offered: [[String: Any]] = [], routes: [String: (server: String, tool: String)] = [:], reads: Set<String> = []
         skipped = [:]
         for name in lists.keys.sorted() {
             let remote = sessions[name]?.entry.isRemote ?? false
@@ -613,9 +622,10 @@ public final class ExternalMCP: ObservableObject {
                 if !(copy["inputSchema"] is [String: Any]) { copy["inputSchema"] = ["type": "object"] }
                 offered.append(copy)
                 routes[full] = (name, own)
+                if MCPPermissions.reads(name, tool) { reads.insert(full) }
             }
         }
-        self.offered = offered; self.routes = routes
+        self.offered = offered; self.routes = routes; self.reads = reads
     }
 
     private func publish(error: String?? = nil) {
@@ -631,7 +641,8 @@ public final class ExternalMCP: ObservableObject {
                     for tool in tools {
                         guard let own = tool["name"] as? String else { continue }
                         status.rules[own] = MCPPermissions.rule(name, tool, remote: entry.isRemote)
-                        if (tool["annotations"] as? [String: Any])?["readOnlyHint"] as? Bool == true { status.readOnly.insert(own) }
+                        if MCPPermissions.reads(name, tool) { status.readOnly.insert(own) }
+                        if MCPPermissions.declaresRead(tool) { status.declaredReadOnly.insert(own) }
                     }
                     status.changed = MCPPermissions.changed(name)
                 } else if let login = logins[name] { status = Status(state: .needsLogin, message: failures[name]?.0, oauth: login) }
@@ -657,15 +668,22 @@ public final class ExternalMCP: ObservableObject {
 
     public var active: Bool { lock.locked { !offered.isEmpty } }
     public func tools() -> [[String: Any]] { lock.locked { offered } }
-    /// The tools one AI may see: only of the servers it uses (nil: every server that is on).
-    public func tools(for account: Account?) -> [[String: Any]] {
-        lock.locked { offered.filter { tool in (tool["name"] as? String).flatMap { routes[$0] }.map { Self.isOn($0.server, account: account) } ?? false } }
+    /// The tools one AI may see: only of the servers it uses (nil: every server that is on); `readOnly`: only read tools.
+    public func tools(for account: Account?, readOnly: Bool = false) -> [[String: Any]] {
+        lock.locked {
+            offered.filter { tool in
+                guard let name = tool["name"] as? String, let route = routes[name], !readOnly || reads.contains(name) else { return false }
+                return Self.isOn(route.server, account: account)
+            }
+        }
     }
     public var slowTools: [String] { lock.locked { Array(routes.keys) } }
 
     /// One call by its offered name. `approve` is asked for a tool whose rule is "ask" (server, its own tool name);
     /// it may take up to `approvalWait`, counted in the call's two minutes.
-    public func call(_ name: String, _ arguments: [String: Any], account: Account? = nil, approve: (String, String) -> Bool) -> [String: Any] {
+    /// `readOnly` (Enterprise chats): a tool that is not a read tool is refused before anything is sent.
+    public func call(_ name: String, _ arguments: [String: Any], account: Account? = nil, readOnly: Bool = false,
+                     approve: (String, String) -> Bool) -> [String: Any] {
         let (route, session, tool) = lock.locked { () -> ((server: String, tool: String)?, MCPConnection?, [String: Any]?) in
             let route = routes[name]
             return (route, route.flatMap { sessions[$0.server] }, route.flatMap { r in lists[r.server]?.first { $0["name"] as? String == r.tool } })
@@ -674,6 +692,8 @@ public final class ExternalMCP: ObservableObject {
             return mcpFailure("This MCP server is switched off or not connected: " + name)
         }
         guard Self.isOn(route.server, account: account) else { return mcpFailure("This MCP server is switched off for this AI: " + name) }
+        let readOnlyRefusal = "This chat is locked to an organization: only tools marked as read tools in Settings → MCP may run here, and \(name) is not one."
+        guard !readOnly || MCPPermissions.reads(route.server, tool) else { return mcpFailure(readOnlyRefusal) }
         let started = Date()
         switch MCPPermissions.rule(route.server, tool, remote: session.entry.isRemote) {
         case .block: return mcpFailure("The user blocked this tool: " + name)
@@ -685,6 +705,7 @@ public final class ExternalMCP: ObservableObject {
         }
         // The card may have waited: the switches could have changed meanwhile.
         guard Self.isOn(route.server, account: account) else { return mcpFailure("This MCP server was switched off for this AI: " + name) }
+        guard !readOnly || MCPPermissions.reads(route.server, tool) else { return mcpFailure(readOnlyRefusal) }
         // The bridge waits about two minutes in all, approval included.
         var result = session.call(route.tool, arguments, timeout: max(10, Self.callTimeout - Date().timeIntervalSince(started)))
         if session.entry.isRemote, var content = result["content"] as? [[String: Any]] {

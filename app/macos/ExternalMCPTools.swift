@@ -7,22 +7,28 @@ import AIChat
 import AIIntegrations
 
 // Outside MCP servers' tools as ToolHub offers them (the connections live in AIIntegrations): only the servers the
-// answering AI uses, never in Enterprise chats, and a tool set to "ask" waits for the chat's approval card.
+// answering AI uses, only read tools in Enterprise chats, and a tool set to "ask" waits for the chat's approval card.
 extension ExternalMCP: @retroactive ToolProvider {
-    // Enterprise chats get no outside servers (their data would leave through tools the user did not pick for them).
+    // Enterprise chats get read tools only: bringing data in is fine, but a tool that writes would carry the chat's data
+    // out to a server the organization did not pick. A read tool's arguments still leave, so the model is told to keep them short.
     static var isEnterprise: (UUID) -> Bool = { room in
         let look = { ChatLink.shared.conversations().first { $0.id == room }?.isEnterprise ?? false }
         return Thread.isMainThread ? look() : DispatchQueue.main.sync(execute: look)
     }
+    static let enterpriseNote = "[Organization-locked chat: read tool only. Its arguments leave this Mac: send search words or ids, never the chat's unpublished content.] "
 
     public func tools(context: ToolContext) -> [[String: Any]] {
         let list = tools(for: context.asker)
-        return list.isEmpty || Self.isEnterprise(context.room) ? [] : list
+        guard !list.isEmpty, Self.isEnterprise(context.room) else { return list }
+        return tools(for: context.asker, readOnly: true).map { tool in
+            var copy = tool
+            copy["description"] = Self.enterpriseNote + (tool["description"] as? String ?? "")
+            return copy
+        }
     }
 
     public func call(_ name: String, _ arguments: [String: Any], context: ToolContext) -> [String: Any] {
-        guard !Self.isEnterprise(context.room) else { return ToolHub.failure("Outside MCP servers are not available in Enterprise chats.") }
-        return call(name, arguments, account: context.asker) { Self.approve($0, $1, arguments, context) }
+        call(name, arguments, account: context.asker, readOnly: Self.isEnterprise(context.room)) { Self.approve($0, $1, arguments, context) }
     }
 
     /// The chat's approval card; "Always allow" there saves the rule. Tests replace it.

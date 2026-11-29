@@ -2114,15 +2114,20 @@ private struct MCPToolsSheet: View {
         let status = external.status[server]
         VStack(alignment: .leading, spacing: 8) {
             Text(L("\(server) 도구", "\(server) tools")).font(.headline)
-            Text(L("‘승인 필요’ 도구는 쓸 때마다 채팅에 승인 카드가 떠요. 서버가 도구를 바꾸면 기본값으로 돌아가요.",
-                   "Tools set to Ask show an approval card in the chat each time. A tool the server changes goes back to its default."))
+            Text(L("‘승인 필요’ 도구는 쓸 때마다 채팅에 승인 카드가 떠요. ‘읽기’에 체크한 도구만 학교(Enterprise) 잠금 채팅에서도 쓸 수 있어요. 검색어 같은 입력값은 서버로 나가니, 쓰기·보내기 도구는 체크하지 마세요. 서버가 도구를 바꾸면 기본값으로 돌아가요.",
+                   "Tools set to Ask show an approval card in the chat each time. Only tools checked as Read also work in Enterprise-locked chats. Their inputs, such as search words, still reach the server, so do not check tools that write or send. A tool the server changes goes back to its default."))
                 .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             ScrollView {
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(status?.tools ?? [], id: \.self) { tool in
                         HStack {
                             Text(tool).lineLimit(1)
-                            if status?.readOnly.contains(tool) == true { Text(L("읽기", "read")).font(.system(size: 10)).foregroundStyle(.secondary) }
+                            // The server's own read-only mark is the default; the user can mark a tool or take the mark off.
+                            Toggle(L("읽기", "Read"), isOn: Binding(get: { status?.readOnly.contains(tool) == true },
+                                                                    set: { external.setReadOnly(server, tool, $0) }))
+                                .toggleStyle(.checkbox).font(.system(size: 10))
+                                .help(status?.declaredReadOnly.contains(tool) == true ? L("서버가 읽기 전용으로 표시한 도구", "The server marks this tool read-only")
+                                                                                      : L("서버 표시 없음: 읽기만 하는 도구면 체크", "Not marked by the server: check it if it only reads"))
                             if status?.changed.contains(tool) == true { Text(L("바뀜", "changed")).font(.system(size: 10)).foregroundStyle(.orange) }
                             Spacer()
                             Picker("", selection: Binding(get: { status?.rules[tool] ?? .allow }, set: { external.setRule(server, tool, $0) })) {
@@ -2138,7 +2143,7 @@ private struct MCPToolsSheet: View {
             HStack { Spacer(); Button(L("닫기", "Done")) { external.acknowledgeChanges(server); done() }.keyboardShortcut(.defaultAction) }
         }
         .font(.system(size: 12)).controlSize(.small)
-        .padding(14).frame(width: 420)
+        .padding(14).frame(width: 480)
     }
 }
 

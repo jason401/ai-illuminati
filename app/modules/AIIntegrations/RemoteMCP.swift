@@ -190,8 +190,9 @@ extension MCPServerEntry {
 public enum MCPToolRule: String, CaseIterable { case allow, ask, block }
 
 enum MCPPermissions {
-    private static let rulesKey = "mcpToolRules", seenKey = "mcpToolSeen", changedKey = "mcpToolChanged"
+    private static let rulesKey = "mcpToolRules", seenKey = "mcpToolSeen", changedKey = "mcpToolChanged", readsKey = "mcpToolReads"
     private static var rules: [String: [String: String]] { UserDefaults.app.dictionary(forKey: rulesKey) as? [String: [String: String]] ?? [:] }
+    private static var marks: [String: [String: Bool]] { UserDefaults.app.dictionary(forKey: readsKey) as? [String: [String: Bool]] ?? [:] }
 
     /// The default: remote tools marked read-only run, other remote tools ask; local servers keep running every tool.
     static func defaultRule(_ tool: [String: Any], remote: Bool) -> MCPToolRule {
@@ -203,6 +204,17 @@ enum MCPPermissions {
     static func rule(_ server: String, _ tool: [String: Any], remote: Bool) -> MCPToolRule {
         let name = tool["name"] as? String ?? ""
         return rules[server]?[name].flatMap(MCPToolRule.init) ?? defaultRule(tool, remote: remote)
+    }
+    /// The server marks the tool as one that only reads (`readOnlyHint`); many servers mark nothing.
+    static func declaresRead(_ tool: [String: Any]) -> Bool { (tool["annotations"] as? [String: Any])?["readOnlyHint"] as? Bool == true }
+    /// A read tool may run in Enterprise chats: the user's mark in Settings, else the server's.
+    static func reads(_ server: String, _ tool: [String: Any]) -> Bool {
+        marks[server]?[tool["name"] as? String ?? ""] ?? declaresRead(tool)
+    }
+    static func setReads(_ server: String, _ tool: String, _ reads: Bool?) {
+        var all = marks
+        all[server, default: [:]][tool] = reads
+        UserDefaults.app.set(all, forKey: readsKey)
     }
     static func set(_ server: String, _ tool: String, _ rule: MCPToolRule?) {
         var all = rules
@@ -230,7 +242,8 @@ enum MCPPermissions {
         for tool in tools {
             guard let name = tool["name"] as? String else { continue }
             now[name] = hash(tool)
-            if let old = before?[name], old != now[name] { differs.append(name); set(server, name, nil) }
+            // A changed tool loses the user's read mark too: what it does now was not seen.
+            if let old = before?[name], old != now[name] { differs.append(name); set(server, name, nil); setReads(server, name, nil) }
         }
         seen[server] = now
         UserDefaults.app.set(seen, forKey: seenKey)
@@ -241,14 +254,14 @@ enum MCPPermissions {
         }
     }
     static func forget(_ server: String) {
-        for key in [rulesKey, seenKey, changedKey] {
+        for key in [rulesKey, seenKey, changedKey, readsKey] {
             var all = UserDefaults.app.dictionary(forKey: key) ?? [:]
             all[server] = nil
             UserDefaults.app.set(all, forKey: key)
         }
     }
     static func rename(_ old: String, _ new: String) {
-        for key in [rulesKey, seenKey, changedKey] {
+        for key in [rulesKey, seenKey, changedKey, readsKey] {
             var all = UserDefaults.app.dictionary(forKey: key) ?? [:]
             all[new] = all[old]; all[old] = nil
             UserDefaults.app.set(all, forKey: key)

@@ -3293,10 +3293,23 @@ func testExternalMCP() {
     pump(until: { finished = slowDone.wait(timeout: .now()) == .success; return finished }, seconds: 10)
     expect(finished && slow == "slow done", "the slow call finishes")
 
-    // Enterprise chats get none.
+    // Enterprise chats get read tools only: none here (the server marks nothing) until the user marks one.
     let enterprise = ExternalMCP.isEnterprise
     ExternalMCP.isEnterprise = { _ in true }
-    expect(mcp.tools(context: context).isEmpty && mcp.call("fake__echo", [:], context: context)["isError"] as? Bool == true, "no outside servers in Enterprise chats")
+    expect(mcp.tools(context: context).isEmpty && mcp.call("fake__echo", [:], context: context)["isError"] as? Bool == true,
+           "no unmarked outside tool in Enterprise chats")
+    mcp.setReadOnly("fake", "echo", true)
+    let marked = mcp.tools(context: context)
+    expect(marked.compactMap { $0["name"] as? String } == ["fake__echo"]
+           && (marked.first?["description"] as? String ?? "").hasPrefix(ExternalMCP.enterpriseNote + "[fake MCP server]"),
+           "a tool the user marks as read is offered there, told that its arguments leave")
+    expect(text(mcp.call("fake__echo", ["x": 1], context: context)).hasPrefix("echo:") && mcp.call("fake__a_b", [:], context: context)["isError"] as? Bool == true,
+           "and runs; an unmarked one is refused")
+    ExternalMCP.isEnterprise = enterprise
+    expect(mcp.tools(context: context).count == 4, "other chats still get every tool")
+    mcp.setReadOnly("fake", "echo", false)
+    ExternalMCP.isEnterprise = { _ in true }
+    expect(mcp.tools(context: context).isEmpty, "taking the mark off takes it out again")
     ExternalMCP.isEnterprise = enterprise
 
     // Per AI: a server used by one AI shows and runs its tools for that AI only; no asker follows the switch alone.
@@ -3490,10 +3503,17 @@ func testRemoteMCP() {
     mcp.signOut("oauth"); settle()
     expect(mcp.status["oauth"]?.state == .needsLogin && mcp.status["oauth"]?.oauth == true, "signed out: sign-in needed")
 
-    // Enterprise chats get none of them; removing a server removes its secrets.
+    // Enterprise chats get only the tools the servers mark read-only; a write tool is refused without a card.
     let enterprise = ExternalMCP.isEnterprise
     ExternalMCP.isEnterprise = { _ in true }
-    expect(mcp.tools(context: context).isEmpty, "no remote servers in Enterprise chats")
+    let reads = Set(mcp.tools(context: context).compactMap { $0["name"] as? String })
+    expect(reads.contains("modern__search") && reads.contains("modern__say") && !reads.contains { $0.hasSuffix("__write") || $0 == "legacy__old" },
+           "remote servers in Enterprise chats: read tools only \(reads.sorted())")
+    asked = []
+    expect(mcp.call("modern__write", [:], context: context)["isError"] as? Bool == true && asked.isEmpty, "a write tool is refused there before any card")
+    mcp.setReadOnly("modern", "search", false)
+    expect(!mcp.tools(context: context).contains { $0["name"] as? String == "modern__search" }, "the user can take a server's read mark off")
+    mcp.setReadOnly("modern", "search", true)
     ExternalMCP.isEnterprise = enterprise
     for name in ["modern", "legacy", "key", "oauth"] { try! mcp.remove(name) }
     settle()

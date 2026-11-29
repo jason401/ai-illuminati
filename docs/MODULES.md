@@ -822,7 +822,7 @@ needs through `ChatApp` (C1, unchanged).
 No tool provider in the module (stage 1: no `ToolProvider`, `ToolHub` or `ToolContext` in its files). The app makes the two providers:
 - `ToolHub.swift` `extension FaceLink: ToolProvider` (as before).
 - New `ExternalMCPTools.swift` `extension ExternalMCP: ToolProvider`: the Enterprise rule in both the list and the call (before anything
-  is passed on), the approval card (`approve`, `isEnterprise`, tests replace them as before); the module's `call(name, arguments, approve:)`
+  is passed on; since 2026-11-29 read tools only, their descriptions prefixed with `enterpriseNote`), the approval card (`approve`, `isEnterprise`, tests replace them as before); the module's `call(name, arguments, approve:)`
   keeps block/ask/allow, the two-minute limit with the approval counted, the refusal text with `approvalWait`, and the remote-data note.
 
 The app also connects `MacControl` to the per-answer screen grant in `ToolHub.swift`. Its public `enabled` checks the account
@@ -869,14 +869,16 @@ and the Keychain item "AI Illuminati Google" unread; AutoGuard still keeps that 
 
 | Promise | Users | Module test (`integrations_contract.swift`) | User tests |
 |---|---|---|---|
-| Outside MCP: rules block/ask/allow, Enterprise never, approval, secrets in chunks | ExternalMCPTools, Settings | "an unknown outside tool is refused without asking", MCP secrets block | testExternalMCP, testRemoteMCP |
+| Outside MCP: rules block/ask/allow, Enterprise chats read tools only (the user's Read mark, else the server's `readOnlyHint`), approval, secrets in chunks | ExternalMCPTools, Settings | "an unknown outside tool is refused without asking", MCP secrets block | testExternalMCP, testRemoteMCP |
 | Google Drive: only the official Drive MCP server; sign-in through the sheet with PKCE and no secret or `resource`, the account kept with the login; the pencil blocks or allows the write tools; disconnect removes the server and its login and revokes it at Google; no Drive/Docs/Sheets/Slides REST address or client secret in the sources | GoogleDriveFolder (App) | none | testGoogleDrive |
 | AI Face: one connection, its tools and moods, unknown moods dropped; missing, off or dying AI Face: error replies at once, reconnect on the next use | ToolHub, ChatLinksApp (`ChatApp.face`), RunConditionsApp (`codexOff`) | the AI Face block (fake `FacePipe`) | mode2 "AI Face link", and new there: a dead AI Face server while a plain chat answers (reply shown, tag removed, usual moods in the rule, no wait) |
 
 Public names and why (found by the compiler: a script opened what an app file asked for, the rest by hand for the contract test):
 - What the app's screens and providers use: `ExternalMCP` (settings, status, sign-in, rules, `tools`, `active`, `slowTools`, `call(…approve:)`, `approvalWait`, `stopAll`, `State`,
   `Status`; per AI: `isOn(_:account:)`, `usedBy`, `setUsed`, `tools(for:)` and `call`'s `account`, so the MCP screen's
-  "Used by" menu and ExternalMCPTools filter by the answering account, `ToolContext.asker`, on top of the shared switch), `MCPServerEntry` (Settings' editor), `MCPToolRule`, `MCPSecrets` (`store`, `header`, `clientSecret`), `MCPSession.Failure`
+  "Used by" menu and ExternalMCPTools filter by the answering account, `ToolContext.asker`, on top of the shared switch;
+  `tools(for:readOnly:)`, `call(…readOnly:…)`, `setReadOnly` and `Status.declaredReadOnly` (2026-11-29): Enterprise chats get
+  only read tools, and the tools sheet's Read checkbox marks a tool the server leaves unmarked, or takes a server's mark off), `MCPServerEntry` (Settings' editor), `MCPToolRule`, `MCPSecrets` (`store`, `header`, `clientSecret`), `MCPSession.Failure`
   (Settings shows its message; `MCPSession` itself is public only to hold it); `FaceLink` (`shared`, `socketPath`, `isOn`, `active`,
   `configured`/`connected`/`on`, `codexOff`, `moods`, `rule`, `extract`, `show`, `start`, `refresh`, `tools`, `call`).
 - `DriveCleanup.start()` (2026-11-25): main.swift calls it once at start, so an app updated from a version with Google Drive

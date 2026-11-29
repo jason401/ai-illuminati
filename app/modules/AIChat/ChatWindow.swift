@@ -311,7 +311,7 @@ struct ChatView<Model: ChatSettings>: View {
             VStack(alignment: .leading, spacing: 1) {
                 SidebarHeader(title: L("고정됨", "Pinned"), fold: "pinned")
                 if !folds.isFolded("pinned") {
-                    fixedSidebarRows(rowHeight: ChatViewSize.sidebarChatRowHeight, maxRows: SidebarFold.projectPage) {
+                    fixedSidebarRows(rowHeight: ChatViewSize.sidebarChatRowHeight, maxRows: SidebarFold.topSectionPage) {
                         ForEach(chats) { chatGroup($0) }
                     }
                 }
@@ -382,7 +382,7 @@ struct ChatView<Model: ChatSettings>: View {
         let chats = UnreadChats.list(conversations: discussion.conversations, unread: discussion.unreadRooms,
                                     running: discussion.runningRooms, todo: todos.snapshot, names: projectInfo.names)
         if !chats.isEmpty {
-            let key = "unread", page = SidebarFold.projectPage
+            let key = "unread", page = SidebarFold.topSectionPage
             VStack(alignment: .leading, spacing: 1) {
                 SidebarHeader(title: L("안 읽음", "Unread"), fold: key) {
                     Button(L("모두 읽음", "Mark all read")) { discussion.markSeen(chats.map(\.id)) }
@@ -591,7 +591,7 @@ struct ChatView<Model: ChatSettings>: View {
             }
             ForEach(rooms.going) { todoRoom($0, pieces: rooms.pieces[$0.id]) }
             // Its own chats: the newest page and the open chat, or every match while searching.
-            let key = "project-chats." + group.id, page = SidebarFold.projectPage
+            let key = SidebarFold.projectChatsPrefix + group.id, page = folds.projectPage
             let current = discussion.viewingRemote == nil && !discussion.viewingBoard ? discussion.current.meetingOf?.room ?? discussion.currentID : nil
             let chats = SidebarFold.listedChats(rooms.chats, limit: discussion.sidebarSearching ? .max : folds.limit(key, page: page), open: current)
             ForEach(chats.rows) { chatGroup($0, depth: 1) }
@@ -605,7 +605,7 @@ struct ChatView<Model: ChatSettings>: View {
                 }
                 finishedRow(group, finished: rooms.finishedChats, open: unfolded)
                 if unfolded && !discussion.sidebarSearching {
-                    let key = "project-finished." + group.id
+                    let key = "project-finished." + group.id, page = SidebarFold.finishedPage
                     let finished = SidebarFold.listedFinished(rooms.finished, limit: folds.limit(key, page: page), keep: keep)
                     ForEach(finished.rows) { todoRoom($0, pieces: rooms.pieces[$0.id]) }
                     moreRow(key, page: page, total: finished.total, listed: finished.listed, depth: 1)

@@ -624,9 +624,9 @@ struct GeneralSettingsTab: View {
     }
 }
 
-// The menu bar mark and the usage menu.
 struct AppearanceSettingsTab: View {
     @ObservedObject var model: AppModel
+    @ObservedObject private var folds = SidebarFold.shared
 
     private var menuOptions: [(String, AppModel.UsageMenuStyle)] {
         [(L("카드", "Cards"), .cards), (L("막대", "Bars"), .comparison),
@@ -658,6 +658,16 @@ struct AppearanceSettingsTab: View {
                     Toggle(L("애니메이션", "Animate"), isOn: $model.menuBarAnimation)
                         .labelsHidden().toggleStyle(.switch)
                         .help(L("눈 깜빡임과 후광. macOS '동작 줄이기'를 켜면 멈춰요.", "Eye blinks and halo. Stops with macOS Reduce Motion."))
+                }
+            }
+            SettingsCard(title: L("사이드바", "Sidebar")) {
+                let title = L("프로젝트 채팅 수", "Project chat count")
+                SettingsRow(title: title) {
+                    Text("\(folds.projectPage)").monospacedDigit()
+                    Spacer()
+                    Stepper(title, value: $folds.projectPage, in: SidebarFold.projectPageRange).labelsHidden()
+                        .help(L("프로젝트마다 처음 표시할 일반 채팅 수예요. iPhone 원격 화면에도 적용돼요.",
+                                "Number of regular chats initially shown in each project. Also applies to iPhone remote access."))
                 }
             }
             AIColorsSettingsCard()

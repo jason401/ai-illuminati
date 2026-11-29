@@ -1173,14 +1173,22 @@ func testSidebarProjects() {
     folder[1].pinned = true
     folder[6].pinned = true
     let folderIDs = folder.map(\.id)
-    let page = SidebarFold.projectPage
-    let paged = SidebarFold.listedChats(folder, limit: page, open: folder[7].id)
-    let expected = Array(folderIDs.prefix(page)) + [folderIDs[7]]
-    expect(paged.rows.map(\.id) == expected && paged.total == 8 && paged.listed == 6,
+    let projectKey = SidebarFold.projectChatsPrefix + common
+    func projectRows() -> (rows: [Conversation], total: Int, listed: Int) {
+        SidebarFold.listedChats(folder, limit: again.limit(projectKey, page: again.projectPage), open: folder[7].id)
+    }
+    expect(again.projectPage == 3, "a missing preference defaults to three project chats")
+    let paged = projectRows()
+    expect(paged.rows.map(\.id) == Array(folderIDs.prefix(3)) + [folderIDs[7]] && paged.total - paged.listed == 4,
            "a pin takes one place on the newest page, an older pin stays hidden, and only the open chat is added")
-    let expanded = SidebarFold.listedChats(folder, limit: page * 2, open: folder[7].id)
-    expect(expanded.rows.map(\.id) == folderIDs && expanded.listed == expanded.total,
-           "Show more reveals the older pin in place and lists the open chat once")
+    again.showMore(projectKey, page: again.projectPage)
+    let expanded = projectRows()
+    expect(expanded.rows.map(\.id) == Array(folderIDs.prefix(6)) + [folderIDs[7]] && expanded.total - expanded.listed == 1,
+           "Show more adds three regular chats and keeps the older open chat")
+    again.showMore(projectKey, page: again.projectPage)
+    expect(projectRows().rows.map(\.id) == folderIDs, "another page reveals the older pin and lists the open chat once")
+    again.showLess(projectKey)
+    expect(projectRows().rows.map(\.id) == paged.rows.map(\.id), "Show less restores the default page")
     var finishedRooms = (0..<12).map { _ in Conversation() }
     let finishedPage = SidebarFold.listedFinished(finishedRooms, limit: 5, keep: { _ in false })
     expect(finishedPage.rows.map(\.id) == finishedRooms.prefix(5).map(\.id)
@@ -1198,12 +1206,36 @@ func testSidebarProjects() {
     expect(shortFinished.rows.map(\.id) == finishedRooms.prefix(3).map(\.id)
            && shortFinished.total == 3 && shortFinished.listed == 3, "short finished lists stay whole")
     let finishedKey = "project-finished." + common
-    again.showMore(finishedKey, page: SidebarFold.projectPage)
-    expect(again.limit(finishedKey, page: SidebarFold.projectPage) == 10
-           && again.limit("project-chats." + common, page: SidebarFold.projectPage) == 5,
-           "finished TODO pagination is independent of project chats")
+    let otherProjectKey = SidebarFold.projectChatsPrefix + "other"
+    again.showMore(finishedKey, page: SidebarFold.finishedPage)
+    again.showMore(projectKey, page: again.projectPage)
+    again.showMore(otherProjectKey, page: again.projectPage)
+    var updates = 0
+    let observation = again.objectWillChange.sink { updates += 1 }
+    again.projectPage = 4
+    expect(updates > 0 && !again.isFolded("project." + common) && again.limit(otherProjectKey, page: again.projectPage) == 4
+           && again.limit(projectKey, page: again.projectPage) == 4
+           && again.limit(finishedKey, page: SidebarFold.finishedPage) == 10,
+           "changing the size refreshes open folders and keeps pagination in other sections")
+    observation.cancel()
+    let resized = projectRows()
+    expect(resized.listed == 5 && resized.total - resized.listed == 3, "the new page includes the older open chat")
+    again.showMore(projectKey, page: again.projectPage)
+    expect(projectRows().rows.map(\.id) == folderIDs, "Show more adds four after a settings change")
+    let restarted = SidebarFold(defaults: UserDefaults(suiteName: suiteFolder + "/defaults")!)
+    expect(restarted.projectPage == 4 && restarted.limit(projectKey, page: restarted.projectPage) == 4,
+           "the preference survives reloading defaults while the expansion resets")
+    again.showLess(projectKey)
+    expect(projectRows().rows.map(\.id) == resized.rows.map(\.id), "Show less uses the new page size")
+    again.projectPage = 0
+    expect(again.projectPage == 1 && projectRows().listed == 2, "minimum is one regular chat plus the open chat")
+    again.projectPage = 21
+    expect(again.projectPage == 20 && SidebarFold(defaults: defaults).projectPage == 20
+           && projectRows().listed == folder.count, "maximum is twenty and short folders fit on one page")
+    expect(SidebarFold.topSectionPage == 5 && Discussion.maxRunning == 5,
+           "Pinned, Unread and Working keep their five-row limits")
     again.showLess(finishedKey)
-    expect(again.limit(finishedKey, page: SidebarFold.projectPage) == 5, "finished TODO Show less returns to five")
+    expect(again.limit(finishedKey, page: SidebarFold.finishedPage) == 5, "finished TODO Show less returns to five")
     again.showMore("recents", page: SidebarFold.recentsPage); again.showMore("recents", page: SidebarFold.recentsPage)
     expect(again.limit("recents", page: SidebarFold.recentsPage) == 30 && again.limit("device.x", page: SidebarFold.devicePage) == 5,
            "Show more adds a page to that list only")

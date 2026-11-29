@@ -189,35 +189,61 @@ func testPhoneServer() {
     expect(memory?["total"] as? Int == 1 && memory?["notes"] == nil, "phone server: how many project memory notes are in use, not their text")
     expect(call("GET", "/api/project?id=nowhere").0 == 404 && call("POST", "/api/project?id=" + key, ["name": "x"]).0 == 404,
            "phone server: an unknown project, and nothing to change through it")
-    // The project page includes pins in recency order and in the hidden count.
-    let projectPage = SidebarFold.projectPage
+    // The project page uses the Mac's preference, including when a browser still requests an older limit.
+    let folds = SidebarFold.shared
+    let savedPage = folds.projectPage, savedUnread = chat.unreadRooms
+    defer { folds.projectPage = savedPage }
+    expect(savedPage == 3, "phone server: a missing setting defaults to three")
     let base = Date()
-    let projectChats = (0..<(projectPage + 1)).map { i -> Conversation in
+    let projectChats = (0..<24).map { i -> Conversation in
         var c = Conversation()
         c.title = "Project chat \(i)"
         c.workspace = chat.conversation(infoRoom).workspace
         c.updatedAt = base.addingTimeInterval(-Double(i))
-        c.pinned = i == 1 || i == projectPage
+        c.pinned = i == 1 || i == 4
+        if i == 23 { c.turns = [ChatTurn(question: "paginationsearchfixture")] }
         return c
     }
     chat.conversations.removeAll { $0.id == infoRoom }
     chat.conversations += projectChats.reversed()
     let folderKey = "project." + key
-    func projectRows(_ path: String) -> (rows: [String], hidden: Int?, oldPinInPinned: Bool) {
-        let sections = call("GET", path).1["sections"] as? [[String: Any]] ?? []
+    func sections(_ path: String) -> [[String: Any]] { call("GET", path).1["sections"] as? [[String: Any]] ?? [] }
+    func projectRows(_ path: String) -> (rows: [String], page: Int?, hidden: Int?, folded: Bool?, oldPinInPinned: Bool) {
+        let sections = sections(path)
         let projects = sections.first { $0["fold"] as? String == "projects" }?["chats"] as? [[String: Any]] ?? []
         let pins = sections.first { $0["fold"] as? String == "pinned" }?["chats"] as? [[String: Any]] ?? []
-        guard let folder = projects.firstIndex(where: { $0["id"] as? String == folderKey }) else { return ([], nil, false) }
+        guard let folder = projects.firstIndex(where: { $0["id"] as? String == folderKey }) else { return ([], nil, nil, nil, false) }
         let rows = projects.dropFirst(folder + 1).prefix { $0["depth"] as? Int == 1 }
         let more = projects[folder]["more"] as? [String: Any]
-        return (rows.compactMap { $0["id"] as? String }, more?["hidden"] as? Int,
-                pins.contains { $0["id"] as? String == projectChats.last?.id.uuidString })
+        return (rows.compactMap { $0["id"] as? String }, more?["page"] as? Int, more?["hidden"] as? Int, projects[folder]["folded"] as? Bool,
+                pins.contains { $0["id"] as? String == projectChats[4].id.uuidString })
     }
     let projectIDs = projectChats.map { $0.id.uuidString }
-    let shortProject = projectRows("/api/chats"), longProject = projectRows("/api/chats?n.\(folderKey)=\(projectPage * 2)")
-    expect(shortProject.rows == Array(projectIDs.prefix(projectPage)) && shortProject.hidden == 1 && shortProject.oldPinInPinned,
-           "phone server: the older pin stays in Pinned and counts among the hidden project chats")
-    expect(longProject.rows == projectIDs && longProject.hidden == 0, "phone server: Show more reveals the older pin in recency order")
+    func expectProject(_ path: String, count: Int, page: Int) {
+        let listed = projectRows(path)
+        expect(listed.rows == Array(projectIDs.prefix(count)) && listed.page == page
+               && listed.hidden == projectIDs.count - count && listed.oldPinInPinned,
+               "phone server: \(path) returns \(count) rows in recency order, the page and hidden count, with the older pin still in Pinned")
+    }
+    expectProject("/api/chats", count: 3, page: 3)
+    expectProject("/api/chats?n.\(folderKey)=6", count: 6, page: 3)
+    folds.projectPage = 1
+    expectProject("/api/chats", count: 1, page: 1)
+    folds.projectPage = 20
+    expectProject("/api/chats?n.\(folderKey)=6", count: 20, page: 20)
+    expectProject("/api/chats?n.\(folderKey)=40", count: 24, page: 20)
+    expectProject("/api/chats", count: 20, page: 20)
+    expect(call("POST", "/api/fold", ["key": folderKey, "folded": true]).0 == 200
+           && folds.isFolded(folderKey) && projectRows("/api/chats").folded == true, "phone server: folding a project updates the Mac")
+    folds.toggle(folderKey)
+    expect(projectRows("/api/chats").folded == false, "phone server: reopening the Mac project reaches the phone")
+    let foundOlder = call("GET", "/api/search?q=paginationsearchfixture").1["results"] as? [[String: Any]] ?? []
+    expect(foundOlder.first?["id"] as? String == projectIDs.last, "phone server: search reaches beyond the project page")
+    for (i, projectChat) in projectChats.prefix(7).enumerated() { chat.unreadRooms[projectChat.id] = base.addingTimeInterval(-Double(i)) }
+    let unreadPage = sections("/api/chats").first { $0["fold"] as? String == "unread" }
+    expect((unreadPage?["chats"] as? [[String: Any]])?.count == 5 && (unreadPage?["more"] as? [String: Any])?["page"] as? Int == 5,
+           "phone server: Unread still starts at five while projects start at twenty")
+    chat.unreadRooms = savedUnread
     let projectChatIDs = Set(projectChats.map(\.id))
     chat.conversations.removeAll { projectChatIDs.contains($0.id) }
     let infoPage = String(decoding: RemotePage.html(), as: UTF8.self)

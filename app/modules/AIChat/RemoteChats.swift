@@ -42,19 +42,20 @@ public enum RemoteChats {
         add(L("작업 중", "Working"), WorkingChats.list(conversations: d.conversations, running: d.runningRooms, stopping: d.stoppingRooms,
                                                      todo: todo, names: names).map { row($0.conversation, detail: $0.project) }, fold: "working")
         let unread = UnreadChats.list(conversations: d.conversations, unread: d.unreadRooms, running: d.runningRooms, todo: todo, names: names)
-        let unreadListed = unread.prefix(limit("unread", SidebarFold.projectPage))
+        let unreadPage = SidebarFold.topSectionPage
+        let unreadListed = unread.prefix(limit("unread", unreadPage))
         add(L("안 읽음", "Unread"), unreadListed.map {
             var item = row($0.conversation, detail: $0.project)
             if $0.failed { item["failed"] = true }
             return item
-        }, more: more("unread", page: SidebarFold.projectPage, total: unread.count, listed: unreadListed.count), fold: "unread")
-        let grouped = SidebarProjects.group(d.listedConversations.filter(\.hasContent), todo: todo, pinned: SidebarFold.shared.pinnedProjects, names: names)
+        }, more: more("unread", page: unreadPage, total: unread.count, listed: unreadListed.count), fold: "unread")
+        let grouped = SidebarProjects.group(d.listedConversations.filter(\.hasContent), todo: todo, pinned: folds.pinnedProjects, names: names)
         // Pinned project chats show in Pinned too (with their project's name); every pinned chat stays in its own list, as on the Mac.
         let projectOf = Dictionary(grouped.projects.flatMap { g in g.chats.map { ($0.id, g.name) } }, uniquingKeysWith: { a, _ in a })
         add(L("고정됨", "Pinned"), SidebarProjects.pinned(grouped).map { row($0, detail: projectOf[$0.id]) }, fold: "pinned")
         add(L("프로젝트", "Projects"), grouped.projects.flatMap { group -> [[String: Any]] in
             let rooms = SidebarProjects.runningFirst(group, todo: todo, running: d.runningRooms)
-            let key = "project." + group.id, page = SidebarFold.projectPage
+            let key = "project." + group.id, page = folds.projectPage
             let listed = SidebarFold.listedChats(rooms.chats, limit: limit(key, page), open: nil)
             let chats = rooms.running + rooms.going + listed.rows
             var folder: [String: Any] = ["folder": group.name, "id": key, "project": group.id, "fold": key, "folded": folds.isFolded(key)]

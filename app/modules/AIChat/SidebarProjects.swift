@@ -179,7 +179,7 @@ public enum SidebarProjects {
     }
 }
 
-// Folded sections and project folders, and pinned projects: kept on this Mac (UserDefaults.app).
+// Sidebar folds, project pins and project chat page size are kept on this Mac (UserDefaults.app).
 public final class SidebarFold: ObservableObject {
     public static let shared = SidebarFold(defaults: .app)
     private let defaults: UserDefaults
@@ -189,17 +189,38 @@ public final class SidebarFold: ObservableObject {
     @Published private var pieceVisibility: [UUID: Bool] = [:]
     @Published var dropProject: String?             // the project folder a dragged chat is over
     private static let foldedKey = "sidebar.folded", pinnedKey = "sidebar.pinnedProjects", openFinishedKey = "sidebar.openFinishedTodos", adoptedKey = "sidebar.pinsAdopted"
+    private static let projectPageKey = "sidebar.projectPage", defaultProjectPage = 3
+    public static let projectPageRange = 1...20
+    @Published private var projectPageSize: Int
+
+    public var projectPage: Int {
+        get { projectPageSize }
+        set {
+            let page = Self.clampedProjectPage(newValue)
+            guard page != projectPageSize else { return }
+            defaults.set(page, forKey: Self.projectPageKey)
+            projectPageSize = page
+            // Keep folders open, but start their regular chats at the new page size.
+            listLimits = listLimits.filter { !$0.key.hasPrefix(Self.projectChatsPrefix) }
+        }
+    }
+
+    private static func clampedProjectPage(_ page: Int) -> Int {
+        min(max(page, projectPageRange.lowerBound), projectPageRange.upperBound)
+    }
 
     init(defaults: UserDefaults) {
         self.defaults = defaults
         folded = Set(defaults.stringArray(forKey: Self.foldedKey) ?? [])
         pinnedProjects = Set(defaults.stringArray(forKey: Self.pinnedKey) ?? [])
         openFinished = Set(defaults.stringArray(forKey: Self.openFinishedKey) ?? [])
+        projectPageSize = Self.clampedProjectPage(defaults.object(forKey: Self.projectPageKey) as? Int ?? Self.defaultProjectPage)
     }
 
     // Long lists show a page and "Show more" adds a page. Limits reset on restart.
     // A project's own chats share the newest page, including pins. Finished TODOs also keep older pinned rows.
-    static let recentsPage = 10, devicePage = 5, projectPage = 5
+    static let recentsPage = 10, devicePage = 5, topSectionPage = 5, finishedPage = 5
+    static let projectChatsPrefix = "project-chats."
     @Published private(set) var listLimits: [String: Int] = [:]
     func limit(_ key: String, page: Int) -> Int { listLimits[key] ?? page }
     func showMore(_ key: String, page: Int) { listLimits[key] = limit(key, page: page) + page }

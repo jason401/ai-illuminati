@@ -800,7 +800,7 @@ $('list').addEventListener('click', async e => {
   if (more) {
     e.preventDefault();
     const box = more.parentElement, key = box.dataset.key, page = Number(box.dataset.page);
-    if (more.dataset.more) limits[key] = (limits[key] || page) + page; else delete limits[key];
+    if (more.dataset.more) limits[key] = Math.max(limits[key] || 0, page) + page; else delete limits[key];
     lastList = ''; loadList();
     return;
   }

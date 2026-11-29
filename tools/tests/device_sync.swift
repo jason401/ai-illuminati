@@ -440,9 +440,10 @@ func testKnowledgeSyncMerge() {
     expect(mini.sync.syncNow(now: at(10)) == 3 && mini.sync.isReviewHost, "the first Mac writes its three items and holds the reviews")
     expect(book.sync.syncNow(now: at(11)) == 3, "the second Mac applies them and writes them as its own first pass")
     let lensID = mini.skills.read("lens-cleaning")!.record.id
-    expect(book.skills.read("lens-cleaning")?.record.id == lensID && book.skills.read("lens-cleaning")?.record.userLocked == true
+    expect(book.skills.read("lens-cleaning")?.record.id == lensID && book.skills.read("lens-cleaning")?.record.createdBy == .user
+           && book.skills.read("lens-cleaning")?.record.userLocked == false
            && book.skills.read("plot-style")?.record.createdBy == .ai && book.memory.items.map(\.id) == [fact.id],
-           "same ids, the user's skill locked, the AI's skill still the AI's")
+           "same ids, the user's skill the user's (its 🔒 is each Mac's own switch), the AI's skill still the AI's")
     expect(!book.sync.isReviewHost && KnowledgeSync.host(folder)?.device == "mac-a", "the other Mac does not hold reviews")
     let miniHistory = mini.skills.history().count
     expect(mini.sync.syncNow(now: at(12)) == 0 && mini.skills.history().count == miniHistory && mini.memory.items == [fact],
@@ -463,7 +464,7 @@ func testKnowledgeSyncMerge() {
     _ = mini.sync.syncNow(now: at(121))
     expect(mini.body("lens-cleaning") == "1. Blow off dust\n2. Wipe once" && mini.sync.loadCursor().read["mac-b"] == bookLines,
            "then it applies, and this Mac keeps how far it read each Mac")
-    expect(mini.skills.read("lens-cleaning")?.record.userLocked == true
+    expect(mini.skills.read("lens-cleaning")?.record.userLocked == false
            && mini.skills.history().last { $0.skillID == lensID }?.by == .user, "applied as the user's change")
     _ = book.sync.syncNow(now: at(122))
 
@@ -739,6 +740,7 @@ func testKnowledgeSyncNameClash() {
     // The Mac mini's user makes "plot-style" while the MacBook's user renames lens-cleaning to "plot-style"; the MacBook
     // also adds a fact and a skill after it. The Mac mini's cursor stands right at the rename line, as the old code left it.
     _ = mini.skills.save(name: "plot-style", description: "Plot figures", body: "Use 12 pt", by: .user, now: at(50))
+    _ = mini.skills.setLocked("plot-style", true)
     let plotID = mini.skill("plot-style")!.record.id
     let renameLine = KnowledgeSync.lines(bookChanges).count
     _ = book.skills.save(name: "plot-style", description: "Clean a lens", body: "Blow off dust", by: .user, id: lensID, now: at(60))

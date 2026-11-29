@@ -9,7 +9,8 @@ import AILocalization
 //   Project skills: <support>/projects/<id>/skills/<name>/SKILL.md (ProjectSkillStore, keyed by ProjectBinding.groupKey)
 //   Global skills:  <support>/skills/<name>/SKILL.md (AIChat SkillStore, sharing SkillDocument and SkillDirectory here)
 // Each store keeps skills.json (metadata + tombstones for future iCloud sync) and skills-history.jsonl (one line per
-// change for Undo). User-authored and externally edited skills are userLocked: AI and meeting saves return needsApproval.
+// change for Undo). A skill the user locked (🔒, Skills window) or edited outside the app is userLocked: AI and meeting
+// saves return needsApproval.
 
 public enum SkillAuthor: String, Codable, Equatable {
     case user, ai, meeting
@@ -366,6 +367,9 @@ struct SkillIndexData: Codable, Equatable {
     var version = currentVersion
     var skills: [SkillRecord] = []
     var tombstones: [SkillTombstone] = []
+    // Saves used to lock every skill the user saved, in a chat too; now only the user's 🔒 switch does. false: a
+    // skills.json from before, whose locks loadIndex takes off once (a new store has none to take off).
+    var locksCleared = true
 
     init(version: Int = currentVersion, skills: [SkillRecord] = [], tombstones: [SkillTombstone] = []) {
         self.version = version
@@ -373,12 +377,13 @@ struct SkillIndexData: Codable, Equatable {
         self.tombstones = tombstones
     }
 
-    private enum Keys: String, CodingKey { case version, skills, tombstones }
+    private enum Keys: String, CodingKey { case version, skills, tombstones, locksCleared }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
         version = try c.decodeIfPresent(Int.self, forKey: .version) ?? Self.currentVersion
         skills = try c.decodeIfPresent([SkillRecord].self, forKey: .skills) ?? []
         tombstones = try c.decodeIfPresent([SkillTombstone].self, forKey: .tombstones) ?? []
+        locksCleared = try c.decodeIfPresent(Bool.self, forKey: .locksCleared) ?? false
     }
 }
 
@@ -559,7 +564,8 @@ public final class SkillDirectory {
     }
 
     // Creates, updates, or (when `id` matches an existing skill with another name) renames a skill.
-    // User saves always set userLocked = true. AI/meeting saves on a user-locked or externally edited skill return
+    // A save keeps the lock as it is (only setLocked changes it; a file taken in from outside the app stays locked, a new
+    // skill starts unlocked). AI/meeting saves on a user-locked or externally edited skill return
     // .needsApproval without modifying disk files, unless `approved` is the skill's content hash the user approved the
     // change against (Inbox, 회의 3/3): then it saves and the skill stays locked; a skill changed since still waits.
     public func save(name: String, description: String, body: String, by: SkillAuthor,
@@ -705,7 +711,7 @@ public final class SkillDirectory {
                 var updated = effective
                 updated.name = name
                 updated.contentHash = written.hash
-                updated.userLocked = effective.userLocked || by == .user
+                updated.userLocked = effective.userLocked
                 // A direct chat save records user ownership. The before snapshot keeps the earlier author.
                 if by == .user && turn != nil { updated.createdBy = .user }
                 if let isNew { updated.isNew = isNew } else if by == .user { updated.isNew = false }
@@ -737,7 +743,7 @@ public final class SkillDirectory {
                 name: name,
                 enabled: true,
                 createdBy: by,
-                userLocked: by == .user,
+                userLocked: false,
                 contentHash: written.hash,
                 isNew: isNew ?? (by != .user),
                 updatedAt: now
@@ -881,6 +887,48 @@ public final class SkillDirectory {
         } catch {
             tx.rollback()
             return false
+        }
+    }
+
+    // The user's 🔒 switch (Skills window). Locked: AIs and meetings need the user's approval in the Inbox to change, turn
+    // off or delete the skill; unlocked: they change it at once (a review's Undo takes it back). A setting, not a change
+    // of the skill, so like markSeen it writes skills.json only: no history line, never blocks Undo. A file edited or put
+    // in outside the app stays locked until it is saved here, so its text is the app's first.
+    public func setLocked(_ name: String, _ locked: Bool) -> SkillOutcome {
+        guard SkillDocument.isValidSlug(name) else {
+            return .refused(L("올바른 스킬 이름이 아니에요.", "Invalid skill name."))
+        }
+        var changed = false
+        defer { if changed { onChange?() } }
+        lock.lock(); defer { lock.unlock() }
+        guard var index = loadIndex() else {
+            return .refused(L("스킬 저장소를 읽지 못해서 바꾸지 않았어요.", "The skill store could not be read."))
+        }
+        let diskHash: String
+        switch inspectDiskSkill(name) {
+        case .missing: return .refused(L("스킬(\(name))을 찾지 못했어요.", "Skill '\(name)' was not found."))
+        case .unreadable(let err): return .refused(saveFailure(err))
+        case .present(_, let hash, _, _): diskHash = hash
+        }
+        let tracked = index.skills.firstIndex { $0.name == name }
+        guard let i = tracked, index.skills[i].contentHash == diskHash else {
+            let outside = resolveRecord(name: name, tracked: tracked.map { index.skills[$0] }, diskHash: diskHash,
+                                        tombstones: index.tombstones).record
+            return locked ? .saved(outside)
+                : .refused(L("앱 밖에서 고치거나 넣은 파일이라 잠겨 있어요. 먼저 [저장]하면 잠금을 풀 수 있어요.",
+                             "Edited or put in outside the app, so it stays locked. [Save] it first, then unlock it."))
+        }
+        guard index.skills[i].userLocked != locked else { return .saved(index.skills[i]) }
+        index.skills[i].userLocked = locked
+        var tx = FileTransaction(root: root)
+        do {
+            try tx.writePrivateFile(try Self.prettyEncoder.encode(index), to: indexURL)
+            tx.commit()
+            changed = true
+            return .saved(index.skills[i])
+        } catch {
+            tx.rollback()
+            return .refused(saveFailure(error))
         }
     }
 
@@ -1148,8 +1196,10 @@ public final class SkillDirectory {
                             try tx.writeRaw(md, to: skillFile(before.record.name))
                         }
                         let i = index.skills.firstIndex(where: { $0.id == before.record.id })
-                        // A skill the user has already looked at does not get its "new" badge back.
+                        // A skill the user has already looked at does not get its "new" badge back; the lock is the
+                        // user's switch, so an Undo leaves it as it is.
                         if let i, !index.skills[i].isNew { restored.isNew = false }
+                        if let i { restored.userLocked = index.skills[i].userLocked }
                         if let i { index.skills[i] = restored } else { index.skills.append(restored) }
                     } else {
                         // Enable/disable undo: preserve any newer disk edits while restoring enabled state.
@@ -1227,7 +1277,7 @@ public final class SkillDirectory {
     }
 
     private func approvalMessage() -> String {
-        L("Inbox 승인 필요: 사용자가 만들거나 수정한 스킬은 AI가 바로 덮어쓸 수 없어요.",
+        L("Inbox 승인 필요: 🔒 잠긴 스킬은 AI가 바로 바꿀 수 없어요.",
           "Inbox approval required: AI cannot overwrite a user-locked skill directly.")
     }
 
@@ -1311,8 +1361,15 @@ public final class SkillDirectory {
         let url = indexURL
         guard FileManager.default.fileExists(atPath: url.path) else { return SkillIndexData() }
         guard let data = try? Data(contentsOf: url),
-              let decoded = try? Self.decoder.decode(SkillIndexData.self, from: data),
+              var decoded = try? Self.decoder.decode(SkillIndexData.self, from: data),
               decoded.version <= SkillIndexData.currentVersion else { return nil }
+        if !decoded.locksCleared {
+            // Once: the old saves' locks come off (the user never chose them; a file edited outside the app stays locked
+            // through its hash). Not written: the next load tries again, and a write before then saves it.
+            for i in decoded.skills.indices { decoded.skills[i].userLocked = false }
+            decoded.locksCleared = true
+            if let encoded = try? Self.prettyEncoder.encode(decoded) { try? Self.writePrivate(encoded, to: url) }
+        }
         return decoded
     }
 
@@ -1546,6 +1603,7 @@ public final class ProjectSkillStore: ObservableObject {
     }
 
     @discardableResult public func markSeen(_ name: String, project: String) -> Bool { directory(project).markSeen(name) }
+    public func setLocked(_ name: String, _ locked: Bool, project: String) -> SkillOutcome { directory(project).setLocked(name, locked) }
 
     public func delete(_ name: String, project: String, by: SkillAuthor = .user,
                        actor: String? = nil, now: Date = Date(), turn: UUID? = nil) -> SkillOutcome {

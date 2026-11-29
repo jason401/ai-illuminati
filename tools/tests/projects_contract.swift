@@ -378,8 +378,10 @@ do {
     guard case .saved(let first) = skills.save(name: "deploy-check", description: "Check deploy steps", body: "1. Build", by: .user, project: key) else {
         fatalError("FAIL: project skill save")
     }
-    expect(first.userLocked && skills.read("deploy-check", project: key)?.document.body == "1. Build"
-           && skills.list(key).map(\.name) == ["deploy-check"], "project skill saved and read back")
+    expect(!first.userLocked && skills.read("deploy-check", project: key)?.document.body == "1. Build"
+           && skills.list(key).map(\.name) == ["deploy-check"], "project skill saved and read back, unlocked")
+    guard case .saved(let locked) = skills.setLocked("deploy-check", true, project: key), locked.userLocked,
+          skills.read("deploy-check", project: key)?.record.userLocked == true else { fatalError("FAIL: project skill lock") }
     if case .needsApproval = skills.save(name: "deploy-check", description: "AI edit", body: "2", by: .ai, project: key) {} else {
         fatalError("FAIL: AI must not overwrite a user-locked project skill")
     }

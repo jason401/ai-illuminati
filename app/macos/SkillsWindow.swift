@@ -6,7 +6,7 @@ import AIChat
 
 // Settings > Skills & Memory > Manage skills: every app skill (global ones and each project's), so skills a meeting or
 // an AI added can be seen, turned off, edited and deleted. A skill turned off leaves the [Skills] list the AIs get
-// (SkillLink); one the user saves here is locked (🔒), so AIs and meetings need approval to change it.
+// (SkillLink); one the user locks (🔒) needs the user's approval for AIs and meetings to change it.
 struct SkillProject: Identifiable, Equatable {
     let id: String     // SidebarProjects.key, the key ProjectSkillStore uses
     let name: String
@@ -76,6 +76,12 @@ enum SkillsCatalog {
         return failures.isEmpty ? nil : failures.joined(separator: "\n")
     }
 
+    // The 🔒 switch. nil when set; otherwise why not.
+    static func setLocked(_ row: SkillRowItem, _ locked: Bool) -> String? {
+        failure(row.project.map { ProjectSkillStore.shared.setLocked(row.skill.name, locked, project: $0.id) }
+                ?? SkillStore.shared.setLocked(row.skill.name, locked))
+    }
+
     static func detail(_ row: SkillRowItem) -> SkillDetail? {
         if let project = row.project { return ProjectSkillStore.shared.read(row.skill.name, project: project.id) }
         return SkillStore.shared.read(row.skill.name)
@@ -105,7 +111,7 @@ enum SkillsCatalog {
             .appendingPathComponent(row.skill.name, isDirectory: true).appendingPathComponent("SKILL.md")
     }
 
-    // Saves the editor as the user's: locked, no longer new. nil when saved; otherwise why not.
+    // Saves the editor as the user's: no longer new, the lock as it was. nil when saved; otherwise why not.
     static func save(_ row: SkillRowItem, name: String, description: String, body: String) -> String? {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         func put(_ name: String) -> SkillOutcome {
@@ -389,7 +395,7 @@ private struct SkillDetailPane: View {
                 .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color(nsColor: .separatorColor)))
             Text(made(record, changes)).font(.system(size: 11)).foregroundStyle(.secondary)
             if row.skill.externallyModified {
-                Text(L("앱 밖에서 고친 파일이라 🔒 잠겼어요.", "Edited outside the app, so it is locked 🔒."))
+                Text(L("앱 밖에서 고친 파일이라 🔒 잠겼어요. [저장]하면 잠금을 풀 수 있어요.", "Edited outside the app, so it is locked 🔒. [Save] it to unlock it."))
                     .font(.system(size: 11)).foregroundStyle(.secondary)
             }
             if !changes.isEmpty {
@@ -401,9 +407,16 @@ private struct SkillDetailPane: View {
             }
             HStack(spacing: 8) {
                 Button(L("저장", "Save"), action: save).disabled(!draft.edited)
-                    .help(L("내가 저장한 스킬은 🔒 잠겨서 AI나 회의가 바꾸려면 승인이 필요해요.", "Skills you save are locked 🔒: AIs and meetings need your approval to change them."))
                 Button(L("되돌리기", "Revert")) { draft.load(draft.loaded) }.disabled(!draft.edited)
                 Spacer()
+                Button(record.userLocked ? L("🔓 잠금 풀기", "🔓 Unlock") : L("🔒 잠그기", "🔒 Lock")) {
+                    draft.error = SkillsCatalog.setLocked(row, !record.userLocked)
+                }
+                .disabled(row.skill.externallyModified)
+                .help(record.userLocked ? L("잠금을 풀면 AI와 회의가 묻지 않고 바로 고쳐요. 회의가 고친 건 회의 Undo로 되돌려요.",
+                                            "Unlocked, AIs and meetings change it without asking; a review's Undo takes a change back.")
+                                        : L("잠그면 AI와 회의가 고치거나 끄거나 지우려면 Inbox에서 승인을 받아요.",
+                                            "Locked, AIs and meetings need your approval in the Inbox to change, turn off or delete it."))
                 Button(L("Finder에서 보기", "Show in Finder")) { NSWorkspace.shared.activateFileViewerSelecting([SkillsCatalog.file(row)]) }
                 Button(L("삭제…", "Delete…"), role: .destructive, action: delete)
             }
@@ -489,7 +502,7 @@ private struct SkillRow: View {
                 HStack(spacing: 5) {
                     Text(row.skill.name).font(.system(size: 12, weight: .medium)).lineLimit(1)
                     if record.userLocked {
-                        Text("🔒").font(.system(size: 10)).help(L("사용자 스킬: 다른 Mac과 충돌하면 이쪽이 이겨요. 채팅에서 요청해 저장한 건 회의가 바로 고치고(회의 Undo로 되돌림), 여기서 직접 쓴 건 승인을 받아요.", "Your skill: it wins sync conflicts. Reviews change one saved at your request in a chat at once (the review's Undo takes it back); one you wrote here needs your approval."))
+                        Text("🔒").font(.system(size: 10)).help(L("잠김: AI와 회의가 바꾸려면 Inbox에서 승인을 받아요.", "Locked: AIs and meetings need your approval in the Inbox to change it."))
                     }
                     if record.isNew {
                         Text(L("새", "new")).font(.system(size: 9, weight: .semibold)).foregroundStyle(.white)

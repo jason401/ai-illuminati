@@ -71,6 +71,7 @@ import AIProjects
     let project = SkillProject(id: "/tmp/skills-window-project", name: "Demo")
     func saved(_ outcome: SkillOutcome) -> Bool { if case .saved = outcome { return true }; return false }
     precondition(saved(SkillStore.shared.save(name: "tidy-notes", description: "Tidy meeting notes", body: "Steps", by: .user)))
+    precondition(saved(SkillStore.shared.setLocked("tidy-notes", true)))
     precondition(saved(SkillStore.shared.save(name: "ai-helper", description: "Added by an AI", body: "Steps", by: .ai)))
     precondition(saved(ProjectSkillStore.shared.save(name: "build-check", description: "Build first", body: "Steps", by: .meeting, project: project.id)))
     let skillsWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 880, height: 580), styleMask: [.titled], backing: .buffered, defer: false)
@@ -105,8 +106,8 @@ import AIProjects
     settle()   // the window redraws with the stores' changes
     print("PASS: the skills window shows every skill, and its toggles and turn-all buttons reach the stores")
 
-    // The detail pane: opening a skill clears its "new" badge (lock unchanged) and holds still; saving there makes it
-    // the user's (locked, so an AI now needs approval); delete keeps a tombstone and [Undo] brings that delete back.
+    // The detail pane: opening a skill clears its "new" badge (lock unchanged) and holds still; saving there keeps the
+    // lock as it was, [🔒 Lock] makes an AI need approval; delete keeps a tombstone and [Undo] brings that delete back.
     func globalRow(_ name: String) -> SkillRowItem? { SkillsCatalog.rows(.global, projects: [project]).first { $0.skill.name == name } }
     let aiID = globalRow("ai-helper")!.skill.record.id
     precondition(globalRow("ai-helper")!.skill.record.isNew && !globalRow("ai-helper")!.skill.record.userLocked)
@@ -123,15 +124,20 @@ import AIProjects
     precondition(SkillsCatalog.changed(globalRow("ai-helper")!, since: opened)?.document.body == "AI's newer steps")
     precondition(SkillsCatalog.save(globalRow("ai-helper")!, name: "ai-helper", description: "Edited by me", body: "New steps") == nil)
     let edited = globalRow("ai-helper")!
-    precondition(edited.skill.record.userLocked && edited.skill.record.id == aiID && edited.skill.record.createdBy == .ai
+    precondition(!edited.skill.record.userLocked && edited.skill.record.id == aiID && edited.skill.record.createdBy == .ai
                  && SkillsCatalog.detail(edited)?.document.body == "New steps" && SkillsCatalog.changes(edited).first?.action == .add
                  && SkillsCatalog.changes(edited).last?.action == .update)
-    if case .needsApproval = SkillStore.shared.save(name: "ai-helper", description: "AI again", body: "x", by: .ai) {} else { preconditionFailure("an AI changed a skill the user saved") }
+    let historyBeforeLock = SkillsCatalog.changes(edited).count
+    precondition(SkillsCatalog.setLocked(edited, true) == nil && globalRow("ai-helper")!.skill.record.userLocked
+                 && SkillsCatalog.changes(globalRow("ai-helper")!).count == historyBeforeLock)
+    settle()   // the pane redraws with [🔓 Unlock]
+    if case .needsApproval = SkillStore.shared.save(name: "ai-helper", description: "AI again", body: "x", by: .ai) {} else { preconditionFailure("an AI changed a skill the user locked") }
     // A SKILL.md put in by hand is locked; renaming it moves its folder instead of leaving a copy.
     let outside = SkillStore.folder.appendingPathComponent("outside-note", isDirectory: true)
     try! FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
     try! SkillDocument.render(name: "outside-note", description: "By hand", body: "Hand steps").write(to: outside.appendingPathComponent("SKILL.md"), atomically: true, encoding: .utf8)
-    precondition(globalRow("outside-note")!.skill.externallyModified && globalRow("outside-note")!.skill.record.userLocked)
+    precondition(globalRow("outside-note")!.skill.externallyModified && globalRow("outside-note")!.skill.record.userLocked
+                 && SkillsCatalog.setLocked(globalRow("outside-note")!, false) != nil)
     // A rename onto a name in use is refused before anything is written: the hand-made file keeps its text.
     precondition(SkillsCatalog.save(globalRow("outside-note")!, name: "tidy-notes", description: "Changed", body: "Changed steps") != nil
                  && SkillsCatalog.detail(globalRow("outside-note")!)?.document.body == "Hand steps"

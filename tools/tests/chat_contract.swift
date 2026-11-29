@@ -166,8 +166,9 @@ do {
     guard case .saved(let rec) = skills.save(name: "writing-style", description: "Style guide", body: "Keep concise.", by: .user) else {
         fatalError("FAIL: global skill save")
     }
-    expect(rec.userLocked && skills.read("writing-style")?.document.body == "Keep concise."
-           && skills.list().map(\.name) == ["writing-style"], "global skill saved and read")
+    expect(!rec.userLocked && skills.read("writing-style")?.document.body == "Keep concise."
+           && skills.list().map(\.name) == ["writing-style"], "global skill saved and read, unlocked")
+    guard case .saved(let locked) = skills.setLocked("writing-style", true), locked.userLocked else { fatalError("FAIL: global skill lock") }
     if case .needsApproval = skills.save(name: "writing-style", description: "AI", body: "x", by: .ai) {} else {
         fatalError("FAIL: AI must not overwrite a user-locked global skill")
     }

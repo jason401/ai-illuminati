@@ -125,9 +125,9 @@ func testSkillStore() {
                                             body: "1. 논리 점검\n2. Control 누락 확인", by: .user, now: t0)) else {
         expect(false, "user skill saved"); return
     }
-    expect(userSkill.name == "paper-review" && userSkill.createdBy == .user && userSkill.userLocked
+    expect(userSkill.name == "paper-review" && userSkill.createdBy == .user && !userSkill.userLocked
            && userSkill.enabled && !userSkill.isNew && userSkill.updatedAt == t0,
-           "user-created skill metadata: locked, enabled, not new")
+           "user-created skill metadata: unlocked (only the 🔒 switch locks), enabled, not new")
     let skillPath = globalFolder.appendingPathComponent("paper-review/SKILL.md").path
     let indexPath = globalFolder.appendingPathComponent("skills.json").path
     let historyPath = globalFolder.appendingPathComponent("skills-history.jsonl").path
@@ -147,6 +147,18 @@ func testSkillStore() {
            && refused(global.save(name: "good-slug", description: "  \n ", body: "body", by: .user)),
            "invalid slug or empty description is refused")
 
+    // The 🔒 switch: skills.json only (no history line), kept by the user's own saves, refused for a missing skill.
+    let historyBeforeLock = global.history().count
+    expect(saved(global.setLocked("paper-review", true))?.userLocked == true && global.read("paper-review")?.record.userLocked == true
+           && saved(global.setLocked("paper-review", true))?.userLocked == true && global.history().count == historyBeforeLock
+           && refused(global.setLocked("no-such-skill", true)),
+           "setLocked locks the skill without a history line; again is a no-op; a missing skill is refused")
+    guard let lockedEdit = saved(global.save(name: "paper-review", description: "논문 초고 검토 절차",
+                                             body: "1. 논리 점검\n2. Control 누락 확인", by: .user, now: t0)) else {
+        expect(false, "user saves a locked skill"); return
+    }
+    expect(lockedEdit.userLocked, "the user's save keeps the lock")
+
     // AI and meeting cannot overwrite, toggle or delete a user-locked skill.
     let historyBeforeRefusal = global.history().count
     expect(needsApproval(global.save(name: "paper-review", description: "AI rewrite", body: "overwritten", by: .ai, actor: "Claude"))
@@ -157,6 +169,28 @@ func testSkillStore() {
     expect(global.read("paper-review")?.document.body == "1. 논리 점검\n2. Control 누락 확인"
            && global.history().count == historyBeforeRefusal,
            "needsApproval leaves SKILL.md and history untouched")
+    // Unlocked, an AI's save lands at once; locked again, the user's Undo of it keeps the lock (the user's switch).
+    expect(saved(global.setLocked("paper-review", false))?.userLocked == false
+           && saved(global.save(name: "paper-review", description: "논문 초고 검토 절차", body: "AI tweak", by: .ai)) != nil
+           && saved(global.setLocked("paper-review", true)) != nil
+           && undone(global.undo()) != nil && global.read("paper-review")?.document.body == "1. 논리 점검\n2. Control 누락 확인"
+           && global.read("paper-review")?.record.userLocked == true,
+           "an unlocked skill takes an AI's save at once; Undo restores the text and leaves the lock as set")
+    // A skills.json from before the 🔒 switch: its locks (from the user's saves) come off once, and it says so.
+    let oldFolder = URL(fileURLWithPath: AccountStore.home).appendingPathComponent("skills-before-lock-switch", isDirectory: true)
+    let oldStore = SkillStore(folder: { oldFolder })
+    _ = oldStore.save(name: "chat-saved", description: "Saved at the user's request", body: "x", by: .user)
+    _ = oldStore.setLocked("chat-saved", true)
+    let oldIndex = oldFolder.appendingPathComponent("skills.json")
+    var oldJSON = try! JSONSerialization.jsonObject(with: Data(contentsOf: oldIndex)) as! [String: Any]
+    oldJSON.removeValue(forKey: "locksCleared")
+    try! JSONSerialization.data(withJSONObject: oldJSON).write(to: oldIndex)
+    let reopened = SkillStore(folder: { oldFolder })
+    expect(reopened.read("chat-saved")?.record.userLocked == false
+           && (try? String(contentsOf: oldIndex, encoding: .utf8))?.contains("\"locksCleared\" : true") == true
+           && saved(reopened.setLocked("chat-saved", true)) != nil && SkillStore(folder: { oldFolder }).read("chat-saved")?.record.userLocked == true,
+           "an old skills.json's locks come off once; a lock set after that stays")
+    try? fm.removeItem(at: oldFolder)
 
     // 4. AI/meeting skill lifecycle: unlocked -> AI update -> external edit locks it -> AI refused!
     guard let aiSkill = saved(global.save(name: "daily-quest", description: "Daily schedule builder",
@@ -181,6 +215,9 @@ func testSkillStore() {
            && afterExt?.document.body == "My custom step"
            && global.list().first(where: { $0.name == "daily-quest" })?.record.userLocked == true,
            "external edit changes contentHash and marks skill userLocked")
+    expect(refused(global.setLocked("daily-quest", false)) && saved(global.setLocked("daily-quest", true))?.userLocked == true
+           && global.read("daily-quest")?.externallyModified == true,
+           "a file edited outside the app cannot be unlocked before it is saved in the app")
     expect(needsApproval(global.save(name: "daily-quest", description: "AI overwrite", body: "nope", by: .ai)),
            "AI save is refused with Inbox approval required after external edit")
     expect(global.read("daily-quest")?.document.body == "My custom step",
@@ -195,7 +232,7 @@ func testSkillStore() {
         expect(false, "user edits externally modified skill"); return
     }
     expect(userTookOver.id == aiSkill.id && userTookOver.userLocked && !userTookOver.isNew,
-           "user edit preserves id, sets userLocked=true and clears isNew")
+           "user edit preserves id, keeps the outside edit's lock and clears isNew")
     expect(undone(global.undo()) != nil && global.read("daily-quest")?.document.body == "My custom step",
            "undo after editing an externally modified skill restores the external file")
 
@@ -346,20 +383,23 @@ func testSkillStore() {
                                    body: "Run build --stage && check_modules", by: .user, project: projectKey, now: t0.addingTimeInterval(5))) else {
         expect(false, "project skills saved"); return
     }
-    expect(p1.id == p2.id && !p1.userLocked && p2.userLocked
+    expect(p1.id == p2.id && !p1.userLocked && !p2.userLocked
            && proj.read("build-stage", project: projectKey)?.document.body == "Run build --stage && check_modules"
-           && fm.fileExists(atPath: projectFolder.appendingPathComponent("build-stage/SKILL.md").path),
-           "ProjectSkillStore stores under projects/<id>/skills and upgrades lock on user edit")
+           && fm.fileExists(atPath: projectFolder.appendingPathComponent("build-stage/SKILL.md").path)
+           && saved(proj.setLocked("build-stage", true, project: projectKey))?.userLocked == true,
+           "ProjectSkillStore stores under projects/<id>/skills; the user's edit keeps the lock off until the 🔒 switch")
     expect(needsApproval(proj.save(name: "build-stage", description: "AI", body: "bad", by: .ai, project: projectKey))
            && needsApproval(proj.undo(project: projectKey, by: .ai))
            && needsApproval(proj.undo(project: projectKey, by: .meeting))
            && proj.read("build-stage", project: projectKey)?.document.body == "Run build --stage && check_modules",
            "ProjectSkillStore refuses AI/meeting save and undo on userLocked skill with Inbox approval required")
-    // Chained undo: user undoes user edit -> back to p1 (unlocked); AI can undo its own unlocked add; third undo -> refused.
+    // Chained undo: user undoes user edit -> back to p1 (the lock stays the user's switch); unlocked, the AI can undo
+    // its own add; third undo -> refused.
     expect(undone(proj.undo(project: projectKey, by: .user)) != nil
-           && proj.read("build-stage", project: projectKey)?.record.userLocked == false
-           && proj.read("build-stage", project: projectKey)?.document.body == "Run build --stage",
-           "first undo by user restores AI v1 and unlocked state")
+           && proj.read("build-stage", project: projectKey)?.record.userLocked == true
+           && proj.read("build-stage", project: projectKey)?.document.body == "Run build --stage"
+           && saved(proj.setLocked("build-stage", false, project: projectKey))?.userLocked == false,
+           "first undo by user restores AI v1 and leaves the lock as the user set it")
     expect(undone(proj.undo(project: projectKey, by: .ai)) != nil
            && proj.read("build-stage", project: projectKey) == nil
            && proj.list(projectKey).isEmpty,
@@ -704,8 +744,8 @@ func testSkillSave() {
     expect(Route.adjust(.work, question: readOnly) == .one && view.offersChatTools && toolNames(routed).contains("skill_save"),
            "a message routed to one AI by \"건드리지 말고\" still offers the requested skill save")
     expect(call(initial, "skill_save", args("review"))
-           && global.read("review")?.record.createdBy == .user && global.read("review")?.record.userLocked == true,
-           "a direct save is attributed to the user and locked")
+           && global.read("review")?.record.createdBy == .user && global.read("review")?.record.userLocked == false,
+           "a direct save is attributed to the user and left unlocked")
     let creation = SkillLink.changes(global.history(), for: plain.turns[0].id).first!
     expect(creation.action == .add && creation.name == "review", "the save is attached to the answer")
     let companion = SkillStore.folder.appendingPathComponent("review/worksheet.txt")
@@ -734,8 +774,8 @@ func testSkillSave() {
     expect(updated["isError"] as? Bool == false
            && (updated["content"] as? [[String: String]])?.first?["text"] == L("스킬 고침 · ", "Skill updated · ") + "work-review"
            && projects.read("work-review", project: project.groupKey)?.record.createdBy == .user
-           && projects.read("work-review", project: project.groupKey)?.record.userLocked == true,
-           "updates keep their project scope and claim the user lock, including for AI-authored skills")
+           && projects.read("work-review", project: project.groupKey)?.record.userLocked == false,
+           "updates keep their project scope and claim the skill for the user, the lock left as it was")
     let update = SkillLink.changes(projects.history(project.groupKey), for: linked.turns[0].id).first!
     expect(update.action == .update, "the reply gets an update receipt")
     if case .undone = SkillLink.undo(update, project: project.groupKey) {} else { fatalError("update Undo failed") }
@@ -757,8 +797,8 @@ func testSkillSave() {
     if case .refused = SkillLink.undo(creation, project: nil) {} else { fatalError("older Undo must refuse a newer same-skill delete") }
     _ = global.save(name: "unrelated", description: "Another procedure", body: "Continue.", by: .user)
     if case .undone = SkillLink.undo(deletion, project: nil) {} else { fatalError("delete Undo failed after an unrelated save") }
-    expect(global.read("review")?.record.userLocked == true && global.tombstones().isEmpty && global.read("unrelated") != nil,
-           "Undo restores the right locked skill and clears its tombstone")
+    expect(global.read("review")?.record.createdBy == .user && global.tombstones().isEmpty && global.read("unrelated") != nil,
+           "Undo restores the right skill and clears its tombstone")
     if case .undone = SkillLink.undo(creation, project: nil) {} else { fatalError("creation Undo failed") }
     expect(global.read("review") == nil && global.read("unrelated") != nil && fm.fileExists(atPath: companion.path),
            "creation Undo removes only the skill document it saved")
@@ -792,7 +832,7 @@ func testSkillSave() {
            && instruction.contains("\"skill_save\"") && prompts.count == 3
            && prompts[1].contains("local-review") && prompts[2].contains("local-review")
            && projects.read("local-review", project: project.groupKey)?.document.body == "Check the work."
-           && projects.read("local-review", project: project.groupKey)?.record.userLocked == true
+           && projects.read("local-review", project: project.groupKey)?.record.createdBy == .user
            && SkillLink.changes(projects.history(project.groupKey), for: discussion.conversations[1].turns.last!.id).map(\.action) == [.add],
            "Ollama receives the first result again after trying a write with different arguments")
 
@@ -982,6 +1022,7 @@ func testKnowledgeReview() {
 
     let global = SkillStore.shared, scoped = ProjectSkillStore.shared
     _ = global.save(name: "locked-steps", description: "Steps the user wrote", body: "User body", by: .user)
+    _ = global.setLocked("locked-steps", true)
     _ = global.save(name: "review-output", description: "Use when reviewing generated output", body: "Old body", by: .meeting, isNew: false)
     guard case .saved(let userFact) = memory.remember("사용자는 표 정리를 선호한다", room: nil, turn: nil, roomTitle: nil, by: "Claude"),
           case .saved(let reviewFact) = memory.remember("답은 짧게 쓴다", room: nil, turn: nil, roomTitle: nil, by: "Review", meeting: UUID())
@@ -1226,6 +1267,7 @@ private func testKnowledgeApproval() {
     func cid(_ row: KnowledgeCandidate) -> String { "c:" + String(row.id.uuidString.prefix(8)).lowercased() }
     for name in ["mine-apply", "mine-reject", "mine-changed"] {
         _ = global.save(name: name, description: "Steps for \(name)", body: "line 1\nline 2", by: .user)
+        _ = global.setLocked(name, true)
     }
     func sid(_ name: String) -> String { "s:" + String(global.list().first { $0.name == name }!.id.uuidString.prefix(8)).lowercased() }
     guard case .saved(let keep) = memory.remember("사용자는 아침에 집중한다", room: nil, turn: nil, roomTitle: nil, by: "Claude"),
@@ -1272,7 +1314,7 @@ private func testKnowledgeApproval() {
         expect(false, "a meeting save against another hash still waits")
     }
 
-    // A 🔒 skill an AI saved in a chat at the user's request: the review changes it at once, it stays 🔒, Undo restores it.
+    // A skill saved in a chat at the user's request is not locked: the review changes it at once, Undo restores it.
     _ = global.save(name: "asked-steps", description: "Steps the user asked for", body: "step 1\nstep 2", by: .user, actor: "Claude", turn: UUID())
     let asked = propose(.skill, ["name": "asked-steps"])
     let askedMeeting = UUID()
@@ -1284,9 +1326,9 @@ private func testKnowledgeApproval() {
     else { expect(false, "the asked-for skill's review applies"); return }
     let askedNow = global.read("asked-steps")
     expect(askedRecord.outcomes.first?.result == .applied && askedNow?.document.body == "step 1\nstep 2\nstep 3"
-           && askedNow?.record.userLocked == true && !KnowledgeInbox.shared.items.contains { $0.review == askedMeeting }
+           && askedNow?.record.userLocked == false && !KnowledgeInbox.shared.items.contains { $0.review == askedMeeting }
            && global.history().last?.by == .meeting && global.history().last?.batch == askedMeeting,
-           "a chat-saved 🔒 skill is changed by the review without the Inbox, keeps its line breaks and stays locked")
+           "a chat-saved skill is changed by the review without the Inbox and keeps its line breaks")
     expect(KnowledgeReview.undo(askedMeeting) == nil && global.read("asked-steps")?.document.body == "step 1\nstep 2",
            "the review's Undo restores the chat-saved skill")
 
@@ -1328,8 +1370,10 @@ private func testKnowledgeApproval() {
            "undoing the review restores the approved skill and fact")
 
     // An older review refused the same candidate (it stayed pending): the later review's waiting change is the one decided.
-    _ = global.save(name: "mine-later", description: "Steps for mine-later", body: "first", by: .user)
-    _ = global.save(name: "mine-retry", description: "Steps for mine-retry", body: "first", by: .user)
+    for name in ["mine-later", "mine-retry"] {
+        _ = global.save(name: name, description: "Steps for \(name)", body: "first", by: .user)
+        _ = global.setLocked(name, true)
+    }
     guard case .saved(let retryFact) = memory.remember("사용자는 저녁에 걷는다", room: nil, turn: nil, roomTitle: nil, by: "Claude")
     else { expect(false, "retry fact saved"); return }
     let later = propose(.skill, ["name": "mine-later"]), retrySkill = propose(.skill, ["name": "mine-retry"])
@@ -1374,6 +1418,7 @@ private func testKnowledgeApproval() {
 
     // A waiting decision saved before approvals kept a diff goes back to the next review.
     _ = global.save(name: "mine-legacy", description: "Steps for mine-legacy", body: "first", by: .user)
+    _ = global.setLocked("mine-legacy", true)
     let legacy = propose(.skill, ["name": "mine-legacy"])
     let old = review("[{\"candidate\":\"\(cid(legacy))\",\"action\":\"modify\",\"target\":\"\(sid("mine-legacy"))\",\"body\":\"x\"}]", [legacy])
     var stripped = KnowledgeReview.records()

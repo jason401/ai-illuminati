@@ -51,6 +51,7 @@ public final class SkillStore: ObservableObject {
     }
 
     @discardableResult public func markSeen(_ name: String) -> Bool { directory.markSeen(name) }
+    public func setLocked(_ name: String, _ locked: Bool) -> SkillOutcome { directory.setLocked(name, locked) }
 
     public func delete(_ name: String, by: SkillAuthor = .user,
                        actor: String? = nil, now: Date = Date(), turn: UUID? = nil) -> SkillOutcome {

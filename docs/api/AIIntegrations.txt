@@ -162,6 +162,9 @@ Mendeley.clientID | var clientID: String { get }
 Mendeley.current(_:) | func current(_ plan: MendeleyPlan) -> String?
 Mendeley.defaultRedirect | static let defaultRedirect: String
 Mendeley.disconnect() | func disconnect()
+Mendeley.documentApply(_:still:) | func documentApply(_ plan: MendeleyDocumentPlan, still: @escaping () -> String? = { nil }) -> [String : Any]
+Mendeley.documentPlan(_:_:) | func documentPlan(_ tool: String, _ arguments: [String : Any]) -> MendeleyDocumentPlan
+Mendeley.documentTools | static let documentTools: Set<String>
 Mendeley.error | @Published var error: String? { get set }
 Mendeley.folderApply(_:still:) | func folderApply(_ plan: MendeleyFolderPlan, still: @escaping () -> String? = { nil }) -> [String : Any]
 Mendeley.folderPlan(_:_:) | func folderPlan(_ tool: String, _ arguments: [String : Any]) -> MendeleyFolderPlan
@@ -252,6 +255,10 @@ MendeleyBib.Record.type | var type: String
 MendeleyBib.Record.typed(title:authors:year:source:doi:) | static func typed(title: String, authors: [MendeleyBib.Author], year: Int?, source: String? = nil, doi: String? = nil) -> MendeleyBib.Record
 MendeleyBib.Record.volume | var volume: String?
 MendeleyBib.Record.year | var year: Int?
+MendeleyDocumentPlan | struct MendeleyDocumentPlan
+MendeleyDocumentPlan.preview | var preview: String { get }
+MendeleyDocumentPlan.ready | var ready: Bool { get }
+MendeleyDocumentPlan.title | var title: String { get }
 MendeleyFolderPlan | struct MendeleyFolderPlan
 MendeleyFolderPlan.preview | var preview: String { get }
 MendeleyFolderPlan.ready | var ready: Bool { get }

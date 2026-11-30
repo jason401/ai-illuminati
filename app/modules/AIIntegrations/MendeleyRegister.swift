@@ -467,8 +467,36 @@ final class SaveLog {
         let now = Self.clock()
         var all = read().filter { now - $0.value.at < Self.keptFor }
         var entry = entry; entry.at = now; all[key] = entry
+        return write(all)
+    }
+
+    private func write(_ all: [String: Entry]) -> Bool {
         guard let data = try? JSONEncoder().encode(Saved(profile: profile, entries: all)), (try? data.write(to: file, options: .atomic)) != nil else { return false }
         chmod(file.path, 0o600)
         return true
+    }
+
+    /// After an item is trashed or deleted (or only its PDF, `onlyFile`): every profile's entries on it on this Mac are dropped
+    /// (or just their PDF step), so a later save never takes it for "the item an earlier run made". Gives the file ids they kept.
+    @discardableResult static func forget(document: String, onlyFile: Bool = false) -> [String] {
+        var files: [String] = []
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [] where name.hasSuffix(".json") {
+            guard let log = SaveLog(profile: String(name.dropLast(5))) else { continue }
+            _ = log.locked {
+                var all = log.read(), touched = false
+                // A save on an existing item keeps its id only in the key.
+                for (key, entry) in all where entry.document == document || key.hasSuffix("|doc:" + document) {
+                    touched = true
+                    if let file = entry.file { files.append(file) }
+                    if onlyFile {
+                        var kept = entry
+                        kept.marks["file"] = nil; kept.sent["file"] = nil; kept.file = nil
+                        all[key] = kept
+                    } else { all[key] = nil }
+                }
+                if touched { _ = log.write(all) }
+            }
+        }
+        return files
     }
 }

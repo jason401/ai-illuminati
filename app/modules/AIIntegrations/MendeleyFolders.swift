@@ -234,14 +234,14 @@ extension Mendeley {
         return plan
     }
 
-    func documentIDs(_ value: Any?) throws -> [String] {
+    func documentIDs(_ value: Any?, key: String = "document_ids") throws -> [String] {
         let raw = value as? [String] ?? (value as? String).map { $0.components(separatedBy: ",") } ?? []
         var ids: [String] = []
         for id in raw.map(Self.squeeze) where !id.isEmpty && !ids.contains(id) {
             guard Self.safeID(id) else { throw MCPSession.Failure(message: "Not a Mendeley id: \(id)") }
             ids.append(id)
         }
-        guard !ids.isEmpty else { throw MCPSession.Failure(message: "Missing document_ids.") }
+        guard !ids.isEmpty else { throw MCPSession.Failure(message: "Missing \(key).") }
         guard ids.count <= Self.mostDocuments else { throw MCPSession.Failure(message: "At most \(Self.mostDocuments) documents per call.") }
         return ids
     }

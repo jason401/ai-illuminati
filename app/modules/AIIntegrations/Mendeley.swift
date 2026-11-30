@@ -5,7 +5,8 @@ import AIAccounts
 import AILocalization
 
 // Mendeley sign-in, library reads and tool definitions. The token stays in the Keychain and PDFKit reads the PDFs locally.
-// MendeleyTools offers the tools to the chat and handles approvals. Writes go through MendeleyRegister.swift and MendeleyFolders.swift.
+// MendeleyTools offers the tools to the chat and handles approvals. Writes go through MendeleyRegister.swift, MendeleyFolders.swift
+// and MendeleyDocuments.swift.
 public final class Mendeley: ObservableObject {
     public static let shared = Mendeley()
     public static let name = "mendeley"
@@ -247,7 +248,7 @@ public final class Mendeley: ObservableObject {
         }
     }
 
-    enum LibraryRead { case search, documents, document, folders, annotations, bibtex, pdfText, pdfSearch }
+    enum LibraryRead { case search, documents, document, folders, annotations, bibtex, pdfText, pdfSearch, trash }
 
     public struct Tool {
         public let name: String
@@ -293,6 +294,20 @@ public final class Mendeley: ObservableObject {
         let file = text("A file ID from mendeley_document, when it has several")
         let folderArgument = { (about: String) -> [String: Any] in text(about + ": its name, a path like \"Field/Sub\" or its id from mendeley_folders") }
         let ids: [String: Any] = ["type": "array", "items": ["type": "string"], "description": "Document IDs from mendeley_search or mendeley_documents (at most 100)"]
+        let words = { (about: String) -> [String: Any] in ["type": "array", "items": ["type": "string"], "description": about] }
+        let fields: [String: Any] = ["type": "object", "description": "Only the fields to change. A list replaces the whole list; an empty text or list clears the field "
+                                     + "(not title, type, read, starred). Other fields are refused.", "properties": [
+            "title": text("Title"), "type": ["type": "string", "enum": documentTypes] as [String: Any],
+            "authors": ["type": "array", "items": ["type": "object", "properties": ["first_name": text("Given name(s)"), "last_name": text("Family name")]],
+                        "description": "All authors in order"] as [String: Any],
+            "year": number("Publication year"), "source": text("Journal, proceedings or book"), "volume": text("Volume"), "issue": text("Issue"),
+            "pages": text("Pages like \"12-19\""),
+            "identifiers": ["type": "object", "properties": Dictionary(uniqueKeysWithValues: identifierKeys.map { ($0, text($0)) }),
+                            "description": "Merged into the current identifiers; an empty text removes one"] as [String: Any],
+            "keywords": words("Keywords (the whole list)"), "tags": words("Tags (the whole list; prefer add_tags / remove_tags)"),
+            "abstract": text("Abstract"), "notes": text("The user's notes on the paper (simple HTML)"),
+            "read": ["type": "boolean", "description": "Marked as read"] as [String: Any], "starred": ["type": "boolean", "description": "Starred"] as [String: Any],
+            "websites": words("Web addresses (the whole list)")]]
         return [
             tool("mendeley_search", ("제목·저자·초록·노트·태그로 내 논문 검색", "Search your library by title, author, abstract, notes or tags"),
                  "Search the user's own library (title, authors, abstract, notes, tags). One line per document: id, authors, year, title, source, DOI.",
@@ -359,6 +374,31 @@ public final class Mendeley: ObservableObject {
                  "Delete one of the user's own folders. The card shows its subfolders and how many papers are in it; the papers stay in the library. "
                  + "Cannot be undone, so it always asks unless the user changed its rule.",
                  ["folder": folderArgument("The folder to delete")], ["folder"], kind: .irreversible),
+            tool(trashList, ("휴지통의 논문 목록", "List papers in your trash"),
+                 "The user's Mendeley trash, one line per document: id, authors, year, title, source, DOI. mendeley_trash_restore brings them back.",
+                 ["limit": number("At most this many (default 50, max 500)")], read: .trash),
+            tool(documentUpdate, ("논문의 서지 정보·태그·노트·읽음·별표 고치기", "Edit a paper's details, tags, notes, read or starred"),
+                 "Change fields of one library document: title, type, authors, year, source, volume, issue, pages, identifiers, keywords, tags, "
+                 + "abstract, notes, read, starred, websites; any other field is refused. For tags use add_tags / remove_tags, merged with the "
+                 + "current tags, unless the user wants the whole list replaced. The card shows each field before → after. If the document is "
+                 + "changed elsewhere while the card is open nothing is written and the answer says to call again. The default rule asks the user on a card.",
+                 ["id": document, "fields": fields, "add_tags": words("Tags to add to the current ones"),
+                  "remove_tags": words("Tags to take off")], ["id"], kind: .write),
+            tool(documentTrash, ("논문을 휴지통으로 보내기(복원 가능)", "Move papers to the trash (can be restored)"),
+                 "Move library documents to the Mendeley trash, all on one card; mendeley_trash_restore brings them back. This is the way to "
+                 + "remove papers. The default rule asks the user on a card.", ["ids": ids], ["ids"], kind: .write),
+            tool(trashRestore, ("휴지통의 논문 복원", "Restore papers from the trash"),
+                 "Put documents from the trash back into the library, all on one card. The default rule asks the user on a card.",
+                 ["ids": words("Document IDs from mendeley_trash (at most 100)")], ["ids"], kind: .write),
+            tool(documentDelete, ("논문 영구 삭제(되돌릴 수 없음)", "Delete papers for good (cannot be undone)"),
+                 "Delete documents for good without the trash; one already in the trash is deleted from there. Cannot be undone: normally use "
+                 + "mendeley_document_trash, and use this only when the user asked to delete permanently. Always asks unless the user changed its rule.",
+                 ["ids": words("Document IDs from the library or mendeley_trash (at most 100)")], ["ids"], kind: .irreversible),
+            tool(fileDelete, ("첨부 PDF만 영구 삭제(논문 항목은 남음)", "Delete one attached PDF for good (the paper stays)"),
+                 "Delete one file attached to a document for good; Mendeley cannot recover it. The document and its other files stay. "
+                 + "The card shows the file's name, size and document. To attach a PDF use mendeley_pdf_check and mendeley_save_pdf.",
+                 ["file_id": text("File ID from mendeley_document"), "document_id": text("The document the file is on (optional; a quicker lookup)")],
+                 ["file_id"], kind: .irreversible),
         ]
     }()
 
@@ -475,6 +515,10 @@ public final class Mendeley: ObservableObject {
             guard let query = string("query") else { throw fail("Missing query.") }
             let pdf = try self.pdf(try id("document_id"), file: string("file_id") == nil ? nil : try id("file_id"))
             return Self.search(pdf, query)
+        case .trash:
+            let limit = number("limit", 50, 500)
+            let found = try list("/trash", ["limit": "\(limit)"], accept: Self.documentType, limit: limit)
+            return found.isEmpty ? L("휴지통이 비어 있어요.", "The trash is empty.") : found.map(Self.line).joined(separator: "\n")
         }
     }
 

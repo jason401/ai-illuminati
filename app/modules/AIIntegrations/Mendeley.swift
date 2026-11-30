@@ -5,7 +5,7 @@ import AIAccounts
 import AILocalization
 
 // Mendeley sign-in, library reads and tool definitions. The token stays in the Keychain and PDFKit reads the PDFs locally.
-// MendeleyTools offers the tools to the chat and handles approvals. Writes go through MendeleyRegister.swift.
+// MendeleyTools offers the tools to the chat and handles approvals. Writes go through MendeleyRegister.swift and MendeleyFolders.swift.
 public final class Mendeley: ObservableObject {
     public static let shared = Mendeley()
     public static let name = "mendeley"
@@ -291,6 +291,8 @@ public final class Mendeley: ObservableObject {
         let number = { (about: String) -> [String: Any] in ["type": "integer", "description": about] }
         let document = text("Document ID from mendeley_search or mendeley_documents")
         let file = text("A file ID from mendeley_document, when it has several")
+        let folderArgument = { (about: String) -> [String: Any] in text(about + ": its name, a path like \"Field/Sub\" or its id from mendeley_folders") }
+        let ids: [String: Any] = ["type": "array", "items": ["type": "string"], "description": "Document IDs from mendeley_search or mendeley_documents (at most 100)"]
         return [
             tool("mendeley_search", ("제목·저자·초록·노트·태그로 내 논문 검색", "Search your library by title, author, abstract, notes or tags"),
                  "Search the user's own library (title, authors, abstract, notes, tags). One line per document: id, authors, year, title, source, DOI.",
@@ -302,8 +304,8 @@ public final class Mendeley: ObservableObject {
             tool("mendeley_document", ("초록·DOI·저자·노트·첨부 파일 보기", "View a paper's abstract, DOI, authors, notes and files"),
                  "One document in full: authors, year, source, volume/pages, identifiers, keywords, tags, abstract, the user's notes, attached files.",
                  ["id": document], ["id"], read: .document),
-            tool("mendeley_folders", ("폴더와 상위 폴더 보기", "List folders and their parents"),
-                 "The user's folders (id, name, parent).", [:], read: .folders),
+            tool("mendeley_folders", ("폴더를 경로 트리로 보기", "List folders as a tree of paths"),
+                 "The user's folders as a tree: one line per folder, id and path like \"Field/Sub\"; group folders are marked.", [:], read: .folders),
             tool("mendeley_annotations", ("하이라이트와 노트를 쪽 번호와 함께 보기", "View highlights and notes with page numbers"),
                  "The user's highlights and notes on a document, with page numbers; a highlight's text is read from the attached PDF.",
                  ["document_id": document], ["document_id"], read: .annotations),
@@ -337,6 +339,26 @@ public final class Mendeley: ObservableObject {
                  + "The default rule asks the user on a card. Use the save_id from mendeley_pdf_check only after the user asked to save. "
                  + "After a partial failure the same save_id skips steps already done.",
                  ["save_id": text("save_id from mendeley_pdf_check")], ["save_id"], kind: .write, prerequisite: checkTool),
+            tool(folderCreate, ("내 폴더(컬렉션) 만들기, 상위 폴더 아래도 가능", "Make one of your folders (collections), optionally under another"),
+                 "Make one of the user's own Mendeley folders (Collections in the app), at the top level or under a parent. "
+                 + "A folder with the same name under the same parent is reported instead of making another. The default rule asks the user on a card.",
+                 ["name": text("The new folder's name (no /)"), "parent": folderArgument("The parent folder; leave out for the top level")], ["name"], kind: .write),
+            tool(folderUpdate, ("내 폴더 이름 바꾸기·옮기기", "Rename or move one of your folders"),
+                 "Rename or move one of the user's own folders. A move into the folder itself or one of its subfolders is refused. "
+                 + "The default rule asks the user on a card.",
+                 ["folder": folderArgument("The folder to change"), "name": text("The new name (no /); leave out to keep it"),
+                  "parent": folderArgument("The new parent; an empty string moves it to the top level; leave out to keep it")], ["folder"], kind: .write),
+            tool(folderAdd, ("내 폴더에 논문 넣기(여러 편)", "Put papers in one of your folders"),
+                 "Put library documents into one of the user's own folders, all on one card. Documents already in it are skipped; "
+                 + "the answer says done, skipped or failed for each.",
+                 ["folder": folderArgument("The folder"), "document_ids": ids], ["folder", "document_ids"], kind: .write),
+            tool(folderRemove, ("내 폴더에서 논문 빼기(문서는 라이브러리에 남음)", "Take papers out of one of your folders (they stay in the library)"),
+                 "Take documents out of one of the user's own folders. Only the link to the folder goes; the documents stay in the library.",
+                 ["folder": folderArgument("The folder"), "document_ids": ids], ["folder", "document_ids"], kind: .write),
+            tool(folderDelete, ("내 폴더 삭제(문서는 라이브러리에 남음)", "Delete one of your folders (papers stay in the library)"),
+                 "Delete one of the user's own folders. The card shows its subfolders and how many papers are in it; the papers stay in the library. "
+                 + "Cannot be undone, so it always asks unless the user changed its rule.",
+                 ["folder": folderArgument("The folder to delete")], ["folder"], kind: .irreversible),
         ]
     }()
 
@@ -430,9 +452,7 @@ public final class Mendeley: ObservableObject {
             return Self.detail(json, files: files)
         case .folders:
             let folders = try list("/folders", ["limit": "500"], accept: Self.folderType, limit: 2000)
-            return folders.isEmpty ? "No folders." : folders.map { folder in
-                "\(folder["id"] as? String ?? "?") · \(folder["name"] as? String ?? "")" + ((folder["parent_id"] as? String).map { " (in \($0))" } ?? "")
-            }.joined(separator: "\n")
+            return folders.isEmpty ? "No folders." : MendeleyFolders(folders).tree
         case .annotations:
             let document = try id("document_id")
             let notes = try list("/annotations", ["document_id": document, "limit": "200"], accept: Self.annotationType, limit: 1000)

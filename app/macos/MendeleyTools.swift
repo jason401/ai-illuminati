@@ -41,6 +41,7 @@ final class MendeleyTools: ToolProvider {
         let unavailable = L("이 채팅에서 \(name)을 쓸 수 없어요.", "\(name) is unavailable in this chat.")
         guard let tool = available(name, context) else { return ToolHub.failure(unavailable) }
         if name == Self.saveName { return save(arguments, context, tool: tool) }
+        if Mendeley.folderTools.contains(name) { return folders(name, arguments, context, tool: tool) }
         guard tool.kind == .read else { return ToolHub.failure(unavailable) }
         if Mendeley.rule(name) == .ask {
             let detail = (try? JSONSerialization.data(withJSONObject: arguments, options: [.prettyPrinted, .sortedKeys]))
@@ -113,6 +114,23 @@ final class MendeleyTools: ToolProvider {
         case .stored, .stopped: break
         }
         return ["content": [["type": "text", "text": text]], "isError": { if case .stopped = plan.stage { return true }; return false }()]
+    }
+
+    // Folder tools: read what would change, one card with it (Ask), then only those writes, each after this chat's access is checked again.
+    private func folders(_ name: String, _ arguments: [String: Any], _ context: ToolContext, tool: Mendeley.Tool) -> [String: Any] {
+        let plan = Mendeley.shared.folderPlan(name, arguments)
+        guard plan.ready else { return Mendeley.shared.folderApply(plan) }
+        let needsApproval = Mendeley.rule(name) == .ask
+        if needsApproval {
+            let request = Self.approvalRequest(name, kind: tool.kind, context: context, title: plan.title, details: [plan.preview])
+            guard Self.approve(request) else {
+                return ["content": [["type": "text", "text": L("사용자가 승인하지 않았어요. 아무것도 바꾸지 않았어요.", "The user did not approve. Nothing was changed.")]]]
+            }
+        }
+        return Mendeley.shared.folderApply(plan) { [self] in
+            guard available(name, context) != nil else { return L("이 채팅에서 \(name)을 더 쓸 수 없어요.", "\(name) is no longer available in this chat.") }
+            return Mendeley.rule(name) == .ask && !needsApproval ? L("이 작업에 승인이 필요해졌어요.", "This now requires approval.") : nil
+        }
     }
 
     private func save(_ arguments: [String: Any], _ context: ToolContext, tool: Mendeley.Tool) -> [String: Any] {

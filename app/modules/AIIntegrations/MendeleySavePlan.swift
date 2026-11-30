@@ -110,6 +110,10 @@ extension Mendeley {
         case .sameAttachment(let match):
             lines += [L("이미 저장돼 있어요: ", "Already saved: ") + match.line,
                       L("이 PDF(같은 내용)가 이 항목에 붙어 있어요. 쓸 것이 없어요.", "This PDF (the same bytes) is attached to that item. Nothing to write.")]
+            if let wanted = ask.folder.map(Self.squeeze), !wanted.isEmpty {
+                lines.append(L("이미 저장돼 있어요. 폴더에만 넣으려면 mendeley_folder_add(folder: \"\(wanted)\", document_ids: [\"\(match.document)\"])를 쓰세요.",
+                               "Already saved. To only put it in the folder, use mendeley_folder_add(folder: \"\(wanted)\", document_ids: [\"\(match.document)\"])."))
+            }
             return finish(.stored)
         case .existingWithoutPDF(let match): target = .existing(match.document); item = match
         case .existingWithOtherPDF(let match): target = .existing(match.document); item = match; other = true
@@ -142,21 +146,13 @@ extension Mendeley {
             } catch { return finish(.stopped(Self.message(error))) }
         }
 
-        // The folder: one of the user's own (no group), by id or name; none is ever made.
+        // The folder: one of the user's own (no group), by id, name or path (MendeleyFolders.pick); none is made here.
         var folder: (id: String, name: String, containsTarget: Bool)?
         if let wanted = ask.folder.map(Self.squeeze), !wanted.isEmpty {
-            let own: [[String: Any]]
-            do { own = try whole("/folders", ["limit": "500"], accept: Self.folderType).filter { ($0["group_id"] as? String ?? "").isEmpty } }
-            catch { return finish(.stopped(Self.message(error))) }
-            let fits = own.filter { $0["id"] as? String == wanted }.isEmpty
-                ? own.filter { ($0["name"] as? String).map { $0.compare(wanted, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame } == true }
-                : own.filter { $0["id"] as? String == wanted }
-            guard fits.count == 1, let id = fits[0]["id"] as? String, Self.safeID(id) else {
-                let names = own.compactMap { folder in (folder["name"] as? String).map { "\($0) (\(folder["id"] as? String ?? "?"))" } }
-                return finish(.stopped((fits.isEmpty ? L("내 폴더 중에 '\(wanted)'가 없어요. 폴더는 새로 만들지 않아요.", "None of your folders is '\(wanted)'; no folder is made.")
-                                                     : L("'\(wanted)' 폴더가 여러 개예요. id로 골라 주세요.", "Several folders are named '\(wanted)'; pick one by id."))
-                                       + "\n" + L("내 폴더: ", "Your folders: ") + (names.isEmpty ? "-" : names.joined(separator: ", "))))
-            }
+            let picked: MendeleyFolders.Folder, folders: MendeleyFolders
+            do { folders = try folderList(); picked = try folders.pick(wanted) }
+            catch { return finish(.stopped(Self.message(error) + L("\n저장할 때 폴더는 새로 만들지 않아요(mendeley_folder_create).", "\nSaving makes no folder (mendeley_folder_create does)."))) }
+            let id = picked.id
             var containsTarget = false
             if case .existing(let document) = target {
                 do {
@@ -164,7 +160,7 @@ extension Mendeley {
                         .contains { $0["id"] as? String == document }
                 } catch { return finish(.stopped(Self.message(error))) }
             }
-            folder = (id, fits[0]["name"] as? String ?? id, containsTarget)
+            folder = (id, folders.path(picked), containsTarget)
         }
         let profile: String
         do { profile = try profileID() } catch { return finish(.stopped(Self.message(error))) }

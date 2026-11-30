@@ -163,6 +163,9 @@ Mendeley.current(_:) | func current(_ plan: MendeleyPlan) -> String?
 Mendeley.defaultRedirect | static let defaultRedirect: String
 Mendeley.disconnect() | func disconnect()
 Mendeley.error | @Published var error: String? { get set }
+Mendeley.folderApply(_:still:) | func folderApply(_ plan: MendeleyFolderPlan, still: @escaping () -> String? = { nil }) -> [String : Any]
+Mendeley.folderPlan(_:_:) | func folderPlan(_ tool: String, _ arguments: [String : Any]) -> MendeleyFolderPlan
+Mendeley.folderTools | static let folderTools: Set<String>
 Mendeley.hasSecret | var hasSecret: Bool { get }
 Mendeley.isOn() | static func isOn() -> Bool
 Mendeley.lookup(_:) | func lookup(_ paper: MendeleyPDF.Paper) -> MendeleyBib.Outcome
@@ -249,6 +252,10 @@ MendeleyBib.Record.type | var type: String
 MendeleyBib.Record.typed(title:authors:year:source:doi:) | static func typed(title: String, authors: [MendeleyBib.Author], year: Int?, source: String? = nil, doi: String? = nil) -> MendeleyBib.Record
 MendeleyBib.Record.volume | var volume: String?
 MendeleyBib.Record.year | var year: Int?
+MendeleyFolderPlan | struct MendeleyFolderPlan
+MendeleyFolderPlan.preview | var preview: String { get }
+MendeleyFolderPlan.ready | var ready: Bool { get }
+MendeleyFolderPlan.title | var title: String { get }
 MendeleyPDF | struct MendeleyPDF
 MendeleyPDF.Check | enum Check
 MendeleyPDF.Check.existingWithOtherPDF(_:) | case existingWithOtherPDF(MendeleyPDF.Match)

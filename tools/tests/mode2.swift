@@ -3725,7 +3725,7 @@ func testMendeley() {
     expect(search.hasPrefix(Mendeley.dataNote) && search.contains("d-1 · Kim, Y. (2024) Radiation force in tissue. IEEE TUFFC · doi:10.1/x · PDF")
            && search.components(separatedBy: "\n").count == 3, "search follows the next link up to the limit: \(search)")
     let folders = text("mendeley_folders")
-    expect(folders.contains("fo-1 · LW paper") && folders.contains("fo-2 · Refs (in fo-1)"), "folders, after one refused token was refreshed: \(folders)")
+    expect(folders.contains("fo-1 · LW paper") && folders.contains("fo-2 · LW paper/Refs"), "folders as paths, after one refused token was refreshed: \(folders)")
     let detail = text("mendeley_document", ["id": "d-1"])
     expect(detail.contains("abstract: ARF.") && detail.contains("the user's notes: check Eq. 4") && detail.contains("files: f-1 kim.pdf"), "details: \(detail)")
     expect(text("mendeley_documents", ["folder_id": "fo-1"]).contains("d-2 · "), "a folder's documents")
@@ -3759,7 +3759,7 @@ func testMendeley() {
     expect(Mendeley.rule("not_a_tool") == .allow, "only Mendeley's own tools get a rule")
     MendeleyTools.approve = approve
     mendeley.setRule(Mendeley.saveTool, nil)
-    expect(Mendeley.allToolNames.count == 10 && Mendeley.rule(Mendeley.saveTool) == .ask && Mendeley.savesPDFs()
+    expect(Mendeley.allToolNames.count == 15 && Mendeley.rule(Mendeley.saveTool) == .ask && Mendeley.savesPDFs()
            && Mendeley.rule(Mendeley.checkTool) == .allow, "library reads allow and PDF saving asks by default")
     mendeley.setRule(Mendeley.saveTool, .block)
     expect(Mendeley.rule(Mendeley.saveTool) == .block && !Mendeley.savesPDFs(), "stored block overrides the write default")
@@ -4945,9 +4945,9 @@ func testMendeleySave() {
     expect(call(MendeleyTools.saveName, ["save_id": firstID], session: key).error && cards.count == 1, "a finished save id is used up")
 
     // The same file again: shown as stored, no card, no write.
-    start = mark(); result = call(MendeleyTools.checkName, [:], session: key)
-    expect(!result.error && saveID(result.text) == nil && (result.text.contains("이미 저장돼 있어요") || result.text.contains("Already saved")) && posts(start).isEmpty,
-           "already saved: only the lookup: \(result.text)")
+    start = mark(); result = call(MendeleyTools.checkName, ["folder": "fo-g1"], session: key)
+    expect(!result.error && saveID(result.text) == nil && (result.text.contains("이미 저장돼 있어요") || result.text.contains("Already saved")) && posts(start).isEmpty
+           && result.text.contains("mendeley_folder_add") && result.text.contains("d-new-1"), "already saved: only the lookup, and the folder tool named: \(result.text)")
 
     // Cancelled on the card: nothing written, the id gone.
     let second = paper(1)
@@ -5186,6 +5186,220 @@ func testMendeleySave() {
     print("PASS: Mendeley save (Ask by default, one card, cancel, new/existing/same/other PDF, partial retry, choices, typed, Enterprise, bound to the attachment, one call per id, stops between writes, the chat's attach and card)")
 }
 runTest("testMendeleySave", testMendeleySave)
+
+// Mendeley folders (MendeleyFolders.swift + MendeleyTools.swift, tools 2/7): make, rename or move, delete, put papers in and
+// take them out from a chat, each call read first and shown on one card. A fake library behind the fake network; never the
+// real Keychain, an account or settings.
+func testMendeleyFolders() {
+    expect(!(MCPSecrets.store is MCPKeychain), "tests never touch the real Keychain")
+    let transport = MCPHTTP.transport, isEnterprise = ExternalMCP.isEnterprise, approve = MendeleyTools.approve
+    let mendeley = Mendeley.shared
+    defer {
+        MCPHTTP.transport = transport; ExternalMCP.isEnterprise = isEnterprise; MendeleyTools.approve = approve
+        for tool in Mendeley.allToolNames { mendeley.setRule(tool, nil) }
+        mendeley.disconnect()
+    }
+
+    // The fake: folders (one a group's), the documents in each, three library documents. lose: the write lands, its answer does not.
+    struct Folder { var name: String; var parent: String?; var group: String? = nil; var docs: [String] = [] }
+    var store: [String: Folder] = ["fo-1": .init(name: "Basics", parent: nil, docs: ["d-1"]), "fo-2": .init(name: "Temp", parent: "fo-1"),
+                                   "fo-3": .init(name: "Temp", parent: nil), "fo-4": .init(name: "Deep", parent: "fo-2"),
+                                   "fo-g1": .init(name: "Lab shared", parent: nil, group: "g-1")]
+    let titles = ["d-1": "Standing wave radiation force", "d-2": "Lamb wave focusing", "d-3": "Transparent acoustic lens"]
+    var requests: [URLRequest] = [], made = 0, lose: Set<String> = []
+    let lock = NSLock()
+    func reply(_ status: Int, _ body: Any? = nil, headers: [String: String] = [:]) -> MCPHTTP.Reply {
+        MCPHTTP.Reply(status: status, headers: headers, body: body.map { try! JSONSerialization.data(withJSONObject: $0) } ?? Data(), messages: [])
+    }
+    MCPHTTP.transport = { request, _, _, _ in
+        lock.lock(); defer { lock.unlock() }
+        requests.append(request)
+        guard request.url?.host == "api.mendeley.com", request.value(forHTTPHeaderField: "Authorization") == "Bearer t-f" else { return reply(401) }
+        let url = request.url!, method = request.httpMethod ?? "GET", parts = url.path.split(separator: "/").map(String.init)
+        let json = (try? JSONSerialization.jsonObject(with: request.httpBody ?? Data())) as? [String: Any] ?? [:]
+        let type = request.value(forHTTPHeaderField: "Content-Type")
+        func landed(_ kind: String, _ answer: MCPHTTP.Reply) throws -> MCPHTTP.Reply {
+            if lose.remove(kind) != nil { throw MCPSession.Failure(message: "The server did not answer in time.") }
+            return answer
+        }
+        switch (method, parts.first ?? "", parts.count) {
+        case ("GET", "folders", 1):
+            let list = store.keys.sorted().map { id -> [String: Any] in
+                var item: [String: Any] = ["id": id, "name": store[id]!.name]
+                if let parent = store[id]!.parent { item["parent_id"] = parent }
+                if let group = store[id]!.group { item["group_id"] = group }
+                return item
+            }
+            return reply(200, list, headers: ["mendeley-count": "\(list.count)"])
+        case ("POST", "folders", 1):
+            // Only a name: the parent comes by PATCH afterwards.
+            guard type == Mendeley.folderType, json.keys.sorted() == ["name"], let name = json["name"] as? String else { return reply(400, ["message": "bad folder"]) }
+            made += 1
+            let id = "fo-new-\(made)"
+            store[id] = .init(name: name, parent: nil)
+            return try landed("create", reply(201, ["id": id, "name": name]))
+        case ("GET", "documents", 2):
+            return titles[parts[1]].map { reply(200, ["id": parts[1], "title": $0, "year": 2024, "authors": [["first_name": "Younghun", "last_name": "Kim"]]]) }
+                ?? reply(404, ["message": "no such document"])
+        case ("PATCH", "folders", 2):
+            guard type == Mendeley.folderType, store[parts[1]] != nil else { return reply(404, ["message": "no folder"]) }
+            if let name = json["name"] as? String { store[parts[1]]!.name = name }
+            if json.keys.contains("parent_id") { store[parts[1]]!.parent = json["parent_id"] as? String }
+            return try landed("update", reply(204))
+        case ("DELETE", "folders", 2):
+            guard store.removeValue(forKey: parts[1]) != nil else { return reply(404, ["message": "no folder"]) }
+            return try landed("delete", reply(204))
+        case ("GET", "folders", 3) where parts[2] == "documents":
+            let list = (store[parts[1]]?.docs ?? []).map { ["id": $0] }
+            return reply(200, list, headers: ["mendeley-count": "\(list.count)"])
+        case ("POST", "folders", 3) where parts[2] == "documents":
+            guard type == Mendeley.documentType, let id = json["id"] as? String, store[parts[1]] != nil else { return reply(400, ["message": "bad document"]) }
+            store[parts[1]]!.docs.append(id)
+            return try landed("add", reply(201))
+        case ("DELETE", "folders", 4) where parts[2] == "documents":
+            guard let index = store[parts[1]]?.docs.firstIndex(of: parts[3]) else { return reply(404, ["message": "not in the folder"]) }
+            store[parts[1]]!.docs.remove(at: index)
+            return try landed("remove", reply(204))
+        default: return reply(404, ["message": "no " + url.path])
+        }
+    }
+    func mark() -> Int { lock.locked { requests.count } }
+    func writes(_ from: Int) -> [String] {
+        lock.locked { Array(requests.dropFirst(from)) }.filter { $0.httpMethod != "GET" }.map { "\($0.httpMethod!) \($0.url!.path)" }
+    }
+    func body(_ from: Int, _ index: Int = 0) -> [String: Any] {
+        let sent = lock.locked { Array(requests.dropFirst(from)) }.filter { $0.httpMethod != "GET" }
+        return index < sent.count ? (try? JSONSerialization.jsonObject(with: sent[index].httpBody ?? Data())) as? [String: Any] ?? [:] : [:]
+    }
+    func folder(_ id: String) -> Folder? { lock.locked { store[id] } }
+
+    let account = Account(id: "mendeley-folders-ai", provider: .claude, name: "Claude")
+    var cards: [ProjectApproval] = [], answer = true, atCard = 0
+    MendeleyTools.approve = { request in cards.append(request); atCard = mark(); return answer }
+    ExternalMCP.isEnterprise = { _ in false }
+    mendeley.disconnect()
+    try? mendeley.keep(.init(access: "t-f", refresh: nil, expires: 9999999999))
+    mendeley.setOn(true)
+    mendeley.setUsed(by: account, true)
+    for tool in Mendeley.allToolNames { mendeley.setRule(tool, nil) }
+    func call(_ name: String, _ arguments: [String: Any] = [:], origin: ToolOrigin = .member) -> (text: String, error: Bool) {
+        let result = MendeleyTools.shared.call(name, arguments, context: ToolContext(room: UUID(), roots: [], asker: account, origin: origin))
+        return ((result["content"] as? [[String: Any]])?.compactMap { $0["text"] as? String }.joined() ?? "", result["isError"] as? Bool == true)
+    }
+
+    // The tools: offered in member chats outside Enterprise; writes ask, deleting is irreversible.
+    let offered = MendeleyTools.shared.tools(context: ToolContext(room: UUID(), roots: [], asker: account, origin: .member))
+    let names = offered.compactMap { $0["name"] as? String }
+    expect(Mendeley.folderTools.isSubset(of: Set(names)) && Mendeley.folderTools.allSatisfy { Mendeley.rule($0) == .ask }, "five folder tools, Ask by default: \(names)")
+    expect((offered.first { $0["name"] as? String == "mendeley_folder_delete" }?["annotations"] as? [String: Bool])?["destructiveHint"] == true,
+           "deleting a folder is marked destructive")
+    let side = MendeleyTools.shared.tools(context: ToolContext(room: UUID(), roots: [], asker: account, origin: .side)).compactMap { $0["name"] as? String }
+    expect(!side.contains("mendeley_folder_add") && side.contains("mendeley_folders"), "a side chat gets the folder list only")
+    var start = mark(), result = call("mendeley_folder_create", ["name": "X"], origin: .side)
+    expect(result.error && cards.isEmpty && mark() == start, "and cannot call a folder write")
+
+    // The list as a tree of paths.
+    let tree = call("mendeley_folders").text
+    expect(tree.contains("fo-1 · Basics\n") && tree.contains("fo-2 · Basics/Temp\n") && tree.contains("fo-4 · Basics/Temp/Deep")
+           && tree.contains("fo-3 · Temp") && tree.contains("fo-g1 · Lab shared (group)"), "folders as paths: \(tree)")
+
+    // Make under a parent named by its path: one card, POST with the name only, then PATCH to the parent.
+    start = mark(); result = call("mendeley_folder_create", ["name": "Field", "parent": "Basics/Temp"])
+    expect(cards.count == 1 && cards[0].alwaysAllow != nil && cards[0].detail.contains("Basics/Temp/Field") && cards[0].detail.contains("fo-2"),
+           "one card with the new path: \(cards.map(\.detail))")
+    expect(!result.error && result.text.contains("fo-new-1") && writes(start) == ["POST /folders", "PATCH /folders/fo-new-1"]
+           && body(start).keys.sorted() == ["name"] && body(start, 1)["parent_id"] as? String == "fo-2" && folder("fo-new-1")?.parent == "fo-2",
+           "made, then moved under the parent: \(result.text) \(writes(start))")
+
+    // The same name under the same parent: nothing made, the existing id said.
+    start = mark(); result = call("mendeley_folder_create", ["name": "field", "parent": "fo-2"])
+    expect(!result.error && result.text.contains("fo-new-1") && cards.count == 1 && writes(start).isEmpty, "no second folder of that name: \(result.text)")
+
+    // A name two folders share: pick by path or id.
+    start = mark(); result = call("mendeley_folder_add", ["folder": "Temp", "document_ids": ["d-2"]])
+    expect(result.error && result.text.contains("Basics/Temp (fo-2)") && result.text.contains("Temp (fo-3)") && cards.count == 1 && writes(start).isEmpty,
+           "an ambiguous name asks for the path or id: \(result.text)")
+
+    // Put in: one card for several papers; one already in is skipped, an unknown one fails, the rest is added.
+    start = mark(); result = call("mendeley_folder_add", ["folder": "Basics", "document_ids": ["d-1", "d-2", "d-3", "d-9", "d-2"]])
+    expect(cards.count == 2 && cards[1].detail.contains("Lamb wave focusing") && cards[1].detail.contains("Transparent acoustic lens")
+           && cards[1].detail.contains("d-1") && cards[1].alwaysAllow != nil, "one card lists what goes in and what is left: \(cards[1].detail)")
+    expect(writes(start) == ["POST /folders/fo-1/documents", "POST /folders/fo-1/documents"] && body(start)["id"] as? String == "d-2"
+           && folder("fo-1")?.docs == ["d-1", "d-2", "d-3"], "only the missing ones, once each: \(writes(start))")
+    expect(result.error && result.text.contains(L("d-1: 건너뜀", "d-1: skipped")) && result.text.contains(L("d-9: 실패", "d-9: failed"))
+           && result.text.contains(L("Lamb wave focusing: 완료", "Lamb wave focusing: done")),
+           "done, skipped or failed per paper: \(result.text)")
+    start = mark(); result = call("mendeley_folder_add", ["folder": "fo-1", "document_ids": ["d-1"]])
+    expect(!result.error && cards.count == 2 && writes(start).isEmpty, "all already in: no card, no write")
+
+    // Take out: only the link goes, the card says so; one not in the folder is skipped.
+    start = mark(); result = call("mendeley_folder_remove", ["folder": "fo-1", "document_ids": ["d-3", "d-2", "d-9"]])
+    expect(cards.count == 3 && cards[2].detail.contains(L("문서는 라이브러리에 남아요", "The papers stay in the library")), "the card says the papers stay")
+    expect(!result.error && writes(start) == ["DELETE /folders/fo-1/documents/d-3", "DELETE /folders/fo-1/documents/d-2"]
+           && folder("fo-1")?.docs == ["d-1"] && result.text.contains(L("d-9: 건너뜀", "d-9: skipped")), "unlinked: \(result.text) \(writes(start))")
+
+    // Delete: the card counts subfolders and papers, warns about the subfolders, never offers Always allow. No: nothing more is sent.
+    answer = false
+    start = mark(); result = call("mendeley_folder_delete", ["folder": "Basics"])
+    let deleteCard = cards[3]
+    expect(deleteCard.alwaysAllow == nil && deleteCard.detail.contains(L("하위 폴더: 3개", "Subfolders: 3")) && deleteCard.detail.contains(L("들어 있는 문서: 1개", "Papers in it: 1"))
+           && deleteCard.detail.contains("⚠️") && deleteCard.detail.contains(L("되돌릴 수 없어요", "cannot be undone"))
+           && deleteCard.detail.contains(L("문서는 라이브러리에 남아요(폴더만 삭제)", "The papers stay in the library (only the folder goes)")), "the delete card: \(deleteCard.detail)")
+    expect(mark() == atCard && writes(start).isEmpty && folder("fo-1") != nil && !result.error
+           && result.text.contains(L("아무것도 바꾸지 않았어요", "Nothing was changed")), "refused on the card: no request after it: \(result.text)")
+    start = mark(); result = call("mendeley_folder_update", ["folder": "fo-3", "name": "Scratch"])
+    expect(cards.count == 5 && mark() == atCard && folder("fo-3")?.name == "Temp", "a refused rename sends nothing after the card")
+    answer = true
+    start = mark(); result = call("mendeley_folder_delete", ["folder": "fo-3"])
+    expect(cards.count == 6 && cards[5].alwaysAllow == nil && !cards[5].detail.contains("⚠️") && !result.error
+           && writes(start) == ["DELETE /folders/fo-3"] && folder("fo-3") == nil, "deleted, no warning without subfolders: \(result.text)")
+
+    // Moves into itself or below are refused before any card.
+    for target in ["Basics/Temp/Deep", "fo-1", "Basics/Temp/Field"] {
+        start = mark(); result = call("mendeley_folder_update", ["folder": "Basics", "parent": target])
+        expect(result.error && cards.count == 6 && writes(start).isEmpty, "a cycle through \(target) is refused: \(result.text)")
+    }
+
+    // Rename and move to the top level (an empty parent) in one PATCH.
+    start = mark(); result = call("mendeley_folder_update", ["folder": "Basics/Temp", "name": "Temp2", "parent": ""])
+    expect(cards.count == 7 && cards[6].detail.contains("Temp → Temp2") && cards[6].detail.contains(L("최상위", "top level")), "the card: \(cards[6].detail)")
+    expect(!result.error && writes(start) == ["PATCH /folders/fo-2"] && body(start)["name"] as? String == "Temp2" && body(start)["parent_id"] is NSNull
+           && folder("fo-2")?.name == "Temp2" && folder("fo-2")?.parent == nil, "renamed and moved up: \(result.text)")
+    start = mark(); result = call("mendeley_folder_update", ["folder": "Temp2", "parent": ""])
+    expect(!result.error && cards.count == 7 && writes(start).isEmpty, "nothing to change: no card")
+
+    // Group folders: never a target or a parent.
+    for (tool, arguments) in [("mendeley_folder_add", ["folder": "fo-g1", "document_ids": ["d-1"]] as [String: Any]), ("mendeley_folder_delete", ["folder": "Lab shared"]),
+                              ("mendeley_folder_create", ["name": "Mine", "parent": "fo-g1"]), ("mendeley_folder_update", ["folder": "Temp2", "parent": "Lab shared"])] {
+        start = mark(); result = call(tool, arguments)
+        expect(result.error && (result.text.contains("그룹 폴더") || result.text.contains("group folder")) && cards.count == 7 && writes(start).isEmpty,
+               "\(tool) refuses a group folder: \(result.text)")
+    }
+
+    // A lost answer: the folder list is read again, nothing is sent twice.
+    lock.locked { lose = ["create"] }
+    start = mark(); result = call("mendeley_folder_create", ["name": "Lost"])
+    expect(!result.error && result.text.contains("fo-new-2") && writes(start) == ["POST /folders"], "a lost POST found by reading again: \(result.text) \(writes(start))")
+    lock.locked { lose = ["create"] }
+    start = mark(); result = call("mendeley_folder_create", ["name": "Lost too", "parent": "Basics"])
+    expect(!result.error && writes(start) == ["POST /folders", "PATCH /folders/fo-new-3"] && folder("fo-new-3")?.parent == "fo-1",
+           "found again, then moved: \(result.text) \(writes(start))")
+    lock.locked { lose = ["add"] }
+    start = mark(); result = call("mendeley_folder_add", ["folder": "Lost", "document_ids": ["d-2"]])
+    expect(!result.error && writes(start) == ["POST /folders/fo-new-2/documents"] && folder("fo-new-2")?.docs == ["d-2"]
+           && result.text.contains(L(": 완료", ": done")), "a lost add confirmed by the folder's list: \(result.text)")
+
+    // Always allow from a card, Block from Settings.
+    cards[0].alwaysAllow?()
+    let before = cards.count
+    start = mark(); result = call("mendeley_folder_create", ["name": "Quick"])
+    expect(!result.error && cards.count == before && writes(start) == ["POST /folders"], "Always allow: no more cards")
+    mendeley.setRule("mendeley_folder_delete", .block)
+    start = mark(); result = call("mendeley_folder_delete", ["folder": "Quick"])
+    expect(result.error && cards.count == before && writes(start).isEmpty, "a blocked tool is refused")
+    print("PASS: Mendeley folders (tree, create then move, no duplicate, ambiguous names, add/remove per paper, delete card, card refusal, cycles, group folders, lost answers)")
+}
+runTest("testMendeleyFolders", testMendeleyFolders)
 
 // Chat Markdown: one ~ is a range, not strikethrough; headings and tables are drawn.
 func testChatMarkdown() {

@@ -1964,8 +1964,8 @@ private struct MendeleyRow: View {
         let label = self.label
         MCPRowLayout(name: Mendeley.name, subtitle: "Mendeley", status: label.0, color: label.1, action: action,
                      toggle: mendeley.signedIn ? AnyView(toggle) : nil, menu: AnyView(menu)) { usedBy }
-            .help(L("내 Mendeley 라이브러리에서 논문·폴더·하이라이트·노트·PDF를 읽고 BibTeX를 가져와요. 채팅에 첨부한 PDF는 확인 후 개인 라이브러리에 저장할 수 있어요. 쓰기는 일반 참여 채팅에서만 제공하며 기본값은 ‘승인 필요’예요. 요청은 api.mendeley.com으로 가요. ⋯ → 도구…에서 개별 권한을 바꿀 수 있어요.",
-                    "Read papers, folders, highlights, notes and PDFs from your Mendeley library, and get BibTeX. You can preview and save a chat attachment to your personal library. Writes are available only to chat members outside Enterprise and ask by default. Requests go to api.mendeley.com. Use ⋯ → Tools… to change individual permissions."))
+            .help(L("내 Mendeley 라이브러리에서 논문·폴더·하이라이트·노트·PDF를 읽고 BibTeX를 가져와요. 채팅에 첨부한 PDF는 확인 후 개인 라이브러리에 저장하고, 내 폴더(컬렉션)를 만들고 정리할 수 있어요. 쓰기는 일반 참여 채팅에서만 제공하며 기본값은 ‘승인 필요’예요. 요청은 api.mendeley.com으로 가요. ⋯ → 도구…에서 개별 권한을 바꿀 수 있어요.",
+                    "Read papers, folders, highlights, notes and PDFs from your Mendeley library, and get BibTeX. You can preview and save a chat attachment to your personal library, and make and organize your folders (collections). Writes are available only to chat members outside Enterprise and ask by default. Requests go to api.mendeley.com. Use ⋯ → Tools… to change individual permissions."))
     }
 
     private var action: AnyView? {

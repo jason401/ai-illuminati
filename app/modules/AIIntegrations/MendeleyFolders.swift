@@ -21,11 +21,11 @@ public struct MendeleyFolderPlan {
     let generation: Int
 
     enum Change {
-        case create(name: String, parent: String?, known: Set<String>)
+        case create(name: String, parent: String?)
         case update(folder: String, name: String?, parent: String??)   // parent: nil keeps it, .some(nil) is the top level
         case add(folder: String, documents: [String])
         case remove(folder: String, documents: [String])
-        case delete(folder: String)
+        case delete(folder: String, below: Set<String>, papers: Set<String>)   // what the card counted
     }
 }
 
@@ -98,6 +98,17 @@ extension Mendeley {
     public static let folderTools: Set<String> = [folderCreate, folderUpdate, folderAdd, folderRemove, folderDelete]
     static let mostDocuments = 100
 
+    /// One make at a time, so two calls never both see "not there yet" and both make it. A make whose answer was lost stays
+    /// here (per login, place and name) until its folder shows up or `SaveLog.settle` has passed; the same make waits till then.
+    private static let makeLock = NSLock()
+    private static var unsettled: [String: Double] = [:]
+    static func makeKey(_ name: String, _ parent: String?, _ generation: Int) -> String {
+        "\(generation)|\(parent ?? "")|" + squeeze(name).folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+    }
+    static func makeLanding(_ key: String) -> Bool { makeLock.locked { unsettled[key].map { SaveLog.clock() - $0 < SaveLog.settle } ?? false } }
+    static let makeWaits = L("같은 폴더를 만든 요청의 결과가 아직 확인되지 않았어요. 몇 분 뒤 mendeley_folders로 확인해 주세요.",
+                             "An earlier request to make this folder is still unconfirmed. Check with mendeley_folders in a few minutes.")
+
     func folderList() throws -> MendeleyFolders { MendeleyFolders(try whole("/folders", ["limit": "500"], accept: Self.folderType)) }
 
     func members(_ folder: String) throws -> Set<String> {
@@ -130,7 +141,8 @@ extension Mendeley {
                     return answer(L("같은 위치에 같은 이름의 폴더가 이미 있어서 만들지 않았어요: ", "A folder with that name is already there, so none was made: ")
                                   + folders.label(same.id), failed: false)
                 }
-                plan.change = .create(name: new, parent: parent?.id, known: Set(folders.all.map(\.id)))
+                if Self.makeLanding(Self.makeKey(new, parent?.id, plan.generation)) { return answer(Self.makeWaits) }
+                plan.change = .create(name: new, parent: parent?.id)
                 plan.title = L("Mendeley 폴더 만들기", "Make a Mendeley folder")
                 let path = (parent.map { folders.path($0) + "/" } ?? "") + new
                 plan.preview = [L("새 폴더: ", "New folder: ") + path, L("위치: ", "Where: ") + folders.label(parent?.id),
@@ -204,8 +216,8 @@ extension Mendeley {
 
             default:   // delete
                 guard let wanted = string("folder") else { return answer("Missing folder.") }
-                let folder = try folders.pick(wanted), below = folders.descendants(folder.id), count = try members(folder.id).count
-                plan.change = .delete(folder: folder.id)
+                let folder = try folders.pick(wanted), below = folders.descendants(folder.id), inside = try members(folder.id), count = inside.count
+                plan.change = .delete(folder: folder.id, below: Set(below.map(\.id)), papers: inside)
                 plan.folderLabel = folders.label(folder.id)
                 plan.title = L("Mendeley 폴더 삭제", "Delete a Mendeley folder")
                 var lines = [L("삭제할 폴더: ", "Folder to delete: ") + plan.folderLabel,
@@ -250,34 +262,60 @@ extension Mendeley {
         }
         func ok(_ answer: Answer) -> Bool { if case .answered(let reply) = answer { return (200...299).contains(reply.status) }; return false }
         func missing(_ answer: Answer) -> Bool { if case .answered(let reply) = answer { return reply.status == 404 }; return false }
+        // A read that settles or checks a write counts only in the login the plan was read in.
+        func read<T>(_ body: () throws -> T) -> T? {
+            guard loginGeneration == plan.generation, let value = try? body(), loginGeneration == plan.generation else { return nil }
+            return value
+        }
+        let unread = L("폴더 목록을 읽지 못했어요.", "The folder list could not be read.")
+        let changed = L(" 카드를 띄운 뒤 폴더가 바뀌었어요. 다시 호출해서 새 카드로 확인해 주세요.", " The folders changed after the card was shown; call again for a new card.")
         let again = L(" 다시 보내기 전에 mendeley_folders로 확인해 주세요.", " Check with mendeley_folders before sending it again.")
 
         switch change {
-        case .create(let name, let parent, let known):
-            // Looked at again right before the write: one made meanwhile is not made twice.
-            if let now = try? folderList(), let same = now.children(parent).first(where: { MendeleyFolders.same($0.name, name) }) {
-                return result([L("같은 위치에 같은 이름의 폴더가 이미 있어서 만들지 않았어요: ", "A folder with that name is already there, so none was made: ") + now.label(same.id)], error: false)
+        case .create(let name, let parent):
+            Self.makeLock.lock(); defer { Self.makeLock.unlock() }
+            let key = Self.makeKey(name, parent, plan.generation)
+            func unsettled() { Self.unsettled[key] = SaveLog.clock() }
+            // Read again right before the write: one made meanwhile is not made twice, and a lost answer is matched only
+            // against folders that were not there just before this POST.
+            guard let before = read({ try folderList() }) else { return result([L("폴더를 만들지 않았어요: ", "No folder was made: ") + unread], error: true) }
+            if let same = before.children(parent).first(where: { MendeleyFolders.same($0.name, name) }) {
+                Self.unsettled[key] = nil
+                return result([L("같은 위치에 같은 이름의 폴더가 이미 있어서 만들지 않았어요: ", "A folder with that name is already there, so none was made: ") + before.label(same.id)], error: false)
             }
+            if let landing = Self.unsettled[key], SaveLog.clock() - landing < SaveLog.settle { return result([Self.makeWaits], error: true) }
+            if let parent, before.folder(parent).map({ $0.group }) != false {
+                return result([L("폴더를 만들지 않았어요: 상위 폴더가 없어졌어요.", "No folder was made: the parent is gone.") + changed], error: true)
+            }
+            let known = Set(before.all.map(\.id))
             let answer = send(.post, "/folders", ["name": name], accept: Self.folderType)
             var made: String?
             if ok(answer), case .answered(let reply) = answer, let id = reply.json?["id"] as? String, Self.safeID(id) { made = id }
             else if let refused = answer.refused { return result([L("폴더를 만들지 않았어요: ", "No folder was made: ") + refused], error: true) }
             else {
-                guard let now = try? folderList() else { return result([L("폴더 만들기: 확인 중: ", "Make folder: unclear: ") + answer.lost + again], error: true) }
-                made = now.own.first { !known.contains($0.id) && MendeleyFolders.same($0.name, name) && ($0.parent == nil || $0.parent == parent) }?.id
-                if made == nil {
-                    return result([answer.mayLand ? L("폴더 만들기: 확인 중: ", "Make folder: unclear: ") + answer.lost + L(" 목록에 아직 없어요.", " It is not listed yet.") + again
-                                                  : L("폴더를 만들지 않았어요: ", "No folder was made: ") + answer.lost + L(" 목록에 없어서 다시 시도해도 돼요.", " It is not listed, so trying again is safe.")],
-                                  error: true)
+                guard let now = read({ try folderList() }) else { unsettled(); return result([L("폴더 만들기: 확인 중: ", "Make folder: unclear: ") + answer.lost + again], error: true) }
+                let fresh = now.own.filter { !known.contains($0.id) && MendeleyFolders.same($0.name, name) && ($0.parent == nil || $0.parent == parent) }
+                // Only one new folder of that name is surely this call's; with several, none is moved.
+                guard fresh.count == 1 else {
+                    if fresh.isEmpty, !answer.mayLand {
+                        return result([L("폴더를 만들지 않았어요: ", "No folder was made: ") + answer.lost + L(" 목록에 없어서 다시 시도해도 돼요.", " It is not listed, so trying again is safe.")], error: true)
+                    }
+                    unsettled()
+                    return result([L("폴더 만들기: 확인 중: ", "Make folder: unclear: ") + answer.lost
+                                   + (fresh.isEmpty ? L(" 목록에 아직 없어요.", " It is not listed yet.")
+                                                    : L(" 같은 이름의 새 폴더가 여러 개라 어느 것인지 알 수 없어요.", " Several new folders have that name, so which one is this call's is unclear."))
+                                   + again], error: true)
                 }
+                made = fresh[0].id
             }
+            Self.unsettled[key] = nil
             guard let id = made else { return result(["Mendeley sent no folder."], error: true) }
             guard let parent else { return result([L("폴더를 만들었어요: ", "Made the folder: ") + "\(name) (\(id))"], error: false) }
             // Mendeley documents only the name for a new folder, so it is moved under the parent afterwards.
             let moved = send(.patch, "/folders/\(id)", ["parent_id": parent])
-            let landed = ok(moved) || (moved.refused == nil && (try? folderList())?.folder(id)?.parent == parent)
+            let landed = ok(moved) || (moved.refused == nil && read({ try folderList() })?.folder(id)?.parent == parent)
             if landed {
-                let label = (try? folderList())?.label(id) ?? "\(name) (\(id))"
+                let label = read({ try folderList() })?.label(id) ?? "\(name) (\(id))"
                 return result([L("폴더를 만들었어요: ", "Made the folder: ") + label], error: false)
             }
             return result([L("폴더는 최상위에 만들었지만 상위 폴더 아래로 옮기지 못했어요: ", "The folder was made at the top level but not moved under the parent: ")
@@ -285,6 +323,20 @@ extension Mendeley {
                            L("mendeley_folder_update로 다시 옮길 수 있어요.", "Move it with mendeley_folder_update.")], error: true)
 
         case .update(let folder, let name, let parent):
+            // The tree may have changed while the card was open: the folder, its new place and the name are checked on the newest list.
+            let no = L("폴더를 바꾸지 않았어요: ", "The folder was not changed: ")
+            guard let before = read({ try folderList() }) else { return result([no + unread], error: true) }
+            guard let current = before.folder(folder), !current.group else { return result([no + L("폴더가 없어졌어요.", "The folder is gone.") + changed], error: true) }
+            if let target = parent ?? nil {
+                guard let to = before.folder(target), !to.group else { return result([no + L("옮길 상위 폴더가 없어졌어요.", "The new parent is gone.") + changed], error: true) }
+                guard to.id != folder, !before.descendants(folder).contains(to) else {
+                    return result([no + L("상위 폴더가 이 폴더의 하위로 들어가서 옮기면 순환이 생겨요.", "The new parent is now inside this folder, so the move would make a loop.") + changed], error: true)
+                }
+            }
+            let finalName = name ?? current.name, finalParent = parent ?? current.parent
+            if let clash = before.children(finalParent).first(where: { $0.id != folder && MendeleyFolders.same($0.name, finalName) }) {
+                return result([no + L("그 위치에 같은 이름의 폴더가 생겼어요: ", "A folder with that name is there now: ") + before.label(clash.id) + changed], error: true)
+            }
             var body: [String: Any] = [:]
             if let name { body["name"] = name }
             if let parent { body["parent_id"] = parent.map { $0 as Any } ?? NSNull() }   // null: the top level
@@ -293,9 +345,9 @@ extension Mendeley {
                 guard let now = list?.folder(folder) else { return false }
                 return (name.map { $0 == now.name } ?? true) && (parent.map { $0 == now.parent } ?? true)
             }
-            if ok(answer) { return result([L("폴더를 바꿨어요: ", "Changed the folder: ") + ((try? folderList())?.label(folder) ?? folder)], error: false) }
+            if ok(answer) { return result([L("폴더를 바꿨어요: ", "Changed the folder: ") + (read({ try folderList() })?.label(folder) ?? folder)], error: false) }
             if let refused = answer.refused { return result([L("폴더를 바꾸지 않았어요: ", "The folder was not changed: ") + refused], error: true) }
-            let now = try? folderList()
+            let now = read({ try folderList() })
             if matches(now) { return result([L("폴더를 바꿨어요: ", "Changed the folder: ") + (now?.label(folder) ?? folder)], error: false) }
             return result([(answer.mayLand ? L("폴더 바꾸기: 확인 중: ", "Change folder: unclear: ") : L("폴더를 바꾸지 않았어요: ", "The folder was not changed: ")) + answer.lost + again],
                           error: true)
@@ -312,7 +364,7 @@ extension Mendeley {
                 else { lost[id] = answer }
             }
             if !lost.isEmpty {
-                let now = try? members(folder)
+                let now = read({ try members(folder) })
                 for (id, answer) in lost {
                     if let now, now.contains(id) == adding { outcomes[id] = L("완료", "done") }
                     else if now == nil || answer.mayLand { outcomes[id] = L("확인 중: ", "unclear: ") + answer.lost + again }
@@ -326,12 +378,21 @@ extension Mendeley {
             if !adding { lines.append(L("문서는 라이브러리에 남아 있어요.", "The papers stay in the library.")) }
             return result(lines, error: failed)
 
-        case .delete(let folder):
+        case .delete(let folder, let below, let papers):
+            // What the card counted is checked again: a subfolder or paper added meanwhile needs a new card.
+            let no = L("폴더를 삭제하지 않았어요: ", "The folder was not deleted: ")
+            guard let before = read({ try folderList() }) else { return result([no + unread], error: true) }
+            guard before.folder(folder) != nil else { return result([L("폴더가 이미 없어요. 아무것도 보내지 않았어요: ", "The folder is already gone; nothing was sent: ") + plan.folderLabel], error: false) }
+            guard let inside = read({ try members(folder) }) else { return result([no + L("폴더의 문서 목록을 읽지 못했어요.", "The folder's papers could not be read.")], error: true) }
+            let belowNow = Set(before.descendants(folder).map(\.id))
+            guard belowNow == below, inside == papers else {
+                return result([no + L("하위 폴더 \(below.count)→\(belowNow.count)개, 문서 \(papers.count)→\(inside.count)개.", "Subfolders \(below.count)→\(belowNow.count), papers \(papers.count)→\(inside.count).") + changed], error: true)
+            }
             let answer = send(.delete, "/folders/\(folder)", [:])
             let deleted = L("폴더를 삭제했어요: ", "Deleted the folder: ") + plan.folderLabel + L(" 문서는 라이브러리에 남아 있어요.", " The papers stay in the library.")
             if ok(answer) || missing(answer) { return result([deleted], error: false) }
             if let refused = answer.refused { return result([L("폴더를 삭제하지 않았어요: ", "The folder was not deleted: ") + refused], error: true) }
-            guard let now = try? folderList() else { return result([L("폴더 삭제: 확인 중: ", "Delete folder: unclear: ") + answer.lost + again], error: true) }
+            guard let now = read({ try folderList() }) else { return result([L("폴더 삭제: 확인 중: ", "Delete folder: unclear: ") + answer.lost + again], error: true) }
             if now.folder(folder) == nil { return result([deleted], error: false) }
             return result([(answer.mayLand ? L("폴더 삭제: 확인 중: ", "Delete folder: unclear: ") : L("폴더를 삭제하지 않았어요: ", "The folder was not deleted: ")) + answer.lost + again],
                           error: true)

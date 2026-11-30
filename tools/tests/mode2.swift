@@ -5207,6 +5207,9 @@ func testMendeleyFolders() {
                                    "fo-g1": .init(name: "Lab shared", parent: nil, group: "g-1")]
     let titles = ["d-1": "Standing wave radiation force", "d-2": "Lamb wave focusing", "d-3": "Transparent acoustic lens"]
     var requests: [URLRequest] = [], made = 0, lose: Set<String> = []
+    // failList: GET /folders fails. twin: a POST also makes another folder of that name (someone else, at the same time).
+    // switchOnDelete: a DELETE is not applied, the login changes and its answer is a 504; the new login sees no folders.
+    var failList = false, twin = false, switchOnDelete = false, otherLogin = false
     let lock = NSLock()
     func reply(_ status: Int, _ body: Any? = nil, headers: [String: String] = [:]) -> MCPHTTP.Reply {
         MCPHTTP.Reply(status: status, headers: headers, body: body.map { try! JSONSerialization.data(withJSONObject: $0) } ?? Data(), messages: [])
@@ -5224,6 +5227,8 @@ func testMendeleyFolders() {
         }
         switch (method, parts.first ?? "", parts.count) {
         case ("GET", "folders", 1):
+            if failList { return reply(500, ["message": "down"]) }
+            if otherLogin { return reply(200, [], headers: ["mendeley-count": "0"]) }
             let list = store.keys.sorted().map { id -> [String: Any] in
                 var item: [String: Any] = ["id": id, "name": store[id]!.name]
                 if let parent = store[id]!.parent { item["parent_id"] = parent }
@@ -5237,6 +5242,7 @@ func testMendeleyFolders() {
             made += 1
             let id = "fo-new-\(made)"
             store[id] = .init(name: name, parent: nil)
+            if twin { store["fo-twin"] = .init(name: name, parent: nil) }
             return try landed("create", reply(201, ["id": id, "name": name]))
         case ("GET", "documents", 2):
             return titles[parts[1]].map { reply(200, ["id": parts[1], "title": $0, "year": 2024, "authors": [["first_name": "Younghun", "last_name": "Kim"]]]) }
@@ -5247,6 +5253,11 @@ func testMendeleyFolders() {
             if json.keys.contains("parent_id") { store[parts[1]]!.parent = json["parent_id"] as? String }
             return try landed("update", reply(204))
         case ("DELETE", "folders", 2):
+            if switchOnDelete {
+                otherLogin = true
+                try? mendeley.keep(.init(access: "t-f", refresh: nil, expires: 9999999999))
+                return reply(504)
+            }
             guard store.removeValue(forKey: parts[1]) != nil else { return reply(404, ["message": "no folder"]) }
             return try landed("delete", reply(204))
         case ("GET", "folders", 3) where parts[2] == "documents":
@@ -5274,8 +5285,8 @@ func testMendeleyFolders() {
     func folder(_ id: String) -> Folder? { lock.locked { store[id] } }
 
     let account = Account(id: "mendeley-folders-ai", provider: .claude, name: "Claude")
-    var cards: [ProjectApproval] = [], answer = true, atCard = 0
-    MendeleyTools.approve = { request in cards.append(request); atCard = mark(); return answer }
+    var cards: [ProjectApproval] = [], answer = true, atCard = 0, onCard: (() -> Void)?   // onCard: a change while the card is open
+    MendeleyTools.approve = { request in cards.append(request); atCard = mark(); onCard?(); onCard = nil; return answer }
     ExternalMCP.isEnterprise = { _ in false }
     mendeley.disconnect()
     try? mendeley.keep(.init(access: "t-f", refresh: nil, expires: 9999999999))
@@ -5388,6 +5399,37 @@ func testMendeleyFolders() {
     start = mark(); result = call("mendeley_folder_add", ["folder": "Lost", "document_ids": ["d-2"]])
     expect(!result.error && writes(start) == ["POST /folders/fo-new-2/documents"] && folder("fo-new-2")?.docs == ["d-2"]
            && result.text.contains(L(": 완료", ": done")), "a lost add confirmed by the folder's list: \(result.text)")
+
+    // While a card is open the folders may change: each write is checked again on the newest list, in the plan's login.
+    onCard = { lock.locked { failList = true } }
+    start = mark(); result = call("mendeley_folder_create", ["name": "Gate"])
+    expect(result.error && writes(start).isEmpty && result.text.contains(L("폴더 목록을 읽지 못했어요", "could not be read")), "no POST without a fresh list: \(result.text)")
+    lock.locked { failList = false; lose = ["create"]; twin = true }
+    start = mark(); result = call("mendeley_folder_create", ["name": "Twin", "parent": "Basics"])
+    expect(result.error && writes(start) == ["POST /folders"] && result.text.contains(L("확인 중", "unclear")) && folder("fo-new-4")?.parent == nil,
+           "two new folders of that name after a lost answer: none is moved: \(result.text) \(writes(start))")
+    lock.locked { twin = false }
+    let shown = cards.count
+    start = mark(); result = call("mendeley_folder_create", ["name": "twin", "parent": "fo-1"])
+    expect(result.error && cards.count == shown && writes(start).isEmpty && result.text.contains(L("아직 확인되지 않았어요", "still unconfirmed")),
+           "the same make waits while the lost one may still land: \(result.text)")
+    onCard = { lock.locked { store["fo-1"]!.parent = "fo-new-2" } }
+    start = mark(); result = call("mendeley_folder_update", ["folder": "Lost", "parent": "Basics"])
+    expect(result.error && cards.count == shown + 1 && writes(start).isEmpty && folder("fo-new-2")?.parent == nil, "a loop made while the card was open: no PATCH: \(result.text)")
+    lock.locked { store["fo-1"]!.parent = nil }
+    onCard = { lock.locked { store["fo-late"] = .init(name: "Late", parent: "fo-new-2") } }
+    start = mark(); result = call("mendeley_folder_delete", ["folder": "Lost"])
+    expect(result.error && writes(start).isEmpty && folder("fo-new-2") != nil && cards.last!.detail.contains(L("하위 폴더: 0개", "Subfolders: 0"))
+           && result.text.contains("0→1"), "a subfolder added while the card was open: not deleted: \(result.text)")
+    answer = false
+    result = call("mendeley_folder_delete", ["folder": "Lost"])
+    expect(cards.last!.detail.contains(L("하위 폴더: 1개", "Subfolders: 1")) && cards.last!.detail.contains("⚠️"), "called again: a new card with the subfolder")
+    answer = true
+    lock.locked { switchOnDelete = true }
+    start = mark(); result = call("mendeley_folder_delete", ["folder": "Lost too"])
+    expect(result.error && writes(start) == ["DELETE /folders/fo-new-3"] && result.text.contains(L("확인 중", "unclear")),
+           "a lost DELETE is not settled by another login's list: \(result.text)")
+    lock.locked { switchOnDelete = false; otherLogin = false }
 
     // Always allow from a card, Block from Settings.
     cards[0].alwaysAllow?()

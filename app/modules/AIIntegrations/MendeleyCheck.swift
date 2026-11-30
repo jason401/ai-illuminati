@@ -114,6 +114,8 @@ extension Mendeley {
         guard pdf.settled else { return review(.identify, candidates) }
         let same = candidates.filter { related[$0] == .same }
         if same.count > 1 { return review(.multiple, candidates) }
+        // A record alone: the one item with its DOI, arXiv id or PMID is the paper, whatever else looks like it.
+        if !withFiles, let id = same.first { return .existingWithoutPDF(match(id)) }
         if related.values.contains(.conflict) { return review(.conflictingDOI, candidates) }
         if related.values.contains(.similar) { return review(.similar, candidates) }
         guard let id = same.first else { return .newCandidate }

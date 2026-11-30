@@ -222,10 +222,12 @@ final class MendeleyTools: ToolProvider {
         switch plan.stage {
         case .ready:
             if Mendeley.rule(Self.referenceAddName) != .block {
-                // The same paper checked again in this chat by this AI keeps its id, so two checks never mean two cards for one item.
+                // The same paper checked again in this chat by this AI keeps its id, so two checks never mean two cards for one item;
+                // another pick from the same input's list is another save, so an earlier id never comes to mean it.
                 let id = lock.withLock { () -> String in
                     references = references.filter { $0.value.busy || Date().timeIntervalSince($0.value.made) < 86400 }
-                    let same = references.first { $0.value.room == context.room && $0.value.asker == context.asker?.id && $0.value.plan.key == plan.key && !$0.value.busy }
+                    let same = references.first { $0.value.room == context.room && $0.value.asker == context.asker?.id && $0.value.plan.key == plan.key
+                        && $0.value.plan.save == plan.save && !$0.value.busy }
                     let id = same?.key ?? String(UUID().uuidString.prefix(8)).lowercased()
                     references[id] = ReferencePending(plan: plan, room: context.room, asker: context.asker?.id, made: Date())
                     return id

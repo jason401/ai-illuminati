@@ -175,7 +175,9 @@ extension Mendeley {
                 }
             }
             var fresh = true
-            if entry.marks["document"] == .done, let made = entry.document, entry.record == confirmed {
+            // With no PDF the progress key is the paper, so the item made for it stands even when the record sent differed
+            // (another link in websites): it is asked for directly, never added twice while the list lags.
+            if entry.marks["document"] == .done, let made = entry.document, entry.record == confirmed || !files {
                 fresh = false
                 switch exists("/documents/" + made, accept: Self.documentType) {
                 case .yes: document = made; saved.steps[.document] = .skipped(L("이전에 만든 항목", "the item an earlier run made"))

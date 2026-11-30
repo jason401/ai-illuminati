@@ -5969,6 +5969,7 @@ func testMendeleyReference() {
     // The fake: one library, Crossref works by DOI and bibliographic searches by their line, the catalog by arXiv id, Europe PMC by PMID.
     var docs: [[String: Any]] = [], works: [String: [String: Any]] = [:], searches: [String: [String]] = [:], catalog: [String: [String: Any]] = [:]
     var europe: [String: [String: Any]] = [:], requests: [URLRequest] = [], made = 0, hold = false, held: [() -> Void] = []
+    var unlisted: Set<String> = []   // items the list does not show yet, though each reads by its id
     let lock = NSLock()
     func reply(_ status: Int, _ body: Any? = nil, headers: [String: String] = [:]) -> MCPHTTP.Reply {
         MCPHTTP.Reply(status: status, headers: headers, body: body.map { try! JSONSerialization.data(withJSONObject: $0) } ?? Data(), messages: [])
@@ -5995,7 +5996,9 @@ func testMendeleyReference() {
         case ("GET", "/profiles/me"): return reply(200, ["id": "p-a"])
         case ("GET", "/catalog"): return reply(200, query["arxiv"].flatMap { catalog[$0] }.map { [$0] } ?? [])
         case ("GET", "/search/catalog"): return reply(200, [] as [Any])
-        case ("GET", "/documents"): return reply(200, docs, headers: ["mendeley-count": "\(docs.count)"])
+        case ("GET", "/documents"):
+            let listed = docs.filter { !unlisted.contains($0["id"] as? String ?? "") }
+            return reply(200, listed, headers: ["mendeley-count": "\(listed.count)"])
         case ("POST", "/documents"):
             let json = (try? JSONSerialization.jsonObject(with: request.httpBody ?? Data())) as? [String: Any] ?? [:]
             made += 1
@@ -6064,7 +6067,9 @@ func testMendeleyReference() {
                                      ("https://doi.org/10.48550/arXiv.2401.01234", "arxiv:2401.01234"), ("https://arxiv.org/abs/hep-th/9901001", "arxiv:hep-th/9901001"),
                                      ("PMID: 31234567", "pmid:31234567"), ("https://pubmed.ncbi.nlm.nih.gov/31234567/", "pmid:31234567"),
                                      ("https://pmc.ncbi.nlm.nih.gov/articles/PMC7654321/", "pmc:PMC7654321"),
-                                     ("https://www.nature.com/articles/s41586-024-00001-x", "url:https://www.nature.com/articles/s41586-024-00001-x")]
+                                     ("https://www.nature.com/articles/s41586-024-00001-x", "url:https://www.nature.com/articles/s41586-024-00001-x"),
+                                     ("hep-th/9901001v2", "arxiv:hep-th/9901001"), ("math.AG/0101001", "arxiv:math.ag/0101001"),
+                                     ("https://doi.org/10.1234/tuffc.abstract/full", "doi:10.1234/tuffc.abstract/full")]
     for (input, named) in forms { expect(Mendeley.named(input).key == named, "\(input) names \(named), not \(Mendeley.named(input).key)") }
     expect(Mendeley.named("Kim Y. Lamb wave focusing. IEEE TUFFC. 2024.").line != nil, "a reference line is searched as it is")
 
@@ -6097,6 +6102,11 @@ func testMendeleyReference() {
                                "authors": [["first_name": "Younghun", "last_name": "Kim"]], "identifiers": ["doi": "10.1109/TUFFC.2024.3005"]]) }
     result = check("doi:10.1109/tuffc.2024.3005")
     expect(result.text.contains(inLibrary) && result.text.contains("d-hand"), "the same DOI in other letters is the same item: \(result.text)")
+    // The one item with the DOI wins over a similar title beside it, here and right before a write.
+    lock.locked { docs.append(["id": "d-hand-near", "type": "journal", "title": "Lamb wave focusing in thin glass plates and plates", "year": 2024,
+                               "authors": [["first_name": "Younghun", "last_name": "Kim"]]]) }
+    result = check("doi:10.1109/tuffc.2024.3005")
+    expect(result.text.contains(inLibrary) && result.text.contains("d-hand") && !result.text.contains(choose), "the same DOI beside a similar item: \(result.text)")
 
     // A publisher's link: the DOI in its address and the link kept in websites; a link without one asks, with no lookup.
     work("10.1002/adma.202400001", "Transparent acoustic lens for imaging")
@@ -6135,8 +6145,10 @@ func testMendeleyReference() {
     result = check(vague)
     expect(result.text.contains(choose) && result.text.contains("1. ") && result.text.contains("2. ") && saveID(result.text) == nil
            && result.text.contains("never pick"), "two fits: a numbered choice: \(result.text)")
+    let pickedA = saveID(check(vague, ["choice": 1]).text)
     result = check(vague, ["choice": 2])
     expect(result.text.contains(notInLibrary) && result.text.contains("10.1109/tuffc.2023.0999"), "the user's pick: \(result.text)")
+    expect(pickedA != nil && saveID(result.text) != nil && pickedA != saveID(result.text), "another pick of the same input is another save id")
 
     // A similar library item (near title, no DOI): a choice of it or a new item; the pick decides, and the add does not refuse it.
     work("10.1109/TUFFC.2024.3020", "Bioheat transfer during sonication")
@@ -6166,6 +6178,20 @@ func testMendeleyReference() {
     }
     result = check("https://pubmed.ncbi.nlm.nih.gov/31234568/")
     expect(result.text.contains(inLibrary) && result.text.contains("d-pubmed"), "the same PMID is the same item: \(result.text)")
+    // PubMed's DOI names another work: only that candidate carries the PMID, never the other paper the user may pick.
+    work("10.1109/TUFFC.2024.3070", "Erratum to a cornea report", family: "Lee")
+    work("10.1109/TUFFC.2024.3071", "Ocular lens attenuation at high frequency")
+    lock.locked {
+        europe["31234569"] = ["pmid": "31234569", "doi": "10.1109/TUFFC.2024.3070", "title": "Ocular lens attenuation at high frequency.", "authorString": "Kim Y.", "pubYear": "2024"]
+        searches["Ocular lens attenuation at high frequency"] = ["10.1109/tuffc.2024.3071"]
+    }
+    result = check("PMID: 31234569")
+    expect(result.text.contains(choose) && result.text.contains("10.1109/tuffc.2024.3071"), "PubMed's DOI fits another title: a choice: \(result.text)")
+    result = check("PMID: 31234569", ["choice": 2])
+    expect(result.text.contains(notInLibrary) && result.text.contains("DOI 10.1109/tuffc.2024.3071") && !result.text.contains("PMID 31234569"),
+           "the other paper gets no PMID: \(result.text)")
+    result = check("PMID: 31234569", ["choice": 1])
+    expect(result.text.contains("DOI 10.1109/tuffc.2024.3070") && result.text.contains("PMID 31234569"), "PubMed's own DOI keeps its PMID: \(result.text)")
 
     // An unknown paper: input needed, never filled in; the user's title, authors and year make the record.
     result = check("10.9999/unknown.1")
@@ -6201,6 +6227,18 @@ func testMendeleyReference() {
     let count = lock.locked { docs.filter { ($0["identifiers"] as? [String: Any])?["doi"] as? String == "10.1109/tuffc.2024.3050" }.count }
     expect(count == 1, "one item after the lost answer, \(count) made")
     SaveLog.clock = clock
+
+    // The same DOI through another link (other websites, another save id) while the list does not show the first item yet:
+    // the item made for the paper is read by its id, never added twice.
+    work("10.1109/TUFFC.2024.3060", "Acoustic lens for two-photon imaging")
+    start = mark(); result = call(MendeleyTools.referenceAddName, ["save_id": saveID(check("10.1109/TUFFC.2024.3060").text) ?? ""])
+    let lagging = lock.locked { docs.last?["id"] as? String ?? "" }
+    expect(!result.error && posts(start) == ["/documents"], "first add: \(result.text)")
+    _ = lock.locked { unlisted.insert(lagging) }
+    let linkID = saveID(check("https://onlinelibrary.wiley.com/doi/10.1109/TUFFC.2024.3060").text) ?? ""
+    start = mark(); result = call(MendeleyTools.referenceAddName, ["save_id": linkID])
+    expect(!linkID.isEmpty && posts(start).isEmpty && result.text.contains(lagging), "another link, the list lagging: no second item: \(result.text)")
+    lock.locked { unlisted = [] }
 
     // The progress key of a record with no file: the paper, so another check of it shares one item.
     let record = MendeleyBib.Record.typed(title: "A Title", authors: [.init(first: "Y", last: "Kim")], year: 2024, doi: "10.1109/TUFFC.2024.3001")

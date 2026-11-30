@@ -47,13 +47,14 @@ extension Mendeley {
                   let hit = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)), let range = Range(hit.range(at: 1), in: text) else { return nil }
             return String(text[range]).lowercased()
         }
-        // arXiv: its address, "arXiv:" and the id, its DataCite DOI, or a bare new-style id (the version dropped).
+        // arXiv: its address, "arXiv:" and the id, its DataCite DOI, or a bare id, new or old style (the version dropped).
         let arxiv = "([a-z][a-z.-]*/\\d{7}|\\d{4}\\.\\d{4,5})"
         named.arxiv = first("arxiv\\.org/(?:abs|pdf|html)/" + arxiv) ?? first("\\barxiv\\s*:\\s*" + arxiv) ?? first("10\\.48550/arxiv\\." + arxiv)
-            ?? first("^(\\d{4}\\.\\d{4,5})(?:v\\d+)?$")
+            ?? first("^(\\d{4}\\.\\d{4,5}|[a-z][a-z.-]*/\\d{7})(?:v\\d+)?$")
         if named.arxiv == nil, var found = doi(text) {
             // A publisher's address goes on after the DOI with the page's view ("/full", "/abstract", "/pdf").
-            if named.link != nil {
+            // A DOI resolver's path is the DOI itself, kept whole.
+            if let link = named.link, URL(string: link)?.host.map({ !["doi.org", "dx.doi.org", "www.doi.org"].contains($0.lowercased()) }) == true {
                 while let tail = found.range(of: "/(full|abstract|pdf|epdf|epub|pdfdirect|html|meta|metrics|figures|references|citedby|suppl|summary|fulltext|info)$",
                                              options: .regularExpression) { found.removeSubrange(tail) }
             }
@@ -130,24 +131,29 @@ extension Mendeley {
         }
 
         // A number picks from the list this chat was shown last for this text; without one (or a stale one) it is looked up anew.
-        var pmid = named.pmid
+        var pmid = named.pmid, pmidDOI: String?
         var record: MendeleyBib.Record?, existing: MendeleyPDF.Match?, beside = false
         let picked = ask.choice.flatMap { n in Self.pickLock.locked { Self.picks[pickKey] }.flatMap { n >= 1 && n <= $0.count ? $0[n - 1] : nil } }
         switch picked {
-        case .record(let chosen)?: record = chosen
+        case .record(let chosen)?: record = chosen   // dressed when the list was made
         case .item(let match)?: existing = match
         case .new(let chosen)?: record = chosen; beside = true
         case nil:
-            switch resolve(named, typed, pmid: &pmid) {
-            case .found(let found): record = found
-            case .choose(let why, let list): return offer(Self.referenceReason(why), list.map { .record(Self.dressed($0, named, pmid: pmid)) })
+            switch resolve(named, typed, pmid: &pmid, doi: &pmidDOI) {
+            case .found(let found): record = Self.dressed(found, named, pmid: pmid)
+            case .choose(let why, let list):
+                // The PubMed id goes only onto the candidate with the DOI PubMed gave: another paper never gets it.
+                return offer(Self.referenceReason(why), list.map { candidate in
+                    let own = pmidDOI != nil && candidate.doi.flatMap(Self.doi) == pmidDOI
+                    return .record(Self.dressed(candidate, named, pmid: own ? pmid : nil))
+                })
             case .failed(let why): return finish(.stopped(why))
             case .manual(let why):
                 guard let typed, let title = typed.title, !typed.authors.isEmpty else { return type(why) }
-                record = .typed(title: title, authors: typed.authors.map(Self.author), year: typed.year, source: ask.source, doi: typed.doi ?? named.doi)
+                record = Self.dressed(.typed(title: title, authors: typed.authors.map(Self.author), year: typed.year, source: ask.source, doi: typed.doi ?? named.doi),
+                                      named, pmid: pmid)
             }
         }
-        record = record.map { Self.dressed($0, named, pmid: pmid) }
 
         // The library: the same DOI, arXiv id or PMID, else title, first author and year; a similar item is the user's pick.
         if existing == nil, let record {
@@ -196,8 +202,8 @@ extension Mendeley {
     }
 
     // The record for what the text names: an identifier's own record, the user's title, a PubMed id through Europe PMC,
-    // a reference line through Crossref. `pmid` gets the PubMed id Europe PMC gives for a PMC id.
-    private func resolve(_ named: Named, _ typed: MendeleyPDF.Paper?, pmid: inout String?) -> MendeleyBib.Outcome {
+    // a reference line through Crossref. `pmid` gets the PubMed id Europe PMC gives for a PMC id, `doi` the DOI it lists.
+    private func resolve(_ named: Named, _ typed: MendeleyPDF.Paper?, pmid: inout String?, doi pmidDOI: inout String?) -> MendeleyBib.Outcome {
         if let doi = named.doi ?? named.arxiv.map({ "10.48550/arxiv." + $0 }) ?? typed?.doi.flatMap(Self.doi) {
             return lookup(MendeleyPDF.Paper(title: typed?.title, authors: typed?.authors ?? [], year: typed?.year, doi: doi))
         }
@@ -209,6 +215,7 @@ extension Mendeley {
                 return .manual(L("Europe PMC에 그 번호(\(id))가 없어요. DOI나 제목·저자·연도를 알려 주세요.", "Europe PMC does not know \(id). Give the DOI, or the title, authors and year."))
             }
             if pmid == nil { pmid = found.pmid }
+            pmidDOI = found.doi
             let outcome = lookup(found.paper)
             if case .manual = outcome {
                 return .manual(L("Europe PMC에만 있어요: ", "Only Europe PMC has it: ") + found.line

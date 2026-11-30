@@ -3758,12 +3758,28 @@ func testMendeley() {
     mendeley.setRule("not_a_tool", .block)
     expect(Mendeley.rule("not_a_tool") == .allow, "only Mendeley's own tools get a rule")
     MendeleyTools.approve = approve
-    UserDefaults.app.removeObject(forKey: "mendeleySavesPDFs")
-    expect(Mendeley.allToolNames.count == 10 && Mendeley.rule(Mendeley.saveTool) == .block && !Mendeley.savesPDFs() && Mendeley.rule(Mendeley.checkTool) == .allow,
-           "saving is blocked by default, the check reads")
-    UserDefaults.app.set(true, forKey: "mendeleySavesPDFs")
-    expect(Mendeley.rule(Mendeley.saveTool) == .ask && Mendeley.savesPDFs(), "the old 'Allow Saving PDFs' switch means Ask")
-    UserDefaults.app.removeObject(forKey: "mendeleySavesPDFs")
+    mendeley.setRule(Mendeley.saveTool, nil)
+    expect(Mendeley.allToolNames.count == 10 && Mendeley.rule(Mendeley.saveTool) == .ask && Mendeley.savesPDFs()
+           && Mendeley.rule(Mendeley.checkTool) == .allow, "library reads allow and PDF saving asks by default")
+    mendeley.setRule(Mendeley.saveTool, .block)
+    expect(Mendeley.rule(Mendeley.saveTool) == .block && !Mendeley.savesPDFs(), "stored block overrides the write default")
+    mendeley.setRule(Mendeley.saveTool, .allow)
+    expect(Mendeley.rule(Mendeley.saveTool) == .allow, "stored allow overrides the write default")
+    mendeley.setRule(Mendeley.saveTool, nil)
+    let memberTools = mendeley.tools(for: account, member: true, enterprise: false)
+    let write = memberTools.first { $0["name"] as? String == Mendeley.saveTool }
+    expect(memberTools.compactMap { $0["name"] as? String } == Mendeley.allToolNames
+           && write?["annotations"] as? [String: Bool] == ["readOnlyHint": false, "destructiveHint": false],
+           "one registry supplies tool names, schemas and write annotations")
+    let irreversible = Mendeley.ToolKind.irreversible
+    expect(irreversible.defaultRule == .ask && irreversible.annotations == ["readOnlyHint": false, "destructiveHint": true]
+           && irreversible.permits(member: true, enterprise: false) && !irreversible.permits(member: false, enterprise: false)
+           && !irreversible.permits(member: true, enterprise: true), "irreversible tools ask and have the same chat restrictions")
+    let changes = ["First paper · Kim (2024)\nIn library → removed", "Second paper · Lee (2025)\nIn library → removed"]
+    let card = MendeleyTools.approvalRequest("test_irreversible", kind: irreversible, context: ToolContext(room: UUID(), roots: []),
+                                            title: "Remove papers", details: changes)
+    expect(card.alwaysAllow == nil && card.detail.hasPrefix(L("되돌릴 수 없어요.", "This cannot be undone."))
+           && card.detail.hasSuffix(changes.joined(separator: "\n\n")), "one irreversible card lists the changes and has no persistent grant")
     let cached = (try? FileManager.default.contentsOfDirectory(atPath: Mendeley.cacheFolder.path)) ?? []
     let downloads = requests.filter { $0.url?.host == "s3.example.com" }
     expect(cached == ["f-1.pdf"] && downloads.count == 1 && downloads.allSatisfy { $0.value(forHTTPHeaderField: "Authorization") == nil },
@@ -4462,8 +4478,8 @@ func testMendeleyRegister() {
     try? MCPSecrets.store.set(Mendeley.loginKey, #"{"access":"t-a","expires":9999999999}"#)
     var mendeley = Mendeley()
     mendeley.setOn(true)
-    mendeley.setRule(Mendeley.saveTool, nil)
-    expect(mendeley.register(save(paper(0))).problem != nil && posts().isEmpty, "nothing is written while saving is off (the default)")
+    mendeley.setRule(Mendeley.saveTool, .block)
+    expect(mendeley.register(save(paper(0))).problem != nil && posts().isEmpty, "a stored block refuses the write")
     mendeley.setRule(Mendeley.saveTool, .ask)
     defer { mendeley.setRule(Mendeley.saveTool, nil) }
     lock.locked { libraries["t-a"]!.folders = ["fo-1": [], "fo-2": [], "fo-g1": []]; libraries["t-b"]!.folders = ["fo-1": []] }
@@ -4707,8 +4723,47 @@ func testMendeleyRegister() {
     expect(api.allSatisfy { $0.httpMethod == "GET" || ($0.httpMethod == "POST" && $0.url!.path.range(of: "^/(documents|files|folders/[^/]+/documents)$", options: .regularExpression) != nil) },
            "GET and the three POSTs only")
     let source = (try? String(contentsOfFile: "app/modules/AIIntegrations/MendeleyRegister.swift", encoding: .utf8)) ?? ""
-    expect(!source.isEmpty && !["DELETE", "PATCH", "\"PUT\"", "post(\"/folders\""].contains(where: source.contains)
-           && source.components(separatedBy: "method: \"POST\"").count == 2, "MendeleyRegister.swift: one POST helper, nothing else")
+    expect(source.components(separatedBy: "MCPHTTP.send(").count == 2, "MendeleyRegister.swift has one write transport call")
+
+    // Future mutating methods share the same response and gate handling. Only the fake transport receives them.
+    let pin = mendeley.loginGeneration
+    var writes: [URLRequest] = [], status = 204, loseReply = false, allowed = true
+    MCPHTTP.transport = { request, _, _, _ in
+        writes.append(request)
+        if loseReply { throw URLError(.timedOut) }
+        if status == 401 { allowed = false }
+        return MCPHTTP.Reply(status: status, headers: [:], body: Data(), messages: [])
+    }
+    let body = Data("{}".utf8)
+    func send(_ method: Mendeley.WriteMethod, body: Data? = nil) -> Mendeley.Answer {
+        mendeley.send(method: method, path: "/documents/d-test", body: body, headers: ["If-Match": "rev-1"],
+                      tool: Mendeley.saveTool, pin: pin, gate: { allowed ? nil : "Access changed" })
+    }
+    if case .answered(let reply) = send(.patch, body: body) {
+        expect(reply.status == 204, "PATCH accepts an empty 2xx reply")
+    } else { expect(false, "PATCH reaches the transport") }
+    status = 403
+    expect(send(.delete).refused?.contains("HTTP 403") == true && writes.map(\.httpMethod) == ["PATCH", "DELETE"]
+           && writes[0].httpBody == body && writes[1].httpBody == nil && writes.allSatisfy {
+               $0.value(forHTTPHeaderField: "If-Match") == "rev-1" && $0.value(forHTTPHeaderField: "Authorization") == "Bearer t-a"
+           }, "PATCH and DELETE forward method, body, headers and pinned authorization")
+    status = 502
+    let gateway = send(.patch)
+    expect(gateway.refused == nil && gateway.mayLand, "gateway responses remain uncertain")
+    loseReply = true
+    let lost = send(.delete)
+    expect(lost.refused == nil && lost.mayLand && writes.count == 4, "a lost write is uncertain and is not retried")
+    loseReply = false; status = 401
+    expect(send(.patch).refused == "Access changed" && writes.count == 5, "a 401 re-checks access before refreshing or resending")
+    allowed = true
+    mendeley.setOn(false)
+    expect(send(.delete).refused != nil && writes.count == 5, "the integration switch stops a write")
+    mendeley.setOn(true)
+    mendeley.setRule(Mendeley.saveTool, .block)
+    expect(send(.delete).refused != nil && writes.count == 5, "blocking the tool stops a write")
+    mendeley.setRule(Mendeley.saveTool, .ask)
+    try? mendeley.keep(.init(access: "t-a", refresh: nil, expires: 9999999999))
+    expect(send(.delete).refused == Mendeley.switched && writes.count == 5, "signing in again to the same account invalidates the write pin")
     print("PASS: Mendeley register (new, existing, same file, other PDF, concurrent, lost and late answers, partial failures, restart, account switch)")
 }
 runTest("testMendeleyRegister", testMendeleyRegister)
@@ -4850,14 +4905,17 @@ func testMendeleySave() {
     try? mendeley.keep(.init(access: "t-a", refresh: nil, expires: 9999999999))
     mendeley.setOn(true)
     mendeley.setUsed(by: account, true)
-    UserDefaults.app.removeObject(forKey: "mendeleySavesPDFs")
+    mendeley.setRule(Mendeley.saveTool, nil)
+    expect(Mendeley.rule(Mendeley.saveTool) == .ask && names(session()).contains(MendeleyTools.saveName),
+           "the member chat offers the default Ask save tool")
 
-    // Off by default: the check previews, nothing offers or does a write.
+    // Explicitly blocked: the check previews, and the save tool is unavailable.
+    mendeley.setRule(Mendeley.saveTool, .block)
     let first = paper(0, name: "논문 \"초안\".pdf")
     attached = [first]
     var key = session()
     expect(!Mendeley.savesPDFs() && names(key).contains(MendeleyTools.checkName) && !names(key).contains(MendeleyTools.saveName)
-           && names(key).contains("mendeley_folders"), "saving is off by default; the check and the read tools are there: \(names(key))")
+           && names(key).contains("mendeley_folders"), "with save blocked, the check and library reads are available: \(names(key))")
     let slow = hub.handle(["op": "tools", "session": key])["slow"] as? [String] ?? []
     expect(slow.contains(MendeleyTools.checkName), "the check is slow for the bridge (it reads the whole library)")
     var start = mark(), result = call(MendeleyTools.checkName, ["folder": "folder FO-1"], session: key)
@@ -4865,8 +4923,8 @@ func testMendeleySave() {
            && posts(start).isEmpty, "off: a preview, no save id, no write: \(result.text)")
     expect(call(MendeleyTools.saveName, ["save_id": "00000000"], session: key).error && cards.isEmpty, "off: the save tool is not callable")
 
-    // On (Ask): one preview, one card, the writes it showed.
-    mendeley.setRule(Mendeley.saveTool, .ask)
+    // Default Ask: one preview, one card and the writes it showed.
+    mendeley.setRule(Mendeley.saveTool, nil)
     key = session()
     expect(names(key).contains(MendeleyTools.saveName), "on: the save tool is offered")
     let check = call(MendeleyTools.checkName, ["folder": "folder FO-1"], session: key)
@@ -4878,8 +4936,9 @@ func testMendeleySave() {
            && preview.contains(L("Folder fo-1 (내 기존 폴더)", "Folder fo-1 (your existing folder)")) && preview.contains(L("할 일: ", "Will do: ")), "new item, no other PDF, the folder, the actions: \(preview)")
     guard let firstID = saveID(preview) else { expect(false, "a ready preview gives a save id: \(preview)"); return }
     start = mark(); result = call(MendeleyTools.saveName, ["save_id": firstID], session: key)
-    expect(cards.count == 1 && cards[0].room == room && cards[0].detail == preview.components(separatedBy: "\nsave_id:")[0] && cards[0].alwaysAllow != nil,
-           "one card, with the preview and Always allow: \(cards.map(\.detail))")
+    expect(cards.count == 1 && cards[0].room == room && cards[0].detail == preview.components(separatedBy: "\nsave_id:")[0]
+           && cards[0].detail.contains(L("변경 전 → 변경 후", "Before → After")) && cards[0].alwaysAllow != nil,
+           "one card, with the targets, before/after changes and Always allow: \(cards.map(\.detail))")
     expect(!result.error && result.text.contains(L("Mendeley 저장 완료", "Saved to Mendeley")) && posts(start) == ["/documents", "/files", "/folders/fo-1/documents"],
            "saved: item, PDF, folder: \(result.text) \(posts(start))")
     expect(library().docs.count == 1 && library().files.count == 1 && library().folders["fo-1"] == ["d-new-1"], "the library has it once")
@@ -4899,7 +4958,7 @@ func testMendeleySave() {
     answer = false
     start = mark(); result = call(MendeleyTools.saveName, ["save_id": id], session: key)
     answer = true
-    expect(!result.error && (result.text.contains("취소") || result.text.contains("cancelled")) && posts(start).isEmpty && cards.count == 2, "cancelled: \(result.text)")
+    expect(!result.error && (result.text.contains("취소") || result.text.contains("cancelled")) && mark() == start && cards.count == 2, "cancelled with zero HTTP requests: \(result.text)")
     expect(call(MendeleyTools.saveName, ["save_id": id], session: key).error && cards.count == 2, "a cancelled save is not asked again")
 
     // An existing item without a PDF, then one with another PDF (another version): one card each, its yes included.
@@ -4961,8 +5020,10 @@ func testMendeleySave() {
     key = session()
     id = saveID(call(MendeleyTools.checkName, [:], session: key).text) ?? ""
     expect(call(MendeleyTools.saveName, ["save_id": id], session: session(in: UUID())).error, "another chat cannot use the save id")
-    expect(!names(session(.consulted)).contains(MendeleyTools.checkName) && call(MendeleyTools.saveName, ["save_id": id], session: session(.consulted)).error,
-           "a consulted AI gets no save tools")
+    let consulted = session(.consulted)
+    expect(!names(consulted).contains(MendeleyTools.checkName) && !names(consulted).contains(MendeleyTools.saveName)
+           && names(consulted).contains("mendeley_folders") && call(MendeleyTools.saveName, ["save_id": id], session: consulted).error,
+           "a consulted AI gets library reads without the PDF check or write tool")
     ExternalMCP.isEnterprise = { _ in true }
     let locked = session()
     expect(!names(locked).contains(MendeleyTools.checkName) && !names(locked).contains(MendeleyTools.saveName) && names(locked).contains("mendeley_folders"),
@@ -5109,7 +5170,7 @@ func testMendeleySave() {
 
     // The read tools are as they were; the user's files untouched.
     expect(call("mendeley_folders", session: session()).text.contains("fo-1"), "the read tools still work")
-    print("PASS: Mendeley save (off by default, one card, cancel, new/existing/same/other PDF, partial retry, choices, typed, Enterprise, bound to the attachment, one call per id, stops between writes, the chat's attach and card)")
+    print("PASS: Mendeley save (Ask by default, one card, cancel, new/existing/same/other PDF, partial retry, choices, typed, Enterprise, bound to the attachment, one call per id, stops between writes, the chat's attach and card)")
 }
 runTest("testMendeleySave", testMendeleySave)
 

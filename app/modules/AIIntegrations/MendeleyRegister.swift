@@ -22,6 +22,8 @@ public struct MendeleySave: Equatable {
     public init(file: URL, sha1: String, profile: String, target: Target, folder: String? = nil, addPDF: Bool = false) {
         self.file = file; self.sha1 = sha1.lowercased(); self.profile = profile; self.target = target; self.folder = folder; self.addPDF = addPDF
     }
+    var generation: Int?   // Chat saves keep the login from the preview.
+
     /// One save: these bytes for this item. Folders are steps of it.
     var key: String {
         switch target {
@@ -87,8 +89,9 @@ extension Mendeley {
             return stop(L("확인한 뒤 PDF 파일이 바뀌었거나 없어졌어요. 다시 확인해 주세요.", "The PDF changed or is gone since it was confirmed. Check it again."))
         }
         // The login the profile is read with; a sign-in after this (another account) stops every write and every progress note.
-        let pin = loginGeneration
-        // The lock may wait and the reads take a while: the switch and the caller's rules are looked at for each POST.
+        let pin = save.generation ?? loginGeneration
+        guard loginGeneration == pin else { return stop(Self.switched) }
+        // The lock and reads can take time. Re-check the PDF-specific access immediately before writing.
         let gate = { () -> String? in
             Self.isOn() && Self.savesPDFs() ? still() : L("Mendeley PDF 저장이 꺼졌어요.", "Saving PDFs to Mendeley was switched off.")
         }
@@ -171,7 +174,8 @@ extension Mendeley {
                     saved.steps[.document] = .unclear(L("라이브러리에 아직 없어요.", "Not in the library yet.") + Self.notYet)
                 case .absent:
                     guard sending("document") else { saved.steps[.document] = .failed(unsaved); break }
-                    let answer = post("/documents", body: body, headers: ["Content-Type": Self.documentType, "Accept": Self.documentType], pin: pin, gate: gate)
+                    let answer = send(method: .post, path: "/documents", body: body, headers: ["Content-Type": Self.documentType, "Accept": Self.documentType],
+                                      tool: Self.saveTool, pin: pin, gate: gate)
                     if case .answered(let reply) = answer, (200...299).contains(reply.status), let id = reply.json?["id"] as? String, Self.safeID(id) {
                         adopt(id); document = id; saved.steps[.document] = .done
                     } else if let refused = answer.refused {
@@ -244,9 +248,10 @@ extension Mendeley {
             return .confirm(L("이 항목에는 다른 PDF가 있어요. 하나 더 붙이려면 확인이 필요해요.", "This item has another PDF; adding one more needs a confirmation."))
         }
         guard sending("file") else { return .failed(unsaved) }
-        let answer = post("/files", body: data, headers: ["Content-Type": "application/pdf", "Accept": Self.fileType,
+        let answer = send(method: .post, path: "/files", body: data, headers: ["Content-Type": "application/pdf", "Accept": Self.fileType,
                                                           "Content-Disposition": Self.disposition(save.file.lastPathComponent),
-                                                          "Link": "<\(Self.api.absoluteString)/documents/\(document)>; rel=\"document\""], timeout: 120, pin: pin, gate: gate)
+                                                          "Link": "<\(Self.api.absoluteString)/documents/\(document)>; rel=\"document\""], timeout: 120,
+                          tool: Self.saveTool, pin: pin, gate: gate)
         if case .answered(let reply) = answer, (200...299).contains(reply.status) {
             _ = keep { $0.marks["file"] = .done; $0.file = reply.json?["id"] as? String }
             return .done
@@ -285,7 +290,8 @@ extension Mendeley {
         if entry.landing(mark) { return .unclear(L("폴더에 아직 없어요.", "Not in the folder yet.") + Self.notYet) }
         guard sending(mark) else { return .failed(unsaved) }
         let body = (try? JSONSerialization.data(withJSONObject: ["id": document])) ?? Data()
-        let answer = post("/folders/\(folder)/documents", body: body, headers: ["Content-Type": Self.documentType], pin: pin, gate: gate)
+        let answer = send(method: .post, path: "/folders/\(folder)/documents", body: body, headers: ["Content-Type": Self.documentType],
+                          tool: Self.saveTool, pin: pin, gate: gate)
         if case .answered(let reply) = answer, (200...299).contains(reply.status) { _ = keep { $0.marks[mark] = .done }; return .done }
         if let refused = answer.refused { _ = keep { $0.marks[mark] = nil }; return .failed(refused) }
         guard let again = try? members() else { return .unclear(answer.lost) }
@@ -323,8 +329,7 @@ extension Mendeley {
         catch { return .unknown(Self.message(error)) }
     }
 
-    // MARK: POST (a refused token is refreshed once: a 401 is turned away before anything is written; only the pinned login's token,
-    // and only while `gate` still says yes)
+    // MARK: Writes (a 401 may be retried once with a fresh token from the pinned login).
 
     enum Answer {
         case answered(MCPHTTP.Reply), lost(String), notSent(String)
@@ -355,29 +360,46 @@ extension Mendeley {
         }
     }
 
-    func post(_ path: String, body: Data, headers: [String: String], timeout: TimeInterval = 60, pin: Int, gate: () -> String? = { nil }) -> Answer {
+    enum WriteMethod: String {
+        case post = "POST", patch = "PATCH", delete = "DELETE"
+    }
+
+    func send(method: WriteMethod, path: String, body: Data? = nil, headers: [String: String] = [:],
+              timeout: TimeInterval = 60, tool: String, pin: Int, gate: () -> String?) -> Answer {
         let url = Self.api.appendingPathComponent(path)
-        // Read first, compared after: the generation and the login change together, so an unchanged one means the same login.
-        func pinned(_ stale: String?) throws -> String {
-            let token = try stale.map { try access(stale: $0) } ?? access()
-            guard loginGeneration == pin else { throw MCPSession.Failure(message: Self.switched) }
-            if let why = gate() { throw MCPSession.Failure(message: why) }
-            return token
+        guard let definition = Self.definition(tool), definition.kind != .read else {
+            return .notSent(L("Mendeley 쓰기 도구가 아니에요.", "This is not a Mendeley write tool."))
         }
-        var token: String
-        do { token = try pinned(nil) } catch { return .notSent(Self.message(error)) }
+        func check() throws {
+            guard Self.isOn(), definition.unblocked else {
+                throw MCPSession.Failure(message: L("Mendeley 또는 이 쓰기 도구가 꺼졌어요.", "Mendeley or this write tool was switched off."))
+            }
+            if let why = gate() { throw MCPSession.Failure(message: why) }
+            guard loginGeneration == pin else { throw MCPSession.Failure(message: Self.switched) }
+        }
+        var stale: String?
         for attempt in 0..<2 {
+            let token: String
+            do {
+                try check()
+                token = try access(stale: stale)
+                try check()   // A token refresh or the gate can take time. Compare the login again before sending.
+            } catch { return .notSent(Self.message(error)) }
             let reply: MCPHTTP.Reply
-            do { reply = try MCPHTTP.send(url, method: "POST", headers: headers.merging(["Authorization": "Bearer " + token]) { $1 }, body: body, timeout: timeout) }
-            catch { return .lost(Self.message(error)) }
+            do {
+                var headers = headers
+                headers["Authorization"] = "Bearer " + token
+                reply = try MCPHTTP.send(url, method: method.rawValue, headers: headers, body: body, timeout: timeout)
+            } catch { return .lost(Self.message(error)) }
             if reply.status == 401, attempt == 0 {
-                do { token = try pinned(token) } catch { return .notSent(Self.message(error)) }
+                stale = token
                 continue
             }
             return .answered(reply)
         }
         return .notSent("Mendeley refused the login.")
     }
+
 
     // MARK: Small pieces
 

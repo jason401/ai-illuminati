@@ -144,8 +144,17 @@ MacControl.handNames | static let handNames: Set<String>
 MacControl.perform(_:_:scope:) | @MainActor static func perform(_ name: String, _ arguments: [String : Any], scope: UUID? = nil) async -> [String : Any]
 MacControl.tools(_:) | static func tools(_ account: Account?) -> [[String : Any]]
 Mendeley | final class Mendeley
+Mendeley.Tool | struct Tool
+Mendeley.Tool.kind | let kind: Mendeley.ToolKind
+Mendeley.Tool.name | let name: String
+Mendeley.Tool.summary | var summary: String { get }
+Mendeley.ToolKind | enum ToolKind
+Mendeley.ToolKind.irreversible | case irreversible
+Mendeley.ToolKind.read | case read
+Mendeley.ToolKind.write | case write
 Mendeley.active | var active: Bool { get }
 Mendeley.allToolNames | static var allToolNames: [String] { get }
+Mendeley.availableTool(_:for:member:enterprise:) | func availableTool(_ name: String, for account: Account?, member: Bool, enterprise: Bool) -> Mendeley.Tool?
 Mendeley.call(_:_:account:) | func call(_ name: String, _ arguments: [String : Any], account: Account? = nil) -> [String : Any]
 Mendeley.checkPDF(at:as:) | func checkPDF(at file: URL, as paper: MendeleyPDF.Paper? = nil) -> (pdf: MendeleyPDF?, check: MendeleyPDF.Check)
 Mendeley.checkTool | static let checkTool: String
@@ -175,8 +184,10 @@ Mendeley.shared | static let shared: Mendeley
 Mendeley.signIn() | func signIn()
 Mendeley.signedIn | @Published var signedIn: Bool { get set }
 Mendeley.signingIn | @Published var signingIn: Bool { get set }
-Mendeley.toolNames | static let toolNames: [String]
+Mendeley.toolDefinitions | static let toolDefinitions: [Mendeley.Tool]
+Mendeley.toolNames | static var toolNames: [String] { get }
 Mendeley.tools(for:) | func tools(for account: Account?) -> [[String : Any]]
+Mendeley.tools(for:member:enterprise:) | func tools(for account: Account?, member: Bool, enterprise: Bool) -> [[String : Any]]
 Mendeley.usedBy(_:) | static func usedBy(_ account: Account) -> Bool
 MendeleyAsk | struct MendeleyAsk
 MendeleyAsk.choice | var choice: Int?

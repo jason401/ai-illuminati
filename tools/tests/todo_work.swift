@@ -455,8 +455,8 @@ func testTodoSplitExecution() {
         expect(!failed(done(item.title + " report")), "the current piece can report completion")
         return .success(item.title + " done.")
     }
-    func spin(_ until: () -> Bool, tick: Bool = false) {
-        let deadline = Date().addingTimeInterval(60)
+    func spin(_ until: () -> Bool, tick: Bool = false, timeout: TimeInterval = 60) {
+        let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline && !until() {
             RunLoop.main.run(until: Date().addingTimeInterval(0.02))
             if tick { scheduler.tick() }
@@ -496,7 +496,8 @@ func testTodoSplitExecution() {
     expect(chat.runningRooms.contains(originalRoom) && store.current.ordered(finish.listID).first?.state == .running,
            "the first step starts while the finish room is answering a later message")
     chat.runningRooms.remove(originalRoom)
-    spin({ store.current.item(finish.id)?.state == .review && !chat.anyRunning }, tick: true)
+    // Both finish attempts run Git and review while the other app test shards are also running.
+    spin({ store.current.item(finish.id)?.state == .review && !chat.anyRunning }, tick: true, timeout: 100)
     let pieces = store.current.ordered(finish.listID)
     let results = pieces.map { "\($0.title)/\($0.state)/\($0.result ?? "-")/\($0.lastError ?? "-")" }
     expect(work == ["First", "Second", "Finish", "Finish"] && pieces.map(\.state) == [.done, .done, .review] && !pushedAfterFailedReview

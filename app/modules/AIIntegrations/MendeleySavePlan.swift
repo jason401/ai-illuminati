@@ -6,7 +6,7 @@ import AILocalization
 // The file is checked (step 1), a new paper's record looked up (step 2), and the plan says what Allow would write
 // (step 3's `MendeleySave`): the item, whether it already has another PDF, the folder, each action. A file already in the
 // library is only shown; several fits are offered to pick, an unknown paper is typed by the user. Reads only, like
-// steps 1 and 2; the app shows the card and runs `register` (MendeleyTools.swift). The switch for saving is off by default.
+// steps 1 and 2; the app shows the card and runs `register` (MendeleyTools.swift). Saving asks for approval by default.
 
 /// What one Allow would write for a picked PDF, or why there is nothing to allow yet.
 public struct MendeleyPlan: Equatable {
@@ -36,8 +36,8 @@ public struct MendeleyAsk: Equatable {
 }
 
 extension Mendeley {
-    /// Saving a chat's PDF (the app's tools and card); off (save tool blocked) until the user picks Ask or Always allow.
-    public static func savesPDFs() -> Bool { rule(saveTool) != .block && rule(checkTool) != .block }
+    /// Saving a checked attachment is available while both PDF tools are unblocked.
+    public static func savesPDFs() -> Bool { definition(saveTool)?.unblocked == true }
 
     enum Offer: Equatable { case record(MendeleyBib.Record), item(MendeleyPDF.Match) }
     private static let offerLock = NSLock()
@@ -143,7 +143,7 @@ extension Mendeley {
         }
 
         // The folder: one of the user's own (no group), by id or name; none is ever made.
-        var folder: (id: String, name: String)?
+        var folder: (id: String, name: String, containsTarget: Bool)?
         if let wanted = ask.folder.map(Self.squeeze), !wanted.isEmpty {
             let own: [[String: Any]]
             do { own = try whole("/folders", ["limit": "500"], accept: Self.folderType).filter { ($0["group_id"] as? String ?? "").isEmpty } }
@@ -157,7 +157,14 @@ extension Mendeley {
                                                      : L("'\(wanted)' 폴더가 여러 개예요. id로 골라 주세요.", "Several folders are named '\(wanted)'; pick one by id."))
                                        + "\n" + L("내 폴더: ", "Your folders: ") + (names.isEmpty ? "-" : names.joined(separator: ", "))))
             }
-            folder = (id, fits[0]["name"] as? String ?? id)
+            var containsTarget = false
+            if case .existing(let document) = target {
+                do {
+                    containsTarget = try whole("/folders/\(id)/documents", ["limit": "500"], accept: Self.documentType)
+                        .contains { $0["id"] as? String == document }
+                } catch { return finish(.stopped(Self.message(error))) }
+            }
+            folder = (id, fits[0]["name"] as? String ?? id, containsTarget)
         }
         let profile: String
         do { profile = try profileID() } catch { return finish(.stopped(Self.message(error))) }
@@ -179,9 +186,21 @@ extension Mendeley {
             actions = [other ? L("이 PDF를 하나 더 붙이기", "attach this PDF as one more") : L("이 PDF 붙이기", "attach this PDF")]
         }
         lines.append(L("폴더: ", "Folder: ") + (folder.map { L("\($0.name) (내 기존 폴더)", "\($0.name) (your existing folder)") } ?? L("넣지 않음", "none")))
-        if let folder { actions.append(L("'\(folder.name)' 폴더에 넣기", "put it in '\(folder.name)'")) }
-        lines.append(L("할 일: ", "Will do: ") + actions.joined(separator: " → ") + L(". 지우거나 고치는 것은 없어요.", ". Nothing is deleted or changed."))
-        plan.save = MendeleySave(file: file, sha1: pdf.sha1, profile: profile, target: target, folder: folder?.id, addPDF: other)
+        if let folder, !folder.containsTarget { actions.append(L("'\(folder.name)' 폴더에 넣기", "put it in '\(folder.name)'")) }
+        lines.append(L("할 일: ", "Will do: ") + actions.joined(separator: ", "))
+        lines.append(L("변경 전 → 변경 후", "Before → After"))
+        if case .new = target {
+            lines.append(L("• 서지 항목 없음 → 새 서지 항목", "• No library item → new library item"))
+        }
+        lines.append(L("• 이 PDF 없음 → \(file.lastPathComponent) 첨부", "• This PDF absent → attach \(file.lastPathComponent)"))
+        if let folder {
+            lines.append(folder.containsTarget
+                ? L("• ‘\(folder.name)’에 이미 포함돼 있어요.", "• Already in ‘\(folder.name)’.")
+                : L("• ‘\(folder.name)’에 이 항목 없음 → 폴더에 추가", "• Item absent from ‘\(folder.name)’ → add it to the folder"))
+        }
+        var save = MendeleySave(file: file, sha1: pdf.sha1, profile: profile, target: target, folder: folder?.id, addPDF: other)
+        save.generation = plan.generation
+        plan.save = save
         return finish(.ready)
     }
 

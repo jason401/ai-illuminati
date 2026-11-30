@@ -5,24 +5,17 @@ import AIRuntime
 import AIProjects
 import AIIntegrations
 
-// Mendeley (AIIntegrations) offered as tools: only to the AIs that use it. The library tools only read, so Enterprise chats
-// get them too, with the note that their arguments leave this Mac (the outside servers' rule, ExternalMCPTools.swift).
-// Saving a chat's PDF (MendeleySavePlan.swift): `mendeley_pdf_check` reads and previews, `mendeley_save_pdf` writes.
-// Neither is offered in an Enterprise chat or to a consulted AI. Each tool follows its rule in Settings → MCP → Tools…:
-// blocked tools are not offered, Ask shows a card on each call; the save is blocked until the user picks Ask (one card
-// per request) or Always allow (no card). Only a PDF the user attached to this chat (its root in the answer's tool session), and only
-// the bytes the check saw: the AI names an attachment and a save id, never a path.
+// The chat adds attachment access and approval cards to the tools defined by AIIntegrations.
 final class MendeleyTools: ToolProvider {
     static let shared = MendeleyTools()
     static let checkName = Mendeley.checkTool, saveName = Mendeley.saveTool
-    static var saveNames: [String] { [checkName, saveName] }
-    /// The chat's approval card (tests replace it); unanswered for `approvalWait` is no.
+    /// The chat's approval card (tests replace it); unanswered for approvalWait is no.
     static var approve: (ProjectApproval) -> Bool = { request in
         ProjectCenter.shared.approve(request, token: DebateCancellation(), deadline: Date().addingTimeInterval(approvalWait))
     }
     static var approvalWait: TimeInterval = 300
 
-    // busy: a call holds it (card open or writing); a second call with the same id is turned away, not shown a second card.
+    // busy: a call holds it (card open or writing); a second call with the same id is turned away.
     private struct Pending { let plan: MendeleyPlan; let room: UUID; let asker: String?; let made: Date; var tries = 0, busy = false }
     private let lock = NSLock()
     private var pending: [String: Pending] = [:]
@@ -30,9 +23,9 @@ final class MendeleyTools: ToolProvider {
     var active: Bool { Mendeley.shared.active }
     func tools() -> [[String: Any]] { Mendeley.shared.tools(for: nil) }
     func tools(context: ToolContext) -> [[String: Any]] {
-        let list = Mendeley.shared.tools(for: context.asker)
-        guard !list.isEmpty else { return list }
-        guard ExternalMCP.isEnterprise(context.room) else { return list + saveTools(context) }
+        let enterprise = ExternalMCP.isEnterprise(context.room)
+        let list = Mendeley.shared.tools(for: context.asker, member: context.origin == .member, enterprise: enterprise)
+        guard enterprise else { return list }
         return list.map { tool in
             var copy = tool
             copy["description"] = ExternalMCP.enterpriseNote + (tool["description"] as? String ?? "")
@@ -40,65 +33,39 @@ final class MendeleyTools: ToolProvider {
         }
     }
 
+    private func available(_ name: String, _ context: ToolContext) -> Mendeley.Tool? {
+        Mendeley.shared.availableTool(name, for: context.asker, member: context.origin == .member, enterprise: ExternalMCP.isEnterprise(context.room))
+    }
+
     func call(_ name: String, _ arguments: [String: Any], context: ToolContext) -> [String: Any] {
-        guard Self.saveNames.contains(name) else {
-            guard Mendeley.rule(name) != .ask || ask(name, arguments, context) else { return declined(name) }
-            return Mendeley.shared.call(name, arguments, account: context.asker)
+        let unavailable = L("이 채팅에서 \(name)을 쓸 수 없어요.", "\(name) is unavailable in this chat.")
+        guard let tool = available(name, context) else { return ToolHub.failure(unavailable) }
+        if name == Self.saveName { return save(arguments, context, tool: tool) }
+        guard tool.kind == .read else { return ToolHub.failure(unavailable) }
+        if Mendeley.rule(name) == .ask {
+            let detail = (try? JSONSerialization.data(withJSONObject: arguments, options: [.prettyPrinted, .sortedKeys]))
+                .map { String(decoding: $0, as: UTF8.self) } ?? ""
+            let request = Self.approvalRequest(name, kind: tool.kind, context: context,
+                                               title: L("Mendeley 도구 사용: \(name)", "Use Mendeley tool: \(name)"), details: [String(detail.prefix(4000))])
+            guard Self.approve(request) else {
+                return ToolHub.failure(L("사용자가 \(name) 사용을 승인하지 않았어요.", "The user did not approve \(name)."))
+            }
+            guard available(name, context) != nil else { return ToolHub.failure(unavailable) }
         }
-        // The list's rules again at the call: nothing is read or written for a chat that may not save.
-        guard saveTools(context).contains(where: { $0["name"] as? String == name }) else {
-            return ToolHub.failure(L("이 채팅에서는 Mendeley PDF 저장을 쓸 수 없어요.", "Saving PDFs to Mendeley is not available in this chat."))
-        }
-        if name == Self.saveName { return save(arguments, context) }
-        guard Mendeley.rule(name) != .ask || ask(name, arguments, context) else { return declined(name) }
-        return check(arguments, context)
+        if name == Self.checkName { return check(arguments, context) }
+        return Mendeley.shared.call(name, arguments, account: context.asker)
     }
 
-    // A tool set to Ask: the chat's card with its inputs; "Always allow" there saves the rule (the save has its own card).
-    private func ask(_ name: String, _ arguments: [String: Any], _ context: ToolContext) -> Bool {
-        let detail = (try? JSONSerialization.data(withJSONObject: arguments, options: [.prettyPrinted, .sortedKeys])).map { String(decoding: $0, as: UTF8.self) } ?? ""
-        let request = ProjectApproval(room: context.room, run: context.projectRun ?? UUID(),
-                                      title: L("\(Mendeley.name) 도구 사용: \(name)", "Use \(Mendeley.name) tool: \(name)"), detail: String(detail.prefix(4000)),
-                                      alwaysAllow: { Mendeley.shared.setRule(name, .allow) })
-        return Self.approve(request)
-    }
-    private func declined(_ name: String) -> [String: Any] {
-        ["content": [["type": "text", "text": L("사용자가 \(name) 사용을 승인하지 않았어요.", "The user did not approve \(name).")]], "isError": true]
-    }
-
-    private func saveTools(_ context: ToolContext) -> [[String: Any]] {
-        guard context.origin == .member, Mendeley.shared.active, context.asker.map(Mendeley.usedBy) ?? true, !ExternalMCP.isEnterprise(context.room),
-              Mendeley.rule(Self.checkName) != .block else { return [] }
-        let text = { (about: String) -> [String: Any] in ["type": "string", "description": about] }
-        let attachment = text("The attached PDF's file name as the chat shows it (leave out when only one PDF is attached)")
-        var list: [[String: Any]] = [[
-            "name": Self.checkName,
-            "description": "[Mendeley, reads only] Check a PDF the user attached to this chat against their Mendeley library before saving it: "
-                + "which paper it is, whether it is saved already, the new or existing item, another PDF on it, the folder and what saving would do. "
-                + "Show the user the preview as it is. When it offers numbered choices, ask the user and call again with `choice`; when the paper is "
-                + "unknown, ask the user for the title, authors and year and call again with them. A ready preview gives a save_id.",
-            "inputSchema": ["type": "object", "additionalProperties": false, "properties": [
-                "attachment": attachment,
-                "choice": ["type": "integer", "description": "The number the user picked from the last preview's list"],
-                "title": text("The paper's title, as the user confirmed it"),
-                "authors": ["type": "array", "items": ["type": "string"], "description": "Authors as the user confirmed them, \"Last, First\""],
-                "year": ["type": "integer", "description": "Publication year, as the user confirmed it"],
-                "doi": text("DOI, as the user confirmed it"), "source": text("Journal or proceedings, as the user confirmed it"),
-                "folder": text("One of the user's existing Mendeley folders (name or id) the user asked for; no folder is made"),
-            ] as [String: Any]] as [String: Any],
-            "annotations": ["readOnlyHint": true]]]
-        if Mendeley.savesPDFs() {
-            list.append([
-                "name": Self.saveName,
-                "description": "[Mendeley, writes] Save a checked PDF: writes only what the preview showed (a new item or the existing one, the PDF, "
-                    + (Mendeley.rule(Self.saveName) == .allow ? "the folder); the user allowed saving without a card. " : "the folder), after the user's approval card. ")
-                    + "Use the save_id from mendeley_pdf_check only after the user asked to save. After a partial failure the same save_id tries "
-                    + "again and skips what is done.",
-                "inputSchema": ["type": "object", "additionalProperties": false, "required": ["save_id"],
-                                "properties": ["save_id": text("save_id from mendeley_pdf_check")]] as [String: Any],
-                "annotations": ["readOnlyHint": false, "destructiveHint": false]])
-        }
-        return list
+    // A write handler supplies one readable preview per target, all on the same card.
+    static func approvalRequest(_ name: String, kind: Mendeley.ToolKind, context: ToolContext, title: String,
+                                details: [String], allowLabel: String? = nil) -> ProjectApproval {
+        let irreversible = kind == .irreversible
+        let warning = irreversible ? [L("되돌릴 수 없어요.", "This cannot be undone.")] : []
+        let alwaysAllow: (() -> Void)? = irreversible ? nil : { Mendeley.shared.setRule(name, .allow) }
+        var request = ProjectApproval(room: context.room, run: context.projectRun ?? UUID(), title: title,
+                                      detail: (warning + details).joined(separator: "\n\n"), alwaysAllow: alwaysAllow)
+        request.allowLabel = allowLabel
+        return request
     }
 
     // The chat's attached PDFs: single-file roots of this answer's session (Attach file, drag and drop, paste).
@@ -148,7 +115,7 @@ final class MendeleyTools: ToolProvider {
         return ["content": [["type": "text", "text": text]], "isError": { if case .stopped = plan.stage { return true }; return false }()]
     }
 
-    private func save(_ arguments: [String: Any], _ context: ToolContext) -> [String: Any] {
+    private func save(_ arguments: [String: Any], _ context: ToolContext, tool: Mendeley.Tool) -> [String: Any] {
         let id = (arguments["save_id"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let again = L(" mendeley_pdf_check로 다시 확인해 주세요.", " Check it again with mendeley_pdf_check.")
         var running = false
@@ -166,27 +133,32 @@ final class MendeleyTools: ToolProvider {
         func drop() { lock.withLock { _ = pending.removeValue(forKey: id) } }
         // Still the attached file, this chat's access, the settings and login it was checked with, and the same bytes: else a new check and a new card.
         func access() -> String? {
-            guard Self.attachments(context.roots).contains(where: { $0.path == entry.plan.file.path }), !ExternalMCP.isEnterprise(context.room),
-                  context.asker.map(Mendeley.usedBy) ?? true else {
+            guard Self.attachments(context.roots).contains(where: { $0.path == entry.plan.file.path }),
+                  available(tool.name, context) != nil else {
                 return L("이 채팅의 첨부나 권한이 바뀌었어요.", "This chat's attachment or access changed.")
             }
             return nil
         }
         func changed() -> String? { access() ?? Mendeley.shared.current(entry.plan) }
         if let why = changed() { drop(); return ToolHub.failure(why + again) }
-        // Ask: the preview on one card, which can also switch the save to Always allow. Always allow: no card.
-        var request = ProjectApproval(room: context.room, run: context.projectRun ?? UUID(),
-                                      title: entry.tries == 0 ? L("Mendeley에 PDF 저장", "Save the PDF to Mendeley") : L("Mendeley 저장 다시 시도", "Try the Mendeley save again"),
-                                      detail: entry.plan.preview, alwaysAllow: { Mendeley.shared.setRule(Self.saveName, .allow) })
-        request.allowLabel = L("저장", "Save")
-        guard Mendeley.rule(Self.saveName) == .allow || Self.approve(request) else {
-            drop()
-            return ["content": [["type": "text", "text": L("사용자가 저장을 취소했어요. 아무것도 쓰지 않았어요.", "The user cancelled the save. Nothing was written.")]]]
+        let needsApproval = Mendeley.rule(tool.name) == .ask
+        if needsApproval {
+            let title = entry.tries == 0 ? L("Mendeley에 PDF 저장", "Save the PDF to Mendeley") : L("Mendeley 저장 다시 시도", "Try the Mendeley save again")
+            let request = Self.approvalRequest(tool.name, kind: tool.kind, context: context, title: title,
+                                               details: [entry.plan.preview], allowLabel: L("저장", "Save"))
+            guard Self.approve(request) else {
+                drop()
+                return ["content": [["type": "text", "text": L("사용자가 저장을 취소했어요. 아무것도 쓰지 않았어요.", "The user cancelled the save. Nothing was written.")]]]
+            }
         }
         // The card may have been open a while: everything is looked at again right before the first write.
         if let why = changed() { drop(); return ToolHub.failure(why + again) }
         // And again right before each write (register asks): a chat locked or saving switched off meanwhile stops what is left.
-        let saved = Mendeley.shared.register(save, still: access)
+        let saved = Mendeley.shared.register(save) {
+            if let why = access() { return why }
+            return Mendeley.rule(tool.name) == .ask && !needsApproval
+                ? L("이 저장에 승인이 필요해졌어요.", "This save now requires approval.") : nil
+        }
         lock.withLock {
             if saved.problem == nil, !saved.retry.isEmpty { pending[id]?.tries += 1; pending[id]?.busy = false } else { pending.removeValue(forKey: id) }
         }

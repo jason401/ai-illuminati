@@ -1939,9 +1939,7 @@ private struct MCPServerRow: View {
     }
 }
 
-// Mendeley's row (Mendeley.swift, the app's own tools): set up the app registered at dev.mendeley.com, sign in in the
-// browser, then the switch, "Used by" and Tools… as for an outside server. The library tools only read; saving a chat's
-// PDF (MendeleyTools.swift) is blocked until its rule in Tools… is Ask (a card per save) or Always allow.
+// Mendeley setup, sign-in and per-tool permissions.
 private struct MendeleyRow: View {
     let accounts: [Account]
     let setup: () -> Void
@@ -1954,18 +1952,20 @@ private struct MendeleyRow: View {
         if mendeley.clientID.isEmpty { return (L("설정 안 함", "Not set up"), .secondary) }
         if !mendeley.signedIn { return (L("로그인 필요", "Sign-in needed"), .orange) }
         if !Mendeley.isOn() { return (L("꺼짐", "Off"), .secondary) }
-        let count = Mendeley.allToolNames.filter { Mendeley.rule($0) != .block }.count
-        let saving = !Mendeley.savesPDFs() ? L("읽기만", "read only")
-            : Mendeley.rule(Mendeley.saveTool) == .allow ? L("PDF 저장 항상 허용", "PDF saving always allowed") : L("PDF 저장 승인 필요", "PDF saving asks")
-        return (L("연결됨 · 도구 \(count)개 · ", "Connected · \(count) tools · ") + saving, .green)
+        let tools = Mendeley.toolDefinitions.filter { mendeley.availableTool($0.name, for: nil, member: true, enterprise: false) != nil }
+        let writes = tools.filter { $0.kind != .read }
+        let asking = writes.filter { Mendeley.rule($0.name) == .ask }.count
+        let allowed = writes.filter { Mendeley.rule($0.name) == .allow }.count
+        return (L("연결됨 · 도구 \(tools.count)개 · 쓰기 \(asking)개 승인 필요 / \(allowed)개 항상 허용",
+                  "Connected · \(tools.count) tools · Writes: \(asking) ask / \(allowed) always allowed"), .green)
     }
 
     var body: some View {
         let label = self.label
         MCPRowLayout(name: Mendeley.name, subtitle: "Mendeley", status: label.0, color: label.1, action: action,
                      toggle: mendeley.signedIn ? AnyView(toggle) : nil, menu: AnyView(menu)) { usedBy }
-            .help(L("내 Mendeley 라이브러리를 읽는 앱 도구: 검색, 문서 정보, 폴더, 하이라이트·노트, BibTeX, PDF 본문. 검색어와 id는 api.mendeley.com으로 가요. ⋯ → 도구…에서 도구마다 항상 허용·승인 필요·차단을 정해요. PDF 저장(mendeley_save_pdf)은 기본 차단이고, 승인 필요면 저장마다 미리보기 카드로 한 번 확인해요. 지우거나 고치는 도구는 없어요.",
-                    "The app's tools that read your Mendeley library: search, details, folders, highlights and notes, BibTeX, PDF text. Search words and ids go to api.mendeley.com. In ⋯ → Tools… each tool is Always allow, Ask or Block. Saving a chat's PDF (mendeley_save_pdf) is blocked by default; on Ask, each save shows one preview card. No tool deletes or changes anything."))
+            .help(L("내 Mendeley 라이브러리에서 논문·폴더·하이라이트·노트·PDF를 읽고 BibTeX를 가져와요. 채팅에 첨부한 PDF는 확인 후 개인 라이브러리에 저장할 수 있어요. 쓰기는 일반 참여 채팅에서만 제공하며 기본값은 ‘승인 필요’예요. 요청은 api.mendeley.com으로 가요. ⋯ → 도구…에서 개별 권한을 바꿀 수 있어요.",
+                    "Read papers, folders, highlights, notes and PDFs from your Mendeley library, and get BibTeX. You can preview and save a chat attachment to your personal library. Writes are available only to chat members outside Enterprise and ask by default. Requests go to api.mendeley.com. Use ⋯ → Tools… to change individual permissions."))
     }
 
     private var action: AnyView? {
@@ -2042,52 +2042,46 @@ final class MendeleyDraft: ObservableObject {
     }
 }
 
-// Mendeley's tools with what each does and its rule, like an outside server's Tools… (MCPToolsSheet). Read or write is
-// fixed by the app, not a mark the user sets: the eight library tools also run in Enterprise chats, the PDF check and save do not.
 private struct MendeleyToolsSheet: View {
     @ObservedObject var mendeley = Mendeley.shared
     let done: () -> Void
 
-    private static let about: [String: (String, String)] = [
-        "mendeley_search": ("내 라이브러리에서 제목·저자·초록·노트·태그로 논문 검색", "Search your library: title, authors, abstract, notes, tags"),
-        "mendeley_documents": ("라이브러리 전체나 한 폴더의 논문 목록(최근 수정순)", "List the library or one folder, newest change first"),
-        "mendeley_document": ("논문 한 편의 상세: 초록, DOI, 저자, 노트, 첨부 파일", "One paper in full: abstract, DOI, authors, notes, files"),
-        "mendeley_folders": ("폴더 목록과 상하위 구조", "Folders and their parents"),
-        "mendeley_annotations": ("논문에 남긴 하이라이트와 노트(쪽 번호 포함)", "Your highlights and notes, with pages"),
-        "mendeley_bibtex": ("논문 한 편이나 폴더의 BibTeX", "BibTeX of a paper or a folder"),
-        "mendeley_pdf_text": ("첨부 PDF 본문 읽기(쪽 범위 지정)", "Text of an attached PDF, by pages"),
-        "mendeley_pdf_search": ("첨부 PDF 안에서 문구 찾기", "Find words in an attached PDF"),
-        Mendeley.checkTool: ("채팅에 올린 PDF가 라이브러리에 있는지 확인하고 저장 미리보기", "Check a PDF attached to the chat against the library; save preview"),
-        Mendeley.saveTool: ("확인한 PDF를 서지 항목·기존 폴더와 함께 Mendeley에 저장", "Save the checked PDF with its item and existing folder"),
-    ]
+    private func heading(_ kind: Mendeley.ToolKind) -> String {
+        switch kind {
+        case .read: return L("읽기", "Read")
+        case .write: return L("쓰기", "Write")
+        case .irreversible: return L("되돌릴 수 없음", "Irreversible")
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(L("\(Mendeley.name) 도구", "\(Mendeley.name) tools")).font(.headline)
-            Text(L("‘승인 필요’ 도구는 쓸 때마다 채팅에 승인 카드가 떠요(카드에서 ‘항상 허용’도 고를 수 있어요). ‘차단’한 도구는 AI에게 보이지 않아요. 라이브러리 읽기 도구는 학교(Enterprise) 잠금 채팅에서도 쓰이고, PDF 확인·저장은 일반 채팅에서만 돼요. PDF 저장은 기본 차단이에요.",
-                   "Tools set to Ask show an approval card in the chat each time (the card also offers Always allow). Blocked tools are hidden from the AIs. The library tools also work in Enterprise-locked chats; the PDF check and save only in other chats. Saving PDFs is blocked by default."))
+            Text(L("기본값은 읽기 ‘항상 허용’, 쓰기 ‘승인 필요’예요. 승인 필요 도구는 호출마다 채팅에 카드를 띄워요. 되돌릴 수 없는 도구는 여기서 ‘항상 허용’으로 바꿀 수 있어요. 차단한 도구는 AI에게 숨겨요.",
+                   "Reads are allowed by default. Writes ask for approval on each call. For irreversible tools, Always allow is available here in Settings. Blocked tools are hidden from the AI."))
                 .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             ScrollView {
-                VStack(alignment: .leading, spacing: 6) {
-                    ForEach(Mendeley.allToolNames, id: \.self) { tool in
-                        let writes = tool == Mendeley.saveTool
-                        HStack(alignment: .center) {
-                            VStack(alignment: .leading, spacing: 1) {
-                                HStack(spacing: 5) {
-                                    Text(tool).lineLimit(1)
-                                    Text(writes ? L("쓰기", "Write") : L("읽기", "Read"))
-                                        .font(.system(size: 9, weight: .medium)).foregroundStyle(writes ? .orange : .secondary)
-                                        .padding(.horizontal, 4).padding(.vertical, 1)
-                                        .overlay(RoundedRectangle(cornerRadius: 3).stroke(writes ? Color.orange : Color.secondary, lineWidth: 0.5))
+                LazyVStack(alignment: .leading, spacing: 10) {
+                    ForEach(Mendeley.ToolKind.allCases, id: \.self) { kind in
+                        let tools = Mendeley.toolDefinitions.filter { $0.kind == kind }
+                        if !tools.isEmpty {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text(heading(kind)).font(.subheadline.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                                ForEach(tools, id: \.name) { tool in
+                                    HStack {
+                                        VStack(alignment: .leading, spacing: 1) {
+                                            Text(tool.name).lineLimit(1)
+                                            Text(tool.summary).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1).help(tool.summary)
+                                        }
+                                        Spacer()
+                                        Picker(tool.name, selection: Binding(get: { Mendeley.rule(tool.name) }, set: { mendeley.setRule(tool.name, $0) })) {
+                                            Text(L("항상 허용", "Always allow")).tag(MCPToolRule.allow)
+                                            Text(L("승인 필요", "Ask")).tag(MCPToolRule.ask)
+                                            Text(L("차단", "Block")).tag(MCPToolRule.block)
+                                        }.labelsHidden().frame(width: 120)
+                                    }
                                 }
-                                Text(Self.about[tool].map { L($0.0, $0.1) } ?? "").font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
                             }
-                            Spacer()
-                            Picker("", selection: Binding(get: { Mendeley.rule(tool) }, set: { mendeley.setRule(tool, $0) })) {
-                                Text(L("항상 허용", "Always allow")).tag(MCPToolRule.allow)
-                                Text(L("승인 필요", "Ask")).tag(MCPToolRule.ask)
-                                Text(L("차단", "Block")).tag(MCPToolRule.block)
-                            }.labelsHidden().frame(width: 120)
                         }
                     }
                 }

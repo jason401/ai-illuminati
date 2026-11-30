@@ -167,7 +167,7 @@ final class ToolHub {
                 if provider is FaceLink { face += FaceLink.slowTools(listed) }
                 return listed
             }
-            let slow = Set(ExternalMCP.shared.slowTools).union(MacControl.handNames).union(face).union(Mendeley.toolNames).union(MendeleyTools.saveNames)
+            let slow = Set(ExternalMCP.shared.slowTools).union(MacControl.handNames).union(face).union(Mendeley.allToolNames)
             return ["tools": tools, "slow": tools.compactMap { $0["name"] as? String }.filter(slow.contains)]
         case "call":
             let name = message["name"] as? String ?? ""

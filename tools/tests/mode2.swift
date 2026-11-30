@@ -5448,11 +5448,11 @@ runTest("testMendeleyFolders", testMendeleyFolders)
 // behind the fake network; never the real Keychain, an account or settings.
 func testMendeleyDocuments() {
     expect(!(MCPSecrets.store is MCPKeychain), "tests never touch the real Keychain")
-    let transport = MCPHTTP.transport, isEnterprise = ExternalMCP.isEnterprise, approve = MendeleyTools.approve
+    let transport = MCPHTTP.transport, isEnterprise = ExternalMCP.isEnterprise, approve = MendeleyTools.approve, clock = SaveLog.clock, pause = Mendeley.pause
     let mendeley = Mendeley.shared, manager = FileManager.default
     try? manager.removeItem(at: SaveLog.folder)
     defer {
-        MCPHTTP.transport = transport; ExternalMCP.isEnterprise = isEnterprise; MendeleyTools.approve = approve
+        MCPHTTP.transport = transport; ExternalMCP.isEnterprise = isEnterprise; MendeleyTools.approve = approve; SaveLog.clock = clock; Mendeley.pause = pause
         for tool in Mendeley.allToolNames { mendeley.setRule(tool, nil) }
         mendeley.disconnect(); try? manager.removeItem(at: SaveLog.folder)
     }
@@ -5467,8 +5467,9 @@ func testMendeleyDocuments() {
     var library: [String: [String: Any]] = ["d-1": document("Standing wave radiation force", tags: ["arf"]), "d-2": document("Lamb wave focusing"),
                                             "d-3": document("Transparent acoustic lens")]
     var trash: [String: [String: Any]] = ["d-4": document("Old draft")]
-    var files: [String: (document: String, name: String, size: Int)] = ["f-1": ("d-1", "paper.pdf", 2048), "f-2": ("d-2", "lamb.pdf", 1000), "f-9": ("d-1", "supp.pdf", 10)]
-    var requests: [URLRequest] = [], editElsewhere = false, lose: Set<String> = [], edits = 0
+    var files: [String: (document: String, name: String, size: Int)] = ["f-1": ("d-1", "paper.pdf", 2048), "f-2": ("d-2", "lamb.pdf", 1000), "f-9": ("d-1", "supp.pdf", 10),
+                                                                        "f-img": ("d-1", "figure.png", 500)]
+    var requests: [URLRequest] = [], editElsewhere = false, lose: Set<String> = [], edits = 0, filesDown = false
     let lock = NSLock()
     func reply(_ status: Int, _ body: Any? = nil, headers: [String: String] = [:]) -> MCPHTTP.Reply {
         MCPHTTP.Reply(status: status, headers: headers, body: body.map { try! JSONSerialization.data(withJSONObject: $0) } ?? Data(), messages: [])
@@ -5514,9 +5515,11 @@ func testMendeleyDocuments() {
             guard trash.removeValue(forKey: parts[1]) != nil else { return reply(404, ["message": "no"]) }
             return try landed("delete", reply(204))
         case ("GET", "files", 1):
+            if filesDown { return reply(503, ["message": "down"]) }
             let only = query.first { $0.name == "document_id" }?.value
             return listed(files.keys.sorted().filter { only == nil || files[$0]!.document == only }.map {
-                ["id": $0, "document_id": files[$0]!.document, "file_name": files[$0]!.name, "size": files[$0]!.size, "mime_type": "application/pdf"]
+                ["id": $0, "document_id": files[$0]!.document, "file_name": files[$0]!.name, "size": files[$0]!.size, "filehash": "sha-" + $0,
+                 "mime_type": files[$0]!.name.hasSuffix(".png") ? "image/png" : "application/pdf"]
             })
         case ("DELETE", "files", 2):
             guard files.removeValue(forKey: parts[1]) != nil else { return reply(404, ["message": "no"]) }
@@ -5598,7 +5601,21 @@ func testMendeleyDocuments() {
     start = mark(); result = call("mendeley_document_update", ["id": "d-2", "fields": ["volume": "12"]])
     expect(result.error && writes(start) == ["PATCH /documents/d-2"] && result.text.contains(L("새 카드", "new card")) && item("d-2")?["volume"] == nil,
            "412: nothing written, call again: \(result.text)")
-    lock.locked { editElsewhere = false; lose = ["update"] }
+    // Called in the same second as the last edit: wait the second out and read again; an edit in it is caught.
+    var waited: [Double] = []
+    SaveLog.clock = { Mendeley.isoDate("2026-11-29T10:15:30.400Z")!.timeIntervalSince1970 + 0.2 }
+    Mendeley.pause = { waited.append($0); lock.locked { library["d-2"]!["last_modified"] = "2026-11-29T10:15:30.900Z" } }
+    lock.locked { editElsewhere = false; library["d-2"]!["last_modified"] = "2026-11-29T10:15:30.400Z" }
+    start = mark(); result = call("mendeley_document_update", ["id": "d-2", "fields": ["volume": "12"]])
+    expect(result.error && waited.count == 1 && waited[0] > 0.4 && waited[0] < 0.5 && writes(start).isEmpty && result.text.contains(L("다른 곳에서", "elsewhere")),
+           "an edit later in the same second is seen before the PATCH: \(waited) \(result.text)")
+    SaveLog.clock = clock; Mendeley.pause = pause
+    // Only what changes as a value counts: markup in the notes, one tag split in two.
+    lock.locked { library["d-2"]!["notes"] = "text"; library["d-2"]!["keywords"] = ["a, b"] }
+    start = mark(); result = call("mendeley_document_update", ["id": "d-2", "fields": ["notes": "<b>text</b>", "keywords": ["a", "b"]]])
+    expect(!result.error && sent(start).body["notes"] as? String == "<b>text</b>" && sent(start).body["keywords"] as? [String] == ["a", "b"]
+           && cards.last!.detail.contains("<b>text</b>") && cards.last!.detail.contains("[\"a\",\"b\"]"), "changes that look the same as text are still sent: \(cards.last!.detail)")
+    lock.locked { lose = ["update"] }
     start = mark(); result = call("mendeley_document_update", ["id": "d-2", "fields": ["volume": 12]])
     expect(!result.error && writes(start) == ["PATCH /documents/d-2"] && item("d-2")?["volume"] as? String == "12", "a lost PATCH confirmed by reading: \(result.text)")
 
@@ -5622,6 +5639,12 @@ func testMendeleyDocuments() {
     expect(log.put("sha-a|new:10.1/lamb", made) && log.put("sha-b|doc:d-3", existing) && log.put("sha-c|new:10.1/stan", other), "progress written")
     for file in ["f-1", "f-2", "f-9"] { Mendeley.store(Data("%PDF-1.4".utf8), at: Mendeley.cacheFolder.appendingPathComponent(file + ".pdf")) }
     func cached(_ file: String) -> Bool { manager.fileExists(atPath: Mendeley.cacheFolder.appendingPathComponent(file + ".pdf").path) }
+
+    // A file list that cannot be read stops trashing that item (its cached PDFs would be left behind).
+    lock.locked { filesDown = true }
+    start = mark(); shown = cards.count; result = call("mendeley_document_trash", ["ids": ["d-2"]])
+    lock.locked { filesDown = false }
+    expect(result.error && cards.count == shown && writes(start).isEmpty && item("d-2") != nil, "no file list: not trashed: \(result.text)")
 
     // Trash: one card saying it can be restored; the trash lists it; restore brings it back.
     start = mark(); result = call("mendeley_document_trash", ["ids": ["d-2", "d-4", "d-9"]])
@@ -5649,14 +5672,23 @@ func testMendeleyDocuments() {
            "deleted from where each was: \(writes(start))")
     expect(log.entry("sha-b|doc:d-3").marks.isEmpty, "a save on the deleted item is forgotten")
 
-    // One attached file: name, size and document on the card, no Always allow; the item stays, its PDF step is forgotten.
+    // Only PDFs: another kind of attachment is refused before any card.
+    start = mark(); shown = cards.count; result = call("mendeley_file_delete", ["file_id": "f-img"])
+    expect(result.error && cards.count == shown && writes(start).isEmpty && result.text.contains("figure.png"), "not a PDF: no card: \(result.text)")
+
+    // One attached file: name, size and document on the card, no Always allow; the item stays, its PDF step is forgotten
+    // only on the saves that sent it (its id, or its bytes in the key), not on a save of another PDF still on its way.
+    var sameBytes = SaveLog.Entry(); sameBytes.marks = ["file": .done]
+    var otherPDF = SaveLog.Entry(); otherPDF.marks = ["file": .sending]; otherPDF.sent = ["file": 1]
+    expect(log.put("sha-f-1|doc:d-1", sameBytes) && log.put("sha-new|doc:d-1", otherPDF), "progress on d-1 written")
     start = mark(); result = call("mendeley_file_delete", ["file_id": "f-1"])
     let fileCard = cards.last!
     expect(fileCard.alwaysAllow == nil && fileCard.detail.contains("paper.pdf") && fileCard.detail.contains(ByteCountFormatter.string(fromByteCount: 2048, countStyle: .file))
            && fileCard.detail.contains("Standing-wave radiation force in tissue") && fileCard.detail.contains(L("되돌릴 수 없어요", "cannot be undone")), "the file card: \(fileCard.detail)")
     let kept = log.entry("sha-c|new:10.1/stan")
     expect(!result.error && writes(start) == ["DELETE /files/f-1"] && item("d-1") != nil && lock.locked { files["f-1"] == nil && files["f-9"] != nil } && !cached("f-1")
-           && kept.document == "d-1" && kept.marks["file"] == nil && kept.marks["folder:fo-1"] == .done && kept.file == nil, "only the file went: \(result.text)")
+           && kept.document == "d-1" && kept.marks["file"] == nil && kept.marks["folder:fo-1"] == .done && kept.file == nil
+           && log.entry("sha-f-1|doc:d-1").marks["file"] == nil && log.entry("sha-new|doc:d-1").marks["file"] == .sending, "only the file went: \(result.text)")
     start = mark(); shown = cards.count; result = call("mendeley_file_delete", ["file_id": "f-1"])
     expect(result.error && cards.count == shown && writes(start).isEmpty, "a file that is not there: no card")
 

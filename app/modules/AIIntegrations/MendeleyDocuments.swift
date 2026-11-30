@@ -24,7 +24,7 @@ public struct MendeleyDocumentPlan {
         case update(document: String, body: [String: Any], modified: String)   // modified: last_modified the card was read at
         case trash([String]), restore([String])
         case delete([String], inTrash: Set<String>)
-        case deleteFile(file: String, document: String, name: String)
+        case deleteFile(file: String, document: String, name: String, hash: String?)
     }
 }
 
@@ -62,8 +62,9 @@ extension Mendeley {
         catch let error as MCPSession.Failure where error.message.hasPrefix("Mendeley answered HTTP 404") { return nil }
     }
 
-    private func fileIDs(_ document: String) -> [String] {
-        ((try? whole("/files", ["document_id": document], accept: Self.fileType)) ?? [])
+    /// A document's file ids; a list that cannot be read stops the plan, so no cached PDF is left behind after it goes.
+    private func fileIDs(_ document: String) throws -> [String] {
+        try whole("/files", ["document_id": document], accept: Self.fileType)
             .filter { $0["document_id"] as? String == document }.compactMap { $0["id"] as? String }
     }
 
@@ -111,8 +112,9 @@ extension Mendeley {
         var body: [String: Any] = [:], lines: [String] = []
         for key in Self.updatable {
             guard let value = wanted[key] else { continue }
-            let before = Self.shown(key, current[key]), after = Self.shown(key, value)
-            guard before != after else { continue }
+            guard !Self.same(value, current[key]) else { continue }
+            var before = Self.shown(key, current[key]), after = Self.shown(key, value)
+            if before == after { (before, after) = (Self.raw(current[key]), Self.raw(value)) }   // e.g. only the notes' markup changes
             body[key] = value
             lines.append("• \(key): \(Self.cut(before)) → \(Self.cut(after))")
         }
@@ -193,7 +195,23 @@ extension Mendeley {
         }
     }
 
-    /// A field for the card and for comparing: the same text means no change.
+    /// A value as JSON with empty texts, lists and objects (and null) left out: what decides whether a field changes.
+    static func canonical(_ value: Any?) -> Data? {
+        func strip(_ value: Any?) -> Any? {
+            switch value {
+            case nil, is NSNull: return nil
+            case let text as String: return text.isEmpty ? nil : text
+            case let list as [Any]: let out = list.compactMap(strip); return out.isEmpty ? nil : out
+            case let object as [String: Any]: let out = object.compactMapValues(strip); return out.isEmpty ? nil : out
+            default: return value
+            }
+        }
+        return strip(value).flatMap { try? JSONSerialization.data(withJSONObject: $0, options: [.sortedKeys, .fragmentsAllowed, .withoutEscapingSlashes]) }
+    }
+    static func same(_ one: Any?, _ other: Any?) -> Bool { canonical(one) == canonical(other) }
+    static func raw(_ value: Any?) -> String { canonical(value).flatMap { String(data: $0, encoding: .utf8) } ?? L("(없음)", "(none)") }
+
+    /// A field for the card (notes as plain text); `same` decides whether it changes.
     static func shown(_ key: String, _ value: Any?) -> String {
         let none = L("(없음)", "(none)")
         guard let value, !(value is NSNull) else { return none }
@@ -222,26 +240,38 @@ extension Mendeley {
         return flat.count > most ? String(flat.prefix(most)) + "…" : flat
     }
 
+    static func isoDate(_ iso: String) -> Date? {
+        let fractional = ISO8601DateFormatter()
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return fractional.date(from: iso) ?? ISO8601DateFormatter().date(from: iso)
+    }
+
     /// Mendeley's last_modified as an HTTP date for If-Unmodified-Since, rounded up to the whole second: HTTP dates have
     /// no milliseconds, and rounding down would make the document look changed after it.
     static func httpDate(_ iso: String) -> String? {
-        let fractional = ISO8601DateFormatter()
-        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        guard let date = fractional.date(from: iso) ?? ISO8601DateFormatter().date(from: iso) else { return nil }
+        guard let date = isoDate(iso) else { return nil }
         let out = DateFormatter()
         out.locale = Locale(identifier: "en_US_POSIX"); out.timeZone = TimeZone(identifier: "GMT")
         out.dateFormat = "EEE, dd MMM yyyy HH:mm:ss 'GMT'"
         return out.string(from: Date(timeIntervalSince1970: date.timeIntervalSince1970.rounded(.up)))
     }
 
+    /// Seconds until the second after last_modified's is over, when that is soon (at most 2 s); nil: no wait.
+    static func secondLeft(_ iso: String, now: Double) -> Double? {
+        guard let date = isoDate(iso) else { return nil }
+        let left = date.timeIntervalSince1970.rounded(.up) + 0.05 - now
+        return left > 0 && left <= 2 ? left : nil
+    }
+    static var pause: (Double) -> Void = { Thread.sleep(forTimeInterval: $0) }
+
     /// Whether a read document shows what the PATCH sent (a lost answer).
     static func applied(_ body: [String: Any], to document: [String: Any]) -> Bool {
         body.allSatisfy { key, value in
             if let ids = value as? [String: Any] {
                 let now = document["identifiers"] as? [String: Any] ?? [:]
-                return ids.allSatisfy { shown("", $0.value) == shown("", now[$0.key]) }
+                return ids.allSatisfy { same($0.value, now[$0.key]) }
             }
-            return shown(key, value) == shown(key, document[key])
+            return same(value, document[key])
         }
     }
 
@@ -256,7 +286,7 @@ extension Mendeley {
                 switch plan.tool {
                 case Self.documentTrash:
                     if let document = try found("/documents/" + id, ["view": "bib"]) {
-                        plan.documents[id] = Self.line(document); plan.files[id] = fileIDs(id); chosen.append(id)
+                        plan.documents[id] = Self.line(document); plan.files[id] = try fileIDs(id); chosen.append(id)
                     } else if case .yes = exists("/trash/" + id, accept: Self.documentType) {
                         plan.decided.append((id, L("건너뜀: 이미 휴지통에 있어요", "skipped: already in the trash")))
                     } else { plan.decided.append((id, failed + L("라이브러리에 없는 문서예요", "not in the library"))) }
@@ -272,7 +302,7 @@ extension Mendeley {
                     } else if let document = try found("/trash/" + id) {
                         plan.documents[id] = Self.line(document); inTrash.insert(id)
                     } else { plan.decided.append((id, failed + L("라이브러리에도 휴지통에도 없어요", "neither in the library nor in the trash"))); continue }
-                    plan.files[id] = fileIDs(id); chosen.append(id)
+                    plan.files[id] = try fileIDs(id); chosen.append(id)
                 }
             } catch { plan.decided.append((id, failed + Self.message(error))) }
         }
@@ -324,11 +354,16 @@ extension Mendeley {
             plan.preview = L("그 파일이 라이브러리에 없어요. 파일 id는 mendeley_document에서 확인해 주세요: ", "No such file in the library; mendeley_document lists a paper's file ids: ") + file
             return
         }
+        guard Self.isPDF(item) else {
+            plan.failed = true
+            plan.preview = L("PDF 첨부만 지울 수 있어요. 이 파일은 PDF가 아니에요: ", "Only attached PDFs can be deleted; this file is not a PDF: ") + (item["file_name"] as? String ?? file)
+            return
+        }
         guard let document = item["document_id"] as? String, Self.safeID(document) else { throw MCPSession.Failure(message: "Mendeley sent no document for the file.") }
         let line = (try? found("/documents/" + document, ["view": "bib"])).flatMap { $0 }.map(Self.line) ?? document
         let name = item["file_name"] as? String ?? file
         let size = (item["size"] as? NSNumber).map { ByteCountFormatter.string(fromByteCount: $0.int64Value, countStyle: .file) } ?? "?"
-        plan.change = .deleteFile(file: file, document: document, name: name)
+        plan.change = .deleteFile(file: file, document: document, name: name, hash: (item["filehash"] as? String)?.lowercased())
         plan.documents[document] = line
         plan.title = L("Mendeley 첨부 파일 영구 삭제", "Delete an attached file in Mendeley for good")
         plan.preview = [L("파일: ", "File: ") + "\(name) (\(size)) · \(file)", L("소속 문서: ", "Document: ") + line,
@@ -376,6 +411,13 @@ extension Mendeley {
             guard let now = read({ try found("/documents/" + id, ["view": "all"]) }) else { return result([no + L("문서를 읽지 못했어요.", "The document could not be read.")], error: true) }
             guard let current = now else { return result([no + L("문서가 라이브러리에 없어요.", "The document is not in the library.") + changed], error: true) }
             guard current["last_modified"] as? String == modified else { return result([no + elsewhere], error: true) }
+            // If-Unmodified-Since has whole seconds: an edit later in the second of last_modified would pass it. Read again once
+            // that second is over (only a call right after an edit waits; a clock far off waits not at all).
+            if let wait = Self.secondLeft(modified, now: SaveLog.clock()) {
+                Self.pause(wait)
+                guard let again = read({ try found("/documents/" + id, ["view": "all"]) }) else { return result([no + L("문서를 읽지 못했어요.", "The document could not be read.")], error: true) }
+                guard again?["last_modified"] as? String == modified else { return result([no + elsewhere], error: true) }
+            }
             guard let data = try? JSONSerialization.data(withJSONObject: body, options: [.sortedKeys]), let since = Self.httpDate(modified) else {
                 return result([no + "The change could not be encoded."], error: true)
             }
@@ -433,7 +475,7 @@ extension Mendeley {
             if case .trash = change, !gone.isEmpty { lines.append(L("휴지통에서 복원할 수 있어요(mendeley_trash_restore).", "They can be restored from the trash (mendeley_trash_restore).")) }
             return result(lines, error: all.contains { $0.outcome != done && !$0.outcome.hasPrefix(skipped) })
 
-        case .deleteFile(let file, let document, let name):
+        case .deleteFile(let file, let document, let name, let hash):
             let label = "\(name) (\(file))"
             let answer = send(.delete, "/files/" + file)
             let missing = status(answer) == 404
@@ -446,16 +488,17 @@ extension Mendeley {
                 return result([(answer.mayLand || !missing ? L("파일 삭제: 확인 중: ", "Delete file: unclear: ") : L("파일을 지우지 않았어요: ", "The file was not deleted: "))
                                + label + " — " + answer.lost + again], error: true)
             }
-            forgetLocal(document: document, files: [file], onlyFile: true)
+            forgetLocal(document: document, files: [file], file: (file, hash))
             return result([L("첨부 파일 영구 삭제: ", "Deleted the attached file for good: ") + label + ": " + outcome,
                            L("문서는 라이브러리에 남아 있어요: ", "The document stays in the library: ") + (plan.documents[document] ?? document)], error: false)
         }
     }
 
-    /// An item or file that went: its cached PDFs are deleted and the save progress on it dropped (only the PDF step for a file).
-    func forgetLocal(document: String, files: [String], onlyFile: Bool = false) {
-        let kept = SaveLog.forget(document: document, onlyFile: onlyFile)
-        for id in Set(files + (onlyFile ? [] : kept)) where Self.safeID(id) {
+    /// An item or file that went: its cached PDFs are deleted and the save progress on it dropped (for a file, only the PDF
+    /// step of the saves that sent that file).
+    func forgetLocal(document: String, files: [String], file: (id: String, hash: String?)? = nil) {
+        let kept = SaveLog.forget(document: document, file: file)
+        for id in Set(files + (file == nil ? kept : [])) where Self.safeID(id) {
             try? FileManager.default.removeItem(at: Self.cacheFolder.appendingPathComponent(id + ".pdf"))
         }
     }

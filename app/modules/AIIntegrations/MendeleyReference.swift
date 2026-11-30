@@ -2,7 +2,7 @@ import Foundation
 import AILocalization
 
 // Adding a paper from a DOI, a link or a reference line (tools 5/7), with its free PDF when there is one (7/7). The text is
-// read for a DOI, an arXiv id, a PubMed or PMC id; a publisher's link with none in its address by its page's citation tags
+// read for a DOI, an arXiv id, a PubMed or PMC id; a publisher's link by its page's citation tags
 // (PaperFetch.meta); a reference line goes to Crossref's bibliographic search. The record comes from step 2's lookup and the
 // library is compared without the file list (identifiers first, then title, first author and year). For a paper not in the
 // library, or in it with no PDF, the open-access indexes' addresses are fetched in order into the chat's own folder
@@ -61,7 +61,7 @@ extension Mendeley {
             // A publisher's address goes on after the DOI with the page's view ("/full", "/abstract", "/pdf").
             // A DOI resolver's path is the DOI itself, kept whole.
             if let link = named.link, URL(string: link)?.host.map({ !["doi.org", "dx.doi.org", "www.doi.org"].contains($0.lowercased()) }) == true {
-                while let tail = found.range(of: "/(full|abstract|pdf|epdf|epub|pdfdirect|html|meta|metrics|figures|references|citedby|suppl|summary|fulltext|info)$",
+                while let tail = found.range(of: "/(full|abstract|pdf|epdf|epub|pdfdirect|html|meta|metrics|figures|references|citedby|suppl|summary|fulltext|info|download)$",
                                              options: .regularExpression) { found.removeSubrange(tail) }
             }
             named.doi = found
@@ -72,11 +72,15 @@ extension Mendeley {
         return named
     }
 
-    /// One paper's progress key for a record saved with no PDF (MendeleySave.key): DOI, arXiv id, PMID, else title and year.
+    /// One paper's progress key for a reference save: DOI, arXiv id, PMID, else title, year and first author.
     static func referenceKey(_ record: MendeleyBib.Record) -> String {
         if let doi = record.doi.flatMap(doi) { return "doi:" + doi }
         if let arxiv = record.arxiv?.lowercased(), !arxiv.isEmpty { return "arxiv:" + arxiv }
         if let pmid = record.pmid.flatMap(pmidKey) { return "pmid:" + pmid }
+        return referenceTitleKey(record) + "|" + (record.authors.first.map { nameKey($0.last) } ?? "")
+    }
+
+    static func referenceTitleKey(_ record: MendeleyBib.Record) -> String {
         return "title:" + titleKey(record.title) + "|" + (record.year.map(String.init) ?? "")
     }
 
@@ -119,20 +123,23 @@ extension Mendeley {
         let into = Self.saves(Self.referenceAddTool) && Self.saves(Self.saveTool) ? folder : nil
         let noPDF = folder == nil ? L("이 채팅에는 PDF를 받을 채팅 폴더가 없어요.", "This chat has no chat folder to fetch a PDF into.")
             : L("PDF 저장(mendeley_save_pdf)이나 서지 등록이 차단돼 있어요.", "Saving PDFs (mendeley_save_pdf) or adding records is blocked.")
-        // A publisher's link with no identifier in its address: its page's citation tags name the DOI (and maybe the PDF).
+        // A publisher's link: its page's citation tags name the DOI (and maybe the PDF). A DOI read from the address is only a
+        // guess there (a view or "/download" may follow it), so the page's own goes first and the address's is kept when the
+        // page cannot be read. A DOI resolver's address is the DOI itself.
         var page: LandingMeta?, pageWhy: String?, early: (file: URL, sha1: String, source: URL)?
-        if let link = named.link, named.doi == nil, named.arxiv == nil, named.pmid == nil, named.pmcid == nil, let url = URL(string: link) {
+        if let link = named.link, named.arxiv == nil, named.pmid == nil, named.pmcid == nil, let url = URL(string: link),
+           named.doi == nil || !["doi.org", "dx.doi.org", "www.doi.org"].contains(url.host?.lowercased() ?? "") {
             switch PaperFetch.meta(url) {
-            case .failure(let failure): pageWhy = Self.fetchReason(failure)
+            case .failure(let failure): page = LandingMeta(); pageWhy = Self.fetchReason(failure)
             case .success(let meta):
                 page = meta
-                var doi = meta.doi.flatMap(Self.doi)
+                var doi = meta.doi.flatMap(Self.doi) ?? named.doi
                 // The link is the PDF itself: fetched once, its DOI read from the file as the PDF check does.
                 if doi == nil, meta.pdfURL == url, let into, case .success(let got) = PaperFetch.download(url, into: into) {
                     early = got
                     doi = (try? Data(contentsOf: got.file)).flatMap(Self.identify).flatMap { $0.settled ? $0.paper.doi : nil }
                 }
-                if let doi, doi.hasPrefix("10.48550/arxiv.") { named.arxiv = String(doi.dropFirst("10.48550/arxiv.".count)) } else { named.doi = doi }
+                if let doi, doi.hasPrefix("10.48550/arxiv.") { named.arxiv = String(doi.dropFirst("10.48550/arxiv.".count)); named.doi = nil } else { named.doi = doi }
             }
             plan.key = named.key
         }
@@ -269,9 +276,14 @@ extension Mendeley {
 
     static func expected(_ record: MendeleyBib.Record) -> Expected {
         let doi = record.doi.flatMap(Self.doi)
-        let arxiv = record.arxiv?.lowercased() ?? doi.flatMap { $0.hasPrefix("10.48550/arxiv.") ? String($0.dropFirst("10.48550/arxiv.".count)) : nil }
+        let prefix = "10.48550/arxiv."
+        let preprints = Set(record.hasPreprint.compactMap(Self.doi))
+        let related = preprints.filter { $0.hasPrefix(prefix) }
+        let preprintDOI = doi.flatMap { $0.hasPrefix(prefix) ? $0 : nil } ?? (related.count == 1 ? related.first : nil)
+        let arxiv = record.arxiv?.lowercased()
+            ?? preprintDOI.map { String($0.dropFirst(prefix.count)) }
         return Expected(title: record.title, firstAuthor: record.authors.first.map { nameKey($0.last) } ?? "",
-                        doi: doi.flatMap { $0.hasPrefix("10.48550/arxiv.") ? nil : $0 }, arxiv: arxiv, preprints: Set(record.hasPreprint.compactMap(Self.doi)))
+                        doi: doi.flatMap { $0.hasPrefix(prefix) ? nil : $0 }, arxiv: arxiv, preprints: preprints)
     }
 
     /// A library item picked from a list: its own title, first author and identifiers.
@@ -306,6 +318,9 @@ extension Mendeley {
             guard let data = try? Data(contentsOf: got.file), let pdf = Self.identify(data) else {
                 return (nil, L("받은 파일을 PDF로 읽지 못했어요.", "The fetched file did not read as a PDF."))
             }
+            guard pdf.sha1 == got.sha1 else {
+                return (nil, L("받은 PDF가 확인 도중 바뀌었어요.", "The fetched PDF changed while it was being checked."))
+            }
             switch Self.fit(pdf, want, from: got.source) {
             case .refused(let why):
                 return (nil, L("받은 PDF(", "The fetched PDF (") + got.source.absoluteString + L(")는 쓰지 않아요: ", ") is not used: ") + why)
@@ -336,26 +351,32 @@ extension Mendeley {
     /// Whether a fetched PDF is the paper: the DOI the file settles on (its metadata or a labelled one on the first page, as the
     /// PDF check reads it) is the paper's, or its arXiv or preprint DOI; with none, the first page's title and first author.
     /// Another DOI, another title, a scan or an author the page does not show is refused: no guess goes onto the item.
+    /// Which version it is comes after: a file from arXiv for a published paper is its preprint, whatever DOI it prints.
     static func fit(_ pdf: MendeleyPDF, _ want: Expected, from source: URL) -> Fit {
+        let fromArxiv = ["arxiv.org", "export.arxiv.org", "www.arxiv.org"].contains(source.host?.lowercased() ?? "")
+        let published = want.doi.map { !$0.hasPrefix("10.48550/arxiv.") } ?? false
+        let version: Fit = fromArxiv && published ? .preprint : .same
         let preprintDOI = want.arxiv.flatMap { doi("10.48550/arxiv." + $0) }
         let title = titleKey(want.title)
-        let titled = !title.isEmpty && ([pdf.paper.title] + pdf.titleChoices).compactMap { $0.map(titleKey) }.contains { $0 == title || similar($0, title) }
+        let titled = !title.isEmpty && pdf.paper.title.map(titleKey) == title
         let author = pdf.paper.authors.first.map(lastName) ?? ""
         let byline: Bool? = author.isEmpty || want.firstAuthor.isEmpty ? nil : author == want.firstAuthor
         if pdf.scanned { return .refused(L("첫 쪽에 글자가 거의 없어서(스캔) 같은 논문인지 확인하지 못했어요.", "its first page has almost no text (a scan), so it could not be checked.")) }
         if let ours = pdf.paper.doi {
-            if ours == want.doi || (want.doi == nil && ours == preprintDOI) { return .same }
+            if ours == want.doi || (want.doi == nil && ours == preprintDOI) { return version }
             if ours == preprintDOI || want.preprints.contains(ours) { return .preprint }
-            // arXiv's stamp on another paper's preprint: only with the same title and no other first author.
-            if ours.hasPrefix("10.48550/arxiv."), want.doi != nil, titled, byline != false { return .preprint }
+            // arXiv's stamp with no arXiv id known for the paper: only with the same title and the same first author, read.
+            if ours.hasPrefix("10.48550/arxiv."), published, preprintDOI == nil, titled, byline == true { return .preprint }
             return .refused(L("PDF의 DOI(\(ours))가 이 논문과 달라요.", "its DOI (\(ours)) is not this paper's."))
+        }
+        guard pdf.doiChoices.isEmpty, pdf.titleChoices.isEmpty else {
+            return .refused(L("PDF의 DOI나 제목을 하나로 확정하지 못했어요.", "The PDF's DOI or title could not be settled."))
         }
         guard titled else {
             return .refused(pdf.paper.title.map { L("제목이 달라요: ", "another title: ") + $0 } ?? L("DOI도 제목도 읽지 못했어요.", "neither a DOI nor a title could be read."))
         }
         guard byline == true else { return .refused(L("제목은 맞지만 첫 저자를 확인하지 못했어요.", "the title fits, but the first author could not be confirmed.")) }
-        let fromArxiv = ["arxiv.org", "export.arxiv.org", "www.arxiv.org"].contains(source.host?.lowercased() ?? "")
-        return fromArxiv && want.doi != nil ? .preprint : .same
+        return version
     }
 
     static func fetchReason(_ failure: FetchFailure) -> String {

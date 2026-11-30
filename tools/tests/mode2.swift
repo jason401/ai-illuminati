@@ -5681,7 +5681,11 @@ func testMendeleyDocuments() {
     // only on the saves that sent it (its id, or its bytes in the key), not on a save of another PDF still on its way.
     var sameBytes = SaveLog.Entry(); sameBytes.marks = ["file": .done]
     var otherPDF = SaveLog.Entry(); otherPDF.marks = ["file": .sending]; otherPDF.sent = ["file": 1]
+    var referencePDFs = SaveLog.Entry()
+    referencePDFs.marks = ["file:sha-f-1": .done, "file:sha-new": .sending]
+    referencePDFs.setFileID("f-1", mark: "file:sha-f-1")
     expect(log.put("sha-f-1|doc:d-1", sameBytes) && log.put("sha-new|doc:d-1", otherPDF), "progress on d-1 written")
+    expect(log.put("ref|doc:d-1", referencePDFs), "reference PDF progress on d-1 written")
     start = mark(); result = call("mendeley_file_delete", ["file_id": "f-1"])
     let fileCard = cards.last!
     expect(fileCard.alwaysAllow == nil && fileCard.detail.contains("paper.pdf") && fileCard.detail.contains(ByteCountFormatter.string(fromByteCount: 2048, countStyle: .file))
@@ -5690,6 +5694,9 @@ func testMendeleyDocuments() {
     expect(!result.error && writes(start) == ["DELETE /files/f-1"] && item("d-1") != nil && lock.locked { files["f-1"] == nil && files["f-9"] != nil } && !cached("f-1")
            && kept.document == "d-1" && kept.marks["file"] == nil && kept.marks["folder:fo-1"] == .done && kept.file == nil
            && log.entry("sha-f-1|doc:d-1").marks["file"] == nil && log.entry("sha-new|doc:d-1").marks["file"] == .sending, "only the file went: \(result.text)")
+    let keptReference = log.entry("ref|doc:d-1")
+    expect(keptReference.marks == ["file:sha-new": .sending] && keptReference.fileID("file:sha-f-1") == nil,
+           "deleting one reference PDF preserves the other PDF's progress")
     start = mark(); shown = cards.count; result = call("mendeley_file_delete", ["file_id": "f-1"])
     expect(result.error && cards.count == shown && writes(start).isEmpty, "a file that is not there: no card")
 
@@ -6274,7 +6281,8 @@ func testMendeleyReference() {
     let record = MendeleyBib.Record.typed(title: "A Title", authors: [.init(first: "Y", last: "Kim")], year: 2024, doi: "10.1109/TUFFC.2024.3001")
     expect(MendeleySave(file: nil, sha1: nil, profile: "p-a", target: .new(record)).key == "ref|doi:10.1109/tuffc.2024.3001", "the key is the lower-case DOI")
     var titled = record; titled.doi = nil
-    expect(MendeleySave(file: nil, sha1: nil, profile: "p-a", target: .new(titled)).key == "ref|title:a title|2024", "no identifier: title and year")
+    expect(MendeleySave(file: nil, sha1: nil, profile: "p-a", target: .new(titled)).key == "ref|title:a title|2024|kim",
+           "no identifier: title, year and first author")
 
     // 7/7: in the chat's own folder the check also fetches the free PDF (the fake web only) and reads it.
     let pdfKey = hub.register(room: pdfRoom, roots: [WorkspaceRoot(path: chatFiles.path, directory: true, writable: true)], asker: account, origin: .member)
@@ -6319,6 +6327,32 @@ func testMendeleyReference() {
            "one card, then the item and the PDF on it: \(posts(start)) \(result.text)")
     expect(pdfCheck("10.3390/s24010001").text.contains(L("PDF: 이미 붙어 있어요", "PDF: attached already")), "added: the item has its PDF, nothing to write")
 
+    // The library list can lag after a record-only save. A later free PDF still goes onto that record.
+    let lagDOI = "10.3390/s24010008", lagTitle = "Attenuation measurements in layered phantoms"
+    work(lagDOI, lagTitle)
+    let noPDFID = saveID(pdfCheck(lagDOI).text) ?? ""
+    start = mark(); result = pdfCall(MendeleyTools.referenceAddName, ["save_id": noPDFID])
+    let unpublishedInList = lock.locked { docs.last?["id"] as? String ?? "" }
+    expect(!result.error && posts(start) == ["/documents"], "first, the record only: \(result.text)")
+    _ = lock.locked { unlisted.insert(unpublishedInList) }
+    openAccess(lagDOI, "https://www.mdpi.com/1424-8220/24/1/8/pdf", (200, [:], paperPDF(lagTitle, doi: lagDOI)))
+    let laterPDF = saveID(pdfCheck(lagDOI).text) ?? ""
+    start = mark(); result = pdfCall(MendeleyTools.referenceAddName, ["save_id": laterPDF])
+    expect(!result.error && posts(start) == ["/files"] && lock.locked { files.last?["document_id"] as? String } == unpublishedInList,
+           "the second plan attaches to the record by id while the list lags: \(result.text)")
+    _ = lock.locked { unlisted.remove(unpublishedInList) }
+
+    // A pending document send recorded by an earlier build still suppresses a duplicate after an upgrade.
+    let oldDOI = "10.3390/s24010009", oldTitle = "Attenuation measurements in curved targets"
+    work(oldDOI, oldTitle)
+    let oldPDF = paperPDF(oldTitle, doi: oldDOI)
+    var pendingDocument = SaveLog.Entry()
+    pendingDocument.marks["document"] = .sending; pendingDocument.sent["document"] = SaveLog.clock()
+    expect(SaveLog(profile: "p-a")?.put(hash(oldPDF) + "|new:" + oldDOI, pendingDocument) == true, "legacy document send recorded")
+    let upgradedID = saveID(pdfCheck(oldDOI).text) ?? ""
+    start = mark(); result = pdfCall(MendeleyTools.referenceAddName, ["save_id": upgradedID])
+    expect(!upgradedID.isEmpty && result.error && posts(start).isEmpty, "the older send can still land: \(result.text)")
+
     // A PDF of another paper: not used, the record alone, and why.
     work("10.3390/s24010002", "Microfluidic pumping with standing waves")
     openAccess("10.3390/s24010002", "https://www.mdpi.com/1424-8220/24/1/2/pdf", (200, [:], paperPDF("Microbubble dynamics under chirped excitation", doi: "10.3390/s24019999")))
@@ -6334,6 +6368,11 @@ func testMendeleyReference() {
                                              ("We measure the displacement with a laser vibrometer and compare it with the model.", 586, 10)]])))
     result = pdfCheck("10.3390/s24010003")
     expect(result.text.contains(noFree) && result.text.contains(L("첫 저자를 확인하지 못했어요", "first author could not be confirmed")), "unsure is not used: \(result.text)")
+    work("10.3390/s24010010", "Transient heating in multilayer phantoms")
+    openAccess("10.3390/s24010010", "https://www.mdpi.com/1424-8220/24/1/10/pdf",
+               (200, [:], paperPDF("Transient heating in multilayer phantoms", doi: "10.3390/s24010010", stamp: "DOI: 10.3390/s24019999")))
+    result = pdfCheck("10.3390/s24010010")
+    expect(result.text.contains(noFree) && result.text.contains(L("하나로 확정하지 못했어요", "could not be settled")), "conflicting DOIs are uncertain even when the title and first author match: \(result.text)")
 
     // The publisher refuses (403): the record alone, the reason and how to add the PDF by hand.
     work("10.1016/j.ultras.2024.107001", "Paywalled cavitation thresholds")
@@ -6381,6 +6420,14 @@ func testMendeleyReference() {
     shown = cards.count; start = mark(); result = pdfCall(MendeleyTools.referenceAddName, ["save_id": movedID])
     expect(result.error && cards.count == shown && mark() == start, "a link in place of the file: refused: \(result.text)")
     try? manager.removeItem(at: needleFile)
+    let directoryID = saveID(pdfCheck("10.3390/s24010005").text) ?? ""
+    let movedDirectory = chatFiles.appendingPathComponent("moved-downloads")
+    try? manager.moveItem(at: downloads, to: movedDirectory)
+    try? manager.createSymbolicLink(at: downloads, withDestinationURL: movedDirectory)
+    shown = cards.count; start = mark(); result = pdfCall(MendeleyTools.referenceAddName, ["save_id": directoryID])
+    expect(!directoryID.isEmpty && result.error && cards.count == shown && mark() == start, "a link in place of a download directory: refused: \(result.text)")
+    try? manager.removeItem(at: downloads)
+    try? manager.moveItem(at: movedDirectory, to: downloads)
     // Refused on the card: no request to Mendeley and no new fetch.
     let refusedPDF = saveID(pdfCheck("10.3390/s24010005").text) ?? ""
     let fetches = webLock.locked { fetched.count }
@@ -6394,6 +6441,11 @@ func testMendeleyReference() {
     result = pdfCheck("10.1109/TUFFC.2024.3100")
     expect(result.text.contains(L("출판본이 아닌 preprint PDF", "a preprint PDF, not the published version")) && result.text.contains("DOI 10.1109/tuffc.2024.3100")
            && result.text.contains("PDF: https://arxiv.org/pdf/2401.05555v1") && saveID(result.text) != nil, "a preprint PDF is marked: \(result.text)")
+    openAccess("10.1109/TUFFC.2024.3100", "https://arxiv.org/pdf/2401.05555v2",
+               (200, [:], paperPDF("Birefringence compensated lithium niobate window", doi: "10.1109/tuffc.2024.3100")))
+    result = pdfCheck("10.1109/TUFFC.2024.3100")
+    expect(result.text.contains(L("출판본이 아닌 preprint PDF", "a preprint PDF, not the published version")) && result.text.contains("PDF: https://arxiv.org/pdf/2401.05555v2"),
+           "a PDF from arXiv is marked as a preprint even when it prints the publication DOI: \(result.text)")
 
     // A publisher's link with no DOI in its address: its citation tags give the DOI and the PDF (the page read once).
     let ncomms = "https://www.nature.com/articles/ncomms-test-1"
@@ -6407,6 +6459,11 @@ func testMendeleyReference() {
     expect(result.text.contains(notInLibrary) && result.text.contains("DOI 10.1038/s41467-024-00001-1") && result.text.contains("PDF: " + ncomms + ".pdf")
            && result.text.contains(ncomms + ", https://doi.org/10.1038/s41467-024-00001-1") && webLock.locked { fetched.filter { $0 == ncomms }.count } == 1,
            "a publisher's page: its DOI and PDF: \(result.text)")
+    let publisherDownload = "https://www.nature.com/articles/10.1038/s41467-024-00002-2/article-view"
+    webLock.locked { web[publisherDownload] = web[ncomms] }
+    result = pdfCheck(publisherDownload)
+    expect(result.text.contains("DOI 10.1038/s41467-024-00001-1") && result.text.contains("PDF: " + ncomms + ".pdf"),
+           "the citation DOI is preferred over a DOI-like path: \(result.text)")
     print("PASS: Mendeley reference (DOI, doi.org, publisher link, arXiv, reference line, PMID, in the library, similar, typed, refused card, lost answer; free PDF: OA, another paper, unsure, 403, none, PDF only, changed file, preprint, page tags)")
 }
 runTest("testMendeleyReference", testMendeleyReference)

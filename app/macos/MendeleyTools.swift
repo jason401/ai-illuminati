@@ -212,12 +212,14 @@ final class MendeleyTools: ToolProvider {
         available(Self.referenceAddName, context) == nil ? nil : PaperFetch.chatFolder(room: context.room, roots: context.roots)
     }
 
-    /// A fetched PDF still in this chat's downloads/mendeley as a plain file (its bytes are read again by `current`).
+    /// A fetched PDF still in this chat's downloads/mendeley as a plain file (its bytes are read again by `current`). Each level
+    /// is looked at itself, never through a link: a folder swapped for a symbolic link would lead out of the chat folder.
     private func fetchedPlace(_ file: URL, _ context: ToolContext) -> Bool {
         guard let folder = pdfFolder(context) else { return false }
-        let downloads = folder.appendingPathComponent("downloads/mendeley", isDirectory: true).resolvingSymlinksInPath().path + "/"
-        let place = file.deletingLastPathComponent().resolvingSymlinksInPath().path + "/" + file.lastPathComponent
-        return place.hasPrefix(downloads) && (try? FileManager.default.attributesOfItem(atPath: file.path))?[.type] as? FileAttributeType == .typeRegular
+        func kind(_ url: URL) -> FileAttributeType? { (try? FileManager.default.attributesOfItem(atPath: url.path))?[.type] as? FileAttributeType }
+        let downloads = folder.appendingPathComponent("downloads", isDirectory: true), dir = downloads.appendingPathComponent("mendeley", isDirectory: true)
+        return kind(downloads) == .typeDirectory && kind(dir) == .typeDirectory && kind(file) == .typeRegular
+            && file.deletingLastPathComponent().standardizedFileURL.path == dir.standardizedFileURL.path
     }
 
     private func reference(_ arguments: [String: Any], _ context: ToolContext) -> [String: Any] {
@@ -294,7 +296,7 @@ final class MendeleyTools: ToolProvider {
         }
         if let why = changed() { drop(); return ToolHub.failure(why + again) }
         let saved = Mendeley.shared.register(save) {
-            if let why = access() { return why }
+            if let why = changed() { return why + again }
             return Mendeley.rule(tool.name) == .ask && !needsApproval ? L("이 등록에 승인이 필요해졌어요.", "Adding it now requires approval.") : nil
         }
         lock.withLock {

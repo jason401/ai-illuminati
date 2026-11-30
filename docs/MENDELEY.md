@@ -24,15 +24,16 @@ What the user says: "이 논문 Mendeley에 추가해 줘 <link or DOI>". What t
 Rules the check keeps:
 - Free PDFs come from arXiv, Europe PMC, Crossref's PDF links, the landing page's `citation_pdf_url` and OpenAlex, in that
   order; the first PDF that downloads is the one checked. A paywall, a login, a bot check or a 403 is never worked around.
-- The fetched PDF is used only when its own DOI (metadata or a labelled one on the first page) is the paper's, or with no
-  DOI when the first page's title and first author fit. A preprint (arXiv's stamp, or an arXiv address, for a published
-  record) is used and marked: the record stays the published one. Another DOI, another title, a scan or an author the page
-  does not show: the PDF is left out and the reason shown; only the record is added.
+- The publisher page's citation DOI takes precedence over a DOI in its URL path. The DOI in the URL is a fallback.
+- The fetched PDF is used when its own DOI (metadata or a labelled one on the first page) identifies the paper. When the PDF
+  has no DOI, its normalized title and first author must match. Conflicting identifiers or titles, a scan, or insufficient
+  evidence leaves the PDF out with an explanation. A verified preprint is marked in the preview with the published record.
 - With no PDF the preview says the user can download it and attach it to the chat (`mendeley_pdf_check` →
   `mendeley_save_pdf`).
 - Already in the library with a PDF: nothing is written. No folder is chosen; `mendeley_folder_add` only when asked.
-- The add reads the fetched file again: it must still be a plain file in this chat's `downloads/mendeley` with the SHA-1
-  the preview showed, else nothing is written and the paper is checked again.
+- Before each write, the add checks the SHA-1 again and requires a regular file and real directories under this chat's
+  `downloads/mendeley`. A changed file requires a new check. A later save can attach a PDF to a previously saved record
+  while the library list is still catching up.
 - A PDF attached to the chat uses `mendeley_pdf_check` → `mendeley_save_pdf` instead.
 - No free PDF is fetched in a chat without its own folder, for a consulted AI or in Enterprise chats (no add there), or
   while `mendeley_save_pdf` or `mendeley_reference_add` is blocked.

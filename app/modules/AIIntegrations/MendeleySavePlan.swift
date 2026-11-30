@@ -37,7 +37,8 @@ public struct MendeleyAsk: Equatable {
 
 extension Mendeley {
     /// Saving a checked attachment is available while both PDF tools are unblocked.
-    public static func savesPDFs() -> Bool { definition(saveTool)?.unblocked == true }
+    public static func savesPDFs() -> Bool { saves(saveTool) }
+    static func saves(_ tool: String) -> Bool { definition(tool)?.unblocked == true }
 
     enum Offer: Equatable { case record(MendeleyBib.Record), item(MendeleyPDF.Match) }
     private static let offerLock = NSLock()
@@ -224,6 +225,7 @@ extension Mendeley {
             let text: String
             switch outcome {
             case .done: text = L("완료", "done")
+            case .skipped(let why) where why == noPDF: text = why
             case .skipped(let why): text = L("이미 있음 (", "already there (") + why + ")"
             case .failed(let why): text = L("실패: ", "failed: ") + why; finished = false
             case .unclear(let why): text = L("확인 중: ", "unclear: ") + why; finished = false

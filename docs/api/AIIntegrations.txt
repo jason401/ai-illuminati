@@ -163,6 +163,7 @@ Mendeley.checkPDF(at:as:) | func checkPDF(at file: URL, as paper: MendeleyPDF.Pa
 Mendeley.checkTool | static let checkTool: String
 Mendeley.clientID | var clientID: String { get }
 Mendeley.current(_:) | func current(_ plan: MendeleyPlan) -> String?
+Mendeley.current(_:) | func current(_ plan: MendeleyReferencePlan) -> String?
 Mendeley.defaultRedirect | static let defaultRedirect: String
 Mendeley.disconnect() | func disconnect()
 Mendeley.documentApply(_:still:) | func documentApply(_ plan: MendeleyDocumentPlan, still: @escaping () -> String? = { nil }) -> [String : Any]
@@ -180,6 +181,9 @@ Mendeley.plan(_:_:) | func plan(_ file: URL, _ ask: MendeleyAsk = MendeleyAsk())
 Mendeley.profileID() | func profileID() throws -> String
 Mendeley.recheck(_:with:) | func recheck(_ pdf: MendeleyPDF, with record: MendeleyBib.Record) -> MendeleyPDF.Check
 Mendeley.redirect | var redirect: String { get }
+Mendeley.referenceAddTool | static let referenceAddTool: String
+Mendeley.referenceCheckTool | static let referenceCheckTool: String
+Mendeley.referencePlan(_:_:) | func referencePlan(_ input: String, _ ask: MendeleyAsk = MendeleyAsk()) -> MendeleyReferencePlan
 Mendeley.register(_:still:) | func register(_ save: MendeleySave, still: @escaping () -> String? = { nil }) -> MendeleySaved
 Mendeley.report(_:) | static func report(_ saved: MendeleySaved) -> String
 Mendeley.rule(_:) | static func rule(_ tool: String) -> MCPToolRule
@@ -254,6 +258,7 @@ MendeleyBib.Record.issn | var issn: String?
 MendeleyBib.Record.issue | var issue: String?
 MendeleyBib.Record.origin | var origin: MendeleyBib.Origin
 MendeleyBib.Record.pages | var pages: String?
+MendeleyBib.Record.pmid | var pmid: String?
 MendeleyBib.Record.preprintOf | var preprintOf: [String]
 MendeleyBib.Record.publisher | var publisher: String?
 MendeleyBib.Record.source | var source: String?
@@ -261,6 +266,7 @@ MendeleyBib.Record.title | var title: String
 MendeleyBib.Record.type | var type: String
 MendeleyBib.Record.typed(title:authors:year:source:doi:) | static func typed(title: String, authors: [MendeleyBib.Author], year: Int?, source: String? = nil, doi: String? = nil) -> MendeleyBib.Record
 MendeleyBib.Record.volume | var volume: String?
+MendeleyBib.Record.websites | var websites: [String]
 MendeleyBib.Record.year | var year: Int?
 MendeleyDocumentPlan | struct MendeleyDocumentPlan
 MendeleyDocumentPlan.preview | var preview: String { get }
@@ -311,16 +317,23 @@ MendeleyPlan.preview | var preview: String { get }
 MendeleyPlan.save | var save: MendeleySave? { get }
 MendeleyPlan.sha1 | var sha1: String { get }
 MendeleyPlan.stage | var stage: MendeleyPlan.Stage { get }
+MendeleyReferencePlan | struct MendeleyReferencePlan
+MendeleyReferencePlan.input | let input: String
+MendeleyReferencePlan.key | var key: String { get }
+MendeleyReferencePlan.preview | var preview: String { get }
+MendeleyReferencePlan.save | var save: MendeleySave? { get }
+MendeleyReferencePlan.sent | var sent: [String] { get }
+MendeleyReferencePlan.stage | var stage: MendeleyPlan.Stage { get }
 MendeleySave | struct MendeleySave
 MendeleySave.Target | enum Target
 MendeleySave.Target.existing(_:) | case existing(String)
 MendeleySave.Target.new(_:) | case new(MendeleyBib.Record)
 MendeleySave.addPDF | let addPDF: Bool
-MendeleySave.file | let file: URL
+MendeleySave.file | let file: URL?
 MendeleySave.folder | let folder: String?
-MendeleySave.init(file:sha1:profile:target:folder:addPDF:) | init(file: URL, sha1: String, profile: String, target: MendeleySave.Target, folder: String? = nil, addPDF: Bool = false)
+MendeleySave.init(file:sha1:profile:target:folder:addPDF:) | init(file: URL?, sha1: String?, profile: String, target: MendeleySave.Target, folder: String? = nil, addPDF: Bool = false)
 MendeleySave.profile | let profile: String
-MendeleySave.sha1 | let sha1: String
+MendeleySave.sha1 | let sha1: String?
 MendeleySave.target | let target: MendeleySave.Target
 MendeleySaved | struct MendeleySaved
 MendeleySaved.Outcome | enum Outcome

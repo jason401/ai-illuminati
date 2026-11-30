@@ -9,6 +9,7 @@ import AIIntegrations
 final class MendeleyTools: ToolProvider {
     static let shared = MendeleyTools()
     static let checkName = Mendeley.checkTool, saveName = Mendeley.saveTool
+    static let referenceCheckName = Mendeley.referenceCheckTool, referenceAddName = Mendeley.referenceAddTool
     /// The chat's approval card (tests replace it); unanswered for approvalWait is no.
     static var approve: (ProjectApproval) -> Bool = { request in
         ProjectCenter.shared.approve(request, token: DebateCancellation(), deadline: Date().addingTimeInterval(approvalWait))
@@ -19,6 +20,9 @@ final class MendeleyTools: ToolProvider {
     private struct Pending { let plan: MendeleyPlan; let room: UUID; let asker: String?; let made: Date; var tries = 0, busy = false }
     private let lock = NSLock()
     private var pending: [String: Pending] = [:]
+    // A record with no PDF: bound to the chat, the AI and the paper the input names (`key`), not to an attachment.
+    private struct ReferencePending { let plan: MendeleyReferencePlan; let room: UUID; let asker: String?; let made: Date; var tries = 0, busy = false }
+    private var references: [String: ReferencePending] = [:]
 
     var active: Bool { Mendeley.shared.active }
     func tools() -> [[String: Any]] { Mendeley.shared.tools(for: nil) }
@@ -41,6 +45,7 @@ final class MendeleyTools: ToolProvider {
         let unavailable = L("이 채팅에서 \(name)을 쓸 수 없어요.", "\(name) is unavailable in this chat.")
         guard let tool = available(name, context) else { return ToolHub.failure(unavailable) }
         if name == Self.saveName { return save(arguments, context, tool: tool) }
+        if name == Self.referenceAddName { return referenceAdd(arguments, context, tool: tool) }
         if Mendeley.folderTools.contains(name) {
             let plan = Mendeley.shared.folderPlan(name, arguments)
             return planned(name, context, tool: tool, ready: plan.ready, title: plan.title, preview: plan.preview) { Mendeley.shared.folderApply(plan, still: $0) }
@@ -65,6 +70,7 @@ final class MendeleyTools: ToolProvider {
             guard available(name, context) != nil else { return ToolHub.failure(unavailable) }
         }
         if name == Self.checkName { return check(arguments, context) }
+        if name == Self.referenceCheckName { return reference(arguments, context) }
         return Mendeley.shared.call(name, arguments, account: context.asker)
     }
 
@@ -194,6 +200,94 @@ final class MendeleyTools: ToolProvider {
         }
         var text = Mendeley.report(saved)
         if saved.problem == nil, !saved.retry.isEmpty { text += "\n(To retry, call mendeley_save_pdf with save_id \(id) again when the user asks.)" }
+        let finished = saved.problem == nil && saved.retry.isEmpty && !saved.steps.values.contains { if case .confirm = $0 { return true }; return false }
+        return ["content": [["type": "text", "text": text]], "isError": !finished]
+    }
+
+    // MARK: A paper from a DOI, a link or a reference line, with no PDF (tools 5/7)
+
+    private func reference(_ arguments: [String: Any], _ context: ToolContext) -> [String: Any] {
+        func string(_ key: String) -> String? {
+            (arguments[key] as? String).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.flatMap { $0.isEmpty ? nil : $0 }
+        }
+        guard let input = string("input") else {
+            return ToolHub.failure(L("input에 DOI·링크·PMID나 참고문헌 한 줄을 넣어 주세요.", "Give a DOI, a link, a PMID or one reference line as input."))
+        }
+        let authors = (arguments["authors"] as? [String] ?? (arguments["authors"] as? String).map { $0.components(separatedBy: ";") } ?? [])
+            .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        let paper = MendeleyPDF.Paper(title: string("title"), authors: authors, year: (arguments["year"] as? NSNumber)?.intValue)
+        let ask = MendeleyAsk(choice: (arguments["choice"] as? NSNumber)?.intValue, paper: paper, scope: "\(context.room)|\(context.asker?.id ?? "")")
+        let plan = Mendeley.shared.referencePlan(input, ask)
+        var text = plan.preview
+        switch plan.stage {
+        case .ready:
+            if Mendeley.rule(Self.referenceAddName) != .block {
+                // The same paper checked again in this chat by this AI keeps its id, so two checks never mean two cards for one item.
+                let id = lock.withLock { () -> String in
+                    references = references.filter { $0.value.busy || Date().timeIntervalSince($0.value.made) < 86400 }
+                    let same = references.first { $0.value.room == context.room && $0.value.asker == context.asker?.id && $0.value.plan.key == plan.key && !$0.value.busy }
+                    let id = same?.key ?? String(UUID().uuidString.prefix(8)).lowercased()
+                    references[id] = ReferencePending(plan: plan, room: context.room, asker: context.asker?.id, made: Date())
+                    return id
+                }
+                text += "\nsave_id: \(id) (call mendeley_reference_add with it only if the user asked to add the paper)"
+            } else {
+                text += "\n" + L("서지 등록이 꺼져 있어서 등록하지 않아요. 설정 → MCP → mendeley ⋯ → 도구…에서 mendeley_reference_add를 '승인 필요'나 '항상 허용'으로 바꾸면 등록할 수 있어요.",
+                                 "Adding records is switched off, so nothing is added. Set mendeley_reference_add to Ask or Always allow in Settings → MCP → mendeley ⋯ → Tools… to add.")
+            }
+        case .choose: text += "\n(Show these choices to the user and call again with the same input and their number as `choice`; never pick for them.)"
+        case .type: text += "\n(Ask the user; call again with the same input and what they confirm. Never fill it in yourself.)"
+        case .stored, .stopped: break
+        }
+        return ["content": [["type": "text", "text": text]], "isError": { if case .stopped = plan.stage { return true }; return false }()]
+    }
+
+    private func referenceAdd(_ arguments: [String: Any], _ context: ToolContext, tool: Mendeley.Tool) -> [String: Any] {
+        let id = (arguments["save_id"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let again = L(" mendeley_reference_check로 다시 확인해 주세요.", " Check it again with mendeley_reference_check.")
+        var running = false
+        // Taken under the lock before any card: one call per id at a time.
+        let claimed = lock.withLock { () -> ReferencePending? in
+            guard var entry = references[id], entry.room == context.room, entry.asker == context.asker?.id, entry.plan.save != nil else { return nil }
+            guard !entry.busy else { running = true; return nil }
+            entry.busy = true; references[id] = entry
+            return entry
+        }
+        guard let entry = claimed, let save = entry.plan.save else {
+            return ToolHub.failure(running ? L("이 등록은 이미 진행 중이에요. 끝날 때까지 기다려 주세요.", "This is being added already; wait for it to finish.")
+                                           : L("이 채팅에서 확인한 등록이 아니에요.", "That is not a paper checked in this chat.") + again)
+        }
+        func drop() { lock.withLock { _ = references.removeValue(forKey: id) } }
+        func access() -> String? { available(tool.name, context) == nil ? L("이 채팅의 권한이 바뀌었어요.", "This chat's access changed.") : nil }
+        func changed() -> String? { access() ?? Mendeley.shared.current(entry.plan) }
+        if let why = changed() { drop(); return ToolHub.failure(why + again) }
+        let needsApproval = Mendeley.rule(tool.name) == .ask
+        if needsApproval {
+            let title = entry.tries == 0 ? L("Mendeley에 서지 등록", "Add the record to Mendeley") : L("Mendeley 서지 등록 다시 시도", "Try adding the record again")
+            let request = Self.approvalRequest(tool.name, kind: tool.kind, context: context, title: title, details: [entry.plan.preview], allowLabel: L("등록", "Add"))
+            guard Self.approve(request) else {
+                drop()
+                return ["content": [["type": "text", "text": L("사용자가 등록을 취소했어요. 아무것도 쓰지 않았어요.", "The user cancelled. Nothing was written.")]]]
+            }
+        }
+        if let why = changed() { drop(); return ToolHub.failure(why + again) }
+        let saved = Mendeley.shared.register(save) {
+            if let why = access() { return why }
+            return Mendeley.rule(tool.name) == .ask && !needsApproval ? L("이 등록에 승인이 필요해졌어요.", "Adding it now requires approval.") : nil
+        }
+        lock.withLock {
+            if saved.problem == nil, !saved.retry.isEmpty { references[id]?.tries += 1; references[id]?.busy = false } else { references.removeValue(forKey: id) }
+        }
+        var text = Mendeley.report(saved)
+        // What this call sent, not what Mendeley may fill in on its side afterwards.
+        if case .done? = saved.steps[.document] {
+            text += "\n" + L("보낸 서지 (Mendeley가 등록 뒤 서버에서 보강할 수 있어요):", "Record sent (Mendeley may fill in more on its side):") + "\n" + entry.plan.sent.joined(separator: "\n")
+        }
+        if let document = saved.document {
+            text += "\n" + L("폴더에 넣으려면 mendeley_folder_add(folder: …, document_ids: [\"\(document)\"])를 쓰세요.",
+                             "To put it in a folder, use mendeley_folder_add(folder: …, document_ids: [\"\(document)\"]).")
+        }
+        if saved.problem == nil, !saved.retry.isEmpty { text += "\n(To retry, call mendeley_reference_add with save_id \(id) again when the user asks.)" }
         let finished = saved.problem == nil && saved.retry.isEmpty && !saved.steps.values.contains { if case .confirm = $0 { return true }; return false }
         return ["content": [["type": "text", "text": text]], "isError": !finished]
     }

@@ -3760,7 +3760,7 @@ func testMendeley() {
     expect(Mendeley.rule("not_a_tool") == .allow, "only Mendeley's own tools get a rule")
     MendeleyTools.approve = approve
     mendeley.setRule(Mendeley.saveTool, nil)
-    expect(Mendeley.allToolNames.count == 25 && Mendeley.rule(Mendeley.saveTool) == .ask && Mendeley.savesPDFs()
+    expect(Mendeley.allToolNames.count == 27 && Mendeley.rule(Mendeley.saveTool) == .ask && Mendeley.savesPDFs()
            && Mendeley.rule(Mendeley.checkTool) == .allow, "library reads allow and PDF saving asks by default")
     mendeley.setRule(Mendeley.saveTool, .block)
     expect(Mendeley.rule(Mendeley.saveTool) == .block && !Mendeley.savesPDFs(), "stored block overrides the write default")
@@ -5949,6 +5949,267 @@ func testMendeleyAnnotations() {
     print("PASS: Mendeley annotations (private note, quote 0/1/2 times, positions round trip, update and delete cards, refusals, Enterprise)")
 }
 runTest("testMendeleyAnnotations", testMendeleyAnnotations)
+
+// Mendeley tools 5/7: a paper from a DOI, a link or a reference line is checked against the library and added as a record
+// alone (POST /documents only), one card per save id; a lost answer never makes a second item.
+func testMendeleyReference() {
+    expect(!(MCPSecrets.store is MCPKeychain), "tests never touch the real Keychain")
+    expect(!AccountStore.supportDir.hasPrefix(NSHomeDirectory() + "/Library/Application Support/AI Illuminati"), "the test home")
+    let transport = MCPHTTP.transport, isEnterprise = ExternalMCP.isEnterprise, approve = MendeleyTools.approve, clock = SaveLog.clock, manager = FileManager.default
+    let folder = manager.temporaryDirectory.appendingPathComponent("mendeley-reference-" + UUID().uuidString)
+    try? manager.createDirectory(at: folder, withIntermediateDirectories: true)
+    try? manager.removeItem(at: SaveLog.folder)
+    let mendeley = Mendeley.shared
+    defer {
+        MCPHTTP.transport = transport; ExternalMCP.isEnterprise = isEnterprise; MendeleyTools.approve = approve; SaveLog.clock = clock
+        for tool in Mendeley.allToolNames { mendeley.setRule(tool, nil) }
+        mendeley.disconnect(); try? manager.removeItem(at: folder); try? manager.removeItem(at: SaveLog.folder)
+    }
+
+    // The fake: one library, Crossref works by DOI and bibliographic searches by their line, the catalog by arXiv id, Europe PMC by PMID.
+    var docs: [[String: Any]] = [], works: [String: [String: Any]] = [:], searches: [String: [String]] = [:], catalog: [String: [String: Any]] = [:]
+    var europe: [String: [String: Any]] = [:], requests: [URLRequest] = [], made = 0, hold = false, held: [() -> Void] = []
+    let lock = NSLock()
+    func reply(_ status: Int, _ body: Any? = nil, headers: [String: String] = [:]) -> MCPHTTP.Reply {
+        MCPHTTP.Reply(status: status, headers: headers, body: body.map { try! JSONSerialization.data(withJSONObject: $0) } ?? Data(), messages: [])
+    }
+    MCPHTTP.transport = { request, _, _, _ in
+        lock.lock(); defer { lock.unlock() }
+        requests.append(request)
+        let url = request.url!, method = request.httpMethod ?? "GET", path = url.path
+        let query = Dictionary((URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []).map { ($0.name, $0.value ?? "") }) { x, _ in x }
+        if url.host == "api.crossref.org" {
+            if path == "/works" {
+                let items = (searches[query["query.bibliographic"] ?? ""] ?? []).compactMap { works[$0] }
+                return reply(200, ["status": "ok", "message": ["items": items]])
+            }
+            let doi = String((path.removingPercentEncoding ?? path).dropFirst("/works/".count)).lowercased()
+            return works[doi].map { reply(200, ["status": "ok", "message": $0]) } ?? reply(404, nil)
+        }
+        if url.host == "www.ebi.ac.uk" {
+            let id = (query["query"] ?? "").replacingOccurrences(of: "EXT_ID:", with: "").replacingOccurrences(of: " AND SRC:MED", with: "")
+            return reply(200, ["resultList": ["result": europe[id].map { [$0] } ?? []]])
+        }
+        guard url.host == "api.mendeley.com", request.value(forHTTPHeaderField: "Authorization") == "Bearer t-a" else { return reply(401) }
+        switch (method, path) {
+        case ("GET", "/profiles/me"): return reply(200, ["id": "p-a"])
+        case ("GET", "/catalog"): return reply(200, query["arxiv"].flatMap { catalog[$0] }.map { [$0] } ?? [])
+        case ("GET", "/search/catalog"): return reply(200, [] as [Any])
+        case ("GET", "/documents"): return reply(200, docs, headers: ["mendeley-count": "\(docs.count)"])
+        case ("POST", "/documents"):
+            let json = (try? JSONSerialization.jsonObject(with: request.httpBody ?? Data())) as? [String: Any] ?? [:]
+            made += 1
+            var doc = json; doc["id"] = "d-new-\(made)"
+            if hold { held.append { docs.append(doc) }; throw MCPSession.Failure(message: "The server did not answer in time.") }
+            docs.append(doc)
+            return reply(201, doc)
+        default:
+            let parts = path.split(separator: "/").map(String.init)
+            if method == "GET", parts.count == 2, parts[0] == "documents" {
+                return docs.first { $0["id"] as? String == parts[1] }.map { reply(200, $0) } ?? reply(404, ["message": "no such document"])
+            }
+            return reply(404, ["message": "no " + path])
+        }
+    }
+    func mark() -> Int { lock.locked { requests.count } }
+    func sent(_ from: Int) -> [URLRequest] { lock.locked { Array(requests.dropFirst(from)) } }
+    func posts(_ from: Int) -> [String] { sent(from).filter { $0.httpMethod == "POST" }.map { $0.url!.path } }
+    func work(_ doi: String, _ title: String, family: String = "Kim", year: Int = 2024, type: String = "journal-article") {
+        lock.locked {
+            works[doi.lowercased()] = ["DOI": doi, "title": [title], "type": type, "container-title": ["IEEE TUFFC"], "issued": ["date-parts": [[year, 3]]],
+                                       "volume": "71", "page": "100-109", "author": [["given": "Younghun", "family": family], ["given": "Martin", "family": "Prieto"]]]
+        }
+    }
+    func posted(_ n: Int) -> [String: Any] {
+        lock.locked { requests.filter { $0.httpMethod == "POST" } }.dropFirst(n).first.flatMap { try? JSONSerialization.jsonObject(with: $0.httpBody ?? Data()) as? [String: Any] } ?? [:]
+    }
+
+    let room = UUID(), account = Account(id: "mendeley-reference-ai", provider: .claude, name: "Claude")
+    let hub = ToolHub(providers: { [MendeleyTools.shared] }, listenOnRegister: false)
+    func session(_ origin: ToolOrigin = .member) -> String {
+        hub.register(room: room, roots: [WorkspaceRoot(path: folder.path, directory: true)], asker: account, origin: origin)
+    }
+    func names(_ key: String) -> [String] { (hub.handle(["op": "tools", "session": key])["tools"] as? [[String: Any]] ?? []).compactMap { $0["name"] as? String } }
+    let key = session()
+    func call(_ name: String, _ arguments: [String: Any]) -> (text: String, error: Bool) {
+        let result = hub.handle(["op": "call", "session": key, "name": name, "arguments": arguments])
+        return ((result["content"] as? [[String: Any]])?.compactMap { $0["text"] as? String }.joined() ?? "", result["isError"] as? Bool == true)
+    }
+    func check(_ input: String, _ more: [String: Any] = [:]) -> (text: String, error: Bool) {
+        call(MendeleyTools.referenceCheckName, more.merging(["input": input]) { a, _ in a })
+    }
+    func saveID(_ text: String) -> String? {
+        text.range(of: "save_id: [0-9a-f]{8}", options: .regularExpression).map { String(text[$0].dropFirst("save_id: ".count)) }
+    }
+    var cards: [ProjectApproval] = [], answer = true
+    MendeleyTools.approve = { request in cards.append(request); return answer }
+    ExternalMCP.isEnterprise = { _ in false }
+    mendeley.disconnect()
+    try? mendeley.keep(.init(access: "t-a", refresh: nil, expires: 9999999999))
+    mendeley.setOn(true)
+    mendeley.setUsed(by: account, true)
+    let inLibrary = L("결과: 있음", "Result: in the library"), notInLibrary = L("결과: 없음", "Result: not in the library")
+    let choose = L("결과: 선택 필요", "Result: choice needed"), needed = L("결과: 입력 필요", "Result: input needed")
+
+    expect(Mendeley.rule(MendeleyTools.referenceCheckName) == .allow && Mendeley.rule(MendeleyTools.referenceAddName) == .ask
+           && names(key).contains(MendeleyTools.referenceCheckName) && names(key).contains(MendeleyTools.referenceAddName),
+           "the check reads without asking, the add asks by default: \(names(key))")
+    expect(!names(session(.consulted)).contains(MendeleyTools.referenceAddName), "a consulted AI gets no add")
+
+    // The input forms, before any lookup.
+    let forms: [(String, String)] = [("10.1109/TUFFC.2024.3001", "doi:10.1109/tuffc.2024.3001"), ("https://doi.org/10.1109/TUFFC.2024.3001", "doi:10.1109/tuffc.2024.3001"),
+                                     ("doi: 10.1109/tuffc.2024.3001.", "doi:10.1109/tuffc.2024.3001"),
+                                     ("https://onlinelibrary.wiley.com/doi/full/10.1002/adma.202400001/abstract", "doi:10.1002/adma.202400001"),
+                                     ("https://arxiv.org/abs/2401.01234v2", "arxiv:2401.01234"), ("arXiv:2401.01234", "arxiv:2401.01234"), ("2401.01234", "arxiv:2401.01234"),
+                                     ("https://doi.org/10.48550/arXiv.2401.01234", "arxiv:2401.01234"), ("https://arxiv.org/abs/hep-th/9901001", "arxiv:hep-th/9901001"),
+                                     ("PMID: 31234567", "pmid:31234567"), ("https://pubmed.ncbi.nlm.nih.gov/31234567/", "pmid:31234567"),
+                                     ("https://pmc.ncbi.nlm.nih.gov/articles/PMC7654321/", "pmc:PMC7654321"),
+                                     ("https://www.nature.com/articles/s41586-024-00001-x", "url:https://www.nature.com/articles/s41586-024-00001-x")]
+    for (input, named) in forms { expect(Mendeley.named(input).key == named, "\(input) names \(named), not \(Mendeley.named(input).key)") }
+    expect(Mendeley.named("Kim Y. Lamb wave focusing. IEEE TUFFC. 2024.").line != nil, "a reference line is searched as it is")
+
+    // A DOI: the record from Crossref, no item yet, one card, POST /documents only, the doi.org address in websites.
+    work("10.1109/TUFFC.2024.3001", "Standing wave radiation force in soft tissue")
+    var start = mark(), result = check("10.1109/TUFFC.2024.3001")
+    let preview = result.text
+    expect(!result.error && preview.contains(notInLibrary) && preview.contains("Standing wave radiation force in soft tissue") && preview.contains("Kim, Younghun")
+           && preview.contains("DOI 10.1109/tuffc.2024.3001") && preview.contains("https://doi.org/10.1109/tuffc.2024.3001") && preview.contains("Crossref")
+           && preview.contains(L("PDF 없음", "no PDF")) && posts(start).isEmpty, "a DOI: the record and what adding it does: \(preview)")
+    guard let firstID = saveID(preview) else { expect(false, "a ready check gives a save id: \(preview)"); return }
+    expect(saveID(check("https://doi.org/10.1109/tuffc.2024.3001").text) == firstID, "the same paper checked again keeps its save id")
+    start = mark(); result = call(MendeleyTools.referenceAddName, ["save_id": firstID])
+    expect(cards.count == 1 && cards[0].alwaysAllow != nil && cards[0].detail.contains("Standing wave radiation force"), "one card with Always allow: \(cards.map(\.detail))")
+    expect(!result.error && posts(start) == ["/documents"] && !sent(start).contains { $0.url?.path == "/files" }, "only POST /documents, no file list or file: \(result.text)")
+    let body = posted(0), ids = body["identifiers"] as? [String: Any] ?? [:]
+    expect(body["title"] as? String == "Standing wave radiation force in soft tissue" && ids["doi"] as? String == "10.1109/tuffc.2024.3001"
+           && body["websites"] as? [String] == ["https://doi.org/10.1109/tuffc.2024.3001"] && body["source"] as? String == "IEEE TUFFC",
+           "the record as previewed: \(body)")
+    expect(result.text.contains(L("PDF 없음 (서지만 등록)", "no PDF (the record only)")) && result.text.contains("d-new-1") && result.text.contains("mendeley_folder_add")
+           && result.text.contains(L("보낸 서지", "Record sent")), "the report: the record only, the sent fields, the folder tool: \(result.text)")
+    expect(call(MendeleyTools.referenceAddName, ["save_id": firstID]).error && cards.count == 1, "a finished save id is used up")
+
+    // Already there: the same DOI in another case, through doi.org; and an item put in by hand with an upper-case DOI.
+    result = check("https://doi.org/10.1109/TUFFC.2024.3001")
+    expect(!result.error && result.text.contains(inLibrary) && result.text.contains("d-new-1") && saveID(result.text) == nil && result.text.contains("mendeley_folder_add"),
+           "in the library: the id and the folder tool, no save id: \(result.text)")
+    work("10.1109/TUFFC.2024.3005", "Lamb wave focusing in thin glass plates")
+    lock.locked { docs.append(["id": "d-hand", "type": "journal", "title": "Lamb wave focusing in thin glass plates", "year": 2024,
+                               "authors": [["first_name": "Younghun", "last_name": "Kim"]], "identifiers": ["doi": "10.1109/TUFFC.2024.3005"]]) }
+    result = check("doi:10.1109/tuffc.2024.3005")
+    expect(result.text.contains(inLibrary) && result.text.contains("d-hand"), "the same DOI in other letters is the same item: \(result.text)")
+
+    // A publisher's link: the DOI in its address and the link kept in websites; a link without one asks, with no lookup.
+    work("10.1002/adma.202400001", "Transparent acoustic lens for imaging")
+    result = check("https://onlinelibrary.wiley.com/doi/full/10.1002/adma.202400001/abstract")
+    expect(result.text.contains(notInLibrary) && result.text.contains("https://onlinelibrary.wiley.com/doi/full/10.1002/adma.202400001/abstract, https://doi.org/10.1002/adma.202400001"),
+           "a publisher's link: its DOI, the link and doi.org in websites: \(result.text)")
+    start = mark(); result = check("https://www.nature.com/articles/s41586-024-00001-x")
+    expect(!result.error && result.text.contains(needed) && result.text.contains(L("링크에서 DOI를 못 찾았어요", "Found no DOI in the link")) && saveID(result.text) == nil
+           && !sent(start).contains { $0.url?.host == "api.crossref.org" }, "no DOI in the link: input needed: \(result.text)")
+
+    // arXiv: Crossref has no DataCite DOI, the catalog's arXiv record is it; arXiv id and both addresses are sent.
+    lock.locked { catalog["2401.01234"] = ["title": "Retinal stimulation with focused ultrasound", "type": "working_paper", "year": 2024,
+                                           "authors": [["first_name": "Younghun", "last_name": "Kim"]], "identifiers": ["arxiv": "2401.01234v2"]] }
+    result = check("https://arxiv.org/abs/2401.01234v2")
+    expect(result.text.contains(notInLibrary) && result.text.contains("Retinal stimulation with focused ultrasound") && result.text.contains("arXiv 2401.01234"),
+           "an arXiv link: the catalog's record: \(result.text)")
+    start = mark(); result = call(MendeleyTools.referenceAddName, ["save_id": saveID(check("arXiv:2401.01234v1").text) ?? ""])
+    let arxivBody = posted(1)
+    // The second check (no link) replaced the first under the same save id: its websites are the DOI's address only.
+    expect(!result.error && posts(start) == ["/documents"] && (arxivBody["identifiers"] as? [String: Any])?["arxiv"] as? String == "2401.01234"
+           && arxivBody["websites"] as? [String] == ["https://doi.org/10.48550/arxiv.2401.01234"], "arXiv added with its id: \(arxivBody) \(result.text)")
+    expect(check("2401.01234").text.contains(inLibrary), "the bare arXiv id now finds it")
+
+    // One reference line: Crossref's bibliographic query with the line as it is; one hit with title, first author and year in it.
+    let line = "Kim Y, Prieto M. Hydrophone calibration near the source. IEEE Trans Ultrason Ferroelectr Freq Control. 2024;71:100-109."
+    work("10.1109/TUFFC.2024.3010", "Hydrophone calibration near the source")
+    work("10.1109/TUFFC.2023.0999", "Calibration of needle hydrophones", family: "Lee", year: 2023)
+    lock.locked { searches[line] = ["10.1109/tuffc.2024.3010", "10.1109/tuffc.2023.0999"] }
+    start = mark(); result = check(line)
+    expect(result.text.contains(notInLibrary) && result.text.contains("DOI 10.1109/tuffc.2024.3010") && saveID(result.text) != nil
+           && sent(start).contains { URLComponents(url: $0.url!, resolvingAgainstBaseURL: false)?.queryItems?.contains(URLQueryItem(name: "query.bibliographic", value: line)) == true },
+           "a reference line: the bibliographic search finds it: \(result.text)")
+    // Two titles in the line fit: the user picks, never the AI.
+    let vague = "Hydrophone calibration near the source; Calibration of needle hydrophones"
+    lock.locked { searches[vague] = ["10.1109/tuffc.2024.3010", "10.1109/tuffc.2023.0999"] }
+    result = check(vague)
+    expect(result.text.contains(choose) && result.text.contains("1. ") && result.text.contains("2. ") && saveID(result.text) == nil
+           && result.text.contains("never pick"), "two fits: a numbered choice: \(result.text)")
+    result = check(vague, ["choice": 2])
+    expect(result.text.contains(notInLibrary) && result.text.contains("10.1109/tuffc.2023.0999"), "the user's pick: \(result.text)")
+
+    // A similar library item (near title, no DOI): a choice of it or a new item; the pick decides, and the add does not refuse it.
+    work("10.1109/TUFFC.2024.3020", "Bioheat transfer during sonication")
+    lock.locked { docs.append(["id": "d-near", "type": "journal", "title": "Bioheat transfer during sonication of the retina", "year": 2024,
+                               "authors": [["first_name": "Younghun", "last_name": "Kim"]]]) }
+    result = check("10.1109/TUFFC.2024.3020")
+    expect(result.text.contains(choose) && result.text.contains("1. ") && result.text.contains("d-near") && result.text.contains("2. ") && saveID(result.text) == nil,
+           "a similar item: the item or a new one: \(result.text)")
+    result = check("10.1109/TUFFC.2024.3020", ["choice": 1])
+    expect(result.text.contains(inLibrary) && result.text.contains("d-near"), "picked the item: in the library: \(result.text)")
+    _ = check("10.1109/TUFFC.2024.3020")
+    result = check("10.1109/TUFFC.2024.3020", ["choice": 2])
+    let besideID = saveID(result.text) ?? ""
+    expect(result.text.contains(notInLibrary) && !besideID.isEmpty, "picked a new item: ready: \(result.text)")
+    start = mark(); result = call(MendeleyTools.referenceAddName, ["save_id": besideID])
+    expect(!result.error && posts(start) == ["/documents"], "a new item beside the similar one: \(result.text)")
+
+    // PubMed: Europe PMC gives the DOI; the PMID is sent and an item with that PMID is the same paper.
+    work("10.1109/TUFFC.2024.3030", "Pulse echo measurement of the mouse eye")
+    lock.locked { europe["31234567"] = ["pmid": "31234567", "doi": "10.1109/TUFFC.2024.3030", "title": "Pulse echo measurement of the mouse eye.", "authorString": "Kim Y, Prieto M.", "pubYear": "2024"] }
+    result = check("PMID: 31234567")
+    expect(result.text.contains(notInLibrary) && result.text.contains("PMID 31234567") && result.text.contains("DOI 10.1109/tuffc.2024.3030"), "a PMID: \(result.text)")
+    work("10.1109/TUFFC.2024.3031", "Schlieren views of a converging beam")
+    lock.locked {
+        europe["31234568"] = ["pmid": "31234568", "doi": "10.1109/TUFFC.2024.3031", "title": "Schlieren views of a converging beam.", "authorString": "Kim Y.", "pubYear": "2024"]
+        docs.append(["id": "d-pubmed", "type": "journal", "title": "Schlieren imaging of converging beams", "identifiers": ["pmid": "31234568"]])
+    }
+    result = check("https://pubmed.ncbi.nlm.nih.gov/31234568/")
+    expect(result.text.contains(inLibrary) && result.text.contains("d-pubmed"), "the same PMID is the same item: \(result.text)")
+
+    // An unknown paper: input needed, never filled in; the user's title, authors and year make the record.
+    result = check("10.9999/unknown.1")
+    expect(result.text.contains(needed) && saveID(result.text) == nil, "no index knows it: input needed: \(result.text)")
+    result = check("10.9999/unknown.1", ["title": "Thermal dose of transcranial sonication", "authors": ["Kim, Younghun"], "year": 2025])
+    expect(result.text.contains(notInLibrary) && result.text.contains(L("직접 입력", "typed by you")) && result.text.contains("DOI 10.9999/unknown.1"),
+           "typed by the user: \(result.text)")
+
+    // Refused on the card: no request at all, and the id is gone.
+    work("10.1109/TUFFC.2024.3040", "Cavitation thresholds in gel phantoms")
+    let refusedID = saveID(check("10.1109/TUFFC.2024.3040").text) ?? ""
+    answer = false; start = mark(); result = call(MendeleyTools.referenceAddName, ["save_id": refusedID]); answer = true
+    expect(!result.error && (result.text.contains("취소") || result.text.contains("cancelled")) && mark() == start, "refused: zero requests: \(result.text)")
+    expect(call(MendeleyTools.referenceAddName, ["save_id": refusedID]).error, "a refused id is gone")
+
+    // A lost answer: the write may still land, so neither the retry nor a new check's id sends it again; once it shows, it is done.
+    work("10.1109/TUFFC.2024.3050", "Shear wave elastography of the cornea")
+    let lostID = saveID(check("10.1109/TUFFC.2024.3050").text) ?? ""
+    lock.locked { hold = true }
+    start = mark(); result = call(MendeleyTools.referenceAddName, ["save_id": lostID])
+    lock.locked { hold = false }
+    expect(result.error && posts(start) == ["/documents"] && result.text.contains(lostID), "lost: unclear, retry offered: \(result.text)")
+    start = mark(); result = call(MendeleyTools.referenceAddName, ["save_id": lostID])
+    expect(posts(start).isEmpty, "the retry does not send it again: \(result.text)")
+    let againID = saveID(check("10.1109/TUFFC.2024.3050").text) ?? ""
+    start = mark(); result = call(MendeleyTools.referenceAddName, ["save_id": againID])
+    expect(posts(start).isEmpty, "a new check of the same paper does not send it again: \(result.text)")
+    lock.locked { held.forEach { $0() }; held = [] }
+    let now = Date().timeIntervalSince1970
+    SaveLog.clock = { now + SaveLog.settle + 60 }
+    result = check("10.1109/TUFFC.2024.3050")
+    expect(result.text.contains(inLibrary), "landed: in the library: \(result.text)")
+    let count = lock.locked { docs.filter { ($0["identifiers"] as? [String: Any])?["doi"] as? String == "10.1109/tuffc.2024.3050" }.count }
+    expect(count == 1, "one item after the lost answer, \(count) made")
+    SaveLog.clock = clock
+
+    // The progress key of a record with no file: the paper, so another check of it shares one item.
+    let record = MendeleyBib.Record.typed(title: "A Title", authors: [.init(first: "Y", last: "Kim")], year: 2024, doi: "10.1109/TUFFC.2024.3001")
+    expect(MendeleySave(file: nil, sha1: nil, profile: "p-a", target: .new(record)).key == "ref|doi:10.1109/tuffc.2024.3001", "the key is the lower-case DOI")
+    var titled = record; titled.doi = nil
+    expect(MendeleySave(file: nil, sha1: nil, profile: "p-a", target: .new(titled)).key == "ref|title:a title|2024", "no identifier: title and year")
+    print("PASS: Mendeley reference (DOI, doi.org, publisher link, arXiv, reference line, PMID, in the library, similar, typed, refused card, lost answer)")
+}
+runTest("testMendeleyReference", testMendeleyReference)
 
 // Chat Markdown: one ~ is a range, not strikethrough; headings and tables are drawn.
 func testChatMarkdown() {

@@ -27,6 +27,8 @@ public struct MendeleyBib: Equatable {
         public var fromCatalog: [String] // fields Crossref left empty and the catalog's record for the same DOI filled
         public var preprintOf: [String], hasPreprint: [String]   // Crossref's version relations (DOIs)
         public var agreement: [Field: Agreement]
+        public var pmid: String? = nil        // PubMed's id, when the user's text named it (tools 5/7)
+        public var websites: [String] = []    // the user's link and the doi.org address, for a record added without a PDF
 
         /// What the user typed when nothing was found: nothing is filled in for them.
         public static func typed(title: String, authors: [Author], year: Int?, source: String? = nil, doi: String? = nil) -> Record {
@@ -46,8 +48,9 @@ public struct MendeleyBib: Equatable {
                 if let value, !value.isEmpty { json[key] = value }
             }
             var ids: [String: String] = [:]
-            for (key, value) in [("doi", doi), ("arxiv", arxiv), ("issn", issn), ("isbn", isbn)] { if let value, !value.isEmpty { ids[key] = value } }
+            for (key, value) in [("doi", doi), ("arxiv", arxiv), ("pmid", pmid), ("issn", issn), ("isbn", isbn)] { if let value, !value.isEmpty { ids[key] = value } }
             if !ids.isEmpty { json["identifiers"] = ids }
+            if !websites.isEmpty { json["websites"] = websites }
             return json
         }
     }
@@ -150,7 +153,10 @@ extension Mendeley {
     /// The library checked again with the chosen record's DOI, title, authors and year (an author's version or preprint
     /// under another DOI is a review, as in step 1; so is a library item under one of the record's version DOIs, whatever
     /// its title). Never on the main thread.
-    public func recheck(_ pdf: MendeleyPDF, with record: MendeleyBib.Record) -> MendeleyPDF.Check {
+    public func recheck(_ pdf: MendeleyPDF, with record: MendeleyBib.Record) -> MendeleyPDF.Check { recheck(pdf, with: record, files: true) }
+
+    /// `files: false`: a record with no PDF (`MendeleyPDF.bibliographic`), the file list not read.
+    func recheck(_ pdf: MendeleyPDF, with record: MendeleyBib.Record, files: Bool) -> MendeleyPDF.Check {
         var pdf = pdf
         let arxiv = record.arxiv.flatMap { Self.doi("10.48550/arxiv." + $0) }, doi = record.doi.flatMap(Self.doi) ?? arxiv
         // "Last, First": lastName keeps a many-word family name or an organisation whole.
@@ -158,7 +164,7 @@ extension Mendeley {
         pdf.settled = true
         guard Self.isOn() else { return .needsReview(.lookupFailed(L("Mendeley가 꺼져 있어요.", "Mendeley is switched off.")), []) }
         let versions = Set((record.preprintOf + record.hasPreprint + [arxiv].compactMap { $0 }).compactMap(Self.doi)).subtracting([doi].compactMap { $0 })
-        return compare(pdf, versions: versions)
+        return compare(pdf, versions: versions, pmid: record.pmid.flatMap(Self.pmidKey), files: files)
     }
 
     static func related(_ record: MendeleyBib.Record) -> Bool { [.same, .near].contains(record.agreement[.title]) }
@@ -186,9 +192,19 @@ extension Mendeley {
     }
 
     func crossrefSearch(title: String, author: String?) throws -> [MendeleyBib.Record] {
-        var address = URLComponents(url: Self.crossref.appendingPathComponent("works"), resolvingAgainstBaseURL: false)!
-        var query = ["query.bibliographic": title, "rows": "5", "select": Self.crossrefFields]
+        var query = ["query.bibliographic": title]
         if let author, !author.isEmpty { query["query.author"] = author }
+        return try crossrefSearch(query)
+    }
+
+    /// A whole reference line ("Kim Y, Prieto M. Title. IEEE TUFFC. 2024;71:1-9."), as Crossref's bibliographic query takes it.
+    func crossrefSearch(bibliographic line: String) throws -> [MendeleyBib.Record] {
+        try crossrefSearch(["query.bibliographic": String(line.prefix(1000))])
+    }
+
+    private func crossrefSearch(_ terms: [String: String]) throws -> [MendeleyBib.Record] {
+        var address = URLComponents(url: Self.crossref.appendingPathComponent("works"), resolvingAgainstBaseURL: false)!
+        let query = terms.merging(["rows": "5", "select": Self.crossrefFields]) { mine, _ in mine }
         address.queryItems = query.sorted { $0.key < $1.key }.map { URLQueryItem(name: $0.key, value: $0.value) }
         let reply = try crossrefGet(address.url!)
         guard let items = (reply.json?["message"] as? [String: Any])?["items"] as? [[String: Any]] else { throw MCPSession.Failure(message: "Crossref sent no list.") }
@@ -277,7 +293,8 @@ extension Mendeley {
         return MendeleyBib.Record(type: text("type") ?? "generic", title: title, authors: authors, year: (document["year"] as? NSNumber)?.intValue,
                                   source: text("source"), volume: text("volume"), issue: text("issue"), pages: text("pages"), publisher: text("publisher"),
                                   doi: doi, arxiv: arxiv, issn: ids["issn"] as? String, isbn: ids["isbn"] as? String, origin: .catalog,
-                                  evidence: evidence, fromCatalog: [], preprintOf: [], hasPreprint: [], agreement: [:])
+                                  evidence: evidence, fromCatalog: [], preprintOf: [], hasPreprint: [], agreement: [:],
+                                  pmid: (ids["pmid"] as? String).flatMap(pmidKey))
     }
 }
 

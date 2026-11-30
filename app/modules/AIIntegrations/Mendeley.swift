@@ -355,6 +355,23 @@ public final class Mendeley: ObservableObject {
                  + "The default rule asks the user on a card. Use the save_id from mendeley_pdf_check only after the user asked to save. "
                  + "After a partial failure the same save_id skips steps already done.",
                  ["save_id": text("save_id from mendeley_pdf_check")], ["save_id"], kind: .write, prerequisite: checkTool),
+            tool(referenceCheckTool, ("DOI·링크·인용문으로 논문을 찾고 라이브러리에 있는지 확인", "Find a paper by DOI, link or reference and check your library"),
+                 "Find the paper a DOI, a doi.org or arXiv link or id, a PMID or PMC link, a publisher's page link or one reference line names, and check "
+                 + "whether the user's Mendeley library has it (the same DOI, arXiv id or PMID first, then title, first author and year). No PDF is read "
+                 + "or saved. The result is one of: in the library (its document id; to put it in a folder use mendeley_folder_add), not in the library "
+                 + "(the record that would be added and a save_id for mendeley_reference_add), choice needed (numbered papers or library items: show them, "
+                 + "ask the user and call again with the same input and choice; never pick for them) or input needed (ask the user for the DOI, or the "
+                 + "title, authors and year, and call again with what they confirm; never fill it in yourself). For several papers call it once for each.",
+                 ["input": text("The DOI, link, arXiv id, PMID or reference line, as the user gave it"),
+                  "choice": number("The number the user picked from the last answer's list for this input"),
+                  "title": text("The paper's title, as the user confirmed it"),
+                  "authors": ["type": "array", "items": ["type": "string"], "description": "Authors as the user confirmed them, \"Last, First\""] as [String: Any],
+                  "year": number("Publication year, as the user confirmed it")], ["input"]),
+            tool(referenceAddTool, ("확인한 논문의 서지를 PDF 없이 라이브러리에 등록", "Add a checked paper's record to your library (no PDF)"),
+                 "Add the record mendeley_reference_check showed as a new library item: only that record (POST /documents), no PDF and no folder. "
+                 + "Use its save_id only after the user asked to add the paper; one card per save_id (no batch). The default rule asks the user on a card. "
+                 + "Called again after a lost answer or a partial failure, it never makes a second item.",
+                 ["save_id": text("save_id from mendeley_reference_check")], ["save_id"], kind: .write, prerequisite: referenceCheckTool),
             tool(folderCreate, ("내 폴더(컬렉션) 만들기, 상위 폴더 아래도 가능", "Make one of your folders (collections), optionally under another"),
                  "Make one of the user's own Mendeley folders (Collections in the app), at the top level or under a parent. "
                  + "A folder with the same name under the same parent is reported instead of making another. The default rule asks the user on a card.",

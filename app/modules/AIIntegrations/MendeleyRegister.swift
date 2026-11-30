@@ -15,17 +15,26 @@ import AILocalization
 
 /// A save the user confirmed: the file with the bytes they saw (`sha1`), the profile it was checked in (`profileID()`),
 /// the item (a new record, or an existing document's id), an existing folder or none, and whether a PDF may go onto an
-/// item that already has another one (asked in step 4).
+/// item that already has another one (asked in step 4). No file: only the record (tools 5/7, `mendeley_reference_add`).
 public struct MendeleySave: Equatable {
     public enum Target: Equatable { case new(MendeleyBib.Record), existing(String) }
-    public let file: URL, sha1: String, profile: String, target: Target, folder: String?, addPDF: Bool
-    public init(file: URL, sha1: String, profile: String, target: Target, folder: String? = nil, addPDF: Bool = false) {
-        self.file = file; self.sha1 = sha1.lowercased(); self.profile = profile; self.target = target; self.folder = folder; self.addPDF = addPDF
+    public let file: URL?, sha1: String?, profile: String, target: Target, folder: String?, addPDF: Bool
+    public init(file: URL?, sha1: String?, profile: String, target: Target, folder: String? = nil, addPDF: Bool = false) {
+        self.file = file; self.sha1 = sha1?.lowercased(); self.profile = profile; self.target = target; self.folder = folder; self.addPDF = addPDF
     }
     var generation: Int?   // Chat saves keep the login from the preview.
+    var besideSimilar = false   // no file: the user picked "a new item" over a similar library item
+    /// The write tool whose rule and switch the save goes by.
+    var tool: String { file == nil ? Mendeley.referenceAddTool : Mendeley.saveTool }
 
-    /// One save: these bytes for this item. Folders are steps of it.
+    /// One save: these bytes for this item. Folders are steps of it. With no file: the paper, so the same paper asked for
+    /// twice (another check, another save id) shares one progress and one item.
     var key: String {
+        guard let sha1, file != nil else {
+            if case .existing(let id) = target { return "ref|doc:" + id }
+            guard case .new(let record) = target else { return "ref|" }
+            return "ref|" + Mendeley.referenceKey(record)
+        }
         switch target {
         case .existing(let id): return sha1 + "|doc:" + id
         case .new(let record):
@@ -79,25 +88,29 @@ extension Mendeley {
         var saved = MendeleySaved()
         func stop(_ text: String) -> MendeleySaved { saved.problem = text; return saved }
         guard Self.isOn() else { return stop(L("Mendeley가 꺼져 있어요.", "Mendeley is switched off.")) }
-        guard Self.savesPDFs() else { return stop(L("Mendeley PDF 저장이 꺼져 있어요.", "Saving PDFs to Mendeley is switched off.")) }
+        let off = save.file == nil ? L("Mendeley 서지 등록이 꺼져 있어요.", "Adding records to Mendeley is switched off.")
+            : L("Mendeley PDF 저장이 꺼져 있어요.", "Saving PDFs to Mendeley is switched off.")
+        guard Self.saves(save.tool) else { return stop(off) }
         guard active else { return stop(L("Mendeley에 로그인되어 있지 않아요.", "Not signed in to Mendeley.")) }
         var ids = [save.profile] + [save.folder].compactMap { $0 }
         if case .existing(let id) = save.target { ids.append(id) }
         guard ids.allSatisfy(Self.safeID) else { return stop("Not a Mendeley id.") }
         // The bytes the user confirmed, read once and sent as read.
-        guard let data = try? Data(contentsOf: save.file), Self.sha1(data) == save.sha1 else {
-            return stop(L("확인한 뒤 PDF 파일이 바뀌었거나 없어졌어요. 다시 확인해 주세요.", "The PDF changed or is gone since it was confirmed. Check it again."))
+        var data: Data?
+        if let file = save.file {
+            guard let read = try? Data(contentsOf: file), Self.sha1(read) == save.sha1 else {
+                return stop(L("확인한 뒤 PDF 파일이 바뀌었거나 없어졌어요. 다시 확인해 주세요.", "The PDF changed or is gone since it was confirmed. Check it again."))
+            }
+            data = read
         }
         // The login the profile is read with; a sign-in after this (another account) stops every write and every progress note.
         let pin = save.generation ?? loginGeneration
         guard loginGeneration == pin else { return stop(Self.switched) }
         // The lock and reads can take time. Re-check the PDF-specific access immediately before writing.
-        let gate = { () -> String? in
-            Self.isOn() && Self.savesPDFs() ? still() : L("Mendeley PDF 저장이 꺼졌어요.", "Saving PDFs to Mendeley was switched off.")
-        }
+        let gate = { () -> String? in Self.isOn() && Self.saves(save.tool) ? still() : off }
         let profile: String
         do { profile = try profileID() } catch {
-            saved.steps[.document] = .failed(Self.message(error)); saved.steps[.file] = .waiting
+            saved.steps[.document] = .failed(Self.message(error)); saved.steps[.file] = save.file == nil ? .skipped(Self.noPDF) : .waiting
             if save.folder != nil { saved.steps[.folder] = .waiting }
             return saved
         }
@@ -126,7 +139,7 @@ extension Mendeley {
     }
 
     // Under the profile's lock: the progress is read again here, so a save that waited sees what the other one did.
-    private func write(_ save: MendeleySave, data: Data, log: SaveLog, pin: Int, gate: () -> String?) -> MendeleySaved {
+    private func write(_ save: MendeleySave, data: Data?, log: SaveLog, pin: Int, gate: () -> String?) -> MendeleySaved {
         var saved = MendeleySaved(), entry = log.entry(save.key)
         // Nothing goes into this profile's progress once another account is signed in.
         @discardableResult func keep(_ change: (inout SaveLog.Entry) -> Void) -> Bool {
@@ -146,7 +159,12 @@ extension Mendeley {
             case .unknown(let why): saved.steps[.document] = .failed(why)
             }
         case .new(let record):
-            guard let pdf = Self.identify(data) else { saved.problem = L("PDF가 아니에요.", "Not a PDF."); return saved }
+            let pdf: MendeleyPDF
+            if let data {
+                guard let read = Self.identify(data) else { saved.problem = L("PDF가 아니에요.", "Not a PDF."); return saved }
+                pdf = read
+            } else { pdf = .bibliographic }
+            let files = data != nil
             let body = (try? JSONSerialization.data(withJSONObject: record.document, options: [.sortedKeys])) ?? Data()
             let confirmed = Self.sha1(body)   // the record the user confirmed: an item kept for another one is checked again
             // The item this save is on; the PDF and folder marks were for another item, so they start again.
@@ -156,15 +174,24 @@ extension Mendeley {
                     $0.document = id; $0.record = confirmed; $0.marks["document"] = .done
                 }
             }
-            let sent = entry.marks["document"] == .sending, landing = entry.landing("document")
+            var fresh = true
             if entry.marks["document"] == .done, let made = entry.document, entry.record == confirmed {
+                fresh = false
                 switch exists("/documents/" + made, accept: Self.documentType) {
                 case .yes: document = made; saved.steps[.document] = .skipped(L("이전에 만든 항목", "the item an earlier run made"))
+                case .no where !files:
+                    // Trashed or deleted since: a record with no PDF is looked for again and may be added anew.
+                    keep { $0 = SaveLog.Entry() }; fresh = true
                 case .no: saved.steps[.document] = .confirm(L("이전에 만든 항목이 라이브러리에 없어요.", "The item an earlier run made is not in the library."))
                 case .unknown(let why): saved.steps[.document] = .failed(why)
                 }
-            } else {
-                switch look(pdf, record) {
+            }
+            if fresh {
+                let sent = entry.marks["document"] == .sending, landing = entry.landing("document")
+                // The user chose a new item beside a similar one: that one no longer stops the first send (never a resend).
+                var found = look(pdf, record, files: files)
+                if save.besideSimilar, entry.marks["document"] == nil, case .differs = found { found = .absent }
+                switch found {
                 case .found(let id, let hasBytes):
                     adopt(id); document = id; attached = hasBytes
                     saved.steps[.document] = sent ? .done : .skipped(L("라이브러리에 이미 있는 같은 항목", "the same item, already in the library"))
@@ -175,7 +202,7 @@ extension Mendeley {
                 case .absent:
                     guard sending("document") else { saved.steps[.document] = .failed(unsaved); break }
                     let answer = send(method: .post, path: "/documents", body: body, headers: ["Content-Type": Self.documentType, "Accept": Self.documentType],
-                                      tool: Self.saveTool, pin: pin, gate: gate)
+                                      tool: save.tool, pin: pin, gate: gate)
                     if case .answered(let reply) = answer, (200...299).contains(reply.status), let id = reply.json?["id"] as? String, Self.safeID(id) {
                         adopt(id); document = id; saved.steps[.document] = .done
                     } else if let refused = answer.refused {
@@ -183,7 +210,7 @@ extension Mendeley {
                         saved.steps[.document] = .failed(refused)
                     } else {
                         // Whether it arrived is looked up, never sent again on a guess; not seen yet is not "never arrived".
-                        switch look(pdf, record) {
+                        switch look(pdf, record, files: files) {
                         case .found(let id, let hasBytes): adopt(id); document = id; attached = hasBytes; saved.steps[.document] = .done
                         case .absent where answer.mayLand: saved.steps[.document] = .unclear(answer.lost + Self.notYet)
                         case .absent:
@@ -200,17 +227,22 @@ extension Mendeley {
         // 2. The PDF on it, and 3. the folder (tried even when the PDF failed; not while the PDF needs the user).
         // A step an earlier run of this save finished is not sent again, even while the latest list does not show it yet.
         guard let document else {
-            saved.steps[.file] = .waiting
+            saved.steps[.file] = save.file == nil ? .skipped(Self.noPDF) : .waiting
             if save.folder != nil { saved.steps[.folder] = .waiting }
             return saved
         }
-        if entry.marks["file"] == .done {
-            saved.steps[.file] = .skipped(L("이전 실행에서 PDF를 붙였어요.", "An earlier run attached the PDF."))
-        } else if attached {
-            keep { $0.marks["file"] = .done }
-            saved.steps[.file] = .skipped(L("같은 PDF가 이미 붙어 있어요.", "The same PDF is attached already."))
+        if let file = save.file, let data, let sha1 = save.sha1 {
+            if entry.marks["file"] == .done {
+                saved.steps[.file] = .skipped(L("이전 실행에서 PDF를 붙였어요.", "An earlier run attached the PDF."))
+            } else if attached {
+                keep { $0.marks["file"] = .done }
+                saved.steps[.file] = .skipped(L("같은 PDF가 이미 붙어 있어요.", "The same PDF is attached already."))
+            } else {
+                saved.steps[.file] = attach(file, sha1, data, addPDF: save.addPDF, to: document, entry: entry, pin: pin, gate: gate,
+                                            keep: keep, sending: sending, unsaved: unsaved)
+            }
         } else {
-            saved.steps[.file] = attach(save, data, to: document, entry: entry, pin: pin, gate: gate, keep: keep, sending: sending, unsaved: unsaved)
+            saved.steps[.file] = .skipped(Self.noPDF)
         }
         if let folder = save.folder {
             if case .confirm? = saved.steps[.file] { saved.steps[.folder] = .waiting; return saved }
@@ -220,14 +252,14 @@ extension Mendeley {
         return saved
     }
 
-    private func attach(_ save: MendeleySave, _ data: Data, to document: String, entry: SaveLog.Entry, pin: Int, gate: () -> String?,
+    private func attach(_ file: URL, _ sha1: String, _ data: Data, addPDF: Bool, to document: String, entry: SaveLog.Entry, pin: Int, gate: () -> String?,
                         keep: ((inout SaveLog.Entry) -> Void) -> Bool, sending: (String) -> Bool, unsaved: String) -> MendeleySaved.Outcome {
         let sent = entry.marks["file"] == .sending
         // The latest lists right before the write: the item's files, and the same bytes anywhere.
         func mine() throws -> [[String: Any]] {
             try whole("/files", ["document_id": document], accept: Self.fileType).filter { $0["document_id"] as? String == document }
         }
-        func has(_ files: [[String: Any]]) -> Bool { files.contains { ($0["filehash"] as? String)?.lowercased() == save.sha1 } }
+        func has(_ files: [[String: Any]]) -> Bool { files.contains { ($0["filehash"] as? String)?.lowercased() == sha1 } }
         let theirs: [[String: Any]], all: [[String: Any]]
         do {
             // The item's files from both lists: one may show a file the other does not yet.
@@ -244,12 +276,12 @@ extension Mendeley {
         if let elsewhere = all.first(where: { has([$0]) })?["document_id"] as? String {
             return .confirm(L("같은 PDF가 다른 항목에 붙어 있어요: ", "The same PDF is attached to another item: ") + elsewhere)
         }
-        if theirs.contains(where: Self.isPDF), !save.addPDF {
+        if theirs.contains(where: Self.isPDF), !addPDF {
             return .confirm(L("이 항목에는 다른 PDF가 있어요. 하나 더 붙이려면 확인이 필요해요.", "This item has another PDF; adding one more needs a confirmation."))
         }
         guard sending("file") else { return .failed(unsaved) }
         let answer = send(method: .post, path: "/files", body: data, headers: ["Content-Type": "application/pdf", "Accept": Self.fileType,
-                                                          "Content-Disposition": Self.disposition(save.file.lastPathComponent),
+                                                          "Content-Disposition": Self.disposition(file.lastPathComponent),
                                                           "Link": "<\(Self.api.absoluteString)/documents/\(document)>; rel=\"document\""], timeout: 120,
                           tool: Self.saveTool, pin: pin, gate: gate)
         if case .answered(let reply) = answer, (200...299).contains(reply.status) {
@@ -306,9 +338,9 @@ extension Mendeley {
     enum Look { case found(String, attached: Bool), absent, differs(String), unsure(String) }
 
     /// The library read whole now for the record's paper (step 1's comparison): the one same item and whether these bytes
-    /// are on it, none, something the user must look at, or no answer.
-    func look(_ pdf: MendeleyPDF, _ record: MendeleyBib.Record) -> Look {
-        switch recheck(pdf, with: record) {
+    /// are on it, none, something the user must look at, or no answer. `files: false`: a record alone, the file list not read.
+    func look(_ pdf: MendeleyPDF, _ record: MendeleyBib.Record, files: Bool = true) -> Look {
+        switch recheck(pdf, with: record, files: files) {
         case .newCandidate: return .absent
         case .existingWithoutPDF(let match): return .found(match.document, attached: false)
         case .sameAttachment(let match): return .found(match.document, attached: true)
@@ -402,6 +434,8 @@ extension Mendeley {
 
 
     // MARK: Small pieces
+
+    static var noPDF: String { L("PDF 없음 (서지만 등록)", "no PDF (the record only)") }
 
     static func message(_ error: Error) -> String { (error as? MCPSession.Failure)?.message ?? error.localizedDescription }
 

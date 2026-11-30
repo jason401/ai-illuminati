@@ -41,6 +41,9 @@ public struct MendeleyPDF: Equatable {
     public let titleChoices: [String]   // the metadata and the first page name different titles
     public let scanned: Bool            // the first page has (almost) no text
     public var settled: Bool            // the file says which paper it is; else the user picks or types it
+
+    /// No file: a record alone (tools 5/7), compared by `recheck` without the file list.
+    static let bibliographic = MendeleyPDF(sha1: "", paper: Paper(), doiChoices: [], titleChoices: [], scanned: false, settled: true)
 }
 
 extension Mendeley {
@@ -63,11 +66,13 @@ extension Mendeley {
     }
 
     /// `versions`: other DOIs of the same work (a preprint's, the published one's); a document under one is a conflict.
-    func compare(_ pdf: MendeleyPDF, versions: Set<String> = []) -> MendeleyPDF.Check {
+    /// `pmid`: the record's PubMed id, the same work whatever the DOIs say. `withFiles: false` (a record with no PDF): the
+    /// file list is not read and the one same item is answered as `existingWithoutPDF`, whatever is attached to it.
+    func compare(_ pdf: MendeleyPDF, versions: Set<String> = [], pmid: String? = nil, files withFiles: Bool = true) -> MendeleyPDF.Check {
         let documents: [[String: Any]], files: [[String: Any]]
         do {
             documents = try whole("/documents", ["view": "client", "limit": "500"], accept: Self.documentType)
-            files = try whole("/files", ["limit": "500"], accept: Self.fileType)
+            files = withFiles ? try whole("/files", ["limit": "500"], accept: Self.fileType) : []
         } catch { return .needsReview(.lookupFailed((error as? MCPSession.Failure)?.message ?? error.localizedDescription), []) }
         var byID: [String: [String: Any]] = [:]
         for document in documents { if let id = document["id"] as? String { byID[id] = document } }
@@ -81,7 +86,7 @@ extension Mendeley {
             return review(.lookupFailed(L("첨부 파일의 문서가 목록에 없어요(휴지통이거나 목록 누락).", "A file's document is not in the list (trash, or the list is short).")), holders)
         }
         func relate(_ document: [String: Any]) -> Relation {
-            let relation = Self.relation(pdf.paper, document)
+            let relation = Self.relation(pdf.paper, document, pmid: pmid)
             return relation == .unrelated && Self.documentDOI(document).map(versions.contains) == true ? .conflict : relation
         }
         var related: [String: Relation] = [:]
@@ -112,6 +117,7 @@ extension Mendeley {
         if related.values.contains(.conflict) { return review(.conflictingDOI, candidates) }
         if related.values.contains(.similar) { return review(.similar, candidates) }
         guard let id = same.first else { return .newCandidate }
+        if !withFiles { return .existingWithoutPDF(match(id)) }
         var mine = files.filter { $0["document_id"] as? String == id }
         // The document says it has a file the list did not show: its files are asked by document (a documented filter).
         if mine.isEmpty, byID[id]?["file_attached"] as? Bool == true {
@@ -179,7 +185,8 @@ extension Mendeley {
         return (ids["doi"] as? String).flatMap(doi) ?? arxiv
     }
 
-    static func relation(_ paper: MendeleyPDF.Paper, _ document: [String: Any]) -> Relation {
+    static func relation(_ paper: MendeleyPDF.Paper, _ document: [String: Any], pmid: String? = nil) -> Relation {
+        if let pmid, let listed = (document["identifiers"] as? [String: Any])?["pmid"] as? String, pmidKey(listed) == pmid { return .same }
         let theirs = documentDOI(document)
         let title = (document["title"] as? String).map(titleKey) ?? "", mine = paper.title.map(titleKey) ?? ""
         let sameTitle = !mine.isEmpty && mine == title, nearTitle = !mine.isEmpty && !title.isEmpty && similar(mine, title)
@@ -195,6 +202,14 @@ extension Mendeley {
         let year = (document["year"] as? NSNumber)?.intValue
         if sameTitle, !author.isEmpty, author == first, let year, paper.year == year { return .same }
         return nearTitle ? .similar : .unrelated
+    }
+
+    /// A PubMed id in its compared form: the digits, no leading zeros.
+    static func pmidKey(_ text: String) -> String? {
+        let digits = text.lowercased().replacingOccurrences(of: "^\\s*pmid\\s*:?\\s*", with: "", options: .regularExpression).trimmingCharacters(in: .whitespaces)
+        guard (1...9).contains(digits.count), digits.allSatisfy({ $0.isASCII && $0.isNumber }) else { return nil }
+        let kept = digits.drop { $0 == "0" }
+        return kept.isEmpty ? nil : String(kept)
     }
 
     static func titleKey(_ title: String) -> String {

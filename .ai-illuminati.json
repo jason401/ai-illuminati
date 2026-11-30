@@ -58,6 +58,7 @@
     "test-mendeley-folders": {"executable": "/usr/bin/env", "args": ["AI_ILLUMINATI_TEST_JOBS=1", "AI_ILLUMINATI_TEST_ONLY=testMendeleyFolders,testMendeleySave,testMendeleyRegister,testMendeley,testToolHub", "/bin/zsh", "tools/tests/run_mode2.sh"]},
     "test-mendeley-documents": {"executable": "/usr/bin/env", "args": ["AI_ILLUMINATI_TEST_JOBS=1", "AI_ILLUMINATI_TEST_ONLY=testMendeleyDocuments,testMendeleyFolders,testMendeleySave,testMendeleyRegister,testMendeley,testToolHub", "/bin/zsh", "tools/tests/run_mode2.sh"]},
     "test-mendeley-annotations": {"executable": "/usr/bin/env", "args": ["AI_ILLUMINATI_TEST_JOBS=1", "AI_ILLUMINATI_TEST_ONLY=testMendeleyAnnotations,testMendeleyDocuments,testMendeleyFolders,testMendeleySave,testMendeley,testToolHub", "/bin/zsh", "tools/tests/run_mode2.sh"]},
+    "test-mendeley-reference": {"executable": "/usr/bin/env", "args": ["AI_ILLUMINATI_TEST_JOBS=1", "AI_ILLUMINATI_TEST_ONLY=testMendeleyReference,testMendeleyRegister,testMendeleySave,testMendeleyLookup,testMendeleyPDF,testMendeleyDocuments,testMendeley,testToolHub", "/bin/zsh", "tools/tests/run_mode2.sh"]},
     "render-chat-skills": {"executable": "/bin/zsh", "args": ["tools/tests/render_chat.sh", "/tmp/ai-chat-skill-save-previews", "--skills"]}
   }
 }

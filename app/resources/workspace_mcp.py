@@ -35,7 +35,7 @@ class Workspace:
                 value = float(os.environ.get('AI_ILLUMINATI_TEST_BRIDGE_TIMEOUT', '15'))
                 if name and math.isfinite(value) and value > 0: ordinary_timeout = value
             except ValueError: pass
-            timeout = 3610 if name.startswith(('git_', 'delegate_', 'sub_', 'mendeley_folder_', 'mendeley_document_', 'mendeley_file_')) or name in ('project_run', 'ask_ai', 'ask_peer', 'meeting_result', 'create_project', 'mendeley_save_pdf', 'mendeley_trash_restore') else 125 if name in getattr(self, 'slow', ()) else ordinary_timeout
+            timeout = 3610 if name.startswith(('git_', 'delegate_', 'sub_', 'mendeley_folder_', 'mendeley_document_', 'mendeley_file_', 'mendeley_annotation_')) or name in ('project_run', 'ask_ai', 'ask_peer', 'meeting_result', 'create_project', 'mendeley_save_pdf', 'mendeley_trash_restore', 'mendeley_note_add', 'mendeley_highlight_add') else 125 if name in getattr(self, 'slow', ()) else ordinary_timeout
             s.settimeout(timeout); s.connect(self.hub)
             if self.tool_session: message = dict(message, session=self.tool_session)
             s.sendall(json.dumps(message).encode() + b'\n')

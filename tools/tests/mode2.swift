@@ -5916,6 +5916,36 @@ func testMendeleyAnnotations() {
            && note("a-3") == nil, "the highlight delete card shows the sentence; a lost DELETE found gone: \(cards.last!.detail) \(result.text)")
     start = mark(); shown = cards.count; result = call("mendeley_annotation_delete", ["id": "a-3"])
     expect(result.error && cards.count == shown && writes(start).isEmpty, "gone already: no card")
+
+    // Plain text stays itself: `<` and `>` are not markup in a new note, only in what Mendeley keeps.
+    lock.locked {
+        notes["a-lt"] = ["id": "a-lt", "document_id": "d-1", "type": "note", "text": "p < 0.01 and n > 10", "privacy_level": "private", "last_modified": "2026-11-29T10:00:00.000Z"]
+        notes["a-md"] = ["id": "a-md", "document_id": "d-1", "type": "note", "text": "<p>p &lt; 0.01</p>", "privacy_level": "private", "last_modified": "2026-11-29T10:00:00.000Z"]
+        notes["a-st"] = ["id": "a-st", "document_id": "d-1", "type": "sticky_note", "text": "look here", "privacy_level": "private", "filehash": hash,
+                         "positions": [["page": 1, "top_left": ["x": 80, "y": 710], "bottom_right": ["x": 80, "y": 710]]], "last_modified": "2026-11-29T10:00:00.000Z"]
+    }
+    start = mark(); shown = cards.count; result = call("mendeley_note_add", ["document_id": "d-1", "text": "p < 0.05 and n > 10"])
+    expect(!result.error && cards.count == shown + 1 && cards.last!.detail.contains("p < 0.05 and n > 10") && writes(start) == ["POST /annotations"],
+           "a note differing only between < and > is a new note: \(result.text)")
+    start = mark(); result = call("mendeley_annotation_update", ["id": "a-md", "text": "p < 0.01"])
+    expect(!result.error && cards.last!.detail.contains("• text: <p>p &lt; 0.01</p> → p < 0.01") && body(start)["text"] as? String == "p < 0.01",
+           "only the markup changes: the card shows both as kept: \(cards.last!.detail)")
+    start = mark(); shown = cards.count; result = call("mendeley_annotation_update", ["id": "a-st", "text": ""])
+    expect(result.error && result.text.contains("mendeley_annotation_delete") && cards.count == shown && writes(start).isEmpty, "a sticky note is not emptied: \(result.text)")
+
+    // A highlight belongs to its file: same boxes on another PDF are another highlight, and a gone file shows no other PDF's text.
+    let mark1: [String: Any] = ["document_id": "d-1", "positions": boxes, "filehash": hash]
+    expect(Mendeley.made(by: mark1, ["positions": boxes, "filehash": hash.uppercased()]) && !Mendeley.made(by: mark1, ["positions": boxes, "filehash": String(repeating: "0", count: 40)])
+           && !Mendeley.made(by: mark1, ["positions": boxes]), "a highlight is matched by its file and its boxes")
+    lock.locked { notes["a-gone"] = ["id": "a-gone", "document_id": "d-1", "type": "highlight", "positions": boxes, "filehash": String(repeating: "0", count: 40),
+                                     "privacy_level": "private", "last_modified": "2026-11-29T10:00:00.000Z"] }
+    answer = false; shown = cards.count; result = call("mendeley_annotation_delete", ["id": "a-gone"]); answer = true
+    expect(cards.count == shown + 1 && !cards.last!.detail.contains("Standing waves double the force"), "its file is gone: not another PDF's sentence: \(cards.last!.detail)")
+    // A file id that is not the document's fails before any download.
+    try? manager.removeItem(at: Mendeley.cacheFolder)
+    start = mark(); shown = cards.count; result = call("mendeley_highlight_add", ["document_id": "d-1", "quote": "Methods", "file_id": "f-7"])
+    let fetched = lock.locked { Array(requests.dropFirst(start)) }.filter { $0.url?.host == "s3.example.com" || $0.url?.path == "/files/f-1" }
+    expect(result.error && result.text.contains("f-7") && fetched.isEmpty && cards.count == shown, "an unknown file id downloads nothing: \(result.text)")
     print("PASS: Mendeley annotations (private note, quote 0/1/2 times, positions round trip, update and delete cards, refusals, Enterprise)")
 }
 runTest("testMendeleyAnnotations", testMendeleyAnnotations)

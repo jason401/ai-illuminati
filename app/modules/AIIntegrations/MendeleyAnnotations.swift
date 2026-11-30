@@ -128,20 +128,25 @@ extension Mendeley {
             .filter { ($0["document_id"] as? String ?? document) == document }
     }
 
-    /// The PDF a highlight was made on (its filehash), else the document's first PDF; nil when none can be read.
+    /// The PDF a highlight was made on (its filehash), else the document's first PDF; nil when none can be read,
+    /// or when its file is gone (another PDF's text at those boxes is not the highlight).
     private func highlightPDF(_ note: [String: Any]) -> PDFDocument? {
         guard let document = note["document_id"] as? String, Self.safeID(document) else { return nil }
-        let hash = (note["filehash"] as? String)?.lowercased()
-        let file = hash.flatMap { hash in
-            (try? list("/files", ["document_id": document], accept: Self.fileType, limit: 50))?.first { ($0["filehash"] as? String)?.lowercased() == hash }?["id"] as? String
-        }
+        guard let hash = (note["filehash"] as? String)?.lowercased(), !hash.isEmpty else { return try? pdf(document, file: nil) }
+        guard let file = (try? list("/files", ["document_id": document], accept: Self.fileType, limit: 50))?
+            .first(where: { ($0["filehash"] as? String)?.lowercased() == hash })?["id"] as? String else { return nil }
         return try? pdf(document, file: file)
     }
 
-    /// Whether an annotation is the one a POST body makes: a note by its text, a highlight by its boxes.
+    /// Whether an annotation is the one a POST body makes: a note by its text, a highlight by its file and boxes.
+    /// The body's text is plain (only Mendeley's copy may carry markup), so `p < 0.01 and n > 10` stays itself.
     static func made(by body: [String: Any], _ other: [String: Any]) -> Bool {
         let boxes = body["positions"] as? [[String: Any]] ?? [], theirs = other["positions"] as? [[String: Any]] ?? []
-        if boxes.isEmpty { return theirs.isEmpty && plain(other["text"] as? String ?? "") == plain(body["text"] as? String ?? "") }
+        if boxes.isEmpty {
+            let text = body["text"] as? String ?? "", stored = other["text"] as? String ?? ""
+            return theirs.isEmpty && (stored == text || plain(stored) == text.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        guard (other["filehash"] as? String)?.lowercased() == (body["filehash"] as? String)?.lowercased() else { return false }
         func rect(_ box: [String: Any]) -> [Double] {
             let a = box["top_left"] as? [String: Any] ?? [:], b = box["bottom_right"] as? [String: Any] ?? [:]
             return [(box["page"] as? NSNumber)?.doubleValue ?? 0] + [a["x"], a["y"], b["x"], b["y"]].map { ($0 as? NSNumber)?.doubleValue ?? .nan }
@@ -228,9 +233,6 @@ extension Mendeley {
         let file = try Self.identifier(arguments, "file_id", required: false)
         plan.document = try documentLine(document)
         let source = try pdfFile(document, file: file)
-        if let file, source.file["id"] as? String != file {
-            throw fail(L("이 문서에 그 파일이 없어요. 파일 id는 mendeley_document에서 확인해 주세요: ", "The document has no such file; mendeley_document lists its file ids: ") + file)
-        }
         let name = source.file["file_name"] as? String ?? (source.file["id"] as? String ?? "PDF"), hash = Self.sha1(source.data)
         // The boxes belong to these bytes: a download that is not the file Mendeley lists is not marked.
         if let listed = (source.file["filehash"] as? String)?.lowercased(), listed != hash {
@@ -263,7 +265,7 @@ extension Mendeley {
         let back = Self.highlighted(["positions": boxes], in: source.pdf)
         guard !boxes.isEmpty, Self.loose(back) == Self.loose(found) else {
             plan.failed = true
-            plan.preview = L("이 PDF에서는 문장의 위치를 정확히 잡지 못해서 하이라이트하지 않았어요(다시 읽으면: “\(Self.cut(back))”).",
+            plan.preview = Self.dataNote + L("이 PDF에서는 문장의 위치를 정확히 잡지 못해서 하이라이트하지 않았어요(다시 읽으면: “\(Self.cut(back))”).",
                              "The quote's place in this PDF could not be marked exactly, so nothing was highlighted (read back: “\(Self.cut(back))”).")
             return
         }
@@ -310,14 +312,16 @@ extension Mendeley {
             plan.ready = true
             return
         }
-        if text == "", kind == "note" {
-            throw fail(L("문서 노트는 비울 수 없어요. 지우려면 mendeley_annotation_delete를 쓰세요.", "A document note cannot be emptied; use mendeley_annotation_delete to remove it."))
+        if text == "", kind != "highlight" {
+            throw fail(L("노트는 비울 수 없어요. 지우려면 mendeley_annotation_delete를 쓰세요.", "A note cannot be emptied; use mendeley_annotation_delete to remove it."))
         }
         if color != nil, kind != "highlight" { throw fail(L("색은 하이라이트에만 있어요.", "Only a highlight has a color.")) }
         var body: [String: Any] = [:], lines: [String] = []
         if let text, (current["text"] as? String ?? "") != text {
             body["text"] = text
-            let none = L("(없음)", "(none)"), before = Self.plain(current["text"] as? String ?? ""), after = Self.plain(text)
+            // Only Mendeley's copy is markup; the new text is shown as it is written.
+            let none = L("(없음)", "(none)"), raw = current["text"] as? String ?? "", shownBefore = Self.plain(raw)
+            let before = shownBefore == text ? raw : shownBefore, after = text
             lines.append("• text: " + (before.isEmpty ? none : Self.cut(before, 1000)) + " → " + (after.isEmpty ? none : Self.cut(after, 1000)))
         }
         if let color, !Self.same(color, current["color"]) {

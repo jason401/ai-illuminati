@@ -687,9 +687,11 @@ public final class Mendeley: ObservableObject {
     /// The PDF with its file record and bytes (a highlight names its file by the SHA-1, Mendeley's `filehash`).
     func pdfFile(_ document: String, file: String?) throws -> (pdf: PDFDocument, file: [String: Any], data: Data) {
         let files = try list("/files", ["document_id": document], accept: Self.fileType, limit: 50)
-        let chosen = file.flatMap { id in files.first { $0["id"] as? String == id } }
-            ?? files.first { ($0["mime_type"] as? String ?? "").contains("pdf") || ($0["file_name"] as? String ?? "").lowercased().hasSuffix(".pdf") }
-        guard let chosen, let id = chosen["id"] as? String, Self.safeID(id) else { throw fail("This document has no PDF in Mendeley.") }
+        // A file asked for by id is that file or none: never another PDF of the document.
+        let chosen = file.map { id in files.first { $0["id"] as? String == id } } ?? files.first { ($0["mime_type"] as? String ?? "").contains("pdf") || ($0["file_name"] as? String ?? "").lowercased().hasSuffix(".pdf") }
+        guard let chosen, let id = chosen["id"] as? String, Self.safeID(id) else {
+            throw fail(file.map { "The document has no file \($0); mendeley_document lists its file ids." } ?? "This document has no PDF in Mendeley.")
+        }
         let cached = Self.cacheFolder.appendingPathComponent(id + ".pdf")
         let listed = (chosen["filehash"] as? String)?.lowercased()
         if let data = try? Data(contentsOf: cached), let pdf = PDFDocument(data: data) {

@@ -2105,8 +2105,8 @@ private struct MendeleySetup: View {
             field("Redirect", TextField(Mendeley.defaultRedirect, text: $draft.redirect))
             field("ID", TextField("12345", text: $draft.clientID))
             field("Secret", SecureField(draft.hasSecret ? L("저장됨 · 바꿀 때만 입력", "Saved · enter only to change") : "", text: $draft.secret))
-            Text(L("Secret과 로그인은 키체인에만 저장돼요. Mendeley 로그인 권한은 하나(all)뿐이지만, 앱에는 읽기 요청만 있어요. AI는 토큰을 못 보고 정해진 읽기 도구만 써요.",
-                   "The Secret and the login are kept only in the Keychain. Mendeley has one sign-in permission (all), but the app only ever reads. The AIs never see the token; they get fixed read tools only."))
+            Text(L("Secret과 로그인 토큰은 키체인에 저장돼요. AI는 토큰에 접근할 수 없어요. 읽기는 기본 허용이에요. 쓰기는 일반 참여 채팅에서만 제공되며 기본값은 채팅 카드로 승인받는 거예요. 설정 → MCP → mendeley ⋯ → 도구…에서 도구별 권한을 바꿀 수 있어요.",
+                   "The Keychain stores the secret and sign-in token. AIs cannot access the token. Reads are allowed by default. Writes are available only to members of non-Enterprise chats and ask for approval on a chat card by default. Open Tools… in the mendeley menu under Settings → MCP to change individual permissions."))
                 .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if let error = draft.error { Text(error).font(.system(size: 11)).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
             HStack {

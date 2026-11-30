@@ -4965,6 +4965,7 @@ func testMendeleySave() {
     let third = paper(2), fourth = paper(3), fourthV2 = paper(3, version: " Revised.")
     lock.locked {
         libraries["t-a"]!.docs += [item("d-ex", 2), item("d-other", 3)]
+        libraries["t-a"]!.folders["fo-1", default: []].append("d-other")
         libraries["t-a"]!.files.append(["id": "f-old", "document_id": "d-other", "filehash": Mendeley.sha1(try! Data(contentsOf: fourth)), "mime_type": "application/pdf"])
     }
     attached = [third, fourthV2]
@@ -4974,11 +4975,23 @@ func testMendeleySave() {
            && shown.contains(L("폴더: 넣지 않음", "Folder: none")), "an existing item without a PDF: \(shown)")
     start = mark(); result = call(MendeleyTools.saveName, ["save_id": saveID(shown) ?? ""], session: key)
     expect(!result.error && posts(start) == ["/files"] && cards.count == 3, "only the PDF goes onto the existing item: \(result.text)")
-    shown = call(MendeleyTools.checkName, ["attachment": fourthV2.lastPathComponent], session: key).text
-    expect(shown.contains(L("항목: 기존 항목 d-other", "Item: existing d-other")) && shown.contains(L("다른 PDF: 있음", "Other PDF: yes")), "another PDF is said: \(shown)")
+    shown = call(MendeleyTools.checkName, ["attachment": fourthV2.lastPathComponent, "folder": "fo-1"], session: key).text
+    let alreadyInFolder = L("‘Folder fo-1’에 이미 포함돼 있어요.", "Already in ‘Folder fo-1’.")
+    expect(shown.contains(L("항목: 기존 항목 d-other", "Item: existing d-other"))
+           && shown.contains(L("다른 PDF: 있음", "Other PDF: yes")) && shown.contains(alreadyInFolder),
+           "the preview shows the other PDF and existing folder membership: \(shown)")
+    MendeleyTools.approve = { request in
+        cards.append(request)
+        lock.locked { libraries["t-a"]!.folders["fo-1"]?.removeAll { $0 == "d-other" } }
+        return true
+    }
     start = mark(); result = call(MendeleyTools.saveName, ["save_id": saveID(shown) ?? ""], session: key)
-    expect(!result.error && posts(start) == ["/files"] && cards.count == 4 && library().files.filter { $0["document_id"] as? String == "d-other" }.count == 2,
-           "the one card covered the second PDF: \(result.text)")
+    MendeleyTools.approve = { request in cards.append(request); return answer }
+    let savedLibrary = library()
+    expect(!result.error && posts(start) == ["/files"] && cards.count == 4 && cards.last?.detail.contains(alreadyInFolder) == true
+           && savedLibrary.files.filter { $0["document_id"] as? String == "d-other" }.count == 2
+           && savedLibrary.folders["fo-1"]?.contains("d-other") == false,
+           "permission to attach the PDF does not restore folder membership removed while the card is open: \(result.text) \(posts(start))")
 
     // A partial failure, then the retry from the chat: the same id, one more card, only the missing step.
     let fifth = paper(4)

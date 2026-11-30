@@ -198,7 +198,9 @@ extension Mendeley {
                 ? L("• ‘\(folder.name)’에 이미 포함돼 있어요.", "• Already in ‘\(folder.name)’.")
                 : L("• ‘\(folder.name)’에 이 항목 없음 → 폴더에 추가", "• Item absent from ‘\(folder.name)’ → add it to the folder"))
         }
-        var save = MendeleySave(file: file, sha1: pdf.sha1, profile: profile, target: target, folder: folder?.id, addPDF: other)
+        // The save covers only the folder change shown in the preview.
+        let folderToAdd = folder.flatMap { $0.containsTarget ? nil : $0.id }
+        var save = MendeleySave(file: file, sha1: pdf.sha1, profile: profile, target: target, folder: folderToAdd, addPDF: other)
         save.generation = plan.generation
         plan.save = save
         return finish(.ready)

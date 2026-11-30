@@ -36,9 +36,8 @@ public struct MendeleyAsk: Equatable {
 }
 
 extension Mendeley {
-    /// Saving a chat's PDF (the app's tools and card); off until the user turns it on.
-    public static func savesPDFs() -> Bool { UserDefaults.app.bool(forKey: "mendeleySavesPDFs") }
-    public func setSavesPDFs(_ on: Bool) { UserDefaults.app.set(on, forKey: "mendeleySavesPDFs"); objectWillChange.send() }
+    /// Saving a chat's PDF (the app's tools and card); off (save tool blocked) until the user picks Ask or Always allow.
+    public static func savesPDFs() -> Bool { rule(saveTool) != .block && rule(checkTool) != .block }
 
     enum Offer: Equatable { case record(MendeleyBib.Record), item(MendeleyPDF.Match) }
     private static let offerLock = NSLock()

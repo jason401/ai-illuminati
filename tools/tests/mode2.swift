@@ -3739,6 +3739,31 @@ func testMendeley() {
     expect(text("mendeley_pdf_search", ["document_id": "d-1", "query": "STANDING waves"]).contains("p.1: …"), "PDF search, case-insensitive")
     expect(text("mendeley_pdf_text", ["document_id": "d-1", "max_chars": 10]).contains("[Page 1 cut at 10 characters"), "a character limit")
     expect(text("mendeley_document", ["id": "../oauth/token"]).hasPrefix("ERROR"), "an id is never a path")
+
+    // Each tool's rule (Settings → MCP → mendeley → Tools…): Block hides and refuses it, Ask shows a card whose Always allow saves the rule.
+    let approve = MendeleyTools.approve
+    var asked: [ProjectApproval] = [], yes = false
+    MendeleyTools.approve = { asked.append($0); return yes }
+    mendeley.setRule("mendeley_folders", .block)
+    expect(!mendeley.tools(for: nil).contains { $0["name"] as? String == "mendeley_folders" } && mendeley.tools(for: nil).count == 7
+           && text("mendeley_folders").hasPrefix("ERROR") && asked.isEmpty, "a blocked tool is hidden and refused")
+    mendeley.setRule("mendeley_folders", .ask)
+    expect(text("mendeley_folders").hasPrefix("ERROR") && asked.count == 1 && asked[0].title.contains("mendeley_folders") && asked[0].alwaysAllow != nil,
+           "Ask: a card with Always allow; no is refused")
+    yes = true
+    expect(text("mendeley_folders").contains("fo-1 · LW paper") && asked.count == 2, "Ask: yes runs it")
+    asked[1].alwaysAllow?()
+    expect(Mendeley.rule("mendeley_folders") == .allow && text("mendeley_folders").contains("fo-1") && asked.count == 2, "Always allow from the card: no more cards")
+    mendeley.setRule("mendeley_folders", nil)
+    mendeley.setRule("not_a_tool", .block)
+    expect(Mendeley.rule("not_a_tool") == .allow, "only Mendeley's own tools get a rule")
+    MendeleyTools.approve = approve
+    UserDefaults.app.removeObject(forKey: "mendeleySavesPDFs")
+    expect(Mendeley.allToolNames.count == 10 && Mendeley.rule(Mendeley.saveTool) == .block && !Mendeley.savesPDFs() && Mendeley.rule(Mendeley.checkTool) == .allow,
+           "saving is blocked by default, the check reads")
+    UserDefaults.app.set(true, forKey: "mendeleySavesPDFs")
+    expect(Mendeley.rule(Mendeley.saveTool) == .ask && Mendeley.savesPDFs(), "the old 'Allow Saving PDFs' switch means Ask")
+    UserDefaults.app.removeObject(forKey: "mendeleySavesPDFs")
     let cached = (try? FileManager.default.contentsOfDirectory(atPath: Mendeley.cacheFolder.path)) ?? []
     let downloads = requests.filter { $0.url?.host == "s3.example.com" }
     expect(cached == ["f-1.pdf"] && downloads.count == 1 && downloads.allSatisfy { $0.value(forHTTPHeaderField: "Authorization") == nil },
@@ -4437,10 +4462,10 @@ func testMendeleyRegister() {
     try? MCPSecrets.store.set(Mendeley.loginKey, #"{"access":"t-a","expires":9999999999}"#)
     var mendeley = Mendeley()
     mendeley.setOn(true)
-    mendeley.setSavesPDFs(false)
+    mendeley.setRule(Mendeley.saveTool, nil)
     expect(mendeley.register(save(paper(0))).problem != nil && posts().isEmpty, "nothing is written while saving is off (the default)")
-    mendeley.setSavesPDFs(true)
-    defer { mendeley.setSavesPDFs(false) }
+    mendeley.setRule(Mendeley.saveTool, .ask)
+    defer { mendeley.setRule(Mendeley.saveTool, nil) }
     lock.locked { libraries["t-a"]!.folders = ["fo-1": [], "fo-2": [], "fo-g1": []]; libraries["t-b"]!.folders = ["fo-1": []] }
     expect((try? mendeley.profileID()) == "p-a", "the signed-in profile")
 
@@ -4701,7 +4726,8 @@ func testMendeleySave() {
     let mendeley = Mendeley.shared
     defer {
         MCPHTTP.transport = transport; ExternalMCP.isEnterprise = isEnterprise; MendeleyTools.approve = approve
-        mendeley.setSavesPDFs(false); mendeley.disconnect(); try? manager.removeItem(at: folder); try? manager.removeItem(at: SaveLog.folder)
+        for tool in Mendeley.allToolNames { mendeley.setRule(tool, nil) }
+        mendeley.disconnect(); try? manager.removeItem(at: folder); try? manager.removeItem(at: SaveLog.folder)
     }
 
     // The fake: one library per token, Crossref works by DOI (searches find nothing), the catalog empty.
@@ -4839,8 +4865,8 @@ func testMendeleySave() {
            && posts(start).isEmpty, "off: a preview, no save id, no write: \(result.text)")
     expect(call(MendeleyTools.saveName, ["save_id": "00000000"], session: key).error && cards.isEmpty, "off: the save tool is not callable")
 
-    // On: one preview, one card, the writes it showed.
-    mendeley.setSavesPDFs(true)
+    // On (Ask): one preview, one card, the writes it showed.
+    mendeley.setRule(Mendeley.saveTool, .ask)
     key = session()
     expect(names(key).contains(MendeleyTools.saveName), "on: the save tool is offered")
     let check = call(MendeleyTools.checkName, ["folder": "folder FO-1"], session: key)
@@ -4852,8 +4878,8 @@ func testMendeleySave() {
            && preview.contains(L("Folder fo-1 (내 기존 폴더)", "Folder fo-1 (your existing folder)")) && preview.contains(L("할 일: ", "Will do: ")), "new item, no other PDF, the folder, the actions: \(preview)")
     guard let firstID = saveID(preview) else { expect(false, "a ready preview gives a save id: \(preview)"); return }
     start = mark(); result = call(MendeleyTools.saveName, ["save_id": firstID], session: key)
-    expect(cards.count == 1 && cards[0].room == room && cards[0].detail == preview.components(separatedBy: "\nsave_id:")[0] && cards[0].alwaysAllow == nil,
-           "one card, with the preview, no always-allow: \(cards.map(\.detail))")
+    expect(cards.count == 1 && cards[0].room == room && cards[0].detail == preview.components(separatedBy: "\nsave_id:")[0] && cards[0].alwaysAllow != nil,
+           "one card, with the preview and Always allow: \(cards.map(\.detail))")
     expect(!result.error && result.text.contains(L("Mendeley 저장 완료", "Saved to Mendeley")) && posts(start) == ["/documents", "/files", "/folders/fo-1/documents"],
            "saved: item, PDF, folder: \(result.text) \(posts(start))")
     expect(library().docs.count == 1 && library().files.count == 1 && library().folders["fo-1"] == ["d-new-1"], "the library has it once")
@@ -4957,13 +4983,13 @@ func testMendeleySave() {
     expect(result.error && cards.count == 6 && posts(start).isEmpty && library("t-b").docs.isEmpty, "another account: check again, no card: \(result.text)")
     try? mendeley.keep(.init(access: "t-a", refresh: nil, expires: 9999999999))
     id = saveID(call(MendeleyTools.checkName, [:], session: key).text) ?? ""
-    MendeleyTools.approve = { request in cards.append(request); mendeley.setSavesPDFs(false); return true }   // switched off while the card was open
+    MendeleyTools.approve = { request in cards.append(request); mendeley.setRule(Mendeley.saveTool, .block); return true }   // blocked while the card was open
     start = mark(); result = call(MendeleyTools.saveName, ["save_id": id], session: key)
     expect(result.error && cards.count == 7 && posts(start).isEmpty, "switched off during the card: nothing written: \(result.text)")
     MendeleyTools.approve = { request in cards.append(request); return answer }
 
     // Review fixes. One call per save id: a second call while the card is open gets no card of its own.
-    mendeley.setSavesPDFs(true)
+    mendeley.setRule(Mendeley.saveTool, .ask)
     let eighth = paper(7)
     attached = [eighth]
     key = session()
@@ -5053,7 +5079,7 @@ func testMendeleySave() {
     }
     start = mark()
     var through = throughCard(allow: false)
-    expect(through.card?.allowLabel == L("저장", "Save") && through.card?.detail.contains("chat attach.pdf") == true && through.card?.alwaysAllow == nil
+    expect(through.card?.allowLabel == L("저장", "Save") && through.card?.detail.contains("chat attach.pdf") == true && through.card?.alwaysAllow != nil
            && through.result?.error == false && (through.result?.text.contains("취소") == true || through.result?.text.contains("cancelled") == true) && posts(start).isEmpty,
            "the chat's card, Cancel: nothing written: \(String(describing: through.result))")
     start = mark()
@@ -5064,6 +5090,22 @@ func testMendeleySave() {
     MendeleyTools.approvalWait = wait
     MendeleyTools.approve = { request in cards.append(request); return answer }
     ProjectCenter.shared.cancel(room: chat.currentID)
+
+    // Always allow: the save runs without a card. A blocked check hides the save too.
+    mendeley.setRule(Mendeley.saveTool, .allow)
+    attached = [paper(7, name: "always.pdf", version: " Always.")]
+    key = session()
+    expect(names(key).contains(MendeleyTools.saveName), "Always allow: the save tool is offered")
+    id = saveID(call(MendeleyTools.checkName, [:], session: key).text) ?? ""
+    let cardsBefore = cards.count
+    start = mark(); result = call(MendeleyTools.saveName, ["save_id": id], session: key)
+    expect(!id.isEmpty && !result.error && cards.count == cardsBefore && posts(start).contains("/files"), "Always allow: saved with no card: \(result.text) \(posts(start))")
+    mendeley.setRule(MendeleyTools.checkName, .block)
+    key = session()
+    expect(!names(key).contains(MendeleyTools.checkName) && !names(key).contains(MendeleyTools.saveName) && !Mendeley.savesPDFs()
+           && call(MendeleyTools.checkName, [:], session: key).error, "a blocked check: neither PDF tool")
+    mendeley.setRule(MendeleyTools.checkName, nil)
+    mendeley.setRule(Mendeley.saveTool, .ask)
 
     // The read tools are as they were; the user's files untouched.
     expect(call("mendeley_folders", session: session()).text.contains("fo-1"), "the read tools still work")

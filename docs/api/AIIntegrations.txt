@@ -145,8 +145,10 @@ MacControl.perform(_:_:scope:) | @MainActor static func perform(_ name: String, 
 MacControl.tools(_:) | static func tools(_ account: Account?) -> [[String : Any]]
 Mendeley | final class Mendeley
 Mendeley.active | var active: Bool { get }
+Mendeley.allToolNames | static var allToolNames: [String] { get }
 Mendeley.call(_:_:account:) | func call(_ name: String, _ arguments: [String : Any], account: Account? = nil) -> [String : Any]
 Mendeley.checkPDF(at:as:) | func checkPDF(at file: URL, as paper: MendeleyPDF.Paper? = nil) -> (pdf: MendeleyPDF?, check: MendeleyPDF.Check)
+Mendeley.checkTool | static let checkTool: String
 Mendeley.clientID | var clientID: String { get }
 Mendeley.current(_:) | func current(_ plan: MendeleyPlan) -> String?
 Mendeley.defaultRedirect | static let defaultRedirect: String
@@ -162,10 +164,12 @@ Mendeley.recheck(_:with:) | func recheck(_ pdf: MendeleyPDF, with record: Mendel
 Mendeley.redirect | var redirect: String { get }
 Mendeley.register(_:still:) | func register(_ save: MendeleySave, still: @escaping () -> String? = { nil }) -> MendeleySaved
 Mendeley.report(_:) | static func report(_ saved: MendeleySaved) -> String
+Mendeley.rule(_:) | static func rule(_ tool: String) -> MCPToolRule
+Mendeley.saveTool | static let saveTool: String
 Mendeley.savesPDFs() | static func savesPDFs() -> Bool
 Mendeley.setClient(id:secret:redirect:) | func setClient(id: String, secret: String, redirect: String) throws
 Mendeley.setOn(_:) | func setOn(_ on: Bool)
-Mendeley.setSavesPDFs(_:) | func setSavesPDFs(_ on: Bool)
+Mendeley.setRule(_:_:) | func setRule(_ tool: String, _ rule: MCPToolRule?)
 Mendeley.setUsed(by:_:) | func setUsed(by account: Account, _ used: Bool)
 Mendeley.shared | static let shared: Mendeley
 Mendeley.signIn() | func signIn()

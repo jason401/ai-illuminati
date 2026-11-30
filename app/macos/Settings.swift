@@ -1723,7 +1723,7 @@ private struct MCPSettings: View {
                              "Google Drive: connect it from Shared folders + → Google Drive… in the sidebar and it shows here."))
             }
             Divider()
-            MendeleyRow(accounts: model.accounts.filter { $0.provider != .ollama }, setup: { mendeleyDraft.open() })
+            MendeleyRow(accounts: model.accounts.filter { $0.provider != .ollama }, setup: { mendeleyDraft.open() }, showTools: { mendeleyDraft.showingTools = true })
         }
         SettingsCard(title: L("직접 추가한 서버", "Added by you"),
                      help: L("명령 서버는 이 Mac에서 내 권한으로 실행되고, URL 서버는 앱이 이 Mac에서 직접 연결해요(VPN·학교 내부 서버도 돼요). 켜 둔 서버의 도구는 일반 채팅과 프로젝트 작업의 AI가 쓸 수 있어요(엔터프라이즈 채팅은 읽기 도구만). URL 서버의 쓰기 도구는 기본으로 쓸 때마다 물어봐요.",
@@ -1754,6 +1754,7 @@ private struct MCPSettings: View {
         }
         .sheet(isPresented: $draft.showing) { MCPServerEditor(draft: draft) }
         .sheet(isPresented: $mendeleyDraft.showing) { MendeleySetup(draft: mendeleyDraft) }
+        .sheet(isPresented: $mendeleyDraft.showingTools) { MendeleyToolsSheet(done: { mendeleyDraft.showingTools = false }) }
         .sheet(isPresented: Binding(get: { tools.server != nil }, set: { if !$0 { tools.server = nil } })) {
             MCPToolsSheet(server: tools.server ?? "", external: external, done: { tools.server = nil })
         }
@@ -1939,11 +1940,12 @@ private struct MCPServerRow: View {
 }
 
 // Mendeley's row (Mendeley.swift, the app's own tools): set up the app registered at dev.mendeley.com, sign in in the
-// browser, then the switch and "Used by" as for an outside server. The library tools only read; saving a chat's PDF
-// (MendeleyTools.swift) is off until "Allow Saving PDFs" in the menu, and even then each save asks on its card.
+// browser, then the switch, "Used by" and Tools… as for an outside server. The library tools only read; saving a chat's
+// PDF (MendeleyTools.swift) is blocked until its rule in Tools… is Ask (a card per save) or Always allow.
 private struct MendeleyRow: View {
     let accounts: [Account]
     let setup: () -> Void
+    let showTools: () -> Void
     @ObservedObject var mendeley = Mendeley.shared
 
     private var label: (String, Color) {
@@ -1952,16 +1954,18 @@ private struct MendeleyRow: View {
         if mendeley.clientID.isEmpty { return (L("설정 안 함", "Not set up"), .secondary) }
         if !mendeley.signedIn { return (L("로그인 필요", "Sign-in needed"), .orange) }
         if !Mendeley.isOn() { return (L("꺼짐", "Off"), .secondary) }
-        return (L("연결됨 · 도구 \(Mendeley.toolNames.count)개 · ", "Connected · \(Mendeley.toolNames.count) tools · ")
-                + (Mendeley.savesPDFs() ? L("PDF 저장 허용(매번 확인)", "PDF saving allowed (asks each time)") : L("읽기만", "read only")), .green)
+        let count = Mendeley.allToolNames.filter { Mendeley.rule($0) != .block }.count
+        let saving = !Mendeley.savesPDFs() ? L("읽기만", "read only")
+            : Mendeley.rule(Mendeley.saveTool) == .allow ? L("PDF 저장 항상 허용", "PDF saving always allowed") : L("PDF 저장 승인 필요", "PDF saving asks")
+        return (L("연결됨 · 도구 \(count)개 · ", "Connected · \(count) tools · ") + saving, .green)
     }
 
     var body: some View {
         let label = self.label
         MCPRowLayout(name: Mendeley.name, subtitle: "Mendeley", status: label.0, color: label.1, action: action,
                      toggle: mendeley.signedIn ? AnyView(toggle) : nil, menu: AnyView(menu)) { usedBy }
-            .help(L("내 Mendeley 라이브러리를 읽는 앱 도구: 검색, 문서 정보, 폴더, 하이라이트·노트, BibTeX, PDF 본문. 검색어와 id는 api.mendeley.com으로 가요. ⋯ 메뉴의 'PDF 저장 허용'을 켜면 채팅에 첨부한 PDF를 저장할 수 있고, 저장할 때마다 미리보기 카드로 한 번 확인해요. 지우거나 고치는 도구는 없어요.",
-                    "The app's tools that read your Mendeley library: search, details, folders, highlights and notes, BibTeX, PDF text. Search words and ids go to api.mendeley.com. With 'Allow Saving PDFs' in the ⋯ menu, a PDF attached to a chat can be saved, each time after one preview card. No tool deletes or changes anything."))
+            .help(L("내 Mendeley 라이브러리를 읽는 앱 도구: 검색, 문서 정보, 폴더, 하이라이트·노트, BibTeX, PDF 본문. 검색어와 id는 api.mendeley.com으로 가요. ⋯ → 도구…에서 도구마다 항상 허용·승인 필요·차단을 정해요. PDF 저장(mendeley_save_pdf)은 기본 차단이고, 승인 필요면 저장마다 미리보기 카드로 한 번 확인해요. 지우거나 고치는 도구는 없어요.",
+                    "The app's tools that read your Mendeley library: search, details, folders, highlights and notes, BibTeX, PDF text. Search words and ids go to api.mendeley.com. In ⋯ → Tools… each tool is Always allow, Ask or Block. Saving a chat's PDF (mendeley_save_pdf) is blocked by default; on Ask, each save shows one preview card. No tool deletes or changes anything."))
     }
 
     private var action: AnyView? {
@@ -1980,10 +1984,7 @@ private struct MendeleyRow: View {
             Button(mendeley.signedIn ? L("다시 로그인", "Sign In Again") : L("로그인", "Sign In")) { mendeley.signIn() }
                 .disabled(mendeley.signingIn || mendeley.clientID.isEmpty)
             if mendeley.signedIn {
-                Divider()
-                // Off by default; on, each save still shows its preview card once (no "always").
-                Toggle(L("PDF 저장 허용 (저장마다 확인)", "Allow Saving PDFs (asks each time)"),
-                       isOn: Binding(get: { Mendeley.savesPDFs() }, set: { mendeley.setSavesPDFs($0) }))
+                Button(L("도구…", "Tools…"), action: showTools)
                 Divider()
                 Button(L("로그아웃…", "Sign Out…")) { signOut() }
             }
@@ -2018,6 +2019,7 @@ private struct MendeleyRow: View {
 final class MendeleyDraft: ObservableObject {
     static let shared = MendeleyDraft()
     @Published var showing = false
+    @Published var showingTools = false
     @Published var clientID = ""
     @Published var secret = ""
     @Published var redirect = ""
@@ -2037,6 +2039,63 @@ final class MendeleyDraft: ObservableObject {
             showing = false
             Mendeley.shared.signIn()
         } catch { self.error = (error as? MCPSession.Failure)?.message ?? error.localizedDescription }
+    }
+}
+
+// Mendeley's tools with what each does and its rule, like an outside server's Tools… (MCPToolsSheet). Read or write is
+// fixed by the app, not a mark the user sets: the eight library tools also run in Enterprise chats, the PDF check and save do not.
+private struct MendeleyToolsSheet: View {
+    @ObservedObject var mendeley = Mendeley.shared
+    let done: () -> Void
+
+    private static let about: [String: (String, String)] = [
+        "mendeley_search": ("내 라이브러리에서 제목·저자·초록·노트·태그로 논문 검색", "Search your library: title, authors, abstract, notes, tags"),
+        "mendeley_documents": ("라이브러리 전체나 한 폴더의 논문 목록(최근 수정순)", "List the library or one folder, newest change first"),
+        "mendeley_document": ("논문 한 편의 상세: 초록, DOI, 저자, 노트, 첨부 파일", "One paper in full: abstract, DOI, authors, notes, files"),
+        "mendeley_folders": ("폴더 목록과 상하위 구조", "Folders and their parents"),
+        "mendeley_annotations": ("논문에 남긴 하이라이트와 노트(쪽 번호 포함)", "Your highlights and notes, with pages"),
+        "mendeley_bibtex": ("논문 한 편이나 폴더의 BibTeX", "BibTeX of a paper or a folder"),
+        "mendeley_pdf_text": ("첨부 PDF 본문 읽기(쪽 범위 지정)", "Text of an attached PDF, by pages"),
+        "mendeley_pdf_search": ("첨부 PDF 안에서 문구 찾기", "Find words in an attached PDF"),
+        Mendeley.checkTool: ("채팅에 올린 PDF가 라이브러리에 있는지 확인하고 저장 미리보기", "Check a PDF attached to the chat against the library; save preview"),
+        Mendeley.saveTool: ("확인한 PDF를 서지 항목·기존 폴더와 함께 Mendeley에 저장", "Save the checked PDF with its item and existing folder"),
+    ]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(L("\(Mendeley.name) 도구", "\(Mendeley.name) tools")).font(.headline)
+            Text(L("‘승인 필요’ 도구는 쓸 때마다 채팅에 승인 카드가 떠요(카드에서 ‘항상 허용’도 고를 수 있어요). ‘차단’한 도구는 AI에게 보이지 않아요. 라이브러리 읽기 도구는 학교(Enterprise) 잠금 채팅에서도 쓰이고, PDF 확인·저장은 일반 채팅에서만 돼요. PDF 저장은 기본 차단이에요.",
+                   "Tools set to Ask show an approval card in the chat each time (the card also offers Always allow). Blocked tools are hidden from the AIs. The library tools also work in Enterprise-locked chats; the PDF check and save only in other chats. Saving PDFs is blocked by default."))
+                .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(Mendeley.allToolNames, id: \.self) { tool in
+                        let writes = tool == Mendeley.saveTool
+                        HStack(alignment: .center) {
+                            VStack(alignment: .leading, spacing: 1) {
+                                HStack(spacing: 5) {
+                                    Text(tool).lineLimit(1)
+                                    Text(writes ? L("쓰기", "Write") : L("읽기", "Read"))
+                                        .font(.system(size: 9, weight: .medium)).foregroundStyle(writes ? .orange : .secondary)
+                                        .padding(.horizontal, 4).padding(.vertical, 1)
+                                        .overlay(RoundedRectangle(cornerRadius: 3).stroke(writes ? Color.orange : Color.secondary, lineWidth: 0.5))
+                                }
+                                Text(Self.about[tool].map { L($0.0, $0.1) } ?? "").font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                            Spacer()
+                            Picker("", selection: Binding(get: { Mendeley.rule(tool) }, set: { mendeley.setRule(tool, $0) })) {
+                                Text(L("항상 허용", "Always allow")).tag(MCPToolRule.allow)
+                                Text(L("승인 필요", "Ask")).tag(MCPToolRule.ask)
+                                Text(L("차단", "Block")).tag(MCPToolRule.block)
+                            }.labelsHidden().frame(width: 120)
+                        }
+                    }
+                }
+            }.frame(height: 340)
+            HStack { Spacer(); Button(L("닫기", "Done"), action: done).keyboardShortcut(.defaultAction) }
+        }
+        .font(.system(size: 12)).controlSize(.small)
+        .padding(14).frame(width: 520)
     }
 }
 

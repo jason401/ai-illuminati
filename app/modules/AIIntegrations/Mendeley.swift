@@ -238,11 +238,36 @@ public final class Mendeley: ObservableObject {
     public static let toolNames = ["mendeley_search", "mendeley_documents", "mendeley_document", "mendeley_folders", "mendeley_annotations",
                                    "mendeley_bibtex", "mendeley_pdf_text", "mendeley_pdf_search"]
 
+    /// The chat's PDF tools (offered by the app, MendeleyTools.swift): the check only reads, the save writes.
+    public static let checkTool = "mendeley_pdf_check", saveTool = "mendeley_save_pdf"
+    public static var allToolNames: [String] { toolNames + [checkTool, saveTool] }
+
+    // Each tool's rule, as Settings → MCP → Tools… sets it for outside servers. Reading runs unless the user says
+    // otherwise; the save is blocked until they pick Ask or Always allow (the old "Allow Saving PDFs" switch meant Ask).
+    private static let rulesKey = "mendeleyToolRules"
+    public static func rule(_ tool: String) -> MCPToolRule {
+        if let saved = (UserDefaults.app.dictionary(forKey: rulesKey) as? [String: String])?[tool].flatMap(MCPToolRule.init) { return saved }
+        guard tool == saveTool else { return .allow }
+        return UserDefaults.app.bool(forKey: "mendeleySavesPDFs") ? .ask : .block
+    }
+    /// nil: back to the tool's default.
+    public func setRule(_ tool: String, _ rule: MCPToolRule?) {
+        guard Self.allToolNames.contains(tool) else { return }
+        var all = UserDefaults.app.dictionary(forKey: Self.rulesKey) as? [String: String] ?? [:]
+        all[tool] = rule?.rawValue
+        UserDefaults.app.set(all, forKey: Self.rulesKey)
+        objectWillChange.send()
+    }
+
     public var active: Bool { Self.isOn() && currentLogin() != nil }
 
-    /// The tools one AI sees (nil: any AI): none while off, signed out or not used by it.
+    /// The tools one AI sees (nil: any AI): none while off, signed out or not used by it, and none the user blocked.
     public func tools(for account: Account?) -> [[String: Any]] {
         guard active, account.map(Self.usedBy) ?? true else { return [] }
+        return allTools.filter { Self.rule($0["name"] as? String ?? "") != .block }
+    }
+
+    private var allTools: [[String: Any]] {
         func tool(_ name: String, _ about: String, _ properties: [String: Any], _ required: [String] = []) -> [String: Any] {
             ["name": name, "description": "[Mendeley library, read only] " + about,
              "inputSchema": ["type": "object", "properties": properties, "required": required, "additionalProperties": false] as [String: Any],
@@ -279,6 +304,7 @@ public final class Mendeley: ObservableObject {
     public func call(_ name: String, _ arguments: [String: Any], account: Account? = nil) -> [String: Any] {
         guard Self.toolNames.contains(name) else { return Self.failure("Unknown Mendeley tool: " + name) }
         guard Self.isOn(), account.map(Self.usedBy) ?? true else { return Self.failure("Mendeley is switched off for this AI.") }
+        guard Self.rule(name) != .block else { return Self.failure("The user blocked \(name) in Settings → MCP → mendeley → Tools.") }
         do {
             let text = try answer(name, arguments)
             return ["content": [["type": "text", "text": Self.dataNote + text]]]

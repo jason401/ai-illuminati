@@ -1964,8 +1964,8 @@ private struct MendeleyRow: View {
         let label = self.label
         MCPRowLayout(name: Mendeley.name, subtitle: "Mendeley", status: label.0, color: label.1, action: action,
                      toggle: mendeley.signedIn ? AnyView(toggle) : nil, menu: AnyView(menu)) { usedBy }
-            .help(L("내 Mendeley 라이브러리에서 논문·폴더·하이라이트·노트·PDF를 읽고 BibTeX를 가져와요. 채팅에 첨부한 PDF는 확인 후 개인 라이브러리에 저장하고, 내 폴더(컬렉션)를 만들고 정리할 수 있어요. 쓰기는 일반 참여 채팅에서만 제공하며 기본값은 ‘승인 필요’예요. 요청은 api.mendeley.com으로 가요. ⋯ → 도구…에서 개별 권한을 바꿀 수 있어요.",
-                    "Read papers, folders, highlights, notes and PDFs from your Mendeley library, and get BibTeX. You can preview and save a chat attachment to your personal library, and make and organize your folders (collections). Writes are available only to chat members outside Enterprise and ask by default. Requests go to api.mendeley.com. Use ⋯ → Tools… to change individual permissions."))
+            .help(L("내 Mendeley 라이브러리에서 논문·폴더·하이라이트·노트·PDF를 읽고 BibTeX를 가져와요. 채팅에 링크·DOI·인용문을 주고 추가해 달라고 하면 서지를 확인해 등록하고, 무료 PDF(arXiv·Europe PMC·Crossref·출판사 페이지·OpenAlex)가 있으면 받아서 같은 논문인지 확인한 뒤 함께 붙여요. 채팅에 첨부한 PDF도 확인 후 저장하고, 서지·노트·하이라이트·폴더(컬렉션)를 고칠 수 있어요. 쓰기는 일반 참여 채팅에서만 제공하며 기본값은 ‘승인 필요’, 영구 삭제는 카드에서 항상 허용을 고를 수 없어요. 요청은 api.mendeley.com과 위 공개 색인·출판사로 가요. ⋯ → 도구…에서 개별 권한을 바꿀 수 있어요.",
+                    "Read papers, folders, highlights, notes and PDFs from your Mendeley library, and get BibTeX. Give a link, DOI or reference in a chat and ask to add it: the record is checked and added, and a free PDF (arXiv, Europe PMC, Crossref, the publisher's page, OpenAlex) is fetched, checked to be the same paper and attached too. A chat attachment can be checked and saved as well, and records, notes, highlights and folders (collections) edited. Writes are available only to chat members outside Enterprise and ask by default; permanent deletes never offer Always allow on the card. Requests go to api.mendeley.com and to those open indexes and publishers. Use ⋯ → Tools… to change individual permissions."))
     }
 
     private var action: AnyView? {

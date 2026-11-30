@@ -201,7 +201,7 @@ Mendeley.recheck(_:with:) | func recheck(_ pdf: MendeleyPDF, with record: Mendel
 Mendeley.redirect | var redirect: String { get }
 Mendeley.referenceAddTool | static let referenceAddTool: String
 Mendeley.referenceCheckTool | static let referenceCheckTool: String
-Mendeley.referencePlan(_:_:) | func referencePlan(_ input: String, _ ask: MendeleyAsk = MendeleyAsk()) -> MendeleyReferencePlan
+Mendeley.referencePlan(_:_:folder:) | func referencePlan(_ input: String, _ ask: MendeleyAsk = MendeleyAsk(), folder: URL? = nil) -> MendeleyReferencePlan
 Mendeley.register(_:still:) | func register(_ save: MendeleySave, still: @escaping () -> String? = { nil }) -> MendeleySaved
 Mendeley.report(_:) | static func report(_ saved: MendeleySaved) -> String
 Mendeley.rule(_:) | static func rule(_ tool: String) -> MCPToolRule
@@ -336,11 +336,13 @@ MendeleyPlan.save | var save: MendeleySave? { get }
 MendeleyPlan.sha1 | var sha1: String { get }
 MendeleyPlan.stage | var stage: MendeleyPlan.Stage { get }
 MendeleyReferencePlan | struct MendeleyReferencePlan
+MendeleyReferencePlan.file | var file: URL? { get }
 MendeleyReferencePlan.input | let input: String
 MendeleyReferencePlan.key | var key: String { get }
 MendeleyReferencePlan.preview | var preview: String { get }
 MendeleyReferencePlan.save | var save: MendeleySave? { get }
 MendeleyReferencePlan.sent | var sent: [String] { get }
+MendeleyReferencePlan.sha1 | var sha1: String? { get }
 MendeleyReferencePlan.stage | var stage: MendeleyPlan.Stage { get }
 MendeleySave | struct MendeleySave
 MendeleySave.Target | enum Target

@@ -15,7 +15,8 @@ import AILocalization
 
 /// A save the user confirmed: the file with the bytes they saw (`sha1`), the profile it was checked in (`profileID()`),
 /// the item (a new record, or an existing document's id), an existing folder or none, and whether a PDF may go onto an
-/// item that already has another one (asked in step 4). No file: only the record (tools 5/7, `mendeley_reference_add`).
+/// item that already has another one (asked in step 4). No file: only the record (tools 5/7, `mendeley_reference_add`); a
+/// reference save with a file is the free PDF 7/7 fetched into the chat folder, written under `mendeley_reference_add` too.
 public struct MendeleySave: Equatable {
     public enum Target: Equatable { case new(MendeleyBib.Record), existing(String) }
     public let file: URL?, sha1: String?, profile: String, target: Target, folder: String?, addPDF: Bool
@@ -23,9 +24,10 @@ public struct MendeleySave: Equatable {
         self.file = file; self.sha1 = sha1?.lowercased(); self.profile = profile; self.target = target; self.folder = folder; self.addPDF = addPDF
     }
     var generation: Int?   // Chat saves keep the login from the preview.
-    var besideSimilar = false   // no file: the user picked "a new item" over a similar library item
+    var besideSimilar = false   // a reference save: the user picked "a new item" over a similar library item
+    var reference = false       // made by mendeley_reference_check (with or without a fetched PDF)
     /// The write tool whose rule and switch the save goes by.
-    var tool: String { file == nil ? Mendeley.referenceAddTool : Mendeley.saveTool }
+    var tool: String { file == nil || reference ? Mendeley.referenceAddTool : Mendeley.saveTool }
 
     /// One save: these bytes for this item. Folders are steps of it. With no file: the paper, so the same paper asked for
     /// twice (another check, another save id) shares one progress and one item.
@@ -88,7 +90,7 @@ extension Mendeley {
         var saved = MendeleySaved()
         func stop(_ text: String) -> MendeleySaved { saved.problem = text; return saved }
         guard Self.isOn() else { return stop(L("Mendeley가 꺼져 있어요.", "Mendeley is switched off.")) }
-        let off = save.file == nil ? L("Mendeley 서지 등록이 꺼져 있어요.", "Adding records to Mendeley is switched off.")
+        let off = save.tool == Self.referenceAddTool ? L("Mendeley 서지 등록이 꺼져 있어요.", "Adding records to Mendeley is switched off.")
             : L("Mendeley PDF 저장이 꺼져 있어요.", "Saving PDFs to Mendeley is switched off.")
         guard Self.saves(save.tool) else { return stop(off) }
         guard active else { return stop(L("Mendeley에 로그인되어 있지 않아요.", "Not signed in to Mendeley.")) }
@@ -240,7 +242,7 @@ extension Mendeley {
                 keep { $0.marks["file"] = .done }
                 saved.steps[.file] = .skipped(L("같은 PDF가 이미 붙어 있어요.", "The same PDF is attached already."))
             } else {
-                saved.steps[.file] = attach(file, sha1, data, addPDF: save.addPDF, to: document, entry: entry, pin: pin, gate: gate,
+                saved.steps[.file] = attach(file, sha1, data, addPDF: save.addPDF, to: document, tool: save.tool, entry: entry, pin: pin, gate: gate,
                                             keep: keep, sending: sending, unsaved: unsaved)
             }
         } else {
@@ -249,12 +251,12 @@ extension Mendeley {
         if let folder = save.folder {
             if case .confirm? = saved.steps[.file] { saved.steps[.folder] = .waiting; return saved }
             saved.steps[.folder] = entry.marks["folder:" + folder] == .done ? .skipped(L("이전 실행에서 폴더에 넣었어요.", "An earlier run put it in the folder."))
-                : place(document, in: folder, entry: entry, pin: pin, gate: gate, keep: keep, sending: sending, unsaved: unsaved)
+                : place(document, in: folder, tool: save.tool, entry: entry, pin: pin, gate: gate, keep: keep, sending: sending, unsaved: unsaved)
         }
         return saved
     }
 
-    private func attach(_ file: URL, _ sha1: String, _ data: Data, addPDF: Bool, to document: String, entry: SaveLog.Entry, pin: Int, gate: () -> String?,
+    private func attach(_ file: URL, _ sha1: String, _ data: Data, addPDF: Bool, to document: String, tool: String, entry: SaveLog.Entry, pin: Int, gate: () -> String?,
                         keep: ((inout SaveLog.Entry) -> Void) -> Bool, sending: (String) -> Bool, unsaved: String) -> MendeleySaved.Outcome {
         let sent = entry.marks["file"] == .sending
         // The latest lists right before the write: the item's files, and the same bytes anywhere.
@@ -285,7 +287,7 @@ extension Mendeley {
         let answer = send(method: .post, path: "/files", body: data, headers: ["Content-Type": "application/pdf", "Accept": Self.fileType,
                                                           "Content-Disposition": Self.disposition(file.lastPathComponent),
                                                           "Link": "<\(Self.api.absoluteString)/documents/\(document)>; rel=\"document\""], timeout: 120,
-                          tool: Self.saveTool, pin: pin, gate: gate)
+                          tool: tool, pin: pin, gate: gate)
         if case .answered(let reply) = answer, (200...299).contains(reply.status) {
             _ = keep { $0.marks["file"] = .done; $0.file = reply.json?["id"] as? String }
             return .done
@@ -298,7 +300,7 @@ extension Mendeley {
         return .failed(answer.lost + L(" 항목에 붙지 않아서 다시 시도해도 돼요.", " It is not on the item, so trying again is safe."))
     }
 
-    private func place(_ document: String, in folder: String, entry: SaveLog.Entry, pin: Int, gate: () -> String?,
+    private func place(_ document: String, in folder: String, tool: String, entry: SaveLog.Entry, pin: Int, gate: () -> String?,
                        keep: ((inout SaveLog.Entry) -> Void) -> Bool, sending: (String) -> Bool, unsaved: String) -> MendeleySaved.Outcome {
         let mark = "folder:" + folder, sent = entry.marks[mark] == .sending
         // Only one of the user's own folders: the profile's folder list, and none that belongs to a group.
@@ -325,7 +327,7 @@ extension Mendeley {
         guard sending(mark) else { return .failed(unsaved) }
         let body = (try? JSONSerialization.data(withJSONObject: ["id": document])) ?? Data()
         let answer = send(method: .post, path: "/folders/\(folder)/documents", body: body, headers: ["Content-Type": Self.documentType],
-                          tool: Self.saveTool, pin: pin, gate: gate)
+                          tool: tool, pin: pin, gate: gate)
         if case .answered(let reply) = answer, (200...299).contains(reply.status) { _ = keep { $0.marks[mark] = .done }; return .done }
         if let refused = answer.refused { _ = keep { $0.marks[mark] = nil }; return .failed(refused) }
         guard let again = try? members() else { return .unclear(answer.lost) }

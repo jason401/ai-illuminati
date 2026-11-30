@@ -1,12 +1,15 @@
 import Foundation
 import AILocalization
 
-// Adding a paper from a DOI, a link or a reference line, with no PDF (tools 5/7). The text is read for a DOI, an arXiv id,
-// a PubMed or PMC id; a publisher's page only by the DOI in its address (the page reader of 6/7, citation_doi and the like,
-// is joined in 7/7); a reference line goes to Crossref's bibliographic search. The record comes from step 2's lookup and the
-// library is compared without the file list (identifiers first, then title, first author and year). Reads only: after the
-// user's card `register` sends the one POST /documents (MendeleyTools). What leaves the Mac: the identifier, a reference
-// line for the search, titles and names, as in step 2.
+// Adding a paper from a DOI, a link or a reference line (tools 5/7), with its free PDF when there is one (7/7). The text is
+// read for a DOI, an arXiv id, a PubMed or PMC id; a publisher's link with none in its address by its page's citation tags
+// (PaperFetch.meta); a reference line goes to Crossref's bibliographic search. The record comes from step 2's lookup and the
+// library is compared without the file list (identifiers first, then title, first author and year). For a paper not in the
+// library, or in it with no PDF, the open-access indexes' addresses are fetched in order into the chat's own folder
+// (PaperFetch) and the first PDF that came is read (the file reader of the PDF check): the same paper or its preprint is
+// offered with the record, anything else or unsure is left out and said why. Reads only: after the user's card `register`
+// sends POST /documents and POST /files (MendeleyTools). What leaves the Mac: the identifier, a reference line for the
+// search, titles and names, as in step 2, and the requests for the free PDF (PaperFetch).
 
 /// What one Allow would add for the user's text, or why there is nothing to allow yet.
 public struct MendeleyReferencePlan: Equatable {
@@ -18,6 +21,9 @@ public struct MendeleyReferencePlan: Equatable {
     public internal(set) var preview = ""
     /// The fields POST /documents carries: the report says these, not what Mendeley may fill in on its side afterwards.
     public internal(set) var sent: [String] = []
+    /// The free PDF the save attaches (in the chat folder's downloads/mendeley) and its bytes' SHA-1; nil: the record only.
+    public internal(set) var file: URL?
+    public internal(set) var sha1: String?
     let generation: Int
 }
 
@@ -80,15 +86,17 @@ extension Mendeley {
 
     /// The plan for the user's text; `ask` carries a number from the last list, or the title, authors and year the user
     /// confirmed. Never on the main thread.
-    public func referencePlan(_ input: String, _ ask: MendeleyAsk = MendeleyAsk()) -> MendeleyReferencePlan {
-        let named = Self.named(input)
+    /// `folder`: the chat's own folder, where a free PDF is fetched to (downloads/mendeley); nil fetches none (the record only).
+    public func referencePlan(_ input: String, _ ask: MendeleyAsk = MendeleyAsk(), folder: URL? = nil) -> MendeleyReferencePlan {
+        var named = Self.named(input)
         var plan = MendeleyReferencePlan(input: input, generation: loginGeneration)
-        var lines: [String] = []
+        var lines: [String] = [], onlyPDF = false
         func finish(_ stage: MendeleyPlan.Stage, _ more: [String] = []) -> MendeleyReferencePlan {
             plan.stage = stage
             let result: String
             switch stage {
             case .stored: result = L("있음", "in the library")
+            case .ready where onlyPDF: result = L("있음 (PDF 없음) — 무료 PDF를 붙일 수 있어요", "in the library (no PDF) — the free PDF can be attached")
             case .ready: result = L("없음 — 등록할 수 있어요", "not in the library — it can be added")
             case .choose: result = L("선택 필요", "choice needed")
             case .type: result = L("입력 필요", "input needed")
@@ -107,6 +115,27 @@ extension Mendeley {
         plan.key = named.isEmpty ? "ref:" + Self.titleKey(typed?.title ?? "") : named.key
         guard Self.isOn() else { return finish(.stopped(L("Mendeley가 꺼져 있어요.", "Mendeley is switched off."))) }
         guard active else { return finish(.stopped(L("Mendeley에 로그인되어 있지 않아요.", "Not signed in to Mendeley."))) }
+        // A free PDF only for a chat that may add it, and while saving PDFs is not blocked either.
+        let into = Self.saves(Self.referenceAddTool) && Self.saves(Self.saveTool) ? folder : nil
+        let noPDF = folder == nil ? L("이 채팅에는 PDF를 받을 채팅 폴더가 없어요.", "This chat has no chat folder to fetch a PDF into.")
+            : L("PDF 저장(mendeley_save_pdf)이나 서지 등록이 차단돼 있어요.", "Saving PDFs (mendeley_save_pdf) or adding records is blocked.")
+        // A publisher's link with no identifier in its address: its page's citation tags name the DOI (and maybe the PDF).
+        var page: LandingMeta?, pageWhy: String?, early: (file: URL, sha1: String, source: URL)?
+        if let link = named.link, named.doi == nil, named.arxiv == nil, named.pmid == nil, named.pmcid == nil, let url = URL(string: link) {
+            switch PaperFetch.meta(url) {
+            case .failure(let failure): pageWhy = Self.fetchReason(failure)
+            case .success(let meta):
+                page = meta
+                var doi = meta.doi.flatMap(Self.doi)
+                // The link is the PDF itself: fetched once, its DOI read from the file as the PDF check does.
+                if doi == nil, meta.pdfURL == url, let into, case .success(let got) = PaperFetch.download(url, into: into) {
+                    early = got
+                    doi = (try? Data(contentsOf: got.file)).flatMap(Self.identify).flatMap { $0.settled ? $0.paper.doi : nil }
+                }
+                if let doi, doi.hasPrefix("10.48550/arxiv.") { named.arxiv = String(doi.dropFirst("10.48550/arxiv.".count)) } else { named.doi = doi }
+            }
+            plan.key = named.key
+        }
         guard !named.isEmpty || typed?.title != nil || typed?.doi != nil else {
             return finish(.type, [L("DOI·링크·PMID나 참고문헌 한 줄을 넣어 주세요.", "Give a DOI, a link, a PMID or one reference line.")])
         }
@@ -139,7 +168,7 @@ extension Mendeley {
         case .item(let match)?: existing = match
         case .new(let chosen)?: record = chosen; beside = true
         case nil:
-            switch resolve(named, typed, pmid: &pmid, doi: &pmidDOI) {
+            switch resolve(named, typed, page: page, pageWhy: pageWhy, pmid: &pmid, doi: &pmidDOI) {
             case .found(let found): record = Self.dressed(found, named, pmid: pmid)
             case .choose(let why, let list):
                 // The PubMed id goes only onto the candidate with the DOI PubMed gave: another paper never gets it.
@@ -170,15 +199,40 @@ extension Mendeley {
             case .needsReview: break
             }
         }
+        let folderHint = { (id: String) in
+            L("폴더에 넣으려면 mendeley_folder_add(folder: …, document_ids: [\"\(id)\"])를 쓰세요.", "To put it in a folder, use mendeley_folder_add(folder: …, document_ids: [\"\(id)\"]).")
+        }
         if let existing {
-            lines += [L("라이브러리 항목: ", "Library item: ") + existing.line, L("문서 id: ", "Document id: ") + existing.document,
-                      L("쓸 것이 없어요. 폴더에 넣으려면 mendeley_folder_add(folder: …, document_ids: [\"\(existing.document)\"])를 쓰세요.",
-                        "Nothing to write. To put it in a folder, use mendeley_folder_add(folder: …, document_ids: [\"\(existing.document)\"]).")]
-            return finish(.stored)
+            lines += [L("라이브러리 항목: ", "Library item: ") + existing.line, L("문서 id: ", "Document id: ") + existing.document]
+            // In the library with no PDF: its free PDF is offered for that item alone (no record written).
+            guard let into else { lines.append(L("쓸 것이 없어요. ", "Nothing to write. ") + folderHint(existing.document)); return finish(.stored) }
+            let want: Expected
+            do {
+                let files = try whole("/files", ["document_id": existing.document], accept: Self.fileType).filter { $0["document_id"] as? String == existing.document }
+                if files.contains(where: Self.isPDF) {
+                    lines.append(L("PDF: 이미 붙어 있어요. 쓸 것이 없어요. ", "PDF: attached already. Nothing to write. ") + folderHint(existing.document))
+                    return finish(.stored)
+                }
+                want = try record.map(Self.expected) ?? expected(document: existing.document)
+            } catch { return finish(.stopped(Self.message(error))) }
+            let found = freePDF(want, named, page: page, early: early, into: into)
+            guard let pdf = found.pdf else {
+                lines += [L("PDF: 무료 PDF 없음 — ", "PDF: no free PDF — ") + found.why, L("쓸 것이 없어요. ", "Nothing to write. ") + folderHint(existing.document), Self.byHand]
+                return finish(.stored)
+            }
+            let profile: String
+            do { profile = try profileID() } catch { return finish(.stopped(Self.message(error))) }
+            lines += pdf.lines + [L("할 일: 기존 항목에 이 PDF 붙이기 (서지는 그대로, 폴더에 넣지 않음)", "Will do: attach this PDF to the existing item (its record unchanged, no folder)"),
+                                  L("변경 전 → 변경 후", "Before → After"), L("• PDF 없음 → ", "• No PDF → ") + pdf.file.lastPathComponent + L(" 첨부", " attached")]
+            var save = MendeleySave(file: pdf.file, sha1: pdf.sha1, profile: profile, target: .existing(existing.document))
+            save.generation = plan.generation; save.reference = true
+            plan.save = save; plan.file = pdf.file; plan.sha1 = pdf.sha1; onlyPDF = true
+            return finish(.ready)
         }
         guard let record else { return type(L("어떤 논문인지 정해지지 않았어요.", "Which paper this is is not settled.")) }
         let profile: String
         do { profile = try profileID() } catch { return finish(.stopped(Self.message(error))) }
+        let found: (pdf: Fetched?, why: String) = into.map { freePDF(Self.expected(record), named, page: page, early: early, into: $0) } ?? (nil, noPDF)
 
         let origin = record.origin == .crossref ? "Crossref" : record.origin == .catalog ? L("Mendeley 카탈로그", "the Mendeley catalog") : L("직접 입력", "typed by you")
         plan.sent = Self.sentLines(record)
@@ -186,24 +240,158 @@ extension Mendeley {
                               L("라이브러리: 같은 DOI·arXiv·PMID나 같은 제목·첫 저자·연도의 항목 없음",
                                 "Library: no item with the same DOI, arXiv id or PMID, or the same title, first author and year")]
         if beside { lines.append(L("비슷한 항목과 다른 논문이라고 골랐어요: 새 항목으로 등록해요.", "You picked it as another paper than the similar item: it is added as a new one.")) }
-        lines += [L("할 일: 새 서지 항목 만들기 (PDF 없음, 폴더에 넣지 않음)", "Will do: create a new library item (no PDF, no folder)"),
-                  L("변경 전 → 변경 후", "Before → After"), L("• 서지 항목 없음 → 새 서지 항목", "• No library item → new library item")]
-        var save = MendeleySave(file: nil, sha1: nil, profile: profile, target: .new(record))
-        save.generation = plan.generation; save.besideSimilar = beside
+        var save = MendeleySave(file: found.pdf?.file, sha1: found.pdf?.sha1, profile: profile, target: .new(record))
+        if let pdf = found.pdf {
+            lines += pdf.lines + [L("할 일: 새 서지 항목 만들기 + 이 PDF 붙이기 (폴더에 넣지 않음)", "Will do: create a new library item and attach this PDF (no folder)"),
+                                  L("변경 전 → 변경 후", "Before → After"), L("• 서지 항목 없음 → 새 서지 항목", "• No library item → new library item"),
+                                  L("• PDF 없음 → ", "• No PDF → ") + pdf.file.lastPathComponent + L(" 첨부", " attached")]
+            plan.file = pdf.file; plan.sha1 = pdf.sha1
+        } else {
+            lines += [L("PDF: 무료 PDF 없음 — ", "PDF: no free PDF — ") + found.why,
+                      L("할 일: 새 서지 항목 만들기 (PDF 없음, 폴더에 넣지 않음)", "Will do: create a new library item (no PDF, no folder)"),
+                      L("변경 전 → 변경 후", "Before → After"), L("• 서지 항목 없음 → 새 서지 항목", "• No library item → new library item")]
+            if into != nil { lines.append(Self.byHand) }
+        }
+        save.generation = plan.generation; save.besideSimilar = beside; save.reference = true
         plan.save = save
         return finish(.ready)
+    }
+
+    static var byHand: String {
+        L("PDF는 직접 받아서 채팅에 첨부해 주면 mendeley_pdf_check → mendeley_save_pdf로 이 항목에 붙일 수 있어요.",
+          "Download the PDF yourself and attach it to the chat: mendeley_pdf_check → mendeley_save_pdf puts it on this item.")
+    }
+
+    // MARK: The free PDF (7/7)
+
+    /// The paper a fetched PDF must be: its title and first author, its published DOI, its arXiv id and its preprints' DOIs.
+    struct Expected: Equatable { var title: String, firstAuthor: String, doi: String?, arxiv: String?, preprints: Set<String> }
+
+    static func expected(_ record: MendeleyBib.Record) -> Expected {
+        let doi = record.doi.flatMap(Self.doi)
+        let arxiv = record.arxiv?.lowercased() ?? doi.flatMap { $0.hasPrefix("10.48550/arxiv.") ? String($0.dropFirst("10.48550/arxiv.".count)) : nil }
+        return Expected(title: record.title, firstAuthor: record.authors.first.map { nameKey($0.last) } ?? "",
+                        doi: doi.flatMap { $0.hasPrefix("10.48550/arxiv.") ? nil : $0 }, arxiv: arxiv, preprints: Set(record.hasPreprint.compactMap(Self.doi)))
+    }
+
+    /// A library item picked from a list: its own title, first author and identifiers.
+    func expected(document id: String) throws -> Expected {
+        guard Self.safeID(id), let document = try get("/documents/" + id, ["view": "client"], accept: Self.documentType).json else {
+            throw MCPSession.Failure(message: "Mendeley sent no document.")
+        }
+        let ids = document["identifiers"] as? [String: Any] ?? [:]
+        let first = (document["authors"] as? [[String: Any]])?.first.flatMap { $0["last_name"] as? String }.map(Self.nameKey) ?? ""
+        let arxiv = (ids["arxiv"] as? String).map { $0.lowercased().replacingOccurrences(of: "arxiv:", with: "").replacingOccurrences(of: "v\\d+$", with: "", options: .regularExpression) }
+        return Expected(title: document["title"] as? String ?? "", firstAuthor: first, doi: (ids["doi"] as? String).flatMap(Self.doi), arxiv: arxiv, preprints: [])
+    }
+
+    /// A fetched PDF kept for the save, and what the preview says of it.
+    struct Fetched: Equatable {
+        var file: URL, sha1: String, source: URL, size: Int, preprint: Bool
+        var lines: [String] {
+            let size = ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file)
+            return [L("PDF: ", "PDF: ") + source.absoluteString + " · " + size + " · SHA-1 " + String(sha1.prefix(12))]
+                + (preprint ? [L("주의: 출판본이 아닌 preprint PDF예요. 서지는 출판본으로 등록하고 PDF는 preprint를 붙여요. 원하지 않으면 등록하지 마세요.",
+                                 "Note: a preprint PDF, not the published version. The record is the published one and the PDF the preprint. Do not add it if that is not wanted.")] : [])
+        }
+    }
+
+    /// Time for the free PDF (all addresses): the check answers within the bridge's limit.
+    static var pdfTime: TimeInterval = 75
+
+    /// The free PDF addresses the indexes name for the paper, fetched in order into the chat folder; the first PDF that came is
+    /// read and kept only when it is that paper or its preprint. nil and why (each address's failure, or the file's mismatch) else.
+    func freePDF(_ want: Expected, _ named: Named, page: LandingMeta?, early: (file: URL, sha1: String, source: URL)?, into folder: URL) -> (pdf: Fetched?, why: String) {
+        func judge(_ got: (file: URL, sha1: String, source: URL)) -> (pdf: Fetched?, why: String) {
+            guard let data = try? Data(contentsOf: got.file), let pdf = Self.identify(data) else {
+                return (nil, L("받은 파일을 PDF로 읽지 못했어요.", "The fetched file did not read as a PDF."))
+            }
+            switch Self.fit(pdf, want, from: got.source) {
+            case .refused(let why):
+                return (nil, L("받은 PDF(", "The fetched PDF (") + got.source.absoluteString + L(")는 쓰지 않아요: ", ") is not used: ") + why)
+            case let fit: return (Fetched(file: got.file, sha1: got.sha1, source: got.source, size: data.count, preprint: fit == .preprint), "")
+            }
+        }
+        if let early { return judge(early) }
+        let landing = named.link.flatMap(URL.init(string:)).flatMap { ["doi.org", "dx.doi.org", "www.doi.org"].contains($0.host?.lowercased() ?? "") ? nil : $0 }
+        let list = PaperFetch.candidates(doi: want.doi ?? want.arxiv.map { "10.48550/arxiv." + $0 }, arxiv: want.arxiv, pmcid: named.pmcid, landing: landing, page: page)
+        guard !list.isEmpty else {
+            return (nil, L("무료로 받을 수 있는 PDF 주소를 찾지 못했어요 (arXiv·Europe PMC·Crossref·출판사 페이지·OpenAlex).",
+                           "No free PDF address was found (arXiv, Europe PMC, Crossref, the publisher's page, OpenAlex)."))
+        }
+        let deadline = Date().addingTimeInterval(Self.pdfTime)
+        var tried: [String] = []
+        for url in list {
+            guard Date() < deadline else { tried.append(L("나머지 주소는 시간이 다 돼서 시도하지 않았어요", "the other addresses were not tried, the time ran out")); break }
+            switch PaperFetch.download(url, into: folder) {
+            case .success(let got): return judge(got)
+            case .failure(let failure): tried.append((url.host ?? url.absoluteString) + ": " + Self.fetchReason(failure))
+            }
+        }
+        return (nil, Self.unique(tried).prefix(6).joined(separator: "; "))
+    }
+
+    enum Fit: Equatable { case same, preprint, refused(String) }
+
+    /// Whether a fetched PDF is the paper: the DOI the file settles on (its metadata or a labelled one on the first page, as the
+    /// PDF check reads it) is the paper's, or its arXiv or preprint DOI; with none, the first page's title and first author.
+    /// Another DOI, another title, a scan or an author the page does not show is refused: no guess goes onto the item.
+    static func fit(_ pdf: MendeleyPDF, _ want: Expected, from source: URL) -> Fit {
+        let preprintDOI = want.arxiv.flatMap { doi("10.48550/arxiv." + $0) }
+        let title = titleKey(want.title)
+        let titled = !title.isEmpty && ([pdf.paper.title] + pdf.titleChoices).compactMap { $0.map(titleKey) }.contains { $0 == title || similar($0, title) }
+        let author = pdf.paper.authors.first.map(lastName) ?? ""
+        let byline: Bool? = author.isEmpty || want.firstAuthor.isEmpty ? nil : author == want.firstAuthor
+        if pdf.scanned { return .refused(L("첫 쪽에 글자가 거의 없어서(스캔) 같은 논문인지 확인하지 못했어요.", "its first page has almost no text (a scan), so it could not be checked.")) }
+        if let ours = pdf.paper.doi {
+            if ours == want.doi || (want.doi == nil && ours == preprintDOI) { return .same }
+            if ours == preprintDOI || want.preprints.contains(ours) { return .preprint }
+            // arXiv's stamp on another paper's preprint: only with the same title and no other first author.
+            if ours.hasPrefix("10.48550/arxiv."), want.doi != nil, titled, byline != false { return .preprint }
+            return .refused(L("PDF의 DOI(\(ours))가 이 논문과 달라요.", "its DOI (\(ours)) is not this paper's."))
+        }
+        guard titled else {
+            return .refused(pdf.paper.title.map { L("제목이 달라요: ", "another title: ") + $0 } ?? L("DOI도 제목도 읽지 못했어요.", "neither a DOI nor a title could be read."))
+        }
+        guard byline == true else { return .refused(L("제목은 맞지만 첫 저자를 확인하지 못했어요.", "the title fits, but the first author could not be confirmed.")) }
+        let fromArxiv = ["arxiv.org", "export.arxiv.org", "www.arxiv.org"].contains(source.host?.lowercased() ?? "")
+        return fromArxiv && want.doi != nil ? .preprint : .same
+    }
+
+    static func fetchReason(_ failure: FetchFailure) -> String {
+        switch failure {
+        case .blockedByPublisher: return L("출판사가 막았어요 (403·429·봇 확인·로그인)", "the publisher refused (403, 429, a bot check or a login)")
+        case .httpStatus(let status): return "HTTP \(status)"
+        case .notPDF: return L("PDF가 아닌 페이지가 왔어요", "a page came instead of a PDF")
+        case .notHTTPS: return L("https 주소가 아니에요", "not an https address")
+        case .blockedAddress: return L("내부망 주소라 막았어요", "a private network address, refused")
+        case .tooLarge: return L("100 MB가 넘어요", "over 100 MB")
+        case .timeout: return L("시간 초과", "timed out")
+        case .tooManyRedirects: return L("리디렉션이 너무 많아요", "too many redirects")
+        case .network(let why): return L("연결 실패: ", "connection failed: ") + why
+        case .saveFailed(let why): return L("채팅 폴더에 저장하지 못했어요: ", "could not keep it in the chat folder: ") + why
+        }
     }
 
     /// nil while the plan still holds: Mendeley and adding records on, the same login. Else why to check again.
     public func current(_ plan: MendeleyReferencePlan) -> String? {
         guard Self.isOn(), Self.saves(Self.referenceAddTool) else { return L("Mendeley 서지 등록이 꺼졌어요.", "Adding records to Mendeley was switched off.") }
         guard active, loginGeneration == plan.generation else { return Self.switched }
+        if let file = plan.file {
+            guard Self.saves(Self.saveTool) else { return L("Mendeley PDF 저장이 차단됐어요.", "Saving PDFs to Mendeley was blocked.") }
+            // The fetched file is read again: other bytes under that name (the AI may write in the chat folder) are not the PDF checked.
+            guard (try? FileManager.default.attributesOfItem(atPath: file.path))?[.type] as? FileAttributeType == .typeRegular,
+                  let data = try? Data(contentsOf: file), Self.sha1(data) == plan.sha1 else {
+                return L("확인한 뒤 받은 PDF 파일이 바뀌었거나 없어졌어요.", "The fetched PDF changed or is gone since it was checked.")
+            }
+        }
         return nil
     }
 
     // The record for what the text names: an identifier's own record, the user's title, a PubMed id through Europe PMC,
     // a reference line through Crossref. `pmid` gets the PubMed id Europe PMC gives for a PMC id, `doi` the DOI it lists.
-    private func resolve(_ named: Named, _ typed: MendeleyPDF.Paper?, pmid: inout String?, doi pmidDOI: inout String?) -> MendeleyBib.Outcome {
+    private func resolve(_ named: Named, _ typed: MendeleyPDF.Paper?, page: LandingMeta?, pageWhy: String?,
+                         pmid: inout String?, doi pmidDOI: inout String?) -> MendeleyBib.Outcome {
         if let doi = named.doi ?? named.arxiv.map({ "10.48550/arxiv." + $0 }) ?? typed?.doi.flatMap(Self.doi) {
             return lookup(MendeleyPDF.Paper(title: typed?.title, authors: typed?.authors ?? [], year: typed?.year, doi: doi))
         }
@@ -224,7 +412,14 @@ extension Mendeley {
             return outcome
         }
         if named.link != nil {
-            return .manual(L("링크에서 DOI를 못 찾았어요. 논문의 DOI나 제목·저자·연도를 알려 주세요.", "Found no DOI in the link. Give the paper's DOI, or its title, authors and year."))
+            let ask = L(" 논문의 DOI나 제목·저자·연도를 알려 주세요.", " Give the paper's DOI, or its title, authors and year.")
+            // The page's own title and authors (no DOI in its tags) are searched like a typed title, never taken as the user's.
+            if let page, let title = page.title, !page.authors.isEmpty {
+                let outcome = lookup(MendeleyPDF.Paper(title: title, authors: page.authors, year: page.year))
+                guard case .manual = outcome else { return outcome }
+                return .manual(L("링크에서 DOI를 못 찾았고, 페이지의 제목(", "Found no DOI in the link, and the page's title (") + title + L(")으로도 찾지 못했어요.", ") found nothing either.") + ask)
+            }
+            return .manual(L("링크에서 DOI를 못 찾았어요", "Found no DOI in the link") + (pageWhy.map { L(" (페이지: ", " (the page: ") + $0 + ")" } ?? "") + "." + ask)
         }
         return citation(named.line ?? "")
     }

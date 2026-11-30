@@ -5950,25 +5950,45 @@ func testMendeleyAnnotations() {
 }
 runTest("testMendeleyAnnotations", testMendeleyAnnotations)
 
-// Mendeley tools 5/7: a paper from a DOI, a link or a reference line is checked against the library and added as a record
-// alone (POST /documents only), one card per save id; a lost answer never makes a second item.
+// Mendeley tools 5/7 and 7/7: a paper from a DOI, a link or a reference line is checked against the library and added as a
+// record (POST /documents), with its free PDF when one came and is that paper (POST /files), one card per save id; a lost
+// answer never makes a second item. The free PDF comes only from the fake PaperFetch transport below: no real network.
 func testMendeleyReference() {
     expect(!(MCPSecrets.store is MCPKeychain), "tests never touch the real Keychain")
     expect(!AccountStore.supportDir.hasPrefix(NSHomeDirectory() + "/Library/Application Support/AI Illuminati"), "the test home")
     let transport = MCPHTTP.transport, isEnterprise = ExternalMCP.isEnterprise, approve = MendeleyTools.approve, clock = SaveLog.clock, manager = FileManager.default
+    let fetchTransport = PaperFetch.transport, fetchResolver = PaperFetch.resolver
     let folder = manager.temporaryDirectory.appendingPathComponent("mendeley-reference-" + UUID().uuidString)
     try? manager.createDirectory(at: folder, withIntermediateDirectories: true)
     try? manager.removeItem(at: SaveLog.folder)
     let mendeley = Mendeley.shared
+    let pdfRoom = UUID(), chatFiles = URL(fileURLWithPath: AccountStore.supportDir).appendingPathComponent("chats/\(pdfRoom.uuidString).work/files")
+    try? manager.createDirectory(at: chatFiles, withIntermediateDirectories: true)
     defer {
         MCPHTTP.transport = transport; ExternalMCP.isEnterprise = isEnterprise; MendeleyTools.approve = approve; SaveLog.clock = clock
+        PaperFetch.transport = fetchTransport; PaperFetch.resolver = fetchResolver
         for tool in Mendeley.allToolNames { mendeley.setRule(tool, nil) }
         mendeley.disconnect(); try? manager.removeItem(at: folder); try? manager.removeItem(at: SaveLog.folder)
+        try? manager.removeItem(at: chatFiles.deletingLastPathComponent())
+    }
+
+    // The free PDF's web: pages by address (status, headers, body); anything else does not connect.
+    var web: [String: (status: Int, headers: [String: String], body: Data)] = [:], fetched: [String] = []
+    let webLock = NSLock()
+    PaperFetch.resolver = { _ in ["93.184.216.34"] }
+    PaperFetch.transport = { request, _, chunk in
+        let address = request.url!.absoluteString
+        guard let page = webLock.locked({ () -> (status: Int, headers: [String: String], body: Data)? in fetched.append(address); return web[address] }) else {
+            throw URLError(.cannotConnectToHost)
+        }
+        let hop = PaperFetch.Hop(status: page.status, headers: page.headers, remoteIP: "93.184.216.34")
+        if !page.body.isEmpty { _ = chunk(hop, page.body) }
+        return hop
     }
 
     // The fake: one library, Crossref works by DOI and bibliographic searches by their line, the catalog by arXiv id, Europe PMC by PMID.
     var docs: [[String: Any]] = [], works: [String: [String: Any]] = [:], searches: [String: [String]] = [:], catalog: [String: [String: Any]] = [:]
-    var europe: [String: [String: Any]] = [:], requests: [URLRequest] = [], made = 0, hold = false, held: [() -> Void] = []
+    var europe: [String: [String: Any]] = [:], requests: [URLRequest] = [], made = 0, hold = false, held: [() -> Void] = [], files: [[String: Any]] = []
     var unlisted: Set<String> = []   // items the list does not show yet, though each reads by its id
     let lock = NSLock()
     func reply(_ status: Int, _ body: Any? = nil, headers: [String: String] = [:]) -> MCPHTTP.Reply {
@@ -6006,6 +6026,16 @@ func testMendeleyReference() {
             if hold { held.append { docs.append(doc) }; throw MCPSession.Failure(message: "The server did not answer in time.") }
             docs.append(doc)
             return reply(201, doc)
+        case ("GET", "/files"):
+            let wanted = query["document_id"], listed = files.filter { file in wanted.map { file["document_id"] as? String == $0 } ?? true }
+            return reply(200, listed, headers: ["mendeley-count": "\(listed.count)"])
+        case ("POST", "/files"):
+            let link = request.value(forHTTPHeaderField: "Link") ?? "", body = request.httpBody ?? Data()
+            let document = link.range(of: "/documents/[^>]+", options: .regularExpression).map { String(link[$0].dropFirst("/documents/".count)) } ?? ""
+            let file: [String: Any] = ["id": "f-\(files.count + 1)", "document_id": document, "mime_type": "application/pdf", "file_name": "paper.pdf",
+                                       "filehash": Insecure.SHA1.hash(data: body).map { String(format: "%02x", $0) }.joined()]
+            files.append(file)
+            return reply(201, file)
         default:
             let parts = path.split(separator: "/").map(String.init)
             if method == "GET", parts.count == 2, parts[0] == "documents" {
@@ -6245,7 +6275,139 @@ func testMendeleyReference() {
     expect(MendeleySave(file: nil, sha1: nil, profile: "p-a", target: .new(record)).key == "ref|doi:10.1109/tuffc.2024.3001", "the key is the lower-case DOI")
     var titled = record; titled.doi = nil
     expect(MendeleySave(file: nil, sha1: nil, profile: "p-a", target: .new(titled)).key == "ref|title:a title|2024", "no identifier: title and year")
-    print("PASS: Mendeley reference (DOI, doi.org, publisher link, arXiv, reference line, PMID, in the library, similar, typed, refused card, lost answer)")
+
+    // 7/7: in the chat's own folder the check also fetches the free PDF (the fake web only) and reads it.
+    let pdfKey = hub.register(room: pdfRoom, roots: [WorkspaceRoot(path: chatFiles.path, directory: true, writable: true)], asker: account, origin: .member)
+    func pdfCall(_ name: String, _ arguments: [String: Any]) -> (text: String, error: Bool) {
+        let result = hub.handle(["op": "call", "session": pdfKey, "name": name, "arguments": arguments])
+        return ((result["content"] as? [[String: Any]])?.compactMap { $0["text"] as? String }.joined() ?? "", result["isError"] as? Bool == true)
+    }
+    func pdfCheck(_ input: String) -> (text: String, error: Bool) { pdfCall(MendeleyTools.referenceCheckName, ["input": input]) }
+    func paperPDF(_ title: String, doi: String?, stamp: String? = nil) -> Data {
+        var lines: [(String, Double, Double)] = [(title, 700, 18), ("Younghun Kim, Martin Prieto", 676, 11)]
+        if let doi { lines.append(("DOI: " + doi, 656, 10)) }
+        if let stamp { lines.append((stamp, 640, 10)) }
+        return mendeleyTestPDF([lines + [("Acoustic radiation force from a standing wave pushes soft tissue toward the pressure nodes.", 600, 10),
+                                         ("We measure the displacement with a laser vibrometer and compare it with the model.", 586, 10)]])
+    }
+    func hash(_ data: Data) -> String { Insecure.SHA1.hash(data: data).map { String(format: "%02x", $0) }.joined() }
+    func openAccess(_ doi: String, _ address: String, _ page: (status: Int, headers: [String: String], body: Data)) {
+        webLock.locked {
+            web["https://api.openalex.org/works/doi:" + doi.lowercased()] = (200, [:], try! JSONSerialization.data(withJSONObject: ["best_oa_location": ["pdf_url": address]]))
+            web[address] = page
+        }
+    }
+    let downloads = chatFiles.appendingPathComponent("downloads/mendeley")
+    let notUsed = L("는 쓰지 않아요", "is not used"), byHand = L("직접 받아서 채팅에 첨부", "Download the PDF yourself"), noFree = L("PDF: 무료 PDF 없음", "PDF: no free PDF")
+
+    // An open-access DOI: the record and the PDF from OpenAlex's address, both written after one card (document → file).
+    work("10.3390/s24010001", "Lamb wave transducer for transparent imaging")
+    let mdpi = paperPDF("Lamb wave transducer for transparent imaging", doi: "10.3390/s24010001")
+    openAccess("10.3390/s24010001", "https://www.mdpi.com/1424-8220/24/1/1/pdf", (200, ["content-type": "application/pdf"], mdpi))
+    result = pdfCheck("10.3390/s24010001")
+    let oaID = saveID(result.text) ?? ""
+    expect(!result.error && result.text.contains(notInLibrary) && result.text.contains("PDF: https://www.mdpi.com/1424-8220/24/1/1/pdf")
+           && result.text.contains("SHA-1 " + String(hash(mdpi).prefix(12))) && result.text.contains(L("새 서지 항목 만들기 + 이 PDF 붙이기", "create a new library item and attach this PDF"))
+           && !oaID.isEmpty && manager.fileExists(atPath: downloads.appendingPathComponent(String(hash(mdpi).prefix(12)) + ".pdf").path),
+           "an open-access DOI: the record and its PDF in the preview, the file in downloads/mendeley: \(result.text)")
+    var shown = cards.count
+    start = mark(); result = pdfCall(MendeleyTools.referenceAddName, ["save_id": oaID])
+    let oaDocument = lock.locked { docs.last?["id"] as? String ?? "" }
+    let oaFile = lock.locked { files.last ?? [:] }
+    expect(!result.error && cards.count == shown + 1 && cards.last!.detail.contains("PDF: https://www.mdpi.com") && posts(start) == ["/documents", "/files"]
+           && oaFile["document_id"] as? String == oaDocument && oaFile["filehash"] as? String == hash(mdpi),
+           "one card, then the item and the PDF on it: \(posts(start)) \(result.text)")
+    expect(pdfCheck("10.3390/s24010001").text.contains(L("PDF: 이미 붙어 있어요", "PDF: attached already")), "added: the item has its PDF, nothing to write")
+
+    // A PDF of another paper: not used, the record alone, and why.
+    work("10.3390/s24010002", "Microfluidic pumping with standing waves")
+    openAccess("10.3390/s24010002", "https://www.mdpi.com/1424-8220/24/1/2/pdf", (200, [:], paperPDF("Microbubble dynamics under chirped excitation", doi: "10.3390/s24019999")))
+    result = pdfCheck("10.3390/s24010002")
+    expect(result.text.contains(notInLibrary) && result.text.contains(noFree) && result.text.contains(notUsed) && result.text.contains("10.3390/s24019999")
+           && result.text.contains(byHand) && !result.text.contains("SHA-1"), "another paper's PDF is left out: \(result.text)")
+    start = mark(); result = pdfCall(MendeleyTools.referenceAddName, ["save_id": saveID(result.text) ?? ""])
+    expect(!result.error && posts(start) == ["/documents"], "the record alone: \(posts(start))")
+    // The same title with no DOI and no author on the page: unsure, so not used either.
+    work("10.3390/s24010003", "Ocular lens attenuation measured with pulse echo")
+    openAccess("10.3390/s24010003", "https://www.mdpi.com/1424-8220/24/1/3/pdf",
+               (200, [:], mendeleyTestPDF([[("Ocular lens attenuation measured with pulse echo", 700, 18), ("Acoustic radiation force from a standing wave pushes soft tissue toward the pressure nodes.", 600, 10),
+                                             ("We measure the displacement with a laser vibrometer and compare it with the model.", 586, 10)]])))
+    result = pdfCheck("10.3390/s24010003")
+    expect(result.text.contains(noFree) && result.text.contains(L("첫 저자를 확인하지 못했어요", "first author could not be confirmed")), "unsure is not used: \(result.text)")
+
+    // The publisher refuses (403): the record alone, the reason and how to add the PDF by hand.
+    work("10.1016/j.ultras.2024.107001", "Paywalled cavitation thresholds")
+    openAccess("10.1016/j.ultras.2024.107001", "https://www.sciencedirect.com/science/article/pii/S0041624X24000001/pdf", (403, [:], Data("Forbidden".utf8)))
+    result = pdfCheck("10.1016/j.ultras.2024.107001")
+    expect(result.text.contains(notInLibrary) && result.text.contains(noFree) && result.text.contains("www.sciencedirect.com: " + L("출판사가 막았어요", "the publisher refused"))
+           && result.text.contains(byHand) && result.text.contains(L("PDF 없음, 폴더에 넣지 않음", "no PDF, no folder")), "403: the record only and why: \(result.text)")
+    start = mark(); result = pdfCall(MendeleyTools.referenceAddName, ["save_id": saveID(result.text) ?? ""])
+    expect(!result.error && posts(start) == ["/documents"], "403: only the record: \(posts(start))")
+    // No free address at all.
+    work("10.1016/j.ultras.2024.107002", "Closed access hydrophone study")
+    result = pdfCheck("10.1016/j.ultras.2024.107002")
+    expect(result.text.contains(noFree) && result.text.contains("OpenAlex") && saveID(result.text) != nil, "no address: the record only: \(result.text)")
+
+    // In the library without a PDF: only the PDF goes onto that item.
+    work("10.3390/s24010004", "Retina stimulation by focused ultrasound")
+    lock.locked { docs.append(["id": "d-nopdf", "type": "journal", "title": "Retina stimulation by focused ultrasound", "year": 2024,
+                               "authors": [["first_name": "Younghun", "last_name": "Kim"]], "identifiers": ["doi": "10.3390/s24010004"]]) }
+    let retina = paperPDF("Retina stimulation by focused ultrasound", doi: "10.3390/s24010004")
+    openAccess("10.3390/s24010004", "https://www.mdpi.com/1424-8220/24/1/4/pdf", (200, [:], retina))
+    result = pdfCheck("https://doi.org/10.3390/s24010004")
+    expect(result.text.contains(inLibrary) && result.text.contains("d-nopdf") && result.text.contains(L("기존 항목에 이 PDF 붙이기", "attach this PDF to the existing item"))
+           && saveID(result.text) != nil, "in the library with no PDF: the PDF for it: \(result.text)")
+    start = mark(); result = pdfCall(MendeleyTools.referenceAddName, ["save_id": saveID(result.text) ?? ""])
+    expect(!result.error && posts(start) == ["/files"] && lock.locked { files.last?["document_id"] as? String } == "d-nopdf", "only the file, on that item: \(posts(start)) \(result.text)")
+    // In the library without a PDF and none free: nothing to write, how to add it by hand.
+    lock.locked { docs.append(["id": "d-nopdf-2", "type": "journal", "title": "Closed access hydrophone study", "year": 2024,
+                               "authors": [["first_name": "Younghun", "last_name": "Kim"]], "identifiers": ["doi": "10.1016/j.ultras.2024.107002"]]) }
+    result = pdfCheck("10.1016/j.ultras.2024.107002")
+    expect(result.text.contains(inLibrary) && result.text.contains(noFree) && result.text.contains(byHand) && saveID(result.text) == nil, "no PDF anywhere: nothing to write: \(result.text)")
+
+    // The fetched file changes before the add: nothing is written, no card, a new check is asked for.
+    work("10.3390/s24010005", "Needle hydrophone near field calibration")
+    let needle = paperPDF("Needle hydrophone near field calibration", doi: "10.3390/s24010005")
+    openAccess("10.3390/s24010005", "https://www.mdpi.com/1424-8220/24/1/5/pdf", (200, [:], needle))
+    let changedID = saveID(pdfCheck("10.3390/s24010005").text) ?? ""
+    let needleFile = downloads.appendingPathComponent(String(hash(needle).prefix(12)) + ".pdf")
+    try? paperPDF("Needle hydrophone near field calibration", doi: "10.3390/s24010006").write(to: needleFile)
+    shown = cards.count; start = mark(); result = pdfCall(MendeleyTools.referenceAddName, ["save_id": changedID])
+    expect(result.error && cards.count == shown && mark() == start && result.text.contains(L("다시 확인해 주세요", "Check it again")), "changed bytes: check again: \(result.text)")
+    // Moved out of downloads/mendeley (a link left in its place): refused the same way.
+    let movedID = saveID(pdfCheck("10.3390/s24010005").text) ?? ""
+    let outside = chatFiles.appendingPathComponent("moved.pdf")
+    try? manager.moveItem(at: needleFile, to: outside); try? manager.createSymbolicLink(at: needleFile, withDestinationURL: outside)
+    shown = cards.count; start = mark(); result = pdfCall(MendeleyTools.referenceAddName, ["save_id": movedID])
+    expect(result.error && cards.count == shown && mark() == start, "a link in place of the file: refused: \(result.text)")
+    try? manager.removeItem(at: needleFile)
+    // Refused on the card: no request to Mendeley and no new fetch.
+    let refusedPDF = saveID(pdfCheck("10.3390/s24010005").text) ?? ""
+    let fetches = webLock.locked { fetched.count }
+    answer = false; start = mark(); result = pdfCall(MendeleyTools.referenceAddName, ["save_id": refusedPDF]); answer = true
+    expect(!refusedPDF.isEmpty && !result.error && mark() == start && webLock.locked { fetched.count } == fetches, "refused: zero requests: \(result.text)")
+
+    // Only a preprint came (arXiv's copy of a published paper): offered, marked as a preprint, the record the published one.
+    work("10.1109/TUFFC.2024.3100", "Birefringence compensated lithium niobate window")
+    openAccess("10.1109/TUFFC.2024.3100", "https://arxiv.org/pdf/2401.05555v1",
+               (200, [:], paperPDF("Birefringence compensated lithium niobate window", doi: nil, stamp: "arXiv:2401.05555v1 [physics.app-ph] 3 Jan 2024")))
+    result = pdfCheck("10.1109/TUFFC.2024.3100")
+    expect(result.text.contains(L("출판본이 아닌 preprint PDF", "a preprint PDF, not the published version")) && result.text.contains("DOI 10.1109/tuffc.2024.3100")
+           && result.text.contains("PDF: https://arxiv.org/pdf/2401.05555v1") && saveID(result.text) != nil, "a preprint PDF is marked: \(result.text)")
+
+    // A publisher's link with no DOI in its address: its citation tags give the DOI and the PDF (the page read once).
+    let ncomms = "https://www.nature.com/articles/ncomms-test-1"
+    work("10.1038/s41467-024-00001-1", "Ultrasound neuromodulation of the retina in vivo")
+    webLock.locked {
+        web[ncomms] = (200, ["content-type": "text/html"], Data(#"<html><head><meta name="citation_title" content="Ultrasound neuromodulation of the retina in vivo"><meta name="citation_doi" content="10.1038/s41467-024-00001-1"><meta name="citation_pdf_url" content="https://www.nature.com/articles/ncomms-test-1.pdf"></head></html>"#.utf8))
+        web[ncomms + ".pdf"] = (200, [:], paperPDF("Ultrasound neuromodulation of the retina in vivo", doi: "10.1038/s41467-024-00001-1"))
+        fetched = []
+    }
+    result = pdfCheck(ncomms)
+    expect(result.text.contains(notInLibrary) && result.text.contains("DOI 10.1038/s41467-024-00001-1") && result.text.contains("PDF: " + ncomms + ".pdf")
+           && result.text.contains(ncomms + ", https://doi.org/10.1038/s41467-024-00001-1") && webLock.locked { fetched.filter { $0 == ncomms }.count } == 1,
+           "a publisher's page: its DOI and PDF: \(result.text)")
+    print("PASS: Mendeley reference (DOI, doi.org, publisher link, arXiv, reference line, PMID, in the library, similar, typed, refused card, lost answer; free PDF: OA, another paper, unsure, 403, none, PDF only, changed file, preprint, page tags)")
 }
 runTest("testMendeleyReference", testMendeleyReference)
 

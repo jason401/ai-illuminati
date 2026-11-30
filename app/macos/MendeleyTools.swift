@@ -20,7 +20,8 @@ final class MendeleyTools: ToolProvider {
     private struct Pending { let plan: MendeleyPlan; let room: UUID; let asker: String?; let made: Date; var tries = 0, busy = false }
     private let lock = NSLock()
     private var pending: [String: Pending] = [:]
-    // A record with no PDF: bound to the chat, the AI and the paper the input names (`key`), not to an attachment.
+    // A record (and its free PDF): bound to the chat, the AI and the paper the input names (`key`), not to an attachment;
+    // a fetched PDF to its place in the chat folder's downloads/mendeley and its SHA-1 (the plan's `file`, `sha1`).
     private struct ReferencePending { let plan: MendeleyReferencePlan; let room: UUID; let asker: String?; let made: Date; var tries = 0, busy = false }
     private var references: [String: ReferencePending] = [:]
 
@@ -204,7 +205,20 @@ final class MendeleyTools: ToolProvider {
         return ["content": [["type": "text", "text": text]], "isError": !finished]
     }
 
-    // MARK: A paper from a DOI, a link or a reference line, with no PDF (tools 5/7)
+    // MARK: A paper from a DOI, a link or a reference line, with its free PDF when there is one (tools 5/7, 7/7)
+
+    /// Where a free PDF is fetched to: the chat's own folder, and only for an AI that may add the paper here.
+    private func pdfFolder(_ context: ToolContext) -> URL? {
+        available(Self.referenceAddName, context) == nil ? nil : PaperFetch.chatFolder(room: context.room, roots: context.roots)
+    }
+
+    /// A fetched PDF still in this chat's downloads/mendeley as a plain file (its bytes are read again by `current`).
+    private func fetchedPlace(_ file: URL, _ context: ToolContext) -> Bool {
+        guard let folder = pdfFolder(context) else { return false }
+        let downloads = folder.appendingPathComponent("downloads/mendeley", isDirectory: true).resolvingSymlinksInPath().path + "/"
+        let place = file.deletingLastPathComponent().resolvingSymlinksInPath().path + "/" + file.lastPathComponent
+        return place.hasPrefix(downloads) && (try? FileManager.default.attributesOfItem(atPath: file.path))?[.type] as? FileAttributeType == .typeRegular
+    }
 
     private func reference(_ arguments: [String: Any], _ context: ToolContext) -> [String: Any] {
         func string(_ key: String) -> String? {
@@ -217,7 +231,7 @@ final class MendeleyTools: ToolProvider {
             .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         let paper = MendeleyPDF.Paper(title: string("title"), authors: authors, year: (arguments["year"] as? NSNumber)?.intValue)
         let ask = MendeleyAsk(choice: (arguments["choice"] as? NSNumber)?.intValue, paper: paper, scope: "\(context.room)|\(context.asker?.id ?? "")")
-        let plan = Mendeley.shared.referencePlan(input, ask)
+        let plan = Mendeley.shared.referencePlan(input, ask, folder: pdfFolder(context))
         var text = plan.preview
         switch plan.stage {
         case .ready:
@@ -260,7 +274,13 @@ final class MendeleyTools: ToolProvider {
                                            : L("이 채팅에서 확인한 등록이 아니에요.", "That is not a paper checked in this chat.") + again)
         }
         func drop() { lock.withLock { _ = references.removeValue(forKey: id) } }
-        func access() -> String? { available(tool.name, context) == nil ? L("이 채팅의 권한이 바뀌었어요.", "This chat's access changed.") : nil }
+        func access() -> String? {
+            if available(tool.name, context) == nil { return L("이 채팅의 권한이 바뀌었어요.", "This chat's access changed.") }
+            if let file = entry.plan.file, !fetchedPlace(file, context) {
+                return L("받은 PDF가 이 채팅 폴더의 downloads/mendeley에 없어요.", "The fetched PDF is no longer in this chat folder's downloads/mendeley.")
+            }
+            return nil
+        }
         func changed() -> String? { access() ?? Mendeley.shared.current(entry.plan) }
         if let why = changed() { drop(); return ToolHub.failure(why + again) }
         let needsApproval = Mendeley.rule(tool.name) == .ask

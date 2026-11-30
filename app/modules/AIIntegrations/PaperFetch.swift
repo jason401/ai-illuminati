@@ -157,9 +157,14 @@ public enum PaperFetch {
     /// citation_pdf_url, OpenAlex, and last Crossref's text-mining links (they often need a publisher's token). Only these
     /// indexes are asked (GET, the identifier only) and only https addresses come back; an index that fails is skipped.
     public static func candidates(doi: String? = nil, arxiv: String? = nil, pmcid: String? = nil, landing: URL? = nil) -> [URL] {
+        candidates(doi: doi, arxiv: arxiv, pmcid: pmcid, landing: landing, page: nil)
+    }
+
+    /// `known`: the landing page's tags read already (the reference check read them for the DOI), so the page is not asked twice.
+    static func candidates(doi: String?, arxiv: String?, pmcid: String?, landing: URL?, page known: LandingMeta?) -> [URL] {
         // A DOI alone still has its landing page (doi.org sends to the publisher's), for its citation_pdf_url.
         let given = doi.flatMap(self.doi)
-        let page = (landing ?? given.flatMap(doiPath).flatMap { URL(string: "https://doi.org/" + $0) }).flatMap { try? meta($0).get() }
+        let page = known ?? (landing ?? given.flatMap(doiPath).flatMap { URL(string: "https://doi.org/" + $0) }).flatMap { try? meta($0).get() }
         let doi = given ?? page?.doi
         var found: [URL] = [], mining: [URL] = []
         func add(_ text: String?) { if let url = text.flatMap(secure), !found.contains(url) { found.append(url) } }

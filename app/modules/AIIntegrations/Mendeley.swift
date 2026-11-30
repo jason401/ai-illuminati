@@ -342,7 +342,8 @@ public final class Mendeley: ObservableObject {
                  "Check a PDF the user attached to this chat against their Mendeley library before saving it: which paper it is, "
                  + "whether it is saved already, the new or existing item, another PDF on it, the folder and what saving would do. "
                  + "Show the user the preview as it is. When it offers numbered choices, ask the user and call again with choice; "
-                 + "when the paper is unknown, ask for the title, authors and year and call again with them. A ready preview gives a save_id.",
+                 + "when the paper is unknown, ask for the title, authors and year and call again with them. A ready preview gives a save_id. "
+                 + "Only for a PDF attached to the chat; for a DOI, link or reference with no attachment use mendeley_reference_check.",
                  ["attachment": text("The attached PDF's file name as the chat shows it (leave out when only one PDF is attached)"),
                   "choice": number("The number the user picked from the last preview's list"),
                   "title": text("The paper's title, as the user confirmed it"),
@@ -355,22 +356,32 @@ public final class Mendeley: ObservableObject {
                  + "The default rule asks the user on a card. Use the save_id from mendeley_pdf_check only after the user asked to save. "
                  + "After a partial failure the same save_id skips steps already done.",
                  ["save_id": text("save_id from mendeley_pdf_check")], ["save_id"], kind: .write, prerequisite: checkTool),
-            tool(referenceCheckTool, ("DOI·링크·인용문으로 논문을 찾고 라이브러리에 있는지 확인", "Find a paper by DOI, link or reference and check your library"),
-                 "Find the paper a DOI, a doi.org or arXiv link or id, a PMID or PMC link, a publisher's page link or one reference line names, and check "
-                 + "whether the user's Mendeley library has it (the same DOI, arXiv id or PMID first, then title, first author and year). No PDF is read "
-                 + "or saved. The result is one of: in the library (its document id; to put it in a folder use mendeley_folder_add), not in the library "
-                 + "(the record that would be added and a save_id for mendeley_reference_add), choice needed (numbered papers or library items: show them, "
+            tool(referenceCheckTool, ("DOI·링크·인용문으로 논문을 찾고 라이브러리 확인, 무료 PDF까지 미리보기", "Find a paper by DOI, link or reference, check your library and preview its free PDF"),
+                 "Use this when the user gives a DOI, a link or a reference and asks to add the paper to Mendeley (\"이 논문 Mendeley에 추가해 줘 …\"). "
+                 + "Order: call this, show the user the preview as it is, then call mendeley_reference_add with its save_id only when the user wants it "
+                 + "added (if they already said to just add it, call it right away: an Ask rule still shows the user a card). It finds the paper a DOI, "
+                 + "a doi.org or arXiv link or id, a PMID or PMC link, a publisher's page link (its citation tags) or one reference line names, and checks "
+                 + "whether the user's Mendeley library has it (the same DOI, arXiv id or PMID first, then title, first author and year). For a paper not "
+                 + "in the library, or in it without a PDF, the app looks for a free PDF (arXiv, Europe PMC, Crossref, the publisher's page, OpenAlex; "
+                 + "never around a paywall or a login), fetches it into the chat folder and checks it is that paper; the preview names its source, "
+                 + "size and SHA-1, marks a preprint PDF, or says why there is none (then only the record is added: tell the user they can download "
+                 + "the PDF and attach it to the chat). The result is one of: in the library (its document id; nothing is added again), not in the "
+                 + "library or in it with no PDF (what would be written and a save_id), choice needed (numbered papers or library items: show them, "
                  + "ask the user and call again with the same input and choice; never pick for them) or input needed (ask the user for the DOI, or the "
-                 + "title, authors and year, and call again with what they confirm; never fill it in yourself). For several papers call it once for each.",
+                 + "title, authors and year, and call again with what they confirm; never fill it in yourself). No folder is chosen: use "
+                 + "mendeley_folder_add only when the user names one. A PDF attached to the chat goes through mendeley_pdf_check and mendeley_save_pdf "
+                 + "instead. For several papers call it once for each.",
                  ["input": text("The DOI, link, arXiv id, PMID or reference line, as the user gave it"),
                   "choice": number("The number the user picked from the last answer's list for this input"),
                   "title": text("The paper's title, as the user confirmed it"),
                   "authors": ["type": "array", "items": ["type": "string"], "description": "Authors as the user confirmed them, \"Last, First\""] as [String: Any],
                   "year": number("Publication year, as the user confirmed it")], ["input"]),
-            tool(referenceAddTool, ("확인한 논문의 서지를 PDF 없이 라이브러리에 등록", "Add a checked paper's record to your library (no PDF)"),
-                 "Add the record mendeley_reference_check showed as a new library item: only that record (POST /documents), no PDF and no folder. "
-                 + "Use its save_id only after the user asked to add the paper; one card per save_id (no batch). The default rule asks the user on a card. "
-                 + "Called again after a lost answer or a partial failure, it never makes a second item.",
+            tool(referenceAddTool, ("확인한 논문의 서지와 무료 PDF를 라이브러리에 등록", "Add a checked paper's record and free PDF to your library"),
+                 "Write what mendeley_reference_check previewed: the new library item (POST /documents) and, when the preview had a free PDF, that PDF "
+                 + "on it (POST /files); for an item already there with no PDF only the PDF. No folder. Use its save_id only after the user asked to "
+                 + "add the paper; one card per save_id (no batch). The default rule asks the user on a card. The fetched PDF is read again right "
+                 + "before the write: changed or gone, nothing is written and the paper must be checked again. Called again after a lost answer or "
+                 + "a partial failure, it never makes a second item.",
                  ["save_id": text("save_id from mendeley_reference_check")], ["save_id"], kind: .write, prerequisite: referenceCheckTool),
             tool(folderCreate, ("내 폴더(컬렉션) 만들기, 상위 폴더 아래도 가능", "Make one of your folders (collections), optionally under another"),
                  "Make one of the user's own Mendeley folders (Collections in the app), at the top level or under a parent. "

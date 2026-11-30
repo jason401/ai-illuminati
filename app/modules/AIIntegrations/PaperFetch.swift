@@ -10,8 +10,7 @@ import AIWorkspace
 // help.openalex.org/api/authentication, read 2026-11-29). Unpaywall is not used: it wants the user's email on every request.
 // A paywall, a login, a bot check or a page instead of a PDF ends as "no free PDF": nothing is worked around (an honest
 // User-Agent, no cookies, no credentials, no browser). Every hop must be https and its host must resolve to public
-// addresses only; redirects are followed here one at a time (at most 5) so each new host is checked before it is asked,
-// and the address actually reached (task metrics) is checked again, as URLSession cannot pin the resolved IP (DNS rebinding).
+// addresses only. Each redirect (at most 5) is resolved and pinned before the request, with TLS still verified for its hostname.
 
 /// What a landing page's citation meta tags say.
 public struct LandingMeta: Equatable {
@@ -39,14 +38,14 @@ public enum FetchFailure: Error, Equatable {
 
 public enum PaperFetch {
     /// One answer as the network gave it, no redirect followed.
-    struct Hop { var status = 0, headers: [String: String] = [:], remoteIP: String? = nil }
+    struct Hop { var status = 0, headers: [String: String] = [:] }
     /// Host → its addresses (numeric strings).
     typealias Resolver = (String) -> [String]
     /// Sends one request without following redirects; `chunk` gets each piece of the body with the answer's head and
     /// returns false to stop reading. Throws `URLError` when the connection fails or times out.
-    typealias Transport = (_ request: URLRequest, _ timeout: TimeInterval, _ chunk: @escaping (Hop, Data) -> Bool) throws -> Hop
+    typealias Transport = (_ request: URLRequest, _ addresses: [String], _ timeout: TimeInterval, _ chunk: @escaping (Hop, Data) -> Bool) throws -> Hop
     static var resolver: Resolver = systemResolve
-    static var transport: Transport = sessionSend
+    static var transport: Transport = pinnedSend
     static let maxRedirects = 5, maxPDF = 100 << 20, maxPage = 2 << 20
     static var totalTime: TimeInterval = 60   // a var for the test only
     static var userAgent: String {
@@ -64,7 +63,9 @@ public enum PaperFetch {
     // MARK: Landing page
 
     /// Reads at most 2 MB of the page and only its meta tags (no script runs). A link that is itself a PDF gives it as `pdfURL`.
-    public static func meta(_ url: URL) -> Result<LandingMeta, FetchFailure> {
+    public static func meta(_ url: URL) -> Result<LandingMeta, FetchFailure> { meta(url, accepting: { _ in true }) }
+
+    static func meta(_ url: URL, accepting: (URL) -> Bool) -> Result<LandingMeta, FetchFailure> {
         var page = Data()
         let answer = fetch(url, accept: "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5") { data in
             page.append(data.prefix(maxPage - page.count)); return page.count < maxPage
@@ -72,6 +73,7 @@ public enum PaperFetch {
         switch answer {
         case .failure(let failure): return .failure(failure)
         case .success(let got):
+            guard accepting(got.url) else { return .failure(.blockedAddress) }
             if hasPDFHeader(page) { return .success(LandingMeta(pdfURL: url)) }
             let text = String(decoding: page, as: UTF8.self), found = parse(text, base: got.url)
             if found == LandingMeta(), isBotCheck(text) { return .failure(.blockedByPublisher) }
@@ -312,13 +314,16 @@ public enum PaperFetch {
 
     // MARK: Requests
 
-    /// GET `start`, following at most five redirects; every address is checked before it is asked and again after
-    /// (the address reached). `body` gets only the final 2xx answer's bytes and returns false to stop reading.
+    /// GET `start` with each hop pinned to its verified public addresses. `body` sees only the final 2xx response.
     static func fetch(_ start: URL, accept: String, body: @escaping (Data) -> Bool) -> Result<(url: URL, status: Int), FetchFailure> {
         let deadline = Date().addingTimeInterval(totalTime)
         var url = start
         for hop in 0...maxRedirects {
-            if let failure = check(url, before: deadline) { return .failure(failure) }
+            let addresses: [String]
+            switch verifiedAddresses(url, before: deadline) {
+            case .failure(let failure): return .failure(failure)
+            case .success(let ips): addresses = ips
+            }
             let left = deadline.timeIntervalSinceNow
             guard left > 0 else { return .failure(.timeout) }
             var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: left)
@@ -329,7 +334,7 @@ public enum PaperFetch {
             var page = Data()
             let answer: Hop
             do {
-                answer = try transport(request, left) { head, data in
+                answer = try transport(request, addresses, left) { head, data in
                     if head.headers["cf-mitigated"] != nil || (300..<400).contains(head.status) { return false }
                     if (200..<300).contains(head.status) { return body(data) }
                     page.append(data.prefix(maxPage - page.count)); return page.count < maxPage
@@ -337,9 +342,6 @@ public enum PaperFetch {
             }
             catch let error as URLError where error.code == .timedOut { return .failure(.timeout) }
             catch { return .failure(.network(error.localizedDescription)) }
-            // Connected somewhere private after all (the name changed between the check and the connection), or the
-            // address reached is unknown: drop it.
-            guard let ip = answer.remoteIP, !blocked(ip: ip) else { return .failure(.blockedAddress) }
             if Date() > deadline { return .failure(.timeout) }
             // Cloudflare marks its challenge so on any status, a 200 too.
             if answer.headers["cf-mitigated"] != nil { return .failure(.blockedByPublisher) }
@@ -358,16 +360,17 @@ public enum PaperFetch {
         return .failure(.tooManyRedirects)
     }
 
-    /// nil when `url` may be asked: https, no credentials in it, a host that is no local name and resolves to public addresses only.
-    static func check(_ url: URL, before deadline: Date) -> FetchFailure? {
-        guard url.scheme?.lowercased() == "https" else { return .notHTTPS }
-        guard url.user == nil, url.password == nil, var host = url.host?.lowercased(), !host.isEmpty else { return .blockedAddress }
+    /// Resolve once per hop. No request is made unless every returned address is public.
+    static func verifiedAddresses(_ url: URL, before deadline: Date) -> Result<[String], FetchFailure> {
+        guard url.scheme?.lowercased() == "https" else { return .failure(.notHTTPS) }
+        guard url.user == nil, url.password == nil, var host = url.host?.lowercased(), !host.isEmpty else { return .failure(.blockedAddress) }
         host = host.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
         while host.hasSuffix(".") { host.removeLast() }
-        if host.isEmpty || host == "localhost" || host.hasSuffix(".localhost") || host.hasSuffix(".local") || host == "local" { return .blockedAddress }
-        guard let ips = numeric(host) != nil ? [host] : resolve(host, before: deadline) else { return .timeout }
-        if ips.isEmpty { return .network("\(host) did not resolve") }
-        return ips.contains(where: blocked(ip:)) ? .blockedAddress : nil
+        if host.isEmpty || host == "localhost" || host.hasSuffix(".localhost") || host.hasSuffix(".local") || host == "local" { return .failure(.blockedAddress) }
+        guard let ips = numeric(host) != nil ? [host] : resolve(host, before: deadline) else { return .failure(.timeout) }
+        if ips.isEmpty { return .failure(.network("\(host) did not resolve")) }
+        guard ips.allSatisfy({ !$0.contains("%") && !blocked(ip: $0) }) else { return .failure(.blockedAddress) }
+        return .success(Mendeley.unique(ips))
     }
 
     /// The address's bytes (4 or 16), nil when it is no numeric address.
@@ -393,7 +396,9 @@ public enum PaperFetch {
         if head.allSatisfy({ $0 == 0 }) { return true }   // ::, ::1 and the old IPv4-compatible form
         if head.prefix(10).allSatisfy({ $0 == 0 }) && bytes[10] == 0xff && bytes[11] == 0xff { return v4(bytes[12...]) }   // ::ffff:a.b.c.d
         if Array(head) == [0, 0x64, 0xff, 0x9b, 0, 0, 0, 0, 0, 0, 0, 0] { return v4(bytes[12...]) }   // NAT64 64:ff9b::/96
-        return bytes[0] == 0xff || bytes[0] & 0xfe == 0xfc || (bytes[0] == 0xfe && bytes[1] & 0xc0 == 0x80) || (bytes[0] == 0xfe && bytes[1] & 0xc0 == 0xc0)
+        // Only global unicast, excluding the 6to4 and Teredo transition ranges.
+        return bytes[0] & 0xe0 != 0x20 || (bytes[0] == 0x20 && bytes[1] == 0x02)
+            || (bytes[0] == 0x20 && bytes[1] == 0x01 && bytes[2] == 0 && bytes[3] == 0)
     }
 
     /// The resolver within the fetch's time (getaddrinfo has no timeout of its own); nil when the time ran out first.
@@ -422,62 +427,79 @@ public enum PaperFetch {
         return found
     }
 
-    /// The real transport: an ephemeral session (no cookies, cache or stored credentials), redirects handed back unfollowed.
-    static func sessionSend(_ request: URLRequest, _ timeout: TimeInterval, _ chunk: @escaping (Hop, Data) -> Bool) throws -> Hop {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.httpCookieStorage = nil; configuration.httpShouldSetCookies = false; configuration.httpCookieAcceptPolicy = .never
-        configuration.urlCache = nil; configuration.urlCredentialStorage = nil; configuration.waitsForConnectivity = false
-        configuration.timeoutIntervalForRequest = min(timeout, 30); configuration.timeoutIntervalForResource = timeout
-        let reader = Reader(chunk: chunk), queue = OperationQueue()
-        queue.maxConcurrentOperationCount = 1
-        let session = URLSession(configuration: configuration, delegate: reader, delegateQueue: queue)
-        defer { session.invalidateAndCancel() }
-        let end = DispatchTime.now() + timeout   // the fetch's own deadline: nothing waits past it
-        session.dataTask(with: request).resume()
-        guard reader.done.wait(timeout: end) == .success else { reader.close(); throw URLError(.timedOut) }
-        _ = reader.measured.wait(timeout: end)   // the metrics may come just after the end; none means no address reached
-        reader.close(); queue.waitUntilAllOperationsAreFinished()
-        if let failure = reader.failure { throw failure }
-        return reader.hop
+    // Curl uses only the pinned addresses for this hop. The URL still supplies the HTTPS hostname and certificate identity.
+    static func curlArguments(_ request: URLRequest, _ addresses: [String], _ timeout: TimeInterval) -> [String]? {
+        guard let url = request.url, url.scheme?.lowercased() == "https", url.user == nil, url.password == nil,
+              !addresses.isEmpty, addresses.allSatisfy({ !$0.contains("%") && !blocked(ip: $0) }) else { return nil }
+        let port = url.port ?? 443
+        guard (1...65535).contains(port) else { return nil }
+        let pins = addresses.map { $0.contains(":") ? "[\($0)]" : $0 }.joined(separator: ",")
+        let target = "paper-fetch.invalid"
+        let seconds = String(format: "%.3f", locale: Locale(identifier: "en_US_POSIX"), max(0.001, timeout))
+        return ["--disable", "--noproxy", "*", "--globoff", "--proto", "=https",
+                "--connect-to", "::\(target):\(port)", "--resolve", "\(target):\(port):\(pins)",
+                "--max-time", seconds, "--silent", "--include", "--no-buffer",
+                "--user-agent", request.value(forHTTPHeaderField: "User-Agent") ?? userAgent,
+                "--header", "Accept: " + (request.value(forHTTPHeaderField: "Accept") ?? "*/*"),
+                "--url", url.absoluteString]
     }
 
-    final class Reader: NSObject, URLSessionDataDelegate {
-        private var chunk: ((Hop, Data) -> Bool)?
-        private let lock = NSLock()
-        var hop = Hop(), stopped = false, failure: Error?
-        let done = DispatchSemaphore(value: 0), measured = DispatchSemaphore(value: 0)
-        init(chunk: @escaping (Hop, Data) -> Bool) { self.chunk = chunk }
-        /// After the caller stopped waiting nothing reaches its closure (a late piece after a timeout).
-        func close() { lock.lock(); chunk = nil; lock.unlock() }
-
-        // PaperFetch.fetch follows the redirect itself after checking the next host: the 3xx comes back as the answer.
-        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-                        newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) { completionHandler(nil) }
-        // Only the server's certificate is checked; no credential is ever offered.
-        func urlSession(_ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge,
-                        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
-            completionHandler(challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust ? .performDefaultHandling : .cancelAuthenticationChallenge, nil)
+    /// One bounded GET. Curl decodes HTTP framing and leaves redirects for fetch() to check and pin separately.
+    static func pinnedSend(_ request: URLRequest, _ addresses: [String], _ timeout: TimeInterval,
+                           _ chunk: @escaping (Hop, Data) -> Bool) throws -> Hop {
+        guard let arguments = curlArguments(request, addresses, timeout) else { throw URLError(.badURL) }
+        let task = Process(), pipe = Pipe()
+        task.executableURL = URL(fileURLWithPath: "/usr/bin/curl")
+        task.arguments = arguments
+        task.environment = [:]
+        task.standardInput = FileHandle.nullDevice
+        task.standardOutput = pipe
+        task.standardError = FileHandle.nullDevice
+        try task.run()
+        defer {
+            if task.isRunning { task.terminate() }
+            task.waitUntilExit()
         }
-        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
-                        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
-            if let http = response as? HTTPURLResponse {
-                hop.status = http.statusCode
-                for (key, value) in http.allHeaderFields { hop.headers["\(key)".lowercased()] = "\(value)" }
+        var head = Hop(), pending = Data()
+        let endOfHead = Data("\r\n\r\n".utf8)
+        while let data = try pipe.fileHandleForReading.read(upToCount: 64 * 1024), !data.isEmpty {
+            if head.status != 0 {
+                if !chunk(head, data) { return head }
+                continue
             }
-            completionHandler(.allow)
+            pending.append(data)
+            while let end = pending.range(of: endOfHead) {
+                guard pending.distance(from: pending.startIndex, to: end.lowerBound) <= 64 * 1024,
+                      let parsed = parseHead(pending.prefix(upTo: end.lowerBound)) else { throw URLError(.badServerResponse) }
+                pending.removeSubrange(pending.startIndex..<end.upperBound)
+                if (100..<200).contains(parsed.status), parsed.status != 101 { continue }
+                head = parsed
+                if !chunk(head, pending) { return head }
+                pending.removeAll()
+                break
+            }
+            guard pending.count <= 64 * 1024 else { throw URLError(.badServerResponse) }
         }
-        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-            lock.lock(); defer { lock.unlock() }
-            if !stopped, chunk?(hop, data) != true { stopped = true; dataTask.cancel() }
+        task.waitUntilExit()
+        if task.terminationStatus == 28 { throw URLError(.timedOut) }
+        guard task.terminationStatus == 0 else {
+            throw MCPSession.Failure(message: "HTTPS transfer failed (curl \(task.terminationStatus)).")
         }
-        func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
-            hop.remoteIP = metrics.transactionMetrics.last(where: { $0.remoteAddress != nil })?.remoteAddress
-            measured.signal()
+        guard head.status != 0 else { throw URLError(.badServerResponse) }
+        return head
+    }
+
+    static func parseHead(_ data: Data) -> Hop? {
+        let lines = String(decoding: data, as: UTF8.self).components(separatedBy: "\r\n")
+        guard let statusLine = lines.first, statusLine.hasPrefix("HTTP/"),
+              let status = statusLine.split(separator: " ").dropFirst().first.flatMap({ Int($0) }),
+              (100...599).contains(status) else { return nil }
+        var headers: [String: String] = [:]
+        for line in lines.dropFirst() {
+            guard let colon = line.firstIndex(of: ":") else { continue }
+            headers[line[..<colon].lowercased()] = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
         }
-        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-            if let error, !stopped { failure = error }
-            done.signal()
-        }
+        return Hop(status: status, headers: headers)
     }
 
     static func matches(_ pattern: String, in text: String) -> [String] {

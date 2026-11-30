@@ -5738,6 +5738,10 @@ func testMendeleyAnnotations() {
     }
     context.closePDF()
     let bytes = pdfData as Data, hash = Mendeley.sha1(bytes), pdf = PDFDocument(data: bytes)!
+    let secondQuote = "The second attachment has distinct results"
+    let secondData = mendeleyTestPDF([[(secondQuote, 650, 12)]])
+    let secondPDF = PDFDocument(data: secondData)!, secondHash = Mendeley.sha1(secondData)
+    var secondAttached = false
 
     // The fake: one document with one PDF, its annotations; lose: the next write of that kind gets no answer.
     var notes: [String: [String: Any]] = ["a-old": ["id": "a-old", "document_id": "d-1", "type": "note", "text": "<p>Check Eq. 4</p>", "privacy_level": "private",
@@ -5750,7 +5754,9 @@ func testMendeleyAnnotations() {
     MCPHTTP.transport = { request, _, _, _ in
         lock.lock(); defer { lock.unlock() }
         requests.append(request)
-        if request.url?.host == "s3.example.com" { return MCPHTTP.Reply(status: 200, headers: [:], body: bytes, messages: []) }
+        if request.url?.host == "s3.example.com" {
+            return MCPHTTP.Reply(status: 200, headers: [:], body: request.url?.path == "/f-2.pdf" ? secondData : bytes, messages: [])
+        }
         guard request.url?.host == "api.mendeley.com", request.value(forHTTPHeaderField: "Authorization") == "Bearer t-a" else { return reply(401) }
         let url = request.url!, method = request.httpMethod ?? "GET", parts = url.path.split(separator: "/").map(String.init)
         let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
@@ -5765,10 +5771,13 @@ func testMendeleyAnnotations() {
                 : reply(404, ["message": "no such document"])
         case ("GET", "files", 1):
             let only = query.first { $0.name == "document_id" }?.value
-            let all: [[String: Any]] = [["id": "f-1", "document_id": "d-1", "file_name": "kim.pdf", "mime_type": "application/pdf", "filehash": hash]]
+            var all: [[String: Any]] = [["id": "f-1", "document_id": "d-1", "file_name": "kim.pdf", "mime_type": "application/pdf", "filehash": hash]]
+            if secondAttached {
+                all.append(["id": "f-2", "document_id": "d-1", "file_name": "second.pdf", "mime_type": "application/pdf", "filehash": secondHash])
+            }
             let items = all.filter { only == nil || $0["document_id"] as? String == only }
             return reply(200, items, headers: ["mendeley-count": "\(items.count)"])
-        case ("GET", "files", 2): return reply(303, headers: ["location": "https://s3.example.com/f-1.pdf?sig=1"])
+        case ("GET", "files", 2): return reply(303, headers: ["location": "https://s3.example.com/\(parts[1]).pdf?sig=1"])
         case ("GET", "annotations", 1):
             let only = query.first { $0.name == "document_id" }?.value
             let items = notes.keys.sorted().map { notes[$0]! }.filter { $0["document_id"] as? String == only }
@@ -5953,6 +5962,15 @@ func testMendeleyAnnotations() {
     start = mark(); shown = cards.count; result = call("mendeley_highlight_add", ["document_id": "d-1", "quote": "Methods", "file_id": "f-7"])
     let fetched = lock.locked { Array(requests.dropFirst(start)) }.filter { $0.url?.host == "s3.example.com" || $0.url?.path == "/files/f-1" }
     expect(result.error && result.text.contains("f-7") && fetched.isEmpty && cards.count == shown, "an unknown file id downloads nothing: \(result.text)")
+    let hit = Mendeley.quoteHits(secondPDF, secondQuote).first!
+    let secondBoxes = Mendeley.positions(hit.selection, page: secondPDF.page(at: 0)!, number: 1)
+    lock.locked {
+        secondAttached = true
+        notes["a-second"] = ["id": "a-second", "document_id": "d-1", "type": "highlight", "positions": secondBoxes, "filehash": secondHash]
+    }
+    result = call("mendeley_annotations", ["document_id": "d-1"])
+    expect(!result.error && result.text.contains("a-second · p.1 highlight: “" + secondQuote + "”"),
+           "the highlight list reads the PDF identified by the annotation hash: \(result.text)")
     print("PASS: Mendeley annotations (private note, quote 0/1/2 times, positions round trip, update and delete cards, refusals, Enterprise)")
 }
 runTest("testMendeleyAnnotations", testMendeleyAnnotations)
@@ -5983,12 +6001,12 @@ func testMendeleyReference() {
     var web: [String: (status: Int, headers: [String: String], body: Data)] = [:], fetched: [String] = []
     let webLock = NSLock()
     PaperFetch.resolver = { _ in ["93.184.216.34"] }
-    PaperFetch.transport = { request, _, chunk in
+    PaperFetch.transport = { request, _, _, chunk in
         let address = request.url!.absoluteString
         guard let page = webLock.locked({ () -> (status: Int, headers: [String: String], body: Data)? in fetched.append(address); return web[address] }) else {
             throw URLError(.cannotConnectToHost)
         }
-        let hop = PaperFetch.Hop(status: page.status, headers: page.headers, remoteIP: "93.184.216.34")
+        let hop = PaperFetch.Hop(status: page.status, headers: page.headers)
         if !page.body.isEmpty { _ = chunk(hop, page.body) }
         return hop
     }
@@ -6396,7 +6414,15 @@ func testMendeleyReference() {
     result = pdfCheck("https://doi.org/10.3390/s24010004")
     expect(result.text.contains(inLibrary) && result.text.contains("d-nopdf") && result.text.contains(L("기존 항목에 이 PDF 붙이기", "attach this PDF to the existing item"))
            && saveID(result.text) != nil, "in the library with no PDF: the PDF for it: \(result.text)")
-    start = mark(); result = pdfCall(MendeleyTools.referenceAddName, ["save_id": saveID(result.text) ?? ""])
+    let staleDestination = saveID(result.text) ?? ""
+    let targetIndex = lock.locked { docs.firstIndex { $0["id"] as? String == "d-nopdf" }! }
+    lock.locked { docs[targetIndex]["identifiers"] = ["doi": "10.3390/s24019999"] }
+    start = mark(); result = pdfCall(MendeleyTools.referenceAddName, ["save_id": staleDestination])
+    expect(!staleDestination.isEmpty && result.error && posts(start).isEmpty && result.text.contains(L("서지 정보가 바뀌었어요", "bibliographic identity changed")),
+           "a changed destination needs a fresh confirmation: \(result.text)")
+    lock.locked { docs[targetIndex]["identifiers"] = ["doi": "10.3390/s24010004"] }
+    let freshDestination = saveID(pdfCheck("10.3390/s24010004").text) ?? ""
+    start = mark(); result = pdfCall(MendeleyTools.referenceAddName, ["save_id": freshDestination])
     expect(!result.error && posts(start) == ["/files"] && lock.locked { files.last?["document_id"] as? String } == "d-nopdf", "only the file, on that item: \(posts(start)) \(result.text)")
     // In the library without a PDF and none free: nothing to write, how to add it by hand.
     lock.locked { docs.append(["id": "d-nopdf-2", "type": "journal", "title": "Closed access hydrophone study", "year": 2024,
@@ -6468,6 +6494,45 @@ func testMendeleyReference() {
            && webLock.locked { fetched.filter { $0 == publishedURL || $0 == preprintURL } == [publishedURL, preprintURL] },
            "blocked publication PDF falls back to the linked preprint with its stamp and publication DOI: \(result.text)")
 
+    webLock.locked {
+        web[publishedURL] = (200, [:], paperPDF("Unrelated supplement on temperature", doi: "10.3390/s24019999"))
+        fetched = []
+    }
+    result = pdfCheck(publishedDOI)
+    expect(result.text.contains("PDF: " + preprintURL) && webLock.locked { fetched.contains(publishedURL) && fetched.contains(preprintURL) },
+           "a downloaded but mismatched PDF does not suppress the next candidate: \(result.text)")
+
+    let arxivV1 = "https://arxiv.org/abs/2411.01234v1", arxivPDFv1 = "https://arxiv.org/pdf/2411.01234v1"
+    let arxivTitle = "Acoustic propagation in layered materials"
+    webLock.locked {
+        web[arxivV1] = (200, [:], Data(#"<meta name="citation_title" content="Acoustic propagation in layered materials"><meta name="citation_author" content="Kim, Younghun"><meta name="citation_date" content="2024/11/01">"#.utf8))
+        web[arxivPDFv1] = (200, [:], paperPDF(arxivTitle, doi: nil, stamp: "arXiv:2411.01234v1 [physics.app-ph] 1 Nov 2024"))
+        fetched = []
+    }
+    result = pdfCheck(arxivV1)
+    expect(result.text.contains("PDF: " + arxivPDFv1) && result.text.contains(arxivTitle) && !result.text.contains(noFree)
+           && webLock.locked { !fetched.contains("https://arxiv.org/pdf/2411.01234") },
+           "the arXiv abstract page supplies metadata and the requested PDF version is used: \(result.text)")
+
+    let directTitle = "Measurements of propagation in porous materials", directDOI = "10.3390/s24019991"
+    let directURL = "https://open.example/porous-paper.pdf"
+    let directPDF = paperPDF(directTitle, doi: nil, stamp: "Published 2024")
+    work(directDOI, directTitle)
+    lock.locked { searches[directTitle] = [directDOI] }
+    webLock.locked { web[directURL] = (200, [:], directPDF) }
+    result = pdfCheck(directURL)
+    expect(result.text.contains("DOI " + directDOI) && result.text.contains("PDF: " + directURL) && saveID(result.text) != nil,
+           "a DOI-free direct PDF uses the identified title, author and year: \(result.text)")
+    // The same bytes on a different document must not be treated as the desired citation.
+    let unrelated = "d-wrong-pdf-holder"
+    lock.locked {
+        docs.append(["id": unrelated, "title": "An unrelated document", "type": "journal"])
+        files.append(["id": "f-wrong-holder", "document_id": unrelated, "mime_type": "application/pdf", "filehash": hash(directPDF)])
+    }
+    start = mark(); result = pdfCall(MendeleyTools.referenceAddName, ["save_id": saveID(result.text) ?? ""])
+    expect(result.error && posts(start) == ["/documents"] && result.text.contains(unrelated),
+           "a byte match on an unrelated document is reported as a conflict: \(result.text)")
+
     // A publisher's link with no DOI in its address: its citation tags give the DOI and the PDF (the page read once).
     let ncomms = "https://www.nature.com/articles/ncomms-test-1"
     work("10.1038/s41467-024-00001-1", "Ultrasound neuromodulation of the retina in vivo")
@@ -6489,8 +6554,8 @@ func testMendeleyReference() {
 }
 runTest("testMendeleyReference", testMendeleyReference)
 
-// Free PDF finder and downloader (PaperFetch.swift, Mendeley tools 6/7): https only, public addresses on every hop and
-// after the connection, at most 5 redirects, 100 MB, %PDF- and PDFKit, citation meta tags, one file per SHA-1. Only the
+// Free PDF finder and downloader (PaperFetch.swift): https only, a verified address set pinned on every hop,
+// at most 5 redirects, 100 MB, %PDF- and PDFKit, citation meta tags, one file per SHA-1. Only the
 // fake resolver and transport below: no real network.
 func testPaperFetch() {
     let resolver = PaperFetch.resolver, transport = PaperFetch.transport, manager = FileManager.default
@@ -6498,13 +6563,14 @@ func testPaperFetch() {
     try? manager.createDirectory(at: folder, withIntermediateDirectories: true)
     defer { PaperFetch.resolver = resolver; PaperFetch.transport = transport; PaperFetch.totalTime = 60; try? manager.removeItem(at: folder) }
 
-    struct Page { var status = 200, headers: [String: String] = [:], chunks: [Data] = [], ip: String? = "93.184.216.34", endless = 0 }
+    struct Page { var status = 200, headers: [String: String] = [:], chunks: [Data] = [], endless = 0 }
     var hosts: [String: [String]] = [:], pages: [String: Page] = [:], asked: [URLRequest] = [], delivered = 0
+    var pins: [[String]] = []
     PaperFetch.resolver = { hosts[$0] ?? [] }
-    PaperFetch.transport = { request, _, chunk in
-        asked.append(request)
+    PaperFetch.transport = { request, addresses, _, chunk in
+        asked.append(request); pins.append(addresses)
         guard let page = pages[request.url!.absoluteString] else { throw URLError(.cannotConnectToHost) }
-        let hop = PaperFetch.Hop(status: page.status, headers: page.headers, remoteIP: page.ip)
+        let hop = PaperFetch.Hop(status: page.status, headers: page.headers)
         delivered = 0
         let mega = Data(count: 1 << 20)
         for piece in page.chunks + Array(repeating: mega, count: page.endless) {
@@ -6544,6 +6610,7 @@ func testPaperFetch() {
     expect(got.sha1 == sha1 && got.file.lastPathComponent == String(sha1.prefix(12)) + ".pdf" && got.file.deletingLastPathComponent().standardizedFileURL == downloads.standardizedFileURL,
            "downloads/mendeley/<first 12 of SHA-1>.pdf: \(got.file.path)")
     expect((try? Data(contentsOf: got.file)) == pdf && got.source.absoluteString == "https://cdn.example/files/x.pdf?sig=1", "the bytes as sent, the source after the redirect")
+    expect(pins == [["93.184.216.34"], ["2606:4700::6810:1"]], "each redirect is pinned to its own DNS result")
     expect(asked.allSatisfy { $0.value(forHTTPHeaderField: "User-Agent")?.hasPrefix("AI-Illuminati/") == true && !($0.value(forHTTPHeaderField: "User-Agent") ?? "").contains("mailto")
         && $0.value(forHTTPHeaderField: "Authorization") == nil && $0.value(forHTTPHeaderField: "Cookie") == nil && !$0.httpShouldHandleCookies }, "an honest User-Agent, no cookies or credentials")
     // The same bytes from another address: still one file.
@@ -6567,12 +6634,14 @@ func testPaperFetch() {
     guard case .success(let five) = PaperFetch.download(URL(string: "https://pub.example/r1")!, into: folder) else { fatalError("five redirects") }
     expect(asked.count == 6 && five.source.absoluteString == "https://pub.example/r6", "five redirects are followed")
     try? manager.removeItem(at: five.file)
-    // The connection reached a private address after all (the name changed after the check): the bytes are dropped.
-    pages["https://pub.example/rebind.pdf"] = Page(chunks: [other], ip: "10.0.0.7")
-    expect(failure(PaperFetch.download(URL(string: "https://pub.example/rebind.pdf")!, into: folder)) == .blockedAddress, "a private address reached is refused")
-    pages["https://pub.example/unknown.pdf"] = Page(chunks: [other], ip: nil)
-    expect(failure(PaperFetch.download(URL(string: "https://pub.example/unknown.pdf")!, into: folder)) == .blockedAddress, "no address reached known: refused too")
-    expect(kept() == [got.file.lastPathComponent], "nothing kept from a refused answer: \(kept())")
+    let request = URLRequest(url: URL(string: "https://pub.example:8443/a.pdf")!)
+    let approved = ["93.184.216.34", "2606:4700::6810:1"]
+    let args = PaperFetch.curlArguments(request, approved, 4) ?? []
+    expect(args.contains("::paper-fetch.invalid:8443") && args.contains("paper-fetch.invalid:8443:93.184.216.34,[2606:4700::6810:1]")
+           && args.last == request.url?.absoluteString && !args.contains("--location") && args.first == "--disable",
+           "the real transport pins every connection while retaining the URL and TLS hostname")
+    expect(PaperFetch.curlArguments(request, ["10.0.0.7"], 4) == nil && PaperFetch.curlArguments(request, [], 4) == nil,
+           "the real transport refuses nonpublic or missing pins")
     // The name resolves too slowly: the 60 s cover the lookup as well.
     hosts["slow.example"] = ["93.184.216.34"]
     PaperFetch.resolver = { host in if host == "slow.example" { Thread.sleep(forTimeInterval: 1) }; return hosts[host] ?? [] }

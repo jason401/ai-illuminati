@@ -42,6 +42,7 @@ public struct MendeleyPDF: Equatable {
     public let scanned: Bool            // the first page has (almost) no text
     public var settled: Bool            // the file says which paper it is; else the user picks or types it
     var arxivStampDOI: String? = nil     // the arXiv identifier printed with its subject category
+    var arxivStampID: String? = nil      // original version, when printed
 
     /// No file: a record alone (tools 5/7), compared by `recheck` without the file list.
     static let bibliographic = MendeleyPDF(sha1: "", paper: Paper(), doiChoices: [], titleChoices: [], scanned: false, settled: true)
@@ -270,10 +271,11 @@ extension Mendeley {
         metadata = unique(metadata)
         var (labelled, bare) = pageDOIs(text)
         // arXiv's own stamp ("arXiv:2401.01234v2 [physics.app-ph] 3 Jan 2024") names the preprint; a cited arXiv id has no category.
-        var stampDOI: String?
+        var stampDOI: String?, stampID: String?
         if let hit = text.range(of: "arxiv:\\s*(?:[a-z][a-z.-]*/\\d{7}|\\d{4}\\.\\d{4,5})(?:v\\d+)?\\s*\\[[a-z.-]+\\]", options: [.regularExpression, .caseInsensitive]),
            let id = doi("10.48550/arxiv." + String(text[hit]).lowercased().replacingOccurrences(of: "^arxiv:\\s*|\\s*\\[.*$", with: "", options: .regularExpression)) {
             stampDOI = id
+            stampID = PaperFetch.arxivID(String(text[hit]))?.lowercased()
             labelled = unique(labelled + [id]); bare.removeAll { $0 == id }
         }
         var chosen: String?, choices: [String] = []
@@ -296,7 +298,7 @@ extension Mendeley {
         let paper = MendeleyPDF.Paper(title: title, authors: authors, year: year(text), doi: chosen)
         let settled = !scanned && (chosen != nil || (choices.isEmpty && title != nil && titleChoices.isEmpty && !authors.isEmpty))
         return MendeleyPDF(sha1: sha1, paper: paper, doiChoices: chosen == nil ? choices : [], titleChoices: titleChoices,
-                          scanned: scanned, settled: settled, arxivStampDOI: stampDOI)
+                          scanned: scanned, settled: settled, arxivStampDOI: stampDOI, arxivStampID: stampID)
     }
 
     static func unique(_ list: [String]) -> [String] { var seen = Set<String>(); return list.filter { seen.insert($0).inserted } }

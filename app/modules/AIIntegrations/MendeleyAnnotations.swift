@@ -128,13 +128,17 @@ extension Mendeley {
             .filter { ($0["document_id"] as? String ?? document) == document }
     }
 
-    /// The PDF a highlight was made on (its filehash), else the document's first PDF; nil when none can be read,
-    /// or when its file is gone (another PDF's text at those boxes is not the highlight).
-    private func highlightPDF(_ note: [String: Any]) -> PDFDocument? {
-        guard let document = note["document_id"] as? String, Self.safeID(document) else { return nil }
-        guard let hash = (note["filehash"] as? String)?.lowercased(), !hash.isEmpty else { return try? pdf(document, file: nil) }
-        guard let file = (try? list("/files", ["document_id": document], accept: Self.fileType, limit: 50))?
-            .first(where: { ($0["filehash"] as? String)?.lowercased() == hash })?["id"] as? String else { return nil }
+    /// Resolve by filehash. For older annotations without a hash, use a PDF only if there is just one.
+    func highlightPDF(_ note: [String: Any], document known: String? = nil) -> PDFDocument? {
+        guard let document = known ?? note["document_id"] as? String, Self.safeID(document),
+              let files = try? whole("/files", ["document_id": document], accept: Self.fileType) else { return nil }
+        let pdfs = files.filter(Self.isPDF), chosen: [String: Any]?
+        if let hash = (note["filehash"] as? String)?.lowercased(), !hash.isEmpty {
+            chosen = pdfs.first { ($0["filehash"] as? String)?.lowercased() == hash }
+        } else {
+            chosen = pdfs.count == 1 ? pdfs.first : nil
+        }
+        guard let file = chosen?["id"] as? String else { return nil }
         return try? pdf(document, file: file)
     }
 
@@ -302,7 +306,7 @@ extension Mendeley {
         let kind = current["type"] as? String ?? ((current["positions"] as? [Any])?.isEmpty == false ? "highlight" : "note")
         let document = current["document_id"] as? String ?? ""
         plan.document = (Self.safeID(document) ? try? documentLine(document) : nil) ?? document
-        let shown = Self.annotations([current], pdf: kind == "highlight" ? highlightPDF(current) : nil)
+        let shown = Self.annotations([current], pdfFor: { highlightPDF($0) })
         if deleting {
             plan.change = .delete(id: id, seen: current)
             plan.title = kind == "highlight" ? L("Mendeley 하이라이트 영구 삭제", "Delete a Mendeley highlight for good")

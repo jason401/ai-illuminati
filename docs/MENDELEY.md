@@ -23,9 +23,12 @@ What the user says: "이 논문 Mendeley에 추가해 줘 <link or DOI>". What t
 
 Rules the check keeps:
 - Free PDFs come from arXiv, Europe PMC, Crossref's PDF links, the landing page's `citation_pdf_url` and OpenAlex. For a
-  published DOI, arXiv URLs are tried after the other sources. The first PDF that downloads is the one checked. A paywall,
+  published DOI, arXiv URLs are tried after the other sources. Candidates are tried until one is verified. A paywall,
   a login, a bot check or a 403 is never worked around.
-- The publisher page's citation DOI takes precedence over a DOI in its URL path. The DOI in the URL is a fallback.
+- The publisher page's citation DOI takes precedence over a DOI in its URL path. A direct PDF can be identified by its DOI
+  or looked up by its readable title, first author and year. An explicit arXiv version stays pinned for its PDF. The arXiv
+  abstract page provides citation metadata for that version or when the indexes lack an arXiv entry.
+- The app checks and pins public IP addresses before each HTTPS connection and each redirect. TLS verifies the source hostname.
 - The fetched PDF is used when its own DOI (metadata or a labelled one on the first page) identifies the paper. When the PDF
   has no DOI, its normalized title and first author must match. Conflicting identifiers or titles, a scan, or insufficient
   evidence leaves the PDF out with an explanation. A verified preprint is marked in the preview with the published record.
@@ -36,7 +39,8 @@ Rules the check keeps:
 - Already in the library with a PDF: nothing is written. No folder is chosen; `mendeley_folder_add` only when asked.
 - Before each write, the add checks the SHA-1 again and requires a regular file and real directories under this chat's
   `downloads/mendeley`. A changed file requires a new check. A later save can attach a PDF to a previously saved record
-  while the library list is still catching up.
+  while the library list is still catching up. It rechecks the destination's bibliographic identity before attaching the
+  PDF. Identical PDF bytes on a different item are reported as a conflict.
 - A PDF attached to the chat uses `mendeley_pdf_check` → `mendeley_save_pdf` instead.
 - No free PDF is fetched in a chat without its own folder, for a consulted AI or in Enterprise chats (no add there), or
   while `mendeley_save_pdf` or `mendeley_reference_add` is blocked.

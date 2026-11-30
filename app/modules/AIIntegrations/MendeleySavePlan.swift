@@ -132,6 +132,7 @@ extension Mendeley {
         }
 
         // An existing item: the library's own title, authors and DOI, and whether a PDF is on it now.
+        var checkedDocument: Expected?
         var fields = (title: pdf.paper.title ?? "", authors: pdf.paper.authors.joined(separator: "; "), year: pdf.paper.year, doi: pdf.paper.doi)
         if case .new(let record) = target {
             fields = (record.title, record.authors.map { $0.first.isEmpty ? $0.last : "\($0.last), \($0.first)" }.joined(separator: "; "), record.year,
@@ -139,10 +140,10 @@ extension Mendeley {
         }
         if case .existing(let id) = target {
             do {
-                if let document = try get("/documents/" + id, ["view": "client"], accept: Self.documentType).json {
-                    fields = (document["title"] as? String ?? fields.title, Self.authors(document, most: 6), (document["year"] as? NSNumber)?.intValue ?? fields.year,
-                             (document["identifiers"] as? [String: Any])?["doi"] as? String ?? fields.doi)
-                }
+                let document = try referenceDocument(id)
+                checkedDocument = Self.expected(document)
+                fields = (document["title"] as? String ?? fields.title, Self.authors(document, most: 6), (document["year"] as? NSNumber)?.intValue ?? fields.year,
+                          (document["identifiers"] as? [String: Any])?["doi"] as? String ?? fields.doi)
                 other = try whole("/files", ["document_id": id], accept: Self.fileType).contains { $0["document_id"] as? String == id && Self.isPDF($0) }
             } catch { return finish(.stopped(Self.message(error))) }
         }
@@ -198,7 +199,7 @@ extension Mendeley {
         // The save covers only the folder change shown in the preview.
         let folderToAdd = folder.flatMap { $0.containsTarget ? nil : $0.id }
         var save = MendeleySave(file: file, sha1: pdf.sha1, profile: profile, target: target, folder: folderToAdd, addPDF: other)
-        save.generation = plan.generation
+        save.generation = plan.generation; save.checkedDocument = checkedDocument
         plan.save = save
         return finish(.ready)
     }

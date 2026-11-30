@@ -547,9 +547,14 @@ public final class Mendeley: ObservableObject {
             let document = try id("document_id")
             let notes = try list("/annotations", ["document_id": document, "limit": "200"], accept: Self.annotationType, limit: 1000)
             if notes.isEmpty { return "No highlights or notes on this document." }
-            let needsPDF = notes.contains { $0["type"] as? String == "highlight" }
-            let pdf = needsPDF ? try? self.pdf(document, file: nil) : nil
-            return Self.annotations(notes, pdf: pdf)
+            var pdfs: [String: PDFDocument?] = [:]
+            return Self.annotations(notes, pdfFor: { note in
+                let hash = (note["filehash"] as? String)?.lowercased() ?? ""
+                if let known = pdfs[hash] { return known }
+                let pdf = self.highlightPDF(note, document: document)
+                pdfs.updateValue(pdf, forKey: hash)
+                return pdf
+            })
         case .bibtex:
             let reply: MCPHTTP.Reply
             if string("document_id") != nil {
@@ -627,13 +632,14 @@ public final class Mendeley: ObservableObject {
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    static func annotations(_ notes: [[String: Any]], pdf: PDFDocument?) -> String {
+    static func annotations(_ notes: [[String: Any]], pdfFor: ([String: Any]) -> PDFDocument?) -> String {
         let sorted = notes.sorted { page($0) < page($1) }
         return sorted.map { note -> String in
             let kind = note["type"] as? String ?? "note", text = plain(note["text"] as? String ?? "")
             let at = ((note["id"] as? String).map { $0 + " · " } ?? "") + (page(note) == Int.max ? "" : "p.\(page(note)) ")
             switch kind {
             case "highlight":
+                let pdf = pdfFor(note)
                 let under = pdf.map { highlighted(note, in: $0) } ?? ""
                 return at + "highlight: "
                     + (under.isEmpty ? (pdf == nil ? "(no PDF text available)" : "(text not found under the highlight)") : "“\(under)”")

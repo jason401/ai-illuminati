@@ -353,7 +353,7 @@ extension Mendeley {
     /// Another DOI, another title, a scan or an author the page does not show is refused: no guess goes onto the item.
     /// Which version it is comes after: a file from arXiv for a published paper is its preprint, whatever DOI it prints.
     static func fit(_ pdf: MendeleyPDF, _ want: Expected, from source: URL) -> Fit {
-        let fromArxiv = ["arxiv.org", "export.arxiv.org", "www.arxiv.org"].contains(source.host?.lowercased() ?? "")
+        let fromArxiv = PaperFetch.isArxiv(source)
         let published = want.doi.map { !$0.hasPrefix("10.48550/arxiv.") } ?? false
         let version: Fit = fromArxiv && published ? .preprint : .same
         let preprintDOI = want.arxiv.flatMap { doi("10.48550/arxiv." + $0) }
@@ -368,6 +368,15 @@ extension Mendeley {
             // arXiv's stamp with no arXiv id known for the paper: only with the same title and the same first author, read.
             if ours.hasPrefix("10.48550/arxiv."), published, preprintDOI == nil, titled, byline == true { return .preprint }
             return .refused(L("PDF의 DOI(\(ours))가 이 논문과 달라요.", "its DOI (\(ours)) is not this paper's."))
+        }
+        // Some arXiv copies print both their own stamp and the DOI of the published paper.
+        if published, let publication = want.doi, let stamp = pdf.arxivStampDOI, Set(pdf.doiChoices) == [publication, stamp] {
+            let sourceID = fromArxiv ? PaperFetch.arxivID(source.path) : nil
+            let matchesSource = sourceID.flatMap { doi("10.48550/arxiv." + $0) } == stamp
+            let linked = stamp == preprintDOI || want.preprints.contains(stamp)
+            let matchesCitation = preprintDOI == nil && titled && byline == true && pdf.titleChoices.isEmpty
+            if linked && (!fromArxiv || matchesSource) { return .preprint }
+            if matchesSource && matchesCitation { return .preprint }
         }
         guard pdf.doiChoices.isEmpty, pdf.titleChoices.isEmpty else {
             return .refused(L("PDF의 DOI나 제목을 하나로 확정하지 못했어요.", "The PDF's DOI or title could not be settled."))

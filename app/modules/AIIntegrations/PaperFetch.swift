@@ -153,9 +153,9 @@ public enum PaperFetch {
 
     // MARK: Candidates
 
-    /// Free PDF addresses for a paper, best first: arXiv, Europe PMC, Crossref's PDF links, the landing page's
-    /// citation_pdf_url, OpenAlex, and last Crossref's text-mining links (they often need a publisher's token). Only these
-    /// indexes are asked (GET, the identifier only) and only https addresses come back; an index that fails is skipped.
+    /// Free PDF addresses for a paper, best first: arXiv, Europe PMC, Crossref, the landing page, OpenAlex, then
+    /// Crossref's text-mining links. For a published DOI, arXiv addresses move to the end as preprint fallbacks.
+    /// The indexes get only the identifier, and only HTTPS addresses come back.
     public static func candidates(doi: String? = nil, arxiv: String? = nil, pmcid: String? = nil, landing: URL? = nil) -> [URL] {
         candidates(doi: doi, arxiv: arxiv, pmcid: pmcid, landing: landing, page: nil)
     }
@@ -180,7 +180,12 @@ public enum PaperFetch {
         add(page?.pdfURL?.absoluteString)
         if let doi { add(openAlex(doi)) }
         for url in mining where !found.contains(url) { found.append(url) }
-        return found
+        guard let given, arxivID(given) == nil else { return found }
+        return found.filter { !isArxiv($0) } + found.filter(isArxiv)
+    }
+
+    static func isArxiv(_ url: URL) -> Bool {
+        ["arxiv.org", "export.arxiv.org", "www.arxiv.org"].contains(url.host?.lowercased() ?? "")
     }
 
     /// An index's http address asked over https instead (the same address, never a downgrade).

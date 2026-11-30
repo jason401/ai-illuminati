@@ -6441,11 +6441,32 @@ func testMendeleyReference() {
     result = pdfCheck("10.1109/TUFFC.2024.3100")
     expect(result.text.contains(L("출판본이 아닌 preprint PDF", "a preprint PDF, not the published version")) && result.text.contains("DOI 10.1109/tuffc.2024.3100")
            && result.text.contains("PDF: https://arxiv.org/pdf/2401.05555v1") && saveID(result.text) != nil, "a preprint PDF is marked: \(result.text)")
-    openAccess("10.1109/TUFFC.2024.3100", "https://arxiv.org/pdf/2401.05555v2",
-               (200, [:], paperPDF("Birefringence compensated lithium niobate window", doi: "10.1109/tuffc.2024.3100")))
-    result = pdfCheck("10.1109/TUFFC.2024.3100")
-    expect(result.text.contains(L("출판본이 아닌 preprint PDF", "a preprint PDF, not the published version")) && result.text.contains("PDF: https://arxiv.org/pdf/2401.05555v2"),
-           "a PDF from arXiv is marked as a preprint even when it prints the publication DOI: \(result.text)")
+    let publishedDOI = "10.1109/tuffc.2024.3100", preprintTitle = "Birefringence compensated lithium niobate window"
+    let preprintPDF = paperPDF(preprintTitle, doi: publishedDOI, stamp: "arXiv:2401.05555v2 [physics.app-ph] 3 Jan 2024")
+    let preprintLabel = L("출판본이 아닌 preprint PDF", "a preprint PDF, not the published version")
+    openAccess(publishedDOI, "https://arxiv.org/pdf/2401.05555v2", (200, [:], preprintPDF))
+    result = pdfCheck(publishedDOI)
+    expect(result.text.contains(preprintLabel) && result.text.contains("PDF: https://arxiv.org/pdf/2401.05555v2"),
+           "arXiv's URL, stamp, and the publication DOI identify the preprint without a Crossref relation: \(result.text)")
+    openAccess(publishedDOI, "https://arxiv.org/pdf/2401.05555v3",
+               (200, [:], paperPDF(preprintTitle, doi: publishedDOI, stamp: "arXiv:2401.06666v3 [physics.app-ph] 3 Jan 2024")))
+    result = pdfCheck(publishedDOI)
+    expect(result.text.contains(noFree) && !result.text.contains(preprintLabel),
+           "an arXiv stamp for a different source ID is uncertain: \(result.text)")
+
+    // A Crossref has-preprint link supplies an arXiv fallback for the published DOI.
+    lock.locked { works[publishedDOI]?["relation"] = ["has-preprint": [["id-type": "doi", "id": "10.48550/arxiv.2401.05555"]]] }
+    let publishedURL = "https://publisher.example/paper.pdf", preprintURL = "https://arxiv.org/pdf/2401.05555"
+    openAccess(publishedDOI, publishedURL, (200, [:], paperPDF(preprintTitle, doi: publishedDOI)))
+    webLock.locked { web[preprintURL] = (200, [:], preprintPDF); fetched = [] }
+    result = pdfCheck(publishedDOI)
+    expect(result.text.contains("PDF: " + publishedURL) && !result.text.contains(preprintLabel)
+           && webLock.locked { !fetched.contains(preprintURL) }, "the available publication PDF wins: \(result.text)")
+    webLock.locked { web[publishedURL] = (403, [:], Data()); fetched = [] }
+    result = pdfCheck(publishedDOI)
+    expect(result.text.contains("PDF: " + preprintURL) && result.text.contains(preprintLabel)
+           && webLock.locked { fetched.filter { $0 == publishedURL || $0 == preprintURL } == [publishedURL, preprintURL] },
+           "blocked publication PDF falls back to the linked preprint with its stamp and publication DOI: \(result.text)")
 
     // A publisher's link with no DOI in its address: its citation tags give the DOI and the PDF (the page read once).
     let ncomms = "https://www.nature.com/articles/ncomms-test-1"

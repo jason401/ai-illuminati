@@ -6249,6 +6249,160 @@ func testMendeleyReference() {
 }
 runTest("testMendeleyReference", testMendeleyReference)
 
+// Free PDF finder and downloader (PaperFetch.swift, Mendeley tools 6/7): https only, public addresses on every hop and
+// after the connection, at most 5 redirects, 100 MB, %PDF- and PDFKit, citation meta tags, one file per SHA-1. Only the
+// fake resolver and transport below: no real network.
+func testPaperFetch() {
+    let resolver = PaperFetch.resolver, transport = PaperFetch.transport, manager = FileManager.default
+    let folder = manager.temporaryDirectory.appendingPathComponent("paper-fetch-" + UUID().uuidString)
+    try? manager.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { PaperFetch.resolver = resolver; PaperFetch.transport = transport; try? manager.removeItem(at: folder) }
+
+    struct Page { var status = 200, headers: [String: String] = [:], chunks: [Data] = [], ip: String? = nil, endless = 0 }
+    var hosts: [String: [String]] = [:], pages: [String: Page] = [:], asked: [URLRequest] = [], delivered = 0
+    PaperFetch.resolver = { hosts[$0] ?? [] }
+    PaperFetch.transport = { request, _, chunk in
+        asked.append(request)
+        guard let page = pages[request.url!.absoluteString] else { throw URLError(.cannotConnectToHost) }
+        let hop = PaperFetch.Hop(status: page.status, headers: page.headers, remoteIP: page.ip)
+        delivered = 0
+        let mega = Data(count: 1 << 20)
+        for piece in page.chunks + Array(repeating: mega, count: page.endless) {
+            delivered += 1
+            if !chunk(hop, piece) { break }
+        }
+        return hop
+    }
+    func json(_ value: Any) -> [Data] { [try! JSONSerialization.data(withJSONObject: value)] }
+    func html(_ text: String) -> [Data] { [Data(text.utf8)] }
+    func failure<T>(_ result: Result<T, FetchFailure>) -> FetchFailure? { if case .failure(let f) = result { return f }; return nil }
+    let pdf = mendeleyTestPDF([[("A free paper", 700, 18)]]), other = mendeleyTestPDF([[("Another paper", 700, 18)]])
+    let downloads = folder.appendingPathComponent("downloads/mendeley")
+    func kept() -> [String] { ((try? manager.contentsOfDirectory(atPath: downloads.path)) ?? []).sorted() }
+    hosts["pub.example"] = ["93.184.216.34"]; hosts["cdn.example"] = ["2606:4700::6810:1"]
+
+    // Addresses: http, local names and private, link-local, loopback or unparsable addresses are refused before any request.
+    expect(failure(PaperFetch.download(URL(string: "http://pub.example/a.pdf")!, into: folder)) == .notHTTPS, "http is refused")
+    hosts["intranet.example"] = ["93.184.216.34", "10.0.0.8"]; hosts["printer.local"] = ["93.184.216.34"]
+    for link in ["https://localhost/a.pdf", "https://127.0.0.1/a.pdf", "https://10.1.2.3/a.pdf", "https://169.254.169.254/latest/meta-data",
+                 "https://[::1]/a.pdf", "https://[fe80::1]/a.pdf", "https://[fd00::5]/a.pdf", "https://[::ffff:127.0.0.1]/a.pdf",
+                 "https://0.0.0.0/a.pdf", "https://224.0.0.1/a.pdf", "https://172.20.0.1/a.pdf", "https://192.168.0.2/a.pdf",
+                 "https://intranet.example/a.pdf", "https://printer.local/a.pdf", "https://LOCALHOST./a.pdf", "https://user:pw@pub.example/a.pdf"] {
+        expect(failure(PaperFetch.download(URL(string: link)!, into: folder)) == .blockedAddress, "refused before asking: \(link)")
+    }
+    expect(asked.isEmpty && kept().isEmpty, "nothing was asked or kept for a refused address")
+    expect(!PaperFetch.blocked(ip: "93.184.216.34") && !PaperFetch.blocked(ip: "2606:4700::6810:1") && PaperFetch.blocked(ip: "not an ip")
+           && PaperFetch.blocked(ip: "64:ff9b::a00:1") && PaperFetch.blocked(ip: "ff02::1"), "public addresses pass, NAT64 of 10.x and multicast do not")
+    hosts["nowhere.example"] = []
+    expect(failure(PaperFetch.download(URL(string: "https://nowhere.example/a.pdf")!, into: folder)) == .network("nowhere.example did not resolve"), "a name that does not resolve")
+
+    // A PDF in pieces (the first shorter than 1 KB) after one redirect: kept as <SHA-1 12>.pdf, the source is where it came from.
+    pages["https://pub.example/doi/pdf/10.1/x"] = Page(status: 302, headers: ["location": "//cdn.example/files/x.pdf?sig=1"])
+    pages["https://cdn.example/files/x.pdf?sig=1"] = Page(chunks: [pdf.prefix(10), pdf.dropFirst(10).prefix(2000), pdf.dropFirst(2010)])
+    let sha1 = Insecure.SHA1.hash(data: pdf).map { String(format: "%02x", $0) }.joined()
+    guard case .success(let got) = PaperFetch.download(URL(string: "https://pub.example/doi/pdf/10.1/x")!, into: folder) else { fatalError("the free PDF") }
+    expect(got.sha1 == sha1 && got.file.lastPathComponent == String(sha1.prefix(12)) + ".pdf" && got.file.deletingLastPathComponent().standardizedFileURL == downloads.standardizedFileURL,
+           "downloads/mendeley/<first 12 of SHA-1>.pdf: \(got.file.path)")
+    expect((try? Data(contentsOf: got.file)) == pdf && got.source.absoluteString == "https://cdn.example/files/x.pdf?sig=1", "the bytes as sent, the source after the redirect")
+    expect(asked.allSatisfy { $0.value(forHTTPHeaderField: "User-Agent")?.hasPrefix("AI-Illuminati/") == true && !($0.value(forHTTPHeaderField: "User-Agent") ?? "").contains("mailto")
+        && $0.value(forHTTPHeaderField: "Authorization") == nil && $0.value(forHTTPHeaderField: "Cookie") == nil && !$0.httpShouldHandleCookies }, "an honest User-Agent, no cookies or credentials")
+    // The same bytes from another address: still one file.
+    pages["https://pub.example/mirror.pdf"] = Page(chunks: [pdf])
+    guard case .success(let again) = PaperFetch.download(URL(string: "https://pub.example/mirror.pdf")!, into: folder) else { fatalError("the same PDF again") }
+    expect(again.file == got.file && kept() == [got.file.lastPathComponent], "the same hash keeps one file: \(kept())")
+
+    // Redirects: into a private address is refused before it is asked; five are followed, the sixth is refused.
+    hosts["internal.example"] = ["192.168.1.5"]
+    pages["https://pub.example/jump"] = Page(status: 301, headers: ["location": "https://internal.example/a.pdf"])
+    pages["https://internal.example/a.pdf"] = Page(chunks: [pdf])
+    asked = []
+    expect(failure(PaperFetch.download(URL(string: "https://pub.example/jump")!, into: folder)) == .blockedAddress && asked.count == 1, "public → private redirect refused")
+    pages["https://pub.example/plain"] = Page(status: 302, headers: ["location": "http://pub.example/a.pdf"])
+    expect(failure(PaperFetch.download(URL(string: "https://pub.example/plain")!, into: folder)) == .notHTTPS, "a redirect to http is refused")
+    for i in 0..<6 { pages["https://pub.example/r\(i)"] = Page(status: [301, 302, 303, 307, 308, 302][i], headers: ["location": "/r\(i + 1)"]) }
+    pages["https://pub.example/r6"] = Page(chunks: [other])
+    asked = []
+    expect(failure(PaperFetch.download(URL(string: "https://pub.example/r0")!, into: folder)) == .tooManyRedirects && asked.count == 6, "the 6th redirect is refused")
+    asked = []
+    guard case .success(let five) = PaperFetch.download(URL(string: "https://pub.example/r1")!, into: folder) else { fatalError("five redirects") }
+    expect(asked.count == 6 && five.source.absoluteString == "https://pub.example/r6", "five redirects are followed")
+    try? manager.removeItem(at: five.file)
+    // The connection reached a private address after all (the name changed after the check): the bytes are dropped.
+    pages["https://pub.example/rebind.pdf"] = Page(chunks: [other], ip: "10.0.0.7")
+    expect(failure(PaperFetch.download(URL(string: "https://pub.example/rebind.pdf")!, into: folder)) == .blockedAddress, "a private address reached is refused")
+    expect(kept() == [got.file.lastPathComponent], "nothing kept from a refused answer: \(kept())")
+
+    // Size, PDF check and publisher answers.
+    pages["https://pub.example/huge.pdf"] = Page(chunks: [Data("%PDF-1.7\n".utf8)], endless: 200)
+    expect(failure(PaperFetch.download(URL(string: "https://pub.example/huge.pdf")!, into: folder)) == .tooLarge && delivered <= 102, "stopped past 100 MB, read \(delivered) pieces")
+    pages["https://pub.example/page"] = Page(headers: ["content-type": "application/pdf"], chunks: html("<html><body>" + String(repeating: "x", count: 3000) + "%PDF-</body></html>"))
+    expect(failure(PaperFetch.download(URL(string: "https://pub.example/page")!, into: folder)) == .notPDF, "no %PDF- in the first 1 KB is no PDF, whatever Content-Type says")
+    pages["https://pub.example/broken.pdf"] = Page(chunks: [Data(("%PDF-1.7\n" + String(repeating: "junk ", count: 400)).utf8)])
+    expect(failure(PaperFetch.download(URL(string: "https://pub.example/broken.pdf")!, into: folder)) == .notPDF, "%PDF- but PDFKit cannot open it")
+    pages["https://pub.example/check"] = Page(chunks: html("<html><title>Just a moment...</title><div id=\"cf-chl-widget\"></div></html>"))
+    expect(failure(PaperFetch.download(URL(string: "https://pub.example/check")!, into: folder)) == .blockedByPublisher, "a bot check page")
+    pages["https://pub.example/403"] = Page(status: 403); pages["https://pub.example/429"] = Page(status: 429); pages["https://pub.example/404"] = Page(status: 404)
+    pages["https://pub.example/503"] = Page(status: 503, headers: ["cf-mitigated": "challenge"])
+    expect(failure(PaperFetch.download(URL(string: "https://pub.example/403")!, into: folder)) == .blockedByPublisher
+           && failure(PaperFetch.download(URL(string: "https://pub.example/429")!, into: folder)) == .blockedByPublisher
+           && failure(PaperFetch.download(URL(string: "https://pub.example/503")!, into: folder)) == .blockedByPublisher
+           && failure(PaperFetch.download(URL(string: "https://pub.example/404")!, into: folder)) == .httpStatus(404), "403, 429, a challenge; 404 is its status")
+    expect(kept() == [got.file.lastPathComponent], "no part files or failed downloads left: \(kept())")
+
+    // The landing page: citation meta tags in any attribute order and quoting, entities decoded, relative to the page reached.
+    pages["https://pub.example/doi/10.5555/abc"] = Page(status: 303, headers: ["location": "https://pub.example/article/7"])
+    pages["https://pub.example/article/7"] = Page(chunks: html("""
+        <html><head><script>var s = '<meta name="citation_pdf_url" content="https://evil.example/x.pdf">';</script>
+        <!-- <meta name="citation_doi" content="10.9999/old"> -->
+        <meta content="/pdf/7.pdf?a=1&amp;b=2" name="citation_pdf_url">
+        <META NAME='citation_doi' CONTENT='doi:10.5555/ABC&lt;1&gt;'>
+        <meta name=citation_title content="&#x3B1;-waves &amp; &#946; &quot;tests&quot;">
+        <meta name="citation_author" content="Kim, Younghun"><meta name="citation_author" content="Khuri-Yakub, B. T.">
+        <meta name="citation_publication_date" content="2024/05/01"></head><body>…</body></html>
+        """))
+    guard case .success(let found) = PaperFetch.meta(URL(string: "https://pub.example/doi/10.5555/abc")!) else { fatalError("the landing page") }
+    expect(found.pdfURL?.absoluteString == "https://pub.example/pdf/7.pdf?a=1&b=2", "relative citation_pdf_url, &amp; decoded: \(String(describing: found.pdfURL))")
+    expect(found.doi == "10.5555/ABC<1>" && found.title == "α-waves & β \"tests\"" && found.authors == ["Kim, Younghun", "Khuri-Yakub, B. T."] && found.year == 2024,
+           "doi, title, authors, year: \(found)")
+    let based = PaperFetch.parse("<base href=\"https://cdn.example/root/\"><meta name=\"dc.identifier\" content=\"https://doi.org/10.1/z\"><meta name=\"citation_pdf_url\" content=\"z.pdf\">",
+                                 base: URL(string: "https://pub.example/a/b")!)
+    expect(based.pdfURL?.absoluteString == "https://cdn.example/root/z.pdf" && based.doi == "10.1/z", "<base href> and a doi.org identifier")
+    expect(PaperFetch.parse("<meta name=\"dc.identifier\" content=\"ISBN 123\">", base: URL(string: "https://pub.example/")!).doi == nil, "an identifier that is no DOI")
+    pages["https://pub.example/direct.pdf"] = Page(chunks: [pdf])
+    expect((try? PaperFetch.meta(URL(string: "https://pub.example/direct.pdf")!).get())?.pdfURL?.absoluteString == "https://pub.example/direct.pdf", "a link that is the PDF")
+    pages["https://pub.example/wall"] = Page(chunks: html("<html><form id=captcha>Verify you are human</form></html>"))
+    expect(failure(PaperFetch.meta(URL(string: "https://pub.example/wall")!)) == .blockedByPublisher, "a landing page that is a bot check")
+    pages["https://pub.example/big"] = Page(chunks: html("<html>"), endless: 5)
+    expect((try? PaperFetch.meta(URL(string: "https://pub.example/big")!).get()) == LandingMeta() && delivered <= 3, "a page is read up to 2 MB: \(delivered)")
+
+    // Candidates: arXiv, Europe PMC, Crossref's PDF links, citation_pdf_url, OpenAlex, then Crossref's text-mining links; https only.
+    hosts["www.ebi.ac.uk"] = ["193.62.193.80"]; hosts["api.crossref.org"] = ["104.18.0.1"]; hosts["api.openalex.org"] = ["104.18.0.2"]
+    pages["https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=DOI:%2210.5555/ABC%3C1%3E%22&resultType=core&format=json&pageSize=1"] = Page(chunks: json(
+        ["resultList": ["result": [["doi": "10.5555/abc<1>", "pmcid": "PMC7654321", "inEPMC": "Y", "fullTextUrlList": ["fullTextUrl": [
+            ["documentStyle": "pdf", "availabilityCode": "OA", "url": "https://europepmc.org/articles/PMC7654321?pdf=render"],
+            ["documentStyle": "pdf", "availabilityCode": "S", "url": "https://pub.example/paywalled.pdf"],
+            ["documentStyle": "html", "availabilityCode": "OA", "url": "https://europepmc.org/article/PMC/PMC7654321"]]]]]]]))
+    pages["https://api.crossref.org/works/10.5555/ABC%3C1%3E"] = Page(chunks: json(["message": ["link": [
+        ["URL": "http://pub.example/vor.pdf", "content-type": "application/pdf", "intended-application": "similarity-checking"],
+        ["URL": "https://pub.example/tdm.pdf", "content-type": "application/pdf", "intended-application": "text-mining"],
+        ["URL": "https://pub.example/vor.xml", "content-type": "text/xml", "intended-application": "text-mining"]]]]))
+    pages["https://api.openalex.org/works/doi:10.5555/ABC%3C1%3E"] = Page(chunks: json(["best_oa_location": ["pdf_url": "https://repo.example/7.pdf"]]))
+    let list = PaperFetch.candidates(arxiv: "arXiv:2401.01234v2", landing: URL(string: "https://pub.example/doi/10.5555/abc")!).map(\.absoluteString)
+    expect(list == ["https://arxiv.org/pdf/2401.01234v2", "https://europepmc.org/articles/PMC7654321?pdf=render", "https://pub.example/vor.pdf",
+                    "https://pub.example/pdf/7.pdf?a=1&b=2", "https://repo.example/7.pdf", "https://pub.example/tdm.pdf"], "candidates in order: \(list)")
+    expect(PaperFetch.candidates(doi: "https://doi.org/10.48550/arXiv.hep-th/9901001", pmcid: "pmc123456").map(\.absoluteString).prefix(2)
+           == ["https://arxiv.org/pdf/hep-th/9901001", "https://europepmc.org/articles/PMC123456?pdf=render"], "arXiv's DOI and a PMC id")
+    expect(PaperFetch.candidates(doi: "not a doi").isEmpty && PaperFetch.arxivID("10.1109/TUFFC.2024.3001") == nil, "nothing to ask: no candidates")
+
+    // The chat's own folder among the roots, never a linked one.
+    let room = UUID(), own = AccountStore.supportDir + "/chats/\(room.uuidString).work/files"
+    let roots = [WorkspaceRoot(path: "/tmp/linked", directory: true, writable: true), WorkspaceRoot(path: own, directory: true, writable: true)]
+    expect(PaperFetch.chatFolder(room: room, roots: roots)?.path == URL(fileURLWithPath: own).path, "the chat folder")
+    expect(PaperFetch.chatFolder(room: UUID(), roots: roots) == nil && PaperFetch.chatFolder(room: room, roots: [roots[0]]) == nil, "no chat folder: none")
+    print("PASS: Paper fetch (https only, private addresses and redirects into them, 5 redirects, 100 MB, %PDF-, bot checks, one file per hash, meta tags, candidates)")
+}
+runTest("testPaperFetch", testPaperFetch)
+
 // Chat Markdown: one ~ is a range, not strikethrough; headings and tables are drawn.
 func testChatMarkdown() {
     func struck(_ text: String) -> Bool { ChatMarkdown.inline(text).runs.contains { $0.inlinePresentationIntent?.contains(.strikethrough) == true } }

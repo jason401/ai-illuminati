@@ -76,6 +76,17 @@ FacePipe.close() | func close()
 FacePipe.isRunning | var isRunning: Bool { get }
 FacePipe.request(_:_:timeout:) | func request(_ method: String, _ params: [String : Any], timeout: TimeInterval) -> [String : Any]?
 FacePipe.send(_:) | func send(_ message: [String : Any])
+FetchFailure | enum FetchFailure
+FetchFailure.blockedAddress | case blockedAddress
+FetchFailure.blockedByPublisher | case blockedByPublisher
+FetchFailure.httpStatus(_:) | case httpStatus(Int)
+FetchFailure.network(_:) | case network(String)
+FetchFailure.notHTTPS | case notHTTPS
+FetchFailure.notPDF | case notPDF
+FetchFailure.saveFailed(_:) | case saveFailed(String)
+FetchFailure.timeout | case timeout
+FetchFailure.tooLarge | case tooLarge
+FetchFailure.tooManyRedirects | case tooManyRedirects
 GoogleDrive | final class GoogleDrive
 GoogleDrive.account | var account: String? { get }
 GoogleDrive.connect() | func connect()
@@ -87,6 +98,13 @@ GoogleDrive.server | static let server: String
 GoogleDrive.setWritable(_:) | func setWritable(_ on: Bool)
 GoogleDrive.shared | static let shared: GoogleDrive
 GoogleDrive.signingIn | @Published var signingIn: Bool { get set }
+LandingMeta | struct LandingMeta
+LandingMeta.authors | var authors: [String]
+LandingMeta.doi | var doi: String?
+LandingMeta.init(doi:title:authors:year:pdfURL:) | init(doi: String? = nil, title: String? = nil, authors: [String] = [], year: Int? = nil, pdfURL: URL? = nil)
+LandingMeta.pdfURL | var pdfURL: URL?
+LandingMeta.title | var title: String?
+LandingMeta.year | var year: Int?
 MCPKeychain | final class MCPKeychain
 MCPKeychain.get(_:) | func get(_ key: String) -> String?
 MCPKeychain.init(run:) | init(run: (([String], Data?) throws -> (Int32, Data))? = nil)
@@ -352,3 +370,8 @@ MendeleySaved.document | var document: String? { get }
 MendeleySaved.problem | var problem: String? { get }
 MendeleySaved.retry | var retry: [MendeleySaved.Step] { get }
 MendeleySaved.steps | var steps: [MendeleySaved.Step : MendeleySaved.Outcome] { get }
+PaperFetch | enum PaperFetch
+PaperFetch.candidates(doi:arxiv:pmcid:landing:) | static func candidates(doi: String? = nil, arxiv: String? = nil, pmcid: String? = nil, landing: URL? = nil) -> [URL]
+PaperFetch.chatFolder(room:roots:) | static func chatFolder(room: UUID, roots: [WorkspaceRoot]) -> URL?
+PaperFetch.download(_:into:) | static func download(_ url: URL, into folder: URL) -> Result<(file: URL, sha1: String, source: URL), FetchFailure>
+PaperFetch.meta(_:) | static func meta(_ url: URL) -> Result<LandingMeta, FetchFailure>

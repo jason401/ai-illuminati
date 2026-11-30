@@ -7,6 +7,10 @@ import AIAccounts
 func testUpdateChannels() {
     expect(UpdateChannel.valid(nil) == "stable" && UpdateChannel.valid("beta") == "stable" && UpdateChannel.valid("main") == "main",
            "unknown update channels fall back to stable")
+    let chat = UUID(), cleanup = UUID(), userMeeting = UUID(), unknown = UUID()
+    let links = [cleanup: cleanup, userMeeting: chat]
+    expect(Updater.blockingWork([chat, cleanup, userMeeting, unknown]) { links[$0] } == 3 && Updater.blockingWork([cleanup]) { links[$0] } == 0,
+           "the app's own hidden meetings do not hold the update back; chats and meetings the user called do")
     let base = URL(fileURLWithPath: AccountStore.home).appendingPathComponent("illuminati-channels-" + UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: base) }
     let origin = base.appendingPathComponent("origin"), checkout = base.appendingPathComponent("source")

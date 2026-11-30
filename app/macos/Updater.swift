@@ -28,6 +28,12 @@ final class Updater: ObservableObject {
     var onAvailableChange: () -> Void = {}
 
     static let every: TimeInterval = 3 * 3600, retry: TimeInterval = 10, first: TimeInterval = 60
+
+    /// Running rooms that hold the app swap back. The app's own hidden meetings (memory cleanup, skill review) point
+    /// to themselves, start by themselves every few minutes, show nowhere and are tried again later, so they do not.
+    static func blockingWork(_ running: Set<UUID>, meetingOf: (UUID) -> UUID?) -> Int {
+        running.filter { meetingOf($0) != $0 }.count
+    }
     static let repository = "https://github.com/jason401/ai-illuminati.git"
     let root = URL(fileURLWithPath: AccountStore.supportDir).appendingPathComponent("source")
     /// True while the installer helper prepares the swap; channel and Update Now wait for it.

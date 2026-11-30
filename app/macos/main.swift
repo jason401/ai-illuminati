@@ -92,14 +92,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PhoneUsage {
         // Old workspace backups go by age and count: now, after each answer and once a day.
         WorkspaceBackup.startAutomaticCleanUp()
         model.updater.onAvailableChange = { [weak self] in self?.updatePanel() }
-        model.updater.isBusy = { [weak self] in
-            guard let self else { return false }
-            return self.discussion.anyRunning || self.discussion.importingMaterials
-        }
         model.updater.activeWork = { [weak self] in
             guard let self else { return 0 }
-            return self.discussion.runningRooms.count + (self.discussion.importingMaterials ? 1 : 0)
+            let d = self.discussion
+            return Updater.blockingWork(d.runningRooms) { d.conversation($0).meetingOf?.room } + (d.importingMaterials ? 1 : 0)
         }
+        model.updater.isBusy = { [weak self] in (self?.model.updater.activeWork() ?? 0) > 0 }
         // Published values arrive before assignment; deliver on the main queue to read the new state.
         updateIdleObservation = Publishers.CombineLatest(discussion.$runningRooms, discussion.$importingMaterials)
             .receive(on: DispatchQueue.main)

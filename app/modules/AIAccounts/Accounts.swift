@@ -21,7 +21,7 @@ public struct EnterpriseLock: Codable, Equatable {
 public struct Account: Codable, Equatable {
     public enum Provider: String, Codable, CaseIterable {
         case claude, codex, gemini
-        case ollama   // a model on this Mac through Ollama (Local.swift)
+        case ollama   // a model on this Mac: through Ollama (Local.swift), or a local server when `server` is set (LocalServer.swift)
         public var title: String {
             switch self {
             case .claude: return "Claude"
@@ -37,9 +37,15 @@ public struct Account: Codable, Equatable {
     public var dir: String?
     public var school: Bool?   // an Enterprise (school or work) account, set in Settings; nil (older entries) = guessed from the name
     public var model: String?   // Ollama's name for the model ("qwen3:8b"); nil for the first two Gemma entries (their ids say)
+    // A local model Ollama cannot run: the address of a server on this Mac that speaks the OpenAI chat format
+    // ("http://127.0.0.1:8000"), and the shell command that starts it (nil: started by hand). nil server = Ollama.
+    public var server: String?
+    public var serverCommand: String?
 
-    public init(id: String, provider: Provider, name: String, dir: String? = nil, school: Bool? = nil, model: String? = nil) {
+    public init(id: String, provider: Provider, name: String, dir: String? = nil, school: Bool? = nil, model: String? = nil,
+                server: String? = nil, serverCommand: String? = nil) {
         self.id = id; self.provider = provider; self.name = name; self.dir = dir; self.school = school; self.model = model
+        self.server = server; self.serverCommand = serverCommand
     }
 
     // Enterprise accounts hand work only to other Enterprise accounts (Settings can turn that off).

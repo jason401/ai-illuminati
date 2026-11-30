@@ -21,5 +21,8 @@
     {"name": "phi4:14b", "title": "Phi-4 14B", "sizeGB": 9.05, "vision": false, "note": "Microsoft · strong at math and logic", "noteKo": "Microsoft · 수학·논리에 강함"},
     {"name": "gpt-oss:20b", "title": "gpt-oss 20B", "sizeGB": 13.79, "vision": false, "note": "OpenAI · open-weight reasoning model", "noteKo": "OpenAI · 공개 가중치 추론 모델"},
     {"name": "qwen2.5-coder:7b", "title": "Qwen2.5 Coder 7B", "sizeGB": 4.68, "vision": false, "note": "Alibaba · made for code", "noteKo": "Alibaba · 코드 특화"}
+  ],
+  "servers": [
+    {"title": "Raon-1 nano (MLX)", "model": "KRAFTON/Raon-1-nano-mlx", "address": "http://127.0.0.1:8000", "command": "V=\"$AI_ILLUMINATI_SERVERS/mlx-0.32\"\nif [ ! -f \"$V/.ready\" ]; then\n  P=/opt/homebrew/bin/python3; [ -x \"$P\" ] || P=python3\n  \"$P\" -m venv --clear \"$V\" && \"$V/bin/pip\" install -q mlx==0.32.4 mlx-lm==0.32.2 transformers==5.20.2 && touch \"$V/.ready\" || exit 1\nfi\nexec \"$V/bin/python\" -m mlx_lm server --model KRAFTON/Raon-1-nano-mlx --trust-remote-code --port 8000 --chat-template-args '{\"enable_thinking\": false}'", "sizeGB": 1.8, "note": "KRAFTON · 3.1B (1.5B computing) · MLX, ~55 tok/s on M4 · good at tools and sorting, weak on deep questions · first start installs Python packages and the model; thinking off (edit the command to turn it on)", "noteKo": "KRAFTON · 3.1B(계산 1.5B) · MLX, M4에서 약 55 tok/s · 도구 호출·분류에 맞고 깊은 질문엔 약함 · 처음 켤 때 Python 패키지와 모델을 설치 · thinking 꺼짐(명령에서 켤 수 있음)"}
   ]
 }

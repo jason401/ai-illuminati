@@ -147,6 +147,23 @@ LocalModel.unloadWhenIdle(busy:reopened:) | static func unloadWhenIdle(busy: @es
 LocalModel.unsuitable(downloadGB:) | static func unsuitable(downloadGB: Double = 0) -> String?
 LocalModel.variant(_:) | static func variant(_ account: Account) -> LocalModel.Variant
 LocalModel.version(timeout:) | static func version(timeout: TimeInterval = 2) -> String?
+LocalServer | enum LocalServer
+LocalServer.Preset | struct Preset
+LocalServer.Preset.address | let address: String
+LocalServer.Preset.command | let command: String
+LocalServer.Preset.init(from:) | init(from decoder: any Decoder) throws
+LocalServer.Preset.model | let model: String
+LocalServer.Preset.sizeGB | var sizeGB: Double?
+LocalServer.Preset.summary | var summary: String { get }
+LocalServer.Preset.title | let title: String
+LocalServer.account(title:address:model:command:) | static func account(title: String, address: String, model: String, command: String?) -> Account
+LocalServer.address(_:) | static func address(_ text: String) -> String?
+LocalServer.defaultAddress | static let defaultAddress: String
+LocalServer.isServer(_:) | static func isServer(_ account: Account) -> Bool
+LocalServer.models(_:timeout:) | static func models(_ address: String, timeout: TimeInterval = 2) -> [String]?
+LocalServer.presets | static var presets: [LocalServer.Preset] { get }
+LocalServer.stopAll(except:) | static func stopAll(except keep: String? = nil)
+LocalServer.title(for:) | static func title(for model: String) -> String
 LocalUsage | enum LocalUsage
 LocalUsage.read(_:) | static func read(_ account: Account) -> AIUsage
 NativeSessionCall | final class NativeSessionCall

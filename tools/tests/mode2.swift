@@ -2807,6 +2807,146 @@ do {
     print("PASS: Gemma on this Mac (models, streamed reply, errors, keep-alive, unload now and after the window closes, on/off, not automatic, last resort, account list with unknown entry, E4B and 12B one at a time)")
 }
 
+// Local servers (OpenAI format) for models Ollama cannot run: this Mac only, started by the app from the entry's
+// command and stopped after the keep time or on Unload, streamed answers without the thinking, pictures dropped for
+// a server that refuses them, the length limit named, the example list, and the Settings editor's entries.
+do {
+    expect(LocalServer.address("localhost:8000") == "http://localhost:8000" && LocalServer.address(" http://127.0.0.1:8000/v1/ ") == "http://127.0.0.1:8000",
+           "a local address is cleaned up")
+    expect([" http://192.168.0.2:8000", "https://127.0.0.1:8000", "http://127.0.0.1.example.com", "http://user@localhost:8000", "api.openai.com"].allSatisfy { LocalServer.address($0) == nil },
+           "only this Mac: another host, https, a look-alike name or a login are refused")
+    let port = 20_000 + Int.random(in: 0..<2000)
+    let address = "http://127.0.0.1:\(port)"
+    let script = URL(fileURLWithPath: AccountStore.home).appendingPathComponent("fake_openai.py")
+    try! """
+    import json, sys
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a): pass
+        last = {}
+        def send(self, body, code=200):
+            self.send_response(code); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(body)
+        def do_GET(self):
+            if self.path == "/last": return self.send(json.dumps(H.last).encode())
+            if self.path == "/v1/models": return self.send(json.dumps({"object": "list", "data": [{"id": "test/tiny-mlx"}, {"id": "other"}]}).encode())
+            self.send(b"{}", 404)
+        def do_POST(self):
+            req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            content = req["messages"][0]["content"]
+            pictures = [p for p in content if p.get("type") == "image_url"] if isinstance(content, list) else []
+            text = content if isinstance(content, str) else content[0]["text"]
+            H.last = {"model": req["model"], "max_tokens": req.get("max_tokens"), "stream": req.get("stream"), "pictures": len(pictures),
+                      "auth": self.headers.get("Authorization")}
+            if pictures: return self.send(b'{"error": "this model reads no images"}', 400)
+            if "FAIL" in text: return self.send(b'{"error": {"message": "server broke"}}', 500)
+            self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.end_headers()
+            def event(delta, finish=None):
+                self.wfile.write(b"data: " + json.dumps({"choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}).encode() + b"\\n\\n"); self.wfile.flush()
+            event({"role": "assistant", "reasoning": "Let me think."})
+            if "LONG" in text:
+                event({"reasoning": " still thinking"}, "length")
+            else:
+                for piece in ["<think>hidden</think>Hello ", "from ", "the server"]: event({"content": piece})
+                event({}, "stop")
+            self.wfile.write(b"data: [DONE]\\n\\n")
+    ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+    """.write(to: script, atomically: true, encoding: .utf8)
+    UserDefaults.app.removeObject(forKey: "localEnabled")
+    UserDefaults.app.set(5, forKey: "localKeepAlive")
+
+    // Off and no command: it says how to start it, and the entry waits like a signed-out account.
+    let byHand = LocalServer.account(title: "Tiny", address: address, model: "test/tiny-mlx", command: "  ")
+    expect(byHand.provider == .ollama && byHand.server == address && byHand.serverCommand == nil && byHand.id == "server-test-tiny-mlx-\(port)"
+           && byHand.name.hasPrefix("Tiny") && LocalModel.variant(byHand).model == "test/tiny-mlx" && LocalModel.variant(byHand).title == "tiny-mlx",
+           "a server entry: a local model with its address and model name")
+    if case .failure(.failed(let why)) = LocalServer.ask(byHand, prompt: "hi", images: [], timeout: 10, cancellation: nil, progress: nil) {
+        expect(why.contains(address), "a server that is off and has no command: the reply says so")
+    } else { expect(false, "a server that is off must fail") }
+    expect(LocalUsage.read(byHand).needsLogin, "off without a command: left out like a signed-out account")
+
+    // With a command: the app starts it when asked and keeps it for the keep time.
+    var entry = byHand
+    entry.serverCommand = "exec /usr/bin/python3 '\(script.path)' \(port)"
+    expect(!LocalUsage.read(entry).needsLogin, "off with a command: it starts when called")
+    var streamed: [String] = [], activities: [String] = []
+    let lock = NSLock()
+    let reply = Answerer.ask(entry, prompt: "hi", timeout: 30, run: RunConditions()) { update in
+        lock.lock(); defer { lock.unlock() }
+        if case .text(let t) = update { streamed.append(t) }
+        if case .activity(let a) = update { activities.append(a) }
+    }
+    if case .success(let text) = reply { expect(text == "Hello from the server", "the reply is the streamed pieces without the thinking") } else { expect(false, "server reply failed: \(reply)") }
+    expect(streamed.last == "Hello from the server" && !streamed.contains { $0.contains("hidden") || $0.contains("think") }, "the reply streams in, thinking left out")
+    expect(activities.contains { $0.contains(L("켜는", "Starting")) } && activities.contains(L("생각하는 중", "Thinking")), "starting and thinking are shown")
+    func last() -> [String: Any] {
+        (try? Data(contentsOf: URL(string: address + "/last")!)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
+    }
+    expect(last()["model"] as? String == "test/tiny-mlx" && last()["max_tokens"] as? Int == 8192 && last()["stream"] as? Bool == true && last()["auth"] is NSNull,
+           "the request: the model, room for a long answer, streamed, no key")
+    let loaded = LocalModel.loaded()
+    expect(loaded?.name == "test/tiny-mlx" && loaded?.until != nil && (loaded?.bytes ?? 0) > 0, "after a reply it stays, with its memory and stop time")
+    expect(LocalServer.models(address) == ["test/tiny-mlx", "other"], "the server lists its models")
+
+    // Pictures: a server that refuses them answers the text; errors and the length limit are reported.
+    let picture = URL(fileURLWithPath: AccountStore.home).appendingPathComponent("p.png")
+    try! Data([0x89, 0x50, 0x4E, 0x47]).write(to: picture)
+    if case .success(let text) = LocalServer.ask(entry, prompt: "see", images: [picture], timeout: 20, cancellation: nil, progress: nil) {
+        expect(text == "Hello from the server" && last()["pictures"] as? Int == 0, "refused pictures: asked again with the text only")
+    } else { expect(false, "a refused picture must fall back to text") }
+    if case .failure(.failed(let why)) = LocalServer.ask(entry, prompt: "FAIL", images: [], timeout: 20, cancellation: nil, progress: nil) {
+        expect(why == "server broke", "a server error is reported")
+    } else { expect(false, "an error reply must fail") }
+    if case .failure(.failed(let why)) = LocalServer.ask(entry, prompt: "LONG", images: [], timeout: 20, cancellation: nil, progress: nil) {
+        expect(why.contains("8192"), "thinking that uses up the length limit is named")
+    } else { expect(false, "an empty answer cut at the limit must fail") }
+
+    // Unload stops it; keep time 0 stops it right after the reply; a stopped token starts nothing.
+    LocalModel.unload()
+    expect(LocalServer.models(address, timeout: 1) == nil && LocalModel.loaded() == nil, "unload stops the server the app started")
+    UserDefaults.app.set(0, forKey: "localKeepAlive")
+    if case .success = LocalServer.ask(entry, prompt: "hi", images: [], timeout: 30, cancellation: nil, progress: nil) {} else { expect(false, "second start failed") }
+    expect(LocalServer.models(address, timeout: 1) == nil, "keep time 0: stopped right after the reply")
+    UserDefaults.app.removeObject(forKey: "localKeepAlive")
+    let stopped = DebateCancellation(); stopped.cancel()
+    if case .failure(.failed("Cancelled")) = LocalServer.ask(entry, prompt: "hi", images: [], timeout: 10, cancellation: stopped, progress: nil) {} else { expect(false, "a stopped token must not answer") }
+    UserDefaults.app.set(false, forKey: "localEnabled")
+    if case .failure = LocalServer.ask(entry, prompt: "hi", images: [], timeout: 10, cancellation: nil, progress: nil) {} else { expect(false, "turned off: the server model does not answer") }
+    UserDefaults.app.removeObject(forKey: "localEnabled")
+    expect(LocalServer.models(address, timeout: 1) == nil, "nothing left running")
+
+    // A server started by hand is used as it is and never stopped by the app.
+    let byHandServer = Process()
+    byHandServer.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+    byHandServer.arguments = [script.path, String(port)]
+    try! byHandServer.run()
+    defer { byHandServer.terminate() }
+    for _ in 0..<40 where LocalServer.models(address, timeout: 1) == nil { Thread.sleep(forTimeInterval: 0.1) }
+    if case .success = LocalServer.ask(byHand, prompt: "hi", images: [], timeout: 20, cancellation: nil, progress: nil) {} else { expect(false, "a server started by hand answers") }
+    LocalModel.unload()
+    expect(LocalServer.models(address, timeout: 1) != nil, "unload leaves a server started by hand running")
+
+    // The example list (bundled with the app) and the Settings editor.
+    let raon = LocalServer.presets.first { $0.model == "KRAFTON/Raon-1-nano-mlx" }
+    expect(raon.map { LocalServer.address($0.address) != nil && $0.command.contains("$AI_ILLUMINATI_SERVERS") && $0.command.contains("--trust-remote-code") } == true,
+           "the examples include Raon through MLX, on this Mac, set up in the app's servers folder")
+    let app = AppModel(persist: false)
+    app.accounts = []
+    expect(app.saveServer(editing: nil, name: "", address: "http://10.0.0.5:8000", model: "m", command: "") != nil, "the editor refuses another machine")
+    expect(app.saveServer(editing: nil, name: "", address: address, model: " ", command: "") != nil, "the editor asks for a model")
+    expect(app.saveServer(editing: nil, name: "", address: "127.0.0.1:\(port)/v1", model: "test/tiny-mlx", command: "") == nil
+           && app.saveServer(editing: nil, name: "Second", address: address, model: "test/tiny-mlx", command: "") == nil, "two entries saved")
+    expect(app.accounts.map(\.id) == ["server-test-tiny-mlx-\(port)", "server-test-tiny-mlx-\(port)-2"] && app.accounts[0].server == address
+           && app.accounts[0].name == L("tiny-mlx (내 Mac)", "tiny-mlx (this Mac)") && app.hasServer("test/tiny-mlx") && !app.hasLocal("test/tiny-mlx"),
+           "new entries: their own ids, the cleaned address, the model's name")
+    expect(app.saveServer(editing: app.accounts[0].id, name: "Raon", address: address, model: "other", command: "run it") == nil
+           && app.accounts[0].id == "server-test-tiny-mlx-\(port)" && app.accounts[0].name == "Raon" && app.accounts[0].model == "other" && app.accounts[0].serverCommand == "run it",
+           "an edit keeps the entry's id (its chats stay)")
+    let saved = String(decoding: try! JSONEncoder().encode(app.accounts[0]), as: UTF8.self)
+    expect(saved.contains("\"server\"") && saved.contains("\"serverCommand\"") && !String(decoding: try! JSONEncoder().encode(Account(id: "o", provider: .ollama, name: "O")), as: UTF8.self).contains("server"),
+           "accounts.json keeps the server fields, and an Ollama entry has none")
+    print("PASS: local servers (this Mac only, started from the command and stopped after the keep time or on Unload, one by hand kept, streamed without thinking, pictures, errors, length limit, examples, editor)")
+}
+
 
 // Each chat keeps its unsent message box (text, @ names, waiting pictures) while another chat is open and across a
 // restart (a drafts file in the test home), and loses it only when sent or deleted. Fake answers, nothing real.

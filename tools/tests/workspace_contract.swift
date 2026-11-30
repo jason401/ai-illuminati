@@ -61,7 +61,9 @@ func writeDenials(_ arguments: [String]) -> [String] {
     (settings(arguments)["permissions"] as! [String: Any])["deny"] as! [String]
 }
 for (provider, original) in [(Account.Provider.claude, claudeBase), (.codex, codexBase), (.gemini, geminiBase)] {
-    var invocation = WorkspaceInvocation(binding: full, room: UUID(), account: Account(id: "protected-\(provider.rawValue)", provider: provider, name: "test"))
+    // Codex reads its managed policy from its home: a test-home one, never this Mac's ~/.codex (it may forbid full access).
+    let dir = provider == .codex ? AccountStore.home + "/protected-codex" : nil
+    var invocation = WorkspaceInvocation(binding: full, room: UUID(), account: Account(id: "protected-\(provider.rawValue)", provider: provider, name: "test", dir: dir))
     let wrapper = invocation.protectKnowledge(syncFolder: sync)
     expect(wrapper.count == 3 && wrapper[0] == "/usr/bin/sandbox-exec" && wrapper[1] == "-p"
            && knowledgePaths.allSatisfy { wrapper[2].contains($0.replacingOccurrences(of: "\"", with: "\\\"")) },

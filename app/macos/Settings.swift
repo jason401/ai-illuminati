@@ -282,7 +282,34 @@ final class AppModel: ObservableObject {
 
     var hasLocal: Bool { accounts.contains { $0.provider == .ollama } }
     func hasLocal(_ model: String) -> Bool {
-        accounts.contains { $0.provider == .ollama && LocalModel.same(LocalModel.variant($0).model, model) }
+        accounts.contains { $0.provider == .ollama && $0.server == nil && LocalModel.same(LocalModel.variant($0).model, model) }
+    }
+    func hasServer(_ model: String) -> Bool { accounts.contains { LocalServer.isServer($0) && $0.model == model } }
+
+    // A local server entry (the models window's editor): a new one joins the list, an edited one keeps its id (its
+    // chats stay) and a running server restarts with the new settings. Returns why it cannot be saved, or nil.
+    func saveServer(editing id: String?, name: String, address: String, model: String, command: String) -> String? {
+        guard let address = LocalServer.address(address) else {
+            return L("주소는 이 Mac만 돼요 (예: http://127.0.0.1:8000).", "Only addresses on this Mac work (for example http://127.0.0.1:8000).")
+        }
+        let model = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !model.isEmpty else { return L("모델 이름을 넣어 주세요.", "Enter the model name.") }
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let command = command.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let id, let index = accounts.firstIndex(where: { $0.id == id }) {
+            accounts[index].name = name.isEmpty ? accounts[index].name : name
+            accounts[index].server = address
+            accounts[index].model = model
+            accounts[index].serverCommand = command.isEmpty ? nil : command
+            DispatchQueue.global(qos: .utility).async { LocalServer.stopAll() }
+            return nil
+        }
+        var account = LocalServer.account(title: name.isEmpty ? LocalServer.title(for: model) : name, address: address, model: model, command: command)
+        let base = account.id
+        var n = 2
+        while accounts.contains(where: { $0.id == account.id }) { account.id = "\(base)-\(n)"; n += 1 }
+        accounts.append(account)
+        return nil
     }
 
     // An Ollama model on this Mac: check the Mac, ask, add the entry, then download it in the app (or, without
@@ -312,7 +339,7 @@ final class AppModel: ObservableObject {
         alert.addButton(withTitle: L("취소", "Cancel"))
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         if !hasLocal(model) { accounts.append(LocalModel.account(for: model)) }
-        let account = accounts.first { $0.provider == .ollama && LocalModel.same(LocalModel.variant($0).model, model) }!
+        let account = accounts.first { $0.provider == .ollama && $0.server == nil && LocalModel.same(LocalModel.variant($0).model, model) }!
         if LocalModel.binary == nil { LocalModel.install(LocalModel.variant(account)) } else { LocalModelStore.shared.pull(model) }
     }
 
@@ -347,7 +374,12 @@ final class AppModel: ObservableObject {
     }
 
     func login(_ account: Account) {
-        // An Ollama model: download it again (gets updates); without Ollama, Terminal installs it first.
+        // A local server: its settings. An Ollama model: download it again (gets updates); without Ollama, Terminal
+        // installs it first.
+        if LocalServer.isServer(account) {
+            LocalModelsWindow.shared.show(model: self)
+            return LocalModelStore.shared.editServer(account)
+        }
         if account.provider == .ollama {
             if LocalModel.binary == nil { LocalModel.install(LocalModel.variant(account)) } else { LocalModelStore.shared.pull(LocalModel.variant(account).model) }
             return
@@ -397,7 +429,7 @@ final class AppModel: ObservableObject {
     // Removing only takes it off the list; the login stays where the tool keeps it.
     func remove(_ account: Account) {
         NSApp.activate(ignoringOtherApps: true)
-        if account.provider == .ollama { return removeLocal(account) }
+        if account.provider == .ollama && account.server == nil { return removeLocal(account) }
         let alert = NSAlert()
         alert.messageText = L("'\(account.name)'을 목록에서 뺄까요?", "Remove “\(account.name)” from the list?")
         alert.informativeText = L("목록에서만 빠져요. 그 계정의 로그인 정보는 지우지 않아요.", "This removes the account from the list. Its sign-in credentials are kept.")
@@ -410,7 +442,7 @@ final class AppModel: ObservableObject {
     // An Ollama model: off the list only, or its files deleted too (unless another entry uses the same model).
     func removeLocal(_ account: Account) {
         let model = LocalModel.variant(account).model
-        let shared = accounts.contains { $0.id != account.id && $0.provider == .ollama && LocalModel.same(LocalModel.variant($0).model, model) }
+        let shared = accounts.contains { $0.id != account.id && $0.provider == .ollama && $0.server == nil && LocalModel.same(LocalModel.variant($0).model, model) }
         let onDisk = shared ? nil : LocalModel.installed(timeout: 1)?.first { LocalModel.matches($0.name, model) }
         let alert = NSAlert()
         alert.messageText = L("'\(account.name)'을 목록에서 뺄까요?", "Remove “\(account.name)” from the list?")
@@ -434,7 +466,7 @@ final class AppModel: ObservableObject {
     func deleteLocal(_ account: Account) {
         NSApp.activate(ignoringOtherApps: true)
         let model = LocalModel.variant(account).model
-        let users = accounts.filter { $0.provider == .ollama && LocalModel.same(LocalModel.variant($0).model, model) }
+        let users = accounts.filter { $0.provider == .ollama && $0.server == nil && LocalModel.same(LocalModel.variant($0).model, model) }
         let alert = NSAlert()
         guard let onDisk = LocalModel.installed(timeout: 1)?.first(where: { LocalModel.matches($0.name, model) }) else {
             alert.messageText = L("이 Mac에서 모델 파일을 찾지 못했어요.", "The model files were not found on this Mac.")
@@ -2412,7 +2444,7 @@ private struct AccountRow: View {
                 }
                 HStack(spacing: 4) {
                     status
-                    Text(account.provider.title).foregroundStyle(.secondary)
+                    Text(LocalServer.isServer(account) ? L("로컬 서버", "Local server") : account.provider.title).foregroundStyle(.secondary)
                     // Only Enterprise accounts get a mark, here so the name keeps the whole first line;
                     // the switch itself sits in Settings by AI.
                     if isSchool {
@@ -2446,13 +2478,13 @@ private struct AccountRow: View {
                 .frame(width: 22, height: 24)
                 .help(L("끌어서 순서 변경", "Drag to reorder"))
             Menu {
-                Button(account.provider == .ollama ? L("다시 받기·업데이트", "Download again or update") : L("로그인…", "Sign in…")) { model.login(account) }
+                Button(LocalServer.isServer(account) ? L("서버 설정…", "Server settings…") : account.provider == .ollama ? L("다시 받기·업데이트", "Download again or update") : L("로그인…", "Sign in…")) { model.login(account) }
                 if let dir = account.dir {
                     Button(L("Finder에서 폴더 열기", "Show folder in Finder")) { DataFolders.open(dir) }
                 }
                 Divider()
                 Button(L("목록에서 빼기…", "Remove from list…")) { model.remove(account) }
-                if account.provider == .ollama {
+                if account.provider == .ollama && account.server == nil {
                     Button(L("이 Mac에서 지우기…", "Delete from this Mac…")) { model.deleteLocal(account) }
                 }
             } label: {

@@ -1,11 +1,14 @@
 import Cocoa
 import SwiftUI
+import AIAccounts
 import AILocalization
 import AIRuntime
 
 // The Ollama models window (Settings → Accounts → Add account → Ollama models): the recommended list grouped by how
 // well each model fits this Mac's memory, every model on ollama.com on request, a name typed in, and the models
 // already on this Mac. Downloads run inside the app with a progress bar and can be cancelled; deleting frees disk.
+// Below them, local servers for models Ollama cannot run yet (LocalServer.swift): examples from the list, or any
+// server typed in, with its address on this Mac, model name and an optional start command.
 final class LocalModelStore: ObservableObject {
     static let shared = LocalModelStore()
 
@@ -95,6 +98,50 @@ final class LocalModelStore: ObservableObject {
 
     func cancel(_ model: String) { pulling(model)?.cancellation.cancel() }
 
+    // The local server editor: a new entry (empty, or from an example) or an entry of the list.
+    final class ServerDraft: ObservableObject, Identifiable {
+        let id = UUID()
+        let editing: String?   // the account's id
+        @Published var name: String
+        @Published var address: String
+        @Published var model: String
+        @Published var command: String
+        @Published var failure: String?
+        init(editing: String? = nil, name: String = "", address: String = LocalServer.defaultAddress, model: String = "", command: String = "") {
+            self.editing = editing; self.name = name; self.address = address; self.model = model; self.command = command
+        }
+    }
+    @Published var serverDraft: ServerDraft?
+    @Published var serverModels: [String] = []   // what the draft's server offers
+    @Published var serverCheck: String?
+    @Published var serverChecking = false
+    func newServer(_ preset: LocalServer.Preset? = nil) {
+        serverModels = []; serverCheck = nil
+        serverDraft = preset.map { ServerDraft(name: $0.title, address: $0.address, model: $0.model, command: $0.command) } ?? ServerDraft()
+    }
+    func editServer(_ account: Account) {
+        serverModels = []; serverCheck = nil
+        serverDraft = ServerDraft(editing: account.id, name: account.name, address: account.server ?? LocalServer.defaultAddress,
+                                  model: account.model ?? "", command: account.serverCommand ?? "")
+    }
+    // Asks the address what it offers (GET /v1/models), without starting anything.
+    func checkServer(_ text: String) {
+        guard let address = LocalServer.address(text) else {
+            serverCheck = L("이 Mac의 주소만 돼요 (127.0.0.1, localhost).", "Only addresses on this Mac work (127.0.0.1, localhost).")
+            return
+        }
+        serverChecking = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            let list = LocalServer.models(address)
+            DispatchQueue.main.async {
+                self.serverChecking = false
+                self.serverModels = list ?? []
+                self.serverCheck = list.map { L("응답해요 · 모델 \($0.count)개", "Answers · \($0.count) models") }
+                    ?? L("응답이 없어요. 시작 명령이 있으면 부를 때 켜요.", "No answer. With a start command it starts when called.")
+            }
+        }
+    }
+
     @Published var starting = false
     @Published var startFailure: String?
     // Turns Ollama on: its app when there is one (it keeps running on its own), else `ollama serve`; waits up to 15 s.
@@ -139,7 +186,7 @@ final class LocalModelsWindow {
             let host = NSHostingController(rootView: LocalModelsView(store: .shared, model: model).frame(width: 460, height: 580))
             let w = NSWindow(contentViewController: host)
             w.styleMask = [.titled, .closable, .miniaturizable]
-            w.title = L("Ollama 모델 (내 Mac)", "Ollama Models (this Mac)")
+            w.title = L("내 Mac 모델 (Ollama · 로컬 서버)", "Models on This Mac (Ollama · Local Servers)")
             w.isReleasedWhenClosed = false
             w.center()
             window = w
@@ -184,6 +231,7 @@ struct LocalModelsView: View {
                     ForEach([LocalModel.Fit.good, .tight, .tooBig], id: \.rawValue) { fit in
                         if fit != .tooBig || store.showAll { recommended(fit) }
                     }
+                    serverSection
                     if store.showAll { librarySection }
                 }
             }
@@ -193,6 +241,7 @@ struct LocalModelsView: View {
                 .font(.system(size: 10)).foregroundStyle(.secondary)
         }
         .padding(14)
+        .sheet(item: $store.serverDraft) { draft in LocalServerEditor(store: store, model: model, draft: draft) }
     }
 
     private var ollamaState: String {
@@ -240,6 +289,33 @@ struct LocalModelsView: View {
                     note: entry.summary, vision: entry.vision) { action(entry.name) }
             }
         }
+    }
+
+    // Local servers: the entries in the list (their settings), the examples (the editor opens filled in, so the start
+    // command is seen before it is saved), and one typed in.
+    @ViewBuilder private var serverSection: some View {
+        header(L("로컬 서버 · Ollama에 아직 없는 모델 (OpenAI 호환)", "Local servers · models Ollama cannot run yet (OpenAI-compatible)"))
+        ForEach(model.accounts.filter { LocalServer.isServer($0) && shown($0.name, $0.model ?? "") }, id: \.id) { account in
+            row(title: account.name, detail: (account.model ?? "") + " · " + (account.server ?? ""),
+                note: account.serverCommand == nil ? L("직접 켜는 서버", "Started by hand") : L("부르면 앱이 켜고, 유지 시간이 지나면 꺼요", "The app starts it when called and stops it after the keep time"), vision: nil) {
+                Image(systemName: "checkmark").foregroundStyle(.green).help(L("계정 목록에 있어요", "In the account list"))
+                Button(L("설정", "Settings")) { store.editServer(account) }
+            }
+        }
+        ForEach(LocalServer.presets.filter { !model.hasServer($0.model) && shown($0.title, $0.model) }, id: \.model) { preset in
+            row(title: preset.title, detail: preset.model + (preset.sizeGB.map { String(format: L(" · 약 %.1fGB", " · about %.1f GB"), $0) } ?? ""),
+                note: preset.summary, vision: nil) {
+                Button(L("추가…", "Add…")) { store.newServer(preset) }
+            }
+        }
+        HStack {
+            Text(L("MLX, llama.cpp, LM Studio 같은 서버를 이 Mac에서 띄워 연결해요.", "Connect a server on this Mac such as MLX, llama.cpp or LM Studio."))
+                .font(.system(size: 10)).foregroundStyle(.secondary)
+            Spacer()
+            Button(L("직접 추가…", "Add Your Own…")) { store.newServer() }
+        }
+        .controlSize(.small)
+        .padding(.horizontal, 10).padding(.vertical, 5)
     }
 
     // Every model family on ollama.com: pick a size from the menu (the exact size is checked before downloading).
@@ -309,7 +385,65 @@ struct LocalModelsView: View {
         alert.addButton(withTitle: L("지우기", "Delete"))
         alert.addButton(withTitle: L("취소", "Cancel"))
         guard alert.runModal() == .alertFirstButtonReturn else { return }
-        model.accounts.removeAll { $0.provider == .ollama && LocalModel.matches(item.name, LocalModel.variant($0).model) }
+        model.accounts.removeAll { $0.provider == .ollama && $0.server == nil && LocalModel.matches(item.name, LocalModel.variant($0).model) }
         store.delete(item.name)
+    }
+}
+
+// One local server entry: name, address (this Mac only), model, and the command that starts it (optional; it runs
+// in a login shell, so it finds what Terminal finds). "Check" asks the address what it offers without starting it.
+struct LocalServerEditor: View {
+    @ObservedObject var store: LocalModelStore
+    @ObservedObject var model: AppModel
+    @ObservedObject var draft: LocalModelStore.ServerDraft
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(draft.editing == nil ? L("로컬 서버 추가", "Add Local Server") : L("로컬 서버 설정", "Local Server Settings")).font(.headline)
+            field(L("이름", "Name")) { TextField(L("비우면 모델 이름", "Empty: the model name"), text: $draft.name).textFieldStyle(.roundedBorder) }
+            field(L("주소", "Address")) {
+                HStack(spacing: 6) {
+                    TextField(LocalServer.defaultAddress, text: $draft.address).textFieldStyle(.roundedBorder)
+                    Button(L("연결 확인", "Check")) { store.checkServer(draft.address) }.disabled(store.serverChecking)
+                }
+            }
+            field(L("모델", "Model")) {
+                HStack(spacing: 6) {
+                    TextField(L("예: KRAFTON/Raon-1-nano-mlx", "e.g. KRAFTON/Raon-1-nano-mlx"), text: $draft.model).textFieldStyle(.roundedBorder)
+                    if !store.serverModels.isEmpty {
+                        Menu(L("고르기", "Pick")) { ForEach(store.serverModels, id: \.self) { name in Button(name) { draft.model = name } } }.fixedSize()
+                    }
+                }
+            }
+            if let check = store.serverCheck { Text(check).font(.system(size: 11)).foregroundStyle(.secondary) }
+            field(L("시작 명령 (선택)", "Start command (optional)")) {
+                TextEditor(text: $draft.command)
+                    .font(.system(size: 11, design: .monospaced))
+                    .frame(height: 90)
+                    .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color.secondary.opacity(0.3)))
+            }
+            Text(L("명령이 있으면 이 모델을 부를 때 앱이 서버를 켜고, 답한 뒤 유지 시간이 지나거나 다른 내 Mac 모델을 부르면 꺼요. 비우면 서버를 직접 켜 두세요. 명령은 터미널과 같은 환경(zsh)에서 돌아가고, $AI_ILLUMINATI_SERVERS 폴더를 설치 장소로 쓸 수 있어요. 기록: 앱 데이터 폴더의 local-servers.",
+                   "With a command the app starts the server when this model is called, and stops it after the keep time or when another model on this Mac is called. Without one, keep the server running yourself. The command runs like in Terminal (zsh) and may install into the $AI_ILLUMINATI_SERVERS folder. Logs: local-servers in the app's data folder."))
+                .font(.system(size: 10)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if let failure = draft.failure { Text(failure).font(.system(size: 11)).foregroundStyle(.orange) }
+            HStack {
+                Spacer()
+                Button(L("취소", "Cancel")) { store.serverDraft = nil }.keyboardShortcut(.cancelAction)
+                Button(draft.editing == nil ? L("목록에 추가", "Add to List") : L("저장", "Save")) {
+                    draft.failure = model.saveServer(editing: draft.editing, name: draft.name, address: draft.address, model: draft.model, command: draft.command)
+                    if draft.failure == nil { store.serverDraft = nil }
+                }
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(16)
+        .frame(width: 440)
+    }
+
+    private func field<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title).font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+            content()
+        }
     }
 }

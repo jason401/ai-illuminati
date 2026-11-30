@@ -2,7 +2,7 @@ import Foundation
 import AIAccounts
 import AILocalization
 
-// Models on this Mac, through Ollama (https://ollama.com). Any Ollama model can be an entry in Accounts: picked in
+// Models on this Mac, through Ollama (https://ollama.com); models Ollama cannot run go through LocalServer.swift. Any Ollama model can be an entry in Accounts: picked in
 // the Ollama models window (a recommended list kept in app/resources/local_models.json and refreshed from GitHub,
 // every model on ollama.com, or a name typed in), downloaded and deleted there. The first two entries (Gemma 4 E4B
 // and 12B) keep their old ids so their chats and order stay. Only one model is ever in memory: answers take turns
@@ -23,6 +23,7 @@ public enum LocalModel {
         Variant(id: "ollama-12b", model: "gemma4:12b", title: "Gemma 4 12B"),
     ]
     public static func variant(_ account: Account) -> Variant {
+        if account.server != nil { return Variant(id: account.id, model: account.model ?? "", title: LocalServer.title(for: account.model ?? account.name)) }
         if let model = account.model { return Variant(id: account.id, model: model, title: title(for: model)) }
         return legacy.first { $0.id == account.id } ?? legacy[0]
     }
@@ -213,8 +214,9 @@ public enum LocalModel {
 
     public struct Loaded { public var name: String; public var title: String; public var bytes: Int64; public var until: Date? }
 
-    // The model in memory now (one at most), how big, and until when. nil when none or Ollama is off.
-    public static func loaded(timeout: TimeInterval = 0.7) -> Loaded? { loadedModels(timeout: timeout).first }
+    // The model in memory now (one at most: Ollama's, or a local server the app started), how big, and until when.
+    // nil when none.
+    public static func loaded(timeout: TimeInterval = 0.7) -> Loaded? { loadedModels(timeout: timeout).first ?? LocalServer.loaded() }
 
     // Every model Ollama has in memory (GET /api/ps).
     public static func loadedModels(timeout: TimeInterval = 0.7) -> [Loaded] {
@@ -238,9 +240,13 @@ public enum LocalModel {
         return found
     }
 
-    // Takes models out of memory now (Ollama keeps running, about 50 MB), every model but `keep`, and waits up to
-    // 10 s until Ollama has let them go. Nothing happens when none is loaded.
+    // Takes models out of memory now: local servers the app started stop, and Ollama (it keeps running, about
+    // 50 MB) lets go of every model but `keep`, waiting up to 10 s. Nothing happens when none is loaded.
     public static func unload(except keep: String? = nil) {
+        LocalServer.stopAll()
+        unloadOllama(except: keep)
+    }
+    static func unloadOllama(except keep: String? = nil) {
         func other(_ name: String) -> Bool { keep.map { !matches(name, $0) } ?? true }
         let others = loadedModels().filter { other($0.name) }
         guard !others.isEmpty else { return }
@@ -571,6 +577,10 @@ public enum LocalUsage {
         guard LocalModel.enabled else {
             result.needsLogin = true
             result.note = L("꺼 둠 (메뉴바에서 켜기)", "Turned off (turn on from the menu bar)")
+            return result
+        }
+        if account.server != nil {
+            LocalServer.usage(account, into: &result)
             return result
         }
         guard LocalModel.binary != nil else {

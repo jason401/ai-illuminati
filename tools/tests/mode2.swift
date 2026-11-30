@@ -6256,9 +6256,9 @@ func testPaperFetch() {
     let resolver = PaperFetch.resolver, transport = PaperFetch.transport, manager = FileManager.default
     let folder = manager.temporaryDirectory.appendingPathComponent("paper-fetch-" + UUID().uuidString)
     try? manager.createDirectory(at: folder, withIntermediateDirectories: true)
-    defer { PaperFetch.resolver = resolver; PaperFetch.transport = transport; try? manager.removeItem(at: folder) }
+    defer { PaperFetch.resolver = resolver; PaperFetch.transport = transport; PaperFetch.totalTime = 60; try? manager.removeItem(at: folder) }
 
-    struct Page { var status = 200, headers: [String: String] = [:], chunks: [Data] = [], ip: String? = nil, endless = 0 }
+    struct Page { var status = 200, headers: [String: String] = [:], chunks: [Data] = [], ip: String? = "93.184.216.34", endless = 0 }
     var hosts: [String: [String]] = [:], pages: [String: Page] = [:], asked: [URLRequest] = [], delivered = 0
     PaperFetch.resolver = { hosts[$0] ?? [] }
     PaperFetch.transport = { request, _, chunk in
@@ -6330,7 +6330,33 @@ func testPaperFetch() {
     // The connection reached a private address after all (the name changed after the check): the bytes are dropped.
     pages["https://pub.example/rebind.pdf"] = Page(chunks: [other], ip: "10.0.0.7")
     expect(failure(PaperFetch.download(URL(string: "https://pub.example/rebind.pdf")!, into: folder)) == .blockedAddress, "a private address reached is refused")
+    pages["https://pub.example/unknown.pdf"] = Page(chunks: [other], ip: nil)
+    expect(failure(PaperFetch.download(URL(string: "https://pub.example/unknown.pdf")!, into: folder)) == .blockedAddress, "no address reached known: refused too")
     expect(kept() == [got.file.lastPathComponent], "nothing kept from a refused answer: \(kept())")
+    // The name resolves too slowly: the 60 s cover the lookup as well.
+    hosts["slow.example"] = ["93.184.216.34"]
+    PaperFetch.resolver = { host in if host == "slow.example" { Thread.sleep(forTimeInterval: 1) }; return hosts[host] ?? [] }
+    PaperFetch.totalTime = 0.2
+    let started = Date()
+    expect(failure(PaperFetch.download(URL(string: "https://slow.example/a.pdf")!, into: folder)) == .timeout && Date().timeIntervalSince(started) < 0.8, "a slow lookup ends at the deadline")
+    PaperFetch.totalTime = 60; PaperFetch.resolver = { hosts[$0] ?? [] }
+
+    // Links in the chat folder (an AI may make them): never written through; a planted file under the hash's name is replaced.
+    let outside = manager.temporaryDirectory.appendingPathComponent("paper-fetch-outside-" + UUID().uuidString)
+    try? manager.createDirectory(at: outside, withIntermediateDirectories: true)
+    defer { try? manager.removeItem(at: outside) }
+    let linked = manager.temporaryDirectory.appendingPathComponent("paper-fetch-linked-" + UUID().uuidString)
+    try? manager.createDirectory(at: linked, withIntermediateDirectories: true)
+    defer { try? manager.removeItem(at: linked) }
+    try? manager.createSymbolicLink(at: linked.appendingPathComponent("downloads"), withDestinationURL: outside)
+    if case .saveFailed = failure(PaperFetch.download(URL(string: "https://pub.example/mirror.pdf")!, into: linked)) {} else { expect(false, "a linked downloads folder is refused") }
+    expect(((try? manager.contentsOfDirectory(atPath: outside.path)) ?? []).isEmpty, "nothing written through the link")
+    let secret = outside.appendingPathComponent("secret.txt"), planted = downloads.appendingPathComponent(got.file.lastPathComponent)
+    try? Data("private".utf8).write(to: secret)
+    try? manager.removeItem(at: planted); try? manager.createSymbolicLink(at: planted, withDestinationURL: secret)
+    guard case .success(let replaced) = PaperFetch.download(URL(string: "https://pub.example/mirror.pdf")!, into: folder) else { fatalError("the PDF over a planted link") }
+    expect((try? manager.destinationOfSymbolicLink(atPath: replaced.file.path)) == nil && (try? Data(contentsOf: replaced.file)) == pdf
+           && (try? Data(contentsOf: secret)) == Data("private".utf8), "a link under the hash's name is replaced, its target untouched")
 
     // Size, PDF check and publisher answers.
     pages["https://pub.example/huge.pdf"] = Page(chunks: [Data("%PDF-1.7\n".utf8)], endless: 200)
@@ -6343,6 +6369,12 @@ func testPaperFetch() {
     expect(failure(PaperFetch.download(URL(string: "https://pub.example/check")!, into: folder)) == .blockedByPublisher, "a bot check page")
     pages["https://pub.example/403"] = Page(status: 403); pages["https://pub.example/429"] = Page(status: 429); pages["https://pub.example/404"] = Page(status: 404)
     pages["https://pub.example/503"] = Page(status: 503, headers: ["cf-mitigated": "challenge"])
+    pages["https://pub.example/503page"] = Page(status: 503, chunks: html("<html><title>Just a moment...</title><div class=\"cf-chl\"></div></html>"))
+    pages["https://pub.example/200marked"] = Page(headers: ["cf-mitigated": "challenge"], chunks: [pdf])
+    pages["https://pub.example/500"] = Page(status: 500, chunks: html("<html>Server error</html>"))
+    expect(failure(PaperFetch.download(URL(string: "https://pub.example/503page")!, into: folder)) == .blockedByPublisher
+           && failure(PaperFetch.download(URL(string: "https://pub.example/200marked")!, into: folder)) == .blockedByPublisher
+           && failure(PaperFetch.download(URL(string: "https://pub.example/500")!, into: folder)) == .httpStatus(500), "a challenge page on 503, a marked 200; a plain 500")
     expect(failure(PaperFetch.download(URL(string: "https://pub.example/403")!, into: folder)) == .blockedByPublisher
            && failure(PaperFetch.download(URL(string: "https://pub.example/429")!, into: folder)) == .blockedByPublisher
            && failure(PaperFetch.download(URL(string: "https://pub.example/503")!, into: folder)) == .blockedByPublisher
@@ -6356,13 +6388,13 @@ func testPaperFetch() {
         <!-- <meta name="citation_doi" content="10.9999/old"> -->
         <meta content="/pdf/7.pdf?a=1&amp;b=2" name="citation_pdf_url">
         <META NAME='citation_doi' CONTENT='doi:10.5555/ABC&lt;1&gt;'>
-        <meta name=citation_title content="&#x3B1;-waves &amp; &#946; &quot;tests&quot;">
+        <meta name=citation_title content="&#x3B1;-waves &amp; &#946; &quot;tests&quot; > 1">
         <meta name="citation_author" content="Kim, Younghun"><meta name="citation_author" content="Khuri-Yakub, B. T.">
         <meta name="citation_publication_date" content="2024/05/01"></head><body>…</body></html>
         """))
     guard case .success(let found) = PaperFetch.meta(URL(string: "https://pub.example/doi/10.5555/abc")!) else { fatalError("the landing page") }
     expect(found.pdfURL?.absoluteString == "https://pub.example/pdf/7.pdf?a=1&b=2", "relative citation_pdf_url, &amp; decoded: \(String(describing: found.pdfURL))")
-    expect(found.doi == "10.5555/ABC<1>" && found.title == "α-waves & β \"tests\"" && found.authors == ["Kim, Younghun", "Khuri-Yakub, B. T."] && found.year == 2024,
+    expect(found.doi == "10.5555/ABC<1>" && found.title == "α-waves & β \"tests\" > 1" && found.authors == ["Kim, Younghun", "Khuri-Yakub, B. T."] && found.year == 2024,
            "doi, title, authors, year: \(found)")
     let based = PaperFetch.parse("<base href=\"https://cdn.example/root/\"><meta name=\"dc.identifier\" content=\"https://doi.org/10.1/z\"><meta name=\"citation_pdf_url\" content=\"z.pdf\">",
                                  base: URL(string: "https://pub.example/a/b")!)
@@ -6392,6 +6424,11 @@ func testPaperFetch() {
                     "https://pub.example/pdf/7.pdf?a=1&b=2", "https://repo.example/7.pdf", "https://pub.example/tdm.pdf"], "candidates in order: \(list)")
     expect(PaperFetch.candidates(doi: "https://doi.org/10.48550/arXiv.hep-th/9901001", pmcid: "pmc123456").map(\.absoluteString).prefix(2)
            == ["https://arxiv.org/pdf/hep-th/9901001", "https://europepmc.org/articles/PMC123456?pdf=render"], "arXiv's DOI and a PMC id")
+    // A DOI alone: its doi.org landing page gives the citation_pdf_url.
+    hosts["doi.org"] = ["104.18.0.3"]
+    pages["https://doi.org/10.7777/q"] = Page(status: 302, headers: ["location": "https://pub.example/article/9"])
+    pages["https://pub.example/article/9"] = Page(chunks: html("<meta name=\"citation_pdf_url\" content=\"/pdf/9.pdf\">"))
+    expect(PaperFetch.candidates(doi: "10.7777/q").map(\.absoluteString) == ["https://pub.example/pdf/9.pdf"], "a DOI's landing page is read")
     expect(PaperFetch.candidates(doi: "not a doi").isEmpty && PaperFetch.arxivID("10.1109/TUFFC.2024.3001") == nil, "nothing to ask: no candidates")
 
     // The chat's own folder among the roots, never a linked one.

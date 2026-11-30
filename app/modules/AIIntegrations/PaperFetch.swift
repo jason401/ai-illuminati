@@ -47,7 +47,8 @@ public enum PaperFetch {
     typealias Transport = (_ request: URLRequest, _ timeout: TimeInterval, _ chunk: @escaping (Hop, Data) -> Bool) throws -> Hop
     static var resolver: Resolver = systemResolve
     static var transport: Transport = sessionSend
-    static let maxRedirects = 5, totalTime: TimeInterval = 60, maxPDF = 100 << 20, maxPage = 2 << 20
+    static let maxRedirects = 5, maxPDF = 100 << 20, maxPage = 2 << 20
+    static var totalTime: TimeInterval = 60   // a var for the test only
     static var userAgent: String {
         "AI-Illuminati/" + ((Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1")
     }
@@ -82,7 +83,7 @@ public enum PaperFetch {
         // Meta tags only from the markup: a script's or comment's text is no tag.
         let markup = replace(#"<script\b[\s\S]*?</script\s*>|<!--[\s\S]*?-->"#, in: html, with: " ")
         var base = base, tags: [(name: String, content: String)] = []
-        for tag in matches(#"<(meta|base)\b[^>]*>"#, in: markup) {
+        for tag in matches(#"<(meta|base)\b(?:[^>"']|"[^"]*"|'[^']*')*>"#, in: markup) {   // a quoted > is no tag end
             let attributes = self.attributes(tag)
             if tag.lowercased().hasPrefix("<base") {
                 if let href = attributes["href"], let url = URL(string: href, relativeTo: base)?.absoluteURL { base = url }
@@ -156,8 +157,10 @@ public enum PaperFetch {
     /// citation_pdf_url, OpenAlex, and last Crossref's text-mining links (they often need a publisher's token). Only these
     /// indexes are asked (GET, the identifier only) and only https addresses come back; an index that fails is skipped.
     public static func candidates(doi: String? = nil, arxiv: String? = nil, pmcid: String? = nil, landing: URL? = nil) -> [URL] {
-        let page = landing.flatMap { try? meta($0).get() }
-        let doi = doi.flatMap(self.doi) ?? page?.doi
+        // A DOI alone still has its landing page (doi.org sends to the publisher's), for its citation_pdf_url.
+        let given = doi.flatMap(self.doi)
+        let page = (landing ?? given.flatMap(doiPath).flatMap { URL(string: "https://doi.org/" + $0) }).flatMap { try? meta($0).get() }
+        let doi = given ?? page?.doi
         var found: [URL] = [], mining: [URL] = []
         func add(_ text: String?) { if let url = text.flatMap(secure), !found.contains(url) { found.append(url) } }
         if let id = arxiv.flatMap(arxivID) ?? doi.flatMap(arxivID) { add("https://arxiv.org/pdf/" + id) }
@@ -212,9 +215,10 @@ public enum PaperFetch {
         return (held ? (hit["pmcid"] as? String).flatMap(pmcID) : nil, pdfs)
     }
 
+    static func doiPath(_ doi: String) -> String? { doi.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(CharacterSet(charactersIn: ";"))) }
+
     static func crossrefLinks(_ doi: String) -> (open: [String], mining: [String]) {
-        guard let path = doi.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(CharacterSet(charactersIn: ";"))),
-              let url = URL(string: "https://api.crossref.org/works/" + path),
+        guard let path = doiPath(doi), let url = URL(string: "https://api.crossref.org/works/" + path),
               let links = ((json(url) as? [String: Any])?["message"] as? [String: Any])?["link"] as? [[String: Any]] else { return ([], []) }
         let pdfs = links.filter { ($0["content-type"] as? String)?.lowercased() == "application/pdf" }
         func urls(_ mining: Bool) -> [String] {
@@ -224,8 +228,7 @@ public enum PaperFetch {
     }
 
     static func openAlex(_ doi: String) -> String? {
-        guard let path = doi.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(CharacterSet(charactersIn: ";"))),
-              let url = URL(string: "https://api.openalex.org/works/doi:" + path) else { return nil }
+        guard let path = doiPath(doi), let url = URL(string: "https://api.openalex.org/works/doi:" + path) else { return nil }
         return ((json(url) as? [String: Any])?["best_oa_location"] as? [String: Any])?["pdf_url"] as? String
     }
 
@@ -246,7 +249,13 @@ public enum PaperFetch {
         let manager = FileManager.default, dir = folder.appendingPathComponent("downloads/mendeley", isDirectory: true)
         let part = dir.appendingPathComponent(".part-" + UUID().uuidString)
         do {
-            try manager.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            // One level at a time, each a real folder: a symbolic link (an AI may make one here) would put the file elsewhere.
+            for level in [folder.appendingPathComponent("downloads", isDirectory: true), dir] {
+                if !manager.fileExists(atPath: level.path) { try manager.createDirectory(at: level, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700]) }
+                guard (try manager.attributesOfItem(atPath: level.path))[.type] as? FileAttributeType == .typeDirectory else {
+                    throw CocoaError(.fileWriteNoPermission, userInfo: [NSFilePathErrorKey: level.path])
+                }
+            }
             guard manager.createFile(atPath: part.path, contents: nil, attributes: [.posixPermissions: 0o600]) else { throw CocoaError(.fileWriteUnknown) }
         } catch { return .failure(.saveFailed(error.localizedDescription)) }
         defer { try? manager.removeItem(at: part) }
@@ -275,13 +284,18 @@ public enum PaperFetch {
         guard PDFDocument(url: part) != nil else { return .failure(.notPDF) }
         let sha1 = hash.finalize().map { String(format: "%02x", $0) }.joined()
         let file = dir.appendingPathComponent(String(sha1.prefix(12)) + ".pdf")
-        // The same bytes already here: that file stays as it is (a racing copy that moved first counts too).
-        if !manager.fileExists(atPath: file.path) {
-            do { try manager.moveItem(at: part, to: file) } catch {
-                if !manager.fileExists(atPath: file.path) { return .failure(.saveFailed(error.localizedDescription)) }
-            }
+        // The same bytes already here as a plain file stay as they are; anything else under that name (a link, other
+        // bytes) is replaced: rename swaps the name itself, never what a link points at.
+        if !holds(file, sha1: sha1), rename(part.path, file.path) != 0, !holds(file, sha1: sha1) {
+            return .failure(.saveFailed(String(cString: strerror(errno))))
         }
         return .success((file, sha1, got))
+    }
+
+    static func holds(_ file: URL, sha1: String) -> Bool {
+        guard (try? FileManager.default.attributesOfItem(atPath: file.path))?[.type] as? FileAttributeType == .typeRegular,
+              let data = try? Data(contentsOf: file, options: .mappedIfSafe) else { return false }
+        return Insecure.SHA1.hash(data: data).map { String(format: "%02x", $0) }.joined() == sha1
     }
 
     static func hasPDFHeader(_ data: Data) -> Bool { data.prefix(1024).range(of: Data("%PDF-".utf8)) != nil }
@@ -294,20 +308,31 @@ public enum PaperFetch {
         let deadline = Date().addingTimeInterval(totalTime)
         var url = start
         for hop in 0...maxRedirects {
-            if let failure = check(url) { return .failure(failure) }
+            if let failure = check(url, before: deadline) { return .failure(failure) }
             let left = deadline.timeIntervalSinceNow
             guard left > 0 else { return .failure(.timeout) }
             var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: left)
             request.httpShouldHandleCookies = false
             request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
             request.setValue(accept, forHTTPHeaderField: "Accept")
+            // An error answer's page (2 MB at most) only tells a bot check from any other failure.
+            var page = Data()
             let answer: Hop
-            do { answer = try transport(request, left) { head, data in (200..<300).contains(head.status) && body(data) } }
+            do {
+                answer = try transport(request, left) { head, data in
+                    if head.headers["cf-mitigated"] != nil || (300..<400).contains(head.status) { return false }
+                    if (200..<300).contains(head.status) { return body(data) }
+                    page.append(data.prefix(maxPage - page.count)); return page.count < maxPage
+                }
+            }
             catch let error as URLError where error.code == .timedOut { return .failure(.timeout) }
             catch { return .failure(.network(error.localizedDescription)) }
-            // Connected somewhere private after all (the name changed between the check and the connection): drop it.
-            if let ip = answer.remoteIP, blocked(ip: ip) { return .failure(.blockedAddress) }
+            // Connected somewhere private after all (the name changed between the check and the connection), or the
+            // address reached is unknown: drop it.
+            guard let ip = answer.remoteIP, !blocked(ip: ip) else { return .failure(.blockedAddress) }
             if Date() > deadline { return .failure(.timeout) }
+            // Cloudflare marks its challenge so on any status, a 200 too.
+            if answer.headers["cf-mitigated"] != nil { return .failure(.blockedByPublisher) }
             switch answer.status {
             case 301, 302, 303, 307, 308:
                 guard hop < maxRedirects else { return .failure(.tooManyRedirects) }
@@ -317,21 +342,20 @@ public enum PaperFetch {
                 url = next
             case 200..<300: return .success((url, answer.status))
             case 403, 429: return .failure(.blockedByPublisher)
-            case _ where answer.headers["cf-mitigated"] != nil: return .failure(.blockedByPublisher)
-            default: return .failure(.httpStatus(answer.status))
+            default: return .failure(isBotCheck(String(decoding: page, as: UTF8.self)) ? .blockedByPublisher : .httpStatus(answer.status))
             }
         }
         return .failure(.tooManyRedirects)
     }
 
     /// nil when `url` may be asked: https, no credentials in it, a host that is no local name and resolves to public addresses only.
-    static func check(_ url: URL) -> FetchFailure? {
+    static func check(_ url: URL, before deadline: Date) -> FetchFailure? {
         guard url.scheme?.lowercased() == "https" else { return .notHTTPS }
         guard url.user == nil, url.password == nil, var host = url.host?.lowercased(), !host.isEmpty else { return .blockedAddress }
         host = host.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
         while host.hasSuffix(".") { host.removeLast() }
         if host.isEmpty || host == "localhost" || host.hasSuffix(".localhost") || host.hasSuffix(".local") || host == "local" { return .blockedAddress }
-        let ips = numeric(host) != nil ? [host] : resolver(host)
+        guard let ips = numeric(host) != nil ? [host] : resolve(host, before: deadline) else { return .timeout }
         if ips.isEmpty { return .network("\(host) did not resolve") }
         return ips.contains(where: blocked(ip:)) ? .blockedAddress : nil
     }
@@ -362,6 +386,16 @@ public enum PaperFetch {
         return bytes[0] == 0xff || bytes[0] & 0xfe == 0xfc || (bytes[0] == 0xfe && bytes[1] & 0xc0 == 0x80) || (bytes[0] == 0xfe && bytes[1] & 0xc0 == 0xc0)
     }
 
+    /// The resolver within the fetch's time (getaddrinfo has no timeout of its own); nil when the time ran out first.
+    static func resolve(_ host: String, before deadline: Date) -> [String]? {
+        let resolver = self.resolver, done = DispatchSemaphore(value: 0), lock = NSLock()
+        var found: [String] = []
+        DispatchQueue.global(qos: .userInitiated).async { let ips = resolver(host); lock.lock(); found = ips; lock.unlock(); done.signal() }
+        guard done.wait(timeout: .now() + max(0, deadline.timeIntervalSinceNow)) == .success else { return nil }
+        lock.lock(); defer { lock.unlock() }
+        return found
+    }
+
     static func systemResolve(_ host: String) -> [String] {
         var hints = addrinfo(ai_flags: AI_ADDRCONFIG, ai_family: AF_UNSPEC, ai_socktype: SOCK_STREAM, ai_protocol: 0,
                              ai_addrlen: 0, ai_canonname: nil, ai_addr: nil, ai_next: nil)
@@ -388,9 +422,10 @@ public enum PaperFetch {
         queue.maxConcurrentOperationCount = 1
         let session = URLSession(configuration: configuration, delegate: reader, delegateQueue: queue)
         defer { session.invalidateAndCancel() }
+        let end = DispatchTime.now() + timeout   // the fetch's own deadline: nothing waits past it
         session.dataTask(with: request).resume()
-        guard reader.done.wait(timeout: .now() + timeout + 5) == .success else { reader.close(); throw URLError(.timedOut) }
-        _ = reader.measured.wait(timeout: .now() + 2)   // the metrics may come just after the end
+        guard reader.done.wait(timeout: end) == .success else { reader.close(); throw URLError(.timedOut) }
+        _ = reader.measured.wait(timeout: end)   // the metrics may come just after the end; none means no address reached
         reader.close(); queue.waitUntilAllOperationsAreFinished()
         if let failure = reader.failure { throw failure }
         return reader.hop

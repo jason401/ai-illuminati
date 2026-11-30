@@ -2,6 +2,7 @@ import Foundation
 import Cocoa
 import UniformTypeIdentifiers
 import CoreText
+import PDFKit
 import CryptoKit
 import AIAccounts
 import AILocalization
@@ -3759,7 +3760,7 @@ func testMendeley() {
     expect(Mendeley.rule("not_a_tool") == .allow, "only Mendeley's own tools get a rule")
     MendeleyTools.approve = approve
     mendeley.setRule(Mendeley.saveTool, nil)
-    expect(Mendeley.allToolNames.count == 21 && Mendeley.rule(Mendeley.saveTool) == .ask && Mendeley.savesPDFs()
+    expect(Mendeley.allToolNames.count == 25 && Mendeley.rule(Mendeley.saveTool) == .ask && Mendeley.savesPDFs()
            && Mendeley.rule(Mendeley.checkTool) == .allow, "library reads allow and PDF saving asks by default")
     mendeley.setRule(Mendeley.saveTool, .block)
     expect(Mendeley.rule(Mendeley.saveTool) == .block && !Mendeley.savesPDFs(), "stored block overrides the write default")
@@ -5700,6 +5701,224 @@ func testMendeleyDocuments() {
     print("PASS: Mendeley documents (update card and 412, field checks, tags merged, trash/list/restore, delete and file delete cards, refusals, Enterprise, progress forgotten)")
 }
 runTest("testMendeleyDocuments", testMendeleyDocuments)
+
+// Mendeley notes and highlights (tools 4/7): private notes, a quote found once in the PDF, positions that read back as it.
+func testMendeleyAnnotations() {
+    expect(!(MCPSecrets.store is MCPKeychain), "tests never touch the real Keychain")
+    let transport = MCPHTTP.transport, isEnterprise = ExternalMCP.isEnterprise, approve = MendeleyTools.approve
+    let mendeley = Mendeley.shared, manager = FileManager.default
+    try? manager.removeItem(at: Mendeley.cacheFolder)
+    defer {
+        MCPHTTP.transport = transport; ExternalMCP.isEnterprise = isEnterprise; MendeleyTools.approve = approve
+        for tool in Mendeley.allToolNames { mendeley.setRule(tool, nil) }
+        mendeley.disconnect(); try? manager.removeItem(at: Mendeley.cacheFolder)
+    }
+
+    // Two pages with known lines (PDF points from the lower left): one sentence on both pages, one quote over two lines.
+    let pdfData = NSMutableData()
+    var box = CGRect(x: 0, y: 0, width: 612, height: 792)
+    let context = CGContext(consumer: CGDataConsumer(data: pdfData)!, mediaBox: &box, nil)!
+    for lines in [[("Acoustic radiation force pushes tissue.", 700.0), ("Standing waves double the force.", 600.0),
+                   ("The beam focuses in the eye and", 500.0), ("the lens moves forward a little.", 485.0)],
+                  [("Methods and setup.", 700.0), ("Standing waves double the force.", 640.0)]] {
+        context.beginPDFPage(nil)
+        for (text, y) in lines {
+            let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [.font: NSFont.systemFont(ofSize: 12)]))
+            context.textPosition = CGPoint(x: 72, y: y)
+            CTLineDraw(line, context)
+        }
+        context.endPDFPage()
+    }
+    context.closePDF()
+    let bytes = pdfData as Data, hash = Mendeley.sha1(bytes), pdf = PDFDocument(data: bytes)!
+
+    // The fake: one document with one PDF, its annotations; lose: the next write of that kind gets no answer.
+    var notes: [String: [String: Any]] = ["a-old": ["id": "a-old", "document_id": "d-1", "type": "note", "text": "<p>Check Eq. 4</p>", "privacy_level": "private",
+                                                    "last_modified": "2026-11-29T10:00:00.000Z"]]
+    var requests: [URLRequest] = [], lose: Set<String> = [], made = 0
+    let lock = NSLock()
+    func reply(_ status: Int, _ body: Any? = nil, headers: [String: String] = [:]) -> MCPHTTP.Reply {
+        MCPHTTP.Reply(status: status, headers: headers, body: body.map { try! JSONSerialization.data(withJSONObject: $0) } ?? Data(), messages: [])
+    }
+    MCPHTTP.transport = { request, _, _, _ in
+        lock.lock(); defer { lock.unlock() }
+        requests.append(request)
+        if request.url?.host == "s3.example.com" { return MCPHTTP.Reply(status: 200, headers: [:], body: bytes, messages: []) }
+        guard request.url?.host == "api.mendeley.com", request.value(forHTTPHeaderField: "Authorization") == "Bearer t-a" else { return reply(401) }
+        let url = request.url!, method = request.httpMethod ?? "GET", parts = url.path.split(separator: "/").map(String.init)
+        let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        func landed(_ kind: String, _ answer: MCPHTTP.Reply) throws -> MCPHTTP.Reply {
+            if lose.remove(kind) != nil { throw MCPSession.Failure(message: "The server did not answer in time.") }
+            return answer
+        }
+        let typed = request.value(forHTTPHeaderField: "Content-Type") == Mendeley.annotationType
+        switch (method, parts.first ?? "", parts.count) {
+        case ("GET", "documents", 2):
+            return parts[1] == "d-1" ? reply(200, ["id": "d-1", "title": "Radiation force in tissue", "year": 2024, "authors": [["first_name": "Younghun", "last_name": "Kim"]]])
+                : reply(404, ["message": "no such document"])
+        case ("GET", "files", 1):
+            let only = query.first { $0.name == "document_id" }?.value
+            let all: [[String: Any]] = [["id": "f-1", "document_id": "d-1", "file_name": "kim.pdf", "mime_type": "application/pdf", "filehash": hash]]
+            let items = all.filter { only == nil || $0["document_id"] as? String == only }
+            return reply(200, items, headers: ["mendeley-count": "\(items.count)"])
+        case ("GET", "files", 2): return reply(303, headers: ["location": "https://s3.example.com/f-1.pdf?sig=1"])
+        case ("GET", "annotations", 1):
+            let only = query.first { $0.name == "document_id" }?.value
+            let items = notes.keys.sorted().map { notes[$0]! }.filter { $0["document_id"] as? String == only }
+            return reply(200, items, headers: ["mendeley-count": "\(items.count)"])
+        case ("GET", "annotations", 2): return notes[parts[1]].map { reply(200, $0) } ?? reply(404, ["message": "no such annotation"])
+        case ("POST", "annotations", 1):
+            guard typed, var item = (try? JSONSerialization.jsonObject(with: request.httpBody ?? Data())) as? [String: Any] else { return reply(400, ["message": "bad"]) }
+            made += 1
+            item["id"] = "a-\(made)"; item["type"] = item["positions"] == nil ? "note" : "highlight"; item["last_modified"] = "2026-11-29T11:00:0\(made).000Z"
+            notes["a-\(made)"] = item
+            return try landed("post", reply(201, item))
+        case ("PATCH", "annotations", 2):
+            guard typed, var item = notes[parts[1]] else { return reply(404, ["message": "no"]) }
+            for (key, value) in (try? JSONSerialization.jsonObject(with: request.httpBody ?? Data())) as? [String: Any] ?? [:] { item[key] = value }
+            item["last_modified"] = "2026-11-29T12:00:00.000Z"
+            notes[parts[1]] = item
+            return try landed("patch", reply(200, item))
+        case ("DELETE", "annotations", 2):
+            guard notes.removeValue(forKey: parts[1]) != nil else { return reply(404, ["message": "no"]) }
+            return try landed("delete", reply(204))
+        default: return reply(404, ["message": "no " + url.path])
+        }
+    }
+    func mark() -> Int { lock.locked { requests.count } }
+    func writes(_ from: Int) -> [String] {
+        lock.locked { Array(requests.dropFirst(from)) }.filter { $0.httpMethod != "GET" }.map { "\($0.httpMethod!) \($0.url!.path)" }
+    }
+    func body(_ from: Int) -> [String: Any] {
+        let request = lock.locked { Array(requests.dropFirst(from)) }.first { $0.httpMethod == "POST" || $0.httpMethod == "PATCH" }
+        return (try? JSONSerialization.jsonObject(with: request?.httpBody ?? Data())) as? [String: Any] ?? [:]
+    }
+    func note(_ id: String) -> [String: Any]? { lock.locked { notes[id] } }
+
+    let account = Account(id: "mendeley-annotations-ai", provider: .claude, name: "Claude")
+    var cards: [ProjectApproval] = [], answer = true, atCard = 0, onCard: (() -> Void)?
+    MendeleyTools.approve = { request in cards.append(request); atCard = mark(); onCard?(); onCard = nil; return answer }
+    ExternalMCP.isEnterprise = { _ in false }
+    mendeley.disconnect()
+    try? mendeley.keep(.init(access: "t-a", refresh: nil, expires: 9999999999))
+    mendeley.setOn(true)
+    mendeley.setUsed(by: account, true)
+    for tool in Mendeley.allToolNames { mendeley.setRule(tool, nil) }
+    func call(_ name: String, _ arguments: [String: Any] = [:]) -> (text: String, error: Bool) {
+        let result = MendeleyTools.shared.call(name, arguments, context: ToolContext(room: UUID(), roots: [], asker: account, origin: .member))
+        return ((result["content"] as? [[String: Any]])?.compactMap { $0["text"] as? String }.joined() ?? "", result["isError"] as? Bool == true)
+    }
+
+    // The tools: all four ask, deleting is irreversible; Enterprise chats get none of them.
+    let offered = MendeleyTools.shared.tools(context: ToolContext(room: UUID(), roots: [], asker: account, origin: .member))
+    let names = Set(offered.compactMap { $0["name"] as? String })
+    expect(Mendeley.annotationTools.isSubset(of: names) && Mendeley.annotationTools.allSatisfy { Mendeley.rule($0) == .ask }
+           && (offered.first { $0["name"] as? String == "mendeley_annotation_delete" }?["annotations"] as? [String: Bool])?["destructiveHint"] == true,
+           "four annotation writes (Ask), delete marked destructive: \(names.sorted())")
+    ExternalMCP.isEnterprise = { _ in true }
+    let locked = Set(MendeleyTools.shared.tools(context: ToolContext(room: UUID(), roots: [], asker: account, origin: .member)).compactMap { $0["name"] as? String })
+    var start = mark(), result = call("mendeley_note_add", ["document_id": "d-1", "text": "Summary"])
+    expect(locked.isDisjoint(with: Mendeley.annotationTools) && result.error && cards.isEmpty && mark() == start, "Enterprise: no annotation write")
+    ExternalMCP.isEnterprise = { _ in false }
+
+    // A document note: one card, a private POST without positions, nothing marking it as the AI's.
+    start = mark(); result = call("mendeley_note_add", ["document_id": "d-1", "text": "Summary: ARF doubles in a standing wave."])
+    var sent = body(start)
+    expect(!result.error && cards.count == 1 && cards[0].alwaysAllow != nil && cards[0].detail.contains("Summary: ARF doubles in a standing wave.")
+           && cards[0].detail.contains("Radiation force in tissue") && writes(start) == ["POST /annotations"], "the note card and one POST: \(result.text)")
+    expect(sent["privacy_level"] as? String == "private" && sent["positions"] == nil && sent["document_id"] as? String == "d-1" && sent["type"] == nil
+           && sent["text"] as? String == "Summary: ARF doubles in a standing wave." && note("a-1") != nil && result.text.contains("a-1"),
+           "private, no positions, the text as given: \(sent)")
+    start = mark(); var shown = cards.count; result = call("mendeley_note_add", ["document_id": "d-1", "text": "Summary: ARF doubles in a standing wave."])
+    expect(!result.error && cards.count == shown && writes(start).isEmpty, "the same note again: no card, no write: \(result.text)")
+    for (arguments, word) in [(["document_id": "d-1", "text": "  "], "text"), (["document_id": "d-9", "text": "x"], "d-9"), (["document_id": "../x", "text": "x"], "document_id")]
+        as [([String: Any], String)] {
+        start = mark(); shown = cards.count; result = call("mendeley_note_add", arguments)
+        expect(result.error && result.text.contains(word) && cards.count == shown && writes(start).isEmpty, "\(arguments) refused: \(result.text)")
+    }
+
+    // A quote found nowhere or twice: nothing written, the pages and text around it; page picks one.
+    start = mark(); shown = cards.count; result = call("mendeley_highlight_add", ["document_id": "d-1", "quote": "Shear waves double the force"])
+    expect(result.error && cards.count == shown && writes(start).isEmpty && result.text.contains(L("찾지 못해서", "is not in the PDF")), "quote found nowhere: \(result.text)")
+    start = mark(); result = call("mendeley_highlight_add", ["document_id": "d-1", "quote": "standing  WAVES double the force"])
+    expect(result.error && cards.count == shown && writes(start).isEmpty && result.text.contains("p.1: …") && result.text.contains("p.2: …")
+           && result.text.contains("page"), "quote found twice: both places, no write: \(result.text)")
+    start = mark(); result = call("mendeley_highlight_add", ["document_id": "d-1", "quote": "Standing waves double the force", "page": 2, "comment": "key result"])
+    sent = body(start)
+    let highlightCard = cards.last?.detail ?? ""
+    let boxes = sent["positions"] as? [[String: Any]] ?? []
+    expect(!result.error && cards.count == shown + 1 && highlightCard.contains("“Standing waves double the force”") && highlightCard.contains("kim.pdf")
+           && highlightCard.contains("#FFF5AD (yellow)") && highlightCard.contains("key result") && writes(start) == ["POST /annotations"], "the highlight card: \(highlightCard)")
+    expect(sent["privacy_level"] as? String == "private" && sent["filehash"] as? String == hash && sent["text"] as? String == "key result"
+           && (sent["color"] as? [String: Int]) == ["r": 255, "g": 245, "b": 173] && boxes.count == 1 && boxes.allSatisfy { $0["page"] as? Int == 2 },
+           "one box on page 2, the PDF's SHA-1, private: \(sent)")
+    // Positions round trip: the reader gives the quote back from what was written, and it stays above the line's baseline.
+    let back = Mendeley.highlighted(["positions": boxes], in: pdf)
+    let top = ((boxes.first?["top_left"] as? [String: Any])?["y"] as? NSNumber)?.doubleValue ?? 0, bottom = ((boxes.first?["bottom_right"] as? [String: Any])?["y"] as? NSNumber)?.doubleValue ?? 0
+    expect(back == "Standing waves double the force" && top > bottom && bottom > 630 && top < 660, "positions read back as the quote (lower-left origin): \(back) \(boxes)")
+    let listing = call("mendeley_annotations", ["document_id": "d-1"])
+    expect(listing.text.contains("a-2 · p.2 highlight: “Standing waves double the force” — note: key result") && listing.text.contains("a-old · document note: Check Eq. 4"),
+           "the read tool shows ids and reads the new highlight: \(listing.text)")
+    start = mark(); shown = cards.count; result = call("mendeley_highlight_add", ["document_id": "d-1", "quote": "Standing waves double the force", "page": 2])
+    expect(!result.error && cards.count == shown && writes(start).isEmpty && result.text.contains("a-2"), "already highlighted: no card: \(result.text)")
+    // Over two lines: one box per line, read back as the quote; a lost POST is settled by reading.
+    lock.locked { lose = ["post"] }
+    start = mark(); result = call("mendeley_highlight_add", ["document_id": "d-1", "quote": "eye and the lens moves", "color": "green"])
+    sent = body(start)
+    let twoLines = sent["positions"] as? [[String: Any]] ?? []
+    expect(!result.error && twoLines.count == 2 && Mendeley.highlighted(["positions": twoLines], in: pdf) == "eye and the lens moves"
+           && (sent["color"] as? [String: Int]) == ["r": 220, "g": 255, "b": 176] && result.text.contains("a-3") && writes(start) == ["POST /annotations"],
+           "two lines, two boxes, a lost POST found: \(result.text) \(twoLines)")
+    for (arguments, word) in [(["document_id": "d-1", "quote": "Standing waves", "page": 9], "2"), (["document_id": "d-1", "quote": "Methods", "color": "teal"], "color"),
+                              (["document_id": "d-1", "quote": "Methods", "file_id": "f-7"], "f-7")] as [([String: Any], String)] {
+        start = mark(); shown = cards.count; result = call("mendeley_highlight_add", arguments)
+        expect(result.error && result.text.contains(word) && cards.count == shown && writes(start).isEmpty, "\(arguments) refused: \(result.text)")
+    }
+
+    // Update: before → after on the card, only what changes is sent; a note has no color and cannot be emptied.
+    start = mark(); result = call("mendeley_annotation_update", ["id": "a-old", "text": "Check Eq. 4 and 5"])
+    let updateCard = cards.last?.detail ?? ""
+    expect(!result.error && updateCard.contains("• text: Check Eq. 4 → Check Eq. 4 and 5") && cards.last?.alwaysAllow != nil
+           && writes(start) == ["PATCH /annotations/a-old"] && body(start).keys.sorted() == ["text"] && note("a-old")?["text"] as? String == "Check Eq. 4 and 5",
+           "the update card shows before → after: \(updateCard)")
+    start = mark(); result = call("mendeley_annotation_update", ["id": "a-2", "color": "blue", "text": "key result"])
+    expect(!result.error && cards.last!.detail.contains("• color: #FFF5AD (yellow) → #BAE2FF (blue)") && !cards.last!.detail.contains("• text:")
+           && cards.last!.detail.contains("Standing waves double the force") && body(start).keys.sorted() == ["color"], "a highlight's color: \(cards.last!.detail)")
+    for (arguments, word) in [(["id": "a-old", "color": "red"], L("하이라이트에만", "Only a highlight")), (["id": "a-old", "text": ""], "mendeley_annotation_delete"),
+                              (["id": "a-old"], "text"), (["id": "a-77", "text": "x"], "a-77")] as [([String: Any], String)] {
+        start = mark(); shown = cards.count; result = call("mendeley_annotation_update", arguments)
+        expect(result.error && result.text.contains(word) && cards.count == shown && writes(start).isEmpty, "\(arguments) refused: \(result.text)")
+    }
+    start = mark(); shown = cards.count; result = call("mendeley_annotation_update", ["id": "a-old", "text": "Check Eq. 4 and 5"])
+    expect(!result.error && cards.count == shown && writes(start).isEmpty && result.text.contains(L("바뀌는 것이 없어요", "Nothing changes")), "no change: no card")
+    onCard = { lock.locked { notes["a-old"]!["text"] = "edited on the phone" } }
+    start = mark(); result = call("mendeley_annotation_update", ["id": "a-old", "text": "mine"])
+    expect(result.error && writes(start).isEmpty && note("a-old")?["text"] as? String == "edited on the phone", "changed while the card was open: no PATCH: \(result.text)")
+
+    // Refused on the card: no request after it, for each tool.
+    answer = false
+    for (tool, arguments) in [("mendeley_note_add", ["document_id": "d-1", "text": "Another"]), ("mendeley_highlight_add", ["document_id": "d-1", "quote": "Methods and setup"]),
+                              ("mendeley_annotation_update", ["id": "a-1", "text": "x"]), ("mendeley_annotation_delete", ["id": "a-1"])] as [(String, [String: Any])] {
+        shown = cards.count; result = call(tool, arguments)
+        expect(cards.count == shown + 1 && mark() == atCard && !result.error, "refused \(tool): nothing sent after the card")
+    }
+    expect(note("a-1")?["text"] as? String == "Summary: ARF doubles in a standing wave." && lock.locked { notes.count } == 4, "and nothing changed")
+    answer = true
+
+    // Delete: the note's text or the highlighted sentence, no Always allow, cannot be undone.
+    start = mark(); result = call("mendeley_annotation_delete", ["id": "a-1"])
+    let deleteCard = cards.last!
+    expect(deleteCard.alwaysAllow == nil && deleteCard.detail.contains("Summary: ARF doubles in a standing wave.") && deleteCard.detail.contains(L("되돌릴 수 없어요", "cannot be undone"))
+           && !result.error && writes(start) == ["DELETE /annotations/a-1"] && note("a-1") == nil, "the note delete card: \(deleteCard.detail)")
+    lock.locked { lose = ["delete"] }
+    start = mark(); result = call("mendeley_annotation_delete", ["id": "a-3"])
+    expect(cards.last!.alwaysAllow == nil && cards.last!.detail.contains("“eye and the lens moves”") && !result.error && writes(start) == ["DELETE /annotations/a-3"]
+           && note("a-3") == nil, "the highlight delete card shows the sentence; a lost DELETE found gone: \(cards.last!.detail) \(result.text)")
+    start = mark(); shown = cards.count; result = call("mendeley_annotation_delete", ["id": "a-3"])
+    expect(result.error && cards.count == shown && writes(start).isEmpty, "gone already: no card")
+    print("PASS: Mendeley annotations (private note, quote 0/1/2 times, positions round trip, update and delete cards, refusals, Enterprise)")
+}
+runTest("testMendeleyAnnotations", testMendeleyAnnotations)
 
 // Chat Markdown: one ~ is a range, not strikethrough; headings and tables are drawn.
 func testChatMarkdown() {

@@ -49,6 +49,10 @@ final class MendeleyTools: ToolProvider {
             let plan = Mendeley.shared.documentPlan(name, arguments)
             return planned(name, context, tool: tool, ready: plan.ready, title: plan.title, preview: plan.preview) { Mendeley.shared.documentApply(plan, still: $0) }
         }
+        if Mendeley.annotationTools.contains(name) {
+            let plan = Mendeley.shared.annotationPlan(name, arguments)
+            return planned(name, context, tool: tool, ready: plan.ready, title: plan.title, preview: plan.preview) { Mendeley.shared.annotationApply(plan, still: $0) }
+        }
         guard tool.kind == .read else { return ToolHub.failure(unavailable) }
         if Mendeley.rule(name) == .ask {
             let detail = (try? JSONSerialization.data(withJSONObject: arguments, options: [.prettyPrinted, .sortedKeys]))
@@ -123,7 +127,7 @@ final class MendeleyTools: ToolProvider {
         return ["content": [["type": "text", "text": text]], "isError": { if case .stopped = plan.stage { return true }; return false }()]
     }
 
-    // Folder and document tools: read what would change (the plan), one card with it (Ask), then only those writes, each after
+    // Folder, document and annotation tools: read what would change (the plan), one card with it (Ask), then only those writes, each after
     // this chat's access is checked again (`apply` hands that check to the module as `still`).
     private func planned(_ name: String, _ context: ToolContext, tool: Mendeley.Tool, ready: Bool, title: String, preview: String,
                          apply: (@escaping () -> String?) -> [String: Any]) -> [String: Any] {

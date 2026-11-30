@@ -154,6 +154,9 @@ Mendeley.ToolKind.read | case read
 Mendeley.ToolKind.write | case write
 Mendeley.active | var active: Bool { get }
 Mendeley.allToolNames | static var allToolNames: [String] { get }
+Mendeley.annotationApply(_:still:) | func annotationApply(_ plan: MendeleyAnnotationPlan, still: @escaping () -> String? = { nil }) -> [String : Any]
+Mendeley.annotationPlan(_:_:) | func annotationPlan(_ tool: String, _ arguments: [String : Any]) -> MendeleyAnnotationPlan
+Mendeley.annotationTools | static let annotationTools: Set<String>
 Mendeley.availableTool(_:for:member:enterprise:) | func availableTool(_ name: String, for account: Account?, member: Bool, enterprise: Bool) -> Mendeley.Tool?
 Mendeley.call(_:_:account:) | func call(_ name: String, _ arguments: [String : Any], account: Account? = nil) -> [String : Any]
 Mendeley.checkPDF(at:as:) | func checkPDF(at file: URL, as paper: MendeleyPDF.Paper? = nil) -> (pdf: MendeleyPDF?, check: MendeleyPDF.Check)
@@ -195,6 +198,10 @@ Mendeley.toolNames | static var toolNames: [String] { get }
 Mendeley.tools(for:) | func tools(for account: Account?) -> [[String : Any]]
 Mendeley.tools(for:member:enterprise:) | func tools(for account: Account?, member: Bool, enterprise: Bool) -> [[String : Any]]
 Mendeley.usedBy(_:) | static func usedBy(_ account: Account) -> Bool
+MendeleyAnnotationPlan | struct MendeleyAnnotationPlan
+MendeleyAnnotationPlan.preview | var preview: String { get }
+MendeleyAnnotationPlan.ready | var ready: Bool { get }
+MendeleyAnnotationPlan.title | var title: String { get }
 MendeleyAsk | struct MendeleyAsk
 MendeleyAsk.choice | var choice: Int?
 MendeleyAsk.folder | var folder: String?

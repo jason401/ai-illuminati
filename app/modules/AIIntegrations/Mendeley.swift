@@ -5,8 +5,8 @@ import AIAccounts
 import AILocalization
 
 // Mendeley sign-in, library reads and tool definitions. The token stays in the Keychain and PDFKit reads the PDFs locally.
-// MendeleyTools offers the tools to the chat and handles approvals. Writes go through MendeleyRegister.swift, MendeleyFolders.swift
-// and MendeleyDocuments.swift.
+// MendeleyTools offers the tools to the chat and handles approvals. Writes go through MendeleyRegister.swift, MendeleyFolders.swift,
+// MendeleyDocuments.swift and MendeleyAnnotations.swift.
 public final class Mendeley: ObservableObject {
     public static let shared = Mendeley()
     public static let name = "mendeley"
@@ -322,7 +322,8 @@ public final class Mendeley: ObservableObject {
             tool("mendeley_folders", ("폴더를 경로 트리로 보기", "List folders as a tree of paths"),
                  "The user's folders as a tree: one line per folder, id and path like \"Field/Sub\"; group folders are marked.", [:], read: .folders),
             tool("mendeley_annotations", ("하이라이트와 노트를 쪽 번호와 함께 보기", "View highlights and notes with page numbers"),
-                 "The user's highlights and notes on a document, with page numbers; a highlight's text is read from the attached PDF.",
+                 "The user's highlights and notes on a document, with page numbers; a highlight's text is read from the attached PDF. "
+                 + "Each line starts with its id (for mendeley_annotation_update and mendeley_annotation_delete).",
                  ["document_id": document], ["document_id"], read: .annotations),
             tool("mendeley_bibtex", ("논문 한 편이나 폴더의 BibTeX 가져오기", "Get BibTeX for a paper or folder"),
                  "BibTeX of one document or of a folder.",
@@ -399,6 +400,27 @@ public final class Mendeley: ObservableObject {
                  + "The card shows the file's name, size and document. To attach a PDF use mendeley_pdf_check and mendeley_save_pdf.",
                  ["file_id": text("File ID from mendeley_document"), "document_id": text("The document the file is on (optional; a quicker lookup)")],
                  ["file_id"], kind: .irreversible),
+            tool(noteAdd, ("논문에 문서 노트 남기기(나만 보기)", "Add a note to a paper (private)"),
+                 "Add a note to one library document as a whole (no page position), always private. The text is saved as given and not "
+                 + "marked as the AI's, so write only what the user asked for; the card shows it. The default rule asks the user on a card.",
+                 ["document_id": document, "text": text("The note (plain text)")], ["document_id", "text"], kind: .write),
+            tool(highlightAdd, ("첨부 PDF의 문장에 하이라이트(나만 보기)", "Highlight a quote in a paper's PDF (private)"),
+                 "Highlight a quote in a document's attached PDF, always private: the quote is found in the PDF's text (case and spacing "
+                 + "ignored) and marked line by line. Found nowhere or more than once, nothing is written and the answer lists the pages and "
+                 + "the text around each hit: call again with page or a longer quote. The default rule asks the user on a card.",
+                 ["document_id": document, "quote": text("The words to highlight, as the PDF has them (at most 2000 characters)"),
+                  "page": number("The page it is on, when the quote appears more than once"),
+                  "color": text("yellow (default), green, blue, red, purple or \"#RRGGBB\""),
+                  "comment": text("A note on the highlight"), "file_id": file], ["document_id", "quote"], kind: .write),
+            tool(annotationUpdate, ("노트·하이라이트의 내용이나 색 고치기", "Change a note's or highlight's text or color"),
+                 "Change the text or color of one note or highlight (ids from mendeley_annotations). An empty text removes a highlight's "
+                 + "comment; a document note cannot be emptied (delete it instead). The card shows before → after. The default rule asks the user on a card.",
+                 ["id": text("Annotation ID from mendeley_annotations"), "text": text("The new text"),
+                  "color": text("Highlights only: yellow, green, blue, red, purple or \"#RRGGBB\"")], ["id"], kind: .write),
+            tool(annotationDelete, ("노트·하이라이트 영구 삭제", "Delete a note or highlight for good"),
+                 "Delete one note or highlight for good; the card shows the note's text or the highlighted sentence. Cannot be undone, "
+                 + "so it always asks unless the user changed its rule.",
+                 ["id": text("Annotation ID from mendeley_annotations")], ["id"], kind: .irreversible),
         ]
     }()
 
@@ -581,7 +603,7 @@ public final class Mendeley: ObservableObject {
         let sorted = notes.sorted { page($0) < page($1) }
         return sorted.map { note -> String in
             let kind = note["type"] as? String ?? "note", text = plain(note["text"] as? String ?? "")
-            let at = page(note) == Int.max ? "" : "p.\(page(note)) "
+            let at = ((note["id"] as? String).map { $0 + " · " } ?? "") + (page(note) == Int.max ? "" : "p.\(page(note)) ")
             switch kind {
             case "highlight":
                 let under = pdf.map { highlighted(note, in: $0) } ?? ""
@@ -589,7 +611,7 @@ public final class Mendeley: ObservableObject {
                     + (under.isEmpty ? (pdf == nil ? "(no PDF text available)" : "(text not found under the highlight)") : "“\(under)”")
                     + (text.isEmpty ? "" : " — note: " + text)
             case "sticky_note": return at + "sticky note: " + text
-            default: return "document note: " + text
+            default: return ((note["id"] as? String).map { $0 + " · " } ?? "") + "document note: " + text
             }
         }.joined(separator: "\n")
     }
@@ -660,15 +682,22 @@ public final class Mendeley: ObservableObject {
 
     // MARK: PDFs (Mendeley sends a 303 to a signed storage address, fetched without the token; kept in a capped cache)
 
-    func pdf(_ document: String, file: String?) throws -> PDFDocument {
+    func pdf(_ document: String, file: String?) throws -> PDFDocument { try pdfFile(document, file: file).pdf }
+
+    /// The PDF with its file record and bytes (a highlight names its file by the SHA-1, Mendeley's `filehash`).
+    func pdfFile(_ document: String, file: String?) throws -> (pdf: PDFDocument, file: [String: Any], data: Data) {
         let files = try list("/files", ["document_id": document], accept: Self.fileType, limit: 50)
         let chosen = file.flatMap { id in files.first { $0["id"] as? String == id } }
             ?? files.first { ($0["mime_type"] as? String ?? "").contains("pdf") || ($0["file_name"] as? String ?? "").lowercased().hasSuffix(".pdf") }
         guard let chosen, let id = chosen["id"] as? String, Self.safeID(id) else { throw fail("This document has no PDF in Mendeley.") }
         let cached = Self.cacheFolder.appendingPathComponent(id + ".pdf")
-        if let pdf = PDFDocument(url: cached) {
-            try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: cached.path)
-            return pdf
+        let listed = (chosen["filehash"] as? String)?.lowercased()
+        if let data = try? Data(contentsOf: cached), let pdf = PDFDocument(data: data) {
+            if listed == nil || listed == Self.sha1(data) {
+                try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: cached.path)
+                return (pdf, chosen, data)
+            }
+            try? FileManager.default.removeItem(at: cached)   // not the file Mendeley has: fetched again
         }
         let reply = try get("/files/" + id, accept: Self.fileType)
         guard (300...399).contains(reply.status), let location = reply.header("Location"), let url = URL(string: location), url.scheme == "https" else {
@@ -681,7 +710,7 @@ public final class Mendeley: ObservableObject {
         }
         guard download.status == 200, let pdf = PDFDocument(data: download.body) else { throw fail("The download is not a readable PDF (HTTP \(download.status)).") }
         Self.store(download.body, at: cached)
-        return pdf
+        return (pdf, chosen, download.body)
     }
 
     static func store(_ data: Data, at file: URL) {

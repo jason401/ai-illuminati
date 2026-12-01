@@ -2815,6 +2815,15 @@ do {
            "a local address is cleaned up")
     expect([" http://192.168.0.2:8000", "https://127.0.0.1:8000", "http://127.0.0.1.example.com", "http://user@localhost:8000", "api.openai.com"].allSatisfy { LocalServer.address($0) == nil },
            "only this Mac: another host, https, a look-alike name or a login are refused")
+    // A small server model gets a short chat prompt: its name, the last turns as plain lines and the message only.
+    let nano = LocalServer.account(title: "Raon-1 nano (MLX)", address: "http://127.0.0.1:8000", model: "KRAFTON/Raon-1-nano-mlx", command: nil)
+    var said = ChatTurn(question: "old question"); said.final = "old answer"
+    let earlier = (0..<8).map { n -> ChatTurn in var t = ChatTurn(question: "q\(n)"); t.final = String(repeating: "a", count: 3000); return t }
+    let lean = Discussion.serverPrompt(nano, history: [said] + earlier, question: "야 이름 뭐야")
+    expect(lean.hasPrefix("You are Raon-1 nano (MLX), ") && lean.hasSuffix("User's latest message: 야 이름 뭐야")
+           && !lean.contains("old question") && lean.contains("User: q2\nAssistant: aaa") && !lean.contains("workspace_reads")
+           && !lean.contains("needs-you") && lean.count < 12_000,
+           "a server model's prompt: its name without '(this Mac)', the last 6 turns cut short, no app protocols")
     let port = 20_000 + Int.random(in: 0..<2000)
     let address = "http://127.0.0.1:\(port)"
     let script = URL(fileURLWithPath: AccountStore.home).appendingPathComponent("fake_openai.py")

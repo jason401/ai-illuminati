@@ -562,8 +562,9 @@ extension Discussion {
                 if !extraNote.isEmpty { instruction += "\n" + extraNote }
                 if keepState { instruction += "\n" + Self.stateRule(current: Self.loadState(id)) }
                 instruction += "\n[Verified app checkpoint; do not repeat completed operations blindly]\n" + checkpoint + extra
-                let prompt = Self.soloContext(rules: rules, transcript: transcript) + "\n[SOLO TURN]\n" + instruction
-                let freshPrompt = fresh.map { Self.soloContext(rules: rules, transcript: $0) + "\n[SOLO TURN]\n" + instruction }
+                let server = LocalServer.isServer(account) ? Self.serverPrompt(account, history: history, question: question) : nil
+                let prompt = server ?? Self.soloContext(rules: rules, transcript: transcript) + "\n[SOLO TURN]\n" + instruction
+                let freshPrompt = server == nil ? fresh.map { Self.soloContext(rules: rules, transcript: $0) + "\n[SOLO TURN]\n" + instruction } : nil
                 let generation = run.generation
                 let progress: (AnswerProgress) -> Void = { update in
                     switch update {

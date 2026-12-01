@@ -619,6 +619,27 @@ extension Discussion {
         (previous.isEmpty ? "" : previous + "\n\n") + "[User]\n" + question
     }
 
+    // A local server model (Raon-1 nano, ~3B) answers the app's full instruction (folders, protocols, tags, ~1,000
+    // tokens) with that instruction's JSON and tags instead of the question, so it gets only this: who it is, the
+    // last few turns as plain lines and the message. Measured on Raon-1 nano: this prompt answers "야 이름 뭐야"
+    // with its name; the full one returned {"workspace_reads":[]} and <needs-you> lines.
+    static let serverTurns = 6, serverReplyLimit = 1500
+    static func serverPrompt(_ account: Account, history: [ChatTurn], question: String) -> String {
+        let name = account.name.replacingOccurrences(of: " (내 Mac)", with: "").replacingOccurrences(of: " (this Mac)", with: "")
+        func cut(_ text: String) -> String {
+            let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            return text.count > serverReplyLimit ? String(text.prefix(serverReplyLimit)) + " …" : text
+        }
+        let lines = history.suffix(serverTurns).flatMap { turn -> [String] in
+            let reply = turn.final ?? turn.entries.last { !$0.failed }?.text
+            return ["User: " + cut(turn.question)] + (reply.map { ["Assistant: " + cut($0)] } ?? [])
+        }
+        return "You are \(name), a local AI model running on the user's Mac inside a chat app. You have no tools, files or "
+            + "web access. Answer the user's latest message directly and briefly, in the user's language."
+            + (lines.isEmpty ? "" : "\n\nConversation so far:\n" + lines.joined(separator: "\n"))
+            + "\n\nUser's latest message: " + question
+    }
+
     // Same shape as the debate context, so a resumed session gets only what is new.
     static func soloContext(rules: String, transcript: String) -> String {
         """
@@ -787,9 +808,10 @@ extension Discussion {
                 DispatchQueue.global(qos: .userInitiated).async {
                     defer { group.leave() }
                     let started = Date()
-                    let result = self.requestDebate(account, Self.soloContext(rules: rules, transcript: asked) + "\n[SOLO TURN]\n" + instruction,
+                    let server = LocalServer.isServer(account) ? Self.serverPrompt(account, history: history, question: question) : nil
+                    let result = self.requestDebate(account, server ?? Self.soloContext(rules: rules, transcript: asked) + "\n[SOLO TURN]\n" + instruction,
                                                     binding.fullAccess == true ? 8 * 3600 : Self.soloTimeout, cancellation, hard: called.count > 1, web: true,
-                                                    fresh: freshTranscript.map { Self.soloContext(rules: rules, transcript: $0) + "\n[SOLO TURN]\n" + instruction },
+                                                    fresh: server == nil ? freshTranscript.map { Self.soloContext(rules: rules, transcript: $0) + "\n[SOLO TURN]\n" + instruction } : nil,
                                                     workspace: toolsBinding,
                                                     screen: self.screenAnswer(account, room: id, index: index), steering: called.count == 1 ? self.steer : nil, progress: ran.watch(progress))
                     doneLock.lock(); done.insert(accountID); doneLock.unlock()
@@ -906,7 +928,8 @@ extension Discussion {
             }
             if let failed { instruction += "\n" + Self.errorTriage(by: failed.by, error: failed.error, todo: false) }
             if keepState { instruction += "\n" + Self.stateRule(current: Self.loadState(id)) }
-            let prompt = context + "\n[SOLO TURN]\n" + instruction
+            let server = LocalServer.isServer(account) ? Self.serverPrompt(account, history: history, question: question) : nil
+            let prompt = server ?? context + "\n[SOLO TURN]\n" + instruction
             // The reply appears as it is written; what the AI is doing shows next to the spinner.
             let speaker = label(account)
             let partialLock = NSLock()
@@ -926,7 +949,7 @@ extension Discussion {
             let ran = AnswerModel()
             // Full access works on its own for long (tests, builds): the same 8 hours as a called AI, not 15 minutes.
             let result = requestDebate(account, prompt, binding.fullAccess == true ? 8 * 3600 : Self.soloTimeout, cancellation, web: true,
-                                       fresh: fresh.map { $0 + "\n[SOLO TURN]\n" + instruction }, workspace: binding,
+                                       fresh: server == nil ? fresh.map { $0 + "\n[SOLO TURN]\n" + instruction } : nil, workspace: binding,
                                        screen: screenAnswer(account, room: id, index: index), steering: steer, progress: ran.watch(progress))
             if cancellation.isCancelled { break }
             switch result {

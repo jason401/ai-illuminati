@@ -492,9 +492,17 @@ func testMemory() {
            "the candidate setting never opens direct writes, and every AI still gets the profile and facts")
     expect(!chat.memoryRule(gemma, chat: open.id).contains("remember tool") && chat.memoryRule(gemma, chat: open.id).contains("Stanford"), "Gemma reads memory but gets no saving rule")
     var raon = gemma; raon.id = "mem-raon"; raon.server = "http://127.0.0.1:8000"; raon.model = "KRAFTON/Raon-1-nano-mlx"
+    // Settings by AI → Instructions: full (the default) keeps the facts, short + facts keeps them, short drops them.
+    let short = { (pick: String?) -> String? in
+        UserDefaults.app.set(pick.map { [raon.id: $0] } ?? [:], forKey: "localPrompt")
+        defer { UserDefaults.app.removeObject(forKey: "localPrompt") }
+        return chat.briefPrompt(raon, chat: open.id, history: [], question: "너 이름 뭐야")
+    }
     expect(chat.soloInstruction(gemma, binding: WorkspaceBinding(roots: []), helper: "", chat: open.id).contains("Stanford 초음파")
-           && !chat.soloInstruction(raon, binding: WorkspaceBinding(roots: []), helper: "", chat: open.id).contains("Stanford"),
-           "a local server model gets no saved facts (a small model answers them instead of the question)")
+           && chat.soloInstruction(raon, binding: WorkspaceBinding(roots: []), helper: "", chat: open.id).contains("Stanford 초음파")
+           && short(nil) == nil && short("facts")?.contains("Stanford 초음파") == true
+           && short("brief").map { !$0.contains("Stanford") && $0.hasSuffix("너 이름 뭐야") } == true,
+           "a model on this Mac: full and short + facts get the saved facts, short gets none")
     expect(!offered(locked.id) && chat.memoryRule(claude, chat: locked.id).contains("Stanford") && chat.memoryRule(claude, chat: locked.id).contains("Enterprise chat: nothing from it is saved"),
            "an Enterprise chat reads memory and never saves, even when asked")
     chat.change(locked.id) { $0.turns[0].question = "그거 잊어. 기억 고쳐" }

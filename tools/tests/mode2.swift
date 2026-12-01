@@ -2815,15 +2815,29 @@ do {
            "a local address is cleaned up")
     expect([" http://192.168.0.2:8000", "https://127.0.0.1:8000", "http://127.0.0.1.example.com", "http://user@localhost:8000", "api.openai.com"].allSatisfy { LocalServer.address($0) == nil },
            "only this Mac: another host, https, a look-alike name or a login are refused")
-    // A small server model gets a short chat prompt: its name, the last turns as plain lines and the message only.
+    // Instructions (Settings by AI) are the full ones for every model at first; a short choice for a model on this Mac
+    // gives it a short chat prompt: its name, the saved facts when chosen, the last turns as plain lines and the message.
+    // A cloud AI always keeps the full ones.
     let nano = LocalServer.account(title: "Raon-1 nano (MLX)", address: "http://127.0.0.1:8000", model: "KRAFTON/Raon-1-nano-mlx", command: nil)
+    let cloud = Account(id: "cloud-brief", provider: .claude, name: "Claude")
+    UserDefaults.app.removeObject(forKey: "localPrompt")
+    expect(LocalModel.prompt(nano) == .full && LocalModel.prompt(cloud) == .full, "the full instruction for every model at first")
+    UserDefaults.app.set([nano.id: "brief", cloud.id: "brief"], forKey: "localPrompt")
+    expect(LocalModel.prompt(nano) == .brief && LocalModel.prompt(cloud) == .full, "a short prompt only for a model on this Mac")
+    UserDefaults.app.set([nano.id: "facts"], forKey: "localPrompt")
+    expect(LocalModel.prompt(nano) == .facts, "short + facts is kept")
+    UserDefaults.app.removeObject(forKey: "localPrompt")
     var said = ChatTurn(question: "old question"); said.final = "old answer"
     let earlier = (0..<8).map { n -> ChatTurn in var t = ChatTurn(question: "q\(n)"); t.final = String(repeating: "a", count: 3000); return t }
-    let lean = Discussion.serverPrompt(nano, history: [said] + earlier, question: "야 이름 뭐야")
+    let lean = Discussion.briefPrompt(nano, history: [said] + earlier, question: "야 이름 뭐야")
     expect(lean.hasPrefix("You are Raon-1 nano (MLX), ") && lean.hasSuffix("User's latest message: 야 이름 뭐야")
            && !lean.contains("old question") && lean.contains("User: q2\nAssistant: aaa") && !lean.contains("workspace_reads")
            && !lean.contains("needs-you") && lean.count < 12_000,
-           "a server model's prompt: its name without '(this Mac)', the last 6 turns cut short, no app protocols")
+           "a short prompt: its name without '(this Mac)', the last 6 turns cut short, no app protocols")
+    let known = Discussion.briefPrompt(nano, history: [said], question: "점심 뭐 먹지", facts: "Saved facts:\n- 고수 싫어함")
+    expect(known.contains("not about you.\nSaved facts:\n- 고수 싫어함\n\nConversation so far:\nUser: old question")
+           && known.hasSuffix("User's latest message: 점심 뭐 먹지\n\n(Reply in the language of the user's latest message.)"),
+           "short + facts: the facts before the turns, the language line last")
     let port = 20_000 + Int.random(in: 0..<2000)
     let address = "http://127.0.0.1:\(port)"
     let script = URL(fileURLWithPath: AccountStore.home).appendingPathComponent("fake_openai.py")

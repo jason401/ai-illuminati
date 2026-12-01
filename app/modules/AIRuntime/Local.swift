@@ -68,6 +68,16 @@ public enum LocalModel {
         guard let value = UserDefaults.app.object(forKey: "localKeepAlive") as? Int, keepAliveChoices.contains(value) else { return 5 }
         return value
     }
+    // Settings by AI → "Instructions": what a model on this Mac (Ollama or a local server) gets, the full app
+    // instruction for every model at first. A small model copies the full instruction's JSON and tags into its reply
+    // (measured on Raon-1 nano and Gemma 4 E4B), so it can get a short chat prompt (AIChat's Discussion.briefPrompt),
+    // with or without the saved facts, and then no file-reading protocol either.
+    public enum Prompt: String, CaseIterable { case full, facts, brief }
+    public static func prompt(_ account: Account) -> Prompt {
+        guard account.provider == .ollama, let raw = (UserDefaults.app.dictionary(forKey: "localPrompt") as? [String: String])?[account.id]
+        else { return .full }
+        return Prompt(rawValue: raw) ?? .full
+    }
     public static func keepAliveName(_ minutes: Int) -> String {
         minutes == 0 ? L("답 끝나면 바로", "Right after each reply") : L("\(minutes)분", "\(minutes) min")
     }

@@ -410,8 +410,9 @@ streams `LocalStream`/`PullStream`, `LocalModel.ask` and the Ollama requests):
   the runtime only puts them before the account's Settings value), `CloudModels.model(_:picked:)` and the `picked:`/`model:`
   parameters of `CloudEffort.level` and `levels(for:model:)` resolve them, and `CloudEffort.title` names a level for both
   the Settings column and the chat's picker. AIChat keeps the picks in `ChatConfiguration.model`/`effort`.
-- `LocalModel` (63 names: variants, the catalog and its entries, fit by memory, Ollama's library, installed/loaded
-  models, pull, delete, keep-alive, the gate, `server` for mode2's fake server) and `LocalUsage.read`: the Settings
+- `LocalModel` (65 names: variants, the catalog and its entries, fit by memory, Ollama's library, installed/loaded
+  models, pull, delete, keep-alive, the gate, `server` for mode2's fake server, `Prompt`/`prompt(_:)`: what Settings
+  by AI → Instructions gives a model on this Mac, full, short + facts or short, read by the chat side and Answerer) and `LocalUsage.read`: the Settings
   Ollama section, the Ollama window, the menu and the Route sorter use all of them. It is the largest public part:
   model management came with the file (`Local.swift`); splitting it from running is a later step.
 - `LocalServer` (`address`, `isServer`, `account`, `title`, `models`, `presets`/`Preset`, `defaultAddress`, `stopAll`):

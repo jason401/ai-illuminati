@@ -34,7 +34,7 @@ struct AISettingsGrid: View {
     @StateObject private var permissions = MacPermissionStatus()
 
     private enum Column: CaseIterable {
-        case model, effort, auto, enterprise, pictures, menuBar, local
+        case model, effort, auto, enterprise, pictures, menuBar, local, instructions
 
         var title: String {
             switch self {
@@ -45,6 +45,7 @@ struct AISettingsGrid: View {
             case .pictures: return L("그림 담당", "Picture maker")
             case .menuBar: return L("메뉴바", "Menu bar")
             case .local: return L("Ollama 쓰기", "Use Ollama")
+            case .instructions: return L("안내문", "Instructions")
             }
         }
         var help: String {
@@ -61,6 +62,8 @@ struct AISettingsGrid: View {
             case .menuBar: return L("메뉴바 사용량 표시에 이 계정을 보여요.", "Shows this account in the menu bar usage.")
             case .local: return L("내 Mac의 Ollama 모델 전체에 한 번에 적용돼요. 끄면 @·투표·대타에서 빠지고 메모리에서 내려요.",
                                   "Applies to every Ollama model on this Mac at once. Off: no @, votes or stand-in, and unloaded.")
+            case .instructions: return L("이 Mac 모델이 받는 안내문. 전체: Claude·ChatGPT와 같은 앱 안내문(폴더, 저장된 사실·기억, 파일 요청·태그 규칙). 짧게+사실: '너는 누구, 짧게 답해'와 저장된 사실, 최근 6턴 대화. 짧게: 저장된 사실도 빼요. 작은 모델이 JSON·태그를 답에 쓰면 짧게 해 보세요. 짧게 하면 파일·메모를 못 봐요.",
+                                         "What this Mac's model gets. Full: the same app instructions as Claude and ChatGPT (folders, saved facts and memory, file requests and tags). Short + facts: who it is, answer briefly, the saved facts and the last 6 turns. Short: without the saved facts. Try a short one when a small model writes JSON or tags into its replies. Short: no files or notes.")
             }
         }
     }
@@ -76,7 +79,7 @@ struct AISettingsGrid: View {
         case .auto: return Discussion.meets(account) || account.provider == .ollama
         case .pictures: return true
         case .menuBar: return true
-        case .local: return account.provider == .ollama
+        case .local, .instructions: return account.provider == .ollama
         }
     }
 
@@ -325,7 +328,26 @@ struct AISettingsGrid: View {
                                                 set: { on in if on { model.menuBarHidden.remove(account.id) } else { model.menuBarHidden.insert(account.id) } }))
             case .local:
                 toggle(column, account, $model.localEnabled)
+            case .instructions:
+                Menu {
+                    Picker(column.title, selection: Binding(get: { LocalModel.Prompt(rawValue: model.localPrompt[account.id] ?? "") ?? .full },
+                                                            set: { model.localPrompt[account.id] = $0 == .full ? nil : $0.rawValue })) {
+                        ForEach(LocalModel.Prompt.allCases, id: \.self) { Text(Self.promptTitle($0)).tag($0) }
+                    }
+                    .pickerStyle(.inline).labelsHidden()
+                } label: {
+                    Text(Self.promptTitle(LocalModel.Prompt(rawValue: model.localPrompt[account.id] ?? "") ?? .full)).lineLimit(1)
+                }
+                .menuStyle(.borderlessButton).fixedSize().controlSize(.small).help(column.help)
             }
+        }
+    }
+
+    static func promptTitle(_ prompt: LocalModel.Prompt) -> String {
+        switch prompt {
+        case .full: return L("전체", "Full")
+        case .facts: return L("짧게+사실", "Short + facts")
+        case .brief: return L("짧게", "Short")
         }
     }
 

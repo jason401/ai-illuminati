@@ -619,25 +619,38 @@ extension Discussion {
         (previous.isEmpty ? "" : previous + "\n\n") + "[User]\n" + question
     }
 
-    // A local server model (Raon-1 nano, ~3B) answers the app's full instruction (folders, protocols, tags, ~1,000
-    // tokens) with that instruction's JSON and tags instead of the question, so it gets only this: who it is, the
-    // last few turns as plain lines and the message. Measured on Raon-1 nano: this prompt answers "야 이름 뭐야"
-    // with its name; the full one returned {"workspace_reads":[]} and <needs-you> lines.
-    static let serverTurns = 6, serverReplyLimit = 1500
-    static func serverPrompt(_ account: Account, history: [ChatTurn], question: String) -> String {
+    // A model on this Mac on a short prompt (Settings by AI, LocalModel.prompt) gets only this: who it is, the saved
+    // facts when `facts` is given, the last few turns as plain lines and the message. A small model answers the full
+    // instruction (folders, protocols, tags, ~1,000 tokens) with its JSON and tags instead of the question: measured on
+    // Raon-1 nano, the short prompt answers "야 이름 뭐야" with its name; the full one returned {"workspace_reads":[]}
+    // and <needs-you> lines. With the facts, Gemma 4 E4B answered in English until the language line came last.
+    static let briefTurns = 6, briefReplyLimit = 1500
+    static func briefPrompt(_ account: Account, history: [ChatTurn], question: String, facts: String = "") -> String {
         let name = account.name.replacingOccurrences(of: " (내 Mac)", with: "").replacingOccurrences(of: " (this Mac)", with: "")
         func cut(_ text: String) -> String {
             let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            return text.count > serverReplyLimit ? String(text.prefix(serverReplyLimit)) + " …" : text
+            return text.count > briefReplyLimit ? String(text.prefix(briefReplyLimit)) + " …" : text
         }
-        let lines = history.suffix(serverTurns).flatMap { turn -> [String] in
+        let lines = history.suffix(briefTurns).flatMap { turn -> [String] in
             let reply = turn.final ?? turn.entries.last { !$0.failed }?.text
             return ["User: " + cut(turn.question)] + (reply.map { ["Assistant: " + cut($0)] } ?? [])
         }
+        let facts = facts.trimmingCharacters(in: .whitespacesAndNewlines)
         return "You are \(name), a local AI model running on the user's Mac inside a chat app. You have no tools, files or "
-            + "web access. Answer the user's latest message directly and briefly, in the user's language."
+            + "web access. Answer the user's latest message directly and briefly" + (facts.isEmpty ? ", in the user's language." : ".")
+            + (facts.isEmpty ? "" : "\n\nThe facts below are about the user, not about you.\n" + facts)
             + (lines.isEmpty ? "" : "\n\nConversation so far:\n" + lines.joined(separator: "\n"))
             + "\n\nUser's latest message: " + question
+            + (facts.isEmpty ? "" : "\n\n(Reply in the language of the user's latest message.)")
+    }
+
+    // The short prompt for this account's Settings choice; nil = the full instruction.
+    func briefPrompt(_ account: Account, chat id: UUID?, history: [ChatTurn], question: String) -> String? {
+        switch LocalModel.prompt(account) {
+        case .full: return nil
+        case .brief: return Self.briefPrompt(account, history: history, question: question)
+        case .facts: return Self.briefPrompt(account, history: history, question: question, facts: memoryRule(account, chat: id))
+        }
     }
 
     // Same shape as the debate context, so a resumed session gets only what is new.
@@ -808,10 +821,10 @@ extension Discussion {
                 DispatchQueue.global(qos: .userInitiated).async {
                     defer { group.leave() }
                     let started = Date()
-                    let server = LocalServer.isServer(account) ? Self.serverPrompt(account, history: history, question: question) : nil
-                    let result = self.requestDebate(account, server ?? Self.soloContext(rules: rules, transcript: asked) + "\n[SOLO TURN]\n" + instruction,
+                    let brief = self.briefPrompt(account, chat: id, history: history, question: question)
+                    let result = self.requestDebate(account, brief ?? Self.soloContext(rules: rules, transcript: asked) + "\n[SOLO TURN]\n" + instruction,
                                                     binding.fullAccess == true ? 8 * 3600 : Self.soloTimeout, cancellation, hard: called.count > 1, web: true,
-                                                    fresh: server == nil ? freshTranscript.map { Self.soloContext(rules: rules, transcript: $0) + "\n[SOLO TURN]\n" + instruction } : nil,
+                                                    fresh: brief == nil ? freshTranscript.map { Self.soloContext(rules: rules, transcript: $0) + "\n[SOLO TURN]\n" + instruction } : nil,
                                                     workspace: toolsBinding,
                                                     screen: self.screenAnswer(account, room: id, index: index), steering: called.count == 1 ? self.steer : nil, progress: ran.watch(progress))
                     doneLock.lock(); done.insert(accountID); doneLock.unlock()
@@ -928,8 +941,8 @@ extension Discussion {
             }
             if let failed { instruction += "\n" + Self.errorTriage(by: failed.by, error: failed.error, todo: false) }
             if keepState { instruction += "\n" + Self.stateRule(current: Self.loadState(id)) }
-            let server = LocalServer.isServer(account) ? Self.serverPrompt(account, history: history, question: question) : nil
-            let prompt = server ?? context + "\n[SOLO TURN]\n" + instruction
+            let brief = self.briefPrompt(account, chat: id, history: history, question: question)
+            let prompt = brief ?? context + "\n[SOLO TURN]\n" + instruction
             // The reply appears as it is written; what the AI is doing shows next to the spinner.
             let speaker = label(account)
             let partialLock = NSLock()
@@ -949,7 +962,7 @@ extension Discussion {
             let ran = AnswerModel()
             // Full access works on its own for long (tests, builds): the same 8 hours as a called AI, not 15 minutes.
             let result = requestDebate(account, prompt, binding.fullAccess == true ? 8 * 3600 : Self.soloTimeout, cancellation, web: true,
-                                       fresh: server == nil ? fresh.map { $0 + "\n[SOLO TURN]\n" + instruction } : nil, workspace: binding,
+                                       fresh: brief == nil ? fresh.map { $0 + "\n[SOLO TURN]\n" + instruction } : nil, workspace: binding,
                                        screen: screenAnswer(account, room: id, index: index), steering: steer, progress: ran.watch(progress))
             if cancellation.isCancelled { break }
             switch result {
@@ -1053,10 +1066,8 @@ extension Discussion {
                                                          && binding.roots.contains { $0.path == SpaceStore.root.path && $0.writable == true },
                                                      allowed: { Enterprise.permits(account, lock: self.spaceLock($0)) }) : "",
                                 peer: peerInstruction(account, room: id, brief: !needs.peer),
-                                // A local server model (often ~1B) clings to saved facts and answers them instead of the question.
-                                memory: LocalServer.isServer(account) ? ""
-                                    : [memoryRule(account, chat: id), projectMemoryRule(account, chat: id), skills]
-                                        .filter { !$0.isEmpty }.joined(separator: "\n"),
+                                memory: [memoryRule(account, chat: id), projectMemoryRule(account, chat: id), skills]
+                                    .filter { !$0.isEmpty }.joined(separator: "\n"),
                                 linked: project == nil ? linked : nil, needs: needs)
     }
 

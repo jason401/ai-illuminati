@@ -190,6 +190,11 @@ final class AppModel: ObservableObject {
     @Published var pictureMakersOn: Set<String> {
         didSet { defaults.set(pictureMakersOn.sorted(), forKey: "pictureMakersOn") }
     }
+    // What each model on this Mac gets (Settings by AI → Instructions, LocalModel.Prompt raw values by account id):
+    // read by LocalModel.prompt. Not saved = the full instruction.
+    @Published var localPrompt: [String: String] {
+        didSet { defaults.set(localPrompt, forKey: "localPrompt") }
+    }
     // Which AIs the app may pick when a chat's members are automatic (meetings, several views; Meeting.swift autoPicked):
     // only the switches changed in Settings → Chat; the others follow the default (cloud AIs on, models on this Mac off).
     @Published var autoTeamPicks: [String: Bool] {
@@ -250,6 +255,7 @@ final class AppModel: ObservableObject {
         pictureMakersOff = Set(defaults.stringArray(forKey: "pictureMakersOff") ?? [])
         pictureMakersOn = Set(defaults.stringArray(forKey: "pictureMakersOn") ?? [])
         autoTeamPicks = defaults.dictionary(forKey: "autoTeamPicks") as? [String: Bool] ?? [:]
+        localPrompt = defaults.dictionary(forKey: "localPrompt") as? [String: String] ?? [:]
         collaboration = defaults.string(forKey: "aiCollaboration").flatMap(CollabMode.init(rawValue:)) ?? .notify
         opinionDigest = defaults.object(forKey: "opinionDigest") as? Bool ?? true
         autoPullMain = defaults.object(forKey: "autoPullMain") as? Bool ?? true

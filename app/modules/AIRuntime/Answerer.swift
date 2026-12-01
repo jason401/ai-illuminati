@@ -147,9 +147,9 @@ public enum Answerer {
         // Read once, so a change in Settings never switches models in the middle of one answer.
         let model = CloudModels.model(account, picked: run.model)
         let effort = CloudEffort.level(account, hard: run.thinkHard, harder: run.thinkHarder, picked: run.effort, model: model)
-        // A local server model gets a short chat prompt (ChatApp.serverPrompt) and no file-reading protocol: a ~3B model
-        // copies the protocol's JSON and tags into its reply instead of answering.
-        guard let folders = run.folders, !LocalServer.isServer(account) else { return askOnce(account, prompt: prompt, timeout: timeout, cancellation: cancellation, images: images, web: web, session: session, run: run, model: model, effort: effort, progress: progress) }
+        // A model on this Mac on a short prompt (LocalModel.prompt) gets no file-reading protocol either: a small model
+        // copies the protocol's JSON into its reply instead of answering.
+        guard let folders = run.folders, LocalModel.prompt(account) == .full else { return askOnce(account, prompt: prompt, timeout: timeout, cancellation: cancellation, images: images, web: web, session: session, run: run, model: model, effort: effort, progress: progress) }
         let instruction = """
         If native workspace read tools are unavailable because of managed policy, request data from the host instead of guessing.
         Return ONLY JSON {"workspace_reads":[{"path":"absolute linked file path","start":1,"end":5,"images":false}]} and wait.

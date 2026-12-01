@@ -103,6 +103,8 @@ public enum LocalServer {
         guard let address = account.server.flatMap(Self.address) else { return L("이 Mac의 주소(127.0.0.1)가 아니에요.", "Not an address on this Mac (127.0.0.1).") }
         lock.lock(); let ours = started[address]; lock.unlock()
         if let ours, !ours.process.isRunning { forget(address) }
+        // Two entries on one address: the server we started for the other model makes way for this one's command.
+        if let ours, ours.process.isRunning, ours.model != (account.model ?? ""), account.serverCommand?.isEmpty == false { stop(address) }
         if models(address, timeout: 1) != nil { return nil }
         if let ours, ours.process.isRunning { return wait(address, ours.process, account, cancellation: cancellation, deadline: deadline, progress: progress) }
         guard let command = account.serverCommand, !command.isEmpty else {

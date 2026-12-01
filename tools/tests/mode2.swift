@@ -2914,6 +2914,16 @@ do {
     UserDefaults.app.removeObject(forKey: "localEnabled")
     expect(LocalServer.models(address, timeout: 1) == nil, "nothing left running")
 
+    // Two entries on one address: asking the other model restarts the server with that entry's own command.
+    UserDefaults.app.set(5, forKey: "localKeepAlive")
+    let second = LocalServer.account(title: "Other", address: address, model: "other", command: entry.serverCommand)
+    if case .success = LocalServer.ask(entry, prompt: "hi", images: [], timeout: 30, cancellation: nil, progress: nil) {} else { expect(false, "first entry failed") }
+    if case .success = LocalServer.ask(second, prompt: "hi", images: [], timeout: 30, cancellation: nil, progress: nil) {} else { expect(false, "second entry failed") }
+    expect(LocalModel.loaded()?.name == "other" && last()["model"] as? String == "other", "the same address for another model: its own server, not the one left running")
+    LocalModel.unload()
+    UserDefaults.app.removeObject(forKey: "localKeepAlive")
+    expect(LocalServer.models(address, timeout: 1) == nil, "nothing left running after two entries")
+
     // A server started by hand is used as it is and never stopped by the app.
     let byHandServer = Process()
     byHandServer.executableURL = URL(fileURLWithPath: "/usr/bin/python3")

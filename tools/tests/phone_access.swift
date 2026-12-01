@@ -100,6 +100,28 @@ func testPhoneServer() {
     let markdown = String(decoding: RemotePage.html(), as: UTF8.self)
     expect(markdown.contains("function pictureLine(l, places)") && markdown.contains("markdown(t.text, t.places)") && markdown.contains("PICS.test(l)"),
            "phone page: [Picture N] lines are drawn as their pictures, in place")
+    // A local picture the Mac could not show is a card on the page too; its "Load again" has the Mac look again and
+    // save what it finds (both devices then show it). The big view has a Save button.
+    expect(markdown.contains("(m = missingLine(l))") && markdown.contains("'/pictures', { turn }") && markdown.contains("id=\"viewerSave\"")
+           && markdown.contains("navigator.canShare"), "phone page: missing-picture cards with Load again, Save in the big view")
+    if let at = chat.conversations.firstIndex(where: { $0.id == room }) {
+        let folder = Discussion.chatFolder(room)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        chat.conversations[at].turns[0].final = "Preview:\n\n![p](<\(folder.path)/later.png> \"no such file\")"
+        let turnID = chat.conversations[at].turns[0].id
+        expect(call("POST", "/api/chat/\(room.uuidString)/pictures", ["turn": UUID().uuidString]).0 == 404, "phone server: load again needs a turn of the chat")
+        try? png.write(to: folder.appendingPathComponent("later.png"))
+        expect(call("POST", "/api/chat/\(room.uuidString)/pictures", ["turn": turnID.uuidString]).0 == 200, "phone server: load again is accepted")
+        let deadline = Date().addingTimeInterval(5)
+        while chat.conversation(room).turns[0].finalImages == nil && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+        let loaded = (call("GET", "/api/chat/\(room.uuidString)").1["turns"] as? [[String: Any]] ?? []).last ?? [:]
+        expect(chat.conversation(room).turns[0].final == "Preview:\n\n" + L("[그림 1]", "[Picture 1]") && (loaded["places"] as? [String: String])?["1"] != nil,
+               "phone server: the picture found again is in place on the page \(String(describing: chat.conversation(room).turns[0].final))")
+        try? FileManager.default.removeItem(at: folder.appendingPathComponent("later.png"))
+        if let at = chat.conversations.firstIndex(where: { $0.id == room }) {
+            chat.conversations[at].turns[0].final = "phone answer"; chat.conversations[at].turns[0].finalImages = nil
+        }
+    }
     // Which Mac the page is: its nickname comes with the list and with each chat, and the page shows it after the title.
     let savedName = server.deviceName
     server.deviceName = { "Pro" }

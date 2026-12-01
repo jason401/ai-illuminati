@@ -32,7 +32,7 @@ private final class HubFixture: ToolProvider {
 func testToolHub() {
     let expected: [ToolProvider] = [FaceLink.shared, GitLink.shared, PlanLink.shared, PeerLink.shared,
         ConveneLink.shared, DelegateLink.shared, ChatLink.shared, MemoryLink.shared, ProjectMakerLink.shared, TaskLink.shared,
-        TodoAddLink.shared, StorageLink.shared, ExternalMCP.shared, MendeleyTools.shared, SkillLink.shared]
+        TodoAddLink.shared, StorageLink.shared, PictureLink.shared, ExternalMCP.shared, MendeleyTools.shared, SkillLink.shared]
     let actual = ToolHub.appProviders
     let appHub = ToolHub(providers: { ToolHub.appProviders })
     let ordinary = ToolContext(room: UUID(), roots: [])
@@ -46,7 +46,7 @@ func testToolHub() {
     expect(sideProviders.count == 2 && sideProviders[0] === PeerLink.shared && sideProviders[1] === SkillLink.shared,
            "side answers keep Peer and the read-only skill provider")
     expect(legacyProviders.count == 1 && legacyProviders[0] === FaceLink.shared, "legacy provider identity is Face only")
-    expect(actual.count == 15 && zip(actual, expected).allSatisfy { $0 === $1 }, "the app supplies all 15 providers in order")
+    expect(actual.count == 16 && zip(actual, expected).allSatisfy { $0 === $1 }, "the app supplies all 16 providers in order")
 
     let socket = ToolHub.socketPath
     ToolHub.socketPath = AccountStore.home + "/hub.sock"

@@ -145,8 +145,10 @@ in an isolated test is seen. The list is never dynamically registered or sorted 
 10. TaskLink
 11. TodoAddLink
 12. StorageLink
-13. ExternalMCP
-14. SkillLink
+13. PictureLink (show_image, 2026-12-01: an answering AI shows an image file from its folders; not for consulted AIs)
+14. ExternalMCP
+15. MendeleyTools
+16. SkillLink
 
 `shared` alone connects ProjectWork.revokeTools; a fixture hub cannot overwrite that hook.
 The clock defaults to Date(); tests inject time without waiting two hours. `available(context:legacy:)` holds the
@@ -156,7 +158,7 @@ These are app-internal seams: no new module or public symbol.
 
 | Promise | Consumer | Check |
 |---|---|---|
-| The exact 14 singleton identities and order | ToolHub.shared | run_mode2 stage 1 exact source list; testToolHub identity |
+| The exact 16 singleton identities and order | ToolHub.shared | run_mode2 stage 1 exact source list; testToolHub identity |
 | Tool listing preserves provider order and duplicate names; call uses the first active provider that lists the name in that context | CLI bridge | testToolHub duplicate fixtures, inactive/context-hidden list and call; baseline + A1/A2/A3 mutants |
 | member keeps the list; side has Peer and SkillLink; consulted excludes Peer, Convene and Delegate; legacy has only Face, before providers' own gates | workspace bridge, ask_ai, meetings, old Face bridge | testToolHub exact selected identities and side/legacy call refusals, A4 mutant; testAskAI, testMeetingTool, testChatThroughCLI |
 | Unknown/expired sessions cannot list or call; project revocation removes only that project's sessions; unknown operations/names fail | all CLI calls, project turn end | testToolHub, injected-clock expiry, A5 mutant; testProjectHandoff |
@@ -366,6 +368,9 @@ streams `LocalStream`/`PullStream`, `LocalModel.ask` and the Ollama requests):
   Visible stateless Codex answers omit --ephemeral so the CLI retains its model log; auxiliary calls keep it.
   Log attribution is read only, ID-bound and bounded to 4 MiB plus the first metadata line; ambiguous or missing logs
   never reuse another call. Checked by testCloudModels fixtures and runtime_contract fake subprocesses (including Gemini).
+- `AnswerProgress.session` (2026-12-01): the Codex thread / agy conversation id this call printed (one UUID, else
+  none). The chat looks for the image tool's pictures only in that thread's / conversation's folder, so two answers of one
+  account at the same time do not take each other's pictures (Pictures.newImages; testChatMarkdown).
 - `AnswerProgress.agent(AgentProgress)`: Claude subagent activity grouped by each Agent (or Task) call's
   `toolUseID`, including nested calls. Chat consumers can read the `kind` (started, text, tool, finished), launch
   metadata (`description`, `subagentType`, `prompt`), `text` (assistant text, tool input summary, or result preview),
@@ -746,8 +751,9 @@ everything else, Discussion's state above all, stays internal):
   `disconnectProjectFolder`, `openTurn` (2026-11-19: a project memory note opens the chat and message it was written in); approvals: `approvalChatName`, `viewingRemote`, `approvalHome` (sub-room P3: a sub-room's request is answered and
   noticed in its main room, ApprovalAlerts); `markTodoDone`: the board's and cards' [Mark as done],
   the same confirmation as the sidebar's ⋯); `TodoChats` (P0's seam, all its members);
-  `Discussion.meets`/`autoPicked` (Settings' team picks).
-- ToolHub lists AIChat’s seven providers (`shared`, `active`, `tools`, `call`; `MemoryLink.newestTurn` binds session tools to a turn). `SkillLink` exposes `skill_read` to active member and side answers. The app also calls it for Ollama through `RunConditions.readSkill`, which lets AIRuntime replay a read-only skill request without a CLI. `RunConditions.editSkill` lets the app route an Ollama skill write through the same live-turn gate.
+  `Discussion.meets`/`autoPicked` (Settings' team picks); `reloadPictures(_:turn:done:)` (2026-12-01: the phone page's
+  "Load picture again" under an answer's missing pictures, PhoneAccess; the Mac's card calls it inside the module).
+- ToolHub lists AIChat’s eight providers (`shared`, `active`, `tools`, `call`; `MemoryLink.newestTurn` binds session tools to a turn). `SkillLink` exposes `skill_read` to active member and side answers. The app also calls it for Ollama through `RunConditions.readSkill`, which lets AIRuntime replay a read-only skill request without a CLI. `RunConditions.editSkill` lets the app route an Ollama skill write through the same live-turn gate.
   `DelegateLink.enabledKey`/`enabled`: Settings ▸ Chat's "Split into sub-rooms" switch (off by default) writes the key the module reads.
 - `Conversation.subOf` and `SubRoomLink` (`room`, `split`, `n`, one public init): a sub-room's chat record says which split it works
   for, so it is saved with the chat like `meetingOf` (the chat window and synced copies read the record type).
@@ -776,7 +782,8 @@ everything else, Discussion's state above all, stays internal):
 | The app checks for cleanup every five minutes, and Project info can request it while idle. The cleanup chat is discarded after the meeting and the history keeps its result. Project info shows the latest meeting's date, attendees and edit counts, with a batch undo. AGENTS.md candidates are active, verified versions that predate the last three successful cleanups still in effect. A cleanup with zero changes counts as a review, and editing a decision starts the count for its new version. | main, ChatLinksApp, ProjectMemoryView | testProjectMemoryCleanup and the screens build |
 | A work answer's change is reviewed once by the other member, read only, and fixed in the same turn | ChatWindow, TODOs | `testChatThroughCLI`, testPeerReview, testDocumentsProject |
 | A failure in the middle of an answer (the CLI killed, out of usage with nobody left, the network, a time-out, the app quitting) keeps the reply so far as the answer (`cutOff`) in chats/*.json, saved every few seconds while written and at quit (`cancelAll`); the chat stops showing it answering (at launch too, `recoverInterrupted`), says Try again, and Try again continues from it; the files it changed are listed for Undo, also after a quit (`finishLeftOpen`) | ChatWindow (Try again), TODOs, main (quit) | `failure_recovery.swift` `testFailureRecovery` (fake CLI, no answer hooks), `testTodoFailureRecovery` |
-| The 15 tool providers keep their order | ToolHub | run_mode2 stage 1 (the exact list) |
+| The 16 tool providers keep their order | ToolHub | run_mode2 stage 1 (the exact list) |
+| Chat pictures from files (2026-12-01): `show_image` (PictureLink) checks the file when the AI calls it (chat folder or the answer's folders after symbolic links, a regular file of at most 25 MB that reads as an image) and says why it cannot; good ones wait per room and AI and are numbered only when the reply ends, at the marker the AI wrote, else at the end (a file the reply also links once); a reply that stopped leaves its files to be dropped. `![name](path)` stays the fallback with the same check. A local image that cannot be shown keeps its link with the reason as its title (`Pictures.keptLink`), drawn as a card with "Load picture again" on the Mac and the iPhone (`reloadPictures`: the saved answer read again against the chat's folders now, numbered after every picture of the chat). ChatGPT's and Gemini's image tool files come only from the thread / conversation the call ran in (`AnswerProgress.session`), each file taken once. Tests use the real failing shapes (spaces and ( ) without < >, %20, Korean, file://, a second folder). Done means checked by hand in the installed app on the Mac and the iPhone, not only the tests | Solo, Debate, ProjectChat (collectPictures), ChatWindow, RemotePage/PhoneAccess, ToolHub | testChatMarkdown, testPhoneServer, testToolHub |
 | Skills (Skills.swift) list enabled global and current-project names and descriptions in the per-turn prompt, with a 2,000-character limit and omissions reported. Overflow prioritizes word matches, then recent edits. An enabled project entry takes precedence on a shared name. `skill_read` returns the body with the same priority warning and checks the live chat, the enabled state and the catalog path on every call. Project skills follow the project's saved Enterprise audience through `ProjectMemory.permits`. Enterprise accounts share global skills. Ollama uses the host reply loop to call the same provider. | Solo and project answers, ToolHub and AIRuntime | testSkillRead, testRunConditions (zero skills) |
 | Explicit skill edits (Skills.swift): an active member answer gets `skill_save` for create and update requests or `skill_delete` for delete requests. Global content is reusable procedure, with project data stored in project scope. The organization lock keeps Enterprise chat content out of skill writes. Direct user saves adopt the skill as user-owned (`createdBy=user`), including when updating it; the lock stays as it was (only the Skills window's 🔒 switch sets it). The update history keeps the previous author for attribution and Undo. A supplemental project reviewer keeps its usual tools and can read skills, with skill writes disabled. Ollama executes at most one skill edit per answer and reuses that result if the model asks again. Delete and creation Undo preserve companion files, and a new skill cannot adopt a folder with leftover files. The optional `SkillHistoryEntry.turn` links tool changes to a reply. The stores accept `turn` on save and delete to record it and `change` on Undo to revert that history entry. | SkillLink, ChatWindow, RunConditionsApp | testSkillSave |
 | The answering cloud AI can propose a reusable skill or a lasting user memory with evidence. Enterprise answers can propose skills. Settings binds to `MemoryData.autoPropose` to control user memory proposals. The proposal preference defaults to on for older memory files. Explicit requests control direct saves. Each answer and TODO shares one submission across both tools and all scopes. Global skills and user memories go into `<support>/knowledge-candidates.jsonl`, and project skills go into the matching project's JSONL inbox. The store publishes complete owner-only files using atomic replacement. One record per candidate carries its source and state. The answer's receipt can mark it dropped, and that record still counts toward both quotas. | SkillLink, MemoryLink, KnowledgeCandidates, ChatWindow, Settings | testKnowledgeCandidates, testMemory |

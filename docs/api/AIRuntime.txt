@@ -27,6 +27,7 @@ AnswerProgress | enum AnswerProgress
 AnswerProgress.activity(_:) | case activity(String)
 AnswerProgress.agent(_:) | case agent(AgentProgress)
 AnswerProgress.model(_:) | case model(String)
+AnswerProgress.session(_:) | case session(String)
 AnswerProgress.text(_:) | case text(String)
 AnswerProgress.todos(_:) | case todos(Any?)
 Answerer | enum Answerer

@@ -2766,7 +2766,7 @@ private struct TurnView: View, Equatable {
                 DigestedAnswers(turn: turn, order: order, digest: digest, discussion: discussion, highlight: highlight, answeredTime: answeredTime)
             } else if turn.mode == 0, let order = turn.answerOrder, order.count > 1 {
                 // Several AIs answered at once: side by side (or one under the other), each reply as it is written.
-                ParallelAnswers(turn: turn, order: order, highlight: highlight, answeredTime: answeredTime)
+                ParallelAnswers(turn: turn, order: order, highlight: highlight, answeredTime: answeredTime, reload: discussion.pictureReload(turn.id))
             } else if turn.mode == 0, let final = turn.final {
                 // Plain chat: the answer reads like the desktop apps, without a card, under who wrote it.
                 VStack(alignment: .leading, spacing: 8) {
@@ -2778,7 +2778,7 @@ private struct TurnView: View, Equatable {
                         .aiColorMenu(Account.Provider.of(speaker: by))
                     }
                     let pictures = Self.finalPictures(turn, final: final)
-                    MarkdownText(text: final, size: 15, highlight: highlight, pictures: pictures)
+                    MarkdownText(text: final, size: 15, highlight: highlight, pictures: pictures, reload: discussion.pictureReload(turn.id))
                         .font(.system(size: 15))
                         .lineSpacing(5)
                         .textSelection(.enabled)
@@ -2792,7 +2792,7 @@ private struct TurnView: View, Equatable {
             } else if let final = turn.final {
                 VStack(alignment: .leading, spacing: 6) {
                     let pictures = Self.finalPictures(turn, final: final)
-                    MarkdownText(text: final, highlight: highlight, pictures: pictures)
+                    MarkdownText(text: final, highlight: highlight, pictures: pictures, reload: discussion.pictureReload(turn.id))
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     if !pictures.isEmpty { PictureList(images: pictures, text: final, size: 180) }
@@ -2828,7 +2828,7 @@ private struct TurnView: View, Equatable {
                     }
                     .aiColorMenu(Account.Provider.of(speaker: answer.speaker))
                     Group {
-                        if answer.failed { Text(answer.text) } else { MarkdownText(text: answer.text, size: 15, highlight: highlight, pictures: answer.images ?? []) }
+                        if answer.failed { Text(answer.text) } else { MarkdownText(text: answer.text, size: 15, highlight: highlight, pictures: answer.images ?? [], reload: discussion.pictureReload(turn.id)) }
                     }
                         .font(.system(size: 15)).lineSpacing(5)
                         .foregroundColor(answer.failed ? .red : .primary)
@@ -3747,6 +3747,7 @@ private struct ParallelAnswers: View {
     let order: [String]
     let highlight: FindHighlight
     let answeredTime: String?
+    var reload: ChatMarkdown.Reload?
     @AppStorage("answersSideBySide", store: .app) private var sideBySide = true
 
     typealias Column = ChatTurn.Column
@@ -3812,7 +3813,7 @@ private struct ParallelAnswers: View {
             if let text = column.text {
                 let pictures = column.final ? TurnView.finalPictures(turn, final: text) : column.images
                 Group {
-                    if column.failed { Text(text) } else { MarkdownText(text: text, size: 15, highlight: column.writing ? FindHighlight() : highlight, pictures: pictures) }
+                    if column.failed { Text(text) } else { MarkdownText(text: text, size: 15, highlight: column.writing ? FindHighlight() : highlight, pictures: pictures, reload: column.writing ? nil : reload) }
                 }
                 .font(.system(size: 15)).lineSpacing(5)
                 .foregroundColor(column.failed ? .red : .primary)
@@ -3871,7 +3872,7 @@ private struct DigestedAnswers: View {
                 }
             }
             DisclosureGroup(isExpanded: open) {
-                ParallelAnswers(turn: turn, order: order, highlight: highlight, answeredTime: answeredTime).padding(.top, 6)
+                ParallelAnswers(turn: turn, order: order, highlight: highlight, answeredTime: answeredTime, reload: discussion.pictureReload(turn.id)).padding(.top, 6)
             } label: {
                 Text(L("개별 답변 보기 (\(order.count))", "Show each answer (\(order.count))")).font(.system(size: 12)).foregroundColor(.secondary)
             }

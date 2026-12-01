@@ -574,7 +574,7 @@ extension Discussion {
                         self.changeWriting(id, index) { $0.partial = shown; $0.partialBy = speaker; $0.lastActivityAt = Date() }
                     case .activity(let text): self.changeTurn(id, index) { $0.activity = text; $0.lastActivityAt = Date() }
                     case .todos(let todos): run.setPlan(todos: todos, generation: generation)
-                    case .model: ran.note(update)
+                    case .model, .session: ran.note(update)
                     case .agent(let event): self.agentProgress(event, room: id, index: index)
                     }
                 }
@@ -609,7 +609,7 @@ extension Discussion {
                 notePeerOutcome(account, reply: tagless)
                 if let newState { self.saveState(newState, room: id, index: index) }
                 deliverSpaceBuild(tagless, room: id, turn: index, cancellation: cancellation)
-                let harvest = collectPictures(reply, account: account, since: started, id: id, index: index, cancellation: cancellation)
+                let harvest = collectPictures(reply, account: account, since: started, id: id, index: index, cancellation: cancellation, ran: ran)
                 let text = harvest.text
                 changeTurn(id, index, save: true) {
                     $0.final = text; $0.finalBy = speaker; $0.finalModel = ran.name; $0.partial = nil; $0.activity = nil; $0.status = ""

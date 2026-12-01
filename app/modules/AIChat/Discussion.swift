@@ -138,8 +138,9 @@ public final class Discussion: ObservableObject {
 
     // Collects the pictures in one AI reply (numbered in order, stored with the chat). Each ```picture request
     // goes to a picture maker first; one out of usage hands it to the next.
+    // `ran`: the call's model notes, which also name the Codex thread / agy conversation its image tool saved into.
     func collectPictures(_ text: String, account: Account, since: Date, id: UUID, index: Int? = nil,
-                         cancellation: DebateCancellation? = nil) -> Pictures.Harvest {
+                         cancellation: DebateCancellation? = nil, ran: AnswerModel? = nil) -> Pictures.Harvest {
         let requests = Pictures.requestBlocks(in: text)
         var drawn: [[Data]?] = []
         if !requests.isEmpty, !pictureMakers(for: account, chat: id).isEmpty {
@@ -162,13 +163,78 @@ public final class Discussion: ObservableObject {
                 drawn.append(files)
             }
         }
-        // Image files the reply shows with ![…](path): from the chat folder or the folders this answer could see.
-        let folders = [Self.chatFolder(id)] + (activeWorkspace?.roots ?? []).filter(\.directory).map { URL(fileURLWithPath: $0.path) }
+        // Image files the reply shows with show_image or ![…](path): from the chat folder or the folders this answer could see.
+        let folders = Self.pictureFolders(id, roots: activeWorkspace?.roots ?? [])
+        let shown = PictureLink.shared.take(room: id, asker: account.id, since: since)
         pictureLock.lock(); defer { pictureLock.unlock() }
         let harvest = Pictures.harvest(text, account: account, since: since, conversationID: id, number: nextPicture, drawn: drawn,
-                                       paints: paints(account), folders: folders)
+                                       paints: paints(account), folders: folders, shown: shown, sessions: ran?.sessions)
         nextPicture += harvest.images.count
         return harvest
+    }
+
+    // Where an answer's image files may be: the chat folder always, then the folders it could see.
+    static func pictureFolders(_ room: UUID, roots: [WorkspaceRoot]) -> [URL] {
+        let chat = chatFolder(room)
+        return [chat] + roots.filter { $0.directory && $0.path != chat.path }.map { URL(fileURLWithPath: $0.path) }
+    }
+
+    // "Load again" under an answer's missing pictures (Mac and iPhone): its local image links are looked up again in
+    // the chat's folders as they are now. Found ones become pictures in place, saved with the chat (both devices show
+    // them); the rest keep their link with the reason now. `done` runs on the main thread.
+    public func reloadPictures(_ room: UUID, turn: UUID, done: (() -> Void)? = nil) {
+        let owner = host ?? self
+        guard let chat = owner.conversations.first(where: { $0.id == room }), let saved = chat.turns.first(where: { $0.id == turn }) else { done?(); return }
+        let roots = Self.modernModes && owner.configuration(of: room).mode == 0 ? owner.soloBinding(room).roots : chat.workspace?.roots ?? []
+        let folders = Self.pictureFolders(room, roots: roots)
+        let first = Pictures.nextNumber(chat.turns)
+        DispatchQueue.global(qos: .userInitiated).async {
+            var next = first
+            func again(_ text: String?) -> Pictures.Harvest? {
+                guard let text, ChatMarkdown.hasMissingPictures(text) else { return nil }
+                let harvest = Pictures.place(text, conversationID: room, number: next, folders: folders)
+                next += harvest.images.count
+                return harvest.text == text ? nil : harvest
+            }
+            let final = again(saved.final)
+            let more = (saved.moreAnswers ?? []).filter { !$0.failed }.compactMap { entry in again(entry.text).map { (entry.id, entry.text, $0) } }
+            let entries = saved.entries.filter { !$0.failed }.compactMap { entry in again(entry.text).map { (entry.id, entry.text, $0) } }
+            DispatchQueue.main.async {
+                defer { done?() }
+                guard final != nil || !more.isEmpty || !entries.isEmpty else { return }
+                func merged(_ old: [ChatImage]?, _ new: [ChatImage]) -> [ChatImage]? { let all = (old ?? []) + new; return all.isEmpty ? nil : all }
+                // Each text only while it is still the one that was read (an answer may have changed it meanwhile).
+                owner.change(room, save: true) { c in
+                    guard let i = c.turns.firstIndex(where: { $0.id == turn }) else { return }
+                    var t = c.turns[i]
+                    if let final, t.final == saved.final {
+                        t.final = final.text; t.finalImages = merged(t.finalImages, final.images)
+                    }
+                    for (id, text, harvest) in more {
+                        if var answers = t.moreAnswers, let k = answers.firstIndex(where: { $0.id == id && $0.text == text }) {
+                            answers[k].text = harvest.text; answers[k].images = merged(answers[k].images, harvest.images)
+                            t.moreAnswers = answers
+                        }
+                    }
+                    for (id, text, harvest) in entries {
+                        if let k = t.entries.firstIndex(where: { $0.id == id && $0.text == text }) {
+                            t.entries[k].text = harvest.text; t.entries[k].images = merged(t.entries[k].images, harvest.images)
+                        }
+                    }
+                    c.turns[i] = t
+                }
+                owner.pictureLock.lock(); owner.nextPicture = max(owner.nextPicture, next); owner.pictureLock.unlock()
+            }
+        }
+    }
+
+    // The reload action the transcript gives an answer's missing-picture cards.
+    func pictureReload(_ turn: UUID) -> ChatMarkdown.Reload {
+        let room = currentID
+        return { [weak self] done in
+            guard let self else { done(); return }
+            self.reloadPictures(room, turn: turn, done: done)
+        }
     }
 
     // Every AI that speaks after this sees these pictures.
@@ -1034,7 +1100,7 @@ public final class Discussion: ObservableObject {
         imageContext = shared.enumerated().map {
             "Image \($0.offset + 1): " + (sent.contains($0.offset) ? "" : "(not attached; the user can name \"Image \($0.offset + 1)\" to show it again) ") + $0.element.1
         }.joined(separator: "\n")
-        nextPicture = history.reduce(1) { n, t in n + t.entries.reduce(0) { $0 + ($1.images?.count ?? 0) } + (t.finalImages?.count ?? 0) }
+        nextPicture = Pictures.nextNumber(history)
         pictureLock.unlock()
         // Mode 1 sends the running summary, which only mode 1 updates. After messages in modes 2/3,
         // add those exchanges in full so mode 1 (and its next summary) knows about them.

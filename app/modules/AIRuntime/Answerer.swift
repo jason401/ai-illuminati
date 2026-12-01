@@ -585,6 +585,7 @@ public enum Answerer {
             // Empty means checked but unknown; nil on older saved replies remains absent.
             if let name { report(.model(name), to: progress) }
             else if account.provider == .codex || account.provider == .gemini { report(.model(""), to: progress) }
+            if let id = CloudModels.session(output, provider: account.provider) { report(.session(id), to: progress) }
         }
         return .success(text)
     }
@@ -607,6 +608,7 @@ public enum AnswerProgress {
     case activity(String)  // what the AI is doing now, e.g. reading files or searching the web
     case todos(Any?)       // Claude's own TodoWrite list as it came (its "todos" input); project work turns it into its plan
     case model(String)     // actual CLI model; empty = checked but unknown. Once, before a successful result.
+    case session(String)   // the Codex thread / agy conversation this call ran in (its image tool saves pictures under it)
     case agent(AgentProgress)
 }
 

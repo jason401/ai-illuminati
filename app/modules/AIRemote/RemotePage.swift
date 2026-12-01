@@ -33,6 +33,10 @@ public enum RemotePage {
             "noResults": L("찾은 대화가 없어요", "No chats found"),
             "copy": L("복사", "Copy"),
             "copied": L("복사됨", "Copied"),
+            "noPicture": L("그림을 못 띄웠어요: ", "Could not show the picture: "),
+            "reloadPicture": L("그림 다시 불러오기", "Load picture again"),
+            "reloading": L("불러오는 중…", "Loading…"),
+            "savePicture": L("저장", "Save"),
             "readOnly": L("회의 기록 · 읽기 전용", "Meeting record · read only"),
             "queued": L("대기 중", "Waiting"),
             "justStarted": L("· 방금 시작", "· just started"),
@@ -453,6 +457,14 @@ body.ndrag #notes, body.ndrag #notesShade, body.ninstant #notes, body.ninstant #
 
 #viewer { position:fixed; inset:0; z-index:10; background:rgba(0,0,0,.92); display:flex; align-items:center; justify-content:center; }
 #viewer img { max-width:100%; max-height:100%; object-fit:contain; }
+#viewerSave { position:fixed; right:16px; bottom:calc(20px + env(safe-area-inset-bottom)); border:0; border-radius:18px; padding:9px 18px;
+  background:rgba(255,255,255,.18); color:#fff; font-size:16px; font-weight:500; -webkit-backdrop-filter:blur(10px); backdrop-filter:blur(10px); }
+#viewerSave:active { background:rgba(255,255,255,.3); }
+/* A local picture the Mac could not show: which and why, and "Load again" (the Mac looks for it again). */
+.md .nopic { display:flex; align-items:center; gap:10px; margin:8px 0; padding:8px 10px; border-radius:10px; background:var(--fill); color:var(--dim); font-size:14px; line-height:1.4; }
+.md .nopic > div { flex:1; min-width:0; }
+.md .nopic button { flex:none; border:0; background:none; color:var(--accent); font-size:14px; padding:6px 6px; border-radius:8px; }
+.md .nopic button:active { background:var(--press); }
 </style>
 </head>
 <body>
@@ -511,7 +523,7 @@ body.ndrag #notes, body.ndrag #notesShade, body.ninstant #notes, body.ninstant #
   <textarea id="notesText" autocomplete="off"></textarea>
   <div class="nhint" id="notesHint"></div>
 </aside>
-<div id="viewer" class="hidden"><img alt=""></div>
+<div id="viewer" class="hidden"><img alt=""><button id="viewerSave"></button></div>
 <dialog id="usagePanel" aria-labelledby="usageTitle">
   <div class="usageHead"><h2 id="usageTitle"></h2><button id="usageClose" autofocus></button></div>
   <div id="usageAccounts"></div>
@@ -588,7 +600,23 @@ function inline(s) {
 const FENCE = /^\s*```/, HEAD = /^(#{1,6})\s+(.*)$/, RULE = /^\s*([-*_])(\s*\1){2,}\s*$/, ITEM = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/,
   QUOTE = /^\s*>/, TROW = /^\s*\|.*\|\s*$/, TSEP = /^\s*\|?\s*:?-{2,}/,
   PICS = /^[ \t]*(?:\[(?:그림|Picture) \d+\][ \t]*)+$/, PIC = /\[(?:그림|Picture) (\d+)\]/g;
-function startsBlock(l, next) { return FENCE.test(l) || HEAD.test(l) || RULE.test(l) || ITEM.test(l) || QUOTE.test(l) || PICS.test(l) || (TROW.test(l) && TSEP.test(next || '')); }
+function startsBlock(l, next) { return FENCE.test(l) || HEAD.test(l) || RULE.test(l) || ITEM.test(l) || QUOTE.test(l) || PICS.test(l) || missingLine(l) || (TROW.test(l) && TSEP.test(next || '')); }
+// Image links as the Mac reads them (Pictures.fileImages): a path in < >, a path with spaces up to its .png/.jpg… ending, or
+// one without spaces; the title is the reason the Mac could not show it.
+const IMGLINK = /!\[([^\]\n]*)\]\((?:<([^>\n]+)>|([^<>\[\]\n]*?\.[A-Za-z][A-Za-z0-9]{1,4})|([^)\s]+))(?:[ \t]+"([^"\n]*)")?\)/g;
+function localImage(p) { const l = p.toLowerCase(); return l.startsWith('file://') || !(p.includes('://') || l.startsWith('data:')); }
+// A line of only local image links: the Mac could not show them (else they would be [Picture N]). Web images stay text.
+function missingLine(l) {
+  const t = l.trim();
+  if (!t.startsWith('![') || !t.endsWith(')')) return null;
+  const found = [...t.matchAll(IMGLINK)];
+  if (!found.length || t.replace(IMGLINK, '').trim() || !found.every(m => localImage(m[2] || m[3] || m[4]))) return null;
+  return found.map(m => { let p = m[2] || m[3] || m[4]; try { p = decodeURIComponent(p); } catch (e) {} return { name: p.split('/').pop(), why: m[5] }; });
+}
+function missingHtml(list) {
+  return '<div class="nopic"><div>' + list.map(x => esc(S.noPicture + x.name + (x.why ? ' — ' + x.why : ''))).join('<br>') +
+    '</div><button class="reload">' + esc(S.reloadPicture) + '</button></div>';
+}
 // A line of only [Picture N] markers is where those pictures go (places: N → link), side by side as on the Mac;
 // a marker whose picture is not here stays as written. A marker inside a sentence stays text.
 function pictureLine(l, places) {
@@ -614,6 +642,7 @@ function markdown(text, places) {
       const n = Math.min(4, m[1].length); html += '<h' + n + '>' + inline(m[2]) + '</h' + n + '>'; i++;
     } else if (RULE.test(l)) { html += '<hr>'; i++;
     } else if (PICS.test(l)) { html += pictureLine(l, places); i++;
+    } else if ((m = missingLine(l))) { html += missingHtml(m); i++;
     } else if (TROW.test(l) && TSEP.test(lines[i + 1] || '')) {
       const rows = []; while (i < lines.length && TROW.test(lines[i])) rows.push(lines[i++]);
       html += '<div class="tablewrap"><table><thead><tr>' + cells(rows[0]).map(c => '<th>' + inline(c) + '</th>').join('') + '</tr></thead><tbody>' +
@@ -1334,10 +1363,33 @@ $('turns').addEventListener('click', e => {
   if (code) { copyText(code.nextElementSibling.innerText, code); return; }
   const copy = e.target.closest('.copy');
   if (copy) { copyText(copy.closest('.turn')._text, copy); return; }
+  // "Load again": the Mac looks for the answer's missing pictures again and saves what it finds; the chat redraws on the next poll.
+  const reload = e.target.closest('.nopic .reload');
+  if (reload && chatId) {
+    const turn = (reload.closest('.turn').dataset.key || '').split('.')[0];
+    reload.disabled = true; reload.textContent = S.reloading;
+    api('/api/chat/' + encodeURIComponent(chatId) + '/pictures', { turn })
+      .then(() => setTimeout(() => { lastChat = ''; poll(); }, 1500), err => alert(err.message))
+      .finally(() => setTimeout(() => { reload.disabled = false; reload.textContent = S.reloadPicture; }, 3000));
+    return;
+  }
   const img = e.target.closest('.pics img');
-  if (img) { $('viewer').querySelector('img').src = img.src; $('viewer').classList.remove('hidden'); }
+  if (img) { $('viewer').querySelector('img').src = img.src; $('viewerSave').textContent = S.savePicture; $('viewer').classList.remove('hidden'); }
 });
 $('viewer').addEventListener('click', () => $('viewer').classList.add('hidden'));
+// Save in the big view: the share sheet (Save Image) where the page may use it, else a download into Files.
+// Pressing and holding the picture also saves it, as before.
+$('viewerSave').addEventListener('click', async e => {
+  e.stopPropagation();
+  const src = $('viewer').querySelector('img').src, name = 'picture-' + new Date().toISOString().slice(0, 19).replace(/[-:T]/g, '') + '.png';
+  try {
+    const blob = await (await fetch(src)).blob(), file = new File([blob], name, { type: blob.type || 'image/png' });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file] }); return; }
+    const a = document.createElement('a'), url = URL.createObjectURL(blob);
+    a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+  } catch (err) { if (err && err.name !== 'AbortError') alert(err.message || err); }
+});
 
 function bottomButton() {
   const box = $('chatScroll');

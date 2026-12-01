@@ -100,12 +100,12 @@ public enum CloudModels {
         return found.flatMap { valid($0) ? $0 : nil }
     }
 
-    // Bind to the ID emitted by this process, never the newest log. Gemini starts a new conversation;
-    // resumed Codex sessions identify the model only through this invocation's turn_context.
-    static func logged(_ output: String, provider: Account.Provider, home: String, since: Date, directory: String) -> String? {
-        let events = output.split(separator: "\n").compactMap { line in
-            try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any]
-        }
+    // The one Codex thread / agy conversation this process named, else nil.
+    static func session(_ output: String, provider: Account.Provider) -> String? {
+        guard provider == .codex || provider == .gemini else { return nil }
+        return session(output.split(separator: "\n").compactMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }, provider: provider)
+    }
+    static func session(_ events: [[String: Any]], provider: Account.Provider) -> String? {
         let ids = Set(events.compactMap { event -> String? in
             if provider == .codex, event["type"] as? String == "thread.started" { return event["thread_id"] as? String }
             if provider == .gemini, ["system", "result"].contains(event["type"] as? String ?? "") { return event["session_id"] as? String }
@@ -113,6 +113,16 @@ public enum CloudModels {
             return nil
         })
         guard ids.count == 1, let id = ids.first, UUID(uuidString: id) != nil else { return nil }
+        return id
+    }
+
+    // Bind to the ID emitted by this process, never the newest log. Gemini starts a new conversation;
+    // resumed Codex sessions identify the model only through this invocation's turn_context.
+    static func logged(_ output: String, provider: Account.Provider, home: String, since: Date, directory: String) -> String? {
+        let events = output.split(separator: "\n").compactMap { line in
+            try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any]
+        }
+        guard let id = session(events, provider: provider) else { return nil }
         let root = URL(fileURLWithPath: home)
         if provider == .gemini {
             let file = root.appendingPathComponent(id + "/.system_generated/logs/transcript.jsonl")

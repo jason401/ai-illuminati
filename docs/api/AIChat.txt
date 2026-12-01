@@ -341,6 +341,7 @@ Discussion.noCrew(_:lock:) | func noCrew(_ allowed: [String], lock: EnterpriseLo
 Discussion.open(_:) | func open(_ id: UUID)
 Discussion.openBoard(project:tab:) | func openBoard(project: String?, tab: BoardTab? = nil)
 Discussion.openTurn(_:turn:) | @discardableResult func openTurn(_ room: UUID, turn: UUID?) -> Bool
+Discussion.reloadPictures(_:turn:done:) | func reloadPictures(_ room: UUID, turn: UUID, done: (() -> Void)? = nil)
 Discussion.removeWorkFolder(_:path:) | func removeWorkFolder(_ key: String, path: String) throws
 Discussion.runningRooms | @Published var runningRooms: Set<UUID> { get set }
 Discussion.saveDrafts() | func saveDrafts()
@@ -465,6 +466,12 @@ PeerLink.tools(context:) | func tools(context: ToolContext) -> [[String : Any]]
 PictureDrop | enum PictureDrop
 PictureDrop.hasPromises(_:) | static func hasPromises(_ pasteboard: NSPasteboard = NSPasteboard(name: .drag)) -> Bool
 PictureDrop.receive(_:pasteboard:done:) | static func receive(_ providers: [NSItemProvider], pasteboard: NSPasteboard = NSPasteboard(name: .drag), done: @escaping ([URL], URL?) -> Void)
+PictureLink | final class PictureLink
+PictureLink.active | var active: Bool { get }
+PictureLink.call(_:_:context:) | func call(_ name: String, _ arguments: [String : Any], context: ToolContext) -> [String : Any]
+PictureLink.shared | static let shared: PictureLink
+PictureLink.tools() | func tools() -> [[String : Any]]
+PictureLink.tools(context:) | func tools(context: ToolContext) -> [[String : Any]]
 PlainHitButtonStyle | @MainActor struct PlainHitButtonStyle
 PlainHitButtonStyle.init() | @MainActor init()
 PlainHitButtonStyle.makeBody(configuration:) | @MainActor func makeBody(configuration: PlainHitButtonStyle.Configuration) -> some View

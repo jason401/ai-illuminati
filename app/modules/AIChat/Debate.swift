@@ -215,7 +215,7 @@ extension Discussion {
                 var result = self.requestDebate(account, prompt, 300, cancellation, hard: true, web: !cleanup, progress: ran.watch())
                 var pictures: [ChatImage] = []
                 if !cleanup, case .success(let text) = result {
-                    let harvest = self.collectPictures(text, account: account, since: started, id: id, cancellation: cancellation)
+                    let harvest = self.collectPictures(text, account: account, since: started, id: id, cancellation: cancellation, ran: ran)
                     result = .success(harvest.text); pictures = harvest.images
                 }
                 lock.lock(); openings[account.id] = result; openingPictures[account.id] = pictures; lock.unlock()
@@ -323,7 +323,7 @@ extension Discussion {
             case .success(let text):
                 successful.insert(account.id)
                 let harvest = cleanup ? Pictures.Harvest(text: text, images: [])
-                    : collectPictures(text, account: account, since: started, id: id, cancellation: cancellation)
+                    : collectPictures(text, account: account, since: started, id: id, cancellation: cancellation, ran: ran)
                 entry = .reply(round: 1, speaker: label(account), text: harvest.text)
                 entry.images = harvest.images.isEmpty ? nil : harvest.images
                 entry.model = ran.name
@@ -374,7 +374,7 @@ extension Discussion {
                 switch result {
                 case .success(let text):
                     let harvest = cleanup ? Pictures.Harvest(text: text, images: [])
-                        : collectPictures(text, account: moderator, since: finalStarted, id: id, index: index, cancellation: cancellation)
+                        : collectPictures(text, account: moderator, since: finalStarted, id: id, index: index, cancellation: cancellation, ran: ran)
                     changeTurn(id, index, save: true) {
                         $0.final = harvest.text; $0.finalBy = self.label(moderator); $0.finalModel = ran.name
                         $0.finalImages = harvest.images.isEmpty ? nil : harvest.images

@@ -159,6 +159,7 @@ func events(_ account: Account, _ lines: [String], mode: String) -> ([String], S
         case .activity(let text): seen.append("activity:" + text)
         case .todos(let todos): seen.append("todos:" + String(describing: (todos as? [[String: Any]])?.compactMap { $0["content"] as? String } ?? ["not a list"]))
         case .model(let name): seen.append("model:" + name)
+        case .session(let id): seen.append("session:" + id)
         case .agent: seen.append("agent")
         }
     }).get()

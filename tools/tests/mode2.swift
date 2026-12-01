@@ -2125,7 +2125,7 @@ func testClaudeAgentStream() {
         case .text(let text): texts.append(text)
         case .activity(let activity): activities.append(activity)
         case .todos(let todos): plans += (todos as? [[String: Any]] ?? []).compactMap { $0["content"] as? String }
-        case .model: break
+        case .model, .session: break
         }
     }
     parser.feed(Data((jsonl + "\n").utf8))
@@ -2235,6 +2235,7 @@ do {
         case .activity: return "activity"
         case .todos(let todos): return "todos:" + (PlanLink.todos(todos)?.map(\.text).joined(separator: ",") ?? "none")
         case .model(let name): return "model:" + name
+        case .session(let id): return "session:" + id
         case .agent: return "agent"
         }
     }
@@ -6959,12 +6960,19 @@ func testChatMarkdown() {
     let shown = "Mockup:\n\n![a](mock/a.png)\n\n![a again](<\(folder.path)/mock/a.png>)\n\n![x](\(outside.path))\n![y](mock/b.png)\n![z](https://example.com/a.png)\n```\n![code](mock/a.png)\n```"
     let got = Pictures.harvest(shown, account: Account(id: "md", provider: .claude, name: "Claude", dir: nil), since: Date(),
                                conversationID: roomID, number: 4, folders: [folder])
+    let outsideWhy = L("AI가 볼 수 있는 폴더 밖", "outside the AI's folders"), notImage = L("그림 파일이 아님", "not an image")
     expect(got.images.map(\.name) == ["picture-4.png", "picture-5.png"] && got.images.allSatisfy { FileManager.default.fileExists(atPath: $0.url.path) }
            && got.text.hasPrefix("Mockup:\n\n" + L("[그림 4]\n\n[그림 5]", "[Picture 4]\n\n[Picture 5]"))
-           && got.text.contains(L("[그림을 못 띄웠어요: outside.png — AI가 볼 수 있는 폴더 밖]", "[Could not show the picture: outside.png — outside the AI's folders]"))
-           && !got.text.contains(outside.path)
-           && got.text.contains(L("[그림을 못 띄웠어요: b.png — 그림 파일이 아님]", "[Could not show the picture: b.png — not an image]")) && got.text.contains("![z](https://")
-           && got.text.contains("```\n![code](mock/a.png)\n```"), "Markdown images: files in the folders become pictures; outside and non-image say why, web and code stay text")
+           && got.text.contains("![x](<\(outside.path)> \"\(outsideWhy)\")") && got.text.contains("![y](<mock/b.png> \"\(notImage)\")")
+           && got.text.contains("![z](https://") && got.text.contains("```\n![code](mock/a.png)\n```"),
+           "Markdown images: files in the folders become pictures; outside and non-image keep their link with why, web and code stay text")
+    // A kept link is drawn as a card naming the file and why (never its folder); a web image or a link in a sentence stays text.
+    expect(ChatMarkdown.blocks(got.text).filter { if case .missingPictures = $0 { return true } else { return false } }
+           == [.missingPictures([.init(name: "outside.png", why: outsideWhy)]), .missingPictures([.init(name: "b.png", why: notImage)])]
+           && ChatMarkdown.missingPictures("![z](https://example.com/a.png)") == nil && ChatMarkdown.missingPictures("see ![a](a.png)") == nil
+           && ChatMarkdown.missingPictures(" ![v3 1](/Volumes/X/Verasonics Data/v3q_1.png) ![b](b%20c.png)") == [.init(name: "v3q_1.png", why: nil), .init(name: "b c.png", why: nil)]
+           && ChatMarkdown.hasMissingPictures(got.text) && !ChatMarkdown.hasMissingPictures("```\n![code](mock/a.png)\n```"),
+           "missing pictures: a card per line of local links, with the file name and why")
     // What AIs really write: an absolute path with spaces or ( ) and no < > (the slide previews of 2026-12-01),
     // ( ) without spaces, %20 and Korean names, file:// and a relative path found in the second folder.
     let second = URL(fileURLWithPath: AccountStore.home + "/md-pictures/Verasonics Data")
@@ -6977,8 +6985,61 @@ func testChatMarkdown() {
     let rawGot = Pictures.harvest(raw, account: Account(id: "md", provider: .claude, name: "Claude", dir: nil), since: Date(),
                                   conversationID: roomID, number: 1, folders: [folder, second])
     expect(rawGot.images.count == 6 && rawGot.text == (1...6).map { L("[그림 \($0)]", "[Picture \($0)]") }.joined(separator: "\n") + "\n"
-           + L("[그림을 못 띄웠어요: missing one.png — 파일 없음]", "[Could not show the picture: missing one.png — no such file]"),
-           "Markdown images: spaces, ( ), %20, Korean, file:// and a second folder's relative path are shown; a missing file says so")
+           + "![v3 7](<\(folder.path)/mock/missing one.png> \"\(L("파일 없음", "no such file"))\")",
+           "Markdown images: spaces, ( ), %20, Korean, file:// and a second folder's relative path are shown; a missing file keeps its link with why")
+    // Load again (Discussion.reloadPictures runs place on the saved text): the file made since becomes the next picture in
+    // place, and a kept link read again keeps its path.
+    try? square.write(to: folder.appendingPathComponent("mock/missing one.png"))
+    let again = Pictures.place(rawGot.text, conversationID: roomID, number: 7, folders: [folder, second])
+    expect(again.images.map(\.name) == ["picture-7.png"] && again.text.hasSuffix(L("[그림 6]\n[그림 7]", "[Picture 6]\n[Picture 7]")),
+           "load again: a kept link whose file exists now becomes a picture")
+    // show_image: the app checks the file when the AI calls it and says why it cannot; a good one waits for the reply's end
+    // and goes where the AI wrote its marker (else at the end, unless the reply links the same file). Pictures of a reply that
+    // stopped are dropped; an AI asked by another AI is not offered the tool.
+    let showRoom = UUID(), asker = Account(id: "show-ai", provider: .claude, name: "Claude", dir: nil)
+    let showContext = ToolContext(room: showRoom, roots: [WorkspaceRoot(path: folder.path, directory: true), WorkspaceRoot(path: second.path, directory: true)], asker: asker)
+    func show(_ path: String, _ context: ToolContext? = nil) -> (text: String, error: Bool) {
+        let result = PictureLink.shared.call("show_image", ["path": path], context: context ?? showContext)
+        return (((result["content"] as? [[String: Any]])?.first?["text"] as? String) ?? "", result["isError"] as? Bool == true)
+    }
+    expect(PictureLink.shared.tools(context: showContext).first?["name"] as? String == "show_image"
+           && PictureLink.shared.tools(context: ToolContext(room: showRoom, roots: [], asker: asker, origin: .consulted)).isEmpty
+           && PictureLink.shared.tools(context: ToolContext(room: showRoom, roots: [])).isEmpty, "show_image: offered to an answering AI only")
+    let stale = show("mock/v3_(2).png")
+    let started = Date().addingTimeInterval(1.1)
+    Thread.sleep(forTimeInterval: 1.2)
+    let shownA = show("mock/v3 (1).png"), shownB = show("\(second.path)/preview_v3/v3q_1.png"), shownC = show("mock/a.png")
+    let refusedOut = show(outside.path), refusedMissing = show("mock/nothing.png"), refusedWeb = show("https://example.com/a.png")
+    expect(!stale.error && !shownA.error && shownA.text.contains("[[image ") && !shownB.error && !shownC.error
+           && refusedOut.error && refusedOut.text.contains(outsideWhy) && !refusedOut.text.contains(AccountStore.home)
+           && refusedMissing.error && refusedMissing.text.contains(L("파일 없음", "no such file")) && refusedWeb.error,
+           "show_image: good files get a marker; outside, missing and web files say why at once")
+    let markerA = shownA.text.range(of: #"\[\[image \d+\]\]"#, options: .regularExpression).map { String(shownA.text[$0]) } ?? "?"
+    let markerC = shownC.text.range(of: #"\[\[image \d+\]\]"#, options: .regularExpression).map { String(shownC.text[$0]) } ?? "?"
+    let waiting = PictureLink.shared.take(room: showRoom, asker: asker.id, since: started)
+    expect(waiting.count == 3 && waiting.first?.marker == markerA && waiting.last?.marker == markerC, "show_image: this reply's files in order; the stopped reply's are dropped \(waiting)")
+    let showReply = "Two previews:\n\n\(markerA)\n\nand the mockup\n\n![a](mock/a.png)"
+    let placed = Pictures.harvest(showReply, account: asker, since: started, conversationID: showRoom, number: 1, folders: [folder, second], shown: waiting)
+    expect(placed.images.count == 3 && placed.text == "Two previews:\n\n" + L("[그림 1]\n\nand the mockup\n\n[그림 2] [그림 3]", "[Picture 1]\n\nand the mockup\n\n[Picture 2] [Picture 3]"),
+           "show_image: at its marker, the one without a marker at the end, the linked file once \(placed.text)")
+    expect(PictureLink.shared.take(room: showRoom, asker: asker.id, since: started).isEmpty, "show_image: taken once")
+    // ChatGPT / Gemini image tool files: only the folders of the thread / conversation this call ran in, each file taken once.
+    let codexHome = AccountStore.home + "/md-pictures/codex", threadA = "01a2099a-5ab1-7541-8fb5-4f2686539081", threadB = "01a2099c-8291-7ce2-ad8a-f8485bb48005"
+    for thread in [threadA, threadB] {
+        try? FileManager.default.createDirectory(atPath: codexHome + "/generated_images/" + thread, withIntermediateDirectories: true)
+        try? square.write(to: URL(fileURLWithPath: codexHome + "/generated_images/\(thread)/ig_1.png"))
+    }
+    let painter = Account(id: "md-codex", provider: .codex, name: "ChatGPT", dir: codexHome)
+    let mine = Pictures.newImages(painter, since: Date().addingTimeInterval(-60), sessions: [threadA])
+    expect(mine.map { $0.deletingLastPathComponent().lastPathComponent } == [threadA]
+           && Pictures.newImages(painter, since: Date().addingTimeInterval(-60)).count == 2, "image tool files: only this call's thread when it is known")
+    expect(Pictures.claim(mine) == mine && Pictures.claim(mine).isEmpty, "image tool files: taken by one answer only")
+    expect(CloudModels.session("{\"type\":\"thread.started\",\"thread_id\":\"\(threadA)\"}\n{\"type\":\"turn.completed\"}", provider: .codex) == threadA
+           && CloudModels.session("{\"type\":\"thread.started\",\"thread_id\":\"\(threadA)\"}", provider: .claude) == nil,
+           "the Codex thread a call ran in is read from its events")
+    expect(Pictures.nextNumber([ChatTurn(question: "q", finalImages: [ChatImage(conversationID: roomID, name: "picture-9.png")],
+                                         moreAnswers: [.init(round: 1, speaker: "B", text: "", failed: false, images: [ChatImage(conversationID: roomID, name: "x.png")])])]) == 10,
+           "the next picture number comes after every picture of the chat")
     expect(Pictures.fileImages(in: "see ![a](a.png) and ![b](b c.jpg) end ![c](not a path)").map(\.path) == ["a.png", "b c.jpg"]
            && Pictures.fileImages(in: "![a](not a path) ![b](b c.png)").map(\.path) == ["b c.png"],
            "Markdown images: two on one line, a broken one never takes in the next")

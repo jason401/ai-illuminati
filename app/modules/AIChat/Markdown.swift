@@ -12,6 +12,33 @@ enum ChatMarkdown {
         case rule
         // A line of only [그림 N] / [Picture N] markers: the pictures are drawn there. `markers` as written, for a missing picture.
         case pictures([Int], markers: [String])
+        // A line of only local image links the chat could not show (Pictures.keptLink): a card with "Load again".
+        case missingPictures([MissingPicture])
+    }
+
+    // A local image an answer names but the chat could not show: its file name and why (nil: an older answer, not said).
+    struct MissingPicture: Equatable {
+        var name: String
+        var why: String?
+    }
+    // Loads an answer's missing pictures again (Discussion.reloadPictures) and calls back when done.
+    typealias Reload = (@escaping () -> Void) -> Void
+
+    // The local image links a line is made of, when it holds nothing else (web images stay text).
+    static func missingPictures(_ line: String) -> [MissingPicture]? {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        guard trimmed.hasPrefix("!["), trimmed.hasSuffix(")") else { return nil }
+        let links = Pictures.fileImages(in: trimmed)
+        guard !links.isEmpty, links.allSatisfy({ Pictures.localPath($0.path) != nil }) else { return nil }
+        var rest = trimmed
+        for link in links.reversed() { rest.removeSubrange(link.range) }
+        guard rest.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
+        return links.map { MissingPicture(name: (Pictures.localPath($0.path)! as NSString).lastPathComponent, why: $0.title) }
+    }
+
+    // Whether a text has a missing-picture card (outside code fences).
+    static func hasMissingPictures(_ text: String) -> Bool {
+        text.contains("![") && cachedBlocks(text).contains { if case .missingPictures = $0 { return true } else { return false } }
     }
 
     static func blocks(_ source: String) -> [Block] {
@@ -40,6 +67,9 @@ enum ChatMarkdown {
             }
             if let found = pictureMarkers(line) {
                 flush(); blocks.append(.pictures(found.map(\.0), markers: found.map(\.1))); i += 1; continue
+            }
+            if let missing = missingPictures(line) {
+                flush(); blocks.append(.missingPictures(missing)); i += 1; continue
             }
             if let heading = heading(line) {
                 flush(); blocks.append(heading); i += 1; continue
@@ -248,6 +278,7 @@ struct MarkdownText: View {
     var size: CGFloat = 13
     var highlight = FindHighlight()   // ⌘F words
     var pictures: [ChatImage] = []    // the reply's pictures, drawn where their markers are
+    var reload: ChatMarkdown.Reload?  // "Load again" on missing pictures (nil: no button)
 
     var body: some View {
         let blocks = ChatMarkdown.cachedBlocks(text)
@@ -267,6 +298,8 @@ struct MarkdownText: View {
                     Divider().padding(.vertical, 4)
                 case .pictures(let numbers, let markers):
                     pictureRow(numbers, markers)
+                case .missingPictures(let missing):
+                    MissingPictures(missing: missing, reload: reload)
                 }
             }
         }
@@ -309,6 +342,38 @@ struct MarkdownText: View {
         .background(Color(nsColor: .controlBackgroundColor).opacity(0.6))
         .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.secondary.opacity(0.25)))
         .cornerRadius(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+// Local images an answer names that the chat could not show: which and why, and a button that looks for them again
+// (the file may exist now, or the folder may have been added). One button loads every missing picture of the answer.
+struct MissingPictures: View {
+    let missing: [ChatMarkdown.MissingPicture]
+    let reload: ChatMarkdown.Reload?
+    @StateObject private var state = Loading()   // (no @State: this Mac's Command Line Tools cannot build its macro)
+    final class Loading: ObservableObject { @Published var on = false }
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 8) {
+            Image(systemName: "photo").foregroundColor(.secondary)
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(Array(missing.enumerated()), id: \.offset) { _, item in
+                    Text(Pictures.refusedLine(item.name, item.why)).lineLimit(2)
+                }
+            }
+            .font(.system(size: 12)).foregroundColor(.secondary)
+            Spacer(minLength: 8)
+            if let reload {
+                Button(state.on ? L("불러오는 중…", "Loading…") : L("그림 다시 불러오기", "Load picture again")) {
+                    state.on = true
+                    reload { [state] in state.on = false }
+                }
+                .controlSize(.small).disabled(state.on)
+            }
+        }
+        .padding(.horizontal, 10).padding(.vertical, 7)
+        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

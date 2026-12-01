@@ -39,7 +39,8 @@ enum Pictures {
             : "Pictures: only when the user asks for a picture, drawing, diagram, chart, logo or other visual, include one. \(how)"
         return """
         \(when)
-        An image file in your folders is shown in the reply when you write ![name](path) on its own line (a path with spaces: ![name](<path>)).
+        To show an image file in your folders (a plot, a slide preview, a mockup), call show_image with its path and write the marker it returns \
+        on its own line where the picture belongs. Without that tool, write ![name](<path>) on its own line.
         Pictures by the user or other AIs are attached as images, in order (Image 1, Image 2, …); look at them before you comment on them.
         Never claim you made or saw a picture you did not.
         """
@@ -79,14 +80,39 @@ enum Pictures {
         var images: [ChatImage]
     }
 
+    // An image file show_image checked during the answer (PictureLink): `marker` is what the AI was told to write where it goes.
+    struct Shown: Equatable {
+        var marker: String
+        var path: String
+    }
+
     // Collects the pictures from one AI reply. `number` is the next picture number in this chat.
     // `drawn`: what picture makers made for the reply's ```picture requests, in order (nil = failed);
     // empty = no picture maker, so request blocks stay as they are.
     // `paints`: the AI was told to use its image tool, so its new image files are collected too.
     // `folders`: where an image file the reply shows with ![…](path) may be (the AI's own folders); a relative
-    // path is read from the first one, the chat folder.
+    // path is looked up in each one. `shown`: the files the AI showed with show_image, placed at their markers.
+    // `sessions`: the Codex threads / agy conversations the call ran in (nil: not known).
     static func harvest(_ text: String, account: Account, since: Date, conversationID: UUID, number: Int,
-                        drawn: [[Data]?] = [], paints: Bool? = nil, folders: [URL] = []) -> Harvest {
+                        drawn: [[Data]?] = [], paints: Bool? = nil, folders: [URL] = [], shown: [Shown] = [], sessions: [String]? = nil) -> Harvest {
+        var result = place(text, conversationID: conversationID, number: number, drawn: drawn, folders: folders, shown: shown)
+        var next = number + result.images.count
+        // Image files ChatGPT (or a painting Gemini) generated during this call.
+        if paints ?? (account.provider == .codex) {
+            for url in claim(newImages(account, since: since, sessions: sessions)) {
+                guard let data = try? Data(contentsOf: url),
+                      let image = try? ImageStore.importImage(data, name: "picture-\(next).png", conversationID: conversationID) else { continue }
+                result.images.append(image)
+                result.text += (result.text.hasSuffix("]") ? " " : "\n\n") + L("[그림 \(next)]", "[Picture \(next)]")
+                next += 1
+            }
+        }
+        return result
+    }
+
+    // The pictures written into one text (SVG, ```picture requests, image files), each replaced by its marker in place.
+    // Also what "Load again" runs on an answer's missing pictures (Discussion.reloadPictures).
+    static func place(_ text: String, conversationID: UUID, number: Int, drawn: [[Data]?] = [], folders: [URL] = [], shown: [Shown] = []) -> Harvest {
         var result = Harvest(text: text, images: [])
         var next = number
         enum Piece { case svg(String), request(String, [Data]?), file(Data), refused(String) }
@@ -97,11 +123,30 @@ enum Pictures {
             }
         }
         let fences = codeFences(in: text)
+        var linked: Set<String> = []
         for link in fileImages(in: text) where !pieces.contains(where: { $0.0.overlaps(link.range) }) && !fences.contains(where: { $0.overlaps(link.range) }) {
             switch imageFile(link.path, folders: folders) {
-            case .image(let data): pieces.append((link.range, .file(data)))
-            case .refused(let why): pieces.append((link.range, .refused(why)))
+            case .image(let data, let url): pieces.append((link.range, .file(data))); linked.insert(url.path)
+            case .refused(_, let why): pieces.append((link.range, .refused(keptLink(link.alt, link.path, why))))
             case .web: break
+            }
+        }
+        // show_image's files at their markers; one without a marker goes at the end, unless the text links the same file.
+        var loose: [Piece] = []
+        for item in shown {
+            let image = imageFile(item.path, folders: folders)
+            let piece: Piece
+            switch image {
+            case .image(let data, _): piece = .file(data)
+            case .refused(let name, let why): piece = .refused(keptLink(name, item.path, why))
+            case .web: continue
+            }
+            if let at = text.range(of: item.marker), !fences.contains(where: { $0.overlaps(at) }), !pieces.contains(where: { $0.0.overlaps(at) }) {
+                pieces.append((at, piece))
+            } else if case .image(_, let url) = image, linked.contains(url.path) {
+                continue
+            } else {
+                loose.append(piece)
             }
         }
         pieces.sort { $0.0.lowerBound < $1.0.lowerBound }
@@ -127,9 +172,9 @@ enum Pictures {
                 } else {
                     cleaned += text[range]
                 }
-            // A local image that cannot be shown says why, instead of leaving the bare Markdown.
-            case .refused(let why):
-                cleaned += why
+            // A local image that cannot be shown keeps its link with the reason (the chat draws it as a card).
+            case .refused(let link):
+                cleaned += link
             case .request(let request, let files):
                 var markers: [String] = []
                 for data in files ?? [] {
@@ -146,17 +191,33 @@ enum Pictures {
         }
         cleaned += text[cursor...]
         result.text = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
-        // Image files ChatGPT (or a painting Gemini) generated during this call.
-        if paints ?? (account.provider == .codex) {
-            for url in newImages(account, since: since) {
-                guard let data = try? Data(contentsOf: url),
-                      let image = try? ImageStore.importImage(data, name: "picture-\(next).png", conversationID: conversationID) else { continue }
+        for piece in loose {
+            if case .file(let data) = piece, let image = try? ImageStore.importImage(data, name: "picture-\(next).png", conversationID: conversationID) {
                 result.images.append(image)
                 result.text += (result.text.hasSuffix("]") ? " " : "\n\n") + L("[그림 \(next)]", "[Picture \(next)]")
                 next += 1
+            } else if case .refused(let link) = piece {
+                result.text += "\n\n" + link
             }
         }
         return result
+    }
+
+    // A local image that cannot be shown stays a link with the reason as its title: the chat draws it as a card that
+    // says why and can load it again, and its path is kept for that.
+    static func keptLink(_ alt: String, _ path: String, _ why: String) -> String {
+        "![\(alt.replacingOccurrences(of: "]", with: ")"))](\(path.contains(">") ? path : "<" + path + ">") \"\(why.replacingOccurrences(of: "\"", with: "'"))\")"
+    }
+
+    // The next free picture number in a chat: after every picture-N.png it holds (and their count, for other names).
+    static func nextNumber(_ turns: [ChatTurn]) -> Int {
+        let images = turns.flatMap { turn in
+            (turn.finalImages ?? []) + turn.entries.flatMap { $0.images ?? [] } + (turn.moreAnswers ?? []).flatMap { $0.images ?? [] }
+        }
+        let top = images.compactMap { image -> Int? in
+            image.name.hasPrefix("picture-") && image.name.hasSuffix(".png") ? Int(image.name.dropFirst(8).dropLast(4)) : nil
+        }.max() ?? 0
+        return max(top, images.count) + 1
     }
 
     // A saved picture's file name: "<chat title>-그림N.png", with characters files cannot hold replaced.
@@ -196,17 +257,34 @@ enum Pictures {
         return data.map { "data:image/\(clear ? "png" : "jpeg");base64," + $0.base64EncodedString() }
     }
 
-    static func newImages(_ account: Account, since: Date) -> [URL] {
+    // `sessions`: only the folders of these Codex threads / agy conversations, so two answers of one account at the
+    // same time do not take each other's pictures. nil (not known): every folder changed since the call started.
+    static func newImages(_ account: Account, since: Date, sessions: [String]? = nil) -> [URL] {
+        let ids = sessions.flatMap { $0.isEmpty ? nil : Set($0) }
         switch account.provider {
-        case .codex: return newCodexImages(account, since: since)
-        case .gemini: return newGeminiImages(since: since)
+        case .codex: return newCodexImages(account, since: since, threads: ids)
+        case .gemini: return newGeminiImages(since: since, conversations: ids.map { Set($0.map { $0.lowercased() }) })
         case .claude, .ollama: return []
+        }
+    }
+
+    // Image tool files already taken by an answer: another answer that looks at the same folders does not take them again.
+    private static let claimLock = NSLock()
+    private static var claimed: [String: Date] = [:]
+    static func claim(_ urls: [URL]) -> [URL] {
+        claimLock.lock(); defer { claimLock.unlock() }
+        let now = Date()
+        claimed = claimed.filter { now.timeIntervalSince($0.value) < 3 * 3600 }
+        return urls.filter { url in
+            guard claimed[url.path] == nil else { return false }
+            claimed[url.path] = now
+            return true
         }
     }
 
     // agy keeps one folder per conversation; its images lie at the top (scratch/ and .system_generated/ are not pictures).
     static var geminiBrain: URL { URL(fileURLWithPath: AccountStore.home + "/.gemini/antigravity-cli/brain") }
-    static func newGeminiImages(since: Date) -> [URL] {
+    static func newGeminiImages(since: Date, conversations: Set<String>? = nil) -> [URL] {
         let keys: [URLResourceKey] = [.contentModificationDateKey, .isRegularFileKey, .isDirectoryKey]
         let after = since.addingTimeInterval(-2), files = FileManager.default
         func changed(_ url: URL) -> Date? {
@@ -214,7 +292,7 @@ enum Pictures {
         }
         var found: [(URL, Date)] = []
         for folder in (try? files.contentsOfDirectory(at: geminiBrain, includingPropertiesForKeys: keys, options: .skipsHiddenFiles)) ?? []
-            where changed(folder) != nil {
+            where conversations.map({ $0.contains(folder.lastPathComponent.lowercased()) }) ?? (changed(folder) != nil) {
             for url in (try? files.contentsOfDirectory(at: folder, includingPropertiesForKeys: keys, options: .skipsHiddenFiles)) ?? []
                 where ["png", "jpg", "jpeg", "webp"].contains(url.pathExtension.lowercased())
                     && (try? url.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true {
@@ -224,15 +302,18 @@ enum Pictures {
         return found.sorted { $0.1 < $1.1 }.map(\.0)
     }
 
-    static func newCodexImages(_ account: Account, since: Date) -> [URL] {
+    // generated_images/<thread>/…: with `threads`, only those threads' folders.
+    static func newCodexImages(_ account: Account, since: Date, threads: Set<String>? = nil) -> [URL] {
         let folder = URL(fileURLWithPath: account.codexHome).appendingPathComponent("generated_images")
         let keys: [URLResourceKey] = [.contentModificationDateKey, .isRegularFileKey]
-        guard let walker = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: keys) else { return [] }
         var found: [(URL, Date)] = []
-        for case let url as URL in walker where ["png", "jpg", "jpeg", "webp"].contains(url.pathExtension.lowercased()) {
-            let values = try? url.resourceValues(forKeys: Set(keys))
-            if values?.isRegularFile == true, let date = values?.contentModificationDate, date >= since.addingTimeInterval(-2) {
-                found.append((url, date))
+        for root in threads.map({ $0.sorted().map { folder.appendingPathComponent($0) } }) ?? [folder] {
+            guard let walker = FileManager.default.enumerator(at: root, includingPropertiesForKeys: keys) else { continue }
+            for case let url as URL in walker where ["png", "jpg", "jpeg", "webp"].contains(url.pathExtension.lowercased()) {
+                let values = try? url.resourceValues(forKeys: Set(keys))
+                if values?.isRegularFile == true, let date = values?.contentModificationDate, date >= since.addingTimeInterval(-2) {
+                    found.append((url, date))
+                }
             }
         }
         return found.sorted { $0.1 < $1.1 }.map(\.0)
@@ -263,15 +344,17 @@ enum Pictures {
     // Markdown image itself, so a file the AI shows this way becomes one of the reply's pictures. AIs often write a
     // path with spaces or ( ) without the < >, so a path up to its .png/.jpg… ending is tried first; it holds no [ ],
     // so a broken link never takes in the next one.
-    static func fileImages(in text: String) -> [(range: Range<String.Index>, path: String)] {
-        let link = try! NSRegularExpression(pattern: "!\\[[^\\]\\n]*\\]\\((?:<([^>\\n]+)>|([^<>\\[\\]\\n]*?\\.[A-Za-z][A-Za-z0-9]{1,4})|([^)\\s]+))(?:[ \\t]+\"[^\"\\n]*\")?\\)")
+    // `title` is the reason a kept link could not be shown (keptLink).
+    static func fileImages(in text: String) -> [(range: Range<String.Index>, alt: String, path: String, title: String?)] {
         let ns = text as NSString
-        return link.matches(in: text, range: NSRange(location: 0, length: ns.length)).compactMap { match in
+        return imageLink.matches(in: text, range: NSRange(location: 0, length: ns.length)).compactMap { match in
             guard let range = Range(match.range, in: text),
-                  let group = (1...3).map({ match.range(at: $0) }).first(where: { $0.location != NSNotFound }) else { return nil }
-            return (range, ns.substring(with: group))
+                  let group = (2...4).map({ match.range(at: $0) }).first(where: { $0.location != NSNotFound }) else { return nil }
+            let title = match.range(at: 5).location == NSNotFound ? nil : ns.substring(with: match.range(at: 5))
+            return (range, ns.substring(with: match.range(at: 1)), ns.substring(with: group), title)
         }
     }
+    private static let imageLink = try! NSRegularExpression(pattern: "!\\[([^\\]\\n]*)\\]\\((?:<([^>\\n]+)>|([^<>\\[\\]\\n]*?\\.[A-Za-z][A-Za-z0-9]{1,4})|([^)\\s]+))(?:[ \\t]+\"([^\"\\n]*)\")?\\)")
 
     // ``` / ~~~ fenced code and `code` spans, where a Markdown image is only text.
     static func codeFences(in text: String) -> [Range<String.Index>] {
@@ -279,23 +362,34 @@ enum Pictures {
         return fence.matches(in: text, range: NSRange(location: 0, length: (text as NSString).length)).compactMap { Range($0.range, in: text) }
     }
 
-    enum FileImage: Equatable { case image(Data), refused(String), web }
+    // `image`: its bytes and where it really is. `refused`: the file's name (never its folder) and why.
+    enum FileImage: Equatable { case image(Data, URL), refused(String, String), web }
 
-    // The image file a Markdown image names, only inside `folders` (after symbolic links), a regular file of at most
-    // 25 MB that reads as an image; a relative path is looked up in each folder in turn. A web address stays as
-    // written; any other refusal is one short line naming the file, never its folder.
-    static func imageFile(_ written: String, folders: [URL]) -> FileImage {
+    // The file path a Markdown image names (%20, file://, ~ undone), or nil for a web address or data.
+    static func localPath(_ written: String) -> String? {
         var path = written.removingPercentEncoding ?? written
         if path.lowercased().hasPrefix("file://") {
             path = String(path.dropFirst(7))
             if path.lowercased().hasPrefix("localhost/") { path = String(path.dropFirst(9)) }
-            guard path.hasPrefix("/") else { return .web }
+            guard path.hasPrefix("/") else { return nil }
         } else if path.contains("://") || path.hasPrefix("data:") {
-            return .web
+            return nil
         }
-        path = (path as NSString).expandingTildeInPath
+        return (path as NSString).expandingTildeInPath
+    }
+
+    // The one line the chat shows for a local image it could not show.
+    static func refusedLine(_ name: String, _ why: String?) -> String {
+        L("그림을 못 띄웠어요: ", "Could not show the picture: ") + name + (why.map { " — " + $0 } ?? "")
+    }
+
+    // The image file a Markdown image (or show_image) names, only inside `folders` (after symbolic links), a regular
+    // file of at most 25 MB that reads as an image; a relative path is looked up in each folder in turn. A web address
+    // stays as written.
+    static func imageFile(_ written: String, folders: [URL]) -> FileImage {
+        guard let path = localPath(written) else { return .web }
         let name = (path as NSString).lastPathComponent
-        func refused(_ why: String) -> FileImage { .refused(L("[그림을 못 띄웠어요: \(name) — \(why)]", "[Could not show the picture: \(name) — \(why)]")) }
+        func refused(_ why: String) -> FileImage { .refused(name, why) }
         let roots = folders.map { $0.standardizedFileURL.resolvingSymlinksInPath().path }
         let candidates = path.hasPrefix("/") ? [URL(fileURLWithPath: path)] : folders.map { $0.appendingPathComponent(path) }
         let inside = candidates.map { $0.standardizedFileURL.resolvingSymlinksInPath() }.filter { url in
@@ -311,7 +405,7 @@ enum Pictures {
               CGImageSourceCreateWithData(data as CFData, nil).map({ CGImageSourceGetCount($0) > 0 }) == true else {
             return refused(L("그림 파일이 아님", "not an image"))
         }
-        return .image(data)
+        return .image(data, url)
     }
 
     // SVG → PNG at most 1600 px on the long side, on a white background.

@@ -813,7 +813,7 @@ extension Discussion {
                         }
                     case .activity(let what): self.changeTurn(id, index) { $0.activity = what }
                     case .agent(let event): self.agentProgress(event, room: id, index: index)
-                    case .todos, .model: break
+                    case .todos, .model, .session: break
                     }
                 }
                 let ran = AnswerModel()
@@ -841,7 +841,7 @@ extension Discussion {
                         self.notePeerOutcome(account, reply: tagless)
                         if let newState, k == 0 { self.saveState(newState, room: id, index: index) }
                         if k == 0 { self.deliverSpaceBuild(tagless, room: id, turn: index, cancellation: cancellation) }
-                        let harvest = self.collectPictures(text, account: account, since: started, id: id, index: index, cancellation: cancellation)
+                        let harvest = self.collectPictures(text, account: account, since: started, id: id, index: index, cancellation: cancellation, ran: ran)
                         entry = .init(round: 1, speaker: speaker, text: harvest.text, failed: false, model: ran.name)
                         entry.images = harvest.images.isEmpty ? nil : harvest.images
                         doneLock.lock(); answered.append((k, account, harvest.text)); doneLock.unlock()
@@ -956,7 +956,7 @@ extension Discussion {
                 case .activity(let what):
                     self.changeTurn(id, index) { $0.activity = what }
                 case .agent(let event): self.agentProgress(event, room: id, index: index)
-                case .todos, .model: break
+                case .todos, .model, .session: break
                 }
             }
             let ran = AnswerModel()
@@ -974,7 +974,7 @@ extension Discussion {
                 notePeerOutcome(account, reply: tagless)
                 if let newState { self.saveState(newState, room: id, index: index) }
                 deliverSpaceBuild(tagless, room: id, turn: index, cancellation: cancellation)
-                let harvest = collectPictures(text, account: account, since: started, id: id, index: index, cancellation: cancellation)
+                let harvest = collectPictures(text, account: account, since: started, id: id, index: index, cancellation: cancellation, ran: ran)
                 var changes = Self.changes(own, since: before)
                 if var made = backup, (try? made.finish()) != nil { changes += made.changes.filter { $0.kind != "directory" } }
                 let sessions = activeSessionRoom != nil

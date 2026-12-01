@@ -39,7 +39,7 @@ enum Pictures {
             : "Pictures: only when the user asks for a picture, drawing, diagram, chart, logo or other visual, include one. \(how)"
         return """
         \(when)
-        An image file in your folders is shown in the reply when you write ![name](path) on its own line.
+        An image file in your folders is shown in the reply when you write ![name](path) on its own line (a path with spaces: ![name](<path>)).
         Pictures by the user or other AIs are attached as images, in order (Image 1, Image 2, …); look at them before you comment on them.
         Never claim you made or saw a picture you did not.
         """
@@ -89,7 +89,7 @@ enum Pictures {
                         drawn: [[Data]?] = [], paints: Bool? = nil, folders: [URL] = []) -> Harvest {
         var result = Harvest(text: text, images: [])
         var next = number
-        enum Piece { case svg(String), request(String, [Data]?), file(Data) }
+        enum Piece { case svg(String), request(String, [Data]?), file(Data), refused(String) }
         var pieces = svgBlocks(in: text).map { ($0.range, Piece.svg($0.svg)) }
         if !drawn.isEmpty {
             for (k, block) in requestBlocks(in: text).enumerated() where !pieces.contains(where: { $0.0.overlaps(block.range) }) {
@@ -98,7 +98,11 @@ enum Pictures {
         }
         let fences = codeFences(in: text)
         for link in fileImages(in: text) where !pieces.contains(where: { $0.0.overlaps(link.range) }) && !fences.contains(where: { $0.overlaps(link.range) }) {
-            if let data = imageFile(link.path, folders: folders) { pieces.append((link.range, .file(data))) }
+            switch imageFile(link.path, folders: folders) {
+            case .image(let data): pieces.append((link.range, .file(data)))
+            case .refused(let why): pieces.append((link.range, .refused(why)))
+            case .web: break
+            }
         }
         pieces.sort { $0.0.lowerBound < $1.0.lowerBound }
         // Drawings in the text: each one is replaced by its marker, in place.
@@ -123,6 +127,9 @@ enum Pictures {
                 } else {
                     cleaned += text[range]
                 }
+            // A local image that cannot be shown says why, instead of leaving the bare Markdown.
+            case .refused(let why):
+                cleaned += why
             case .request(let request, let files):
                 var markers: [String] = []
                 for data in files ?? [] {
@@ -253,44 +260,58 @@ enum Pictures {
     }
 
     // Markdown images ![alt](path), ![alt](<path with spaces>) or ![alt](file:///…), in order. The chat draws no
-    // Markdown image itself, so a file the AI shows this way becomes one of the reply's pictures.
+    // Markdown image itself, so a file the AI shows this way becomes one of the reply's pictures. AIs often write a
+    // path with spaces or ( ) without the < >, so a path up to its .png/.jpg… ending is tried first; it holds no [ ],
+    // so a broken link never takes in the next one.
     static func fileImages(in text: String) -> [(range: Range<String.Index>, path: String)] {
-        let link = try! NSRegularExpression(pattern: "!\\[[^\\]\\n]*\\]\\((?:<([^>\\n]+)>|([^)\\s]+))(?:[ \\t]+\"[^\"\\n]*\")?\\)")
+        let link = try! NSRegularExpression(pattern: "!\\[[^\\]\\n]*\\]\\((?:<([^>\\n]+)>|([^<>\\[\\]\\n]*?\\.[A-Za-z][A-Za-z0-9]{1,4})|([^)\\s]+))(?:[ \\t]+\"[^\"\\n]*\")?\\)")
         let ns = text as NSString
         return link.matches(in: text, range: NSRange(location: 0, length: ns.length)).compactMap { match in
-            guard let range = Range(match.range, in: text) else { return nil }
-            let path = ns.substring(with: match.range(at: 1).location != NSNotFound ? match.range(at: 1) : match.range(at: 2))
-            return (range, path)
+            guard let range = Range(match.range, in: text),
+                  let group = (1...3).map({ match.range(at: $0) }).first(where: { $0.location != NSNotFound }) else { return nil }
+            return (range, ns.substring(with: group))
         }
     }
 
-    // ``` / ~~~ fenced code, where a Markdown image is only text.
+    // ``` / ~~~ fenced code and `code` spans, where a Markdown image is only text.
     static func codeFences(in text: String) -> [Range<String.Index>] {
-        let fence = try! NSRegularExpression(pattern: "(?m)^[ \\t]*(```|~~~)[\\s\\S]*?(?:^[ \\t]*\\1|\\z)")
+        let fence = try! NSRegularExpression(pattern: "(?m)^[ \\t]*(```|~~~)[\\s\\S]*?(?:^[ \\t]*\\1|\\z)|`[^`\\n]+`")
         return fence.matches(in: text, range: NSRange(location: 0, length: (text as NSString).length)).compactMap { Range($0.range, in: text) }
     }
 
+    enum FileImage: Equatable { case image(Data), refused(String), web }
+
     // The image file a Markdown image names, only inside `folders` (after symbolic links), a regular file of at most
-    // 25 MB that reads as an image. A web address or a file elsewhere stays as written.
-    static func imageFile(_ written: String, folders: [URL]) -> Data? {
-        guard let base = folders.first else { return nil }
+    // 25 MB that reads as an image; a relative path is looked up in each folder in turn. A web address stays as
+    // written; any other refusal is one short line naming the file, never its folder.
+    static func imageFile(_ written: String, folders: [URL]) -> FileImage {
         var path = written.removingPercentEncoding ?? written
         if path.lowercased().hasPrefix("file://") {
             path = String(path.dropFirst(7))
-            guard path.hasPrefix("/") else { return nil }
+            if path.lowercased().hasPrefix("localhost/") { path = String(path.dropFirst(9)) }
+            guard path.hasPrefix("/") else { return .web }
         } else if path.contains("://") || path.hasPrefix("data:") {
-            return nil
+            return .web
         }
         path = (path as NSString).expandingTildeInPath
-        let url = (path.hasPrefix("/") ? URL(fileURLWithPath: path) : base.appendingPathComponent(path)).standardizedFileURL.resolvingSymlinksInPath()
-        let inside = folders.contains { folder in
-            let root = folder.standardizedFileURL.resolvingSymlinksInPath().path
-            return url.path == root || url.path.hasPrefix(root.hasSuffix("/") ? root : root + "/")
+        let name = (path as NSString).lastPathComponent
+        func refused(_ why: String) -> FileImage { .refused(L("[그림을 못 띄웠어요: \(name) — \(why)]", "[Could not show the picture: \(name) — \(why)]")) }
+        let roots = folders.map { $0.standardizedFileURL.resolvingSymlinksInPath().path }
+        let candidates = path.hasPrefix("/") ? [URL(fileURLWithPath: path)] : folders.map { $0.appendingPathComponent(path) }
+        let inside = candidates.map { $0.standardizedFileURL.resolvingSymlinksInPath() }.filter { url in
+            roots.contains { url.path == $0 || url.path.hasPrefix($0.hasSuffix("/") ? $0 : $0 + "/") }
         }
-        guard inside, let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]), values.isRegularFile == true,
-              (values.fileSize ?? 0) <= 25 * 1024 * 1024, let data = try? Data(contentsOf: url),
-              CGImageSourceCreateWithData(data as CFData, nil).map({ CGImageSourceGetCount($0) > 0 }) == true else { return nil }
-        return data
+        guard !inside.isEmpty else { return refused(L("AI가 볼 수 있는 폴더 밖", "outside the AI's folders")) }
+        guard let url = inside.first(where: { FileManager.default.fileExists(atPath: $0.path) }),
+              let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]), values.isRegularFile == true else {
+            return refused(L("파일 없음", "no such file"))
+        }
+        guard (values.fileSize ?? 0) <= 25 * 1024 * 1024 else { return refused(L("25 MB보다 큼", "larger than 25 MB")) }
+        guard let data = try? Data(contentsOf: url),
+              CGImageSourceCreateWithData(data as CFData, nil).map({ CGImageSourceGetCount($0) > 0 }) == true else {
+            return refused(L("그림 파일이 아님", "not an image"))
+        }
+        return .image(data)
     }
 
     // SVG → PNG at most 1600 px on the long side, on a white background.

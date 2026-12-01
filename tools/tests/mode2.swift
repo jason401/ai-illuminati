@@ -6949,7 +6949,7 @@ func testChatMarkdown() {
     expect(ChatMarkdown.placedPictures("a\n[그림 2] [그림 4]\nb [그림 5]") == ["picture-2.png", "picture-4.png"], "only marker lines place pictures")
     expect(Pictures.saveName(chat: "Plan: A/B?", picture: "picture-3.png") == "Plan- A-B-" + L("-그림3", "-Picture3") + ".png", "saved name: chat title and number, unsafe characters replaced")
     expect(Pictures.saveName(chat: "  ", picture: "picture-1.png") == L("그림1", "Picture1") + ".png", "no title: the picture alone")
-    // A Markdown image of a file in the AI's folders becomes a stored picture with a marker; elsewhere it stays as written.
+    // A Markdown image of a file in the AI's folders becomes a stored picture with a marker; one it cannot show says why.
     let roomID = UUID(), folder = URL(fileURLWithPath: AccountStore.home + "/md-pictures/files with space")
     let outside = URL(fileURLWithPath: AccountStore.home + "/md-pictures/outside.png")
     try? FileManager.default.createDirectory(at: folder.appendingPathComponent("mock"), withIntermediateDirectories: true)
@@ -6961,8 +6961,29 @@ func testChatMarkdown() {
                                conversationID: roomID, number: 4, folders: [folder])
     expect(got.images.map(\.name) == ["picture-4.png", "picture-5.png"] && got.images.allSatisfy { FileManager.default.fileExists(atPath: $0.url.path) }
            && got.text.hasPrefix("Mockup:\n\n" + L("[그림 4]\n\n[그림 5]", "[Picture 4]\n\n[Picture 5]"))
-           && got.text.contains("![x](\(outside.path))") && got.text.contains("![y](mock/b.png)") && got.text.contains("![z](https://")
-           && got.text.contains("```\n![code](mock/a.png)\n```"), "Markdown images: files in the folders become pictures; outside, non-image, web and code stay text")
+           && got.text.contains(L("[그림을 못 띄웠어요: outside.png — AI가 볼 수 있는 폴더 밖]", "[Could not show the picture: outside.png — outside the AI's folders]"))
+           && !got.text.contains(outside.path)
+           && got.text.contains(L("[그림을 못 띄웠어요: b.png — 그림 파일이 아님]", "[Could not show the picture: b.png — not an image]")) && got.text.contains("![z](https://")
+           && got.text.contains("```\n![code](mock/a.png)\n```"), "Markdown images: files in the folders become pictures; outside and non-image say why, web and code stay text")
+    // What AIs really write: an absolute path with spaces or ( ) and no < > (the slide previews of 2026-12-01),
+    // ( ) without spaces, %20 and Korean names, file:// and a relative path found in the second folder.
+    let second = URL(fileURLWithPath: AccountStore.home + "/md-pictures/Verasonics Data")
+    try? FileManager.default.createDirectory(at: second.appendingPathComponent("preview_v3"), withIntermediateDirectories: true)
+    for name in ["mock/v3 (1).png", "mock/v3_(2).png", "mock/한글 그림.png"] { try? square.write(to: folder.appendingPathComponent(name)) }
+    try? square.write(to: second.appendingPathComponent("preview_v3/v3q_1.png"))
+    let raw = ["![v3 1](\(second.path)/preview_v3/v3q_1.png)", "![v3 2](\(folder.path)/mock/v3 (1).png)", "![v3 3](mock/v3_(2).png)",
+               "![v3 4](mock/%ED%95%9C%EA%B8%80%20%EA%B7%B8%EB%A6%BC.png)", "![v3 5](file://\(folder.path)/mock/a.png)", "![v3 6](preview_v3/v3q_1.png)",
+               "![v3 7](\(folder.path)/mock/missing one.png)"].joined(separator: "\n")
+    let rawGot = Pictures.harvest(raw, account: Account(id: "md", provider: .claude, name: "Claude", dir: nil), since: Date(),
+                                  conversationID: roomID, number: 1, folders: [folder, second])
+    expect(rawGot.images.count == 6 && rawGot.text == (1...6).map { L("[그림 \($0)]", "[Picture \($0)]") }.joined(separator: "\n") + "\n"
+           + L("[그림을 못 띄웠어요: missing one.png — 파일 없음]", "[Could not show the picture: missing one.png — no such file]"),
+           "Markdown images: spaces, ( ), %20, Korean, file:// and a second folder's relative path are shown; a missing file says so")
+    expect(Pictures.fileImages(in: "see ![a](a.png) and ![b](b c.jpg) end ![c](not a path)").map(\.path) == ["a.png", "b c.jpg"]
+           && Pictures.fileImages(in: "![a](not a path) ![b](b c.png)").map(\.path) == ["b c.png"],
+           "Markdown images: two on one line, a broken one never takes in the next")
+    expect(Pictures.harvest("Write `![a](mock/a.png)` to show it.", account: Account(id: "md", provider: .claude, name: "Claude", dir: nil), since: Date(),
+                            conversationID: roomID, number: 1, folders: [folder]).text == "Write `![a](mock/a.png)` to show it.", "Markdown images: `code` stays text")
     expect(Pictures.harvest("![a](../outside.png)", account: Account(id: "md", provider: .claude, name: "Claude", dir: nil), since: Date(),
                             conversationID: roomID, number: 1, folders: [folder]).images.isEmpty, "a relative path cannot leave the folders")
     try? FileManager.default.removeItem(atPath: AccountStore.home + "/md-pictures")

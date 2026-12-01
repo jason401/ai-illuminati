@@ -96,10 +96,11 @@ struct UsagePanelView: View {
             VStack(spacing: 4) {
                 HStack(spacing: 4) {
                     PanelButton(icon: "bubble.left.and.bubble.right", label: L("채팅창 열기", "Open Chat")) { content.act(.chat) }
-                    PanelButton(icon: "gearshape", label: L("설정", "Settings")) { content.act(.settings) }
-                }
-                HStack(spacing: 4) {
                     PanelButton(icon: "arrow.clockwise", label: L("새로고침", "Refresh")) { content.act(.refresh) }
+                }
+                // Settings | Quit on the last row, same as the other menu-bar apps
+                HStack(spacing: 4) {
+                    PanelButton(icon: "gearshape", label: L("설정", "Settings")) { content.act(.settings) }
                     PanelButton(icon: "power", label: L("종료", "Quit")) { content.act(.quit) }
                 }
             }

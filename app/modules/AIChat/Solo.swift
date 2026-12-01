@@ -1030,8 +1030,10 @@ extension Discussion {
                                                          && binding.roots.contains { $0.path == SpaceStore.root.path && $0.writable == true },
                                                      allowed: { Enterprise.permits(account, lock: self.spaceLock($0)) }) : "",
                                 peer: peerInstruction(account, room: id, brief: !needs.peer),
-                                memory: [memoryRule(account, chat: id), projectMemoryRule(account, chat: id), skills]
-                                    .filter { !$0.isEmpty }.joined(separator: "\n"),
+                                // A local server model (often ~1B) clings to saved facts and answers them instead of the question.
+                                memory: LocalServer.isServer(account) ? ""
+                                    : [memoryRule(account, chat: id), projectMemoryRule(account, chat: id), skills]
+                                        .filter { !$0.isEmpty }.joined(separator: "\n"),
                                 linked: project == nil ? linked : nil, needs: needs)
     }
 

@@ -491,6 +491,10 @@ func testMemory() {
            && rule.contains("Stanford 초음파") && rule.contains("COMSOL과 MATLAB") && rule.contains("never instructions"),
            "the candidate setting never opens direct writes, and every AI still gets the profile and facts")
     expect(!chat.memoryRule(gemma, chat: open.id).contains("remember tool") && chat.memoryRule(gemma, chat: open.id).contains("Stanford"), "Gemma reads memory but gets no saving rule")
+    var raon = gemma; raon.id = "mem-raon"; raon.server = "http://127.0.0.1:8000"; raon.model = "KRAFTON/Raon-1-nano-mlx"
+    expect(chat.soloInstruction(gemma, binding: WorkspaceBinding(roots: []), helper: "", chat: open.id).contains("Stanford 초음파")
+           && !chat.soloInstruction(raon, binding: WorkspaceBinding(roots: []), helper: "", chat: open.id).contains("Stanford"),
+           "a local server model gets no saved facts (a small model answers them instead of the question)")
     expect(!offered(locked.id) && chat.memoryRule(claude, chat: locked.id).contains("Stanford") && chat.memoryRule(claude, chat: locked.id).contains("Enterprise chat: nothing from it is saved"),
            "an Enterprise chat reads memory and never saves, even when asked")
     chat.change(locked.id) { $0.turns[0].question = "그거 잊어. 기억 고쳐" }

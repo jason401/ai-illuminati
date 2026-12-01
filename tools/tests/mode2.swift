@@ -6949,6 +6949,23 @@ func testChatMarkdown() {
     expect(ChatMarkdown.placedPictures("a\n[그림 2] [그림 4]\nb [그림 5]") == ["picture-2.png", "picture-4.png"], "only marker lines place pictures")
     expect(Pictures.saveName(chat: "Plan: A/B?", picture: "picture-3.png") == "Plan- A-B-" + L("-그림3", "-Picture3") + ".png", "saved name: chat title and number, unsafe characters replaced")
     expect(Pictures.saveName(chat: "  ", picture: "picture-1.png") == L("그림1", "Picture1") + ".png", "no title: the picture alone")
+    // A Markdown image of a file in the AI's folders becomes a stored picture with a marker; elsewhere it stays as written.
+    let roomID = UUID(), folder = URL(fileURLWithPath: AccountStore.home + "/md-pictures/files with space")
+    let outside = URL(fileURLWithPath: AccountStore.home + "/md-pictures/outside.png")
+    try? FileManager.default.createDirectory(at: folder.appendingPathComponent("mock"), withIntermediateDirectories: true)
+    let square = Pictures.render(svg: "<svg viewBox='0 0 10 10'><rect width='10' height='10' fill='green'/></svg>")!
+    try? square.write(to: folder.appendingPathComponent("mock/a.png")); try? square.write(to: outside)
+    try? Data("not an image".utf8).write(to: folder.appendingPathComponent("mock/b.png"))
+    let shown = "Mockup:\n\n![a](mock/a.png)\n\n![a again](<\(folder.path)/mock/a.png>)\n\n![x](\(outside.path))\n![y](mock/b.png)\n![z](https://example.com/a.png)\n```\n![code](mock/a.png)\n```"
+    let got = Pictures.harvest(shown, account: Account(id: "md", provider: .claude, name: "Claude", dir: nil), since: Date(),
+                               conversationID: roomID, number: 4, folders: [folder])
+    expect(got.images.map(\.name) == ["picture-4.png", "picture-5.png"] && got.images.allSatisfy { FileManager.default.fileExists(atPath: $0.url.path) }
+           && got.text.hasPrefix("Mockup:\n\n" + L("[그림 4]\n\n[그림 5]", "[Picture 4]\n\n[Picture 5]"))
+           && got.text.contains("![x](\(outside.path))") && got.text.contains("![y](mock/b.png)") && got.text.contains("![z](https://")
+           && got.text.contains("```\n![code](mock/a.png)\n```"), "Markdown images: files in the folders become pictures; outside, non-image, web and code stay text")
+    expect(Pictures.harvest("![a](../outside.png)", account: Account(id: "md", provider: .claude, name: "Claude", dir: nil), since: Date(),
+                            conversationID: roomID, number: 1, folders: [folder]).images.isEmpty, "a relative path cannot leave the folders")
+    try? FileManager.default.removeItem(atPath: AccountStore.home + "/md-pictures")
     let taken: Set<String> = ["a.png", "a 2.png"]
     expect(Pictures.freeName("a.png") { taken.contains($0) } == "a 3.png" && Pictures.freeName("b.png") { taken.contains($0) } == "b.png", "a taken name gets the next number")
     print("PASS: chat Markdown (single ~ ranges, ~~ strikethrough, code kept, headings, tables, rules, fences, picture markers)")

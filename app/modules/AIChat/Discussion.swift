@@ -162,9 +162,11 @@ public final class Discussion: ObservableObject {
                 drawn.append(files)
             }
         }
+        // Image files the reply shows with ![…](path): from the chat folder or the folders this answer could see.
+        let folders = [Self.chatFolder(id)] + (activeWorkspace?.roots ?? []).filter(\.directory).map { URL(fileURLWithPath: $0.path) }
         pictureLock.lock(); defer { pictureLock.unlock() }
         let harvest = Pictures.harvest(text, account: account, since: since, conversationID: id, number: nextPicture, drawn: drawn,
-                                       paints: paints(account))
+                                       paints: paints(account), folders: folders)
         nextPicture += harvest.images.count
         return harvest
     }

@@ -2977,9 +2977,10 @@ do {
     expect(LocalServer.models(address, timeout: 1) != nil, "unload leaves a server started by hand running")
 
     // The example list (bundled with the app) and the Settings editor.
-    let raon = LocalServer.presets.first { $0.model == "KRAFTON/Raon-1-nano-mlx" }
-    expect(raon.map { LocalServer.address($0.address) != nil && $0.command.contains("$AI_ILLUMINATI_SERVERS") && $0.command.contains("--trust-remote-code") } == true,
-           "the examples include Raon through MLX, on this Mac, set up in the app's servers folder")
+    expect(LocalServer.presets.allSatisfy { LocalServer.address($0.address) != nil } && !LocalServer.presets.contains { $0.model == "KRAFTON/Raon-1-nano-mlx" },
+           "the examples are servers on this Mac, and Raon is no longer one of them")
+    expect(LocalServer.decodePresets(Data(#"{"servers": []}"#.utf8))?.isEmpty == true && LocalServer.decodePresets(Data(#"{"models": []}"#.utf8)) == nil,
+           "an empty example list from GitHub means no examples; a file without the key falls back to the bundled one")
     let app = AppModel(persist: false)
     app.accounts = []
     expect(app.saveServer(editing: nil, name: "", address: "http://10.0.0.5:8000", model: "m", command: "") != nil, "the editor refuses another machine")

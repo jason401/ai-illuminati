@@ -425,7 +425,7 @@ struct LocalServerEditor: View {
             }
             field(L("모델", "Model")) {
                 HStack(spacing: 6) {
-                    TextField(L("예: KRAFTON/Raon-1-nano-mlx", "e.g. KRAFTON/Raon-1-nano-mlx"), text: $draft.model).textFieldStyle(.roundedBorder)
+                    TextField(L("예: mlx-community/Qwen3-8B-4bit", "e.g. mlx-community/Qwen3-8B-4bit"), text: $draft.model).textFieldStyle(.roundedBorder)
                     if !store.serverModels.isEmpty {
                         Menu(L("고르기", "Pick")) { ForEach(store.serverModels, id: \.self) { name in Button(name) { draft.model = name } } }.fixedSize()
                     }

@@ -58,11 +58,11 @@ public enum LocalServer {
         public var summary: String { L(noteKo ?? note ?? "", note ?? "") }
     }
     private struct PresetFile: Codable { let servers: [Preset]? }
+    // An empty "servers" list is an answer too (no examples); only a file without the key falls through.
     static func decodePresets(_ data: Data) -> [Preset]? {
-        guard let list = (try? JSONDecoder().decode(PresetFile.self, from: data))?.servers, !list.isEmpty else { return nil }
-        return list
+        (try? JSONDecoder().decode(PresetFile.self, from: data))?.servers
     }
-    // The last list fetched from GitHub when it has examples, else the one the app was built with.
+    // The last list fetched from GitHub when it has the "servers" key, else the one the app was built with.
     public static var presets: [Preset] {
         for url in [LocalModel.cachedCatalog, LocalModel.bundledCatalog].compactMap({ $0 }) {
             if let data = try? Data(contentsOf: url), let list = decodePresets(data) { return list }

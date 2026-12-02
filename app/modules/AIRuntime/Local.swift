@@ -500,6 +500,7 @@ public enum LocalModel {
     // `thinking`: LocalThinking.level for this call (nil: nothing sent, Ollama's own default).
     static func ask(_ variant: Variant = legacy[0], prompt: String, images: [URL], timeout: TimeInterval, cancellation: DebateCancellation?,
                     thinking: String? = nil, progress: ((AnswerProgress) -> Void)?) -> Result<String, Answerer.Failure> {
+        let begun = Date()   // LocalStats: the wait for the first word counts the queue and loading too
         guard enabled else {
             return .failure(.failed(L("로컬 모델이 꺼져 있어요. 메뉴 막대나 설정 → 채팅 → AI별 설정에서 켤 수 있어요.", "Local models are turned off. Turn them on from the menu bar or Settings → Chat → Settings by AI.")))
         }
@@ -557,7 +558,9 @@ public enum LocalModel {
         session.finishTasksAndInvalidate()
         if let error = stream.error { return .failure(.failed(error)) }
         let text = stream.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        return text.isEmpty ? .failure(.failed(L("빈 답이 왔어요.", "Empty reply."))) : .success(text)
+        if text.isEmpty { return .failure(.failed(L("빈 답이 왔어요.", "Empty reply."))) }
+        progress?(.stats(stream.stats(since: begun)))
+        return .success(text)
     }
 }
 
@@ -642,8 +645,22 @@ final class LocalStream: NSObject, URLSessionDataDelegate {
     private var lastSent = Date.distantPast
     private let progress: ((AnswerProgress) -> Void)?
     private var thought = LocalThinking.Clock()
+    private var shown: Date?               // the first word of the answer
+    private var final: [String: Any] = [:] // the last line's counts and times (eval_count, eval_duration in ns, …)
 
     init(progress: ((AnswerProgress) -> Void)?) { self.progress = progress }
+
+    // This reply's LocalStats from Ollama's own counts and times.
+    func stats(since begun: Date, now: Date = Date()) -> LocalStats {
+        func number(_ key: String) -> Double? { (final[key] as? NSNumber)?.doubleValue }
+        func rate(_ count: String, _ duration: String) -> Double? {
+            guard let n = number(count), let ns = number(duration), ns > 0 else { return nil }
+            return n * 1e9 / ns
+        }
+        return LocalStats(tokens: number("eval_count").map { Int($0) }, perSecond: rate("eval_count", "eval_duration"),
+                          firstText: shown.map { $0.timeIntervalSince(begun) }, total: now.timeIntervalSince(begun),
+                          promptPerSecond: rate("prompt_eval_count", "prompt_eval_duration"), load: number("load_duration").map { $0 / 1e9 })
+    }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
         pending.append(data)
@@ -660,8 +677,12 @@ final class LocalStream: NSObject, URLSessionDataDelegate {
         // Thinking comes apart from the answer (`message.thinking`) and is never shown, only how long it has run.
         if let piece = (json["message"] as? [String: Any])?["thinking"] as? String, !piece.isEmpty, text.isEmpty,
            let note = thought.tick() { progress?(.activity(note)) }
-        if let piece = (json["message"] as? [String: Any])?["content"] as? String { text += piece }
+        if let piece = (json["message"] as? [String: Any])?["content"] as? String {
+            text += piece
+            if shown == nil, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { shown = Date() }
+        }
         let finished = json["done"] as? Bool == true
+        if finished { final = json }
         if finished || Date().timeIntervalSince(lastSent) > 0.08 {
             lastSent = Date()
             if !text.isEmpty { progress?(.text(text)) }

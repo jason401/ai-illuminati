@@ -28,6 +28,7 @@ AnswerProgress.activity(_:) | case activity(String)
 AnswerProgress.agent(_:) | case agent(AgentProgress)
 AnswerProgress.model(_:) | case model(String)
 AnswerProgress.session(_:) | case session(String)
+AnswerProgress.stats(_:) | case stats(LocalStats)
 AnswerProgress.text(_:) | case text(String)
 AnswerProgress.todos(_:) | case todos(Any?)
 Answerer | enum Answerer
@@ -224,6 +225,17 @@ LocalServer.models(_:timeout:) | static func models(_ address: String, timeout: 
 LocalServer.presets | static var presets: [LocalServer.Preset] { get }
 LocalServer.stopAll(except:quitting:) | static func stopAll(except keep: String? = nil, quitting: Bool = false)
 LocalServer.title(for:) | static func title(for model: String) -> String
+LocalStats | struct LocalStats
+LocalStats.details | var details: String { get }
+LocalStats.firstText | var firstText: TimeInterval?
+LocalStats.init(from:) | init(from decoder: any Decoder) throws
+LocalStats.init(tokens:perSecond:firstText:total:promptPerSecond:load:) | init(tokens: Int?, perSecond: Double?, firstText: TimeInterval?, total: TimeInterval, promptPerSecond: Double? = nil, load: TimeInterval? = nil)
+LocalStats.line | var line: String { get }
+LocalStats.load | var load: TimeInterval?
+LocalStats.perSecond | var perSecond: Double?
+LocalStats.promptPerSecond | var promptPerSecond: Double?
+LocalStats.tokens | var tokens: Int?
+LocalStats.total | var total: TimeInterval
 LocalThinking | enum LocalThinking
 LocalThinking.choice(_:stepped:) | static func choice(_ level: String?, stepped: Bool) -> String
 LocalThinking.level(_:hard:quick:defaults:) | static func level(_ account: Account, hard: Bool, quick: Bool = false, defaults: UserDefaults = .app) -> String?

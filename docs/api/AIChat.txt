@@ -161,6 +161,7 @@ ChatTurn.Entry.reply(round:speaker:text:) | static func reply(round: Int, speake
 ChatTurn.Entry.round | var round: Int
 ChatTurn.Entry.shortLine | var shortLine: String { get }
 ChatTurn.Entry.speaker | var speaker: String
+ChatTurn.Entry.stats | var stats: LocalStats?
 ChatTurn.Entry.text | var text: String
 ChatTurn.activity | var activity: String?
 ChatTurn.answerNames | var answerNames: [String]?
@@ -184,6 +185,7 @@ ChatTurn.finalAccountID | var finalAccountID: String?
 ChatTurn.finalBy | var finalBy: String?
 ChatTurn.finalImages | var finalImages: [ChatImage]?
 ChatTurn.finalModel | var finalModel: String?
+ChatTurn.finalStats | var finalStats: LocalStats?
 ChatTurn.followUps | var followUps: [String]?
 ChatTurn.id | var id: UUID
 ChatTurn.images | var images: [ChatImage]?

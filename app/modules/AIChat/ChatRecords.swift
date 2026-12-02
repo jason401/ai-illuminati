@@ -25,6 +25,7 @@ public struct ChatTurn: Identifiable, Codable, Equatable {
         public var accountID: String?    // mode 0, several AIs at once: whose reply this is (labels can repeat)
         public var meeting: UUID?        // a meeting an AI convened (convene_meeting): its hidden chat, shown as "Show the meeting"
         public var model: String?        // the model this reply ran on, when the CLI's output named it (never in `speaker`: colors and matching use it)
+        public var stats: LocalStats?    // a model on this Mac: how fast this reply came (shown under it)
         public init(id: UUID = UUID(), round: Int, speaker: String, text: String, failed: Bool, focus: String? = nil, headline: String? = nil, images: [ChatImage]? = nil, accountID: String? = nil, meeting: UUID? = nil, model: String? = nil) {
             self.id = id
             self.round = round
@@ -49,6 +50,7 @@ public struct ChatTurn: Identifiable, Codable, Equatable {
     public var finalImages: [ChatImage]?
     public var finalBy: String?
     public var finalModel: String?   // the model `final` ran on, when the CLI's output named it (beside finalBy, not in it)
+    public var finalStats: LocalStats?  // `final` from a model on this Mac: how fast it came (shown under it)
     public var error: String?
     public var mode: Int?  // missing in older chats means mode 1
     public var orderNote: String?

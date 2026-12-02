@@ -133,6 +133,7 @@ extension ChatTurn {
         var writing = false
         var done = false
         var model: String?   // the model the reply ran on, when its output named it
+        var stats: LocalStats?
     }
 
     // In the order they were called. Replies saved without an account match by name.
@@ -141,9 +142,9 @@ extension ChatTurn {
             let name = answerNames?.indices.contains(k) == true ? answerNames![k] : accountID
             var column = Column(id: accountID, name: name)
             if let final, finalAccountID == accountID || (finalAccountID == nil && finalBy == name) {
-                column.text = final; column.images = finalImages ?? []; column.final = true; column.done = true; column.model = finalModel
+                column.text = final; column.images = finalImages ?? []; column.final = true; column.done = true; column.model = finalModel; column.stats = finalStats
             } else if let entry = (moreAnswers ?? []).first(where: { $0.accountID == accountID || ($0.accountID == nil && $0.speaker == name) }) {
-                column.text = entry.text; column.images = entry.images ?? []; column.failed = entry.failed; column.done = true; column.model = entry.model
+                column.text = entry.text; column.images = entry.images ?? []; column.failed = entry.failed; column.done = true; column.model = entry.model; column.stats = entry.stats
             } else if let partial = partials?[accountID], !partial.isEmpty {
                 column.text = partial; column.writing = true
             } else {
@@ -857,7 +858,7 @@ extension Discussion {
                         }
                     case .activity(let what): self.changeTurn(id, index) { $0.activity = what }
                     case .agent(let event): self.agentProgress(event, room: id, index: index)
-                    case .todos, .model, .session: break
+                    case .todos, .model, .session, .stats: break
                     }
                 }
                 let ran = AnswerModel()
@@ -887,6 +888,7 @@ extension Discussion {
                         if k == 0 { self.deliverSpaceBuild(tagless, room: id, turn: index, cancellation: cancellation) }
                         let harvest = self.collectPictures(text, account: account, since: started, id: id, index: index, cancellation: cancellation, ran: ran)
                         entry = .init(round: 1, speaker: speaker, text: harvest.text, failed: false, model: ran.name)
+                        entry.stats = ran.stats
                         entry.images = harvest.images.isEmpty ? nil : harvest.images
                         doneLock.lock(); answered.append((k, account, harvest.text)); doneLock.unlock()
                     case .failure(let failure):
@@ -909,7 +911,7 @@ extension Discussion {
                             finished.failed = false
                             t.moreAnswers = (t.moreAnswers ?? []) + [finished]
                         } else if !finished.failed && t.final == nil {
-                            t.final = finished.text; t.finalBy = speaker; t.finalImages = finished.images; t.finalModel = finished.model
+                            t.final = finished.text; t.finalBy = speaker; t.finalImages = finished.images; t.finalModel = finished.model; t.finalStats = finished.stats
                             if together { t.finalAccountID = accountID }
                         } else {
                             t.moreAnswers = (t.moreAnswers ?? []) + [finished]
@@ -1000,7 +1002,7 @@ extension Discussion {
                 case .activity(let what):
                     self.changeTurn(id, index) { $0.activity = what }
                 case .agent(let event): self.agentProgress(event, room: id, index: index)
-                case .todos, .model, .session: break
+                case .todos, .model, .session, .stats: break
                 }
             }
             let ran = AnswerModel()
@@ -1031,6 +1033,7 @@ extension Discussion {
                     c.turns[index].inputRequest = offersRequest ? request : nil
                     c.turns[index].finalBy = self.label(account)
                     c.turns[index].finalModel = ran.name
+                    c.turns[index].finalStats = ran.stats
                     c.turns[index].finalImages = harvest.images.isEmpty ? nil : harvest.images
                     c.turns[index].workspaceChanges = changes.isEmpty ? nil : changes
                     c.turns[index].partial = nil; c.turns[index].partialBy = nil; c.turns[index].activity = nil

@@ -209,7 +209,7 @@ public enum RemoteChats {
             for (n, answer) in answers.enumerated() {
                 var row = answer.merging(["mine": false, "key": turn.id.uuidString + ".a\(n)"]) { a, _ in a }
                 if let name = answer["name"] as? String, let c = colors(name) { row["color"] = c }
-                if let model = turn.finalModel, n == 0, turn.final != nil { row["model"] = model }
+                if n == 0, turn.final != nil, case let model = [turn.finalModel, turn.finalStats?.line].compactMap({ $0 }).joined(separator: " · "), !model.isEmpty { row["model"] = model }
                 if n == answers.count - 1 {
                     if let answered, answer["waiting"] == nil { row["time"] = answered }
                     if last, working, !turn.status.isEmpty {

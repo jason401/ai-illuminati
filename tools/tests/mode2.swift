@@ -2135,7 +2135,7 @@ func testClaudeAgentStream() {
         case .text(let text): texts.append(text)
         case .activity(let activity): activities.append(activity)
         case .todos(let todos): plans += (todos as? [[String: Any]] ?? []).compactMap { $0["content"] as? String }
-        case .model, .session: break
+        case .model, .session, .stats: break
         }
     }
     parser.feed(Data((jsonl + "\n").utf8))
@@ -2247,6 +2247,7 @@ do {
         case .model(let name): return "model:" + name
         case .session(let id): return "session:" + id
         case .agent: return "agent"
+        case .stats: return "stats"
         }
     }
     expect(order == ["text:Plan ", "todos:One", "todos:none", "activity", "text:Plan "], "TodoWrite lists come raw, each one, between the text and the tool start: \(order)")
@@ -3194,6 +3195,25 @@ func testMLXCluster() {
     let sent = (try? Data(contentsOf: URL(string: "http://127.0.0.1:\(port)/last")!)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
     expect((sent["stream_options"] as? [String: Bool])?["include_usage"] == true && sent["model"] as? String == "org/Small-4bit", "it asks MLX to count the tokens")
     let speed = LocalServer.lastSpeed
+    // The reply's own speed, kept with it: the server's token count, the wait for the first word, the whole time.
+    var stats: LocalStats?
+    _ = LocalServer.ask(entry, prompt: "hi", images: [], timeout: 60, cancellation: nil, progress: { if case .stats(let value) = $0 { stats = value } })
+    expect(stats?.tokens == 7 && (stats?.firstText ?? -1) >= 0 && (stats?.total ?? -1) >= (stats?.firstText ?? .infinity) && stats?.line.isEmpty == false,
+           "an MLX reply reports its speed: \(String(describing: stats))")
+    // Ollama's last line carries its own counts and times (ns); a server without a token count gives no speed.
+    func fed<S: URLSessionDataDelegate>(_ stream: S, _ lines: [String]) -> S {
+        let task = URLSession.shared.dataTask(with: URL(string: "http://127.0.0.1:9")!)
+        for line in lines { stream.urlSession?(URLSession.shared, dataTask: task, didReceive: Data((line + "\n").utf8)) }
+        return stream
+    }
+    let asked = Date().addingTimeInterval(-3)
+    let counts = fed(LocalStream(progress: nil), [#"{"message":{"content":""},"done":false}"#, #"{"message":{"content":"Hi"},"done":false}"#,
+        #"{"message":{"content":""},"done":true,"eval_count":40,"eval_duration":2000000000,"prompt_eval_count":300,"prompt_eval_duration":500000000,"load_duration":1500000000}"#])
+        .stats(since: asked)
+    expect(counts.tokens == 40 && counts.perSecond == 20 && counts.promptPerSecond == 600 && counts.load == 1.5 && (counts.firstText ?? 0) >= 3
+           && counts.line.hasPrefix("20.0 tok/s") && counts.details.contains("40 token"), "Ollama's counts and times: \(counts.details)")
+    let uncounted = fed(ServerStream(progress: nil), [#"data: {"choices":[{"delta":{"content":"a"}}]}"#, #"data: {"choices":[{"delta":{"content":"b"}}]}"#]).stats(since: Date())
+    expect(uncounted.tokens == nil && uncounted.perSecond == nil && uncounted.firstText != nil, "pieces without the server's count give no tok/s")
     // Thinking reaches the template: Auto off in a chat, on (twice the length room) for important work, gpt-oss's level.
     func sentNow() -> [String: Any] {
         (try? Data(contentsOf: URL(string: "http://127.0.0.1:\(port)/last")!)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]

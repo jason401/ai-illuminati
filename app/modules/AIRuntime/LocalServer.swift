@@ -238,6 +238,7 @@ public enum LocalServer {
     static func ask(_ account: Account, prompt: String, images: [URL], timeout: TimeInterval, cancellation: DebateCancellation?,
                     thinking: String? = nil, progress: ((AnswerProgress) -> Void)?) -> Result<String, Answerer.Failure> {
         if cancellation?.isCancelled == true { return .failure(.failed("Cancelled")) }
+        let begun = Date()   // LocalStats: the wait for the first word counts the queue and the server's start too
         guard LocalModel.enabled else {
             return .failure(.failed(L("내 Mac 모델이 꺼져 있어요. 메뉴 막대나 설정 → 채팅 → AI별 설정에서 켤 수 있어요.", "Models on this Mac are turned off. Turn them on from the menu bar or Settings → Chat → Settings by AI.")))
         }
@@ -273,7 +274,7 @@ public enum LocalServer {
         // The answer limit is the model's size's (LocalTuning.swift); sampling is sent to MLX only, whose own default
         // is greedy, while another server's fields are unknown.
         let call = Call(model: model, limit: LocalModel.budget(LocalModel.tier(account)).answer, usage: usage, thinking: thinking,
-                        sampling: usage ? LocalModel.serverSampling(model, thinking: LocalThinking.thinks(thinking)) : nil)
+                        sampling: usage ? LocalModel.serverSampling(model, thinking: LocalThinking.thinks(thinking)) : nil, begun: begun)
         let chat = LocalChat.messages(prompt)
         var result = send(address, call, messages: chat.messages, pictures: pictures, deadline: deadline, cancellation: cancellation, progress: progress)
         // A template that refuses the turns (a system role, say) gets everything as one message; then one without pictures.
@@ -289,7 +290,7 @@ public enum LocalServer {
         return result
     }
 
-    private struct Call { let model: String; let limit: Int; let usage: Bool; let thinking: String?; let sampling: LocalModel.Sampling? }
+    private struct Call { let model: String; let limit: Int; let usage: Bool; let thinking: String?; let sampling: LocalModel.Sampling?; let begun: Date }
     private static func send(_ address: String, _ call: Call, messages: [[String: String]], pictures: [[String: Any]],
                              deadline: Date, cancellation: DebateCancellation?, progress: ((AnswerProgress) -> Void)?) -> Result<String, Answerer.Failure> {
         let (model, thinking) = (call.model, call.thinking)
@@ -327,7 +328,9 @@ public enum LocalServer {
         if text.isEmpty, stream.cutShort {
             return .failure(.failed(L("생각만 하다 답을 쓰기 전에 길이 한도(\(limit) token)에 닿았어요.", "It spent the whole length limit (\(limit) tokens) thinking, before writing an answer.")))
         }
-        return text.isEmpty ? .failure(.failed(L("빈 답이 왔어요.", "Empty reply."))) : .success(text)
+        if text.isEmpty { return .failure(.failed(L("빈 답이 왔어요.", "Empty reply."))) }
+        progress?(.stats(stream.stats(since: call.begun)))
+        return .success(text)
     }
 }
 
@@ -343,6 +346,42 @@ extension LocalServer {
     }
     private static var last: Speed?
     public static var lastSpeed: Speed? { lock.lock(); defer { lock.unlock() }; return last }
+}
+
+// One reply of a model on this Mac, kept with the reply and shown beside its model: tokens written and how fast
+// (Ollama's own counts and times; a server's token count over the time its pieces came, none without a count), the
+// wait until the first word of the answer (waiting for another chat, loading and thinking included) and the whole
+// time; Ollama also how fast it read the prompt and how long loading took.
+public struct LocalStats: Codable, Equatable {
+    public var tokens: Int?
+    public var perSecond: Double?
+    public var firstText: TimeInterval?
+    public var total: TimeInterval
+    public var promptPerSecond: Double?
+    public var load: TimeInterval?
+    public init(tokens: Int?, perSecond: Double?, firstText: TimeInterval?, total: TimeInterval, promptPerSecond: Double? = nil, load: TimeInterval? = nil) {
+        self.tokens = tokens; self.perSecond = perSecond; self.firstText = firstText; self.total = total
+        self.promptPerSecond = promptPerSecond; self.load = load
+    }
+    // "24 tok/s · 첫 글자 1.8초": the line under a reply. The details (tooltip, iPhone) add tokens, total, prompt and load.
+    public var line: String {
+        var parts: [String] = []
+        if let perSecond, perSecond > 0 { parts.append(String(format: "%.1f tok/s", perSecond)) }
+        if let firstText { parts.append(L("첫 글자 ", "first word ") + Self.seconds(firstText)) }
+        if parts.isEmpty { parts.append(L("전체 ", "total ") + Self.seconds(total)) }
+        return parts.joined(separator: " · ")
+    }
+    public var details: String {
+        var parts = [line]
+        if let tokens { parts.append("\(tokens) token") }
+        if firstText != nil || perSecond != nil { parts.append(L("전체 ", "total ") + Self.seconds(total)) }
+        if let promptPerSecond, promptPerSecond > 0 { parts.append(L("입력 읽기 ", "prompt ") + String(format: "%.0f tok/s", promptPerSecond)) }
+        if let load, load >= 0.1 { parts.append(L("로딩 ", "loading ") + Self.seconds(load)) }
+        return parts.joined(separator: " · ")
+    }
+    static func seconds(_ value: TimeInterval) -> String {
+        value < 10 ? String(format: L("%.1f초", "%.1f s"), value) : String(format: L("%.0f초", "%.0f s"), value)
+    }
 }
 
 // Usage for the menu: no limit. A server that is off and has no start command asks to be started.
@@ -381,7 +420,7 @@ final class ServerStream: NSObject, URLSessionDataDelegate {
     private var lastSent = Date.distantPast
     private let progress: ((AnswerProgress) -> Void)?
     private let started = Date()
-    private var first: Date?, latest: Date?
+    private var first: Date?, latest: Date?, shown: Date?   // first and last piece (thinking too), first word of the answer
     private var pieces = 0, counted: Int?   // streamed pieces; the server's own token count (usage), when it sends one
 
     init(progress: ((AnswerProgress) -> Void)?) { self.progress = progress }
@@ -392,6 +431,12 @@ final class ServerStream: NSObject, URLSessionDataDelegate {
         let span = latest.timeIntervalSince(first)
         return LocalServer.Speed(model: model, tokens: tokens, perSecond: span > 0 && tokens > 1 ? Double(tokens - 1) / span : 0,
                                  firstToken: first.timeIntervalSince(started), at: latest)
+    }
+    // This reply's LocalStats: a speed only from the server's own count (pieces are not tokens; mlx_lm sends one).
+    func stats(since begun: Date, now: Date = Date()) -> LocalStats {
+        var rate: Double?
+        if let counted, counted > 1, let first, let latest, latest > first { rate = Double(counted - 1) / latest.timeIntervalSince(first) }
+        return LocalStats(tokens: counted, perSecond: rate, firstText: shown.map { $0.timeIntervalSince(begun) }, total: now.timeIntervalSince(begun))
     }
 
     // The answer without its thinking: `<think>…</think>` blocks, an unfinished one, or everything before a lone
@@ -424,7 +469,10 @@ final class ServerStream: NSObject, URLSessionDataDelegate {
         guard let choice = (json["choices"] as? [[String: Any]])?.first else { return }
         if choice["finish_reason"] as? String == "length" { cutShort = true }
         let delta = choice["delta"] as? [String: Any] ?? choice["message"] as? [String: Any] ?? [:]
-        if let piece = delta["content"] as? String { text += piece }
+        if let piece = delta["content"] as? String {
+            text += piece
+            if shown == nil, !piece.isEmpty, !Self.visible(text).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { shown = Date() }
+        }
         // Thinking apart (`reasoning`) or inline (`<think>` before any answer): only how long it has run is shown.
         let reasoning = (delta["reasoning"] as? String ?? delta["reasoning_content"] as? String)?.isEmpty == false
         if reasoning || text.contains("<think>"), Self.visible(text).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,

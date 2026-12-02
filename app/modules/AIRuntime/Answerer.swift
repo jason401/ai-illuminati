@@ -615,6 +615,7 @@ public enum AnswerProgress {
     case model(String)     // actual CLI model; empty = checked but unknown. Once, before a successful result.
     case session(String)   // the Codex thread / agy conversation this call ran in (its image tool saves pictures under it)
     case agent(AgentProgress)
+    case stats(LocalStats) // a model on this Mac: how fast this reply came, once after a successful reply
 }
 
 public struct AgentProgress {

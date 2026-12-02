@@ -439,6 +439,10 @@ streams `LocalStream`/`PullStream`, `LocalModel.ask` and the Ollama requests):
   stopping, asking and the stream stay internal.
   `LocalServer.Speed`/`lastSpeed` (2026-12-01): the models window shows the last reply's tokens per second and wait for
   the first token.
+  `LocalStats` and `AnswerProgress.stats` (2026-12-02): each reply of a model on this Mac reports its speed (Ollama's own
+  counts and times, a server's token count over its pieces' time; the wait for the first word, the whole time) once it
+  succeeded; AIChat keeps it with the reply (`ChatTurn.finalStats`, `Entry.stats`) and shows `line` under it, `details`
+  on hover, and the iPhone row beside the model.
 - `MLXCluster` (2026-12-01: `port`, `address`, `Entry`/`catalog`, `isMLX`, `isPair`, `command`, `account`, the helper's
   state as values `Status`/`Facts`/`Link`/`Venv`/`Memory`/`Model`/`Running`/`Busy`, `status`, `configure`, `settings`,
   `update`, `versionName`, `pull`, `remove`, `stop` (`wait:` for quitting), `cleanup`): the models window's MLX section (install and update MLX,

@@ -2793,6 +2793,7 @@ private struct TurnView: View, Equatable {
                     HStack(spacing: 6) {
                         CopyButton(text: final, key: "final-\(turn.id)")
                         if let answeredTime { timeText(answeredTime) }
+                        if let stats = turn.finalStats { Self.statsText(stats) }
                     }
                 }
             } else if let final = turn.final {
@@ -2841,7 +2842,12 @@ private struct TurnView: View, Equatable {
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     if let images = answer.images, !images.isEmpty { PictureList(images: images, text: answer.failed ? "" : answer.text, size: 180) }
-                    if !answer.failed { CopyButton(text: answer.text, key: "answer-\(answer.id)") }
+                    if !answer.failed {
+                        HStack(spacing: 6) {
+                            CopyButton(text: answer.text, key: "answer-\(answer.id)")
+                            if let stats = answer.stats { Self.statsText(stats) }
+                        }
+                    }
                 }
                 .padding(.top, 6)
             }
@@ -2918,6 +2924,10 @@ private struct TurnView: View, Equatable {
 
     private func timeText(_ time: String) -> some View {
         Text(time).font(.system(size: 11)).foregroundColor(.secondary)
+    }
+    // A local model's speed under its reply ("24.0 tok/s · first word 1.8 s"); the rest on hover.
+    static func statsText(_ stats: LocalStats) -> some View {
+        Text(verbatim: stats.line).font(.system(size: 11)).foregroundColor(.secondary.opacity(0.8)).help(stats.details)
     }
 
     private func attachedImages(_ images: [ChatImage]) -> some View {
@@ -3834,6 +3844,7 @@ private struct ParallelAnswers: View {
                     HStack(spacing: 6) {
                         CopyButton(text: text, key: "answer-\(turn.id)-\(column.id)")
                         if let answeredTime { Text(answeredTime).font(.system(size: 11)).foregroundColor(.secondary) }
+                        if let stats = column.stats { TurnView.statsText(stats) }
                     }
                 }
             } else {

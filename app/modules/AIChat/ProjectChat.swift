@@ -574,7 +574,7 @@ extension Discussion {
                         self.changeWriting(id, index) { $0.partial = shown; $0.partialBy = speaker; $0.lastActivityAt = Date() }
                     case .activity(let text): self.changeTurn(id, index) { $0.activity = text; $0.lastActivityAt = Date() }
                     case .todos(let todos): run.setPlan(todos: todos, generation: generation)
-                    case .model, .session: ran.note(update)
+                    case .model, .session, .stats: ran.note(update)
                     case .agent(let event): self.agentProgress(event, room: id, index: index)
                     }
                 }

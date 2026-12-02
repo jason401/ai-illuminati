@@ -161,6 +161,7 @@ func events(_ account: Account, _ lines: [String], mode: String) -> ([String], S
         case .model(let name): seen.append("model:" + name)
         case .session(let id): seen.append("session:" + id)
         case .agent: seen.append("agent")
+        case .stats: seen.append("stats")
         }
     }).get()
     expect(!main, "progress comes on a background thread")

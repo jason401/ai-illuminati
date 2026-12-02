@@ -29,6 +29,10 @@ final class LocalModelStore: ObservableObject {
         didSet { if showAll { loadLibrary() } }
     }
     @Published var checking = false                      // looking up a typed name's size
+    // Server examples the user hid (by model name); "Show all" lists them again with a button to bring them back.
+    @Published var hiddenPresets = UserDefaults.app.stringArray(forKey: "localModels.hiddenServerPresets") ?? [] {
+        didSet { UserDefaults.app.set(hiddenPresets, forKey: "localModels.hiddenServerPresets") }
+    }
 
     func refresh(then done: (() -> Void)? = nil) {
         DispatchQueue.global(qos: .userInitiated).async {
@@ -307,10 +311,17 @@ struct LocalModelsView: View {
                 Button(L("설정", "Settings")) { store.editServer(account) }
             }
         }
-        ForEach(LocalServer.presets.filter { !model.hasServer($0.model) && shown($0.title, $0.model) }, id: \.model) { preset in
+        ForEach(LocalServer.presets.filter { !model.hasServer($0.model) && shown($0.title, $0.model) && (store.showAll || !store.hiddenPresets.contains($0.model)) }, id: \.model) { preset in
             row(title: preset.title, detail: preset.model + (preset.sizeGB.map { String(format: L(" · 약 %.1fGB", " · about %.1f GB"), $0) } ?? ""),
                 note: preset.summary, vision: nil) {
                 Button(L("추가…", "Add…")) { store.newServer(preset) }
+                if store.hiddenPresets.contains(preset.model) {
+                    Button(L("다시 보이기", "Show Again")) { store.hiddenPresets.removeAll { $0 == preset.model } }
+                } else {
+                    Button { store.hiddenPresets.append(preset.model) } label: { Image(systemName: "xmark") }
+                        .buttonStyle(.plainHit).foregroundStyle(.secondary)
+                        .help(L("목록에서 숨기기 (모두 보기를 켜면 다시 보여요)", "Hide from the list (Show all brings it back)"))
+                }
             }
         }
         HStack {

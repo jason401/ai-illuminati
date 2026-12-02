@@ -2624,7 +2624,7 @@ do {
             if self.path == "/api/show":
                 if req["model"] == "textonly:1b":
                     return self.send(json.dumps({"capabilities": ["completion"], "model_info": {"llama.context_length": 8192}}).encode())
-                return self.send(json.dumps({"capabilities": ["completion", "vision"], "model_info": {"gemma4.context_length": 131072}}).encode())
+                return self.send(json.dumps({"capabilities": ["completion", "vision", "thinking"], "model_info": {"gemma4.context_length": 131072}}).encode())
             if self.path == "/api/pull":
                 self.send_response(200); self.send_header("Content-Type", "application/x-ndjson"); self.end_headers()
                 if req["model"] != "qwen3:8b":
@@ -2633,12 +2633,15 @@ do {
                     self.wfile.write(json.dumps({"status": "pulling a3de86cd", "total": 5_000_000_000, "completed": done}).encode() + b"\\n"); self.wfile.flush(); time.sleep(0.25)
                 self.wfile.write(b'{"status":"success"}\\n'); return
             H.keep = req.get("keep_alive"); H.loaded.add(req["model"]); H.most = max(H.most, len(H.loaded))
-            H.last = {"model": req["model"], "images": len(req["messages"][0].get("images", [])), "num_ctx": req["options"]["num_ctx"]}
+            H.last = {"model": req["model"], "images": len(req["messages"][0].get("images", [])), "num_ctx": req["options"]["num_ctx"], "think": req.get("think", "absent")}
             self.send_response(200); self.send_header("Content-Type", "application/x-ndjson"); self.end_headers()
             if "SLOW" in req["messages"][0]["content"]: time.sleep(0.6)
             if "FAIL" in req["messages"][0]["content"]:
                 self.wfile.write(b'{"error":"model failed"}\\n'); return
             assert req["model"] in ("gemma4:e4b", "gemma4:12b", "textonly:1b") and req["stream"] and req["options"]["num_ctx"] >= 8192
+            if "THINK" in req["messages"][0]["content"]:
+                for piece in ["Let me ", "see."]:
+                    self.wfile.write(json.dumps({"message": {"role": "assistant", "content": "", "thinking": piece}, "done": False}).encode() + b"\\n"); self.wfile.flush()
             for piece in ["Hello ", "from ", "Gemma"]:
                 self.wfile.write(json.dumps({"message": {"role": "assistant", "content": piece}, "done": False}).encode() + b"\\n"); self.wfile.flush()
             self.wfile.write(b'{"message":{"role":"assistant","content":""},"done":true}\\n')
@@ -2665,6 +2668,44 @@ do {
     if case .failure(.failed(let why)) = LocalModel.ask(prompt: "FAIL", images: [], timeout: 20, cancellation: nil, progress: nil) {
         expect(why.contains("model failed"), "an Ollama error is reported")
     } else { expect(false, "an error line must fail") }
+    // Thinking (LocalThinking): Auto is off in chats and on for important work; a pick holds, the Route sorter never
+    // thinks; a model without thinking gets no `think` (Ollama would refuse it); thinking shows as "Thinking… N s" only.
+    func lastThink() -> Any? {
+        let data = try? Data(contentsOf: URL(string: "http://127.0.0.1:\(port)/last")!)
+        return ((data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] })?["chat"] as? [String: Any])?["think"]
+    }
+    expect(lastThink() as? String == "absent", "no level: nothing sent")
+    let gemma = Account(id: "ollama-local", provider: .ollama, name: "Gemma 4", dir: nil)
+    UserDefaults.app.removeObject(forKey: "localThinking")
+    expect(LocalThinking.levels(for: gemma) == ["off", "on"] && LocalThinking.picked(gemma) == nil, "an Ollama model: Auto, off or on")
+    _ = Answerer.ask(gemma, prompt: "hi", timeout: 20, run: RunConditions())
+    expect(lastThink() as? Bool == false, "Auto in a chat: thinking off")
+    var thoughts: [String] = []
+    let thought = Answerer.ask(gemma, prompt: "THINK", timeout: 20, run: RunConditions().thinkingHard()) { update in
+        if case .activity(let a) = update { lock.lock(); thoughts.append(a); lock.unlock() }
+    }
+    if case .success(let text) = thought { expect(text == "Hello from Gemma", "the thinking is not in the reply") } else { expect(false, "thinking reply failed: \(thought)") }
+    expect(lastThink() as? Bool == true && thoughts.contains { $0.hasPrefix(L("생각 중…", "Thinking…")) }, "Auto for important work: on, and the wait is shown")
+    LocalThinking.set("on", for: gemma)
+    _ = Answerer.ask(gemma, prompt: "hi", timeout: 20, run: RunConditions())
+    expect(LocalThinking.picked(gemma) == "on" && lastThink() as? Bool == true, "a pick holds in a chat too")
+    _ = Answerer.ask(gemma, prompt: "hi", timeout: 20, run: RunConditions().tagged("routing"))
+    expect(lastThink() as? Bool == false, "the Route sorter never thinks")
+    LocalThinking.set("high", for: gemma)
+    expect(LocalThinking.picked(gemma) == nil, "a level the model does not take is not saved")
+    UserDefaults.app.removeObject(forKey: "localThinking")
+    _ = LocalModel.ask(LocalModel.Variant(id: "ollama:textonly:1b", model: "textonly:1b", title: "Text only"), prompt: "hi", images: [], timeout: 20, cancellation: nil, thinking: "on", progress: nil)
+    expect(lastThink() as? String == "absent", "a model without thinking: no think")
+    let oss = Account(id: "ollama:gpt-oss:20b", provider: .ollama, name: "gpt-oss", dir: nil, model: "gpt-oss:20b")
+    expect(LocalThinking.levels(for: oss) == ["low", "medium", "high"] && LocalThinking.level(oss, hard: false) == "low"
+           && LocalThinking.level(oss, hard: true) == "medium" && LocalThinking.level(oss, hard: true, quick: true) == "low",
+           "gpt-oss: low, medium or high (it cannot switch off); Auto is low in chats, medium for important work")
+    LocalThinking.set("high", for: oss)
+    expect(LocalThinking.level(oss, hard: false) == "high" && LocalThinking.title("high") == L("높음", "High") && LocalThinking.title(nil) == L("자동", "Auto"), "a gpt-oss pick")
+    UserDefaults.app.removeObject(forKey: "localThinking")
+    let plainServer = LocalServer.account(title: "Tiny", address: "http://127.0.0.1:1", model: "m", command: "")
+    expect(LocalThinking.levels(for: plainServer).isEmpty && LocalThinking.level(plainServer, hard: true) == nil && CloudEffort.levels(for: gemma).isEmpty,
+           "a server that is not MLX: no thinking menu, nothing sent; cloud levels stay apart")
     // In memory after a reply for the chosen time (default 5 min); Unload takes it out; "right after" sends 0.
     func lastKeep() -> Any? {
         let data = try? Data(contentsOf: URL(string: "http://127.0.0.1:\(port)/last")!)
@@ -2877,7 +2918,7 @@ do {
             pictures = [p for p in content if p.get("type") == "image_url"] if isinstance(content, list) else []
             text = content if isinstance(content, str) else content[0]["text"]
             H.last = {"model": req["model"], "max_tokens": req.get("max_tokens"), "stream": req.get("stream"), "pictures": len(pictures),
-                      "auth": self.headers.get("Authorization")}
+                      "auth": self.headers.get("Authorization"), "kwargs": req.get("chat_template_kwargs")}
             if pictures: return self.send(b'{"error": "this model reads no images"}', 400)
             if "FAIL" in text: return self.send(b'{"error": {"message": "server broke"}}', 500)
             self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.end_headers()
@@ -2918,12 +2959,12 @@ do {
     }
     if case .success(let text) = reply { expect(text == "Hello from the server", "the reply is the streamed pieces without the thinking") } else { expect(false, "server reply failed: \(reply)") }
     expect(streamed.last == "Hello from the server" && !streamed.contains { $0.contains("hidden") || $0.contains("think") }, "the reply streams in, thinking left out")
-    expect(activities.contains { $0.contains(L("켜는", "Starting")) } && activities.contains(L("생각하는 중", "Thinking")), "starting and thinking are shown")
+    expect(activities.contains { $0.contains(L("켜는", "Starting")) } && activities.contains { $0.hasPrefix(L("생각 중…", "Thinking…")) }, "starting and thinking are shown")
     func last() -> [String: Any] {
         (try? Data(contentsOf: URL(string: address + "/last")!)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
     }
-    expect(last()["model"] as? String == "test/tiny-mlx" && last()["max_tokens"] as? Int == 8192 && last()["stream"] as? Bool == true && last()["auth"] is NSNull,
-           "the request: the model, room for a long answer, streamed, no key")
+    expect(last()["model"] as? String == "test/tiny-mlx" && last()["max_tokens"] as? Int == 8192 && last()["stream"] as? Bool == true && last()["auth"] is NSNull
+           && last()["kwargs"] is NSNull, "the request: the model, room for a long answer, streamed, no key, no template switches (not MLX)")
     let loaded = LocalModel.loaded()
     expect(loaded?.name == "test/tiny-mlx" && loaded?.until != nil && (loaded?.bytes ?? 0) > 0, "after a reply it stays, with its memory and stop time")
     expect(LocalServer.models(address) == ["test/tiny-mlx", "other"], "the server lists its models")
@@ -3081,6 +3122,19 @@ func testMLXCluster() {
     let sent = (try? Data(contentsOf: URL(string: "http://127.0.0.1:\(port)/last")!)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
     expect((sent["stream_options"] as? [String: Bool])?["include_usage"] == true && sent["model"] as? String == "org/Small-4bit", "it asks MLX to count the tokens")
     let speed = LocalServer.lastSpeed
+    // Thinking reaches the template: Auto off in a chat, on (twice the length room) for important work, gpt-oss's level.
+    func sentNow() -> [String: Any] {
+        (try? Data(contentsOf: URL(string: "http://127.0.0.1:\(port)/last")!)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
+    }
+    UserDefaults.app.removeObject(forKey: "localThinking")
+    expect(LocalThinking.levels(for: entry) == ["off", "on"], "an MLX entry: Auto, off or on")
+    _ = Answerer.ask(entry, prompt: "hi", timeout: 60, run: RunConditions())
+    expect((sentNow()["chat_template_kwargs"] as? [String: Bool])?["enable_thinking"] == false && sentNow()["max_tokens"] as? Int == 8192, "Auto in a chat: enable_thinking false")
+    _ = Answerer.ask(entry, prompt: "hi", timeout: 60, run: RunConditions().thinkingHard())
+    expect((sentNow()["chat_template_kwargs"] as? [String: Bool])?["enable_thinking"] == true && sentNow()["max_tokens"] as? Int == 16384,
+           "important work: enable_thinking true, twice the room")
+    _ = LocalServer.ask(entry, prompt: "hi", images: [], timeout: 60, cancellation: nil, thinking: "high", progress: nil)
+    expect((sentNow()["chat_template_kwargs"] as? [String: String])?["reasoning_effort"] == "high", "a level goes as reasoning_effort (gpt-oss)")
     expect(speed?.model == "org/Small-4bit" && speed?.tokens == 7 && (speed?.firstToken ?? -1) >= 0 && (speed?.perSecond ?? -1) >= 0, "the speed of the reply, with the server's token count")
     expect(MLXCluster.status(deep: false)?.here.running?.model == "org/Small-4bit", "the helper says what runs")
     // The menu's gauge: the entry in memory is this one (engine MLX), with its memory inside the Mac's used memory.
@@ -3091,7 +3145,8 @@ func testMLXCluster() {
     expect(gauge.total == Int64(ProcessInfo.processInfo.physicalMemory) && gauge.used > 0 && gauge.used <= gauge.total && gauge.model > 0
            && gauge.model <= gauge.used && gauge.others + gauge.model == gauge.used && gauge.free == gauge.total - gauge.used,
            "memory: used of all, the model's part of it, the others and what is free")
-    expect(LocalGauge.memory(model: .max).model == LocalGauge.memory(model: .max).used, "the model's part is never more than used")
+    let capped = LocalGauge.memory(model: .max)   // one reading: two would see memory move in between
+    expect(capped.model == capped.used, "the model's part is never more than used")
     expect(LocalGauge.minutesLeft(Date().addingTimeInterval(61)) == 2 && LocalGauge.minutesLeft(Date().addingTimeInterval(-5)) == 0
            && LocalGauge.minutesLeft(nil) == nil && LocalGauge.gb(6_549_825_126) == "6.1" && LocalGauge.wholeGB(19_327_352_832) == "18",
            "minutes until it unloads, and the GB the menu shows")

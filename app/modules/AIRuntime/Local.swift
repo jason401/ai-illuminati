@@ -396,7 +396,7 @@ public enum LocalModel {
 
     // What a model can do, read once from Ollama (POST /api/show): whether it reads pictures and how long a
     // conversation it takes. Unknown (older Ollama, model missing) counts as pictures yes, 32K.
-    struct Details { var vision: Bool; var contextLength: Int? }
+    struct Details { var vision: Bool; var contextLength: Int?; var thinking = false }
     private static var detailsCache: [String: Details] = [:]
     private static let detailsLock = NSLock()
     static func details(_ model: String) -> Details {
@@ -412,7 +412,8 @@ public enum LocalModel {
         let capabilities = json["capabilities"] as? [String]
         let info = json["model_info"] as? [String: Any] ?? [:]
         let length = info.first { $0.key.hasSuffix(".context_length") }.flatMap { ($0.value as? NSNumber)?.intValue }
-        let found = Details(vision: capabilities.map { $0.contains("vision") } ?? true, contextLength: length)
+        let found = Details(vision: capabilities.map { $0.contains("vision") } ?? true, contextLength: length,
+                            thinking: capabilities?.contains("thinking") == true)
         detailsLock.lock(); detailsCache[key] = found; detailsLock.unlock()
         return found
     }
@@ -482,8 +483,9 @@ public enum LocalModel {
     public static let gate = DispatchSemaphore(value: 1)
 
     // One reply from POST /api/chat, streamed: each line carries the next piece of text.
+    // `thinking`: LocalThinking.level for this call (nil: nothing sent, Ollama's own default).
     static func ask(_ variant: Variant = legacy[0], prompt: String, images: [URL], timeout: TimeInterval, cancellation: DebateCancellation?,
-                    progress: ((AnswerProgress) -> Void)?) -> Result<String, Answerer.Failure> {
+                    thinking: String? = nil, progress: ((AnswerProgress) -> Void)?) -> Result<String, Answerer.Failure> {
         guard enabled else {
             return .failure(.failed(L("로컬 모델이 꺼져 있어요. 메뉴 막대나 설정 → 채팅 → AI별 설정에서 켤 수 있어요.", "Local models are turned off. Turn them on from the menu bar or Settings → Chat → Settings by AI.")))
         }
@@ -509,8 +511,10 @@ public enum LocalModel {
         var message: [String: Any] = ["role": "user", "content": prompt]
         let pictures = info.vision ? images.compactMap { try? Data(contentsOf: $0).base64EncodedString() } : []
         if !pictures.isEmpty { message["images"] = pictures }
-        let body: [String: Any] = ["model": variant.model, "messages": [message], "stream": true,
+        var body: [String: Any] = ["model": variant.model, "messages": [message], "stream": true,
                                    "options": ["num_ctx": min(context, info.contextLength ?? context)], "keep_alive": keepAlive == 0 ? 0 as Any : "\(keepAlive)m" as Any]
+        // Ollama refuses `think` for a model without thinking; gpt-oss takes its level as a word.
+        if info.thinking, let thinking { body["think"] = thinking == "on" ? true : thinking == "off" ? false : thinking as Any }
         var request = URLRequest(url: server.appendingPathComponent("api/chat"))
         request.httpMethod = "POST"
         request.timeoutInterval = timeout
@@ -534,6 +538,78 @@ public enum LocalModel {
     }
 }
 
+// How much a model on this Mac thinks before answering, per account: Settings → Accounts (the row's menu beside
+// "Keep") and Settings by AI's Thinking column. Thinking models mostly take only on or off (Qwen3.5: the template's
+// `enable_thinking`, Ollama's `think`); gpt-oss takes low, medium or high instead and cannot be switched off.
+// Nothing saved is Auto: off for chats (Qwen3.5 9B thought 600+ tokens for "hi" on an 18 GB Mac, minutes before a
+// word), on (gpt-oss: medium; chats low) for the work cloud accounts think hard on (RunConditions.thinkHard).
+// A server that is not MLX gets nothing: its fields are unknown. Thinking on waits longer (Answerer).
+public enum LocalThinking {
+    static let key = "localThinking"   // [account id: level]
+    public static let switches = ["off", "on"], steps = ["low", "medium", "high"]
+    static let longWait: TimeInterval = 900   // a reply that thinks: at least this long before giving up
+
+    // What this account's model takes; empty: no menu, nothing sent.
+    public static func levels(for account: Account) -> [String] {
+        guard account.provider == .ollama, account.server == nil || MLXCluster.isMLX(account) else { return [] }
+        return stepped(account) ? steps : switches
+    }
+    static func stepped(_ account: Account) -> Bool { LocalModel.variant(account).model.lowercased().contains("gpt-oss") }
+
+    public static func picked(_ account: Account, defaults: UserDefaults = .app) -> String? {
+        guard let level = (defaults.dictionary(forKey: key) as? [String: String])?[account.id], levels(for: account).contains(level) else { return nil }
+        return level
+    }
+
+    public static func set(_ level: String?, for account: Account, defaults: UserDefaults = .app) {
+        var saved = defaults.dictionary(forKey: key) as? [String: String] ?? [:]
+        saved[account.id] = level.flatMap { levels(for: account).contains($0) ? $0 : nil }
+        defaults.set(saved, forKey: key)
+    }
+
+    // The level one call runs at (nil: nothing sent). `quick`: the app's own one-word calls (the Route sorter),
+    // which never think, whatever the pick.
+    public static func level(_ account: Account, hard: Bool, quick: Bool = false, defaults: UserDefaults = .app) -> String? {
+        guard !levels(for: account).isEmpty else { return nil }
+        let stepped = stepped(account)
+        if quick { return stepped ? "low" : "off" }
+        return picked(account, defaults: defaults) ?? (stepped ? (hard ? "medium" : "low") : (hard ? "on" : "off"))
+    }
+    static func thinks(_ level: String?) -> Bool { level == "on" || steps.contains(level ?? "") }
+
+    public static func title(_ level: String?) -> String {
+        switch level {
+        case "off": return L("끔", "Off")
+        case "on": return L("켬", "On")
+        case nil: return L("자동", "Auto")
+        default: return CloudEffort.title(level)
+        }
+    }
+    // The menu's line for a level, with what it does.
+    public static func choice(_ level: String?, stepped: Bool) -> String {
+        switch level {
+        case nil: return stepped ? L("자동 (채팅 낮음, 중요한 일 중간)", "Auto (chats low, important work medium)")
+                                 : L("자동 (채팅 끔, 중요한 일만 켬)", "Auto (off in chats, on for important work)")
+        case "off": return L("끔 — 항상 빨리", "Off — always fast")
+        case "on": return L("켬 — 항상 생각 (느려요)", "On — always think (slow)")
+        default: return title(level)
+        }
+    }
+
+    // "Thinking… 12 s" while a model thinks, at most once a second.
+    struct Clock {
+        private var since: Date?, shown = -1
+        mutating func tick(_ now: Date = Date()) -> String? {
+            let start = since ?? now
+            since = start
+            let seconds = Int(now.timeIntervalSince(start))
+            guard seconds != shown else { return nil }
+            shown = seconds
+            return L("생각 중… \(seconds)초", "Thinking… \(seconds) s")
+        }
+    }
+}
+
 // Collects Ollama's JSON lines as they arrive.
 final class LocalStream: NSObject, URLSessionDataDelegate {
     let done = DispatchSemaphore(value: 0)
@@ -542,6 +618,7 @@ final class LocalStream: NSObject, URLSessionDataDelegate {
     private var pending = Data()
     private var lastSent = Date.distantPast
     private let progress: ((AnswerProgress) -> Void)?
+    private var thought = LocalThinking.Clock()
 
     init(progress: ((AnswerProgress) -> Void)?) { self.progress = progress }
 
@@ -557,6 +634,9 @@ final class LocalStream: NSObject, URLSessionDataDelegate {
     private func handle(_ line: Data) {
         guard let json = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { return }
         if let message = json["error"] as? String { error = message; return }
+        // Thinking comes apart from the answer (`message.thinking`) and is never shown, only how long it has run.
+        if let piece = (json["message"] as? [String: Any])?["thinking"] as? String, !piece.isEmpty, text.isEmpty,
+           let note = thought.tick() { progress?(.activity(note)) }
         if let piece = (json["message"] as? [String: Any])?["content"] as? String { text += piece }
         let finished = json["done"] as? Bool == true
         if finished || Date().timeIntervalSince(lastSent) > 0.08 {

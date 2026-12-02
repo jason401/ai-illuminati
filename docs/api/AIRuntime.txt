@@ -206,6 +206,15 @@ LocalServer.models(_:timeout:) | static func models(_ address: String, timeout: 
 LocalServer.presets | static var presets: [LocalServer.Preset] { get }
 LocalServer.stopAll(except:quitting:) | static func stopAll(except keep: String? = nil, quitting: Bool = false)
 LocalServer.title(for:) | static func title(for model: String) -> String
+LocalThinking | enum LocalThinking
+LocalThinking.choice(_:stepped:) | static func choice(_ level: String?, stepped: Bool) -> String
+LocalThinking.level(_:hard:quick:defaults:) | static func level(_ account: Account, hard: Bool, quick: Bool = false, defaults: UserDefaults = .app) -> String?
+LocalThinking.levels(for:) | static func levels(for account: Account) -> [String]
+LocalThinking.picked(_:defaults:) | static func picked(_ account: Account, defaults: UserDefaults = .app) -> String?
+LocalThinking.set(_:for:defaults:) | static func set(_ level: String?, for account: Account, defaults: UserDefaults = .app)
+LocalThinking.steps | static let steps: [String]
+LocalThinking.switches | static let switches: [String]
+LocalThinking.title(_:) | static func title(_ level: String?) -> String
 LocalUsage | enum LocalUsage
 LocalUsage.read(_:) | static func read(_ account: Account) -> AIUsage
 LocalWatch | final class LocalWatch

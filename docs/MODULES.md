@@ -422,6 +422,10 @@ streams `LocalStream`/`PullStream`, `LocalModel.ask` and the Ollama requests):
   by AI → Instructions gives a model on this Mac, full, short + facts or short, read by the chat side and Answerer) and `LocalUsage.read`: the Settings
   Ollama section, the Ollama window, the menu and the Route sorter use all of them. It is the largest public part:
   model management came with the file (`Local.swift`); splitting it from running is a later step.
+- `LocalThinking` (2026-12-01: `levels(for:)`, `switches`, `steps`, `picked`, `set`, `level`, `title`, `choice`): a local
+  model's thinking, picked on its Settings → Accounts row and in Settings by AI's Thinking column (one value for both).
+  Auto is off in chats and on for `RunConditions.thinkHard` work; Answerer resolves it and the requests carry it
+  (Ollama `think`, MLX `chat_template_kwargs`). Kept apart from `CloudEffort`, whose levels local models do not take.
 - `LocalServer` (`address`, `isServer`, `account`, `title`, `models`, `presets`/`Preset`, `defaultAddress`, `stopAll`):
   the models window's local server section and editor (checking an address, the example list from `local_models.json`),
   Settings (saving an entry, the row's label and menu) and main (stopping a started server on quit; `quitting:`

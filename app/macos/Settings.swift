@@ -2475,6 +2475,10 @@ private struct AccountRow: View {
                         .menuStyle(.borderlessButton).fixedSize().controlSize(.mini)
                         .help(L("답한 뒤 모델을 메모리에 남겨 두는 시간. 다시 부를 때 기다리지 않아요. 채팅창을 닫으면 바로 내려요.",
                                 "How long the model stays in memory after a reply, so the next one starts at once. Closing the chat window unloads it."))
+                        if !LocalThinking.levels(for: account).isEmpty {
+                            Text("·").foregroundStyle(.secondary)
+                            LocalThinkingMenu(account: account).help(LocalThinkingMenu.help)
+                        }
                     }
                 }.font(.system(size: 10)).lineLimit(1)
             }

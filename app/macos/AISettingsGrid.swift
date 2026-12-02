@@ -51,8 +51,8 @@ struct AISettingsGrid: View {
         var help: String {
             switch self {
             case .model: return L("이 AI가 답할 때 쓰는 모델. 자동은 그 CLI의 기본값이에요.", "The model this AI answers with. Auto is the CLI's default.")
-            case .effort: return L("답하기 전에 얼마나 생각할지. 자동은 보통 중간, 프로젝트·TODO 작업·검수·회의·여러 의견·ask_ai는 높음, 다시 시도하거나 다른 AI가 도운 TODO와 1시간 넘게 잡고 나눈 TODO의 마무리는 아주 높음이에요. 목록은 이 AI의 모델이 받는 단계뿐이에요. 깊을수록 사용량과 시간이 늘어요. Gemini에서 모델을 고르면 그 모델 이름의 깊이를 따라요.",
-                                   "How much this AI thinks before answering. Auto is medium; high for project or TODO work, review, meetings, several views and ask_ai; extra high for a TODO retried or helped by another AI and for the finish of a split planned at an hour or more. The list holds only the levels this AI's model takes. Deeper uses more usage and time. A Gemini model you pick keeps the level in its name.")
+            case .effort: return L("답하기 전에 얼마나 생각할지. 자동은 보통 중간, 프로젝트·TODO 작업·검수·회의·여러 의견·ask_ai는 높음, 다시 시도하거나 다른 AI가 도운 TODO와 1시간 넘게 잡고 나눈 TODO의 마무리는 아주 높음이에요. 목록은 이 AI의 모델이 받는 단계뿐이에요. 깊을수록 사용량과 시간이 늘어요. Gemini에서 모델을 고르면 그 모델 이름의 깊이를 따라요. 로컬 모델은 생각 켬·끔이고(gpt-oss는 낮음·중간·높음), 자동은 보통 채팅에선 꺼요.",
+                                   "How much this AI thinks before answering. Auto is medium; high for project or TODO work, review, meetings, several views and ask_ai; extra high for a TODO retried or helped by another AI and for the finish of a split planned at an hour or more. The list holds only the levels this AI's model takes. Deeper uses more usage and time. A Gemini model you pick keeps the level in its name. Local models switch thinking on or off (gpt-oss: low, medium, high); Auto keeps it off in plain chats.")
             case .auto: return L("앱이 스스로 AI를 고를 때 후보가 돼요: 자동으로 답할 AI, 회의·여러 의견, ask_ai, 맡을 AI를 정하지 않은 프로젝트·TODO 작업. 꺼도 채팅에서 직접 고르거나 @로 부르면 답해요. 프로젝트 작업·검수는 Claude·ChatGPT만 해요.",
                                  "A candidate when the app picks by itself: who answers an automatic chat, meetings and several views, ask_ai, project or TODO work nobody was picked for. Off: still answers when picked in a chat or called with @. Project work and review are Claude and ChatGPT only.")
             case .enterprise: return L("엔터프라이즈(학교·회사) 계정: 직접 잠근 Enterprise 방에는 이름이 같은 엔터프라이즈 계정과 내 Mac 모델만 참여해요.",
@@ -75,7 +75,8 @@ struct AISettingsGrid: View {
 
     private func applies(_ column: Column, _ account: Account) -> Bool {
         switch column {
-        case .model, .effort, .enterprise: return account.provider != .ollama
+        case .model, .enterprise: return account.provider != .ollama
+        case .effort: return account.provider != .ollama || !LocalThinking.levels(for: account).isEmpty
         case .auto: return Discussion.meets(account) || account.provider == .ollama
         case .pictures: return true
         case .menuBar: return true
@@ -308,7 +309,11 @@ struct AISettingsGrid: View {
             case .model:
                 CloudModelMenu(account: account)
             case .effort:
-                CloudEffortMenu(account: account).help(column.help)
+                if account.provider == .ollama {
+                    LocalThinkingMenu(account: account, small: true).help(LocalThinkingMenu.help)
+                } else {
+                    CloudEffortMenu(account: account).help(column.help)
+                }
             case .auto:
                 let off = account.provider == .ollama && !model.localEnabled
                 toggle(column, account, Binding(get: { Discussion.autoPicked(account, picks: model.autoTeamPicks) },
@@ -468,6 +473,44 @@ private struct CloudEffortMenu: View {
 private final class CloudEffortPick: ObservableObject {
     @Published var picked: String?
     @Published var offered: [String] = []
+}
+
+// A local model's thinking (LocalThinking): the same value here and on its row in Settings → Accounts.
+struct LocalThinkingMenu: View {
+    let account: Account
+    var small = false
+    @StateObject private var state = CloudEffortPick()
+
+    static let help = L("답하기 전에 생각할지. 자동은 보통 채팅에선 끄고(1~2초에 답), 프로젝트·TODO 작업·검수·회의·여러 의견·ask_ai에서만 켜요. 켜면 답이 좋아지지만 이 Mac에선 몇 분 걸릴 수 있어서, 앱이 15분까지 기다리고 \"생각 중… N초\"를 보여 줘요. gpt-oss는 끌 수 없어서 낮음·중간·높음을 골라요.",
+                        "Whether it thinks before answering. Auto: off in plain chats (an answer in a second or two), on only for project or TODO work, review, meetings, several views and ask_ai. On answers better but can take minutes on this Mac, so the app waits up to 15 minutes and shows \"Thinking… N s\". gpt-oss cannot switch it off: pick low, medium or high.")
+
+    var body: some View {
+        Group {
+            if !state.offered.isEmpty {
+                Menu {
+                    Picker(L("생각", "Thinking"), selection: Binding(get: { state.picked ?? "" }, set: { value in
+                        state.picked = value.isEmpty ? nil : value
+                        LocalThinking.set(state.picked, for: account)
+                    })) {
+                        let stepped = state.offered == LocalThinking.steps
+                        ForEach([""] + state.offered, id: \.self) { Text(LocalThinking.choice($0.isEmpty ? nil : $0, stepped: stepped)).tag($0) }
+                    }
+                    .pickerStyle(.inline).labelsHidden()
+                } label: {
+                    Text((small ? "" : L("생각 ", "Thinking ")) + LocalThinking.title(state.picked)).lineLimit(1)
+                }
+                .menuStyle(.borderlessButton).fixedSize().controlSize(small ? .small : .mini)
+            }
+        }
+        .onAppear(perform: read)
+        .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification).receive(on: RunLoop.main)) { _ in read() }
+    }
+
+    private func read() {
+        let picked = LocalThinking.picked(account), offered = LocalThinking.levels(for: account)
+        if picked != state.picked { state.picked = picked }
+        if offered != state.offered { state.offered = offered }
+    }
 }
 
 // Whether the Claude in Chrome extension is in a Chrome profile on this Mac (the Web Store ID); not whether it is connected.

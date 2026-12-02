@@ -293,8 +293,13 @@ public enum Answerer {
         let binary: String?
         var arguments: [String]
         var inputData: Data?
-        if LocalServer.isServer(account) { return LocalServer.ask(account, prompt: prompt, images: images, timeout: timeout, cancellation: cancellation, progress: progress) }
-        if account.provider == .ollama { return LocalModel.ask(LocalModel.variant(account), prompt: prompt, images: images, timeout: timeout, cancellation: cancellation, progress: progress) }
+        if account.provider == .ollama {
+            // A model that thinks takes minutes on this Mac: it gets at least LocalThinking.longWait.
+            let thinking = LocalThinking.level(account, hard: run.thinkHard, quick: run.usageKind == "routing")
+            let wait = LocalThinking.thinks(thinking) ? max(timeout, LocalThinking.longWait) : timeout
+            if LocalServer.isServer(account) { return LocalServer.ask(account, prompt: prompt, images: images, timeout: wait, cancellation: cancellation, thinking: thinking, progress: progress) }
+            return LocalModel.ask(LocalModel.variant(account), prompt: prompt, images: images, timeout: wait, cancellation: cancellation, thinking: thinking, progress: progress)
+        }
         if account.provider == .gemini && prompt.utf8.count > 180000 { return .failure(.failed("Gemini input is too large for this CLI. Use a smaller task or Claude/ChatGPT.")) }
         // Gemini reads pictures as files: copy them into a folder for this call and name them in the prompt.
         var geminiPictures: URL?

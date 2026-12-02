@@ -235,8 +235,9 @@ public enum LocalServer {
     // One reply, streamed. Takes the same turn as Ollama models (`LocalModel.gate`) and empties memory of every
     // other local model first. Pictures go as OpenAI image parts; when that fails it asks once more with the text only
     // (most local servers read no pictures and say so in different ways).
+    // `thinking`: LocalThinking.level for this call (MLX only; nil sends nothing).
     static func ask(_ account: Account, prompt: String, images: [URL], timeout: TimeInterval, cancellation: DebateCancellation?,
-                    progress: ((AnswerProgress) -> Void)?) -> Result<String, Answerer.Failure> {
+                    thinking: String? = nil, progress: ((AnswerProgress) -> Void)?) -> Result<String, Answerer.Failure> {
         if cancellation?.isCancelled == true { return .failure(.failed("Cancelled")) }
         guard LocalModel.enabled else {
             return .failure(.failed(L("내 Mac 모델이 꺼져 있어요. 메뉴 막대나 설정 → 채팅 → AI별 설정에서 켤 수 있어요.", "Models on this Mac are turned off. Turn them on from the menu bar or Settings → Chat → Settings by AI.")))
@@ -269,9 +270,10 @@ public enum LocalServer {
             return ["type": "image_url", "image_url": ["url": "data:image/\(kind);base64," + data.base64EncodedString()]]
         }
         let usage = MLXCluster.isMLX(account)
-        var result = send(address, model: model, prompt: prompt, pictures: pictures, usage: usage, deadline: deadline, cancellation: cancellation, progress: progress)
+        let thinking = usage ? thinking : nil
+        var result = send(address, model: model, prompt: prompt, pictures: pictures, usage: usage, thinking: thinking, deadline: deadline, cancellation: cancellation, progress: progress)
         if case .failure(.failed(let why)) = result, !pictures.isEmpty, why != "Cancelled" {
-            result = send(address, model: model, prompt: prompt, pictures: [], usage: usage, deadline: deadline, cancellation: cancellation, progress: progress)
+            result = send(address, model: model, prompt: prompt, pictures: [], usage: usage, thinking: thinking, deadline: deadline, cancellation: cancellation, progress: progress)
         }
         // Two Macs: a reply that failed, timed out or was cancelled may leave the ranks out of step (a rank waiting on
         // the other), so the run ends; the next question starts it again.
@@ -279,15 +281,17 @@ public enum LocalServer {
         return result
     }
 
-    private static func send(_ address: String, model: String, prompt: String, pictures: [[String: Any]], usage: Bool, deadline: Date,
-                             cancellation: DebateCancellation?, progress: ((AnswerProgress) -> Void)?) -> Result<String, Answerer.Failure> {
+    private static func send(_ address: String, model: String, prompt: String, pictures: [[String: Any]], usage: Bool, thinking: String?,
+                             deadline: Date, cancellation: DebateCancellation?, progress: ((AnswerProgress) -> Void)?) -> Result<String, Answerer.Failure> {
         let content: Any = pictures.isEmpty ? prompt : [["type": "text", "text": prompt]] + pictures
-        var body: [String: Any] = ["model": model, "messages": [["role": "user", "content": content]], "stream": true, "max_tokens": maxTokens]
-        if usage {
-            body["stream_options"] = ["include_usage": true]   // mlx_lm counts the tokens; other servers may not take it
-            // Thinking models (Qwen3.5) otherwise think for minutes before the first word, even for "hi"; templates
-            // without the switch ignore it.
-            body["chat_template_kwargs"] = ["enable_thinking": false]
+        // Thinking takes thousands of tokens before the answer: twice the room then.
+        let limit = LocalThinking.thinks(thinking) ? 2 * maxTokens : maxTokens
+        var body: [String: Any] = ["model": model, "messages": [["role": "user", "content": content]], "stream": true, "max_tokens": limit]
+        if usage { body["stream_options"] = ["include_usage": true] }   // mlx_lm counts the tokens; other servers may not take it
+        // mlx_lm hands these to the chat template: Qwen3.5 reads `enable_thinking` (on by default, minutes before the
+        // first word even for "hi"), gpt-oss `reasoning_effort`; templates without them ignore them.
+        if let thinking {
+            body["chat_template_kwargs"] = LocalThinking.steps.contains(thinking) ? ["reasoning_effort": thinking] : ["enable_thinking": thinking == "on"]
         }
         var request = URLRequest(url: URL(string: address + "/v1/chat/completions")!)
         request.httpMethod = "POST"
@@ -309,7 +313,7 @@ public enum LocalServer {
         if let speed = stream.speed(model: model) { lock.lock(); last = speed; lock.unlock() }
         let text = ServerStream.visible(stream.text).trimmingCharacters(in: .whitespacesAndNewlines)
         if text.isEmpty, stream.cutShort {
-            return .failure(.failed(L("생각만 하다 답을 쓰기 전에 길이 한도(\(maxTokens) token)에 닿았어요.", "It spent the whole length limit (\(maxTokens) tokens) thinking, before writing an answer.")))
+            return .failure(.failed(L("생각만 하다 답을 쓰기 전에 길이 한도(\(limit) token)에 닿았어요.", "It spent the whole length limit (\(limit) tokens) thinking, before writing an answer.")))
         }
         return text.isEmpty ? .failure(.failed(L("빈 답이 왔어요.", "Empty reply."))) : .success(text)
     }
@@ -360,7 +364,7 @@ final class ServerStream: NSObject, URLSessionDataDelegate {
     private(set) var text = ""
     private(set) var error: String?
     private(set) var cutShort = false   // finish_reason "length"
-    private var thinking = false
+    private var thought = LocalThinking.Clock()
     private var pending = Data()
     private var lastSent = Date.distantPast
     private let progress: ((AnswerProgress) -> Void)?
@@ -408,11 +412,11 @@ final class ServerStream: NSObject, URLSessionDataDelegate {
         guard let choice = (json["choices"] as? [[String: Any]])?.first else { return }
         if choice["finish_reason"] as? String == "length" { cutShort = true }
         let delta = choice["delta"] as? [String: Any] ?? choice["message"] as? [String: Any] ?? [:]
-        if let piece = delta["reasoning"] as? String ?? delta["reasoning_content"] as? String, !piece.isEmpty, !thinking {
-            thinking = true
-            progress?(.activity(L("생각하는 중", "Thinking")))
-        }
         if let piece = delta["content"] as? String { text += piece }
+        // Thinking apart (`reasoning`) or inline (`<think>` before any answer): only how long it has run is shown.
+        let reasoning = (delta["reasoning"] as? String ?? delta["reasoning_content"] as? String)?.isEmpty == false
+        if reasoning || text.contains("<think>"), Self.visible(text).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           let note = thought.tick() { progress?(.activity(note)) }
         if (delta["content"] as? String ?? delta["reasoning"] as? String ?? delta["reasoning_content"] as? String)?.isEmpty == false {
             let now = Date()
             if first == nil { first = now }

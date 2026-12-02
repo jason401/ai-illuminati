@@ -48,6 +48,20 @@ public enum RemotePage {
             "dropReadOnly": L("읽기 전용 대화라 사진을 넣을 수 없어요", "This chat is read only: no photos"),
             "send": L("보내기", "Send"),
             "pickOnce": L("이 메시지에만 적용돼요", "For this message only"),
+            "auto": L("자동", "Auto"),
+            "autoAccount": L("자동 (남은 사용량 기준)", "Automatic (most usage left)"),
+            "autoModel": L("자동 (Settings의 AI별 설정)", "Automatic (Settings by AI)"),
+            "autoEffort": L("자동 (일에 맞게)", "Automatic (by the work)"),
+            "accountNote": L("고르면 이 대화에 저장돼요 · 여러 명 체크는 Mac에서", "Saved in this chat · check several on the Mac"),
+            "modelNote": L("{name}의 모델 · 계정을 바꾸면 자동으로", "{name}'s models · back to Auto when the account changes"),
+            "modelLoading": L("모델 목록을 불러오는 중…", "Loading the models…"),
+            "effortNote": L("이 모델이 받는 thinking 단계", "Thinking levels this model takes"),
+            "chipAccount": L("답할 AI", "Who answers"),
+            "chipModel": L("모델", "Model"),
+            "chipEffort": L("thinking", "Thinking"),
+            "dismiss": L("빼기", "Remove"),
+            "dismissed": L("요청을 알림함에서 뺐어요", "Removed from the inbox"),
+            "undo": L("되돌리기", "Undo"),
             "notes": L("메모", "Notes"),
             "projectInfo": L("프로젝트 정보", "Project info"),
             "infoViewOnly": L("iPhone에서는 보기만 해요 · 바꾸려면 Mac의 프로젝트 정보에서", "View only here · change it in Project info on the Mac"),
@@ -248,6 +262,21 @@ h1 { font-size:30px; font-weight:700; margin:4px 12px 10px; letter-spacing:-.3px
 .result .snippet { color:var(--dim); font-size:13px; white-space:normal !important; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; }
 mark { background:rgba(255,214,10,.45); color:inherit; border-radius:3px; padding:0 1px; }
 .note { color:var(--dim); text-align:center; margin:44px 24px; line-height:1.5; }
+/* An AI's request swiped to the left (as in Mail): the gray button under the row, then Undo at the bottom. */
+.swipe { position:relative; overflow:hidden; border-radius:10px; }
+.swipe .act { position:absolute; inset:0; display:flex; justify-content:flex-end; background:#8e8e93; border-radius:10px; }
+.swipe:not(.moving) .act { visibility:hidden; }
+.swipe .actbtn { width:88px; border:0; background:none; color:#fff; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:2px;
+  font:600 12px -apple-system, system-ui; padding:0; }
+.swipe > .row { position:relative; background:var(--side); transition:transform .25s cubic-bezier(.32,.72,0,1); }
+.swipe > .row:active, .swipe > .row.pressed { background:linear-gradient(var(--press), var(--press)), var(--side); }
+.swipe.gone { transition:height .25s, opacity .25s; opacity:0; }
+#toast { position:fixed; left:12px; right:12px; bottom:calc(env(safe-area-inset-bottom) + 14px); z-index:4; display:flex; align-items:center; gap:12px;
+  padding:12px 16px; border-radius:16px; border:1px solid var(--line); background:var(--box); box-shadow:0 4px 18px rgba(0,0,0,.18); font-size:15px;
+  transition:opacity .2s, transform .2s; }
+#toast.gone { opacity:0; transform:translateY(12px); pointer-events:none; }
+#toast span { flex:1; min-width:0; }
+#toast button { border:0; background:none; color:var(--accent); font:600 15px -apple-system, system-ui; padding:4px 2px; }
 
 /* The chat: the Mac transcript at phone size. */
 #chatScroll { padding-bottom:12px; }
@@ -400,6 +429,15 @@ footer { position:relative; padding:6px 10px calc(env(safe-area-inset-bottom) + 
 .pick code { flex:1; min-width:0; font:13px ui-monospace, Menlo, monospace; color:var(--dim); }
 .pick .pright { flex:none; max-width:55%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--dim); font-size:12px; }
 .pickNote { color:var(--dim); font-size:11px; text-align:center; padding:2px 0 3px; }
+.pick .check { flex:none; color:var(--accent); font-size:14px; }
+/* The chips between + and send (the Mac's account, model and thinking pickers): Auto gray, a pick in the accent. */
+#chips { display:flex; align-items:center; gap:10px; min-width:0; flex:0 1 auto; overflow:hidden; }
+.chip { display:flex; align-items:center; gap:4px; min-width:0; flex:0 1 auto; border:0; background:none; padding:6px 1px; color:var(--dim);
+  font:13px -apple-system, system-ui; }
+.chip span:not(.aidot) { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.chip svg, .chip .aidot { flex:none; }
+.chip.on { color:var(--accent); } .chip:disabled { opacity:.4; }
+.chip.account { max-width:120px; } .chip.model { max-width:96px; } .chip.effort { flex-shrink:0; }
 #toBottom { position:absolute; left:50%; top:-44px; margin-left:-17px; width:34px; height:34px; border-radius:17px; border:1px solid var(--line);
   background:var(--box); color:var(--text); box-shadow:0 1px 5px rgba(0,0,0,.2); display:flex; align-items:center; justify-content:center; padding:0;
   transition:opacity .15s; }
@@ -485,6 +523,7 @@ body.ndrag #notes, body.ndrag #notesShade, body.ninstant #notes, body.ninstant #
     </div>
     <a class="row updrow hidden" id="updRow" href="#update"><span class="mark"><span class="dot"></span></span><span class="name"><div id="updRowText"></div></span></a>
     <div id="list"></div>
+    <div id="toast" class="gone" role="status"><span id="toastText"></span><button id="toastUndo"></button></div>
   </div>
 </div>
 <div id="shade"></div>
@@ -500,12 +539,14 @@ body.ndrag #notes, body.ndrag #notesShade, body.ninstant #notes, body.ninstant #
     <button id="toBottom" class="gone" aria-label="bottom"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v16M5 13l7 7 7-7"/></svg></button>
     <div class="readonly hidden" id="readOnly"></div>
     <div class="picker hidden" id="picker" role="listbox"></div>
+    <div class="picker hidden" id="chipMenu" role="listbox"></div>
     <div class="box" id="box">
       <div id="thumbs"></div>
       <textarea id="text" rows="1"></textarea>
       <div class="boxrow">
         <button class="round" id="pick" aria-label="photo"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>
         <span class="hint" id="hint"></span>
+        <div id="chips" class="hidden"></div>
         <div class="spacer"></div>
         <button class="round" id="send" aria-label="send" disabled><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20V4M5 11l7-7 7 7"/></svg></button>
       </div>
@@ -542,6 +583,10 @@ const ICON_FOLDER = '<svg width="17" height="15" viewBox="0 0 24 20" fill="none"
 const ICON_CHEV = '<svg class="chev" width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m2 3.5 3 3 3-3"/></svg>';
 const ICON_INFO = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5.5"/><circle cx="12" cy="7.6" r=".6" fill="currentColor"/></svg>';
 const ICON_DOC = '<svg width="14" height="16" viewBox="0 0 20 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"><path d="M3 3.5A1.5 1.5 0 0 1 4.5 2H13l5 5v13.5a1.5 1.5 0 0 1-1.5 1.5h-12A1.5 1.5 0 0 1 3 20.5z"/><path d="M13 2v5h5"/></svg>';
+const ICON_CHECK = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>';
+const ICON_PERSON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="8" r="4"/><path d="M4.5 20.5a7.5 7.5 0 0 1 15 0"/></svg>';
+const ICON_CPU = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9.5 2.5v3.5M14.5 2.5v3.5M9.5 18v3.5M14.5 18v3.5M2.5 9.5H6M2.5 14.5H6M18 9.5h3.5M18 14.5h3.5"/></svg>';
+const ICON_BRAIN = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4.5a3.5 3.5 0 0 0-6.6 1.6A3.5 3.5 0 0 0 4 12a3.5 3.5 0 0 0 2.5 5.4A3 3 0 0 0 12 19.5zM12 4.5a3.5 3.5 0 0 1 6.6 1.6A3.5 3.5 0 0 1 20 12a3.5 3.5 0 0 1-2.5 5.4A3 3 0 0 1 12 19.5z"/></svg>';
 const ICON_NEW = '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6"/><path d="M17.6 3.4a1.9 1.9 0 0 1 2.7 2.7L12 14.4l-3.6.9.9-3.6z"/></svg>';
 
 // current: what the chat screen shows ('<id>' or 'new:<project>'), null on the list. chatId: the chat's id once it exists.
@@ -699,7 +744,7 @@ function route() {
   if (key !== current) notesLeave();
   if (key && key !== current) {
     chatId = id; newProject = project; opened = false; lastChat = ''; photos = []; renderThumbs();
-    $('text').value = drafts[key] || ''; picked = draftPicked[key] || []; menuClose(); setPicks(null);
+    $('text').value = drafts[key] || ''; picked = draftPicked[key] || []; menuClose(); setPicks(null); setConfig(null, false); toastHide();
     $('turns').innerHTML = ''; $('approvals').innerHTML = '';
     const known = id ? titles[id] : null;
     $('chatTitle').textContent = id ? (known ? known.title : '') : S.newChat;
@@ -709,7 +754,7 @@ function route() {
     $('hint').textContent = '';
     if (id && cache[id]) renderChat(cache[id], true);
     else if (!id) $('turns').innerHTML = '<div class="note">' + esc(S.askAnything) + '</div>';
-    if (isNew) api('/api/chat/new' + (project ? '?project=' + encodeURIComponent(project) : '')).then(p => { if (current === key) setPicks(p); }, () => {});
+    if (isNew) loadComposer(key);
     $('chatScroll').scrollTop = 1e9;
     if (isNew) setTimeout(() => $('text').focus(), animate ? 380 : 0);
     if (isUpdate) { $('turns')._upd = ''; $('footer').classList.add('hidden'); $('chatTitle').textContent = S.update; $('chatSub').textContent = ''; renderUpdate(); }
@@ -753,6 +798,8 @@ function inboxRows(items) {
     if (i.room) titles[i.room] = titles[i.room] || { title: i.name, detail: '' };
     const row = i.room ? '<a class="row" href="#c=' + encodeURIComponent(i.room) + '" data-id="' + esc(i.room) + '">' + inner + '</a>'
       : '<div class="row">' + inner + '</div>';
+    if (i.dismiss && i.room) return '<div class="swipe" data-dismiss="' + esc(i.room) + '"><div class="act"><button class="actbtn" type="button">' + ICON_CHECK +
+      esc(S.dismiss) + '</button></div>' + row + '</div>';
     if (!i.approval) return row;
     return row + '<div class="approval inboxcard">' +
       (i.detail ? '<details data-open="' + esc(i.approval) + '"' + (inboxOpen.has(i.approval) ? ' open' : '') + '><summary>' + esc(S.details) + '</summary><pre>' + esc(i.detail) + '</pre></details>' : '') +
@@ -811,12 +858,16 @@ async function loadList() {
     const data = await api(listPath());
     if (searching) return;
     const text = stable(data);
-    if (text === lastList) return;
+    if (text === lastList || swBusy()) return;   // a row being swiped or held open is not redrawn under the finger
     lastList = text;
     renderList(data);
   } catch (e) { $('list').innerHTML = '<div class="note">' + esc(String(e.message) === '401' ? S.noKey : (e.message || S.offline)) + '</div>'; lastList = ''; }
 }
 $('list').addEventListener('click', async e => {
+  if (Date.now() - swAt < 400) { e.preventDefault(); return; }   // the end of a swipe is no tap
+  const act = e.target.closest('.actbtn');
+  if (act) { e.preventDefault(); dismissRow(act.closest('.swipe')); return; }
+  if (swOpen) { e.preventDefault(); swClose(); return; }
   const decide = e.target.closest('button[data-approve]');
   if (decide) {
     e.preventDefault();
@@ -852,6 +903,74 @@ $('list').addEventListener('click', async e => {
   go('#c=' + encodeURIComponent(row.dataset.id));
 });
 $('compose').addEventListener('click', () => go('#new'));
+
+// An AI's request in the inbox (a row with data-dismiss; approvals and TODO items have none) leaves it with a swipe to the
+// left, as in Mail: past a short way the button stays out (tap it), past 60% of the row or with a flick the request goes at
+// once (POST /api/inbox/<room>/dismiss: the Mac panel's ✓; the answer stays in the chat). Undo is in the toast for a few
+// seconds. Swipes to the right do nothing here (they are Back in a chat); in Safari not from the edges, Safari's own swipes.
+const SW_BUTTON = 88;
+let sw = null, swOpen = null, swAt = 0, toastRoom = null, toastTimer = null;
+function swBusy() { return !!swOpen || !!(sw && sw.on); }
+function swSet(box, x, animate) {
+  const row = box.querySelector('.row');
+  row.style.transition = animate ? '' : 'none';
+  row.style.transform = x ? 'translateX(' + x + 'px)' : '';
+  box.querySelector('.actbtn').style.width = Math.max(SW_BUTTON, -x) + 'px';
+  if (x) box.classList.add('moving'); else setTimeout(() => { if (!row.style.transform) box.classList.remove('moving'); }, 260);
+}
+function swClose() { if (swOpen) { swSet(swOpen, 0, true); swOpen = null; } }
+$('list').addEventListener('touchstart', e => {
+  sw = null;
+  const box = e.target.closest('.swipe');
+  if (swOpen && box !== swOpen) { swClose(); swAt = Date.now(); return; }   // a touch elsewhere puts the open one back
+  if (!box || e.touches.length !== 1 || e.target.closest('.actbtn')) return;
+  const t = e.touches[0];
+  if (!standalone && (t.clientX < 24 || t.clientX > innerWidth - 24)) return;
+  sw = { box, x: t.clientX, y: t.clientY, on: false, dx: 0, base: box === swOpen ? -SW_BUTTON : 0, lastX: t.clientX, lastT: e.timeStamp, v: 0 };
+}, { passive: true });
+$('list').addEventListener('touchmove', e => {
+  if (!sw) return;
+  const t = e.touches[0], dx = t.clientX - sw.x, dy = t.clientY - sw.y;
+  if (!sw.on) {
+    if (Math.abs(dx) < 10 && Math.abs(dy) < 10) return;
+    if (Math.abs(dx) > Math.abs(dy) * 1.4 && (dx < 0 || sw.base)) sw.on = true; else { sw = null; return; }
+  }
+  e.preventDefault();
+  sw.v = (t.clientX - sw.lastX) / Math.max(1, e.timeStamp - sw.lastT); sw.lastX = t.clientX; sw.lastT = e.timeStamp;
+  sw.dx = Math.min(0, sw.base + dx);
+  swSet(sw.box, sw.dx, false);
+}, { passive: false });
+function swEnd() {
+  const d = sw; sw = null;
+  if (!d || !d.on) return;
+  swAt = Date.now();
+  if (-d.dx > d.box.offsetWidth * 0.6 || (d.v < -0.9 && -d.dx > SW_BUTTON)) { dismissRow(d.box); return; }
+  if (-d.dx > SW_BUTTON * 0.6 && d.v < 0.45) { swSet(d.box, -SW_BUTTON, true); swOpen = d.box; }
+  else { swSet(d.box, 0, true); if (swOpen === d.box) swOpen = null; }
+}
+$('list').addEventListener('touchend', swEnd, { passive: true });
+$('list').addEventListener('touchcancel', swEnd, { passive: true });
+async function dismissRow(box) {
+  if (!box || box.classList.contains('gone')) return;
+  const room = box.dataset.dismiss;
+  if (swOpen === box) swOpen = null;
+  swSet(box, -box.offsetWidth, true);
+  box.style.height = box.offsetHeight + 'px';
+  requestAnimationFrame(() => { box.classList.add('gone'); box.style.height = '0px'; });
+  try { await api('/api/inbox/' + encodeURIComponent(room) + '/dismiss', {}); toastShow(room); } catch (err) { alert(err.message); }
+  lastList = ''; loadList();
+}
+function toastShow(room) {
+  toastRoom = room; $('toast').classList.remove('gone');
+  clearTimeout(toastTimer); toastTimer = setTimeout(toastHide, 6000);
+}
+function toastHide() { clearTimeout(toastTimer); toastRoom = null; $('toast').classList.add('gone'); }
+$('toastUndo').addEventListener('click', async () => {
+  const room = toastRoom; toastHide();
+  if (!room) return;
+  try { await api('/api/inbox/' + encodeURIComponent(room) + '/restore', {}); } catch (err) { alert(err.message); }
+  lastList = ''; loadList();
+});
 const usagePanel = $('usagePanel'), usageRefresh = $('usageRefresh'), usageStatus = $('usageStatus');
 let usageTimer = null, usagePending = false, usageSnapshot = null, usageBurst = null;
 
@@ -1175,6 +1294,7 @@ function renderChat(data, first) {
   const box = $('chatScroll'), atEnd = first || box.scrollHeight - box.scrollTop - box.clientHeight < 90, height = box.scrollHeight;
   showMac(data.device);
   setPicks(data);
+  setConfig(data.config, data.working);
   notesFrom(data);
   $('chatTitle').textContent = data.title;
   $('chatSub').textContent = chatSub(data.project || '');
@@ -1454,6 +1574,7 @@ function menuUpdate() {
 function menuClose() { menuShut = menu ? menu.sig : null; menu = null; renderMenu(); }
 function renderMenu() {
   const el = $('picker');
+  if (menu && chipOpen) chipClose();
   el.classList.toggle('hidden', !menu);
   if (!menu) { el.innerHTML = ''; return; }
   el.innerHTML = menu.list.map((item, i) => '<button type="button" class="pick' + (i === menuIndex ? ' on' : '') + '" data-i="' + i + '" role="option">' +
@@ -1492,6 +1613,85 @@ $('text').addEventListener('keydown', e => {
   else return;
   e.preventDefault(); renderMenu();
 });
+// The chips between + and send (RemoteChats.config, the Mac's account, model and thinking pickers): each opens its list
+// above the box, and a tap saves the pick in the chat (POST /api/chat/<id>/configure), so the Mac's chips show it too.
+// A new chat keeps its picks here (newPicks) and asks GET /api/chat/new for the lists that go with them; its first message
+// takes them along (create's config). Hidden while the chat answers, as on the Mac. A tap outside closes the list.
+let chipConfig = null, chipOpen = null;
+const newPicks = {};
+function setConfig(c, working) {
+  chipConfig = c || null;
+  const el = $('chips'), show = !!chipConfig && !working;
+  el.classList.toggle('hidden', !show);
+  if (!show) { if (chipOpen) chipClose(); el.innerHTML = ''; el._sig = ''; return; }
+  const sig = stable(chipConfig);
+  if (el._sig !== sig) {
+    el._sig = sig;
+    const c = chipConfig, names = c.names || [];
+    const who = names.length > 1 ? names[0] + ' +' + (names.length - 1) : names[0] || S.auto;
+    el.innerHTML = '<button type="button" class="chip account' + (names.length ? ' on' : '') + '" data-chip="account" aria-label="' + esc(S.chipAccount) + '">' +
+        (c.account ? '<span class="aidot"' + colorStyle(c.color) + '></span>' : ICON_PERSON) + '<span>' + esc(who) + '</span></button>' +
+      '<button type="button" class="chip model' + (c.model ? ' on' : '') + '" data-chip="model" aria-label="' + esc(S.chipModel) + '"' + (c.modelOff ? ' disabled' : '') + '>' +
+        ICON_CPU + '<span>' + esc(c.modelTitle) + '</span></button>' +
+      '<button type="button" class="chip effort' + (c.effort ? ' on' : '') + '" data-chip="effort" aria-label="' + esc(S.chipEffort) + '"' + (c.effortOff ? ' disabled' : '') + '>' +
+        ICON_BRAIN + '<span>' + esc(c.effortTitle) + '</span></button>';
+  }
+  if (chipOpen) renderChipMenu();
+}
+function chipRows() {
+  const c = chipConfig;
+  if (chipOpen === 'account') return { note: S.accountNote, rows: [{ id: '', label: S.autoAccount, on: !c.members.length }]
+    .concat(picks.mentions.map(m => ({ id: m.id, label: m.label, color: m.color, right: m.usage, on: c.members.includes(m.id), dot: true }))) };
+  if (chipOpen === 'model') return { note: c.modelLoading ? S.modelLoading : S.modelNote.replace('{name}', (c.names || [])[0] || ''),
+    rows: [{ id: '', label: S.autoModel, on: !c.model }].concat(c.models.map(m => ({ id: m.id, label: m.title, on: c.model === m.id }))) };
+  return { note: S.effortNote, rows: [{ id: '', label: S.autoEffort, on: !c.effort }].concat(c.efforts.map(l => ({ id: l.id, label: l.title, on: c.effort === l.id }))) };
+}
+function renderChipMenu() {
+  const el = $('chipMenu');
+  if ((chipOpen === 'model' && chipConfig && chipConfig.modelOff) || (chipOpen === 'effort' && chipConfig && chipConfig.effortOff)) chipOpen = null;
+  el.classList.toggle('hidden', !chipOpen || !chipConfig);
+  if (!chipOpen || !chipConfig) { el.innerHTML = ''; return; }
+  const list = chipRows();
+  el.innerHTML = '<div class="pickNote">' + esc(list.note) + '</div>' + list.rows.map(r => '<button type="button" class="pick' + (r.on ? ' on' : '') + '" data-v="' + esc(r.id) + '" role="option">' +
+    (r.dot ? '<span class="aidot"' + colorStyle(r.color) + '></span>' : '') + '<span class="plabel">' + esc(r.label) + '</span>' +
+    (r.right ? '<span class="pright">' + esc(r.right) + '</span>' : '') + (r.on ? '<span class="check">✓</span>' : '') + '</button>').join('');
+}
+function chipClose() { chipOpen = null; renderChipMenu(); }
+function composerPath(key) {
+  const q = new URLSearchParams(), p = newPicks[key] || {};
+  if (newProject) q.set('project', newProject);
+  for (const k of ['account', 'model', 'effort']) if (p[k]) q.set(k, p[k]);
+  const query = q.toString();
+  return '/api/chat/new' + (query ? '?' + query : '');
+}
+function loadComposer(key) {
+  api(composerPath(key)).then(p => {
+    if (current !== key) return;
+    setPicks(p); setConfig(p.config, false);
+    if (p.config && newPicks[key]) newPicks[key] = { account: p.config.account || '', model: p.config.model || '', effort: p.config.effort || '' };
+  }, () => {});
+}
+$('chips').addEventListener('click', e => {
+  const b = e.target.closest('.chip'); if (!b || b.disabled) return;
+  if (menu) menuClose();
+  chipOpen = chipOpen === b.dataset.chip ? null : b.dataset.chip; renderChipMenu();
+});
+$('chipMenu').addEventListener('click', async e => {
+  const b = e.target.closest('.pick'); if (!b || !chipOpen) return;
+  const kind = chipOpen, value = b.dataset.v, key = current;
+  chipClose();
+  if (chatId) {
+    try { await api('/api/chat/' + encodeURIComponent(chatId) + '/configure', { [kind]: value }); } catch (err) { alert(err.message); }
+    lastChat = ''; poll();
+  } else if (key) {
+    const p = newPicks[key] = newPicks[key] || {};
+    p[kind] = value;
+    if (kind === 'account') p.model = '';   // a model belongs to the account it was picked for
+    loadComposer(key);
+  }
+});
+document.addEventListener('click', e => { if (chipOpen && !e.target.closest('#chipMenu, #chips')) chipClose(); }, true);
+$('toastText').textContent = S.dismissed; $('toastUndo').textContent = S.undo;
 $('pick').addEventListener('click', () => $('file').click());
 $('file').addEventListener('change', e => { const files = [...e.target.files]; e.target.value = ''; addPhotos(files); });
 // Picked, dropped anywhere on the chat screen or pasted: the same way in, as thumbnails that go only with Send. Images
@@ -1562,9 +1762,9 @@ $('send').addEventListener('click', async () => {
   try {
     if (chatId) await api('/api/chat/' + encodeURIComponent(chatId) + '/send', { text, images, mentions });
     else {
-      const made = await api('/api/chat/new', { text, images, project: newProject || undefined, mentions });
+      const made = await api('/api/chat/new', { text, images, project: newProject || undefined, mentions, config: newPicks[key] || undefined });
       if (current === key) {
-        drafts[key] = '';
+        drafts[key] = ''; delete newPicks[key];
         chatId = made.id; current = made.id; opened = false;
         history.replaceState(null, '', location.pathname + location.search + '#c=' + encodeURIComponent(made.id));
       }

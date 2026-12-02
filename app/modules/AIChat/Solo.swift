@@ -253,8 +253,10 @@ extension Discussion {
     }
 
     // Who answers goes back to automatic, and with it the model (a model belongs to the account it was picked for).
-    func pickAccountAuto() {
-        configure { c in
+    // Each pick names its chat: the Mac's chips pass the open one, the phone the chat it shows (RemoteChats.configure).
+    func pickAccountAuto() { pickAccountAuto(room: currentID) }
+    func pickAccountAuto(room: UUID) {
+        configure(room: room) { c in
             c.soloAccountID = nil; c.memberIDs = nil; c.leadID = nil; c.model = nil
             c.peerReview = nil; c.peerAccountID = nil; c.pendingReview = nil
         }
@@ -262,17 +264,34 @@ extension Discussion {
 
     // Checks or unchecks a member. One member answers alone (as picked by hand); none is automatic. Any change of
     // who answers sets the model back to Auto.
-    func toggleMember(_ id: String) {
-        settleMembers(room: currentID)
-        configure { config in
+    func toggleMember(_ id: String) { toggleMember(id, room: currentID) }
+    func toggleMember(_ id: String, room: UUID) {
+        settleMembers(room: room)
+        let lock = conversation(room).enterpriseLock
+        configure(room: room) { config in
             config.model = nil
-            var ids = Self.migratedMembers(config, accounts: self.model.accounts, lock: self.current.enterpriseLock)
+            var ids = Self.migratedMembers(config, accounts: self.model.accounts, lock: lock)
             if let at = ids.firstIndex(of: id) { ids.remove(at: at) } else { ids.append(id) }
             config.memberIDs = ids.isEmpty ? nil : ids
             config.soloAccountID = ids.count == 1 ? ids[0] : nil
             if let lead = config.leadID, !ids.contains(lead) { config.leadID = nil }
         }
     }
+
+    // Only this account answers (the phone's account list, one tap). The model goes back to Auto unless it already
+    // answered alone.
+    func pickAccount(_ id: String, room: UUID) {
+        settleMembers(room: room)
+        let same = memberIDs(room: room) == [id]
+        configure(room: room) { c in
+            if !same { c.model = nil }
+            c.memberIDs = [id]; c.soloAccountID = id; c.leadID = nil
+            c.peerReview = nil; c.peerAccountID = nil; c.pendingReview = nil
+        }
+    }
+
+    func pickModel(_ model: String?, room: UUID) { configure(room: room) { $0.model = model } }
+    func pickEffort(_ level: String?, room: UUID) { configure(room: room) { $0.effort = level } }
 
     // Folders this chat's AI sees: its own folder and the chat's linked folders (it may read, edit and
     // delete there; linked folders are backed up before each answer), and the shared folders (read only).

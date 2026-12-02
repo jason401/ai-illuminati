@@ -2097,7 +2097,7 @@ struct ChatView<Model: ChatSettings>: View {
         let lock = discussion.current.enterpriseLock
         func name(_ id: String) -> String { discussion.model.accounts.first { $0.id == id }.map { discussion.label($0) } ?? id }
         return Menu {
-            Button((members.isEmpty ? "✓ " : "") + L("자동 (남은 사용량 기준)", "Automatic (most usage left)")) { discussion.pickAccountAuto() }
+            Button((members.isEmpty ? "✓ " : "") + L("자동 (남은 사용량 기준)", "Automatic (most usage left)")) { discussion.pickAccountAuto(room: discussion.currentID) }
             Divider()
             Text(project ? L("여러 명 체크: 한 명이 작업하고 나머지가 검수해요", "Check several: one works, the others review")
                          : L("여러 명 체크: 모두 함께 답해요", "Check several: they all answer"))
@@ -2105,7 +2105,7 @@ struct ChatView<Model: ChatSettings>: View {
             ForEach(discussion.model.accounts, id: \.id) { account in
                 Button((members.contains(account.id) ? "✓ " : "") + discussion.label(account) + " · "
                        + AutoPick.describe(discussion.model.latestUsage[account.id])) {
-                    discussion.toggleMember(account.id)
+                    discussion.toggleMember(account.id, room: discussion.currentID)
                 }
                 .disabled(!Enterprise.permits(account, lock: lock))   // an Enterprise chat: personal accounts cannot take part
             }
@@ -2164,10 +2164,10 @@ struct ChatView<Model: ChatSettings>: View {
         let choices = account.map { ChatModelChoices.shared.choices($0) } ?? []
         let title = picked.map { p in choices.first { $0.id == p }?.title ?? p } ?? L("자동", "Auto")
         return Menu {
-            Button((picked == nil ? "✓ " : "") + L("자동 (Settings의 AI별 설정)", "Automatic (Settings by AI)")) { discussion.configure { $0.model = nil } }
+            Button((picked == nil ? "✓ " : "") + L("자동 (Settings의 AI별 설정)", "Automatic (Settings by AI)")) { discussion.pickModel(nil, room: discussion.currentID) }
             if !choices.isEmpty { Divider() }
             ForEach(choices, id: \.id) { choice in
-                Button((picked == choice.id ? "✓ " : "") + choice.title) { discussion.configure { $0.model = choice.id } }
+                Button((picked == choice.id ? "✓ " : "") + choice.title) { discussion.pickModel(choice.id, room: discussion.currentID) }
             }
         } label: { chipLabel("cpu", title, picked: picked != nil) }
         .menuStyle(.borderlessButton)
@@ -2184,10 +2184,10 @@ struct ChatView<Model: ChatSettings>: View {
         let account = pickedAccount, picked = discussion.configuration.effort
         let levels = account.map { CloudEffort.levels(for: $0, model: discussion.configuration.model) } ?? Array(CloudEffort.all.prefix(5))
         return Menu {
-            Button((picked == nil ? "✓ " : "") + L("자동 (일에 맞게)", "Automatic (by the work)")) { discussion.configure { $0.effort = nil } }
+            Button((picked == nil ? "✓ " : "") + L("자동 (일에 맞게)", "Automatic (by the work)")) { discussion.pickEffort(nil, room: discussion.currentID) }
             Divider()
             ForEach(levels, id: \.self) { level in
-                Button((picked == level ? "✓ " : "") + CloudEffort.title(level)) { discussion.configure { $0.effort = level } }
+                Button((picked == level ? "✓ " : "") + CloudEffort.title(level)) { discussion.pickEffort(level, room: discussion.currentID) }
             }
         } label: { chipLabel("brain", CloudEffort.title(levels.isEmpty ? nil : picked), picked: picked != nil && !levels.isEmpty) }
         .menuStyle(.borderlessButton)

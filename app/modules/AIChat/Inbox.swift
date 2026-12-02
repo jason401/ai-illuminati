@@ -33,6 +33,10 @@ enum ChatInputRequest {
               let text = turn.inputRequest, let at = turn.answeredAt else { return nil }
         return (text, at)
     }
+
+    // What was taken out of the inbox by hand, so Undo (the Mac's notice, the phone's toast) can put it back: room → the
+    // turn and its text. In memory only; Undo after a restart has nothing to bring back.
+    static var dismissed: [UUID: (turn: UUID, text: String)] = [:]
 }
 
 // The inbox follows actions still waiting for the user. Opening a chat only changes its read state.
@@ -88,6 +92,7 @@ final class InboxDetails: ObservableObject {
     @Published var open: Set<UUID> = []
     @Published var failed: [UUID: String] = [:]   // why Apply or Reject did nothing (the item stays)
     @Published var notice: String?                // a review's change that closed without applying (changed since)
+    @Published var undo: (room: UUID, name: String)?   // the request just taken out by hand, until Undo or the next one
 }
 
 // The inbox on the right of the chat window, in the notes' place (ChatView), opened by the bell in the sidebar. A panel,
@@ -121,6 +126,16 @@ struct InboxPanel: View {
             if let notice = details.notice {
                 Text(notice).font(.system(size: 11)).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 14).padding(.bottom, 4).onTapGesture { details.notice = nil }
+            }
+            if let undo = details.undo {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(L("'\(undo.name)' 요청을 뺐어요", "Took '\(undo.name)' out")).lineLimit(1).truncationMode(.middle).foregroundColor(.secondary)
+                    Spacer(minLength: 4)
+                    Button(L("되돌리기", "Undo")) { restore(undo.room) }.buttonStyle(.plainHit).foregroundColor(.accentColor)
+                    Button(action: { details.undo = nil }) { Image(systemName: "xmark").font(.system(size: 9)) }
+                        .buttonStyle(.plainHit).foregroundColor(.secondary).help(L("닫기", "Close"))
+                }
+                .font(.system(size: 11)).padding(.horizontal, 14).padding(.bottom, 4)
             }
             if inbox.isEmpty {
                 VStack(spacing: 6) {
@@ -221,9 +236,18 @@ struct InboxPanel: View {
         case .todo(let todo):
             row(todo.id, .yellow, name: Inbox.projectName(todo, todos: todos.snapshot, names: projectInfo.names), line: L("TODO 결과 확인 · ", "TODO result · ") + todo.title,
                 time: nil, help: Inbox.line(todo.result) ?? todo.title) { discussion.openTodo(todo) }
+                .contextMenu {
+                    Button(L("채팅 열기", "Open chat")) { discussion.openTodo(todo) }
+                    Button(L("완료로 표시", "Mark as done")) { todos.accept(todo.id) }   // the result box's Done
+                }
             todoBox(todo)
         case .request(let room, let name, let text, _):
-            row(room, .yellow, name: name, line: text, time: nil, help: text) { discussion.open(room) }
+            // The only row that may leave without an answer: approvals, TODO decisions and Apply/Reject keep their buttons.
+            row(room, .yellow, name: name, line: text, time: nil, help: text, dismiss: { dismiss(room, name: name) }) { discussion.open(room) }
+                .contextMenu {
+                    Button(L("채팅 열기", "Open chat")) { discussion.open(room) }
+                    Button(L("알림함에서 빼기", "Remove from inbox")) { dismiss(room, name: name) }
+                }
         case .knowledge(let change):
             VStack(alignment: .leading, spacing: 0) {
                 row(change.id, .yellow, name: change.title, line: change.reason, time: nil, help: change.reason, open: nil)
@@ -265,6 +289,18 @@ struct InboxPanel: View {
         .padding(.leading, 23).padding(.trailing, 8).padding(.bottom, 8)
     }
 
+    private func dismiss(_ room: UUID, name: String) {
+        details.notice = nil
+        if discussion.dismissInputRequest(room) { details.undo = (room, name.isEmpty ? L("새 대화", "New chat") : name) }
+    }
+
+    private func restore(_ room: UUID) {
+        details.undo = nil
+        if !discussion.restoreInputRequest(room) {
+            details.notice = L("그 사이 답장했거나 대화가 바뀌어서 되돌리지 않았어요.", "Not brought back: the chat was answered or changed since.")
+        }
+    }
+
     private func decide(_ change: KnowledgeApproval, apply: Bool) {
         details.notice = nil
         switch KnowledgeApproval.decide(change.id, apply: apply) {
@@ -276,8 +312,10 @@ struct InboxPanel: View {
         }
     }
 
-    // Name (chat or project) over one line of what it is, the time left on the right; the whole row opens it.
-    private func row(_ id: UUID, _ color: Color, name: String, line: String, time: String?, help: String, open: (() -> Void)?) -> some View {
+    // Name (chat or project) over one line of what it is, the time left on the right; the whole row opens it. A row that
+    // can leave without an answer (`dismiss`) shows ✓ in the time's place while the pointer is over it.
+    private func row(_ id: UUID, _ color: Color, name: String, line: String, time: String?, help: String,
+                     dismiss: (() -> Void)? = nil, open: (() -> Void)?) -> some View {
         let key = "inbox." + id.uuidString
         return HStack(alignment: .top, spacing: 8) {
             Circle().fill(color).frame(width: 7, height: 7).padding(.top, 5)
@@ -285,7 +323,11 @@ struct InboxPanel: View {
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
                     Text(name.isEmpty ? L("새 대화", "New chat") : name).font(.system(size: 12, weight: .semibold)).lineLimit(1).truncationMode(.tail)
                     Spacer(minLength: 4)
-                    if let time {
+                    if let dismiss, discussion.hoverKey == key {
+                        Button(action: dismiss) { Image(systemName: "checkmark").font(.system(size: 10, weight: .semibold)).frame(width: 20, height: 18) }
+                            .buttonStyle(.plainHit).foregroundColor(.secondary)
+                            .help(L("알림함에서 빼기 (답은 채팅에 남아요)", "Remove from inbox (the answer stays in the chat)"))
+                    } else if let time {
                         Text(time).font(.system(size: 10).monospacedDigit()).foregroundColor(.secondary).lineLimit(1).fixedSize()
                     }
                 }

@@ -1069,7 +1069,13 @@ reports as "fold"/"folded", so a browser losing its storage, or another browser 
 `saveNotes(_:room:text:)` (2026-11-26: `POST /api/chat/<id>/notes`, the chat's 메모 edited on the page, into `ChatNotes`' open panel
 when it shows that chat, else its file; `chat` returns them as "notes") and `projectInfo(_:project:)` (2026-11-26:
 `GET /api/project?id=`, a project folder's Project info as JSON only to read: repository, rules file names (not their text), folders and files, links,
-how many memory notes are in use per kind, chat-only folders, lock and the TODOs left; nothing on the page changes a project).
+how many memory notes are in use per kind, chat-only folders, lock and the TODOs left; nothing on the page changes a project) and
+`dismissRequest(_:room:)`/`restoreRequest(_:room:)` (2026-12-02: `POST /api/inbox/<room>/dismiss` and `/restore`, the page's swipe on
+an AI's request and its Undo, the Mac panel's ✓ and Undo through `Discussion.dismissInputRequest`: only a chat's request, which `inbox`
+marks "dismiss"; approvals and TODO items have no such way out) and `configure(_:room:_:)` (2026-12-02: `POST /api/chat/<id>/configure`,
+the message box's account, model and thinking chips picked on the page and saved in the chat as the Mac's chips save them, checked
+again: an account the chat may call, a model of the one account answering alone, a level its model takes, not while it answers;
+`chat` returns the chips as "config", `composer` takes the new chat's picks as `account`/`model`/`effort` and `create` its `config`).
 
 ## Records
 

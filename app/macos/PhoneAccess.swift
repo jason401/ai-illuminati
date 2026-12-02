@@ -378,9 +378,10 @@ final class PhoneServer: ObservableObject {
     }
 
     // GET /api/chats[?n.<list>=<rows>] (with the inbox's 🔴/🟡), GET /api/search?q=, GET /api/chat/<id>[?open=1], GET /api/image/<chat>/<picture>,
-    // POST /api/chat/new {text, images, project?, mentions?} → {id}, GET /api/chat/new[?project=] (its message box's @ and / lists),
-    // POST /api/chat/<id>/send {text, images, mentions?}, POST /api/chat/<id>/notes {text}, POST /api/chat/<id>/pictures {turn} (load again),
-    // POST /api/approval/<id> {allow},
+    // POST /api/chat/new {text, images, project?, mentions?, config?} → {id}, GET /api/chat/new[?project=&account=&model=&effort=]
+    // (its message box's @ and / lists and chips), POST /api/chat/<id>/send {text, images, mentions?}, POST /api/chat/<id>/notes {text},
+    // POST /api/chat/<id>/pictures {turn} (load again), POST /api/chat/<id>/configure {account|model|effort} ("" = Auto),
+    // POST /api/approval/<id> {allow}, POST /api/inbox/<room>/dismiss and /restore (an AI's request out of the inbox, and Undo),
     // GET /api/project?id=<project> (its Project info, only to read), POST /api/fold {key, folded} (a list section or project folder, shared with the Mac's sidebar),
     // GET /api/usage, POST /api/usage/refresh (returns the cached reading immediately),
     // GET /api/update, POST /api/update/check, POST /api/update/install (409 while an update step runs).
@@ -405,11 +406,12 @@ final class PhoneServer: ObservableObject {
             guard let body = request.json else { return .error(400, "bad request") }
             let photos = ((body["images"] as? [String]) ?? []).compactMap { Data(base64Encoded: $0) }
             let made = RemoteChats.create(discussion, project: body["project"] as? String, text: (body["text"] as? String) ?? "", photos: photos,
-                                          mentions: (body["mentions"] as? [String]) ?? [])
+                                          mentions: (body["mentions"] as? [String]) ?? [], config: (body["config"] as? [String: String]) ?? [:])
             guard let id = made.id else { return .error(409, made.reason ?? L("보내지 못했어요.", "Could not send.")) }
             return .json(["id": id.uuidString])
         case ("GET", "chat", 3) where parts[2] == "new":
-            return .json(RemoteChats.composer(discussion, project: request.query["project"]))
+            let q = request.query
+            return .json(RemoteChats.composer(discussion, project: q["project"], account: q["account"], model: q["model"], effort: q["effort"]))
         case ("GET", "chat", 3):
             guard let room = UUID(uuidString: parts[2]), let chat = RemoteChats.chat(discussion, room, opened: request.query["open"] == "1") else {
                 return .error(404, L("대화를 찾지 못했어요.", "Chat not found."))
@@ -433,6 +435,16 @@ final class PhoneServer: ObservableObject {
             }
             discussion.reloadPictures(room, turn: turn)
             return .json(["ok": true])
+        case ("POST", "chat", 4) where parts[3] == "configure":
+            guard let room = UUID(uuidString: parts[2]), let body = request.json else { return .error(400, "bad request") }
+            if let reason = RemoteChats.configure(discussion, room: room, body) { return .error(409, reason) }
+            return .json(["ok": true])
+        case ("POST", "inbox", 4) where parts[3] == "dismiss" || parts[3] == "restore":
+            guard let room = UUID(uuidString: parts[2]) else { return .error(400, "bad request") }
+            let done = parts[3] == "dismiss" ? RemoteChats.dismissRequest(discussion, room: room) : RemoteChats.restoreRequest(discussion, room: room)
+            return done ? .json(["ok": true])
+                : .error(409, parts[3] == "dismiss" ? L("알림함에 그 요청이 없어요.", "No such request in the inbox.")
+                                                    : L("그 사이 답장했거나 대화가 바뀌어서 되돌리지 않았어요.", "Not brought back: the chat was answered or changed since."))
         case ("POST", "chat", 4) where parts[3] == "notes":
             guard let room = UUID(uuidString: parts[2]), let text = request.json?["text"] as? String else { return .error(400, "bad request") }
             if let reason = RemoteChats.saveNotes(discussion, room: room, text: text) { return .error(409, reason) }

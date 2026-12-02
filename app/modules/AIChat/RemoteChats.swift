@@ -3,6 +3,7 @@ import AIAccounts
 import AILocalization
 import AIChatRecords
 import AIProjects
+import AIRuntime
 
 // The iPhone page's view of the chats (the App serves it through AIRemote): the sidebar's sections in its order,
 // one chat's messages and approval cards, and a message sent the way the message box sends it. Values are plain
@@ -118,7 +119,9 @@ public enum RemoteChats {
                 return entry(t.id, "yellow", "review", name: Inbox.projectName(t, todos: todo, names: names), line: L("TODO 결과 확인 · ", "TODO result · ") + t.title,
                              time: nil, room: chat(t.room))
             case .request(let room, let name, let text, _):
-                return entry(room, "yellow", "request", name: name, line: text, time: nil, room: room.uuidString)
+                var row = entry(room, "yellow", "request", name: name, line: text, time: nil, room: room.uuidString)
+                row["dismiss"] = true   // the only item a swipe may take out (dismissRequest)
+                return row
             case .knowledge(let k):
                 var row = entry(k.id, "yellow", "knowledge", name: k.title, line: k.reason, time: nil, room: nil)
                 row["approval"] = k.id.uuidString; row["detail"] = k.diff.map(\.marked).joined(separator: "\n")
@@ -128,6 +131,11 @@ public enum RemoteChats {
         }
         return blocked + check
     }
+
+    // The page's swipe on an AI's request (POST /api/inbox/<room>/dismiss) and its Undo (…/restore), the Mac panel's ✓ and
+    // Undo (Discussion.dismissInputRequest): only a chat's request, never an approval or a TODO. False: nothing to do.
+    public static func dismissRequest(_ d: Discussion, room: UUID) -> Bool { d.dismissInputRequest(room) }
+    public static func restoreRequest(_ d: Discussion, room: UUID) -> Bool { d.restoreInputRequest(room) }
 
     // The page's Apply / Reject on a knowledge review's change (POST /api/approval/<id>). nil: no such waiting change;
     // "": done; otherwise why nothing was applied (changed since: the item closed; a failure: it stays).
@@ -224,8 +232,72 @@ public enum RemoteChats {
                                      "readOnly": chat.meetingOf != nil]
         if let project = WorkingChats.projectName(chat, todo: TodoStore.shared.snapshot, names: ProjectInfoStore.shared.names) { result["project"] = project }
         result["notes"] = notes(room)
-        let plain = Discussion.modernModes && d.configuration(of: room).mode == 0 && chat.meetingOf == nil
+        let config = d.configuration(of: room)
+        let plain = Discussion.modernModes && config.mode == 0 && chat.meetingOf == nil
+        if plain { result["config"] = Self.config(d, members: d.memberIDs(room: room), model: config.model, effort: config.effort) }
         return result.merging(picks(d, plain: plain, project: chat.workspace?.project != nil, lock: chat.enterpriseLock)) { a, _ in a }
+    }
+
+    // The message box's three chips (the Mac's accountChip, modelChip and effortChip): who answers, the model (only once
+    // one account answers alone, never a local model) and thinking, each Auto or what was picked, with what each list
+    // offers. The account list is the @ list ("mentions"); several members (checked on the Mac) come as their names.
+    static func config(_ d: Discussion, members: [String], model: String?, effort: String?) -> [String: Any] {
+        let accounts = d.model.accounts
+        let account = members.count == 1 ? accounts.first { $0.id == members[0] } : nil
+        let choices = account.map { $0.provider == .ollama ? [] : ChatModelChoices.shared.choices($0) } ?? []
+        let picked = account == nil ? nil : model
+        let levels = account.map { CloudEffort.levels(for: $0, model: picked) } ?? Array(CloudEffort.all.prefix(5))
+        let level = levels.isEmpty ? nil : effort
+        var out: [String: Any] = [
+            "members": members, "names": members.compactMap { id in accounts.first { $0.id == id }.map { d.label($0) } },
+            "model": picked ?? NSNull(), "modelTitle": picked.map { p in choices.first { $0.id == p }?.title ?? p } ?? L("자동", "Auto"),
+            "models": choices.map { ["id": $0.id, "title": $0.title] }, "modelOff": account == nil || account?.provider == .ollama,
+            "effort": level ?? NSNull(), "effortTitle": CloudEffort.title(level),
+            "efforts": levels.map { ["id": $0, "title": CloudEffort.title($0)] }, "effortOff": levels.isEmpty]
+        if let account {
+            out["account"] = account.id
+            if let c = colors(account.provider) { out["color"] = c }
+            if account.provider == .gemini && choices.isEmpty { out["modelLoading"] = true }   // agy's list comes later
+        }
+        return out
+    }
+
+    // A chip picked on the page (POST /api/chat/<id>/configure {account|model|effort}; "" is Auto), saved in the chat as
+    // the Mac's menus save it, so both show it. Checked again here: an account this chat may call (the @ list's rule,
+    // Enterprise lock included), a model of the one account answering alone, a level its model takes; not while it
+    // answers, nor in a meeting record. Returns why nothing changed.
+    public static func configure(_ d: Discussion, room: UUID, _ body: [String: Any]) -> String? {
+        guard d.host == nil, let chat = d.conversations.first(where: { $0.id == room }) else { return L("대화를 찾지 못했어요.", "Chat not found.") }
+        guard chat.meetingOf == nil, Discussion.modernModes, d.configuration(of: room).mode == 0 else {
+            return L("이 대화에서는 고를 수 없어요.", "This chat has no such choice.")
+        }
+        guard !d.runningRooms.contains(room), !d.importingMaterials else { return L("답하는 중에는 바꿀 수 없어요.", "Cannot change it while answering.") }
+        if let id = body["account"] as? String {
+            if id.isEmpty { d.pickAccountAuto(room: room); return nil }
+            guard Discussion.mentionable(d.model.accounts, lock: chat.enterpriseLock, localEnabled: d.model.localEnabled).contains(where: { $0.id == id }) else {
+                return L("이 대화에서 부를 수 없는 계정이에요.", "This chat cannot call that account.")
+            }
+            d.pickAccount(id, room: room)
+            return nil
+        }
+        let members = d.memberIDs(room: room)
+        let account = members.count == 1 ? d.model.accounts.first { $0.id == members[0] } : nil
+        if let pick = body["model"] as? String {
+            guard let account, account.provider != .ollama else { return L("계정을 하나 고르면 모델을 정할 수 있어요.", "Pick one account to choose its model.") }
+            if pick.isEmpty { d.pickModel(nil, room: room); return nil }
+            guard ChatModelChoices.shared.choices(account).contains(where: { $0.id == pick }) else { return L("그 계정에 없는 모델이에요.", "That account has no such model.") }
+            d.pickModel(pick, room: room)
+            return nil
+        }
+        if let level = body["effort"] as? String {
+            if level.isEmpty { d.pickEffort(nil, room: room); return nil }
+            let model = account == nil ? nil : d.configuration(of: room).model
+            let levels = account.map { CloudEffort.levels(for: $0, model: model) } ?? Array(CloudEffort.all.prefix(5))
+            guard levels.contains(level) else { return L("이 모델이 받지 않는 thinking 단계예요.", "This model does not take that thinking level.") }
+            d.pickEffort(level, room: room)
+            return nil
+        }
+        return L("바꿀 것이 없어요.", "Nothing to change.")
     }
 
     // A project folder's "Project info" as the phone page shows it, only to read (ProjectInfoView on the Mac, which also
@@ -330,11 +402,20 @@ public enum RemoteChats {
         return ["mentions": mentions, "routes": routes]
     }
 
-    // The lists for a new chat's message box (GET /api/chat/new?project=): a plain chat, locked like the project's new chat.
-    public static func composer(_ d: Discussion, project: String?) -> [String: Any] {
+    // The lists for a new chat's message box (GET /api/chat/new?project=&account=&model=&effort=): a plain chat, locked like
+    // the project's new chat, with its chips as the page picked them so far (kept on the page until the first message
+    // takes them to `create`); a pick this chat could not take reads as Auto.
+    public static func composer(_ d: Discussion, project: String?, account: String? = nil, model: String? = nil, effort: String? = nil) -> [String: Any] {
         let group = project.flatMap { id in projectGroups(d).first { $0.id == id } }
-        return picks(d, plain: Discussion.modernModes, project: group != nil,
-                     lock: group.flatMap { SidebarProjects.lock(of: $0, todo: TodoStore.shared.snapshot) })
+        let lock = group.flatMap { SidebarProjects.lock(of: $0, todo: TodoStore.shared.snapshot) }
+        var out = picks(d, plain: Discussion.modernModes, project: group != nil, lock: lock)
+        guard Discussion.modernModes else { return out }
+        let chosen = Discussion.mentionable(d.model.accounts, lock: lock, localEnabled: d.model.localEnabled).first { $0.id == account }
+        let models = chosen.map { $0.provider == .ollama ? [] : ChatModelChoices.shared.choices($0) } ?? []
+        let picked = models.contains { $0.id == model } ? model : nil
+        let levels = chosen.map { CloudEffort.levels(for: $0, model: picked) } ?? Array(CloudEffort.all.prefix(5))
+        out["config"] = config(d, members: chosen.map { [$0.id] } ?? [], model: picked, effort: levels.contains(effort ?? "") ? effort : nil)
+        return out
     }
     static func projectGroups(_ d: Discussion) -> [ProjectGroup] {
         SidebarProjects.group(d.listedConversations.filter(\.hasContent), todo: TodoStore.shared.snapshot, pinned: SidebarFold.shared.pinnedProjects,
@@ -372,7 +453,10 @@ public enum RemoteChats {
     // A new chat from the phone, made only when its first message goes (so leaving before sending leaves nothing behind):
     // a loose chat, or a chat in the project whose sidebar id (ProjectGroup.id) is given. The Mac's open chat stays open.
     // Returns the new chat's id, or why it was not sent.
-    public static func create(_ d: Discussion, project: String?, text: String, photos: [Data], mentions: [String] = []) -> (id: UUID?, reason: String?) {
+    // `config`: the chips picked on the new chat's page ("account", "model", "effort"), saved before the first message
+    // goes so its answer already uses them (checked like `configure`).
+    public static func create(_ d: Discussion, project: String?, text: String, photos: [Data], mentions: [String] = [],
+                              config: [String: String] = [:]) -> (id: UUID?, reason: String?) {
         guard d.host == nil else { return (nil, L("이 Mac에서는 새 대화를 만들 수 없어요.", "Cannot start a chat on this Mac.")) }
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !photos.isEmpty else { return (nil, L("보낼 내용이 없어요.", "Nothing to send.")) }
         guard d.runningRooms.count < Discussion.maxRunning else {
@@ -391,7 +475,8 @@ public enum RemoteChats {
             d.conversations.insert(fresh, at: 0)
             room = fresh.id
         }
-        if let reason = send(d, room: room, text: text, photos: photos, mentions: mentions) {
+        let picks = ["account", "model", "effort"].compactMap { key in config[key].flatMap { $0.isEmpty ? nil : [key: $0] } }
+        if let reason = picks.lazy.compactMap({ configure(d, room: room, $0) }).first ?? send(d, room: room, text: text, photos: photos, mentions: mentions) {
             if let chat = d.conversations.first(where: { $0.id == room }), chat.turns.isEmpty {
                 try? ChatStore.delete(chat)
                 d.conversations.removeAll { $0.id == room }

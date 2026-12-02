@@ -1845,6 +1845,30 @@ public final class Discussion: ObservableObject {
         writeUnread()
     }
 
+    // Takes an AI's request out of the inbox without replying (the panel's ✓ or right-click, the phone's swipe): the
+    // latest turn's request goes, its answer stays, and the chat counts as read. Saved with the chat, so the Mac and the
+    // phone both drop it; the chat keeps its place in the lists. False: no request waits there.
+    @discardableResult func dismissInputRequest(_ room: UUID) -> Bool {
+        guard host == nil, !runningRooms.contains(room), let i = conversations.firstIndex(where: { $0.id == room }),
+              ChatInputRequest.pending(in: conversations[i]) != nil, let last = conversations[i].turns.indices.last,
+              let text = conversations[i].turns[last].inputRequest else { return false }
+        ChatInputRequest.dismissed[room] = (conversations[i].turns[last].id, text)
+        conversations[i].turns[last].inputRequest = nil
+        ChatStore.save(conversations[i])
+        markSeen(room)
+        return true
+    }
+
+    // Undo: the request comes back only while that turn is still the chat's latest (a reply since handled it for real).
+    @discardableResult func restoreInputRequest(_ room: UUID) -> Bool {
+        guard let saved = ChatInputRequest.dismissed.removeValue(forKey: room), host == nil, !runningRooms.contains(room),
+              let i = conversations.firstIndex(where: { $0.id == room }), let last = conversations[i].turns.indices.last,
+              conversations[i].turns[last].id == saved.turn, conversations[i].turns[last].inputRequest == nil else { return false }
+        conversations[i].turns[last].inputRequest = saved.text
+        ChatStore.save(conversations[i])
+        return true
+    }
+
     // Several at once, one write.
     func markSeen(_ rooms: [UUID]) {
         let before = unreadRooms.count

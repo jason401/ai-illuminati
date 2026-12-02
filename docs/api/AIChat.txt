@@ -507,14 +507,17 @@ QueuedMessage.sentAt | var sentAt: Date
 QueuedMessage.text | var text: String
 RemoteChats | enum RemoteChats
 RemoteChats.chat(_:_:opened:) | static func chat(_ d: Discussion, _ room: UUID, opened: Bool) -> [String : Any]?
-RemoteChats.composer(_:project:) | static func composer(_ d: Discussion, project: String?) -> [String : Any]
-RemoteChats.create(_:project:text:photos:mentions:) | static func create(_ d: Discussion, project: String?, text: String, photos: [Data], mentions: [String] = []) -> (id: UUID?, reason: String?)
+RemoteChats.composer(_:project:account:model:effort:) | static func composer(_ d: Discussion, project: String?, account: String? = nil, model: String? = nil, effort: String? = nil) -> [String : Any]
+RemoteChats.configure(_:room:_:) | static func configure(_ d: Discussion, room: UUID, _ body: [String : Any]) -> String?
+RemoteChats.create(_:project:text:photos:mentions:config:) | static func create(_ d: Discussion, project: String?, text: String, photos: [Data], mentions: [String] = [], config: [String : String] = [:]) -> (id: UUID?, reason: String?)
 RemoteChats.decideKnowledge(_:apply:) | static func decideKnowledge(_ id: UUID, apply: Bool) -> String?
+RemoteChats.dismissRequest(_:room:) | static func dismissRequest(_ d: Discussion, room: UUID) -> Bool
 RemoteChats.fold(_:folded:) | static func fold(_ key: String, folded: Bool) -> Bool
 RemoteChats.image(_:_:id:) | static func image(_ d: Discussion, _ room: UUID, id: UUID) -> URL?
 RemoteChats.inbox(_:now:) | static func inbox(_ d: Discussion, now: Date = Date()) -> [[String : Any]]
 RemoteChats.list(_:limits:) | static func list(_ d: Discussion, limits: [String : Int] = [:]) -> [[String : Any]]
 RemoteChats.projectInfo(_:project:) | static func projectInfo(_ d: Discussion, project: String) -> [String : Any]?
+RemoteChats.restoreRequest(_:room:) | static func restoreRequest(_ d: Discussion, room: UUID) -> Bool
 RemoteChats.saveNotes(_:room:text:) | static func saveNotes(_ d: Discussion, room: UUID, text: String) -> String?
 RemoteChats.search(_:_:) | static func search(_ d: Discussion, _ query: String) -> [[String : Any]]
 RemoteChats.send(_:room:text:photos:mentions:) | static func send(_ d: Discussion, room: UUID, text: String, photos: [Data], mentions: [String] = []) -> String?

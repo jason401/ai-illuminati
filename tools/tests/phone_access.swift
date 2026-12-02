@@ -156,7 +156,35 @@ func testPhoneServer() {
     if let at = chat.conversations.firstIndex(where: { $0.id == room }), chat.conversation(room).turns.count > 1 { chat.conversations[at].turns.removeLast() }
     let page = String(decoding: RemotePage.html(), as: UTF8.self)
     expect(page.contains("id=\"picker\"") && page.contains("function menuFind()") && page.contains("setPicks(data)") && page.contains("{ text, images, mentions }")
-           && page.contains("'/api/chat/new' + (project ?"), "phone page: the @ and / lists above the message box, picks sent with the message")
+           && page.contains("function loadComposer(key)"), "phone page: the @ and / lists above the message box, picks sent with the message")
+    // The message box's chips (the Mac's account, model and thinking pickers): they come with a plain chat, a pick on the
+    // phone is saved in the chat (so the Mac's chips show it), and what the chat cannot take is refused.
+    func chips() -> [String: Any] { call("GET", "/api/chat/\(room.uuidString)").1["config"] as? [String: Any] ?? [:] }
+    func configure(_ body: [String: Any], _ to: UUID? = nil) -> Int { call("POST", "/api/chat/\((to ?? room).uuidString)/configure", body).0 }
+    let opus = CloudModels.claudeChoices[1].id
+    expect(chips()["account"] as? String == "phone-claude" && chips()["modelOff"] as? Bool == false
+           && (chips()["models"] as? [[String: Any]])?.count == CloudModels.claudeChoices.count && (chips()["efforts"] as? [[String: Any]])?.count == 5,
+           "phone server: the chips come with the chat, with its one account's models and levels \(chips())")
+    expect(configure(["model": opus]) == 200 && configure(["effort": "high"]) == 200 && chat.configuration(of: room).model == opus
+           && chat.configuration(of: room).effort == "high" && chips()["model"] as? String == opus && chips()["effortTitle"] as? String == CloudEffort.title("high"),
+           "phone server: a model and thinking picked on the phone are the chat's")
+    expect(configure(["model": "no-such-model"]) == 409 && configure(["effort": "ultra"]) == 409 && configure(["account": "nobody"]) == 409
+           && configure([:]) == 409 && configure(["effort": "low"], UUID()) == 409, "phone server: a model, level or account the chat cannot take is refused")
+    chat.runningRooms.insert(room)
+    expect(configure(["effort": "low"]) == 409 && chat.configuration(of: room).effort == "high", "phone server: nothing changes while the chat answers")
+    chat.runningRooms.remove(room)
+    expect(configure(["account": ""]) == 200 && chat.configuration(of: room).model == nil && chat.configuration(of: room).soloAccountID == nil
+           && chips()["modelOff"] as? Bool == true && (chips()["members"] as? [String])?.isEmpty == true && configure(["model": opus]) == 409,
+           "phone server: Auto takes the model back to Auto, and no model is picked without one account")
+    expect(configure(["account": "phone-claude"]) == 200 && chat.memberIDs(room: room) == ["phone-claude"] && chat.configuration(of: room).soloAccountID == "phone-claude",
+           "phone server: one account picked on the phone answers alone")
+    chat.configure(room: room) { $0.effort = nil }
+    let fresh = call("GET", "/api/chat/new?account=phone-claude&model=\(opus)&effort=max").1["config"] as? [String: Any] ?? [:]
+    let unknown = call("GET", "/api/chat/new?account=nobody&model=\(opus)").1["config"] as? [String: Any] ?? [:]
+    expect(fresh["account"] as? String == "phone-claude" && fresh["model"] as? String == opus && fresh["effort"] as? String == "max"
+           && unknown["account"] == nil && unknown["model"] is NSNull, "phone server: a new chat's chips as the page picked them, what it cannot take as Auto")
+    expect(page.contains("id=\"chips\"") && page.contains("'/configure', { [kind]: value }") && page.contains("config: newPicks[key]"),
+           "phone page: the chips, saved in the chat, a new chat's going with its first message")
     let list = call("GET", "/api/chats").1["sections"] as? [[String: Any]] ?? []
     expect(list.contains { ($0["chats"] as? [[String: Any]] ?? []).contains { $0["id"] as? String == room.uuidString } }, "phone server: the list has the chat")
     // Folding on the phone is the Mac sidebar's (SidebarFold): sections carry its key and state, POST /api/fold changes
@@ -313,6 +341,19 @@ func testPhoneServer() {
     expect(call("GET", "/api/chat/\(waiting.id.uuidString)?open=1").0 == 200
            && RemoteChats.inbox(chat).contains { $0["room"] as? String == waiting.id.uuidString },
            "phone server: opening a request leaves it waiting in Inbox")
+    // Swiped out on the phone (the Mac panel's ✓): only an AI's request leaves without a reply; Undo brings it back once.
+    func waits() -> Bool { RemoteChats.inbox(chat).contains { $0["room"] as? String == waiting.id.uuidString && $0["kind"] as? String == "request" } }
+    expect(input?["dismiss"] as? Bool == true && mine?["dismiss"] == nil && tool?["dismiss"] == nil, "phone server: only an AI's request can be swiped out")
+    expect(call("POST", "/api/inbox/\(request.id.uuidString)/dismiss").0 == 409 && call("POST", "/api/inbox/\(UUID().uuidString)/dismiss").0 == 409
+           && ProjectCenter.shared.requests.contains { $0.id == request.id }, "phone server: an approval or an unknown chat is not taken out")
+    expect(call("POST", "/api/inbox/\(waiting.id.uuidString)/dismiss").0 == 200 && !waits() && chat.conversation(waiting.id).turns[0].inputRequest == nil
+           && chat.conversation(waiting.id).turns.count == 1, "phone server: the request leaves the inbox, the chat stays as it was")
+    expect(call("POST", "/api/inbox/\(waiting.id.uuidString)/dismiss").0 == 409, "phone server: a request goes once")
+    expect(call("POST", "/api/inbox/\(waiting.id.uuidString)/restore").0 == 200 && waits() && call("POST", "/api/inbox/\(waiting.id.uuidString)/restore").0 == 409,
+           "phone server: Undo brings it back once")
+    let swipePage = String(decoding: RemotePage.html(), as: UTF8.self)
+    expect(swipePage.contains("data-dismiss=") && swipePage.contains("'/dismiss', {}") && swipePage.contains("'/restore', {}") && swipePage.contains("swBusy()"),
+           "phone page: an AI's request swipes out of the inbox, with Undo")
     chat.conversations.removeAll { $0.id == waiting.id || $0.id == failed.id }
     ProjectCenter.shared.requests.removeAll { $0.id == outside.id }
     ProjectCenter.shared.expired.removeAll { $0.id == late.id }
@@ -348,6 +389,16 @@ func testPhoneServer() {
         let newList = call("GET", "/api/chats").1["sections"] as? [[String: Any]] ?? []
         expect(newList.contains { ($0["chats"] as? [[String: Any]] ?? []).contains { $0["id"] as? String == newRoom.uuidString } }, "phone server: the list has the new chat")
     }
+    // A new chat's chips go with its first message, so its answer already uses them; one it cannot take makes no chat.
+    let count = chat.conversations.count
+    expect(call("POST", "/api/chat/new", ["text": "x", "config": ["account": "phone-claude", "model": "no-such-model"]]).0 == 409
+           && chat.conversations.count == count, "phone server: a new chat with a pick it cannot take is not made")
+    let picked = call("POST", "/api/chat/new", ["text": "with picks", "config": ["account": "phone-claude", "model": "opus", "effort": "low"]])
+    settle()
+    let pickedRoom = (picked.1["id"] as? String).flatMap(UUID.init(uuidString:))
+    expect(picked.0 == 200 && pickedRoom.map { chat.configuration(of: $0).soloAccountID == "phone-claude" && chat.configuration(of: $0).model == "opus"
+                                                && chat.configuration(of: $0).effort == "low" && chat.conversation($0).turns.count == 1 } == true,
+           "phone server: a new chat starts with the chips picked on the phone \(picked.1)")
 
     // Recents starts at the sidebar's page, with pins first. "Show more" (?n.<key>=) lengthens it.
     for i in 0..<14 { var c = Conversation(); c.title = "older \(i)"; c.turns = [ChatTurn(question: "q")]; chat.conversations.append(c) }

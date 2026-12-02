@@ -3372,8 +3372,15 @@ func testUnreadChats() {
     chat.open(a)
     chat.markAllSeen()
     expect(pending(chat) == [a], "opening a chat or marking it read does not handle the request")
+    // Taken out by hand (the panel's ✓ or right-click, the phone's swipe): saved, the answer kept; Undo once, never after a reply.
+    expect(chat.dismissInputRequest(a) && pending(chat).isEmpty && pending(Discussion(model: model)).isEmpty
+           && chat.conversation(a).turns.last?.final == "Choose a branch." && !chat.dismissInputRequest(a),
+           "a request taken out of Inbox stays out after a restart; its answer stays")
+    expect(chat.restoreInputRequest(a) && pending(chat) == [a] && !chat.restoreInputRequest(a), "Undo brings the request back once")
+    chat.dismissInputRequest(a)
     chat.workspaceAnswer = { _, _, _, _, _ in .success("Done. Anything else?") }
     chat.draft = "use the current branch"; chat.send(); settle()
+    expect(!chat.restoreInputRequest(a), "Undo after a reply brings nothing back")
     expect(pending(chat).isEmpty && chat.unreadRooms[a] != nil, "replying handles the request; a casual question stays in Unread when unseen")
     print("PASS: Unread and Inbox requests (read state, persistence, explicit request, reply)")
 }

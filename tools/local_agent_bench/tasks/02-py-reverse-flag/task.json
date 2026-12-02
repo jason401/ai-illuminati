@@ -1,0 +1,2 @@
+{"prompt": "Add a --reverse option to sortlines.py: when given, lines are printed in reverse sorted order. Keep the existing --unique option working. test_sortlines.py already tests it; make it pass without changing the tests.",
+ "check": ["python3", "-m", "unittest", "-q", "test_sortlines"], "protected": ["test_sortlines.py"]}

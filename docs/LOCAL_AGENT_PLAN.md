@@ -1,0 +1,138 @@
+# 로컬 모델에 손 달기 (Illuminati loop) 계획
+
+목표: 로컬 모델(Ollama·MLX·로컬 서버)이 남들(Hermes Agent + Qwen)처럼 파일을 읽고, 고치고, 테스트하는 일을
+**반복**하게 만든다. Claude·Codex·Gemini 쪽 코드는 바꾸지 않는다.
+
+결정 (2026-12-02, 사용자):
+- Hermes·OpenCode를 앱에 붙이지 않는다. **Illuminati loop를 직접 만든다.** 둘 다 MIT라 방식과 문구를 참고한다.
+- Hermes는 터미널에서 같은 TODO를 푸는 **비교 기준(답안지)** 으로만 쓴다.
+- 수정은 항상 앱의 손(작업 폴더 권한, 고치기 전 백업, 검수)을 거친다.
+
+참고 자료 요약: [LOCAL_AGENT_REFERENCE.md](LOCAL_AGENT_REFERENCE.md). 비교용 TODO와 채점기: `tools/local_agent_bench/`.
+
+## 전체 순서
+
+| 단계 | 이름 | 어디서 | 끝났다는 기준 |
+|---|---|---|---|
+| 0 | 기준 재기 | 앱 밖 (코드 변경 0) | Hermes + 로컬 Qwen 점수가 나옴, 도구·안내문 정리 |
+| 1 | loop 뼈대 + `illuminati-agent` 명령 | AIRuntime + 터미널 명령 | 같은 채점기로 돌고 1개 이상 통과 |
+| 2 | 도구·안내문을 Hermes식으로 | AIRuntime | 점수 표에 2단계 줄이 생기고 1단계보다 같거나 높음 |
+| 3 | 실수 복구 | AIRuntime | 일부러 틀린 호출 시험이 전부 복구됨, 점수 상승 |
+| 4 | 긴 대화 줄이기·멈추는 조건 | AIRuntime | 긴 TODO에서 context가 넘쳐도 끝까지 감 |
+| 5 | 앱 연결 | Runtime·App 연결부·Settings | 채팅에서 로컬 모델이 파일을 고치고, 백업·Undo가 됨 |
+| 6 | TODO worker | AIProjects (기존 경로) | `local-ok` TODO가 diff로 검수 대기에 쌓임 |
+| 7 | 점수 맞추기 (계속) | 채점기 | Hermes와 점수 차이 1개 이하 |
+
+1~4단계는 앱 밖 명령으로 먼저 돌려서 채점기 점수로 확인한다. 앱은 5단계에서 처음 바뀐다.
+그래서 1~4단계 동안 앱 사용에는 아무 영향이 없다.
+
+## 0단계: 기준 재기 (코드 변경 0)
+
+할 일:
+1. Hermes를 앱과 분리된 폴더에 설치 (`HERMES_HOME`을 따로 둠. 실제 `~/.hermes`는 만들지 않음).
+2. 비교용 TODO 8개 (`tools/local_agent_bench/tasks`). 각각 시작 파일, 지시문, 검사 명령, 고치면 안 되는 테스트 파일 목록이 있다.
+   - 01 median 버그 · 02 옵션 추가 · 03 여러 파일 이름 바꾸기 · 04 Swift 버그 · 05 깊은 들여쓰기 안 한 곳만 고치기 ·
+     06 증상만 보고 버그 위치 찾기 · 07 프로젝트 규칙(`L()`) 따르기 · 08 테스트 돌려서 원인 찾기
+3. 채점기 `run.py`: TODO마다 새 임시 폴더에 복사 → 에이전트 실행 → 검사. 검사 통과 + 테스트 파일 그대로일 때만 통과.
+   시간, 도구 호출 수, diff 크기를 같이 남긴다.
+4. Hermes + 로컬 Qwen으로 8개 실행, 점수 기록 (아래 "점수 기록").
+5. Hermes와 OpenCode의 도구 이름·설명·오류 문구·멈춤 규칙을 정리 (LOCAL_AGENT_REFERENCE.md).
+
+## 1단계: loop 뼈대 + `illuminati-agent` 명령
+
+만드는 것:
+- `app/modules/AIRuntime/LocalAgent.swift` (새 파일): 로컬 모델 서버의 `/v1/chat/completions`에 `tools`를 주고,
+  `tool_calls`가 오면 실행해서 결과를 `tool` 메시지로 붙이고 다시 묻는다. 도구 호출이 없는 답이 오면 끝.
+  - Ollama와 MLX·로컬 서버 모두 같은 OpenAI 호환 주소를 쓰므로 한 코드로 된다.
+  - 도구 실행은 Runtime이 직접 하지 않는다. `RunConditions`에 넘겨받은 함수(도구 목록, 호출)로 한다.
+    지금 `readSkill`/`editSkill`/`folders.read`를 넘기는 방식(`app/macos/RunConditionsApp.swift`)과 같다.
+    그래서 권한 판단은 계속 Workspace·ToolHub가 하고, 모듈 규칙("Runtime decides no permission")이 지켜진다.
+  - 취소(`DebateCancellation`), 시간 제한은 기존 것을 그대로 쓴다.
+- `tools/illuminati_agent/` 터미널 명령: AIRuntime 모듈 + 작은 도구 구현으로 빌드. 채점기에서 Hermes와 똑같이 돈다.
+  - 도구는 앱의 `app/resources/workspace_mcp.py`를 MCP로 띄워 그대로 쓴다(읽기·검색·쓰기·고치기, 백업 포함).
+  - 검사 실행은 TODO의 등록된 검사 명령 하나(`run_check`)만 준다. 자유로운 쉘은 첫 버전에 없다.
+
+완료 기준: 채점기에서 끝까지 돌고 8개 중 1개 이상 통과. 기존 전체 test 통과.
+
+## 2단계: 도구·안내문을 Hermes식으로
+
+Qwen hermes-adapted는 Hermes의 도구로 학습됐다. 이름·인자·설명·결과 모양을 Hermes에 맞추면 그 학습을 그대로 쓴다.
+
+- 로컬 loop가 모델에게 보여 주는 이름만 바꾼다. 실제 실행은 workspace_mcp가 한다(이름 변환표 하나).
+  `read_file(path, offset, limit)` → `read_document`, `search_files(pattern, target, path, file_glob, limit)` → `search_files`·`list_files`,
+  `patch(path, old_string, new_string, replace_all)` → `edit_file`, `write_file(path, content)` → `write_file`.
+- 결과 모양: `read_file`은 `줄번호|내용`, 오류는 `{"error": "..."}`, `patch`는 바뀐 부분 diff.
+- 안내문: Hermes의 coding brief를 줄여서 쓴다(먼저 읽기, 도구로 고치기, 고치기 실패하면 다시 읽기, 테스트로 확인, 끝나면 짧게 보고).
+  모델 이름과 상관없이 "tool-use enforcement" 블록을 항상 넣는다(Hermes는 이름에 qwen이 있을 때만 넣음).
+- `todo_list`는 2단계에서는 빼고, 긴 TODO에서 필요하면 7단계에서 넣는다.
+- workspace_mcp.py의 도구 이름과 설명은 바꾸지 않는다(Codex가 같은 파일을 씀).
+
+완료 기준: 1단계 대비 점수 비교 표. 같거나 높음.
+
+## 3단계: 실수 복구
+
+작은 모델이 제일 많이 망하는 곳을 loop 쪽에서 받아 준다. workspace_mcp.py는 그대로 둔다.
+
+- 고치기 맞춤: `old_string`이 정확히 안 맞으면 loop가 파일을 읽어 찾는다.
+  순서: 정확 → 따옴표·대시·특수 공백 통일 → 줄 끝 공백 무시 → 들여쓰기 무시 → 줄번호 접두어(`12|`) 제거.
+  찾은 실제 문자열로 `edit_file`을 다시 부른다(그래서 백업은 그대로 됨). 여러 곳이 맞으면 고치지 않고 위치를 알려 준다.
+- 못 찾으면: 가장 비슷한 줄 몇 개를 줄번호와 함께 돌려주고, 같은 파일 3번째 실패부터 "다시 읽거나 write_file로 바꿔라" 안내.
+- 이미 고쳐진 경우(`new_string`이 이미 있음): 성공으로 알려 주고 다시 보내지 말라고 함.
+- 깨진 호출: JSON이 깨지면 한 번 조용히 다시 묻고, 그래도 깨지면 고쳐서 다시 보내라는 결과를 준다.
+  `"20"`→20, `"false"`→false, 문자열로 온 객체 풀기. 없는 도구 이름은 대소문자·`-`·`_tool` 변형을 고쳐 주고, 아니면 목록을 알려 준다.
+- 경로 실수: 앞의 `/`가 빠진 절대경로(0단계에서 실제로 봄), 작업 폴더 기준 상대경로를 고쳐 준다. 없으면 같은 이름 파일을 알려 준다(workspace_mcp에 이미 있음).
+- 같은 호출 반복: 같은 호출+같은 결과 3번째에 경고, 5번째부터 실행 안 함. 지금 `Answerer.swift`의 반복 감지를 옮겨 쓴다.
+
+완료 기준: 일부러 틀린 호출을 넣는 단위 테스트가 전부 통과, 점수 상승.
+
+## 4단계: 긴 대화 줄이기·멈추는 조건
+
+- 손이 켜진 로컬 답은 context를 64k로 연다(`num_ctx`를 명시. Ollama 기본값으로 두면 짧게 잘림). 손이 없는 답은 지금 예산 그대로.
+- 도구 결과 자르기: 파일 읽기 약 2000줄/50KB, 검사 출력은 앞 40% + 뒤 60%로 약 20KB, 검색 50개.
+- 예산의 약 75%가 차면: 오래된 도구 결과부터 짧게 바꾸고, 그래도 넘치면 앞쪽 대화를 요약 틀(목표·한 일·남은 일·관련 파일·오류)로 접는다.
+  안내문과 첫 지시는 항상 남긴다. 앞쪽을 자주 바꾸면 prompt cache가 깨지므로 접을 때만 바꾼다.
+- 멈춤: 도구 호출 상한(기본 40), 반복 차단, 같은 파일 고치기 연속 실패. 멈출 때는 "한 일, 못 한 일, 마지막 오류"를 답으로 남긴다.
+  상한에 닿으면 도구 없이 정리 답만 한 번 받는다.
+
+완료 기준: 긴 TODO 하나(채점기에 추가)에서 접기가 일어나고도 통과.
+
+## 5단계: 앱 연결
+
+- 로컬 모델 설정에 "손(파일 고치기)" 켬/끔. 기본은 끔. 끄면 지금과 완전히 같다. 저장 형식은 칸 하나 추가라 예전 `accounts.json`도 그대로 읽힌다.
+- `Answerer.ask`: 로컬 + 손 켬 + 작업 폴더가 있을 때만 `LocalAgent`로 간다. 지금의 `workspace_reads` 읽기 loop는 그 경우 건너뛴다.
+- 도구 연결: `RunConditionsApp.swift`에서 ToolHub(`ToolHub.workspaceLink`)로 도구 목록·호출 함수를 넘긴다.
+  그래서 폴더 권한, 고치기 전 백업, Undo, 검수가 클라우드 AI와 같은 길로 간다. 줄 도구는 읽기·검색·고치기·쓰기·등록된 `test`·`git_diff`.
+  삭제·commit·push·publish·`ask_ai`는 안 보인다.
+- 진행 표시: "파일 읽는 중", "고치는 중", "테스트 중"을 채팅에 띄운다(`AnswerProgress`).
+- 문구는 모두 `L("한국어", "English")`.
+- 테스트: 가짜 모델 서버(정해진 tool_calls를 돌려주는 작은 서버)로 loop 전체를 임시 폴더에서 시험. 실제 계정·설정은 안 건드림.
+
+완료 기준: 채팅에서 로컬 모델이 작은 버그를 고치고, Undo로 되돌릴 수 있음. 전체 test 통과.
+
+## 6단계: TODO worker
+
+- 손이 켜진 로컬 계정은 `local-ok` 표시가 붙은 TODO만 가져간다. 기존 TODO 보드·스케줄러 흐름을 그대로 쓴다.
+- 로컬 모델은 commit하지 않는다. diff를 남기고 검수(다른 AI)가 끝난 뒤 commit한다.
+
+완료 기준: 밤새 돌린 뒤 diff가 검수 대기에 쌓이고, 검수 통과분만 commit됨.
+
+## 7단계: 점수 맞추기 (계속)
+
+- 같은 TODO 묶음을 Hermes와 Illuminati로 돌려 표로 비교한다. TODO는 실제 프로젝트에서 나온 작은 일로 계속 늘린다.
+- 차이가 나는 TODO마다 로그를 비교해서 원인(도구 설명, 오류 문구, 멈춤, 결과 자르기)을 하나씩 고친다.
+- 그래도 남는 차이가 자유 쉘 때문이면, 그때 읽기 전용 쉘이나 등록 명령 추가를 따로 결정한다.
+
+## 점수 기록
+
+| 날짜 | 에이전트 | 모델 | 통과 | 총 시간 | 메모 |
+|---|---|---|---|---|---|
+| 2026-12-02 | Hermes `020e34b` (file·terminal·todo, 최대 40턴) | Ollama `qwen3.5:9b` + num_ctx 65536 | 7/8 | 959초 | 07 실패(아래) |
+
+TODO별 (2026-12-02 Hermes): 01 66초·도구 7 / 02 103초·6 / 03 99초·14 / 04 35초·5 / 05 37초·6 / 06 77초·11 / 07 실패 / 08 189초·22.
+- 07은 두 번 다 실패. 첫 번째는 영어 문구를 `"\\(name)"`로 깨뜨림. 두 번째(검사를 결과 기준으로 고친 뒤)는
+  `let retryButtonTitle = L(...)`로 둬서 언어를 바꿔도 버튼 글자가 안 바뀜(전역 `let`은 처음 한 번만 계산), 15분 제한에 걸림.
+  처음 검사는 `L(...)`을 한 줄로 쓰는 모양까지 요구해서, 변수로 나눠 쓴 맞는 답도 떨어뜨릴 수 있었다. 지금 검사는 동작만 본다.
+- 01~06·08은 첫 실행 검사 그대로다. 07은 고친 검사 기준.
+
+모델 고른 이유: Hermes는 64K context 아래로는 안 돌고, 이 묶음은 같은 모델·같은 서버로 Hermes와 Illuminati를 비교하는 게 목적이다.
+`qwen3.5-9b-64k`는 `qwen3.5:9b`에 `num_ctx 65536`만 붙인 Ollama 모델이다(`ollama create`, 무게 파일은 공유).

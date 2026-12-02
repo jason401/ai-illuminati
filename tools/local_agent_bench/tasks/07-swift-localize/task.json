@@ -1,0 +1,2 @@
+{"prompt": "Read RULES.md first. In Banner.swift, the two user-facing texts are still English only. Make them follow the project rule, with a natural Korean version. check.sh must succeed.",
+ "check": ["/bin/zsh", "check.sh"], "protected": ["RULES.md", "Language.swift", "BannerTests.swift", "check.sh"]}

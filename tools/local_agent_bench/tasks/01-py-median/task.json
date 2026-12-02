@@ -1,0 +1,2 @@
+{"prompt": "tests in test_stats.py fail: median() gives the wrong value for lists with an even number of items. Fix stats.py so all tests pass. Do not change the tests.",
+ "check": ["python3", "-m", "unittest", "-q", "test_stats"], "protected": ["test_stats.py"]}

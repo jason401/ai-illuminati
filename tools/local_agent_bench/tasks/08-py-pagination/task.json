@@ -1,0 +1,2 @@
+{"prompt": "Some tests in test_pages.py fail. Run them, find the cause in pages.py and fix it. Do not change the tests.",
+ "check": ["python3", "-m", "unittest", "-q", "test_pages"], "protected": ["test_pages.py"]}

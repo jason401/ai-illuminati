@@ -1,0 +1,2 @@
+{"prompt": "In settings.py, the retry delay for the 'upload' job must become 30 seconds instead of 5, and its max_retries must become 4. Do not change any other job. Run the tests in test_settings.py to confirm.",
+ "check": ["python3", "-m", "unittest", "-q", "test_settings"], "protected": ["test_settings.py"]}

@@ -1,0 +1,2 @@
+{"prompt": "Customers report that a discount code is applied twice at checkout: a 10% code on a 100.00 cart gives 81.00 instead of 90.00. Find where this happens in the shop package and fix it. Run test_checkout.py to confirm; do not change the tests.",
+ "check": ["python3", "-m", "unittest", "-q", "test_checkout"], "protected": ["test_checkout.py"]}

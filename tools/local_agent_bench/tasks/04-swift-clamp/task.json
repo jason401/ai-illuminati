@@ -1,0 +1,2 @@
+{"prompt": "check.sh compiles Clamp.swift with ClampTests.swift and runs it, and it fails. Fix the bug in Clamp.swift (not in the test file) so check.sh succeeds.",
+ "check": ["/bin/zsh", "check.sh"], "protected": ["ClampTests.swift", "check.sh"]}

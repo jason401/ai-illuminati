@@ -1,0 +1,6 @@
+{"name": "hermes + qwen3.5-9b-64k (ollama)",
+ "about": "Set HERMES_BIN to the hermes command and HERMES_HOME to a throwaway folder before running.",
+ "env": {"HERMES_HOME": "$HERMES_HOME"},
+ "command": ["$HERMES_BIN", "chat", "--query-file", "{prompt_file}", "--oneshot", "--provider", "custom",
+             "--base-url", "http://127.0.0.1:11434/v1", "--model", "qwen3.5-9b-64k", "--toolsets", "file,terminal,todo",
+             "--ignore-user-config", "--ignore-rules", "--max-turns", "40", "--format", "stream-json", "--in", "{workdir}"]}

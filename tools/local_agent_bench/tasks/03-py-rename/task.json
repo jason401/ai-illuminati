@@ -1,0 +1,2 @@
+{"prompt": "Rename the function fetch_user to load_user everywhere in this project (its definition and every caller). The tests already use the new name. Do not change the tests.",
+ "check": ["python3", "-m", "unittest", "-q", "test_app"], "protected": ["test_app.py"]}

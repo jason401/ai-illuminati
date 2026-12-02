@@ -5,64 +5,10 @@ import AILocalization
 import AIRuntime
 import AIChat
 
-// What the menu shows of the model on this Mac (memory only; the GPU is in the chat window, LocalChip.swift):
-// - the menu bar chip while one is in memory: [▮▮▯] 6.1 · 13.3/18G ×2 · 4m — the model's GB in green, then used of all,
-//   two Macs, minutes until it leaves memory; orange or red under memory pressure. Settings → Appearance turns it off.
+// What the menu shows of the model on this Mac (memory only; the chat window's title chip has the GPU and the
+// memory, LocalChip.swift):
 // - the panel's block: name, engine, answering or idle, the same bar per Mac (model, other apps, free) and Unload.
 // - the engine tag beside each local entry (Ollama, MLX, MLX ×2, Server).
-enum LocalHUD {
-    static func menuTitle(_ loaded: LocalModel.Loaded, _ memory: LocalGauge.Memory?, answering: Bool) -> NSAttributedString {
-        let font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)
-        let text = NSMutableAttributedString(string: "  ", attributes: [.font: font])
-        guard let memory else {
-            text.append(NSAttributedString(string: loaded.title, attributes: [.font: font, .foregroundColor: NSColor.secondaryLabelColor]))
-            return text
-        }
-        let tint: NSColor? = memory.pressure == .critical ? .systemRed : memory.pressure == .warn ? .systemOrange : nil
-        let bar = NSTextAttachment()
-        bar.image = barImage(memory)
-        bar.bounds = CGRect(x: 0, y: (font.capHeight - 8) / 2, width: 30, height: 8)
-        text.append(NSAttributedString(attachment: bar))
-        text.append(NSAttributedString(string: " " + LocalGauge.gb(memory.model), attributes: [.font: font, .foregroundColor: tint ?? .systemGreen]))
-        var rest = " · \(LocalGauge.gb(memory.used))/\(LocalGauge.wholeGB(memory.total))G"
-        if loaded.pair { rest += " ×2" }
-        if !answering, let minutes = LocalGauge.minutesLeft(loaded.until) { rest += " · " + L("\(minutes)분", "\(minutes)m") }
-        text.append(NSAttributedString(string: rest, attributes: [.font: font, .foregroundColor: tint ?? .labelColor]))
-        return text
-    }
-
-    // "Qwen3 8B · MLX — model 6.1 GB · used 13.3 / 18 GB · unloads in 4 min"
-    static func tooltip(_ loaded: LocalModel.Loaded, _ memory: LocalGauge.Memory?, answering: Bool) -> String {
-        var line = "\(loaded.title) · \(loaded.engine)"
-        if let memory {
-            line += L(" — 모델 \(LocalGauge.gb(memory.model)) GB · 사용 \(LocalGauge.gb(memory.used)) / \(LocalGauge.wholeGB(memory.total)) GB",
-                      " — model \(LocalGauge.gb(memory.model)) GB · used \(LocalGauge.gb(memory.used)) / \(LocalGauge.wholeGB(memory.total)) GB")
-            if memory.pressure != .normal { line += " · " + LocalMemoryBar.pressureTitle(memory.pressure) }
-        }
-        if loaded.pair { line += L(" (이 Mac 몫)", " (this Mac's part)") }
-        if answering { line += L(" · 생성 중", " · answering") }
-        else if let minutes = LocalGauge.minutesLeft(loaded.until) { line += L(" · \(minutes)분 뒤 내려감", " · unloads in \(minutes) min") }
-        return line
-    }
-
-    // 30×8: the model (green), other apps (gray), free (light); drawn when shown, so it follows a light or dark menu bar.
-    static func barImage(_ memory: LocalGauge.Memory) -> NSImage {
-        NSImage(size: NSSize(width: 30, height: 8), flipped: false) { rect in
-            let clip = NSBezierPath(roundedRect: rect, xRadius: 2, yRadius: 2)
-            clip.addClip()
-            NSColor.labelColor.withAlphaComponent(0.18).setFill()
-            rect.fill()
-            let total = CGFloat(memory.total)
-            let model = rect.width * CGFloat(memory.model) / total, others = rect.width * CGFloat(memory.others) / total
-            NSColor.labelColor.withAlphaComponent(0.5).setFill()
-            NSRect(x: model, y: 0, width: others, height: rect.height).fill()
-            NSColor.systemGreen.setFill()
-            NSRect(x: 0, y: 0, width: model, height: rect.height).fill()
-            return true
-        }
-    }
-}
-
 struct EngineTag: View {
     let text: String
     var body: some View {

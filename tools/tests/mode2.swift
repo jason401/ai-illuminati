@@ -2694,6 +2694,9 @@ do {
     expect(LocalModel.loadedModels().map(\.title) == [e4b.title], "E4B in memory")
     _ = LocalModel.ask(big, prompt: "hi", images: [], timeout: 20, cancellation: nil, progress: nil)
     expect(LocalModel.loadedModels().map(\.title) == [big.title], "asking 12B unloads E4B first")
+    // Sorting a message never pushes a chat's model out: with 12B in memory the sorter (E4B) is not asked.
+    expect(LocalModel.judge(question: "이 버그 고쳐줘", history: [], sorter: .gemma) == nil && LocalModel.loadedModels().map(\.title) == [big.title],
+           "the sorter leaves the chat's model in memory")
     let both = DispatchGroup()
     var waited = false
     for v in [e4b, big] {

@@ -3,9 +3,10 @@ import AIAccounts
 import AILocalization
 import AIRuntime
 
-// The title bar chip of a chat that a model on this Mac answers: its name and engine, and how long until it leaves
-// memory; while it answers, the Mac's GPU use (a number and the last 12 s). A click opens the last 60 s and the
-// memory. Not shown for cloud AIs, or once the model left memory. The GPU is read only while a chip needs it.
+// The title bar chip of a chat that a model on this Mac answers: its name and engine, the memory (the model's GB in
+// green, used of all, orange or red under pressure) and how long until it leaves memory; while it answers, the Mac's
+// GPU use (a number and the last 12 s) before the memory. A click opens the last 60 s and the memory. Not shown for
+// cloud AIs, or once the model left memory. The GPU is read only while a chip needs it.
 
 // The model's part, the other apps' part and what is free, as one bar the length of the Mac's memory.
 public struct LocalMemoryBar: View {
@@ -67,7 +68,8 @@ struct LocalChip: View {
             if let account, loaded != nil || starting {
                 Button { state.open.toggle() } label: { chip(account, loaded, answering: answering, starting: starting) }
                     .buttonStyle(.plainHit)
-                    .help(L("이 채팅의 로컬 모델: 눌러서 GPU와 메모리 보기", "This chat's local model: click for GPU and memory"))
+                    .help(L("이 채팅의 로컬 모델 · 메모리: 모델 몫(초록) · 사용/전체. 눌러서 GPU와 메모리 보기",
+                            "This chat's local model · memory: its part (green) · used/total. Click for GPU and memory"))
                     .popover(isPresented: $state.open, arrowEdge: .bottom) { LocalChipDetail(account: account, answering: answering) }
             }
         }
@@ -95,20 +97,37 @@ struct LocalChip: View {
 
     private func want(_ answering: Bool) { watch.wantGPU(answering || state.open, by: state.key) }
 
+    private var separator: some View { Rectangle().fill(Color.secondary.opacity(0.35)).frame(width: 1, height: 11) }
+
     private func chip(_ account: Account, _ loaded: LocalModel.Loaded?, answering: Bool, starting: Bool) -> some View {
         HStack(spacing: 5) {
             Circle().fill(starting ? Color.orange : Color.green).frame(width: 6, height: 6)
             Text(LocalModel.shortName(account) + " · " + LocalModel.engine(account))
-            if answering {
-                Text("GPU").foregroundColor(.secondary)
-                GPUGraph(samples: watch.gpu, seconds: 12, fill: false).frame(width: 44, height: 12)
-                Text(watch.gpu.last.map { "\(Int($0.percent.rounded()))%" } ?? "—").monospacedDigit().frame(minWidth: 30, alignment: .trailing)
-            } else if starting {
+            if starting {
                 Text(L("올리는 중", "loading")).foregroundColor(.secondary)
-            } else if let minutes = LocalGauge.minutesLeft(loaded?.until) {
-                Text(L("\(minutes)분 뒤 내려감", "unloads in \(minutes) min")).foregroundColor(.secondary).monospacedDigit()
             } else {
-                Text(L("대기", "idle")).foregroundColor(.secondary)
+                if answering {
+                    separator
+                    Text("GPU").foregroundColor(.secondary)
+                    GPUGraph(samples: watch.gpu, seconds: 12, fill: false).frame(width: 44, height: 12)
+                    Text(watch.gpu.last.map { "\(Int($0.percent.rounded()))%" } ?? "—").monospacedDigit().frame(minWidth: 30, alignment: .trailing)
+                }
+                if let memory = watch.memory {
+                    separator
+                    LocalMemoryBar(memory: memory, height: 5).frame(width: 26)
+                    let tint = memory.pressure == .normal ? nil : LocalMemoryBar.color(memory.pressure)
+                    (Text(LocalGauge.gb(memory.model)).foregroundColor(tint ?? LocalMemoryBar.modelColor)
+                     + Text(" · \(LocalGauge.gb(memory.used))/\(LocalGauge.wholeGB(memory.total))G").foregroundColor(tint ?? .primary))
+                        .monospacedDigit()
+                }
+                if !answering {
+                    separator
+                    if let minutes = LocalGauge.minutesLeft(loaded?.until) {
+                        Text(L("\(minutes)분 뒤 내려감", "unloads in \(minutes) min")).foregroundColor(.secondary).monospacedDigit()
+                    } else {
+                        Text(L("대기", "idle")).foregroundColor(.secondary)
+                    }
+                }
             }
         }
         .font(.system(size: 11.5))

@@ -160,10 +160,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PhoneUsage {
         ToolHub.shared.startLegacyFaceSocket(at: FaceLink.socketPath)
         FaceLink.shared.start()
         ExternalMCP.shared.start()   // servers added in Settings → MCP
-        // The model on this Mac in memory and its memory, for the menu bar chip, the panel and the chat (LocalHUD.swift).
+        // The model on this Mac in memory and its memory, for the panel and the chat (LocalHUD.swift).
         LocalWatch.shared.enabled = { [weak self] in self.map { $0.model.hasLocal && $0.model.localEnabled } ?? false }
         localObservation = LocalWatch.shared.objectWillChange.receive(on: DispatchQueue.main)
-            .sink { [weak self] in self?.showPending(); self?.updatePanel() }
+            .sink { [weak self] in self?.updatePanel() }
         LocalWatch.shared.start()
         DispatchQueue.global(qos: .utility).async { MLXCluster.cleanup() }   // an MLX run a killed app left, on both Macs
         // Chats from your other Macs (off until turned on in Settings → Chat).
@@ -394,8 +394,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PhoneUsage {
         showPending()
     }
 
-    // An orange count beside the mark while approvals wait; it stays until each one is decided. After the usage,
-    // the local model's memory while one is in memory (Settings → Appearance can turn it off).
+    // An orange count beside the mark while approvals wait; it stays until each one is decided.
     private func showPending() {
         let count = ProjectCenter.shared.requests.count
         let title = NSMutableAttributedString()
@@ -404,13 +403,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PhoneUsage {
             title.append(NSAttributedString(string: " ●\(count)", attributes: [.font: font, .foregroundColor: NSColor.systemOrange]))
         }
         title.append(baseTitle)
-        let watch = LocalWatch.shared
-        if model.menuBarLocal, model.hasLocal, !unloading, let loaded = watch.loaded {
-            title.append(LocalHUD.menuTitle(loaded, watch.memory, answering: watch.answering))
-            item.button?.toolTip = LocalHUD.tooltip(loaded, watch.memory, answering: watch.answering)
-        } else {
-            item.button?.toolTip = nil
-        }
         item.button?.attributedTitle = title
     }
 

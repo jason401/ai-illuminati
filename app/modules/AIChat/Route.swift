@@ -324,13 +324,15 @@ extension LocalModel {
     // The chosen sorter's answer for one message, or nil: local models off, Ollama not running (it is not started for
     // this), the model not downloaded, another chat using the local model, or no clear reply within `timeout`.
     // A model that was not in memory leaves it right after (keep_alive 0); one already loaded keeps its time.
+    // Another model in memory (a chat's Ollama model or a local/MLX server waiting for its next question) stays:
+    // sorting never pushes it out, and a member AI sorts instead.
     static func judge(question: String, history: [ChatTurn], sorter: RouteSorter = .current, busy: Bool = false, timeout: TimeInterval = Route.localTimeout) -> RouteChoice? {
         guard let variant = sorter.variant, enabled, let names = installedModels(timeout: 1.5), hasModel(names, variant) else { return nil }
         guard gate.wait(timeout: .now() + 0.5) == .success else { return nil }
         defer { gate.signal() }
         let loaded = loadedModels()
         let warm = loaded.contains { matches($0.name, variant.model) }
-        if loaded.contains(where: { !matches($0.name, variant.model) }) { unload(except: variant.model) }
+        if loaded.contains(where: { !matches($0.name, variant.model) }) || (loaded.isEmpty && Self.loaded() != nil) { return nil }
         let keep: Any = warm ? "\(max(keepAlive, 1))m" : 0
         switch sorter {
         case .off:

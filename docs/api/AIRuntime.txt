@@ -176,7 +176,7 @@ LocalServer.isServer(_:) | static func isServer(_ account: Account) -> Bool
 LocalServer.lastSpeed | static var lastSpeed: LocalServer.Speed? { get }
 LocalServer.models(_:timeout:) | static func models(_ address: String, timeout: TimeInterval = 2) -> [String]?
 LocalServer.presets | static var presets: [LocalServer.Preset] { get }
-LocalServer.stopAll(except:) | static func stopAll(except keep: String? = nil)
+LocalServer.stopAll(except:quitting:) | static func stopAll(except keep: String? = nil, quitting: Bool = false)
 LocalServer.title(for:) | static func title(for model: String) -> String
 LocalUsage | enum LocalUsage
 LocalUsage.read(_:) | static func read(_ account: Account) -> AIUsage
@@ -255,7 +255,7 @@ MLXCluster.pull(_:revision:pair:cancellation:progress:) | static func pull(_ rep
 MLXCluster.remove(_:pair:) | static func remove(_ repo: String, pair: Bool) -> String?
 MLXCluster.settings() | static func settings() -> (peer: String, myIP: String, peerIP: String)
 MLXCluster.status(deep:after:) | static func status(deep: Bool, after previous: MLXCluster.Status? = nil) -> MLXCluster.Status?
-MLXCluster.stop() | static func stop()
+MLXCluster.stop(wait:) | static func stop(wait: TimeInterval? = nil)
 MLXCluster.update(progress:) | static func update(progress: @escaping (String) -> Void) -> (done: Bool, summary: String)
 MLXCluster.versionName(_:) | static func versionName(_ venv: String) -> String
 NativeSessionCall | final class NativeSessionCall

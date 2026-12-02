@@ -14,7 +14,7 @@ Commands (JSON on stdout with --json; progress as one JSON object per line):
   pull REPO [--revision SHA] [--pair]   official `hf download`; --pair: on both Macs
   rm REPO [--pair]
   serve --model REPO [--port 8080] [--pair [--pipeline]] [--local-ranks N]
-  stop | cleanup           ends what serve started on both Macs (also orphans of a crash)
+  stop [--wait S] | cleanup   ends what serve started on both Macs (also orphans of a crash)
   facts | prep | release   used over ssh on the other Mac
 
 Only the Python standard library, and Python 3.9 (macOS's own python3) must run it.
@@ -28,6 +28,8 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
+import threading
 import time
 import urllib.request
 
@@ -206,6 +208,38 @@ def repo_bytes(path):
     return total
 
 
+def pull_mark(repo):
+    """What `pull` knows of a repo: {"state": "pulling"} while a download runs or after one was stopped, {"state": "done",
+    "files": [...]} after one finished."""
+    return os.path.join(HOME, "pulls", repo.replace("/", "--") + ".json")
+
+
+def weights_complete(snapshot):
+    """Without a record of the download (a model from elsewhere): every weight file the model names is there. A file
+    shows in a snapshot only once it is whole; one never started leaves no trace, so `.incomplete` alone is not enough."""
+    index = read_json(os.path.join(snapshot, "model.safetensors.index.json"))
+    if index and isinstance(index.get("weight_map"), dict):
+        return all(os.path.exists(os.path.join(snapshot, f)) for f in set(index["weight_map"].values()))
+    names = [f for f in os.listdir(snapshot) if f.endswith(".safetensors")]
+    for f in names:
+        m = re.search(r"-(\d+)-of-(\d+)\.safetensors$", f)
+        if m and not all(os.path.exists(os.path.join(snapshot, re.sub(r"-\d+-of-", "-%0*d-of-" % (len(m.group(1)), i), f)))
+                         for i in range(1, int(m.group(2)) + 1)):
+            return False
+    return bool(names)
+
+
+def complete(repo, base, snapshots):
+    mark = read_json(pull_mark(repo)) or {}
+    if mark.get("state") == "pulling":
+        return False
+    if any(f.endswith(".incomplete") for _, _, files in os.walk(base) for f in files):
+        return False
+    if mark.get("state") == "done" and mark.get("files"):
+        return any(all(os.path.exists(os.path.join(s, f)) for f in mark["files"]) for s in snapshots)
+    return any(os.path.exists(os.path.join(s, "config.json")) and weights_complete(s) for s in snapshots)
+
+
 def models():
     """Models in the Hugging Face cache that have a config: [{repo, gb, complete}]."""
     found = []
@@ -220,8 +254,8 @@ def models():
         snapshots = [os.path.join(base, "snapshots", s) for s in os.listdir(os.path.join(base, "snapshots"))]
         if not any(os.path.exists(os.path.join(s, "config.json")) for s in snapshots):
             continue
-        partial = any(f.endswith(".incomplete") for _, _, files in os.walk(base) for f in files)
-        found.append({"repo": name[len("models--"):].replace("--", "/", 1), "gb": round(repo_bytes(base) / 1e9, 2), "complete": not partial})
+        repo = name[len("models--"):].replace("--", "/", 1)
+        found.append({"repo": repo, "gb": round(repo_bytes(base) / 1e9, 2), "complete": complete(repo, base, snapshots)})
     return found
 
 
@@ -246,9 +280,41 @@ def server_pids():
     return pids
 
 
+def boot_time():
+    m = re.search(r"sec = (\d+)", run(["/usr/sbin/sysctl", "-n", "kern.boottime"]).stdout)
+    return int(m.group(1)) if m else None
+
+
+def same_boot(info):
+    """False when the Mac restarted since `info` was written: its process numbers now belong to other programs."""
+    boot = info.get("boot")
+    return boot is None or boot == boot_time()
+
+
+def command_lines(*criteria):
+    out = run(["/usr/bin/pgrep", "-lf"] + list(criteria)).stdout
+    return dict((int(p[0]), p[1]) for p in (l.strip().split(None, 1) for l in out.splitlines()) if len(p) == 2 and p[0].isdigit())
+
+
+def serve_alive(info):
+    """The run's serve is still this helper's serve (not a process that got its number after a crash or restart)."""
+    pid = info.get("pid")
+    if not alive(pid) or not same_boot(info):
+        return False
+    line = command_lines("mlx_cluster").get(pid, "")
+    return " serve " in line + " "
+
+
+def group_ours(info):
+    """The run's process group still holds what serve started (the venv's mlx.launch or server)."""
+    if not info.get("pgid") or not info.get("venv") or not same_boot(info):
+        return False
+    return any(info["venv"] in line for line in command_lines("-g", str(info["pgid"]), ".").values())
+
+
 def running():
     info = read_json(RUN)
-    if info and alive(info.get("pid")):
+    if info and serve_alive(info):
         return info
     return None
 
@@ -317,18 +383,31 @@ def remote(host, args, timeout=20, stream=None):
         except ValueError:
             value = None
         return out.returncode == 0, value, out.stderr.decode(errors="replace").strip()[-600:]
-    process = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    process.stdin.write(source)
-    process.stdin.close()
-    last = None
-    for line in process.stdout:
+    # stderr goes to a file: a pipe nobody reads until the end would stop the other side once ~64 KB of it is
+    # written. The ssh ends with this helper (a cancelled download stops on the other Mac too, see pull_here).
+    with tempfile.TemporaryFile() as errors:
+        process = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors)
+        timer = threading.Timer(timeout, process.kill)
+        timer.daemon = True
+        timer.start()
+        last = None
         try:
-            last = json.loads(line)
-            stream(last)
-        except ValueError:
-            pass
-    err = process.stderr.read().decode(errors="replace").strip()[-600:]
-    return process.wait() == 0, last, err
+            process.stdin.write(source)
+            process.stdin.close()
+            for line in process.stdout:
+                try:
+                    last = json.loads(line)
+                    stream(last)
+                except ValueError:
+                    pass
+            code = process.wait()
+        finally:
+            timer.cancel()
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+        errors.seek(0)
+        return code == 0, last, errors.read().decode(errors="replace").strip()[-600:]
 
 
 def link(deep=False):
@@ -396,13 +475,25 @@ def cmd_status(args):
 # MARK: Install and update ------------------------------------------------------------------------------------------
 
 def base_python():
-    """A Python 3.10+ to make venvs with: Homebrew's, else any python3 on the usual paths."""
-    for path in ("/opt/homebrew/bin/python3", "/usr/local/bin/python3", "/usr/bin/python3"):
-        if os.path.exists(path):
-            out = run([path, "-c", "import sys; print('%d.%d' % sys.version_info[:2])"], timeout=20)
-            if out.returncode == 0 and version_key(out.stdout.strip()) >= (3, 10):
-                return path
-    return None
+    """A Python 3.10+ to make venvs with: Homebrew's, else any python3 on the usual paths. Kept with the pythons' dates,
+    as the models window asks every few seconds."""
+    paths = [p for p in ("/opt/homebrew/bin/python3", "/usr/local/bin/python3", "/usr/bin/python3") if os.path.exists(p)]
+    seen = [[p, os.path.getmtime(os.path.realpath(p))] for p in paths]
+    kept = read_json(os.path.join(HOME, "python.json")) or {}
+    if kept.get("seen") == seen:
+        return kept.get("python")
+    found = None
+    for path in paths:
+        out = run([path, "-c", "import sys; print('%d.%d' % sys.version_info[:2])"], timeout=20)
+        if out.returncode == 0 and version_key(out.stdout.strip()) >= (3, 10):
+            found = path
+            break
+    if os.path.isdir(HOME):
+        try:
+            write_json(os.path.join(HOME, "python.json"), {"seen": seen, "python": found})
+        except OSError:
+            pass
+    return found
 
 
 def latest(package):
@@ -439,21 +530,26 @@ def update_here(progress):
     test = ("import mlx.core as mx, mlx_lm, importlib.metadata as m; a = mx.array([1, 2]) + 1; mx.eval(a); "
             "assert a.tolist() == [2, 3]; print(m.version('mlx'), m.version('mlx-lm'))")
     out = run([os.path.join(path, "bin", "python"), "-c", test], timeout=300)
-    if out.returncode != 0 or out.stdout.split() != [mlx, lm] or not os.path.exists(os.path.join(path, "bin", "hf")):
+    if out.returncode == 0:
+        # What serve runs: the server's own options (--pipeline for two Macs) must still be there.
+        help_ = run([os.path.join(path, "bin", "python"), "-m", "mlx_lm", "server", "--help"], timeout=300)
+        if help_.returncode != 0 or "--pipeline" not in help_.stdout:
+            out = help_ if help_.returncode != 0 else subprocess.CompletedProcess(help_.args, 1, "", "mlx_lm server has no --pipeline")
+    if (out.returncode != 0 or out.stdout.split() != [mlx, lm] or not os.path.exists(os.path.join(path, "bin", "hf"))
+            or not os.path.exists(os.path.join(path, "bin", "mlx.launch"))):
         shutil.rmtree(path, ignore_errors=True)
         raise Refused(say("새 버전이 자가 시험을 통과하지 못해 옛 버전을 그대로 써요: ", "The new version failed its self test; the old one stays: ") + (out.stderr or out.stdout)[-400:])
     write_json(os.path.join(path, ".ready"), {"mlx": mlx, "mlx_lm": lm, "python": python, "made": int(time.time())})
-    prune()
     progress(step="ready", name=name, mlx=mlx, mlx_lm=lm, changed=True)
     return name
 
 
-def prune(keep=2):
-    """Keeps the newest `keep` venvs (the older one until the other Mac has the new one too) and the one running."""
+def prune(keep=2, also=()):
+    """Keeps the newest `keep` venvs, the one running and `also` (the newest the other Mac has)."""
     now = running()
     used = os.path.basename(now.get("venv", "")) if now else None
     for v in venvs()[keep:]:
-        if v["name"] != used:
+        if v["name"] != used and v["name"] not in also:
             shutil.rmtree(v["path"], ignore_errors=True)
 
 
@@ -479,28 +575,35 @@ def cmd_update(args):
             result["peer_error"] = value.get("here_error")
         else:
             result["peer_error"] = say("상대 Mac에 닿지 않아요. 다음에 닿을 때 다시 눌러 주세요. ", "The other Mac cannot be reached. Press it again when it can. ") + (err or "")[-200:]
+    # Old venvs go only when it is known what the other Mac has: the one both share must stay for two-Mac mode.
+    if args.local_only or not peer:
+        prune()
+    elif result["peer"]:
+        prune(also=(result["peer"],))
     return result
 
 
 # MARK: Models ------------------------------------------------------------------------------------------------------
 
-def hf_size(repo, revision):
+def hf_files(repo, revision):
+    """{file name: size} of a repo on Hugging Face, or None."""
     url = "%s/models/%s%s?blobs=true" % (HF_API, repo, "/revision/" + revision if revision else "")
     try:
         with urllib.request.urlopen(url, timeout=20) as r:
             info = json.load(r)
-    except OSError:
+    except (OSError, ValueError):
         return None
-    return sum(s.get("size") or 0 for s in info.get("siblings", []))
+    return {s["rfilename"]: s.get("size") or 0 for s in info.get("siblings", []) if s.get("rfilename")}
 
 
 def pull_here(repo, revision, progress):
     v = venvs()
     if not v:
         raise Refused(say("MLX가 아직 없어요. [MLX 설치]를 먼저 눌러 주세요.", "MLX is not installed yet. Press Install MLX first."))
-    total = hf_size(repo, revision)
-    if total is None:
+    files = hf_files(repo, revision)
+    if files is None:
         raise Refused(say("Hugging Face에서 %s를 찾지 못했어요." % repo, "Could not find %s on Hugging Face." % repo))
+    total = sum(files.values())
     free = disk_free_gb(HUB)
     have = repo_bytes(model_dir(repo))
     if free is not None and free - (total - have) / (1 << 30) < 15:
@@ -510,20 +613,28 @@ def pull_here(repo, revision, progress):
     if revision:
         cmd += ["--revision", revision]
     env = dict(os.environ, HF_HUB_CACHE=HUB, HF_HUB_DISABLE_TELEMETRY="1", HF_HUB_DISABLE_PROGRESS_BARS="1")
-    child = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env=env, start_new_session=True)
+    # Until it finishes the model counts as not complete (also when this helper is killed on the way).
+    write_json(pull_mark(repo), {"state": "pulling", "revision": revision, "since": time.time()})
 
     def stop(*_):
-        try:
-            os.killpg(child.pid, signal.SIGTERM)
-        except OSError:
-            pass
         sys.exit(1)
-    signal.signal(signal.SIGTERM, stop)
-    signal.signal(signal.SIGINT, stop)
-    while child.poll() is None:
-        progress(step="download", bytes=repo_bytes(model_dir(repo)), total=total)
-        time.sleep(1)
-    err = child.stderr.read().decode(errors="replace")
+    for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(s, stop)
+    with tempfile.TemporaryFile() as errors:   # a file, not a pipe: hf's warnings cannot fill it and stop it
+        child = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=errors, env=env, start_new_session=True)
+        try:
+            while child.poll() is None:
+                # Over ssh a cancel shows as a broken pipe here: hf (its own session) ends with it below.
+                progress(step="download", bytes=repo_bytes(model_dir(repo)), total=total)
+                time.sleep(1)
+        finally:
+            if child.poll() is None:
+                try:
+                    os.killpg(child.pid, signal.SIGTERM)
+                except OSError:
+                    pass
+        errors.seek(0)
+        err = errors.read().decode(errors="replace")
     if child.returncode != 0:
         raise Refused(say("받지 못했어요: ", "Download failed: ") + err.strip()[-400:])
     if revision and re.fullmatch(r"[0-9a-f]{40}", revision):
@@ -532,6 +643,7 @@ def pull_here(repo, revision, progress):
         os.makedirs(refs, exist_ok=True)
         with open(os.path.join(refs, "main"), "w") as f:
             f.write(revision)
+    write_json(pull_mark(repo), {"state": "done", "revision": revision, "files": sorted(files), "since": time.time()})
     progress(step="done", bytes=total, total=total)
 
 
@@ -563,6 +675,10 @@ def rm_here(repo):
     now = running()
     if now and now.get("model") == repo:
         raise Refused(say("지금 쓰는 모델이라 지울 수 없어요. 먼저 꺼 주세요.", "This model is running; stop it first."))
+    lent = busy()
+    if lent and lent.get("model") == repo:
+        raise Refused(say("다른 Mac(%s)이 두 대 모드로 쓰는 모델이라 지울 수 없어요. 거기서 먼저 꺼 주세요." % (lent.get("by") or "?"),
+                          "The other Mac (%s) uses this model in two-Mac mode; stop it there first." % (lent.get("by") or "?")))
     path = model_dir(repo)
     if not os.path.isdir(path):
         return False
@@ -572,6 +688,7 @@ def rm_here(repo):
         if out.returncode != 0:
             raise Refused(say("지우지 못했어요: ", "Could not delete: ") + (out.stderr or out.stdout)[-300:])
     shutil.rmtree(path, ignore_errors=True)
+    remove(pull_mark(repo))
     return True
 
 
@@ -581,6 +698,7 @@ def cmd_rm(args):
         result["here"] = rm_here(args.repo)
     except Refused as e:
         result["here_error"] = str(e)
+        return result   # the other Mac's copy stays too: nothing is deleted on one side only because this one refused
     if args.pair and config().get("peer"):
         ok, value, err = remote(config()["peer"], ["rm", args.repo, "--json"])
         result["peer"] = (value or {}).get("here") if ok else None
@@ -692,9 +810,10 @@ def kill_group(pgid, wait=5.0):
 
 
 def cleanup(info):
-    """Ends a run on both Macs: the launcher's process group here (SIGTERM, 5 s, SIGKILL), then the other Mac's rank
-    over ssh (Tailscale, so it works without the cable), then whatever is left here."""
-    if info.get("pgid"):
+    """Ends a run on both Macs: the launcher's process group here (SIGTERM, 5 s, SIGKILL; only while it is still what
+    serve started), then the other Mac's rank over ssh (Tailscale, so it works without the cable; also after a restart
+    of this Mac, the other Mac's state does not depend on it), then the record."""
+    if group_ours(info):
         kill_group(info["pgid"])
     peer = info.get("peer")
     if peer:
@@ -720,7 +839,21 @@ def retry_pending():
         remove(path)
 
 
+class Stopped(BaseException):
+    """serve was asked to end (SIGTERM, SIGINT, SIGHUP) while it was still starting."""
+
+
 def cmd_serve(args):
+    # First of all: a stop at any moment from here on ends what is started so far, on both Macs.
+    stopping = {"why": None, "raise": True}
+
+    def stop(signum, _):
+        if stopping["why"] is None:
+            stopping["why"] = "signal"
+            if stopping["raise"]:
+                raise Stopped()
+    for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(s, stop)
     os.makedirs(HOME, exist_ok=True)
     if running():
         raise Refused(say("MLX 모델이 이미 돌고 있어요. 먼저 꺼 주세요.", "An MLX model is already running. Stop it first."))
@@ -746,109 +879,131 @@ def cmd_serve(args):
         for key in ("peer", "my_ip", "peer_ip"):
             if not cfg.get(key):
                 raise Refused(say("두 대 설정이 비어 있어요 (상대 Mac 이름, IP).", "The two-Mac settings are empty (other Mac's name, IPs)."))
-        state = link(deep=True)
-        if state["stage"] < 4:
-            raise Refused(state["why"] or say("두 대 모드를 켤 수 없어요.", "Two-Mac mode cannot start."))
-        venv = [v for v in here if v["name"] == state["common"]][0]
-    unload_ollama()
-    share = have[0]["gb"] * 1e9 / (1 << 30) / (ranks if args.pair else 1)   # ranks on this Mac alone share its memory
-    check_memory(memory(), share + KV_GB, say("이 Mac", "This Mac"))
+        if os.path.realpath(HOME) != os.path.realpath(os.path.expanduser("~/" + REMOTE_HOME)):
+            raise Refused("MLX_CLUSTER_HOME must be ~/%s for two Macs" % REMOTE_HOME)
     run_id = "%d-%d" % (int(time.time()), os.getpid())
-    server = ["-m", "mlx_lm", "server", "--model", args.model, "--host", "127.0.0.1", "--port", str(args.port)]
-    if pair and args.pipeline:
-        server.append("--pipeline")
-    server += args.extra or []
-    env = dict(os.environ, HF_HUB_CACHE=HUB, HF_HUB_OFFLINE="1", HF_HUB_DISABLE_TELEMETRY="1")
-    if not pair:
-        cmd = [os.path.join(venv["path"], "bin", "python")] + server
-    else:
-        if args.pair:
-            hosts = [{"ssh": "127.0.0.1", "ips": [cfg["my_ip"]]}, {"ssh": cfg["peer"], "ips": [cfg["peer_ip"]]}]
-            python = '"$HOME"/%s/%s/bin/python' % (REMOTE_HOME, venv["name"])   # the same path on both Macs
-            if os.path.realpath(HOME) != os.path.realpath(os.path.expanduser("~/" + REMOTE_HOME)):
-                raise Refused("MLX_CLUSTER_HOME must be ~/%s for two Macs" % REMOTE_HOME)
-        else:   # several ranks on this Mac: tries the distributed code without a second Mac
-            hosts = [{"ssh": "127.0.0.1", "ips": ["127.0.0.1"]} for _ in range(ranks)]
-            python = shlex.quote(os.path.join(venv["path"], "bin", "python"))
-        hostfile = os.path.join(HOME, "hostfile.json")
-        write_json(hostfile, {"backend": "ring", "hosts": hosts})
-        if args.pair:
-            ok, value, err = remote(cfg["peer"], ["prep", "--json", "--venv", venv["name"], "--model", args.model,
-                                                  "--ranks", str(ranks), "--run", run_id, "--by", os.uname()[1]], timeout=60)
-            if not ok:
-                raise Refused((value or {}).get("error") or err or say("상대 Mac을 준비하지 못했어요.", "Could not prepare the other Mac."))
-        script = "exec %s %s" % (python, " ".join(shlex.quote(a) for a in server))
-        cmd = [os.path.join(venv["path"], "bin", "mlx.launch"), "--hostfile", hostfile, "--backend", "ring",
-               "--env", "HF_HUB_OFFLINE=1", "--env", "HF_HUB_DISABLE_TELEMETRY=1", "--", "/bin/bash", "-c", script]
-    log(say("켜는 중: ", "Starting: ") + " ".join(shlex.quote(c) for c in cmd))
-    # stdin is a pipe nobody writes to: mlx.launch spins on a closed stdin (/dev/null is always readable).
-    child = subprocess.Popen(cmd, stdin=subprocess.PIPE, env=env, start_new_session=True)
-    info = {"id": run_id, "pid": os.getpid(), "pgid": child.pid, "model": args.model, "port": args.port, "pair": bool(args.pair),
-            "ranks": ranks, "venv": venv["path"], "peer": cfg.get("peer") if args.pair else None, "since": time.time()}
+    # Written before anything slow: the app's stop finds this serve (and signals it) from the first second, and after
+    # a kill the next start's cleanup finds the run. `peer` is set just before the other Mac is touched.
+    info = {"id": run_id, "pid": os.getpid(), "boot": boot_time(), "pgid": None, "model": args.model, "port": args.port,
+            "pair": bool(args.pair), "ranks": ranks, "venv": venv["path"], "peer": None, "since": time.time()}
     write_json(RUN, info)
-    stopping = {"why": None}
-
-    def stop(signum, _):
-        stopping["why"] = "signal"
-    for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
-        signal.signal(s, stop)
-    misses, last_ping = 0, 0.0
+    child = None
     code = 0
-    while True:
+    try:
+        if args.pair:
+            state = link(deep=True)
+            if state["stage"] < 4:
+                raise Refused(state["why"] or say("두 대 모드를 켤 수 없어요.", "Two-Mac mode cannot start."))
+            venv = [v for v in here if v["name"] == state["common"]][0]
+            info["venv"] = venv["path"]
+        unload_ollama()
+        share = have[0]["gb"] * 1e9 / (1 << 30) / (ranks if args.pair else 1)   # ranks on this Mac alone share its memory
+        check_memory(memory(), share + KV_GB, say("이 Mac", "This Mac"))
+        server = ["-m", "mlx_lm", "server", "--model", args.model, "--host", "127.0.0.1", "--port", str(args.port)]
+        if pair and args.pipeline:
+            server.append("--pipeline")
+        server += args.extra or []
+        env = dict(os.environ, HF_HUB_CACHE=HUB, HF_HUB_OFFLINE="1", HF_HUB_DISABLE_TELEMETRY="1")
+        if not pair:
+            cmd = [os.path.join(venv["path"], "bin", "python")] + server
+        else:
+            # mlx.launch runs the host named 127.0.0.1 here without ssh, the others over ssh (its RemoteProcess).
+            if args.pair:
+                hosts = [{"ssh": "127.0.0.1", "ips": [cfg["my_ip"]]}, {"ssh": cfg["peer"], "ips": [cfg["peer_ip"]]}]
+                python = '"$HOME"/%s/%s/bin/python' % (REMOTE_HOME, venv["name"])   # the same path on both Macs
+            else:   # several ranks on this Mac: tries the distributed code without a second Mac
+                hosts = [{"ssh": "127.0.0.1", "ips": ["127.0.0.1"]} for _ in range(ranks)]
+                python = shlex.quote(os.path.join(venv["path"], "bin", "python"))
+            hostfile = os.path.join(HOME, "hostfile.json")
+            write_json(hostfile, {"backend": "ring", "hosts": hosts})
+            if args.pair:
+                info["peer"] = cfg["peer"]
+                write_json(RUN, info)
+                ok, value, err = remote(cfg["peer"], ["prep", "--json", "--venv", venv["name"], "--model", args.model,
+                                                      "--ranks", str(ranks), "--run", run_id, "--by", os.uname()[1]], timeout=60)
+                if not ok:
+                    raise Refused((value or {}).get("error") or err or say("상대 Mac을 준비하지 못했어요.", "Could not prepare the other Mac."))
+            script = "exec %s %s" % (python, " ".join(shlex.quote(a) for a in server))
+            cmd = [os.path.join(venv["path"], "bin", "mlx.launch"), "--hostfile", hostfile, "--backend", "ring",
+                   "--env", "HF_HUB_OFFLINE=1", "--env", "HF_HUB_DISABLE_TELEMETRY=1", "--", "/bin/bash", "-c", script]
+        log(say("켜는 중: ", "Starting: ") + " ".join(shlex.quote(c) for c in cmd))
+        # A stop from here on is only noted (the loop below sees it): never between Popen and keeping its group.
+        stopping["raise"] = False
         if stopping["why"]:
-            break
-        if child.poll() is not None:
-            code = child.returncode or 1   # mlx.launch says 0 even when a rank died
-            log(say("서버가 멈췄어요. 위 기록에 이유가 있어요.", "The server stopped; the lines above say why."))
-            break
-        if args.pair and time.time() - last_ping >= 3:
-            last_ping = time.time()
-            misses = 0 if ping(cfg["peer_ip"]) is not None else misses + 1
-            if misses >= 3:
-                log(say("Thunderbolt로 상대 Mac이 응답하지 않아요 (케이블이 빠졌거나 잠자기). 두 Mac 모두 정리해요.",
-                        "The other Mac stopped answering over Thunderbolt (cable out or asleep). Cleaning up both Macs."))
-                code = 3
+            raise Stopped()
+        # stdin is a pipe nobody writes to: mlx.launch spins on a closed stdin (/dev/null is always readable).
+        child = subprocess.Popen(cmd, stdin=subprocess.PIPE, env=env, start_new_session=True)
+        info["pgid"] = child.pid
+        write_json(RUN, info)
+        misses, last_ping = 0, 0.0
+        while True:
+            if stopping["why"]:
                 break
-        time.sleep(0.5)
-    cleanup(info)
-    if child.poll() is None:
-        child.kill()
+            if child.poll() is not None:
+                code = child.returncode or 1   # mlx.launch says 0 even when a rank died
+                log(say("서버가 멈췄어요. 위 기록에 이유가 있어요.", "The server stopped; the lines above say why."))
+                break
+            if args.pair and time.time() - last_ping >= 3:
+                last_ping = time.time()
+                misses = 0 if ping(cfg["peer_ip"]) is not None else misses + 1
+                if misses >= 3:
+                    log(say("Thunderbolt로 상대 Mac이 응답하지 않아요 (케이블이 빠졌거나 잠자기). 두 Mac 모두 정리해요.",
+                            "The other Mac stopped answering over Thunderbolt (cable out or asleep). Cleaning up both Macs."))
+                    code = 3
+                    break
+            time.sleep(0.5)
+    except Stopped:
+        pass
+    finally:
+        stopping["raise"] = False   # a second signal (the app's wrapper after quitting) does not cut the cleanup short
+        cleanup(info)
+        if child is not None and child.poll() is None:
+            child.kill()
     log(say("두 Mac 모두 정리했어요." if args.pair else "정리했어요.", "Both Macs are cleaned up." if args.pair else "Cleaned up."))
     return {"ended": stopping["why"] or "exit", "code": code}
 
 
 def cmd_stop(args):
-    """Asks serve to end (it cleans both Macs), waits, and cleans itself when serve is gone or stuck."""
+    """Asks serve to end (it cleans both Macs), waits, and cleans itself when serve is gone or stuck. With --wait N
+    (quitting the app): waits N seconds at most and never kills; serve finishes on its own, or the next start's cleanup
+    does what is left."""
     info = read_json(RUN)
     if not info:
-        retry_pending()
+        if args.wait is None:
+            retry_pending()
         return {"stopped": False}
-    pid = info.get("pid")
-    if alive(pid):
+    live = serve_alive(info)
+    if live:
+        pid = info["pid"]
         try:
             os.kill(pid, signal.SIGTERM)
         except OSError:
             pass
         # Done when serve has cleaned up (it removes run.json last) or is gone; an unreaped serve still looks alive.
-        deadline = time.time() + 45
-        while time.time() < deadline and alive(pid) and os.path.exists(RUN):
+        deadline = time.time() + (45 if args.wait is None else args.wait)
+        while time.time() < deadline and alive(pid) and read_json(RUN, {}).get("id") == info.get("id"):
             time.sleep(0.2)
+        if args.wait is not None:
+            return {"stopped": read_json(RUN, {}).get("id") != info.get("id")}
         time.sleep(0.3)
-        if alive(pid) and os.path.exists(RUN):
+        if read_json(RUN, {}).get("id") == info.get("id") and serve_alive(info):
             try:
                 os.kill(pid, signal.SIGKILL)
             except OSError:
                 pass
-    if read_json(RUN):
+    elif args.wait is not None:
+        return {"stopped": False}   # nothing to signal: the next start cleans up
+    if read_json(RUN, {}).get("id") == info.get("id"):
         cleanup(info)
     return {"stopped": True}
 
 
 def cmd_cleanup(args):
-    """At app start: a run whose serve is gone (the app was killed) is ended on both Macs; a stale busy file goes."""
+    """At app start: a run whose serve is gone (the app was killed, the Mac restarted) is ended on both Macs; a stale
+    busy file goes."""
     info = read_json(RUN)
     done = False
-    if info and not alive(info.get("pid")):
+    if info and not serve_alive(info):
         cleanup(info)
         done = True
     retry_pending()
@@ -874,7 +1029,7 @@ def main():
     p.add_argument("--pair", action="store_true"); p.add_argument("--pipeline", action="store_true")
     p.add_argument("--local-ranks", type=int, default=1); p.add_argument("extra", nargs=argparse.REMAINDER)
     p.set_defaults(go=cmd_serve)
-    p = sub.add_parser("stop"); p.set_defaults(go=cmd_stop)
+    p = sub.add_parser("stop"); p.add_argument("--wait", type=float); p.set_defaults(go=cmd_stop)
     p = sub.add_parser("cleanup"); p.set_defaults(go=cmd_cleanup)
     p = sub.add_parser("prep")
     p.add_argument("--venv", required=True); p.add_argument("--model", required=True); p.add_argument("--ranks", type=int, default=2)
@@ -893,6 +1048,8 @@ def main():
             emit(error=str(e))
         log(str(e))
         return 2
+    except Stopped:   # serve stopped before its run was written: nothing to clean
+        return 1
     if as_json:
         emit(**result) if isinstance(result, dict) else emit(result=result)
     elif result is not None:

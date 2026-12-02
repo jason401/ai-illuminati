@@ -230,10 +230,11 @@ public enum MLXCluster {
         return result.last?["here_error"] as? String ?? result.last?["peer_error"] as? String ?? result.error
     }
 
-    // Ends the run on both Macs and frees their memory (before the cable is pulled, Unload, quitting).
-    public static func stop() {
+    // Ends the run on both Macs and frees their memory (before the cable is pulled, Unload). `wait` (quitting): asks
+    // the run to end and waits that many seconds at most; the helper finishes on its own, the next start does the rest.
+    public static func stop(wait: TimeInterval? = nil) {
         guard FileManager.default.fileExists(atPath: home + "/run.json") || FileManager.default.fileExists(atPath: home + "/pending.json") else { return }
-        run(["stop"], timeout: 90)
+        if let wait { run(["stop", "--wait", String(wait)], timeout: wait + 5) } else { run(["stop"], timeout: 90) }
     }
 
     // At app start: a run left by a killed app is ended on both Macs. Nothing to do (no helper started) otherwise.

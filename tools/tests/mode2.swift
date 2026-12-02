@@ -2715,6 +2715,10 @@ do {
     expect(LocalModel.loaded() == nil && picker.lastResort(usage: [:], excluded: [])?.id == e4b.id, "none in memory: the first Gemma (E4B)")
     picker.configure { $0.mode = 4 }
     expect(picker.pickTeam().filter { $0.provider == .ollama }.map(\.id) == [e4b.id], "a vote takes one Gemma only")
+    let twoMacs = MLXCluster.account(repo: "org/Big-4bit", title: "Big", pair: true, pipeline: true)
+    pick.accounts = [twoMacs] + gemmas
+    expect(picker.pickTeam().filter { $0.provider == .ollama }.map(\.id) == [e4b.id], "a two-Mac MLX model first in the list never votes (it starts only by name)")
+    pick.accounts = gemmas
     picker.configure { $0.voteSkippedIDs = [e4b.id] }
     expect(picker.pickTeam().filter { $0.provider == .ollama }.map(\.id) == [big.id], "E4B left out of the vote: 12B votes")
     picker.configure { $0.mode = 0; $0.voteSkippedIDs = nil }   // the next chat opened here is a plain chat again
@@ -3035,6 +3039,7 @@ func testMLXCluster() {
     let snapshot = home + "/.cache/huggingface/hub/models--org--Small-4bit/snapshots/abc"
     try! fm.createDirectory(atPath: snapshot, withIntermediateDirectories: true)
     try! "{}".write(toFile: snapshot + "/config.json", atomically: true, encoding: .utf8)
+    try! "x".write(toFile: snapshot + "/model.safetensors", atomically: true, encoding: .utf8)
     expect(MLXCluster.status(deep: false)?.here.models.map(\.repo) == ["org/Small-4bit"] && MLXCluster.status(deep: false)?.here.venvs.first?.mlxLm == "9.0.1",
            "the helper sees the venv and the model")
 

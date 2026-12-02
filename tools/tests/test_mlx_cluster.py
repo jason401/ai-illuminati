@@ -13,6 +13,11 @@ while [ $# -gt 0 ]; do case "$1" in -o) shift 2;; -t|-tt|-T) shift;; *) break;; 
 host="$1"; shift
 echo "$host $*" >> "$ROOT/ssh.log"
 [ -e "$ROOT/ssh-down" ] && { echo "ssh: connect to host $host: Operation timed out" >&2; exit 255; }
+# prep-slow: the other Mac is ready but the answer takes long (a stop arrives meanwhile).
+case "$*" in *" prep "*) if [ -e "$ROOT/prep-slow" ]; then
+  env -u MLX_CLUSTER_HOME -u HF_HUB_CACHE HOME="$ROOT/peer" /bin/sh -c "$*"; sleep 20; exit 0; fi;; esac
+# ssh-detached: like a real ssh, ending this process does not end the command on the other Mac.
+if [ -e "$ROOT/ssh-detached" ]; then env -u MLX_CLUSTER_HOME -u HF_HUB_CACHE HOME="$ROOT/peer" /bin/sh -c "$*"; exit $?; fi
 exec env -u MLX_CLUSTER_HOME -u HF_HUB_CACHE HOME="$ROOT/peer" /bin/sh -c "$*"
 '''
 FAKE_PING = '''#!/bin/sh
@@ -73,9 +78,15 @@ hub = args[args.index("--cache-dir") + 1] if "--cache-dir" in args else os.envir
 if args[:2] == ["cache", "rm"]:
     import shutil; shutil.rmtree(os.path.join(hub, "models--" + args[2][len("model/"):].replace("/", "--")), ignore_errors=True); sys.exit(0)
 repo = args[1]
-if os.path.exists(os.path.join(os.environ["ROOT"], "hf-fails")): sys.stderr.write("404 not found"); sys.exit(1)
+root = os.environ["ROOT"]
+if os.path.exists(os.path.join(root, "hf-fails")): sys.stderr.write("404 not found"); sys.exit(1)
 base = os.path.join(hub, "models--" + repo.replace("/", "--"))
 os.makedirs(os.path.join(base, "blobs"), exist_ok=True); os.makedirs(os.path.join(base, "snapshots", "abc"), exist_ok=True)
+if os.path.exists(os.path.join(root, "hf-noisy")): sys.stderr.write("warning: slow link\\n" * 20000)   # ~400 KB, more than a pipe holds
+if os.path.exists(os.path.join(root, "hf-partial")):   # stopped between two files: the config is there, the weights not
+    open(os.path.join(base, "snapshots", "abc", "config.json"), "w").write("{}"); sys.exit(1)
+if os.path.exists(os.path.join(root, "hf-slow")) and "/peer/" in hub:
+    open(os.path.join(base, "snapshots", "abc", "config.json"), "w").write("{}"); __import__("time").sleep(60)
 open(os.path.join(base, "blobs", "w"), "wb").write(b"x" * 1000)
 os.symlink("../../blobs/w", os.path.join(base, "snapshots", "abc", "model.safetensors"))
 open(os.path.join(base, "snapshots", "abc", "config.json"), "w").write("{}")
@@ -397,6 +408,143 @@ class ClusterTests(unittest.TestCase):
         self.assertFalse((self.root / "here/.ai-illuminati/mlx/pending.json").exists())
         self.assertEqual(self.ranks("peer"), [])
         self.assertFalse(self.peer_file("busy.json").exists())
+
+    def peer_env(self):
+        return dict(self.env, HOME=str(self.root / "peer"), HF_HUB_CACHE=str(self.root / "peer/.cache/huggingface/hub"))
+
+    def wait_for(self, check, seconds=15):
+        for _ in range(int(seconds * 10)):
+            if check():
+                return True
+            time.sleep(0.1)
+        return False
+
+    def test_stop_while_starting_cleans_the_other_mac(self):
+        # A cancel while the other Mac is already kept awake and marked busy, before the server runs.
+        self.connect()
+        self.pull("fake/model", "--pair")
+        self.mark("prep-slow")
+        p = subprocess.Popen([PY, str(HELPER), "serve", "--port", str(free_port()), "--model", "fake/model", "--pair"],
+                             env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.serves.append(p)
+        self.assertTrue(self.wait_for(lambda: self.peer_file("busy.json").exists()))
+        awake = json.loads(self.peer_file("busy.json").read_text())["caffeinate"]
+        run = json.loads((self.root / "here/.ai-illuminati/mlx/run.json").read_text())
+        self.assertEqual((run["peer"], run["pgid"]), ("mbp", None))   # written before the other Mac was touched
+        started = time.time()
+        self.assertEqual(self.mlx("stop")[1][-1], {"stopped": True})
+        p.wait(timeout=20)
+        self.assertLess(time.time() - started, 15)
+        self.assertFalse(self.peer_file("busy.json").exists())
+        self.assertFalse(self.wait_for(lambda: subprocess.run(["/bin/kill", "-0", str(awake)], capture_output=True).returncode == 0, 0.5))
+        self.assertFalse((self.root / "here/.ai-illuminati/mlx/run.json").exists())
+        self.assertEqual((self.ranks("here"), self.ranks("peer")), ([], []))
+
+    def test_killed_while_starting_cleaned_at_next_start(self):
+        self.connect()
+        self.pull("fake/model", "--pair")
+        self.mark("prep-slow")
+        p = subprocess.Popen([PY, str(HELPER), "serve", "--port", str(free_port()), "--model", "fake/model", "--pair"],
+                             env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.serves.append(p)
+        self.assertTrue(self.wait_for(lambda: self.peer_file("busy.json").exists()))
+        p.kill(); p.wait()   # force quit: no handler runs, the record stays
+        self.assertEqual(self.mlx("cleanup")[1][-1], {"cleaned": True})
+        self.assertFalse(self.peer_file("busy.json").exists())
+
+    def test_stale_record_after_restart_kills_nothing(self):
+        # After a restart run.json's numbers belong to other programs: they stay, only the record goes.
+        other = subprocess.Popen(["/bin/sleep", "60"], start_new_session=True)
+        try:
+            home = self.root / "here/.ai-illuminati/mlx"
+            for boot in (1, None):   # another boot; the same boot but not what serve started
+                record = {"id": "x", "pid": other.pid, "pgid": other.pid, "model": "fake/model", "pair": False,
+                          "venv": str(home / "venv-9.0.0-9.0.1"), "peer": None, "since": 0}
+                if boot:
+                    record["boot"] = boot
+                (home / "run.json").write_text(json.dumps(record))
+                self.assertIsNone(self.mlx("status")[1][-1]["here"]["running"])
+                self.assertEqual(self.mlx("cleanup")[1][-1], {"cleaned": True})
+                self.assertIsNone(other.poll())
+                self.assertFalse((home / "run.json").exists())
+            (home / "run.json").write_text(json.dumps(dict(record, boot=1)))
+            self.assertEqual(self.mlx("stop")[1][-1], {"stopped": True})
+            self.assertIsNone(other.poll())
+        finally:
+            other.kill()
+
+    def test_quit_waits_a_few_seconds_only(self):
+        self.connect()
+        self.pull("fake/model", "--pair")
+        p, port = self.serve("--model", "fake/model", "--pair")
+        os.kill(p.pid, signal.SIGSTOP)   # serve stuck (the other Mac far away): quitting must not wait for it
+        try:
+            started = time.time()
+            self.assertEqual(self.mlx("stop", "--wait", "1")[1][-1], {"stopped": False})
+            self.assertLess(time.time() - started, 5)
+            self.assertIsNone(p.poll())   # not killed: it finishes on its own
+        finally:
+            os.kill(p.pid, signal.SIGCONT)
+        p.wait(timeout=30)
+        self.assertFalse(self.peer_file("busy.json").exists())
+        self.assertEqual((self.ranks("here"), self.ranks("peer")), ([], []))
+        p, port = self.serve("--model", "fake/model", "--pair")
+        self.assertEqual(self.mlx("stop", "--wait", "10")[1][-1], {"stopped": True})   # the usual case: done in time
+        self.assertFalse(self.peer_file("busy.json").exists())
+
+    def test_rm_refused_here_leaves_the_other_mac(self):
+        self.connect()
+        self.pull("fake/model", "--pair")
+        p, port = self.serve("--model", "fake/model")   # one Mac, the same model
+        code, lines, _ = self.mlx("rm", "fake/model", "--pair")
+        self.assertIn("stop it first", lines[-1]["here_error"])
+        self.assertNotIn("peer", lines[-1])
+        self.assertTrue((self.root / "peer/.cache/huggingface/hub/models--fake--model").exists())
+
+    def test_rm_refused_on_the_mac_lent_to_the_other(self):
+        self.connect()
+        self.pull("fake/model", "--pair")
+        p, port = self.serve("--model", "fake/model", "--pair")
+        out = subprocess.run([PY, str(HELPER), "rm", "fake/model", "--json"], env=self.peer_env(), capture_output=True, text=True)
+        self.assertIn("two-Mac mode", out.stdout)
+        self.assertTrue((self.root / "peer/.cache/huggingface/hub/models--fake--model").exists())
+        self.mlx("stop")
+
+    def test_download_completeness(self):
+        self.mark("hf-partial")
+        code, lines, _ = self.mlx("pull", "fake/model")
+        self.assertIn("here_error", lines[-1])
+        self.assertEqual(self.mlx("models")[1][-1]["models"], [{"repo": "fake/model", "gb": 0.0, "complete": False}])
+        self.mark("hf-partial", False)
+        self.pull()
+        self.assertTrue(self.mlx("models")[1][-1]["models"][0]["complete"])
+        # A model from elsewhere (no record of its download): every shard the model names must be there.
+        snap = self.root / "here/.cache/huggingface/hub/models--other--sharded/snapshots/abc"
+        snap.mkdir(parents=True)
+        (snap / "config.json").write_text("{}")
+        (snap / "model-00001-of-00002.safetensors").write_text("x")
+        complete = lambda: {m["repo"]: m["complete"] for m in self.mlx("models")[1][-1]["models"]}["other/sharded"]
+        self.assertFalse(complete())
+        (snap / "model-00002-of-00002.safetensors").write_text("x")
+        self.assertTrue(complete())
+        (snap / "model.safetensors.index.json").write_text(json.dumps({"weight_map": {"a": "model-00001-of-00002.safetensors", "b": "extra.safetensors"}}))
+        self.assertFalse(complete())
+
+    def test_noisy_download_does_not_stall(self):
+        self.mark("hf-noisy")
+        code, lines, err = self.mlx("pull", "fake/model", timeout=30)
+        self.assertEqual(lines[-1]["here"], "ok", err)
+
+    def test_cancelled_download_stops_on_the_other_mac(self):
+        self.connect()
+        self.mark("hf-slow"); self.mark("ssh-detached")
+        p = subprocess.Popen([PY, str(HELPER), "pull", "fake/model", "--pair", "--json"], env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        hf_on_peer = lambda: subprocess.run(["/usr/bin/pgrep", "-f", str(self.root / "peer/.ai-illuminati/mlx") + ".*/bin/hf"], capture_output=True).returncode == 0
+        self.assertTrue(self.wait_for(hf_on_peer, 20))
+        p.terminate(); p.wait(timeout=10)   # the app's cancel
+        self.assertTrue(self.wait_for(lambda: not hf_on_peer(), 10))
+        mark = json.loads(self.peer_file("pulls/fake--model.json").read_text())
+        self.assertEqual(mark["state"], "pulling")   # so the other Mac does not count it as there
 
     def test_local_ranks_share_this_mac(self):
         self.pull()

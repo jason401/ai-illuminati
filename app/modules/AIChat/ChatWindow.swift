@@ -1547,7 +1547,7 @@ struct ChatView<Model: ChatSettings>: View {
             names = accounts.filter { config.accountIDs?.contains($0.id) ?? false }
                 .map { ($0.id == config.leaderAccountID ? "👑 " : "") + discussion.label($0) }
         case 4:
-            names = accounts.filter { !(config.voteSkippedIDs ?? []).contains($0.id) }.map { discussion.label($0) }
+            names = accounts.filter { !(config.voteSkippedIDs ?? []).contains($0.id) && !MLXCluster.isPair($0) }.map { discussion.label($0) }
         default:
             names = config.order.filter { config.participants.contains($0) }
                 .map { ($0 == config.leader ? "👑 " : "") + $0.title }
@@ -2198,11 +2198,12 @@ struct ChatView<Model: ChatSettings>: View {
                   "Thinking for this chat. Automatic: medium for answers, higher for work and review. A level the model lacks runs at the highest it takes."))
     }
 
-    // Mode 4: every account votes unless unchecked; the crown drafts the choices when none are listed.
+    // Mode 4: every account votes unless unchecked (two-Mac MLX models never: they start only when asked by name); the
+    // crown drafts the choices when none are listed.
     private var voteControls: some View {
         ScrollView(.horizontal, showsIndicators: true) {
             HStack {
-                ForEach(discussion.model.accounts, id: \.id) { account in
+                ForEach(discussion.model.accounts.filter { !MLXCluster.isPair($0) }, id: \.id) { account in
                     let config = discussion.configuration
                     let moderator = config.leaderAccountID ?? discussion.model.accounts.first { $0.provider == config.leader }?.id
                     HStack(spacing: 3) {

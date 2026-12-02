@@ -165,21 +165,26 @@ public enum LocalServer {
     }
 
     // Ends a server this app started, with everything it started.
-    static func stop(_ address: String) {
+    static func stop(_ address: String) { stop(address, quitting: false) }
+    private static func stop(_ address: String, quitting: Bool) {
         lock.lock(); let entry = started.removeValue(forKey: address); lock.unlock()
         guard let entry else { return }
         entry.stop?.cancel()
         // The MLX helper ends its run first (on both Macs for two): ending its process tree right away would kill it
-        // before it reaches the other Mac.
-        if entry.mlx { MLXCluster.stop() }
+        // before it reaches the other Mac. Quitting waits a few seconds only and leaves the helper to finish alone
+        // (what it cannot finish, the next start's cleanup does), so the app does not hang on a far-away Mac.
+        if entry.mlx {
+            MLXCluster.stop(wait: quitting ? 3 : nil)
+            if quitting { return }
+        }
         DebateCancellation.end(entry.process)
         entry.process.waitUntilExit()
     }
 
-    // Ends every server this app started, but `keep`.
-    public static func stopAll(except keep: String? = nil) {
+    // Ends every server this app started, but `keep`. `quitting`: the app is about to end (see stop).
+    public static func stopAll(except keep: String? = nil, quitting: Bool = false) {
         lock.lock(); let addresses = started.keys.filter { $0 != keep }; lock.unlock()
-        addresses.forEach(stop)
+        addresses.forEach { stop($0, quitting: quitting) }
     }
 
     // After a reply: the server stays for the keep-alive time (0: stops now). A new question cancels the wait.

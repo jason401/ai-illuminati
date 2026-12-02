@@ -111,12 +111,16 @@ final class MLXStore: ObservableObject {
         alert.addButton(withTitle: L("지우기", "Delete"))
         alert.addButton(withTitle: L("취소", "Cancel"))
         guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let entries = app.accounts.filter { MLXCluster.isMLX($0) && $0.model == repo }
         app.accounts.removeAll { MLXCluster.isMLX($0) && $0.model == repo }
         DispatchQueue.global(qos: .userInitiated).async {
             if MLXCluster.status(deep: false)?.here.running?.model == repo { LocalServer.stopAll() }
             let failure = MLXCluster.remove(repo, pair: pair)
+            // Refused here (the other Mac lends this Mac for it, say): the files stay, so their entries come back.
+            let kept = failure != nil && MLXCluster.status(deep: false)?.here.models.contains { $0.repo == repo } == true
             DispatchQueue.main.async {
                 if let failure { self.message = failure }
+                if kept { app.accounts += entries.filter { entry in !app.accounts.contains { $0.id == entry.id } } }
                 self.refresh(deep: pair)
             }
         }
@@ -136,10 +140,15 @@ final class MLXStore: ObservableObject {
         }
     }
 
-    func saveLink(peer: String, myIP: String, peerIP: String) -> String? {
-        let failure = MLXCluster.configure(peer: peer, myIP: myIP, peerIP: peerIP)
-        if failure == nil { refresh(deep: true) }
-        return failure
+    // Off the main thread (the helper is a Python process); `done` gets why not, or nil.
+    func saveLink(peer: String, myIP: String, peerIP: String, done: @escaping (String?) -> Void) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let failure = MLXCluster.configure(peer: peer, myIP: myIP, peerIP: peerIP)
+            DispatchQueue.main.async {
+                if failure == nil { self.refresh(deep: true) }
+                done(failure)
+            }
+        }
     }
 }
 
@@ -327,6 +336,7 @@ final class MLXLinkDraft: ObservableObject {
     @Published var myIP: String
     @Published var peerIP: String
     @Published var failure: String?
+    @Published var saving = false
     init() { (peer, myIP, peerIP) = MLXCluster.settings() }
 }
 
@@ -365,10 +375,15 @@ struct MLXLinkEditor: View {
                 Spacer()
                 Button(L("취소", "Cancel")) { store.editingLink = false }.keyboardShortcut(.cancelAction)
                 Button(L("저장", "Save")) {
-                    draft.failure = store.saveLink(peer: draft.peer, myIP: draft.myIP, peerIP: draft.peerIP)
-                    if draft.failure == nil { store.editingLink = false }
+                    draft.saving = true
+                    store.saveLink(peer: draft.peer, myIP: draft.myIP, peerIP: draft.peerIP) { failure in
+                        draft.saving = false
+                        draft.failure = failure
+                        if failure == nil { store.editingLink = false }
+                    }
                 }
                 .keyboardShortcut(.defaultAction)
+                .disabled(draft.saving)
             }
         }
         .padding(16)

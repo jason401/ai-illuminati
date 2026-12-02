@@ -1287,8 +1287,9 @@ public final class Discussion: ObservableObject {
         // Vote: every account votes (personal and school ones too), except the ones turned off.
         if Self.modernModes && configuration.mode == 4 {
             let skipped = configuration.voteSkippedIDs ?? []
+            // Two-Mac MLX models start only when asked by name: a vote would take the other Mac for one ballot.
             let voters = model.accounts.filter { account in
-                !skipped.contains(account.id) && (account.provider != .ollama || model.localEnabled)
+                !skipped.contains(account.id) && (account.provider != .ollama || model.localEnabled && !MLXCluster.isPair(account))
                 && model.latestUsage[account.id]?.needsLogin != true && (model.latestUsage[account.id]?.leftNow ?? 50) > 0
             }
             // One Gemma at most (only one fits in memory): the first one not turned off for this vote.

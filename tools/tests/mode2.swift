@@ -532,6 +532,16 @@ expect(Discussion.picturesToSend([], current: 0, question: "Image 3, 사진 1").
 expect(Discussion.picturesToSend(Array(fifteen.prefix(4)), current: 0, question: "") == Set(0..<4), "a follow-up in a short chat sends every earlier picture")
 print("PASS: normalized attachment copy, image-only send, persistence, transcript image links, actual image deletion, invalid input, clipboard image import")
 
+// A model on this Mac speaks as "Local (…)" in the chat, whichever engine runs it; cloud AIs keep their names.
+do {
+    let chat = Discussion(model: model)
+    let qwen = LocalServer.account(title: "Qwen3.5 9B", address: "http://127.0.0.1:8080", model: "q", command: nil)
+    expect(chat.label(LocalModel.account(for: "gemma4:e4b")) == L("로컬", "Local") + " (Gemma 4 E4B)"
+           && chat.label(qwen) == L("로컬", "Local") + " (Qwen3.5 9B)" && !chat.label(qwen).contains("Ollama")
+           && chat.label(Account(id: "c", provider: .claude, name: "Claude (Work)")) == "Claude (Work)",
+           "local models are named Local in the chat, not Ollama")
+}
+
 // Switching modes inside one chat: 1 → 2 → 1. Mode 1 must see what was said in mode 2.
 do {
     let chat = Discussion(model: model)

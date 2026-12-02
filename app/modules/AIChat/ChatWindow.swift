@@ -3662,7 +3662,11 @@ extension Account.Provider {
     public var color: Color { Color(nsColor: AIColors.color(self)) }
 
     // Speaker labels start with the AI's name (for example, "Claude (Work)"), so older replies get a color too.
-    static func of(speaker: String) -> Self? { allCases.first { speaker.hasPrefix($0.title) } }
+    // Models on this Mac are "로컬 (…)" / "Local (…)" (older replies: "Ollama (…)").
+    static func of(speaker: String) -> Self? {
+        if speaker.hasPrefix("로컬 (") || speaker.hasPrefix("Local (") { return .ollama }
+        return allCases.first { speaker.hasPrefix($0.title) }
+    }
 }
 
 // What hangs under a chat in the sidebar, for its fold chip: "하위방 2 · 회의 1 · 에이전트 14 (1개 작업 중)".

@@ -283,7 +283,12 @@ public enum LocalServer {
                              cancellation: DebateCancellation?, progress: ((AnswerProgress) -> Void)?) -> Result<String, Answerer.Failure> {
         let content: Any = pictures.isEmpty ? prompt : [["type": "text", "text": prompt]] + pictures
         var body: [String: Any] = ["model": model, "messages": [["role": "user", "content": content]], "stream": true, "max_tokens": maxTokens]
-        if usage { body["stream_options"] = ["include_usage": true] }   // mlx_lm counts the tokens; other servers may not take it
+        if usage {
+            body["stream_options"] = ["include_usage": true]   // mlx_lm counts the tokens; other servers may not take it
+            // Thinking models (Qwen3.5) otherwise think for minutes before the first word, even for "hi"; templates
+            // without the switch ignore it.
+            body["chat_template_kwargs"] = ["enable_thinking": false]
+        }
         var request = URLRequest(url: URL(string: address + "/v1/chat/completions")!)
         request.httpMethod = "POST"
         request.timeoutInterval = max(1, deadline.timeIntervalSinceNow)

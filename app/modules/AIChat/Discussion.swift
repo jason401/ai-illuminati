@@ -1322,7 +1322,13 @@ public final class Discussion: ObservableObject {
     }
 
     public func label(_ account: Account) -> String {
-        account.name.hasPrefix(account.provider.title) ? account.name : "\(account.provider.title) (\(account.name))"
+        // A model on this Mac is "Local (Qwen3 8B)": Ollama is only one of its engines (MLX, other servers).
+        if account.provider == .ollama {
+            var name = account.name
+            for tail in [" (내 Mac)", " (this Mac)"] where name.hasSuffix(tail) { name = String(name.dropLast(tail.count)) }
+            return L("로컬", "Local") + " (\(name))"
+        }
+        return account.name.hasPrefix(account.provider.title) ? account.name : "\(account.provider.title) (\(account.name))"
     }
 
     // Turn `index` of chat `room` as a Mac control grant sees it: Esc stops the chat's run, actions go under the reply.

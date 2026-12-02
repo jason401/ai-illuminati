@@ -577,13 +577,24 @@ class ClusterTests(unittest.TestCase):
     def test_memory_rule(self):
         spec = importlib.util.spec_from_file_location("mlx_cluster_memory", HELPER)
         module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
-        mem = {"gpu_limit_gb": 10.7, "available_gb": 7.0}
+        module.RESERVE_GB = 1.5
+        mem = {"gpu_limit_gb": 10.7, "available_gb": 7.0, "pressure": 1, "swap_used_gb": 2.0}
         module.check_memory(mem, 5.0, "Here")
         with self.assertRaises(module.Refused):
             module.check_memory(mem, 10.5, "Here")    # over the GPU limit
+        module.check_memory(mem, 6.0, "Here")         # 0.5 GB into the spare: pressure normal, swap steady
         with self.assertRaises(module.Refused):
-            module.check_memory(mem, 6.0, "Here")     # 6 + 1.5 spare > 7 available
-        self.assertGreater(module.memory()["total_gb"], 0)
+            module.check_memory(mem, 6.6, "Here")     # 1.1 GB into the 1.5 GB spare: more than the edge
+        with self.assertRaises(module.Refused):
+            module.check_memory(dict(mem, pressure=2), 6.0, "Here")   # the edge only while pressure is normal
+        # Read again while short: memory freed meanwhile counts; swap that grew meanwhile takes the edge away.
+        later = iter([dict(mem, available_gb=7.2), dict(mem, available_gb=9.0)])
+        self.assertEqual(module.check_memory(mem, 7.0, "Here", read=lambda: next(later), wait=5)["available_gb"], 9.0)
+        with self.assertRaises(module.Refused):
+            module.check_memory(mem, 6.0, "Here", read=lambda: dict(mem, swap_used_gb=2.5), wait=1)
+        here = module.memory()
+        self.assertGreater(here["total_gb"], 0)
+        self.assertIn(here["pressure"], (1, 2, 4))
 
 
 if __name__ == "__main__":

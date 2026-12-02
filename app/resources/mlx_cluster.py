@@ -46,6 +46,7 @@ HF_API = os.environ.get("MLX_CLUSTER_HF_API") or "https://huggingface.co/api"
 KO = (os.environ.get("AI_ILLUMINATI_LANG") or "ko") != "en"
 RESERVE_GB = float(os.environ.get("MLX_CLUSTER_RESERVE_GB") or 1.5)   # left for macOS and other apps (tests set 0)
 KV_GB = float(os.environ.get("MLX_CLUSTER_KV_GB") or 1.0)             # KV cache and activations for an ordinary context
+EDGE_GB = 1.0   # of the spare, how much a model may still take while memory pressure is normal and swap holds still
 # A rank or server from this helper's venvs, here only: another home's (a test's, the other Mac's) is not ours.
 # Either spelling of the home (/tmp is /private/tmp), as the command line has the one it was started with.
 SERVER = re.compile("(?:%s|%s)" % (re.escape(os.path.realpath(HOME)), re.escape(os.path.abspath(HOME))) + r"/venv-[^ ]*/bin/python[0-9.]* -m mlx_lm server")
@@ -175,8 +176,10 @@ def memory():
     # macOS lets Metal keep about 2/3 of memory on Macs up to 36 GB and 3/4 above (estimate); iogpu.wired_limit_mb
     # overrides it when someone set it.
     limit = wired * (1 << 20) if wired > 0 else total * (0.67 if total <= 36 * gb else 0.75)
+    level = run(["/usr/sbin/sysctl", "-n", "kern.memorystatus_vm_pressure_level"]).stdout.strip()
     return {"total_gb": round(total / gb, 1), "available_gb": round(free / gb, 1), "gpu_limit_gb": round(limit / gb, 1),
-            "gpu_limit_set": wired > 0, "swap_used_gb": round(float(swap.group(1)) / 1024, 1) if swap else 0}
+            "gpu_limit_set": wired > 0, "swap_used_gb": round(float(swap.group(1)) / 1024, 2) if swap else 0,
+            "pressure": int(level) if level.isdigit() else 1}
 
 
 def footprint(pid):
@@ -762,29 +765,52 @@ def cmd_models(args):
 
 # MARK: Serving -----------------------------------------------------------------------------------------------------
 
-def check_memory(mem, need_gb, who):
+def check_memory(mem, need_gb, who, read=None, wait=4.0):
+    """The model's share must fit the GPU limit and what is free now, with RESERVE_GB to spare. `read` reads memory
+    again: memory a model just unloaded or a server just stopped frees over a second or two, so a shortfall is read
+    again for `wait` seconds before it counts. Short by at most EDGE_GB of the spare still starts while memory pressure
+    is normal and swap did not grow meanwhile (macOS compresses that much); the GPU limit never bends."""
     if need_gb > mem["gpu_limit_gb"] - 0.5:
         raise Refused(say("%s: 모델 몫 %.1fGB가 GPU 한도(약 %.1fGB)를 넘어요." % (who, need_gb, mem["gpu_limit_gb"]),
                           "%s: the model's share %.1f GB is over the GPU limit (about %.1f GB)." % (who, need_gb, mem["gpu_limit_gb"])))
-    if need_gb + RESERVE_GB > mem["available_gb"]:
-        raise Refused(say("%s: 메모리가 모자라요 (필요 %.1fGB + 여유 %.1fGB, 지금 쓸 수 있는 것 %.1fGB). 다른 앱을 닫고 다시 해 주세요." % (who, need_gb, RESERVE_GB, mem["available_gb"]),
-                          "%s: not enough memory (needs %.1f GB + %.1f GB spare, %.1f GB available). Close other apps and try again." % (who, need_gb, RESERVE_GB, mem["available_gb"])))
+    first = mem
+    deadline = time.time() + (wait if read else 0)
+    while need_gb + RESERVE_GB > mem["available_gb"] and time.time() < deadline:
+        time.sleep(0.5)
+        mem = read()
+    short = need_gb + RESERVE_GB - mem["available_gb"]
+    if short <= 0:
+        return mem
+    grew = mem.get("swap_used_gb", 0) - first.get("swap_used_gb", 0) > 0.1
+    if short <= min(EDGE_GB, RESERVE_GB) and mem.get("pressure", 1) == 1 and not grew:
+        log("%s: %.1f GB short of the %.1f GB spare; starting (pressure normal, swap steady)" % (who, short, RESERVE_GB))
+        return mem
+    raise Refused(say("%s: 메모리가 모자라요 (필요 %.1fGB + 여유 %.1fGB, 지금 쓸 수 있는 것 %.1fGB). 다른 앱을 닫고 다시 해 주세요." % (who, need_gb, RESERVE_GB, mem["available_gb"]),
+                      "%s: not enough memory (needs %.1f GB + %.1f GB spare, %.1f GB available). Close other apps and try again." % (who, need_gb, RESERVE_GB, mem["available_gb"])))
 
 
-def unload_ollama():
-    """Lets Ollama drop every model it holds (it keeps running). Nothing when Ollama is off."""
-    try:
-        with urllib.request.urlopen("http://127.0.0.1:11434/api/ps", timeout=2) as r:
-            loaded = [m.get("name") for m in json.load(r).get("models", [])]
-    except (OSError, ValueError):
+def unload_ollama(wait=5.0):
+    """Lets Ollama drop every model it holds (it keeps running), and waits up to `wait` seconds until its list is
+    empty, so the memory check reads what is free after it. Nothing when Ollama is off."""
+    def loaded():
+        try:
+            with urllib.request.urlopen("http://127.0.0.1:11434/api/ps", timeout=2) as r:
+                return [m.get("name") for m in json.load(r).get("models", [])]
+        except (OSError, ValueError):
+            return None
+    names = loaded()
+    if not names:
         return
-    for name in loaded:
+    for name in names:
         body = json.dumps({"model": name, "keep_alive": 0}).encode()
         try:
             urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:11434/api/generate", data=body,
                                                           headers={"Content-Type": "application/json"}), timeout=10).read()
         except OSError:
             pass
+    deadline = time.time() + wait
+    while loaded() and time.time() < deadline:
+        time.sleep(0.3)
 
 
 def cmd_prep(args):
@@ -799,7 +825,7 @@ def cmd_prep(args):
         raise Refused(say("상대 Mac에 모델 %s가 없어요. 두 대 모델은 양쪽에 설치해야 해요." % args.model,
                           "The other Mac does not have %s. Two-Mac models must be on both Macs." % args.model))
     unload_ollama()
-    check_memory(memory(), have[0]["gb"] * 1e9 / (1 << 30) / args.ranks + KV_GB, say("상대 Mac", "Other Mac"))
+    check_memory(memory(), have[0]["gb"] * 1e9 / (1 << 30) / args.ranks + KV_GB, say("상대 Mac", "Other Mac"), read=memory)
     release_here()
     awake = subprocess.Popen(["/usr/bin/caffeinate", "-i", "-t", "43200"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                              stderr=subprocess.DEVNULL, start_new_session=True)
@@ -947,7 +973,7 @@ def cmd_serve(args):
             info["venv"] = venv["path"]
         unload_ollama()
         share = have[0]["gb"] * 1e9 / (1 << 30) / (ranks if args.pair else 1)   # ranks on this Mac alone share its memory
-        check_memory(memory(), share + KV_GB, say("이 Mac", "This Mac"))
+        check_memory(memory(), share + KV_GB, say("이 Mac", "This Mac"), read=memory)
         server = ["-m", "mlx_lm", "server", "--model", args.model, "--host", "127.0.0.1", "--port", str(args.port)]
         if pair and args.pipeline:
             server.append("--pipeline")

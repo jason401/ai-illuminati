@@ -578,9 +578,11 @@ extension Discussion {
         return result
     }
 
-    // Gemma on this Mac when every cloud account is out: the one already in memory, else the first in the list.
+    // Gemma on this Mac when every cloud account is out: the one already in memory, else the first in the list. A
+    // two-Mac MLX model starts only when it is asked by name, never on its own.
     func lastResort(usage: [String: AIUsage], excluded: Set<String>) -> Account? {
-        let ready = model.accounts.filter { $0.provider == .ollama && model.localEnabled && !excluded.contains($0.id) && usage[$0.id]?.needsLogin != true }
+        let ready = model.accounts.filter { $0.provider == .ollama && model.localEnabled && !excluded.contains($0.id) && usage[$0.id]?.needsLogin != true
+            && !MLXCluster.isPair($0) }
         guard ready.count > 1, let inMemory = LocalModel.loaded() else { return ready.first }
         return ready.first { LocalModel.matches(inMemory.name, LocalModel.variant($0).model) } ?? ready.first
     }

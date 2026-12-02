@@ -1,0 +1,245 @@
+import Foundation
+import AIAccounts
+import AILocalization
+
+// MLX models on this Mac, or on two Macs joined by a Thunderbolt cable, through the official `mlx_lm server` (and
+// `mlx.launch` for two). The app adds no server or proxy: `mlx_cluster.py` (app resources, Python standard library)
+// installs and updates MLX, gets and deletes models, checks the link to the other Mac and starts and stops a run.
+// Each MLX model is a local server entry (LocalServer.swift) whose start command runs that helper, so it starts when
+// the model is asked and stops after the keep time, like every local server. Two-Mac runs are cleaned up by the
+// helper on both Macs (ssh over Tailscale, so also after the cable is pulled); a killed app is cleaned at the next start.
+public enum MLXCluster {
+    public static let port = 8080
+    public static let address = "http://127.0.0.1:\(port)"
+
+    static var script: String? {
+        let base = ProcessInfo.processInfo.environment["AI_ILLUMINATI_TEST_RESOURCES"].map { URL(fileURLWithPath: $0) } ?? Bundle.main.resourceURL
+        return base.map { $0.appendingPathComponent("mlx_cluster.py").path }.flatMap { FileManager.default.fileExists(atPath: $0) ? $0 : nil }
+    }
+    // The helper's own place (venvs, settings, the running run) and the Hugging Face cache, both under the app's home.
+    static var home: String { AccountStore.home + "/.ai-illuminati/mlx" }
+    static var hub: String { AccountStore.home + "/.cache/huggingface/hub" }
+    // The helper needs only Python 3.9 (macOS's own); MLX itself gets a newer one in its venv.
+    static var python: String {
+        ["/opt/homebrew/bin/python3", "/usr/local/bin/python3", "/usr/bin/python3"].first { FileManager.default.isExecutableFile(atPath: $0) } ?? "/usr/bin/python3"
+    }
+    // For the helper and for a start command that runs it (`"$AI_ILLUMINATI_PYTHON" "$AI_ILLUMINATI_MLX" serve …`).
+    static var environment: [String: String] {
+        var env = ["MLX_CLUSTER_HOME": home, "HF_HUB_CACHE": hub, "AI_ILLUMINATI_PYTHON": python, "AI_ILLUMINATI_LANG": L("ko", "en")]
+        if let script { env["AI_ILLUMINATI_MLX"] = script }
+        return env
+    }
+
+    // MARK: Entries
+
+    // The "mlx" list of local_models.json: models checked to exist as MLX on Hugging Face, for one Mac or two.
+    public struct Entry: Codable, Equatable {
+        public let title: String
+        public let repo: String
+        public let sizeGB: Double
+        public let pair: Bool                  // too big for one Mac: shared by two
+        public let pipeline: Bool?             // two Macs split it by layers (else by tensors)
+        public let revision: String?           // a Hugging Face commit, so both Macs get the same files
+        public let measured: Bool?             // speed checked on these Macs
+        let note: String?
+        let noteKo: String?
+        public var summary: String { L(noteKo ?? note ?? "", note ?? "") }
+    }
+    private struct CatalogFile: Codable { let mlx: [Entry]? }
+    static func decodeCatalog(_ data: Data) -> [Entry]? {
+        guard let list = (try? JSONDecoder().decode(CatalogFile.self, from: data))?.mlx, !list.isEmpty else { return nil }
+        return list
+    }
+    public static var catalog: [Entry] {
+        for url in [LocalModel.cachedCatalog, LocalModel.bundledCatalog].compactMap({ $0 }) {
+            if let data = try? Data(contentsOf: url), let list = decodeCatalog(data) { return list }
+        }
+        return []
+    }
+
+    public static func isMLX(_ account: Account) -> Bool { account.serverCommand?.contains("$AI_ILLUMINATI_MLX") == true }
+    public static func isPair(_ account: Account) -> Bool { isMLX(account) && account.serverCommand?.contains(" --pair") == true }
+
+    // The start command of an MLX entry: the helper serves the model here, or on both Macs.
+    public static func command(repo: String, pair: Bool, pipeline: Bool) -> String {
+        let quoted = "'" + repo.replacingOccurrences(of: "'", with: "") + "'"
+        return "exec \"$AI_ILLUMINATI_PYTHON\" \"$AI_ILLUMINATI_MLX\" serve --model \(quoted) --port \(port)" + (pair ? " --pair" + (pipeline ? " --pipeline" : "") : "")
+    }
+    public static func account(repo: String, title: String, pair: Bool, pipeline: Bool) -> Account {
+        var account = LocalServer.account(title: title + (pair ? L(" · 두 대", " · two Macs") : ""), address: address, model: repo,
+                                          command: command(repo: repo, pair: pair, pipeline: pipeline))
+        if pair { account.id += "-pair" }
+        return account
+    }
+
+    // MARK: State (the helper's JSON)
+
+    public struct Venv: Codable, Equatable { public let name: String; public let mlx: String; public let mlxLm: String }
+    public struct Memory: Codable, Equatable {
+        public let totalGb: Double; public let availableGb: Double; public let gpuLimitGb: Double; public let swapUsedGb: Double
+    }
+    public struct Model: Codable, Equatable { public let repo: String; public let gb: Double; public let complete: Bool }
+    public struct Running: Codable, Equatable { public let model: String; public let pair: Bool; public let since: Double }
+    public struct Busy: Codable, Equatable { public let by: String?; public let model: String? }
+    public struct Facts: Codable, Equatable {
+        public let venvs: [Venv]
+        public let memory: Memory?
+        public let diskFreeGb: Double?
+        public let models: [Model]
+        public let busy: Busy?
+        public let running: Running?
+        public let python: String?
+    }
+    // Stages: 0 no cable, 1 cable in, 2 the other Mac answers over the cable, 3 ssh works, 4 ready, 5 two Macs running.
+    public struct Link: Codable, Equatable {
+        public let stage: Int
+        public let cable: Bool
+        public let ipSet: Bool
+        public let rttMs: Double?
+        public let ssh: Bool?
+        public let peer: String?
+        public let myIp: String?
+        public let peerIp: String?
+        public let common: String?
+        public let why: String?
+        public let remote: Facts?
+    }
+    public struct Status: Codable, Equatable { public let here: Facts; public let link: Link }
+
+    static func decode<T: Decodable>(_ type: T.Type, _ object: [String: Any]) -> T? {
+        guard let data = try? JSONSerialization.data(withJSONObject: object) else { return nil }
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        return try? decoder.decode(type, from: data)
+    }
+
+    // MARK: Running the helper
+
+    // Runs one command; every JSON line goes to `line`, the last one is returned with the helper's last message.
+    @discardableResult
+    static func run(_ args: [String], timeout: TimeInterval, cancellation: DebateCancellation? = nil,
+                    line: (([String: Any]) -> Void)? = nil) -> (last: [String: Any]?, error: String?) {
+        guard let script else { return (nil, L("MLX 도우미 파일이 앱에 없어요.", "The MLX helper is missing from the app.")) }
+        let process = Process(), out = Pipe(), err = Pipe()
+        process.executableURL = URL(fileURLWithPath: python)
+        process.arguments = [script] + args + ["--json"]
+        process.environment = ProcessInfo.processInfo.environment.merging(environment) { $1 }
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = out
+        process.standardError = err
+        var last: [String: Any]?
+        var pending = Data()
+        let lock = NSLock()
+        out.fileHandleForReading.readabilityHandler = { handle in
+            let chunk = handle.availableData
+            lock.lock(); defer { lock.unlock() }
+            pending.append(chunk)
+            while let newline = pending.firstIndex(of: 0x0A) {
+                let text = pending[pending.startIndex..<newline]
+                pending.removeSubrange(pending.startIndex...newline)
+                if let json = try? JSONSerialization.jsonObject(with: Data(text)) as? [String: Any] { last = json; line?(json) }
+            }
+        }
+        var message = Data()
+        err.fileHandleForReading.readabilityHandler = { handle in lock.lock(); message.append(handle.availableData); lock.unlock() }
+        guard (try? process.run()) != nil else { return (nil, L("Python을 실행하지 못했어요.", "Could not run Python.")) }
+        cancellation?.attach(process)
+        let until = Date().addingTimeInterval(timeout)
+        while process.isRunning {
+            if Date() > until || cancellation?.isCancelled == true { process.terminate(); break }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        process.waitUntilExit()
+        cancellation?.detach(process)
+        out.fileHandleForReading.readabilityHandler = nil
+        err.fileHandleForReading.readabilityHandler = nil
+        lock.lock(); defer { lock.unlock() }
+        pending.append((try? out.fileHandleForReading.readToEnd()) ?? Data())
+        for text in pending.split(separator: 0x0A) {
+            if let json = try? JSONSerialization.jsonObject(with: Data(text)) as? [String: Any] { last = json; line?(json) }
+        }
+        let said = String(decoding: message, as: UTF8.self).split(separator: "\n").last { $0.hasPrefix("MLX: ") }.map { String($0.dropFirst(5)) }
+        return (last, (last?["error"] as? String) ?? (process.terminationStatus == 0 ? nil : said ?? L("MLX 도우미가 실패했어요.", "The MLX helper failed.")))
+    }
+
+    // This Mac and the link. `deep` also asks the other Mac over ssh (a few seconds); without it, only the cable
+    // and a ping, cheap enough to poll every few seconds while the models window is open.
+    // A quick check keeps what the last full one (`after`) learned from the other Mac while the cable still answers.
+    public static func status(deep: Bool, after previous: Status? = nil) -> Status? {
+        let result = run(["status"] + (deep ? ["--deep"] : []), timeout: deep ? 30 : 10)
+        guard let fresh = result.last.flatMap({ decode(Status.self, $0) }) else { return nil }
+        guard !deep, let old = previous?.link, old.remote != nil, old.ssh == true, fresh.link.stage == 2 else { return fresh }
+        let link = Link(stage: old.common != nil ? 4 : 3, cable: fresh.link.cable, ipSet: fresh.link.ipSet, rttMs: fresh.link.rttMs, ssh: old.ssh,
+                        peer: fresh.link.peer, myIp: fresh.link.myIp, peerIp: fresh.link.peerIp, common: old.common, why: old.why, remote: old.remote)
+        return Status(here: fresh.here, link: link)
+    }
+
+    // The two-Mac settings: the other Mac's ssh name (Tailscale) and both Thunderbolt IPs. Returns why not, or nil.
+    public static func configure(peer: String, myIP: String, peerIP: String) -> String? {
+        run(["config", "--peer", peer, "--my-ip", myIP, "--peer-ip", peerIP], timeout: 10).error
+    }
+    public static func settings() -> (peer: String, myIP: String, peerIP: String) {
+        let saved = (try? Data(contentsOf: URL(fileURLWithPath: home + "/cluster.json"))).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: String] } ?? [:]
+        return (saved["peer"] ?? "", saved["my_ip"] ?? "10.77.0.1", saved["peer_ip"] ?? "10.77.0.2")
+    }
+
+    // Newest MLX from PyPI on this Mac, and on the other Mac when ssh reaches it. `progress` gets short lines.
+    // Returns the summary: what each Mac has now, or why not.
+    public static func update(progress: @escaping (String) -> Void) -> (done: Bool, summary: String) {
+        let result = run(["update"], timeout: 3600) { line in
+            let side = line["side"] as? String == "peer" ? L("상대 Mac", "Other Mac") : L("이 Mac", "This Mac")
+            switch line["step"] as? String {
+            case "venv"?: progress(side + L(": 새 venv 만드는 중", ": making a new venv"))
+            case "pip"?: progress(side + L(": MLX 받는 중 (1~3분)", ": downloading MLX (1–3 min)"))
+            case "test"?: progress(side + L(": 자가 시험 중", ": self test"))
+            default: break
+            }
+        }
+        guard let last = result.last, last["here"] != nil || last["here_error"] != nil else { return (false, result.error ?? "") }
+        var lines = [L("이 Mac: ", "This Mac: ") + ((last["here"] as? String).map(versionName) ?? (last["here_error"] as? String ?? ""))]
+        if let peer = last["peer"] as? String { lines.append(L("상대 Mac: ", "Other Mac: ") + versionName(peer)) }
+        if let why = last["peer_error"] as? String { lines.append(L("상대 Mac: ", "Other Mac: ") + why) }
+        return (last["here"] is String, lines.joined(separator: "\n"))
+    }
+    // "venv-0.32.5-0.32.2" → "MLX 0.32.5 · mlx-lm 0.32.2"
+    public static func versionName(_ venv: String) -> String {
+        let parts = venv.split(separator: "-").dropFirst()
+        return parts.count == 2 ? "MLX \(parts.first!) · mlx-lm \(parts.last!)" : venv
+    }
+
+    // Gets a model with the official `hf download` (on both Macs for a two-Mac model). `progress` gets the side
+    // ("here"/"peer") and the fraction. Returns nil when done, else why not.
+    public static func pull(_ repo: String, revision: String?, pair: Bool, cancellation: DebateCancellation,
+                            progress: @escaping (_ peer: Bool, _ fraction: Double?) -> Void) -> String? {
+        var args = ["pull", repo]
+        if let revision, !revision.isEmpty { args += ["--revision", revision] }
+        if pair { args.append("--pair") }
+        let result = run(args, timeout: 86400, cancellation: cancellation) { line in
+            guard let bytes = (line["bytes"] as? NSNumber)?.doubleValue, let total = (line["total"] as? NSNumber)?.doubleValue, total > 0 else { return }
+            progress(line["side"] as? String == "peer", min(1, bytes / total))
+        }
+        if cancellation.isCancelled { return "Cancelled" }
+        if let why = result.last?["here_error"] as? String { return why }
+        if let why = result.last?["peer_error"] as? String { return L("이 Mac에는 받았지만 상대 Mac은 실패: ", "On this Mac, but the other Mac failed: ") + why }
+        return result.last?["here"] as? String == "ok" ? nil : result.error ?? L("받지 못했어요.", "Could not download.")
+    }
+
+    // Deletes a model's files (on both Macs for a two-Mac model) with the official `hf cache rm`.
+    public static func remove(_ repo: String, pair: Bool) -> String? {
+        let result = run(["rm", repo] + (pair ? ["--pair"] : []), timeout: 120)
+        return result.last?["here_error"] as? String ?? result.last?["peer_error"] as? String ?? result.error
+    }
+
+    // Ends the run on both Macs and frees their memory (before the cable is pulled, Unload, quitting).
+    public static func stop() {
+        guard FileManager.default.fileExists(atPath: home + "/run.json") || FileManager.default.fileExists(atPath: home + "/pending.json") else { return }
+        run(["stop"], timeout: 90)
+    }
+
+    // At app start: a run left by a killed app is ended on both Macs. Nothing to do (no helper started) otherwise.
+    public static func cleanup() {
+        guard FileManager.default.fileExists(atPath: home + "/run.json") || FileManager.default.fileExists(atPath: home + "/pending.json")
+                || FileManager.default.fileExists(atPath: home + "/busy.json") else { return }
+        run(["cleanup"], timeout: 90)
+    }
+}

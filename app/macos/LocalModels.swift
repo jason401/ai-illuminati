@@ -7,8 +7,9 @@ import AIRuntime
 // The Ollama models window (Settings → Accounts → Add account → Ollama models): the recommended list grouped by how
 // well each model fits this Mac's memory, every model on ollama.com on request, a name typed in, and the models
 // already on this Mac. Downloads run inside the app with a progress bar and can be cancelled; deleting frees disk.
-// Below them, local servers for models Ollama cannot run yet (LocalServer.swift): examples from the list, or any
-// server typed in, with its address on this Mac, model name and an optional start command.
+// Below them, MLX (MLXModels.swift: one Mac or two over Thunderbolt), then local servers for models Ollama cannot run
+// yet (LocalServer.swift): examples from the list, or any server typed in, with its address on this Mac, model name and
+// an optional start command.
 final class LocalModelStore: ObservableObject {
     static let shared = LocalModelStore()
 
@@ -181,12 +182,14 @@ final class LocalModelsWindow {
     static let shared = LocalModelsWindow()
     private var window: NSWindow?
 
+    var isVisible: Bool { window?.isVisible == true }
+
     func show(model: AppModel) {
         if window == nil {
-            let host = NSHostingController(rootView: LocalModelsView(store: .shared, model: model).frame(width: 460, height: 580))
+            let host = NSHostingController(rootView: LocalModelsView(store: .shared, model: model).frame(width: 480, height: 640))
             let w = NSWindow(contentViewController: host)
             w.styleMask = [.titled, .closable, .miniaturizable]
-            w.title = L("내 Mac 모델 (Ollama · 로컬 서버)", "Models on This Mac (Ollama · Local Servers)")
+            w.title = L("내 Mac 모델 (Ollama · MLX · 로컬 서버)", "Models on This Mac (Ollama · MLX · Local Servers)")
             w.isReleasedWhenClosed = false
             w.center()
             window = w
@@ -194,6 +197,7 @@ final class LocalModelsWindow {
         LocalModelStore.shared.refresh()
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
+        MLXStore.shared.start()
     }
 }
 
@@ -231,6 +235,7 @@ struct LocalModelsView: View {
                     ForEach([LocalModel.Fit.good, .tight, .tooBig], id: \.rawValue) { fit in
                         if fit != .tooBig || store.showAll { recommended(fit) }
                     }
+                    MLXSection(store: .shared, model: model, filter: filter)
                     serverSection
                     if store.showAll { librarySection }
                 }

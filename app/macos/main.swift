@@ -160,6 +160,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PhoneUsage {
         ToolHub.shared.startLegacyFaceSocket(at: FaceLink.socketPath)
         FaceLink.shared.start()
         ExternalMCP.shared.start()   // servers added in Settings → MCP
+        DispatchQueue.global(qos: .utility).async { MLXCluster.cleanup() }   // an MLX run a killed app left, on both Macs
         // Chats from your other Macs (off until turned on in Settings → Chat).
         DeviceSync.shared.checkOnline = { PhoneAccess.shared.refresh() }   // Other Macs: which Macs Tailscale sees online
         DeviceSync.shared.start(discussion: discussion)

@@ -266,12 +266,13 @@ limit 300 xcrun swiftc -swift-version 5 $J -module-cache-path "$CACHE" -I "$MODU
 limit 60 "$TEST_DIR/real-home"
 stage "[4/12] Build WorkspaceDocument"
 mkdir -p "$TEST_DIR/resources"
-cp app/resources/workspace_mcp.py app/resources/project_process.py app/resources/local_models.json "$TEST_DIR/resources/"
+cp app/resources/workspace_mcp.py app/resources/project_process.py app/resources/local_models.json app/resources/mlx_cluster.py "$TEST_DIR/resources/"
 limit 300 xcrun swiftc -swift-version 5 $J -module-cache-path "$CACHE" -o "$TEST_DIR/resources/WorkspaceDocument" tools/workspace_document.swift
 stage "[5/12] Installer tests"
 PYTHONDONTWRITEBYTECODE=1 limit 600 python3 tools/tests/test_install_app.py
 stage "[6/12] Workspace MCP tests"
 PYTHONDONTWRITEBYTECODE=1 limit 600 python3 tools/tests/test_workspace_mcp.py
+PYTHONDONTWRITEBYTECODE=1 limit 300 python3 tools/tests/test_mlx_cluster.py   # the MLX helper, with pretend Macs
 stage "[7/12] Material fixtures"
 PYTHONDONTWRITEBYTECODE=1 limit 300 python3 tools/tests/material_fixtures.py "$TEST_DIR/data/material-fixtures"
 # Stages 10-12 need only the modules (stage 2), so they run beside 8-9 (about 24 s less; docs/modules-followup.md
@@ -320,7 +321,7 @@ late_start
 stage "[8/12] Compile app tests"
 limit 900 xcrun swiftc -swift-version 5 $J -module-cache-path "$CACHE" -I "$MODULES" -o "$TEST_DIR/run" "$MODULES"/lib*.a \
     app/macos/Login.swift \
-    app/macos/Settings.swift app/macos/SkillsWindow.swift app/macos/AISettingsGrid.swift app/macos/TokenStats.swift app/macos/LocalModels.swift app/macos/ExternalMCPTools.swift app/macos/MendeleyTools.swift app/macos/ToolHub.swift app/macos/RunConditionsApp.swift app/macos/Updater.swift app/macos/ChatLinksApp.swift app/macos/GitBranches.swift app/macos/PhoneAccess.swift tools/tests/space_build.swift tools/tests/phone_access.swift tools/tests/device_sync.swift tools/tests/window_drag.swift tools/tests/project_work.swift tools/tests/ask_ai.swift tools/tests/collab_log.swift tools/tests/meeting_tool.swift tools/tests/sub_rooms.swift tools/tests/todo_work.swift tools/tests/project_info.swift tools/tests/update_channel.swift tools/tests/chat_search.swift tools/tests/project_memory.swift tools/tests/skill_store.swift tools/tests/search_fixtures.swift tools/tests/run_conditions.swift tools/tests/mac_hands.swift tools/tests/runtime_app.swift tools/tests/token_stats.swift tools/tests/chat_links.swift tools/tests/chat_cli.swift tools/tests/failure_recovery.swift tools/tests/tool_hub.swift "$TEST_DIR/main.swift"
+    app/macos/Settings.swift app/macos/SkillsWindow.swift app/macos/AISettingsGrid.swift app/macos/TokenStats.swift app/macos/LocalModels.swift app/macos/MLXModels.swift app/macos/ExternalMCPTools.swift app/macos/MendeleyTools.swift app/macos/ToolHub.swift app/macos/RunConditionsApp.swift app/macos/Updater.swift app/macos/ChatLinksApp.swift app/macos/GitBranches.swift app/macos/PhoneAccess.swift tools/tests/space_build.swift tools/tests/phone_access.swift tools/tests/device_sync.swift tools/tests/window_drag.swift tools/tests/project_work.swift tools/tests/ask_ai.swift tools/tests/collab_log.swift tools/tests/meeting_tool.swift tools/tests/sub_rooms.swift tools/tests/todo_work.swift tools/tests/project_info.swift tools/tests/update_channel.swift tools/tests/chat_search.swift tools/tests/project_memory.swift tools/tests/skill_store.swift tools/tests/search_fixtures.swift tools/tests/run_conditions.swift tools/tests/mac_hands.swift tools/tests/runtime_app.swift tools/tests/token_stats.swift tools/tests/chat_links.swift tools/tests/chat_cli.swift tools/tests/failure_recovery.swift tools/tests/tool_hub.swift "$TEST_DIR/main.swift"
 stage "[9/12] Run app tests"
 # The tests also stop themselves after 120 s without progress (mode2.swift) and name the test.
 APP_ENV=(AI_ILLUMINATI_TEST_RESOURCES="$TEST_DIR/resources")

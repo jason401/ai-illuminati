@@ -542,7 +542,7 @@ public enum KnowledgeReviewLink {
             // (matching Solo.lastResort), because Ollama defaults to off in automatic teams (`autoTeamPicks`).
             let locals = discussion.model.localEnabled ? discussion.model.accounts.filter { account in
                 account.provider == .ollama && Enterprise.permits(account, lock: nil)
-                && discussion.model.latestUsage[account.id]?.needsLogin != true
+                && discussion.model.latestUsage[account.id]?.needsLogin != true && !MLXCluster.isPair(account)
                 && !cloudTeam.contains(where: { $0.id == account.id })
             } : []
             // Prefer model diversity within `most`: first cloud account, first Ollama (if on), then other same-company accounts.

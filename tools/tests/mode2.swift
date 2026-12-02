@@ -2982,6 +2982,85 @@ do {
 }
 
 
+// MLX (MLXCluster.swift, with mlx_cluster.py from the app's resources): the model list, the entries' start commands,
+// the helper's state in the test home, the two-Mac settings, and an MLX entry answering through a pretend venv: the
+// token count comes from the server, and Unload has the helper end its run (it would clean the other Mac) before the
+// app ends the process tree.
+func testMLXCluster() {
+    let list = MLXCluster.catalog
+    expect(!list.isEmpty && list.allSatisfy { $0.repo.contains("/") && $0.sizeGB > 0 && $0.revision?.count == 40 }, "the MLX list: Hugging Face names, sizes, pinned commits")
+    expect(list.contains { $0.pair && $0.pipeline == true } && list.contains { !$0.pair } && list.filter(\.pair).allSatisfy { $0.measured != true },
+           "models for one Mac and for two; the two-Mac ones say they are not measured yet")
+    let pair = MLXCluster.account(repo: "org/Big-4bit", title: "Big", pair: true, pipeline: true)
+    let one = MLXCluster.account(repo: "org/Small-4bit", title: "Small", pair: false, pipeline: false)
+    expect(MLXCluster.isMLX(pair) && MLXCluster.isPair(pair) && MLXCluster.isMLX(one) && !MLXCluster.isPair(one) && pair.id.hasSuffix("-pair") && pair.id != one.id
+           && pair.server == MLXCluster.address && pair.serverCommand?.contains("serve --model 'org/Big-4bit' --port 8080 --pair --pipeline") == true
+           && one.serverCommand?.contains("--pair") == false && LocalServer.isServer(one), "entries: local servers whose command is the helper's serve, --pair for two Macs")
+    expect(!MLXCluster.isMLX(LocalServer.account(title: "Raon", address: "http://127.0.0.1:8000", model: "x", command: "exec mlx_lm server")), "another local server is not an MLX entry")
+    let status = MLXCluster.status(deep: false)
+    expect(status?.here.venvs.isEmpty == true && status?.here.models.isEmpty == true && (status?.link.stage ?? 9) <= 1 && status?.link.why != nil,
+           "the helper runs in the test home: no MLX, no models, no two-Mac settings")
+    expect(MLXCluster.configure(peer: "mbp", myIP: "10.77.0", peerIP: "10.77.0.2") != nil, "a wrong IP is refused")
+    expect(MLXCluster.configure(peer: "me@mbp", myIP: "10.77.0.1", peerIP: "10.77.0.2") == nil && MLXCluster.settings() == ("me@mbp", "10.77.0.1", "10.77.0.2")
+           && FileManager.default.fileExists(atPath: AccountStore.home + "/.ai-illuminati/mlx/cluster.json"), "the two-Mac settings are saved in the test home")
+    _ = MLXCluster.configure(peer: "", myIP: "", peerIP: "")
+
+    // A pretend MLX: a ready venv whose python serves the OpenAI format, and a model in the Hugging Face cache.
+    let home = AccountStore.home, fm = FileManager.default
+    let bin = home + "/.ai-illuminati/mlx/venv-9.0.0-9.0.1/bin"
+    try! fm.createDirectory(atPath: bin, withIntermediateDirectories: true)
+    try! #"{"mlx": "9.0.0", "mlx_lm": "9.0.1"}"#.write(toFile: bin + "/../.ready", atomically: true, encoding: .utf8)
+    let server = home + "/fake_mlx.py"
+    try! """
+    import json, sys
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a): pass
+        last = {}
+        def send(self, body):
+            self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(body)
+        def do_GET(self):
+            self.send(json.dumps(H.last if self.path == "/last" else {"data": [{"id": "org/Small-4bit"}]}).encode())
+        def do_POST(self):
+            H.last = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.end_headers()
+            for piece in ["Hello ", "from ", "MLX"]:
+                self.wfile.write(b"data: " + json.dumps({"choices": [{"index": 0, "delta": {"content": piece}, "finish_reason": None}]}).encode() + b"\\n\\n")
+            self.wfile.write(b'data: {"choices": [], "usage": {"prompt_tokens": 3, "completion_tokens": 7}}\\n\\ndata: [DONE]\\n\\n')
+    ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+    """.write(toFile: server, atomically: true, encoding: .utf8)
+    try! "#!/bin/bash\nport=8080; while [ $# -gt 0 ]; do [ \"$1\" = --port ] && port=\"$2\"; shift; done\nexec /usr/bin/python3 '\(server)' \"$port\"\n"
+        .write(toFile: bin + "/python", atomically: true, encoding: .utf8)
+    try! fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: bin + "/python")
+    let snapshot = home + "/.cache/huggingface/hub/models--org--Small-4bit/snapshots/abc"
+    try! fm.createDirectory(atPath: snapshot, withIntermediateDirectories: true)
+    try! "{}".write(toFile: snapshot + "/config.json", atomically: true, encoding: .utf8)
+    expect(MLXCluster.status(deep: false)?.here.models.map(\.repo) == ["org/Small-4bit"] && MLXCluster.status(deep: false)?.here.venvs.first?.mlxLm == "9.0.1",
+           "the helper sees the venv and the model")
+
+    setenv("MLX_CLUSTER_RESERVE_GB", "0", 1); setenv("MLX_CLUSTER_KV_GB", "0", 1)   // a busy test Mac must not refuse it
+    defer { unsetenv("MLX_CLUSTER_RESERVE_GB"); unsetenv("MLX_CLUSTER_KV_GB") }
+    let port = 22_000 + Int.random(in: 0..<2000)
+    let entry = LocalServer.account(title: "Small", address: "http://127.0.0.1:\(port)", model: "org/Small-4bit",
+                                    command: MLXCluster.command(repo: "org/Small-4bit", pair: false, pipeline: false).replacingOccurrences(of: "--port 8080", with: "--port \(port)"))
+    expect(MLXCluster.isMLX(entry), "the entry runs the helper")
+    UserDefaults.app.removeObject(forKey: "localEnabled")
+    UserDefaults.app.set(5, forKey: "localKeepAlive")
+    let reply = LocalServer.ask(entry, prompt: "hi", images: [], timeout: 60, cancellation: nil, progress: nil)
+    if case .success(let text) = reply { expect(text == "Hello from MLX", "an MLX entry answers through the helper's server") } else { expect(false, "MLX reply failed: \(reply) \((try? String(contentsOfFile: LocalServer.logFile(entry).path, encoding: .utf8)) ?? "")") }
+    let sent = (try? Data(contentsOf: URL(string: "http://127.0.0.1:\(port)/last")!)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
+    expect((sent["stream_options"] as? [String: Bool])?["include_usage"] == true && sent["model"] as? String == "org/Small-4bit", "it asks MLX to count the tokens")
+    let speed = LocalServer.lastSpeed
+    expect(speed?.model == "org/Small-4bit" && speed?.tokens == 7 && (speed?.firstToken ?? -1) >= 0 && (speed?.perSecond ?? -1) >= 0, "the speed of the reply, with the server's token count")
+    expect(MLXCluster.status(deep: false)?.here.running?.model == "org/Small-4bit", "the helper says what runs")
+    LocalModel.unload()
+    let log = (try? String(contentsOfFile: LocalServer.logFile(entry).path, encoding: .utf8)) ?? ""
+    expect(log.contains(L("MLX: 정리했어요.", "MLX: Cleaned up.")) && !fm.fileExists(atPath: home + "/.ai-illuminati/mlx/run.json")
+           && LocalServer.models("http://127.0.0.1:\(port)", timeout: 1) == nil, "Unload: the helper ends its run itself, then nothing is left")
+    UserDefaults.app.removeObject(forKey: "localKeepAlive")
+    print("PASS: MLX (model list, entries, helper state in the test home, two-Mac settings, answer and speed through the helper, the helper ends its run first)")
+}
+
 // Each chat keeps its unsent message box (text, @ names, waiting pictures) while another chat is open and across a
 // restart (a drafts file in the test home), and loses it only when sent or deleted. Fake answers, nothing real.
 func testRoomDrafts() {
@@ -3311,6 +3390,7 @@ runTest("testKnowledgeSyncPlaceholders", testKnowledgeSyncPlaceholders)
 runTest("testKnowledgeSyncReviewHost", testKnowledgeSyncReviewHost)
 
 runTest("testClaudeAgentStream", testClaudeAgentStream)
+runTest("testMLXCluster", testMLXCluster)
 runTest("testAgentRooms", testAgentRooms)
 runTest("testProjectHandoff", testProjectHandoff)
 runTest("testDocumentsProject", testDocumentsProject)

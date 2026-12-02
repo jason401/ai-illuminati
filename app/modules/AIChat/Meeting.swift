@@ -296,7 +296,7 @@ extension Discussion {
         for wanted in members {
             let key = wanted.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             guard !key.isEmpty else { continue }
-            let able = others.filter { (Self.meets($0) || ($0.provider == .ollama && model.localEnabled)) && permits($0, room: room) && model.latestUsage[$0.id]?.needsLogin != true }
+            let able = others.filter { (Self.meets($0) || ($0.provider == .ollama && model.localEnabled && !MLXCluster.isPair($0))) && permits($0, room: room) && model.latestUsage[$0.id]?.needsLogin != true }
             if let hit = able.first(where: { label($0).lowercased() == key || $0.name.lowercased() == key })
                 ?? able.first(where: { label($0).lowercased().contains(key) || $0.provider.title.lowercased() == key }) {
                 if !team.contains(where: { $0.id == hit.id }) { team.append(hit) }

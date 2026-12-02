@@ -91,7 +91,7 @@ public enum LocalServer {
 
     // MARK: Servers this app started
 
-    private struct Started { let process: Process; let model: String; var stopAt: Date?; var stop: DispatchWorkItem? }
+    private struct Started { let process: Process; let model: String; let mlx: Bool; var stopAt: Date?; var stop: DispatchWorkItem? }
     private static var started: [String: Started] = [:]   // by address
     private static let lock = NSLock()
     static var folder: String { AccountStore.supportDir + "/local-servers" }
@@ -128,7 +128,7 @@ public enum LocalServer {
             done
             wait $child
             """]
-        var environment = account.environment
+        var environment = account.environment.merging(MLXCluster.environment) { $1 }   // an MLX entry's command runs its helper
         environment["AI_ILLUMINATI_SERVER_COMMAND"] = command
         environment["AI_ILLUMINATI_APP_PID"] = String(getpid())
         environment["AI_ILLUMINATI_SERVERS"] = folder   // where a command may keep its Python setup
@@ -138,7 +138,7 @@ public enum LocalServer {
         process.standardOutput = output
         process.standardError = output
         guard (try? process.run()) != nil else { return L("시작 명령을 실행하지 못했어요.", "Could not run the start command.") }
-        lock.lock(); started[address] = Started(process: process, model: account.model ?? ""); lock.unlock()
+        lock.lock(); started[address] = Started(process: process, model: account.model ?? "", mlx: MLXCluster.isMLX(account)); lock.unlock()
         return wait(address, process, account, cancellation: cancellation, deadline: deadline, progress: progress)
     }
 
@@ -169,6 +169,9 @@ public enum LocalServer {
         lock.lock(); let entry = started.removeValue(forKey: address); lock.unlock()
         guard let entry else { return }
         entry.stop?.cancel()
+        // The MLX helper ends its run first (on both Macs for two): ending its process tree right away would kill it
+        // before it reaches the other Mac.
+        if entry.mlx { MLXCluster.stop() }
         DebateCancellation.end(entry.process)
         entry.process.waitUntilExit()
     }
@@ -257,17 +260,22 @@ public enum LocalServer {
             let kind = ["jpg": "jpeg", "jpeg": "jpeg", "gif": "gif", "webp": "webp"][url.pathExtension.lowercased()] ?? "png"
             return ["type": "image_url", "image_url": ["url": "data:image/\(kind);base64," + data.base64EncodedString()]]
         }
-        var result = send(address, model: model, prompt: prompt, pictures: pictures, deadline: deadline, cancellation: cancellation, progress: progress)
+        let usage = MLXCluster.isMLX(account)
+        var result = send(address, model: model, prompt: prompt, pictures: pictures, usage: usage, deadline: deadline, cancellation: cancellation, progress: progress)
         if case .failure(.failed(let why)) = result, !pictures.isEmpty, why != "Cancelled" {
-            result = send(address, model: model, prompt: prompt, pictures: [], deadline: deadline, cancellation: cancellation, progress: progress)
+            result = send(address, model: model, prompt: prompt, pictures: [], usage: usage, deadline: deadline, cancellation: cancellation, progress: progress)
         }
+        // Two Macs: a reply that failed, timed out or was cancelled may leave the ranks out of step (a rank waiting on
+        // the other), so the run ends; the next question starts it again.
+        if case .failure = result, MLXCluster.isPair(account) { stop(address) }
         return result
     }
 
-    private static func send(_ address: String, model: String, prompt: String, pictures: [[String: Any]], deadline: Date,
+    private static func send(_ address: String, model: String, prompt: String, pictures: [[String: Any]], usage: Bool, deadline: Date,
                              cancellation: DebateCancellation?, progress: ((AnswerProgress) -> Void)?) -> Result<String, Answerer.Failure> {
         let content: Any = pictures.isEmpty ? prompt : [["type": "text", "text": prompt]] + pictures
-        let body: [String: Any] = ["model": model, "messages": [["role": "user", "content": content]], "stream": true, "max_tokens": maxTokens]
+        var body: [String: Any] = ["model": model, "messages": [["role": "user", "content": content]], "stream": true, "max_tokens": maxTokens]
+        if usage { body["stream_options"] = ["include_usage": true] }   // mlx_lm counts the tokens; other servers may not take it
         var request = URLRequest(url: URL(string: address + "/v1/chat/completions")!)
         request.httpMethod = "POST"
         request.timeoutInterval = max(1, deadline.timeIntervalSinceNow)
@@ -285,12 +293,27 @@ public enum LocalServer {
         }
         session.finishTasksAndInvalidate()
         if let error = stream.error { return .failure(.failed(error)) }
+        if let speed = stream.speed(model: model) { lock.lock(); last = speed; lock.unlock() }
         let text = ServerStream.visible(stream.text).trimmingCharacters(in: .whitespacesAndNewlines)
         if text.isEmpty, stream.cutShort {
             return .failure(.failed(L("생각만 하다 답을 쓰기 전에 길이 한도(\(maxTokens) token)에 닿았어요.", "It spent the whole length limit (\(maxTokens) tokens) thinking, before writing an answer.")))
         }
         return text.isEmpty ? .failure(.failed(L("빈 답이 왔어요.", "Empty reply."))) : .success(text)
     }
+}
+
+// How fast the last reply came: tokens (the server's count, else streamed pieces), tokens per second after the
+// first one, and the wait for the first one (prompt processing included). Shown in the models window.
+extension LocalServer {
+    public struct Speed: Equatable {
+        public let model: String
+        public let tokens: Int
+        public let perSecond: Double
+        public let firstToken: TimeInterval
+        public let at: Date
+    }
+    private static var last: Speed?
+    public static var lastSpeed: Speed? { lock.lock(); defer { lock.unlock() }; return last }
 }
 
 // Usage for the menu: no limit. A server that is off and has no start command asks to be started.
@@ -328,8 +351,19 @@ final class ServerStream: NSObject, URLSessionDataDelegate {
     private var pending = Data()
     private var lastSent = Date.distantPast
     private let progress: ((AnswerProgress) -> Void)?
+    private let started = Date()
+    private var first: Date?, latest: Date?
+    private var pieces = 0, counted: Int?   // streamed pieces; the server's own token count (usage), when it sends one
 
     init(progress: ((AnswerProgress) -> Void)?) { self.progress = progress }
+
+    func speed(model: String) -> LocalServer.Speed? {
+        guard let first, let latest else { return nil }
+        let tokens = counted ?? pieces
+        let span = latest.timeIntervalSince(first)
+        return LocalServer.Speed(model: model, tokens: tokens, perSecond: span > 0 && tokens > 1 ? Double(tokens - 1) / span : 0,
+                                 firstToken: first.timeIntervalSince(started), at: latest)
+    }
 
     // The answer without its thinking: `<think>…</think>` blocks, an unfinished one, or everything before a lone
     // `</think>` (templates that open the block in the prompt).
@@ -357,6 +391,7 @@ final class ServerStream: NSObject, URLSessionDataDelegate {
         if line.hasPrefix("data:") { line = String(line.dropFirst(5)).trimmingCharacters(in: .whitespaces) }
         guard !line.isEmpty, line != "[DONE]", let json = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any] else { return }
         if let message = json["error"] as? String ?? (json["error"] as? [String: Any])?["message"] as? String { error = message; return }
+        if let tokens = (json["usage"] as? [String: Any])?["completion_tokens"] as? Int { counted = tokens }
         guard let choice = (json["choices"] as? [[String: Any]])?.first else { return }
         if choice["finish_reason"] as? String == "length" { cutShort = true }
         let delta = choice["delta"] as? [String: Any] ?? choice["message"] as? [String: Any] ?? [:]
@@ -365,6 +400,12 @@ final class ServerStream: NSObject, URLSessionDataDelegate {
             progress?(.activity(L("생각하는 중", "Thinking")))
         }
         if let piece = delta["content"] as? String { text += piece }
+        if (delta["content"] as? String ?? delta["reasoning"] as? String ?? delta["reasoning_content"] as? String)?.isEmpty == false {
+            let now = Date()
+            if first == nil { first = now }
+            latest = now
+            pieces += 1
+        }
         if choice["finish_reason"] is String || Date().timeIntervalSince(lastSent) > 0.08 {
             lastSent = Date()
             let shown = Self.visible(text).trimmingCharacters(in: .whitespacesAndNewlines)

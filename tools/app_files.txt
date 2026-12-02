@@ -12,6 +12,7 @@ UsagePanelRules.swift screen: when the usage panel opens and closes, as plain va
 Icon.swift screen: the menu bar icon and its animation
 Login.swift app start: Terminal login and install scripts for each CLI (later move candidate: LocalModel.install)
 LocalModels.swift screen: the Ollama models window
+MLXModels.swift screen: the models window's MLX section (MLX install and update, the two-Mac link card, MLX models; the work is AIRuntime's MLXCluster)
 TokenStats.swift screen: the Usage window (token sums by period, account, model, project, chat, Mac; chat names from AIChat, sums from AIRuntime)
 Updater.swift app start: the update channel and the app-owned checkout
 ApprovalAlerts.swift screen: approval notifications, Dock badge, approval window

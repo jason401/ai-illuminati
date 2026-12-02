@@ -163,16 +163,101 @@ LocalServer.Preset.model | let model: String
 LocalServer.Preset.sizeGB | var sizeGB: Double?
 LocalServer.Preset.summary | var summary: String { get }
 LocalServer.Preset.title | let title: String
+LocalServer.Speed | struct Speed
+LocalServer.Speed.at | let at: Date
+LocalServer.Speed.firstToken | let firstToken: TimeInterval
+LocalServer.Speed.model | let model: String
+LocalServer.Speed.perSecond | let perSecond: Double
+LocalServer.Speed.tokens | let tokens: Int
 LocalServer.account(title:address:model:command:) | static func account(title: String, address: String, model: String, command: String?) -> Account
 LocalServer.address(_:) | static func address(_ text: String) -> String?
 LocalServer.defaultAddress | static let defaultAddress: String
 LocalServer.isServer(_:) | static func isServer(_ account: Account) -> Bool
+LocalServer.lastSpeed | static var lastSpeed: LocalServer.Speed? { get }
 LocalServer.models(_:timeout:) | static func models(_ address: String, timeout: TimeInterval = 2) -> [String]?
 LocalServer.presets | static var presets: [LocalServer.Preset] { get }
 LocalServer.stopAll(except:) | static func stopAll(except keep: String? = nil)
 LocalServer.title(for:) | static func title(for model: String) -> String
 LocalUsage | enum LocalUsage
 LocalUsage.read(_:) | static func read(_ account: Account) -> AIUsage
+MLXCluster | enum MLXCluster
+MLXCluster.Busy | struct Busy
+MLXCluster.Busy.by | let by: String?
+MLXCluster.Busy.init(from:) | init(from decoder: any Decoder) throws
+MLXCluster.Busy.model | let model: String?
+MLXCluster.Entry | struct Entry
+MLXCluster.Entry.init(from:) | init(from decoder: any Decoder) throws
+MLXCluster.Entry.measured | let measured: Bool?
+MLXCluster.Entry.pair | let pair: Bool
+MLXCluster.Entry.pipeline | let pipeline: Bool?
+MLXCluster.Entry.repo | let repo: String
+MLXCluster.Entry.revision | let revision: String?
+MLXCluster.Entry.sizeGB | let sizeGB: Double
+MLXCluster.Entry.summary | var summary: String { get }
+MLXCluster.Entry.title | let title: String
+MLXCluster.Facts | struct Facts
+MLXCluster.Facts.busy | let busy: MLXCluster.Busy?
+MLXCluster.Facts.diskFreeGb | let diskFreeGb: Double?
+MLXCluster.Facts.init(from:) | init(from decoder: any Decoder) throws
+MLXCluster.Facts.memory | let memory: MLXCluster.Memory?
+MLXCluster.Facts.models | let models: [MLXCluster.Model]
+MLXCluster.Facts.python | let python: String?
+MLXCluster.Facts.running | let running: MLXCluster.Running?
+MLXCluster.Facts.venvs | let venvs: [MLXCluster.Venv]
+MLXCluster.Link | struct Link
+MLXCluster.Link.cable | let cable: Bool
+MLXCluster.Link.common | let common: String?
+MLXCluster.Link.init(from:) | init(from decoder: any Decoder) throws
+MLXCluster.Link.ipSet | let ipSet: Bool
+MLXCluster.Link.myIp | let myIp: String?
+MLXCluster.Link.peer | let peer: String?
+MLXCluster.Link.peerIp | let peerIp: String?
+MLXCluster.Link.remote | let remote: MLXCluster.Facts?
+MLXCluster.Link.rttMs | let rttMs: Double?
+MLXCluster.Link.ssh | let ssh: Bool?
+MLXCluster.Link.stage | let stage: Int
+MLXCluster.Link.why | let why: String?
+MLXCluster.Memory | struct Memory
+MLXCluster.Memory.availableGb | let availableGb: Double
+MLXCluster.Memory.gpuLimitGb | let gpuLimitGb: Double
+MLXCluster.Memory.init(from:) | init(from decoder: any Decoder) throws
+MLXCluster.Memory.swapUsedGb | let swapUsedGb: Double
+MLXCluster.Memory.totalGb | let totalGb: Double
+MLXCluster.Model | struct Model
+MLXCluster.Model.complete | let complete: Bool
+MLXCluster.Model.gb | let gb: Double
+MLXCluster.Model.init(from:) | init(from decoder: any Decoder) throws
+MLXCluster.Model.repo | let repo: String
+MLXCluster.Running | struct Running
+MLXCluster.Running.init(from:) | init(from decoder: any Decoder) throws
+MLXCluster.Running.model | let model: String
+MLXCluster.Running.pair | let pair: Bool
+MLXCluster.Running.since | let since: Double
+MLXCluster.Status | struct Status
+MLXCluster.Status.here | let here: MLXCluster.Facts
+MLXCluster.Status.init(from:) | init(from decoder: any Decoder) throws
+MLXCluster.Status.link | let link: MLXCluster.Link
+MLXCluster.Venv | struct Venv
+MLXCluster.Venv.init(from:) | init(from decoder: any Decoder) throws
+MLXCluster.Venv.mlx | let mlx: String
+MLXCluster.Venv.mlxLm | let mlxLm: String
+MLXCluster.Venv.name | let name: String
+MLXCluster.account(repo:title:pair:pipeline:) | static func account(repo: String, title: String, pair: Bool, pipeline: Bool) -> Account
+MLXCluster.address | static let address: String
+MLXCluster.catalog | static var catalog: [MLXCluster.Entry] { get }
+MLXCluster.cleanup() | static func cleanup()
+MLXCluster.command(repo:pair:pipeline:) | static func command(repo: String, pair: Bool, pipeline: Bool) -> String
+MLXCluster.configure(peer:myIP:peerIP:) | static func configure(peer: String, myIP: String, peerIP: String) -> String?
+MLXCluster.isMLX(_:) | static func isMLX(_ account: Account) -> Bool
+MLXCluster.isPair(_:) | static func isPair(_ account: Account) -> Bool
+MLXCluster.port | static let port: Int
+MLXCluster.pull(_:revision:pair:cancellation:progress:) | static func pull(_ repo: String, revision: String?, pair: Bool, cancellation: DebateCancellation, progress: @escaping (Bool, Double?) -> Void) -> String?
+MLXCluster.remove(_:pair:) | static func remove(_ repo: String, pair: Bool) -> String?
+MLXCluster.settings() | static func settings() -> (peer: String, myIP: String, peerIP: String)
+MLXCluster.status(deep:after:) | static func status(deep: Bool, after previous: MLXCluster.Status? = nil) -> MLXCluster.Status?
+MLXCluster.stop() | static func stop()
+MLXCluster.update(progress:) | static func update(progress: @escaping (String) -> Void) -> (done: Bool, summary: String)
+MLXCluster.versionName(_:) | static func versionName(_ venv: String) -> String
 NativeSessionCall | final class NativeSessionCall
 NativeSessions | final class NativeSessions
 NativeSessions.ask(_:room:prompt:images:timeout:token:web:speaker:appendContext:fresh:persist:invoke:note:) | func ask(_ account: Account, room: UUID, prompt: String, images: [URL], timeout: TimeInterval, token: DebateCancellation, web: Bool, speaker: String, appendContext: Bool = false, fresh: String? = nil, persist: Bool = true, invoke: (String, [URL], NativeSessionCall?) -> Result<String, Answerer.Failure>, note: (String) -> Void) -> Result<String, Answerer.Failure>

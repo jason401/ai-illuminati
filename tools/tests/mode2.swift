@@ -2633,7 +2633,8 @@ do {
                     self.wfile.write(json.dumps({"status": "pulling a3de86cd", "total": 5_000_000_000, "completed": done}).encode() + b"\\n"); self.wfile.flush(); time.sleep(0.25)
                 self.wfile.write(b'{"status":"success"}\\n'); return
             H.keep = req.get("keep_alive"); H.loaded.add(req["model"]); H.most = max(H.most, len(H.loaded))
-            H.last = {"model": req["model"], "images": len(req["messages"][0].get("images", [])), "num_ctx": req["options"]["num_ctx"], "think": req.get("think", "absent")}
+            H.last = {"model": req["model"], "images": len(req["messages"][-1].get("images", [])), "num_ctx": req["options"]["num_ctx"], "think": req.get("think", "absent"),
+                      "options": req["options"], "roles": [m["role"] for m in req["messages"]]}
             self.send_response(200); self.send_header("Content-Type", "application/x-ndjson"); self.end_headers()
             if "SLOW" in req["messages"][0]["content"]: time.sleep(0.6)
             if "FAIL" in req["messages"][0]["content"]:
@@ -2665,6 +2666,21 @@ do {
     }
     if case .success(let text) = reply { expect(text == "Hello from Gemma", "the reply is the streamed pieces joined") } else { expect(false, "Gemma reply failed: \(reply)") }
     expect(streamed.last == "Hello from Gemma", "the reply streams in")
+    // Gemma 4 E4B is small: a short prompt gets 8K, its makers' sampling and a 2,048-token answer, as turns with the
+    // picture on the message; the full prompt keeps 32K (Ollama reloads a model for another num_ctx: one per prompt kind).
+    func chatSent() -> [String: Any] {
+        let data = try? Data(contentsOf: URL(string: "http://127.0.0.1:\(port)/last")!)
+        return ((data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] })?["chat"] as? [String: Any]) ?? [:]
+    }
+    let shot = URL(fileURLWithPath: AccountStore.home).appendingPathComponent("shot.png")
+    try! Data([0x89, 0x50, 0x4E, 0x47]).write(to: shot)
+    _ = LocalModel.ask(prompt: LocalChat.encode(system: "S", turns: [(user: "q", assistant: "a")], user: "hi"), images: [shot], timeout: 20, cancellation: nil, progress: nil)
+    let options = chatSent()["options"] as? [String: Any] ?? [:]
+    expect(chatSent()["roles"] as? [String] == ["system", "user", "assistant", "user"] && chatSent()["images"] as? Int == 1
+           && options["num_ctx"] as? Int == 8192 && options["num_predict"] as? Int == 2048 && options["temperature"] as? Double == 1.0
+           && options["top_k"] as? Int == 64, "a small model: turns, 8K, Gemma's sampling, a short answer, the picture on the message")
+    _ = LocalModel.ask(prompt: "hi", images: [], timeout: 20, cancellation: nil, progress: nil)
+    expect(chatSent()["roles"] as? [String] == ["user"] && chatSent()["num_ctx"] as? Int == 32768, "the full prompt: one message, 32K")
     if case .failure(.failed(let why)) = LocalModel.ask(prompt: "FAIL", images: [], timeout: 20, cancellation: nil, progress: nil) {
         expect(why.contains("model failed"), "an Ollama error is reported")
     } else { expect(false, "an error line must fail") }
@@ -2874,29 +2890,71 @@ do {
            "a local address is cleaned up")
     expect([" http://192.168.0.2:8000", "https://127.0.0.1:8000", "http://127.0.0.1.example.com", "http://user@localhost:8000", "api.openai.com"].allSatisfy { LocalServer.address($0) == nil },
            "only this Mac: another host, https, a look-alike name or a login are refused")
-    // Instructions (Settings by AI) are the full ones for every model at first; a short choice for a model on this Mac
-    // gives it a short chat prompt: its name, the saved facts when chosen, the last turns as plain lines and the message.
-    // A cloud AI always keeps the full ones.
+    // Instructions (Settings by AI) are Auto at first: by the model's size, the full ones only for a large model. A
+    // short choice gives a short chat prompt as chat messages (LocalChat): its name and rules as the system message,
+    // the last answered turns as user and assistant messages, the facts that match and the message last. A cloud AI
+    // always keeps the full ones.
     let nano = LocalServer.account(title: "Raon-1 nano (MLX)", address: "http://127.0.0.1:8000", model: "KRAFTON/Raon-1-nano-mlx", command: nil)
     let cloud = Account(id: "cloud-brief", provider: .claude, name: "Claude")
+    let big = LocalServer.account(title: "Qwen3 30B", address: "http://127.0.0.1:8000", model: "mlx-community/Qwen3-30B-A3B-4bit", command: nil)
     UserDefaults.app.removeObject(forKey: "localPrompt")
-    expect(LocalModel.prompt(nano) == .full && LocalModel.prompt(cloud) == .full, "the full instruction for every model at first")
-    UserDefaults.app.set([nano.id: "brief", cloud.id: "brief"], forKey: "localPrompt")
-    expect(LocalModel.prompt(nano) == .brief && LocalModel.prompt(cloud) == .full, "a short prompt only for a model on this Mac")
+    expect(LocalModel.prompt(nano) == .auto && LocalModel.prompt(cloud) == .full && LocalModel.fullPrompt(cloud), "Auto for every model on this Mac at first, full for a cloud AI")
+    expect(LocalModel.tier(nano) == .small && !LocalModel.fullPrompt(nano) && LocalModel.tier(big) == .large && LocalModel.fullPrompt(big),
+           "Auto: a small model gets the short prompt, a large one the full")
+    expect(LocalModel.billions(inName: "gemma4:e4b") == 4 && LocalModel.billions(inName: "Qwen3.5-9B-MLX-4bit") == 9 && LocalModel.billions(inName: "qwen3:0.6b") == 0.6
+           && LocalModel.billions(inName: "mixtral:8x7b") == 56 && LocalModel.billions(inName: "KRAFTON/Raon-1-nano-4bit") == nil
+           && LocalModel.tier(model: "qwen3.5:9b", parameters: nil) == .medium && LocalModel.tier(model: "gpt-oss:20b", parameters: nil) == .large
+           && LocalModel.tier(model: "custom:latest", parameters: 12_000_000_000) == .medium && LocalModel.tier(model: "custom:latest", parameters: nil) == .small,
+           "the size: from the name (a bit count is not a size), else Ollama's parameter count, else small")
+    LocalModel.catalog.append(LocalModel.Entry(name: "odd:70b", title: "Odd", sizeGB: 1, tier: "small"))
+    expect(LocalModel.tier(model: "odd:70b", parameters: nil) == .small, "the recommended list's tier comes before the name")
+    LocalModel.catalog.removeLast()
+    UserDefaults.app.set([nano.id: "brief", cloud.id: "brief", big.id: "full"], forKey: "localPrompt")
+    expect(LocalModel.prompt(nano) == .brief && LocalModel.prompt(cloud) == .full && LocalModel.prompt(big) == .full, "a short prompt only for a model on this Mac; full is saved too")
     UserDefaults.app.set([nano.id: "facts"], forKey: "localPrompt")
     expect(LocalModel.prompt(nano) == .facts, "short + facts is kept")
     UserDefaults.app.removeObject(forKey: "localPrompt")
     var said = ChatTurn(question: "old question"); said.final = "old answer"
+    let unanswered = ChatTurn(question: "no reply")
     let earlier = (0..<8).map { n -> ChatTurn in var t = ChatTurn(question: "q\(n)"); t.final = String(repeating: "a", count: 3000); return t }
-    let lean = Discussion.briefPrompt(nano, history: [said] + earlier, question: "야 이름 뭐야")
-    expect(lean.hasPrefix("You are Raon-1 nano (MLX), ") && lean.hasSuffix("User's latest message: 야 이름 뭐야")
-           && !lean.contains("old question") && lean.contains("User: q2\nAssistant: aaa") && !lean.contains("workspace_reads")
-           && !lean.contains("needs-you") && lean.count < 12_000,
-           "a short prompt: its name without '(this Mac)', the last 6 turns cut short, no app protocols")
-    let known = Discussion.briefPrompt(nano, history: [said], question: "점심 뭐 먹지", facts: "Saved facts:\n- 고수 싫어함")
-    expect(known.contains("not about you.\nSaved facts:\n- 고수 싫어함\n\nConversation so far:\nUser: old question")
-           && known.hasSuffix("User's latest message: 점심 뭐 먹지\n\n(Reply in the language of the user's latest message.)"),
-           "short + facts: the facts before the turns, the language line last")
+    let lean = LocalChat.messages(Discussion.briefPrompt(nano, history: [said] + earlier + [unanswered], question: "야 이름 뭐야"))
+    let roles = lean.messages.map { $0["role"] ?? "" }
+    expect(lean.structured && roles.first == "system" && roles.last == "user" && roles.count == 1 + 2 * 5 + 1
+           && zip(roles.dropFirst(), roles.dropFirst(2)).allSatisfy { $0 != $1 }
+           && lean.messages[0]["content"]?.hasPrefix("You are Raon-1 nano (MLX), ") == true && lean.messages.last?["content"] == "야 이름 뭐야"
+           && !lean.messages.contains { $0["content"] == "old question" || $0["content"] == "no reply" }
+           && lean.messages[2]["content"]?.count ?? 0 < 1600 && !lean.messages.contains { ($0["content"] ?? "").contains("workspace_reads") },
+           "a short prompt: system, the last 6 turns that were answered as user/assistant turns cut short, the message last, no app protocols")
+    let medium = LocalChat.messages(Discussion.briefPrompt(nano, history: earlier, question: "hi", tier: .medium)).messages
+    expect(medium.count == 1 + 2 * 8 + 1, "a medium model keeps 10 turns")
+    let known = LocalChat.messages(Discussion.briefPrompt(nano, history: [said], question: "점심 뭐 먹지", facts: (["반말로 답함"], ["고수 싫어함"]))).messages
+    expect(known[0]["content"]?.hasSuffix("About the user (not about you):\n- 반말로 답함") == true && known[1]["content"] == "old question"
+           && known.last?["content"] == "Facts about the user that may help (not about you):\n- 고수 싫어함\n\n점심 뭐 먹지\n\n(Reply in the language of this message.)",
+           "short + facts: the fixed facts in the system message, the matching ones with the message, the language line last")
+    let wrapped = LocalChat.messages("[Document]\nDOC" + LocalChat.encode(system: "S", turns: [], user: "Q") + "\n[Picture note]").messages
+    expect(wrapped.count == 2 && wrapped[1]["content"] == "[Document]\nDOC\n[Picture note]\n\nQ"
+           && LocalChat.messages("plain").messages == [["role": "user", "content": "plain"]] && !LocalChat.messages("plain").structured
+           && LocalChat.flattened(known).count == 1 && LocalChat.flattened(known)[0]["content"]?.contains("User: old question\n\nAssistant: old answer") == true,
+           "what a chat path adds around it joins the message; a plain prompt is one message; flattened is one message")
+    // Facts for a short prompt: the profile and how-to-answer facts always, at most N that match the message.
+    var memory = MemoryData()
+    memory.profile = "초음파 연구자"
+    memory.items = ["답변은 반말 한국어", "고수 싫어함", "COMSOL과 MATLAB 사용", "Caltrain 이용", "고수 들어간 쌀국수 싫음"].map { MemoryItem(text: $0) }
+    let picked = MemoryStore.localFacts(memory, question: "고수 들어간 음식 추천", limit: 1)
+    expect(picked.fixed == ["초음파 연구자", "답변은 반말 한국어"] && picked.related == ["고수 들어간 쌀국수 싫음"],
+           "fixed: the profile and how to answer; related: the best match only, up to the limit")
+    // Sampling: a known family its makers' values, else the download's generation_config.json, else the common one.
+    expect(LocalModel.familySampling("qwen3:8b", thinking: false) == .init(temperature: 0.7, topP: 0.8, topK: 20)
+           && LocalModel.familySampling("mlx-community/Qwen3-8B-4bit", thinking: true) == .init(temperature: 0.6, topP: 0.95, topK: 20)
+           && LocalModel.familySampling("gemma4:e4b", thinking: false) == .init(temperature: 1.0, topP: 0.95, topK: 64)
+           && LocalModel.familySampling("KRAFTON/Raon-1-nano-mlx", thinking: false) == nil
+           && LocalModel.serverSampling("KRAFTON/Raon-1-nano-mlx", thinking: false) == LocalModel.commonSampling,
+           "sampling by family, else the common one")
+    let snapshot = URL(fileURLWithPath: AccountStore.home + "/.cache/huggingface/hub/models--test--odd/snapshots/abc")
+    try! FileManager.default.createDirectory(at: snapshot, withIntermediateDirectories: true)
+    try! #"{"do_sample": true, "temperature": 0.3, "top_p": 0.85}"#.write(to: snapshot.appendingPathComponent("generation_config.json"), atomically: true, encoding: .utf8)
+    expect(LocalModel.serverSampling("test/odd", thinking: false) == .init(temperature: 0.3, topP: 0.85, topK: nil), "an unknown family: the download's own values")
+    expect(LocalModel.budget(.small) == .init(context: 8192, turns: 6, facts: 3, answer: 2048) && LocalModel.budget(.large).answer == 8192, "each size's budget")
     let port = 20_000 + Int.random(in: 0..<2000)
     let address = "http://127.0.0.1:\(port)"
     let script = URL(fileURLWithPath: AccountStore.home).appendingPathComponent("fake_openai.py")
@@ -2914,11 +2972,13 @@ do {
             self.send(b"{}", 404)
         def do_POST(self):
             req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            content = req["messages"][0]["content"]
+            content = req["messages"][-1]["content"]
             pictures = [p for p in content if p.get("type") == "image_url"] if isinstance(content, list) else []
             text = content if isinstance(content, str) else content[0]["text"]
             H.last = {"model": req["model"], "max_tokens": req.get("max_tokens"), "stream": req.get("stream"), "pictures": len(pictures),
-                      "auth": self.headers.get("Authorization"), "kwargs": req.get("chat_template_kwargs")}
+                      "auth": self.headers.get("Authorization"), "kwargs": req.get("chat_template_kwargs"),
+                      "roles": [m["role"] for m in req["messages"]], "temperature": req.get("temperature")}
+            if "NOSYSTEM" in text and req["messages"][0]["role"] == "system": return self.send(b'{"error": "System role not supported"}', 400)
             if pictures: return self.send(b'{"error": "this model reads no images"}', 400)
             if "FAIL" in text: return self.send(b'{"error": {"message": "server broke"}}', 500)
             self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.end_headers()
@@ -2963,8 +3023,16 @@ do {
     func last() -> [String: Any] {
         (try? Data(contentsOf: URL(string: address + "/last")!)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
     }
-    expect(last()["model"] as? String == "test/tiny-mlx" && last()["max_tokens"] as? Int == 8192 && last()["stream"] as? Bool == true && last()["auth"] is NSNull
-           && last()["kwargs"] is NSNull, "the request: the model, room for a long answer, streamed, no key, no template switches (not MLX)")
+    expect(last()["model"] as? String == "test/tiny-mlx" && last()["max_tokens"] as? Int == 2048 && last()["stream"] as? Bool == true && last()["auth"] is NSNull
+           && last()["kwargs"] is NSNull && last()["temperature"] is NSNull && last()["roles"] as? [String] == ["user"],
+           "the request: the model, a small model's answer limit, streamed, no key, no template switches or sampling (not MLX), one message")
+    // A short prompt goes as turns; a template that refuses the system role gets one message instead.
+    let turns = LocalChat.encode(system: "Be brief.", turns: [(user: "q", assistant: "a")], user: "hi")
+    if case .success = Answerer.ask(entry, prompt: turns, timeout: 30, run: RunConditions()) {} else { expect(false, "turns failed") }
+    expect(last()["roles"] as? [String] == ["system", "user", "assistant", "user"], "a short prompt: system, the turns, the message")
+    let refused = LocalChat.encode(system: "Be brief.", turns: [], user: "NOSYSTEM hi")
+    if case .success = Answerer.ask(entry, prompt: refused, timeout: 30, run: RunConditions()) {} else { expect(false, "a refused system role must fall back") }
+    expect(last()["roles"] as? [String] == ["user"], "a refused system role: asked again as one message")
     let loaded = LocalModel.loaded()
     expect(loaded?.name == "test/tiny-mlx" && loaded?.until != nil && (loaded?.bytes ?? 0) > 0, "after a reply it stays, with its memory and stop time")
     expect(LocalServer.models(address) == ["test/tiny-mlx", "other"], "the server lists its models")
@@ -2979,7 +3047,7 @@ do {
         expect(why == "server broke", "a server error is reported")
     } else { expect(false, "an error reply must fail") }
     if case .failure(.failed(let why)) = LocalServer.ask(entry, prompt: "LONG", images: [], timeout: 20, cancellation: nil, progress: nil) {
-        expect(why.contains("8192"), "thinking that uses up the length limit is named")
+        expect(why.contains("2048"), "thinking that uses up the length limit is named")
     } else { expect(false, "an empty answer cut at the limit must fail") }
 
     // Unload stops it; keep time 0 stops it right after the reply; a stopped token starts nothing.
@@ -3129,9 +3197,11 @@ func testMLXCluster() {
     UserDefaults.app.removeObject(forKey: "localThinking")
     expect(LocalThinking.levels(for: entry) == ["off", "on"], "an MLX entry: Auto, off or on")
     _ = Answerer.ask(entry, prompt: "hi", timeout: 60, run: RunConditions())
-    expect((sentNow()["chat_template_kwargs"] as? [String: Bool])?["enable_thinking"] == false && sentNow()["max_tokens"] as? Int == 8192, "Auto in a chat: enable_thinking false")
+    expect((sentNow()["chat_template_kwargs"] as? [String: Bool])?["enable_thinking"] == false && sentNow()["max_tokens"] as? Int == 2048
+           && sentNow()["temperature"] as? Double == 0.7 && sentNow()["top_k"] as? Int == 40,
+           "Auto in a chat: enable_thinking false, a small model's answer limit, sampling sent (mlx_lm alone is greedy)")
     _ = Answerer.ask(entry, prompt: "hi", timeout: 60, run: RunConditions().thinkingHard())
-    expect((sentNow()["chat_template_kwargs"] as? [String: Bool])?["enable_thinking"] == true && sentNow()["max_tokens"] as? Int == 16384,
+    expect((sentNow()["chat_template_kwargs"] as? [String: Bool])?["enable_thinking"] == true && sentNow()["max_tokens"] as? Int == 4096,
            "important work: enable_thinking true, twice the room")
     _ = LocalServer.ask(entry, prompt: "hi", images: [], timeout: 60, cancellation: nil, thinking: "high", progress: nil)
     expect((sentNow()["chat_template_kwargs"] as? [String: String])?["reasoning_effort"] == "high", "a level goes as reasoning_effort (gpt-oss)")

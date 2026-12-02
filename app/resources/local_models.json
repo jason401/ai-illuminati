@@ -1,8 +1,8 @@
 {
   "version": 1,
   "models": [
-    {"name": "gemma4:e2b", "title": "Gemma 4 E2B", "sizeGB": 4.59, "vision": true, "note": "Google · smallest Gemma 4, fast", "noteKo": "Google · 가장 작은 Gemma 4, 빠름"},
-    {"name": "gemma4:e4b", "title": "Gemma 4 E4B", "sizeGB": 6.58, "vision": true, "note": "Google · fast, light, reads pictures", "noteKo": "Google · 빠르고 가벼움, 그림 인식"},
+    {"name": "gemma4:e2b", "title": "Gemma 4 E2B", "sizeGB": 4.59, "tier": "small", "vision": true, "note": "Google · smallest Gemma 4, fast", "noteKo": "Google · 가장 작은 Gemma 4, 빠름"},
+    {"name": "gemma4:e4b", "title": "Gemma 4 E4B", "sizeGB": 6.58, "tier": "small", "vision": true, "note": "Google · fast, light, reads pictures", "noteKo": "Google · 빠르고 가벼움, 그림 인식"},
     {"name": "gemma4:12b", "title": "Gemma 4 12B", "sizeGB": 8.02, "vision": true, "note": "Google · smarter, heavier", "noteKo": "Google · 더 똑똑하고 무거움"},
     {"name": "gemma4:26b", "title": "Gemma 4 26B", "sizeGB": 18.73, "vision": true, "note": "Google · large, needs plenty of memory", "noteKo": "Google · 큰 모델, 메모리 많이 필요"},
     {"name": "gemma3:4b", "title": "Gemma 3 4B", "sizeGB": 3.35, "vision": true, "note": "Google · previous generation, small", "noteKo": "Google · 이전 세대, 작음"},

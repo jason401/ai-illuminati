@@ -140,8 +140,29 @@ extension Discussion {
             : "The AIs can search the web, except \(offline.joined(separator: ", ")) (no web search): give search or source checks only to the others."
     }
 
+    // A model on this Mac that is not on the full instruction (LocalModel.fullPrompt: Auto for small and medium models)
+    // speaks from a short prompt, as in a chat (Discussion.briefPrompt): the start and end of the discussion and its
+    // task, as chat messages (LocalChat). The full speech prompt (team, search and headline rules) is what a small
+    // model answers instead of the question.
+    private func localSpeech(_ account: Account, focus: String, transcript: String, opening: Bool, cleanup: Bool) -> String {
+        let room = LocalModel.tier(account) == .small ? 3000 : 6000
+        let shown = transcript.count > room + 1500 ? String(transcript.prefix(1500)) + "\n…\n" + String(transcript.suffix(room)) : transcript
+        let system = "You are \(label(account)), a local AI model on the user's Mac, taking part in a discussion with other AIs. "
+            + "You cannot search the web, read files or run commands. Speak only as yourself, in a few sentences, in "
+            + (cleanup ? L("Korean", "English") : "the language of the user's question") + ". "
+            + "Mark facts as [from memory] or [estimate]; never write a [source: URL]."
+        // The speech marker stays: sessions and the meeting tell a speech by it (NativeSessions, KnowledgeReview's tests).
+        let task = opening ? "This is the opening round: give your best answer to the question with its main reason."
+            : "Your task: " + (focus.isEmpty ? "Give your contribution." : focus)
+        return LocalChat.encode(system: system, turns: [], user: "[Discussion so far: the user and other AIs, not you]\n" + shown
+                                + "\n[End of discussion]\n\n[MODE3 SPEECH]\n" + task)
+    }
+
     private func debateSpeech(_ account: Account, rules: String, focus: String, transcript: String, opening: Bool, cleanup: Bool) -> String {
-        """
+        if account.provider == .ollama && !LocalModel.fullPrompt(account) {
+            return localSpeech(account, focus: focus, transcript: transcript, opening: opening, cleanup: cleanup)
+        }
+        return """
         \(Self.debateContext(rules: rules, transcript: transcript))
         [MODE3 SPEECH]
         You are \(label(account)). The AIs here are one team. The shared goal is the best possible answer to the

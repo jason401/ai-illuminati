@@ -381,6 +381,28 @@ public final class MemoryStore: ObservableObject {
         return lines.joined(separator: "\n")
     }
 
+    // The facts for a model on this Mac on a short prompt (Discussion.briefPrompt): a few fixed ones that shape every
+    // reply (how to answer, the language), which go in its system message, and at most `limit` that match the message,
+    // which go with it. A small model follows a long list badly; 40 facts were over a thousand tokens before each question.
+    static let fixedLimit = 2, fixedProfileLimit = 600
+    static func localFacts(_ data: MemoryData, question: String, limit: Int) -> (fixed: [String], related: [String]) {
+        guard data.enabled else { return ([], []) }
+        let profile = data.profile.trimmingCharacters(in: .whitespacesAndNewlines)
+        let style = ["답변", "말투", "반말", "존댓말", "언어", "reply", "answer", "language", "tone"]
+        let fixedIDs = data.items.filter { item in style.contains { item.text.lowercased().contains($0) } }.prefix(fixedLimit).map(\.id)
+        var fixed = profile.isEmpty ? [] : [String(profile.prefix(fixedProfileLimit))]
+        fixed += data.items.filter { fixedIDs.contains($0.id) }.map(\.text)
+        let words = ChatSearch.words(question).map { Array(ChatSearch.bigrams($0)) }
+        guard !words.isEmpty, limit > 0 else { return (fixed, []) }
+        let scored = data.items.enumerated().compactMap { i, item -> (Double, Int)? in
+            guard !fixedIDs.contains(item.id) else { return nil }
+            let score = ChatSearch.coverage(words, in: ChatSearch.bigrams(item.text, letters: true)).reduce(0, +) / Double(words.count)
+            return score >= 0.25 ? (score, i) : nil
+        }
+        let best = scored.sorted { $0.0 != $1.0 ? $0.0 > $1.0 : $0.1 > $1.1 }.prefix(limit).map(\.1).sorted()
+        return (fixed, best.map { data.items[$0].text })
+    }
+
     // May an AI answering this chat's newest message save a fact now?
     // `turn`: the message the tool session was made for; a session of an earlier answer never saves to a later one.
     static func mayRemember(_ data: MemoryData, chat: Conversation?, turn wanted: UUID? = nil) -> Bool {

@@ -640,37 +640,47 @@ extension Discussion {
         (previous.isEmpty ? "" : previous + "\n\n") + "[User]\n" + question
     }
 
-    // A model on this Mac on a short prompt (Settings by AI, LocalModel.prompt) gets only this: who it is, the saved
-    // facts when `facts` is given, the last few turns as plain lines and the message. A small model answers the full
-    // instruction (folders, protocols, tags, ~1,000 tokens) with its JSON and tags instead of the question: measured on
-    // Raon-1 nano, the short prompt answers "야 이름 뭐야" with its name; the full one returned {"workspace_reads":[]}
-    // and <needs-you> lines. With the facts, Gemma 4 E4B answered in English until the language line came last.
-    static let briefTurns = 6, briefReplyLimit = 1500
-    static func briefPrompt(_ account: Account, history: [ChatTurn], question: String, facts: String = "") -> String {
+    // A model on this Mac on a short prompt (Settings by AI, LocalModel.prompt; Auto for small and medium models) gets
+    // only this, as real chat messages (LocalChat): a system message with who it is and the fixed facts, the last few
+    // answered turns (each cut short) as user and assistant messages, and the message with the facts that match it. A
+    // small model answers the full instruction (folders, protocols, tags, ~1,000 tokens) with its JSON and tags instead
+    // of the question: measured on Raon-1 nano, the short prompt answers "야 이름 뭐야" with its name; the full one
+    // returned {"workspace_reads":[]} and <needs-you> lines. With the facts, Gemma 4 E4B answered in English until the
+    // language line came last. The reply shown in the chat is the assistant's, whichever AI wrote it.
+    static let briefReplyLimit = 1500
+    static func briefPrompt(_ account: Account, history: [ChatTurn], question: String,
+                            facts: (fixed: [String], related: [String])? = nil, tier: LocalModel.Tier = .small) -> String {
         let name = account.name.replacingOccurrences(of: " (내 Mac)", with: "").replacingOccurrences(of: " (this Mac)", with: "")
         func cut(_ text: String) -> String {
             let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
             return text.count > briefReplyLimit ? String(text.prefix(briefReplyLimit)) + " …" : text
         }
-        let lines = history.suffix(briefTurns).flatMap { turn -> [String] in
-            let reply = turn.final ?? turn.entries.last { !$0.failed }?.text
-            return ["User: " + cut(turn.question)] + (reply.map { ["Assistant: " + cut($0)] } ?? [])
+        // A turn without a reply is left out: templates expect user and assistant to alternate.
+        let turns = history.suffix(LocalModel.budget(tier).turns).compactMap { turn -> (user: String, assistant: String)? in
+            guard let reply = turn.final ?? turn.entries.last(where: { !$0.failed })?.text, !reply.isEmpty else { return nil }
+            return (cut(turn.question), cut(reply))
         }
-        let facts = facts.trimmingCharacters(in: .whitespacesAndNewlines)
-        return "You are \(name), a local AI model running on the user's Mac inside a chat app. You have no tools, files or "
-            + "web access. Answer the user's latest message directly and briefly" + (facts.isEmpty ? ", in the user's language." : ".")
-            + (facts.isEmpty ? "" : "\n\nThe facts below are about the user, not about you.\n" + facts)
-            + (lines.isEmpty ? "" : "\n\nConversation so far:\n" + lines.joined(separator: "\n"))
-            + "\n\nUser's latest message: " + question
-            + (facts.isEmpty ? "" : "\n\n(Reply in the language of the user's latest message.)")
+        let fixed = facts?.fixed ?? [], related = facts?.related ?? []
+        let system = "You are \(name), a local AI model running on the user's Mac inside a chat app. You have no tools, files or "
+            + "web access. Answer the user's latest message directly and briefly, in the language of that message."
+            + (fixed.isEmpty ? "" : "\n\nAbout the user (not about you):\n" + fixed.map { "- " + $0 }.joined(separator: "\n"))
+        let user = (related.isEmpty ? "" : "Facts about the user that may help (not about you):\n" + related.map { "- " + $0 }.joined(separator: "\n") + "\n\n")
+            + question + (facts == nil ? "" : "\n\n(Reply in the language of this message.)")
+        return LocalChat.encode(system: system, turns: turns, user: user)
     }
 
-    // The short prompt for this account's Settings choice; nil = the full instruction.
+    // The short prompt for this account's Settings choice and size; nil = the full instruction.
     func briefPrompt(_ account: Account, chat id: UUID?, history: [ChatTurn], question: String) -> String? {
+        guard account.provider == .ollama else { return nil }
+        let tier = LocalModel.tier(account)
+        func facts() -> (fixed: [String], related: [String]) {
+            MemoryStore.localFacts(MemoryStore.shared.snapshot, question: question, limit: LocalModel.budget(tier).facts)
+        }
         switch LocalModel.prompt(account) {
         case .full: return nil
-        case .brief: return Self.briefPrompt(account, history: history, question: question)
-        case .facts: return Self.briefPrompt(account, history: history, question: question, facts: memoryRule(account, chat: id))
+        case .auto where tier == .large: return nil
+        case .brief: return Self.briefPrompt(account, history: history, question: question, tier: tier)
+        case .auto, .facts: return Self.briefPrompt(account, history: history, question: question, facts: facts(), tier: tier)
         }
     }
 

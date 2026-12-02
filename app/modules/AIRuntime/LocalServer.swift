@@ -12,7 +12,6 @@ import AILocalization
 // memory at a time; the server also stops itself if the app is gone. A server started by hand is never stopped.
 public enum LocalServer {
     public static let defaultAddress = "http://127.0.0.1:8000"
-    static let maxTokens = 8192           // mlx_lm's own default (512) cuts most answers short
     static var startTimeout: TimeInterval = 600   // the first start may set up Python and download the model
 
     // "localhost:8000", "http://127.0.0.1:8000/v1/" → "http://localhost:8000", "http://127.0.0.1:8000"; nil when
@@ -271,9 +270,18 @@ public enum LocalServer {
         }
         let usage = MLXCluster.isMLX(account)
         let thinking = usage ? thinking : nil
-        var result = send(address, model: model, prompt: prompt, pictures: pictures, usage: usage, thinking: thinking, deadline: deadline, cancellation: cancellation, progress: progress)
+        // The answer limit is the model's size's (LocalTuning.swift); sampling is sent to MLX only, whose own default
+        // is greedy, while another server's fields are unknown.
+        let call = Call(model: model, limit: LocalModel.budget(LocalModel.tier(account)).answer, usage: usage, thinking: thinking,
+                        sampling: usage ? LocalModel.serverSampling(model, thinking: LocalThinking.thinks(thinking)) : nil)
+        let chat = LocalChat.messages(prompt)
+        var result = send(address, call, messages: chat.messages, pictures: pictures, deadline: deadline, cancellation: cancellation, progress: progress)
+        // A template that refuses the turns (a system role, say) gets everything as one message; then one without pictures.
+        if case .failure(.failed(let why)) = result, chat.structured, why != "Cancelled" {
+            result = send(address, call, messages: LocalChat.flattened(chat.messages), pictures: pictures, deadline: deadline, cancellation: cancellation, progress: progress)
+        }
         if case .failure(.failed(let why)) = result, !pictures.isEmpty, why != "Cancelled" {
-            result = send(address, model: model, prompt: prompt, pictures: [], usage: usage, thinking: thinking, deadline: deadline, cancellation: cancellation, progress: progress)
+            result = send(address, call, messages: chat.structured ? LocalChat.flattened(chat.messages) : chat.messages, pictures: [], deadline: deadline, cancellation: cancellation, progress: progress)
         }
         // Two Macs: a reply that failed, timed out or was cancelled may leave the ranks out of step (a rank waiting on
         // the other), so the run ends; the next question starts it again.
@@ -281,13 +289,17 @@ public enum LocalServer {
         return result
     }
 
-    private static func send(_ address: String, model: String, prompt: String, pictures: [[String: Any]], usage: Bool, thinking: String?,
+    private struct Call { let model: String; let limit: Int; let usage: Bool; let thinking: String?; let sampling: LocalModel.Sampling? }
+    private static func send(_ address: String, _ call: Call, messages: [[String: String]], pictures: [[String: Any]],
                              deadline: Date, cancellation: DebateCancellation?, progress: ((AnswerProgress) -> Void)?) -> Result<String, Answerer.Failure> {
-        let content: Any = pictures.isEmpty ? prompt : [["type": "text", "text": prompt]] + pictures
+        let (model, thinking) = (call.model, call.thinking)
+        var sent: [[String: Any]] = messages
+        if !pictures.isEmpty, let text = messages.last?["content"] { sent[sent.count - 1]["content"] = [["type": "text", "text": text]] + pictures }
         // Thinking takes thousands of tokens before the answer: twice the room then.
-        let limit = LocalThinking.thinks(thinking) ? 2 * maxTokens : maxTokens
-        var body: [String: Any] = ["model": model, "messages": [["role": "user", "content": content]], "stream": true, "max_tokens": limit]
-        if usage { body["stream_options"] = ["include_usage": true] }   // mlx_lm counts the tokens; other servers may not take it
+        let limit = LocalThinking.thinks(thinking) ? 2 * call.limit : call.limit
+        var body: [String: Any] = ["model": model, "messages": sent, "stream": true, "max_tokens": limit]
+        if let sampling = call.sampling { body.merge(sampling.fields) { $1 } }
+        if call.usage { body["stream_options"] = ["include_usage": true] }   // mlx_lm counts the tokens; other servers may not take it
         // mlx_lm hands these to the chat template: Qwen3.5 reads `enable_thinking` (on by default, minutes before the
         // first word even for "hi"), gpt-oss `reasoning_effort`; templates without them ignore them.
         if let thinking {

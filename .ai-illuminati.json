@@ -63,6 +63,8 @@
     "test-affected-usage-panel": {"executable": "/bin/zsh", "args": ["tools/tests/run_mode2.sh", "--affected", "app/macos/UsagePanel.swift"]},
     "test-chat-pictures": {"executable": "/usr/bin/env", "args": ["AI_ILLUMINATI_TEST_JOBS=1", "AI_ILLUMINATI_TEST_ONLY=testChatMarkdown,testInstructionSize,testInstructionLayers", "/bin/zsh", "tools/tests/run_mode2.sh"]},
     "test-show-image": {"executable": "/usr/bin/env", "args": ["AI_ILLUMINATI_TEST_ONLY=testChatMarkdown,testPhoneServer,testToolHub,testInstructionSize,testInstructionLayers,testRunConditions,testCloudModels", "/bin/zsh", "tools/tests/run_mode2.sh"]},
+    "test-project-handoff": {"executable": "/usr/bin/env", "args": ["AI_ILLUMINATI_TEST_JOBS=1", "AI_ILLUMINATI_TEST_ONLY=testMacHandsReview,testTokenStats,testPhoneAccess,testPhoneServer,testChatLinks,testTodoFailureRecovery,testMeetingTool,testUpdateChannels,testAgentRooms,testProjectHandoff", "/bin/zsh", "tools/tests/run_mode2.sh"]},
+    "test-local-models": {"executable": "/usr/bin/env", "args": ["AI_ILLUMINATI_TEST_JOBS=1", "AI_ILLUMINATI_TEST_ONLY=testMemory,testMLXCluster,testRuntimeThroughApp,testRunConditions", "/bin/zsh", "tools/tests/run_mode2.sh"]},
     "test-mlx": {"executable": "/usr/bin/env", "args": ["AI_ILLUMINATI_TEST_JOBS=1", "AI_ILLUMINATI_TEST_ONLY=testMLXCluster,testRuntimeThroughApp", "/bin/zsh", "tools/tests/run_mode2.sh"]},
     "render-chat-skills": {"executable": "/bin/zsh", "args": ["tools/tests/render_chat.sh", "/tmp/ai-chat-skill-save-previews", "--skills"]}
   }

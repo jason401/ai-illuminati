@@ -469,6 +469,9 @@ func testSkillRead() {
 
     let providers: [Account.Provider] = [.claude, .codex, .gemini, .ollama]
     let accounts = providers.map { Account(id: "skill-\($0.rawValue)", provider: $0, name: $0.title) }
+    // The local model here reads skills through the app's protocol: the full instruction (Auto would give a small model none).
+    UserDefaults.app.set(["skill-ollama": "full"], forKey: "localPrompt")
+    defer { UserDefaults.app.removeObject(forKey: "localPrompt") }
     let school = Account(id: "skill-school", provider: .codex, name: "ChatGPT (School)", school: true)
     let model = AppModel()
     let discussion = Discussion(model: model)
@@ -685,6 +688,8 @@ func testSkillSave() {
     let discussion = Discussion(model: AppModel(persist: false))
     let member = Account(id: "skill-writer", provider: .codex, name: "Codex")
     let local = Account(id: "skill-local", provider: .ollama, name: "Ollama")
+    UserDefaults.app.set([local.id: "full"], forKey: "localPrompt")   // the skill protocol comes with the full instruction
+    defer { UserDefaults.app.removeObject(forKey: "localPrompt") }
     let school = Account(id: "skill-enterprise", provider: .codex, name: "ChatGPT (School)", school: true)
     var plain = Conversation(), linked = Conversation(), enterprise = Conversation()
     linked.workspace = WorkspaceBinding(roots: [], project: project, face: true)
@@ -868,6 +873,8 @@ func testKnowledgeCandidates() {
     let member = Account(id: "proposer", provider: .codex, name: "ChatGPT")
     let school = Account(id: "school-proposer", provider: .gemini, name: "Gemini (School)", school: true)
     let local = Account(id: "local-proposer", provider: .ollama, name: "Ollama")
+    UserDefaults.app.set([local.id: "full"], forKey: "localPrompt")   // as testSkillSave: the full instruction
+    defer { UserDefaults.app.removeObject(forKey: "localPrompt") }
     func turn(_ question: String = "Check the result.") -> ChatTurn {
         var turn = ChatTurn(question: question)
         turn.mode = 0

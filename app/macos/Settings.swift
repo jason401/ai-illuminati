@@ -191,7 +191,7 @@ final class AppModel: ObservableObject {
         didSet { defaults.set(pictureMakersOn.sorted(), forKey: "pictureMakersOn") }
     }
     // What each model on this Mac gets (Settings by AI → Instructions, LocalModel.Prompt raw values by account id):
-    // read by LocalModel.prompt. Not saved = the full instruction.
+    // read by LocalModel.prompt. Not saved = Auto (by the model's size, LocalModel.tier).
     @Published var localPrompt: [String: String] {
         didSet { defaults.set(localPrompt, forKey: "localPrompt") }
     }

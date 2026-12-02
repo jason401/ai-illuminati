@@ -59,7 +59,6 @@ public enum LocalModel {
     static var registry = URL(string: "https://registry.ollama.ai")!
     static var library = URL(string: "https://ollama.com/library")!
     static var catalogURL = URL(string: "https://raw.githubusercontent.com/jason401/ai-illuminati/stable/app/resources/local_models.json")!
-    static let context = 32768   // Ollama's default (4K) is too short for a chat with files
 
     // Set from the menu bar or Settings by AI (on/off) and Settings → Accounts (how long it stays in memory after a reply).
     public static var enabled: Bool { UserDefaults.app.object(forKey: "localEnabled") as? Bool ?? true }
@@ -68,15 +67,16 @@ public enum LocalModel {
         guard let value = UserDefaults.app.object(forKey: "localKeepAlive") as? Int, keepAliveChoices.contains(value) else { return 5 }
         return value
     }
-    // Settings by AI → "Instructions": what a model on this Mac (Ollama or a local server) gets, the full app
-    // instruction for every model at first. A small model copies the full instruction's JSON and tags into its reply
-    // (measured on Raon-1 nano and Gemma 4 E4B), so it can get a short chat prompt (AIChat's Discussion.briefPrompt),
-    // with or without the saved facts, and then no file-reading protocol either.
-    public enum Prompt: String, CaseIterable { case full, facts, brief }
+    // Settings by AI → "Instructions": what a model on this Mac (Ollama or a local server) gets. A small model copies
+    // the full instruction's JSON and tags into its reply (measured on Raon-1 nano and Gemma 4 E4B), so it gets a short
+    // chat prompt (AIChat's Discussion.briefPrompt), with or without the saved facts, and then no file-reading protocol
+    // either. Auto (nothing saved) picks by size (LocalTuning.swift): short + facts for small and medium, full for large.
+    // Before 2026-12-02 nothing saved meant full: those entries are Auto now.
+    public enum Prompt: String, CaseIterable { case auto, full, facts, brief }
     public static func prompt(_ account: Account) -> Prompt {
-        guard account.provider == .ollama, let raw = (UserDefaults.app.dictionary(forKey: "localPrompt") as? [String: String])?[account.id]
-        else { return .full }
-        return Prompt(rawValue: raw) ?? .full
+        guard account.provider == .ollama else { return .full }
+        guard let raw = (UserDefaults.app.dictionary(forKey: "localPrompt") as? [String: String])?[account.id] else { return .auto }
+        return Prompt(rawValue: raw) ?? .auto
     }
     public static func keepAliveName(_ minutes: Int) -> String {
         minutes == 0 ? L("답 끝나면 바로", "Right after each reply") : L("\(minutes)분", "\(minutes) min")
@@ -90,6 +90,7 @@ public enum LocalModel {
         public let title: String
         public let sizeGB: Double   // download
         public var vision: Bool?
+        var tier: String?   // LocalModel.Tier's raw value, when the size in the name misleads
         var note: String?
         var noteKo: String?
         public var summary: String { (L(noteKo ?? note ?? "", note ?? "")) }
@@ -396,13 +397,17 @@ public enum LocalModel {
 
     // What a model can do, read once from Ollama (POST /api/show): whether it reads pictures and how long a
     // conversation it takes. Unknown (older Ollama, model missing) counts as pictures yes, 32K.
-    struct Details { var vision: Bool; var contextLength: Int?; var thinking = false }
+    // `parameters`: general.parameter_count; `sampled`: the Modelfile sets its own temperature.
+    struct Details { var vision: Bool; var contextLength: Int?; var thinking = false; var parameters: Int? = nil; var sampled = false }
     private static var detailsCache: [String: Details] = [:]
     private static let detailsLock = NSLock()
+    static func cachedDetails(_ model: String) -> Details? {
+        detailsLock.lock(); defer { detailsLock.unlock() }
+        return detailsCache[normalized(model)]
+    }
     static func details(_ model: String) -> Details {
         let key = normalized(model)
-        detailsLock.lock(); let known = detailsCache[key]; detailsLock.unlock()
-        if let known { return known }
+        if let known = cachedDetails(model) { return known }
         var request = URLRequest(url: server.appendingPathComponent("api/show"))
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -413,7 +418,9 @@ public enum LocalModel {
         let info = json["model_info"] as? [String: Any] ?? [:]
         let length = info.first { $0.key.hasSuffix(".context_length") }.flatMap { ($0.value as? NSNumber)?.intValue }
         let found = Details(vision: capabilities.map { $0.contains("vision") } ?? true, contextLength: length,
-                            thinking: capabilities?.contains("thinking") == true)
+                            thinking: capabilities?.contains("thinking") == true,
+                            parameters: (info["general.parameter_count"] as? NSNumber)?.intValue,
+                            sampled: (json["parameters"] as? String)?.contains("temperature") == true)
         detailsLock.lock(); detailsCache[key] = found; detailsLock.unlock()
         return found
     }
@@ -505,14 +512,23 @@ public enum LocalModel {
         answering(true)
         defer { answering(false) }
         unload(except: variant.model)   // the other model leaves memory before this one loads
-        // A model that cannot read pictures fails on them: it gets the text only. The conversation length is
-        // 32K or the model's own limit when that is shorter.
+        // A model that cannot read pictures fails on them: it gets the text only (on the latest message). The
+        // conversation length is its size's (the full prompt: 32K), or the model's own limit when that is shorter.
         let info = details(variant.model)
-        var message: [String: Any] = ["role": "user", "content": prompt]
+        let chat = LocalChat.messages(prompt)
+        let budget = budget(tier(model: variant.model, parameters: info.parameters))
+        var messages: [[String: Any]] = chat.messages
         let pictures = info.vision ? images.compactMap { try? Data(contentsOf: $0).base64EncodedString() } : []
-        if !pictures.isEmpty { message["images"] = pictures }
-        var body: [String: Any] = ["model": variant.model, "messages": [message], "stream": true,
-                                   "options": ["num_ctx": min(context, info.contextLength ?? context)], "keep_alive": keepAlive == 0 ? 0 as Any : "\(keepAlive)m" as Any]
+        if !pictures.isEmpty { messages[messages.count - 1]["images"] = pictures }
+        let context = chat.structured ? budget.context : fullContext
+        let thinks = info.thinking && LocalThinking.thinks(thinking)
+        var options: [String: Any] = ["num_ctx": min(context, info.contextLength ?? context), "num_predict": thinks ? 2 * budget.answer : budget.answer]
+        // A known family gets its makers' sampling; another keeps its Modelfile's, else the common one (LocalTuning.swift).
+        if let sampling = familySampling(variant.model, thinking: thinks) ?? (info.sampled ? nil : commonSampling) {
+            options.merge(sampling.fields) { $1 }
+        }
+        var body: [String: Any] = ["model": variant.model, "messages": messages, "stream": true,
+                                   "options": options, "keep_alive": keepAlive == 0 ? 0 as Any : "\(keepAlive)m" as Any]
         // Ollama refuses `think` for a model without thinking; gpt-oss takes its level as a word.
         if info.thinking, let thinking { body["think"] = thinking == "on" ? true : thinking == "off" ? false : thinking as Any }
         var request = URLRequest(url: server.appendingPathComponent("api/chat"))

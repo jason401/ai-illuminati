@@ -62,8 +62,8 @@ struct AISettingsGrid: View {
             case .menuBar: return L("메뉴바 사용량 표시에 이 계정을 보여요.", "Shows this account in the menu bar usage.")
             case .local: return L("내 Mac의 로컬 모델(Ollama·MLX·로컬 서버) 전체에 한 번에 적용돼요. 끄면 @·투표·대타에서 빠지고 메모리에서 내려요.",
                                   "Applies to every local model on this Mac (Ollama, MLX, local servers) at once. Off: no @, votes or stand-in, and unloaded.")
-            case .instructions: return L("이 Mac 모델이 받는 안내문. 전체: Claude·ChatGPT와 같은 앱 안내문(폴더, 저장된 사실·기억, 파일 요청·태그 규칙). 짧게+사실: '너는 누구, 짧게 답해'와 저장된 사실, 최근 6턴 대화. 짧게: 저장된 사실도 빼요. 작은 모델이 JSON·태그를 답에 쓰면 짧게 해 보세요. 짧게 하면 파일·메모를 못 봐요.",
-                                         "What this Mac's model gets. Full: the same app instructions as Claude and ChatGPT (folders, saved facts and memory, file requests and tags). Short + facts: who it is, answer briefly, the saved facts and the last 6 turns. Short: without the saved facts. Try a short one when a small model writes JSON or tags into its replies. Short: no files or notes.")
+            case .instructions: return L("이 Mac 모델이 받는 안내문. 자동: 모델 크기로 골라요. S(~4B)·M(5~15B)은 짧게+사실, L(16B~)은 전체. 전체: Claude·ChatGPT와 같은 앱 안내문(폴더, 저장된 사실·기억, 파일 요청·태그 규칙). 짧게+사실: '너는 누구, 짧게 답해'와 답 방식·질문에 맞는 사실 몇 개, 최근 대화(S 6턴, M 10턴). 짧게: 사실도 빼요. 짧게 하면 파일 요청·프로젝트 메모를 못 봐요.",
+                                         "What this Mac's model gets. Auto: by the model's size. S (~4B) and M (5–15B) get Short + facts, L (16B+) Full. Full: the same app instructions as Claude and ChatGPT (folders, saved facts and memory, file requests and tags). Short + facts: who it is, answer briefly, how to answer and a few facts that match the message, the last turns (S 6, M 10). Short: without the facts. Short: no file requests or project notes.")
             }
         }
     }
@@ -334,22 +334,27 @@ struct AISettingsGrid: View {
             case .local:
                 toggle(column, account, $model.localEnabled)
             case .instructions:
+                // Auto shows the size it picked from (only what Ollama already said: no request on this thread).
+                let tier = LocalModel.tier(account, probe: false)
                 Menu {
-                    Picker(column.title, selection: Binding(get: { LocalModel.Prompt(rawValue: model.localPrompt[account.id] ?? "") ?? .full },
-                                                            set: { model.localPrompt[account.id] = $0 == .full ? nil : $0.rawValue })) {
-                        ForEach(LocalModel.Prompt.allCases, id: \.self) { Text(Self.promptTitle($0)).tag($0) }
+                    Picker(column.title, selection: Binding(get: { LocalModel.Prompt(rawValue: model.localPrompt[account.id] ?? "") ?? .auto },
+                                                            set: { model.localPrompt[account.id] = $0 == .auto ? nil : $0.rawValue })) {
+                        ForEach(LocalModel.Prompt.allCases, id: \.self) { Text(Self.promptTitle($0, tier: tier, choice: true)).tag($0) }
                     }
                     .pickerStyle(.inline).labelsHidden()
                 } label: {
-                    Text(Self.promptTitle(LocalModel.Prompt(rawValue: model.localPrompt[account.id] ?? "") ?? .full)).lineLimit(1)
+                    Text(Self.promptTitle(LocalModel.Prompt(rawValue: model.localPrompt[account.id] ?? "") ?? .auto, tier: tier)).lineLimit(1)
                 }
                 .menuStyle(.borderlessButton).fixedSize().controlSize(.small).help(column.help)
             }
         }
     }
 
-    static func promptTitle(_ prompt: LocalModel.Prompt) -> String {
+    static func promptTitle(_ prompt: LocalModel.Prompt, tier: LocalModel.Tier = .small, choice: Bool = false) -> String {
         switch prompt {
+        case .auto:
+            let picked = tier == .large ? L("전체", "Full") : L("짧게+사실", "Short + facts")
+            return choice ? L("자동 (크기 \(tier.letter) → \(picked))", "Auto (size \(tier.letter) → \(picked))") : L("자동 · ", "Auto · ") + tier.letter
         case .full: return L("전체", "Full")
         case .facts: return L("짧게+사실", "Short + facts")
         case .brief: return L("짧게", "Short")

@@ -422,6 +422,12 @@ streams `LocalStream`/`PullStream`, `LocalModel.ask` and the Ollama requests):
   by AI → Instructions gives a model on this Mac, full, short + facts or short, read by the chat side and Answerer) and `LocalUsage.read`: the Settings
   Ollama section, the Ollama window, the menu and the Route sorter use all of them. It is the largest public part:
   model management came with the file (`Local.swift`); splitting it from running is a later step.
+- Local model sizes (2026-12-02, `LocalTuning.swift`): `LocalModel.Tier` (`small`/`medium`/`large`, `letter`),
+  `tier(_:probe:)`, `Budget`/`budget(_:)`, `fullPrompt(_:)` and `Prompt.auto`: AIChat builds the short prompt for a small
+  or medium model (how many turns and facts) and the meeting speech, Answerer skips the file protocol, and Settings by
+  AI shows Auto's size. Sampling, num_ctx and the answer limit stay internal. `LocalChat` (`encode`, `isEncoded`): the
+  short prompt as system/user/assistant messages, encoded in the one prompt string every chat path hands on (sessions,
+  pictures, folders, meetings) so no path changes its signature; Local and LocalServer decode it into the request.
 - `LocalThinking` (2026-12-01: `levels(for:)`, `switches`, `steps`, `picked`, `set`, `level`, `title`, `choice`): a local
   model's thinking, picked on its Settings → Accounts row and in Settings by AI's Thinking column (one value for both).
   Auto is off in chats and on for `RunConditions.thinkHard` work; Answerer resolves it and the requests carry it

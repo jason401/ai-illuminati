@@ -91,7 +91,7 @@ public enum LocalServer {
 
     // MARK: Servers this app started
 
-    private struct Started { let process: Process; let model: String; let mlx: Bool; var stopAt: Date?; var stop: DispatchWorkItem? }
+    private struct Started { let process: Process; let model: String; let account: String; let mlx: Bool; let pair: Bool; var stopAt: Date?; var stop: DispatchWorkItem? }
     private static var started: [String: Started] = [:]   // by address
     private static let lock = NSLock()
     static var folder: String { AccountStore.supportDir + "/local-servers" }
@@ -138,7 +138,7 @@ public enum LocalServer {
         process.standardOutput = output
         process.standardError = output
         guard (try? process.run()) != nil else { return L("시작 명령을 실행하지 못했어요.", "Could not run the start command.") }
-        lock.lock(); started[address] = Started(process: process, model: account.model ?? "", mlx: MLXCluster.isMLX(account)); lock.unlock()
+        lock.lock(); started[address] = Started(process: process, model: account.model ?? "", account: account.id, mlx: MLXCluster.isMLX(account), pair: MLXCluster.isPair(account)); lock.unlock()
         return wait(address, process, account, cancellation: cancellation, deadline: deadline, progress: progress)
     }
 
@@ -209,7 +209,8 @@ public enum LocalServer {
     static func loaded() -> LocalModel.Loaded? {
         lock.lock(); let entry = started.values.first { $0.process.isRunning }; lock.unlock()
         guard let entry else { return nil }
-        return LocalModel.Loaded(name: entry.model, title: title(for: entry.model), bytes: footprint(entry.process.processIdentifier), until: entry.stopAt)
+        return LocalModel.Loaded(name: entry.model, title: title(for: entry.model), bytes: footprint(entry.process.processIdentifier), until: entry.stopAt,
+                                 server: true, mlx: entry.mlx, pair: entry.pair, account: entry.account)
     }
     private static func footprint(_ root: pid_t) -> Int64 {
         var tree: [pid_t] = [root], index = 0
@@ -253,6 +254,8 @@ public enum LocalServer {
             }
         }
         defer { LocalModel.gate.signal() }
+        LocalModel.answering(true)
+        defer { LocalModel.answering(false) }
         LocalModel.unloadOllama()
         stopAll(except: address)
         holdOn(address)

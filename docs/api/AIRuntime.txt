@@ -78,6 +78,25 @@ GeminiLinks | enum GeminiLinks
 GeminiLinks.toolNote | static let toolNote: String
 GeminiUsage | enum GeminiUsage
 GeminiUsage.read(_:) | static func read(_ account: Account) -> AIUsage
+LocalGauge | enum LocalGauge
+LocalGauge.Memory | struct Memory
+LocalGauge.Memory.free | var free: Int64 { get }
+LocalGauge.Memory.model | let model: Int64
+LocalGauge.Memory.others | var others: Int64 { get }
+LocalGauge.Memory.pressure | let pressure: LocalGauge.Pressure
+LocalGauge.Memory.swap | let swap: Int64
+LocalGauge.Memory.total | let total: Int64
+LocalGauge.Memory.used | let used: Int64
+LocalGauge.Pressure | enum Pressure
+LocalGauge.Pressure.critical | case critical
+LocalGauge.Pressure.init(rawValue:) | init?(rawValue: Int)
+LocalGauge.Pressure.normal | case normal
+LocalGauge.Pressure.warn | case warn
+LocalGauge.gb(_:) | static func gb(_ bytes: Int64) -> String
+LocalGauge.gpu() | static func gpu() -> Double?
+LocalGauge.memory(model:) | static func memory(model: Int64) -> LocalGauge.Memory
+LocalGauge.minutesLeft(_:now:) | static func minutesLeft(_ until: Date?, now: Date = Date()) -> Int?
+LocalGauge.wholeGB(_:) | static func wholeGB(_ bytes: Int64) -> String
 LocalModel | enum LocalModel
 LocalModel.Entry | struct Entry
 LocalModel.Entry.init(from:) | init(from decoder: any Decoder) throws
@@ -103,8 +122,14 @@ LocalModel.LibraryModel.name | let name: String
 LocalModel.LibraryModel.sizes | let sizes: [String]
 LocalModel.LibraryModel.summary | let summary: String
 LocalModel.Loaded | struct Loaded
+LocalModel.Loaded.account | var account: String?
 LocalModel.Loaded.bytes | var bytes: Int64
+LocalModel.Loaded.engine | var engine: String { get }
+LocalModel.Loaded.isFor(_:) | func isFor(_ entry: Account) -> Bool
+LocalModel.Loaded.mlx | var mlx: Bool
 LocalModel.Loaded.name | var name: String
+LocalModel.Loaded.pair | var pair: Bool
+LocalModel.Loaded.server | var server: Bool
 LocalModel.Loaded.title | var title: String
 LocalModel.Loaded.until | var until: Date?
 LocalModel.Prompt | enum Prompt
@@ -118,12 +143,14 @@ LocalModel.Variant.init(id:model:title:) | init(id: String, model: String, title
 LocalModel.Variant.model | let model: String
 LocalModel.Variant.title | let title: String
 LocalModel.account(for:) | static func account(for model: String) -> Account
+LocalModel.answering | static var answering: Bool { get }
 LocalModel.atLeast(_:_:) | static func atLeast(_ version: String, _ minimum: String) -> Bool
 LocalModel.binary | static var binary: String? { get }
 LocalModel.catalog | static var catalog: [LocalModel.Entry]
 LocalModel.delete(_:) | static func delete(_ model: String) -> Bool
 LocalModel.downloadGB(_:timeout:) | static func downloadGB(_ model: String, timeout: TimeInterval = 8) -> Double?
 LocalModel.enabled | static var enabled: Bool { get }
+LocalModel.engine(_:) | static func engine(_ account: Account) -> String
 LocalModel.ensureServer() | static func ensureServer() -> Bool
 LocalModel.estimatedGB(_:) | static func estimatedGB(_ tag: String) -> Double?
 LocalModel.fetchLibrary(timeout:) | static func fetchLibrary(timeout: TimeInterval = 10) -> [LocalModel.LibraryModel]
@@ -147,6 +174,7 @@ LocalModel.pull(_:cancellation:progress:) | static func pull(_ model: String, ca
 LocalModel.refreshCatalog(timeout:) | static func refreshCatalog(timeout: TimeInterval = 8) -> Bool
 LocalModel.same(_:_:) | static func same(_ a: String, _ b: String) -> Bool
 LocalModel.server | static var server: URL
+LocalModel.shortName(_:) | static func shortName(_ account: Account) -> String
 LocalModel.sortOnly(_:) | static func sortOnly(_ model: String) -> Bool
 LocalModel.title(for:) | static func title(for model: String) -> String
 LocalModel.unload(except:) | static func unload(except keep: String? = nil)
@@ -180,6 +208,22 @@ LocalServer.stopAll(except:quitting:) | static func stopAll(except keep: String?
 LocalServer.title(for:) | static func title(for model: String) -> String
 LocalUsage | enum LocalUsage
 LocalUsage.read(_:) | static func read(_ account: Account) -> AIUsage
+LocalWatch | final class LocalWatch
+LocalWatch.Sample | struct Sample
+LocalWatch.Sample.at | let at: Date
+LocalWatch.Sample.percent | let percent: Double
+LocalWatch.answering | @Published var answering: Bool { get set }
+LocalWatch.enabled | var enabled: () -> Bool
+LocalWatch.gpu | @Published var gpu: [LocalWatch.Sample] { get set }
+LocalWatch.loaded | @Published var loaded: LocalModel.Loaded? { get set }
+LocalWatch.memory | @Published var memory: LocalGauge.Memory? { get set }
+LocalWatch.peer | @Published var peer: LocalGauge.Memory? { get set }
+LocalWatch.peerFailed | @Published var peerFailed: Bool { get set }
+LocalWatch.refresh() | func refresh()
+LocalWatch.refreshPeer() | func refreshPeer()
+LocalWatch.shared | static let shared: LocalWatch
+LocalWatch.start() | func start()
+LocalWatch.wantGPU(_:by:) | func wantGPU(_ on: Bool, by key: String)
 MLXCluster | enum MLXCluster
 MLXCluster.Busy | struct Busy
 MLXCluster.Busy.by | let by: String?

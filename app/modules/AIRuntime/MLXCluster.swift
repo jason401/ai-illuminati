@@ -237,6 +237,14 @@ public enum MLXCluster {
         if let wait { run(["stop", "--wait", String(wait)], timeout: wait + 5) } else { run(["stop"], timeout: 90) }
     }
 
+    // The other Mac's memory while two Macs run a model: used (as Activity Monitor counts it), the model's part (the
+    // rank processes' footprint) and memory pressure, over ssh. nil when the other Mac does not answer.
+    private struct PeerUsage: Codable { let totalGb: Double; let usedGb: Double; let modelGb: Double; let swapUsedGb: Double; let pressure: Int }
+    static func peerMemory() -> LocalGauge.Memory? {
+        guard let last = run(["peer-usage"], timeout: 20).last, let usage = decode(PeerUsage.self, last) else { return nil }
+        return LocalGauge.memory(totalGB: usage.totalGb, usedGB: usage.usedGb, modelGB: usage.modelGb, swapGB: usage.swapUsedGb, pressure: usage.pressure)
+    }
+
     // At app start: a run left by a killed app is ended on both Macs. Nothing to do (no helper started) otherwise.
     public static func cleanup() {
         guard FileManager.default.fileExists(atPath: home + "/run.json") || FileManager.default.fileExists(atPath: home + "/pending.json")

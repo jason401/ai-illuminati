@@ -343,6 +343,14 @@ class ClusterTests(unittest.TestCase):
         self.assertEqual(hostfile["hosts"], [{"ssh": "127.0.0.1", "ips": ["10.77.0.1"]}, {"ssh": "mbp", "ips": ["10.77.0.2"]}])
         _, lines, _ = self.mlx("status")
         self.assertEqual(lines[-1]["link"]["stage"], 5)
+        # The menu's line for the other Mac: its memory and the rank's part of it, over ssh.
+        code, lines, err = self.mlx("peer-usage")
+        self.assertEqual(code, 0, err)
+        usage = lines[-1]
+        self.assertGreater(usage["model_gb"], 0)
+        self.assertGreaterEqual(usage["used_gb"], usage["model_gb"])
+        self.assertGreater(usage["total_gb"], 0)
+        self.assertIn(usage["pressure"], (1, 2, 4))
         # The other Mac will not serve on its own meanwhile.
         peer_env = dict(self.env, HOME=str(self.root / "peer"), HF_HUB_CACHE=str(self.root / "peer/.cache/huggingface/hub"))
         out = subprocess.run([PY, str(HELPER), "serve", "--model", "fake/model", "--json"], env=peer_env, capture_output=True, text=True)
@@ -557,6 +565,13 @@ class ClusterTests(unittest.TestCase):
         self.mlx("stop")
         p.wait(timeout=20)
         self.assertEqual(self.ranks("here"), [])
+
+    def test_peer_usage_needs_the_other_mac(self):
+        code, lines, _ = self.mlx("peer-usage")
+        self.assertEqual(code, 2)
+        self.assertIn("other Mac's name", lines[-1]["error"])
+        code, lines, err = self.mlx("usage")
+        self.assertEqual((code, lines[-1]["model_gb"]), (0, 0), err)
 
     def test_memory_rule(self):
         spec = importlib.util.spec_from_file_location("mlx_cluster_memory", HELPER)

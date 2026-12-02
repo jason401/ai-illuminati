@@ -91,6 +91,13 @@ final class AppModel: ObservableObject {
             onDisplayChange?()
         }
     }
+    // The local model's memory beside the usage while one is in memory (LocalHUD.swift).
+    @Published var menuBarLocal: Bool {
+        didSet {
+            defaults.set(menuBarLocal, forKey: "menuBarLocal")
+            onDisplayChange?()
+        }
+    }
     enum UsageMenuStyle: String, CaseIterable {
         case cards, comparison, comparisonRings, compact
         var title: String {
@@ -244,6 +251,7 @@ final class AppModel: ObservableObject {
         menuBarStyle = defaults.string(forKey: "menuBarStyle").flatMap(MenuBarStyle.init(rawValue:))
             ?? (defaults.bool(forKey: "showPercent") ? .markPercent : .markBars)
         menuBarAnimation = defaults.object(forKey: "menuBarAnimation") as? Bool ?? true
+        menuBarLocal = defaults.object(forKey: "menuBarLocal") as? Bool ?? true
         menuBarWindow = defaults.string(forKey: "menuBarWindow").flatMap(MenuBarWindow.init(rawValue:)) ?? .fiveHour
         menuBarColored = defaults.bool(forKey: "menuBarColored")
         menuBarHidden = Set(defaults.stringArray(forKey: "menuBarHidden") ?? [])
@@ -696,6 +704,16 @@ struct AppearanceSettingsTab: View {
                     Toggle(L("애니메이션", "Animate"), isOn: $model.menuBarAnimation)
                         .labelsHidden().toggleStyle(.switch)
                         .help(L("눈 깜빡임과 후광. macOS '동작 줄이기'를 켜면 멈춰요.", "Eye blinks and halo. Stops with macOS Reduce Motion."))
+                }
+                if model.hasLocal {
+                    Divider()
+                    SettingsRow(title: L("로컬 모델 메모리", "Local model memory")) {
+                        Spacer()
+                        Toggle(L("로컬 모델 메모리", "Local model memory"), isOn: $model.menuBarLocal)
+                            .labelsHidden().toggleStyle(.switch)
+                            .help(L("로컬 모델이 메모리에 있는 동안: 모델 몫(초록) · 사용/전체 메모리 · 내려가기까지 남은 시간.",
+                                    "While a local model is in memory: its part (green) · used/total memory · time until it unloads."))
+                    }
                 }
             }
             SettingsCard(title: L("사이드바", "Sidebar")) {

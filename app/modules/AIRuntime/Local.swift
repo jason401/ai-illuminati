@@ -222,7 +222,41 @@ public enum LocalModel {
 
     // MARK: Memory
 
-    public struct Loaded { public var name: String; public var title: String; public var bytes: Int64; public var until: Date? }
+    // `server`: a local server the app started (`account` is its entry); `mlx`/`pair`: an MLX run, on one Mac or two.
+    public struct Loaded: Equatable {
+        public var name: String; public var title: String; public var bytes: Int64; public var until: Date?
+        public var server = false, mlx = false, pair = false
+        public var account: String?
+        // The engine tag the menu and the chat show beside the name.
+        public var engine: String { !server ? "Ollama" : pair ? "MLX ×2" : mlx ? "MLX" : L("서버", "Server") }
+        // This entry's model is the one in memory.
+        public func isFor(_ entry: Account) -> Bool {
+            guard entry.provider == .ollama else { return false }
+            if entry.server != nil { return server && (account.map { $0 == entry.id } ?? (name == entry.model)) }
+            return !server && LocalModel.matches(name, LocalModel.variant(entry).model)
+        }
+    }
+    // An entry's name for the menu and the chat: "(this Mac)" and "· two Macs" go, the engine tag says them.
+    public static func shortName(_ account: Account) -> String {
+        var rest = account.name
+        for tail in ["(내 Mac)", "(this Mac)", "· 두 대", "· two Macs"] where rest.hasSuffix(tail) {
+            rest = String(rest.dropLast(tail.count)).trimmingCharacters(in: .whitespaces)
+        }
+        return rest.isEmpty ? account.name : rest
+    }
+    // The engine an entry runs on: Ollama, the MLX helper on one Mac or two, or another local server.
+    public static func engine(_ account: Account) -> String {
+        account.server == nil ? "Ollama" : MLXCluster.isPair(account) ? "MLX ×2" : MLXCluster.isMLX(account) ? "MLX" : L("서버", "Server")
+    }
+
+    // A local model is answering (from taking the turn until its reply ends): the menu and the chat say "answering".
+    private static var answeringCount = 0
+    private static let answeringLock = NSLock()
+    public static var answering: Bool { answeringLock.lock(); defer { answeringLock.unlock() }; return answeringCount > 0 }
+    static func answering(_ on: Bool) {
+        answeringLock.lock(); answeringCount = max(0, answeringCount + (on ? 1 : -1)); answeringLock.unlock()
+        LocalWatch.shared.refreshSoon()
+    }
 
     // The model in memory now (one at most: Ollama's, or a local server the app started), how big, and until when.
     // nil when none.
@@ -466,6 +500,8 @@ public enum LocalModel {
             }
         }
         defer { gate.signal() }
+        answering(true)
+        defer { answering(false) }
         unload(except: variant.model)   // the other model leaves memory before this one loads
         // A model that cannot read pictures fails on them: it gets the text only. The conversation length is
         // 32K or the model's own limit when that is shorter.

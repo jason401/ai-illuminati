@@ -2991,6 +2991,10 @@ do {
 // token count comes from the server, and Unload has the helper end its run (it would clean the other Mac) before the
 // app ends the process tree.
 func testMLXCluster() {
+    // No Ollama here: the Mac's own (127.0.0.1:11434) is neither unloaded nor taken for the model in memory.
+    let ollama = LocalModel.server
+    LocalModel.server = URL(string: "http://127.0.0.1:9")!
+    defer { LocalModel.server = ollama }
     let list = MLXCluster.catalog
     expect(!list.isEmpty && list.allSatisfy { $0.repo.contains("/") && $0.sizeGB > 0 && $0.revision?.count == 40 }, "the MLX list: Hugging Face names, sizes, pinned commits")
     expect(list.contains { $0.pair && $0.pipeline == true } && list.contains { !$0.pair } && list.filter(\.pair).allSatisfy { $0.measured != true },
@@ -3001,6 +3005,13 @@ func testMLXCluster() {
            && pair.server == MLXCluster.address && pair.serverCommand?.contains("serve --model 'org/Big-4bit' --port 8080 --pair --pipeline") == true
            && one.serverCommand?.contains("--pair") == false && LocalServer.isServer(one), "entries: local servers whose command is the helper's serve, --pair for two Macs")
     expect(!MLXCluster.isMLX(LocalServer.account(title: "Raon", address: "http://127.0.0.1:8000", model: "x", command: "exec mlx_lm server")), "another local server is not an MLX entry")
+    // The menu's one Local section: each entry's engine tag and its name without "(this Mac)" or "· two Macs".
+    let raon = LocalServer.account(title: "Raon", address: "http://127.0.0.1:8000", model: "x", command: "exec mlx_lm server")
+    let gemma = LocalModel.account(for: "gemma4:12b")
+    expect(LocalModel.engine(gemma) == "Ollama" && LocalModel.engine(one) == "MLX" && LocalModel.engine(pair) == "MLX ×2"
+           && LocalModel.engine(raon) == L("서버", "Server"), "engine tags: Ollama, MLX, MLX ×2, Server")
+    expect(LocalModel.shortName(gemma) == "Gemma 4 12B" && LocalModel.shortName(pair) == "Big" && LocalModel.shortName(one) == "Small",
+           "menu names leave the tag's part out")
     let status = MLXCluster.status(deep: false)
     expect(status?.here.venvs.isEmpty == true && status?.here.models.isEmpty == true && (status?.link.stage ?? 9) <= 1 && status?.link.why != nil,
            "the helper runs in the test home: no MLX, no models, no two-Mac settings")
@@ -3058,7 +3069,20 @@ func testMLXCluster() {
     let speed = LocalServer.lastSpeed
     expect(speed?.model == "org/Small-4bit" && speed?.tokens == 7 && (speed?.firstToken ?? -1) >= 0 && (speed?.perSecond ?? -1) >= 0, "the speed of the reply, with the server's token count")
     expect(MLXCluster.status(deep: false)?.here.running?.model == "org/Small-4bit", "the helper says what runs")
+    // The menu's gauge: the entry in memory is this one (engine MLX), with its memory inside the Mac's used memory.
+    let loaded = LocalModel.loaded(timeout: 0.3)
+    expect(loaded?.isFor(entry) == true && loaded?.server == true && loaded?.mlx == true && loaded?.pair == false && loaded?.engine == "MLX"
+           && loaded?.isFor(one) == false && (loaded?.bytes ?? 0) > 0 && loaded?.until != nil, "the loaded MLX entry, its footprint and when it stops")
+    let gauge = LocalGauge.memory(model: loaded?.bytes ?? 0)
+    expect(gauge.total == Int64(ProcessInfo.processInfo.physicalMemory) && gauge.used > 0 && gauge.used <= gauge.total && gauge.model > 0
+           && gauge.model <= gauge.used && gauge.others + gauge.model == gauge.used && gauge.free == gauge.total - gauge.used,
+           "memory: used of all, the model's part of it, the others and what is free")
+    expect(LocalGauge.memory(model: .max).model == LocalGauge.memory(model: .max).used, "the model's part is never more than used")
+    expect(LocalGauge.minutesLeft(Date().addingTimeInterval(61)) == 2 && LocalGauge.minutesLeft(Date().addingTimeInterval(-5)) == 0
+           && LocalGauge.minutesLeft(nil) == nil && LocalGauge.gb(6_549_825_126) == "6.1" && LocalGauge.wholeGB(19_327_352_832) == "18",
+           "minutes until it unloads, and the GB the menu shows")
     LocalModel.unload()
+    expect(LocalModel.loaded(timeout: 0.3) == nil, "Unload: nothing in memory for the menu")
     let log = (try? String(contentsOfFile: LocalServer.logFile(entry).path, encoding: .utf8)) ?? ""
     expect(log.contains(L("MLX: 정리했어요.", "MLX: Cleaned up.")) && !fm.fileExists(atPath: home + "/.ai-illuminati/mlx/run.json")
            && LocalServer.models("http://127.0.0.1:\(port)", timeout: 1) == nil, "Unload: the helper ends its run itself, then nothing is left")

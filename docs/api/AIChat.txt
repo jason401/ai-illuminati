@@ -425,6 +425,14 @@ KnowledgeReviewRecord.partial | var partial: Bool
 KnowledgeReviewRecord.projects | var projects: [String]
 KnowledgeReviewRecord.undoneAt | var undoneAt: Date?
 KnowledgeReviewRecord.waiting | var waiting: Int { get }
+LocalMemoryBar | @MainActor struct LocalMemoryBar
+LocalMemoryBar.body | @MainActor var body: some View { get }
+LocalMemoryBar.color(_:) | @MainActor static func color(_ pressure: LocalGauge.Pressure) -> Color
+LocalMemoryBar.freeColor | @MainActor static let freeColor: Color
+LocalMemoryBar.init(memory:height:) | @MainActor init(memory: LocalGauge.Memory, height: CGFloat = 6)
+LocalMemoryBar.modelColor | @MainActor static let modelColor: Color
+LocalMemoryBar.othersColor | @MainActor static let othersColor: Color
+LocalMemoryBar.pressureTitle(_:) | @MainActor static func pressureTitle(_ pressure: LocalGauge.Pressure) -> String
 MaterialReader | enum MaterialReader
 MaterialReader.read(_:room:) | static func read(_ source: URL, room: UUID) throws -> RoomDocument
 MemoryData | struct MemoryData

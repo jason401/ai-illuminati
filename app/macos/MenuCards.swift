@@ -47,12 +47,15 @@ enum UsageText {
 struct UsageCard: View {
     let usage: AIUsage
     let title: String
+    var loaded = false   // a local entry in memory now
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
-            HStack(alignment: .firstTextBaseline) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                if loaded { Circle().fill(Color.green).frame(width: 7, height: 7) }
                 Text(title).font(.system(size: 13, weight: .semibold))
                     .foregroundColor(usage.account.map { $0.provider.color } ?? .primary)
+                if let account = usage.account, account.provider == .ollama { EngineTag(text: LocalModel.engine(account)) }
                 Spacer(minLength: 8)
                 if let plan = planText { Text(plan).font(.caption).foregroundColor(.secondary).lineLimit(1) }
             }
@@ -188,7 +191,8 @@ struct ComparisonGroupTitle: View {
     let provider: Account.Provider
     var body: some View {
         HStack(spacing: 4) {
-            Text(provider.title).font(.system(size: 11, weight: .semibold)).foregroundColor(provider.color)
+            // Ollama and local servers share one title: one model is in memory at a time; each row says its engine.
+            Text(provider == .ollama ? L("로컬", "Local") : provider.title).font(.system(size: 11, weight: .semibold)).foregroundColor(provider.color)
             Spacer()
             Image(systemName: "paintpalette").font(.system(size: 9)).foregroundColor(.secondary.opacity(0.6))
         }
@@ -200,8 +204,32 @@ struct ComparisonGroupTitle: View {
 struct ComparisonRow: View {
     let usage: AIUsage
     let style: AppModel.UsageMenuStyle
+    var loaded = false   // a local entry in memory now
 
     var body: some View {
+        if let account = usage.account, account.provider == .ollama { localRow(account) } else { limitsRow }
+    }
+
+    // A local entry has no limits: its name takes the 5h column too, and its engine the Week column.
+    private func localRow(_ account: Account) -> some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 3) {
+                Text(accountName).lineLimit(1).truncationMode(.middle)
+                if usage.needsLogin || usage.note != nil {
+                    Image(systemName: "exclamationmark.circle").foregroundColor(.orange).font(.system(size: 10))
+                }
+            }
+            .overlay(alignment: .leading) { if loaded { Circle().fill(Color.green).frame(width: 6, height: 6).offset(x: -10) } }
+            .frame(width: ComparisonLayout.nameWidth + 8 + ComparisonLayout.cellWidth, alignment: .leading)
+            EngineTag(text: LocalModel.engine(account)).frame(width: ComparisonLayout.cellWidth, alignment: .leading)
+            Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold)).foregroundColor(.secondary)
+        }
+        .font(ComparisonLayout.font)
+        .padding(.leading, 14).padding(.vertical, 3)
+        .frame(width: ComparisonLayout.width, alignment: .leading)
+    }
+
+    private var limitsRow: some View {
         HStack(spacing: 8) {
             HStack(spacing: 3) {
                 Text(accountName).lineLimit(1).truncationMode(.middle)
@@ -221,11 +249,8 @@ struct ComparisonRow: View {
 
     private var accountName: String {
         let full = usage.account?.name ?? usage.name
-        if usage.account?.provider == .ollama {   // "Gemma 4 E4B (내 Mac)" → "Gemma 4 E4B": the section says Ollama, and all run on this Mac
-            var rest = full
-            for tail in ["(내 Mac)", "(this Mac)"] where rest.hasSuffix(tail) { rest = String(rest.dropLast(tail.count)).trimmingCharacters(in: .whitespaces) }
-            return rest.isEmpty ? full : rest
-        }
+        // "Gemma 4 E4B (내 Mac)" → "Gemma 4 E4B", "Qwen3 · 두 대" → "Qwen3": the section says Local, the tag the engine.
+        if let account = usage.account, account.provider == .ollama { return LocalModel.shortName(account) }
         guard let provider = usage.account?.provider, full.hasPrefix(provider.title) else { return full }
         let rest = String(full.dropFirst(provider.title.count)).trimmingCharacters(in: .whitespacesAndNewlines)
         if rest.hasPrefix("("), rest.hasSuffix(")") { return String(rest.dropFirst().dropLast()) }

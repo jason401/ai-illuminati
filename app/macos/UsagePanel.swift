@@ -30,7 +30,8 @@ final class UsagePanelContent: ObservableObject {
     @Published var checking = false
     @Published var shown: [AIUsage] = []
     @Published var style: AppModel.UsageMenuStyle = .cards
-    @Published var local: String?      // the Ollama model in memory, one line
+    @Published var local: LocalFooter? // the model on this Mac in memory (LocalHUD.swift)
+    @Published var localLoaded: String? // its entry: a dot beside it in the list
     @Published var update: String?     // update progress
     @Published var install: String?    // "Install New Version (…)"
     /// The row whose details show beside the panel.
@@ -65,7 +66,7 @@ struct UsagePanelView: View {
             if content.style == .cards {
                 ForEach(Array(content.shown.enumerated()), id: \.offset) { i, usage in
                     if i > 0 { Divider().padding(.horizontal, 10) }
-                    tracked(UsageCard(usage: usage, title: content.title(usage)), usage.account.map { .account($0.id) })
+                    tracked(UsageCard(usage: usage, title: content.title(usage), loaded: isLoaded(usage)), usage.account.map { .account($0.id) })
                 }
                 if !content.shown.isEmpty { UsageLegend() }
             } else if !content.shown.isEmpty {
@@ -75,14 +76,14 @@ struct UsagePanelView: View {
                     if !group.isEmpty {
                         tracked(ComparisonGroupTitle(provider: provider), .provider(provider))
                         ForEach(Array(group.enumerated()), id: \.offset) { _, usage in
-                            tracked(ComparisonRow(usage: usage, style: content.style), usage.account.map { .account($0.id) })
+                            tracked(ComparisonRow(usage: usage, style: content.style, loaded: isLoaded(usage)), usage.account.map { .account($0.id) })
                         }
                     }
                 }
             }
             if let local = content.local {
                 Divider().padding(.vertical, 4)
-                Text(local).font(.system(size: 12)).foregroundColor(.secondary).padding(.horizontal, 14).padding(.vertical, 2)
+                LocalFooterView(footer: local)
                 PanelLine(icon: "eject", text: L("로컬 모델 지금 내리기", "Unload Local Model Now")) { content.act(.unloadLocal) }
             }
             if content.update != nil || content.install != nil { Divider().padding(.vertical, 4) }
@@ -112,6 +113,8 @@ struct UsagePanelView: View {
         .coordinateSpace(name: Self.space)
         .onPreferenceChange(UsageRowFrames.self) { content.rows = $0 }
     }
+
+    private func isLoaded(_ usage: AIUsage) -> Bool { usage.account.map { $0.id == content.localLoaded } ?? false }
 
     /// A row the pointer can rest on: its frame goes to the panel, and it is highlighted while its details show.
     @ViewBuilder private func tracked<V: View>(_ view: V, _ row: UsagePanelRow?) -> some View {

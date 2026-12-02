@@ -2018,6 +2018,7 @@ struct ChatView<Model: ChatSettings>: View {
                 Text(discussion.sessionNote).font(.system(size: 11)).foregroundColor(.secondary).lineLimit(1)
             }
             WindowDragRegion().frame(maxWidth: .infinity, maxHeight: .infinity)
+            LocalChip(discussion: discussion)   // a model on this Mac answers this chat: its GPU and memory
             if let workspace = discussion.current.workspace {
                 Menu {
                     ForEach(workspace.roots, id: \.path) { root in

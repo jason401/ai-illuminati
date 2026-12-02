@@ -15,7 +15,8 @@ Commands (JSON on stdout with --json; progress as one JSON object per line):
   rm REPO [--pair]
   serve --model REPO [--port 8080] [--pair [--pipeline]] [--local-ranks N]
   stop [--wait S] | cleanup   ends what serve started on both Macs (also orphans of a crash)
-  facts | prep | release   used over ssh on the other Mac
+  facts | prep | release | usage   used over ssh on the other Mac (usage: memory used, the model's part, pressure)
+  peer-usage               the other Mac's usage, for the app's menu during a two-Mac run
 
 Only the Python standard library, and Python 3.9 (macOS's own python3) must run it.
 """
@@ -46,7 +47,8 @@ KO = (os.environ.get("AI_ILLUMINATI_LANG") or "ko") != "en"
 RESERVE_GB = float(os.environ.get("MLX_CLUSTER_RESERVE_GB") or 1.5)   # left for macOS and other apps (tests set 0)
 KV_GB = float(os.environ.get("MLX_CLUSTER_KV_GB") or 1.0)             # KV cache and activations for an ordinary context
 # A rank or server from this helper's venvs, here only: another home's (a test's, the other Mac's) is not ours.
-SERVER = re.compile(re.escape(os.path.realpath(HOME)) + r"/venv-[^ ]*/bin/python[0-9.]* -m mlx_lm server")
+# Either spelling of the home (/tmp is /private/tmp), as the command line has the one it was started with.
+SERVER = re.compile("(?:%s|%s)" % (re.escape(os.path.realpath(HOME)), re.escape(os.path.abspath(HOME))) + r"/venv-[^ ]*/bin/python[0-9.]* -m mlx_lm server")
 
 
 def say(ko, en):
@@ -175,6 +177,53 @@ def memory():
     limit = wired * (1 << 20) if wired > 0 else total * (0.67 if total <= 36 * gb else 0.75)
     return {"total_gb": round(total / gb, 1), "available_gb": round(free / gb, 1), "gpu_limit_gb": round(limit / gb, 1),
             "gpu_limit_set": wired > 0, "swap_used_gb": round(float(swap.group(1)) / 1024, 1) if swap else 0}
+
+
+def footprint(pid):
+    """A process's physical footprint (Activity Monitor's Memory column, GPU memory included), 0 when unreadable."""
+    try:
+        import ctypes
+        lib = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+        info = ctypes.create_string_buffer(512)
+        if lib.proc_pid_rusage(int(pid), 2, info) != 0:   # RUSAGE_INFO_V2; ri_phys_footprint after the uuid and 7 counters
+            return 0
+        return int.from_bytes(info.raw[72:80], "little")
+    except (OSError, AttributeError, ValueError):
+        return 0
+
+
+def usage():
+    """This Mac's memory as the app's menu shows it: used as Activity Monitor counts it (app memory + wired +
+    compressed, no file cache), the part this helper's MLX ranks hold, swap and memory pressure (1 normal, 2 warn, 4 critical)."""
+    gb = 1 << 30
+    total = int(run(["/usr/sbin/sysctl", "-n", "hw.memsize"]).stdout.strip() or 0)
+    text = run(["/usr/bin/vm_stat"]).stdout
+    page = int((re.search(r"page size of (\d+)", text) or [0, 16384])[1])
+
+    def pages(label):
+        m = re.search(label + r":\s+(\d+)", text)
+        return int(m.group(1)) if m else 0
+    used = (pages("Anonymous pages") - pages("Pages purgeable") + pages("Pages wired down") + pages("Pages occupied by compressor")) * page
+    level = run(["/usr/sbin/sysctl", "-n", "kern.memorystatus_vm_pressure_level"]).stdout.strip()
+    swap = re.search(r"used = ([\d.]+)M", run(["/usr/sbin/sysctl", "-n", "vm.swapusage"]).stdout)
+    model = sum(footprint(pid) for pid in server_pids())
+    return {"total_gb": round(total / gb, 2), "used_gb": round(min(max(used, 0), total) / gb, 2), "model_gb": round(model / gb, 3),
+            "swap_used_gb": round(float(swap.group(1)) / 1024, 2) if swap else 0, "pressure": int(level) if level.isdigit() else 1}
+
+
+def cmd_usage(args):
+    return usage()
+
+
+def cmd_peer_usage(args):
+    """The other Mac's `usage`, over ssh, for the app's menu while two Macs run a model."""
+    peer = config().get("peer")
+    if not peer:
+        raise Refused(say("두 대 설정(상대 Mac 이름)이 비어 있어요.", "The two-Mac settings (other Mac's name) are empty."))
+    ok, value, err = remote(peer, ["usage", "--json"], timeout=15)
+    if not ok or not isinstance(value, dict) or "used_gb" not in value:
+        raise Refused(say("상대 Mac의 메모리를 읽지 못했어요: ", "Could not read the other Mac's memory: ") + (err or ""))
+    return value
 
 
 def disk_free_gb(path):
@@ -1035,7 +1084,9 @@ def main():
     p.add_argument("--venv", required=True); p.add_argument("--model", required=True); p.add_argument("--ranks", type=int, default=2)
     p.add_argument("--run", default=""); p.add_argument("--by", default=""); p.set_defaults(go=cmd_prep)
     p = sub.add_parser("release"); p.add_argument("--force", action="store_true"); p.set_defaults(go=cmd_release)
-    for name in ("status", "facts", "config", "update", "models", "pull", "rm", "stop", "cleanup", "prep", "release", "serve"):
+    p = sub.add_parser("usage"); p.set_defaults(go=cmd_usage)
+    p = sub.add_parser("peer-usage"); p.set_defaults(go=cmd_peer_usage)
+    for name in ("status", "facts", "config", "update", "models", "pull", "rm", "stop", "cleanup", "prep", "release", "serve", "usage", "peer-usage"):
         sub.choices[name].add_argument("--json", action="store_true", dest="json_late", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if getattr(args, "extra", None) and args.extra[:1] == ["--"]:

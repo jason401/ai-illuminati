@@ -160,6 +160,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PhoneUsage {
         ToolHub.shared.startLegacyFaceSocket(at: FaceLink.socketPath)
         FaceLink.shared.start()
         ExternalMCP.shared.start()   // servers added in Settings → MCP
+        // The model on this Mac in memory and its memory, for the menu bar chip, the panel and the chat (LocalHUD.swift).
+        LocalWatch.shared.enabled = { [weak self] in self.map { $0.model.hasLocal && $0.model.localEnabled } ?? false }
+        localObservation = LocalWatch.shared.objectWillChange.receive(on: DispatchQueue.main)
+            .sink { [weak self] in self?.showPending(); self?.updatePanel() }
+        LocalWatch.shared.start()
         DispatchQueue.global(qos: .utility).async { MLXCluster.cleanup() }   // an MLX run a killed app left, on both Macs
         // Chats from your other Macs (off until turned on in Settings → Chat).
         DeviceSync.shared.checkOnline = { PhoneAccess.shared.refresh() }   // Other Macs: which Macs Tailscale sees online
@@ -198,7 +203,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PhoneUsage {
         return true
     }
 
-    private var localLoaded: LocalModel.Loaded?   // Gemma in memory, read when the panel opens
+    private var localObservation: AnyCancellable?
+    private var unloading = false   // Unload now was pressed: the block goes until the model is out
     private var lastRead: TimeInterval?   // when the last usage reading started
 
     // Resting on the icon or clicking it opens the panel; there is no menu any more.
@@ -220,18 +226,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PhoneUsage {
 
     // Opening shows the last readings at once; they are read again only when older than 30 s (the 60 s timer
     // keeps them fresh), so resting on the icon many times a day does not ask each service each time.
-    // The Ollama check waits up to 0.7 s, so it runs off the main thread and its line comes when it answers.
+    // The local model is read again too (off the main thread); a two-Mac run also asks the other Mac's memory.
     private func panelWillShow() {
         updatePanel()
         if UsagePanelRules.stale(lastRead: lastRead, now: ProcessInfo.processInfo.systemUptime) { refresh() }
-        guard model.hasLocal && model.localEnabled else { localLoaded = nil; updatePanel(); return }
-        DispatchQueue.global(qos: .userInitiated).async {
-            let loaded = LocalModel.loaded()
-            DispatchQueue.main.async {
-                self.localLoaded = loaded
-                self.updatePanel()
-            }
-        }
+        LocalWatch.shared.refresh()
+        LocalWatch.shared.refreshPeer()
     }
 
     private func perform(_ action: UsagePanelAction) {
@@ -307,6 +307,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PhoneUsage {
 
     @objc private func refresh() {
         lastRead = ProcessInfo.processInfo.systemUptime
+        LocalWatch.shared.refresh()   // a local entry added or turned on/off
         let list = accounts
         work.async {
             var fresh = list.map { account -> AIUsage in
@@ -393,13 +394,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PhoneUsage {
         showPending()
     }
 
-    // An orange count beside the mark while approvals wait; it stays until each one is decided.
+    // An orange count beside the mark while approvals wait; it stays until each one is decided. After the usage,
+    // the local model's memory while one is in memory (Settings → Appearance can turn it off).
     private func showPending() {
         let count = ProjectCenter.shared.requests.count
-        guard count > 0 else { item.button?.attributedTitle = baseTitle; return }
-        let font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
-        let title = NSMutableAttributedString(string: " ●\(count)", attributes: [.font: font, .foregroundColor: NSColor.systemOrange])
+        let title = NSMutableAttributedString()
+        if count > 0 {
+            let font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
+            title.append(NSAttributedString(string: " ●\(count)", attributes: [.font: font, .foregroundColor: NSColor.systemOrange]))
+        }
         title.append(baseTitle)
+        let watch = LocalWatch.shared
+        if model.menuBarLocal, model.hasLocal, !unloading, let loaded = watch.loaded {
+            title.append(LocalHUD.menuTitle(loaded, watch.memory, answering: watch.answering))
+            item.button?.toolTip = LocalHUD.tooltip(loaded, watch.memory, answering: watch.answering)
+        } else {
+            item.button?.toolTip = nil
+        }
         item.button?.attributedTitle = title
     }
 
@@ -422,13 +433,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PhoneUsage {
             }
         }
         content.style = model.usageMenuStyle
-        // The Ollama model on this Mac, only while it is in memory: how much and until when, with Unload now.
+        // The model on this Mac, only while it is in memory: its memory on each Mac and until when, with Unload now.
         // (Its on/off switch is also in Settings by AI.)
-        content.local = model.hasLocal ? localLoaded.map { loaded in
-            let size = String(format: "%.1f", Double(loaded.bytes) / 1_073_741_824)
-            let minutes = loaded.until.map { max(0, Int(($0.timeIntervalSinceNow / 60).rounded(.up))) }
-            return loaded.title + L(" · 메모리 \(size)GB 사용 중", " · using \(size) GB of memory") + (minutes.map { L(" · \($0)분 뒤 내려감", " · unloads in \($0) min") } ?? "")
-        } : nil
+        let watch = LocalWatch.shared
+        let loaded = model.hasLocal && !unloading ? watch.loaded : nil
+        let entry = loaded.flatMap { loaded in accounts.first { loaded.isFor($0) } }
+        content.localLoaded = entry?.id
+        content.local = loaded.map { loaded in
+            LocalFooter(title: entry.map(LocalModel.shortName) ?? loaded.title, engine: entry.map(LocalModel.engine) ?? loaded.engine,
+                        answering: watch.answering, minutes: watch.answering ? nil : LocalGauge.minutesLeft(loaded.until),
+                        here: watch.memory, pair: loaded.pair, peer: watch.peer, peerFailed: watch.peerFailed, peerName: loaded.pair ? MLXCluster.settings().peer : "")
+        }
         // Also seen with Settings closed; read again each time the panel opens.
         content.update = model.updater.progress.map { L("업데이트 ", "Update ") + $0.summary(at: Date()) }
         content.install = model.updater.available.flatMap { next in
@@ -437,6 +452,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PhoneUsage {
     }
 
     private func label(for usage: AIUsage) -> String {
+        if let account = usage.account, account.provider == .ollama { return LocalModel.shortName(account) }   // its card has the engine tag
         let name = usage.account?.name ?? usage.name
         guard let kind = usage.account?.provider.title else { return name }
         return name.hasPrefix(kind) ? name : "\(kind) · \(name)"
@@ -447,9 +463,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PhoneUsage {
 
     @objc private func openSettings() { settings.show(model: model, discussion: discussion) }
     private func unloadLocal() {
-        localLoaded = nil
-        updatePanel()
-        DispatchQueue.global(qos: .utility).async { LocalModel.unload() }
+        unloading = true
+        updatePanel(); showPending()
+        DispatchQueue.global(qos: .utility).async {
+            LocalModel.unload()
+            DispatchQueue.main.async {
+                self.unloading = false
+                LocalWatch.shared.refresh()
+            }
+        }
     }
     private func installUpdate() { model.updater.install() }
     @objc private func openChat() { chat.show(discussion: discussion) }

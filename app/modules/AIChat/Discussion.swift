@@ -1007,6 +1007,11 @@ public final class Discussion: ObservableObject {
         // change files); in a project chat the lead works and the others review (Peer.swift). @ replaces them for
         // this one message.
         if plain { settleMembers(room: id) }
+        // @ two local models in one message: they would load in turn (only one fits); the message stays in the box.
+        if mentioned.filter({ name in model.accounts.contains { $0.id == name && $0.provider == .ollama } }).count >= 2 {
+            return L("로컬 모델은 한 메시지에 하나만 부를 수 있어요. @ 로컬 모델을 하나만 남겨 주세요.",
+                     "Only one local model can be called per message. Keep one @ local model.")
+        }
         let project = conversation(id).workspace?.project != nil
         let crew = plain && mentioned.isEmpty ? self.crew(project: project, room: id) : nil
         if let crew, configuration(of: id).lastSoloAccountID != crew.lead { configure(room: id) { $0.lastSoloAccountID = crew.lead } }
@@ -1297,10 +1302,12 @@ public final class Discussion: ObservableObject {
             return voters.filter { $0.provider != .ollama || $0.id == gemma?.id }
         }
         if Self.modernModes && configuration.mode == 3 {
-            return model.accounts.filter { account in
+            let picked = model.accounts.filter { account in
                 (configuration.accountIDs?.contains(account.id) ?? false)
                 && model.latestUsage[account.id]?.needsLogin != true && (model.latestUsage[account.id]?.leftNow ?? 50) > 0
             }
+            let kept = Self.oneLocal(picked.map(\.id), accounts: model.accounts, prefer: configuration.leaderAccountID)
+            return picked.filter { kept.contains($0.id) }
         }
         return providers.compactMap { provider in
             model.accounts.filter { $0.provider == provider }

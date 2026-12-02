@@ -308,6 +308,9 @@ extension Discussion {
         team = Array(team.prefix(Self.meetingMost))
         // Last, so the host (the first Claude/Codex) and the speaking order stay as without the caller.
         if join, let asker, Self.meets(asker) || asker.provider == .ollama, permits(asker, room: room) { team.append(asker) }
+        // One local model per meeting (Discussion.oneLocal): the asking one when it is local, it is loaded already.
+        let kept = Self.oneLocal(team.map(\.id), accounts: model.accounts, prefer: asker?.id)
+        team = team.filter { kept.contains($0.id) }
         let note = unknown.isEmpty ? nil : "Not available here (unknown, signed out or outside this chat's organization): \(unknown.joined(separator: ", "))."
         return (team, note)
     }

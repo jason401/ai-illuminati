@@ -196,7 +196,15 @@ extension Discussion {
             ids = [worker?.id, peer?.id].compactMap { $0 }
         }
         var seen = Set<String>()
-        return ids.filter { id in accounts.contains { $0.id == id } && seen.insert(id).inserted }
+        return oneLocal(ids.filter { id in accounts.contains { $0.id == id } && seen.insert(id).inserted }, accounts: accounts, prefer: config.leadID)
+    }
+
+    // At most one model on this Mac per chat: only one fits in memory, and two would load in turn for every message.
+    // Keeps `prefer` if it is a local one among them (an older chat's local lead), else the first local; cloud AIs stay.
+    static func oneLocal(_ ids: [String], accounts: [Account], prefer: String? = nil) -> [String] {
+        let local = Set(accounts.filter { $0.provider == .ollama }.map(\.id))
+        let kept = prefer.flatMap { local.contains($0) && ids.contains($0) ? $0 : nil } ?? ids.first { local.contains($0) }
+        return ids.filter { !local.contains($0) || $0 == kept }
     }
 
     // Saves the members worked out from an older chat's settings, so they no longer change with the account list.
@@ -263,7 +271,7 @@ extension Discussion {
     }
 
     // Checks or unchecks a member. One member answers alone (as picked by hand); none is automatic. Any change of
-    // who answers sets the model back to Auto.
+    // who answers sets the model back to Auto. Checking a local model takes the place of the chat's other one (oneLocal).
     func toggleMember(_ id: String) { toggleMember(id, room: currentID) }
     func toggleMember(_ id: String, room: UUID) {
         settleMembers(room: room)
@@ -271,7 +279,12 @@ extension Discussion {
         configure(room: room) { config in
             config.model = nil
             var ids = Self.migratedMembers(config, accounts: self.model.accounts, lock: lock)
-            if let at = ids.firstIndex(of: id) { ids.remove(at: at) } else { ids.append(id) }
+            if let at = ids.firstIndex(of: id) { ids.remove(at: at) } else {
+                if self.model.accounts.first(where: { $0.id == id })?.provider == .ollama {
+                    ids.removeAll { other in self.model.accounts.contains { $0.id == other && $0.provider == .ollama } }
+                }
+                ids.append(id)
+            }
             config.memberIDs = ids.isEmpty ? nil : ids
             config.soloAccountID = ids.count == 1 ? ids[0] : nil
             if let lead = config.leadID, !ids.contains(lead) { config.leadID = nil }

@@ -1068,7 +1068,24 @@ func testStartTurn() {
     let after = Date().addingTimeInterval(15)
     while Date() < after && (chat.anyRunning || chat.conversation(background).turns.count < 3) { RunLoop.main.run(until: Date().addingTimeInterval(0.03)) }
     expect(chat.conversation(background).turns.count == 3 && chat.conversation(background).turns.last?.final != nil, "Ask again started a turn in its chat")
-    print("PASS: startTurn (background chat, own settings, open chat and draft untouched, busy and full refused, Ask again keeps the draft)")
+    // One local model per chat: checking another takes its place, an older chat with two keeps the first (or its
+    // local lead), and @ two local models in one message is refused before anything starts.
+    let gemma = Account(id: "start-gemma", provider: .ollama, name: "Gemma", dir: nil), qwen = Account(id: "start-qwen", provider: .ollama, name: "Qwen", dir: nil)
+    model.accounts += [gemma, qwen]
+    chat.newConversation()
+    chat.configure { $0.mode = 0 }
+    chat.toggleMember("start-claude"); chat.toggleMember(gemma.id); chat.toggleMember(qwen.id)
+    expect(chat.memberIDs == ["start-claude", qwen.id], "a second local model takes the first one's place: \(chat.memberIDs)")
+    chat.toggleMember(qwen.id)
+    expect(chat.memberIDs == ["start-claude"] && chat.configuration.soloAccountID == "start-claude", "unchecking it leaves the cloud AI alone")
+    var older = ChatConfiguration(); older.memberIDs = [gemma.id, "start-codex", qwen.id]
+    expect(Discussion.migratedMembers(older, accounts: model.accounts, lock: nil) == [gemma.id, "start-codex"], "an older chat with two local models keeps the first")
+    older.leadID = qwen.id
+    expect(Discussion.migratedMembers(older, accounts: model.accounts, lock: nil) == ["start-codex", qwen.id], "or its lead, when that is a local one")
+    let asked = chat.current.turns.count
+    expect(chat.startTurn(room: chat.currentID, question: "both", mentioned: [gemma.id, qwen.id]) != nil && chat.current.turns.count == asked,
+           "@ two local models in one message is refused")
+    print("PASS: startTurn (background chat, own settings, open chat and draft untouched, busy and full refused, Ask again keeps the draft, one local model)")
 }
 
 // Messages sent while a chat answers (PendingInputs.swift): queued and sent together when the answer ends (also when the

@@ -1898,6 +1898,10 @@ struct ChatView<Model: ChatSettings>: View {
                             set: { enabled in discussion.configure { config in
                                 var selected = config.accountIDs ?? []
                                 selected.removeAll { $0 == account.id }
+                                // A local model takes the place of the other one checked (only one fits in memory).
+                                if enabled && account.provider == .ollama {
+                                    selected.removeAll { id in discussion.model.accounts.contains { $0.id == id && $0.provider == .ollama } }
+                                }
                                 if enabled { selected.append(account.id) }
                                 config.accountIDs = selected
                             } }))

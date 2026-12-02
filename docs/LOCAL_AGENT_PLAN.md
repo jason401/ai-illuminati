@@ -54,6 +54,20 @@
 
 완료 기준: 채점기에서 끝까지 돌고 8개 중 1개 이상 통과. 기존 전체 test 통과.
 
+만든 것 (2026-12-02):
+- `LocalAgent.run(model:system:task:tools:send:limits:cancellation:events:)`. 도구는 `LocalAgent.Tool`(이름·설명·인자 schema·실행 함수)로
+  받고, 모델은 `Send`(`http(address:)`가 진짜, 시험은 가짜)로 부른다. 답은 한 번에 받는다(stream 없음, 진행 표시는 5단계).
+  모르는 도구, JSON이 아닌 인자는 오류로 돌려줘서 모델이 고치게 한다. 도구 호출 40번에 닿으면 도구 없이 정리 답을 한 번 받는다.
+  빈 답은 한 번 다시 묻는다. 반복 막기·고치기 맞춤·대화 줄이기는 아직 없다(3·4단계).
+- `tools/illuminati_agent/main.swift` + `build.sh`: `zsh tools/illuminati_agent/build.sh` → `/tmp/illuminati-agent/illuminati-agent`(약 20초).
+  작업 폴더 하나만 root로 둔 manifest로 `workspace_mcp.py`를 띄우고 `list_files`·`search_files`·`read_document`·`write_file`·`edit_file`만 준다
+  (`delete_file`은 안 줌). `--check`로 받은 검사 명령 하나가 `run_check`다. 사건은 JSON 줄로 stdout에 나온다.
+  안내문은 아직 짧은 기본 문장이다(Hermes식은 2단계).
+- 채점기: `{check_json}` 자리 추가, `agents/illuminati.json`.
+  `ILLUMINATI_AGENT_BIN=/tmp/illuminati-agent/illuminati-agent python3 -I tools/local_agent_bench/run.py --agent tools/local_agent_bench/agents/illuminati.json`
+- 시험: `runtime_contract.swift`(가짜 모델로 loop 약속), `tools/tests/test_illuminati_agent.py`(명령 + 실제 파일 다리 + 가짜 모델 서버.
+  고치기·검사·삭제 없음·폴더 밖 쓰기 거절·임시 폴더 정리). 전체 test에서 명령을 빌드해서 돌린다.
+
 ## 2단계: 도구·안내문을 Hermes식으로
 
 Qwen hermes-adapted는 Hermes의 도구로 학습됐다. 이름·인자·설명·결과 모양을 Hermes에 맞추면 그 학습을 그대로 쓴다.
@@ -127,12 +141,20 @@ Qwen hermes-adapted는 Hermes의 도구로 학습됐다. 이름·인자·설명�
 | 날짜 | 에이전트 | 모델 | 통과 | 총 시간 | 메모 |
 |---|---|---|---|---|---|
 | 2026-12-02 | Hermes `020e34b` (file·terminal·todo, 최대 40턴) | Ollama `qwen3.5:9b` + num_ctx 65536 | 7/8 | 959초 | 07 실패(아래) |
+| 2026-12-02 | Illuminati 1단계 (파일 5개 + run_check, 최대 40번, 짧은 기본 안내문) | 같음 | 8/8 | 651초 | 한 번만 돌림(아래) |
 
 TODO별 (2026-12-02 Hermes): 01 66초·도구 7 / 02 103초·6 / 03 99초·14 / 04 35초·5 / 05 37초·6 / 06 77초·11 / 07 실패 / 08 189초·22.
 - 07은 두 번 다 실패. 첫 번째는 영어 문구를 `"\\(name)"`로 깨뜨림. 두 번째(검사를 결과 기준으로 고친 뒤)는
   `let retryButtonTitle = L(...)`로 둬서 언어를 바꿔도 버튼 글자가 안 바뀜(전역 `let`은 처음 한 번만 계산), 15분 제한에 걸림.
   처음 검사는 `L(...)`을 한 줄로 쓰는 모양까지 요구해서, 변수로 나눠 쓴 맞는 답도 떨어뜨릴 수 있었다. 지금 검사는 동작만 본다.
 - 01~06·08은 첫 실행 검사 그대로다. 07은 고친 검사 기준.
+
+TODO별 (2026-12-02 Illuminati 1단계): 01 42초·도구 4 / 02 51초·4 / 03 110초·17 / 04 36초·5 / 05 46초·4 / 06 95초·9 / 07 209초·15 / 08 62초·5.
+- 07은 `var retryButtonTitle: String { L(...) }`로 바꿔서 통과(언어를 바꾸면 다시 계산됨). 한국어 문구는 `"\(name) 가 응답을 멈췄습니다"`로 띄어쓰기가 어색했다(검사는 동작만 봄).
+- 도구 오류는 8개 합쳐 3번: 없는 경로 2번(`/app/users.py`, `/`), 고칠 문자열이 안 맞음 1번(03). 셋 다 다음 호출에서 모델이 목록을 보거나
+  파일을 다시 읽어 스스로 고쳤다. 그 밖에 `run_check`가 실패를 알린 것이 3번(06·07·08, 고치는 중의 정상적인 실패).
+- 한 번만 돌린 결과다. 작은 모델은 같은 TODO도 돌릴 때마다 결과가 달라서, Hermes보다 낫다고 말하려면 7단계에서 여러 번 돌려 비교해야 한다.
+  Hermes는 자유 쉘과 더 긴 안내문을 쓰고, 도구 호출을 세는 방식(로그 형식)도 달라서 도구 수는 바로 비교하지 않는다.
 
 모델 고른 이유: Hermes는 64K context 아래로는 안 돌고, 이 묶음은 같은 모델·같은 서버로 Hermes와 Illuminati를 비교하는 게 목적이다.
 `qwen3.5-9b-64k`는 `qwen3.5:9b`에 `num_ctx 65536`만 붙인 Ollama 모델이다(`ollama create`, 무게 파일은 공유).

@@ -667,4 +667,54 @@ tokPeers = TokenSync.exchange([], folder: tokSync, deviceID: "mac-a", deviceName
 expect(tokPeers.isEmpty && TokenSync.cached().isEmpty, "a Mac that removed its copy leaves")
 expect(TokenSync.exchange([tokEntry("s1", 1)], folder: URL(fileURLWithPath: home + "/no-icloud/AI Illuminati Sync"), deviceID: "mac-a", deviceName: "MacBook").isEmpty
        && !fm.fileExists(atPath: home + "/no-icloud"), "no folder is made when iCloud Drive is off")
-print("PASS: Runtime promises (errors, Stop, time out, process group, stream order, background thread, sessions saved, resumed and read from older files, steering, token logs by hour/model/session, Claude usage updates, Codex .zst and archive once, deleted and older-format logs, Gemini, app calls, other Macs' ledgers)")
+
+// The Illuminati loop (LocalAgent) with a fake model: each tool call is run and sent back under its id, an unknown
+// tool or broken arguments come back as an error the model can fix, the call limit ends in one answer without tools,
+// a stopped token sends nothing, and an empty reply is asked about once.
+var agentBodies: [[String: Any]] = []
+func agentModel(_ replies: [[String: Any]]) -> LocalAgent.Send {
+    var left = replies
+    return { body, _, _ in agentBodies.append(body); return .success(["choices": [["message": left.isEmpty ? ["content": ""] : left.removeFirst()]]]) }
+}
+func agentCall(_ id: String, _ name: String, _ arguments: Any) -> [String: Any] { ["id": id, "type": "function", "function": ["name": name, "arguments": arguments]] }
+var agentRan: [String] = []
+let agentTools = [LocalAgent.Tool(name: "read_file", description: "Read a file", parameters: ["type": "object", "properties": ["path": ["type": "string"]]]) {
+    agentRan.append($0["path"] as? String ?? "?"); return LocalAgent.Output("contents of " + ($0["path"] as? String ?? "?"))
+}]
+var agentEvents: [String] = []
+let agentAnswer = LocalAgent.run(model: "m", system: "sys", task: "fix it", tools: agentTools, send: agentModel([
+    ["content": "", "tool_calls": [agentCall("c1", "read_file", #"{"path":"a.py"}"#), agentCall("c2", "read_file", ["path": "b.py"])]],
+    ["content": "next", "tool_calls": [agentCall("c3", "shell", "{}"), agentCall("c4", "read_file", "{broken")]],
+    ["content": "<think>hidden</think>done"]])) { event in
+    switch event {
+    case .text(let text): agentEvents.append("text:" + text)
+    case .call(let name, _): agentEvents.append("call:" + name)
+    case .result(let name, _, let failed): agentEvents.append("result:" + name + (failed ? ":failed" : ""))
+    }
+}
+expect((try? agentAnswer.get()) == "done", "the loop ends with the answer that has no tool call, without its <think> block: \(agentAnswer)")
+expect(agentRan == ["a.py", "b.py"], "each tool call is run once with its arguments (a JSON string or an object): \(agentRan)")
+expect(agentEvents == ["call:read_file", "result:read_file", "call:read_file", "result:read_file", "text:next", "call:shell", "result:shell:failed", "call:read_file", "result:read_file:failed"],
+       "events come in order and an unknown tool or broken arguments fail: \(agentEvents)")
+let agentLast = agentBodies.last?["messages"] as? [[String: Any]] ?? []
+expect(agentLast.first?["role"] as? String == "system" && agentLast[1]["content"] as? String == "fix it"
+       && agentLast.filter { $0["role"] as? String == "tool" }.compactMap { $0["tool_call_id"] as? String } == ["c1", "c2", "c3", "c4"],
+       "every result goes back as a tool message under its call's id: \(agentLast)")
+expect((agentLast.last?["content"] as? String ?? "").contains("JSON") && (agentLast[agentLast.count - 2]["content"] as? String ?? "").contains("read_file"),
+       "broken arguments ask for valid JSON; an unknown tool names the tools there are")
+expect(((agentBodies.first?["tools"] as? [[String: Any]])?.first?["function"] as? [String: Any])?["name"] as? String == "read_file" && agentBodies.first?["stream"] as? Bool == false,
+       "the tools go out in the OpenAI function format")
+agentBodies = []
+var agentLimits = LocalAgent.Limits(); agentLimits.calls = 2
+let agentCapped = LocalAgent.run(model: "m", system: "s", task: "t", tools: agentTools, send: agentModel([
+    ["tool_calls": [agentCall("1", "read_file", #"{"path":"x"}"#)]], ["tool_calls": [agentCall("2", "read_file", #"{"path":"y"}"#)]],
+    ["content": "summary", "tool_calls": [agentCall("3", "read_file", #"{"path":"z"}"#)]]]), limits: agentLimits)
+expect((try? agentCapped.get()) == "summary" && agentBodies.count == 3 && agentBodies.last?["tools"] == nil && !agentRan.contains("z"),
+       "at the call limit the model is asked once without tools and its answer is the result: \(agentCapped)")
+agentBodies = []
+let agentStop = DebateCancellation(); agentStop.cancel()
+let agentStopped = LocalAgent.run(model: "m", system: "s", task: "t", tools: agentTools, send: agentModel([["content": "x"]]), cancellation: agentStop)
+expect(failure(agentStopped).map { if case .failed("Cancelled") = $0 { return true }; return false } == true && agentBodies.isEmpty, "a stopped token sends nothing")
+let agentEmpty = LocalAgent.run(model: "m", system: "s", task: "t", tools: agentTools, send: agentModel([["content": ""], ["content": "  "]]))
+expect(failure(agentEmpty) != nil && agentBodies.count == 2, "an empty reply is asked about once, then the run fails")
+print("PASS: Runtime promises (errors, Stop, time out, process group, stream order, background thread, sessions saved, resumed and read from older files, steering, token logs by hour/model/session, Claude usage updates, Codex .zst and archive once, deleted and older-format logs, Gemini, app calls, other Macs' ledgers, the local tool loop)")

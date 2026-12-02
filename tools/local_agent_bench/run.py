@@ -7,7 +7,7 @@ A task passes only when the check exits 0 and no protected file (the tests) was 
 
   python3 -I tools/local_agent_bench/run.py --agent agents/hermes.json [--only 01,05] [--out DIR]
 
-The agent file names a command; {prompt_file}, {prompt} and {workdir} are filled in, then $VARS from the environment. Nothing outside the
+The agent file names a command; {prompt_file}, {prompt}, {workdir} and {check_json} (the task's check command as JSON) are filled in, then $VARS from the environment. Nothing outside the
 temp folders and --out is written; the agent's own home folder is set in the agent file (env).
 """
 import argparse, hashlib, json, os, pathlib, shutil, subprocess, sys, tempfile, time
@@ -47,7 +47,7 @@ def run_task(task_dir, agent, out_dir, timeout):
     prompt = task['prompt']
     prompt_file = out_dir / (task_dir.name + '.prompt.txt')
     prompt_file.write_text(prompt)
-    slots = {'prompt': prompt, 'prompt_file': str(prompt_file), 'workdir': str(work)}
+    slots = {'prompt': prompt, 'prompt_file': str(prompt_file), 'workdir': str(work), 'check_json': json.dumps(task['check'])}
     command = [os.path.expandvars(fill(part, slots)) for part in agent['command']]
     env = dict(os.environ, **{key: os.path.expandvars(fill(value, slots)) for key, value in agent.get('env', {}).items()})
     start = time.time()

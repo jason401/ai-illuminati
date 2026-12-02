@@ -136,7 +136,8 @@ class ClusterTests(unittest.TestCase):
         self.env = dict(os.environ, ROOT=str(self.root), HOME=str(self.root / "here"), HF_HUB_CACHE=str(self.root / "here/.cache/huggingface/hub"),
                         MLX_CLUSTER_SSH=str(bin_ / "ssh"), MLX_CLUSTER_PING=str(bin_ / "ping"), MLX_CLUSTER_IFCONFIG=str(bin_ / "ifconfig"),
                         MLX_CLUSTER_NETWORKSETUP=str(bin_ / "networksetup"), MLX_CLUSTER_PYPI="http://127.0.0.1:%d/pypi" % port,
-                        MLX_CLUSTER_HF_API="http://127.0.0.1:%d/api" % port, FAKE_PY=PY, AI_ILLUMINATI_LANG="en")
+                        MLX_CLUSTER_HF_API="http://127.0.0.1:%d/api" % port, FAKE_PY=PY, AI_ILLUMINATI_LANG="en",
+                        MLX_CLUSTER_RESERVE_GB="0")   # the memory check must not depend on what this Mac has free
         self.env.pop("MLX_CLUSTER_HOME", None)
         self.serves = []
 

@@ -485,10 +485,10 @@ public enum LocalModel {
     static func ask(_ variant: Variant = legacy[0], prompt: String, images: [URL], timeout: TimeInterval, cancellation: DebateCancellation?,
                     progress: ((AnswerProgress) -> Void)?) -> Result<String, Answerer.Failure> {
         guard enabled else {
-            return .failure(.failed(L("Ollama 모델이 꺼져 있어요. 메뉴 막대나 설정 → 채팅 → AI별 설정에서 켤 수 있어요.", "Ollama models are turned off. Turn them on from the menu bar or Settings → Chat → Settings by AI.")))
+            return .failure(.failed(L("로컬 모델이 꺼져 있어요. 메뉴 막대나 설정 → 채팅 → AI별 설정에서 켤 수 있어요.", "Local models are turned off. Turn them on from the menu bar or Settings → Chat → Settings by AI.")))
         }
         guard ensureServer() else {
-            return .failure(.failed(binary == nil ? L("Ollama가 설치돼 있지 않아요. 설정 → 계정 → 계정 추가 → Ollama 모델에서 설치하세요.", "Ollama is not installed. Install a model in Settings → Accounts → Add account → Ollama models.")
+            return .failure(.failed(binary == nil ? L("Ollama가 설치돼 있지 않아요. 설정 → 계정 → 계정 추가 → 로컬 모델 (내 Mac)에서 설치하세요.", "Ollama is not installed. Install a model in Settings → Accounts → Add account → Local Models (this Mac).")
                                     : L("Ollama를 켜지 못했어요.", "Could not start Ollama.")))
         }
         var waiting = false

@@ -755,7 +755,7 @@ private struct AIColorsSettingsCard: View {
                 if provider != Account.Provider.allCases.first { Divider() }
                 HStack(spacing: 8) {
                     Circle().fill(Color(nsColor: AIColors.color(provider))).frame(width: 10, height: 10)
-                    Text(provider.title)
+                    Text(provider == .ollama ? L("로컬", "Local") : provider.title)
                     Spacer()
                     Button(L("변경…", "Change…")) { AIColorWindow.show(provider) }
                         .help(AIColorWindow.menuTitle(provider))
@@ -972,7 +972,7 @@ struct AccountsSettingsTab: View {
                     Button(L("ChatGPT 계정 추가", "Add ChatGPT")) { model.add(.codex) }
                     Button(L("Gemini 추가", "Add Gemini")) { model.add(.gemini) }.disabled(model.hasGemini)
                     Divider()
-                    Button(L("Ollama 모델 (내 Mac)…", "Ollama Models (this Mac)…")) { LocalModelsWindow.shared.show(model: model) }
+                    Button(L("로컬 모델 (내 Mac)…", "Local Models (this Mac)…")) { LocalModelsWindow.shared.show(model: model) }
                 } label: {
                     Image(systemName: "plus").frame(width: 22, height: 18)
                 }.menuIndicator(.hidden).fixedSize()
@@ -1006,8 +1006,8 @@ struct AccountsSettingsTab: View {
                    "Adding opens Terminal for browser sign-in. Add each ChatGPT account only once."))
                 .font(.system(size: 11)).foregroundStyle(.secondary)
             if model.hasLocal {
-                // Ollama models on this Mac: off leaves them out of @, votes and the last resort, and unloads them.
-                SettingsCard(title: L("Ollama (내 Mac)", "Ollama (this Mac)")) {
+                // Models on this Mac (Ollama, MLX, local servers): the window that picks, downloads and deletes them.
+                SettingsCard(title: L("로컬 모델 (내 Mac)", "Local Models (this Mac)")) {
                     SettingsRow(title: L("모델", "Models")) {
                         SettingsAction(title: L("고르기·받기·지우기…", "Pick, download, delete…")) { LocalModelsWindow.shared.show(model: model) }
                     }
@@ -1153,8 +1153,8 @@ struct ChatSettingsTab: View {
         SettingsPage {
             ManageChatsCard(discussion: discussion, access: .shared)
             SettingsCard(title: L("AI별 설정", "Settings by AI"),
-                         help: L("AI와 관련된 설정은 모두 이 창에 있어요: AI마다 정하는 표(모델, 자동으로 부르기, 엔터프라이즈, 그림 담당, 메뉴바, Ollama 쓰기)와 모든 AI 공통 설정(메시지 판정, AI끼리 협업, 의견 자동 정리).",
-                                 "Every AI setting lives in this window: the per-AI table (model, picked automatically, Enterprise, picture maker, menu bar, use Ollama) and the settings for all AIs (message sorting, AIs working together, sum up views).")) {
+                         help: L("AI와 관련된 설정은 모두 이 창에 있어요: AI마다 정하는 표(모델, 자동으로 부르기, 엔터프라이즈, 그림 담당, 메뉴바, 로컬 모델 쓰기)와 모든 AI 공통 설정(메시지 판정, AI끼리 협업, 의견 자동 정리).",
+                                 "Every AI setting lives in this window: the per-AI table (model, picked automatically, Enterprise, picture maker, menu bar, use local models) and the settings for all AIs (message sorting, AIs working together, sum up views).")) {
                 SettingsRow(title: L("\(model.accounts.count)개 AI", "\(model.accounts.count) AIs")) {
                     SettingsAction(title: L("열기…", "Open…")) { AISettingsWindow.shared.show(model: model) }
                 }
@@ -1268,8 +1268,8 @@ struct SortModelStatus: View {
                 line(L("Ollama \(version)이라 쓸 수 없어요 · \(model.routeSorter.minimumOllama ?? "") 이상으로 업데이트해 주세요",
                        "Ollama \(version) cannot run it · update to \(model.routeSorter.minimumOllama ?? "") or later"), warn: true)
             case .localOff:
-                line(L("받아 뒀지만 Ollama 모델이 꺼져 있어요 · 메뉴 막대나 설정 → 채팅 → AI별 설정에서 켜요",
-                       "Downloaded, but Ollama models are off · turn them on from the menu bar or Settings → Chat → Settings by AI"), warn: true)
+                line(L("받아 뒀지만 로컬 모델이 꺼져 있어요 · 메뉴 막대나 설정 → 채팅 → AI별 설정에서 켜요",
+                       "Downloaded, but local models are off · turn them on from the menu bar or Settings → Chat → Settings by AI"), warn: true)
             }
         }
         .padding(.horizontal, 10).padding(.vertical, 6)
@@ -1299,8 +1299,8 @@ struct AICommonSettings: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             SettingsCard(title: L("메시지 판정", "Message sorting"),
-                         help: L("프로젝트 채팅에서 메시지마다 한 명이 답할지, 모두 답할지, 작업할지 정해요. 고른 모델을 받아 두지 않았거나 Ollama를 껐으면 참여한 AI가 판정해요.",
-                                 "Decides for each project-chat message: one answer, everyone, or work. Model not downloaded or Ollama off: a member AI judges.")) {
+                         help: L("프로젝트 채팅에서 메시지마다 한 명이 답할지, 모두 답할지, 작업할지 정해요. 고른 모델을 받아 두지 않았거나 로컬 모델을 껐으면 참여한 AI가 판정해요.",
+                                 "Decides for each project-chat message: one answer, everyone, or work. Model not downloaded or local models off: a member AI judges.")) {
                 SettingsRow(title: L("내 Mac 모델", "Model on this Mac")) {
                     SettingsMenu(options: RouteSorter.allCases.map { ($0.title, $0) }, selection: $model.routeSorter)
                 }
@@ -2468,7 +2468,7 @@ private struct AccountRow: View {
                 }
                 HStack(spacing: 4) {
                     status
-                    Text(LocalServer.isServer(account) ? L("로컬 서버", "Local server") : account.provider.title).foregroundStyle(.secondary)
+                    Text(account.provider == .ollama ? LocalModel.engine(account) : account.provider.title).foregroundStyle(.secondary)
                     // Only Enterprise accounts get a mark, here so the name keeps the whole first line;
                     // the switch itself sits in Settings by AI.
                     if isSchool {

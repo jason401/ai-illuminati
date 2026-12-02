@@ -44,7 +44,7 @@ struct AISettingsGrid: View {
             case .enterprise: return L("엔터프라이즈", "Enterprise")
             case .pictures: return L("그림 담당", "Picture maker")
             case .menuBar: return L("메뉴바", "Menu bar")
-            case .local: return L("Ollama 쓰기", "Use Ollama")
+            case .local: return L("로컬 모델 쓰기", "Use local models")
             case .instructions: return L("안내문", "Instructions")
             }
         }
@@ -60,8 +60,8 @@ struct AISettingsGrid: View {
             case .pictures: return L("켜 둔 AI가 다른 AI 대신 그림을 그려요. ChatGPT·Gemini는 이미지 생성 도구로 그리고(처음엔 켜져 있어요), Claude·내 Mac 모델은 SVG로 그려요(처음엔 꺼져 있어요). 켜 둔 AI 중 사용량이 가장 많이 남은 쪽이 맡고, 엔터프라이즈 방은 같은 조직의 AI에게만 맡겨요. 숫자가 정확해야 하는 그래프는 각 AI가 직접 그려요.",
                                      "Checked AIs draw pictures for the other AIs. ChatGPT and Gemini use their image tool (checked at first); Claude and models on this Mac draw SVG (unchecked at first). The checked AI with the most usage left draws, and in an Enterprise chat only one of its organization. Charts that must be exact are drawn by each AI.")
             case .menuBar: return L("메뉴바 사용량 표시에 이 계정을 보여요.", "Shows this account in the menu bar usage.")
-            case .local: return L("내 Mac의 Ollama 모델 전체에 한 번에 적용돼요. 끄면 @·투표·대타에서 빠지고 메모리에서 내려요.",
-                                  "Applies to every Ollama model on this Mac at once. Off: no @, votes or stand-in, and unloaded.")
+            case .local: return L("내 Mac의 로컬 모델(Ollama·MLX·로컬 서버) 전체에 한 번에 적용돼요. 끄면 @·투표·대타에서 빠지고 메모리에서 내려요.",
+                                  "Applies to every local model on this Mac (Ollama, MLX, local servers) at once. Off: no @, votes or stand-in, and unloaded.")
             case .instructions: return L("이 Mac 모델이 받는 안내문. 전체: Claude·ChatGPT와 같은 앱 안내문(폴더, 저장된 사실·기억, 파일 요청·태그 규칙). 짧게+사실: '너는 누구, 짧게 답해'와 저장된 사실, 최근 6턴 대화. 짧게: 저장된 사실도 빼요. 작은 모델이 JSON·태그를 답에 쓰면 짧게 해 보세요. 짧게 하면 파일·메모를 못 봐요.",
                                          "What this Mac's model gets. Full: the same app instructions as Claude and ChatGPT (folders, saved facts and memory, file requests and tags). Short + facts: who it is, answer briefly, the saved facts and the last 6 turns. Short: without the saved facts. Try a short one when a small model writes JSON or tags into its replies. Short: no files or notes.")
             }
@@ -256,7 +256,7 @@ struct AISettingsGrid: View {
 
     private func unavailableHelp(_ capability: AICapability, _ account: Account) -> String {
         if capability == .chrome { return L("크롬 연결은 Claude에서만 쓸 수 있어요.", "Chrome integration is available only for Claude.") }
-        return L("Ollama는 이 기능을 쓸 수 없어요.", "This feature is unavailable for Ollama.")
+        return L("로컬 모델은 이 기능을 쓸 수 없어요.", "This feature is unavailable for local models.")
     }
 
     private var permissionRows: some View {
@@ -314,7 +314,7 @@ struct AISettingsGrid: View {
                 toggle(column, account, Binding(get: { Discussion.autoPicked(account, picks: model.autoTeamPicks) },
                                                 set: { model.autoTeamPicks[account.id] = $0 }))
                     .disabled(off)
-                    .help(off ? L("Ollama가 꺼져 있어요", "Ollama is off") : column.help)
+                    .help(off ? L("로컬 모델이 꺼져 있어요", "Local models are off") : column.help)
             case .enterprise:
                 toggle(column, account, Binding(get: { model.accounts.first { $0.id == account.id }?.isSchool ?? false },
                                                 set: { model.setSchool(account.id, $0) }))
@@ -322,7 +322,7 @@ struct AISettingsGrid: View {
                 let off = account.provider == .ollama && !model.localEnabled
                 toggle(column, account, Binding(get: { model.isPictureMaker(account) }, set: { model.setPictureMaker(account, $0) }))
                     .disabled(off)
-                    .help(off ? L("Ollama가 꺼져 있어요", "Ollama is off") : column.help)
+                    .help(off ? L("로컬 모델이 꺼져 있어요", "Local models are off") : column.help)
             case .menuBar:
                 toggle(column, account, Binding(get: { !model.menuBarHidden.contains(account.id) },
                                                 set: { on in if on { model.menuBarHidden.remove(account.id) } else { model.menuBarHidden.insert(account.id) } }))

@@ -17,8 +17,11 @@ public enum AIColorWindow {
 
     // The right-click entry, the same words wherever an AI's name is.
     public static func menuTitle(_ provider: Account.Provider) -> String {
-        L("\(provider.title) 색 바꾸기…", "Change \(provider.title) Color…")
+        L("\(name(provider)) 색 바꾸기…", "Change \(name(provider)) Color…")
     }
+
+    // `.ollama` holds every model on this Mac (Ollama, MLX, local servers), so its color is "Local", as in the menu.
+    static func name(_ provider: Account.Provider) -> String { provider == .ollama ? L("로컬", "Local") : provider.title }
 }
 
 extension View {
@@ -45,7 +48,7 @@ private final class ColorPanelWindow: NSPanel {
 
     func show(_ provider: Account.Provider, defaults: UserDefaults) {
         self.provider = provider; self.defaults = defaults
-        title = L("\(provider.title) 색", "\(provider.title) Color")
+        title = L("\(AIColorWindow.name(provider)) 색", "\(AIColorWindow.name(provider)) Color")
         let view = AIColorView(provider: provider, defaults: defaults, openOther: { [weak self] in self?.openColorPanel() },
                                done: { [weak self] in self?.close() })
         if let host { host.rootView = view } else {
@@ -110,7 +113,7 @@ private struct AIColorView: View {
         VStack(spacing: 12) {
             HStack(spacing: 8) {
                 Circle().fill(Color(nsColor: AIColors.color(provider, in: defaults))).frame(width: 10, height: 10)
-                Text(provider.title).font(.system(size: 20, weight: .semibold))
+                Text(AIColorWindow.name(provider)).font(.system(size: 20, weight: .semibold))
                     .foregroundColor(Color(nsColor: AIColors.color(provider, in: defaults)))
             }
             .frame(maxWidth: .infinity, minHeight: 40)

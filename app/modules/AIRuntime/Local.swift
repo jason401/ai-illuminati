@@ -106,13 +106,20 @@ public enum LocalModel {
         let base = ProcessInfo.processInfo.environment["AI_ILLUMINATI_TEST_RESOURCES"].map { URL(fileURLWithPath: $0) } ?? Bundle.main.resourceURL
         return base?.appendingPathComponent("local_models.json")
     }
-    // The last list fetched from GitHub, else the one the app was built with.
-    public static var catalog: [Entry] = {
+    // The last list fetched from GitHub, else the one the app was built with. Behind a lock: refreshCatalog writes it
+    // on a background queue while screens read it on the main thread, and an unguarded swap freed the old array
+    // under a reader (crash 2026-12-02, swift_deallocClassInstance in refreshCatalog).
+    private static let catalogLock = NSLock()
+    private static var storedCatalog: [Entry] = {
         for url in [cachedCatalog, bundledCatalog].compactMap({ $0 }) {
             if let data = try? Data(contentsOf: url), let list = decodeCatalog(data) { return list }
         }
         return []
     }()
+    public static var catalog: [Entry] {
+        get { catalogLock.lock(); defer { catalogLock.unlock() }; return storedCatalog }
+        set { catalogLock.lock(); storedCatalog = newValue; catalogLock.unlock() }
+    }
 
     // Fetches the latest recommended list (new models need no new app). Keeps the current one when offline.
     public static func refreshCatalog(timeout: TimeInterval = 8) -> Bool {

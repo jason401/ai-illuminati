@@ -162,7 +162,7 @@ LocalModel.answering | static var answering: Bool { get }
 LocalModel.atLeast(_:_:) | static func atLeast(_ version: String, _ minimum: String) -> Bool
 LocalModel.binary | static var binary: String? { get }
 LocalModel.budget(_:) | static func budget(_ tier: LocalModel.Tier) -> LocalModel.Budget
-LocalModel.catalog | static var catalog: [LocalModel.Entry]
+LocalModel.catalog | static var catalog: [LocalModel.Entry] { get set }
 LocalModel.delete(_:) | static func delete(_ model: String) -> Bool
 LocalModel.downloadGB(_:timeout:) | static func downloadGB(_ model: String, timeout: TimeInterval = 8) -> Double?
 LocalModel.enabled | static var enabled: Bool { get }

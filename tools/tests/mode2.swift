@@ -2909,6 +2909,10 @@ do {
     LocalModel.catalog.append(LocalModel.Entry(name: "odd:70b", title: "Odd", sizeGB: 1, tier: "small"))
     expect(LocalModel.tier(model: "odd:70b", parameters: nil) == .small, "the recommended list's tier comes before the name")
     LocalModel.catalog.removeLast()
+    // The list is swapped on a background queue while screens read it (crash 2026-12-02): both at once stay safe.
+    let list = LocalModel.catalog
+    DispatchQueue.concurrentPerform(iterations: 4000) { i in if i % 2 == 0 { LocalModel.catalog = list.map { $0 } } else { _ = LocalModel.title(for: list.first?.name ?? "") } }
+    expect(LocalModel.catalog == list, "the recommended list survives being swapped while it is read")
     UserDefaults.app.set([nano.id: "brief", cloud.id: "brief", big.id: "full"], forKey: "localPrompt")
     expect(LocalModel.prompt(nano) == .brief && LocalModel.prompt(cloud) == .full && LocalModel.prompt(big) == .full, "a short prompt only for a model on this Mac; full is saved too")
     UserDefaults.app.set([nano.id: "facts"], forKey: "localPrompt")

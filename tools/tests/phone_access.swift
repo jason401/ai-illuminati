@@ -354,6 +354,9 @@ func testPhoneServer() {
     let swipePage = String(decoding: RemotePage.html(), as: UTF8.self)
     expect(swipePage.contains("data-dismiss=") && swipePage.contains("'/dismiss', {}") && swipePage.contains("'/restore', {}") && swipePage.contains("swBusy()"),
            "phone page: an AI's request swipes out of the inbox, with Undo")
+    // Dismiss and Undo saved these chats: gone from the test home too, so a later Discussion (testProjectHandoff's
+    // Inbox) does not load them.
+    for leftover in [waiting.id, failed.id] { try? ChatStore.delete(chat.conversation(leftover)) }
     chat.conversations.removeAll { $0.id == waiting.id || $0.id == failed.id }
     ProjectCenter.shared.requests.removeAll { $0.id == outside.id }
     ProjectCenter.shared.expired.removeAll { $0.id == late.id }

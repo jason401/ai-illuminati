@@ -173,12 +173,25 @@ public enum Illuminati {
         var pressure: LocalGauge.Pressure = .normal
         var swapGrowing = false
         var loaded: String? = nil   // the model in memory (spec id)
-        init(total: Double, used: Double, freeable: Double, pressure: LocalGauge.Pressure = .normal, swapGrowing: Bool = false, loaded: String? = nil) {
+        var ready: Double? = nil    // free, inactive and purgeable pages: what the MLX helper counts (nil: not read)
+        init(total: Double, used: Double, freeable: Double, pressure: LocalGauge.Pressure = .normal, swapGrowing: Bool = false, loaded: String? = nil,
+             ready: Double? = nil) {
             self.total = total; self.used = used; self.freeable = freeable; self.pressure = pressure; self.swapGrowing = swapGrowing; self.loaded = loaded
+            self.ready = ready
         }
         // What a model may take: what is free once the app's model is out, less a margin for the Mac, and no more than
         // the GPU may use (macOS gives it about two thirds to three quarters, LocalModel.fit).
         var available: Double { min(total * 0.75, total - (used - freeable) - Room.margin) }
+        // What the MLX helper lets a model take (mlx_cluster.py check_memory): it unloads Ollama, then counts only free,
+        // inactive and purgeable pages, not the rest of the file cache that `available` counts; it keeps the margin (1 GB of
+        // it may go while pressure is normal and swap is steady) and a GPU limit of two thirds up to 36 GB. Counting like
+        // `available` picked a 6.6 GB MLX model the helper then refused with 4.4 GB free.
+        var availableMLX: Double {
+            let limit = total * (total <= 36 ? 0.67 : 0.75) - 0.5
+            guard let ready else { return min(limit, available) }
+            return min(limit, ready + freeable - (pressure == .normal && !swapGrowing ? Room.margin - 1 : Room.margin))
+        }
+        func available(for spec: Spec) -> Double { MLXCluster.isMLX(Illuminati.resolved(spec)) ? availableMLX : available }
         static let margin = 1.5
     }
     static let slow = 8.0   // tok/s: a model measured slower than this counts one size down
@@ -210,7 +223,7 @@ public enum Illuminati {
         var pool = specs.filter { !$0.isPair }
         if need.pictures, pool.contains(where: { $0.vision == true }) { pool = pool.filter { $0.vision == true } }
         if need.tools { pool = pool.filter { $0.tools != false } }
-        let fits = pool.filter { needGB($0, context: context($0, need: need)) <= room.available + ($0.id == room.loaded ? 0.5 : 0) }
+        let fits = pool.filter { needGB($0, context: context($0, need: need)) <= room.available(for: $0) + ($0.id == room.loaded ? 0.5 : 0) }
         guard !fits.isEmpty else { return nil }
         if need.quick { return fits.first { $0.id == room.loaded } ?? fits.min { weightGB($0) < weightGB($1) } }
         func rank(_ spec: Spec) -> Int {
@@ -247,37 +260,69 @@ public enum Illuminati {
         let freeable = loaded.map { !$0.server || $0.account != nil } == true ? Double(memory.model) / gb : 0
         let specID = loaded.flatMap { loaded in models.first { loaded.isFor(resolved($0)) }?.id }
         return Room(total: Double(memory.total) / gb, used: Double(memory.used) / gb, freeable: freeable, pressure: memory.pressure,
-                    swapGrowing: growing, loaded: specID)
+                    swapGrowing: growing, loaded: specID, ready: LocalGauge.ready().map { Double($0) / gb })
+    }
+
+    // A model that could not start (no memory for it, or its server stopped while starting) sits out for a few minutes:
+    // the answer goes on with another model instead of failing, and the next answers do not try it again at once.
+    static let benchTime: TimeInterval = 300
+    private static var benched: [String: Date] = [:]
+    static func bench(_ specID: String, now: Date = Date()) { lock.lock(); benched[specID] = now; lock.unlock() }
+    static func isBenched(_ specID: String, now: Date = Date()) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return benched[specID].map { now.timeIntervalSince($0) < benchTime } == true
+    }
+    static func unbenchForTests() { lock.lock(); benched = [:]; lock.unlock() }
+    // Why a failed answer never got its model running: .memory (the MLX helper or Ollama refused it), .start (its
+    // server stopped while starting, or its command did not run); nil for any other failure (a timeout, a broken reply).
+    enum StartFailure { case memory, start }
+    static func startFailure(_ why: String) -> StartFailure? {
+        let lower = why.lowercased()
+        if ["not enough memory", "메모리가 모자라요", "over the gpu limit", "gpu 한도", "requires more system memory", "out of memory",
+            "insufficient memory"].contains(where: lower.contains) { return .memory }
+        if ["the local server stopped while starting", "로컬 서버가 시작하다 멈췄어요", "could not run the start command",
+            "시작 명령을 실행하지 못했어요"].contains(where: lower.contains) { return .start }
+        return nil
+    }
+    // The line over an answer another model gave instead.
+    static func movedNote(_ from: Spec, _ to: Spec, _ why: StartFailure) -> String {
+        why == .memory
+            ? L("(메모리가 모자라 \(from.title) 모델 대신 \(to.title) 모델이 답했어요.)", "(\(from.title) did not fit in memory, so \(to.title) answered.)")
+            : L("(\(from.title) 모델이 켜지지 않아 \(to.title) 모델이 답했어요.)", "(\(from.title) did not start, so \(to.title) answered.)")
     }
 
     // Can Illuminati take work the app hands out by itself (auto answers, meetings, TODOs): on, with a model that fits now.
     public static func ready(_ need: Need = Need()) -> Bool {
         guard LocalModel.enabled else { return false }
-        let pool = defaultModel.flatMap(spec(id:)).map { [$0] } ?? models
+        let pick = defaultModel.flatMap(spec(id:)).flatMap { isBenched($0.id) ? nil : $0 }
+        let pool = pick.map { [$0] } ?? models.filter { !isBenched($0.id) }
         return choose(pool, need: need, room: room(full: false)) != nil
     }
 
     // The model to answer with, as a resolved account (any other account comes back as it is). `picked`: the chat's or
     // the caller's pick (a model id or name); `room`: the chat or TODO whose model stays. A pick or pin that no longer
     // exists, cannot read the attached pictures, or no longer fits is picked again. When nothing fits the smallest
-    // answers (`squeezed` true: the reply says so).
+    // answers (`squeezed` true: the reply says so). A model that just could not start (bench) is passed over, a pick too,
+    // until every model has failed.
     public static func resolve(_ account: Account, room key: String? = nil, picked: String? = nil,
                                need: Need = Need()) -> (account: Account, spec: Spec?, squeezed: Bool) {
         guard unresolved(account) else { return (account, spec(of: account), false) }
-        let list = models
-        guard !list.isEmpty else { return (account, nil, false) }
-        if let picked = picked.flatMap(spec(named:)) ?? defaultModel.flatMap(spec(id:)) {
+        let all = models
+        guard !all.isEmpty else { return (account, nil, false) }
+        let usable = all.filter { !isBenched($0.id) }
+        let list = usable.isEmpty ? all : usable
+        if let picked = (picked.flatMap(spec(named:)) ?? defaultModel.flatMap(spec(id:))).flatMap({ pick in list.contains { $0.id == pick.id } ? pick : nil }) {
             if let key { setPin(key, picked.id) }
             return (resolved(picked), picked, false)
         }
         let now = room()
-        if let key, let kept = pin(key).flatMap(spec(id:)), !(need.pictures && kept.vision != true && list.contains { $0.vision == true }),
+        if let key, let kept = pin(key).flatMap(spec(id:)), !isBenched(kept.id), !(need.pictures && kept.vision != true && list.contains { $0.vision == true }),
            choose([kept], need: Need(pictures: false, tools: need.tools, quick: false, context: need.context), room: now) != nil {
             return (resolved(kept), kept, false)
         }
         // Without a chat (meetings, votes, ask_ai) the pick of the last minute stays, so a prompt built for one model is
         // answered by it.
-        if key == nil, !need.quick, let recent = recentPick(need), choose([recent], need: need, room: now) != nil {
+        if key == nil, !need.quick, let recent = recentPick(need), !isBenched(recent.id), choose([recent], need: need, room: now) != nil {
             return (resolved(recent), recent, false)
         }
         if let chosen = choose(list, need: need, room: now) {

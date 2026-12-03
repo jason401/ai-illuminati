@@ -40,9 +40,12 @@ public enum LocalAgent {
     // One request (the JSON body) → the decoded reply. `http(address:)` is the real one; tests give a fake model.
     public typealias Send = ([String: Any], TimeInterval, DebateCancellation?) -> Result<[String: Any], Answerer.Failure>
 
-    public static func run(model: String, system: String, task: String, tools: [Tool], send: Send, limits: Limits = Limits(),
-                           cancellation: DebateCancellation? = nil, events: ((Event) -> Void)? = nil) -> Result<String, Answerer.Failure> {
-        var messages: [[String: Any]] = [["role": "system", "content": system], ["role": "user", "content": task]]
+    // `earlier`: the chat's earlier turns, user and assistant in turn, before the task; they stay through folding.
+    public static func run(model: String, system: String, earlier: [[String: String]] = [], task: String, tools: [Tool], send: Send,
+                           limits: Limits = Limits(), cancellation: DebateCancellation? = nil,
+                           events: ((Event) -> Void)? = nil) -> Result<String, Answerer.Failure> {
+        var messages: [[String: Any]] = [["role": "system", "content": system]] + earlier.map { $0 as [String: Any] } + [["role": "user", "content": task]]
+        let front = messages.count   // the brief, the earlier turns and the task: never folded
         // Stage 8: a plan the model keeps with todo_list; it goes into the summary when the middle of a long run is folded.
         let plan = Plan()
         let tools = limits.todoList && !tools.contains(where: { $0.name == "todo_list" }) ? tools + [planTool(plan)] : tools
@@ -63,7 +66,7 @@ public enum LocalAgent {
                 stopAsked = true
                 messages.append(["role": "user", "content": stop + " Do not call tools. Answer now: what you changed, what is left, and the last error."])
             }
-            if let note = compact(&messages, task: task, limit: limits.contextTokens, steps: done, plan: plan.text) {
+            if let note = compact(&messages, task: task, limit: limits.contextTokens, steps: done, plan: plan.text, front: front) {
                 if note.hasPrefix("folded") { seen = [:] }   // earlier contents are gone: reading them again is not a repeat
                 events?(.compacted(note))
             }
@@ -277,7 +280,8 @@ public enum LocalAgent {
     // Past 3/4 of the context: first every older tool result shrinks to one line (the last four stay whole); if that is
     // not enough, the middle (everything between the task and the last turns) becomes one summary of what was done.
     // The brief and the task always stay. The front only changes when it is shrunk, so a prompt cache holds between.
-    static func compact(_ messages: inout [[String: Any]], task: String, limit: Int, steps: [Step], plan: String = "") -> String? {
+    // `front`: the messages up to and with the task (the brief, the chat's earlier turns, the task).
+    static func compact(_ messages: inout [[String: Any]], task: String, limit: Int, steps: [Step], plan: String = "", front: Int = 2) -> String? {
         let budget = limit * 3 / 4, aim = limit / 2   // aim: what the kept tail may fill
         guard tokens(messages) > budget else { return nil }
         var shortened = 0
@@ -294,7 +298,7 @@ public enum LocalAgent {
         }
         if tokens(messages) <= budget { return "shortened \(shortened) older tool results" }
         // The tail kept whole starts at an assistant turn (its tool results must follow their call).
-        let turns = messages.indices.filter { $0 > 2 && messages[$0]["role"] as? String == "assistant" }
+        let turns = messages.indices.filter { $0 > front && messages[$0]["role"] as? String == "assistant" }
         guard let last = turns.last else {
             // Nothing to fold (one turn's results fill it): those results are cut down in place.
             for index in messages.indices where messages[index]["role"] as? String == "tool" && tokens(messages) > budget {
@@ -303,13 +307,13 @@ public enum LocalAgent {
             return "cut the latest tool results to fit"
         }
         let cut = turns.first { tokens(Array(messages[$0...])) <= limit / 3 } ?? last
-        let folded = messages[2..<cut].count
+        let folded = messages[front..<cut].count
         var tail = Array(messages[cut...])
         for index in tail.indices where tokens(tail) > aim && tail[index]["role"] as? String == "tool" {
             tail[index]["content"] = trimmed(tail[index]["content"] as? String ?? "", limit / 2)
         }
         // The summary goes with the task in its one user message: some templates refuse two user turns in a row.
-        messages = [messages[0], ["role": "user", "content": task + "\n\n" + summary(steps) + (plan.isEmpty ? "" : "\nYour task list (todo_list):\n" + plan)]] + tail
+        messages = Array(messages[..<(front - 1)]) + [["role": "user", "content": task + "\n\n" + summary(steps) + (plan.isEmpty ? "" : "\nYour task list (todo_list):\n" + plan)]] + tail
         return "folded \(folded) earlier messages into a summary"
     }
 

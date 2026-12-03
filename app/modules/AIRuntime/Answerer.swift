@@ -147,27 +147,47 @@ public enum Answerer {
                     progress: ((AnswerProgress) -> Void)? = nil) -> Result<String, Failure> {
         // Illuminati: its model for this answer first (the pick, the chat's earlier one, else by memory), so everything
         // below sees one model; the chat shows which (`.model`), and its speed and memory are kept for the next pick.
-        let picked = Illuminati.resolve(account, room: run.room, picked: run.model,
-                                        need: Illuminati.Need(pictures: !images.isEmpty, tools: run.hands != nil && LocalHands.enabled(account),
-                                                              quick: Illuminati.quickKinds.contains(run.usageKind ?? "")))
-        guard let spec = picked.spec else {
+        let need = Illuminati.Need(pictures: !images.isEmpty, tools: run.hands != nil && LocalHands.enabled(account),
+                                   quick: Illuminati.quickKinds.contains(run.usageKind ?? ""))
+        var picked = Illuminati.resolve(account, room: run.room, picked: run.model, need: need)
+        guard var spec = picked.spec else {
             return answer(account, prompt: prompt, timeout: timeout, cancellation: cancellation, images: images, web: web, session: session, run: run, progress: progress)
         }
         let statsLock = NSLock()
         var stats: LocalStats?
-        if let progress {
-            report(.model(spec.title), to: progress)
+        var wrote = false
+        var moved: (from: Illuminati.Spec, why: Illuminati.StartFailure)?   // the first model, when another answers
+        var tried: Set<String> = []
+        while true {
+            if let progress { report(.model(spec.title), to: progress) }
+            let result = answer(picked.account, prompt: prompt, timeout: timeout, cancellation: cancellation, images: images, web: web, session: session,
+                                run: run) { update in
+                statsLock.lock()
+                if case .stats(let s) = update { stats = s }
+                if case .text(let shown) = update, !shown.isEmpty { wrote = true }
+                statsLock.unlock()
+                if case .model = update { return }   // the model is named above
+                progress?(update)
+            }
+            statsLock.lock(); let measured = stats, began = wrote; statsLock.unlock()
+            // Its model never ran (no memory for it, or its server stopped while starting) and nothing was shown yet: it sits
+            // out a few minutes and the next that fits answers (the chat keeps that one); at most two others are tried.
+            if case .failure(.failed(let why)) = result, !began, cancellation?.isCancelled != true, let failure = Illuminati.startFailure(why) {
+                Illuminati.bench(spec.id)
+                tried.insert(spec.id)
+                let next = Illuminati.resolve(account, room: run.room, picked: run.model, need: need)
+                if let other = next.spec, !tried.contains(other.id), tried.count <= 2 {
+                    moved = moved ?? (spec, failure)
+                    if let progress { report(.activity(L("\(spec.title) 모델 대신 \(other.title) 모델로 바꾸는 중", "Switching from \(spec.title) to \(other.title)")), to: progress) }
+                    picked = next; spec = other
+                    continue
+                }
+            }
+            guard case .success(let text) = result else { return result }
+            DispatchQueue.global(qos: .utility).async { Illuminati.measured(picked.account, stats: measured) }
+            let note = moved.map { Illuminati.movedNote($0.from, spec, $0.why) } ?? (picked.squeezed ? Illuminati.squeezedNote : nil)
+            return .success(note.map { $0 + "\n\n" + text } ?? text)
         }
-        let result = answer(picked.account, prompt: prompt, timeout: timeout, cancellation: cancellation, images: images, web: web, session: session,
-                            run: run) { update in
-            if case .stats(let s) = update { statsLock.lock(); stats = s; statsLock.unlock() }
-            if case .model = update { return }   // the model is named above
-            progress?(update)
-        }
-        statsLock.lock(); let measured = stats; statsLock.unlock()
-        guard case .success(let text) = result else { return result }
-        DispatchQueue.global(qos: .utility).async { Illuminati.measured(picked.account, stats: measured) }
-        return .success(picked.squeezed ? Illuminati.squeezedNote + "\n\n" + text : text)
     }
 
     private static func answer(_ account: Account, prompt: String, timeout: TimeInterval, cancellation: DebateCancellation?,

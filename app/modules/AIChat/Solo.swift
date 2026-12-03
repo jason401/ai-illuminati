@@ -710,6 +710,8 @@ extension Discussion {
                : web ? "You have tools for the chat's folders and for searching and reading the web. "
                : "You have tools for the chat's folders and no web access. ")
             + "Answer the user's latest message directly and briefly, in the language of that message."
+            + (turns.isEmpty ? "" : " It goes on from the conversation above: when it leaves out what it is about (a place, a thing, a person), "
+               + "take that from the earlier messages instead of asking.")
             + (fixed.isEmpty ? "" : "\n\nAbout the user (not about you):\n" + fixed.map { "- " + $0 }.joined(separator: "\n"))
         let user = (related.isEmpty ? "" : "Facts about the user that may help (not about you):\n" + related.map { "- " + $0 }.joined(separator: "\n") + "\n\n")
             + question + (facts == nil ? "" : "\n\n(Reply in the language of this message.)")

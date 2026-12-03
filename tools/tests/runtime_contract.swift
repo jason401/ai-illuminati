@@ -927,9 +927,9 @@ let handsRead = Answerer.ask(handsAccount, prompt: LocalChat.encode(system: "Be 
 let handsReadTools = ((agentBodies.first?["tools"] as? [[String: Any]]) ?? []).compactMap { ($0["function"] as? [String: Any])?["name"] as? String }
 let handsMessages = agentBodies.first?["messages"] as? [[String: Any]] ?? []
 expect((try? handsRead.get()) == "It subtracts." && !handsReadTools.contains("patch") && !handsReadTools.contains("write_file")
-       && (handsMessages.first?["content"] as? String ?? "").hasSuffix("Be brief.") && (handsMessages.last?["content"] as? String ?? "").contains("User: hi\n\nAssistant: hello")
-       && (handsMessages.last?["content"] as? String ?? "").hasSuffix("what does add do?"),
-       "an answer that may only read gets no patch or write_file; a chat's rules follow the brief and its turns go before the message: \(handsMessages)")
+       && (handsMessages.first?["content"] as? String ?? "").hasSuffix("Be brief.")
+       && handsMessages.dropFirst().map { "\($0["role"] ?? ""):\($0["content"] ?? "")" } == ["user:hi", "assistant:hello", "user:what does add do?"],
+       "an answer that may only read gets no patch or write_file; a chat's rules follow the brief and its turns go before the message as user and assistant messages: \(handsMessages)")
 LocalHands.set(false, for: handsAccount); LocalHands.sendForTests = nil; UserDefaults.app.removeObject(forKey: "localEnabled")
 print("PASS: Runtime promises (errors, Stop, time out, process group, stream order, background thread, sessions saved, resumed and read from older files, steering, token logs by hour/model/session, Claude usage updates, Codex .zst and archive once, deleted and older-format logs, Gemini, app calls, other Macs' ledgers, the local tool loop, its Hermes tools and their mistake recovery, hands)")
 

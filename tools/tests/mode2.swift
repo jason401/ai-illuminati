@@ -3730,6 +3730,76 @@ func testIlluminati() {
     expect(host.splitBadge(main, requests: []) == nil, "closed and the room opened since: no Done")
     print("PASS: Illuminati (old entries moved with their settings, old chats read, model by memory and kept per chat, ranking, meetings, ask_ai) and the Done mark")
 }
+// Illuminati when its model cannot start: the MLX helper refuses it for memory, so it sits out a few minutes and the next
+// model that fits answers at once (the reply says so, the chat keeps that one); a model that never started does not fall
+// back to the one reply. The hands loop gets the chat's earlier turns as user and assistant messages, not as a transcript
+// inside the task, and the short prompt tells it to take a left-out place from them.
+func testIlluminatiFallback() {
+    let fm = FileManager.default
+    let work = URL(fileURLWithPath: AccountStore.home).appendingPathComponent("illuminati-fallback")
+    try? fm.removeItem(at: work)
+    try! fm.createDirectory(at: work, withIntermediateDirectories: true)
+    let keptModels = Illuminati.models
+    let account = Illuminati.account
+    let big = Illuminati.Spec(id: "fb-big", model: "mlx-community/Big-9B-4bit", title: "Big 9B", server: MLXCluster.address,
+                              serverCommand: MLXCluster.command(repo: "mlx-community/Big-9B-4bit", pair: false, pipeline: false), sizeGB: 5.6)
+    let small = Illuminati.Spec(id: "fb-small", model: "small:4b", title: "Small 4B", sizeGB: 3)
+    Illuminati.save([big, small]); Illuminati.unbenchForTests()
+    Illuminati.roomForTests = Illuminati.Room(total: 64, used: 10, freeable: 0)
+    LocalHands.set(true, for: account)
+    defer {
+        LocalHands.set(false, for: account); LocalHands.sendForTests = nil; Illuminati.save(keptModels); Illuminati.roomForTests = nil
+        Illuminati.unbenchForTests(); Illuminati.setPin("fb-room", nil); try? fm.removeItem(at: work)
+    }
+    let binding = WorkspaceBinding(roots: [WorkspaceRoot(path: work.path, directory: true, writable: true)])
+    let run = RunConditions.app(account, WorkspaceInvocation(binding: binding, room: UUID())).picking(model: nil, effort: nil, room: "fb-room")
+    var bodies: [[String: Any]] = []
+    let refusal = "The local server stopped while starting.\nMLX: This Mac: not enough memory (needs 6.6 GB + 1.5 GB spare, 4.4 GB available). Close other apps and try again."
+    LocalHands.sendForTests = { body, _, _ in
+        bodies.append(body)
+        return body["model"] as? String == big.model ? .failure(.failed(refusal)) : .success(["choices": [["message": ["content": "Stanford: no rain today."]]]])
+    }
+    var weather = ChatTurn(question: "여기는 날씨 어때 stanford")
+    weather.final = "Stanford is 11°C."
+    let prompt = Discussion.briefPrompt(account, history: [weather],
+                                        question: "비 온데?", hands: true, web: true)
+    let answer = Answerer.ask(account, prompt: prompt, run: run)
+    let text = (try? answer.get()) ?? "\(answer)"
+    let sent = bodies.last?["messages"] as? [[String: Any]] ?? []
+    expect(bodies.count == 2 && text.hasSuffix("Stanford: no rain today.") && text.contains("Big 9B") && text.contains("Small 4B")
+           && Illuminati.pin("fb-room") == small.id && Illuminati.isBenched(big.id),
+           "the big MLX model is refused for memory: the small one answers at once, says so, and the chat keeps it: \(text) \(bodies.count)")
+    expect(sent.map { $0["role"] as? String ?? "" } == ["system", "user", "assistant", "user"]
+           && sent[1]["content"] as? String == "여기는 날씨 어때 stanford" && sent[2]["content"] as? String == "Stanford is 11°C."
+           && (sent[3]["content"] as? String ?? "").hasPrefix("비 온데?") && !(sent[3]["content"] as? String ?? "").contains("[Earlier in this chat]")
+           && (sent[0]["content"] as? String ?? "").contains("take that from the earlier messages"),
+           "the earlier turn goes as real user and assistant messages before the new one: \(sent.map { $0["role"] ?? "" })")
+    bodies = []
+    _ = Answerer.ask(account, prompt: "hi", run: run)
+    expect(bodies.map { $0["model"] as? String ?? "" } == [small.model], "while it sits out, the next answer does not try it again")
+    Illuminati.unbenchForTests()
+    let picked = run.picking(model: big.id, effort: nil)
+    bodies = []
+    let pickedAnswer = Answerer.ask(account, prompt: "hi", run: picked)
+    expect(bodies.count == 2 && ((try? pickedAnswer.get()) ?? "").contains("Small 4B"), "a model picked by hand that cannot start: another answers and the reply says so")
+    Illuminati.unbenchForTests()
+    LocalHands.sendForTests = { body, _, _ in bodies.append(body); return .failure(.failed(refusal)) }
+    bodies = []
+    let none = Answerer.ask(account, prompt: "hi", run: run.picking(model: big.id, effort: nil))
+    expect(bodies.count == 2, "every model refused: each is tried once, then the failure shows: \(none) \(bodies.count)")
+    // The Mac's memory as the MLX helper reads it: an MLX model goes by free, inactive and purgeable pages, Ollama's by all
+    // that is not in use.
+    let tight = Illuminati.Room(total: 16, used: 9, freeable: 4.5, ready: 0.5)
+    expect(Illuminati.choose([big, small], need: .init(), room: tight)?.id == small.id
+           && Illuminati.choose([big, small], need: .init(), room: Illuminati.Room(total: 16, used: 9, freeable: 4.5, ready: 4))?.id == big.id
+           && Illuminati.choose([big], need: .init(), room: Illuminati.Room(total: 16, used: 9, freeable: 4.5))?.id == big.id,
+           "an MLX model fits by what the helper counts; without that reading, as before")
+    expect(Illuminati.startFailure(refusal) == .memory && Illuminati.startFailure("model requires more system memory (9.1 GiB) than is available (4.2 GiB)") == .memory
+           && Illuminati.startFailure("로컬 서버가 시작하다 멈췄어요.\nTraceback") == .start && Illuminati.startFailure("timed out") == nil,
+           "what counts as a model that never started")
+    print("PASS: Illuminati fallback (a model refused for memory sits out, the next answers and says so, real earlier turns in the hands loop)")
+}
+
 runTest("testIlluminati", testIlluminati)
 runTest("testRunConditions", testRunConditions)
 runTest("testMacHands", testMacHands)
@@ -3737,6 +3807,7 @@ runTest("testMacHandsReview", testMacHandsReview)
 runTest("testRuntimeThroughApp", testRuntimeThroughApp)
 runTest("testLocalHandsThroughApp", testLocalHandsThroughApp)
 runTest("testLocalToolsStage8", testLocalToolsStage8)
+runTest("testIlluminatiFallback", testIlluminatiFallback)
 runTest("testTokenStats", testTokenStats)
 runTest("testPhoneAccess", testPhoneAccess)
 runTest("testPhoneServer", testPhoneServer)

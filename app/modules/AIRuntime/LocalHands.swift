@@ -87,10 +87,10 @@ public enum LocalHands {
             case .failure(let failure): return LocalAgent.Output("{\"error\": \"The helper stopped: \(failure)\"}", failed: true)
             }
         })
-        let (system, task) = brief(prompt, tools, toolList)
+        let (system, earlier, task) = brief(prompt, tools, toolList)
         let begun = Date()
         var called = false
-        let result = LocalAgent.run(model: model, system: system, task: task, tools: toolList, send: send, limits: limits,
+        let result = LocalAgent.run(model: model, system: system, earlier: earlier, task: task, tools: toolList, send: send, limits: limits,
                                     cancellation: cancellation) { event in
             if case .call = event { called = true }
             guard let progress else { return }
@@ -101,7 +101,10 @@ public enum LocalHands {
             case .text, .result: break
             }
         }
-        if case .failure(.failed(let why)) = result, !called, why != "Cancelled", cancellation?.isCancelled != true { return nil }
+        // No call and a failure: the model may take no tools, so one reply is tried, unless the model never started (the same
+        // start would fail again; Answerer.ask moves on to another model).
+        if case .failure(.failed(let why)) = result, !called, why != "Cancelled", cancellation?.isCancelled != true,
+           Illuminati.startFailure(why) == nil { return nil }
         if case .success = result, let progress {
             Answerer.report(.stats(LocalStats(tokens: nil, perSecond: nil, firstText: nil, total: Date().timeIntervalSince(begun))), to: progress)
         }
@@ -248,8 +251,9 @@ public enum LocalHands {
 
     // The brief: the short coding brief for project work (LocalAgent.shortBrief: better than Hermes's on the benchmark),
     // else a plain assistant's; then what else there is, the chat's own rules and its earlier turns (the last few) before
-    // the message being answered, so the task is one user message the loop keeps when it folds a long run.
-    static func brief(_ prompt: String, _ tools: Tools, _ list: [LocalAgent.Tool] = []) -> (String, String) {
+    // the message being answered. The earlier turns go as user and assistant messages before the task, which stays the one
+    // user message the loop keeps when it folds a long run.
+    static func brief(_ prompt: String, _ tools: Tools, _ list: [LocalAgent.Tool] = []) -> (system: String, earlier: [[String: String]], task: String) {
         let chat = LocalChat.messages(prompt).messages
         let names = Set(list.map(\.name))
         var system = tools.offered.contains("project_run")
@@ -273,14 +277,18 @@ public enum LocalHands {
         let rules = chat.filter { $0["role"] == "system" }.compactMap { $0["content"] }.joined(separator: "\n\n")
         if !rules.isEmpty { system += "\n\n# The chat you answer in\n" + rules }
         let turns = chat.filter { $0["role"] != "system" }
-        var earlier = ""
-        for message in turns.dropLast().reversed() {
-            let line = (message["role"] == "assistant" ? "Assistant: " : "User: ") + (message["content"] ?? "")
-            if earlier.count + line.count > 8000 { break }
-            earlier = line + "\n\n" + earlier
+        // The last turns that fit (pairs, newest first), as the real messages they were: written into the task as a transcript
+        // under "[Earlier in this chat]", Gemma 4 E4B read only the new message and asked "비 온데?" (is it raining?) which
+        // place, one answer after Stanford's weather.
+        var earlier: [[String: String]] = [], size = 0
+        let pairs = stride(from: turns.count - 3, through: 0, by: -2).map { Array(turns[$0...($0 + 1)]) }
+        for pair in pairs {
+            guard pair[0]["role"] == "user", pair[1]["role"] == "assistant" else { break }
+            size += pair.reduce(0) { $0 + ($1["content"]?.count ?? 0) }
+            if size > 8000 { break }
+            earlier = pair + earlier
         }
-        let last = turns.last?["content"] ?? prompt
-        return (system, earlier.isEmpty ? last : "[Earlier in this chat]\n" + earlier + "[The message to answer now]\n" + last)
+        return (system, earlier, turns.last?["content"] ?? prompt)
     }
 
     static func helperBrief(_ tools: Tools) -> String {

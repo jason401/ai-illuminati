@@ -142,7 +142,7 @@ LocalAgent.Tool.run | var run: ([String : Any]) -> LocalAgent.Output
 LocalAgent.codingBrief(folder:check:) | static func codingBrief(folder: String, check: String?) -> String
 LocalAgent.hermesTools(folder:checks:bridge:) | static func hermesTools(folder: String, checks: Bool = false, bridge: @escaping LocalAgent.Bridge) -> [LocalAgent.Tool]
 LocalAgent.http(address:) | static func http(address: String) -> LocalAgent.Send
-LocalAgent.run(model:system:task:tools:send:limits:cancellation:events:) | static func run(model: String, system: String, task: String, tools: [LocalAgent.Tool], send: LocalAgent.Send, limits: LocalAgent.Limits = Limits(), cancellation: DebateCancellation? = nil, events: ((LocalAgent.Event) -> Void)? = nil) -> Result<String, Answerer.Failure>
+LocalAgent.run(model:system:earlier:task:tools:send:limits:cancellation:events:) | static func run(model: String, system: String, earlier: [[String : String]] = [], task: String, tools: [LocalAgent.Tool], send: LocalAgent.Send, limits: LocalAgent.Limits = Limits(), cancellation: DebateCancellation? = nil, events: ((LocalAgent.Event) -> Void)? = nil) -> Result<String, Answerer.Failure>
 LocalAgent.shortBrief(folder:check:) | static func shortBrief(folder: String, check: String?) -> String
 LocalChat | enum LocalChat
 LocalChat.encode(system:turns:user:) | static func encode(system: String, turns: [(user: String, assistant: String)], user: String) -> String

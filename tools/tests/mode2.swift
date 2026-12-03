@@ -2930,6 +2930,10 @@ do {
            && !lean.messages.contains { $0["content"] == "old question" || $0["content"] == "no reply" }
            && lean.messages[2]["content"]?.count ?? 0 < 1600 && !lean.messages.contains { ($0["content"] ?? "").contains("workspace_reads") },
            "a short prompt: system, the last 6 turns that were answered as user/assistant turns cut short, the message last, no app protocols")
+    let system = { (hands: Bool, web: Bool) in LocalChat.messages(Discussion.briefPrompt(nano, history: [], question: "날씨", hands: hands, web: web)).messages[0]["content"] ?? "" }
+    expect(system(false, false).contains("no tools, files or web access") && system(true, false).contains("tools for the chat's folders and no web access")
+           && system(true, true).contains("searching and reading the web") && !system(true, true).contains("no web"),
+           "a short prompt says what the loop has: no tools, folders only, or folders and the web (never 'no web' when web_search is offered)")
     let medium = LocalChat.messages(Discussion.briefPrompt(nano, history: earlier, question: "hi", tier: .medium)).messages
     expect(medium.count == 1 + 2 * 8 + 1, "a medium model keeps 10 turns")
     let known = LocalChat.messages(Discussion.briefPrompt(nano, history: [said], question: "점심 뭐 먹지", facts: (["반말로 답함"], ["고수 싫어함"]))).messages

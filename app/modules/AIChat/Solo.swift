@@ -681,9 +681,11 @@ extension Discussion {
     // returned {"workspace_reads":[]} and <needs-you> lines. With the facts, Gemma 4 E4B answered in English until the
     // language line came last. The reply shown in the chat is the assistant's, whichever AI wrote it.
     static let briefReplyLimit = 1500
-    // hands: it answers with the tool loop on linked folders (LocalHands), so it is not told it has no tools.
+    // hands: it answers with the tool loop on linked folders (LocalHands), so it is not told it has no tools; web: the loop
+    // has web_search (the AI's web switch), so it is not told it has no web either (Gemma 4 E4B refused to search when told).
     static func briefPrompt(_ account: Account, history: [ChatTurn], question: String,
-                            facts: (fixed: [String], related: [String])? = nil, tier: LocalModel.Tier = .small, hands: Bool = false) -> String {
+                            facts: (fixed: [String], related: [String])? = nil, tier: LocalModel.Tier = .small,
+                            hands: Bool = false, web: Bool = false) -> String {
         let name = account.name.replacingOccurrences(of: " (내 Mac)", with: "").replacingOccurrences(of: " (this Mac)", with: "")
         func cut(_ text: String) -> String {
             let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -696,7 +698,9 @@ extension Discussion {
         }
         let fixed = facts?.fixed ?? [], related = facts?.related ?? []
         let system = "You are \(name), a local AI model running on the user's Mac inside a chat app. "
-            + (hands ? "You have tools for the chat's linked folders and no web access. " : "You have no tools, files or web access. ")
+            + (!hands ? "You have no tools, files or web access. "
+               : web ? "You have tools for the chat's folders and for searching and reading the web. "
+               : "You have tools for the chat's folders and no web access. ")
             + "Answer the user's latest message directly and briefly, in the language of that message."
             + (fixed.isEmpty ? "" : "\n\nAbout the user (not about you):\n" + fixed.map { "- " + $0 }.joined(separator: "\n"))
         let user = (related.isEmpty ? "" : "Facts about the user that may help (not about you):\n" + related.map { "- " + $0 }.joined(separator: "\n") + "\n\n")
@@ -711,16 +715,13 @@ extension Discussion {
         func facts() -> (fixed: [String], related: [String]) {
             MemoryStore.localFacts(MemoryStore.shared.snapshot, question: question, limit: LocalModel.budget(tier).facts)
         }
-        // Hands work only with a project or a linked folder besides the chat's own (RunConditionsApp.swift).
-        let hands = LocalHands.enabled(account) && id.map { room in
-            let binding = soloBinding(room), own = [Self.chatFolder(room).standardizedFileURL.path, SpaceStore.root.standardizedFileURL.path]
-            return binding.project != nil || binding.roots.contains { $0.directory && !own.contains(URL(fileURLWithPath: $0.path).standardizedFileURL.path) }
-        } == true
+        // Hands in every chat, a plain one in its own folder (RunConditionsApp.swift, stage 8); the web where its switch is on.
+        let hands = LocalHands.enabled(account) && id != nil, web = hands && AICapabilities.rule(account, .web) != .off
         switch LocalModel.prompt(account) {
         case .full: return nil
         case .auto where tier == .large: return nil
-        case .brief: return Self.briefPrompt(account, history: history, question: question, tier: tier, hands: hands)
-        case .auto, .facts: return Self.briefPrompt(account, history: history, question: question, facts: facts(), tier: tier, hands: hands)
+        case .brief: return Self.briefPrompt(account, history: history, question: question, tier: tier, hands: hands, web: web)
+        case .auto, .facts: return Self.briefPrompt(account, history: history, question: question, facts: facts(), tier: tier, hands: hands, web: web)
         }
     }
 

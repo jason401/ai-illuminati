@@ -2179,3 +2179,136 @@ func testSubTrees() {
     try? FileManager.default.removeItem(at: base)
     print("PASS: sub-room work trees (outside the repo under the test home, clean main, no sub/ push, merge-tree check against the current HEAD, conflicts listed and not merged, outside files warned, SHA after the start, resync markers, removed only when merged and pushed)")
 }
+
+// A model on this Mac picked by hand in a project chat (the only one checked, or @ it alone) works itself: a cloud AI it did
+// not pick checks and commits (a checked one first, else one the app may pick by itself), shown above the answer. With no
+// cloud AI it still works and nothing is committed; with hands off it stops with the reason, never quietly a cloud AI.
+// A TODO list of local models only gets the same reviewer.
+func testLocalLeadPicked() {
+    let local = Account(id: "ll-qwen", provider: .ollama, name: "Qwen"), claude = Account(id: "ll-claude", provider: .claude, name: "LC")
+    let codex = Account(id: "ll-codex", provider: .codex, name: "LG")
+    expect(Discussion.handPickedLocal(mentioned: [], members: [local.id], accounts: [local, claude]) == local.id
+           && Discussion.handPickedLocal(mentioned: [local.id], members: [claude.id], accounts: [local, claude]) == local.id
+           && Discussion.handPickedLocal(mentioned: [], members: [local.id, claude.id], accounts: [local, claude]) == nil
+           && Discussion.handPickedLocal(mentioned: [claude.id], members: [local.id], accounts: [local, claude]) == nil,
+           "picked by hand: the only one checked, or @ it alone; checked with a cloud AI it is the crew's choice")
+    var signedOut = AIUsage(name: "x"); signedOut.needsLogin = true
+    expect(Discussion.localReviewer(members: [local.id, codex.id], accounts: [local, claude, codex], usage: [:], lock: nil, off: [])?.id == codex.id
+           && Discussion.localReviewer(members: [local.id], accounts: [local, claude, codex], usage: [:], lock: nil, off: [codex.id])?.id == claude.id
+           && Discussion.localReviewer(members: [local.id], accounts: [local, claude, codex], usage: [:], lock: nil, off: [claude.id, codex.id]) == nil
+           && Discussion.localReviewer(members: [codex.id], accounts: [local, claude, codex], usage: [codex.id: signedOut], lock: nil, off: [])?.id == claude.id,
+           "the reviewer: a checked cloud AI first, else one picked automatically; signed out or switched off ones never")
+
+    let root = URL(fileURLWithPath: AccountStore.home).appendingPathComponent("local-lead-" + UUID().uuidString)
+    try! FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    func git(_ args: [String]) -> String { try! ProjectProcess.git(args, root: root.path) }
+    _ = git(["init", "-b", "main"]); _ = git(["config", "user.name", "Fixture"]); _ = git(["config", "user.email", "fixture@example.invalid"])
+    _ = git(["remote", "add", "origin", root.path + "/unused-origin"])
+    try! "One\n".write(to: root.appendingPathComponent("README.md"), atomically: true, encoding: .utf8)
+    _ = git(["add", "README.md"]); _ = git(["commit", "-m", "Initial"])
+    let initialHead = git(["rev-parse", "HEAD"])
+    let model = AppModel()
+    model.accounts = [local, claude, codex]
+    model.localEnabled = true
+    let chat = Discussion(model: model)
+    chat.configure { $0.mode = 0 }
+    let project = try! ProjectProcess.inspect(root.path)
+    chat.change(chat.currentID) { $0.workspace = WorkspaceBinding(roots: [WorkspaceRoot(path: root.path, directory: true)], project: project) }
+    let room = chat.currentID
+    var asked: [String] = []
+    var localFailure: Answerer.Failure?
+    chat.workspaceAnswer = { account, prompt, _, _, _ in recording {
+        if prompt.hasPrefix("[REVIEW]") { return .success("No issues") }
+        asked.append(account.id)
+        if account.provider == .ollama {
+            if let localFailure { return .failure(localFailure) }
+            try! "Local edit\n".write(to: root.appendingPathComponent("README.md"), atomically: true, encoding: .utf8)
+            return .success("Local done.")
+        }
+        return .success("Checked by \(account.name).")
+    } }
+    func settle() {
+        let deadline = Date().addingTimeInterval(30)
+        while Date() < deadline && chat.anyRunning { RunLoop.main.run(until: Date().addingTimeInterval(0.03)) }
+        expect(!chat.anyRunning, "the local project turn finished")
+    }
+    func run(_ mentioned: [String] = [], forced: RouteChoice? = nil) -> ChatTurn? {
+        recording { asked = [] }
+        let refused = chat.startTurn(room: room, question: "README 고쳐", mentioned: mentioned, forced: forced)
+        expect(refused == nil, "the local project turn starts: \(refused ?? "")")
+        settle()
+        return chat.conversation(room).turns.last
+    }
+    LocalHands.set(true, for: local)
+    defer { LocalHands.set(false, for: local) }
+
+    // Only the local model checked: it works, a cloud AI the app picks checks and commits.
+    chat.toggleMember(local.id, room: room)
+    let alone = run()
+    let auto = recording { asked }
+    expect(auto.count == 2 && auto[0] == local.id && [claude.id, codex.id].contains(auto[1]) && alone?.route == .work
+           && alone?.routeNote?.contains("Qwen") == true && alone?.routeNote?.contains(L("(자동) 검수", "(auto) reviews")) == true
+           && alone?.final?.contains("Local done.") == true && alone?.final?.contains("Checked by") == true,
+           "only the local model checked: it works, a cloud AI picked automatically checks: \(auto) \(alone?.routeNote ?? "-") \(alone?.error ?? "")")
+
+    // @ the local model with a cloud AI checked: that one checks, not marked automatic.
+    chat.toggleMember(local.id, room: room); chat.toggleMember(codex.id, room: room)
+    let mention = run([local.id])
+    let byMention = recording { asked }
+    expect(byMention == [local.id, codex.id] && mention?.routeNote?.contains("LG") == true && mention?.routeNote?.contains(L("(자동)", "(auto)")) == false,
+           "@ the local model: it works, the checked cloud AI checks: \(byMention) \(mention?.routeNote ?? "-")")
+    chat.toggleMember(codex.id, room: room); chat.toggleMember(local.id, room: room)
+    let forced = run([local.id], forced: .work)
+    expect(recording { asked } == auto && forced?.routeNote?.contains(L("(자동)", "(auto)")) == true,
+           "/work and @ local: the automatically picked reviewer appears on the work route")
+
+    // No cloud AI can check: the local model still works, nothing is committed, and it says why.
+    _ = git(["restore", "README.md"])
+    model.latestUsage = [claude.id: signedOut, codex.id: signedOut]
+    let unchecked = run()
+    expect(recording { asked } == [local.id] && unchecked?.error?.contains("commit") == true
+           && unchecked?.routeNote?.contains(L("commit 안 함", "not committed")) == true
+           && unchecked?.workspaceChanges?.isEmpty == false && git(["rev-parse", "HEAD"]) == initialHead
+           && git(["diff", "--name-only"]) == "README.md",
+           "no reviewer: the local model works alone and does not commit: \(recording { asked }) \(unchecked?.error ?? "-")")
+    model.latestUsage = [:]
+
+    recording { localFailure = .failed("fixture local server error") }
+    let failed = run()
+    expect(recording { asked } == [local.id] && failed?.error?.contains("fixture local server error") == true,
+           "a local run failure ends the turn: \(recording { asked }) \(failed?.error ?? "-")")
+    recording { localFailure = nil }
+
+    // Hands off: nobody answers in its place; the reason is shown.
+    LocalHands.set(false, for: local)
+    let handless = run()
+    expect(recording { asked }.isEmpty && handless?.error?.contains(L("손 (파일 고치기)", "Hands (edit files)")) == true,
+           "hands off: stops with the reason, no cloud AI takes over: \(recording { asked }) \(handless?.error ?? "-")")
+
+    // A TODO list of local models only: the local model with hands leads, a cloud AI picked automatically reviews.
+    expect(chat.crew(lock: nil, allowed: [local.id], local: false) == nil
+           && chat.noCrew([local.id], lock: nil).contains(L("손 (파일 고치기)", "Hands (edit files)")), "local-only list without hands: waits and says why")
+    LocalHands.set(true, for: local)
+    let todo = chat.crew(lock: nil, allowed: [local.id], local: false)
+    expect(todo?.lead.id == local.id && [claude.id, codex.id].contains(todo?.reviewer?.id ?? ""), "local-only list: the local model leads, a cloud AI reviews")
+    let savedStore = TodoStore.shared
+    let store = TodoStore(url: root.deletingLastPathComponent().appendingPathComponent("local-lead-todo-\(UUID()).json"))
+    TodoStore.shared = store
+    defer { TodoStore.shared = savedStore }
+    let item = try! store.add(title: "local list", project: project, projectName: "Local lead")
+    try! store.setList(item.listID, accounts: [local.id])
+    let scheduler = TodoScheduler(discussion: chat, store: store)
+    recording { asked = [] }
+    scheduler.startNow()
+    settle()
+    let todoTurn = store.current.item(item.id)?.room.flatMap { chat.conversation($0).turns.last }
+    expect(recording { asked } == [local.id, todo?.reviewer?.id ?? ""]
+           && todoTurn?.route == .work && todoTurn?.routeNote?.contains(L("(자동)", "(auto)")) == true
+           && todoTurn?.final?.contains("Checked by") == true,
+           "local-only list starts a TODO with its selected local writer and automatic reviewer: \(recording { asked })")
+    model.latestUsage = [claude.id: signedOut, codex.id: signedOut]
+    expect(chat.crew(lock: nil, allowed: [local.id], local: false) == nil, "local-only list with no cloud AI to check: waits")
+    model.latestUsage = [:]
+    print("PASS: a local model picked by hand works with a cloud reviewer picked for it (checked or automatic), alone without one, never handed over quietly; TODO lists of local models only")
+}

@@ -422,6 +422,26 @@ extension Discussion {
                         mentions: [String], reviewers: [String] = [], cancellation: DebateCancellation, id: UUID, index: Int,
                         binding: WorkspaceBinding, fresh: String? = nil, keepState: Bool = false, note: String = "") {
         guard let selected = binding.project else { finish(id, index, error: "No project selected."); return }
+        var preferred = mentions.first ?? config.soloAccountID
+        let pickedLocal = model.accounts.first { $0.id == preferred && $0.provider == .ollama }
+        let workers = TodoStore.shared.current.workers(room: id)
+        if let pickedLocal {
+            let name = label(pickedLocal)
+            if !model.localEnabled {
+                return finish(id, index, error: L("로컬 모델이 꺼져 있어서 \(name)가 작업을 시작하지 못했어요. 설정에서 로컬 모델을 켜 주세요.",
+                                                 "Local models are off, so \(name) could not start. Turn local models on in Settings."))
+            }
+            if !LocalHands.enabled(pickedLocal) {
+                return finish(id, index, error: L("\(name)의 \"손 (파일 고치기)\"이 꺼져 있어요. 설정 → 채팅 → AI별 설정에서 켜 주세요.",
+                                                 "\(name)'s \"Hands (edit files)\" is off. Turn it on in Settings → Chat → Settings by AI."))
+            }
+            if selected.isDocuments || selected.isFolderless {
+                return finish(id, index, error: L("로컬 모델은 Git 프로젝트에서만 작업할 수 있어요.", "Local models can work only in Git projects."))
+            }
+            if workers?.contains(pickedLocal.id) == false {
+                return finish(id, index, error: L("\(name)는 이 TODO에서 작업하도록 선택된 AI가 아니에요.", "\(name) is outside the accounts picked for this TODO."))
+            }
+        }
         let fullAuto = binding.isFullAuto
         // A split decision reads the chat's own setting (soloBinding carries the same switch into the run).
         let run = ProjectRun(room: id, binding: selected, token: cancellation, fullAuto: fullAuto,
@@ -513,14 +533,11 @@ extension Discussion {
         // Picked by hand (@ or one account checked): that one. Otherwise the same rule as a plain chat: the last
         // account keeps going while 5-hour and weekly usage both have AutoPick.threshold% (10%) or more left. During the
         // work only a usage-limit error hands it to another AI.
-        var preferred = mentions.first ?? config.soloAccountID
         var handedFrom: (name: String, limit: Bool)?   // the AI that reached its usage limit or failed, shown while the next one takes over
         var errorHandoffs = 0, lastError: String?   // failures other than a usage limit that were handed over, and the last one
         // What the AI wrote before it stopped goes to the next one, with the checkpoint (where it was, what came next).
         let saidLock = NSLock()
         var said = ""
-        // A TODO's work, also after a usage limit, stays with the AIs picked for its list when it started.
-        let workers = TodoStore.shared.current.workers(room: id)
         let offersRequest = canRequestInput(id)
         // Before the work starts: what the project looks like, so the review covers only this answer's changes
         // (also when another AI took over after a usage limit).
@@ -530,16 +547,14 @@ extension Discussion {
         if let todoReviewBase { start?.head = todoReviewBase }
         if let backup { start?.folders = ProjectSnapshot.editedFolders(backup: backup, skip: [reviewRoot, Self.chatFolder(id).path]) }
         // A cloud reviewer that may check and commit a local model's work now: allowed in this chat and signed in.
-        func finisherOK(_ id: String) -> Bool {
-            guard let account = model.accounts.first(where: { $0.id == id }) else { return false }
-            return account.provider != .ollama && !excluded.contains(id) && Enterprise.permits(account, lock: chatLock) && model.latestUsage[id]?.needsLogin != true
+        func finisherOK(_ reviewerID: String) -> Bool {
+            guard let account = model.accounts.first(where: { $0.id == reviewerID }) else { return false }
+            return [.claude, .codex, .gemini].contains(account.provider) && permits(account, room: id)
+                && model.latestUsage[reviewerID]?.needsLogin != true && (model.latestUsage[reviewerID]?.leftNow ?? 50) > 0
         }
         while !cancellation.isCancelled && Date() < run.deadline && !run.activeExpired {
-            // A model on this Mac works only with hands, when it was picked as the lead (a local-ok TODO, Todo.swift), in a
-            // Git project, and with a cloud reviewer here to check and commit its work (finisher below).
-            let localLeads = model.localEnabled && !selected.isDocuments && !selected.isFolderless && reviewers.contains { id in finisherOK(id) }
-            let eligible = model.accounts.filter { ([.claude, .codex, .gemini].contains($0.provider) || (localLeads && LocalHands.enabled($0) && $0.id == preferred)) && !excluded.contains($0.id) && Enterprise.permits($0, lock: chatLock) && (workers?.contains($0.id) ?? true) }
-            let account = preferred.flatMap { wanted in eligible.first { $0.id == wanted } }
+            let eligible = model.accounts.filter { [.claude, .codex, .gemini].contains($0.provider) && !excluded.contains($0.id) && Enterprise.permits($0, lock: chatLock) && (workers?.contains($0.id) ?? true) }
+            let account = pickedLocal ?? preferred.flatMap { wanted in eligible.first { $0.id == wanted } }
                 ?? AutoPick.choose(workers == nil ? eligible.filter { !autoOff.contains($0.id) } : eligible, usage: model.latestUsage, lock: chatLock, current: config.lastSoloAccountID)
             guard let account else {
                 // After a failure that nobody could take over: that failure, as before (a TODO's retry reads it).
@@ -764,6 +779,8 @@ extension Discussion {
                 }
                 _ = run.checkpoint("Project turn completed by " + speaker)
                 end(); return
+            case .failure(let failure) where pickedLocal != nil:
+                end(Self.describe(failure)); return
             case .failure(let failure) where Self.isOutOfUsage(failure)
                     || (errorHandoffs < Self.errorHandoffs && Date() < run.deadline && !run.activeExpired):
                 // A usage limit: the next AI continues the same work. Any other failure (at most errorHandoffs times): it first

@@ -1,6 +1,7 @@
 import Foundation
 import AppKit
 import CoreImage
+import WebKit
 import AIAccounts
 import AIChatRecords
 import AILocalization
@@ -9,6 +10,45 @@ import AIWorkspace
 @testable import AIRuntime
 @testable import AIProjects
 @testable import AIChat
+
+private final class RemoteKeyProbe: NSObject, WKScriptMessageHandler {
+    var results: [Bool]?
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        results = message.body as? [Bool]
+    }
+}
+
+private func testRemoteComposerKeys(_ html: String) {
+    let config = WKWebViewConfiguration()
+    config.websiteDataStore = .nonPersistent()
+    let probe = RemoteKeyProbe()
+    config.userContentController.add(probe, name: "testKeys")
+    config.userContentController.addUserScript(WKUserScript(source: """
+        Object.defineProperty(window, 'localStorage', {value: {getItem: () => null, removeItem: () => {}}});
+        """, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+    let exercise = """
+        const box = $('text'), send = $('send');
+        let clicks = 0;
+        send.disabled = false;
+        send.addEventListener('click', e => { clicks++; e.stopImmediatePropagation(); }, true);
+        const press = (extra = {}) => {
+          const event = new KeyboardEvent('keydown', {key: 'Enter', bubbles: true, cancelable: true, ...extra});
+          box.dispatchEvent(event);
+          return event.defaultPrevented;
+        };
+        const sent = press() && clicks === 1;
+        const newline = !press({shiftKey: true}) && clicks === 1;
+        const combining = !press({isComposing: true}) && clicks === 1;
+        send.disabled = true;
+        const disabled = press() && clicks === 1;
+        window.webkit.messageHandlers.testKeys.postMessage([sent, newline, combining, disabled]);
+        """
+    let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 400, height: 820), configuration: config)
+    view.loadHTMLString(html.replacingOccurrences(of: "route();\n</script>", with: exercise + "\n</script>"), baseURL: nil)
+    let deadline = Date().addingTimeInterval(8)
+    while probe.results == nil && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.03)) }
+    expect(probe.results == [true, true, true, true], "Mac panel composer: Enter sends, Shift+Enter and IME keep their defaults, disabled Send stays disabled: \(String(describing: probe.results))")
+}
 
 /// iPhone access (PhoneAccess.swift): `tailscale status`/`serve status` JSON read the way the window shows it; only iOS
 /// peers count as phones, an iPhone named "localhost" takes its DNS name, and nothing served means no web access.
@@ -98,6 +138,7 @@ func testPhoneServer() {
         chat.conversations[at].turns[0].finalImages = nil
     }
     let markdown = String(decoding: RemotePage.html(), as: UTF8.self)
+    testRemoteComposerKeys(markdown)
     expect(markdown.contains("function pictureLine(l, places)") && markdown.contains("markdown(t.text, t.places)") && markdown.contains("PICS.test(l)"),
            "phone page: [Picture N] lines are drawn as their pictures, in place")
     // A local picture the Mac could not show is a card on the page too; its "Load again" has the Mac look again and

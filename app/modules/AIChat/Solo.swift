@@ -254,6 +254,24 @@ extension Discussion {
         return (lead.id, others)
     }
 
+    // Checked cloud accounts take priority. A TODO uses its own usage thresholds when its crew is formed.
+    static func localReviewer(members: [String], accounts: [Account], usage: [String: AIUsage], lock: EnterpriseLock?,
+                              off: Set<String>, automatic: Bool = true, purpose: AutoPick.Purpose = .chat) -> Account? {
+        let cloud = accounts.filter { [.claude, .codex, .gemini].contains($0.provider) }
+        func pick(_ pool: [Account]) -> Account? {
+            if purpose == .todo { return AutoPick.todoCrew(pool, usage: usage, lock: lock, allowed: [])?.lead }
+            return AutoPick.choose(pool, usage: usage, lock: lock, current: nil)
+        }
+        return pick(cloud.filter { members.contains($0.id) })
+            ?? (automatic ? pick(cloud.filter { !off.contains($0.id) }) : nil)
+    }
+    // A single @ overrides the room's picks. With no @, use the only member or the assigned lead.
+    static func handPickedLocal(mentioned: [String], members: [String], leadID: String? = nil, accounts: [Account]) -> String? {
+        let picks = mentioned.isEmpty ? members : mentioned
+        let picked = picks.count == 1 ? picks.first : mentioned.isEmpty ? leadID.flatMap { picks.contains($0) ? $0 : nil } : nil
+        return accounts.first { $0.id == picked && $0.provider == .ollama }?.id
+    }
+
     // The chat's own model and thinking for a call by `account` in this chat (the message box, mode 0): the model only
     // for the account it was picked for. Calls the chat makes for others (meetings, ask_ai) do not ask.
     func chatPicks(_ account: Account, room: UUID) -> (model: String?, effort: String?) {

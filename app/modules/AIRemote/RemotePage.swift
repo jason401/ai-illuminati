@@ -1602,9 +1602,17 @@ $('picker').addEventListener('click', e => { const b = e.target.closest('.pick')
 $('text').addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== $('text') && menu) menuClose(); }, 200));
 $('text').addEventListener('click', menuUpdate);
 $('text').addEventListener('keyup', e => { if (e.key.startsWith('Arrow') && !menu) menuUpdate(); });
-// A Mac's keyboard: ↑↓ move, Return or Tab picks (Shift+Return still makes a line), Esc closes the list, not the chat.
+// Return sends on a Mac, Shift+Return makes a line. An open @ or / list gets Return and Tab for selection.
+const fineKeyboard = matchMedia('(hover: hover) and (pointer: fine)');
 $('text').addEventListener('keydown', e => {
-  if (!menu || e.isComposing || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (!menu) {
+    if (e.key === 'Enter' && !e.shiftKey && fineKeyboard.matches) {
+      e.preventDefault();
+      if (!$('send').disabled) $('send').click();
+    }
+    return;
+  }
   const n = menu.list.length;
   if (e.key === 'ArrowDown') menuIndex = Math.min(menuIndex + 1, n - 1);
   else if (e.key === 'ArrowUp') menuIndex = Math.max(menuIndex - 1, 0);

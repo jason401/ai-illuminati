@@ -18,7 +18,14 @@ extension Discussion: TodoChats {
 
     // Claude/Codex/Gemini accounts with enough usage left for a TODO (AutoPick.need: lower near a reset), the most surplus first.
     // A local-ok TODO: a model on this Mac with hands leads (when local models are on), a cloud AI reviews and commits.
+    // A list of local models only: one of them with hands leads, and a cloud AI the app may pick by itself checks and commits.
     public func crew(lock: EnterpriseLock?, allowed: [String], local: Bool) -> (lead: Account, reviewer: Account?)? {
+        if onlyLocal(allowed) {
+            guard model.localEnabled,
+                  let reviewer = Self.localReviewer(members: [], accounts: model.accounts, usage: model.latestUsage, lock: lock, off: autoOff, purpose: .todo),
+                  let hands = model.accounts.first(where: { allowed.contains($0.id) && LocalHands.enabled($0) && Enterprise.permits($0, lock: lock) }) else { return nil }
+            return (hands, reviewer)
+        }
         let cloud = AutoPick.todoCrew(allowed.isEmpty ? model.accounts.filter { !autoOff.contains($0.id) } : model.accounts, usage: model.latestUsage, lock: lock, allowed: allowed)
         guard local, model.localEnabled, let cloud,
               let hands = model.accounts.first(where: { LocalHands.enabled($0) && Enterprise.permits($0, lock: lock) && model.latestUsage[$0.id]?.needsLogin != true
@@ -26,8 +33,22 @@ extension Discussion: TodoChats {
         else { return cloud }
         return (hands, cloud.lead)
     }
-    // The bar shown is the lowest one any of the accounts that could take the TODO has now.
+    func onlyLocal(_ allowed: [String]) -> Bool {
+        !allowed.isEmpty && allowed.allSatisfy { id in model.accounts.contains { $0.id == id && $0.provider == .ollama } }
+    }
+    // Show the lowest usage threshold among the accounts that can take this TODO.
     public func noCrew(_ allowed: [String], lock: EnterpriseLock?) -> String {
+        if onlyLocal(allowed) {
+            if !model.localEnabled { return L("로컬 모델이 꺼져 있어서 기다려요. 설정에서 로컬 모델을 켜 주세요.", "Waiting: local models are off. Turn them on in Settings.") }
+            if !model.accounts.contains(where: { allowed.contains($0.id) && LocalHands.enabled($0) && Enterprise.permits($0, lock: lock) }) {
+                return L("고른 로컬 모델의 \"손 (파일 고치기)\"이 꺼져 있어서 기다려요. 설정 → 채팅 → AI별 설정에서 켜 주세요.",
+                         "Waiting: the picked local model's \"Hands (edit files)\" is off. Turn it on in Settings → Chat → Settings by AI.")
+            }
+            let able = AutoPick.candidates(model.accounts, usage: model.latestUsage, lock: lock, excluded: autoOff)
+            let bar = AutoPick.todoBar(able, usage: model.latestUsage)
+            return L("로컬 모델의 작업을 검수할 클라우드 AI(남은 사용량 \(bar.percent) 이상, \"자동으로 부르기\" 켜짐)를 기다려요\(bar.note).",
+                     "Waiting for a cloud AI to check the local model's work (\(bar.percent) usage left, \"Picked automatically\" on)\(bar.note).")
+        }
         let able = model.accounts.filter { [.claude, .codex, .gemini].contains($0.provider) && Enterprise.permits($0, lock: lock) && (allowed.isEmpty || allowed.contains($0.id)) }
         let bar = AutoPick.todoBar(able, usage: model.latestUsage)
         return TodoScheduler.noCrew(allowed, accounts: model.accounts, lock: lock, percent: bar.percent, note: bar.note)

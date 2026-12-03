@@ -717,4 +717,42 @@ let agentStopped = LocalAgent.run(model: "m", system: "s", task: "t", tools: age
 expect(failure(agentStopped).map { if case .failed("Cancelled") = $0 { return true }; return false } == true && agentBodies.isEmpty, "a stopped token sends nothing")
 let agentEmpty = LocalAgent.run(model: "m", system: "s", task: "t", tools: agentTools, send: agentModel([["content": ""], ["content": "  "]]))
 expect(failure(agentEmpty) != nil && agentBodies.count == 2, "an empty reply is asked about once, then the run fails")
-print("PASS: Runtime promises (errors, Stop, time out, process group, stream order, background thread, sessions saved, resumed and read from older files, steering, token logs by hour/model/session, Claude usage updates, Codex .zst and archive once, deleted and older-format logs, Gemini, app calls, other Macs' ledgers, the local tool loop)")
+// The Hermes tools over a fake file bridge: Hermes's names and arguments become the bridge's calls, results come back
+// in Hermes's shapes with paths relative to the folder, and the bridge's edit errors become Hermes's wording.
+var hermesCalls: [String] = []
+let hermesFile = "def add(a, b):\n    return a - b\n"
+let hermesTools = LocalAgent.hermesTools(folder: "/w") { name, arguments in
+    hermesCalls.append(name + ":" + ((arguments["path"] as? String) ?? (arguments["query"] as? String) ?? ""))
+    switch name {
+    case "read_document":
+        let start = arguments["start"] as? Int ?? 1, end = arguments["end"] as? Int ?? 1
+        let rows = hermesFile.split(separator: "\n").map(String.init), last = min(end, rows.count)
+        let text = "[lines \(start)-\(last) of \(rows.count)]\n" + rows[(start - 1)..<last].map { $0 + "\n" }.joined()
+        return LocalAgent.Output(String(decoding: try! JSONSerialization.data(withJSONObject: ["text": text, "total_lines": rows.count, "next_offset": NSNull()]), as: UTF8.self))
+    case "search_files": return LocalAgent.Output(#"{"matches": [{"path": "/w/calc.py", "line": 2, "text": "return a - b"}], "truncated": false}"#)
+    case "edit_file": return (arguments["old_string"] as? String) == "return a - b" ? LocalAgent.Output(#"{"edited": "/w/calc.py"}"#) : LocalAgent.Output("old_string matches 2 places; add context or set replace_all", failed: true)
+    default: return LocalAgent.Output("no", failed: true)
+    }
+}
+func hermes(_ name: String, _ arguments: [String: Any]) -> [String: Any] {
+    let output = hermesTools.first { $0.name == name }!.run(arguments)
+    var object = (try? JSONSerialization.jsonObject(with: Data(output.text.utf8))) as? [String: Any] ?? [:]
+    object["failed"] = output.failed; return object
+}
+expect(hermesTools.map(\.name) == ["read_file", "search_files", "patch", "write_file"], "the Hermes tool names")
+func hermesText(_ name: String, _ arguments: [String: Any]) -> String { hermesTools.first { $0.name == name }!.run(arguments).text }
+let hermesRead = hermesText("read_file", ["path": "calc.py", "offset": "1", "limit": 1])
+expect(hermesRead == "1|def add(a, b):\n[lines 1-1 of 2. Use offset=2 to read more.]" && hermesText("read_file", ["path": "calc.py", "offset": 2]) == "2|    return a - b",
+       "read_file numbers the lines (LINE|text) in plain text, takes numbers sent as strings: \(hermesRead)")
+expect(hermesText("search_files", ["pattern": "return"]) == "calc.py:2:return a - b", "search results are path:line:text, relative to the folder")
+let hermesPatched = hermesText("patch", ["path": "calc.py", "old_string": "return a - b", "new_string": "return a + b"])
+expect(hermesPatched.contains("-    return a - b\n+    return a + b"), "patch returns a diff: \(hermesPatched)")
+let hermesTwice = hermes("patch", ["path": "calc.py", "old_string": "a", "new_string": "b"])
+expect(hermesTwice["failed"] as? Bool == true && (hermesTwice["error"] as? String ?? "").hasPrefix("Found 2 matches for old_string"), "a bridge error comes back in Hermes's wording: \(hermesTwice)")
+let hermesEdits = hermesCalls.count
+expect(hermes("patch", ["path": "calc.py", "old_string": "x", "new_string": "x"])["failed"] as? Bool == true && hermesCalls.count == hermesEdits,
+       "an edit that changes nothing is refused before the bridge")
+let hermesBrief = LocalAgent.codingBrief(folder: "/w", check: "python3 -m unittest")
+expect(hermesBrief.contains("# Tool-use enforcement") && hermesBrief.contains("`python3 -m unittest`") && !LocalAgent.codingBrief(folder: "/w", check: nil).contains("run_check"),
+       "the brief always has the tool-use enforcement block, and names run_check only when there is a check")
+print("PASS: Runtime promises (errors, Stop, time out, process group, stream order, background thread, sessions saved, resumed and read from older files, steering, token logs by hour/model/session, Claude usage updates, Codex .zst and archive once, deleted and older-format logs, Gemini, app calls, other Macs' ledgers, the local tool loop and its Hermes tools)")

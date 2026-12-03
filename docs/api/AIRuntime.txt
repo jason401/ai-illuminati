@@ -80,6 +80,7 @@ GeminiLinks.toolNote | static let toolNote: String
 GeminiUsage | enum GeminiUsage
 GeminiUsage.read(_:) | static func read(_ account: Account) -> AIUsage
 LocalAgent | enum LocalAgent
+LocalAgent.Bridge | typealias Bridge = (String, [String : Any]) -> LocalAgent.Output
 LocalAgent.Event | enum Event
 LocalAgent.Event.call(name:arguments:) | case call(name: String, arguments: String)
 LocalAgent.Event.result(name:text:failed:) | case result(name: String, text: String, failed: Bool)
@@ -100,6 +101,8 @@ LocalAgent.Tool.init(name:description:parameters:run:) | init(name: String, desc
 LocalAgent.Tool.name | var name: String
 LocalAgent.Tool.parameters | var parameters: [String : Any]
 LocalAgent.Tool.run | var run: ([String : Any]) -> LocalAgent.Output
+LocalAgent.codingBrief(folder:check:) | static func codingBrief(folder: String, check: String?) -> String
+LocalAgent.hermesTools(folder:bridge:) | static func hermesTools(folder: String, bridge: @escaping LocalAgent.Bridge) -> [LocalAgent.Tool]
 LocalAgent.http(address:) | static func http(address: String) -> LocalAgent.Send
 LocalAgent.run(model:system:task:tools:send:limits:cancellation:events:) | static func run(model: String, system: String, task: String, tools: [LocalAgent.Tool], send: LocalAgent.Send, limits: LocalAgent.Limits = Limits(), cancellation: DebateCancellation? = nil, events: ((LocalAgent.Event) -> Void)? = nil) -> Result<String, Answerer.Failure>
 LocalChat | enum LocalChat

@@ -4,9 +4,11 @@ import AIRuntime
 // illuminati-agent: the Illuminati loop (AIRuntime's LocalAgent) on one folder, from the terminal, so the coding
 // benchmark (tools/local_agent_bench) runs it like Hermes. Build: zsh tools/illuminati_agent/build.sh [OUT].
 //   illuminati-agent --workdir DIR (--prompt-file FILE | --prompt TEXT) [--check '["python3","-m","unittest"]']
-//                    [--base-url http://127.0.0.1:11434] [--model qwen3.5-9b-64k] [--max-calls 40]
+//                    [--base-url http://127.0.0.1:11434] [--model qwen3.5-9b-64k] [--max-calls 40] [--style hermes|basic]
 // The file tools are the app's own bridge (app/resources/workspace_mcp.py, started as an MCP server on DIR only);
 // delete is left out. The one command it may run is the --check command (run_check), never a free shell.
+// --style hermes (the default, stage 2) shows the model Hermes's tools and brief (LocalAgent.hermesTools/codingBrief);
+// basic (stage 1) shows the bridge's own tools with a short brief, kept to compare the two on the benchmark.
 // Events go to standard output as JSON lines; the last one is {"type":"final"} or {"type":"failed"}.
 // The real data folder is never chosen (AccountStore keeps its throwaway home): nothing of the real app is read or written.
 
@@ -17,7 +19,7 @@ var options: [String: String] = [:]
 var rest = Array(CommandLine.arguments.dropFirst())
 while !rest.isEmpty {
     let key = rest.removeFirst()
-    guard key.hasPrefix("--"), !rest.isEmpty else { fail("usage: --workdir DIR --prompt-file FILE [--check JSON] [--base-url URL] [--model NAME] [--max-calls N]") }
+    guard key.hasPrefix("--"), !rest.isEmpty else { fail("usage: --workdir DIR --prompt-file FILE [--check JSON] [--base-url URL] [--model NAME] [--max-calls N] [--style hermes|basic]") }
     options[String(key.dropFirst(2))] = rest.removeFirst()
 }
 guard let workdirOption = options["workdir"] else { fail("--workdir is needed") }
@@ -29,6 +31,8 @@ let check: [String]? = options["check"].map { text in
 }
 let address = (options["base-url"] ?? "http://127.0.0.1:11434").replacingOccurrences(of: "/v1", with: "").trimmingCharacters(in: CharacterSet(charactersIn: "/"))
 let model = options["model"] ?? "qwen3.5-9b-64k"
+let style = options["style"] ?? "hermes"
+if !["hermes", "basic"].contains(style) { fail("--style is hermes or basic") }
 var limits = LocalAgent.Limits()
 if let calls = options["max-calls"].flatMap(Int.init) { limits.calls = calls }
 let bridgeScript = options["mcp"] ?? URL(fileURLWithPath: #filePath).deletingLastPathComponent()
@@ -115,19 +119,19 @@ let bridge: Bridge
 do { bridge = try Bridge(script: bridgeScript, root: workdir) } catch { fail("could not start the file bridge: \(error.localizedDescription)") }
 defer { bridge.close() }
 let offered = ["list_files", "search_files", "read_document", "write_file", "edit_file"]
-var tools: [LocalAgent.Tool] = ((try? bridge.tools()) ?? []).compactMap { tool in
-    guard let name = tool["name"] as? String, offered.contains(name) else { return nil }
-    return LocalAgent.Tool(name: name, description: tool["description"] as? String ?? "", parameters: tool["inputSchema"] as? [String: Any] ?? ["type": "object"]) {
-        bridge.call(name, $0)
+let bridged = ((try? bridge.tools()) ?? []).filter { offered.contains($0["name"] as? String ?? "") }
+if bridged.count != offered.count { fail("the file bridge did not offer its file tools") }
+var tools: [LocalAgent.Tool] = style == "hermes" ? LocalAgent.hermesTools(folder: workdir.path) { offered.contains($0) ? bridge.call($0, $1) : LocalAgent.Output("{\"error\": \"not offered\"}", failed: true) }
+    : bridged.map { tool in
+        let name = tool["name"] as? String ?? ""
+        return LocalAgent.Tool(name: name, description: tool["description"] as? String ?? "", parameters: tool["inputSchema"] as? [String: Any] ?? ["type": "object"]) { bridge.call(name, $0) }
     }
-}
-if tools.isEmpty { fail("the file bridge offered no tools") }
 if let check {
     tools.append(LocalAgent.Tool(name: "run_check", description: "Run the task's check command (\(check.joined(separator: " "))) in the working folder and get its exit code and output. Takes no arguments; no other command can be run.",
                                  parameters: ["type": "object", "properties": [:]]) { _ in runCheck(check) })
 }
 
-let system = """
+let system = style == "hermes" ? LocalAgent.codingBrief(folder: workdir.path, check: check?.joined(separator: " ")) : """
 You are a coding agent working in the folder \(workdir.path). Use the tools to read, search and change files there; \
 paths may be relative to that folder. Read a file before you change it, and change files only with the tools \
 (edit_file for a small change, write_file for a whole file). \(check == nil ? "" : "Use run_check to check your work and fix what fails. ")\

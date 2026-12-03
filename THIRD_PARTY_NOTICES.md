@@ -9,6 +9,7 @@ This document describes the distribution scope reviewed for public release. Unve
 | Python standard library, git, OpenSSL, and system commands | Uses installed programs and standard libraries | Their executables are not bundled; their respective licenses apply |
 | Claude Code, OpenAI Codex, Antigravity CLI | Calls separately installed CLIs | Provider terms govern CLIs, models, services, and accounts independently of this app's MIT License |
 | App and menu bar icons | Drawn using paths, colors, and shapes in Icon.swift | No downloaded banknote photographs, external logo image files, or font files are included |
+| [Hermes Agent](https://github.com/NousResearch/hermes-agent) (Nous Research) | Tool names, argument and result shapes, and the coding brief and tool-use enforcement text the local tool loop shows a model, adapted in `app/modules/AIRuntime/LocalAgentTools.swift`; no Hermes code is bundled | MIT License, Copyright (c) 2025 Nous Research |
 | Documentation screenshots | Project UI rendered offscreen with fictional data | No real account, conversation, or user photograph is included; platform UI rights remain separate |
 
 ## Design references

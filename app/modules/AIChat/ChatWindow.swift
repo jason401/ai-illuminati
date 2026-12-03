@@ -2012,8 +2012,27 @@ struct ChatView<Model: ChatSettings>: View {
 
     // Mode 0: this chat's folder and links on the right; everything else lives in the message box.
     private var soloHeader: some View {
-        HStack(spacing: 6) {
-            Text(discussion.current.turns.isEmpty ? "" : discussion.current.title)
+        let project = WorkingChats.titleProject(discussion.current, in: discussion.conversations, todo: todos.snapshot, names: projectInfo.names)
+        let titled = !discussion.current.turns.isEmpty
+        return HStack(spacing: 6) {
+            // A project's chat: "📁 Project › Title", the project dimmed and opening its Project info. The title
+            // shortens first; a new chat shows the project alone.
+            if let project {
+                Button(action: { discussion.openBoard(project: project.id) }) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "folder").font(.system(size: 12))
+                        Text(project.name).lineLimit(1).truncationMode(.tail)
+                    }
+                    .font(.system(size: 13)).frame(minHeight: 24)
+                }
+                .buttonStyle(.plainHit).foregroundColor(.secondary)
+                .layoutPriority(1)
+                .help(L("\(project.name) 프로젝트 정보 열기", "Open \(project.name)'s Project info"))
+                if titled {
+                    Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold)).foregroundColor(.secondary)
+                }
+            }
+            Text(titled ? discussion.current.title : "")
                 .font(.system(size: 13, weight: .medium)).lineLimit(1)
                 .onTapGesture(count: 2) { discussion.rename(discussion.currentID) }
                 .help(L("두 번 눌러 이름 바꾸기", "Double-click to rename"))

@@ -388,4 +388,13 @@ enum WorkingChats {
             return names[key] ?? todo.lists.first { $0.project.map(SidebarProjects.key) == key }?.title ?? SidebarProjects.folderName(p)
         }
     }
+
+    // The project the chat window's title line names (its sidebar id and name). A meeting, sub-room or subagent
+    // record shows its chat's project: a sub-room's own folder is a work tree, not the project.
+    static func titleProject(_ chat: Conversation, in chats: [Conversation], todo: TodoData,
+                             names: [String: String]) -> (id: String, name: String)? {
+        let owner = chat.sidebarParent.flatMap { id in chats.first { $0.id == id } } ?? chat
+        guard let project = owner.workspace?.project, let name = projectName(owner, todo: todo, names: names) else { return nil }
+        return (SidebarProjects.key(project), name)
+    }
 }

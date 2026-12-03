@@ -2809,6 +2809,20 @@ func testWorkingChats() {
            "the project's own name comes first")
     expect(WorkingChats.list(conversations: all, running: [UUID()], todo: store.current).isEmpty, "a chat not loaded is left out")
 
+    // The chat window's title line: the project's sidebar id and name; a meeting or sub-room takes its chat's project.
+    var projectMeeting = chat("project meeting", asked: 5)
+    projectMeeting.meetingOf = MeetingLink(room: second.id, turn: UUID())
+    var sub = chat("sub-room", asked: 6, project: ProjectBinding(root: "/tmp/work-tree", common: "/tmp/work-tree/.git", remote: "origin", remoteURL: ""))
+    sub.subOf = SubRoomLink(room: second.id, split: "s1", n: 1)
+    let titled = all + [projectMeeting, sub]
+    func title(_ c: Conversation, _ names: [String: String] = [:]) -> String? {
+        WorkingChats.titleProject(c, in: titled, todo: store.current, names: names).map { $0.id + "|" + $0.name }
+    }
+    expect(title(second) == SidebarProjects.key(project) + "|Work repo" && title(first) == nil && title(meeting) == nil,
+           "a project chat names its project, a loose chat and its meeting none: \(title(second) ?? "nil")")
+    expect(title(projectMeeting) == title(second) && title(sub) == title(second), "a meeting and a sub-room show their chat's project, not the work tree")
+    expect(title(second, [project.common: "Mine"])?.hasSuffix("|Mine") == true, "the project's own name, as the sidebar shows it")
+
     // Through Discussion: starts → listed, opening a row moves currentID, ends → gone.
     let chats = Discussion(model: AppModel())
     chats.conversations = all; chats.currentID = idle.id

@@ -22,6 +22,7 @@
 | 5 | 앱 연결 | Runtime·App 연결부·Settings | 채팅에서 로컬 모델이 파일을 고치고, 백업·Undo가 됨 |
 | 6 | TODO worker | AIProjects (기존 경로) | `local-ok` TODO가 diff로 검수 대기에 쌓임 |
 | 7 | 점수 맞추기 (계속) | 채점기 | Hermes와 점수 차이 1개 이하 |
+| 8 | 클라우드와 같은 도구 | AIRuntime·AIWorkspace·App 연결부 | 로컬도 파일 찾기·터미널·웹·앱 도구를 클라우드와 같은 규칙으로 씀 |
 
 1~4단계는 앱 밖 명령으로 먼저 돌려서 채점기 점수로 확인한다. 앱은 5단계에서 처음 바뀐다.
 그래서 1~4단계 동안 앱 사용에는 아무 영향이 없다.
@@ -235,6 +236,31 @@ Qwen hermes-adapted는 Hermes의 도구로 학습됐다. 이름·인자·설명�
   → **앱의 손은 짧은 안내문을 쓴다**(`LocalAgent.shortBrief`, `LocalHands.brief`). 터미널 `--style hermes`는 비교용으로 긴 안내문 그대로.
   한 판뿐이라 7단계에서 몇 판 더 돌려 확인한다. 07은 짧은 안내문 3/4가 됐다.
 - 앱이 쓰는 Ollama 길을 채점기로 재는 `--api ollama`(`agents/illuminati-app.json`)를 넣었다.
+
+## 8단계: 클라우드와 같은 도구 (2026-12-03)
+
+사용자 결정(2026-12-03): "지능 문제가 아니라 도구가 적다". 로컬 모델에 클라우드 CLI만큼의 도구를 주고, 우선은 모든 로컬 모델에
+다 열어 둔다(모델 크기별로 끄고 켜는 건 나중). 손(Settings by AI → 손)은 이제 처음부터 켜져 있고 일반 채팅에서도 쓴다
+(채팅 자기 폴더에서 일함). 도구를 못 받는 모델(첫 요청이 도구 호출 전에 실패)은 예전처럼 답 하나로 답한다.
+
+| 도구 | 하는 일 | 규칙 (클라우드와 같음) | 사는 곳 |
+|---|---|---|---|
+| `find_files`·`list_dir`·`spotlight_search` | 경로 glob·종류·날짜·크기로 찾기, 폴더 보기, Spotlight(내용·PDF) | 답의 연결 폴더 안만, 링크로 밖에 나가지 않음 | AIWorkspace `FileFinder` |
+| `terminal` | zsh 명령 | CLI가 쉘을 받는 곳에서만(작성+실행, AI별 터미널 켬), sandbox-exec로 쓰기는 쓸 수 있는 폴더·임시 폴더만, `.git`·지식 폴더 금지, 웹 끔이면 네트워크 없음, Full Auto 방어(Git 자격 없음, rm → 휴지통) | AIWorkspace `LocalShell` |
+| 고친 뒤 문법 검사 | patch·write_file 결과에 붙음(Python·Swift·JS·JSON·plist·셸) | 연결 폴더 안 파일만, 아무것도 쓰지 않음 | AIWorkspace `LocalShell.syntax` |
+| `web_fetch` | 페이지를 글자로 | AI별 웹 켬 | AIRuntime `LocalWeb` |
+| `web_search` | 이 Mac의 SearXNG로 검색(키·사용량 없음). 준비 안 됐으면(처음 설치 중 등) 클라우드 AI의 검색으로 대신(구독 사용량) | AI별 웹 켬, 대신 검색은 이 방을 볼 수 있는(Enterprise) 자동 부르기 켠 클라우드 AI만 | AIRuntime `LocalWeb`·`SearXNG`, App `LocalToolsApp` |
+| `tool_search`·`tool_call` | 앱의 다른 도구(기억, TODO, ask_ai, Git, Notion·Drive·Mendeley…)를 찾아 부름 | ToolHub가 주는 그대로(허가 카드, Enterprise 잠금) | AIRuntime `LocalHands` |
+| `todo_list` | 일의 계획. 긴 일을 접을 때 요약에 다시 들어감 | — | AIRuntime `LocalAgent` |
+| `delegate_task` | 읽기 도구만 가진 도우미가 새 context에서 찾아 보고 | 고치지 못함 | AIRuntime `LocalHands` |
+| `clarify` | 사용자에게 질문 → 답 끝의 `<needs-you>`로 알림함 | — | AIRuntime `LocalHands` |
+
+loop 쪽도 함께 고쳤다(Hermes 참고): 빈 답은 앞에 온 것(도구 결과, 생각만 함)에 맞는 말로 세 번까지 다시 시키고,
+서버가 못 읽고 글로 남긴 호출(`<tool_call>{…}</tool_call>`, Qwen Coder의 `<function=…>`)은 loop가 직접 읽는다(MLX의 "Failed to parse tool call" 빈 답).
+`write_file`은 이번 일에서 읽지 않은 기존 파일을 통째로 덮어쓰지 않는다(Hermes의 stale-overwrite 가드).
+
+남은 것: 실제 모델로 새 채점 TODO(조건으로 파일 찾기, 웹에서 찾아 고치기, 앱 도구 쓰기) 재기, 모델 크기별로 켤 도구 정하기,
+SearXNG 실제 설치 시간·결과 확인.
 
 ## 점수 기록
 

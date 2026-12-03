@@ -472,6 +472,10 @@ streams `LocalStream`/`PullStream`, `LocalModel.ask` and the Ollama requests):
   `stop`): a local model has no CLI that searches, so the web for its loop lives with the other local runners; the app
   decides per answer whether to offer it (Settings by AI → web, as for the CLIs) and calls these by tool name, falling
   back to a cloud AI's search while SearXNG is not ready. `loadForTests` stands in for the network, like `sendForTests`.
+  Also stage 8: `LocalAgent.Limits.todoList` (the loop's own todo_list, kept through folding; the caller turns it on),
+  `hermesTools(folder:checks:bridge:)` (`checks`: the caller's bridge offers check_syntax, run after each edit) and
+  `LocalHands.Tools.listed` with the init's `listed:` (the bridge's tool list, the catalog tool_search shows, so the app's
+  other tools reach the loop without each becoming a schema).
 - The local model gauge (2026-12-01, `LocalGauge.swift`): `LocalGauge` (`Pressure`, `Memory` with `total`/`used`/`model`/
   `swap`/`pressure`/`others`/`free`, `memory(model:)`, `gpu()`, `gb`, `wholeGB`, `minutesLeft`) and `LocalWatch` (`shared`,
   `Sample`, the published `loaded`/`memory`/`peer`/`peerFailed`/`answering`/`gpu`, `enabled`, `start`, `refresh`, `refreshPeer`,

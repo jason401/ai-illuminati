@@ -77,24 +77,26 @@ extension RunConditions {
                 run.editSkill = call
             }
         }
-        // A local model with hands (Settings by AI): the file bridge of the same folders, rules and backup as the CLIs,
-        // opened when its answer starts and closed when it ends (AIRuntime's LocalHands decides nothing about permissions).
-        // Only with a project or a folder the user linked: a plain chat (its own folder and the Spaces folder the chat
-        // adds by itself) keeps the one reply.
+        // A local model with hands (Settings by AI, on unless turned off): the file bridge of the same folders, rules and
+        // backup as the CLIs, opened when its answer starts and closed when it ends, and stage 8's tools around it
+        // (LocalToolsApp). AIRuntime's LocalHands decides nothing about permissions. A plain chat works in its own folder.
         func plain(_ path: String) -> String { URL(fileURLWithPath: path).standardizedFileURL.path }
         let own = plain(AccountStore.supportDir + "/chats/\(workspace.room.uuidString).work/files"), spaces = plain(SpaceStore.root.path)
         let linked = workspace.binding.roots.filter { $0.directory && ![own, spaces].contains(plain($0.path)) }
-        if account.provider == .ollama, LocalHands.enabled(account), workspace.binding.project != nil || !linked.isEmpty {
+        if account.provider == .ollama, LocalHands.enabled(account) {
             run.hands = { cancellation in
                 let directory = NativeSessions.directory(workspace.room)
                 guard let bridge = try? answering.fileBridge(in: directory, tools: ToolHub.workspaceLink, cancellation: cancellation) else { return nil }
                 let roots = workspace.binding.roots.filter(\.directory).map(\.path)
                 let folder = workspace.binding.project?.root
-                    ?? linked.first { $0.writable == true }?.path ?? linked.first?.path ?? directory.path
+                    ?? linked.first { $0.writable == true }?.path ?? linked.first?.path ?? roots.first { plain($0) == own } ?? directory.path
                 // patch and write_file only when the folder it works in may be changed (not when only the chat's folder may).
                 let writes = answering.writes && workspace.binding.roots.contains { plain($0.path) == plain(folder) && $0.writable == true }
+                let extra = LocalToolsApp(account: account, room: workspace.room, roots: roots, folder: folder,
+                                          shell: answering.localShell, cancellation: cancellation)
                 return LocalHands.Tools(folder: folder, others: roots.filter { $0 != folder }, writes: writes,
-                                        call: bridge.call, offered: bridge.offered, close: bridge.close)
+                                        call: { extra.call($0, $1) ?? bridge.call($0, $1) }, offered: bridge.offered + extra.offered,
+                                        listed: bridge.listed, close: bridge.close)
             }
         }
         run.folders = RunConditions.Folders(directory: NativeSessions.directory(workspace.room),
@@ -138,5 +140,80 @@ extension GeminiLinks {
             try? data.write(to: URL(fileURLWithPath: path), options: .atomic)
             NSLog("AI Illuminati: added to agy settings: \(missing.joined(separator: ", "))")
         }
+    }
+}
+
+// Stage 8 of docs/LOCAL_AGENT_PLAN.md: the tools a local model's loop gets beside the file bridge, each by the same rule
+// a CLI's own tool has: finding files only in the answer's folders (FileFinder), the terminal where a CLI gets a shell
+// (WorkspaceInvocation.localShell, with Full Auto's guards: no Git credentials, rm to the Trash), the web where the AI's
+// web switch is on (Settings by AI). web_search asks SearXNG on this Mac first; while it is not ready (being installed,
+// stopped) a cloud AI that may search and may see this chat (Enterprise lock) searches instead, on its subscription.
+struct LocalToolsApp {
+    let account: Account, room: UUID, roots: [String], folder: String
+    let shell: LocalShell.Setup?
+    let cancellation: DebateCancellation?
+    var web: Bool { AICapabilities.rule(account, .web) != .off }
+
+    var offered: [String] {
+        ["find_files", "list_dir", "spotlight_search", "check_syntax"] + (shell == nil ? [] : ["terminal"]) + (web ? ["web_search", "web_fetch"] : [])
+    }
+
+    // nil: not one of these, the bridge answers.
+    func call(_ name: String, _ arguments: [String: Any]) -> LocalAgent.Output? {
+        switch name {
+        case "find_files": return FileFinder.find(arguments, roots: roots, base: folder)
+        case "list_dir": return FileFinder.list(arguments, roots: roots, base: folder)
+        case "spotlight_search": return FileFinder.spotlight(arguments, roots: roots, base: folder)
+        case "check_syntax":
+            let path = URL(fileURLWithPath: arguments["path"] as? String ?? "", relativeTo: URL(fileURLWithPath: folder)).standardizedFileURL.path
+            guard roots.contains(where: { path == $0 || path.hasPrefix($0 + "/") }) else { return LocalAgent.Output("outside the linked folders", failed: true) }
+            return LocalShell.syntax(path, cancellation: cancellation).map { LocalAgent.Output($0, failed: true) } ?? LocalAgent.Output("ok")
+        case "terminal":
+            guard var setup = shell else { return LocalAgent.Output("{\"error\": \"No terminal in this chat.\"}", failed: true) }
+            guard let command = arguments["command"] as? String ?? arguments["cmd"] as? String, !command.isEmpty else {
+                return LocalAgent.Output("{\"error\": \"terminal: 'command' is required.\"}", failed: true)
+            }
+            setup.environment = FullAutoGuard.environment(setup.environment)
+            setup.denied.append(DeviceSync.configuredFolder.appendingPathComponent("knowledge").path)   // the synced memory and skills, as for the CLIs
+            let seconds = (arguments["timeout"] as? Int) ?? Int(arguments["timeout"] as? String ?? "") ?? 180
+            return LocalShell.run(command, setup: setup, timeout: TimeInterval(min(max(seconds, 1), 1800)), cancellation: cancellation)
+        case "web_fetch": return web ? LocalWeb.fetch(arguments, cancellation: cancellation) : nil
+        case "web_search":
+            guard web else { return nil }
+            let local = LocalWeb.search(arguments, cancellation: cancellation)
+            return local.failed && cancellation?.isCancelled != true ? cloudSearch(arguments, why: local.text) : local
+        default: return nil
+        }
+    }
+
+    // A cloud AI's own web search for one query: one that may search (web switch), is picked automatically
+    // (Auto, Settings by AI) and may see this chat; the next one when it fails (no usage left, logged out).
+    func cloudSearch(_ arguments: [String: Any], why: String) -> LocalAgent.Output {
+        guard let query = (arguments["query"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !query.isEmpty else {
+            return LocalAgent.Output("{\"error\": \"web_search: 'query' is required.\"}", failed: true)
+        }
+        let limit = min(max((arguments["limit"] as? Int) ?? 8, 1), 20)
+        let picks = UserDefaults.app.dictionary(forKey: "autoTeamPicks") as? [String: Bool] ?? [:]
+        let lookup = { ChatLink.shared.conversations().first { $0.id == room }?.enterpriseLock }
+        let lock = Thread.isMainThread ? lookup() : DispatchQueue.main.sync(execute: lookup)
+        let able = AccountStore.load().filter { [.claude, .codex, .gemini].contains($0.provider) && AICapabilities.rule($0, .web) != .off
+            && picks[$0.id] != false && Enterprise.permits($0, lock: lock) }
+        let prompt = """
+        Search the web for: \(query)
+
+        Reply with up to \(limit) results, most useful first, each as:
+        N. title
+           URL
+           one or two lines on what the page says
+        Then one short paragraph that answers the query from those pages. Use only what you found and give the real URLs.
+        """
+        for cloud in able.prefix(2) {
+            if cancellation?.isCancelled == true { break }
+            if case .success(let text) = Answerer.ask(cloud, prompt: prompt, timeout: 240, cancellation: cancellation, web: true, run: RunConditions.app(cloud)),
+               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return LocalAgent.Output("[searched by \(cloud.provider.title) (\(cloud.name)): SearXNG on this Mac was not ready]\n" + text)
+            }
+        }
+        return LocalAgent.Output("{\"error\": \"web_search failed: \(why.replacingOccurrences(of: "\"", with: "'")) No cloud AI could search instead.\"}", failed: true)
     }
 }

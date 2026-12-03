@@ -34,6 +34,7 @@ public enum LocalAgent {
         public var resultCharacters = 50_000    // one tool result sent back (start and end kept)
         public var contextTokens = 65_536       // the model's context; past 3/4 of it older turns are shortened (stage 4)
         public var sameFailures = 5             // one tool failing on one file this many times in a row ends the run
+        public var todoList = false             // stage 8: the loop's own todo_list, kept through folding (Hermes's)
         public init() {}
     }
     // One request (the JSON body) → the decoded reply. `http(address:)` is the real one; tests give a fake model.
@@ -42,6 +43,9 @@ public enum LocalAgent {
     public static func run(model: String, system: String, task: String, tools: [Tool], send: Send, limits: Limits = Limits(),
                            cancellation: DebateCancellation? = nil, events: ((Event) -> Void)? = nil) -> Result<String, Answerer.Failure> {
         var messages: [[String: Any]] = [["role": "system", "content": system], ["role": "user", "content": task]]
+        // Stage 8: a plan the model keeps with todo_list; it goes into the summary when the middle of a long run is folded.
+        let plan = Plan()
+        let tools = limits.todoList && !tools.contains(where: { $0.name == "todo_list" }) ? tools + [planTool(plan)] : tools
         let listed: [[String: Any]] = tools.map {
             ["type": "function", "function": ["name": $0.name, "description": $0.description, "parameters": $0.parameters]]
         }
@@ -54,11 +58,12 @@ public enum LocalAgent {
         while true {
             if cancellation?.isCancelled == true { return .failure(.failed("Cancelled")) }
             if stop == nil && calls >= limits.calls { stop = "The tool call limit (\(limits.calls)) is reached." }
+            if empty > 0 && messages.last?["role"] as? String != "user" { empty = 0 }   // a reply came in between: the ladder starts again
             if let stop, !stopAsked {
                 stopAsked = true
                 messages.append(["role": "user", "content": stop + " Do not call tools. Answer now: what you changed, what is left, and the last error."])
             }
-            if let note = compact(&messages, task: task, limit: limits.contextTokens, steps: done) {
+            if let note = compact(&messages, task: task, limit: limits.contextTokens, steps: done, plan: plan.text) {
                 if note.hasPrefix("folded") { seen = [:] }   // earlier contents are gone: reading them again is not a repeat
                 events?(.compacted(note))
             }
@@ -73,20 +78,34 @@ public enum LocalAgent {
                 let error = ((reply["error"] as? [String: Any])?["message"] as? String) ?? (reply["error"] as? String)
                 return .failure(.failed(error ?? L("로컬 모델 답의 형식을 읽지 못했어요.", "Could not read the local model's reply.")))
             }
-            let text = visible(message["content"] as? String ?? "")
+            var text = visible(message["content"] as? String ?? "")
+            var sentCalls = message["tool_calls"] as? [[String: Any]] ?? []
+            // Stage 8: a call the server did not take apart, left in the text as Hermes's <tool_call>{…}</tool_call> or
+            // Qwen Coder's <function=…> (mlx_lm logged "Failed to parse tool call" and the run ended empty).
+            if sentCalls.isEmpty && stop == nil && !listed.isEmpty {
+                let found = textCalls(text)
+                if !found.calls.isEmpty { (sentCalls, text) = (found.calls, found.text) }
+            }
             // Each call keeps an id (a server that sends none gets one), so its result goes back under the same one.
-            let toolCalls = (stop != nil ? [] : (message["tool_calls"] as? [[String: Any]] ?? [])).enumerated().map { index, call -> [String: Any] in
+            let toolCalls = (stop != nil ? [] : sentCalls).enumerated().map { index, call -> [String: Any] in
                 var call = call
                 if (call["id"] as? String ?? "").isEmpty { call["id"] = "call_\(calls)_\(index)" }
                 return call
             }
             if toolCalls.isEmpty {
                 if !text.isEmpty || stop != nil { return text.isEmpty ? .failure(.failed(L("빈 답이 왔어요.", "Empty reply."))) : .success(text) }
-                // An empty reply (it only thought): asked once to go on; then the report it wrote beside its last calls
-                // is the answer (benchmark 06: the work was done and reported, then two empty replies), else it fails.
+                // An empty reply: asked to go on, in Hermes's words for what came before (tool results, or only thinking),
+                // up to three times; then the report it wrote beside its last calls is the answer (benchmark 06: the work
+                // was done and reported, then empty replies), else it fails.
                 empty += 1
-                if empty > 1 { return said.isEmpty ? .failure(.failed(L("빈 답이 왔어요.", "Empty reply."))) : .success(said) }
-                messages.append(["role": "user", "content": "Your reply was empty. Continue the task: call a tool, or give your final answer."])
+                if empty > 3 { return said.isEmpty ? .failure(.failed(L("빈 답이 왔어요.", "Empty reply."))) : .success(said) }
+                let thought = !((message["reasoning_content"] ?? message["reasoning"] ?? message["thinking"]) as? String ?? "").isEmpty
+                    || (message["content"] as? String ?? "").contains("<think>")
+                let afterTools = messages.last?["role"] as? String == "tool"
+                messages.append(["role": "user", "content": afterTools && empty == 1
+                    ? "You got the tool results above but wrote nothing. Continue the task: call the next tool, or give your final answer."
+                    : thought ? "You only thought and wrote no answer. Write your answer now, or call a tool."
+                    : "Your reply was empty. Continue the task: call a tool, or give your final answer."])
                 continue
             }
             // Broken arguments: the same request is sent once more without a word (a sampled model often gets it
@@ -150,6 +169,77 @@ public enum LocalAgent {
         }
     }
 
+    // Stage 8: the run's task list (Hermes's todo_list): written whole or merged by id, read with no arguments.
+    final class Plan {
+        var items: [(id: String, content: String, status: String)] = []
+        var text: String {
+            items.map { item in
+                let mark = ["completed": "[x]", "in_progress": "[>]", "cancelled": "[-]"][item.status] ?? "[ ]"
+                return "\(mark) \(item.id). \(item.content)"
+            }.joined(separator: "\n")
+        }
+    }
+    static let planStates = ["pending", "in_progress", "completed", "cancelled"]
+    static func planTool(_ plan: Plan) -> Tool {
+        let item: [String: Any] = ["type": "object", "properties": [
+            "id": ["type": "string", "description": "Short id of the item (1, 2, …)"],
+            "content": ["type": "string", "description": "What to do"],
+            "status": ["type": "string", "enum": planStates]], "required": ["content", "status"]]
+        return Tool(name: "todo_list", description: "Your task list for work with 3 or more steps. Pass `todos` to write it (the whole list, or with merge=true only the items to change, by id); call with no arguments to read it. Keep one item in_progress and mark items completed as you finish them. The list stays when older messages are shortened.",
+                    parameters: ["type": "object", "properties": ["todos": ["type": "array", "items": item, "description": "Task items to write."],
+                                                                  "merge": ["type": "boolean", "description": "true: update the items with these ids and keep the rest"]]],
+                    aliases: ["todo", "todo_write", "todowrite", "plan", "update_plan"]) { arguments in
+            if let todos = arguments["todos"] as? [[String: Any]] {
+                let merge = arguments["merge"] as? Bool ?? (arguments["merge"] as? String == "true")
+                var items = merge ? plan.items : []
+                for (index, todo) in todos.prefix(100).enumerated() {
+                    let id = (todo["id"] as? String) ?? (todo["id"] as? Int).map(String.init) ?? String((merge ? plan.items.count : 0) + index + 1)
+                    let status = planStates.contains(todo["status"] as? String ?? "") ? todo["status"] as! String : "pending"
+                    let content = String((todo["content"] as? String ?? todo["task"] as? String ?? "").prefix(500))
+                    if let at = items.firstIndex(where: { $0.id == id }) {
+                        items[at] = (id, content.isEmpty ? items[at].content : content, status)
+                    } else if !content.isEmpty { items.append((id, content, status)) }
+                }
+                plan.items = items
+            } else if arguments["todos"] != nil {
+                return Output("{\"error\": \"todos must be a list of {id, content, status} objects.\"}", failed: true)
+            }
+            return Output(plan.items.isEmpty ? "[the task list is empty]" : plan.text)
+        }
+    }
+
+    // Calls the server left in the text: Hermes's <tool_call>{"name": …, "arguments": {…}}</tool_call> (the closing tag
+    // may be missing at the end) and Qwen Coder's <tool_call><function=name><parameter=key>value</parameter></function>.
+    // The text around them stays the reply's text.
+    static func textCalls(_ content: String) -> (calls: [[String: Any]], text: String) {
+        guard content.contains("<tool_call>") || content.contains("<function=") else { return ([], content) }
+        var calls: [[String: Any]] = [], rest = content
+        let block = try! NSRegularExpression(pattern: #"<tool_call>\s*([\s\S]*?)\s*(?:</tool_call>|$)|(<function=[\s\S]*?</function>)"#)
+        let whole = content as NSString
+        for match in block.matches(in: content, range: NSRange(location: 0, length: whole.length)).reversed() {
+            let inner = match.range(at: 1).location != NSNotFound ? whole.substring(with: match.range(at: 1)) : whole.substring(with: match.range(at: 2))
+            var name: String?, arguments: Any?
+            if let object = (try? JSONSerialization.jsonObject(with: Data(inner.utf8))) as? [String: Any] ?? Self.arguments(inner) {
+                name = object["name"] as? String
+                arguments = object["arguments"] ?? object["parameters"] ?? [String: Any]()
+            } else if let function = inner.range(of: #"<function=([^>\s]+)>"#, options: .regularExpression) {
+                name = String(inner[function].dropFirst(10).dropLast())
+                var values: [String: Any] = [:]
+                let parameter = try! NSRegularExpression(pattern: #"<parameter=([^>\s]+)>\n?([\s\S]*?)\n?</parameter>"#)
+                for found in parameter.matches(in: inner, range: NSRange(location: 0, length: (inner as NSString).length)) {
+                    let key = (inner as NSString).substring(with: found.range(at: 1)), value = (inner as NSString).substring(with: found.range(at: 2))
+                    values[key] = (try? JSONSerialization.jsonObject(with: Data(value.utf8), options: [.fragmentsAllowed])).flatMap { $0 is String ? nil : $0 } ?? value
+                }
+                arguments = values
+            }
+            guard let name, !name.isEmpty else { continue }
+            let text = arguments is String ? arguments as! String : (try? JSONSerialization.data(withJSONObject: arguments ?? [:])).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
+            calls.insert(["id": "text_call_\(calls.count)_\(UUID().uuidString.prefix(6))", "type": "function", "function": ["name": name, "arguments": text]], at: 0)
+            rest = (rest as NSString).replacingCharacters(in: match.range, with: "")
+        }
+        return (calls, rest.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
     // A tool by the name the model used: exact, then without case, '-', a "functions." prefix or a "_tool" end, then an alias.
     static func resolve(_ name: String, in tools: [Tool]) -> Tool? {
         if let tool = tools.first(where: { $0.name == name }) { return tool }
@@ -187,7 +277,7 @@ public enum LocalAgent {
     // Past 3/4 of the context: first every older tool result shrinks to one line (the last four stay whole); if that is
     // not enough, the middle (everything between the task and the last turns) becomes one summary of what was done.
     // The brief and the task always stay. The front only changes when it is shrunk, so a prompt cache holds between.
-    static func compact(_ messages: inout [[String: Any]], task: String, limit: Int, steps: [Step]) -> String? {
+    static func compact(_ messages: inout [[String: Any]], task: String, limit: Int, steps: [Step], plan: String = "") -> String? {
         let budget = limit * 3 / 4, aim = limit / 2   // aim: what the kept tail may fill
         guard tokens(messages) > budget else { return nil }
         var shortened = 0
@@ -219,7 +309,7 @@ public enum LocalAgent {
             tail[index]["content"] = trimmed(tail[index]["content"] as? String ?? "", limit / 2)
         }
         // The summary goes with the task in its one user message: some templates refuse two user turns in a row.
-        messages = [messages[0], ["role": "user", "content": task + "\n\n" + summary(steps)]] + tail
+        messages = [messages[0], ["role": "user", "content": task + "\n\n" + summary(steps) + (plan.isEmpty ? "" : "\nYour task list (todo_list):\n" + plan)]] + tail
         return "folded \(folded) earlier messages into a summary"
     }
 

@@ -9,11 +9,12 @@ extension LocalAgent {
     // One call of the app's file bridge by its own tool name; the result is the bridge's text and its error flag.
     public typealias Bridge = (_ name: String, _ arguments: [String: Any]) -> Output
 
-    public static func hermesTools(folder: String, bridge: @escaping Bridge) -> [Tool] {
+    // `checks`: the bridge also offers check_syntax, run after each edit that went through (stage 8).
+    public static func hermesTools(folder: String, checks: Bool = false, bridge: @escaping Bridge) -> [Tool] {
         // The bridge gives real paths (/private/var/…); the caller's folder may be the short form of the same one.
         let real = folder.withCString { realpath($0, nil) }.map { path in defer { free(path) }; return String(cString: path) }
         let trim = { (path: String) in path.hasSuffix("/") && path.count > 1 ? String(path.dropLast()) : path }
-        let files = HermesFiles(folders: Array(Set([folder, real ?? folder])).map(trim), base: trim(folder), bridge: bridge, memory: HermesFiles.Memory())
+        let files = HermesFiles(folders: Array(Set([folder, real ?? folder])).map(trim), base: trim(folder), bridge: bridge, memory: HermesFiles.Memory(), checks: checks)
         let string: [String: Any] = ["type": "string"], integer: [String: Any] = ["type": "integer"]
         func schema(_ properties: [String: [String: Any]], _ required: [String]) -> [String: Any] {
             ["type": "object", "properties": properties, "required": required]
@@ -110,10 +111,12 @@ struct HermesFiles {
     let base: String                   // relative paths are made absolute in it: the app's bridge would take its first root (the chat's folder)
     let bridge: LocalAgent.Bridge
     let memory: Memory
+    var checks = false
     static let readLines = 2000, readCharacters = 100_000, diffCharacters = 6000
     final class Memory {
         var failedPatches: [String: Int] = [:]   // patches that missed, per file, since its last good one
         var applied: Set<String> = []            // file + new_string of patches that went through ("already applied")
+        var seen: Set<String> = []               // files read, patched or written in this run (stage 8: write_file's guard)
     }
 
     func read(_ arguments: [String: Any]) -> LocalAgent.Output {
@@ -144,6 +147,7 @@ struct HermesFiles {
                 if numbered.count + next.count > Self.readCharacters && !numbered.isEmpty { cut = true; break }
                 numbered += next; line += 1
             }
+            memory.seen.insert(fixed(path))
             if total == 0 { return LocalAgent.Output("[\(relative(path)) is empty]") }
             var text = String(numbered.dropLast())
             if cut || line <= total { text += "\n[lines \(start)-\(line - 1) of \(total). Use offset=\(line) to read more.]" }
@@ -243,6 +247,7 @@ struct HermesFiles {
         }
         memory.failedPatches[relative(path)] = nil
         memory.applied.insert(relative(path) + "\u{0}" + new)
+        memory.seen.insert(fixed(path))
         var diff = "(the file is too long to show a diff; read_file the changed lines to see them)"
         if let before {
             let after = all && !loose ? before.replacingOccurrences(of: sent, with: replacement)
@@ -250,7 +255,7 @@ struct HermesFiles {
             diff = Self.diff(before, after, name: relative(path))
             if diff.count > Self.diffCharacters { diff = String(diff.prefix(Self.diffCharacters)) + "\n[… diff cut …]" }
         }
-        return LocalAgent.Output("Patched \(relative(path))" + (loose ? " (old_string matched once spacing, quotes or line numbers were set aside)" : "") + ":\n" + diff)
+        return checked(path, LocalAgent.Output("Patched \(relative(path))" + (loose ? " (old_string matched once spacing, quotes or line numbers were set aside)" : "") + ":\n" + diff))
     }
 
     // A patch that missed: the nearest lines to copy from, and from the third miss on one file, another way.
@@ -355,9 +360,23 @@ struct HermesFiles {
         guard let content = arguments["content"] as? String else {
             return Self.error("write_file: missing required field 'content' (a string). Re-emit the tool call with the full content.")
         }
+        // Hermes's stale-overwrite guard: a file that is there and was not read in this run is not replaced blind.
+        if !memory.seen.contains(fixed(path)), case .read = lines(path, from: 1, to: 1) {
+            return Self.error("write_file would replace \(relative(path)), which you have not read in this task. Read it with read_file first (or change part of it with patch), then write it again.")
+        }
         let written = call("write_file", ["path": path, "content": content])
         if written.failed { return failure(written, path) }
-        return Self.json(["success": true, "path": relative(path), "bytes_written": (Self.decode(written.text) as? [String: Any])?["bytes"] as? Int ?? content.utf8.count])
+        memory.seen.insert(fixed(path))
+        return checked(path, Self.json(["success": true, "path": relative(path), "bytes_written": (Self.decode(written.text) as? [String: Any])?["bytes"] as? Int ?? content.utf8.count]))
+    }
+
+    // Stage 8: an edit that went through is checked by the file's own syntax checker (Hermes lints after each edit), so a
+    // broken file shows at once instead of at the test. The edit stays; the model is told to fix it.
+    func checked(_ path: String, _ output: LocalAgent.Output) -> LocalAgent.Output {
+        guard checks else { return output }
+        let check = call("check_syntax", ["path": path])
+        guard check.failed else { return output }
+        return LocalAgent.Output(output.text + "\n\nSyntax check FAILED after this edit (the edit was saved; fix it before you finish):\n" + check.text)
     }
 
     enum Read { case read([String: Any]), failed(LocalAgent.Output) }

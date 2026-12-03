@@ -149,9 +149,11 @@ public enum Answerer {
         let model = CloudModels.model(account, picked: run.model)
         let effort = CloudEffort.level(account, hard: run.thinkHard, harder: run.thinkHarder, picked: run.effort, model: model)
         // A model on this Mac with hands (LocalHands) works on the linked folders with the tool loop, not the read protocol.
+        // A model that took no tools (nil) answers with the one reply below.
         if account.provider == .ollama, LocalHands.enabled(account), let open = run.hands, let tools = open(cancellation) {
-            defer { tools.close() }
-            return LocalHands.answer(account, prompt: prompt, tools: tools, timeout: timeout, cancellation: cancellation, run: run, progress: progress)
+            let answer = LocalHands.answer(account, prompt: prompt, tools: tools, timeout: timeout, cancellation: cancellation, run: run, progress: progress)
+            tools.close()
+            if let answer { return answer }
         }
         // A model on this Mac on a short prompt (LocalModel.fullPrompt, a LocalChat) gets no file-reading protocol either:
         // a small model copies the protocol's JSON into its reply instead of answering.

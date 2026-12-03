@@ -75,6 +75,10 @@ It runs only on your Mac. The developer runs no server and collects no data from
 
 - Models through Ollama or a local server run on this Mac; the chat sent to them does not leave it. With MLX on two
   Macs (Beta) the model runs across both, and the app reaches the other Mac with `ssh`.
+- With Hands and the AI's web switch on, a model on this Mac can read web pages and search: searches go through SearXNG on
+  this Mac to public search engines (the query leaves the Mac, the chat does not); while SearXNG is not ready, the query
+  is sent to a cloud AI allowed in that chat, which searches with its own web tool. Its terminal and the app tools it
+  calls follow the same rules as the cloud AIs' (folders, approvals, Enterprise locks).
 - Mac control is off by default and set per AI (off, ask, on). Screenshots and screen contents it reads are sent to the
   AI service answering that chat.
 

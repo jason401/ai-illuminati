@@ -719,7 +719,7 @@ let agentStop = DebateCancellation(); agentStop.cancel()
 let agentStopped = LocalAgent.run(model: "m", system: "s", task: "t", tools: agentTools, send: agentModel([["content": "x"]]), cancellation: agentStop)
 expect(failure(agentStopped).map { if case .failed("Cancelled") = $0 { return true }; return false } == true && agentBodies.isEmpty, "a stopped token sends nothing")
 let agentEmpty = LocalAgent.run(model: "m", system: "s", task: "t", tools: agentTools, send: agentModel([["content": ""], ["content": "  "]]))
-expect(failure(agentEmpty) != nil && agentBodies.count == 2, "an empty reply is asked about once, then the run fails")
+expect(failure(agentEmpty) != nil && agentBodies.count == 4, "an empty reply is asked about up to three times, then the run fails: \(agentBodies.count)")
 let agentSaid = LocalAgent.run(model: "m", system: "s", task: "t", tools: agentTools, send: agentModel([
     ["content": "Fixed it; the check passes.", "tool_calls": [agentCall("s1", "read_file", #"{"path":"a"}"#)]], ["content": ""], ["content": ""]]))
 expect((try? agentSaid.get()) == "Fixed it; the check passes.", "after two empty replies the report written beside the last calls is the answer: \(agentSaid)")
@@ -884,12 +884,12 @@ expect((try? loopCap.get()) == "done" && loopRan == ["a", "b"] && capIDs.count =
        "calls past the limit in one reply are not run, and a call without an id gets the one its result carries: \(loopRan) \(capIDs)")
 
 
-// Stage 5: hands. Off by default and only for a model on this Mac; on, an answer whose run has hands goes through the
+// Stage 5: hands, on by default since stage 8 and only for a model on this Mac; on, an answer whose run has hands goes through the
 // loop with Hermes's tools over the caller's bridge (no patch or write_file when it may only read, run_check when the
 // bridge offers project_run), shows what it does, and closes the bridge at the end. Off, the hands are never opened.
 let handsAccount = Account(id: "hands-local", provider: .ollama, name: "Qwen", model: "qwen-test")
 let handsDefaults = UserDefaults(suiteName: NSTemporaryDirectory() + "hands-\(UUID().uuidString)")!
-expect(!LocalHands.enabled(handsAccount, defaults: handsDefaults), "hands are off at first")
+expect(LocalHands.enabled(handsAccount, defaults: handsDefaults), "hands are on at first (stage 8)")
 LocalHands.set(true, for: handsAccount, defaults: handsDefaults)
 LocalHands.set(true, for: Account(id: "hands-cloud", provider: .claude, name: "Claude"), defaults: handsDefaults)
 expect(LocalHands.enabled(handsAccount, defaults: handsDefaults) && !LocalHands.enabled(Account(id: "hands-cloud", provider: .claude, name: "Claude"), defaults: handsDefaults),
@@ -909,6 +909,7 @@ LocalHands.sendForTests = agentModel([["tool_calls": [agentCall("h1", "read_file
                                       ["tool_calls": [agentCall("h2", "patch", #"{"path": "calc.py", "old_string": "return a - b", "new_string": "return a + b"}"#)]],
                                       ["content": "Fixed add()."]])
 UserDefaults.app.set(false, forKey: "localEnabled")   // the reply without hands fails at once instead of asking Ollama
+LocalHands.set(false, for: handsAccount)
 let handsOff = Answerer.ask(handsAccount, prompt: "fix add", run: handsRun)
 expect(handsOpened == 0 && agentBodies.isEmpty, "with hands off the loop is not used and the hands are not opened: \(handsOff)")
 LocalHands.set(true, for: handsAccount)
@@ -917,8 +918,8 @@ let handsAnswer = Answerer.ask(handsAccount, prompt: "fix add", run: handsRun) {
 let handsTools = ((agentBodies.first?["tools"] as? [[String: Any]]) ?? []).compactMap { ($0["function"] as? [String: Any])?["name"] as? String }
 expect((try? handsAnswer.get()) == "Fixed add()." && handsFiles.files["/w/calc.py"] == "def add(a, b):\n    return a + b\n" && handsOpened == 1 && handsClosed == 1,
        "with hands on the answer is the loop's: it read and patched through the bridge, opened and closed once: \(handsAnswer)")
-expect(handsTools == ["read_file", "search_files", "patch", "write_file", "run_check"] && handsActivities.count == 2 && handsActivities[1].contains("calc.py"),
-       "Hermes's tools, run_check for the project's test, and what it does is shown: \(handsTools) \(handsActivities)")
+expect(handsTools == ["read_file", "search_files", "patch", "write_file", "run_check", "delegate_task", "clarify", "todo_list"] && handsActivities.count == 2 && handsActivities[1].contains("calc.py"),
+       "Hermes's tools, run_check for the project's test, the helper, the question and the task list, and what it does is shown: \(handsTools) \(handsActivities)")
 expect(((agentBodies.first?["messages"] as? [[String: Any]])?.first?["content"] as? String ?? "").hasPrefix("You are a coding agent working in the folder /w."), "the short coding brief leads the system prompt")
 agentBodies = []; handsWrites = false
 LocalHands.sendForTests = agentModel([["content": "It subtracts."]])

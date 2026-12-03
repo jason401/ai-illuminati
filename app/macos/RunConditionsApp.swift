@@ -4,6 +4,7 @@ import AIRuntime
 import AIWorkspace
 import AIIntegrations
 import AIChat
+import AISpaces
 
 // What Answerer starts each tool with (RunConditions), put together by the app: Answerer knows nothing about
 // folders, project work, AI Face or AutoGuard, and Workspace (Workspace.swift) gives only what this needs: the
@@ -78,17 +79,21 @@ extension RunConditions {
         }
         // A local model with hands (Settings by AI): the file bridge of the same folders, rules and backup as the CLIs,
         // opened when its answer starts and closed when it ends (AIRuntime's LocalHands decides nothing about permissions).
-        // Only with a project or a linked folder: a plain chat (its own folder only) keeps the one reply.
-        let own = PaperFetch.chatFolder(room: workspace.room, roots: workspace.binding.roots)?.standardizedFileURL.path
-        let linked = workspace.binding.roots.filter { $0.directory && URL(fileURLWithPath: $0.path).standardizedFileURL.path != own }
+        // Only with a project or a folder the user linked: a plain chat (its own folder and the Spaces folder the chat
+        // adds by itself) keeps the one reply.
+        func plain(_ path: String) -> String { URL(fileURLWithPath: path).standardizedFileURL.path }
+        let own = plain(AccountStore.supportDir + "/chats/\(workspace.room.uuidString).work/files"), spaces = plain(SpaceStore.root.path)
+        let linked = workspace.binding.roots.filter { $0.directory && ![own, spaces].contains(plain($0.path)) }
         if account.provider == .ollama, LocalHands.enabled(account), workspace.binding.project != nil || !linked.isEmpty {
-            run.hands = {
+            run.hands = { cancellation in
                 let directory = NativeSessions.directory(workspace.room)
-                guard let bridge = try? answering.fileBridge(in: directory, tools: ToolHub.workspaceLink) else { return nil }
+                guard let bridge = try? answering.fileBridge(in: directory, tools: ToolHub.workspaceLink, cancellation: cancellation) else { return nil }
                 let roots = workspace.binding.roots.filter(\.directory).map(\.path)
                 let folder = workspace.binding.project?.root
                     ?? linked.first { $0.writable == true }?.path ?? linked.first?.path ?? directory.path
-                return LocalHands.Tools(folder: folder, others: roots.filter { $0 != folder }, writes: answering.writes,
+                // patch and write_file only when the folder it works in may be changed (not when only the chat's folder may).
+                let writes = answering.writes && workspace.binding.roots.contains { plain($0.path) == plain(folder) && $0.writable == true }
+                return LocalHands.Tools(folder: folder, others: roots.filter { $0 != folder }, writes: writes,
                                         call: bridge.call, offered: bridge.offered, close: bridge.close)
             }
         }

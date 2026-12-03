@@ -21,7 +21,8 @@ extension Discussion: TodoChats {
     public func crew(lock: EnterpriseLock?, allowed: [String], local: Bool) -> (lead: Account, reviewer: Account?)? {
         let cloud = AutoPick.todoCrew(allowed.isEmpty ? model.accounts.filter { !autoOff.contains($0.id) } : model.accounts, usage: model.latestUsage, lock: lock, allowed: allowed)
         guard local, model.localEnabled, let cloud,
-              let hands = model.accounts.first(where: { LocalHands.enabled($0) && Enterprise.permits($0, lock: lock) && (allowed.isEmpty || allowed.contains($0.id)) })
+              let hands = model.accounts.first(where: { LocalHands.enabled($0) && Enterprise.permits($0, lock: lock) && model.latestUsage[$0.id]?.needsLogin != true
+                  && (allowed.isEmpty ? model.autoTeamPicks[$0.id] != false : allowed.contains($0.id)) })   // a local model is off for automatic picks unless turned on, so only a switch turned off counts
         else { return cloud }
         return (hands, cloud.lead)
     }

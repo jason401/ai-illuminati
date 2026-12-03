@@ -529,9 +529,16 @@ extension Discussion {
             ? backup.flatMap { ProjectSnapshot.documents(backup: $0, root: reviewRoot) } : ProjectSnapshot.take(root: reviewRoot)
         if let todoReviewBase { start?.head = todoReviewBase }
         if let backup { start?.folders = ProjectSnapshot.editedFolders(backup: backup, skip: [reviewRoot, Self.chatFolder(id).path]) }
+        // A cloud reviewer that may check and commit a local model's work now: allowed in this chat and signed in.
+        func finisherOK(_ id: String) -> Bool {
+            guard let account = model.accounts.first(where: { $0.id == id }) else { return false }
+            return account.provider != .ollama && !excluded.contains(id) && Enterprise.permits(account, lock: chatLock) && model.latestUsage[id]?.needsLogin != true
+        }
         while !cancellation.isCancelled && Date() < run.deadline && !run.activeExpired {
-            // A model on this Mac works only with hands and when it was picked as the lead (a local-ok TODO, Todo.swift).
-            let eligible = model.accounts.filter { ([.claude, .codex, .gemini].contains($0.provider) || (LocalHands.enabled($0) && model.localEnabled && $0.id == preferred)) && !excluded.contains($0.id) && Enterprise.permits($0, lock: chatLock) && (workers?.contains($0.id) ?? true) }
+            // A model on this Mac works only with hands, when it was picked as the lead (a local-ok TODO, Todo.swift), in a
+            // Git project, and with a cloud reviewer here to check and commit its work (finisher below).
+            let localLeads = model.localEnabled && !selected.isDocuments && !selected.isFolderless && reviewers.contains { id in finisherOK(id) }
+            let eligible = model.accounts.filter { ([.claude, .codex, .gemini].contains($0.provider) || (localLeads && LocalHands.enabled($0) && $0.id == preferred)) && !excluded.contains($0.id) && Enterprise.permits($0, lock: chatLock) && (workers?.contains($0.id) ?? true) }
             let account = preferred.flatMap { wanted in eligible.first { $0.id == wanted } }
                 ?? AutoPick.choose(workers == nil ? eligible.filter { !autoOff.contains($0.id) } : eligible, usage: model.latestUsage, lock: chatLock, current: config.lastSoloAccountID)
             guard let account else {
@@ -630,8 +637,11 @@ extension Discussion {
                 if splitThisTurn { end(); return }
                 // A model on this Mac made the change and did not commit it (stage 6): a cloud reviewer reads the
                 // diff, fixes what is wrong, runs the tests, commits and reports, in the same turn and with the same backup.
-                if account.provider == .ollama, !cancellation.isCancelled {
-                    let finisher = reviewers.compactMap { id in model.accounts.first { $0.id == id && $0.provider != .ollama && !excluded.contains($0.id) } }.first
+                if account.provider == .ollama {
+                    if cancellation.isCancelled {
+                        end(L("프로젝트 작업을 중지했습니다. 로컬 모델이 고친 내용은 commit하지 않고 보존했어요.", "Project work stopped. The local model's changes are kept, not committed.")); return
+                    }
+                    let finisher = reviewers.filter(finisherOK).compactMap { id in model.accounts.first { $0.id == id } }.first
                     guard let finisher else {
                         end(L("로컬 모델이 고친 내용은 그대로 두었어요(commit 안 함). 검수하고 commit할 Claude/ChatGPT/Gemini가 없어요.",
                               "The local model's changes are kept, not committed: no Claude/ChatGPT/Gemini is here to check and commit them.")); return
@@ -646,7 +656,8 @@ extension Discussion {
                     let checked = attempt("\n" + Self.localCheckNote(speaker, report: text), transcript: after, fresh: fresh.map { $0 + "\n[" + speaker + "]\n" + text }, as: finisher)
                     run.endAttempt()
                     switch cancellation.isCancelled ? nil : checked {
-                    case nil: break
+                    case nil:
+                        end(L("프로젝트 작업을 중지했습니다. 로컬 모델이 고친 내용은 commit하지 않고 보존했어요.", "Project work stopped. The local model's changes are kept, not committed.")); return
                     case .success(let raw):
                         let (tagless, mood) = ChatApp.face.extract(raw)
                         if let mood { ChatApp.face.show(mood) }
@@ -655,7 +666,7 @@ extension Discussion {
                         notePeerOutcome(finisher, reply: tagless)
                         if let newState { self.saveState(newState, room: id, index: index) }
                         run.setAppStep(0, L("검수·commit: \(name)", "Check and commit: \(name)"), .done)
-                        let combined = text + "\n\n---\n\n**" + L("검수·commit", "Checked and committed") + " · " + name + "**\n\n" + reply
+                        let combined = text + "\n\n---\n\n**" + L("검수", "Check") + " · " + name + "**\n\n" + reply
                         changeTurn(id, index, save: true) {
                             $0.final = combined; $0.partial = nil; $0.activity = nil; $0.status = ""
                             $0.inputRequest = offersRequest ? request : nil

@@ -12,7 +12,8 @@ extension LocalAgent {
     public static func hermesTools(folder: String, bridge: @escaping Bridge) -> [Tool] {
         // The bridge gives real paths (/private/var/…); the caller's folder may be the short form of the same one.
         let real = folder.withCString { realpath($0, nil) }.map { path in defer { free(path) }; return String(cString: path) }
-        let files = HermesFiles(folders: Array(Set([folder, real ?? folder])).map { $0.hasSuffix("/") && $0.count > 1 ? String($0.dropLast()) : $0 }, bridge: bridge, memory: HermesFiles.Memory())
+        let trim = { (path: String) in path.hasSuffix("/") && path.count > 1 ? String(path.dropLast()) : path }
+        let files = HermesFiles(folders: Array(Set([folder, real ?? folder])).map(trim), base: trim(folder), bridge: bridge, memory: HermesFiles.Memory())
         let string: [String: Any] = ["type": "string"], integer: [String: Any] = ["type": "integer"]
         func schema(_ properties: [String: [String: Any]], _ required: [String]) -> [String: Any] {
             ["type": "object", "properties": properties, "required": required]
@@ -95,10 +96,14 @@ extension LocalAgent {
 // 9B model copied that doubled backslash into its edits (stage 2's first run; Hermes's first 07 failure was the same).
 struct HermesFiles {
     let folders: [String]
+    let base: String                   // relative paths are made absolute in it: the app's bridge would take its first root (the chat's folder)
     let bridge: LocalAgent.Bridge
     let memory: Memory
     static let readLines = 2000, readCharacters = 100_000, diffCharacters = 6000
-    final class Memory { var failedPatches: [String: Int] = [:] }   // patches that missed, per file, since its last good one
+    final class Memory {
+        var failedPatches: [String: Int] = [:]   // patches that missed, per file, since its last good one
+        var applied: Set<String> = []            // file + new_string of patches that went through ("already applied")
+    }
 
     func read(_ arguments: [String: Any]) -> LocalAgent.Output {
         let arguments = Self.named(arguments)
@@ -138,7 +143,7 @@ struct HermesFiles {
     func search(_ arguments: [String: Any]) -> LocalAgent.Output {
         let arguments = Self.named(arguments)
         guard let pattern = arguments["pattern"] as? String, !pattern.isEmpty else { return Self.error("search_files: 'pattern' is required.") }
-        let path = (arguments["path"] as? String).flatMap { $0 == "." ? nil : fixed($0) } ?? ""
+        let path = fixed(arguments["path"] as? String ?? "")
         let limit = max(Self.number(arguments["limit"]) ?? 50, 1), offset = max(Self.number(arguments["offset"]) ?? 0, 0)
         let target = (arguments["target"] as? String ?? "content").lowercased()
         if ["files", "find", "name", "filename"].contains(target) {
@@ -207,8 +212,8 @@ struct HermesFiles {
             case .many(let rows):
                 return missed(path, "old_string matches \(rows.count) places once spacing is ignored (lines \(rows.prefix(8).map(String.init).joined(separator: ", "))). Include more surrounding lines to make it unique.")
             case .none:
-                // Already done: the new text is there and the old is gone (a patch sent twice).
-                if new.trimmingCharacters(in: .whitespacesAndNewlines).count >= 8 && before.contains(new) {
+                // Already done: this same patch went through before and its new text is still there (a patch sent twice).
+                if memory.applied.contains(relative(path) + "\u{0}" + new) && before.contains(new) {
                     memory.failedPatches[relative(path)] = nil
                     return LocalAgent.Output("No change needed: new_string is already in \(relative(path)) and old_string is not, so this patch was applied before. Do not send it again; go on with the task.")
                 }
@@ -226,6 +231,7 @@ struct HermesFiles {
             return failure(edited, path)
         }
         memory.failedPatches[relative(path)] = nil
+        memory.applied.insert(relative(path) + "\u{0}" + new)
         var diff = "(the file is too long to show a diff; read_file the changed lines to see them)"
         if let before {
             let after = all && !loose ? before.replacingOccurrences(of: sent, with: replacement)
@@ -261,15 +267,19 @@ struct HermesFiles {
             return !rows.isEmpty && rows.allSatisfy { $0.range(of: #"^ *\d+\|"#, options: .regularExpression) != nil }
         }
         if isNumbered(old) {
+            // Every numbered line of new_string too (lines it adds come without a number).
             old = old.replacingOccurrences(of: numbered, with: "", options: .regularExpression)
-            if isNumbered(new) { new = new.replacingOccurrences(of: numbered, with: "", options: .regularExpression) }
+            new = new.replacingOccurrences(of: numbered, with: "", options: .regularExpression)
             let count = text.components(separatedBy: old).count - 1
             if count == 1 { return .one(old, new) }
         }
         let rows = text.components(separatedBy: "\n")
-        var wanted = old.components(separatedBy: "\n")
-        while wanted.count > 1, wanted.first?.trimmingCharacters(in: .whitespaces).isEmpty == true { wanted.removeFirst() }
-        while wanted.count > 1, wanted.last?.trimmingCharacters(in: .whitespaces).isEmpty == true { wanted.removeLast() }
+        var wanted = old.components(separatedBy: "\n"), lines = new.components(separatedBy: "\n")
+        func blank(_ line: String?) -> Bool { line?.trimmingCharacters(in: .whitespaces).isEmpty == true }
+        // Blank lines around old_string are not looked for; as many around new_string go with them.
+        while wanted.count > 1, blank(wanted.first) { wanted.removeFirst(); if lines.count > 1, blank(lines.first) { lines.removeFirst() } }
+        while wanted.count > 1, blank(wanted.last) { wanted.removeLast(); if lines.count > 1, blank(lines.last) { lines.removeLast() } }
+        new = lines.joined(separator: "\n")
         for indentation in [false, true] {
             let keys = wanted.map { plain($0, indentation) }
             guard keys.contains(where: { !$0.isEmpty }), rows.count >= keys.count else { return .none }
@@ -373,23 +383,25 @@ struct HermesFiles {
         return Self.error(output.text.isEmpty ? "\(relative(path)): the tool failed" : output.text)
     }
 
-    // One bridge call with the path mistakes small models make taken care of (stage 3): an absolute path that lost its
-    // leading "/", and a path written from "/" that is meant inside the folder ("/app/users.py"), tried again relative
-    // to the folder when the bridge finds it outside or missing. A new file goes there only if its folder exists.
+    // One bridge call with the path made absolute in the folder, and the mistakes small models make with paths taken
+    // care of (stage 3): an absolute path that lost its leading "/", and one written from "/" that is meant inside the
+    // folder ("/app/users.py"), tried there again when the bridge finds it outside or missing. A write goes there only
+    // as a new file in a folder that exists, so it never replaces a file the model did not name.
     func call(_ name: String, _ arguments: [String: Any]) -> LocalAgent.Output {
         var arguments = arguments
-        guard let given = arguments["path"] as? String, !given.isEmpty else { return bridge(name, arguments) }
-        let path = fixed(given)
+        let path = fixed(arguments["path"] as? String ?? "")
         arguments["path"] = path
         let output = bridge(name, arguments)
-        guard output.failed, path.hasPrefix("/"), !folders.contains(where: { path == $0 || path.hasPrefix($0 + "/") }) else { return output }
+        guard output.failed, !folders.contains(where: { path == $0 || path.hasPrefix($0 + "/") }) else { return output }
         let missing = output.text.contains("outside linked roots") || output.text.contains("read_failed") || output.text.contains("No such file")
-        let inside = String(path.drop { $0 == "/" })
-        guard missing, !inside.isEmpty else { return output }
+        let rest = String(path.drop { $0 == "/" })
+        guard missing, !rest.isEmpty else { return output }
+        let inside = base + "/" + rest
         if name == "write_file" {
+            // A folder read as a file says "Not a regular file"; a missing one is not found, nor is a missing file.
             let parent = (inside as NSString).deletingLastPathComponent
-            // A folder read as a file says "Not a regular file"; a missing one is not found.
-            if !parent.isEmpty && !bridge("read_document", ["path": parent, "start": 1, "end": 1]).text.contains("Not a regular file") { return output }
+            guard bridge("read_document", ["path": parent, "start": 1, "end": 1]).text.contains("Not a regular file"),
+                  bridge("read_document", ["path": inside, "start": 1, "end": 1]).text.contains("read_failed") else { return output }
         }
         arguments["path"] = inside
         let again = bridge(name, arguments)
@@ -399,8 +411,11 @@ struct HermesFiles {
     func fixed(_ path: String) -> String {
         var path = path.trimmingCharacters(in: .whitespacesAndNewlines)
         if path.hasPrefix("`") || path.hasPrefix("\"") || path.hasPrefix("'") { path = path.trimmingCharacters(in: CharacterSet(charactersIn: "`\"'")) }
-        if !path.hasPrefix("/"), folders.contains(where: { ("/" + path) == $0 || ("/" + path).hasPrefix($0 + "/") }) { path = "/" + path }
-        return path
+        while path.hasPrefix("./") { path.removeFirst(2) }
+        if path.isEmpty || path == "." { return base }
+        if path.hasPrefix("/") || path.hasPrefix("~") { return path }
+        if folders.contains(where: { ("/" + path) == $0 || ("/" + path).hasPrefix($0 + "/") }) { return "/" + path }
+        return base + "/" + path
     }
 
     // Argument names other tools use for the same thing (file_path, old_str, …), as Hermes's names.
@@ -448,10 +463,13 @@ struct HermesFiles {
     }
 
     // Small models send numbers and flags as strings too ("20", "true").
+    // Kept within ±1e9, so no line arithmetic on them can overflow.
     static func number(_ value: Any?) -> Int? {
-        if let value = value as? Int { return value }
-        if let value = value as? Double { return Int(value) }
-        return (value as? String).flatMap { Int($0.trimmingCharacters(in: .whitespaces)) }
+        let found: Int?
+        if let value = value as? Int { found = value }
+        else if let value = value as? Double, value.isFinite, abs(value) < 1e15 { found = Int(value) }
+        else { found = (value as? String).flatMap { Int($0.trimmingCharacters(in: .whitespaces)) } }
+        return found.map { min(max($0, -1_000_000_000), 1_000_000_000) }
     }
     static func flag(_ value: Any?) -> Bool {
         if let value = value as? Bool { return value }

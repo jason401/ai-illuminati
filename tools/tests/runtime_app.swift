@@ -3,6 +3,7 @@ import Darwin
 import AIAccounts
 import AIRuntime
 import AIWorkspace
+import AISpaces
 @testable import AIChat
 
 // The Runtime's promises through the app's own way in: `Discussion.requestDebate` builds `RunConditions.app` and the
@@ -173,14 +174,22 @@ func testLocalHandsThroughApp() {
     try! "def add(a, b):\n    return a - b\n".write(to: work.appendingPathComponent("calc.py"), atomically: true, encoding: .utf8)
     try! "notes\n".write(to: shared.appendingPathComponent("notes.txt"), atomically: true, encoding: .utf8)
     let account = Account(id: "hands-app", provider: .ollama, name: "Qwen", model: "qwen-test")
-    let binding = WorkspaceBinding(roots: [WorkspaceRoot(path: work.path, directory: true, writable: true), WorkspaceRoot(path: shared.path, directory: true)])
-    let invocation = WorkspaceInvocation(binding: binding, room: UUID())
+    // As the chat lists them: its own folder first (the bridge's root 0, where a bare relative path would go), then the linked ones.
+    let room = UUID()
+    let own = URL(fileURLWithPath: AccountStore.supportDir).appendingPathComponent("chats/\(room.uuidString).work/files")
+    try! fm.createDirectory(at: own, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: own.deletingLastPathComponent()) }
+    let ownRoot = WorkspaceRoot(path: own.path, directory: true, writable: true)
+    let binding = WorkspaceBinding(roots: [ownRoot, WorkspaceRoot(path: work.path, directory: true, writable: true), WorkspaceRoot(path: shared.path, directory: true)])
+    let invocation = WorkspaceInvocation(binding: binding, room: room)
     expect(RunConditions.app(account, invocation).hands == nil, "no hands while they are off")
     LocalHands.set(true, for: account)
+    let plainChat = WorkspaceInvocation(binding: WorkspaceBinding(roots: [ownRoot, WorkspaceRoot(path: SpaceStore.root.path, directory: true, writable: true)]), room: room)
+    expect(RunConditions.app(account, plainChat).hands == nil, "a chat with only its own folder and the Spaces folder keeps the one reply")
     defer { LocalHands.set(false, for: account); LocalHands.sendForTests = nil }
     let run = RunConditions.app(account, invocation)
-    guard let tools = run.hands?() else { expect(false, "hands open the app's file bridge"); return }
-    expect(tools.folder == work.path && tools.others == [shared.path] && tools.writes && tools.offered.contains("edit_file"),
+    guard let tools = run.hands?(nil) else { expect(false, "hands open the app's file bridge"); return }
+    expect(tools.folder == work.path && tools.others == [own.path, shared.path] && tools.writes && tools.offered.contains("edit_file"),
            "the folder of its own leads, the other linked folder is named: \(tools.folder) \(tools.others) \(tools.offered)")
     let denied = tools.call("write_file", ["path": shared.appendingPathComponent("notes.txt").path, "content": "changed"])
     expect(denied.failed && (try? String(contentsOf: shared.appendingPathComponent("notes.txt"), encoding: .utf8)) == "notes\n",
@@ -195,7 +204,12 @@ func testLocalHandsThroughApp() {
     let answer = Answerer.ask(account, prompt: "fix add in calc.py", run: run)
     let results = (sent.last?["messages"] as? [[String: Any]] ?? []).filter { $0["role"] as? String == "tool" }.compactMap { $0["content"] as? String }
     expect((try? answer.get()) == "Fixed add()." && (try? String(contentsOf: work.appendingPathComponent("calc.py"), encoding: .utf8)) == "def add(a, b):\n    return a + b\n"
-           && results.first?.hasPrefix("1|def add(a, b):") == true && results.last?.contains("+    return a + b") == true,
-           "the loop reads and patches the real file through the app's bridge: \(answer) \(results)")
+           && results.first?.hasPrefix("1|def add(a, b):") == true && results.last?.contains("+    return a + b") == true
+           && !fm.fileExists(atPath: own.appendingPathComponent("calc.py").path),
+           "the loop reads and patches the real file in the linked folder (not the chat's own) through the app's bridge: \(answer) \(results)")
+    let readOnly = WorkspaceInvocation(binding: WorkspaceBinding(roots: [ownRoot, WorkspaceRoot(path: shared.path, directory: true)]), room: room)
+    let viewTools = RunConditions.app(account, readOnly).hands?(nil)
+    expect(viewTools?.folder == shared.path && viewTools?.writes == false, "a linked folder that is only read gets no patch or write_file, even with the chat's folder writable")
+    viewTools?.close()
     try? fm.removeItem(at: base)
 }

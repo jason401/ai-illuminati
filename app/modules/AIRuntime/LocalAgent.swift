@@ -58,7 +58,10 @@ public enum LocalAgent {
                 stopAsked = true
                 messages.append(["role": "user", "content": stop + " Do not call tools. Answer now: what you changed, what is left, and the last error."])
             }
-            if let note = compact(&messages, limit: limits.contextTokens, steps: done) { events?(.compacted(note)) }
+            if let note = compact(&messages, task: task, limit: limits.contextTokens, steps: done) {
+                if note.hasPrefix("folded") { seen = [:] }   // earlier contents are gone: reading them again is not a repeat
+                events?(.compacted(note))
+            }
             var body: [String: Any] = ["model": model, "messages": messages, "stream": false]
             if stop == nil && !listed.isEmpty { body["tools"] = listed }
             let reply: [String: Any]
@@ -71,7 +74,12 @@ public enum LocalAgent {
                 return .failure(.failed(error ?? L("로컬 모델 답의 형식을 읽지 못했어요.", "Could not read the local model's reply.")))
             }
             let text = visible(message["content"] as? String ?? "")
-            let toolCalls = stop != nil ? [] : (message["tool_calls"] as? [[String: Any]] ?? [])
+            // Each call keeps an id (a server that sends none gets one), so its result goes back under the same one.
+            let toolCalls = (stop != nil ? [] : (message["tool_calls"] as? [[String: Any]] ?? [])).enumerated().map { index, call -> [String: Any] in
+                var call = call
+                if (call["id"] as? String ?? "").isEmpty { call["id"] = "call_\(calls)_\(index)" }
+                return call
+            }
             if toolCalls.isEmpty {
                 if !text.isEmpty || stop != nil { return text.isEmpty ? .failure(.failed(L("빈 답이 왔어요.", "Empty reply."))) : .success(text) }
                 // An empty reply (it only thought): asked once to go on; then the report it wrote beside its last calls
@@ -84,7 +92,7 @@ public enum LocalAgent {
             // Broken arguments: the same request is sent once more without a word (a sampled model often gets it
             // right the second time); only then the model is told, in the call's result.
             if !resending && resent < 3 && toolCalls.contains(where: { arguments(($0["function"] as? [String: Any])?["arguments"]) == nil }) {
-                resending = true; resent += 1; continue
+                resending = true; resent += 1; continue   // `resending` stays set: the next reply is not resent again
             }
             resending = false
             if !text.isEmpty { events?(.text(text)); said = text }
@@ -97,11 +105,15 @@ public enum LocalAgent {
                 let raw = function["arguments"]
                 let rawText = (raw as? String) ?? (raw.flatMap { try? JSONSerialization.data(withJSONObject: $0) }.map { String(decoding: $0, as: UTF8.self) } ?? "{}")
                 events?(.call(name: name, arguments: rawText))
-                calls += 1
                 let tool = resolve(name, in: tools)
                 let parsed = arguments(raw)
+                let path = parsed.flatMap(Self.path)
                 var output: Output
-                if let tool, let parsed {
+                if calls >= limits.calls || stop != nil {
+                    // Past the limit inside one reply (41 calls at once): the rest are answered, not run.
+                    output = Output("{\"error\": \"Not run: \(stop ?? "the tool call limit (\(limits.calls)) is reached.")\"}", failed: true)
+                } else if let tool, let parsed {
+                    calls += 1
                     let key = tool.name + " " + canonical(parsed)
                     if let before = seen[key], before.count >= 4 {
                         output = Output("{\"error\": \"Blocked: you made this exact call \(before.count) times and got the same result each time. It will not run again. Do something different, or give your final answer.\"}", failed: true)
@@ -110,24 +122,28 @@ public enum LocalAgent {
                         let count = seen[key]?.result == output.text ? (seen[key]?.count ?? 0) + 1 : 1
                         seen[key] = (output.text, count)
                         if count >= 3 { output.text += "\n[You made this exact call \(count) times with the same result. Do not repeat it: change your approach.]" }
+                        // A file changed: the same read or check may now give something new.
+                        if !output.failed && Self.changing.contains(tool.name) { seen = [:] }
                     }
-                    let place = tool.name + " " + (parsed["path"] as? String ?? "")
+                    let place = tool.name + " " + (path ?? "")
                     failing[place] = output.failed ? (failing[place] ?? 0) + 1 : 0
                     if let count = failing[place], count >= limits.sameFailures, stop == nil {
-                        stop = "\(tool.name)\((parsed["path"] as? String).map { " on " + $0 } ?? "") failed \(count) times in a row, so the run stops here."
+                        stop = "\(tool.name)\(path.map { " on " + $0 } ?? "") failed \(count) times in a row, so the run stops here."
                     }
                 } else if tool == nil {
+                    calls += 1
                     output = Output("{\"error\": \"Unknown tool '\(name)'. Available tools: \(tools.map(\.name).joined(separator: ", "))\"}", failed: true)
                 } else {
+                    calls += 1
                     output = Output("{\"error\": \"The arguments are not a JSON object. Send the call again with valid JSON arguments, e.g. {\\\"path\\\": \\\"file.py\\\"}.\"}", failed: true)
                 }
                 let used = tool?.name ?? name
                 let sent = trimmed(output.text, limits.resultCharacters)
                 events?(.result(name: used, text: sent, failed: output.failed))
-                done.append(Step(name: used, path: parsed?["path"] as? String, failed: output.failed,
+                done.append(Step(name: used, path: path, failed: output.failed,
                                  note: output.failed ? String(sent.prefix(200)) : ""))
                 var result: [String: Any] = ["role": "tool", "content": sent]
-                result["tool_call_id"] = call["id"] as? String ?? "call_\(calls)_\(index)"
+                result["tool_call_id"] = call["id"] as? String ?? "call_\(calls)_\(index)"   // always set above
                 result["name"] = used
                 messages.append(result)
             }
@@ -145,6 +161,12 @@ public enum LocalAgent {
         }
         let wanted = plain(name)
         return tools.first { plain($0.name) == wanted } ?? tools.first { $0.aliases.map(plain).contains(wanted) }
+    }
+
+    static let changing: Set<String> = ["patch", "write_file", "edit_file"]
+    // The file a call is about, under the names models use for it.
+    static func path(_ arguments: [String: Any]) -> String? {
+        ["path", "file_path", "filepath", "file", "filename", "file_name", "target_file"].lazy.compactMap { arguments[$0] as? String }.first
     }
 
     static func canonical(_ object: [String: Any]) -> String {
@@ -165,14 +187,15 @@ public enum LocalAgent {
     // Past 3/4 of the context: first every older tool result shrinks to one line (the last four stay whole); if that is
     // not enough, the middle (everything between the task and the last turns) becomes one summary of what was done.
     // The brief and the task always stay. The front only changes when it is shrunk, so a prompt cache holds between.
-    static func compact(_ messages: inout [[String: Any]], limit: Int, steps: [Step]) -> String? {
+    static func compact(_ messages: inout [[String: Any]], task: String, limit: Int, steps: [Step]) -> String? {
         let budget = limit * 3 / 4, aim = limit / 2   // aim: what the kept tail may fill
         guard tokens(messages) > budget else { return nil }
         var shortened = 0
         let results = messages.indices.filter { messages[$0]["role"] as? String == "tool" }
         // All of them at once: shrinking a few at a time ran over again two calls later, and each change of the front makes
         // a local server read the whole conversation again (benchmark 09: 45 s a call).
-        for index in results.dropLast(4) {
+        // The last four stay whole (two in a small context, where four whole files fill it and it shrinks again every call).
+        for index in results.dropLast(limit >= 32_768 ? 4 : 2) {
             let content = messages[index]["content"] as? String ?? ""
             guard content.count > 300, !content.hasPrefix("[older result") else { continue }
             let first = content.split(separator: "\n", maxSplits: 1).first.map { String($0.prefix(160)) } ?? ""
@@ -182,19 +205,26 @@ public enum LocalAgent {
         if tokens(messages) <= budget { return "shortened \(shortened) older tool results" }
         // The tail kept whole starts at an assistant turn (its tool results must follow their call).
         let turns = messages.indices.filter { $0 > 2 && messages[$0]["role"] as? String == "assistant" }
-        guard let last = turns.last else { return shortened > 0 ? "shortened \(shortened) older tool results" : nil }
+        guard let last = turns.last else {
+            // Nothing to fold (one turn's results fill it): those results are cut down in place.
+            for index in messages.indices where messages[index]["role"] as? String == "tool" && tokens(messages) > budget {
+                messages[index]["content"] = trimmed(messages[index]["content"] as? String ?? "", limit / 2)
+            }
+            return "cut the latest tool results to fit"
+        }
         let cut = turns.first { tokens(Array(messages[$0...])) <= limit / 3 } ?? last
         let folded = messages[2..<cut].count
         var tail = Array(messages[cut...])
         for index in tail.indices where tokens(tail) > aim && tail[index]["role"] as? String == "tool" {
             tail[index]["content"] = trimmed(tail[index]["content"] as? String ?? "", limit / 2)
         }
-        messages = Array(messages[0..<2]) + [["role": "user", "content": summary(steps)]] + tail
+        // The summary goes with the task in its one user message: some templates refuse two user turns in a row.
+        messages = [messages[0], ["role": "user", "content": task + "\n\n" + summary(steps)]] + tail
         return "folded \(folded) earlier messages into a summary"
     }
 
     static func summary(_ steps: [Step]) -> String {
-        let changed = Array(Set(steps.filter { !$0.failed && ["patch", "write_file", "edit_file"].contains($0.name) }.compactMap(\.path))).sorted()
+        let changed = Array(Set(steps.filter { !$0.failed && changing.contains($0.name) }.compactMap(\.path))).sorted()
         var lines = ["[The earlier part of this task was folded to fit the context. The task above is still the goal.]", "Done so far (oldest first):"]
         lines += steps.suffix(30).map { "- \($0.name)\($0.path.map { " " + $0 } ?? "") — \($0.failed ? "failed" : "ok")" }
         if steps.count > 30 { lines.insert("- (\(steps.count - 30) earlier calls not listed)", at: 2) }

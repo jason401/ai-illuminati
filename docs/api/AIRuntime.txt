@@ -141,6 +141,7 @@ LocalHands.Tools.offered | var offered: [String]
 LocalHands.Tools.others | var others: [String]
 LocalHands.Tools.writes | var writes: Bool
 LocalHands.enabled(_:defaults:) | static func enabled(_ account: Account, defaults: UserDefaults = .app) -> Bool
+LocalHands.ollamaSend(model:context:) | static func ollamaSend(model: String, context: Int = 65_536) -> LocalAgent.Send
 LocalHands.sendForTests | static var sendForTests: LocalAgent.Send?
 LocalHands.set(_:for:defaults:) | static func set(_ on: Bool, for account: Account, defaults: UserDefaults = .app)
 LocalModel | enum LocalModel
@@ -405,7 +406,7 @@ RunConditions.editSkill | var editSkill: ((String, [String : Any]) -> String)?
 RunConditions.effort | var effort: String?
 RunConditions.environment | var environment: ([String : String]) -> [String : String]
 RunConditions.folders | var folders: RunConditions.Folders?
-RunConditions.hands | var hands: (() -> LocalHands.Tools?)?
+RunConditions.hands | var hands: ((DebateCancellation?) -> LocalHands.Tools?)?
 RunConditions.init() | init()
 RunConditions.model | var model: String?
 RunConditions.picking(model:effort:) | func picking(model: String?, effort: String?) -> RunConditions

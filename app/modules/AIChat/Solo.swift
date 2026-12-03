@@ -695,8 +695,8 @@ extension Discussion {
         }
         // Hands work only with a project or a linked folder besides the chat's own (RunConditionsApp.swift).
         let hands = LocalHands.enabled(account) && id.map { room in
-            let binding = soloBinding(room), own = Self.chatFolder(room).standardizedFileURL.path
-            return binding.project != nil || binding.roots.contains { $0.directory && URL(fileURLWithPath: $0.path).standardizedFileURL.path != own }
+            let binding = soloBinding(room), own = [Self.chatFolder(room).standardizedFileURL.path, SpaceStore.root.standardizedFileURL.path]
+            return binding.project != nil || binding.roots.contains { $0.directory && !own.contains(URL(fileURLWithPath: $0.path).standardizedFileURL.path) }
         } == true
         switch LocalModel.prompt(account) {
         case .full: return nil

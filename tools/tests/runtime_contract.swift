@@ -808,8 +808,10 @@ expect(!fixNumbered.failed && fakeFiles.files["/w/f.py"]!.hasSuffix("    return 
 fakeFiles.files["/w/q.py"] = "print(\"hi\")   \nx = 1\n"
 let fixQuotes = fix("patch", ["file_path": "q.py", "old_str": "print(\u{201C}hi\u{201D})\nx = 1", "new_str": "print(\"hello\")\nx = 1"])
 expect(!fixQuotes.failed && fakeFiles.files["/w/q.py"] == "print(\"hello\")\nx = 1\n", "curly quotes and trailing spaces are set aside, other tools' argument names work: \(fixQuotes.text)")
-let fixAgain = fix("patch", ["path": "q.py", "old_string": "print(\"hi\")", "new_string": "print(\"hello\")"])
-expect(!fixAgain.failed && fixAgain.text.contains("already"), "a patch sent twice is reported as already applied: \(fixAgain.text)")
+let fixAgain = fix("patch", ["path": "q.py", "old_string": "print(\u{201C}hi\u{201D})\nx = 1", "new_string": "print(\"hello\")\nx = 1"])
+let fixOther = fix("patch", ["path": "q.py", "old_string": "print(\"bye\")", "new_string": "x = 1"])
+expect(!fixAgain.failed && fixAgain.text.contains("already") && fixOther.failed,
+       "a patch sent twice is reported as already applied; another whose new text happens to be there is a miss: \(fixAgain.text) \(fixOther.text)")
 fakeFiles.files["/w/m.py"] = "def area(w, h):\n    return w * h\n\ndef perimeter(w, h):\n    return 2 * (w + h)\n"
 let fixMiss = fix("patch", ["path": "m.py", "old_string": "return w*h*1", "new_string": "return w * h * 1"])
 let fixMissed = (try? JSONSerialization.jsonObject(with: Data(fixMiss.text.utf8))) as? [String: Any] ?? [:]
@@ -865,9 +867,22 @@ let loopLong = LocalAgent.run(model: "m", system: "brief", task: "the task", too
 let foldLast = agentBodies.last?["messages"] as? [[String: Any]] ?? []
 let foldTokens = foldLast.reduce(0) { $0 + (($1["content"] as? String)?.count ?? 0) / 3 }
 expect((try? loopLong.get()) == "all read" && loopFolds.contains { $0.hasPrefix("folded") } && foldTokens < 3000 * 3 / 4
-       && foldLast[0]["content"] as? String == "brief" && foldLast[1]["content"] as? String == "the task"
-       && (foldLast[2]["content"] as? String ?? "").contains("read_file p1 — ok") && foldLast[3]["role"] as? String == "assistant",
-       "a long run shrinks older results, then folds the middle into a summary; the brief and the task stay: \(loopFolds) \(foldTokens)")
+       && foldLast[0]["content"] as? String == "brief" && (foldLast[1]["content"] as? String ?? "").hasPrefix("the task\n\n")
+       && (foldLast[1]["content"] as? String ?? "").contains("read_file p1 — ok") && foldLast[2]["role"] as? String == "assistant",
+       "a long run shrinks older results, then folds the middle into a summary that goes with the task (no two user turns in a row); the brief and the task stay: \(loopFolds) \(foldTokens)")
+// One reply with more calls than the limit: the rest are answered without running; a call with no id gets one, the same
+// for the call and its result; after a successful patch the same read is not a repeat any more.
+agentBodies = []; loopRan = []
+var capLimits = LocalAgent.Limits(); capLimits.calls = 2
+let loopCap = LocalAgent.run(model: "m", system: "s", task: "t", tools: loopTools, send: agentModel([
+    ["tool_calls": [agentCall("x1", "read_file", #"{"path": "a"}"#), agentCall("x2", "read_file", #"{"path": "b"}"#), ["type": "function", "function": ["name": "read_file", "arguments": #"{"path": "c"}"#]]]],
+    ["content": "done"]]), limits: capLimits)
+let capMessages = agentBodies.last?["messages"] as? [[String: Any]] ?? []
+let capIDs = ((capMessages.first { $0["role"] as? String == "assistant" })?["tool_calls"] as? [[String: Any]] ?? []).compactMap { $0["id"] as? String }
+expect((try? loopCap.get()) == "done" && loopRan == ["a", "b"] && capIDs.count == 3
+       && capMessages.filter { $0["role"] as? String == "tool" }.compactMap { $0["tool_call_id"] as? String } == capIDs,
+       "calls past the limit in one reply are not run, and a call without an id gets the one its result carries: \(loopRan) \(capIDs)")
+
 
 // Stage 5: hands. Off by default and only for a model on this Mac; on, an answer whose run has hands goes through the
 // loop with Hermes's tools over the caller's bridge (no patch or write_file when it may only read, run_check when the
@@ -885,7 +900,7 @@ let handsFiles = FakeFiles()
 handsFiles.files["/w/calc.py"] = "def add(a, b):\n    return a - b\n"
 var handsOpened = 0, handsClosed = 0, handsWrites = true
 var handsRun = RunConditions()
-handsRun.hands = {
+handsRun.hands = { _ in
     handsOpened += 1
     return LocalHands.Tools(folder: "/w", writes: handsWrites, call: handsFiles.call, offered: ["read_document", "edit_file", "project_run"], close: { handsClosed += 1 })
 }

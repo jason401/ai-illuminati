@@ -43,7 +43,8 @@ public enum LocalHands {
         }
         let thinking = LocalThinking.level(account, hard: run.thinkHard)
         var limits = LocalAgent.Limits()
-        limits.turn = LocalThinking.thinks(thinking) ? max(timeout, LocalThinking.longWait) : max(timeout, 600)
+        // One reply of the loop, not the whole answer (project work passes hours): a hung request ends.
+        limits.turn = LocalThinking.thinks(thinking) ? 1800 : 900
         let model: String, send: LocalAgent.Send
         if let fake = sendForTests {
             (model, send) = (account.model ?? "test", fake)
@@ -53,10 +54,18 @@ public enum LocalHands {
             }
             (model, send) = (name, LocalServer.agentSend(account, address: address, thinking: thinking))
         } else {
+            guard LocalModel.ensureServer() else { return .failure(.failed(L("Ollama를 켜지 못했어요.", "Could not start Ollama."))) }
             let variant = LocalModel.variant(account)
             let context = min(contextTokens, LocalModel.details(variant.model).contextLength ?? contextTokens)
             limits.contextTokens = context
             (model, send) = (variant.model, LocalModel.agentSend(variant.model, context: context, thinking: thinking))
+        }
+        // The model stays loaded between the loop's requests; "unload after each reply" applies when the answer ends.
+        defer {
+            if sendForTests == nil {
+                if let address = account.server.flatMap(LocalServer.address), LocalServer.isServer(account) { LocalServer.keep(address) }
+                else if LocalModel.keepAlive == 0 { LocalModel.unload() }
+            }
         }
         let (system, task) = brief(prompt, tools)
         let begun = Date()
@@ -74,6 +83,11 @@ public enum LocalHands {
             Answerer.report(.stats(LocalStats(tokens: nil, perSecond: nil, firstText: nil, total: Date().timeIntervalSince(begun))), to: progress)
         }
         return result
+    }
+
+    // The app's way to Ollama for the loop (/api/chat with num_ctx), for the terminal command's benchmark too.
+    public static func ollamaSend(model: String, context: Int = 65_536) -> LocalAgent.Send {
+        LocalModel.agentSend(model, context: context, thinking: nil)
     }
 
     static let contextTokens = 65_536   // Hermes runs no model below 64K; the loop folds older turns to fit
@@ -148,7 +162,7 @@ extension LocalModel {
             var options: [String: Any] = ["num_ctx": context, "num_predict": thinks ? 32_768 : 16_384]
             if let sampling = familySampling(model, thinking: thinks) ?? (info.sampled ? nil : commonSampling) { options.merge(sampling.fields) { $1 } }
             var native: [String: Any] = ["model": model, "messages": ollamaMessages(body["messages"] as? [[String: Any]] ?? []), "stream": false,
-                                         "options": options, "keep_alive": keepAlive == 0 ? 0 as Any : "\(keepAlive)m" as Any]
+                                         "options": options, "keep_alive": "\(max(keepAlive, 5))m"]
             if let tools = body["tools"] { native["tools"] = tools }
             if info.thinking, let thinking { native["think"] = thinking == "on" ? true : thinking == "off" ? false : thinking as Any }
             let sent = LocalAgent.http(url: server.appendingPathComponent("api/chat"))(native, timeout, cancellation)

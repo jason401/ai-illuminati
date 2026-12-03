@@ -83,7 +83,7 @@ public struct RunConditions {
     public var readSkill: ((String) -> String)? = nil   // the app's read-only skill tool for Ollama answers
     public var editSkill: ((String, [String: Any]) -> String)? = nil   // user-requested skill writes through the app
     public var screenTools: ScreenTools? = nil    // one answer, with no provider transcript or raw CLI log
-    public var hands: (() -> LocalHands.Tools?)? = nil   // a local model with hands: this answer's file tools, opened when it starts
+    public var hands: ((DebateCancellation?) -> LocalHands.Tools?)? = nil   // a local model with hands: this answer's file tools, opened when it starts
     public var beforeStart: (() -> Void)? = nil   // the caller's own preparation (agy's web rule), just before the arguments
     public var steering: SteerChannel? = nil       // Claude with progress: messages sent while it answers go into the answer
     public var usageKind: String? = nil            // what the call is for, kept with its tokens when it leaves no log (TokenLedger)
@@ -149,7 +149,7 @@ public enum Answerer {
         let model = CloudModels.model(account, picked: run.model)
         let effort = CloudEffort.level(account, hard: run.thinkHard, harder: run.thinkHarder, picked: run.effort, model: model)
         // A model on this Mac with hands (LocalHands) works on the linked folders with the tool loop, not the read protocol.
-        if account.provider == .ollama, LocalHands.enabled(account), let open = run.hands, let tools = open() {
+        if account.provider == .ollama, LocalHands.enabled(account), let open = run.hands, let tools = open(cancellation) {
             defer { tools.close() }
             return LocalHands.answer(account, prompt: prompt, tools: tools, timeout: timeout, cancellation: cancellation, run: run, progress: progress)
         }

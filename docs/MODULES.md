@@ -463,7 +463,9 @@ streams `LocalStream`/`PullStream`, `LocalModel.ask` and the Ollama requests):
   `LocalThinking`), and the tools of one answer the app opens (`RunConditionsApp.swift`: AIWorkspace's file bridge on the
   answer's folders, so the folder rules, backup and Undo stay the CLIs'). Answerer runs the loop only when both are there;
   the chat side reads `enabled` to let a local model lead a local-ok TODO (AIChat's crew). `sendForTests` stands in for the
-  model in runtime_contract and the app's test, like `Answerer.toolForTests`.
+  model in runtime_contract and the app's test, like `Answerer.toolForTests`. `ollamaSend(model:context:)`: the app's way to
+  Ollama for the loop (/api/chat with num_ctx), so the terminal command's benchmark (`--api ollama`) runs the same path.
+  `hands` takes the answer's cancellation, so Stop also ends the file bridge's process.
 - The local model gauge (2026-12-01, `LocalGauge.swift`): `LocalGauge` (`Pressure`, `Memory` with `total`/`used`/`model`/
   `swap`/`pressure`/`others`/`free`, `memory(model:)`, `gpu()`, `gb`, `wholeGB`, `minutesLeft`) and `LocalWatch` (`shared`,
   `Sample`, the published `loaded`/`memory`/`peer`/`peerFailed`/`answering`/`gpu`, `enabled`, `start`, `refresh`, `refreshPeer`,

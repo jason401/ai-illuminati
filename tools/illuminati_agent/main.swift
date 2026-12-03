@@ -7,6 +7,7 @@ import AIWorkspace
 //   illuminati-agent --workdir DIR (--prompt-file FILE | --prompt TEXT) [--check '["python3","-m","unittest"]']
 //                    [--base-url http://127.0.0.1:11434] [--model qwen3.5-9b-64k] [--max-calls 40] [--style hermes|basic]
 //                    [--context 65536]   (the token budget the loop folds older turns to fit, stage 4)
+//                    [--api openai|ollama]   (ollama: Ollama's /api/chat with num_ctx, the way the app sends; default openai /v1)
 // The file tools are the app's own bridge (app/resources/workspace_mcp.py, started as an MCP server on DIR only);
 // delete is left out. The one command it may run is the --check command (run_check), never a free shell.
 // --style hermes (the default, stage 2) shows the model Hermes's tools and brief (LocalAgent.hermesTools/codingBrief);
@@ -106,7 +107,8 @@ paths may be relative to that folder. Read a file before you change it, and chan
 Do not change tests unless asked. When the task is done, answer with a short report of what you changed.
 """
 let begun = Date()
-let result = LocalAgent.run(model: model, system: system, task: task, tools: tools, send: LocalAgent.http(address: address), limits: limits) { event in
+let send = options["api"] == "ollama" ? LocalHands.ollamaSend(model: model, context: limits.contextTokens) : LocalAgent.http(address: address)
+let result = LocalAgent.run(model: model, system: system, task: task, tools: tools, send: send, limits: limits) { event in
     switch event {
     case .text(let text): emit(["type": "text", "text": text])
     case .call(let name, let arguments): emit(["type": "tool_call", "name": name, "arguments": arguments])

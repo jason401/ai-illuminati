@@ -1,0 +1,4 @@
+{"name": "illuminati-agent (Hermes tools) + qwen3.5:9b through Ollama's /api/chat, as the app sends",
+ "about": "Stage 5/7: the app's own way to Ollama (LocalHands.ollamaSend: /api/chat with num_ctx), with the plain model (no 64k copy). Build with zsh tools/illuminati_agent/build.sh, then set ILLUMINATI_AGENT_BIN.",
+ "command": ["$ILLUMINATI_AGENT_BIN", "--workdir", "{workdir}", "--prompt-file", "{prompt_file}", "--check", "{check_json}",
+             "--model", "qwen3.5:9b", "--api", "ollama", "--max-calls", "40", "--context", "{context_tokens}", "--style", "hermes"]}

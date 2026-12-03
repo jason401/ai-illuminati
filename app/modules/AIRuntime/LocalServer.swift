@@ -302,8 +302,7 @@ public enum LocalServer {
             defer { LocalModel.answering(false) }
             LocalModel.unloadOllama()
             stopAll(except: address)
-            holdOn(address)
-            defer { keep(address) }
+            holdOn(address)   // kept running between the loop's requests; LocalHands.answer starts the keep-alive at its end
             let deadline = Date().addingTimeInterval(timeout)
             if let why = ensure(account, cancellation: cancellation, deadline: deadline, progress: nil) {
                 return .failure(why == "Cancelled" ? .failed(why) : Date() >= deadline ? .timedOut : .failed(why))
@@ -315,7 +314,10 @@ public enum LocalServer {
                 body.merge(LocalModel.serverSampling(body["model"] as? String ?? "", thinking: thinks).fields) { $1 }
                 if let thinking { body["chat_template_kwargs"] = LocalThinking.steps.contains(thinking) ? ["reasoning_effort": thinking] : ["enable_thinking": thinking == "on"] }
             }
-            return LocalAgent.http(address: address)(body, max(1, deadline.timeIntervalSinceNow), cancellation)
+            let result = LocalAgent.http(address: address)(body, max(1, deadline.timeIntervalSinceNow), cancellation)
+            // Two Macs: a failed or stopped request may leave the ranks out of step (as for a reply).
+            if case .failure = result, MLXCluster.isPair(account) { stop(address) }
+            return result
         }
     }
 

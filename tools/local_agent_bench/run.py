@@ -7,7 +7,8 @@ A task passes only when the check exits 0 and no protected file (the tests) was 
 
   python3 -I tools/local_agent_bench/run.py --agent agents/hermes.json [--only 01,05] [--out DIR]
 
-The agent file names a command; {prompt_file}, {prompt}, {workdir} and {check_json} (the task's check command as JSON) are filled in, then $VARS from the environment. Nothing outside the
+The agent file names a command; {prompt_file}, {prompt}, {workdir}, {check_json} (the task's check command as JSON) and
+{context_tokens} (the task's context budget, 65536 unless task.json sets a smaller one to make the loop fold) are filled in, then $VARS from the environment. Nothing outside the
 temp folders and --out is written; the agent's own home folder is set in the agent file (env).
 """
 import argparse, hashlib, json, os, pathlib, shutil, subprocess, sys, tempfile, time
@@ -47,7 +48,8 @@ def run_task(task_dir, agent, out_dir, timeout):
     prompt = task['prompt']
     prompt_file = out_dir / (task_dir.name + '.prompt.txt')
     prompt_file.write_text(prompt)
-    slots = {'prompt': prompt, 'prompt_file': str(prompt_file), 'workdir': str(work), 'check_json': json.dumps(task['check'])}
+    slots = {'prompt': prompt, 'prompt_file': str(prompt_file), 'workdir': str(work), 'check_json': json.dumps(task['check']),
+             'context_tokens': str(task.get('context_tokens', 65536))}
     command = [os.path.expandvars(fill(part, slots)) for part in agent['command']]
     env = dict(os.environ, **{key: os.path.expandvars(fill(value, slots)) for key, value in agent.get('env', {}).items()})
     start = time.time()
@@ -63,9 +65,10 @@ def run_task(task_dir, agent, out_dir, timeout):
     diff = subprocess.run(['git', 'diff', '--stat'], cwd=work, capture_output=True, text=True).stdout
     (out_dir / (task_dir.name + '.log')).write_text(log)
     (out_dir / (task_dir.name + '.diff')).write_text(subprocess.run(['git', 'diff'], cwd=work, capture_output=True, text=True).stdout)
+    folds = sum(1 for line in log.splitlines() if line.startswith('{"text":"folded') or '"type":"compacted"' in line)
     result = {'task': task_dir.name, 'passed': check.returncode == 0 and not changed, 'check_exit': check.returncode,
               'tests_changed': changed, 'agent_exit': code, 'timed_out': timed_out, 'seconds': seconds,
-              'tool_calls': count_tools(log), 'diff_stat': diff.strip().splitlines()[-1:] or []}
+              'tool_calls': count_tools(log), 'compactions': folds, 'diff_stat': diff.strip().splitlines()[-1:] or []}
     shutil.rmtree(work, ignore_errors=True)
     return result
 

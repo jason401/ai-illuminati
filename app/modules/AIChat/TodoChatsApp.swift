@@ -17,8 +17,13 @@ extension Discussion: TodoChats {
     public var chats: [ProjectChatSummary] { conversations.map(\.projectSummary) }
 
     // Claude/Codex/Gemini accounts with enough usage left for a TODO (AutoPick.need: lower near a reset), the most surplus first.
-    public func crew(lock: EnterpriseLock?, allowed: [String]) -> (lead: Account, reviewer: Account?)? {
-        AutoPick.todoCrew(allowed.isEmpty ? model.accounts.filter { !autoOff.contains($0.id) } : model.accounts, usage: model.latestUsage, lock: lock, allowed: allowed)
+    // A local-ok TODO: a model on this Mac with hands leads (when local models are on), a cloud AI reviews and commits.
+    public func crew(lock: EnterpriseLock?, allowed: [String], local: Bool) -> (lead: Account, reviewer: Account?)? {
+        let cloud = AutoPick.todoCrew(allowed.isEmpty ? model.accounts.filter { !autoOff.contains($0.id) } : model.accounts, usage: model.latestUsage, lock: lock, allowed: allowed)
+        guard local, model.localEnabled, let cloud,
+              let hands = model.accounts.first(where: { LocalHands.enabled($0) && Enterprise.permits($0, lock: lock) && (allowed.isEmpty || allowed.contains($0.id)) })
+        else { return cloud }
+        return (hands, cloud.lead)
     }
     // The bar shown is the lowest one any of the accounts that could take the TODO has now.
     public func noCrew(_ allowed: [String], lock: EnterpriseLock?) -> String {

@@ -316,7 +316,7 @@ Discussion.cancelAll() | func cancelAll()
 Discussion.chats | var chats: [ProjectChatSummary] { get }
 Discussion.conversation(_:) | func conversation(_ room: UUID) -> Conversation
 Discussion.conversations | @Published var conversations: [Conversation] { get set }
-Discussion.crew(lock:allowed:) | func crew(lock: EnterpriseLock?, allowed: [String]) -> (lead: Account, reviewer: Account?)?
+Discussion.crew(lock:allowed:local:) | func crew(lock: EnterpriseLock?, allowed: [String], local: Bool) -> (lead: Account, reviewer: Account?)?
 Discussion.current | var current: Conversation { get }
 Discussion.currentID | @Published var currentID: UUID { get set }
 Discussion.deleteAll() | func deleteAll()

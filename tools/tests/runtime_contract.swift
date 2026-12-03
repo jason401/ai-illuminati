@@ -669,8 +669,8 @@ expect(TokenSync.exchange([tokEntry("s1", 1)], folder: URL(fileURLWithPath: home
        && !fm.fileExists(atPath: home + "/no-icloud"), "no folder is made when iCloud Drive is off")
 
 // The Illuminati loop (LocalAgent) with a fake model: each tool call is run and sent back under its id, an unknown
-// tool or broken arguments come back as an error the model can fix, the call limit ends in one answer without tools,
-// a stopped token sends nothing, and an empty reply is asked about once.
+// tool or broken arguments come back as an error the model can fix (broken ones after one silent second try), the
+// call limit ends in one answer without tools, a stopped token sends nothing, and an empty reply is asked about once.
 var agentBodies: [[String: Any]] = []
 func agentModel(_ replies: [[String: Any]]) -> LocalAgent.Send {
     var left = replies
@@ -685,13 +685,16 @@ var agentEvents: [String] = []
 let agentAnswer = LocalAgent.run(model: "m", system: "sys", task: "fix it", tools: agentTools, send: agentModel([
     ["content": "", "tool_calls": [agentCall("c1", "read_file", #"{"path":"a.py"}"#), agentCall("c2", "read_file", ["path": "b.py"])]],
     ["content": "next", "tool_calls": [agentCall("c3", "shell", "{}"), agentCall("c4", "read_file", "{broken")]],
+    ["content": "next", "tool_calls": [agentCall("c3", "shell", "{}"), agentCall("c4", "read_file", "{broken")]],
     ["content": "<think>hidden</think>done"]])) { event in
     switch event {
     case .text(let text): agentEvents.append("text:" + text)
     case .call(let name, _): agentEvents.append("call:" + name)
     case .result(let name, _, let failed): agentEvents.append("result:" + name + (failed ? ":failed" : ""))
+    case .compacted: agentEvents.append("compacted")
     }
 }
+expect(agentBodies.count == 4, "broken arguments are first asked again without a word: \(agentBodies.count) requests")
 expect((try? agentAnswer.get()) == "done", "the loop ends with the answer that has no tool call, without its <think> block: \(agentAnswer)")
 expect(agentRan == ["a.py", "b.py"], "each tool call is run once with its arguments (a JSON string or an object): \(agentRan)")
 expect(agentEvents == ["call:read_file", "result:read_file", "call:read_file", "result:read_file", "text:next", "call:shell", "result:shell:failed", "call:read_file", "result:read_file:failed"],
@@ -717,6 +720,9 @@ let agentStopped = LocalAgent.run(model: "m", system: "s", task: "t", tools: age
 expect(failure(agentStopped).map { if case .failed("Cancelled") = $0 { return true }; return false } == true && agentBodies.isEmpty, "a stopped token sends nothing")
 let agentEmpty = LocalAgent.run(model: "m", system: "s", task: "t", tools: agentTools, send: agentModel([["content": ""], ["content": "  "]]))
 expect(failure(agentEmpty) != nil && agentBodies.count == 2, "an empty reply is asked about once, then the run fails")
+let agentSaid = LocalAgent.run(model: "m", system: "s", task: "t", tools: agentTools, send: agentModel([
+    ["content": "Fixed it; the check passes.", "tool_calls": [agentCall("s1", "read_file", #"{"path":"a"}"#)]], ["content": ""], ["content": ""]]))
+expect((try? agentSaid.get()) == "Fixed it; the check passes.", "after two empty replies the report written beside the last calls is the answer: \(agentSaid)")
 // The Hermes tools over a fake file bridge: Hermes's names and arguments become the bridge's calls, results come back
 // in Hermes's shapes with paths relative to the folder, and the bridge's edit errors become Hermes's wording.
 var hermesCalls: [String] = []
@@ -755,4 +761,158 @@ expect(hermes("patch", ["path": "calc.py", "old_string": "x", "new_string": "x"]
 let hermesBrief = LocalAgent.codingBrief(folder: "/w", check: "python3 -m unittest")
 expect(hermesBrief.contains("# Tool-use enforcement") && hermesBrief.contains("`python3 -m unittest`") && !LocalAgent.codingBrief(folder: "/w", check: nil).contains("run_check"),
        "the brief always has the tool-use enforcement block, and names run_check only when there is a check")
-print("PASS: Runtime promises (errors, Stop, time out, process group, stream order, background thread, sessions saved, resumed and read from older files, steering, token logs by hour/model/session, Claude usage updates, Codex .zst and archive once, deleted and older-format logs, Gemini, app calls, other Macs' ledgers, the local tool loop and its Hermes tools)")
+
+// Stage 3, mistakes a small model makes, over a fake bridge that keeps files in memory like workspace_mcp (exact
+// old_string once, "outside linked roots" for a path not in /w): a patch whose old_string is off by indentation,
+// copied line numbers, curly quotes or trailing spaces still lands (sent to the bridge as the file's real text), a
+// patch sent twice is "already applied", a miss shows the nearest lines and from the third miss says to re-read or
+// rewrite, paths that lost or gained a leading "/" and other tools' argument names work.
+final class FakeFiles {
+    var files: [String: String] = [:], edits: [String] = []
+    func call(_ name: String, _ arguments: [String: Any]) -> LocalAgent.Output {
+        let given = arguments["path"] as? String ?? ""
+        let path = given.hasPrefix("/") ? given : "/w/" + given
+        func json(_ object: Any) -> LocalAgent.Output { LocalAgent.Output(String(decoding: try! JSONSerialization.data(withJSONObject: object), as: UTF8.self)) }
+        if !path.hasPrefix("/w/") && path != "/w" { return LocalAgent.Output("Path is outside linked roots (including symlink targets)", failed: true) }
+        switch name {
+        case "read_document":
+            if files.keys.contains(where: { $0.hasPrefix(path + "/") }) { return LocalAgent.Output("Not a regular file", failed: true) }
+            guard let text = files[path] else { return json(["read_failed": ["path": given, "error": "No such file", "hint": "Not found."]]).failing }
+            let rows = text.hasSuffix("\n") ? text.dropLast().components(separatedBy: "\n") : text.components(separatedBy: "\n")
+            let start = arguments["start"] as? Int ?? 1, end = min(arguments["end"] as? Int ?? 1, rows.count)
+            return json(["text": "[lines \(start)-\(end) of \(rows.count)]\n" + rows[(start - 1)..<end].map { $0 + "\n" }.joined(), "total_lines": rows.count, "next_offset": NSNull()])
+        case "edit_file":
+            guard let text = files[path] else { return LocalAgent.Output("No such file", failed: true) }
+            let old = arguments["old_string"] as? String ?? "", count = text.components(separatedBy: old).count - 1
+            if old.isEmpty || count == 0 { return LocalAgent.Output("old_string not found", failed: true) }
+            if count > 1 { return LocalAgent.Output("old_string matches \(count) places; add context or set replace_all", failed: true) }
+            edits.append(old)
+            files[path] = text.replacingOccurrences(of: old, with: arguments["new_string"] as? String ?? "")
+            return json(["edited": path])
+        case "write_file": files[path] = arguments["content"] as? String ?? ""; return json(["bytes": (arguments["content"] as? String ?? "").utf8.count])
+        case "list_files": return json(files.keys.filter { $0.hasPrefix(path == "/w" ? "/w/" : path) }.sorted().map { ["path": $0, "bytes": 1] })
+        default: return LocalAgent.Output("no", failed: true)
+        }
+    }
+}
+extension LocalAgent.Output { var failing: LocalAgent.Output { LocalAgent.Output(text, failed: true) } }
+let fakeFiles = FakeFiles()
+let fixTools = LocalAgent.hermesTools(folder: "/w", bridge: fakeFiles.call)
+func fix(_ name: String, _ arguments: [String: Any]) -> LocalAgent.Output { fixTools.first { $0.name == name }!.run(arguments) }
+fakeFiles.files["/w/f.py"] = "def f(x):\n    if x:\n        return 1\n    return 0\n"
+let fixIndent = fix("patch", ["path": "f.py", "old_string": "if x:\n    return 1", "new_string": "if x:\n    return 2"])
+expect(!fixIndent.failed && fakeFiles.files["/w/f.py"] == "def f(x):\n    if x:\n        return 2\n    return 0\n" && fakeFiles.edits.last == "    if x:\n        return 1",
+       "an old_string with the wrong indentation is found, and new_string moves to the file's indentation: \(fixIndent.text) \(fakeFiles.files["/w/f.py"] ?? "")")
+let fixNumbered = fix("patch", ["path": "f.py", "old_string": "4|    return 0", "new_string": "4|    return -1"])
+expect(!fixNumbered.failed && fakeFiles.files["/w/f.py"]!.hasSuffix("    return -1\n"), "line numbers copied from read_file are taken off both strings: \(fixNumbered.text)")
+fakeFiles.files["/w/q.py"] = "print(\"hi\")   \nx = 1\n"
+let fixQuotes = fix("patch", ["file_path": "q.py", "old_str": "print(\u{201C}hi\u{201D})\nx = 1", "new_str": "print(\"hello\")\nx = 1"])
+expect(!fixQuotes.failed && fakeFiles.files["/w/q.py"] == "print(\"hello\")\nx = 1\n", "curly quotes and trailing spaces are set aside, other tools' argument names work: \(fixQuotes.text)")
+let fixAgain = fix("patch", ["path": "q.py", "old_string": "print(\"hi\")", "new_string": "print(\"hello\")"])
+expect(!fixAgain.failed && fixAgain.text.contains("already"), "a patch sent twice is reported as already applied: \(fixAgain.text)")
+fakeFiles.files["/w/m.py"] = "def area(w, h):\n    return w * h\n\ndef perimeter(w, h):\n    return 2 * (w + h)\n"
+let fixMiss = fix("patch", ["path": "m.py", "old_string": "return w*h*1", "new_string": "return w * h * 1"])
+let fixMissed = (try? JSONSerialization.jsonObject(with: Data(fixMiss.text.utf8))) as? [String: Any] ?? [:]
+expect(fixMiss.failed && (fixMissed["closest_lines"] as? [String] ?? []).first == "2|    return w * h" && !(fixMissed["hint"] as? String ?? "").contains("write_file"),
+       "a miss shows the nearest lines with their numbers: \(fixMiss.text)")
+_ = fix("patch", ["path": "m.py", "old_string": "nothing like it", "new_string": "x"])
+let fixThird = fix("patch", ["path": "m.py", "old_string": "nothing like it", "new_string": "y"])
+expect(fixThird.failed && fixThird.text.contains("write_file"), "the third miss on one file says to re-read or rewrite it: \(fixThird.text)")
+fakeFiles.files["/w/d.py"] = "    a = 1\nb = 2\n  a = 1\n"
+fakeFiles.files["/w/sub/old.py"] = ""
+let fixMany = fix("patch", ["path": "d.py", "old_string": "a = 1 ", "new_string": "a = 3"])
+expect(fixMany.failed && fixMany.text.contains("lines 1, 3"), "a loose match in two places is not changed and says where: \(fixMany.text)")
+expect(fix("read_file", ["path": "/f.py"]).text.hasPrefix("1|def f(x):") && fix("read_file", ["path": "w/f.py"]).text.hasPrefix("1|def f(x):"),
+       "a path written from '/' is read in the folder, and one that lost its leading '/' is put back")
+expect(fix("write_file", ["path": "/elsewhere/new.py", "content": "x"]).failed && fakeFiles.files["/w/elsewhere/new.py"] == nil
+       && !fix("write_file", ["path": "/sub/new.py", "content": "x"]).failed && fakeFiles.files["/w/sub/new.py"] == "x",
+       "a new file written from '/' goes into the folder only when its folder is there: \(fakeFiles.files.keys.sorted())")
+// The loop: a tool's other names, arguments a small model breaks, the same call again and again, one tool failing on
+// one file, and a long run folded to fit its context.
+var loopRan: [String] = []
+let loopTools = [LocalAgent.Tool(name: "read_file", description: "r", parameters: ["type": "object"], aliases: ["cat"]) { arguments in
+    loopRan.append(arguments["path"] as? String ?? "?")
+    return arguments["path"] as? String == "bad" ? LocalAgent.Output("{\"error\": \"no\"}", failed: true) : LocalAgent.Output(String(repeating: "x", count: arguments["size"] as? Int ?? 10))
+}]
+agentBodies = []
+let loopNames = LocalAgent.run(model: "m", system: "s", task: "t", tools: loopTools, send: agentModel([
+    ["tool_calls": [agentCall("1", "Read-File", "```json\n{\"path\": \"a\",}\n```"), agentCall("2", "functions.cat", "\"{\\\"path\\\": \\\"b\\\"}\""),
+                    agentCall("3", "read_file_tool", ["arguments": ["path": "c"]])]], ["content": "ok"]]))
+expect((try? loopNames.get()) == "ok" && loopRan == ["a", "b", "c"],
+       "names in another case, with a prefix, an alias or '_tool' find the tool; fenced, trailing-comma, doubly encoded and wrapped arguments are read: \(loopRan)")
+loopRan = []
+var loopNotes: [String] = []
+let same = agentCall("r", "read_file", #"{"path": "a"}"#)
+let loopRepeat = LocalAgent.run(model: "m", system: "s", task: "t", tools: loopTools, send: agentModel(Array(repeating: ["tool_calls": [same]], count: 5) + [["content": "fine"]])) {
+    if case .result(_, let text, _) = $0 { loopNotes.append(text) }
+}
+expect((try? loopRepeat.get()) == "fine" && loopRan.count == 4 && loopNotes[2].contains("3 times") && !loopNotes[1].contains("times") && loopNotes[4].contains("Blocked"),
+       "the same call with the same result warns on the third time and is not run from the fifth: \(loopRan.count) \(loopNotes)")
+agentBodies = []
+let bad = agentCall("b", "read_file", #"{"path": "bad", "n": 1}"#)
+let loopFailing = LocalAgent.run(model: "m", system: "s", task: "t", tools: loopTools, send: agentModel(
+    (1...5).map { ["tool_calls": [agentCall("b\($0)", "read_file", "{\"path\": \"bad\", \"n\": \($0)}")]] } + [["content": "stopped: bad is missing", "tool_calls": [bad]]]))
+expect((try? loopFailing.get()) == "stopped: bad is missing" && agentBodies.last?["tools"] == nil
+       && ((agentBodies.last?["messages"] as? [[String: Any]])?.last?["content"] as? String ?? "").contains("failed 5 times in a row"),
+       "one tool failing on one file five times in a row ends the run with an answer without tools: \(loopFailing)")
+agentBodies = []
+var loopFolds: [String] = []
+var foldLimits = LocalAgent.Limits(); foldLimits.contextTokens = 3000
+let loopLong = LocalAgent.run(model: "m", system: "brief", task: "the task", tools: loopTools, send: agentModel(
+    (1...12).map { ["tool_calls": [agentCall("l\($0)", "read_file", "{\"path\": \"p\($0)\", \"size\": 1500}")]] } + [["content": "all read"]]), limits: foldLimits) {
+    if case .compacted(let note) = $0 { loopFolds.append(note) }
+}
+let foldLast = agentBodies.last?["messages"] as? [[String: Any]] ?? []
+let foldTokens = foldLast.reduce(0) { $0 + (($1["content"] as? String)?.count ?? 0) / 3 }
+expect((try? loopLong.get()) == "all read" && loopFolds.contains { $0.hasPrefix("folded") } && foldTokens < 3000 * 3 / 4
+       && foldLast[0]["content"] as? String == "brief" && foldLast[1]["content"] as? String == "the task"
+       && (foldLast[2]["content"] as? String ?? "").contains("read_file p1 — ok") && foldLast[3]["role"] as? String == "assistant",
+       "a long run shrinks older results, then folds the middle into a summary; the brief and the task stay: \(loopFolds) \(foldTokens)")
+
+// Stage 5: hands. Off by default and only for a model on this Mac; on, an answer whose run has hands goes through the
+// loop with Hermes's tools over the caller's bridge (no patch or write_file when it may only read, run_check when the
+// bridge offers project_run), shows what it does, and closes the bridge at the end. Off, the hands are never opened.
+let handsAccount = Account(id: "hands-local", provider: .ollama, name: "Qwen", model: "qwen-test")
+let handsDefaults = UserDefaults(suiteName: NSTemporaryDirectory() + "hands-\(UUID().uuidString)")!
+expect(!LocalHands.enabled(handsAccount, defaults: handsDefaults), "hands are off at first")
+LocalHands.set(true, for: handsAccount, defaults: handsDefaults)
+LocalHands.set(true, for: Account(id: "hands-cloud", provider: .claude, name: "Claude"), defaults: handsDefaults)
+expect(LocalHands.enabled(handsAccount, defaults: handsDefaults) && !LocalHands.enabled(Account(id: "hands-cloud", provider: .claude, name: "Claude"), defaults: handsDefaults),
+       "hands are saved per local account; a cloud account has none")
+LocalHands.set(false, for: handsAccount, defaults: handsDefaults)
+expect(!LocalHands.enabled(handsAccount, defaults: handsDefaults), "hands turn off again")
+let handsFiles = FakeFiles()
+handsFiles.files["/w/calc.py"] = "def add(a, b):\n    return a - b\n"
+var handsOpened = 0, handsClosed = 0, handsWrites = true
+var handsRun = RunConditions()
+handsRun.hands = {
+    handsOpened += 1
+    return LocalHands.Tools(folder: "/w", writes: handsWrites, call: handsFiles.call, offered: ["read_document", "edit_file", "project_run"], close: { handsClosed += 1 })
+}
+agentBodies = []
+LocalHands.sendForTests = agentModel([["tool_calls": [agentCall("h1", "read_file", #"{"path": "calc.py"}"#)]],
+                                      ["tool_calls": [agentCall("h2", "patch", #"{"path": "calc.py", "old_string": "return a - b", "new_string": "return a + b"}"#)]],
+                                      ["content": "Fixed add()."]])
+UserDefaults.app.set(false, forKey: "localEnabled")   // the reply without hands fails at once instead of asking Ollama
+let handsOff = Answerer.ask(handsAccount, prompt: "fix add", run: handsRun)
+expect(handsOpened == 0 && agentBodies.isEmpty, "with hands off the loop is not used and the hands are not opened: \(handsOff)")
+LocalHands.set(true, for: handsAccount)
+var handsActivities: [String] = []
+let handsAnswer = Answerer.ask(handsAccount, prompt: "fix add", run: handsRun) { if case .activity(let text) = $0 { handsActivities.append(text) } }
+let handsTools = ((agentBodies.first?["tools"] as? [[String: Any]]) ?? []).compactMap { ($0["function"] as? [String: Any])?["name"] as? String }
+expect((try? handsAnswer.get()) == "Fixed add()." && handsFiles.files["/w/calc.py"] == "def add(a, b):\n    return a + b\n" && handsOpened == 1 && handsClosed == 1,
+       "with hands on the answer is the loop's: it read and patched through the bridge, opened and closed once: \(handsAnswer)")
+expect(handsTools == ["read_file", "search_files", "patch", "write_file", "run_check"] && handsActivities.count == 2 && handsActivities[1].contains("calc.py"),
+       "Hermes's tools, run_check for the project's test, and what it does is shown: \(handsTools) \(handsActivities)")
+expect(((agentBodies.first?["messages"] as? [[String: Any]])?.first?["content"] as? String ?? "").contains("# Tool-use enforcement"), "the coding brief leads the system prompt")
+agentBodies = []; handsWrites = false
+LocalHands.sendForTests = agentModel([["content": "It subtracts."]])
+let handsRead = Answerer.ask(handsAccount, prompt: LocalChat.encode(system: "Be brief.", turns: [(user: "hi", assistant: "hello")], user: "what does add do?"), run: handsRun)
+let handsReadTools = ((agentBodies.first?["tools"] as? [[String: Any]]) ?? []).compactMap { ($0["function"] as? [String: Any])?["name"] as? String }
+let handsMessages = agentBodies.first?["messages"] as? [[String: Any]] ?? []
+expect((try? handsRead.get()) == "It subtracts." && !handsReadTools.contains("patch") && !handsReadTools.contains("write_file")
+       && (handsMessages.first?["content"] as? String ?? "").hasSuffix("Be brief.") && (handsMessages.last?["content"] as? String ?? "").contains("User: hi\n\nAssistant: hello")
+       && (handsMessages.last?["content"] as? String ?? "").hasSuffix("what does add do?"),
+       "an answer that may only read gets no patch or write_file; a chat's rules follow the brief and its turns go before the message: \(handsMessages)")
+LocalHands.set(false, for: handsAccount); LocalHands.sendForTests = nil; UserDefaults.app.removeObject(forKey: "localEnabled")
+print("PASS: Runtime promises (errors, Stop, time out, process group, stream order, background thread, sessions saved, resumed and read from older files, steering, token logs by hour/model/session, Claude usage updates, Codex .zst and archive once, deleted and older-format logs, Gemini, app calls, other Macs' ledgers, the local tool loop, its Hermes tools and their mistake recovery, hands)")

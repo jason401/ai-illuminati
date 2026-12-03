@@ -374,6 +374,11 @@ struct TodoBoardView: View {
                     if item.state != .running && item.state != .done && item.state != .cancelled {
                         Button(L("사진·파일 첨부…", "Attach photos or files…")) { let urls = Self.chooseFiles(); if !urls.isEmpty { act { try store.attach(item.id, files: urls) } } }
                     }
+                    // local-ok (docs/LOCAL_AGENT_PLAN.md stage 6): a model on this Mac with hands may do it, a cloud AI checks and commits.
+                    if item.state == .draft || item.state == .ready {
+                        Button((item.localOK ? "✓ " : "") + L("로컬 모델에 맡겨도 됨", "A local model may do it")) { act { try store.change(item.id) { $0.localOK.toggle() } } }
+                            .help(L("손(파일 고치기)을 켠 이 Mac 모델이 하고, Claude·ChatGPT가 검수한 뒤 commit해요.", "A model on this Mac with hands does it; Claude or ChatGPT checks it and commits."))
+                    }
                     if item.state == .draft { Button(L("대기로 (바로 가져가도 됨)", "Make ready")) { act { try store.setReady(item.id, true); TodoScheduler.shared?.wake() } } }
                     if item.state == .ready { Button(L("초안으로 되돌리기", "Back to draft")) { act { try store.setReady(item.id, false) } } }
                     if TodoStore.restartable(item, in: store.snapshot) {
@@ -804,7 +809,7 @@ struct ProjectTodoPanel: View {
 
     // One line: its state's dot, title and state; a click opens its chat (the whole board before it has one).
     private func row(_ item: TodoItem, data: TodoData) -> some View {
-        let status = item.state.title + (item.state == .ready && data.stopped(item) ? L(" · 멈춤", " · paused") : "")
+        let status = item.state.title + (item.state == .ready && data.stopped(item) ? L(" · 멈춤", " · paused") : "") + (item.localOK ? L(" · 로컬", " · local") : "")
         let room = item.room.flatMap { id in discussion.conversations.contains { $0.id == id } ? id : nil }
         return Button(action: { if let room { discussion.open(room) } else { discussion.showBoardTab(.todo) } }) {
             HStack(spacing: 8) {

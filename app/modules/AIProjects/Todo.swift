@@ -113,6 +113,7 @@ public struct TodoItem: Codable, Identifiable, Equatable {
     public var detail = ""
     public var attachments: [TodoAttachment] = []
     public var askFirst = false            // ask before starting; otherwise assume, go on and list the assumptions
+    public var localOK = false             // "local-ok": a model on this Mac with hands may do it; a cloud AI reviews and commits (docs/LOCAL_AGENT_PLAN.md stage 6)
     public var state: State = .draft
     public var after: [UUID] = []          // TODOs that must be finished first (any list)
     public var room: UUID?                 // the TODO's own chat, made when it first starts
@@ -155,7 +156,7 @@ public struct TodoItem: Codable, Identifiable, Equatable {
     // Older or newer files: unknown fields are ignored, missing ones get their defaults. A field that is there but
     // cannot be read fails the whole file, which TodoStore then keeps as it is (no default silently saved over it).
     private enum Keys: String, CodingKey {
-        case id, listID, title, detail, attachments, askFirst, state, after, room, originRoom, notes, question, attempts, lastError, result, assumptions, files, report, workers, interrupted, unreported, standIns, delegated, aiHelped, parked, wasParked, createdAt, updatedAt,
+        case id, listID, title, detail, attachments, askFirst, localOK, state, after, room, originRoom, notes, question, attempts, lastError, result, assumptions, files, report, workers, interrupted, unreported, standIns, delegated, aiHelped, parked, wasParked, createdAt, updatedAt,
              workSeconds, waitSeconds, stateSince, startedAt, finishedAt, group, piece, byAI, splitDeclined, splitRecord, pieceRuns
     }
     public init(from decoder: Decoder) throws {
@@ -166,6 +167,7 @@ public struct TodoItem: Codable, Identifiable, Equatable {
         detail = (try c.decodeIfThere(String.self, forKey: .detail)) ?? ""
         attachments = (try c.decodeIfThere([TodoAttachment].self, forKey: .attachments)) ?? []
         askFirst = (try c.decodeIfThere(Bool.self, forKey: .askFirst)) ?? false
+        localOK = (try c.decodeIfThere(Bool.self, forKey: .localOK)) ?? false
         // An unknown state (a newer app's) is not read as a draft: the file is held, not rewritten.
         if let raw = try c.decodeIfThere(String.self, forKey: .state) {
             guard let known = State(rawValue: raw) else { throw DecodingError.dataCorruptedError(forKey: .state, in: c, debugDescription: "Unknown state \(raw)") }
@@ -209,6 +211,7 @@ public struct TodoItem: Codable, Identifiable, Equatable {
         try c.encode(id, forKey: .id); try c.encode(listID, forKey: .listID); try c.encode(title, forKey: .title); try c.encode(detail, forKey: .detail)
         try c.encode(attachments, forKey: .attachments)
         try c.encode(askFirst, forKey: .askFirst); try c.encode(state.rawValue, forKey: .state); try c.encode(after, forKey: .after)
+        if localOK { try c.encode(localOK, forKey: .localOK) }
         try c.encodeIfPresent(room, forKey: .room); try c.encodeIfPresent(originRoom, forKey: .originRoom); try c.encode(notes, forKey: .notes)
         try c.encodeIfPresent(question, forKey: .question); try c.encode(attempts, forKey: .attempts); try c.encodeIfPresent(lastError, forKey: .lastError)
         try c.encodeIfPresent(result, forKey: .result); try c.encode(assumptions, forKey: .assumptions); try c.encode(files, forKey: .files)
@@ -1374,16 +1377,17 @@ public final class TodoAddLink: ToolProvider {
         guard let (chat, projects) = scope(context), !projects.isEmpty else { return [] }
         let string: [String: Any] = ["type": "string"]
         let here = chat.project.flatMap { p in projects.first { $0.binding.root == p.root && $0.binding.groupKey == p.groupKey } }
+        let localOK: [String: Any] = ["type": "boolean", "description": "local-ok: a model on this Mac with hands may do it (a cloud AI then reviews and commits). Only when the user asks; for small, clear changes."]
         return [["name": "todo_add",
                  "description": "Add a TODO to the user's TODO board for a project, from any chat, when the user asks to add or note one (or clearly agrees to your suggestion). Never on your own. It is added as a draft: it runs only when the user presses Start on the board. title: one short line in the user's language; detail: write it so an AI that never saw this chat can start at once (no \"as discussed\"): the goal or problem and why; the steps; done when (how to check). When relevant, add: the files or places involved, what you checked versus guessed, and what not to touch. Before adding, check todo_list; if a TODO already covers it, offer to merge with todo_edit instead. after: ids from todo_list of TODOs on the same board that must finish first, only when order matters. project: a name or folder from the list\(here.map { "; leave it out for this chat's project \($0.name)" } ?? ""). One TODO per call. Projects: " + Self.describe(projects),
-                 "inputSchema": ["type": "object", "properties": ["title": string, "detail": string, "project": string, "ask_first": ["type": "boolean"], "after": ["type": "array", "items": string]],
+                 "inputSchema": ["type": "object", "properties": ["title": string, "detail": string, "project": string, "ask_first": ["type": "boolean"], "local_ok": localOK, "after": ["type": "array", "items": string]],
                                  "required": ["title"], "additionalProperties": false]],
                 ["name": "todo_list",
                  "description": "List the TODOs on a project's board in the board's order (the ready ones run top to bottom; drafts are skipped until made ready) with their position, id, state (draft, ready, running, review = waits for the user's check, needsYou = waits for the user's answer, needsYou (parked) = waits for the user's answer while the TODOs below go on, done, cancelled), title, ask_first and full detail, before todo_edit, 30 at a time (offset: how many to skip, for the next ones). Done and cancelled ones only with include_done. project: as for todo_add\(here.map { "; leave it out for this chat's project \($0.name)" } ?? "; leave it out for every project")).",
                  "inputSchema": ["type": "object", "properties": ["project": string, "offset": ["type": "integer"], "include_done": ["type": "boolean"]], "additionalProperties": false]],
                 ["name": "todo_edit",
                  "description": "Change a TODO (from todo_list) only when the user asks. Never on your own: a TODO made ready runs without the user pressing Start. id: its id from todo_list. Give only what changes: title (one short line), detail (replaces the whole detail: when changing it, keep its parts (goal, steps, done when) and every requirement that still holds), ask_first, state (\"draft\" or \"ready\"; \"done\" only when the user asks to mark it done or finished, alone), before (the id of a TODO of the same board to put it in front of, or \"end\"). state \"done\" works from any state: a running TODO's work stops (in its own chat this answer may finish), and the TODOs after it go on. Otherwise a running TODO cannot be changed at all; title, detail, ask_first and draft/ready only for draft or ready ones; any other (review, needsYou, done, cancelled) can only move with before.",
-                 "inputSchema": ["type": "object", "properties": ["id": string, "title": string, "detail": string, "ask_first": ["type": "boolean"],
+                 "inputSchema": ["type": "object", "properties": ["id": string, "title": string, "detail": string, "ask_first": ["type": "boolean"], "local_ok": localOK,
                                                                    "state": ["type": "string", "enum": ["draft", "ready", "done"]], "before": string],
                                  "required": ["id"], "additionalProperties": false]]]
     }
@@ -1436,7 +1440,7 @@ public final class TodoAddLink: ToolProvider {
             guard !page.isEmpty else { return Self.reply("No TODOs after offset \(skip): there are \(list.count).") }
             let lines = page.map { p, place, item in
                 let mode = data.mode(item).rawValue
-                return "id: \(item.id.uuidString)\nproject: \(p.name) (in order, mode \(mode))\nplace: \(place)\nstate: \(item.state.rawValue)\(item.isParked ? " (parked)" : "")\ntitle: \(item.title)\nask_first: \(item.askFirst)\(item.after.isEmpty ? "" : "\nafter: " + item.after.map(\.uuidString).joined(separator: ", "))\ndetail:\n\(item.detail.isEmpty ? "(none)" : item.detail)"
+                return "id: \(item.id.uuidString)\nproject: \(p.name) (in order, mode \(mode))\nplace: \(place)\nstate: \(item.state.rawValue)\(item.isParked ? " (parked)" : "")\ntitle: \(item.title)\nask_first: \(item.askFirst)\(item.localOK ? "\nlocal_ok: true" : "")\(item.after.isEmpty ? "" : "\nafter: " + item.after.map(\.uuidString).joined(separator: ", "))\ndetail:\n\(item.detail.isEmpty ? "(none)" : item.detail)"
             }
             return Self.reply(lines.joined(separator: "\n\n---\n\n") + (skip + page.count < list.count ? "\n\n(\(list.count - skip - page.count) more: call again with offset \(skip + page.count).)" : ""))
         }
@@ -1450,9 +1454,9 @@ public final class TodoAddLink: ToolProvider {
             let detail = arguments["detail"] == nil ? nil : text("detail")
             let limit = max(8000, found.detail.count)
             if let detail, detail.count > limit { return ProjectTools.failure("detail is too long (\(detail.count) characters, at most \(limit)): shorten it; nothing was changed.") }
-            let askFirst = arguments["ask_first"] as? Bool
+            let askFirst = arguments["ask_first"] as? Bool, localOK = arguments["local_ok"] as? Bool
             if text("state") == "done" {
-                guard title == nil, detail == nil, askFirst == nil, arguments["before"] == nil else {
+                guard title == nil, detail == nil, askFirst == nil, localOK == nil, arguments["before"] == nil else {
                     return ProjectTools.failure("state \"done\" goes alone: give only id and state; nothing was changed.")
                 }
                 do {
@@ -1476,8 +1480,15 @@ public final class TodoAddLink: ToolProvider {
                 else if let other = UUID(uuidString: text("before")), data.item(other)?.listID == found.listID { before = .some(other) }
                 else { return ProjectTools.failure("before must be the id of a TODO on the same board (from todo_list) or \"end\"; nothing was changed.") }
             }
-            guard title != nil || detail != nil || askFirst != nil || ready != nil || before != nil else {
-                return ProjectTools.failure("Nothing to change: give title, detail, ask_first, state or before.")
+            guard title != nil || detail != nil || askFirst != nil || localOK != nil || ready != nil || before != nil else {
+                return ProjectTools.failure("Nothing to change: give title, detail, ask_first, local_ok, state or before.")
+            }
+            if let localOK {
+                guard [.draft, .ready].contains(found.state) else { return ProjectTools.failure("local_ok changes only on a draft or ready TODO; nothing was changed. Tell the user.") }
+                try? store.change(id) { $0.localOK = localOK }
+                if title == nil && detail == nil && askFirst == nil && ready == nil && before == nil {
+                    return Self.reply("\"\(found.title)\" is \(localOK ? "now local-ok: a model on this Mac with hands may do it" : "no longer local-ok"). Tell the user briefly.")
+                }
             }
             do {
                 let item = try store.editForAI(id, title: title, detail: detail, askFirst: askFirst, ready: ready, before: before, organization: chat.lock?.organization)
@@ -1520,6 +1531,7 @@ public final class TodoAddLink: ToolProvider {
         do {
             let item = try store.add(title: title, detail: String(text("detail").prefix(8000)), project: target.binding, projectName: target.name, after: after,
                                      askFirst: arguments["ask_first"] as? Bool ?? false, originRoom: origin, lock: target.lock, fromAI: true)
+            if !before.contains(item.id), arguments["local_ok"] as? Bool == true { try? store.change(item.id) { $0.localOK = true } }
             if before.contains(item.id) {
                 return ["content": [["type": "text", "text": "Already on \(target.name)'s board as \"\(item.title)\" (\(item.state.rawValue)); nothing was added or changed. Tell the user."]], "isError": false]
             }
@@ -1545,7 +1557,8 @@ public protocol TodoChats: AnyObject {
     var importing: Bool { get }                   // attached files are being read: nothing starts
     var chats: [ProjectChatSummary] { get }
     // Who works and who reviews (nil: nobody may now), and why nobody can.
-    func crew(lock: EnterpriseLock?, allowed: [String]) -> (lead: Account, reviewer: Account?)?
+    // local: the TODO is local-ok, so a model on this Mac with hands leads when there is one (a cloud AI reviews).
+    func crew(lock: EnterpriseLock?, allowed: [String], local: Bool) -> (lead: Account, reviewer: Account?)?
     func noCrew(_ allowed: [String], lock: EnterpriseLock?) -> String
     func addChat(_ project: ProjectBinding, title: String, lock: EnterpriseLock?) -> UUID
     func setCrew(room: UUID, members: [String], lead: String)
@@ -1747,7 +1760,7 @@ public final class TodoScheduler: ObservableObject {
                 continue
             }
             let lock = lock(for: item, list: list, project: project)
-            guard let crew = crew(lock: lock, allowed: list.accounts) else {
+            guard let crew = crew(lock: lock, allowed: list.accounts, local: item.localOK) else {
                 // Picked AIs: only this project waits, the others may still start.
                 if !list.accounts.isEmpty { note = chats.noCrew(list.accounts, lock: lock); continue }
                 note = chats.noCrew([], lock: lock); break
@@ -1793,12 +1806,13 @@ public final class TodoScheduler: ObservableObject {
 
     // Who works and who reviews (the chat side picks by usage and lock); allowed: the accounts picked for the list
     // (TodoList.accounts); empty: any. Never falls back to the others.
-    public func crew(lock: EnterpriseLock? = nil, allowed: [String] = []) -> (lead: Account, reviewer: Account?)? { chats.crew(lock: lock, allowed: allowed) }
+    public func crew(lock: EnterpriseLock? = nil, allowed: [String] = [], local: Bool = false) -> (lead: Account, reviewer: Account?)? { chats.crew(lock: lock, allowed: allowed, local: local) }
 
     // The crew a list's next TODO would get if it started now (the board shows it).
     public func crew(for list: TodoList) -> (lead: Account, reviewer: Account?)? {
         guard list.project != nil else { return nil }
-        return crew(lock: lock(for: list), allowed: list.accounts)
+        let next = store.current.ordered(list.id).first { $0.state == .ready || $0.state == .draft }
+        return crew(lock: lock(for: list), allowed: list.accounts, local: next?.localOK == true)
     }
     // The lock of the list's next TODO to start (the board's picker and preview use the same one).
     public func lock(for list: TodoList) -> EnterpriseLock? {
@@ -1821,7 +1835,8 @@ public final class TodoScheduler: ObservableObject {
         }
         guard let room else { return nil }
         if chats.answering.contains(room) { return L("TODO 채팅이 아직 답하는 중이라 기다려요.", "Waiting for the TODO's chat to finish answering.") }
-        let reviewer = item.piece == .step ? nil : crew.reviewer
+        // A model on this Mac does not commit: its reviewer checks and commits its work, also in a split's step.
+        let reviewer = item.piece == .step && crew.lead.provider != .ollama ? nil : crew.reviewer
         chats.setCrew(room: room, members: [crew.lead.id] + (reviewer.map { [$0.id] } ?? []), lead: crew.lead.id)
         // The attachments go into the chat's own folder (the AI reads them there); photos it has not seen yet also go with the message.
         let delivered: (paths: [String], photos: [TodoPhoto])

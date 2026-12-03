@@ -76,6 +76,22 @@ extension RunConditions {
                 run.editSkill = call
             }
         }
+        // A local model with hands (Settings by AI): the file bridge of the same folders, rules and backup as the CLIs,
+        // opened when its answer starts and closed when it ends (AIRuntime's LocalHands decides nothing about permissions).
+        // Only with a project or a linked folder: a plain chat (its own folder only) keeps the one reply.
+        let own = PaperFetch.chatFolder(room: workspace.room, roots: workspace.binding.roots)?.standardizedFileURL.path
+        let linked = workspace.binding.roots.filter { $0.directory && URL(fileURLWithPath: $0.path).standardizedFileURL.path != own }
+        if account.provider == .ollama, LocalHands.enabled(account), workspace.binding.project != nil || !linked.isEmpty {
+            run.hands = {
+                let directory = NativeSessions.directory(workspace.room)
+                guard let bridge = try? answering.fileBridge(in: directory, tools: ToolHub.workspaceLink) else { return nil }
+                let roots = workspace.binding.roots.filter(\.directory).map(\.path)
+                let folder = workspace.binding.project?.root
+                    ?? linked.first { $0.writable == true }?.path ?? linked.first?.path ?? directory.path
+                return LocalHands.Tools(folder: folder, others: roots.filter { $0 != folder }, writes: answering.writes,
+                                        call: bridge.call, offered: bridge.offered, close: bridge.close)
+            }
+        }
         run.folders = RunConditions.Folders(directory: NativeSessions.directory(workspace.room),
             arguments: { try answering.arguments(provider: account.provider, original: $0, directory: $1, web: $2,
                 tools: { ToolHub.link($0, screenScope: screenScope) },

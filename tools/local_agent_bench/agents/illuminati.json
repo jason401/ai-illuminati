@@ -1,4 +1,4 @@
 {"name": "illuminati-agent (Hermes tools) + qwen3.5-9b-64k (ollama)",
  "about": "Build with zsh tools/illuminati_agent/build.sh, then set ILLUMINATI_AGENT_BIN to the illuminati-agent it printed.",
  "command": ["$ILLUMINATI_AGENT_BIN", "--workdir", "{workdir}", "--prompt-file", "{prompt_file}", "--check", "{check_json}",
-             "--base-url", "http://127.0.0.1:11434", "--model", "qwen3.5-9b-64k", "--max-calls", "40", "--style", "hermes"]}
+             "--base-url", "http://127.0.0.1:11434", "--model", "qwen3.5-9b-64k", "--max-calls", "40", "--context", "{context_tokens}", "--style", "hermes"]}

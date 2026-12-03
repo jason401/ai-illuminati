@@ -37,7 +37,7 @@ final class FakeChats: TodoChats {
     var titles: [UUID: String] = [:]
     var questions: [String] = []
     let lead = Account(id: "lead", provider: .claude, name: "Lead")
-    func crew(lock: EnterpriseLock?, allowed: [String]) -> (lead: Account, reviewer: Account?)? { (lead, nil) }
+    func crew(lock: EnterpriseLock?, allowed: [String], local: Bool) -> (lead: Account, reviewer: Account?)? { (lead, nil) }
     func noCrew(_ allowed: [String], lock: EnterpriseLock?) -> String { "nobody" }
     func addChat(_ project: ProjectBinding, title: String, lock: EnterpriseLock?) -> UUID {
         let id = UUID()

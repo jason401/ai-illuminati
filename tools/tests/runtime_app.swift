@@ -158,3 +158,44 @@ func testRuntimeThroughApp() {
     leftovers()
     print("PASS: Runtime through the app (Stop, a program in its own group, time limit, the tool's error, project work's group, a stopped session)")
 }
+
+// Stage 5 through the app: a local account with hands gets `RunConditions.app`'s hands, which open the app's own
+// file bridge (workspace_mcp.py) on the answer's folders, with the same rules as the CLIs: a folder of its own may be
+// changed, a linked folder that is only read may not. A model (LocalHands.sendForTests) that reads and patches through
+// Answerer.ask changes the file on disk; without hands there are none.
+func testLocalHandsThroughApp() {
+    let fm = FileManager.default
+    let base = URL(fileURLWithPath: AccountStore.home).appendingPathComponent("local-hands")
+    try? fm.removeItem(at: base)
+    let work = base.appendingPathComponent("work"), shared = base.appendingPathComponent("shared")
+    try! fm.createDirectory(at: work, withIntermediateDirectories: true)
+    try! fm.createDirectory(at: shared, withIntermediateDirectories: true)
+    try! "def add(a, b):\n    return a - b\n".write(to: work.appendingPathComponent("calc.py"), atomically: true, encoding: .utf8)
+    try! "notes\n".write(to: shared.appendingPathComponent("notes.txt"), atomically: true, encoding: .utf8)
+    let account = Account(id: "hands-app", provider: .ollama, name: "Qwen", model: "qwen-test")
+    let binding = WorkspaceBinding(roots: [WorkspaceRoot(path: work.path, directory: true, writable: true), WorkspaceRoot(path: shared.path, directory: true)])
+    let invocation = WorkspaceInvocation(binding: binding, room: UUID())
+    expect(RunConditions.app(account, invocation).hands == nil, "no hands while they are off")
+    LocalHands.set(true, for: account)
+    defer { LocalHands.set(false, for: account); LocalHands.sendForTests = nil }
+    let run = RunConditions.app(account, invocation)
+    guard let tools = run.hands?() else { expect(false, "hands open the app's file bridge"); return }
+    expect(tools.folder == work.path && tools.others == [shared.path] && tools.writes && tools.offered.contains("edit_file"),
+           "the folder of its own leads, the other linked folder is named: \(tools.folder) \(tools.others) \(tools.offered)")
+    let denied = tools.call("write_file", ["path": shared.appendingPathComponent("notes.txt").path, "content": "changed"])
+    expect(denied.failed && (try? String(contentsOf: shared.appendingPathComponent("notes.txt"), encoding: .utf8)) == "notes\n",
+           "a linked folder that is only read is not changed through the hands: \(denied.text)")
+    tools.close()
+    var replies: [[String: Any]] = [
+        ["tool_calls": [["id": "a1", "type": "function", "function": ["name": "read_file", "arguments": #"{"path": "calc.py"}"#]]]],
+        ["tool_calls": [["id": "a2", "type": "function", "function": ["name": "patch", "arguments": #"{"path": "calc.py", "old_string": "return a - b", "new_string": "return a + b"}"#]]]],
+        ["content": "Fixed add()."]]
+    var sent: [[String: Any]] = []
+    LocalHands.sendForTests = { body, _, _ in sent.append(body); return .success(["choices": [["message": replies.isEmpty ? ["content": ""] : replies.removeFirst()]]]) }
+    let answer = Answerer.ask(account, prompt: "fix add in calc.py", run: run)
+    let results = (sent.last?["messages"] as? [[String: Any]] ?? []).filter { $0["role"] as? String == "tool" }.compactMap { $0["content"] as? String }
+    expect((try? answer.get()) == "Fixed add()." && (try? String(contentsOf: work.appendingPathComponent("calc.py"), encoding: .utf8)) == "def add(a, b):\n    return a + b\n"
+           && results.first?.hasPrefix("1|def add(a, b):") == true && results.last?.contains("+    return a + b") == true,
+           "the loop reads and patches the real file through the app's bridge: \(answer) \(results)")
+    try? fm.removeItem(at: base)
+}

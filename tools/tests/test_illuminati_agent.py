@@ -67,7 +67,7 @@ class IlluminatiAgentTest(unittest.TestCase):
             call('write_file', {'path': 'notes/new.txt', 'content': 'hi\n'}, 'w1'),
             call('write_file', {'path': str(outside), 'content': 'changed'}, 'w2'),
             call('run_check', {}, 'c1'),
-            call('edit_file', {'path': 'calc.py', 'old_string': 'a', 'new_string': 'b'}, 'e1'),
+            call('delete_file', {'path': 'calc.py'}, 'e1'),
             {'role': 'assistant', 'content': 'Fixed add().'}])
         self.assertEqual(events[-1]['type'], 'final', events[-1])
         results = [e for e in events if e['type'] == 'tool_result']
@@ -86,7 +86,7 @@ class IlluminatiAgentTest(unittest.TestCase):
         self.assertTrue(text[8].startswith('Patched calc.py:\n--- a/calc.py') and '-    return a - b\n+    return a + b' in text[8], text[8])
         self.assertEqual(out[9], {'success': True, 'path': 'notes/new.txt', 'bytes_written': 3})
         self.assertTrue(results[10]['failed'] and 'error' in out[10], out[10])
-        self.assertTrue(results[12]['failed'] and 'Unknown tool' in out[12]['error'], 'the bridge names are not offered beside the Hermes ones')
+        self.assertTrue(results[12]['failed'] and 'Unknown tool' in out[12]['error'], 'a bridge tool that is not offered (delete_file) is unknown')
         self.assertTrue(results[11]['text'].startswith('exit code: 0'), results[11])
         self.assertEqual((work / 'calc.py').read_text(), 'def add(a, b):\n    return a + b\n')
         self.assertEqual((work / 'notes' / 'new.txt').read_text(), 'hi\n')

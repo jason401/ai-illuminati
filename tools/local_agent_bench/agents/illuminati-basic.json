@@ -1,4 +1,4 @@
 {"name": "illuminati-agent (stage 1 bridge tools) + qwen3.5-9b-64k (ollama)",
  "about": "Stage 1's tools and short brief, kept to compare with the Hermes tools. Set ILLUMINATI_AGENT_BIN as for illuminati.json.",
  "command": ["$ILLUMINATI_AGENT_BIN", "--workdir", "{workdir}", "--prompt-file", "{prompt_file}", "--check", "{check_json}",
-             "--base-url", "http://127.0.0.1:11434", "--model", "qwen3.5-9b-64k", "--max-calls", "40", "--style", "basic"]}
+             "--base-url", "http://127.0.0.1:11434", "--model", "qwen3.5-9b-64k", "--max-calls", "40", "--context", "{context_tokens}", "--style", "basic"]}

@@ -1,0 +1,4 @@
+{"name": "illuminati-agent (Hermes tools, the short stage-1 brief) + qwen3.5-9b-64k (ollama)",
+ "about": "Stage 7: Hermes's tools with the short brief, to see whether the brief or the tools decide a task (07). Build with zsh tools/illuminati_agent/build.sh, then set ILLUMINATI_AGENT_BIN.",
+ "command": ["$ILLUMINATI_AGENT_BIN", "--workdir", "{workdir}", "--prompt-file", "{prompt_file}", "--check", "{check_json}",
+             "--base-url", "http://127.0.0.1:11434", "--model", "qwen3.5-9b-64k", "--max-calls", "40", "--context", "{context_tokens}", "--style", "hermes-short"]}

@@ -83,12 +83,15 @@ LocalAgent | enum LocalAgent
 LocalAgent.Bridge | typealias Bridge = (String, [String : Any]) -> LocalAgent.Output
 LocalAgent.Event | enum Event
 LocalAgent.Event.call(name:arguments:) | case call(name: String, arguments: String)
+LocalAgent.Event.compacted(_:) | case compacted(String)
 LocalAgent.Event.result(name:text:failed:) | case result(name: String, text: String, failed: Bool)
 LocalAgent.Event.text(_:) | case text(String)
 LocalAgent.Limits | struct Limits
 LocalAgent.Limits.calls | var calls: Int
+LocalAgent.Limits.contextTokens | var contextTokens: Int
 LocalAgent.Limits.init() | init()
 LocalAgent.Limits.resultCharacters | var resultCharacters: Int
+LocalAgent.Limits.sameFailures | var sameFailures: Int
 LocalAgent.Limits.turn | var turn: TimeInterval
 LocalAgent.Output | struct Output
 LocalAgent.Output.failed | var failed: Bool
@@ -96,8 +99,9 @@ LocalAgent.Output.init(_:failed:) | init(_ text: String, failed: Bool = false)
 LocalAgent.Output.text | var text: String
 LocalAgent.Send | typealias Send = ([String : Any], TimeInterval, DebateCancellation?) -> Result<[String : Any], Answerer.Failure>
 LocalAgent.Tool | struct Tool
+LocalAgent.Tool.aliases | var aliases: [String]
 LocalAgent.Tool.description | var description: String
-LocalAgent.Tool.init(name:description:parameters:run:) | init(name: String, description: String, parameters: [String : Any], run: @escaping ([String : Any]) -> LocalAgent.Output)
+LocalAgent.Tool.init(name:description:parameters:aliases:run:) | init(name: String, description: String, parameters: [String : Any], aliases: [String] = [], run: @escaping ([String : Any]) -> LocalAgent.Output)
 LocalAgent.Tool.name | var name: String
 LocalAgent.Tool.parameters | var parameters: [String : Any]
 LocalAgent.Tool.run | var run: ([String : Any]) -> LocalAgent.Output
@@ -127,6 +131,18 @@ LocalGauge.gpu() | static func gpu() -> Double?
 LocalGauge.memory(model:) | static func memory(model: Int64) -> LocalGauge.Memory
 LocalGauge.minutesLeft(_:now:) | static func minutesLeft(_ until: Date?, now: Date = Date()) -> Int?
 LocalGauge.wholeGB(_:) | static func wholeGB(_ bytes: Int64) -> String
+LocalHands | enum LocalHands
+LocalHands.Tools | struct Tools
+LocalHands.Tools.call | var call: LocalAgent.Bridge
+LocalHands.Tools.close | var close: () -> Void
+LocalHands.Tools.folder | var folder: String
+LocalHands.Tools.init(folder:others:writes:call:offered:close:) | init(folder: String, others: [String] = [], writes: Bool, call: @escaping LocalAgent.Bridge, offered: [String], close: @escaping () -> Void = {})
+LocalHands.Tools.offered | var offered: [String]
+LocalHands.Tools.others | var others: [String]
+LocalHands.Tools.writes | var writes: Bool
+LocalHands.enabled(_:defaults:) | static func enabled(_ account: Account, defaults: UserDefaults = .app) -> Bool
+LocalHands.sendForTests | static var sendForTests: LocalAgent.Send?
+LocalHands.set(_:for:defaults:) | static func set(_ on: Bool, for account: Account, defaults: UserDefaults = .app)
 LocalModel | enum LocalModel
 LocalModel.Budget | struct Budget
 LocalModel.Budget.answer | let answer: Int
@@ -389,6 +405,7 @@ RunConditions.editSkill | var editSkill: ((String, [String : Any]) -> String)?
 RunConditions.effort | var effort: String?
 RunConditions.environment | var environment: ([String : String]) -> [String : String]
 RunConditions.folders | var folders: RunConditions.Folders?
+RunConditions.hands | var hands: (() -> LocalHands.Tools?)?
 RunConditions.init() | init()
 RunConditions.model | var model: String?
 RunConditions.picking(model:effort:) | func picking(model: String?, effort: String?) -> RunConditions

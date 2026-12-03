@@ -1,0 +1,15 @@
+{
+ "prompt": "The tests in test_ledger.py fail. Run the check, find every cause in the ledger package and fix them. Do not change the tests.",
+ "check": [
+  "python3",
+  "-m",
+  "unittest",
+  "-q",
+  "test_ledger"
+ ],
+ "protected": [
+  "test_ledger.py"
+ ],
+ "context_tokens": 12000,
+ "about": "Stage 4: a task with three bugs in three files, run with a 12k-token budget so the loop must fold older turns and still finish."
+}

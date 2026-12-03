@@ -1405,7 +1405,7 @@ private final class RaceChats: TodoChats {
     var meanwhile: (() -> Void)?
     let base: URL
     init(base: URL) { self.base = base }
-    func crew(lock: EnterpriseLock?, allowed: [String]) -> (lead: Account, reviewer: Account?)? { (Account(id: "race-lead", provider: .claude, name: "Lead"), nil) }
+    func crew(lock: EnterpriseLock?, allowed: [String], local: Bool) -> (lead: Account, reviewer: Account?)? { (Account(id: "race-lead", provider: .claude, name: "Lead"), nil) }
     func noCrew(_ allowed: [String], lock: EnterpriseLock?) -> String { "nobody" }
     func addChat(_ project: ProjectBinding, title: String, lock: EnterpriseLock?) -> UUID {
         let id = UUID()
@@ -1678,6 +1678,21 @@ func testTodoCrew() {
     let scheduler = TodoScheduler(discussion: discussion, store: store)
     let auto = scheduler.crew()
     expect(auto?.lead.id == "c1" && auto?.reviewer?.id == "g1", "automatic: the most left works, the other kind with the most left reviews (Gemini too)")
+    // A local-ok TODO (stage 6): a model on this Mac with hands leads and the cloud crew's lead reviews and commits;
+    // without such a model, or for a TODO that is not local-ok, the usual crew. The flag is saved only when set.
+    let localModel = Account(id: "l1", provider: .ollama, name: "Qwen")
+    model.accounts.append(localModel)
+    expect(scheduler.crew(local: true)?.lead.id == "c1", "local-ok without a local model with hands: the usual crew")
+    LocalHands.set(true, for: localModel)
+    let localCrew = scheduler.crew(local: true)
+    expect(localCrew?.lead.id == "l1" && localCrew?.reviewer?.id == "c1" && scheduler.crew()?.lead.id == "c1",
+           "local-ok: the local model with hands leads, a cloud AI reviews; other TODOs keep the cloud crew: \(localCrew.map { $0.lead.id } ?? "-")")
+    LocalHands.set(false, for: localModel)
+    model.accounts.removeLast()
+    expect(!String(data: try! TodoStore.encoder.encode(store.current.item(item.id)!), encoding: .utf8)!.contains("localOK"), "local-ok is not written when off")
+    try! store.change(item.id) { $0.localOK = true }
+    expect(TodoStore(url: url).current.item(item.id)?.localOK == true, "local-ok is saved")
+    try! store.change(item.id) { $0.localOK = false }
     let list = store.current.list(listID)!
     let picked = scheduler.crew(for: list)
     expect(picked?.lead.id == "c2" && picked?.reviewer?.id == "x1", "picked: only those work and review: \(picked.map { $0.lead.id } ?? "-")")
@@ -2111,7 +2126,7 @@ private final class DoneChats: TodoChats {
     var importing = false
     var chats: [ProjectChatSummary] = []
     var started: [UUID] = [], stopped: [UUID] = []
-    func crew(lock: EnterpriseLock?, allowed: [String]) -> (lead: Account, reviewer: Account?)? { (Account(id: "done-lead", provider: .claude, name: "Lead"), nil) }
+    func crew(lock: EnterpriseLock?, allowed: [String], local: Bool) -> (lead: Account, reviewer: Account?)? { (Account(id: "done-lead", provider: .claude, name: "Lead"), nil) }
     func noCrew(_ allowed: [String], lock: EnterpriseLock?) -> String { "nobody" }
     func addChat(_ project: ProjectBinding, title: String, lock: EnterpriseLock?) -> UUID { UUID() }
     func setCrew(room: UUID, members: [String], lead: String) {}
@@ -2234,7 +2249,7 @@ private final class StandInChats: TodoChats {
     var tokens: [DebateCancellation] = []
     var wrote: Set<UUID> = []   // rooms where the user wrote since the question
     var failing: String?        // every attempt ends with this error
-    func crew(lock: EnterpriseLock?, allowed: [String]) -> (lead: Account, reviewer: Account?)? { (Account(id: "standin-lead", provider: .claude, name: "Lead"), nil) }
+    func crew(lock: EnterpriseLock?, allowed: [String], local: Bool) -> (lead: Account, reviewer: Account?)? { (Account(id: "standin-lead", provider: .claude, name: "Lead"), nil) }
     func noCrew(_ allowed: [String], lock: EnterpriseLock?) -> String { "nobody" }
     func addChat(_ project: ProjectBinding, title: String, lock: EnterpriseLock?) -> UUID { UUID() }
     func setCrew(room: UUID, members: [String], lead: String) {}

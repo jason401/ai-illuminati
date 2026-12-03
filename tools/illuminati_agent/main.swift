@@ -1,14 +1,17 @@
 import Foundation
 import AIRuntime
+import AIWorkspace
 
 // illuminati-agent: the Illuminati loop (AIRuntime's LocalAgent) on one folder, from the terminal, so the coding
 // benchmark (tools/local_agent_bench) runs it like Hermes. Build: zsh tools/illuminati_agent/build.sh [OUT].
 //   illuminati-agent --workdir DIR (--prompt-file FILE | --prompt TEXT) [--check '["python3","-m","unittest"]']
 //                    [--base-url http://127.0.0.1:11434] [--model qwen3.5-9b-64k] [--max-calls 40] [--style hermes|basic]
+//                    [--context 65536]   (the token budget the loop folds older turns to fit, stage 4)
 // The file tools are the app's own bridge (app/resources/workspace_mcp.py, started as an MCP server on DIR only);
 // delete is left out. The one command it may run is the --check command (run_check), never a free shell.
 // --style hermes (the default, stage 2) shows the model Hermes's tools and brief (LocalAgent.hermesTools/codingBrief);
-// basic (stage 1) shows the bridge's own tools with a short brief, kept to compare the two on the benchmark.
+// basic (stage 1) shows the bridge's own tools with a short brief, kept to compare the two on the benchmark;
+// hermes-short (stage 7) has Hermes's tools with that short brief, to tell the brief's effect from the tools'.
 // Events go to standard output as JSON lines; the last one is {"type":"final"} or {"type":"failed"}.
 // The real data folder is never chosen (AccountStore keeps its throwaway home): nothing of the real app is read or written.
 
@@ -32,9 +35,10 @@ let check: [String]? = options["check"].map { text in
 let address = (options["base-url"] ?? "http://127.0.0.1:11434").replacingOccurrences(of: "/v1", with: "").trimmingCharacters(in: CharacterSet(charactersIn: "/"))
 let model = options["model"] ?? "qwen3.5-9b-64k"
 let style = options["style"] ?? "hermes"
-if !["hermes", "basic"].contains(style) { fail("--style is hermes or basic") }
+if !["hermes", "basic", "hermes-short"].contains(style) { fail("--style is hermes, basic or hermes-short") }
 var limits = LocalAgent.Limits()
 if let calls = options["max-calls"].flatMap(Int.init) { limits.calls = calls }
+if let context = options["context"].flatMap(Int.init) { limits.contextTokens = context }
 let bridgeScript = options["mcp"] ?? URL(fileURLWithPath: #filePath).deletingLastPathComponent()
     .appendingPathComponent("../../app/resources/workspace_mcp.py").standardized.path
 
@@ -43,54 +47,16 @@ func emit(_ object: [String: Any]) {
     FileHandle.standardOutput.write(data + Data("\n".utf8))
 }
 
-// The app's file bridge over MCP (one JSON-RPC message per line). The work folder is its only root and the run's
-// own folder (no backup needed: the benchmark folder is a throwaway Git copy).
-final class Bridge {
-    let process = Process(), input = Pipe(), output = Pipe()
-    var buffer = Data(), next = 1
-    let scratch: URL
-    init(script: String, root: URL) throws {
-        scratch = FileManager.default.temporaryDirectory.appendingPathComponent("illuminati-agent-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
-        let manifest: [String: Any] = ["roots": [["path": root.path, "directory": true, "writable": true]], "level": "write",
-                                       "backup": "", "cache": scratch.appendingPathComponent("document-cache").path, "extractor": ""]
-        let file = scratch.appendingPathComponent("workspace.json")
-        try JSONSerialization.data(withJSONObject: manifest).write(to: file)
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-        process.arguments = ["-I", script, file.path]
-        process.standardInput = input; process.standardOutput = output; process.standardError = FileHandle.standardError
-        try process.run()
-        _ = try request("initialize", ["protocolVersion": "2024-11-05", "capabilities": [:], "clientInfo": ["name": "illuminati-agent", "version": "1"]])
-    }
-    func request(_ method: String, _ params: [String: Any]) throws -> [String: Any] {
-        let id = next; next += 1
-        let message: [String: Any] = ["jsonrpc": "2.0", "id": id, "method": method, "params": params]
-        input.fileHandleForWriting.write(try JSONSerialization.data(withJSONObject: message) + Data("\n".utf8))
-        while true {
-            if let end = buffer.firstIndex(of: 10) {
-                let line = buffer[..<end]; buffer.removeSubrange(...end)
-                guard let reply = (try? JSONSerialization.jsonObject(with: Data(line))) as? [String: Any], reply["id"] as? Int == id else { continue }
-                if let error = reply["error"] as? [String: Any] { throw NSError(domain: "mcp", code: 1, userInfo: [NSLocalizedDescriptionKey: error["message"] as? String ?? "MCP error"]) }
-                return reply["result"] as? [String: Any] ?? [:]
-            }
-            let chunk = output.fileHandleForReading.availableData
-            if chunk.isEmpty { throw NSError(domain: "mcp", code: 2, userInfo: [NSLocalizedDescriptionKey: "the file bridge stopped"]) }
-            buffer.append(chunk)
-        }
-    }
-    func tools() throws -> [[String: Any]] { try request("tools/list", [:])["tools"] as? [[String: Any]] ?? [] }
-    func call(_ name: String, _ arguments: [String: Any]) -> LocalAgent.Output {
-        do {
-            let result = try request("tools/call", ["name": name, "arguments": arguments])
-            let text = (result["content"] as? [[String: Any]] ?? []).compactMap { $0["text"] as? String }.joined(separator: "\n")
-            return LocalAgent.Output(text, failed: result["isError"] as? Bool ?? false)
-        } catch { return LocalAgent.Output("{\"error\": \"\(error.localizedDescription)\"}", failed: true) }
-    }
-    func close() {
-        try? input.fileHandleForWriting.close()
-        process.waitUntilExit()
-        try? FileManager.default.removeItem(at: scratch)
-    }
+// The app's file bridge (AIWorkspace's WorkspaceFileBridge, the one the app gives a local model with hands). The work
+// folder is its only root and the run's own folder (no backup needed: the benchmark folder is a throwaway Git copy).
+func openBridge(script: String, root: URL) throws -> WorkspaceFileBridge {
+    let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("illuminati-agent-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+    let manifest: [String: Any] = ["roots": [["path": root.path, "directory": true, "writable": true]], "level": "write",
+                                   "backup": "", "cache": scratch.appendingPathComponent("document-cache").path, "extractor": ""]
+    let file = scratch.appendingPathComponent("workspace.json")
+    try JSONSerialization.data(withJSONObject: manifest).write(to: file)
+    return try WorkspaceFileBridge(command: "/usr/bin/python3", arguments: ["-I", script, file.path]) { try? FileManager.default.removeItem(at: scratch) }
 }
 
 // The registered check: the task's own command in the work folder, 300 s at most, its exit code and output.
@@ -112,29 +78,31 @@ func runCheck(_ command: [String]) -> LocalAgent.Output {
     pipe.fileHandleForReading.readabilityHandler = nil
     lock.lock(); collected.append(pipe.fileHandleForReading.readDataToEndOfFile()); let text = String(decoding: collected, as: UTF8.self); lock.unlock()
     let code = timedOut ? "timed out after 300 s" : "\(process.terminationStatus)"
-    return LocalAgent.Output("exit code: \(code)\n" + text, failed: timedOut || process.terminationStatus != 0)
+    // About 20 KB: a test's failure is usually at the end, so more of the end is kept (stage 4).
+    let shown = text.count > 20_000 ? String(text.prefix(8_000)) + "\n[… \(text.count - 20_000) characters cut …]\n" + String(text.suffix(12_000)) : text
+    return LocalAgent.Output("exit code: \(code)\n" + shown, failed: timedOut || process.terminationStatus != 0)
 }
 
-let bridge: Bridge
-do { bridge = try Bridge(script: bridgeScript, root: workdir) } catch { fail("could not start the file bridge: \(error.localizedDescription)") }
+let bridge: WorkspaceFileBridge
+do { bridge = try openBridge(script: bridgeScript, root: workdir) } catch { fail("could not start the file bridge: \(error.localizedDescription)") }
 defer { bridge.close() }
 let offered = ["list_files", "search_files", "read_document", "write_file", "edit_file"]
-let bridged = ((try? bridge.tools()) ?? []).filter { offered.contains($0["name"] as? String ?? "") }
+let bridged = bridge.listed.filter { offered.contains($0["name"] as? String ?? "") }
 if bridged.count != offered.count { fail("the file bridge did not offer its file tools") }
-var tools: [LocalAgent.Tool] = style == "hermes" ? LocalAgent.hermesTools(folder: workdir.path) { offered.contains($0) ? bridge.call($0, $1) : LocalAgent.Output("{\"error\": \"not offered\"}", failed: true) }
+var tools: [LocalAgent.Tool] = style != "basic" ? LocalAgent.hermesTools(folder: workdir.path) { offered.contains($0) ? bridge.call($0, $1) : LocalAgent.Output("{\"error\": \"not offered\"}", failed: true) }
     : bridged.map { tool in
         let name = tool["name"] as? String ?? ""
         return LocalAgent.Tool(name: name, description: tool["description"] as? String ?? "", parameters: tool["inputSchema"] as? [String: Any] ?? ["type": "object"]) { bridge.call(name, $0) }
     }
 if let check {
     tools.append(LocalAgent.Tool(name: "run_check", description: "Run the task's check command (\(check.joined(separator: " "))) in the working folder and get its exit code and output. Takes no arguments; no other command can be run.",
-                                 parameters: ["type": "object", "properties": [:]]) { _ in runCheck(check) })
+                                 parameters: ["type": "object", "properties": [:]], aliases: ["check", "run_tests", "run_test", "test", "terminal", "run_command"]) { _ in runCheck(check) })
 }
 
 let system = style == "hermes" ? LocalAgent.codingBrief(folder: workdir.path, check: check?.joined(separator: " ")) : """
 You are a coding agent working in the folder \(workdir.path). Use the tools to read, search and change files there; \
 paths may be relative to that folder. Read a file before you change it, and change files only with the tools \
-(edit_file for a small change, write_file for a whole file). \(check == nil ? "" : "Use run_check to check your work and fix what fails. ")\
+(\(style == "basic" ? "edit_file" : "patch") for a small change, write_file for a whole file). \(check == nil ? "" : "Use run_check to check your work and fix what fails. ")\
 Do not change tests unless asked. When the task is done, answer with a short report of what you changed.
 """
 let begun = Date()
@@ -143,6 +111,7 @@ let result = LocalAgent.run(model: model, system: system, task: task, tools: too
     case .text(let text): emit(["type": "text", "text": text])
     case .call(let name, let arguments): emit(["type": "tool_call", "name": name, "arguments": arguments])
     case .result(let name, let text, let failed): emit(["type": "tool_result", "name": name, "failed": failed, "text": String(text.prefix(2000))])
+    case .compacted(let note): emit(["type": "compacted", "text": note])
     }
 }
 let seconds = NSDecimalNumber(string: String(format: "%.1f", Date().timeIntervalSince(begun)))

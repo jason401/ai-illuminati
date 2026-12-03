@@ -121,6 +121,22 @@ Qwen hermes-adapted는 Hermes의 도구로 학습됐다. 이름·인자·설명�
 
 완료 기준: 일부러 틀린 호출을 넣는 단위 테스트가 전부 통과, 점수 상승.
 
+만든 것 (2026-12-02):
+- 고치기 맞춤(`LocalAgentTools.swift` `HermesFiles.locate`): 정확히 안 맞으면 줄번호 접두어 제거 → 따옴표·대시·특수 공백 통일 +
+  줄 끝 공백 무시 → 들여쓰기·공백 수 무시 순서로 줄 단위로 찾는다. 찾으면 파일의 실제 글자로 `edit_file`을 다시 부르고(백업 그대로),
+  들여쓰기만 달랐으면 new_string도 파일의 들여쓰기로 옮긴다. 여러 곳이면 고치지 않고 줄번호를 알려 준다.
+- 못 찾으면 비슷한 줄 3개(`closest_lines`, 줄번호|내용)와, 같은 파일 3번째 실패부터 "다시 읽거나 write_file로" 안내. 이미 고쳐진 경우는 성공으로 알림.
+- 깨진 호출(`LocalAgent.run`): 인자가 깨지면 같은 요청을 한 번 조용히 다시 보낸다(연속으로는 한 번, 한 run에 3번까지).
+  그래도 깨지면 고칠 수 있는 것은 고친다(코드 울타리, 끝 쉼표, 빠진 `}`, 두 번 감싼 JSON, `{"arguments": {…}}`), 아니면 오류 결과.
+  도구 이름은 대소문자·`-`·`functions.`·`_tool`과 별칭(`edit_file`→patch, `cat`→read_file, `check`→run_check 등, `Tool.aliases`)으로 찾는다.
+  인자 이름도 `file_path`, `old_str`/`new_str`, `query` 등을 받는다.
+- 경로: 앞 `/`가 빠진 절대경로는 붙이고, `/app/users.py`처럼 `/`로 시작했지만 폴더 안을 뜻한 경로는 다리가 "밖"이나 "없음"이라고 할 때만
+  폴더 기준으로 다시 해 본다(새 파일은 그 폴더가 있을 때만).
+- 반복: 같은 호출+같은 결과 3번째에 경고, 5번째부터 실행 안 함. 한 도구가 한 파일에서 연속 5번 실패하면 멈추고 정리 답(`Limits.sameFailures`).
+- 빈 답이 두 번 오면, 앞서 도구 호출 옆에 쓴 보고가 있으면 그것을 답으로 쓴다(채점 06에서 일을 다 하고 보고한 뒤 빈 답 두 번).
+- 시험: `runtime_contract.swift`(메모리 안 가짜 파일 다리로 들여쓰기·줄번호·따옴표·이미 고침·비슷한 줄·3번째 실패·여러 곳·경로·인자 이름,
+  loop의 이름 고치기·인자 고치기·반복·연속 실패), `test_illuminati_agent.py`.
+
 ## 4단계: 긴 대화 줄이기·멈추는 조건
 
 - 손이 켜진 로컬 답은 context를 64k로 연다(`num_ctx`를 명시. Ollama 기본값으로 두면 짧게 잘림). 손이 없는 답은 지금 예산 그대로.
@@ -131,6 +147,13 @@ Qwen hermes-adapted는 Hermes의 도구로 학습됐다. 이름·인자·설명�
   상한에 닿으면 도구 없이 정리 답만 한 번 받는다.
 
 완료 기준: 긴 TODO 하나(채점기에 추가)에서 접기가 일어나고도 통과.
+
+만든 것 (2026-12-02):
+- `Limits.contextTokens`(기본 65536). 글자 3개를 token 1개로 셈. 3/4을 넘으면 마지막 4개를 뺀 오래된 도구 결과를 한 줄로 줄이고(절반까지),
+  그래도 넘치면 안내문·첫 지시는 두고, 가운데를 요약 틀(한 일 목록·바뀐 파일·마지막 오류·"다시 읽고 고쳐라")로 접는다. `Event.compacted`.
+- 앱의 Ollama는 `/api/chat`으로 보내 `num_ctx`를 실제로 준다(`/v1`은 무시함). 모델 한도가 더 짧으면 그만큼.
+- 검사 출력은 약 20KB(앞 8K + 뒤 12K). 멈춤은 3단계의 호출 상한·반복 차단·연속 실패.
+- 채점기: `09-py-long`(세 파일에 버그 셋, `context_tokens: 12000`으로 접기가 꼭 일어나게). `run.py`는 `{context_tokens}` 자리와 `compactions` 수를 남긴다.
 
 ## 5단계: 앱 연결
 
@@ -145,12 +168,38 @@ Qwen hermes-adapted는 Hermes의 도구로 학습됐다. 이름·인자·설명�
 
 완료 기준: 채팅에서 로컬 모델이 작은 버그를 고치고, Undo로 되돌릴 수 있음. 전체 test 통과.
 
+만든 것 (2026-12-02):
+- 설정 → 채팅 → AI별 설정에 **"손 (파일 고치기)"** 칸(로컬 계정만, 기본 끔). 저장은 `localThinking`처럼 계정별 UserDefaults(`LocalHands`),
+  `accounts.json`은 안 바뀐다.
+- `RunConditions.hands`(`RunConditionsApp.swift`): 손이 켜진 로컬 계정이 **프로젝트나 연결 폴더가 있는 채팅**에서 답할 때(채팅 자기 폴더만 있는
+  보통 채팅은 지금처럼 답 하나), 답이 시작될 때 앱의 파일 다리를 연다.
+  AIWorkspace의 `WorkspaceFileBridge`가 CLI와 **같은 manifest**(`prepare`)로 `workspace_mcp.py`를 띄운다. 그래서 폴더 권한, 읽기 전용 폴더,
+  프로젝트 작업의 백업 확인, 앱 도구(`project_run`, `git_diff`)가 클라우드 AI와 같다. 백업·Undo는 원래처럼 채팅(Solo·ProjectChat)이 답 전에 만든다.
+- `Answerer.ask`: 로컬 + 손 켬 + hands가 있으면 `LocalHands.answer` → `LocalAgent.run`. 아니면 지금과 완전히 같다.
+  - 도구: Hermes 4개(쓰기 못 하는 답이면 patch·write_file 없음) + 다리가 주면 `run_check`(등록된 `test`) + `git_diff`. 삭제·commit·push·TODO 도구는 없다.
+  - 안내문: coding brief + 채팅의 규칙, 최근 대화(8000자까지) + 지금 메시지. 짧은 안내문 모델도 "도구 없음" 대신 "폴더 도구 있음"으로 바뀐다.
+  - Ollama는 `/api/chat`(stream 없음, num_ctx 64K, 생각 켬/끔·sampling은 답과 같음, 요청마다 `gate`), 로컬 서버·MLX는 `/v1/chat/completions`(max_tokens 16K).
+  - 진행 표시: "파일 읽는 중: calc.py", "고치는 중: …", "테스트 중" 등이 채팅 상태 줄에 뜬다.
+- 시험: `runtime_contract.swift`(켬/끔, 답 경로, 읽기 전용, 짧은 안내문 대화), `runtime_app.swift` `testLocalHandsThroughApp`
+  (진짜 workspace_mcp로 파일을 읽고 고침, 읽기 전용 연결 폴더는 못 고침).
+- 손으로 확인 남음: 설치 앱에서 실제 Qwen으로 채팅 → 고치기 → Undo.
+
 ## 6단계: TODO worker
 
 - 손이 켜진 로컬 계정은 `local-ok` 표시가 붙은 TODO만 가져간다. 기존 TODO 보드·스케줄러 흐름을 그대로 쓴다.
 - 로컬 모델은 commit하지 않는다. diff를 남기고 검수(다른 AI)가 끝난 뒤 commit한다.
 
 완료 기준: 밤새 돌린 뒤 diff가 검수 대기에 쌓이고, 검수 통과분만 commit됨.
+
+만든 것 (2026-12-02):
+- `TodoItem.localOK`(저장은 켰을 때만). AI가 `todo_add`/`todo_edit`의 `local_ok`로 켠다(사용자가 말할 때만). `todo_list`에 보인다.
+- 담당 고르기(`TodoChatsApp.crew(local:)`): local-ok이고 손 켠 로컬 계정이 있으면 **로컬이 lead, 클라우드 crew의 lead가 검수자**.
+  없으면 원래 클라우드 crew. 클라우드 검수자가 없으면 시작하지 않고 기다린다. 나눈 TODO의 조각에서도 로컬이면 검수자를 둔다.
+- 프로젝트 작업(`ProjectChat`): 로컬 lead는 파일 도구·run_check·git_diff만 쓰고 commit하지 않는다(`localWorkNote`).
+  답이 끝나면 **검수자(클라우드)가 같은 턴, 같은 백업으로** diff를 읽고, 틀린 것을 고치고, 테스트하고, `git_commit`·`task_done`까지 한다(`localCheckNote`).
+  그래서 commit은 검수를 거친 것만 된다. 이후 push는 원래처럼 턴 끝에 한 번. 검수자가 실패하면 변경은 남기고 멈춘다(commit 없음).
+- 시험: `todo_work.swift` `testTodoCrew`(local-ok 담당 고르기, 저장).
+- 손으로 확인 남음: 실제 local-ok TODO 하나를 보드에서 돌려 보기. 보드 화면에 local-ok 표시·스위치는 아직 없다(AI에게 말로 켬).
 
 ## 7단계: 점수 맞추기 (계속)
 

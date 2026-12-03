@@ -530,7 +530,8 @@ extension Discussion {
         if let todoReviewBase { start?.head = todoReviewBase }
         if let backup { start?.folders = ProjectSnapshot.editedFolders(backup: backup, skip: [reviewRoot, Self.chatFolder(id).path]) }
         while !cancellation.isCancelled && Date() < run.deadline && !run.activeExpired {
-            let eligible = model.accounts.filter { [.claude, .codex, .gemini].contains($0.provider) && !excluded.contains($0.id) && Enterprise.permits($0, lock: chatLock) && (workers?.contains($0.id) ?? true) }
+            // A model on this Mac works only with hands and when it was picked as the lead (a local-ok TODO, Todo.swift).
+            let eligible = model.accounts.filter { ([.claude, .codex, .gemini].contains($0.provider) || (LocalHands.enabled($0) && model.localEnabled && $0.id == preferred)) && !excluded.contains($0.id) && Enterprise.permits($0, lock: chatLock) && (workers?.contains($0.id) ?? true) }
             let account = preferred.flatMap { wanted in eligible.first { $0.id == wanted } }
                 ?? AutoPick.choose(workers == nil ? eligible.filter { !autoOff.contains($0.id) } : eligible, usage: model.latestUsage, lock: chatLock, current: config.lastSoloAccountID)
             guard let account else {
@@ -555,14 +556,19 @@ extension Discussion {
                                                      : L("\($0.name) 오류 → \(speaker)가 이어받아 작업 중", "\($0.name) failed → \(speaker) took over") }
                 ?? speaker + L(" · 프로젝트 작업 중", " · working on project")
             changeTurn(id, index) { $0.status = working; $0.activity = nil; $0.lastActivityAt = Date() }
-            func attempt(_ extra: String, transcript: String, fresh: String?, ran: AnswerModel = AnswerModel()) -> Result<String, Answerer.Failure> {
+            let lead = account
+            // `worker`: who answers (another than the lead: the cloud AI that checks and commits a local model's work).
+            func attempt(_ extra: String, transcript: String, fresh: String?, ran: AnswerModel = AnswerModel(), as worker: Account? = nil) -> Result<String, Answerer.Failure> {
+                let account = worker ?? lead
+                let speaker = label(account)
                 var instruction = soloInstruction(account, binding: workspace, helper: "",
                                                   project: ProjectPart(root: selected.root, fullAuto: fullAuto, rules: projectRules, folderless: selected.isFolderless, documents: selected.isDocuments), chat: id)
                 if offersRequest { instruction += ChatInputRequest.rule }
                 if !extraNote.isEmpty { instruction += "\n" + extraNote }
+                if account.provider == .ollama { instruction += "\n" + Self.localWorkNote }
                 if keepState { instruction += "\n" + Self.stateRule(current: Self.loadState(id)) }
                 instruction += "\n[Verified app checkpoint; do not repeat completed operations blindly]\n" + checkpoint + extra
-                let brief = self.briefPrompt(account, chat: id, history: history, question: question)
+                let brief = self.briefPrompt(account, chat: id, history: history, question: question).map { account.provider == .ollama ? $0 + "\n\n" + Self.localWorkNote : $0 }
                 let prompt = brief ?? Self.soloContext(rules: rules, transcript: transcript) + "\n[SOLO TURN]\n" + instruction
                 let freshPrompt = brief == nil ? fresh.map { Self.soloContext(rules: rules, transcript: $0) + "\n[SOLO TURN]\n" + instruction } : nil
                 let generation = run.generation
@@ -622,9 +628,46 @@ extension Discussion {
                     conversation.configuration = saved
                 }
                 if splitThisTurn { end(); return }
+                // A model on this Mac made the change and did not commit it (stage 6): a cloud reviewer reads the
+                // diff, fixes what is wrong, runs the tests, commits and reports, in the same turn and with the same backup.
+                if account.provider == .ollama, !cancellation.isCancelled {
+                    let finisher = reviewers.compactMap { id in model.accounts.first { $0.id == id && $0.provider != .ollama && !excluded.contains($0.id) } }.first
+                    guard let finisher else {
+                        end(L("로컬 모델이 고친 내용은 그대로 두었어요(commit 안 함). 검수하고 commit할 Claude/ChatGPT/Gemini가 없어요.",
+                              "The local model's changes are kept, not committed: no Claude/ChatGPT/Gemini is here to check and commit them.")); return
+                    }
+                    let name = label(finisher)
+                    run.endAttempt(); run.nextAttempt()
+                    run.setAppStep(0, L("검수·commit: \(name)", "Check and commit: \(name)"), .doing)
+                    workspace.projectGeneration = run.generation; activeWorkspace = workspace
+                    checkpoint = run.checkpoint("Local work done by " + speaker + "; " + name + " checks it and commits.")
+                    changeTurn(id, index) { $0.status = name + L(" · 로컬 모델 작업 검수 중", " · checking the local model's work") }
+                    let after = transcript + "\n[" + speaker + "]\n" + text
+                    let checked = attempt("\n" + Self.localCheckNote(speaker, report: text), transcript: after, fresh: fresh.map { $0 + "\n[" + speaker + "]\n" + text }, as: finisher)
+                    run.endAttempt()
+                    switch cancellation.isCancelled ? nil : checked {
+                    case nil: break
+                    case .success(let raw):
+                        let (tagless, mood) = ChatApp.face.extract(raw)
+                        if let mood { ChatApp.face.show(mood) }
+                        let (body, newState) = Self.extractState(tagless)
+                        let (reply, request) = ChatInputRequest.extract(body)
+                        notePeerOutcome(finisher, reply: tagless)
+                        if let newState { self.saveState(newState, room: id, index: index) }
+                        run.setAppStep(0, L("검수·commit: \(name)", "Check and commit: \(name)"), .done)
+                        let combined = text + "\n\n---\n\n**" + L("검수·commit", "Checked and committed") + " · " + name + "**\n\n" + reply
+                        changeTurn(id, index, save: true) {
+                            $0.final = combined; $0.partial = nil; $0.activity = nil; $0.status = ""
+                            $0.inputRequest = offersRequest ? request : nil
+                        }
+                    case .failure(let failure):
+                        run.setAppStep(0, L("검수·commit: \(name)", "Check and commit: \(name)"), .blocked)
+                        end(L("로컬 모델이 고친 내용은 그대로 두었지만 \(name)가 검수하지 못했어요: ", "The local model's changes are kept, but \(name) could not check them: ") + Self.describe(failure)); return
+                    }
+                }
                 // Members who review: when this answer changed the project, one of them reads the changes and the
                 // lead fixes what is right, once, in the same turn (with the same backup and project lock).
-                if let start, !cancellation.isCancelled {
+                if let start, account.provider != .ollama, !cancellation.isCancelled {
                     run.endAttempt()
                     run.nextAttempt()
                     var reviewer: String?, reviewOK = false

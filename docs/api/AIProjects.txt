@@ -481,7 +481,7 @@ TodoChats.addChat(_:title:lock:) | func addChat(_ project: ProjectBinding, title
 TodoChats.answering | var answering: Set<UUID> { get }
 TodoChats.answeringChanged | var answeringChanged: AnyPublisher<Void, Never> { get }
 TodoChats.chats | var chats: [ProjectChatSummary] { get }
-TodoChats.crew(lock:allowed:) | func crew(lock: EnterpriseLock?, allowed: [String]) -> (lead: Account, reviewer: Account?)?
+TodoChats.crew(lock:allowed:local:) | func crew(lock: EnterpriseLock?, allowed: [String], local: Bool) -> (lead: Account, reviewer: Account?)?
 TodoChats.ended(_:) | func ended(_ room: UUID) -> TodoTurnEnd
 TodoChats.folder(_:) | func folder(_ room: UUID) -> URL
 TodoChats.importing | var importing: Bool { get }
@@ -539,6 +539,7 @@ TodoItem.interrupted | var interrupted: Bool
 TodoItem.isParked | var isParked: Bool { get }
 TodoItem.lastError | var lastError: String?
 TodoItem.listID | var listID: UUID
+TodoItem.localOK | var localOK: Bool
 TodoItem.notes | var notes: [TodoNote]
 TodoItem.originRoom | var originRoom: UUID?
 TodoItem.parked | var parked: TodoPark?
@@ -629,7 +630,7 @@ TodoScheduler.cancel(_:) | func cancel(_ id: UUID)
 TodoScheduler.chatMessage(room:text:files:) | func chatMessage(room: UUID, text: String, files: [URL] = []) throws -> Bool
 TodoScheduler.closeClocks() | func closeClocks()
 TodoScheduler.crew(for:) | func crew(for list: TodoList) -> (lead: Account, reviewer: Account?)?
-TodoScheduler.crew(lock:allowed:) | func crew(lock: EnterpriseLock? = nil, allowed: [String] = []) -> (lead: Account, reviewer: Account?)?
+TodoScheduler.crew(lock:allowed:local:) | func crew(lock: EnterpriseLock? = nil, allowed: [String] = [], local: Bool = false) -> (lead: Account, reviewer: Account?)?
 TodoScheduler.delegate(_:) | func delegate(_ id: UUID)
 TodoScheduler.editing | var editing: UUID? { get set }
 TodoScheduler.init(chats:store:) | init(chats: any TodoChats, store: TodoStore)

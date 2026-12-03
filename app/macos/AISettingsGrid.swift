@@ -34,7 +34,7 @@ struct AISettingsGrid: View {
     @StateObject private var permissions = MacPermissionStatus()
 
     private enum Column: CaseIterable {
-        case model, effort, auto, enterprise, pictures, menuBar, local, instructions
+        case model, effort, auto, enterprise, pictures, menuBar, local, hands, instructions
 
         var title: String {
             switch self {
@@ -45,6 +45,7 @@ struct AISettingsGrid: View {
             case .pictures: return L("그림 담당", "Picture maker")
             case .menuBar: return L("메뉴바", "Menu bar")
             case .local: return L("로컬 모델 쓰기", "Use local models")
+            case .hands: return L("손 (파일 고치기)", "Hands (edit files)")
             case .instructions: return L("안내문", "Instructions")
             }
         }
@@ -62,6 +63,8 @@ struct AISettingsGrid: View {
             case .menuBar: return L("메뉴바 사용량 표시에 이 계정을 보여요.", "Shows this account in the menu bar usage.")
             case .local: return L("내 Mac의 로컬 모델(Ollama·MLX·로컬 서버) 전체에 한 번에 적용돼요. 끄면 @·투표·대타에서 빠지고 메모리에서 내려요.",
                                   "Applies to every local model on this Mac (Ollama, MLX, local servers) at once. Off: no @, votes or stand-in, and unloaded.")
+            case .hands: return L("켜면 이 Mac 모델이 연결 폴더·프로젝트가 있는 채팅에서 Claude·ChatGPT처럼 파일을 읽고, 찾고, 고치고, 등록된 테스트를 돌리면서 일을 끝까지 해요. 같은 폴더 권한과 고치기 전 백업·되돌리기를 써요. 끄면 지금처럼 답 하나만 해요. 처음엔 꺼져 있어요.",
+                                  "On: in a chat with linked folders or a project, this Mac's model reads, searches and edits files and runs the registered test itself until the task is done, like Claude and ChatGPT, with the same folder rules, backup and Undo. Off: one reply, as before. Off at first.")
             case .instructions: return L("이 Mac 모델이 받는 안내문. 자동: 모델 크기로 골라요. S(~4B)·M(5~15B)은 짧게+사실, L(16B~)은 전체. 전체: Claude·ChatGPT와 같은 앱 안내문(폴더, 저장된 사실·기억, 파일 요청·태그 규칙). 짧게+사실: '너는 누구, 짧게 답해'와 답 방식·질문에 맞는 사실 몇 개, 최근 대화(S 6턴, M 10턴). 짧게: 사실도 빼요. 짧게 하면 파일 요청·프로젝트 메모를 못 봐요.",
                                          "What this Mac's model gets. Auto: by the model's size. S (~4B) and M (5–15B) get Short + facts, L (16B+) Full. Full: the same app instructions as Claude and ChatGPT (folders, saved facts and memory, file requests and tags). Short + facts: who it is, answer briefly, how to answer and a few facts that match the message, the last turns (S 6, M 10). Short: without the facts. Short: no file requests or project notes.")
             }
@@ -80,7 +83,7 @@ struct AISettingsGrid: View {
         case .auto: return Discussion.meets(account) || account.provider == .ollama
         case .pictures: return true
         case .menuBar: return true
-        case .local, .instructions: return account.provider == .ollama
+        case .local, .hands, .instructions: return account.provider == .ollama
         }
     }
 
@@ -333,6 +336,11 @@ struct AISettingsGrid: View {
                                                 set: { on in if on { model.menuBarHidden.remove(account.id) } else { model.menuBarHidden.insert(account.id) } }))
             case .local:
                 toggle(column, account, $model.localEnabled)
+            case .hands:
+                toggle(column, account, Binding(get: { LocalHands.enabled(account) },
+                                                set: { model.objectWillChange.send(); LocalHands.set($0, for: account) }))
+                    .disabled(!model.localEnabled)
+                    .help(model.localEnabled ? column.help : L("로컬 모델이 꺼져 있어요", "Local models are off"))
             case .instructions:
                 // Auto shows the size it picked from (only what Ollama already said: no request on this thread).
                 let tier = LocalModel.tier(account, probe: false)

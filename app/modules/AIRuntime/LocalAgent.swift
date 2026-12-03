@@ -17,19 +17,23 @@ public enum LocalAgent {
         public var description: String
         public var parameters: [String: Any]   // JSON Schema of the arguments
         public var run: ([String: Any]) -> Output
-        public init(name: String, description: String, parameters: [String: Any], run: @escaping ([String: Any]) -> Output) {
-            self.name = name; self.description = description; self.parameters = parameters; self.run = run
+        public var aliases: [String] = []      // other names a small model calls it by (edit_file for patch)
+        public init(name: String, description: String, parameters: [String: Any], aliases: [String] = [], run: @escaping ([String: Any]) -> Output) {
+            self.name = name; self.description = description; self.parameters = parameters; self.aliases = aliases; self.run = run
         }
     }
     public enum Event {
         case text(String)                                  // what the model wrote beside its calls
         case call(name: String, arguments: String)         // a tool call as the model sent it
         case result(name: String, text: String, failed: Bool)
+        case compacted(String)                             // older turns were shortened to fit the context
     }
     public struct Limits {
         public var calls = 40                   // tool calls in one run; then one summary answer without tools
         public var turn: TimeInterval = 600     // one model reply
         public var resultCharacters = 50_000    // one tool result sent back (start and end kept)
+        public var contextTokens = 65_536       // the model's context; past 3/4 of it older turns are shortened (stage 4)
+        public var sameFailures = 5             // one tool failing on one file this many times in a row ends the run
         public init() {}
     }
     // One request (the JSON body) → the decoded reply. `http(address:)` is the real one; tests give a fake model.
@@ -41,15 +45,22 @@ public enum LocalAgent {
         let listed: [[String: Any]] = tools.map {
             ["type": "function", "function": ["name": $0.name, "description": $0.description, "parameters": $0.parameters]]
         }
-        var calls = 0, empty = 0
+        var calls = 0, empty = 0, resent = 0, resending = false
+        var said = ""                                             // the last text the model wrote beside its calls
+        var stop: String?, stopAsked = false
+        var seen: [String: (result: String, count: Int)] = [:]   // the same call with the same result (stage 3)
+        var failing: [String: Int] = [:]                          // tool + path → failures in a row
+        var done: [Step] = []                                     // for the summary when the middle is folded
         while true {
             if cancellation?.isCancelled == true { return .failure(.failed("Cancelled")) }
-            let atLimit = calls >= limits.calls
-            if atLimit {
-                messages.append(["role": "user", "content": "The tool call limit (\(limits.calls)) is reached. Do not call tools. Answer now: what you changed, what is left, and the last error."])
+            if stop == nil && calls >= limits.calls { stop = "The tool call limit (\(limits.calls)) is reached." }
+            if let stop, !stopAsked {
+                stopAsked = true
+                messages.append(["role": "user", "content": stop + " Do not call tools. Answer now: what you changed, what is left, and the last error."])
             }
+            if let note = compact(&messages, limit: limits.contextTokens, steps: done) { events?(.compacted(note)) }
             var body: [String: Any] = ["model": model, "messages": messages, "stream": false]
-            if !atLimit && !listed.isEmpty { body["tools"] = listed }
+            if stop == nil && !listed.isEmpty { body["tools"] = listed }
             let reply: [String: Any]
             switch send(body, limits.turn, cancellation) {
             case .failure(let failure): return .failure(failure)
@@ -60,16 +71,23 @@ public enum LocalAgent {
                 return .failure(.failed(error ?? L("로컬 모델 답의 형식을 읽지 못했어요.", "Could not read the local model's reply.")))
             }
             let text = visible(message["content"] as? String ?? "")
-            let toolCalls = atLimit ? [] : (message["tool_calls"] as? [[String: Any]] ?? [])
+            let toolCalls = stop != nil ? [] : (message["tool_calls"] as? [[String: Any]] ?? [])
             if toolCalls.isEmpty {
-                if !text.isEmpty || atLimit { return text.isEmpty ? .failure(.failed(L("빈 답이 왔어요.", "Empty reply."))) : .success(text) }
-                // An empty reply (it only thought): asked once to go on, then it fails.
+                if !text.isEmpty || stop != nil { return text.isEmpty ? .failure(.failed(L("빈 답이 왔어요.", "Empty reply."))) : .success(text) }
+                // An empty reply (it only thought): asked once to go on; then the report it wrote beside its last calls
+                // is the answer (benchmark 06: the work was done and reported, then two empty replies), else it fails.
                 empty += 1
-                if empty > 1 { return .failure(.failed(L("빈 답이 왔어요.", "Empty reply."))) }
+                if empty > 1 { return said.isEmpty ? .failure(.failed(L("빈 답이 왔어요.", "Empty reply."))) : .success(said) }
                 messages.append(["role": "user", "content": "Your reply was empty. Continue the task: call a tool, or give your final answer."])
                 continue
             }
-            if !text.isEmpty { events?(.text(text)) }
+            // Broken arguments: the same request is sent once more without a word (a sampled model often gets it
+            // right the second time); only then the model is told, in the call's result.
+            if !resending && resent < 3 && toolCalls.contains(where: { arguments(($0["function"] as? [String: Any])?["arguments"]) == nil }) {
+                resending = true; resent += 1; continue
+            }
+            resending = false
+            if !text.isEmpty { events?(.text(text)); said = text }
             // The assistant turn goes back as it came (its calls with their ids), without the hidden reasoning.
             messages.append(["role": "assistant", "content": text, "tool_calls": toolCalls])
             for (index, call) in toolCalls.enumerated() {
@@ -80,27 +98,122 @@ public enum LocalAgent {
                 let rawText = (raw as? String) ?? (raw.flatMap { try? JSONSerialization.data(withJSONObject: $0) }.map { String(decoding: $0, as: UTF8.self) } ?? "{}")
                 events?(.call(name: name, arguments: rawText))
                 calls += 1
-                let output: Output
-                if let tool = tools.first(where: { $0.name == name }) {
-                    if let arguments = arguments(raw) { output = tool.run(arguments) }
-                    else { output = Output("{\"error\": \"The arguments are not a JSON object. Send the call again with valid JSON arguments.\"}", failed: true) }
-                } else {
+                let tool = resolve(name, in: tools)
+                let parsed = arguments(raw)
+                var output: Output
+                if let tool, let parsed {
+                    let key = tool.name + " " + canonical(parsed)
+                    if let before = seen[key], before.count >= 4 {
+                        output = Output("{\"error\": \"Blocked: you made this exact call \(before.count) times and got the same result each time. It will not run again. Do something different, or give your final answer.\"}", failed: true)
+                    } else {
+                        output = tool.run(parsed)
+                        let count = seen[key]?.result == output.text ? (seen[key]?.count ?? 0) + 1 : 1
+                        seen[key] = (output.text, count)
+                        if count >= 3 { output.text += "\n[You made this exact call \(count) times with the same result. Do not repeat it: change your approach.]" }
+                    }
+                    let place = tool.name + " " + (parsed["path"] as? String ?? "")
+                    failing[place] = output.failed ? (failing[place] ?? 0) + 1 : 0
+                    if let count = failing[place], count >= limits.sameFailures, stop == nil {
+                        stop = "\(tool.name)\((parsed["path"] as? String).map { " on " + $0 } ?? "") failed \(count) times in a row, so the run stops here."
+                    }
+                } else if tool == nil {
                     output = Output("{\"error\": \"Unknown tool '\(name)'. Available tools: \(tools.map(\.name).joined(separator: ", "))\"}", failed: true)
+                } else {
+                    output = Output("{\"error\": \"The arguments are not a JSON object. Send the call again with valid JSON arguments, e.g. {\\\"path\\\": \\\"file.py\\\"}.\"}", failed: true)
                 }
+                let used = tool?.name ?? name
                 let sent = trimmed(output.text, limits.resultCharacters)
-                events?(.result(name: name, text: sent, failed: output.failed))
+                events?(.result(name: used, text: sent, failed: output.failed))
+                done.append(Step(name: used, path: parsed?["path"] as? String, failed: output.failed,
+                                 note: output.failed ? String(sent.prefix(200)) : ""))
                 var result: [String: Any] = ["role": "tool", "content": sent]
                 result["tool_call_id"] = call["id"] as? String ?? "call_\(calls)_\(index)"
-                result["name"] = name
+                result["name"] = used
                 messages.append(result)
             }
         }
     }
 
+    // A tool by the name the model used: exact, then without case, '-', a "functions." prefix or a "_tool" end, then an alias.
+    static func resolve(_ name: String, in tools: [Tool]) -> Tool? {
+        if let tool = tools.first(where: { $0.name == name }) { return tool }
+        func plain(_ text: String) -> String {
+            var text = text.lowercased().replacingOccurrences(of: "-", with: "_").replacingOccurrences(of: " ", with: "_")
+            for prefix in ["functions.", "function.", "tools.", "tool."] where text.hasPrefix(prefix) { text.removeFirst(prefix.count) }
+            if text.hasSuffix("_tool") { text.removeLast(5) }
+            return text
+        }
+        let wanted = plain(name)
+        return tools.first { plain($0.name) == wanted } ?? tools.first { $0.aliases.map(plain).contains(wanted) }
+    }
+
+    static func canonical(_ object: [String: Any]) -> String {
+        (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])).map { String(decoding: $0, as: UTF8.self) } ?? ""
+    }
+
+    // Stage 4: what was done, kept for the summary that replaces the middle of a long run.
+    struct Step { var name: String; var path: String?; var failed: Bool; var note: String }
+
+    // About 3 characters a token (code is denser than prose), a little for each message.
+    static func tokens(_ messages: [[String: Any]]) -> Int {
+        messages.reduce(0) { sum, message in
+            let calls = (message["tool_calls"] as? [[String: Any]] ?? []).reduce(0) { $0 + canonical($1).count }
+            return sum + ((message["content"] as? String)?.count ?? 0) / 3 + calls / 3 + 4
+        }
+    }
+
+    // Past 3/4 of the context: first every older tool result shrinks to one line (the last four stay whole); if that is
+    // not enough, the middle (everything between the task and the last turns) becomes one summary of what was done.
+    // The brief and the task always stay. The front only changes when it is shrunk, so a prompt cache holds between.
+    static func compact(_ messages: inout [[String: Any]], limit: Int, steps: [Step]) -> String? {
+        let budget = limit * 3 / 4, aim = limit / 2   // aim: what the kept tail may fill
+        guard tokens(messages) > budget else { return nil }
+        var shortened = 0
+        let results = messages.indices.filter { messages[$0]["role"] as? String == "tool" }
+        // All of them at once: shrinking a few at a time ran over again two calls later, and each change of the front makes
+        // a local server read the whole conversation again (benchmark 09: 45 s a call).
+        for index in results.dropLast(4) {
+            let content = messages[index]["content"] as? String ?? ""
+            guard content.count > 300, !content.hasPrefix("[older result") else { continue }
+            let first = content.split(separator: "\n", maxSplits: 1).first.map { String($0.prefix(160)) } ?? ""
+            messages[index]["content"] = "[older result of \(messages[index]["name"] as? String ?? "a tool"), \(content.count) characters, cut to save room; call the tool again if you need it. It began: \(first)]"
+            shortened += 1
+        }
+        if tokens(messages) <= budget { return "shortened \(shortened) older tool results" }
+        // The tail kept whole starts at an assistant turn (its tool results must follow their call).
+        let turns = messages.indices.filter { $0 > 2 && messages[$0]["role"] as? String == "assistant" }
+        guard let last = turns.last else { return shortened > 0 ? "shortened \(shortened) older tool results" : nil }
+        let cut = turns.first { tokens(Array(messages[$0...])) <= limit / 3 } ?? last
+        let folded = messages[2..<cut].count
+        var tail = Array(messages[cut...])
+        for index in tail.indices where tokens(tail) > aim && tail[index]["role"] as? String == "tool" {
+            tail[index]["content"] = trimmed(tail[index]["content"] as? String ?? "", limit / 2)
+        }
+        messages = Array(messages[0..<2]) + [["role": "user", "content": summary(steps)]] + tail
+        return "folded \(folded) earlier messages into a summary"
+    }
+
+    static func summary(_ steps: [Step]) -> String {
+        let changed = Array(Set(steps.filter { !$0.failed && ["patch", "write_file", "edit_file"].contains($0.name) }.compactMap(\.path))).sorted()
+        var lines = ["[The earlier part of this task was folded to fit the context. The task above is still the goal.]", "Done so far (oldest first):"]
+        lines += steps.suffix(30).map { "- \($0.name)\($0.path.map { " " + $0 } ?? "") — \($0.failed ? "failed" : "ok")" }
+        if steps.count > 30 { lines.insert("- (\(steps.count - 30) earlier calls not listed)", at: 2) }
+        lines.append("Files changed: " + (changed.isEmpty ? "none yet" : changed.joined(separator: ", ")))
+        if let error = steps.last(where: \.failed) { lines.append("Last error: " + error.note) }
+        lines.append("Left: go on with the task from here. Earlier file contents are no longer shown: read a file again before you change it.")
+        return lines.joined(separator: "\n")
+    }
+
     // The real model: POST <address>/v1/chat/completions, the whole reply at once. Stop and the time limit end the request.
     public static func http(address: String) -> Send {
+        guard let url = URL(string: address + "/v1/chat/completions") else {
+            return { _, _, _ in .failure(.failed(L("로컬 모델 주소가 잘못됐어요.", "The local model address is not valid."))) }
+        }
+        return http(url: url)
+    }
+    static func http(url: URL) -> Send {
         { body, timeout, cancellation in
-            guard let url = URL(string: address + "/v1/chat/completions"), let data = try? JSONSerialization.data(withJSONObject: body) else {
+            guard let data = try? JSONSerialization.data(withJSONObject: body) else {
                 return .failure(.failed(L("로컬 모델 주소가 잘못됐어요.", "The local model address is not valid.")))
             }
             var request = URLRequest(url: url)
@@ -130,12 +243,34 @@ public enum LocalAgent {
         }
     }
 
-    // Arguments come as a JSON string (OpenAI) or already as an object (some servers); anything else is broken.
+    // Arguments come as a JSON string (OpenAI) or already as an object (some servers). Small models also send a code
+    // fence around it, a trailing comma, a missing last brace, the object as a JSON string inside the string, or the
+    // object wrapped once more ({"arguments": {...}}). Anything else is broken.
     static func arguments(_ raw: Any?) -> [String: Any]? {
-        if let object = raw as? [String: Any] { return object }
+        if let object = raw as? [String: Any] { return unwrapped(object) }
         guard let text = raw as? String else { return raw == nil ? [:] : nil }
-        if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return [:] }
-        return (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any]
+        var trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return [:] }
+        if trimmed.hasPrefix("```") {
+            trimmed = trimmed.split(separator: "\n", omittingEmptySubsequences: false).dropFirst().joined(separator: "\n")
+            if trimmed.hasSuffix("```") { trimmed.removeLast(3) }
+            trimmed = trimmed.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        var tries = [trimmed, trimmed.replacingOccurrences(of: #",\s*([}\]])"#, with: "$1", options: .regularExpression)]
+        if trimmed.hasPrefix("{") && !trimmed.hasSuffix("}") { tries.append(trimmed + "}") }
+        for candidate in tries {
+            guard let value = try? JSONSerialization.jsonObject(with: Data(candidate.utf8), options: [.fragmentsAllowed]) else { continue }
+            if let object = value as? [String: Any] { return unwrapped(object) }
+            if let inner = value as? String, let object = (try? JSONSerialization.jsonObject(with: Data(inner.utf8))) as? [String: Any] { return unwrapped(object) }
+        }
+        return nil
+    }
+
+    static func unwrapped(_ object: [String: Any]) -> [String: Any] {
+        guard object.count == 1, let key = object.keys.first, ["arguments", "args", "parameters", "input"].contains(key) else { return object }
+        if let inner = object[key] as? [String: Any] { return inner }
+        if let text = object[key] as? String, let inner = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any] { return inner }
+        return object
     }
 
     // The answer without a <think> block some templates leave in the text.

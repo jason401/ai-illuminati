@@ -106,15 +106,23 @@ WorkspaceChange.init(from:) | init(from decoder: any Decoder) throws
 WorkspaceChange.init(path:kind:) | init(path: String, kind: String)
 WorkspaceChange.kind | var kind: String
 WorkspaceChange.path | var path: String
+WorkspaceFileBridge | final class WorkspaceFileBridge
+WorkspaceFileBridge.call(_:_:) | func call(_ name: String, _ arguments: [String : Any]) -> LocalAgent.Output
+WorkspaceFileBridge.close() | func close()
+WorkspaceFileBridge.init(command:arguments:cancellation:cleanup:) | init(command: String, arguments: [String], cancellation: DebateCancellation? = nil, cleanup: @escaping () -> Void = {}) throws
+WorkspaceFileBridge.listed | var listed: [[String : Any]] { get }
+WorkspaceFileBridge.offered | var offered: [String] { get }
 WorkspaceInvocation | struct WorkspaceInvocation
 WorkspaceInvocation.account | var account: Account?
 WorkspaceInvocation.arguments(provider:original:directory:web:tools:screenTools:) | func arguments(provider: Account.Provider, original: [String], directory: URL, web: Bool, tools: WorkspaceTools, screenTools: WorkspaceTools = { _ in nil }) throws -> [String]
 WorkspaceInvocation.binding | var binding: WorkspaceBinding
+WorkspaceInvocation.fileBridge(in:tools:cancellation:) | func fileBridge(in directory: URL, tools: WorkspaceTools, cancellation: DebateCancellation? = nil) throws -> WorkspaceFileBridge
 WorkspaceInvocation.init(binding:room:readOnly:backupPath:account:) | init(binding: WorkspaceBinding, room: UUID, readOnly: Bool = true, backupPath: String? = nil, account: Account? = nil)
 WorkspaceInvocation.protectKnowledge(syncFolder:) | mutating func protectKnowledge(syncFolder: URL) -> [String]
 WorkspaceInvocation.readRequests(_:directory:token:tools:) | func readRequests(_ requests: [[String : Any]], directory: URL, token: DebateCancellation?, tools: WorkspaceTools) throws -> (String, [URL])
 WorkspaceInvocation.resources | static var resources: URL { get }
 WorkspaceInvocation.room | var room: UUID
+WorkspaceInvocation.writes | var writes: Bool { get }
 WorkspaceLevel | enum WorkspaceLevel
 WorkspaceLevel.execute | case execute
 WorkspaceLevel.init(rawValue:) | init?(rawValue: String)

@@ -290,6 +290,35 @@ public enum LocalServer {
         return result
     }
 
+    // The loop's requests (LocalHands): the same turn, start and keep-alive as a reply, the whole reply at once.
+    // Room for a whole file in one write_file; thinking and sampling as for a reply (MLX only).
+    static func agentSend(_ account: Account, address: String, thinking: String?) -> LocalAgent.Send {
+        { body, timeout, cancellation in
+            while LocalModel.gate.wait(timeout: .now() + 0.2) == .timedOut {
+                if cancellation?.isCancelled == true { return .failure(.failed("Cancelled")) }
+            }
+            defer { LocalModel.gate.signal() }
+            LocalModel.answering(true)
+            defer { LocalModel.answering(false) }
+            LocalModel.unloadOllama()
+            stopAll(except: address)
+            holdOn(address)
+            defer { keep(address) }
+            let deadline = Date().addingTimeInterval(timeout)
+            if let why = ensure(account, cancellation: cancellation, deadline: deadline, progress: nil) {
+                return .failure(why == "Cancelled" ? .failed(why) : Date() >= deadline ? .timedOut : .failed(why))
+            }
+            var body = body
+            let mlx = MLXCluster.isMLX(account), thinks = LocalThinking.thinks(mlx ? thinking : nil)
+            body["max_tokens"] = thinks ? 32_768 : 16_384
+            if mlx {
+                body.merge(LocalModel.serverSampling(body["model"] as? String ?? "", thinking: thinks).fields) { $1 }
+                if let thinking { body["chat_template_kwargs"] = LocalThinking.steps.contains(thinking) ? ["reasoning_effort": thinking] : ["enable_thinking": thinking == "on"] }
+            }
+            return LocalAgent.http(address: address)(body, max(1, deadline.timeIntervalSinceNow), cancellation)
+        }
+    }
+
     private struct Call { let model: String; let limit: Int; let usage: Bool; let thinking: String?; let sampling: LocalModel.Sampling?; let begun: Date }
     private static func send(_ address: String, _ call: Call, messages: [[String: String]], pictures: [[String: Any]],
                              deadline: Date, cancellation: DebateCancellation?, progress: ((AnswerProgress) -> Void)?) -> Result<String, Answerer.Failure> {

@@ -12,7 +12,7 @@ extension LocalAgent {
     public static func hermesTools(folder: String, bridge: @escaping Bridge) -> [Tool] {
         // The bridge gives real paths (/private/var/…); the caller's folder may be the short form of the same one.
         let real = folder.withCString { realpath($0, nil) }.map { path in defer { free(path) }; return String(cString: path) }
-        let files = HermesFiles(folders: Array(Set([folder, real ?? folder])).map { $0.hasSuffix("/") && $0.count > 1 ? String($0.dropLast()) : $0 }, bridge: bridge)
+        let files = HermesFiles(folders: Array(Set([folder, real ?? folder])).map { $0.hasSuffix("/") && $0.count > 1 ? String($0.dropLast()) : $0 }, bridge: bridge, memory: HermesFiles.Memory())
         let string: [String: Any] = ["type": "string"], integer: [String: Any] = ["type": "integer"]
         func schema(_ properties: [String: [String: Any]], _ required: [String]) -> [String: Any] {
             ["type": "object", "properties": properties, "required": required]
@@ -23,7 +23,7 @@ extension LocalAgent {
                  parameters: schema(["path": with(string, "File to read, or a directory to list (relative to the working folder, or absolute)"),
                                      "offset": with(integer, "Line number to start reading from (1-indexed); negative reads the last N lines"),
                                      "limit": with(integer, "Maximum number of lines to read (default and maximum 2000)")], ["path"]),
-                 run: files.read),
+                 aliases: ["read", "read_document", "view", "cat", "open_file"], run: files.read),
             Tool(name: "search_files", description: "Search file contents or find files by name. Content search returns one 'path:line:text' per match.",
                  parameters: schema(["pattern": with(string, "Regex for content search; glob (e.g. '*.py', '*config*') for file search."),
                                      "target": ["type": "string", "enum": ["content", "files"], "description": "'content' searches inside files, 'files' finds files by name."],
@@ -32,17 +32,17 @@ extension LocalAgent {
                                      "limit": with(integer, "Maximum number of results (default 50)."),
                                      "offset": with(integer, "Skip first N results for pagination."),
                                      "output_mode": ["type": "string", "enum": ["content", "files_only", "count"], "description": "Content search only: 'content' shows matching lines with line numbers, 'files_only' lists file paths, 'count' shows match counts per file."]], ["pattern"]),
-                 run: files.search),
+                 aliases: ["search", "grep", "find", "find_files", "list_files", "glob"], run: files.search),
             Tool(name: "patch", description: "Targeted find-and-replace edits in files. Finds a unique string and replaces it. Returns a unified diff.",
                  parameters: schema(["path": with(string, "File path to edit."),
                                      "old_string": with(string, "Exact text to find and replace. Must be unique in the file unless replace_all=true. Include surrounding context lines to ensure uniqueness."),
                                      "new_string": with(string, "Changed replacement text; it must differ from old_string. Pass empty string '' to delete the matched text."),
                                      "replace_all": ["type": "boolean", "description": "Replace all occurrences instead of requiring a unique match"]], ["path", "old_string", "new_string"]),
-                 run: files.patch),
+                 aliases: ["edit", "edit_file", "str_replace", "replace", "apply_patch", "replace_in_file"], run: files.patch),
             Tool(name: "write_file", description: "Write content to a file, completely replacing existing content. Creates parent directories automatically. OVERWRITES the entire file — use 'patch' for targeted edits.",
                  parameters: schema(["path": with(string, "Path to the file to write (will be created if it doesn't exist, overwritten if it does)"),
                                      "content": with(string, "Complete content to write to the file")], ["path", "content"]),
-                 run: files.write),
+                 aliases: ["write", "create_file", "save_file"], run: files.write),
         ]
     }
 
@@ -96,9 +96,12 @@ extension LocalAgent {
 struct HermesFiles {
     let folders: [String]
     let bridge: LocalAgent.Bridge
+    let memory: Memory
     static let readLines = 2000, readCharacters = 100_000, diffCharacters = 6000
+    final class Memory { var failedPatches: [String: Int] = [:] }   // patches that missed, per file, since its last good one
 
     func read(_ arguments: [String: Any]) -> LocalAgent.Output {
+        let arguments = Self.named(arguments)
         guard let path = arguments["path"] as? String, !path.isEmpty else { return Self.error("read_file: 'path' is required.") }
         let limit = min(max(Self.number(arguments["limit"]) ?? Self.readLines, 1), Self.readLines)
         var start = Self.number(arguments["offset"]) ?? 1
@@ -133,8 +136,9 @@ struct HermesFiles {
     }
 
     func search(_ arguments: [String: Any]) -> LocalAgent.Output {
+        let arguments = Self.named(arguments)
         guard let pattern = arguments["pattern"] as? String, !pattern.isEmpty else { return Self.error("search_files: 'pattern' is required.") }
-        let path = (arguments["path"] as? String).flatMap { $0 == "." ? nil : $0 } ?? ""
+        let path = (arguments["path"] as? String).flatMap { $0 == "." ? nil : fixed($0) } ?? ""
         let limit = max(Self.number(arguments["limit"]) ?? 50, 1), offset = max(Self.number(arguments["offset"]) ?? 0, 0)
         let target = (arguments["target"] as? String ?? "content").lowercased()
         if ["files", "find", "name", "filename"].contains(target) {
@@ -142,7 +146,7 @@ struct HermesFiles {
             let name = (pattern.split(separator: "/").last.map(String.init) ?? pattern).replacingOccurrences(of: "\\", with: "")
             let glob = name.contains(where: { "*?[".contains($0) }) ? name : "*\(name)*"
             let loose = glob.contains("[") ? glob : glob.map { $0.isLetter && $0.isCased ? "[\($0.lowercased())\($0.uppercased())]" : String($0) }.joined()
-            let listed = bridge("list_files", ["path": path, "pattern": loose])
+            let listed = call("list_files", ["path": path, "pattern": loose])
             guard !listed.failed, let items = Self.decode(listed.text) as? [[String: Any]] else { return failure(listed, path) }
             let found = items.compactMap { $0["path"] as? String }.map(relative)
             if found.isEmpty { return LocalAgent.Output("[no files match \(glob)]") }
@@ -153,7 +157,7 @@ struct HermesFiles {
         var request: [String: Any] = ["query": pattern, "path": path, "max_results": min(offset + limit, 1000)]
         // The bridge matches a glob against the file name only.
         if let glob = (arguments["file_glob"] as? String)?.split(separator: "/").last, !glob.isEmpty { request["pattern"] = String(glob) }
-        let searched = bridge("search_files", request)
+        let searched = call("search_files", request)
         guard !searched.failed, let result = Self.decode(searched.text) as? [String: Any] else { return failure(searched, path) }
         let matches = Array((result["matches"] as? [[String: Any]] ?? []).dropFirst(offset))
         if matches.isEmpty { return LocalAgent.Output("[no matches. Try a simpler pattern, another path, or target='files' to find files by name]") }
@@ -175,6 +179,7 @@ struct HermesFiles {
     }
 
     func patch(_ arguments: [String: Any]) -> LocalAgent.Output {
+        let arguments = Self.named(arguments)
         guard let path = arguments["path"] as? String, !path.isEmpty else { return Self.error("patch: 'path' is required.") }
         guard let old = arguments["old_string"] as? String, let new = arguments["new_string"] as? String else {
             return Self.error("patch: 'old_string' and 'new_string' are required strings. Re-emit the call with both set.")
@@ -182,38 +187,154 @@ struct HermesFiles {
         if old.isEmpty { return Self.error("patch: old_string is empty. Give the exact text to replace, or use write_file for a new file.") }
         if old == new { return Self.error("patch: new_string must differ from old_string.") }
         let all = Self.flag(arguments["replace_all"])
-        // The whole file before, for the diff (none for a file longer than one read).
+        // The whole file before, for the diff and the loose match (none for a file longer than one read).
         let before: String?
         switch lines(path, from: 1, to: 100_000_000) {
         case .failed(let output): return output
         case .read(let result): before = result["next_offset"] is Int ? nil : Self.body(result["text"] as? String ?? "")
         }
-        let edited = bridge("edit_file", ["path": path, "old_string": old, "new_string": new, "replace_all": all])
+        var (sent, replacement) = (old, new)
+        var edited = call("edit_file", ["path": path, "old_string": old, "new_string": new, "replace_all": all])
+        var loose = false
+        // Stage 3: an old_string that is not in the file word for word is looked for again with line numbers copied from
+        // read_file taken off, quotes, dashes and odd spaces made plain, and trailing spaces, then indentation, ignored.
+        // The text found is sent to the bridge as it is in the file, so its backup and checks are the same.
+        if edited.failed && edited.text.contains("old_string not found"), let before {
+            switch Self.locate(old, new, in: before) {
+            case .one(let actual, let adjusted):
+                (sent, replacement, loose) = (actual, adjusted, true)
+                edited = call("edit_file", ["path": path, "old_string": actual, "new_string": adjusted, "replace_all": false])
+            case .many(let rows):
+                return missed(path, "old_string matches \(rows.count) places once spacing is ignored (lines \(rows.prefix(8).map(String.init).joined(separator: ", "))). Include more surrounding lines to make it unique.")
+            case .none:
+                // Already done: the new text is there and the old is gone (a patch sent twice).
+                if new.trimmingCharacters(in: .whitespacesAndNewlines).count >= 8 && before.contains(new) {
+                    memory.failedPatches[relative(path)] = nil
+                    return LocalAgent.Output("No change needed: new_string is already in \(relative(path)) and old_string is not, so this patch was applied before. Do not send it again; go on with the task.")
+                }
+                let near = Self.closest(old, in: before).map { "\($0.0)|\($0.1)" }
+                return missed(path, "Could not find a match for old_string in \(relative(path)).", near)
+            }
+        }
         if edited.failed {
             if edited.text.contains("old_string not found") {
-                return Self.error("Could not find a match for old_string in \(relative(path)). Re-read the file with read_file to get its current exact contents before retrying.")
+                return missed(path, "Could not find a match for old_string in \(relative(path)).", before.map { Self.closest(old, in: $0).map { "\($0.0)|\($0.1)" } } ?? [])
             }
             if let count = edited.text.range(of: #"matches (\d+) places"#, options: .regularExpression).map({ edited.text[$0].split(separator: " ")[1] }) {
-                return Self.error("Found \(count) matches for old_string. Provide more context to make it unique, or use replace_all=true.")
+                return missed(path, "Found \(count) matches for old_string. Provide more context to make it unique, or use replace_all=true.")
             }
             return failure(edited, path)
         }
+        memory.failedPatches[relative(path)] = nil
         var diff = "(the file is too long to show a diff; read_file the changed lines to see them)"
         if let before {
-            let after = all ? before.replacingOccurrences(of: old, with: new)
-                            : before.range(of: old).map { before.replacingCharacters(in: $0, with: new) } ?? before
+            let after = all && !loose ? before.replacingOccurrences(of: sent, with: replacement)
+                            : before.range(of: sent).map { before.replacingCharacters(in: $0, with: replacement) } ?? before
             diff = Self.diff(before, after, name: relative(path))
             if diff.count > Self.diffCharacters { diff = String(diff.prefix(Self.diffCharacters)) + "\n[… diff cut …]" }
         }
-        return LocalAgent.Output("Patched \(relative(path)):\n" + diff)
+        return LocalAgent.Output("Patched \(relative(path))" + (loose ? " (old_string matched once spacing, quotes or line numbers were set aside)" : "") + ":\n" + diff)
+    }
+
+    // A patch that missed: the nearest lines to copy from, and from the third miss on one file, another way.
+    func missed(_ path: String, _ message: String, _ near: [String] = []) -> LocalAgent.Output {
+        let name = relative(path)
+        let count = (memory.failedPatches[name] ?? 0) + 1
+        memory.failedPatches[name] = count
+        var answer: [String: Any] = ["error": message]
+        if !near.isEmpty { answer["closest_lines"] = near }
+        answer["hint"] = count >= 3
+            ? "This is failed patch \(count) on \(name). Stop patching from memory: read_file it again and copy the exact lines, or rewrite the whole file with write_file."
+            : "Re-read the file with read_file to get its current exact contents before retrying."
+        return LocalAgent.Output(Self.text(answer), failed: true)
+    }
+
+    enum Match: Equatable { case one(String, String), many([Int]), none }
+
+    // Where old_string is meant to be when it is not in the text word for word (see patch). .one gives the text as it
+    // is in the file and new_string moved to the file's indentation when only the indentation differed.
+    static func locate(_ old: String, _ new: String, in text: String) -> Match {
+        var old = old, new = new
+        let numbered = #"(?m)^ *\d+\|"#
+        func isNumbered(_ value: String) -> Bool {
+            let rows = value.split(separator: "\n").filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+            return !rows.isEmpty && rows.allSatisfy { $0.range(of: #"^ *\d+\|"#, options: .regularExpression) != nil }
+        }
+        if isNumbered(old) {
+            old = old.replacingOccurrences(of: numbered, with: "", options: .regularExpression)
+            if isNumbered(new) { new = new.replacingOccurrences(of: numbered, with: "", options: .regularExpression) }
+            let count = text.components(separatedBy: old).count - 1
+            if count == 1 { return .one(old, new) }
+        }
+        let rows = text.components(separatedBy: "\n")
+        var wanted = old.components(separatedBy: "\n")
+        while wanted.count > 1, wanted.first?.trimmingCharacters(in: .whitespaces).isEmpty == true { wanted.removeFirst() }
+        while wanted.count > 1, wanted.last?.trimmingCharacters(in: .whitespaces).isEmpty == true { wanted.removeLast() }
+        for indentation in [false, true] {
+            let keys = wanted.map { plain($0, indentation) }
+            guard keys.contains(where: { !$0.isEmpty }), rows.count >= keys.count else { return .none }
+            let starts = (0...(rows.count - keys.count)).filter { start in keys.indices.allSatisfy { plain(rows[start + $0], indentation) == keys[$0] } }
+            if starts.count > 1 { return .many(starts.map { $0 + 1 }) }
+            guard let start = starts.first else { continue }
+            let actual = rows[start..<(start + keys.count)].joined(separator: "\n")
+            guard indentation, let first = keys.firstIndex(where: { !$0.isEmpty }) else { return .one(actual, new) }
+            let from = String(wanted[first].prefix { $0 == " " || $0 == "\t" }), to = String(rows[start + first].prefix { $0 == " " || $0 == "\t" })
+            if from == to { return .one(actual, new) }
+            let moved = new.components(separatedBy: "\n").map { line -> String in
+                if line.trimmingCharacters(in: .whitespaces).isEmpty { return line }
+                if line.hasPrefix(from) { return to + line.dropFirst(from.count) }
+                return line
+            }
+            return .one(actual, moved.joined(separator: "\n"))
+        }
+        return .none
+    }
+
+    // A line compared loosely: curly quotes, dashes and odd spaces made plain, no trailing spaces; with
+    // `indentation`, no leading spaces either and every run of spaces one space.
+    static func plain(_ line: String, _ indentation: Bool) -> String {
+        var line = String(line.map { character -> Character in
+            switch character {
+            case "\u{2018}", "\u{2019}", "\u{201A}", "\u{201B}", "\u{2032}": return "'"
+            case "\u{201C}", "\u{201D}", "\u{201E}", "\u{201F}", "\u{2033}": return "\""
+            case "\u{2010}", "\u{2011}", "\u{2012}", "\u{2013}", "\u{2014}", "\u{2015}", "\u{2212}": return "-"
+            case "\u{00A0}", "\u{2007}", "\u{2009}", "\u{202F}", "\u{3000}": return " "
+            default: return character
+            }
+        })
+        while line.last == " " || line.last == "\t" || line.last == "\r" { line.removeLast() }
+        guard indentation else { return line }
+        return line.split(whereSeparator: { $0 == " " || $0 == "\t" }).joined(separator: " ")
+    }
+
+    // The file's lines most like old_string's first real line (letter pairs in common), with their numbers.
+    static func closest(_ old: String, in text: String, count: Int = 3) -> [(Int, String)] {
+        guard let first = old.components(separatedBy: "\n").map({ plain($0, true) }).first(where: { $0.count >= 3 }) else { return [] }
+        func pairs(_ value: String) -> [String: Int] {
+            let characters = Array(value.lowercased())
+            var counts: [String: Int] = [:]
+            if characters.count > 1 { for index in 0..<(characters.count - 1) { counts[String(characters[index...index + 1]), default: 0] += 1 } }
+            return counts
+        }
+        let target = pairs(first), size = target.values.reduce(0, +)
+        guard size > 0 else { return [] }
+        let scored = text.components(separatedBy: "\n").enumerated().compactMap { index, row -> (Double, Int, String)? in
+            let mine = pairs(plain(row, true)), total = mine.values.reduce(0, +)
+            guard total > 0 else { return nil }
+            let shared = target.reduce(0) { $0 + min($1.value, mine[$1.key] ?? 0) }
+            let score = 2 * Double(shared) / Double(size + total)
+            return score >= 0.4 ? (score, index + 1, String(row.prefix(200))) : nil
+        }
+        return scored.sorted { $0.0 != $1.0 ? $0.0 > $1.0 : $0.1 < $1.1 }.prefix(count).map { ($0.1, $0.2) }.sorted { $0.0 < $1.0 }
     }
 
     func write(_ arguments: [String: Any]) -> LocalAgent.Output {
+        let arguments = Self.named(arguments)
         guard let path = arguments["path"] as? String, !path.isEmpty else { return Self.error("write_file: missing required field 'path'. Re-emit the tool call with both 'path' and 'content' set.") }
         guard let content = arguments["content"] as? String else {
             return Self.error("write_file: missing required field 'content' (a string). Re-emit the tool call with the full content.")
         }
-        let written = bridge("write_file", ["path": path, "content": content])
+        let written = call("write_file", ["path": path, "content": content])
         if written.failed { return failure(written, path) }
         return Self.json(["success": true, "path": relative(path), "bytes_written": (Self.decode(written.text) as? [String: Any])?["bytes"] as? Int ?? content.utf8.count])
     }
@@ -221,7 +342,7 @@ struct HermesFiles {
     enum Read { case read([String: Any]), failed(LocalAgent.Output) }
     // read_document with a line range: total_lines and the text after its "[lines a-b of n]" label.
     func lines(_ path: String, from: Int, to: Int) -> Read {
-        let read = bridge("read_document", ["path": path, "start": from, "end": max(from, to), "max_chars": 200_000])
+        let read = call("read_document", ["path": path, "start": from, "end": max(from, to), "max_chars": 200_000])
         guard !read.failed, let result = Self.decode(read.text) as? [String: Any] else {
             return .failed(read.text.contains("Not a regular file") ? listOrFail(path) : failure(read, path))
         }
@@ -230,7 +351,7 @@ struct HermesFiles {
 
     // read_file on a folder lists it, like Hermes.
     func listOrFail(_ path: String) -> LocalAgent.Output {
-        let listed = bridge("list_files", ["path": path])
+        let listed = call("list_files", ["path": path])
         guard !listed.failed, let items = Self.decode(listed.text) as? [[String: Any]] else { return failure(listed, path) }
         let entries = items.prefix(500).map { ["path": relative($0["path"] as? String ?? ""), "size": $0["bytes"] as? Int ?? 0] }
         var answer: [String: Any] = ["path": relative(path), "is_directory": true, "entries": entries]
@@ -250,6 +371,48 @@ struct HermesFiles {
             return LocalAgent.Output(Self.text(answer), failed: true)
         }
         return Self.error(output.text.isEmpty ? "\(relative(path)): the tool failed" : output.text)
+    }
+
+    // One bridge call with the path mistakes small models make taken care of (stage 3): an absolute path that lost its
+    // leading "/", and a path written from "/" that is meant inside the folder ("/app/users.py"), tried again relative
+    // to the folder when the bridge finds it outside or missing. A new file goes there only if its folder exists.
+    func call(_ name: String, _ arguments: [String: Any]) -> LocalAgent.Output {
+        var arguments = arguments
+        guard let given = arguments["path"] as? String, !given.isEmpty else { return bridge(name, arguments) }
+        let path = fixed(given)
+        arguments["path"] = path
+        let output = bridge(name, arguments)
+        guard output.failed, path.hasPrefix("/"), !folders.contains(where: { path == $0 || path.hasPrefix($0 + "/") }) else { return output }
+        let missing = output.text.contains("outside linked roots") || output.text.contains("read_failed") || output.text.contains("No such file")
+        let inside = String(path.drop { $0 == "/" })
+        guard missing, !inside.isEmpty else { return output }
+        if name == "write_file" {
+            let parent = (inside as NSString).deletingLastPathComponent
+            // A folder read as a file says "Not a regular file"; a missing one is not found.
+            if !parent.isEmpty && !bridge("read_document", ["path": parent, "start": 1, "end": 1]).text.contains("Not a regular file") { return output }
+        }
+        arguments["path"] = inside
+        let again = bridge(name, arguments)
+        return again.failed ? output : again
+    }
+
+    func fixed(_ path: String) -> String {
+        var path = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        if path.hasPrefix("`") || path.hasPrefix("\"") || path.hasPrefix("'") { path = path.trimmingCharacters(in: CharacterSet(charactersIn: "`\"'")) }
+        if !path.hasPrefix("/"), folders.contains(where: { ("/" + path) == $0 || ("/" + path).hasPrefix($0 + "/") }) { path = "/" + path }
+        return path
+    }
+
+    // Argument names other tools use for the same thing (file_path, old_str, …), as Hermes's names.
+    static func named(_ arguments: [String: Any]) -> [String: Any] {
+        var arguments = arguments
+        let other = ["path": ["file_path", "filepath", "file", "filename", "file_name", "target_file", "directory", "dir"],
+                     "old_string": ["old_str", "old", "search", "old_text", "find"], "new_string": ["new_str", "new", "replacement", "new_text", "replace"],
+                     "content": ["contents", "text", "file_text", "data", "code"], "pattern": ["query", "regex", "glob", "search_pattern", "name"]]
+        for (name, others) in other where arguments[name] == nil {
+            if let key = others.first(where: { arguments[$0] != nil }) { arguments[name] = arguments[key] }
+        }
+        return arguments
     }
 
     func relative(_ path: String) -> String {

@@ -1,34 +1,86 @@
 # AI Illuminati
 
-**A macOS menu bar app for monitoring Claude, ChatGPT/Codex, and Gemini subscription accounts and working with multiple AIs.**
+**A macOS menu bar app that shows the limits left on your Claude, ChatGPT/Codex and Gemini subscriptions, and lets several AIs work together in one chat window: chats, project code, TODO lists, files and papers.**
 
 Free and open source · **MIT License** · macOS 13 or later · English / Korean
 
 > The app is free. AI features require each provider's CLI and an eligible account. Subscription fees, usage limits, and service terms are set by each provider. This is not an official product of Anthropic, OpenAI, or Google.
 
+<p align="center">
+  <img src="docs/images/chat-overview.png" width="800" alt="Chat window with made-up projects in the sidebar and two AIs answering the same question side by side">
+</p>
+
 ## Features
 
-- **Per-account usage:** five-hour and weekly remaining limits, reset times, multiple accounts, and compact bar, ring, or card layouts.
-- **Animated menu bar:** per-account meters, color or monochrome, eye movements, blinking, and a pulsing golden halo. Respects Reduce Motion.
-- **AI conversations:** a plain chat with one AI that the app picks by remaining usage and hands to another account when it runs low, plus discussion, critical debate, collaboration, and independent voting.
-- **Several chats at once:** while one chat answers, open another or start a new one; up to 5 chats answer at the same time (a spinner marks them in the list).
-- **Opening the chat:** from the menu, from Spotlight (⌘Space, "AI Illuminati"), or from the Dock: while the chat window is open the app shows in the Dock, where it can be kept (Options → Keep in Dock); clicking it opens the chat.
-- **File collaboration:** linked folders, read/write/execute permissions, task assignment and review, backups, and undo.
-- **Images:** attach pictures and display or share AI-generated images. Capabilities vary by provider.
-- **Updates:** optional automatic checks; installation requires a user action.
+Features marked **(Beta)** are on the `main` branch (Settings → General → Updates → Channel → Beta) and not yet on `stable`.
+
+### Usage at a glance
+- **Per-account limits:** five-hour and weekly limits left, reset times, several accounts per provider, in card, bar or ring layouts.
+- **Animated menu bar:** one meter per account, color or monochrome, an eye that looks around and a golden halo that pulses while an AI answers. Respects Reduce Motion.
+- **Usage window:** real token counts read from the CLIs' own logs on this Mac, by hour, model, session and project; optionally added up across your Macs.
+
+### One chat, several AIs
+- **Automatic pick:** a chat answers with the account that has the most usage left and hands the chat to another account when a limit is reached or a reply fails.
+- **Call or check AIs:** type `@` to call any account for one message, or check several members; they answer at the same time. In a project chat the app sorts each message into one answer, everyone's views, or work.
+- **Per-chat choices:** account, model and thinking under the message box, all Automatic by default.
+- **Up to 5 chats answer at once.** The sidebar shows what is **Working** and **Unread**, and an **Inbox** of approvals, TODO decisions and questions that need you.
+- **Asking other AIs:** the answering AI can ask another kind of AI for a fact check or review (`ask_ai`), or hand a design question to a short meeting of your AIs.
+- **Pictures:** attach or paste images; picture-maker AIs draw for the others.
+
+### Projects and TODOs
+- **Project work:** link a Git folder and the AI edits it, runs your registered test and build commands, uses app-hosted Git tools, gets its changes reviewed by a different kind of AI, and pushes once at the end. Folders are backed up before each answer, with Undo.
+- **New project:** a folder, Git repository, GitHub repository and linked chat in one step, or a documents-only project.
+- **TODO board:** queue tasks per project; ready TODOs run one after another (up to 4 at once across the app), preferring usage a reset would otherwise throw away. A TODO that waits for you moves to the Inbox, and another AI answers in your place after 15 minutes.
+- **Project info and memory:** the rules files the AIs read (`AGENTS.md`, `CLAUDE.md`), linked folders, and notes the AIs of a project share.
+
+### Memory and skills
+- **Memory:** a profile and saved facts every AI reads; say "remember …" or "forget …" in a chat, with Undo.
+- **Skills:** reusable procedures (`SKILL.md`), global or per project. AIs may propose new ones; a short review meeting of your AIs decides when the app is idle. Locked (🔒) skills and your own facts change only with your approval.
+- **Optional sync** of global skills and memory between your Macs through iCloud Drive (off by default).
+
+### Models on this Mac
+- **Local models** through Ollama or any local OpenAI-compatible server (MLX, llama.cpp, LM Studio): a recommended list sized to this Mac's memory and in-app download. They answer when called with `@` and when every cloud account is out of usage.
+- **(Beta)** Thinking per model, instructions sized to the model, a memory and GPU chip in the chat title bar, tokens per second under each answer, and MLX models on one Mac or two over Thunderbolt (experimental).
+
+### Optional connections (off until you add them)
+- **Google Drive** and **remote MCP servers** with OAuth sign-in, with a rule per tool (allow, ask or block).
+- **Mendeley**, built in: search and read your library and PDFs, check a reference, add a paper from a DOI or link with its free PDF, folders, notes and highlights. Writes ask first unless you allow them.
+- **AI Face**, a small desk display that shows each chat's mood.
+- **Mac control:** screenshots, clicks and typing in other apps, per AI: off (default), ask, or on.
+- **Spaces:** small HTML mini-apps a chat builds and edits, exported as standalone files.
+
+### iPhone and your other Macs
+- **iPhone page** through your own Tailscale network: chats, photos, approvals, Inbox and usage in Safari, without an App Store app.
+- **Chats from other Macs:** read-only copies through iCloud Drive, continued as a new chat on this Mac (off by default).
+
+### Enterprise lock
+- Lock a chat or a whole project to the school or work accounts of one organization; nothing in it is sent to personal accounts.
+
+See [what changed since 0.2.0](CHANGELOG.md) and the full [usage guide](docs/USAGE.md).
 
 ## Screenshots
 
-These are **actual app views rendered with fictional accounts**. They contain no real user screen captures, accounts, or conversations.
+These are **app views rendered with made-up accounts, projects and chats** (`tools/render_screenshots.sh`). They contain no real accounts, conversations, files or paths.
 
 <p>
-  <img src="docs/images/settings-general.png" width="334" alt="AI Illuminati general settings: menu bar appearance, monochrome, animation, and updates">
-  <img src="docs/images/settings-accounts.png" width="334" alt="AI Illuminati account settings with fictional Personal and Work accounts">
+  <img src="docs/images/menubar.gif" width="160" alt="Menu bar mark and three account meters: the eye looks around, then the halo pulses while an AI answers">
+</p>
+<p>
+  <img src="docs/images/usage-panel.png" width="400" alt="Usage menu with three made-up accounts: five-hour and weekly limits left and refill times">
+  <img src="docs/images/settings-accounts.png" width="334" alt="Account settings with made-up Personal and Work accounts and a local model">
+</p>
+<p>
+  <img src="docs/images/project-work.png" width="400" alt="A finished project turn: steps, the review by another kind of AI, tests and one push">
+  <img src="docs/images/todo-board.png" width="400" alt="TODO board of a made-up project: running, waiting for an answer, ready and draft TODOs">
+</p>
+<p>
+  <img src="docs/images/inbox.png" width="560" alt="Inbox beside the chat: an approval, a TODO decision and a question from an AI; Unread chats in the sidebar">
+  <img src="docs/images/iphone.png" width="200" alt="iPhone page: Inbox with an approval, pinned chats and projects">
 </p>
 
 ## Download and installation
 
-Download **[AI-Illuminati-0.2.0-source.zip](https://github.com/jason401/ai-illuminati/releases/download/v0.2.0/AI-Illuminati-0.2.0-source.zip)**. **The ZIP is the only download needed for installation.**
+Download **[AI-Illuminati-0.2.0-source.zip](https://github.com/jason401/ai-illuminati/releases/download/v0.2.0/AI-Illuminati-0.2.0-source.zip)**. **The ZIP is the only download needed for installation.** It installs 0.2.0; the app's updates then come from the `stable` branch, which has every feature above that is not marked Beta (Settings → General → Updates).
 
 `SHA256SUMS` is an optional text file for checking download integrity. The installer does not require it. See [GitHub Releases](https://github.com/jason401/ai-illuminati/releases) for all assets.
 
@@ -57,10 +109,11 @@ Claude Code, Codex, and Antigravity CLI (agy) are **separately installed and lic
 
 ## Privacy and permissions
 
-- The app reads local authentication information to check usage. AI requests go through the corresponding provider's CLI or service. **This is not an offline-only app.** Linked materials may be sent to AI providers.
-- Account lists, conversations, image copies, backups, and update source are stored under `~/Library/Application Support/AI Illuminati`. App-specific CLI accounts are under `~/.ai-illuminati`. Some credentials are stored in macOS Keychain. Provider CLIs may keep their own session records.
+- The app reads local authentication information to check usage. AI requests go through the corresponding provider's CLI or service. **This is not an offline-only app.** Linked materials, memory and the list of skills may be sent to the AI provider that answers.
+- Account lists, conversations, image copies, backups, memory, skills and update source are stored under `~/Library/Application Support/AI Illuminati`. App-specific CLI accounts are under `~/.ai-illuminati`. Sign-ins for Google Drive, MCP servers and Mendeley are stored in macOS Keychain. Provider CLIs may keep their own session records.
 - API keys are not required. Follow each provider's sign-in process, service terms, and organizational policies.
-- Collaboration in **Write / Write + Execute** mode can change real files. Review permissions and changes, and keep independent backups of important files.
+- Project work in **full auto** (the default) runs commands and changes real files without asking at each step. Review permissions and changes, and keep independent backups of important files.
+- Sync, the iPhone page, Drive, MCP servers, Mendeley and Mac control are off until you turn them on. [PRIVACY.md](PRIVACY.md) lists what each one sends and where.
 - Do not include emails, credentials, real conversations, or personal paths in public screenshots, logs, or issue reports.
 
 See [SECURITY.md](SECURITY.md) for reporting guidance and sensitive-file handling.

@@ -1,0 +1,68 @@
+# Changelog
+
+## Unreleased (since 0.2.0)
+
+The `stable` branch has everything below except the items marked **(Beta)**, which are on `main` only (Settings → General → Updates → Channel → Beta). The app's build version is 0.3.0; no 0.3.0 release package has been published yet.
+
+### Chat
+- New chats are plain chats: one AI picked by usage left, handed to another account on a limit or a failed reply.
+- `@` calls accounts for one message (by typed name); several called AIs answer side by side.
+- Members: check AIs to have them answer every message; in project chats the lead works and the others review.
+- Each project message is sorted into one answer, everyone's views, or work; **Run as work** and **Ask for opinions** send it again in another mode.
+- Account, model and thinking per chat under the message box, all Automatic by default.
+- `ask_ai` lets the answering AI ask other AIs for a fact check, review or opinion; `convene_meeting` holds a short meeting of your AIs and writes its result.
+- Messages sent while an AI answers wait and are answered together.
+- Find in chat (⌘F), search across chats, per-chat notes, dates and times, Copy buttons, Markdown headings and tables; image files an AI writes as `![name](path)` show in the chat.
+- Sidebar: projects as folders, Pinned, Working, Unread, Inbox and Other Macs; a chat's meetings fold under it.
+- Approval requests reach you outside their chat (menu bar count, banner, optional notification).
+- **(Beta)** Inbox: take an AI's request out without replying, with Undo.
+- Long chats keep a short chat state so another account can continue without the whole history.
+- Team modes (discussion, debate, collaboration, vote) and the poker game were removed; old chats still open.
+
+### Projects and TODOs
+- New project from a chat or the + menu: folder, Git, GitHub repository and linked chat; documents-only projects.
+- Project info: the rules files the AIs read, links, folders, and shared project memory.
+- Review by another kind of AI (`ask_peer` before complex work, a review after changes); the final result is pushed once after the review and its fixes.
+- Full auto by default for project work (up to 8 hours, Mac kept awake); stable publishing always asks.
+- Steps of a project turn (`work_plan`) with live progress.
+- TODO board with a scheduler: up to 4 TODOs at once, a usage bar that lowers near a reset, Inbox decisions with stand-in answers by another AI, `todo_add` from any chat, run modes per board.
+- Large TODOs split by the AI into pieces (experimental, off by default); sub-rooms for parallel parts of one task.
+
+### Memory and skills
+- Long-term memory: profile and saved facts, remember / forget / correct from a chat, Undo history.
+- Skills: global and project `SKILL.md` stores with on/off, 🔒 lock, history and Undo; a Skills window.
+- AI proposals go to a candidate queue; an idle review meeting adds, changes or drops them; changes to locked skills and your own facts wait in the Inbox.
+- Sync skills & memory between Macs through iCloud Drive (off by default).
+
+### Models on this Mac
+- Any Ollama model: recommended list grouped by memory fit, the ollama.com list, in-app download and delete.
+- Local OpenAI-compatible servers (MLX, llama.cpp, LM Studio) with an optional start command.
+- A model takes memory only while loaded; the menu shows it with **Unload Local Model Now**.
+- **(Beta)** Instructions by model size (Auto, Full, Short + facts, Short) and each family's sampling settings.
+- **(Beta)** Thinking per model (Auto, Off, On; gpt-oss Low to High).
+- **(Beta)** One Local section in the menu with engine tags, a memory and GPU chip in the chat title bar, tokens per second and first-word wait under each answer.
+- **(Beta)** MLX models on one Mac or two over Thunderbolt (untested on two Macs).
+- **(Beta)** Local model "hands": a tool loop for reading, searching and patching files (`illuminati-agent`).
+
+### Connections
+- Google Drive under Shared folders, through Google's official Drive MCP server.
+- Remote (URL) MCP servers: Streamable HTTP, OAuth sign-in, per-tool rules; Enterprise chats get read tools only.
+- Mendeley built in: library search and reading, PDF check and save, reference check that adds a paper from a DOI or link with its free PDF, folders, notes and highlights; per-tool rules.
+- AI Face: a mood per chat, timer and the face's own tools.
+- Mac control: screenshots, clicks and typing, with off / ask / on per AI.
+- Spaces: mini-apps a chat makes and edits, exported as standalone HTML.
+
+### iPhone and Macs
+- iPhone page through Tailscale: chats, photos, approvals, Inbox, usage, Project info (read only), update this Mac.
+- **(Beta)** iPhone: pick a chat's account, model and thinking; Return sends.
+- Chats from other Macs through iCloud Drive, read only, continued as a new chat.
+
+### Accounts, usage and updates
+- Enterprise mark for every cloud AI; lock chats or whole projects as Enterprise or Personal.
+- Usage window with real token counts from the CLI logs; All Macs optional; CSV and JSON export.
+- Pick each account's model in Settings by AI.
+- Update channels: Stable (default) and Beta (`main`); updates are prepared while you use the app.
+
+## 0.2.0 — 2026-10-31
+
+First public source release.

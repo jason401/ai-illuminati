@@ -244,14 +244,14 @@ public enum RemoteChats {
     static func config(_ d: Discussion, members: [String], model: String?, effort: String?) -> [String: Any] {
         let accounts = d.model.accounts
         let account = members.count == 1 ? accounts.first { $0.id == members[0] } : nil
-        let choices = account.map { $0.provider == .ollama ? [] : ChatModelChoices.shared.choices($0) } ?? []
+        let choices = account.map { ChatModelChoices.shared.choices($0) } ?? []
         let picked = account == nil ? nil : model
         let levels = account.map { CloudEffort.levels(for: $0, model: picked) } ?? Array(CloudEffort.all.prefix(5))
         let level = levels.isEmpty ? nil : effort
         var out: [String: Any] = [
             "members": members, "names": members.compactMap { id in accounts.first { $0.id == id }.map { d.label($0) } },
             "model": picked ?? NSNull(), "modelTitle": picked.map { p in choices.first { $0.id == p }?.title ?? p } ?? L("자동", "Auto"),
-            "models": choices.map { ["id": $0.id, "title": $0.title] }, "modelOff": account == nil || account?.provider == .ollama,
+            "models": choices.map { ["id": $0.id, "title": $0.title] }, "modelOff": account == nil || choices.isEmpty && account?.provider == .ollama,
             "effort": level ?? NSNull(), "effortTitle": CloudEffort.title(level),
             "efforts": levels.map { ["id": $0, "title": CloudEffort.title($0)] }, "effortOff": levels.isEmpty]
         if let account {
@@ -283,7 +283,7 @@ public enum RemoteChats {
         let members = d.memberIDs(room: room)
         let account = members.count == 1 ? d.model.accounts.first { $0.id == members[0] } : nil
         if let pick = body["model"] as? String {
-            guard let account, account.provider != .ollama else { return L("계정을 하나 고르면 모델을 정할 수 있어요.", "Pick one account to choose its model.") }
+            guard let account, account.provider != .ollama || Illuminati.isIt(account) else { return L("계정을 하나 고르면 모델을 정할 수 있어요.", "Pick one account to choose its model.") }
             if pick.isEmpty { d.pickModel(nil, room: room); return nil }
             guard ChatModelChoices.shared.choices(account).contains(where: { $0.id == pick }) else { return L("그 계정에 없는 모델이에요.", "That account has no such model.") }
             d.pickModel(pick, room: room)
@@ -411,7 +411,7 @@ public enum RemoteChats {
         var out = picks(d, plain: Discussion.modernModes, project: group != nil, lock: lock)
         guard Discussion.modernModes else { return out }
         let chosen = Discussion.mentionable(d.model.accounts, lock: lock, localEnabled: d.model.localEnabled).first { $0.id == account }
-        let models = chosen.map { $0.provider == .ollama ? [] : ChatModelChoices.shared.choices($0) } ?? []
+        let models = chosen.map { ChatModelChoices.shared.choices($0) } ?? []
         let picked = models.contains { $0.id == model } ? model : nil
         let levels = chosen.map { CloudEffort.levels(for: $0, model: picked) } ?? Array(CloudEffort.all.prefix(5))
         out["config"] = config(d, members: chosen.map { [$0.id] } ?? [], model: picked, effort: levels.contains(effort ?? "") ? effort : nil)

@@ -93,6 +93,7 @@ public struct RunConditions {
     // picked for only, and the thinking level. nil: the account's setting (Auto when none).
     public var model: String? = nil
     public var effort: String? = nil
+    public var room: String? = nil                 // the chat or TODO whose Illuminati model stays (Illuminati.pin)
     public struct ScreenTools {
         var arguments: (([String], URL) throws -> [String])?   // plain chats only; folders already have a bridge
         var finish: () -> Void
@@ -113,8 +114,8 @@ public struct RunConditions {
     public func tagged(_ kind: String) -> RunConditions { var r = self; r.usageKind = kind; return r }
     public func thinkingHard(_ on: Bool = true) -> RunConditions { var r = self; r.thinkHard = r.thinkHard || on; return r }
     public func thinkingHarder(_ on: Bool = true) -> RunConditions { var r = thinkingHard(on); r.thinkHarder = r.thinkHarder || on; return r }
-    public func picking(model: String?, effort: String?) -> RunConditions {
-        var r = self; r.model = model ?? r.model; r.effort = effort ?? r.effort; return r
+    public func picking(model: String?, effort: String?, room: String? = nil) -> RunConditions {
+        var r = self; r.model = model ?? r.model; r.effort = effort ?? r.effort; r.room = room ?? r.room; return r
     }
 }
 
@@ -144,6 +145,34 @@ public enum Answerer {
     public static func ask(_ account: Account, prompt: String, timeout: TimeInterval = 240, cancellation: DebateCancellation? = nil,
                     images: [URL] = [], web: Bool = false, session: NativeSessionCall? = nil, run: RunConditions,
                     progress: ((AnswerProgress) -> Void)? = nil) -> Result<String, Failure> {
+        // Illuminati: its model for this answer first (the pick, the chat's earlier one, else by memory), so everything
+        // below sees one model; the chat shows which (`.model`), and its speed and memory are kept for the next pick.
+        let picked = Illuminati.resolve(account, room: run.room, picked: run.model,
+                                        need: Illuminati.Need(pictures: !images.isEmpty, tools: run.hands != nil && LocalHands.enabled(account),
+                                                              quick: Illuminati.quickKinds.contains(run.usageKind ?? "")))
+        guard let spec = picked.spec else {
+            return answer(account, prompt: prompt, timeout: timeout, cancellation: cancellation, images: images, web: web, session: session, run: run, progress: progress)
+        }
+        let statsLock = NSLock()
+        var stats: LocalStats?
+        if let progress {
+            report(.model(spec.title), to: progress)
+        }
+        let result = answer(picked.account, prompt: prompt, timeout: timeout, cancellation: cancellation, images: images, web: web, session: session,
+                            run: run) { update in
+            if case .stats(let s) = update { statsLock.lock(); stats = s; statsLock.unlock() }
+            if case .model = update { return }   // the model is named above
+            progress?(update)
+        }
+        statsLock.lock(); let measured = stats; statsLock.unlock()
+        guard case .success(let text) = result else { return result }
+        DispatchQueue.global(qos: .utility).async { Illuminati.measured(picked.account, stats: measured) }
+        return .success(picked.squeezed ? Illuminati.squeezedNote + "\n\n" + text : text)
+    }
+
+    private static func answer(_ account: Account, prompt: String, timeout: TimeInterval, cancellation: DebateCancellation?,
+                               images: [URL], web: Bool, session: NativeSessionCall?, run: RunConditions,
+                               progress: ((AnswerProgress) -> Void)?) -> Result<String, Failure> {
         defer { run.screenTools?.finish() }
         // Read once, so a change in Settings never switches models in the middle of one answer.
         let model = CloudModels.model(account, picked: run.model)

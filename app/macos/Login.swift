@@ -17,7 +17,7 @@ enum Login {
         case .claude: claude(account)
         case .codex: codex(account)
         case .gemini: gemini()
-        case .ollama: if account.server == nil { LocalModel.install(LocalModel.variant(account)) }
+        case .ollama: if account.server == nil && !Illuminati.isIt(account) { LocalModel.install(LocalModel.variant(account)) }
         }
     }
 

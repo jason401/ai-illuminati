@@ -192,7 +192,7 @@ struct ComparisonGroupTitle: View {
     var body: some View {
         HStack(spacing: 4) {
             // Ollama and local servers share one title: one model is in memory at a time; each row says its engine.
-            Text(provider == .ollama ? L("로컬", "Local") : provider.title).font(.system(size: 11, weight: .semibold)).foregroundColor(provider.color)
+            Text(provider.title).font(.system(size: 11, weight: .semibold)).foregroundColor(provider.color)
             Spacer()
             Image(systemName: "paintpalette").font(.system(size: 9)).foregroundColor(.secondary.opacity(0.6))
         }

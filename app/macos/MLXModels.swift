@@ -94,11 +94,13 @@ final class MLXStore: ObservableObject {
     func cancel(_ repo: String) { pulls[repo]?.cancellation.cancel() }
 
     func entryExists(_ repo: String, pair: Bool, app: AppModel) -> Bool {
-        app.accounts.contains { MLXCluster.isMLX($0) && $0.model == repo && MLXCluster.isPair($0) == pair }
+        app.localEntries.contains { MLXCluster.isMLX($0) && $0.model == repo && MLXCluster.isPair($0) == pair }
     }
     func add(_ repo: String, title: String, pair: Bool, pipeline: Bool, app: AppModel) {
         guard !entryExists(repo, pair: pair, app: app) else { return }
-        app.accounts.append(MLXCluster.account(repo: repo, title: title, pair: pair, pipeline: pipeline))
+        var entry = MLXCluster.account(repo: repo, title: title, pair: pair, pipeline: pipeline)
+        entry.name = LocalModel.shortName(entry)
+        app.addLocalEntry(entry)
     }
 
     func delete(_ repo: String, pair: Bool, app: AppModel) {
@@ -111,8 +113,8 @@ final class MLXStore: ObservableObject {
         alert.addButton(withTitle: L("지우기", "Delete"))
         alert.addButton(withTitle: L("취소", "Cancel"))
         guard alert.runModal() == .alertFirstButtonReturn else { return }
-        let entries = app.accounts.filter { MLXCluster.isMLX($0) && $0.model == repo }
-        app.accounts.removeAll { MLXCluster.isMLX($0) && $0.model == repo }
+        let entries = app.localEntries.filter { MLXCluster.isMLX($0) && $0.model == repo }
+        app.removeLocalEntries { MLXCluster.isMLX($0) && $0.model == repo }
         DispatchQueue.global(qos: .userInitiated).async {
             if MLXCluster.status(deep: false)?.here.running?.model == repo { LocalServer.stopAll() }
             let failure = MLXCluster.remove(repo, pair: pair)
@@ -120,7 +122,7 @@ final class MLXStore: ObservableObject {
             let kept = failure != nil && MLXCluster.status(deep: false)?.here.models.contains { $0.repo == repo } == true
             DispatchQueue.main.async {
                 if let failure { self.message = failure }
-                if kept { app.accounts += entries.filter { entry in !app.accounts.contains { $0.id == entry.id } } }
+                if kept { entries.filter { entry in !app.localEntries.contains { $0.id == entry.id } }.forEach(app.addLocalEntry) }
                 self.refresh(deep: pair)
             }
         }

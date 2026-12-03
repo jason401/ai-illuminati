@@ -1,0 +1,391 @@
+import Foundation
+import AIAccounts
+import AILocalization
+
+// Every model on this Mac (Ollama, MLX, other local servers) as one AI, "Illuminati", beside Claude, ChatGPT and Gemini
+// (docs/ILLUMINATI_PLAN.md). The account list has one entry, `account`; its models are kept here, in
+// illuminati_models.json. Settings (web, terminal, hands, thinking, picked automatically) are that entry's, read by its id;
+// one answer's model comes in as a "resolved" account: the same id with the model's name, server and command. The model
+// is the chat's or Settings' pick, else the one this chat used before (pins), else picked by memory (choose).
+public enum Illuminati {
+    public static let id = "illuminati-ai"   // not "illuminati": the app's MCP server and AI Face already use that name
+    public static let name = "Illuminati"
+    public static var account: Account { Account(id: id, provider: .ollama, name: name) }
+    public static func isIt(_ account: Account) -> Bool { account.id == id }
+
+    // One model. `id` is the old account's ("ollama-local", "ollama:qwen3:8b", "server-…-8080", "…-pair"), so old chats
+    // and server logs keep it. Measured values fill in as it answers.
+    public struct Spec: Codable, Equatable {
+        public var id: String
+        public var model: String
+        public var title: String
+        public var server: String?
+        public var serverCommand: String?
+        var sizeGB: Double?             // the download
+        var vision: Bool?               // reads pictures (unknown: no)
+        var tools: Bool?                // takes tools (unknown: yes; one without falls back to a single reply)
+        var memoryGB: Double?           // the most it took in memory while answering, measured
+        var speeds: [Double]?           // the last few answers' tok/s
+        init(id: String, model: String, title: String, server: String? = nil, serverCommand: String? = nil, sizeGB: Double? = nil,
+             vision: Bool? = nil, tools: Bool? = nil) {
+            self.id = id; self.model = model; self.title = title; self.server = server; self.serverCommand = serverCommand
+            self.sizeGB = sizeGB; self.vision = vision; self.tools = tools
+        }
+        var isPair: Bool { MLXCluster.isPair(Illuminati.resolved(self)) }
+        var engine: String { LocalModel.engine(Illuminati.resolved(self)) }
+        var speed: Double? { speeds.flatMap { $0.isEmpty ? nil : $0.reduce(0, +) / Double($0.count) } }
+    }
+
+    // An entry of the old list (one account per model) → its model.
+    public static func spec(_ account: Account) -> Spec {
+        let variant = LocalModel.variant(account)
+        let title = account.server == nil && account.model == nil ? variant.title : LocalModel.shortName(account)
+        let entry = LocalModel.catalog.first { LocalModel.same($0.name, variant.model) }
+        return Spec(id: account.id, model: variant.model, title: title, server: account.server, serverCommand: account.serverCommand,
+                    sizeGB: entry?.sizeGB, vision: entry?.vision)
+    }
+    // One answer's account: Illuminati's id and name (so its settings apply), the model's name, server and command.
+    static func resolved(_ spec: Spec) -> Account {
+        Account(id: id, provider: .ollama, name: name, model: spec.model, server: spec.server, serverCommand: spec.serverCommand)
+    }
+    // Illuminati with no model picked yet (what the account list and the chats hold).
+    static func unresolved(_ account: Account) -> Bool { isIt(account) && account.model == nil && account.server == nil }
+    // The model a resolved account runs.
+    static func spec(of account: Account) -> Spec? {
+        guard isIt(account), let model = account.model else { return nil }
+        return models.first { $0.model == model && $0.server == account.server && $0.serverCommand == account.serverCommand }
+            ?? models.first { $0.model == model && $0.server == account.server }
+    }
+
+    // An id saved before Illuminati (an old local model account's) → Illuminati's; any other id stays.
+    public static func alias(_ id: String) -> String { isOld(id) ? Self.id : id }
+    public static func isOld(_ id: String) -> Bool {
+        id == "ollama-local" || id == "ollama-12b" || id.hasPrefix("ollama:") || id.hasPrefix("server-") || models.contains { $0.id == id }
+    }
+    // Ids → aliased, without repeats (two old models in one list become one Illuminati).
+    public static func alias(_ ids: [String]) -> [String] {
+        var seen = Set<String>()
+        return ids.map(alias).filter { seen.insert($0).inserted }
+    }
+
+    // MARK: The models (illuminati_models.json)
+
+    static var file: URL { URL(fileURLWithPath: AccountStore.supportDir + "/illuminati_models.json") }
+    private static let lock = NSLock()
+    private static var cached: [Spec]?
+    private struct File: Codable { var version = 1; var models: [Spec] }
+    public static var models: [Spec] {
+        lock.lock(); defer { lock.unlock() }
+        if let cached { return cached }
+        let list = (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode(File.self, from: $0).models } ?? []
+        cached = list
+        return list
+    }
+    @discardableResult
+    static func save(_ list: [Spec]) -> Bool {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        guard let data = try? encoder.encode(File(models: list)) else { return false }
+        try? FileManager.default.createDirectory(atPath: AccountStore.supportDir, withIntermediateDirectories: true)
+        lock.lock(); defer { lock.unlock() }
+        do { try data.write(to: file, options: .atomic) } catch { return false }
+        cached = list
+        NotificationCenter.default.post(name: changed, object: nil)
+        return true
+    }
+    static let changed = Notification.Name("IlluminatiModelsChanged")
+    // Tests: forget the list read from disk.
+    static func reload() { lock.lock(); cached = nil; lock.unlock() }
+
+    // Adds a model, or replaces the one with its id (measured values kept). False when the file could not be written.
+    @discardableResult
+    public static func add(_ spec: Spec) -> Bool {
+        var list = models
+        if let at = list.firstIndex(where: { $0.id == spec.id }) {
+            var kept = spec
+            kept.memoryGB = list[at].memoryGB; kept.speeds = list[at].speeds
+            kept.vision = spec.vision ?? list[at].vision; kept.tools = spec.tools ?? list[at].tools; kept.sizeGB = spec.sizeGB ?? list[at].sizeGB
+            list[at] = kept
+        } else { list.append(spec) }
+        return save(list)
+    }
+    @discardableResult
+    public static func remove(_ specID: String) -> Bool {
+        var picks = defaults.dictionary(forKey: pinsKey) as? [String: String] ?? [:]
+        picks = picks.filter { !$0.value.hasPrefix(specID + "|") }
+        defaults.set(picks, forKey: pinsKey)
+        if defaultModel == specID { defaultModel = nil }
+        return save(models.filter { $0.id != specID })
+    }
+    static func update(_ specID: String, _ change: (inout Spec) -> Void) {
+        var list = models
+        guard let at = list.firstIndex(where: { $0.id == specID }) else { return }
+        let before = list[at]
+        change(&list[at])
+        if list[at] != before { save(list) }
+    }
+    public static func spec(id specID: String) -> Spec? { models.first { $0.id == specID } }
+    // A pick by id, name or title ("qwen3:8b", "Qwen3 8B").
+    static func spec(named text: String) -> Spec? {
+        let lower = text.lowercased()
+        return models.first { $0.id == text } ?? models.first { LocalModel.same($0.model, text) || $0.title.lowercased() == lower }
+    }
+
+    // MARK: Picks
+
+    static var defaults: UserDefaults { .app }
+    // Settings by AI → Illuminati's model: a model id, nil = Auto.
+    static let defaultKey = "illuminatiModel"
+    public static var defaultModel: String? {
+        get { (defaults.string(forKey: defaultKey)).flatMap { spec(id: $0) == nil ? nil : $0 } }
+        set { defaults.set(newValue, forKey: defaultKey) }
+    }
+    // The model each chat (or TODO) runs on once picked: [room: "spec id|time"]. On this Mac only (a chat synced to
+    // another Mac picks from that Mac's models). The oldest go past `keptPins`.
+    static let pinsKey = "illuminatiPins", keptPins = 400
+    public static func pin(_ room: String) -> String? {
+        (defaults.dictionary(forKey: pinsKey) as? [String: String])?[room].flatMap { $0.split(separator: "|").first.map(String.init) }
+    }
+    public static func setPin(_ room: String, _ specID: String?) {
+        var picks = defaults.dictionary(forKey: pinsKey) as? [String: String] ?? [:]
+        picks[room] = specID.map { "\($0)|\(Int(Date().timeIntervalSince1970))" }
+        if picks.count > keptPins {
+            func time(_ value: String) -> Int { Int(value.split(separator: "|").last ?? "") ?? 0 }
+            for old in picks.sorted(by: { time($0.value) < time($1.value) }).prefix(picks.count - keptPins) { picks[old.key] = nil }
+        }
+        defaults.set(picks, forKey: pinsKey)
+    }
+
+    // MARK: Picking by memory
+
+    // What one answer needs. `context`: the conversation it sends (LocalModel.budget, or the hands loop's).
+    public struct Need: Equatable {
+        var pictures = false, tools = false, quick = false
+        var context: Int? = nil
+        public init(pictures: Bool = false, tools: Bool = false, quick: Bool = false, context: Int? = nil) {
+            self.pictures = pictures; self.tools = tools; self.quick = quick; self.context = context
+        }
+    }
+    // The Mac now, in GB. `freeable`: what the app may unload (an Ollama model, a server it started); a server started
+    // by hand is not, so it stays in `used`. `swapGrowing`: swap rose since the last look.
+    struct Room: Equatable {
+        var total: Double, used: Double, freeable: Double
+        var pressure: LocalGauge.Pressure = .normal
+        var swapGrowing = false
+        var loaded: String? = nil   // the model in memory (spec id)
+        init(total: Double, used: Double, freeable: Double, pressure: LocalGauge.Pressure = .normal, swapGrowing: Bool = false, loaded: String? = nil) {
+            self.total = total; self.used = used; self.freeable = freeable; self.pressure = pressure; self.swapGrowing = swapGrowing; self.loaded = loaded
+        }
+        // What a model may take: what is free once the app's model is out, less a margin for the Mac, and no more than
+        // the GPU may use (macOS gives it about two thirds to three quarters, LocalModel.fit).
+        var available: Double { min(total * 0.75, total - (used - freeable) - Room.margin) }
+        static let margin = 1.5
+    }
+    static let slow = 8.0   // tok/s: a model measured slower than this counts one size down
+
+    static func weightGB(_ spec: Spec) -> Double {
+        if let gb = spec.sizeGB, gb > 0 { return gb }
+        if let entry = LocalModel.catalog.first(where: { LocalModel.same($0.name, spec.model) }) { return entry.sizeGB }
+        if let gb = MLXCluster.catalog.first(where: { $0.repo == spec.model })?.sizeGB { return gb }
+        if let billions = LocalModel.billions(inName: spec.model) { return billions * 0.6 + 0.3 }
+        return 4
+    }
+    // Memory while answering: the weights plus the conversation's KV cache (rough: a model reserves it when it loads, and
+    // newer models with grouped or windowed attention keep far less than older ones). A measured value wins.
+    static func needGB(_ spec: Spec, context: Int) -> Double {
+        let weight = weightGB(spec)
+        let estimate = weight * 1.1 + Double(context) / 32768 * min(3, max(0.3, weight * 0.35))
+        return spec.memoryGB.map { max($0, weight) } ?? estimate
+    }
+    static func tier(_ spec: Spec) -> LocalModel.Tier { LocalModel.tier(resolved(spec), probe: false) }
+    // The conversation an answer sends: the hands loop's, else its size's (LocalTuning).
+    static func context(_ spec: Spec, need: Need) -> Int {
+        need.context ?? (need.tools ? LocalHands.contextTokens : (tier(spec) == .large ? LocalModel.fullContext : LocalModel.budget(tier(spec)).context))
+    }
+
+    // The model for one answer, or nil when none fits now. Biggest size that fits (a model in memory first among the same
+    // size, then the faster one); one size down under memory pressure, when swap grows or when a model is measured slow.
+    // Quick work (sorting, titles) takes the model in memory, else the smallest. Two-Mac models start only by name.
+    static func choose(_ specs: [Spec], need: Need, room: Room) -> Spec? {
+        var pool = specs.filter { !$0.isPair }
+        if need.pictures, pool.contains(where: { $0.vision == true }) { pool = pool.filter { $0.vision == true } }
+        if need.tools { pool = pool.filter { $0.tools != false } }
+        let fits = pool.filter { needGB($0, context: context($0, need: need)) <= room.available + ($0.id == room.loaded ? 0.5 : 0) }
+        guard !fits.isEmpty else { return nil }
+        if need.quick { return fits.first { $0.id == room.loaded } ?? fits.min { weightGB($0) < weightGB($1) } }
+        func rank(_ spec: Spec) -> Int {
+            let size = [LocalModel.Tier.small: 0, .medium: 1, .large: 2][tier(spec)] ?? 0
+            return spec.speed.map { $0 < slow } == true ? max(0, size - 1) : size
+        }
+        var top = fits.map(rank).max() ?? 0
+        if room.pressure != .normal || room.swapGrowing, fits.contains(where: { rank($0) < top }) { top = fits.filter { rank($0) < top }.map(rank).max() ?? top }
+        let best = fits.filter { rank($0) == top }
+        return best.first { $0.id == room.loaded } ?? best.max { ($0.speed ?? 0, -weightGB($0)) < ($1.speed ?? 0, -weightGB($1)) }
+    }
+    // The smallest model that is not two-Mac: what answers when none fits but the user asked Illuminati itself.
+    static func smallest(_ specs: [Spec], need: Need) -> Spec? {
+        let pool = specs.filter { !$0.isPair }
+        let seeing = need.pictures ? pool.filter { $0.vision == true } : []
+        return (seeing.isEmpty ? pool : seeing).min { weightGB($0) < weightGB($1) }
+    }
+
+    // The Mac now. `full`: also asks Ollama what is loaded (a background thread); otherwise the last reading of the menu's
+    // watch (LocalWatch) is used, so the main thread never waits.
+    private static var lastSwap: Int64 = 0
+    private static var lastLoaded: LocalModel.Loaded?
+    static var roomForTests: Room?   // tests: the Mac's memory as they set it
+    static func room(full: Bool = true) -> Room {
+        if let roomForTests { return roomForTests }
+        let loaded: LocalModel.Loaded?
+        if full { loaded = LocalModel.loaded() } else if Thread.isMainThread { loaded = LocalWatch.shared.loaded }
+        else { lock.lock(); loaded = lastLoaded; lock.unlock() }
+        lock.lock(); lastLoaded = loaded; lock.unlock()
+        let memory = LocalGauge.memory(model: loaded?.bytes ?? 0)
+        let gb = 1_073_741_824.0
+        lock.lock(); let growing = lastSwap > 0 && memory.swap > lastSwap + 256 << 20; lastSwap = memory.swap; lock.unlock()
+        // A server started by hand (`account` nil on a server) is not the app's to unload.
+        let freeable = loaded.map { !$0.server || $0.account != nil } == true ? Double(memory.model) / gb : 0
+        let specID = loaded.flatMap { loaded in models.first { loaded.isFor(resolved($0)) }?.id }
+        return Room(total: Double(memory.total) / gb, used: Double(memory.used) / gb, freeable: freeable, pressure: memory.pressure,
+                    swapGrowing: growing, loaded: specID)
+    }
+
+    // Can Illuminati take work the app hands out by itself (auto answers, meetings, TODOs): on, with a model that fits now.
+    public static func ready(_ need: Need = Need()) -> Bool {
+        guard LocalModel.enabled else { return false }
+        let pool = defaultModel.flatMap(spec(id:)).map { [$0] } ?? models
+        return choose(pool, need: need, room: room(full: false)) != nil
+    }
+
+    // The model to answer with, as a resolved account (any other account comes back as it is). `picked`: the chat's or
+    // the caller's pick (a model id or name); `room`: the chat or TODO whose model stays. A pick or pin that no longer
+    // exists, cannot read the attached pictures, or no longer fits is picked again. When nothing fits the smallest
+    // answers (`squeezed` true: the reply says so).
+    public static func resolve(_ account: Account, room key: String? = nil, picked: String? = nil,
+                               need: Need = Need()) -> (account: Account, spec: Spec?, squeezed: Bool) {
+        guard unresolved(account) else { return (account, spec(of: account), false) }
+        let list = models
+        guard !list.isEmpty else { return (account, nil, false) }
+        if let picked = picked.flatMap(spec(named:)) ?? defaultModel.flatMap(spec(id:)) {
+            if let key { setPin(key, picked.id) }
+            return (resolved(picked), picked, false)
+        }
+        let now = room()
+        if let key, let kept = pin(key).flatMap(spec(id:)), !(need.pictures && kept.vision != true && list.contains { $0.vision == true }),
+           choose([kept], need: Need(pictures: false, tools: need.tools, quick: false, context: need.context), room: now) != nil {
+            return (resolved(kept), kept, false)
+        }
+        // Without a chat (meetings, votes, ask_ai) the pick of the last minute stays, so a prompt built for one model is
+        // answered by it.
+        if key == nil, !need.quick, let recent = recentPick(need), choose([recent], need: need, room: now) != nil {
+            return (resolved(recent), recent, false)
+        }
+        if let chosen = choose(list, need: need, room: now) {
+            if let key, !need.quick { setPin(key, chosen.id) }
+            if key == nil, !need.quick { lock.lock(); lastPick = (chosen.id, need, Date()); lock.unlock() }
+            return (resolved(chosen), chosen, false)
+        }
+        guard let small = smallest(list, need: need) else { return (account, nil, false) }
+        return (resolved(small), small, true)
+    }
+    // The app's own short calls (sorting a message): the model in memory, else the smallest; they never pin.
+    static let quickKinds: Set<String> = ["routing"]
+    private static var lastPick: (id: String, need: Need, at: Date)?
+    private static func recentPick(_ need: Need) -> Spec? {
+        lock.lock(); let last = lastPick; lock.unlock()
+        guard let last, last.need == need, Date().timeIntervalSince(last.at) < 60 else { return nil }
+        return spec(id: last.id)
+    }
+    static let squeezedNote = L("(메모리가 모자라 가장 작은 모델로 답했어요.)", "(Memory was short, so the smallest model answered.)")
+
+    // After an answer: its speed, and what the model took in memory (read while it is still loaded).
+    static func measured(_ account: Account, stats: LocalStats?) {
+        guard let spec = spec(of: account) else { return }
+        let loaded = LocalModel.loaded()
+        update(spec.id) { entry in
+            if let rate = stats?.perSecond, rate > 0 { entry.speeds = Array(((entry.speeds ?? []) + [(rate * 10).rounded() / 10]).suffix(5)) }
+            if let loaded, loaded.isFor(account), loaded.bytes > 0 {
+                let gb = (Double(loaded.bytes) / 1_073_741_824 * 10).rounded() / 10
+                entry.memoryGB = max(entry.memoryGB ?? 0, gb)
+            }
+        }
+    }
+
+    // MARK: Moving the old list (one account per model) to Illuminati
+
+    // The models of old `.ollama` accounts go to the list (ids kept, nothing replaced); the accounts become one
+    // Illuminati entry at the place of the first. No local account: nothing changes. Run again: the same result.
+    public static func migrate(_ accounts: [Account]) -> (accounts: [Account], added: [Spec]) {
+        let old = accounts.filter { $0.provider == .ollama && !isIt($0) }
+        var added: [Spec] = []
+        for account in old where !models.contains(where: { $0.id == account.id }) { added.append(spec(account)) }
+        guard !old.isEmpty || accounts.contains(where: isIt) else { return (accounts, []) }
+        var list: [Account] = []
+        for account in accounts {
+            if account.provider == .ollama {
+                if !list.contains(where: isIt) { list.append(Self.account) }
+            } else { list.append(account) }
+        }
+        return (list, added)
+    }
+
+    // The settings saved by the old models' ids become Illuminati's (once, at app start, before the list is saved).
+    // Turned off on purpose for any model stays off, so nothing opens by itself; those are returned ("Web (Gemma 4 E4B)")
+    // for Settings by AI to show once with a switch to turn them all on. "Picked automatically" starts on, as for the
+    // other AIs, unless every old model was turned off; hands, picture maker and the menu bar: on when any was.
+    // Thinking and the instructions choice are not moved (by size now). Old keys stay, unread.
+    public static let importedOffKey = "illuminatiImportedOff"
+    @discardableResult
+    public static func migrateSettings(_ old: [Account], defaults: UserDefaults = .app) -> [String] {
+        let ids = old.map(\.id)
+        guard !ids.isEmpty else { return [] }
+        func title(_ oldID: String) -> String { old.first { $0.id == oldID }.map { spec($0).title } ?? oldID }
+        var off: [String] = []
+        for capability in AICapability.allCases {
+            let key = { (who: String) in "aiCapabilities.\(capability.rawValue).\(who)" }
+            let saved = ids.compactMap { who in defaults.string(forKey: key(who)).map { (who, $0) } }
+            guard defaults.string(forKey: key(id)) == nil, !saved.isEmpty else { continue }
+            // The strictest kept: off before ask before on.
+            let order = ["off", "ask", "on"]
+            guard let strictest = saved.min(by: { (order.firstIndex(of: $0.1) ?? 2) < (order.firstIndex(of: $1.1) ?? 2) }) else { continue }
+            defaults.set(strictest.1, forKey: key(id))
+            if strictest.1 == "off", ["terminal", "web"].contains(capability.rawValue) {
+                off += saved.filter { $0.1 == "off" }.map { "\(capability.rawValue)|\(title($0.0))" }
+            }
+        }
+        if var servers = defaults.dictionary(forKey: "mcpOffAccounts") as? [String: [String]] {
+            for (server, list) in servers where list.contains(where: ids.contains) && !list.contains(id) { servers[server] = list + [id] }
+            defaults.set(servers, forKey: "mcpOffAccounts")
+        }
+        if let list = defaults.stringArray(forKey: "mendeleyOffAccounts"), list.contains(where: ids.contains), !list.contains(id) {
+            defaults.set((list + [id]).sorted(), forKey: "mendeleyOffAccounts")
+        }
+        var auto = defaults.dictionary(forKey: "autoTeamPicks") as? [String: Bool] ?? [:]
+        if auto[id] == nil { auto[id] = !ids.allSatisfy { auto[$0] == false }; defaults.set(auto, forKey: "autoTeamPicks") }
+        var hands = defaults.dictionary(forKey: LocalHands.key) as? [String: Bool] ?? [:]
+        if hands[id] == nil, ids.allSatisfy({ hands[$0] == false }) { hands[id] = false; defaults.set(hands, forKey: LocalHands.key) }
+        if let pictures = defaults.stringArray(forKey: "pictureMakersOn"), pictures.contains(where: ids.contains), !pictures.contains(id) {
+            defaults.set((pictures + [id]).sorted(), forKey: "pictureMakersOn")
+        }
+        if let hidden = defaults.stringArray(forKey: "menuBarHidden"), ids.allSatisfy(hidden.contains), !hidden.contains(id) {
+            defaults.set((hidden + [id]).sorted(), forKey: "menuBarHidden")
+        }
+        if !off.isEmpty { defaults.set(Array(Set((defaults.stringArray(forKey: importedOffKey) ?? []) + off)).sorted(), forKey: importedOffKey) }
+        return off
+    }
+    // What came over off from the old models, for Settings by AI: "Web (Gemma 4 E4B)".
+    public static var importedOff: [String] {
+        (defaults.stringArray(forKey: importedOffKey) ?? []).map { line in
+            let parts = line.split(separator: "|", maxSplits: 1).map(String.init)
+            let what = parts.first == "web" ? L("인터넷", "Web") : L("터미널", "Terminal")
+            return parts.count == 2 ? "\(what) (\(parts[1]))" : line
+        }
+    }
+    // "Turn them on": Illuminati's web and terminal back to on, and the note goes.
+    public static func clearImportedOff() {
+        for line in defaults.stringArray(forKey: importedOffKey) ?? [] {
+            if let what = line.split(separator: "|").first.flatMap({ AICapability(rawValue: String($0)) }) { AICapabilities.set(.on, for: account, what) }
+        }
+        defaults.removeObject(forKey: importedOffKey)
+    }
+}

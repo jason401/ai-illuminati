@@ -65,14 +65,22 @@ extension Discussion {
     }
 
     // The sidebar's mark on a main room: a split or a sub-room waiting for approval, sub-rooms working, or the newest
-    // split done (every part reported or merged; a closed one for a day).
+    // split done (every part reported or merged). A closed one keeps Done until the main room is opened, at most an hour
+    // after its last part ended (it was a day from the split's start, which looked stuck, 2026-12-03).
+    static let doneShown: TimeInterval = 3600
     func splitBadge(_ main: UUID, requests: [ProjectApproval], now: Date = Date()) -> SplitBadge? {
         if requests.contains(where: { splitPlans[$0.id]?.room == main || subLink($0.room)?.room == main }) { return .waiting }
         guard let split = splitRecords[main]?.last else { return nil }
         let working = split.parts.filter { !$0.ended || $0.live }.count
         if !split.closed, working > 0 { return .working(working) }
-        if split.parts.allSatisfy({ [.reported, .merged].contains($0.state) }), !split.closed || now.timeIntervalSince(split.created) < 86_400 { return .done }
-        return nil
+        guard split.parts.allSatisfy({ [.reported, .merged].contains($0.state) }) else { return nil }
+        let ended = split.parts.compactMap(\.finished).max() ?? split.created
+        return !split.closed || split.seen != true && now.timeIntervalSince(ended) < Self.doneShown ? .done : nil
+    }
+    // The user opened `room`: a closed split's Done there has been seen.
+    func splitSeen(_ room: UUID) {
+        guard host == nil, let split = splitRecords[room]?.last, split.closed, split.seen != true else { return }
+        SplitStore.shared.change(room, split.id) { $0.seen = true }
     }
     // The sub-rooms under the main room, in the order they were made (their fold: childrenShown, Meeting.swift).
     func subRooms(of main: UUID) -> [Conversation] {

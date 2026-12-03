@@ -304,7 +304,7 @@ struct LocalModelsView: View {
     // command is seen before it is saved), and one typed in.
     @ViewBuilder private var serverSection: some View {
         header(L("로컬 서버 · Ollama에 아직 없는 모델 (OpenAI 호환)", "Local servers · models Ollama cannot run yet (OpenAI-compatible)"))
-        ForEach(model.accounts.filter { LocalServer.isServer($0) && shown($0.name, $0.model ?? "") }, id: \.id) { account in
+        ForEach(model.localEntries.filter { LocalServer.isServer($0) && shown($0.name, $0.model ?? "") }, id: \.id) { account in
             row(title: account.name, detail: (account.model ?? "") + " · " + (account.server ?? ""),
                 note: account.serverCommand == nil ? L("직접 켜는 서버", "Started by hand") : L("부르면 앱이 켜고, 유지 시간이 지나면 꺼요", "The app starts it when called and stops it after the keep time"), vision: nil) {
                 Image(systemName: "checkmark").foregroundStyle(.green).help(L("계정 목록에 있어요", "In the account list"))
@@ -401,7 +401,7 @@ struct LocalModelsView: View {
         alert.addButton(withTitle: L("지우기", "Delete"))
         alert.addButton(withTitle: L("취소", "Cancel"))
         guard alert.runModal() == .alertFirstButtonReturn else { return }
-        model.accounts.removeAll { $0.provider == .ollama && $0.server == nil && LocalModel.matches(item.name, LocalModel.variant($0).model) }
+        model.removeLocalEntries { $0.server == nil && LocalModel.matches(item.name, LocalModel.variant($0).model) }
         store.delete(item.name)
     }
 }

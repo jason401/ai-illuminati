@@ -16,7 +16,7 @@ public final class Discussion: ObservableObject {
     @Published public var conversations: [Conversation]
     @Published public var currentID: UUID {
         // Coming back to a chat starts again from its latest turns.
-        didSet { if currentID != oldValue { closeFind(); showLatestTurns(); pickedRoute = nil } }
+        didSet { if currentID != oldValue { closeFind(); showLatestTurns(); pickedRoute = nil; splitSeen(currentID) } }
     }
     func showLatestTurns() {
         shownTurns = Self.turnPage; reachedBottom = false; loadingEarlier = false; earlierRowInView = false
@@ -1346,7 +1346,8 @@ public final class Discussion: ObservableObject {
     }
 
     public func label(_ account: Account) -> String {
-        // A model on this Mac is "Local (Qwen3 8B)": Ollama is only one of its engines (MLX, other servers).
+        // Illuminati is "Illuminati" (its model shows beside the reply); an entry of the old kind (one model) "Local (Qwen3 8B)".
+        if Illuminati.isIt(account) { return account.name.isEmpty ? Illuminati.name : account.name }
         if account.provider == .ollama {
             var name = account.name
             for tail in [" (내 Mac)", " (this Mac)"] where name.hasSuffix(tail) { name = String(name.dropLast(tail.count)) }

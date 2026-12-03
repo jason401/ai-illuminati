@@ -2196,7 +2196,7 @@ struct ChatView<Model: ChatSettings>: View {
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .fixedSize()
-        .disabled(account == nil || account?.provider == .ollama)
+        .disabled(account == nil || account.map { $0.provider == .ollama && !Illuminati.isIt($0) } == true)
         .help(account == nil ? L("모델: 계정을 하나 고르면 그 계정의 모델을 정할 수 있어요", "Model: pick one account to choose its model")
               : L("이 채팅에서 쓸 모델. 계정을 바꾸거나 자동으로 돌리면 모델도 자동이 돼요.", "The model for this chat. Changing the account, or setting it to automatic, sets the model back to automatic."))
     }
@@ -3695,9 +3695,9 @@ extension Account.Provider {
     public var color: Color { Color(nsColor: AIColors.color(self)) }
 
     // Speaker labels start with the AI's name (for example, "Claude (Work)"), so older replies get a color too.
-    // Models on this Mac are "로컬 (…)" / "Local (…)" (older replies: "Ollama (…)").
+    // Models on this Mac are "Illuminati" (older replies: "로컬 (…)" / "Local (…)", and before those "Ollama (…)").
     static func of(speaker: String) -> Self? {
-        if speaker.hasPrefix("로컬 (") || speaker.hasPrefix("Local (") { return .ollama }
+        if speaker.hasPrefix("로컬 (") || speaker.hasPrefix("Local (") || speaker.hasPrefix("Ollama") { return .ollama }
         return allCases.first { speaker.hasPrefix($0.title) }
     }
 }
@@ -4298,7 +4298,8 @@ final class ChatModelChoices: ObservableObject {
                 CloudModels.loadGemini(account) { list in DispatchQueue.main.async { self.gemini[account.id] = list } }
             }
             return gemini[account.id] ?? []
-        case .ollama: return []
+        // Illuminati: its models (a pick by id; Auto picks by memory and keeps one per chat).
+        case .ollama: return Illuminati.isIt(account) ? Illuminati.models.map { CloudModels.Choice(id: $0.id, title: $0.title) } : []
         }
     }
 }

@@ -1321,20 +1321,29 @@ func testAutoMeeting() {
            && !Route.asksMeeting("> 회의해줘\n이건 인용이야"), "asking for a meeting in words: only an order to the AIs")
     let c1 = Account(id: "auto-c1", provider: .claude, name: "C1"), x1 = Account(id: "auto-x1", provider: .codex, name: "X1")
     let g = Account(id: "auto-g", provider: .gemini, name: "G"), c2 = Account(id: "auto-c2", provider: .claude, name: "C2")
-    let x2 = Account(id: "auto-x2", provider: .codex, name: "X2"), local = Account(id: "auto-local", provider: .ollama, name: "Gemma")
+    // Illuminati (the models on this Mac as one AI) meets like the others while a model fits in memory, after one of each
+    // cloud kind.
+    let x2 = Account(id: "auto-x2", provider: .codex, name: "X2"), local = Illuminati.account
+    let keptModels = Illuminati.models
+    Illuminati.save([Illuminati.Spec(id: "auto-small", model: "tiny:2b", title: "Tiny", sizeGB: 1.5)])
+    Illuminati.roomForTests = Illuminati.Room(total: 64, used: 10, freeable: 0)
+    defer { Illuminati.save(keptModels); Illuminati.roomForTests = nil }
     let all = [c1, x1, g, c2, x2, local]
-    expect(Discussion.meetingTeam(all, usage: [:]) { _ in true }.map(\.id) == [c1.id, x1.id, g.id, c2.id],
-           "auto team: one of each kind first, then a second account, four at most, no local model")
-    expect(Discussion.meetingTeam([c1, local], usage: [:]) { _ in true }.map(\.id) == [c1.id], "auto team: whoever can come")
-    expect(Discussion.meetingTeam(all, usage: [:]) { $0.id != x1.id && $0.id != c2.id }.map(\.id) == [c1.id, g.id, x2.id], "auto team: only AIs allowed in the chat")
-    expect(Discussion.meetingTeam(all, usage: [:], picks: [x1.id: false, g.id: false, c2.id: false]) { _ in true }.map(\.id) == [c1.id, x2.id],
+    expect(Discussion.meetingTeam(all, usage: [:]) { _ in true }.map(\.id) == [c1.id, x1.id, g.id, local.id],
+           "auto team: one of each kind first (Illuminati after the cloud kinds), then a second account, four at most")
+    expect(Discussion.meetingTeam([c1, local], usage: [:]) { _ in true }.map(\.id) == [c1.id, local.id], "auto team: whoever can come")
+    expect(Discussion.meetingTeam(all, usage: [:]) { $0.id != x1.id && $0.id != c2.id }.map(\.id) == [c1.id, g.id, x2.id, local.id], "auto team: only AIs allowed in the chat")
+    expect(Discussion.meetingTeam(all, usage: [:], picks: [x1.id: false, g.id: false, c2.id: false]) { _ in true }.map(\.id) == [c1.id, x2.id, local.id],
            "auto team: AIs switched off in Settings are left out, the others keep the default")
-    expect(Discussion.meetingTeam(all, usage: [:], picks: [local.id: true, x1.id: false, x2.id: false]) { _ in true }.map(\.id) == [c1.id, g.id, local.id, c2.id],
-           "auto team: a model on this Mac when switched on")
-    expect(Discussion.meetingTeam(all, usage: [:], picks: [local.id: true]) { $0.provider != .ollama }.map(\.id) == [c1.id, x1.id, g.id, c2.id],
-           "auto team: a local model only while it is allowed (Ollama on)")
+    expect(Discussion.meetingTeam(all, usage: [:], picks: [local.id: false]) { _ in true }.map(\.id) == [c1.id, x1.id, g.id, c2.id],
+           "auto team: Illuminati switched off is left out")
+    expect(Discussion.meetingTeam(all, usage: [:]) { $0.provider != .ollama }.map(\.id) == [c1.id, x1.id, g.id, c2.id],
+           "auto team: Illuminati only while it is allowed (local models on)")
     expect(Discussion.meetingTeam(all, usage: [:], picks: Dictionary(uniqueKeysWithValues: all.map { ($0.id, $0.id == local.id) })) { _ in true }.map(\.id) == [local.id],
-           "auto team: only a local model")
+           "auto team: only Illuminati")
+    Illuminati.roomForTests = Illuminati.Room(total: 8, used: 7.5, freeable: 0)
+    expect(Discussion.meetingTeam([c1, local], usage: [:]) { _ in true }.map(\.id) == [c1.id], "auto team: no model fits in memory, no seat for Illuminati")
+    Illuminati.roomForTests = Illuminati.Room(total: 64, used: 10, freeable: 0)
     expect(Discussion.meetingTeam(all, usage: [:], picks: Dictionary(uniqueKeysWithValues: all.map { ($0.id, false) })) { _ in true }.isEmpty,
            "auto team: everyone switched off, nobody")
     var signedOut = AIUsage(name: "X1"); signedOut.needsLogin = true
@@ -1350,6 +1359,7 @@ func testAutoMeeting() {
 
     let model = AppModel()
     model.accounts = all
+    model.autoTeamPicks = [local.id: false]   // the cloud AIs' meetings below; Illuminati's seat is checked above
     let chat = Discussion(model: model)
     chat.configure { $0.mode = 0 }
     var asked: [String] = [], moderations = 0
@@ -1416,7 +1426,7 @@ func testAutoMeeting() {
     let nobody = hold(views, "2명 의견 들려줘: A냐 B냐")
     expect(nobody?.error?.contains("자동으로 부르기") == true || nobody?.error?.contains("Picked automatically") == true, "views: nobody picked, a note")
     expect(viewAsked.isEmpty, "views: nobody picked, no AI called: \(viewAsked.map(\.0))")
-    model.autoTeamPicks = [:]
+    model.autoTeamPicks = [local.id: false]
 
     // One member checked by hand: that one meets, no AI the user did not pick.
     let one = Discussion(model: model)

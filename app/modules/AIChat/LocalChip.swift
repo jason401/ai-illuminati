@@ -102,7 +102,9 @@ struct LocalChip: View {
     private func chip(_ account: Account, _ loaded: LocalModel.Loaded?, answering: Bool, starting: Bool) -> some View {
         HStack(spacing: 5) {
             Circle().fill(starting ? Color.orange : Color.green).frame(width: 6, height: 6)
-            Text(LocalModel.shortName(account) + " · " + LocalModel.engine(account))
+            // Illuminati: the model in memory, as the reply names it ("Illuminati · Gemma 4 E4B").
+            Text(Illuminati.isIt(account) ? Illuminati.name + " · " + (loaded?.title ?? Illuminati.pin(discussion.currentID.uuidString).flatMap(Illuminati.spec(id:))?.title ?? "")
+                                          : LocalModel.shortName(account) + " · " + LocalModel.engine(account))
             if starting {
                 Text(L("올리는 중", "loading")).foregroundColor(.secondary)
             } else {

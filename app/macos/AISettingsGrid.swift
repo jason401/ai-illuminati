@@ -34,7 +34,7 @@ struct AISettingsGrid: View {
     @StateObject private var permissions = MacPermissionStatus()
 
     private enum Column: CaseIterable {
-        case model, effort, auto, enterprise, pictures, menuBar, local, hands, instructions
+        case model, effort, auto, enterprise, pictures, menuBar, local, hands
 
         var title: String {
             switch self {
@@ -46,7 +46,6 @@ struct AISettingsGrid: View {
             case .menuBar: return L("메뉴바", "Menu bar")
             case .local: return L("로컬 모델 쓰기", "Use local models")
             case .hands: return L("손 (파일 고치기)", "Hands (edit files)")
-            case .instructions: return L("안내문", "Instructions")
             }
         }
         var help: String {
@@ -54,8 +53,8 @@ struct AISettingsGrid: View {
             case .model: return L("이 AI가 답할 때 쓰는 모델. 자동은 그 CLI의 기본값이에요.", "The model this AI answers with. Auto is the CLI's default.")
             case .effort: return L("답하기 전에 얼마나 생각할지. 자동은 보통 중간, 프로젝트·TODO 작업·검수·회의·여러 의견·ask_ai는 높음, 다시 시도하거나 다른 AI가 도운 TODO와 1시간 넘게 잡고 나눈 TODO의 마무리는 아주 높음이에요. 목록은 이 AI의 모델이 받는 단계뿐이에요. 깊을수록 사용량과 시간이 늘어요. Gemini에서 모델을 고르면 그 모델 이름의 깊이를 따라요. 로컬 모델은 생각 켬·끔이고(gpt-oss는 낮음·중간·높음), 자동은 보통 채팅에선 꺼요.",
                                    "How much this AI thinks before answering. Auto is medium; high for project or TODO work, review, meetings, several views and ask_ai; extra high for a TODO retried or helped by another AI and for the finish of a split planned at an hour or more. The list holds only the levels this AI's model takes. Deeper uses more usage and time. A Gemini model you pick keeps the level in its name. Local models switch thinking on or off (gpt-oss: low, medium, high); Auto keeps it off in plain chats.")
-            case .auto: return L("앱이 스스로 AI를 고를 때 후보가 돼요: 자동으로 답할 AI, 회의·여러 의견, ask_ai, 맡을 AI를 정하지 않은 프로젝트·TODO 작업. 꺼도 채팅에서 직접 고르거나 @로 부르면 답해요. 프로젝트 작업·검수는 Claude·ChatGPT만 해요.",
-                                 "A candidate when the app picks by itself: who answers an automatic chat, meetings and several views, ask_ai, project or TODO work nobody was picked for. Off: still answers when picked in a chat or called with @. Project work and review are Claude and ChatGPT only.")
+            case .auto: return L("앱이 스스로 AI를 고를 때 후보가 돼요: 자동으로 답할 AI, 회의·여러 의견, ask_ai, 맡을 AI를 정하지 않은 프로젝트·TODO 작업. 꺼도 채팅에서 직접 고르거나 @로 부르면 답해요. Illuminati는 넉넉한 클라우드 AI 다음 순서고, 메모리에 모델이 들어갈 때만 뽑혀요.",
+                                 "A candidate when the app picks by itself: who answers an automatic chat, meetings and several views, ask_ai, project or TODO work nobody was picked for. Off: still answers when picked in a chat or called with @. Illuminati comes after the cloud AIs with enough usage left, and only while a model fits in memory.")
             case .enterprise: return L("엔터프라이즈(학교·회사) 계정: 직접 잠근 Enterprise 방에는 이름이 같은 엔터프라이즈 계정과 내 Mac 모델만 참여해요.",
                                        "Enterprise (school or work) account: a chat you lock as Enterprise is answered only by Enterprise accounts of the same name and models on this Mac.")
             case .pictures: return L("켜 둔 AI가 다른 AI 대신 그림을 그려요. ChatGPT·Gemini는 이미지 생성 도구로 그리고(처음엔 켜져 있어요), Claude·내 Mac 모델은 SVG로 그려요(처음엔 꺼져 있어요). 켜 둔 AI 중 사용량이 가장 많이 남은 쪽이 맡고, 엔터프라이즈 방은 같은 조직의 AI에게만 맡겨요. 숫자가 정확해야 하는 그래프는 각 AI가 직접 그려요.",
@@ -65,8 +64,6 @@ struct AISettingsGrid: View {
                                   "Applies to every local model on this Mac (Ollama, MLX, local servers) at once. Off: no @, votes or stand-in, and unloaded.")
             case .hands: return L("켜면 이 Mac 모델이 Claude·ChatGPT처럼 도구를 써서 일을 끝까지 해요: 파일 읽기·찾기(조건·Spotlight)·고치기, 등록된 테스트, 터미널(작성+실행 폴더에서), 웹 검색·페이지 읽기(웹 켬일 때), 앱의 다른 도구(기억·TODO·연결된 서비스). 같은 폴더 권한과 고치기 전 백업·되돌리기를 써요. 도구를 못 받는 모델은 답 하나만 해요. 처음부터 켜져 있어요.",
                                   "On: this Mac's model works like Claude and ChatGPT with tools until the task is done: reading, finding (by condition, Spotlight) and editing files, the registered test, a terminal (in Write + execute folders), web search and pages (with web on), and the app's other tools (memory, TODOs, connected services), with the same folder rules, backup and Undo. A model that takes no tools gives one reply. On at first.")
-            case .instructions: return L("이 Mac 모델이 받는 안내문. 자동: 모델 크기로 골라요. S(~4B)·M(5~15B)은 짧게+사실, L(16B~)은 전체. 전체: Claude·ChatGPT와 같은 앱 안내문(폴더, 저장된 사실·기억, 파일 요청·태그 규칙). 짧게+사실: '너는 누구, 짧게 답해'와 답 방식·질문에 맞는 사실 몇 개, 최근 대화(S 6턴, M 10턴). 짧게: 사실도 빼요. 짧게 하면 파일 요청·프로젝트 메모를 못 봐요.",
-                                         "What this Mac's model gets. Auto: by the model's size. S (~4B) and M (5–15B) get Short + facts, L (16B+) Full. Full: the same app instructions as Claude and ChatGPT (folders, saved facts and memory, file requests and tags). Short + facts: who it is, answer briefly, how to answer and a few facts that match the message, the last turns (S 6, M 10). Short: without the facts. Short: no file requests or project notes.")
             }
         }
     }
@@ -78,12 +75,13 @@ struct AISettingsGrid: View {
 
     private func applies(_ column: Column, _ account: Account) -> Bool {
         switch column {
-        case .model, .enterprise: return account.provider != .ollama
+        case .model: return account.provider != .ollama || Illuminati.isIt(account)
+        case .enterprise: return account.provider != .ollama
         case .effort: return account.provider != .ollama || !LocalThinking.levels(for: account).isEmpty
         case .auto: return Discussion.meets(account) || account.provider == .ollama
         case .pictures: return true
         case .menuBar: return true
-        case .local, .hands, .instructions: return account.provider == .ollama
+        case .local, .hands: return account.provider == .ollama
         }
     }
 
@@ -152,7 +150,7 @@ struct AISettingsGrid: View {
             Circle().fill(account.provider.color).frame(width: 8, height: 8)
             VStack(alignment: .leading, spacing: 1) {
                 Text(account.name).lineLimit(1)
-                Text(account.provider == .ollama ? L("내 Mac", "This Mac") : account.provider.title)
+                Text(account.provider.title)
                     .font(.system(size: 10)).foregroundStyle(.secondary)
             }
         }
@@ -163,6 +161,7 @@ struct AISettingsGrid: View {
         let columns = AICapability.allCases.filter { capability in model.accounts.contains { applies(capability, $0) } }
         return VStack(alignment: .leading, spacing: 6) {
             Text(L("AI가 쓸 수 있는 기능", "What AIs can use")).font(.system(size: 13, weight: .semibold))
+            importedOff
             Text(L("AI마다 쓸 수 있는 기능을 정해요. 칸에 마우스를 올리면 설명이 나와요.",
                    "Choose what each AI can use. Hover over a cell for details."))
                 .font(.system(size: 11)).foregroundStyle(.secondary)
@@ -185,6 +184,21 @@ struct AISettingsGrid: View {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    // Switches the old models had turned off came over off (Illuminati.migrateSettings): said once, with one switch for all.
+    @ViewBuilder private var importedOff: some View {
+        let imported = Illuminati.importedOff
+        if !imported.isEmpty {
+            HStack(spacing: 8) {
+                Text(L("옛 모델 설정에서 가져온 끔: ", "Off from the old model settings: ") + imported.joined(separator: ", "))
+                    .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Button(L("모두 켜기", "Turn All On")) { Illuminati.clearImportedOff(); model.objectWillChange.send() }
+                    .controlSize(.small)
+                Button(L("그대로 두기", "Keep Off")) { UserDefaults.app.removeObject(forKey: Illuminati.importedOffKey); model.objectWillChange.send() }
+                    .controlSize(.small)
             }
         }
     }
@@ -225,9 +239,8 @@ struct AISettingsGrid: View {
 
     private func applies(_ capability: AICapability, _ account: Account) -> Bool {
         switch capability {
-        case .terminal: return account.provider != .ollama
+        case .terminal, .screen, .input, .apps: return account.provider != .ollama || Illuminati.isIt(account)
         case .web: return true
-        case .screen, .input, .apps: return account.provider != .ollama
         case .chrome: return account.provider == .claude
         }
     }
@@ -310,7 +323,7 @@ struct AISettingsGrid: View {
         } else {
             switch column {
             case .model:
-                CloudModelMenu(account: account)
+                if Illuminati.isIt(account) { IlluminatiModelMenu(model: model) } else { CloudModelMenu(account: account) }
             case .effort:
                 if account.provider == .ollama {
                     LocalThinkingMenu(account: account, small: true).help(LocalThinkingMenu.help)
@@ -341,31 +354,7 @@ struct AISettingsGrid: View {
                                                 set: { model.objectWillChange.send(); LocalHands.set($0, for: account) }))
                     .disabled(!model.localEnabled)
                     .help(model.localEnabled ? column.help : L("로컬 모델이 꺼져 있어요", "Local models are off"))
-            case .instructions:
-                // Auto shows the size it picked from (only what Ollama already said: no request on this thread).
-                let tier = LocalModel.tier(account, probe: false)
-                Menu {
-                    Picker(column.title, selection: Binding(get: { LocalModel.Prompt(rawValue: model.localPrompt[account.id] ?? "") ?? .auto },
-                                                            set: { model.localPrompt[account.id] = $0 == .auto ? nil : $0.rawValue })) {
-                        ForEach(LocalModel.Prompt.allCases, id: \.self) { Text(Self.promptTitle($0, tier: tier, choice: true)).tag($0) }
-                    }
-                    .pickerStyle(.inline).labelsHidden()
-                } label: {
-                    Text(Self.promptTitle(LocalModel.Prompt(rawValue: model.localPrompt[account.id] ?? "") ?? .auto, tier: tier)).lineLimit(1)
-                }
-                .menuStyle(.borderlessButton).fixedSize().controlSize(.small).help(column.help)
             }
-        }
-    }
-
-    static func promptTitle(_ prompt: LocalModel.Prompt, tier: LocalModel.Tier = .small, choice: Bool = false) -> String {
-        switch prompt {
-        case .auto:
-            let picked = tier == .large ? L("전체", "Full") : L("짧게+사실", "Short + facts")
-            return choice ? L("자동 (크기 \(tier.letter) → \(picked))", "Auto (size \(tier.letter) → \(picked))") : L("자동 · ", "Auto · ") + tier.letter
-        case .full: return L("전체", "Full")
-        case .facts: return L("짧게+사실", "Short + facts")
-        case .brief: return L("짧게", "Short")
         }
     }
 
@@ -538,5 +527,27 @@ enum ChromeExtension {
         let base = URL(fileURLWithPath: AccountStore.home).appendingPathComponent("Library/Application Support/Google/Chrome")
         let profiles = (try? FileManager.default.contentsOfDirectory(atPath: base.path)) ?? []
         return profiles.contains { FileManager.default.fileExists(atPath: base.appendingPathComponent("\($0)/Extensions/\(id)").path) }
+    }
+}
+
+// Illuminati's model in Settings by AI: Auto (picked by memory, AIRuntime's Illuminati.choose) or one of its models.
+private struct IlluminatiModelMenu: View {
+    @ObservedObject var model: AppModel
+    var body: some View {
+        let picked = Illuminati.defaultModel
+        Menu {
+            Picker(L("모델", "Model"), selection: Binding(get: { picked }, set: { Illuminati.defaultModel = $0; model.objectWillChange.send() })) {
+                Text(L("자동 (메모리 보고 고름)", "Auto (by memory)")).tag(String?.none)
+                ForEach(model.localEntries, id: \.id) { entry in
+                    Text(entry.name + " · " + LocalModel.engine(entry)).tag(Optional(entry.id))
+                }
+            }
+            .pickerStyle(.inline).labelsHidden()
+        } label: {
+            Text(picked.flatMap { id in model.localEntries.first { $0.id == id }?.name } ?? L("자동", "Auto")).lineLimit(1)
+        }
+        .menuStyle(.borderlessButton).fixedSize().controlSize(.small)
+        .help(L("Illuminati가 답할 때 쓰는 모델. 자동은 지금 메모리에 들어가는 가장 큰 모델을 고르고, 한 채팅에서는 같은 모델을 계속 써요.",
+                "The model Illuminati answers with. Auto picks the biggest that fits in memory now and keeps it for the chat."))
     }
 }

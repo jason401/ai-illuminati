@@ -20,8 +20,8 @@ public enum AIColorWindow {
         L("\(name(provider)) 색 바꾸기…", "Change \(name(provider)) Color…")
     }
 
-    // `.ollama` holds every model on this Mac (Ollama, MLX, local servers), so its color is "Local", as in the menu.
-    static func name(_ provider: Account.Provider) -> String { provider == .ollama ? L("로컬", "Local") : provider.title }
+    // `.ollama` is Illuminati, every model on this Mac (Ollama, MLX, local servers) as one AI.
+    static func name(_ provider: Account.Provider) -> String { provider.title }
 }
 
 extension View {

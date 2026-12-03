@@ -138,6 +138,7 @@ ChatStore.Links.remote | var remote: (RemoteChat) -> SyncSnapshot?
 ChatStore.Links.saved | var saved: (Conversation) -> Void
 ChatStore.delete(_:) | static func delete(_ conversation: Conversation) throws
 ChatStore.dir | static let dir: String
+ChatStore.lastLocalAnswerers(_:) | static func lastLocalAnswerers(_ ids: [String]) -> [(room: String, model: String)]
 ChatStore.links | static var links: ChatStore.Links
 ChatStore.loadAll() | static func loadAll() -> [Conversation]
 ChatStore.save(_:) | static func save(_ conversation: Conversation)

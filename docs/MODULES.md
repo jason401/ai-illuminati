@@ -476,6 +476,17 @@ streams `LocalStream`/`PullStream`, `LocalModel.ask` and the Ollama requests):
   `hermesTools(folder:checks:bridge:)` (`checks`: the caller's bridge offers check_syntax, run after each edit) and
   `LocalHands.Tools.listed` with the init's `listed:` (the bridge's tool list, the catalog tool_search shows, so the app's
   other tools reach the loop without each becoming a schema).
+- `Illuminati` (2026-12-03, `Illuminati.swift`, docs/ILLUMINATI_PLAN.md): the models on this Mac as one AI. The account
+  (`id`, `name`, `account`, `isIt`) is what the chat side ranks, meets and labels like Claude, ChatGPT and Gemini; its models
+  (`Spec` with `id`/`model`/`title`/`server`/`serverCommand`, `models`, `add`, `remove`, `spec(_:)`, `spec(id:)`) are the
+  models window's list (App) and the chat's model menu (AIChat). `resolve(_:room:picked:need:)` with `Need` picks one
+  answer's model (Answerer does it for every answer; the chat calls it first only to build a prompt that fits the model);
+  `ready` says whether the app may hand it work by itself (AutoPick, meetings, ask_ai); `pin`/`setPin` are the model a
+  chat keeps (the title bar chip; the app start keeps an old chat's model). `alias`/`isOld` read ids saved before (AIChat's
+  chats, AIProjects' TODOs); `migrate`, `migrateSettings`, `importedOff`/`importedOffKey`/`clearImportedOff`,
+  `defaultModel`: the app start moves the old list once, and Settings by AI shows what came over off and the model pick.
+  Picking by memory (`choose`, `Room`, `needGB`) stays internal. `RunConditions.room` with `picking(model:effort:room:)`:
+  the chat or TODO whose model stays. `CloudModels.Choice.init`: the chat's model menu lists Illuminati's models.
 - The local model gauge (2026-12-01, `LocalGauge.swift`): `LocalGauge` (`Pressure`, `Memory` with `total`/`used`/`model`/
   `swap`/`pressure`/`others`/`free`, `memory(model:)`, `gpu()`, `gb`, `wholeGB`, `minutesLeft`) and `LocalWatch` (`shared`,
   `Sample`, the published `loaded`/`memory`/`peer`/`peerFailed`/`answering`/`gpu`, `enabled`, `start`, `refresh`, `refreshPeer`,
@@ -761,6 +772,8 @@ synced copy shows the summary and the fold; `final`/`moreAnswers` keep the answe
 Since 2026-11-16: `ChatTurn.cutOff` (optional): `final` is a reply cut off before its end (the CLI was killed, failed or
 timed out, the usage ran out with nobody left, the app quit). The chat says so with Try again, and the next answer's context
 marks it unfinished so it continues from there (Solo.swift `keepCutOff`, Discussion `recoverInterrupted`).
+
+`ChatStore.lastLocalAnswerers` (2026-12-03): the app start's move to Illuminati keeps each chat's last local model as its model.
 
 Public names and why: the record types' stored fields and their inits are the save format (every reader and writer of a
 chat uses them; Swift's memberwise inits are internal, so each type got one public init with the same order and defaults);

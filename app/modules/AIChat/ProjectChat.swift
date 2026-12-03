@@ -611,7 +611,7 @@ extension Discussion {
                 let invocation = WorkspaceInvocation(binding: workspace, room: id, readOnly: false, backupPath: activeWorkspaceBackupPath)
                 let picks = chatPicks(account, room: id)
                 let conditions = Discussion.steered(.app(account, invocation, screen: screenAnswer(account, room: id, index: index)), steer).thinkingHarder(run.bigWork)
-                    .picking(model: picks.model, effort: picks.effort)
+                    .picking(model: picks.model, effort: picks.effort, room: id.uuidString)
                 return nativeSessions.ask(account, room: id, prompt: prompt, images: activeImages,
                                           timeout: run.deadline.timeIntervalSinceNow, token: run.attempt, web: true, speaker: speaker, fresh: freshPrompt,
                                           persist: conditions.screenTools == nil, invoke: { text, images, session in

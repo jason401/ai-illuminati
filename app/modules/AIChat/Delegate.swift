@@ -46,6 +46,7 @@ struct Split: Codable, Equatable {
     var noticed: [String] = []      // the restart cards already shown
     var mine: String?               // the main room's own part, for the card
     var allowed: [String]?          // CommandIdentity keys allowed "for this split" on the gathered approval card
+    var seen: Bool?                 // closed, and the user opened the main room since: its Done mark goes (splitBadge)
     var active: Bool { !closed && parts.contains { !$0.ended || $0.live } }
     var finished: Bool { parts.allSatisfy { $0.ended && !$0.live } }
 

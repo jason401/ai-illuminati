@@ -47,6 +47,7 @@ public enum CloudModels {
     public struct Choice: Equatable {
         public let id: String
         public let title: String
+        public init(id: String, title: String) { self.id = id; self.title = title }
     }
 
     // Claude Code's aliases always point at the latest model of each kind. The titles name the versions they point

@@ -33,20 +33,21 @@ extension Discussion {
         var seen = Set<String>(), team: [Account] = []
         for id in chosen {
             // Called by hand (@ or checked), a model on this Mac meets too; the Settings switch only rules automatic picks.
-            guard let account = model.accounts.first(where: { $0.id == id }), Self.meets(account) || (account.provider == .ollama && model.localEnabled),
+            guard let account = model.accounts.first(where: { $0.id == id }), Self.meets(account) && (!Illuminati.isIt(account) || model.localEnabled),
                   permits(account, room: room), model.latestUsage[id]?.needsLogin != true, seen.insert(id).inserted else { continue }
             team.append(account)
         }
         return team
     }
 
-    public static func meets(_ account: Account) -> Bool { [.claude, .codex, .gemini].contains(account.provider) }
+    // Claude, ChatGPT, Gemini and Illuminati (the models on this Mac as one AI) meet, vote and give views alike.
+    public static func meets(_ account: Account) -> Bool { [.claude, .codex, .gemini].contains(account.provider) || Illuminati.isIt(account) }
 
     // Whether the app may pick this account for an automatic team: as set in Settings → Chat (`picks` holds only the
-    // switches the user changed), else the default: cloud AIs yes, models on this Mac no.
+    // switches the user changed), else on.
     public static func autoPicked(_ account: Account, picks: [String: Bool]) -> Bool {
-        guard meets(account) || account.provider == .ollama else { return false }
-        return picks[account.id] ?? meets(account)
+        guard meets(account) else { return false }
+        return picks[account.id] ?? true
     }
 
     // Allowed in chat `room` for an automatic team: the chat's lock, and Ollama only while it is on.
@@ -60,7 +61,9 @@ extension Discussion {
     static func meetingTeam(_ accounts: [Account], usage: [String: AIUsage], most: Int = meetingMost, picks: [String: Bool] = [:],
                             now: Date = Date(), allowed: (Account) -> Bool) -> [Account] {
         func left(_ account: Account) -> Double { min(AutoPick.fiveHour(usage[account.id], now: now), AutoPick.weekly(usage[account.id], now: now)) }
-        let ready = accounts.filter { autoPicked($0, picks: picks) && allowed($0) && usage[$0.id]?.needsLogin != true && left($0) > 0 }
+        // Illuminati has no usage limit: it takes a seat while a model fits in memory, after one of each cloud kind.
+        let ready = accounts.filter { autoPicked($0, picks: picks) && allowed($0) && usage[$0.id]?.needsLogin != true && left($0) > 0
+                                      && (!Illuminati.isIt($0) || Illuminati.ready()) }
             .enumerated().sorted { a, b in
                 let x = left(a.element) + (a.element.isSchool ? AutoPick.enterpriseBonus : 0), y = left(b.element) + (b.element.isSchool ? AutoPick.enterpriseBonus : 0)
                 return x != y ? x > y : a.offset < b.offset
@@ -69,6 +72,7 @@ extension Discussion {
         for account in ready {
             if kinds.insert(account.provider).inserted { first.append(account) } else { rest.append(account) }
         }
+        first = first.filter { !Illuminati.isIt($0) } + first.filter(Illuminati.isIt)
         return Array((first + rest).prefix(most))
     }
 
@@ -296,7 +300,7 @@ extension Discussion {
         for wanted in members {
             let key = wanted.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             guard !key.isEmpty else { continue }
-            let able = others.filter { (Self.meets($0) || ($0.provider == .ollama && model.localEnabled && !MLXCluster.isPair($0))) && permits($0, room: room) && model.latestUsage[$0.id]?.needsLogin != true }
+            let able = others.filter { Self.meets($0) && (!Illuminati.isIt($0) || model.localEnabled) && permits($0, room: room) && model.latestUsage[$0.id]?.needsLogin != true }
             if let hit = able.first(where: { label($0).lowercased() == key || $0.name.lowercased() == key })
                 ?? able.first(where: { label($0).lowercased().contains(key) || $0.provider.title.lowercased() == key }) {
                 if !team.contains(where: { $0.id == hit.id }) { team.append(hit) }
@@ -307,7 +311,7 @@ extension Discussion {
         }
         team = Array(team.prefix(Self.meetingMost))
         // Last, so the host (the first Claude/Codex) and the speaking order stay as without the caller.
-        if join, let asker, Self.meets(asker) || asker.provider == .ollama, permits(asker, room: room) { team.append(asker) }
+        if join, let asker, Self.meets(asker), permits(asker, room: room) { team.append(asker) }
         // One local model per meeting (Discussion.oneLocal): the asking one when it is local, it is loaded already.
         let kept = Self.oneLocal(team.map(\.id), accounts: model.accounts, prefer: asker?.id)
         team = team.filter { kept.contains($0.id) }

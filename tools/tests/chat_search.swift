@@ -492,19 +492,15 @@ func testMemory() {
            "the candidate setting never opens direct writes, and every AI still gets the profile and facts")
     expect(!chat.memoryRule(gemma, chat: open.id).contains("remember tool") && chat.memoryRule(gemma, chat: open.id).contains("Stanford"), "Gemma reads memory but gets no saving rule")
     var raon = gemma; raon.id = "mem-raon"; raon.server = "http://127.0.0.1:8000"; raon.model = "KRAFTON/Raon-1-nano-mlx"
-    // Settings by AI → Instructions: full keeps every fact; Auto (the default; Raon is small) and short + facts keep the
-    // profile and the facts that match the message, as chat messages; short drops them.
-    let short = { (pick: String?) -> String? in
-        UserDefaults.app.set(pick.map { [raon.id: $0] } ?? [:], forKey: "localPrompt")
-        defer { UserDefaults.app.removeObject(forKey: "localPrompt") }
-        return chat.briefPrompt(raon, chat: open.id, history: [], question: "너 이름 뭐야")
-    }
+    // By size (Raon is small): the profile and the facts that match the message, as chat messages; a large model the full
+    // instruction with every fact.
+    var large = raon; large.model = "mlx-community/Qwen3-30B-A3B-4bit"
+    let short = chat.briefPrompt(raon, chat: open.id, history: [], question: "너 이름 뭐야")
     expect(chat.soloInstruction(gemma, binding: WorkspaceBinding(roots: []), helper: "", chat: open.id).contains("Stanford 초음파")
            && chat.soloInstruction(raon, binding: WorkspaceBinding(roots: []), helper: "", chat: open.id).contains("Stanford 초음파")
-           && short("full") == nil && short("facts")?.contains("Stanford 초음파") == true
-           && short(nil).map { LocalChat.isEncoded($0) && $0.contains("Stanford 초음파") && !$0.contains("COMSOL") } == true
-           && short("brief").map { !$0.contains("Stanford") && LocalChat.messages($0).messages.last?["content"] == "너 이름 뭐야" } == true,
-           "a model on this Mac: full gets every fact, Auto and short + facts the profile and matching ones, short none")
+           && chat.briefPrompt(large, chat: open.id, history: [], question: "너 이름 뭐야") == nil
+           && short.map { LocalChat.isEncoded($0) && $0.contains("Stanford 초음파") && !$0.contains("COMSOL") } == true,
+           "a model on this Mac by size: a small one the profile and matching facts, a large one the full instruction")
     expect(!offered(locked.id) && chat.memoryRule(claude, chat: locked.id).contains("Stanford") && chat.memoryRule(claude, chat: locked.id).contains("Enterprise chat: nothing from it is saved"),
            "an Enterprise chat reads memory and never saves, even when asked")
     chat.change(locked.id) { $0.turns[0].question = "그거 잊어. 기억 고쳐" }

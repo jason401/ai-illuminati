@@ -383,6 +383,48 @@ public struct QueuedMessage: Identifiable, Codable, Equatable {
     }
 }
 
+// Chats saved before Illuminati name the old local models' accounts: read as Illuminati (Illuminati.alias), each list
+// without repeats, and an answer without its model name gets the old model's (so it still says which model answered).
+// Saved with the new ids the next time the chat changes. A vote skipped Illuminati only when it skipped every old model.
+extension Conversation {
+    func illuminatiAliased() -> Conversation {
+        func old(_ id: String?) -> Bool { id.map(Illuminati.isOld) == true }
+        func title(_ id: String?) -> String? { id.flatMap(Illuminati.spec(id:))?.title }
+        var chat = self
+        if var c = chat.configuration {
+            let skippedAll = c.voteSkippedIDs.map { skipped in Illuminati.models.allSatisfy { skipped.contains($0.id) } && skipped.contains(where: Illuminati.isOld) } ?? false
+            c.memberIDs = c.memberIDs.map(Illuminati.alias); c.accountIDs = c.accountIDs.map(Illuminati.alias)
+            c.voteSkippedIDs = c.voteSkippedIDs.map { list in Illuminati.alias(list.filter { !Illuminati.isOld($0) } + (skippedAll ? [Illuminati.id] : [])) }
+            if old(c.soloAccountID) { c.model = nil }
+            c.soloAccountID = c.soloAccountID.map(Illuminati.alias); c.leadID = c.leadID.map(Illuminati.alias)
+            c.leaderAccountID = c.leaderAccountID.map(Illuminati.alias); c.lastSoloAccountID = c.lastSoloAccountID.map(Illuminati.alias)
+            c.peerAccountID = c.peerAccountID.map(Illuminati.alias)
+            chat.configuration = c
+        }
+        func entry(_ e: ChatTurn.Entry) -> ChatTurn.Entry {
+            guard old(e.accountID) else { return e }
+            var e = e
+            e.model = e.model ?? title(e.accountID); e.accountID = Illuminati.id
+            return e
+        }
+        for t in chat.turns.indices {
+            var turn = chat.turns[t]
+            turn.entries = turn.entries.map(entry); turn.moreAnswers = turn.moreAnswers?.map(entry); turn.peerNotes = turn.peerNotes?.map(entry)
+            if old(turn.finalAccountID) { turn.finalModel = turn.finalModel ?? title(turn.finalAccountID); turn.finalAccountID = Illuminati.id }
+            turn.digestAccountID = turn.digestAccountID.map(Illuminati.alias)
+            turn.answerOrder = turn.answerOrder?.map { Illuminati.alias($0) }   // kept in step with answerNames
+            turn.mentions = turn.mentions.map(Illuminati.alias)
+            if let partials = turn.partials, partials.keys.contains(where: Illuminati.isOld) {
+                turn.partials = Dictionary(partials.map { (Illuminati.alias($0.key), $0.value) }) { a, _ in a }
+            }
+            turn.tasks = turn.tasks?.map { task in var task = task; task.accountID = Illuminati.alias(task.accountID); return task }
+            chat.turns[t] = turn
+        }
+        chat.queued = chat.queued?.map { message in var message = message; message.mentions = message.mentions.map(Illuminati.alias); return message }
+        return chat
+    }
+}
+
 public enum ChatStore {
     public static let dir = ChatPaths.dir
 
@@ -413,7 +455,24 @@ public enum ChatStore {
         let files = (try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? []
         return files.filter { $0.hasSuffix(".json") }
             .compactMap { try? decoder.decode(Conversation.self, from: Data(contentsOf: URL(fileURLWithPath: dir + "/" + $0))) }
+            .map { $0.illuminatiAliased() }
             .sorted { $0.updatedAt > $1.updatedAt }
+    }
+
+    // The old local model each chat's last local answer came from (the move to Illuminati keeps it as the chat's model).
+    public static func lastLocalAnswerers(_ ids: [String]) -> [(room: String, model: String)] {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let files = (try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? []
+        return files.filter { $0.hasSuffix(".json") }.compactMap { name in
+            guard let chat = try? decoder.decode(Conversation.self, from: Data(contentsOf: URL(fileURLWithPath: dir + "/" + name))) else { return nil }
+            let config = chat.configuration
+            let picked = [config?.leadID, config?.soloAccountID].compactMap { $0 }.first { ids.contains($0) }
+            let answered = chat.turns.reversed().lazy.flatMap { turn in
+                ([turn.finalAccountID] + turn.entries.map(\.accountID) + (turn.moreAnswers ?? []).map(\.accountID)).compactMap { $0 }
+            }.first { ids.contains($0) }
+            return (picked ?? answered ?? config?.lastSoloAccountID.flatMap { ids.contains($0) ? $0 : nil }).map { (chat.id.uuidString, $0) }
+        }
     }
 
     public static func save(_ conversation: Conversation) {

@@ -1572,7 +1572,7 @@ do {
     m.accounts = []
     m.addInstalled("strands-decider:latest")
     m.addInstalled("qwen3:8b")
-    expect(m.accounts.map(\.model) == ["qwen3:8b"], "Add to List skips Decider")
+    expect(m.localEntries.map(\.model) == ["qwen3:8b"] && m.accounts.map(\.id) == [Illuminati.id], "Add to List skips Decider")
     print("PASS: message sorting model status")
 }
 
@@ -2854,11 +2854,18 @@ do {
     expect(AccountStore.decode(savedList)?.first?.model == "qwen3:8b"
            && AccountStore.decode(Data(#"[{"id":"ollama-local","provider":"ollama","name":"Gemma"}]"#.utf8))?.first?.model == nil,
            "the model name is saved, and lists from before load as before")
-    let adding = AppModel(); adding.accounts = [Account(id: e4b.id, provider: .ollama, name: e4b.title, dir: nil)]
+    let keptModels = Illuminati.models
+    Illuminati.save([])
+    let adding = AppModel(); adding.accounts = []; adding.refreshLocal()
     adding.addInstalled("gemma4:e4b"); adding.addInstalled("qwen3:8b"); adding.addInstalled("qwen3:8b")
-    expect(adding.accounts.map(\.id) == ["ollama-local", "ollama:qwen3:8b"] && adding.hasLocal("qwen3:8b") && !adding.hasLocal("qwen3:14b"),
-           "a model already on this Mac joins the list once")
-    expect(Discussion.aiNames[.ollama]?.contains("ollama") == true && Account.Provider.ollama.title == "Ollama", "the kind is called Ollama, and @ollama works")
+    expect(adding.accounts.map(\.id) == [Illuminati.id] && adding.localEntries.map(\.id) == ["ollama-local", "ollama:qwen3:8b"]
+           && adding.hasLocal("qwen3:8b") && !adding.hasLocal("qwen3:14b"),
+           "a model already on this Mac joins Illuminati once, and Illuminati the list")
+    adding.removeLocalEntries { _ in true }
+    expect(adding.accounts.isEmpty && Illuminati.models.isEmpty, "the last model gone: Illuminati leaves the list")
+    Illuminati.save(keptModels)
+    expect(Discussion.aiNames[.ollama]?.contains("ollama") == true && Discussion.aiNames[.ollama]?.contains("illuminati") == true
+           && Account.Provider.ollama.title == "Illuminati", "the kind is called Illuminati, and @ollama and @illuminati work")
     LocalModel.registry = URL(string: "http://127.0.0.1:\(port)")!
     expect(LocalModel.downloadGB("qwen3:8b").map { abs($0 - 5.0) < 0.01 } == true && LocalModel.downloadGB("nope:1b") == nil,
            "the registry gives the exact size, and nil for a name that does not exist")
@@ -2898,8 +2905,9 @@ do {
     let nano = LocalServer.account(title: "Raon-1 nano (MLX)", address: "http://127.0.0.1:8000", model: "KRAFTON/Raon-1-nano-mlx", command: nil)
     let cloud = Account(id: "cloud-brief", provider: .claude, name: "Claude")
     let big = LocalServer.account(title: "Qwen3 30B", address: "http://127.0.0.1:8000", model: "mlx-community/Qwen3-30B-A3B-4bit", command: nil)
+    UserDefaults.app.set([nano.id: "full"], forKey: "localPrompt")   // a choice saved before Illuminati: no longer read
+    expect(LocalModel.prompt(nano) == .auto && LocalModel.prompt(cloud) == .full && LocalModel.fullPrompt(cloud), "always by size on this Mac, full for a cloud AI")
     UserDefaults.app.removeObject(forKey: "localPrompt")
-    expect(LocalModel.prompt(nano) == .auto && LocalModel.prompt(cloud) == .full && LocalModel.fullPrompt(cloud), "Auto for every model on this Mac at first, full for a cloud AI")
     expect(LocalModel.tier(nano) == .small && !LocalModel.fullPrompt(nano) && LocalModel.tier(big) == .large && LocalModel.fullPrompt(big),
            "Auto: a small model gets the short prompt, a large one the full")
     expect(LocalModel.billions(inName: "gemma4:e4b") == 4 && LocalModel.billions(inName: "Qwen3.5-9B-MLX-4bit") == 9 && LocalModel.billions(inName: "qwen3:0.6b") == 0.6
@@ -2914,11 +2922,6 @@ do {
     let list = LocalModel.catalog
     DispatchQueue.concurrentPerform(iterations: 4000) { i in if i % 2 == 0 { LocalModel.catalog = list.map { $0 } } else { _ = LocalModel.title(for: list.first?.name ?? "") } }
     expect(LocalModel.catalog == list, "the recommended list survives being swapped while it is read")
-    UserDefaults.app.set([nano.id: "brief", cloud.id: "brief", big.id: "full"], forKey: "localPrompt")
-    expect(LocalModel.prompt(nano) == .brief && LocalModel.prompt(cloud) == .full && LocalModel.prompt(big) == .full, "a short prompt only for a model on this Mac; full is saved too")
-    UserDefaults.app.set([nano.id: "facts"], forKey: "localPrompt")
-    expect(LocalModel.prompt(nano) == .facts, "short + facts is kept")
-    UserDefaults.app.removeObject(forKey: "localPrompt")
     var said = ChatTurn(question: "old question"); said.final = "old answer"
     let unanswered = ChatTurn(question: "no reply")
     let earlier = (0..<8).map { n -> ChatTurn in var t = ChatTurn(question: "q\(n)"); t.final = String(repeating: "a", count: 3000); return t }
@@ -3105,13 +3108,15 @@ do {
     expect(app.saveServer(editing: nil, name: "", address: address, model: " ", command: "") != nil, "the editor asks for a model")
     expect(app.saveServer(editing: nil, name: "", address: "127.0.0.1:\(port)/v1", model: "test/tiny-mlx", command: "") == nil
            && app.saveServer(editing: nil, name: "Second", address: address, model: "test/tiny-mlx", command: "") == nil, "two entries saved")
-    expect(app.accounts.map(\.id) == ["server-test-tiny-mlx-\(port)", "server-test-tiny-mlx-\(port)-2"] && app.accounts[0].server == address
-           && app.accounts[0].name == L("tiny-mlx (내 Mac)", "tiny-mlx (this Mac)") && app.hasServer("test/tiny-mlx") && !app.hasLocal("test/tiny-mlx"),
-           "new entries: their own ids, the cleaned address, the model's name")
-    expect(app.saveServer(editing: app.accounts[0].id, name: "Raon", address: address, model: "other", command: "run it") == nil
-           && app.accounts[0].id == "server-test-tiny-mlx-\(port)" && app.accounts[0].name == "Raon" && app.accounts[0].model == "other" && app.accounts[0].serverCommand == "run it",
-           "an edit keeps the entry's id (its chats stay)")
-    let saved = String(decoding: try! JSONEncoder().encode(app.accounts[0]), as: UTF8.self)
+    // Illuminati's models (the list has one Illuminati entry).
+    let servers = app.localEntries
+    expect(app.accounts.map(\.id) == [Illuminati.id] && servers.map(\.id) == ["server-test-tiny-mlx-\(port)", "server-test-tiny-mlx-\(port)-2"]
+           && servers[0].server == address && servers[0].name == "tiny-mlx" && app.hasServer("test/tiny-mlx") && !app.hasLocal("test/tiny-mlx"),
+           "new models of Illuminati: their own ids, the cleaned address, the model's name")
+    expect(app.saveServer(editing: servers[0].id, name: "Raon", address: address, model: "other", command: "run it") == nil
+           && app.localEntries.first { $0.id == "server-test-tiny-mlx-\(port)" }.map { $0.name == "Raon" && $0.model == "other" && $0.serverCommand == "run it" } == true,
+           "an edit keeps the model's id")
+    let saved = String(decoding: try! JSONEncoder().encode(app.localEntries[0]), as: UTF8.self)
     expect(saved.contains("\"server\"") && saved.contains("\"serverCommand\"") && !String(decoding: try! JSONEncoder().encode(Account(id: "o", provider: .ollama, name: "O")), as: UTF8.self).contains("server"),
            "accounts.json keeps the server fields, and an Ollama entry has none")
     print("PASS: local servers (this Mac only, started from the command and stopped after the keep time or on Unload, one by hand kept, streamed without thinking, pictures, errors, length limit, examples, editor)")
@@ -3566,6 +3571,166 @@ runTest("testDriveCleanup", testDriveCleanup)
 
 runTest("testWindowDrag", testWindowDrag)
 
+// Illuminati (docs/ILLUMINATI_PLAN.md): the old local entries move to one AI with their settings kept, old chats read their
+// ids as Illuminati's, its model is picked by memory and kept per chat, it ranks after the cloud AIs with enough left, and
+// it meets and is asked like them. Also the sub-rooms' Done mark: gone once the room is opened, or an hour after the end.
+func testIlluminati() {
+    let defaults = UserDefaults.app
+    let keys = ["autoTeamPicks", "mcpOffAccounts", "mendeleyOffAccounts", "pictureMakersOn", "menuBarHidden", "localHands",
+                Illuminati.importedOffKey, "illuminatiPins", "illuminatiModel"]
+    let gemma = Account(id: "ollama-local", provider: .ollama, name: "Gemma 4 E4B (this Mac)")
+    let qwen = LocalModel.account(for: "qwen3:8b")
+    let mlx = MLXCluster.account(repo: "mlx-community/Qwen3.5-9B-4bit", title: "Qwen3.5 9B", pair: false, pipeline: false)
+    let claude = Account(id: "il-claude", provider: .claude, name: "Claude"), codex = Account(id: "il-codex", provider: .codex, name: "ChatGPT")
+    let illuminati = Illuminati.account
+    func clean() {
+        keys.forEach(defaults.removeObject)
+        for who in [gemma, qwen, mlx, illuminati] { for c in AICapability.allCases { defaults.removeObject(forKey: "aiCapabilities.\(c.rawValue).\(who.id)") } }
+        Illuminati.save([]); Illuminati.roomForTests = nil
+    }
+    clean(); defer { clean(); defaults.set(true, forKey: "localEnabled") }
+    defaults.set(true, forKey: "localEnabled")
+
+    // The list: one Illuminati where the first local entry was, the models with their old ids; again: the same.
+    let moved = Illuminati.migrate([claude, gemma, codex, qwen, mlx])
+    expect(moved.accounts.map(\.id) == [claude.id, Illuminati.id, codex.id] && moved.added.map(\.id) == [gemma.id, qwen.id, mlx.id]
+           && moved.added[0].model == "gemma4:e4b" && moved.added[0].title == "Gemma 4 E4B" && moved.added[1].title == "Qwen3 8B"
+           && moved.added[2].server == mlx.server && moved.added[2].serverCommand == mlx.serverCommand,
+           "old local entries become one Illuminati at the first one's place; their models keep their ids, Gemma's name its model")
+    moved.added.forEach { expect(Illuminati.add($0), "a model is saved") }
+    let again = Illuminati.migrate(moved.accounts)
+    expect(again.accounts.map(\.id) == moved.accounts.map(\.id) && again.added.isEmpty && Illuminati.migrate([claude]).accounts.map(\.id) == [claude.id],
+           "moved again: the same list; no local entry: no Illuminati")
+    expect(Illuminati.alias("ollama-local") == Illuminati.id && Illuminati.alias(qwen.id) == Illuminati.id && Illuminati.alias(mlx.id) == Illuminati.id
+           && Illuminati.alias(claude.id) == claude.id && Illuminati.alias([gemma.id, claude.id, qwen.id]) == [Illuminati.id, claude.id],
+           "old ids read as Illuminati's, once")
+
+    // Settings: what was turned off stays off (and is said once), automatic picks start on, hands on.
+    AICapabilities.set(.off, for: gemma, .web)
+    AICapabilities.set(.on, for: qwen, .web)
+    defaults.set([gemma.id: false], forKey: "autoTeamPicks")
+    defaults.set(["srv": [qwen.id]], forKey: "mcpOffAccounts")
+    let off = Illuminati.migrateSettings([gemma, qwen, mlx], defaults: defaults)
+    expect(AICapabilities.rule(illuminati, .web) == .off && off == ["web|Gemma 4 E4B"] && Illuminati.importedOff == [L("인터넷", "Web") + " (Gemma 4 E4B)"],
+           "a switch one old model had off stays off for Illuminati, and Settings by AI says where it came from")
+    expect((defaults.dictionary(forKey: "autoTeamPicks") as? [String: Bool])?[Illuminati.id] == true
+           && (defaults.dictionary(forKey: "mcpOffAccounts") as? [String: [String]])?["srv"]?.contains(Illuminati.id) == true && LocalHands.enabled(illuminati),
+           "picked automatically on unless every old model was off; an outside server off for one stays off; hands on")
+    Illuminati.clearImportedOff()
+    expect(AICapabilities.rule(illuminati, .web) == .on && Illuminati.importedOff.isEmpty, "Turn All On: the web on, the note gone")
+
+    // The app start does it once: a copy of accounts.json, the models, the list.
+    let file = URL(fileURLWithPath: AccountStore.supportDir + "/accounts.json"), copy = AccountStore.supportDir + "/accounts.pre-illuminati.json"
+    let saved = try? Data(contentsOf: file)
+    defer { if let saved { try? saved.write(to: file) } else { try? FileManager.default.removeItem(at: file) }; try? FileManager.default.removeItem(atPath: copy) }
+    try? FileManager.default.removeItem(atPath: copy)
+    Illuminati.save([])
+    AccountStore.save([claude, gemma, qwen])
+    let started = AppModel.movedToIlluminati([claude, gemma, qwen], defaults: defaults)
+    expect(started.map(\.id) == [claude.id, Illuminati.id] && AccountStore.decode(try! Data(contentsOf: file))?.map(\.id) == [claude.id, Illuminati.id]
+           && FileManager.default.fileExists(atPath: copy) && Illuminati.models.map(\.id) == [gemma.id, qwen.id],
+           "at app start: accounts.json copied first, then one Illuminati entry and its two models")
+
+    // Old chats: members once, the vote skips Illuminati only when it skipped every old model, answers keep their model.
+    var config = ChatConfiguration(mode: 0)
+    config.memberIDs = [gemma.id, claude.id, qwen.id]; config.leadID = qwen.id; config.voteSkippedIDs = [gemma.id]
+    var turn = ChatTurn(question: "q")
+    turn.final = "a"; turn.finalAccountID = qwen.id
+    turn.entries = [ChatTurn.Entry(round: 1, speaker: "Local (Qwen3 8B)", text: "a", failed: false, accountID: qwen.id)]
+    let old = Conversation(turns: [turn], configuration: config).illuminatiAliased()
+    expect(old.configuration?.memberIDs == [Illuminati.id, claude.id] && old.configuration?.leadID == Illuminati.id && old.configuration?.voteSkippedIDs == []
+           && old.turns[0].finalAccountID == Illuminati.id && old.turns[0].finalModel == "Qwen3 8B" && old.turns[0].entries[0].model == "Qwen3 8B",
+           "an old chat: Illuminati once among its members, still voting, and its answers name the model they ran on")
+    config.voteSkippedIDs = [gemma.id, qwen.id]
+    expect(Conversation(configuration: config).illuminatiAliased().configuration?.voteSkippedIDs == [Illuminati.id], "every old model skipped: Illuminati skipped")
+
+    // Picking by memory.
+    let small = Illuminati.Spec(id: "s", model: "tiny:2b", title: "Tiny", sizeGB: 1.5)
+    let small2 = Illuminati.Spec(id: "s2", model: "tiny2:3b", title: "Tiny 2", sizeGB: 2)
+    let medium = Illuminati.Spec(id: "m", model: "mid:8b", title: "Mid", sizeGB: 5, vision: true)
+    let large = Illuminati.Spec(id: "l", model: "big:30b", title: "Big", sizeGB: 18)
+    var noTools = Illuminati.Spec(id: "n", model: "notool:9b", title: "No tools", sizeGB: 5.5); noTools.tools = false
+    let pair = Illuminati.Spec(id: "p", model: "org/Huge", title: "Huge", server: MLXCluster.address,
+                               serverCommand: MLXCluster.command(repo: "org/Huge", pair: true, pipeline: true), sizeGB: 1)
+    let all = [small, medium, large, pair]
+    let roomy = Illuminati.Room(total: 64, used: 10, freeable: 0), mid = Illuminati.Room(total: 18, used: 6, freeable: 0)
+    expect(Illuminati.choose(all, need: .init(), room: roomy)?.id == "l" && Illuminati.choose(all, need: .init(), room: mid)?.id == "m",
+           "the biggest size that fits in memory now")
+    expect(Illuminati.choose(all, need: .init(), room: Illuminati.Room(total: 24, used: 0, freeable: 0))?.id == "m",
+           "free memory is not enough: what the GPU may use (three quarters) counts too")
+    expect(Illuminati.choose(all, need: .init(), room: Illuminati.Room(total: 18, used: 14, freeable: 6))?.id == "m",
+           "a model the app can unload counts as free")
+    expect(Illuminati.choose(all, need: .init(), room: Illuminati.Room(total: 64, used: 10, freeable: 0, pressure: .warn))?.id == "m"
+           && Illuminati.choose(all, need: .init(), room: Illuminati.Room(total: 64, used: 10, freeable: 0, swapGrowing: true))?.id == "m",
+           "memory pressure or growing swap: one size down")
+    expect(Illuminati.choose([small, small2], need: .init(), room: Illuminati.Room(total: 64, used: 10, freeable: 0, loaded: "s2"))?.id == "s2",
+           "the same size: the one in memory (no loading)")
+    expect(Illuminati.choose(all, need: .init(quick: true), room: Illuminati.Room(total: 64, used: 10, freeable: 0, loaded: "m"))?.id == "m"
+           && Illuminati.choose(all, need: .init(quick: true), room: roomy)?.id == "s", "quick work: the model in memory, else the smallest")
+    expect(Illuminati.choose(all, need: .init(pictures: true), room: roomy)?.id == "m", "a picture: only a model that reads pictures")
+    expect(Illuminati.choose([small, noTools], need: .init(tools: true), room: roomy)?.id == "s", "hands: only a model that takes tools")
+    expect(Illuminati.choose([pair], need: .init(), room: roomy) == nil, "a two-Mac model never starts by itself")
+    expect(Illuminati.choose(all, need: .init(), room: Illuminati.Room(total: 8, used: 7, freeable: 0)) == nil, "none fits: none")
+
+    // One answer's model: the pick, else the chat's earlier one while it fits, else by memory; none fits: the smallest.
+    Illuminati.save([small, medium, large])
+    Illuminati.roomForTests = roomy
+    let first = Illuminati.resolve(illuminati, room: "r1")
+    expect(first.spec?.id == "l" && first.account.id == Illuminati.id && first.account.model == "big:30b" && Illuminati.pin("r1") == "l",
+           "Illuminati's id with the model's name; the chat keeps it")
+    Illuminati.roomForTests = Illuminati.Room(total: 64, used: 10, freeable: 0, loaded: "m")
+    expect(Illuminati.resolve(illuminati, room: "r1").spec?.id == "l", "the chat's model stays even when another is in memory")
+    Illuminati.roomForTests = mid
+    expect(Illuminati.resolve(illuminati, room: "r1").spec?.id == "m" && Illuminati.pin("r1") == "m", "it no longer fits: picked again")
+    Illuminati.roomForTests = roomy
+    expect(Illuminati.resolve(illuminati, room: "r1").spec?.id == "m", "and that one stays")
+    expect(Illuminati.resolve(illuminati, room: "r2", picked: "s").spec?.id == "s" && Illuminati.pin("r2") == "s", "picked in the chat: that model")
+    expect(Illuminati.resolve(illuminati, room: "r2", need: .init(pictures: true)).spec?.id == "m", "a picture the kept model cannot read: picked again")
+    Illuminati.defaultModel = "s"
+    expect(Illuminati.resolve(illuminati, room: "r3").spec?.id == "s", "the model picked in Settings by AI")
+    Illuminati.defaultModel = nil
+    Illuminati.roomForTests = Illuminati.Room(total: 8, used: 7.5, freeable: 0)
+    let squeezed = Illuminati.resolve(illuminati, room: "r4")
+    expect(squeezed.spec?.id == "s" && squeezed.squeezed && !Illuminati.ready(), "nothing fits: the smallest answers (said in the reply), and the app does not pick it")
+    expect(Illuminati.resolve(claude).account == claude, "other AIs come back as they are")
+
+    // Ranking: cloud with enough left → Illuminati (a model fits) → cloud with a little left.
+    func usage(_ used: Double) -> AIUsage {
+        var u = AIUsage(name: "u"); u.fiveHour = UsageWindow(usedPercent: used, resetsAt: nil); u.weekly = UsageWindow(usedPercent: used, resetsAt: nil); return u
+    }
+    let list = [claude, illuminati, codex], low = [claude.id: usage(95), codex.id: usage(97)]
+    Illuminati.roomForTests = roomy
+    expect(AutoPick.choose(list, usage: [claude.id: usage(50), codex.id: usage(95)], lock: nil, current: nil)?.id == claude.id
+           && AutoPick.choose(list, usage: low, lock: nil, current: nil)?.id == Illuminati.id
+           && AutoPick.choose(list, usage: [claude.id: usage(50)], lock: nil, current: Illuminati.id)?.id == claude.id,
+           "a cloud AI with enough left first, else Illuminati; a chat it took goes back once a cloud AI has enough again")
+    Illuminati.roomForTests = Illuminati.Room(total: 8, used: 7.5, freeable: 0)
+    expect(AutoPick.choose(list, usage: low, lock: nil, current: nil)?.id == claude.id, "no model fits: the cloud AI with the most left")
+    Illuminati.roomForTests = roomy
+    let half = [claude.id: usage(50), codex.id: usage(50)]
+    expect(Discussion.meetingTeam(list, usage: half) { _ in true }.map(\.id) == [claude.id, codex.id, Illuminati.id]
+           && Discussion.autoPicked(illuminati, picks: [:]) && Discussion.meets(illuminati),
+           "meetings: Illuminati takes a seat after one of each cloud kind, picked automatically by default")
+    expect(Peer.pick(asker: claude, to: nil, count: 3, members: [], accounts: list, usage: half, lock: nil, label: { $0.name }).accounts.map(\.id) == [codex.id, Illuminati.id],
+           "ask_ai reaches Illuminati too, after the cloud AIs")
+    Illuminati.roomForTests = Illuminati.Room(total: 8, used: 7.5, freeable: 0)
+    expect(!Discussion.meetingTeam(list, usage: half) { _ in true }.contains(where: Illuminati.isIt), "no model fits: no seat")
+
+    // The sub-rooms' Done mark on a main room.
+    let host = Discussion(model: AppModel(persist: false)), main = UUID()
+    var part = Split.Part(n: 1, room: UUID(), goal: "g", owned: ["a"], forbidden: [], interfaces: "", done: "d")
+    part.state = .merged; part.finished = Date().addingTimeInterval(-600)
+    var split = Split(id: "x", room: main, repo: "/r", common: "/r", auto: true, parts: [part])
+    host.splitRecords[main] = [split]
+    expect(host.splitBadge(main, requests: []) == .done, "every part merged, not closed yet: Done")
+    split.closed = true; host.splitRecords[main] = [split]
+    expect(host.splitBadge(main, requests: []) == .done && host.splitBadge(main, requests: [], now: Date().addingTimeInterval(3000)) == nil,
+           "closed: Done until an hour after its last part ended")
+    split.seen = true; host.splitRecords[main] = [split]
+    expect(host.splitBadge(main, requests: []) == nil, "closed and the room opened since: no Done")
+    print("PASS: Illuminati (old entries moved with their settings, old chats read, model by memory and kept per chat, ranking, meetings, ask_ai) and the Done mark")
+}
+runTest("testIlluminati", testIlluminati)
 runTest("testRunConditions", testRunConditions)
 runTest("testMacHands", testMacHands)
 runTest("testMacHandsReview", testMacHandsReview)

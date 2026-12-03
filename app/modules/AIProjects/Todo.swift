@@ -588,7 +588,10 @@ public final class TodoStore: ObservableObject {
             if !missing { why = L("todos.json을 열지 못해서 TODO를 바꾸지 않았어요. 앱을 다시 열어 주세요.", "todos.json could not be opened, so the TODOs are left as they are. Please reopen the app.") }
         }
         if let raw {
-            if let decoded = try? Self.decoder.decode(TodoData.self, from: raw), decoded.version <= TodoData.currentVersion {
+            if var decoded = try? Self.decoder.decode(TodoData.self, from: raw), decoded.version <= TodoData.currentVersion {
+                // The old models on this Mac are one AI now (Illuminati.alias); saved with the new id at the next change.
+                for i in decoded.lists.indices { decoded.lists[i].accounts = Illuminati.alias(decoded.lists[i].accounts) }
+                for i in decoded.items.indices { decoded.items[i].workers = decoded.items[i].workers.map(Illuminati.alias) }
                 loaded = decoded
             } else {
                 why = L("todos.json을 읽지 못해서 TODO를 바꾸지 않았어요. 파일을 확인해 주세요.", "todos.json could not be read, so the TODOs are left as they are. Please check the file.")

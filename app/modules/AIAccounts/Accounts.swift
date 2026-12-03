@@ -21,13 +21,15 @@ public struct EnterpriseLock: Codable, Equatable {
 public struct Account: Codable, Equatable {
     public enum Provider: String, Codable, CaseIterable {
         case claude, codex, gemini
-        case ollama   // a model on this Mac: through Ollama (Local.swift), or a local server when `server` is set (LocalServer.swift)
+        // Illuminati: the models on this Mac as one AI (AIRuntime's Illuminati.swift). The raw value stays "ollama", so saved
+        // lists and settings read as before; an entry of the old kind (one model) is moved to Illuminati at app start.
+        case ollama
         public var title: String {
             switch self {
             case .claude: return "Claude"
             case .codex: return "ChatGPT"
             case .gemini: return "Gemini"
-            case .ollama: return "Ollama"
+            case .ollama: return "Illuminati"
             }
         }
     }

@@ -85,13 +85,13 @@ public enum AutoPick {
         return (shown == shown.rounded() ? "\(Int(shown))%" : String(format: "%.1f%%", shown), note)
     }
 
-    // Claude, ChatGPT and Gemini accounts that may work in this chat. Gemma on this Mac answers only when called with @
-    // or checked in the chat's menu, and is the last resort (see runSolo). In an Enterprise chat (`lock`) only accounts of
-    // its organization. Accounts switched off in Settings → Chat come in as `excluded` (Discussion.autoOff).
+    // Claude, ChatGPT, Gemini and Illuminati accounts that may work in this chat (Illuminati while local models are on). In
+    // an Enterprise chat (`lock`) only accounts of its organization. Accounts switched off in Settings → Chat come in as
+    // `excluded` (Discussion.autoOff).
     static func candidates(_ accounts: [Account], usage: [String: AIUsage], lock: EnterpriseLock?, excluded: Set<String> = []) -> [Account] {
         accounts.filter { account in
-            account.provider != .ollama && !excluded.contains(account.id) && usage[account.id]?.needsLogin != true
-            && Enterprise.permits(account, lock: lock)
+            (account.provider != .ollama || Illuminati.isIt(account) && LocalModel.enabled) && !excluded.contains(account.id)
+            && usage[account.id]?.needsLogin != true && Enterprise.permits(account, lock: lock)
         }
     }
 
@@ -102,15 +102,20 @@ public enum AutoPick {
     // Stay with the current account while it has enough left. Otherwise, among accounts with enough
     // 5-hour usage left, the one with the most weekly usage left (Enterprise first when close). If none
     // has enough, the one with the most left at all (still above 0).
+    // Illuminati has no usage limit, so it would always have the most left: it comes after every cloud account with enough
+    // left and before those without (when a model fits in memory now), and a chat it took goes back to the cloud once one
+    // has enough again.
     static func choose(_ accounts: [Account], usage: [String: AIUsage], lock: EnterpriseLock?, current: String?,
                        excluded: Set<String> = []) -> Account? {
-        let list = candidates(accounts, usage: usage, lock: lock, excluded: excluded)
+        let all = candidates(accounts, usage: usage, lock: lock, excluded: excluded)
+        let local = all.first(where: Illuminati.isIt), list = all.filter { !Illuminati.isIt($0) }
         if let current, let keep = list.first(where: { $0.id == current }), enough(usage[keep.id], purpose: .chat) { return keep }
         func bonus(_ account: Account) -> Double { account.isSchool ? enterpriseBonus : 0 }
         let ready = list.filter { enough(usage[$0.id], purpose: .chat) }
         if let best = ready.max(by: { (weekly(usage[$0.id]) + bonus($0), fiveHour(usage[$0.id])) < (weekly(usage[$1.id]) + bonus($1), fiveHour(usage[$1.id])) }) {
             return best
         }
+        if let local, Illuminati.ready() { return local }
         func least(_ account: Account) -> Double { min(fiveHour(usage[account.id]), weekly(usage[account.id])) }
         return list.filter { least($0) > 0 }.max { least($0) + bonus($0) < least($1) + bonus($1) }
     }
@@ -243,14 +248,15 @@ extension Discussion {
     func crew(project: Bool, room: UUID) -> (lead: String, others: [String])? {
         let ready = standingMembers(room: room)
         let config = configuration(of: room)
-        // In a project a model on this Mac leads only with hands and when picked as the lead (a local-ok TODO); it never reviews.
+        // In a project Illuminati works with hands like the others (it leads by the same ranking, AutoPick.choose) and reviews;
+        // a cloud member commits after it (it has no Git tools), so it leads only beside one.
         let able = ready.compactMap { id in model.accounts.first { $0.id == id } }
-            .filter { !project || [.claude, .codex, .gemini].contains($0.provider) || (LocalHands.enabled($0) && $0.id == config.leadID) }
+            .filter { !project || [.claude, .codex, .gemini].contains($0.provider) || (Illuminati.isIt($0) || $0.id == config.leadID) && LocalHands.enabled($0) }
         guard let lead = able.first(where: { $0.id == config.leadID })
                 ?? AutoPick.choose(able, usage: model.latestUsage, lock: nil, current: config.lastSoloAccountID)
                 ?? able.first else { return nil }
-        let others = (project ? able.filter { $0.provider != .ollama }.map(\.id) : ready).filter { $0 != lead.id }
-        if project && others.isEmpty { return nil }
+        let others = (project ? able.map(\.id) : ready).filter { $0 != lead.id }
+        if project && (others.isEmpty || lead.provider == .ollama && !able.contains { $0.provider != .ollama }) { return nil }
         return (lead.id, others)
     }
 
@@ -630,11 +636,13 @@ extension Discussion {
         return result
     }
 
-    // Gemma on this Mac when every cloud account is out: the one already in memory, else the first in the list. A
-    // two-Mac MLX model starts only when it is asked by name, never on its own.
+    // Illuminati when every cloud account is out, even when no model fits now (it answers with its smallest, Illuminati.resolve).
+    // An entry of the old kind (one model) still answers: the one in memory, else the first. A two-Mac MLX model starts only
+    // when it is asked by name, never on its own.
     func lastResort(usage: [String: AIUsage], excluded: Set<String>) -> Account? {
         let ready = model.accounts.filter { $0.provider == .ollama && model.localEnabled && !excluded.contains($0.id) && usage[$0.id]?.needsLogin != true
             && !MLXCluster.isPair($0) }
+        if let illuminati = ready.first(where: Illuminati.isIt) { return illuminati }
         guard ready.count > 1, let inMemory = LocalModel.loaded() else { return ready.first }
         return ready.first { LocalModel.matches(inMemory.name, LocalModel.variant($0).model) } ?? ready.first
     }
@@ -709,8 +717,11 @@ extension Discussion {
     }
 
     // The short prompt for this account's Settings choice and size; nil = the full instruction.
+    // Illuminati's model is picked here first (and kept for the chat), so the prompt fits the model that answers it.
     func briefPrompt(_ account: Account, chat id: UUID?, history: [ChatTurn], question: String) -> String? {
         guard account.provider == .ollama else { return nil }
+        let account = Illuminati.resolve(account, room: id?.uuidString, picked: id.flatMap { chatPicks(account, room: $0).model },
+                                         need: Illuminati.Need(tools: LocalHands.enabled(account) && id != nil)).account
         let tier = LocalModel.tier(account)
         func facts() -> (fixed: [String], related: [String]) {
             MemoryStore.localFacts(MemoryStore.shared.snapshot, question: question, limit: LocalModel.budget(tier).facts)

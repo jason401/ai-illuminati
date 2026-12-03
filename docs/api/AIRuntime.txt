@@ -52,6 +52,7 @@ CloudEffort.title(_:) | static func title(_ level: String?) -> String
 CloudModels | enum CloudModels
 CloudModels.Choice | struct Choice
 CloudModels.Choice.id | let id: String
+CloudModels.Choice.init(id:title:) | init(id: String, title: String)
 CloudModels.Choice.title | let title: String
 CloudModels.claudeChoices | static let claudeChoices: [CloudModels.Choice]
 CloudModels.codexChoices(_:) | static func codexChoices(_ account: Account) -> [CloudModels.Choice]
@@ -79,6 +80,38 @@ GeminiLinks | enum GeminiLinks
 GeminiLinks.toolNote | static let toolNote: String
 GeminiUsage | enum GeminiUsage
 GeminiUsage.read(_:) | static func read(_ account: Account) -> AIUsage
+Illuminati | enum Illuminati
+Illuminati.Need | struct Need
+Illuminati.Need.init(pictures:tools:quick:context:) | init(pictures: Bool = false, tools: Bool = false, quick: Bool = false, context: Int? = nil)
+Illuminati.Spec | struct Spec
+Illuminati.Spec.id | var id: String
+Illuminati.Spec.init(from:) | init(from decoder: any Decoder) throws
+Illuminati.Spec.model | var model: String
+Illuminati.Spec.server | var server: String?
+Illuminati.Spec.serverCommand | var serverCommand: String?
+Illuminati.Spec.title | var title: String
+Illuminati.account | static var account: Account { get }
+Illuminati.add(_:) | @discardableResult static func add(_ spec: Illuminati.Spec) -> Bool
+Illuminati.alias(_:) | static func alias(_ id: String) -> String
+Illuminati.alias(_:) | static func alias(_ ids: [String]) -> [String]
+Illuminati.clearImportedOff() | static func clearImportedOff()
+Illuminati.defaultModel | static var defaultModel: String? { get set }
+Illuminati.id | static let id: String
+Illuminati.importedOff | static var importedOff: [String] { get }
+Illuminati.importedOffKey | static let importedOffKey: String
+Illuminati.isIt(_:) | static func isIt(_ account: Account) -> Bool
+Illuminati.isOld(_:) | static func isOld(_ id: String) -> Bool
+Illuminati.migrate(_:) | static func migrate(_ accounts: [Account]) -> (accounts: [Account], added: [Illuminati.Spec])
+Illuminati.migrateSettings(_:defaults:) | @discardableResult static func migrateSettings(_ old: [Account], defaults: UserDefaults = .app) -> [String]
+Illuminati.models | static var models: [Illuminati.Spec] { get }
+Illuminati.name | static let name: String
+Illuminati.pin(_:) | static func pin(_ room: String) -> String?
+Illuminati.ready(_:) | static func ready(_ need: Illuminati.Need = Need()) -> Bool
+Illuminati.remove(_:) | @discardableResult static func remove(_ specID: String) -> Bool
+Illuminati.resolve(_:room:picked:need:) | static func resolve(_ account: Account, room key: String? = nil, picked: String? = nil, need: Illuminati.Need = Need()) -> (account: Account, spec: Illuminati.Spec?, squeezed: Bool)
+Illuminati.setPin(_:_:) | static func setPin(_ room: String, _ specID: String?)
+Illuminati.spec(_:) | static func spec(_ account: Account) -> Illuminati.Spec
+Illuminati.spec(id:) | static func spec(id specID: String) -> Illuminati.Spec?
 LocalAgent | enum LocalAgent
 LocalAgent.Bridge | typealias Bridge = (String, [String : Any]) -> LocalAgent.Output
 LocalAgent.Event | enum Event
@@ -416,10 +449,11 @@ RunConditions.folders | var folders: RunConditions.Folders?
 RunConditions.hands | var hands: ((DebateCancellation?) -> LocalHands.Tools?)?
 RunConditions.init() | init()
 RunConditions.model | var model: String?
-RunConditions.picking(model:effort:) | func picking(model: String?, effort: String?) -> RunConditions
+RunConditions.picking(model:effort:room:) | func picking(model: String?, effort: String?, room: String? = nil) -> RunConditions
 RunConditions.prefix | var prefix: [String]
 RunConditions.processGroup | var processGroup: Bool
 RunConditions.readSkill | var readSkill: ((String) -> String)?
+RunConditions.room | var room: String?
 RunConditions.screenTools | var screenTools: RunConditions.ScreenTools?
 RunConditions.steering | var steering: SteerChannel?
 RunConditions.tagged(_:) | func tagged(_ kind: String) -> RunConditions

@@ -47,8 +47,9 @@ enum Peer {
 
     // The AIs on this Mac that `asker` may ask (not only this chat's members): signed in, enough usage left
     // (AutoPick's threshold) and, in an Enterprise chat, of its organization.
+    // Illuminati too, while a model fits in memory now.
     static func available(asker: Account?, accounts: [Account], usage: [String: AIUsage], lock: EnterpriseLock?) -> [Account] {
-        accounts.filter { kinds.contains($0.provider) && $0.id != asker?.id && usage[$0.id]?.needsLogin != true
+        accounts.filter { (kinds.contains($0.provider) || Illuminati.isIt($0) && Illuminati.ready()) && $0.id != asker?.id && usage[$0.id]?.needsLogin != true
             && Enterprise.permits($0, lock: lock) && AutoPick.enough(usage[$0.id], purpose: .chat) }
     }
 
@@ -70,8 +71,9 @@ enum Peer {
                 note = "\(wanted) is not available here (unknown, signed out, low on usage or outside this chat's organization), so a different kind of AI was asked instead."
             }
         }
+        // Illuminati has no limit to count: after the cloud AIs (AutoPick.choose's rule), unless it is a member.
         func score(_ account: Account) -> Double {
-            (members.contains(account.id) ? 1000 : 0) + AutoPick.weekly(usage[account.id]) + (account.isSchool ? AutoPick.enterpriseBonus : 0)
+            (members.contains(account.id) ? 1000 : 0) + (Illuminati.isIt(account) ? 0 : AutoPick.weekly(usage[account.id]) + (account.isSchool ? AutoPick.enterpriseBonus : 0))
         }
         let ranked = able.sorted { score($0) > score($1) }
         let order = key == "any" ? ranked : ranked.filter { $0.provider != asker?.provider } + ranked.filter { $0.provider == asker?.provider }

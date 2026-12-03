@@ -67,17 +67,12 @@ public enum LocalModel {
         guard let value = UserDefaults.app.object(forKey: "localKeepAlive") as? Int, keepAliveChoices.contains(value) else { return 5 }
         return value
     }
-    // Settings by AI → "Instructions": what a model on this Mac (Ollama or a local server) gets. A small model copies
-    // the full instruction's JSON and tags into its reply (measured on Raon-1 nano and Gemma 4 E4B), so it gets a short
-    // chat prompt (AIChat's Discussion.briefPrompt), with or without the saved facts, and then no file-reading protocol
-    // either. Auto (nothing saved) picks by size (LocalTuning.swift): short + facts for small and medium, full for large.
-    // Before 2026-12-02 nothing saved meant full: those entries are Auto now.
+    // What a model on this Mac gets. A small model copies the full instruction's JSON and tags into its reply (measured on
+    // Raon-1 nano and Gemma 4 E4B), so by size (LocalTuning.swift) small and medium get a short chat prompt with the saved
+    // facts (AIChat's Discussion.briefPrompt) and then no file-reading protocol either; large gets the full one.
+    // Since Illuminati (2026-12-03) there is no choice per model; the old `localPrompt` key is no longer read.
     public enum Prompt: String, CaseIterable { case auto, full, facts, brief }
-    public static func prompt(_ account: Account) -> Prompt {
-        guard account.provider == .ollama else { return .full }
-        guard let raw = (UserDefaults.app.dictionary(forKey: "localPrompt") as? [String: String])?[account.id] else { return .auto }
-        return Prompt(rawValue: raw) ?? .auto
-    }
+    public static func prompt(_ account: Account) -> Prompt { account.provider == .ollama ? .auto : .full }
     public static func keepAliveName(_ minutes: Int) -> String {
         minutes == 0 ? L("답 끝나면 바로", "Right after each reply") : L("\(minutes)분", "\(minutes) min")
     }
@@ -238,9 +233,11 @@ public enum LocalModel {
         // The engine tag the menu and the chat show beside the name.
         public var engine: String { !server ? "Ollama" : pair ? "MLX ×2" : mlx ? "MLX" : L("서버", "Server") }
         // This entry's model is the one in memory.
+        // Illuminati with no model picked: any model on this Mac is its.
         public func isFor(_ entry: Account) -> Bool {
             guard entry.provider == .ollama else { return false }
-            if entry.server != nil { return server && (account.map { $0 == entry.id } ?? (name == entry.model)) }
+            if Illuminati.unresolved(entry) { return true }
+            if entry.server != nil { return server && (account.map { $0 == LocalServer.entryID(entry) } ?? (name == entry.model)) }
             return !server && LocalModel.matches(name, LocalModel.variant(entry).model)
         }
     }
@@ -254,7 +251,8 @@ public enum LocalModel {
     }
     // The engine an entry runs on: Ollama, the MLX helper on one Mac or two, or another local server.
     public static func engine(_ account: Account) -> String {
-        account.server == nil ? "Ollama" : MLXCluster.isPair(account) ? "MLX ×2" : MLXCluster.isMLX(account) ? "MLX" : L("서버", "Server")
+        if Illuminati.unresolved(account) { return LocalWatch.shared.loaded?.engine ?? "Ollama" }
+        return account.server == nil ? "Ollama" : MLXCluster.isPair(account) ? "MLX ×2" : MLXCluster.isMLX(account) ? "MLX" : L("서버", "Server")
     }
 
     // A local model is answering (from taking the turn until its reply ends): the menu and the chat say "answering".
@@ -741,6 +739,7 @@ final class PullStream: NSObject, URLSessionDataDelegate {
 // Usage for the menu: no limit. Not installed, not downloaded or not running is said in the note.
 public enum LocalUsage {
     public static func read(_ account: Account) -> AIUsage {
+        if Illuminati.unresolved(account) { return illuminati(account) }
         var result = AIUsage(name: account.name, account: account)
         let variant = LocalModel.variant(account)
         result.detail = L("내 Mac · ", "This Mac · ") + variant.model
@@ -772,5 +771,30 @@ public enum LocalUsage {
         result.weekly = UsageWindow(usedPercent: 0, resetsAt: nil)
         result.checkedAt = Date()
         return result
+    }
+
+    // Illuminati: ready while one of its models is (the one in memory, else the first that is); none: it asks for one.
+    static func illuminati(_ account: Account) -> AIUsage {
+        var result = AIUsage(name: account.name, account: account)
+        let specs = Illuminati.models
+        guard !specs.isEmpty else {
+            result.needsLogin = true
+            result.detail = L("내 Mac", "This Mac")
+            result.note = L("모델이 없어요 (설정 → 계정 → 로컬 모델)", "No model yet (Settings → Accounts → Local Models)")
+            return result
+        }
+        let loaded = LocalModel.loaded()
+        let ordered = specs.filter { spec in loaded?.isFor(Illuminati.resolved(spec)) == true } + specs
+        var first: AIUsage?
+        for spec in ordered {
+            let model = read(Illuminati.resolved(spec))
+            var one = AIUsage(name: account.name, account: account)
+            one.fiveHour = model.fiveHour; one.weekly = model.weekly; one.checkedAt = model.checkedAt
+            one.note = model.note; one.extras = model.extras; one.needsLogin = model.needsLogin
+            one.detail = L("내 Mac · ", "This Mac · ") + (specs.count == 1 ? spec.title : L("모델 \(specs.count)개", "\(specs.count) models"))
+            if !one.needsLogin { return one }
+            if first == nil { first = one }
+        }
+        return first ?? result
     }
 }

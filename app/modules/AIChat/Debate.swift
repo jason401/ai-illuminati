@@ -49,7 +49,7 @@ extension Discussion {
         .claude: ["claude", "클로드", "클루드"],
         .codex: ["chatgpt", "gpt", "지피티", "지피", "챗지피티", "codex", "코덱스"],
         .gemini: ["gemini", "제미나이", "재미나이", "제미니"],
-        .ollama: ["ollama", "올라마", "gemma", "젬마", "로컬", "local"],
+        .ollama: ["illuminati", "일루미나티", "ollama", "올라마", "gemma", "젬마", "qwen", "큐웬", "로컬", "local"],
     ]
 
     // First-lap order: AIs named in the user's message go first, then the rest in the chosen order.
@@ -159,7 +159,7 @@ extension Discussion {
     }
 
     private func debateSpeech(_ account: Account, rules: String, focus: String, transcript: String, opening: Bool, cleanup: Bool) -> String {
-        if account.provider == .ollama && !LocalModel.fullPrompt(account) {
+        if account.provider == .ollama && !LocalModel.fullPrompt(Illuminati.resolve(account).account) {
             return localSpeech(account, focus: focus, transcript: transcript, opening: opening, cleanup: cleanup)
         }
         return """

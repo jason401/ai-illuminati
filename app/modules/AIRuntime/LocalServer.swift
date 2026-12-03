@@ -94,7 +94,9 @@ public enum LocalServer {
     private static var started: [String: Started] = [:]   // by address
     private static let lock = NSLock()
     static var folder: String { AccountStore.supportDir + "/local-servers" }
-    static func logFile(_ account: Account) -> URL { URL(fileURLWithPath: folder + "/\(account.id).log") }
+    // By the model's own id (Illuminati's answers all carry Illuminati's id).
+    static func entryID(_ account: Account) -> String { Illuminati.spec(of: account)?.id ?? account.id }
+    static func logFile(_ account: Account) -> URL { URL(fileURLWithPath: folder + "/\(entryID(account)).log") }
 
     // Starts the entry's server unless something answers at its address already, and waits until it does.
     // Returns nil when it answers, else why not.
@@ -137,7 +139,7 @@ public enum LocalServer {
         process.standardOutput = output
         process.standardError = output
         guard (try? process.run()) != nil else { return L("시작 명령을 실행하지 못했어요.", "Could not run the start command.") }
-        lock.lock(); started[address] = Started(process: process, model: account.model ?? "", account: account.id, mlx: MLXCluster.isMLX(account), pair: MLXCluster.isPair(account)); lock.unlock()
+        lock.lock(); started[address] = Started(process: process, model: account.model ?? "", account: entryID(account), mlx: MLXCluster.isMLX(account), pair: MLXCluster.isPair(account)); lock.unlock()
         return wait(address, process, account, cancellation: cancellation, deadline: deadline, progress: progress)
     }
 

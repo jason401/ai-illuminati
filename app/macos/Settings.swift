@@ -190,13 +190,8 @@ final class AppModel: ObservableObject {
     @Published var pictureMakersOn: Set<String> {
         didSet { defaults.set(pictureMakersOn.sorted(), forKey: "pictureMakersOn") }
     }
-    // What each model on this Mac gets (Settings by AI → Instructions, LocalModel.Prompt raw values by account id):
-    // read by LocalModel.prompt. Not saved = Auto (by the model's size, LocalModel.tier).
-    @Published var localPrompt: [String: String] {
-        didSet { defaults.set(localPrompt, forKey: "localPrompt") }
-    }
     // Which AIs the app may pick when a chat's members are automatic (meetings, several views; Meeting.swift autoPicked):
-    // only the switches changed in Settings → Chat; the others follow the default (cloud AIs on, models on this Mac off).
+    // only the switches changed in Settings → Chat; the others follow the default (on, Illuminati included).
     @Published var autoTeamPicks: [String: Bool] {
         didSet { defaults.set(autoTeamPicks, forKey: "autoTeamPicks") }
     }
@@ -231,14 +226,10 @@ final class AppModel: ObservableObject {
         var loaded: [Account] = []
         if persist {
             defaults.removeObject(forKey: "appLanguage")   // the old in-app choice; macOS decides now
-            loaded = AccountStore.load()
-            // The first Gemma entry was named before there were two models: name its model.
-            if let i = loaded.firstIndex(where: { $0.id == LocalModel.legacy[0].id && ["Gemma 4 (내 Mac)", "Gemma 4 (this Mac)"].contains($0.name) }) {
-                loaded[i].name = L("\(LocalModel.legacy[0].title) (내 Mac)", "\(LocalModel.legacy[0].title) (this Mac)")
-                AccountStore.save(loaded)
-            }
+            loaded = Self.movedToIlluminati(AccountStore.load(), defaults: defaults)
         }
         accounts = loaded
+        localEntries = persist ? Illuminati.models.map(Self.entry) : []
         showPercent = defaults.bool(forKey: "showPercent")
         // The legacy show-percent option maps to "mark + %"; otherwise default to "mark + bars".
         menuBarStyle = defaults.string(forKey: "menuBarStyle").flatMap(MenuBarStyle.init(rawValue:))
@@ -255,7 +246,6 @@ final class AppModel: ObservableObject {
         pictureMakersOff = Set(defaults.stringArray(forKey: "pictureMakersOff") ?? [])
         pictureMakersOn = Set(defaults.stringArray(forKey: "pictureMakersOn") ?? [])
         autoTeamPicks = defaults.dictionary(forKey: "autoTeamPicks") as? [String: Bool] ?? [:]
-        localPrompt = defaults.dictionary(forKey: "localPrompt") as? [String: String] ?? [:]
         collaboration = defaults.string(forKey: "aiCollaboration").flatMap(CollabMode.init(rawValue:)) ?? .notify
         opinionDigest = defaults.object(forKey: "opinionDigest") as? Bool ?? true
         autoPullMain = defaults.object(forKey: "autoPullMain") as? Bool ?? true
@@ -286,11 +276,53 @@ final class AppModel: ObservableObject {
         Login.login(account)
     }
 
-    var hasLocal: Bool { accounts.contains { $0.provider == .ollama } }
-    func hasLocal(_ model: String) -> Bool {
-        accounts.contains { $0.provider == .ollama && $0.server == nil && LocalModel.same(LocalModel.variant($0).model, model) }
+    // Old lists had one account per model on this Mac; now one Illuminati entry, its models in Illuminati.models
+    // (docs/ILLUMINATI_PLAN.md). Once: a copy of accounts.json first, then the models, the settings (Illuminati.migrateSettings)
+    // and the list. A list that cannot be saved is tried again at the next start; chats and TODOs read old ids as
+    // Illuminati's (Illuminati.alias).
+    static func movedToIlluminati(_ list: [Account], defaults: UserDefaults) -> [Account] {
+        let old = list.filter { $0.provider == .ollama && !Illuminati.isIt($0) }
+        guard !old.isEmpty else { return list }
+        let support = URL(fileURLWithPath: AccountStore.supportDir)
+        let copy = support.appendingPathComponent("accounts.pre-illuminati.json")
+        if !FileManager.default.fileExists(atPath: copy.path) {
+            guard (try? FileManager.default.copyItem(at: support.appendingPathComponent("accounts.json"), to: copy)) != nil else { return list }
+        }
+        let moved = Illuminati.migrate(list)
+        for spec in moved.added { guard Illuminati.add(spec) else { return list } }
+        Illuminati.migrateSettings(old, defaults: defaults)
+        // The chat each old model last answered keeps it (its pin), so an old chat answers with the same model.
+        for (room, id) in ChatStore.lastLocalAnswerers(old.map(\.id)) where Illuminati.pin(room) == nil { Illuminati.setPin(room, id) }
+        guard AccountStore.save(moved.accounts) else { return list }
+        defaults.set(true, forKey: "illuminatiMigrated")
+        return moved.accounts
     }
-    func hasServer(_ model: String) -> Bool { accounts.contains { LocalServer.isServer($0) && $0.model == model } }
+
+    // Illuminati's models as entries of the old kind (their own ids), for the models window and the server editor.
+    @Published private(set) var localEntries: [Account] = []
+    static func entry(_ spec: Illuminati.Spec) -> Account {
+        Account(id: spec.id, provider: .ollama, name: spec.title, model: spec.model, server: spec.server, serverCommand: spec.serverCommand)
+    }
+    // A preview model (persist: false) keeps its models to itself, like its accounts.
+    func refreshLocal() { if persist { localEntries = Illuminati.models.map(Self.entry) } }
+    // A model joins Illuminati (and Illuminati the list, at the end, when it was not there).
+    func addLocalEntry(_ entry: Account) {
+        if persist { Illuminati.add(Illuminati.spec(entry)); refreshLocal() }
+        else if let at = localEntries.firstIndex(where: { $0.id == entry.id }) { localEntries[at] = Self.entry(Illuminati.spec(entry)) }
+        else { localEntries.append(Self.entry(Illuminati.spec(entry))) }
+        if !accounts.contains(where: Illuminati.isIt) { accounts.append(Illuminati.account) }
+    }
+    // Models leave Illuminati; with none left Illuminati leaves the list.
+    func removeLocalEntries(_ match: (Account) -> Bool) {
+        if persist { localEntries.filter(match).forEach { Illuminati.remove($0.id) }; refreshLocal() } else { localEntries.removeAll(where: match) }
+        if localEntries.isEmpty { accounts.removeAll(where: Illuminati.isIt) }
+    }
+
+    var hasLocal: Bool { accounts.contains(where: Illuminati.isIt) }
+    func hasLocal(_ model: String) -> Bool {
+        localEntries.contains { $0.server == nil && LocalModel.same(LocalModel.variant($0).model, model) }
+    }
+    func hasServer(_ model: String) -> Bool { localEntries.contains { LocalServer.isServer($0) && $0.model == model } }
 
     // A local server entry (the models window's editor): a new one joins the list, an edited one keeps its id (its
     // chats stay) and a running server restarts with the new settings. Returns why it cannot be saved, or nil.
@@ -302,19 +334,21 @@ final class AppModel: ObservableObject {
         guard !model.isEmpty else { return L("모델 이름을 넣어 주세요.", "Enter the model name.") }
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let command = command.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let id, let index = accounts.firstIndex(where: { $0.id == id }) {
-            accounts[index].name = name.isEmpty ? accounts[index].name : name
-            accounts[index].server = address
-            accounts[index].model = model
-            accounts[index].serverCommand = command.isEmpty ? nil : command
+        if let id, var entry = localEntries.first(where: { $0.id == id }) {
+            entry.name = name.isEmpty ? entry.name : name
+            entry.server = address
+            entry.model = model
+            entry.serverCommand = command.isEmpty ? nil : command
+            addLocalEntry(entry)
             DispatchQueue.global(qos: .utility).async { LocalServer.stopAll() }
             return nil
         }
         var account = LocalServer.account(title: name.isEmpty ? LocalServer.title(for: model) : name, address: address, model: model, command: command)
+        account.name = LocalModel.shortName(account)
         let base = account.id
         var n = 2
-        while accounts.contains(where: { $0.id == account.id }) { account.id = "\(base)-\(n)"; n += 1 }
-        accounts.append(account)
+        while localEntries.contains(where: { $0.id == account.id }) { account.id = "\(base)-\(n)"; n += 1 }
+        addLocalEntry(account)
         return nil
     }
 
@@ -344,14 +378,14 @@ final class AppModel: ObservableObject {
         alert.addButton(withTitle: L("설치", "Install"))
         alert.addButton(withTitle: L("취소", "Cancel"))
         guard alert.runModal() == .alertFirstButtonReturn else { return }
-        if !hasLocal(model) { accounts.append(LocalModel.account(for: model)) }
-        let account = accounts.first { $0.provider == .ollama && $0.server == nil && LocalModel.same(LocalModel.variant($0).model, model) }!
+        if !hasLocal(model) { addLocalEntry(LocalModel.account(for: model)) }
+        let account = localEntries.first { $0.server == nil && LocalModel.same(LocalModel.variant($0).model, model) } ?? LocalModel.account(for: model)
         if LocalModel.binary == nil { LocalModel.install(LocalModel.variant(account)) } else { LocalModelStore.shared.pull(model) }
     }
 
     // A model already on this Mac (downloaded in Terminal, say) joins the list without downloading.
     func addInstalled(_ name: String) {
-        if !hasLocal(name) && !LocalModel.sortOnly(name) { accounts.append(LocalModel.account(for: name)) }
+        if !hasLocal(name) && !LocalModel.sortOnly(name) { addLocalEntry(LocalModel.account(for: name)) }
     }
 
     // The message-sorting model (Settings → Chat): ask, then download it in the app, or open the Ollama installer in
@@ -382,6 +416,7 @@ final class AppModel: ObservableObject {
     func login(_ account: Account) {
         // A local server: its settings. An Ollama model: download it again (gets updates); without Ollama, Terminal
         // installs it first.
+        if Illuminati.isIt(account) { return LocalModelsWindow.shared.show(model: self) }
         if LocalServer.isServer(account) {
             LocalModelsWindow.shared.show(model: self)
             return LocalModelStore.shared.editServer(account)
@@ -435,10 +470,12 @@ final class AppModel: ObservableObject {
     // Removing only takes it off the list; the login stays where the tool keeps it.
     func remove(_ account: Account) {
         NSApp.activate(ignoringOtherApps: true)
-        if account.provider == .ollama && account.server == nil { return removeLocal(account) }
+        if !Illuminati.isIt(account) && account.provider == .ollama && account.server == nil { return removeLocal(account) }
         let alert = NSAlert()
         alert.messageText = L("'\(account.name)'을 목록에서 뺄까요?", "Remove “\(account.name)” from the list?")
-        alert.informativeText = L("목록에서만 빠져요. 그 계정의 로그인 정보는 지우지 않아요.", "This removes the account from the list. Its sign-in credentials are kept.")
+        alert.informativeText = Illuminati.isIt(account)
+            ? L("목록에서만 빠져요. 모델 파일과 모델 목록은 그대로고, 모델을 다시 추가하면 돌아와요.", "This removes it from the list. The models and their files stay; adding a model brings it back.")
+            : L("목록에서만 빠져요. 그 계정의 로그인 정보는 지우지 않아요.", "This removes the account from the list. Its sign-in credentials are kept.")
         alert.addButton(withTitle: L("빼기", "Remove"))
         alert.addButton(withTitle: L("취소", "Cancel"))
         guard alert.runModal() == .alertFirstButtonReturn else { return }
@@ -448,7 +485,7 @@ final class AppModel: ObservableObject {
     // An Ollama model: off the list only, or its files deleted too (unless another entry uses the same model).
     func removeLocal(_ account: Account) {
         let model = LocalModel.variant(account).model
-        let shared = accounts.contains { $0.id != account.id && $0.provider == .ollama && $0.server == nil && LocalModel.same(LocalModel.variant($0).model, model) }
+        let shared = localEntries.contains { $0.id != account.id && $0.server == nil && LocalModel.same(LocalModel.variant($0).model, model) }
         let onDisk = shared ? nil : LocalModel.installed(timeout: 1)?.first { LocalModel.matches($0.name, model) }
         let alert = NSAlert()
         alert.messageText = L("'\(account.name)'을 목록에서 뺄까요?", "Remove “\(account.name)” from the list?")
@@ -464,7 +501,7 @@ final class AppModel: ObservableObject {
         alert.addButton(withTitle: L("취소", "Cancel"))
         let answer = alert.runModal()
         if answer == .alertThirdButtonReturn || (onDisk == nil && answer == .alertSecondButtonReturn) { return }
-        accounts.removeAll { $0.id == account.id }
+        removeLocalEntries { $0.id == account.id }
         if let onDisk, answer == .alertFirstButtonReturn { LocalModelStore.shared.delete(onDisk.name) }
     }
 
@@ -472,7 +509,7 @@ final class AppModel: ObservableObject {
     func deleteLocal(_ account: Account) {
         NSApp.activate(ignoringOtherApps: true)
         let model = LocalModel.variant(account).model
-        let users = accounts.filter { $0.provider == .ollama && $0.server == nil && LocalModel.same(LocalModel.variant($0).model, model) }
+        let users = localEntries.filter { $0.server == nil && LocalModel.same(LocalModel.variant($0).model, model) }
         let alert = NSAlert()
         guard let onDisk = LocalModel.installed(timeout: 1)?.first(where: { LocalModel.matches($0.name, model) }) else {
             alert.messageText = L("이 Mac에서 모델 파일을 찾지 못했어요.", "The model files were not found on this Mac.")
@@ -490,7 +527,7 @@ final class AppModel: ObservableObject {
         alert.addButton(withTitle: L("취소", "Cancel"))
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         let ids = Set(users.map(\.id))
-        accounts.removeAll { ids.contains($0.id) }
+        removeLocalEntries { ids.contains($0.id) }
         LocalModelStore.shared.delete(onDisk.name)
     }
 
@@ -737,7 +774,7 @@ private struct AIColorsSettingsCard: View {
                 if provider != Account.Provider.allCases.first { Divider() }
                 HStack(spacing: 8) {
                     Circle().fill(Color(nsColor: AIColors.color(provider))).frame(width: 10, height: 10)
-                    Text(provider == .ollama ? L("로컬", "Local") : provider.title)
+                    Text(provider.title)
                     Spacer()
                     Button(L("변경…", "Change…")) { AIColorWindow.show(provider) }
                         .help(AIColorWindow.menuTitle(provider))
@@ -2450,7 +2487,8 @@ private struct AccountRow: View {
                 }
                 HStack(spacing: 4) {
                     status
-                    Text(account.provider == .ollama ? LocalModel.engine(account) : account.provider.title).foregroundStyle(.secondary)
+                    Text(Illuminati.isIt(account) ? L("모델 \(model.localEntries.count)개", "\(model.localEntries.count) models")
+                         : account.provider == .ollama ? LocalModel.engine(account) : account.provider.title).foregroundStyle(.secondary)
                     // Only Enterprise accounts get a mark, here so the name keeps the whole first line;
                     // the switch itself sits in Settings by AI.
                     if isSchool {
@@ -2488,13 +2526,14 @@ private struct AccountRow: View {
                 .frame(width: 22, height: 24)
                 .help(L("끌어서 순서 변경", "Drag to reorder"))
             Menu {
-                Button(LocalServer.isServer(account) ? L("서버 설정…", "Server settings…") : account.provider == .ollama ? L("다시 받기·업데이트", "Download again or update") : L("로그인…", "Sign in…")) { model.login(account) }
+                Button(Illuminati.isIt(account) ? L("모델 고르기·받기·지우기…", "Pick, download, delete models…")
+                       : LocalServer.isServer(account) ? L("서버 설정…", "Server settings…") : account.provider == .ollama ? L("다시 받기·업데이트", "Download again or update") : L("로그인…", "Sign in…")) { model.login(account) }
                 if let dir = account.dir {
                     Button(L("Finder에서 폴더 열기", "Show folder in Finder")) { DataFolders.open(dir) }
                 }
                 Divider()
                 Button(L("목록에서 빼기…", "Remove from list…")) { model.remove(account) }
-                if account.provider == .ollama && account.server == nil {
+                if account.provider == .ollama && account.server == nil && !Illuminati.isIt(account) {
                     Button(L("이 Mac에서 지우기…", "Delete from this Mac…")) { model.deleteLocal(account) }
                 }
             } label: {

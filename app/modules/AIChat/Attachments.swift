@@ -98,7 +98,7 @@ extension Discussion {
         func conditions() -> RunConditions {
             let room = activeSessionRoom ?? currentID
             let invocation = activeWorkspace.map { WorkspaceInvocation(binding: $0, room: room) }
-            return Discussion.steered(.app(account, invocation, screen: screen), steering).thinkingHard(hard).picking(model: picks.model, effort: picks.effort)
+            return Discussion.steered(.app(account, invocation, screen: screen), steering).thinkingHard(hard).picking(model: picks.model, effort: picks.effort, room: room.uuidString)
         }
         // Only dedicated Claude / ChatGPT accounts keep sessions; others (Gemini) take the normal path.
         if let room = activeSessionRoom, NativeSessions.eligible(account) {

@@ -246,7 +246,7 @@ Qwen hermes-adapted는 Hermes의 도구로 학습됐다. 이름·인자·설명�
 | 도구 | 하는 일 | 규칙 (클라우드와 같음) | 사는 곳 |
 |---|---|---|---|
 | `find_files`·`list_dir`·`spotlight_search` | 경로 glob·종류·날짜·크기로 찾기, 폴더 보기, Spotlight(내용·PDF) | 답의 연결 폴더 안만, 링크로 밖에 나가지 않음 | AIWorkspace `FileFinder` |
-| `terminal` | zsh 명령 | CLI가 쉘을 받는 곳에서만(작성+실행, AI별 터미널 켬), sandbox-exec로 쓰기는 쓸 수 있는 폴더·임시 폴더만, `.git`·지식 폴더 금지, 웹 끔이면 네트워크 없음, Full Auto 방어(Git 자격 없음, rm → 휴지통) | AIWorkspace `LocalShell` |
+| `terminal` | zsh 명령 | CLI가 쉘을 받는 곳에서만(작성+실행, AI별 터미널 켬, 답의 백업이 만들어진 뒤), sandbox-exec로 쓰기는 쓸 수 있는 폴더·임시 폴더만, `.git`·지식 폴더 금지, 네트워크는 전체 권한일 때만(Codex sandbox와 같음), Full Auto 방어(Git 자격 없음, rm → 휴지통) | AIWorkspace `LocalShell` |
 | 고친 뒤 문법 검사 | patch·write_file 결과에 붙음(Python·Swift·JS·JSON·plist·셸) | 연결 폴더 안 파일만, 아무것도 쓰지 않음 | AIWorkspace `LocalShell.syntax` |
 | `web_fetch` | 페이지를 글자로 | AI별 웹 켬 | AIRuntime `LocalWeb` |
 | `web_search` | 이 Mac의 SearXNG로 검색(키·사용량 없음). 준비 안 됐으면(처음 설치 중 등) 클라우드 AI의 검색으로 대신(구독 사용량) | AI별 웹 켬, 대신 검색은 이 방을 볼 수 있는(Enterprise) 자동 부르기 켠 클라우드 AI만 | AIRuntime `LocalWeb`·`SearXNG`, App `LocalToolsApp` |

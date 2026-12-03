@@ -247,14 +247,17 @@ func testLocalToolsStage8() {
     let fine = written.call("check_syntax", ["path": work.appendingPathComponent("src/app.py").path])
     expect(broken.failed && !fine.failed && written.call("check_syntax", ["path": "/etc/hosts"]).failed, "check_syntax: a broken file fails, a good one passes, outside the folders refused: \(broken.text)")
     written.close()
+    // The terminal, like a CLI's shell: Write + execute, once the answer's backup is made (Undo covers what it changes).
     binding.level = .execute
-    let executing = RunConditions.app(account, WorkspaceInvocation(binding: binding, room: room)).hands?(nil)
+    let backup = try! WorkspaceBackup.begin(binding, room: room, runID: UUID()).directory
+    let executingCall = WorkspaceInvocation(binding: binding, room: room, readOnly: false, backupPath: backup)
+    let executing = RunConditions.app(account, executingCall).hands?(nil)
     let ran = executing?.call("terminal", ["command": "echo stage8 && pwd"])
     expect(executing?.offered.contains("terminal") == true && ran?.failed == false && ran?.text.contains("stage8") == true && ran?.text.contains(work.path) == true,
            "at Write + execute the terminal runs in the folder: \(String(describing: ran?.text))")
     executing?.close()
     AICapabilities.set(.off, for: account, .terminal); AICapabilities.set(.off, for: account, .web)
-    let switchedOff = RunConditions.app(account, WorkspaceInvocation(binding: binding, room: room)).hands?(nil)
+    let switchedOff = RunConditions.app(account, executingCall).hands?(nil)
     expect(switchedOff.map { !$0.offered.contains("terminal") && !$0.offered.contains("web_search") && !$0.offered.contains("web_fetch") } == true,
            "the AI's terminal and web switches off: neither is offered: \(String(describing: switchedOff?.offered))")
     switchedOff?.close()

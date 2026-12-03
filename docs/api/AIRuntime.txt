@@ -92,6 +92,7 @@ LocalAgent.Limits.contextTokens | var contextTokens: Int
 LocalAgent.Limits.init() | init()
 LocalAgent.Limits.resultCharacters | var resultCharacters: Int
 LocalAgent.Limits.sameFailures | var sameFailures: Int
+LocalAgent.Limits.todoList | var todoList: Bool
 LocalAgent.Limits.turn | var turn: TimeInterval
 LocalAgent.Output | struct Output
 LocalAgent.Output.failed | var failed: Bool
@@ -106,7 +107,7 @@ LocalAgent.Tool.name | var name: String
 LocalAgent.Tool.parameters | var parameters: [String : Any]
 LocalAgent.Tool.run | var run: ([String : Any]) -> LocalAgent.Output
 LocalAgent.codingBrief(folder:check:) | static func codingBrief(folder: String, check: String?) -> String
-LocalAgent.hermesTools(folder:bridge:) | static func hermesTools(folder: String, bridge: @escaping LocalAgent.Bridge) -> [LocalAgent.Tool]
+LocalAgent.hermesTools(folder:checks:bridge:) | static func hermesTools(folder: String, checks: Bool = false, bridge: @escaping LocalAgent.Bridge) -> [LocalAgent.Tool]
 LocalAgent.http(address:) | static func http(address: String) -> LocalAgent.Send
 LocalAgent.run(model:system:task:tools:send:limits:cancellation:events:) | static func run(model: String, system: String, task: String, tools: [LocalAgent.Tool], send: LocalAgent.Send, limits: LocalAgent.Limits = Limits(), cancellation: DebateCancellation? = nil, events: ((LocalAgent.Event) -> Void)? = nil) -> Result<String, Answerer.Failure>
 LocalAgent.shortBrief(folder:check:) | static func shortBrief(folder: String, check: String?) -> String
@@ -137,7 +138,8 @@ LocalHands.Tools | struct Tools
 LocalHands.Tools.call | var call: LocalAgent.Bridge
 LocalHands.Tools.close | var close: () -> Void
 LocalHands.Tools.folder | var folder: String
-LocalHands.Tools.init(folder:others:writes:call:offered:close:) | init(folder: String, others: [String] = [], writes: Bool, call: @escaping LocalAgent.Bridge, offered: [String], close: @escaping () -> Void = {})
+LocalHands.Tools.init(folder:others:writes:call:offered:listed:close:) | init(folder: String, others: [String] = [], writes: Bool, call: @escaping LocalAgent.Bridge, offered: [String], listed: [[String : Any]] = [], close: @escaping () -> Void = {})
+LocalHands.Tools.listed | var listed: [[String : Any]]
 LocalHands.Tools.offered | var offered: [String]
 LocalHands.Tools.others | var others: [String]
 LocalHands.Tools.writes | var writes: Bool

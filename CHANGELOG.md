@@ -43,6 +43,7 @@ The `stable` branch has everything below except the items marked **(Beta)**, whi
 - **(Beta)** One Local section in the menu with engine tags, a memory and GPU chip in the chat title bar, tokens per second and first-word wait under each answer.
 - **(Beta)** MLX models on one Mac or two over Thunderbolt (untested on two Macs).
 - **(Beta)** Local model "hands": a tool loop for reading, searching and patching files (`illuminati-agent`).
+- **(Beta)** Hands on by default, in plain chats too, with the cloud AIs' rules: finding files (path, kind, date, size, Spotlight), a syntax check after each edit, a terminal where the CLIs get a shell, web search (SearXNG on this Mac, a cloud AI's search until it is ready) and page reading, the app's other tools through `tool_search`, a task list, a helper for broad searches and questions to the Inbox.
 
 ### Connections
 - Google Drive under Shared folders, through Google's official Drive MCP server.

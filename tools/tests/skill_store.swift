@@ -578,6 +578,8 @@ func testSkillRead() {
            "disabling the project entry takes effect immediately and exposes the enabled global entry")
 
     let local = accounts[3]
+    LocalHands.set(false, for: local)   // the one-reply path; hands are on unless turned off (stage 8)
+    defer { LocalHands.set(true, for: local) }
     let localPrompt = prompt(local, linked)
     let localRun = RunConditions.app(local, WorkspaceInvocation(binding: linked.workspace!, room: linked.id))
     let call = #"{"skill_read":{"name":"project-procedure"}}"#
@@ -689,7 +691,8 @@ func testSkillSave() {
     let member = Account(id: "skill-writer", provider: .codex, name: "Codex")
     let local = Account(id: "skill-local", provider: .ollama, name: "Ollama")
     UserDefaults.app.set([local.id: "full"], forKey: "localPrompt")   // the skill protocol comes with the full instruction
-    defer { UserDefaults.app.removeObject(forKey: "localPrompt") }
+    LocalHands.set(false, for: local)   // the one-reply skill protocol; hands are on unless turned off (stage 8)
+    defer { UserDefaults.app.removeObject(forKey: "localPrompt"); LocalHands.set(true, for: local) }
     let school = Account(id: "skill-enterprise", provider: .codex, name: "ChatGPT (School)", school: true)
     var plain = Conversation(), linked = Conversation(), enterprise = Conversation()
     linked.workspace = WorkspaceBinding(roots: [], project: project, face: true)

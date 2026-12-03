@@ -1682,6 +1682,7 @@ func testTodoCrew() {
     // without such a model, or for a TODO that is not local-ok, the usual crew. The flag is saved only when set.
     let localModel = Account(id: "l1", provider: .ollama, name: "Qwen")
     model.accounts.append(localModel)
+    LocalHands.set(false, for: localModel)   // hands are on unless turned off (stage 8)
     expect(scheduler.crew(local: true)?.lead.id == "c1", "local-ok without a local model with hands: the usual crew")
     LocalHands.set(true, for: localModel)
     let localCrew = scheduler.crew(local: true)

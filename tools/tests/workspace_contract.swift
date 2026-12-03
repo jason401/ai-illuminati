@@ -1,5 +1,8 @@
 import Foundation
+import Darwin
 import AIAccounts
+import AILocalization
+import AIRuntime
 import AIWorkspace
 
 // The promises of Workspace (AIWorkspace), checked from outside with only its public API: the folder rules each CLI
@@ -365,6 +368,147 @@ do {
     let meeting = full.meeting(folder: "/tmp/chat")
     expect(meeting.roots.map(\.path) == ["/tmp/chat", "/tmp/p", "/tmp/f.txt"] && meeting.roots.map(\.writable) == [true, nil, nil]
            && meeting.face == nil && meeting.origin == .consulted && meeting.project == nil, "meeting: its folder first and writable, the rest read only")
+}
+
+// Stage 8 tools use only fixtures in this test's workspace and a private local socket.
+do {
+    let previousLanguage = AppLanguage.current
+    AppLanguage.current = .english
+    defer { AppLanguage.current = previousLanguage }
+
+    let tree = base.appendingPathComponent("local-tools")
+    let other = base.appendingPathComponent("outside")
+    for directory in [tree, other] { try! fm.createDirectory(at: directory, withIntermediateDirectories: true) }
+    func fixture(_ name: String, _ contents: String, in directory: URL = tree) -> URL {
+        let file = directory.appendingPathComponent(name)
+        try! fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try! contents.write(to: file, atomically: true, encoding: .utf8)
+        return file
+    }
+    let main = fixture("A.swift", "let count = 1\n")
+    let nested = fixture("src/deep/b.SWIFT", "let value = 1234567890\n")
+    _ = fixture("src/C.swift", "let text = \"test\"\n")
+    _ = fixture(".hidden/hidden.swift", "hidden")
+    _ = fixture(".git/git.swift", "git")
+    _ = fixture("Image.APP/Contents/app.swift", "package")
+    _ = fixture("Data.bundle/bundle.swift", "bundle")
+    _ = fixture("outside.swift", "outside", in: other)
+    try! fm.createSymbolicLink(at: tree.appendingPathComponent("escape"), withDestinationURL: other)
+    try! fm.createSymbolicLink(at: tree.appendingPathComponent("alias.Swift"), withDestinationURL: main)
+    try! fm.createSymbolicLink(at: tree.appendingPathComponent("hidden-alias.swift"), withDestinationURL: tree.appendingPathComponent(".hidden/hidden.swift"))
+    try! fm.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -3 * 86_400)], ofItemAtPath: main.path)
+    let searchRoots = [tree.path]
+    let glob = FileFinder.find(["pattern": "src/**/*.swift", "sort": "size", "limit": 1],
+                               roots: searchRoots, base: tree.path)
+    expect(!glob.failed && glob.text.hasPrefix("src/deep/b.SWIFT ") && glob.text.contains("[1 of 2 shown"),
+           "globstar, case folding, numeric sorting and paging: \(glob.text)")
+    let offset = FileFinder.find(["pattern": "src/**/*.swift", "sort": "size", "offset": 1], roots: searchRoots, base: tree.path)
+    expect(!offset.failed && offset.text.hasPrefix("src/C.swift ") && offset.text.contains("offset 1"), "globstar also matches zero directories")
+    let recent = FileFinder.find(["pattern": "*.swift", "modified_within_days": 1, "min_bytes": 20], roots: searchRoots, base: tree.path)
+    expect(!recent.failed && recent.text.hasPrefix("src/deep/b.SWIFT ") && !recent.text.contains("\n"), "combined date and size filters: \(recent.text)")
+    let hidden = FileFinder.find(["pattern": "*.swift", "hidden": true], roots: searchRoots, base: tree.path)
+    expect(!hidden.failed && hidden.text.contains(".hidden/hidden.swift ") && hidden.text.contains("alias.Swift ")
+           && !hidden.text.contains("outside.swift") && !hidden.text.contains("git.swift")
+           && !hidden.text.contains("app.swift") && !hidden.text.contains("bundle.swift"), "always omit Git, package interiors and escaping links")
+    let visible = FileFinder.find(["pattern": "*.swift"], roots: searchRoots, base: tree.path)
+    expect(!visible.text.contains("hidden"), "omit hidden entries and their aliases by default")
+    let listing = FileFinder.list(["depth": 2], roots: searchRoots, base: tree.path)
+    expect(!listing.failed && listing.text.hasPrefix("Data.bundle/") && listing.text.contains("\n  src/deep/")
+           && !listing.text.contains(nested.lastPathComponent), "listing puts folders first and limits depth: \(listing.text)")
+    for path in [other.path, "escape", ".git", "Image.APP/Contents"] {
+        let outside = FileFinder.list(["path": path, "hidden": true], roots: searchRoots, base: tree.path)
+        expect(outside.failed && outside.text.contains("outside the linked roots"), "a disallowed listing fails: \(path)")
+    }
+    expect(FileFinder.spotlight(["path": "escape", "query": "word"], roots: searchRoots, base: tree.path).failed,
+           "Spotlight also rejects paths outside the roots")
+    let noHit = FileFinder.spotlight(["query": "aiws-\(UUID().uuidString)", "kind": "pdf"], roots: searchRoots, base: tree.path)
+    expect(!noHit.failed && noHit.text == "No matching entries.", "Spotlight runs a scoped query with a kind filter: \(noHit.text)")
+    let support = URL(fileURLWithPath: AccountStore.supportDir)
+    _ = fixture("private-stage-8.txt", "private", in: support)
+    let privateFiles = FileFinder.find(["pattern": "private-stage-8.txt", "hidden": true], roots: [home], base: home)
+    expect(!privateFiles.failed && !privateFiles.text.contains("private-stage-8.txt"), "the app's own data is omitted from a linked home")
+    let worktree = support.appendingPathComponent("worktrees/test/stage-8")
+    _ = fixture("linked-worktree.txt", "user project", in: worktree)
+    let linkedWorktree = FileFinder.list([:], roots: [worktree.path], base: worktree.path)
+    expect(!linkedWorktree.failed && linkedWorktree.text.hasPrefix("linked-worktree.txt "), "an explicitly linked worktree remains searchable")
+
+    let localRoot = WorkspaceRoot(path: tree.path, directory: true, writable: true)
+    var localBinding = WorkspaceBinding(roots: [localRoot], level: .execute, fullAuto: false)
+    let localRoom = UUID()
+    let localBackup = try! WorkspaceBackup.begin(localBinding, room: localRoom, runID: UUID()).directory
+    var invocation = WorkspaceInvocation(binding: localBinding, room: localRoom, readOnly: false, backupPath: localBackup)
+    expect(invocation.localShell?.folder == tree.path && invocation.localShell?.writable == [tree.path]
+           && invocation.localShell?.network == false && invocation.localShell?.denied.contains(tree.path + "/.git") == true, "execute uses the backed-up roots")
+    expect(WorkspaceInvocation(binding: localBinding, room: localRoom, readOnly: false).localShell == nil,
+           "no terminal before backup")
+    expect(WorkspaceInvocation(binding: localBinding, room: localRoom, readOnly: true, backupPath: localBackup).localShell == nil,
+           "no terminal in view mode")
+    localBinding.level = .write
+    expect(WorkspaceInvocation(binding: localBinding, room: localRoom, readOnly: false, backupPath: localBackup).localShell == nil,
+           "no terminal in write mode")
+    let localAccount = Account(id: "local-shell-contract", provider: .ollama, name: "Contract", dir: nil)
+    AICapabilities.set(.off, for: localAccount, .terminal)
+    invocation.account = localAccount
+    expect(invocation.localShell == nil, "terminal off in Settings by AI")
+
+    let locked = fixture("protected \"quoted\"/value", "unchanged")
+    let deniedAlias = tree.appendingPathComponent("denied-alias")
+    try! fm.createSymbolicLink(at: deniedAlias, withDestinationURL: locked.deletingLastPathComponent())
+    var setup = LocalShell.Setup(folder: tree.path, writable: [tree.path], denied: [deniedAlias.path], network: false,
+                                 environment: ["PATH": "/usr/bin:/bin", "HOME": home, "STAGE8_TEST": "env-ok"])
+    let merged = LocalShell.run("read line || printf 'stdin-closed '; printf '%s ' \"$STAGE8_TEST\"; pwd; printf 'stderr\\n' >&2; exit 7", setup: setup)
+    expect(merged.failed && merged.text.contains("stdin-closed env-ok ") && merged.text.contains("local-tools")
+           && merged.text.contains("stderr\n[exit status 7]"), "working directory, environment, stdin, merged output and nonzero status: \(merged.text)")
+    let write = LocalShell.run("printf ok > writable.txt", setup: setup)
+    expect(!write.failed && (try? String(contentsOf: tree.appendingPathComponent("writable.txt"), encoding: .utf8)) == "ok",
+           "sandboxed shell can write in the workspace: \(write.text)")
+    let denied = LocalShell.run("printf blocked > 'protected \"quoted\"/value'", setup: setup)
+    expect(denied.failed && (try? String(contentsOf: locked, encoding: .utf8)) == "unchanged", "denials cover the resolved path and take precedence")
+    expect(LocalShell.run("mv 'protected \"quoted\"' renamed-protected", setup: setup).failed, "a protected directory stays anchored")
+    let trimmed = LocalShell.run("printf 'START'; /usr/bin/yes x | /usr/bin/head -n 50000; printf 'FINISH'", setup: setup, limit: 80)
+    expect(!trimmed.failed && trimmed.text.hasPrefix("START") && trimmed.text.contains("FINISH\n[exit status 0]")
+           && trimmed.text.contains("[output truncated]"), "bounded merged output keeps both ends: \(trimmed.text)")
+    let timeout = LocalShell.run("printf 'running\\n'; (sleep 1; touch timeout-writer) & wait", setup: setup, timeout: 0.2)
+    expect(timeout.failed && timeout.text.hasPrefix("running\n[stopped after"), "timeout returns output from before the stop: \(timeout.text)")
+    let token = DebateCancellation()
+    DispatchQueue.global().asyncAfter(deadline: .now() + 0.2) { token.cancel() }
+    let cancelled = LocalShell.run("printf 'running\\n'; (sleep 1; touch cancelled-writer) & wait", setup: setup, cancellation: token)
+    expect(cancelled.failed && cancelled.text.contains("[stopped after"), "cancellation reports the stop: \(cancelled.text)")
+    Thread.sleep(forTimeInterval: 1)
+    expect(!fm.fileExists(atPath: tree.path + "/timeout-writer") && !fm.fileExists(atPath: tree.path + "/cancelled-writer"),
+           "timeout and cancellation stop background writers in the command's group")
+
+    let socketPath = "/private/tmp/aiws-" + UUID().uuidString + ".sock"
+    let socketFD = socket(AF_UNIX, SOCK_STREAM, 0)
+    expect(socketFD >= 0, "create a private Unix socket")
+    defer { close(socketFD); try? fm.removeItem(atPath: socketPath) }
+    var socketAddress = sockaddr_un()
+    socketAddress.sun_family = sa_family_t(AF_UNIX)
+    withUnsafeMutableBytes(of: &socketAddress.sun_path) { $0.copyBytes(from: socketPath.utf8) }
+    let bound = withUnsafePointer(to: &socketAddress) {
+        $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(socketFD, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
+    }
+    expect(bound == 0 && listen(socketFD, 1) == 0, "listen on the private Unix socket")
+    let connect = "/usr/bin/python3 -I -c 'import socket, sys; s = socket.socket(socket.AF_UNIX); s.settimeout(1); s.connect(sys.argv[1])' '\(socketPath)'"
+    let offline = LocalShell.run(connect, setup: setup)
+    setup.network = true
+    let online = LocalShell.run(connect, setup: setup)
+    expect(offline.failed && !online.failed, "offline Seatbelt blocks pathname Unix sockets, including tool gateway sockets: \(offline.text) / \(online.text)")
+
+    let python = fixture("clean.py", "# coding: latin-1\nvalue = 1\n")
+    let brokenPython = fixture("broken.py", "def broken(:\n")
+    let badJSON = fixture("broken.json", "{")
+    let badZsh = fixture("broken.zsh", "if then\n")
+    let badSwift = fixture("broken.swift", "func broken( {\n")
+    let badPlist = fixture("broken.plist", "<plist>")
+    expect(LocalShell.syntax(python.path) == nil && LocalShell.syntax(brokenPython.path)?.contains("SyntaxError") == true,
+           "Python syntax checks use compile and report errors")
+    expect(LocalShell.syntax(badJSON.path) != nil && LocalShell.syntax(badZsh.path) != nil
+           && LocalShell.syntax(badPlist.path) != nil, "JSON, property-list and shell errors report diagnostics")
+    let swiftIssue = LocalShell.syntax(badSwift.path)
+    expect(LocalShell.syntax(main.path) == nil && swiftIssue?.contains("error:") == true,
+           "Swift checks valid and invalid input: \(swiftIssue ?? "")")
+    expect(!fm.fileExists(atPath: tree.path + "/__pycache__"), "syntax checks produce no project artifacts")
 }
 
 print("PASS: workspace contract")

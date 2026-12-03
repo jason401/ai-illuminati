@@ -4,7 +4,7 @@
 
 The current release is a **source installation package**. It contains public app source, build and test tools, documentation, MIT notices, and an installer launcher. It contains no maintainer app data, CLI credentials, or signing private keys. It is not a prebuilt app or DMG.
 
-Download **[AI-Illuminati-0.2.0-source.zip](https://github.com/jason401/ai-illuminati/releases/download/v0.2.0/AI-Illuminati-0.2.0-source.zip)** from the official release. **Only the ZIP is required.** Extract it and follow the installation steps below.
+Download **[AI-Illuminati-0.2.0-source.zip](https://github.com/jason401/ai-illuminati/releases/download/v0.2.0/AI-Illuminati-0.2.0-source.zip)** from the official release. **Only the ZIP is required.** After installing, update from Settings → General → Updates to get the current `stable` version ([what changed](../CHANGELOG.md)). Extract it and follow the installation steps below.
 
 `SHA256SUMS` is an **optional** plain-text checksum file for verifying the ZIP. It is not an installer, dependency, or file that the app needs. You can leave it out.
 
@@ -35,7 +35,7 @@ Confirm that it reports `OK`. If it fails, do not run the download; obtain it ag
 
 ## Installation steps
 
-1. Finish active chats, file work, and games, then quit any existing AI Illuminati app.
+1. Finish active chats and project work, then quit any existing AI Illuminati app.
 2. Extract the ZIP, inspect `Install AI Illuminati.command`, and run it. If its executable permission was lost, and you trust the file, run `zsh "Install AI Illuminati.command"` from Terminal instead.
 3. The launcher clones the `v0.2.0` tag into a separate cache folder. It does not overwrite developer projects.
 4. An existing `AI Illuminati Local Signing` identity is reused. If none exists, setup_signing.sh from the official checkout creates a local code-signing identity. Approve macOS authentication prompts yourself.

@@ -34,7 +34,7 @@ struct AISettingsGrid: View {
     @StateObject private var permissions = MacPermissionStatus()
 
     private enum Column: CaseIterable {
-        case model, effort, auto, enterprise, pictures, menuBar, local, hands
+        case model, effort, auto, enterprise, pictures, menuBar, hands
 
         var title: String {
             switch self {
@@ -44,7 +44,6 @@ struct AISettingsGrid: View {
             case .enterprise: return L("엔터프라이즈", "Enterprise")
             case .pictures: return L("그림 담당", "Picture maker")
             case .menuBar: return L("메뉴바", "Menu bar")
-            case .local: return L("로컬 모델 쓰기", "Use local models")
             case .hands: return L("손 (파일 고치기)", "Hands (edit files)")
             }
         }
@@ -60,8 +59,6 @@ struct AISettingsGrid: View {
             case .pictures: return L("켜 둔 AI가 다른 AI 대신 그림을 그려요. ChatGPT·Gemini는 이미지 생성 도구로 그리고(처음엔 켜져 있어요), Claude·내 Mac 모델은 SVG로 그려요(처음엔 꺼져 있어요). 켜 둔 AI 중 사용량이 가장 많이 남은 쪽이 맡고, 엔터프라이즈 방은 같은 조직의 AI에게만 맡겨요. 숫자가 정확해야 하는 그래프는 각 AI가 직접 그려요.",
                                      "Checked AIs draw pictures for the other AIs. ChatGPT and Gemini use their image tool (checked at first); Claude and models on this Mac draw SVG (unchecked at first). The checked AI with the most usage left draws, and in an Enterprise chat only one of its organization. Charts that must be exact are drawn by each AI.")
             case .menuBar: return L("메뉴바 사용량 표시에 이 계정을 보여요.", "Shows this account in the menu bar usage.")
-            case .local: return L("내 Mac의 로컬 모델(Ollama·MLX·로컬 서버) 전체에 한 번에 적용돼요. 끄면 @·투표·대타에서 빠지고 메모리에서 내려요.",
-                                  "Applies to every local model on this Mac (Ollama, MLX, local servers) at once. Off: no @, votes or stand-in, and unloaded.")
             case .hands: return L("켜면 이 Mac 모델이 Claude·ChatGPT처럼 도구를 써서 일을 끝까지 해요: 파일 읽기·찾기(조건·Spotlight)·고치기, 등록된 테스트, 터미널(작성+실행 폴더에서), 웹 검색·페이지 읽기(웹 켬일 때), 앱의 다른 도구(기억·TODO·연결된 서비스). 같은 폴더 권한과 고치기 전 백업·되돌리기를 써요. 도구를 못 받는 모델은 답 하나만 해요. 처음부터 켜져 있어요.",
                                   "On: this Mac's model works like Claude and ChatGPT with tools until the task is done: reading, finding (by condition, Spotlight) and editing files, the registered test, a terminal (in Write + execute folders), web search and pages (with web on), and the app's other tools (memory, TODOs, connected services), with the same folder rules, backup and Undo. A model that takes no tools gives one reply. On at first.")
             }
@@ -81,7 +78,7 @@ struct AISettingsGrid: View {
         case .auto: return Discussion.meets(account) || account.provider == .ollama
         case .pictures: return true
         case .menuBar: return true
-        case .local, .hands: return account.provider == .ollama
+        case .hands: return account.provider == .ollama
         }
     }
 
@@ -335,7 +332,7 @@ struct AISettingsGrid: View {
                 toggle(column, account, Binding(get: { Discussion.autoPicked(account, picks: model.autoTeamPicks) },
                                                 set: { model.autoTeamPicks[account.id] = $0 }))
                     .disabled(off)
-                    .help(off ? L("로컬 모델이 꺼져 있어요", "Local models are off") : column.help)
+                    .help(off ? IlluminatiModelMenu.offNote : column.help)
             case .enterprise:
                 toggle(column, account, Binding(get: { model.accounts.first { $0.id == account.id }?.isSchool ?? false },
                                                 set: { model.setSchool(account.id, $0) }))
@@ -343,17 +340,15 @@ struct AISettingsGrid: View {
                 let off = account.provider == .ollama && !model.localEnabled
                 toggle(column, account, Binding(get: { model.isPictureMaker(account) }, set: { model.setPictureMaker(account, $0) }))
                     .disabled(off)
-                    .help(off ? L("로컬 모델이 꺼져 있어요", "Local models are off") : column.help)
+                    .help(off ? IlluminatiModelMenu.offNote : column.help)
             case .menuBar:
                 toggle(column, account, Binding(get: { !model.menuBarHidden.contains(account.id) },
                                                 set: { on in if on { model.menuBarHidden.remove(account.id) } else { model.menuBarHidden.insert(account.id) } }))
-            case .local:
-                toggle(column, account, $model.localEnabled)
             case .hands:
                 toggle(column, account, Binding(get: { LocalHands.enabled(account) },
                                                 set: { model.objectWillChange.send(); LocalHands.set($0, for: account) }))
                     .disabled(!model.localEnabled)
-                    .help(model.localEnabled ? column.help : L("로컬 모델이 꺼져 있어요", "Local models are off"))
+                    .help(model.localEnabled ? column.help : IlluminatiModelMenu.offNote)
             }
         }
     }
@@ -401,20 +396,25 @@ private struct CapabilityMenu: View {
     }
 
     var body: some View {
-        Menu {
-            Picker(title, selection: Binding(get: { state.rule }, set: { rule in
-                AICapabilities.set(rule, for: account, capability)
-                state.rule = rule
-            })) {
-                ForEach(choices, id: \.self) { Text(ruleTitle($0)).tag($0) }
+        Group {
+            if choices.count == 2 {
+                Toggle(account.name + " · " + title, isOn: Binding(get: { state.rule == .on }, set: { pick($0 ? .on : .off) }))
+                    .labelsHidden().toggleStyle(.switch).controlSize(.small)
+            } else {
+                // Three choices side by side, the picked one lit: seen at a glance like the switches.
+                Picker(title, selection: Binding(get: { state.rule }, set: pick)) {
+                    ForEach(choices, id: \.self) { Text(ruleTitle($0)).tag($0) }
+                }
+                .pickerStyle(.segmented).labelsHidden().fixedSize().controlSize(.small)
             }
-            .pickerStyle(.inline).labelsHidden()
-        } label: {
-            Text(ruleTitle(state.rule)).lineLimit(1)
         }
-        .menuStyle(.borderlessButton).fixedSize().controlSize(.small)
         .accessibilityLabel(account.name + " · " + title)
         .accessibilityValue(ruleTitle(state.rule))
+    }
+
+    private func pick(_ rule: CapabilityRule) {
+        AICapabilities.set(rule, for: account, capability)
+        state.rule = rule
     }
 
     private func ruleTitle(_ rule: CapabilityRule) -> String {
@@ -434,7 +434,12 @@ private final class CapabilityPick: ObservableObject {
 // The Thinking column: Auto (nothing saved) or any level this account's model takes (CloudEffort.levels(for:)).
 private struct CloudEffortMenu: View {
     let account: Account
-    @StateObject private var state = CloudEffortPick()   // @State needs a macro plugin the command line build lacks
+    @StateObject private var state: CloudEffortPick   // @State needs a macro plugin the command line build lacks
+
+    init(account: Account) {
+        self.account = account
+        _state = StateObject(wrappedValue: CloudEffortPick(CloudEffort.picked(account), CloudEffort.levels(for: account)))
+    }
 
     static func title(_ level: String?) -> String { CloudEffort.title(level) }
 
@@ -474,14 +479,22 @@ private struct CloudEffortMenu: View {
 
 private final class CloudEffortPick: ObservableObject {
     @Published var picked: String?
-    @Published var offered: [String] = []
+    @Published var offered: [String]
+    init(_ picked: String?, _ offered: [String]) { self.picked = picked; self.offered = offered }
 }
 
 // A local model's thinking (LocalThinking): the same value here and on its row in Settings → Accounts.
 struct LocalThinkingMenu: View {
     let account: Account
     var small = false
-    @StateObject private var state = CloudEffortPick()
+    // Read before the first draw: an empty first draw left Settings by AI's row one cell short, so every switch
+    // after it sat one column to the left until something redrew the row.
+    @StateObject private var state: CloudEffortPick
+
+    init(account: Account, small: Bool = false) {
+        self.account = account; self.small = small
+        _state = StateObject(wrappedValue: CloudEffortPick(LocalThinking.picked(account), LocalThinking.levels(for: account)))
+    }
 
     static let help = L("답하기 전에 생각할지. 자동은 보통 채팅에선 끄고(1~2초에 답), 프로젝트·TODO 작업·검수·회의·여러 의견·ask_ai에서만 켜요. 켜면 답이 좋아지지만 이 Mac에선 몇 분 걸릴 수 있어서, 앱이 15분까지 기다리고 \"생각 중… N초\"를 보여 줘요. gpt-oss는 끌 수 없어서 낮음·중간·높음을 골라요.",
                         "Whether it thinks before answering. Auto: off in plain chats (an answer in a second or two), on only for project or TODO work, review, meetings, several views and ask_ai. On answers better but can take minutes on this Mac, so the app waits up to 15 minutes and shows \"Thinking… N s\". gpt-oss cannot switch it off: pick low, medium or high.")
@@ -533,9 +546,13 @@ enum ChromeExtension {
 // Illuminati's model in Settings by AI: Auto (picked by memory, AIRuntime's Illuminati.choose) or one of its models.
 private struct IlluminatiModelMenu: View {
     @ObservedObject var model: AppModel
+    static let offNote = L("Illuminati가 꺼져 있어요 · 모델 칸에서 켜요", "Illuminati is off · turn it on in the Model column")
     var body: some View {
         let picked = Illuminati.defaultModel
         Menu {
+            // Off: no @, votes or stand-in, and its models leave memory (AppModel.localEnabled).
+            Toggle(L("Illuminati 쓰기", "Use Illuminati"), isOn: $model.localEnabled)
+            Divider()
             Picker(L("모델", "Model"), selection: Binding(get: { picked }, set: { Illuminati.defaultModel = $0; model.objectWillChange.send() })) {
                 Text(L("자동 (메모리 보고 고름)", "Auto (by memory)")).tag(String?.none)
                 ForEach(model.localEntries, id: \.id) { entry in
@@ -544,10 +561,11 @@ private struct IlluminatiModelMenu: View {
             }
             .pickerStyle(.inline).labelsHidden()
         } label: {
-            Text(picked.flatMap { id in model.localEntries.first { $0.id == id }?.name } ?? L("자동", "Auto")).lineLimit(1)
+            Text(!model.localEnabled ? L("꺼짐", "Off") : picked.flatMap { id in model.localEntries.first { $0.id == id }?.name } ?? L("자동", "Auto"))
+                .foregroundStyle(model.localEnabled ? .primary : .secondary).lineLimit(1)
         }
         .menuStyle(.borderlessButton).fixedSize().controlSize(.small)
-        .help(L("Illuminati가 답할 때 쓰는 모델. 자동은 지금 메모리에 들어가는 가장 큰 모델을 고르고, 한 채팅에서는 같은 모델을 계속 써요.",
-                "The model Illuminati answers with. Auto picks the biggest that fits in memory now and keeps it for the chat."))
+        .help(L("Illuminati가 답할 때 쓰는 모델. 자동은 지금 메모리에 들어가는 가장 큰 모델을 고르고, 한 채팅에서는 같은 모델을 계속 써요. ‘Illuminati 쓰기’를 끄면 @·투표·대타에서 빠지고 메모리에서 내려요.",
+                "The model Illuminati answers with. Auto picks the biggest that fits in memory now and keeps it for the chat. Turn off \u{2018}Use Illuminati\u{2019} and it gets no @, votes or stand-in, and leaves memory."))
     }
 }

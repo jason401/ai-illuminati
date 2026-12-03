@@ -1172,8 +1172,8 @@ struct ChatSettingsTab: View {
         SettingsPage {
             ManageChatsCard(discussion: discussion, access: .shared)
             SettingsCard(title: L("AI별 설정", "Settings by AI"),
-                         help: L("AI와 관련된 설정은 모두 이 창에 있어요: AI마다 정하는 표(모델, 자동으로 부르기, 엔터프라이즈, 그림 담당, 메뉴바, 로컬 모델 쓰기)와 모든 AI 공통 설정(메시지 판정, AI끼리 협업, 의견 자동 정리).",
-                                 "Every AI setting lives in this window: the per-AI table (model, picked automatically, Enterprise, picture maker, menu bar, use local models) and the settings for all AIs (message sorting, AIs working together, sum up views).")) {
+                         help: L("AI와 관련된 설정은 모두 이 창에 있어요: AI마다 정하는 표(모델, 생각 깊이, 자동으로 부르기, 엔터프라이즈, 그림 담당, 메뉴바)와 모든 AI 공통 설정(메시지 판정, AI끼리 협업, 의견 자동 정리).",
+                                 "Every AI setting lives in this window: the per-AI table (model, thinking, picked automatically, Enterprise, picture maker, menu bar) and the settings for all AIs (message sorting, AIs working together, sum up views).")) {
                 SettingsRow(title: L("\(model.accounts.count)개 AI", "\(model.accounts.count) AIs")) {
                     SettingsAction(title: L("열기…", "Open…")) { AISettingsWindow.shared.show(model: model) }
                 }
@@ -1287,8 +1287,8 @@ struct SortModelStatus: View {
                 line(L("Ollama \(version)이라 쓸 수 없어요 · \(model.routeSorter.minimumOllama ?? "") 이상으로 업데이트해 주세요",
                        "Ollama \(version) cannot run it · update to \(model.routeSorter.minimumOllama ?? "") or later"), warn: true)
             case .localOff:
-                line(L("받아 뒀지만 로컬 모델이 꺼져 있어요 · 메뉴 막대나 설정 → 채팅 → AI별 설정에서 켜요",
-                       "Downloaded, but local models are off · turn them on from the menu bar or Settings → Chat → Settings by AI"), warn: true)
+                line(L("받아 뒀지만 Illuminati가 꺼져 있어요 · 설정 → 채팅 → AI별 설정의 모델 칸에서 켜요",
+                       "Downloaded, but Illuminati is off · turn it on in the Model column of Settings → Chat → Settings by AI"), warn: true)
             }
         }
         .padding(.horizontal, 10).padding(.vertical, 6)

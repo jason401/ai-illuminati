@@ -500,7 +500,7 @@ public enum LocalModel {
                     thinking: String? = nil, progress: ((AnswerProgress) -> Void)?) -> Result<String, Answerer.Failure> {
         let begun = Date()   // LocalStats: the wait for the first word counts the queue and loading too
         guard enabled else {
-            return .failure(.failed(L("로컬 모델이 꺼져 있어요. 메뉴 막대나 설정 → 채팅 → AI별 설정에서 켤 수 있어요.", "Local models are turned off. Turn them on from the menu bar or Settings → Chat → Settings by AI.")))
+            return .failure(.failed(L("Illuminati가 꺼져 있어요. 설정 → 채팅 → AI별 설정의 모델 칸에서 켤 수 있어요.", "Illuminati is turned off. Turn it on in the Model column of Settings → Chat → Settings by AI.")))
         }
         guard ensureServer() else {
             return .failure(.failed(binary == nil ? L("Ollama가 설치돼 있지 않아요. 설정 → 계정 → 계정 추가 → 로컬 모델 (내 Mac)에서 설치하세요.", "Ollama is not installed. Install a model in Settings → Accounts → Add account → Local Models (this Mac).")

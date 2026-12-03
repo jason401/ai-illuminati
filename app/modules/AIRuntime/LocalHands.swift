@@ -46,7 +46,7 @@ public enum LocalHands {
     static func answer(_ account: Account, prompt: String, tools: Tools, timeout: TimeInterval, cancellation: DebateCancellation?,
                        run: RunConditions, progress: ((AnswerProgress) -> Void)?) -> Result<String, Answerer.Failure>? {
         guard LocalModel.enabled || sendForTests != nil else {
-            return .failure(.failed(L("로컬 모델이 꺼져 있어요. 메뉴 막대나 설정 → 채팅 → AI별 설정에서 켤 수 있어요.", "Local models are turned off. Turn them on from the menu bar or Settings → Chat → Settings by AI.")))
+            return .failure(.failed(L("Illuminati가 꺼져 있어요. 설정 → 채팅 → AI별 설정의 모델 칸에서 켤 수 있어요.", "Illuminati is turned off. Turn it on in the Model column of Settings → Chat → Settings by AI.")))
         }
         let thinking = LocalThinking.level(account, hard: run.thinkHard)
         var limits = LocalAgent.Limits()

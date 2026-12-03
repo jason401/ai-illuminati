@@ -307,6 +307,10 @@ LocalWatch.refreshPeer() | func refreshPeer()
 LocalWatch.shared | static let shared: LocalWatch
 LocalWatch.start() | func start()
 LocalWatch.wantGPU(_:by:) | func wantGPU(_ on: Bool, by key: String)
+LocalWeb | enum LocalWeb
+LocalWeb.fetch(_:cancellation:) | static func fetch(_ arguments: [String : Any], cancellation: DebateCancellation? = nil) -> LocalAgent.Output
+LocalWeb.loadForTests | static var loadForTests: ((URLRequest) -> (Data, Int)?)?
+LocalWeb.search(_:cancellation:) | static func search(_ arguments: [String : Any], cancellation: DebateCancellation? = nil) -> LocalAgent.Output
 MLXCluster | enum MLXCluster
 MLXCluster.Busy | struct Busy
 MLXCluster.Busy.by | let by: String?
@@ -423,6 +427,10 @@ RunConditions.thinkingHard(_:) | func thinkingHard(_ on: Bool = true) -> RunCond
 RunConditions.thinkingHarder(_:) | func thinkingHarder(_ on: Bool = true) -> RunConditions
 RunConditions.usageKind | var usageKind: String?
 RunConditions.wrapper | var wrapper: [String]?
+SearXNG | enum SearXNG
+SearXNG.address | static var address: String { get }
+SearXNG.ensure(cancellation:) | static func ensure(cancellation: DebateCancellation? = nil) -> String?
+SearXNG.stop() | static func stop()
 SteerChannel | final class SteerChannel
 SteerChannel.close() | func close() -> [String]
 SteerChannel.init() | init()

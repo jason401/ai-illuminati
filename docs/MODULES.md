@@ -329,7 +329,7 @@ Public names and why (everything else stays internal: `SpaceCheck`, `SpaceRules`
   `makeCoordinator`, `Coordinator`), `SpaceMigrator.run` (an enum: the page behind it and its WebKit delegate methods
   stay inside).
 
-### AIRuntime (`app/modules/AIRuntime/`: Answerer, Cancellation, NativeSessions, Local, LocalServer, LocalAgent, LocalAgentTools, MLXCluster, LocalGauge, Usage, TokenUsage, TokenSync, Zstd, CloudModels)
+### AIRuntime (`app/modules/AIRuntime/`: Answerer, Cancellation, NativeSessions, Local, LocalServer, LocalAgent, LocalAgentTools, LocalWeb, MLXCluster, LocalGauge, Usage, TokenUsage, TokenSync, Zstd, CloudModels)
 Runs one AI's command line tool for one prompt and hands back its answer; keeps its sessions; runs the local model
 (Ollama); reads usage. Depends on `AIAccounts` (accounts, their environment and folders, `AccountStore.home`) and
 `AILocalization`; it cannot import Workspace, Projects, Chat, Face or ToolHub (they are app files, not modules), and it
@@ -468,6 +468,10 @@ streams `LocalStream`/`PullStream`, `LocalModel.ask` and the Ollama requests):
   `hands` takes the answer's cancellation, so Stop also ends the file bridge's process.
   `LocalAgent.shortBrief(folder:check:)` (stage 7): the short brief the app's hands use (better than Hermes's long one on
   the benchmark); public so the terminal command's `--style hermes-short` measures the same words.
+- `LocalWeb` (2026-12-03, stage 8, `LocalWeb.swift`: `fetch`, `search`, `loadForTests`) and `SearXNG` (`address`, `ensure`,
+  `stop`): a local model has no CLI that searches, so the web for its loop lives with the other local runners; the app
+  decides per answer whether to offer it (Settings by AI → web, as for the CLIs) and calls these by tool name, falling
+  back to a cloud AI's search while SearXNG is not ready. `loadForTests` stands in for the network, like `sendForTests`.
 - The local model gauge (2026-12-01, `LocalGauge.swift`): `LocalGauge` (`Pressure`, `Memory` with `total`/`used`/`model`/
   `swap`/`pressure`/`others`/`free`, `memory(model:)`, `gpu()`, `gb`, `wholeGB`, `minutesLeft`) and `LocalWatch` (`shared`,
   `Sample`, the published `loaded`/`memory`/`peer`/`peerFailed`/`answering`/`gpu`, `enabled`, `start`, `refresh`, `refreshPeer`,
@@ -485,7 +489,7 @@ streams `LocalStream`/`PullStream`, `LocalModel.ask` and the Ollama requests):
 - `TokenLedger.projectRoot`: a Git worktree's or subfolder's repository, the filesystem rule the window groups projects by. `TokenLedger.together`: every Mac's sums with a session copied between Macs counted once (the rule is the ledger's, the window only shows it).
 - `TokenSync` (`exchange`, `cached`, `removeMine`), `TokenDevice` (fields, `init` for the window's test): the window adds up every Mac. The app names this Mac's sums by account (`TokenEntry.accountName`; account ids differ on each Mac, so the same provider and name is the same account) and passes the folder and id of chats from other Macs (AIChat's DeviceSync, which the module cannot import); writing this Mac's file and reading the others' whole stays in the module.
 
-### AIWorkspace (`app/modules/AIWorkspace/`: Workspace, WorkspaceBackup, AutoGuard, Tools, DiskUsage)
+### AIWorkspace (`app/modules/AIWorkspace/`: Workspace, WorkspaceBackup, AutoGuard, Tools, DiskUsage, FileBridge, LocalShell)
 
 O3 test hook: the bundled Python bridge accepts `AI_ILLUMINATI_TEST_BRIDGE_TIMEOUT` (finite, positive seconds) for
 its ordinary named-tool socket limit. `testProjectWork` uses 1 second only in its child bridge and delays the command
@@ -545,6 +549,11 @@ Public names and why (everything else stays internal: `AutoGuard` whole, `Worksp
   `LocalHands`) calls workspace_mcp.py tool by tool, started from the same manifest `prepare` writes for the CLIs, so the
   rules stay in one place; `writes` tells the app whether to offer patch and write_file at all. The terminal command
   `tools/illuminati_agent` starts the same class with its own one-folder manifest.
+- `LocalShell` (2026-12-03, stage 8, `LocalShell.swift`: `Setup` with its fields and init, `run`, `syntax`),
+  `WorkspaceInvocation.localShell` and `FileFinder` (`find`, `list`, `spotlight`): a local model's terminal, syntax check
+  and file finding. Where a command may write, whether it reaches the network and which folders a search may enter are
+  folder rules, so they are decided here (the same level and terminal switch as the CLIs' shell); the loop in AIRuntime
+  only sees the results and the app adds Full Auto's guards to the environment.
 - `WorkspaceBackup` (`begin`, `finish`, `finishLeftOpen` (since 2026-11-16: a backup whose answer never ended, the app quit,
   finished at the next launch so its changes list and Undo works; Discussion `recoverInterrupted`), `restore`, `load`, `purgeRoom`, `stamps`, `digest`, `base`, `directory`, `roots`,
   `before`, `changes`, `cloud`, `Stamp.kind`, `cleanUp`, `Policy` (`days`, `perChat`, `standard`, `current`),

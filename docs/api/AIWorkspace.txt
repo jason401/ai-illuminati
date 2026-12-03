@@ -10,8 +10,22 @@ DiskUsage.Size.logical | var logical: Int64
 DiskUsage.Size.unreadable | var unreadable: Int
 DiskUsage.of(_:) | static func of(_ url: URL) -> DiskUsage.Size
 DiskUsage.of(_:seen:) | static func of(_ url: URL, seen: inout Set<DiskUsage.FileID>) -> DiskUsage.Size
+FileFinder | enum FileFinder
+FileFinder.find(_:roots:base:) | static func find(_ arguments: [String : Any], roots: [String], base: String) -> LocalAgent.Output
+FileFinder.list(_:roots:base:) | static func list(_ arguments: [String : Any], roots: [String], base: String) -> LocalAgent.Output
+FileFinder.spotlight(_:roots:base:) | static func spotlight(_ arguments: [String : Any], roots: [String], base: String) -> LocalAgent.Output
 FullAutoGuard | enum FullAutoGuard
 FullAutoGuard.environment(_:) | static func environment(_ base: [String : String]) -> [String : String]
+LocalShell | enum LocalShell
+LocalShell.Setup | struct Setup
+LocalShell.Setup.denied | var denied: [String]
+LocalShell.Setup.environment | var environment: [String : String]
+LocalShell.Setup.folder | var folder: String
+LocalShell.Setup.init(folder:writable:denied:network:environment:) | init(folder: String, writable: [String], denied: [String] = [], network: Bool, environment: [String : String])
+LocalShell.Setup.network | var network: Bool
+LocalShell.Setup.writable | var writable: [String]
+LocalShell.run(_:setup:timeout:limit:cancellation:) | static func run(_ command: String, setup: LocalShell.Setup, timeout: TimeInterval = 180, limit: Int = 50_000, cancellation: DebateCancellation? = nil) -> LocalAgent.Output
+LocalShell.syntax(_:cancellation:) | static func syntax(_ path: String, cancellation: DebateCancellation? = nil) -> String?
 ProjectBinding | struct ProjectBinding
 ProjectBinding.common | var common: String
 ProjectBinding.documentsKind | static let documentsKind: String
@@ -118,6 +132,7 @@ WorkspaceInvocation.arguments(provider:original:directory:web:tools:screenTools:
 WorkspaceInvocation.binding | var binding: WorkspaceBinding
 WorkspaceInvocation.fileBridge(in:tools:cancellation:) | func fileBridge(in directory: URL, tools: WorkspaceTools, cancellation: DebateCancellation? = nil) throws -> WorkspaceFileBridge
 WorkspaceInvocation.init(binding:room:readOnly:backupPath:account:) | init(binding: WorkspaceBinding, room: UUID, readOnly: Bool = true, backupPath: String? = nil, account: Account? = nil)
+WorkspaceInvocation.localShell | var localShell: LocalShell.Setup? { get }
 WorkspaceInvocation.protectKnowledge(syncFolder:) | mutating func protectKnowledge(syncFolder: URL) -> [String]
 WorkspaceInvocation.readRequests(_:directory:token:tools:) | func readRequests(_ requests: [[String : Any]], directory: URL, token: DebateCancellation?, tools: WorkspaceTools) throws -> (String, [URL])
 WorkspaceInvocation.resources | static var resources: URL { get }

@@ -931,3 +931,138 @@ expect((try? handsRead.get()) == "It subtracts." && !handsReadTools.contains("pa
        "an answer that may only read gets no patch or write_file; a chat's rules follow the brief and its turns go before the message: \(handsMessages)")
 LocalHands.set(false, for: handsAccount); LocalHands.sendForTests = nil; UserDefaults.app.removeObject(forKey: "localEnabled")
 print("PASS: Runtime promises (errors, Stop, time out, process group, stream order, background thread, sessions saved, resumed and read from older files, steering, token logs by hour/model/session, Claude usage updates, Codex .zst and archive once, deleted and older-format logs, Gemini, app calls, other Macs' ledgers, the local tool loop, its Hermes tools and their mistake recovery, hands)")
+
+// LocalWeb and SearXNG (stage 8): the network is faked (LocalWeb.loadForTests), and the SearXNG helper is a fake one
+// in a temporary resources folder, so nothing is installed or started and the real home is never touched.
+var webRequests: [URLRequest] = []
+var webPages: [String: (String, Int)] = [:]
+LocalWeb.loadForTests = { request in
+    webRequests.append(request)
+    return webPages[request.url!.absoluteString].map { (Data($0.0.utf8), $0.1) }
+}
+func webFetch(_ arguments: [String: Any], cancellation: DebateCancellation? = nil) -> LocalAgent.Output {
+    webRequests = []; return LocalWeb.fetch(arguments, cancellation: cancellation)
+}
+expect(webFetch(["url": "file:///etc/passwd"]).failed && webFetch(["url": "ftp://example.com/a"]).failed && webFetch([:]).failed && webRequests.isEmpty,
+       "web_fetch refuses other schemes and a missing url without asking the network")
+webPages["https://example.com/page"] = (#"""
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>Caf&eacute; &amp; Tea</title>
+<style>body { color: red }</style><script>var x = "<p>not this</p>";</script></head>
+<body><noscript>Turn on JavaScript</noscript><svg><text>icon</text></svg>
+<h1>Main   heading</h1><p>First&nbsp;line with <a href="/docs?a=1&amp;b=2">the docs</a> and
+   <b>bold</b>   words &#8212; &#x41;&lt;B&gt;.</p><!-- a comment <p>hidden</p> -->
+<ul><li>One</li><li>Two <a href="https://example.com/page">https://example.com/page</a></li><li><div>Three</div></li><li><div></div></li></ul>
+<pre>line 1
+  line 2</pre><p>a &unknown; b</p></body></html>
+"""#, 200)
+let webPage = webFetch(["url": "https://example.com/page"])
+expect(!webPage.failed && webPage.text == """
+    Café & Tea
+    # Main heading
+    First line with the docs (https://example.com/docs?a=1&b=2) and bold words — A<B>.
+    - One
+    - Two https://example.com/page
+    - Three
+    line 1
+      line 2
+    a &unknown; b
+    """, "an HTML page becomes readable lines: title first, no script/style/noscript/svg/comments, links with their address, entities decoded: \(webPage.text)")
+expect((webRequests.first?.value(forHTTPHeaderField: "User-Agent") ?? "").hasPrefix("Mozilla/5.0 (Macintosh;") && webRequests.first?.timeoutInterval == 30,
+       "a desktop browser's User-Agent and a 30 s time out")
+webPages["http://example.com/old"] = ("https://example.com/new", 301)
+webPages["https://example.com/new"] = ("/data.json", 302)
+webPages["https://example.com/data.json"] = (#"{"a": [1, 2], "b": "<p>"}"#, 200)
+let webMoved = webFetch(["url": "http://example.com/old"])
+expect(!webMoved.failed && webMoved.text == #"{"a": [1, 2], "b": "<p>"}"# && webRequests.map { $0.url!.absoluteString } == ["http://example.com/old", "https://example.com/new", "https://example.com/data.json"],
+       "redirects are followed (relative ones too) and JSON comes back as it is: \(webMoved.text) \(webRequests.map { $0.url!.absoluteString })")
+webPages["https://example.com/loop"] = ("https://example.com/loop", 302)
+webPages["https://example.com/away"] = ("file:///etc/hosts", 302)
+expect(webFetch(["url": "https://example.com/loop"]).text.contains("redirects") && webRequests.count == 11 && webFetch(["url": "https://example.com/away"]).failed,
+       "endless redirects stop, and a redirect to another scheme is not followed")
+webPages["https://example.com/missing"] = ("<html><body>Not here</body></html>", 404)
+let webMissing = webFetch(["url": "https://example.com/missing"])
+expect(webMissing.failed && webMissing.text.contains("404"), "an HTTP error status fails with the status: \(webMissing.text)")
+webPages["https://example.com/paper.pdf"] = ("%PDF-1.7\n%binary", 200)
+let webPDF = webFetch(["url": "https://example.com/paper.pdf"])
+expect(webPDF.failed && webPDF.text.contains("PDF"), "a PDF is refused with the reason: \(webPDF.text)")
+webPages["https://example.com/blob"] = ("ab\u{0}cd", 200)
+expect(webFetch(["url": "https://example.com/blob"]).failed, "binary bytes are refused")
+webPages["https://example.com/long.txt"] = (String(repeating: "0123456789", count: 10), 200)
+let webCut = webFetch(["url": "https://example.com/long.txt", "max_chars": 25])
+expect(!webCut.failed && webCut.text.hasPrefix("0123456789012345678901234\n[cut at 25 of 100"), "plain text is cut to max_chars, keeping the start: \(webCut.text)")
+expect(webFetch(["url": "https://nowhere.example/"]).failed, "no connection fails")
+let webStop = DebateCancellation(); webStop.cancel()
+expect(webFetch(["url": "https://example.com/page"], cancellation: webStop).text == "Cancelled", "a stopped answer's fetch is Cancelled")
+
+// SearXNG: a fake helper stands in for searxng_helper.py; "up" in its home makes the fake /healthz answer.
+let webResources = URL(fileURLWithPath: home).appendingPathComponent("web-resources")
+let searxHome = AccountStore.home + "/.ai-illuminati/searxng"
+try! fm.createDirectory(at: webResources, withIntermediateDirectories: true)
+try! #"""
+import json, os, signal, sys, time
+home = os.environ["SEARXNG_HELPER_HOME"]; here = os.path.dirname(os.path.abspath(__file__))
+os.makedirs(home, exist_ok=True)
+with open(os.path.join(here, "calls"), "a") as f: f.write(" ".join(sys.argv[1:]) + "|" + home + "\n")
+signal.signal(signal.SIGTERM, lambda *a: sys.exit(0))
+def put(name, text): open(os.path.join(home, name), "w").write(text)
+if sys.argv[1] == "install":
+    put("install.json", json.dumps({"state": "installing", "pid": os.getpid()})); open(os.path.join(here, "installer"), "w").write(str(os.getpid()))
+    time.sleep(60)
+elif sys.argv[1] == "serve":
+    if os.path.exists(os.path.join(here, "broken")):
+        put("serve.json", json.dumps({"error": "boom from SearXNG"})); sys.exit(2)
+    open(os.path.join(here, "server"), "w").write(str(os.getpid())); put("run.json", json.dumps({"pid": os.getpid()}))
+    time.sleep(0.5); put("up", "")
+    try: time.sleep(60)
+    finally: os.remove(os.path.join(home, "up")); os.remove(os.path.join(home, "run.json"))
+"""#.write(to: webResources.appendingPathComponent("searxng_helper.py"), atomically: true, encoding: .utf8)
+setenv("AI_ILLUMINATI_TEST_RESOURCES", webResources.path, 1)
+func webCalls() -> [String] { ((try? String(contentsOf: webResources.appendingPathComponent("calls"), encoding: .utf8)) ?? "").split(separator: "\n").map(String.init) }
+func webPid(_ name: String) -> pid_t? { (try? String(contentsOf: webResources.appendingPathComponent(name), encoding: .utf8)).flatMap { pid_t($0) } }
+func webWait(_ until: () -> Bool) -> Bool { let end = Date().addingTimeInterval(5); while Date() < end { if until() { return true }; Thread.sleep(forTimeInterval: 0.05) }; return false }
+webPages = [:]
+LocalWeb.loadForTests = { request in
+    webRequests.append(request)
+    let url = request.url!
+    if url.path == "/healthz" { return fm.fileExists(atPath: searxHome + "/up") ? (Data("OK".utf8), 200) : nil }
+    return webPages[url.path].map { (Data($0.0.utf8), $0.1) }
+}
+let webAsked = Date()
+let webInstall = SearXNG.ensure()
+expect(Date().timeIntervalSince(webAsked) < 3 && webInstall != nil && webWait { webCalls().count == 1 }, "not installed: the install starts in the background and ensure returns at once: \(String(describing: webInstall))")
+expect(webCalls().first == "install --parent \(getpid())|" + searxHome, "the helper installs in the app's (here the test's) home and ends with the app: \(webCalls())")
+expect(webWait { webPid("installer") != nil } && SearXNG.ensure() != nil && webCalls().count == 1, "while it installs, ensure says so and starts nothing more")
+let webSearchWhileInstalling = LocalWeb.search(["query": "swift"])
+expect(webSearchWhileInstalling.failed && !webSearchWhileInstalling.text.isEmpty, "web_search fails with the reason while SearXNG is not ready: \(webSearchWhileInstalling.text)")
+SearXNG.stop()
+expect(webWait { !alive(webPid("installer")) }, "stop ends the install the app started")
+fm.createFile(atPath: searxHome + "/.ready", contents: Data("{}".utf8))
+expect(SearXNG.ensure() == nil && webCalls().last == "serve --idle 900 --parent \(getpid())|" + searxHome && fm.fileExists(atPath: searxHome + "/used"),
+       "installed but stopped: SearXNG is started (stopping itself after 15 idle minutes) and ensure waits until it answers: \(webCalls())")
+expect(SearXNG.ensure() == nil && webCalls().count == 2, "a running SearXNG is not started again")
+webPages["/search"] = (#"""
+{"query": "swift", "results": [
+ {"title": "Swift.org", "url": "https://swift.org/", "content": "Swift is a\n  general-purpose language."},
+ {"title": "", "url": "https://example.com/swift", "content": ""},
+ {"title": "Third", "url": "https://example.com/3", "content": "three"}], "unresponsive_engines": []}
+"""#, 200)
+webRequests = []
+let webFound = LocalWeb.search(["query": "swift  lang", "limit": 2, "page": 2])
+let webQuery = webRequests.last.flatMap { URLComponents(url: $0.url!, resolvingAgainstBaseURL: false) }
+expect(!webFound.failed && webFound.text == "1. Swift.org\n   https://swift.org/\n   Swift is a general-purpose language.\n\n2. https://example.com/swift\n   https://example.com/swift",
+       "results come one block each, cut to limit: \(webFound.text)")
+expect(webQuery?.host == "127.0.0.1" && webQuery?.port == 8888 && Set(webQuery?.queryItems ?? []) == [URLQueryItem(name: "q", value: "swift  lang"), URLQueryItem(name: "format", value: "json"), URLQueryItem(name: "pageno", value: "2")],
+       "the JSON API of SearXNG on this Mac is asked: \(String(describing: webQuery))")
+webPages["/search"] = (#"{"results": [], "unresponsive_engines": [["google", "CAPTCHA"], ["brave", "timeout"]]}"#, 200)
+let webDown = LocalWeb.search(["query": "x"])
+expect(webDown.failed && webDown.text.contains("google: CAPTCHA"), "no results because every engine failed: failed, so another way is tried: \(webDown.text)")
+webPages["/search"] = (#"{"results": [], "unresponsive_engines": []}"#, 200)
+expect(!LocalWeb.search(["query": "x"]).failed && LocalWeb.search([:]).failed, "no results is an answer; no query is not")
+SearXNG.stop()
+expect(webWait { !alive(webPid("server")) && !fm.fileExists(atPath: searxHome + "/up") }, "stop ends the SearXNG the app started")
+fm.createFile(atPath: webResources.appendingPathComponent("broken").path, contents: Data())
+let webBroken = SearXNG.ensure()
+expect(webBroken?.contains("boom from SearXNG") == true, "a SearXNG that does not start says why: \(String(describing: webBroken))")
+unsetenv("AI_ILLUMINATI_TEST_RESOURCES")
+LocalWeb.loadForTests = nil
+print("PASS: LocalWeb and SearXNG (fetch: schemes, HTML to text, entities, redirects, status errors, binary types, max_chars, Stop; search: install in the background, start and wait, results, engines down, stop)")

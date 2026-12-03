@@ -12,7 +12,7 @@ import AIWorkspace
 // delete is left out. The one command it may run is the --check command (run_check), never a free shell.
 // --style hermes (the default, stage 2) shows the model Hermes's tools and brief (LocalAgent.hermesTools/codingBrief);
 // basic (stage 1) shows the bridge's own tools with a short brief, kept to compare the two on the benchmark;
-// hermes-short (stage 7) has Hermes's tools with that short brief, to tell the brief's effect from the tools'.
+// hermes-short (stage 7) has Hermes's tools with that short brief (LocalAgent.shortBrief, what the app's hands use).
 // Events go to standard output as JSON lines; the last one is {"type":"final"} or {"type":"failed"}.
 // The real data folder is never chosen (AccountStore keeps its throwaway home): nothing of the real app is read or written.
 
@@ -100,10 +100,11 @@ if let check {
                                  parameters: ["type": "object", "properties": [:]], aliases: ["check", "run_tests", "run_test", "test", "terminal", "run_command"]) { _ in runCheck(check) })
 }
 
-let system = style == "hermes" ? LocalAgent.codingBrief(folder: workdir.path, check: check?.joined(separator: " ")) : """
+let system = style == "hermes" ? LocalAgent.codingBrief(folder: workdir.path, check: check?.joined(separator: " "))
+    : style == "hermes-short" ? LocalAgent.shortBrief(folder: workdir.path, check: check?.joined(separator: " ")) : """
 You are a coding agent working in the folder \(workdir.path). Use the tools to read, search and change files there; \
 paths may be relative to that folder. Read a file before you change it, and change files only with the tools \
-(\(style == "basic" ? "edit_file" : "patch") for a small change, write_file for a whole file). \(check == nil ? "" : "Use run_check to check your work and fix what fails. ")\
+(edit_file for a small change, write_file for a whole file). \(check == nil ? "" : "Use run_check to check your work and fix what fails. ")\
 Do not change tests unless asked. When the task is done, answer with a short report of what you changed.
 """
 let begun = Date()

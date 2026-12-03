@@ -466,6 +466,8 @@ streams `LocalStream`/`PullStream`, `LocalModel.ask` and the Ollama requests):
   model in runtime_contract and the app's test, like `Answerer.toolForTests`. `ollamaSend(model:context:)`: the app's way to
   Ollama for the loop (/api/chat with num_ctx), so the terminal command's benchmark (`--api ollama`) runs the same path.
   `hands` takes the answer's cancellation, so Stop also ends the file bridge's process.
+  `LocalAgent.shortBrief(folder:check:)` (stage 7): the short brief the app's hands use (better than Hermes's long one on
+  the benchmark); public so the terminal command's `--style hermes-short` measures the same words.
 - The local model gauge (2026-12-01, `LocalGauge.swift`): `LocalGauge` (`Pressure`, `Memory` with `total`/`used`/`model`/
   `swap`/`pressure`/`others`/`free`, `memory(model:)`, `gpu()`, `gb`, `wholeGB`, `minutesLeft`) and `LocalWatch` (`shared`,
   `Sample`, the published `loaded`/`memory`/`peer`/`peerFailed`/`answering`/`gpu`, `enabled`, `start`, `refresh`, `refreshPeer`,

@@ -110,11 +110,11 @@ public enum LocalHands {
         return list
     }
 
-    // The coding brief first, then the chat's own rules; the chat's earlier turns (the last few) go before the
+    // The short coding brief first (LocalAgent.shortBrief: better than Hermes's on the benchmark), then the chat's own rules; the chat's earlier turns (the last few) go before the
     // message being answered, so the task is one user message the loop keeps when it folds a long run.
     static func brief(_ prompt: String, _ tools: Tools) -> (String, String) {
         let chat = LocalChat.messages(prompt).messages
-        var system = LocalAgent.codingBrief(folder: tools.folder, check: tools.offered.contains("project_run") ? "the project's test" : nil)
+        var system = LocalAgent.shortBrief(folder: tools.folder, check: tools.offered.contains("project_run") ? "the project's test" : nil)
         if !tools.others.isEmpty { system += "\n\nOther linked folders (use absolute paths): " + tools.others.joined(separator: ", ") }
         if !tools.writes { system += "\n\nThis answer may only read files: you have no patch or write_file. Answer from what you read." }
         let rules = chat.filter { $0["role"] == "system" }.compactMap { $0["content"] }.joined(separator: "\n\n")

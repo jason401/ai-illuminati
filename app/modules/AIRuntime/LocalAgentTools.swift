@@ -47,6 +47,17 @@ extension LocalAgent {
         ]
     }
 
+    // The short brief (stage 1's words with Hermes's tool names), which the app's hands use: on the benchmark it did
+    // better than Hermes's long brief with the same tools (stage 7: 8/9 against 7/9, task 07 3/4 against 0/9; the long
+    // brief's "match the existing style, touch only what is needed" kept a `let` that had to become a computed `var`).
+    public static func shortBrief(folder: String, check: String?) -> String {
+        "You are a coding agent working in the folder \(folder). Use the tools to read, search and change files there; "
+            + "paths may be relative to that folder. Read a file before you change it, and change files only with the tools "
+            + "(patch for a small change, write_file for a whole file). "
+            + (check == nil ? "" : "Use run_check to check your work and fix what fails. ")
+            + "Do not change tests unless asked. When the task is done, answer with a short report of what you changed."
+    }
+
     // The system prompt for coding with the Hermes tools: Hermes's coding brief without its terminal, todo and Git
     // parts (there is no shell here; `check` is the one command run_check runs), and its tool-use enforcement block,
     // which Hermes gives qwen and similar models only and we always give.

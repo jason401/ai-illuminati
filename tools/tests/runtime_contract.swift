@@ -919,7 +919,7 @@ expect((try? handsAnswer.get()) == "Fixed add()." && handsFiles.files["/w/calc.p
        "with hands on the answer is the loop's: it read and patched through the bridge, opened and closed once: \(handsAnswer)")
 expect(handsTools == ["read_file", "search_files", "patch", "write_file", "run_check"] && handsActivities.count == 2 && handsActivities[1].contains("calc.py"),
        "Hermes's tools, run_check for the project's test, and what it does is shown: \(handsTools) \(handsActivities)")
-expect(((agentBodies.first?["messages"] as? [[String: Any]])?.first?["content"] as? String ?? "").contains("# Tool-use enforcement"), "the coding brief leads the system prompt")
+expect(((agentBodies.first?["messages"] as? [[String: Any]])?.first?["content"] as? String ?? "").hasPrefix("You are a coding agent working in the folder /w."), "the short coding brief leads the system prompt")
 agentBodies = []; handsWrites = false
 LocalHands.sendForTests = agentModel([["content": "It subtracts."]])
 let handsRead = Answerer.ask(handsAccount, prompt: LocalChat.encode(system: "Be brief.", turns: [(user: "hi", assistant: "hello")], user: "what does add do?"), run: handsRun)

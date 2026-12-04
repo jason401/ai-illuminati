@@ -194,7 +194,6 @@ struct ComparisonGroupTitle: View {
             // Ollama and local servers share one title: one model is in memory at a time; each row says its engine.
             Text(provider.title).font(.system(size: 11, weight: .semibold)).foregroundColor(provider.color)
             Spacer()
-            Image(systemName: "paintpalette").font(.system(size: 9)).foregroundColor(.secondary.opacity(0.6))
         }
         .padding(.leading, 14).padding(.trailing, 10).padding(.top, 5).padding(.bottom, 1)
         .frame(width: ComparisonLayout.width, alignment: .leading)

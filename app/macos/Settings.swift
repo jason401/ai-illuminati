@@ -807,8 +807,8 @@ private struct AIColorsSettingsCard: View {
 
     var body: some View {
         SettingsCard(title: L("AI 색", "AI colors"),
-                     help: L("채팅 이름, 사용량 메뉴, 사이드바의 '답하는 중' 표시에 쓰여요. AI 이름을 우클릭해도 바꿀 수 있어요.",
-                             "Used for names in the chat, the usage menu and the sidebar's answering mark. You can also right-click an AI's name.")) {
+                     help: L("채팅 이름, 사용량 메뉴, 사이드바의 '답하는 중' 표시에 쓰여요. AI 이름을 우클릭해도 바꿀 수 있어요.\n사용량 메뉴의 막대·충전 시계 보기에서는 AI 제목에 마우스를 올려 색을 바꿀 수 있어요.",
+                             "Used for names in the chat, the usage menu and the sidebar's answering mark. You can also right-click an AI's name.\nIn the usage menu’s bar and reset ring views, hover over an AI heading to change its color.")) {
             ForEach(Account.Provider.allCases, id: \.self) { provider in
                 if provider != Account.Provider.allCases.first { Divider() }
                 HStack(spacing: 8) {

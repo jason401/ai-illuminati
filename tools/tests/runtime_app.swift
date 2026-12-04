@@ -173,7 +173,7 @@ func testLocalHandsThroughApp() {
     try! fm.createDirectory(at: shared, withIntermediateDirectories: true)
     try! "def add(a, b):\n    return a - b\n".write(to: work.appendingPathComponent("calc.py"), atomically: true, encoding: .utf8)
     try! "notes\n".write(to: shared.appendingPathComponent("notes.txt"), atomically: true, encoding: .utf8)
-    let account = Account(id: "hands-app", provider: .ollama, name: "Qwen", model: "qwen-test")
+    let account = Account(id: "hands-app", provider: .ollama, name: "Qwen", model: "qwen-test:8b")
     // As the chat lists them: its own folder first (the bridge's root 0, where a bare relative path would go), then the linked ones.
     let room = UUID()
     let own = URL(fileURLWithPath: AccountStore.supportDir).appendingPathComponent("chats/\(room.uuidString).work/files")
@@ -187,12 +187,12 @@ func testLocalHandsThroughApp() {
     LocalHands.set(true, for: account)
     // Stage 8: a plain chat (its own folder and the Spaces folder) gets hands too, working in its own folder.
     let plainChat = WorkspaceInvocation(binding: WorkspaceBinding(roots: [ownRoot, WorkspaceRoot(path: SpaceStore.root.path, directory: true, writable: true)]), room: room)
-    let plainTools = RunConditions.app(account, plainChat).hands?(nil)
+    let plainTools = RunConditions.app(account, plainChat).hands?(nil, .medium)
     expect(plainTools?.folder == own.path && plainTools?.writes == true, "a plain chat's hands work in the chat's own folder: \(String(describing: plainTools?.folder))")
     plainTools?.close()
     defer { LocalHands.set(false, for: account); LocalHands.sendForTests = nil }
     let run = RunConditions.app(account, invocation)
-    guard let tools = run.hands?(nil) else { expect(false, "hands open the app's file bridge"); return }
+    guard let tools = run.hands?(nil, .medium) else { expect(false, "hands open the app's file bridge"); return }
     expect(tools.folder == work.path && tools.others == [own.path, shared.path] && tools.writes && tools.offered.contains("edit_file"),
            "the folder of its own leads, the other linked folder is named: \(tools.folder) \(tools.others) \(tools.offered)")
     let denied = tools.call("write_file", ["path": shared.appendingPathComponent("notes.txt").path, "content": "changed"])
@@ -212,7 +212,7 @@ func testLocalHandsThroughApp() {
            && !fm.fileExists(atPath: own.appendingPathComponent("calc.py").path),
            "the loop reads and patches the real file in the linked folder (not the chat's own) through the app's bridge: \(answer) \(results)")
     let readOnly = WorkspaceInvocation(binding: WorkspaceBinding(roots: [ownRoot, WorkspaceRoot(path: shared.path, directory: true)]), room: room)
-    let viewTools = RunConditions.app(account, readOnly).hands?(nil)
+    let viewTools = RunConditions.app(account, readOnly).hands?(nil, .medium)
     expect(viewTools?.folder == shared.path && viewTools?.writes == false, "a linked folder that is only read gets no patch or write_file, even with the chat's folder writable")
     viewTools?.close()
     try? fm.removeItem(at: base)
@@ -232,13 +232,13 @@ func testLocalToolsStage8() {
     try! "print('hi')\n".write(to: work.appendingPathComponent("src/app.py"), atomically: true, encoding: .utf8)
     try! "x = (\n".write(to: work.appendingPathComponent("src/broken.py"), atomically: true, encoding: .utf8)
     defer { try? fm.removeItem(at: base) }
-    let account = Account(id: "tools-app", provider: .ollama, name: "Qwen", model: "qwen-test")
+    let account = Account(id: "tools-app", provider: .ollama, name: "Qwen", model: "qwen-test:8b")
     LocalHands.set(true, for: account)
     defer { LocalHands.set(false, for: account); LocalHands.sendForTests = nil; AICapabilities.set(.on, for: account, .web); AICapabilities.set(.on, for: account, .terminal) }
     var binding = WorkspaceBinding(roots: [WorkspaceRoot(path: work.path, directory: true, writable: true)])
     binding.level = .write
     let room = UUID()
-    guard let written = RunConditions.app(account, WorkspaceInvocation(binding: binding, room: room)).hands?(nil) else { expect(false, "hands open"); return }
+    guard let written = RunConditions.app(account, WorkspaceInvocation(binding: binding, room: room)).hands?(nil, .medium) else { expect(false, "hands open"); return }
     expect(["find_files", "list_dir", "spotlight_search", "check_syntax", "web_search", "web_fetch"].allSatisfy(written.offered.contains) && !written.offered.contains("terminal")
            && !written.listed.isEmpty, "the finding tools, the syntax check and the web, no terminal below execute, and the bridge's list: \(written.offered)")
     let found = written.call("find_files", ["pattern": "**/*.py", "sort": "name"])
@@ -251,13 +251,21 @@ func testLocalToolsStage8() {
     binding.level = .execute
     let backup = try! WorkspaceBackup.begin(binding, room: room, runID: UUID()).directory
     let executingCall = WorkspaceInvocation(binding: binding, room: room, readOnly: false, backupPath: backup)
-    let executing = RunConditions.app(account, executingCall).hands?(nil)
+    let executing = RunConditions.app(account, executingCall).hands?(nil, .medium)
     let ran = executing?.call("terminal", ["command": "echo stage8 && pwd"])
     expect(executing?.offered.contains("terminal") == true && ran?.failed == false && ran?.text.contains("stage8") == true && ran?.text.contains(work.path) == true,
            "at Write + execute the terminal runs in the folder: \(String(describing: ran?.text))")
     executing?.close()
+    // A small model in the same folder only looks: reading, finding and the web, no writing, terminal, check or app tools.
+    let looking = RunConditions.app(account, executingCall).hands?(nil, .small)
+    let lookingWrite = looking?.call("write_file", ["path": work.appendingPathComponent("src/app.py").path, "content": "x"])
+    expect(looking.map { !$0.writes && $0.listed.isEmpty && Set($0.offered).isSubset(of: LocalToolsApp.looking) && $0.offered.contains("read_document")
+                         && $0.offered.contains("web_search") && !$0.offered.contains("terminal") && !$0.offered.contains("edit_file") } == true
+           && lookingWrite?.failed == true && (try? String(contentsOf: work.appendingPathComponent("src/app.py"), encoding: .utf8)) == "print('hi')\n",
+           "a small model: only looking tools, and a write by name is refused: \(String(describing: looking?.offered))")
+    looking?.close()
     AICapabilities.set(.off, for: account, .terminal); AICapabilities.set(.off, for: account, .web)
-    let switchedOff = RunConditions.app(account, executingCall).hands?(nil)
+    let switchedOff = RunConditions.app(account, executingCall).hands?(nil, .medium)
     expect(switchedOff.map { !$0.offered.contains("terminal") && !$0.offered.contains("web_search") && !$0.offered.contains("web_fetch") } == true,
            "the AI's terminal and web switches off: neither is offered: \(String(describing: switchedOff?.offered))")
     switchedOff?.close()
@@ -280,7 +288,7 @@ func testLocalToolsStage8() {
         }
     }
     var run = RunConditions()
-    run.hands = { _ in LocalHands.Tools(folder: "/f", writes: true, call: fakeCall, offered: ["read_document", "write_file", "edit_file", "project_memory_search"], listed: listed) }
+    run.hands = { _, _ in LocalHands.Tools(folder: "/f", writes: true, call: fakeCall, offered: ["read_document", "write_file", "edit_file", "project_memory_search"], listed: listed) }
     var bodies: [[String: Any]] = []
     func model(_ replies: [[String: Any]]) -> LocalAgent.Send {
         var left = replies

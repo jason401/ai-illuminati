@@ -719,22 +719,27 @@ extension Discussion {
     }
 
     // The short prompt for this account's Settings choice and size; nil = the full instruction.
-    // Illuminati's model is picked here first (and kept for the chat), so the prompt fits the model that answers it.
+    // Illuminati's model is picked here first (and kept for the chat), so the prompt fits the model that answers it; a
+    // medium model's also holds a small one's, for when a small model answers instead (Answerer.ask, LocalChat.fitted).
+    // By size: a small model the first sentence of the profile and of how to answer, no other facts; a medium one those
+    // whole and the two facts that match the message best.
     func briefPrompt(_ account: Account, chat id: UUID?, history: [ChatTurn], question: String) -> String? {
         guard account.provider == .ollama else { return nil }
         let account = Illuminati.resolve(account, room: id?.uuidString, picked: id.flatMap { chatPicks(account, room: $0).model },
                                          need: Illuminati.Need(tools: LocalHands.enabled(account) && id != nil)).account
         let tier = LocalModel.tier(account)
-        func facts() -> (fixed: [String], related: [String]) {
-            MemoryStore.localFacts(MemoryStore.shared.snapshot, question: question, limit: LocalModel.budget(tier).facts)
-        }
         // Hands in every chat, a plain one in its own folder (RunConditionsApp.swift, stage 8); the web where its switch is on.
         let hands = LocalHands.enabled(account) && id != nil, web = hands && AICapabilities.rule(account, .web) != .off
-        switch LocalModel.prompt(account) {
+        let choice = LocalModel.prompt(account)
+        func prompt(_ size: LocalModel.Tier) -> String {
+            let facts = choice == .brief ? nil
+                : MemoryStore.localFacts(MemoryStore.shared.snapshot, question: question, limit: LocalModel.budget(size).facts, short: size == .small)
+            return Self.briefPrompt(account, history: history, question: question, facts: facts, tier: size, hands: hands, web: web)
+        }
+        switch choice {
         case .full: return nil
         case .auto where tier == .large: return nil
-        case .brief: return Self.briefPrompt(account, history: history, question: question, tier: tier, hands: hands, web: web)
-        case .auto, .facts: return Self.briefPrompt(account, history: history, question: question, facts: facts(), tier: tier, hands: hands, web: web)
+        case .auto, .facts, .brief: return tier == .small ? prompt(.small) : LocalChat.encode(prompt(tier), small: prompt(.small))
         }
     }
 

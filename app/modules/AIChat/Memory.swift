@@ -357,7 +357,7 @@ public final class MemoryStore: ObservableObject {
         if all.reduce(0, { $0 + $1.count + 1 }) <= itemsLimit {
             chosen = all
         } else {
-            let words = ChatSearch.words(question).map { Array(ChatSearch.bigrams($0)) }
+            let words = matchWords(question)
             var scored: [(Double, Int)] = []
             if !words.isEmpty {
                 for (i, item) in data.items.enumerated() {
@@ -381,18 +381,48 @@ public final class MemoryStore: ObservableObject {
         return lines.joined(separator: "\n")
     }
 
-    // The facts for a model on this Mac on a short prompt (Discussion.briefPrompt): a few fixed ones that shape every
-    // reply (how to answer, the language), which go in its system message, and at most `limit` that match the message,
-    // which go with it. A small model follows a long list badly; 40 facts were over a thousand tokens before each question.
+    // The question's words for picking facts. A word of one letter is in almost every fact by itself ("야, 산호세는?" brought
+    // in the expertise fact by 전문분"야" and the lyrics fact by 서울 "야"경; "비 온데?" three facts with 비교, 비중, 비면), and
+    // a few English words are in most English facts: neither picks one.
+    static let commonWords: Set<String> = ["the", "and", "for", "you", "what", "how", "are", "can", "this", "that", "with", "about", "please"]
+    static func matchWords(_ question: String) -> [[String]] {
+        ChatSearch.words(question).filter { word in
+            let letters = ChatSearch.normalized(word)
+            return letters.count > 1 && !commonWords.contains(String(letters))
+        }.map { Array(ChatSearch.bigrams($0)) }
+    }
+
+    // A fact about how to answer (speech level, language, tone), not one about a topic's answers: "ARF 관련 답변은 …
+    // standing-wave 프레임워크에 맞춰서" says "답변" too, and went into every answer, the weather's as well.
+    static func isStyle(_ text: String) -> Bool {
+        let lower = text.lowercased()
+        if ["반말", "존댓말", "말투", "존칭", "casual", "formal", "tone of"].contains(where: lower.contains) { return true }
+        let answering = ["답변", "대답", "reply", "replies", "answer"].contains(where: lower.contains)
+        return answering && ["한국어", "영어", "언어", "korean", "english", "language"].contains(where: lower.contains)
+    }
+    // A fact's first sentence, at most `limit` letters: what a small model gets of it.
+    static func firstSentence(_ text: String, limit: Int = 120) -> String {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        var end = text.endIndex
+        for mark in [". ", "。", "\n"] { if let found = text.range(of: mark), found.lowerBound < end { end = found.lowerBound } }
+        var line = String(text[..<end]).trimmingCharacters(in: .whitespaces)
+        if line.hasSuffix(".") { line.removeLast() }
+        return line.count > limit ? String(line.prefix(limit)) + "…" : line
+    }
+
+    // The facts for a model on this Mac on a short prompt (Discussion.briefPrompt): the fixed ones that shape every reply
+    // (the profile, how to answer), which go in its system message, and at most `limit` that match the message, which go with
+    // it. `short` (a small model): only the first sentence of the profile and of each how-to-answer fact ("답변은 반말 한국어 +
+    // 기술 용어 영어"), as other apps give a small model a line of style and no facts: with "직설적·기술적으로 엄밀하게" whole,
+    // Gemma 4 E4B answered the weather in jargon, and with no style line at all it went back to polite Korean (2026-12-03).
     static let fixedLimit = 2, fixedProfileLimit = 600
-    static func localFacts(_ data: MemoryData, question: String, limit: Int) -> (fixed: [String], related: [String]) {
+    static func localFacts(_ data: MemoryData, question: String, limit: Int, short: Bool = false) -> (fixed: [String], related: [String]) {
         guard data.enabled else { return ([], []) }
         let profile = data.profile.trimmingCharacters(in: .whitespacesAndNewlines)
-        let style = ["답변", "말투", "반말", "존댓말", "언어", "reply", "answer", "language", "tone"]
-        let fixedIDs = data.items.filter { item in style.contains { item.text.lowercased().contains($0) } }.prefix(fixedLimit).map(\.id)
-        var fixed = profile.isEmpty ? [] : [String(profile.prefix(fixedProfileLimit))]
-        fixed += data.items.filter { fixedIDs.contains($0.id) }.map(\.text)
-        let words = ChatSearch.words(question).map { Array(ChatSearch.bigrams($0)) }
+        let fixedIDs = data.items.filter { isStyle($0.text) }.prefix(fixedLimit).map(\.id)
+        var fixed = profile.isEmpty ? [] : [short ? firstSentence(profile) : String(profile.prefix(fixedProfileLimit))]
+        fixed += data.items.filter { fixedIDs.contains($0.id) }.map { short ? firstSentence($0.text) : $0.text }
+        let words = matchWords(question)
         guard !words.isEmpty, limit > 0 else { return (fixed, []) }
         let scored = data.items.enumerated().compactMap { i, item -> (Double, Int)? in
             guard !fixedIDs.contains(item.id) else { return nil }

@@ -83,7 +83,7 @@ public struct RunConditions {
     public var readSkill: ((String) -> String)? = nil   // the app's read-only skill tool for Ollama answers
     public var editSkill: ((String, [String: Any]) -> String)? = nil   // user-requested skill writes through the app
     public var screenTools: ScreenTools? = nil    // one answer, with no provider transcript or raw CLI log
-    public var hands: ((DebateCancellation?) -> LocalHands.Tools?)? = nil   // a local model with hands: this answer's file tools, opened when it starts
+    public var hands: ((DebateCancellation?, LocalModel.Tier) -> LocalHands.Tools?)? = nil   // a local model with hands: this answer's tools for its size, opened when it starts
     public var beforeStart: (() -> Void)? = nil   // the caller's own preparation (agy's web rule), just before the arguments
     public var steering: SteerChannel? = nil       // Claude with progress: messages sent while it answers go into the answer
     public var usageKind: String? = nil            // what the call is for, kept with its tokens when it leaves no log (TokenLedger)
@@ -151,6 +151,7 @@ public enum Answerer {
                                    quick: Illuminati.quickKinds.contains(run.usageKind ?? ""))
         var picked = Illuminati.resolve(account, room: run.room, picked: run.model, need: need)
         guard var spec = picked.spec else {
+            let prompt = account.provider == .ollama ? LocalChat.fitted(prompt, tier: LocalModel.tier(account)) : prompt
             return answer(account, prompt: prompt, timeout: timeout, cancellation: cancellation, images: images, web: web, session: session, run: run, progress: progress)
         }
         let statsLock = NSLock()
@@ -160,7 +161,9 @@ public enum Answerer {
         var tried: Set<String> = []
         while true {
             if let progress { report(.model(spec.title), to: progress) }
-            let result = answer(picked.account, prompt: prompt, timeout: timeout, cancellation: cancellation, images: images, web: web, session: session,
+            // The chat for this model's size (a small model's has less, LocalChat), also when another took over.
+            let fitted = LocalChat.fitted(prompt, tier: LocalModel.tier(picked.account))
+            let result = answer(picked.account, prompt: fitted, timeout: timeout, cancellation: cancellation, images: images, web: web, session: session,
                                 run: run) { update in
                 statsLock.lock()
                 if case .stats(let s) = update { stats = s }
@@ -199,7 +202,7 @@ public enum Answerer {
         let effort = CloudEffort.level(account, hard: run.thinkHard, harder: run.thinkHarder, picked: run.effort, model: model)
         // A model on this Mac with hands (LocalHands) works on the linked folders with the tool loop, not the read protocol.
         // A model that took no tools (nil) answers with the one reply below.
-        if account.provider == .ollama, LocalHands.enabled(account), let open = run.hands, let tools = open(cancellation) {
+        if account.provider == .ollama, LocalHands.enabled(account), let open = run.hands, let tools = open(cancellation, LocalModel.tier(account)) {
             let answer = LocalHands.answer(account, prompt: prompt, tools: tools, timeout: timeout, cancellation: cancellation, run: run, progress: progress)
             tools.close()
             if let answer { return answer }

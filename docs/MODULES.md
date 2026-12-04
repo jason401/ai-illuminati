@@ -429,6 +429,9 @@ streams `LocalStream`/`PullStream`, `LocalModel.ask` and the Ollama requests):
   AI shows Auto's size. Sampling, num_ctx and the answer limit stay internal. `LocalChat` (`encode`, `isEncoded`): the
   short prompt as system/user/assistant messages, encoded in the one prompt string every chat path hands on (sessions,
   pictures, folders, meetings) so no path changes its signature; Local and LocalServer decode it into the request.
+  `LocalChat.encode(_:small:)` (2026-12-03): a medium model's prompt also carries a small model's, because Answerer may
+  hand the answer to a smaller model when the first cannot start; Answerer keeps the one for the model that answers.
+  `RunConditions.hands` gets the answering model's `Tier` (2026-12-03): the App gives a small model only looking tools.
 - `LocalThinking` (2026-12-01: `levels(for:)`, `switches`, `steps`, `picked`, `set`, `level`, `title`, `choice`): a local
   model's thinking, picked on its Settings → Accounts row and in Settings by AI's Thinking column (one value for both).
   Auto is off in chats and on for `RunConditions.thinkHard` work; Answerer resolves it and the requests carry it

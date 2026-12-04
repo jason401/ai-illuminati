@@ -887,7 +887,7 @@ expect((try? loopCap.get()) == "done" && loopRan == ["a", "b"] && capIDs.count =
 // Stage 5: hands, on by default since stage 8 and only for a model on this Mac; on, an answer whose run has hands goes through the
 // loop with Hermes's tools over the caller's bridge (no patch or write_file when it may only read, run_check when the
 // bridge offers project_run), shows what it does, and closes the bridge at the end. Off, the hands are never opened.
-let handsAccount = Account(id: "hands-local", provider: .ollama, name: "Qwen", model: "qwen-test")
+let handsAccount = Account(id: "hands-local", provider: .ollama, name: "Qwen", model: "qwen-test:8b")
 let handsDefaults = UserDefaults(suiteName: NSTemporaryDirectory() + "hands-\(UUID().uuidString)")!
 expect(LocalHands.enabled(handsAccount, defaults: handsDefaults), "hands are on at first (stage 8)")
 LocalHands.set(true, for: handsAccount, defaults: handsDefaults)
@@ -900,7 +900,7 @@ let handsFiles = FakeFiles()
 handsFiles.files["/w/calc.py"] = "def add(a, b):\n    return a - b\n"
 var handsOpened = 0, handsClosed = 0, handsWrites = true
 var handsRun = RunConditions()
-handsRun.hands = { _ in
+handsRun.hands = { _, _ in
     handsOpened += 1
     return LocalHands.Tools(folder: "/w", writes: handsWrites, call: handsFiles.call, offered: ["read_document", "edit_file", "project_run"], close: { handsClosed += 1 })
 }
@@ -930,6 +930,15 @@ expect((try? handsRead.get()) == "It subtracts." && !handsReadTools.contains("pa
        && (handsMessages.first?["content"] as? String ?? "").hasSuffix("Be brief.")
        && handsMessages.dropFirst().map { "\($0["role"] ?? ""):\($0["content"] ?? "")" } == ["user:hi", "assistant:hello", "user:what does add do?"],
        "an answer that may only read gets no patch or write_file; a chat's rules follow the brief and its turns go before the message as user and assistant messages: \(handsMessages)")
+// A small model's loop: no helper, question or task list beside the tools it was given.
+let smallHands = Account(id: "hands-small", provider: .ollama, name: "Small", model: "small-test:4b")
+LocalHands.set(true, for: smallHands)
+agentBodies = []
+LocalHands.sendForTests = agentModel([["content": "It subtracts."]])
+_ = Answerer.ask(smallHands, prompt: "what does add do?", run: handsRun)
+let smallTools = ((agentBodies.first?["tools"] as? [[String: Any]]) ?? []).compactMap { ($0["function"] as? [String: Any])?["name"] as? String }
+expect(smallTools == ["read_file", "search_files", "run_check"], "a small model gets no delegate_task, clarify or todo_list: \(smallTools)")
+LocalHands.set(false, for: smallHands)
 LocalHands.set(false, for: handsAccount); LocalHands.sendForTests = nil; UserDefaults.app.removeObject(forKey: "localEnabled")
 print("PASS: Runtime promises (errors, Stop, time out, process group, stream order, background thread, sessions saved, resumed and read from older files, steering, token logs by hour/model/session, Claude usage updates, Codex .zst and archive once, deleted and older-format logs, Gemini, app calls, other Macs' ledgers, the local tool loop, its Hermes tools and their mistake recovery, hands)")
 

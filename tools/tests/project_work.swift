@@ -1325,10 +1325,13 @@ func testAutoMeeting() {
     // cloud kind.
     let x2 = Account(id: "auto-x2", provider: .codex, name: "X2"), local = Illuminati.account
     let keptModels = Illuminati.models
+    // Only a small model: no seat of its own (it meets when named).
     Illuminati.save([Illuminati.Spec(id: "auto-small", model: "tiny:2b", title: "Tiny", sizeGB: 1.5)])
     Illuminati.roomForTests = Illuminati.Room(total: 64, used: 10, freeable: 0)
     defer { Illuminati.save(keptModels); Illuminati.roomForTests = nil }
     let all = [c1, x1, g, c2, x2, local]
+    expect(!Discussion.meetingTeam(all, usage: [:]) { _ in true }.contains(where: Illuminati.isIt), "auto team: a small model alone takes no seat")
+    Illuminati.save([Illuminati.Spec(id: "auto-mid", model: "mid:8b", title: "Mid", sizeGB: 5)])
     expect(Discussion.meetingTeam(all, usage: [:]) { _ in true }.map(\.id) == [c1.id, x1.id, g.id, local.id],
            "auto team: one of each kind first (Illuminati after the cloud kinds), then a second account, four at most")
     expect(Discussion.meetingTeam([c1, local], usage: [:]) { _ in true }.map(\.id) == [c1.id, local.id], "auto team: whoever can come")

@@ -291,12 +291,15 @@ public enum Illuminati {
             : L("(\(from.title) 모델이 켜지지 않아 \(to.title) 모델이 답했어요.)", "(\(from.title) did not start, so \(to.title) answered.)")
     }
 
-    // Can Illuminati take work the app hands out by itself (auto answers, meetings, TODOs): on, with a model that fits now.
+    // Can Illuminati take work the app hands out by itself (auto answers, meetings, ask_ai): on, with a model that fits now
+    // and is not small. A small model (about 4B) answers a chat only when asked by name or when every cloud AI is out
+    // (Discussion.lastResort), as other apps do: OpenClaw leaves models with a short window out of its automatic pick, and
+    // Open WebUI, Aider and Apple give small models titles, summaries and search words, not the chat.
     public static func ready(_ need: Need = Need()) -> Bool {
         guard LocalModel.enabled else { return false }
         let pick = defaultModel.flatMap(spec(id:)).flatMap { isBenched($0.id) ? nil : $0 }
         let pool = pick.map { [$0] } ?? models.filter { !isBenched($0.id) }
-        return choose(pool, need: need, room: room(full: false)) != nil
+        return choose(pool, need: need, room: room(full: false)).map { tier($0) != .small } == true
     }
 
     // The model to answer with, as a resolved account (any other account comes back as it is). `picked`: the chat's or

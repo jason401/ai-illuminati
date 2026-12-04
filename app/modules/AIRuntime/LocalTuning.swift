@@ -44,11 +44,15 @@ extension LocalModel {
     // is that long. One value per model, since another num_ctx reloads the model. `turns`: earlier turns as messages;
     // `facts`: saved facts that match the message, besides the fixed ones; `answer`: the reply limit, twice when it thinks
     // (always sent: mlx_lm's own default, 512, cuts most answers short, and Ollama's none lets a repeat run on).
+    // A small model gets no matching facts and a medium one two: a fact that does not belong pulls a small model off the
+    // question (2026-12-03, "야, 산호세는?" with two unrelated facts: Gemma 4 E4B brought them up 3 times in 6, Qwen3.5 9B once,
+    // without them never), and apps that run small models give them chores without memory (Open WebUI's task model,
+    // Aider's weak model, Apple's 3B on-device model "not for general world knowledge chat").
     public struct Budget: Equatable { public let context, turns, facts, answer: Int }
     public static func budget(_ tier: Tier) -> Budget {
         switch tier {
-        case .small: return Budget(context: 8192, turns: 6, facts: 3, answer: 2048)
-        case .medium: return Budget(context: 16384, turns: 10, facts: 5, answer: 2048)
+        case .small: return Budget(context: 8192, turns: 6, facts: 0, answer: 2048)
+        case .medium: return Budget(context: 16384, turns: 10, facts: 2, answer: 2048)
         case .large: return Budget(context: 32768, turns: 10, facts: 5, answer: 8192)
         }
     }
@@ -106,6 +110,8 @@ extension LocalModel {
 // AIChat builds it, but every chat path (sessions, pictures, folders, meetings) hands one prompt string on, so it
 // travels encoded in that string. Text a path adds around it (the chat's documents, picture notes) joins the latest
 // message, before it. A prompt without it is one user message, as before.
+// It may hold a second chat for a small model (`encode(_:small:)`): the prompt is built before the model that answers is
+// sure (another answers when the first cannot start, Answerer.ask), so that one gets the chat for its size (`fitted`).
 public enum LocalChat {
     static let open = "<<ai-illuminati-local-chat>>", close = "<</ai-illuminati-local-chat>>"
 
@@ -113,18 +119,42 @@ public enum LocalChat {
         var messages = [["role": "system", "content": system]]
         for turn in turns { messages += [["role": "user", "content": turn.user], ["role": "assistant", "content": turn.assistant]] }
         messages.append(["role": "user", "content": user])
-        let data = (try? JSONSerialization.data(withJSONObject: messages)) ?? Data("[]".utf8)
-        return open + String(decoding: data, as: UTF8.self) + close
+        return wrap(messages)
+    }
+    // `chat` with `small` (both encoded) for a small model.
+    public static func encode(_ chat: String, small: String) -> String {
+        guard let main = payload(chat)?.list, let lean = payload(small)?.list else { return chat }
+        return wrap(["messages": main, "small": lean])
     }
     public static func isEncoded(_ prompt: String) -> Bool { prompt.contains(open) && prompt.contains(close) }
 
-    // The messages a prompt stands for (`structured`: it was encoded).
-    static func messages(_ prompt: String) -> (messages: [[String: String]], structured: Bool) {
+    // The prompt with only the chat for this size, what a chat path added around it kept.
+    static func fitted(_ prompt: String, tier: LocalModel.Tier) -> String {
+        guard let found = payload(prompt), let variants = found.variants else { return prompt }
+        let chosen = tier == .small ? variants["small"] ?? variants["messages"] : variants["messages"]
+        guard let chosen else { return prompt }
+        return String(prompt[..<found.range.lowerBound]) + wrap(chosen) + String(prompt[found.range.upperBound...])
+    }
+
+    private static func wrap(_ value: Any) -> String {
+        let data = (try? JSONSerialization.data(withJSONObject: value)) ?? Data("[]".utf8)
+        return open + String(decoding: data, as: UTF8.self) + close
+    }
+    // The block: its range (marks included), the one chat, or the chats by size.
+    private static func payload(_ prompt: String) -> (range: Range<String.Index>, list: [[String: String]]?, variants: [String: [[String: String]]]?)? {
         guard let start = prompt.range(of: open), let end = prompt.range(of: close, range: start.upperBound..<prompt.endIndex),
-              let list = try? JSONSerialization.jsonObject(with: Data(prompt[start.upperBound..<end.lowerBound].utf8)) as? [[String: String]],
-              list.last?["role"] == "user" else { return ([["role": "user", "content": prompt]], false) }
+              let value = try? JSONSerialization.jsonObject(with: Data(prompt[start.upperBound..<end.lowerBound].utf8)) else { return nil }
+        let range = start.lowerBound..<end.upperBound
+        if let list = value as? [[String: String]] { return (range, list, nil) }
+        if let variants = value as? [String: [[String: String]]] { return (range, variants["messages"], variants) }
+        return nil
+    }
+
+    // The messages a prompt stands for (`structured`: it was encoded); of a prompt with chats by size, the main one.
+    static func messages(_ prompt: String) -> (messages: [[String: String]], structured: Bool) {
+        guard let found = payload(prompt), let list = found.list, list.last?["role"] == "user" else { return ([["role": "user", "content": prompt]], false) }
         var messages = list
-        let around = [String(prompt[..<start.lowerBound]), String(prompt[end.upperBound...])]
+        let around = [String(prompt[..<found.range.lowerBound]), String(prompt[found.range.upperBound...])]
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }.joined(separator: "\n")
         if !around.isEmpty { messages[messages.count - 1]["content"] = around + "\n\n" + (messages.last?["content"] ?? "") }
         return (messages, true)

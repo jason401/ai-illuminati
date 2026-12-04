@@ -10,8 +10,8 @@ import AILocalization
 public enum LocalHands {
     static let key = "localHands"   // [account id: on]
 
-    // Stage 8: on unless turned off (the user's call on 2026-12-03: every local model gets every tool for now, which to
-    // turn off by model size comes later). A model that cannot take tools falls back to the one reply (`answer`).
+    // Stage 8: on unless turned off. A small model gets only the looking tools (the user's call on 2026-12-03, RunConditionsApp);
+    // a model that cannot take tools falls back to the one reply (`answer`).
     public static func enabled(_ account: Account, defaults: UserDefaults = .app) -> Bool {
         account.provider == .ollama && (defaults.dictionary(forKey: key) as? [String: Bool])?[account.id] != false
     }
@@ -52,7 +52,11 @@ public enum LocalHands {
         var limits = LocalAgent.Limits()
         // One reply of the loop, not the whole answer (project work passes hours): a hung request ends.
         limits.turn = LocalThinking.thinks(thinking) ? 1800 : 900
-        limits.todoList = true
+        // A small model gets fewer tools (the app gives it only looking ones, RunConditions.hands) and no plan, helper or
+        // question to the user: a 4B model calls tools at the wrong time and breaks in long tool chains (Goose's test of
+        // Gemma 3, OpenClaw's local-model notes; a community BFCL run: Gemma 4 E4B 7 in 100 where searches go in a row).
+        let small = LocalModel.tier(account) == .small
+        limits.todoList = !small
         let model: String, send: LocalAgent.Send
         if let fake = sendForTests {
             (model, send) = (account.model ?? "test", fake)
@@ -75,8 +79,8 @@ public enum LocalHands {
                 else if LocalModel.keepAlive == 0 { LocalModel.unload() }
             }
         }
-        let asked = Question()
-        let toolList = agentTools(tools, asked: asked, delegate: { task in
+        let asked = small ? nil : Question()
+        let toolList = agentTools(tools, asked: asked, delegate: small ? nil : { task in
             // A helper run in a fresh context with the reading tools only; its report is the result (Hermes's delegate_task).
             var helper = limits
             helper.calls = 25; helper.todoList = false
@@ -109,7 +113,7 @@ public enum LocalHands {
             Answerer.report(.stats(LocalStats(tokens: nil, perSecond: nil, firstText: nil, total: Date().timeIntervalSince(begun))), to: progress)
         }
         // clarify: the question goes to the user's inbox the way a CLI's <needs-you> line does.
-        if let question = asked.text, case .success(let answer) = result, !answer.contains("<needs-you>") {
+        if let question = asked?.text, case .success(let answer) = result, !answer.contains("<needs-you>") {
             return .success(answer + "\n\n<needs-you>" + String(question.prefix(280)) + "</needs-you>")
         }
         return result

@@ -84,19 +84,25 @@ extension RunConditions {
         let own = plain(AccountStore.supportDir + "/chats/\(workspace.room.uuidString).work/files"), spaces = plain(SpaceStore.root.path)
         let linked = workspace.binding.roots.filter { $0.directory && ![own, spaces].contains(plain($0.path)) }
         if account.provider == .ollama, LocalHands.enabled(account) {
-            run.hands = { cancellation in
+            run.hands = { cancellation, size in
                 let directory = NativeSessions.directory(workspace.room)
                 guard let bridge = try? answering.fileBridge(in: directory, tools: ToolHub.workspaceLink, cancellation: cancellation) else { return nil }
                 let roots = workspace.binding.roots.filter(\.directory).map(\.path)
                 let folder = workspace.binding.project?.root
                     ?? linked.first { $0.writable == true }?.path ?? linked.first?.path ?? roots.first { plain($0) == own } ?? directory.path
                 // patch and write_file only when the folder it works in may be changed (not when only the chat's folder may).
-                let writes = answering.writes && workspace.binding.roots.contains { plain($0.path) == plain(folder) && $0.writable == true }
+                // A small model (about 4B) only looks: reading and finding files and the web, no writing, terminal, test or the
+                // app's other tools (memory, TODOs, other AIs), whatever its switches say (the user's call on 2026-12-03).
+                let small = size == .small
+                let writes = !small && answering.writes && workspace.binding.roots.contains { plain($0.path) == plain(folder) && $0.writable == true }
                 let extra = LocalToolsApp(account: account, room: workspace.room, roots: roots, folder: folder,
-                                          shell: answering.localShell, cancellation: cancellation)
+                                          shell: small ? nil : answering.localShell, cancellation: cancellation)
+                let offered = (bridge.offered + extra.offered).filter { !small || LocalToolsApp.looking.contains($0) }
                 return LocalHands.Tools(folder: folder, others: roots.filter { $0 != folder }, writes: writes,
-                                        call: { extra.call($0, $1) ?? bridge.call($0, $1) }, offered: bridge.offered + extra.offered,
-                                        listed: bridge.listed, close: bridge.close)
+                                        call: { name, arguments in
+                                            guard offered.contains(name) || !small else { return LocalAgent.Output("{\"error\": \"\(name) is not offered to this model.\"}", failed: true) }
+                                            return extra.call(name, arguments) ?? bridge.call(name, arguments)
+                                        }, offered: offered, listed: small ? [] : bridge.listed, close: bridge.close)
             }
         }
         run.folders = RunConditions.Folders(directory: NativeSessions.directory(workspace.room),
@@ -153,6 +159,9 @@ struct LocalToolsApp {
     let shell: LocalShell.Setup?
     let cancellation: DebateCancellation?
     var web: Bool { AICapabilities.rule(account, .web) != .off }
+
+    // What a small model may use: the file bridge's reading (read_document behind read_file and search_files), finding, the web.
+    static let looking: Set<String> = ["read_document", "list_files", "search_files", "find_files", "list_dir", "spotlight_search", "web_search", "web_fetch"]
 
     var offered: [String] {
         ["find_files", "list_dir", "spotlight_search", "check_syntax"] + (shell == nil ? [] : ["terminal"]) + (web ? ["web_search", "web_fetch"] : [])

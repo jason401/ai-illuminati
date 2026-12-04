@@ -145,6 +145,7 @@ LocalAgent.http(address:) | static func http(address: String) -> LocalAgent.Send
 LocalAgent.run(model:system:earlier:task:tools:send:limits:cancellation:events:) | static func run(model: String, system: String, earlier: [[String : String]] = [], task: String, tools: [LocalAgent.Tool], send: LocalAgent.Send, limits: LocalAgent.Limits = Limits(), cancellation: DebateCancellation? = nil, events: ((LocalAgent.Event) -> Void)? = nil) -> Result<String, Answerer.Failure>
 LocalAgent.shortBrief(folder:check:) | static func shortBrief(folder: String, check: String?) -> String
 LocalChat | enum LocalChat
+LocalChat.encode(_:small:) | static func encode(_ chat: String, small: String) -> String
 LocalChat.encode(system:turns:user:) | static func encode(system: String, turns: [(user: String, assistant: String)], user: String) -> String
 LocalChat.isEncoded(_:) | static func isEncoded(_ prompt: String) -> Bool
 LocalGauge | enum LocalGauge
@@ -446,7 +447,7 @@ RunConditions.editSkill | var editSkill: ((String, [String : Any]) -> String)?
 RunConditions.effort | var effort: String?
 RunConditions.environment | var environment: ([String : String]) -> [String : String]
 RunConditions.folders | var folders: RunConditions.Folders?
-RunConditions.hands | var hands: ((DebateCancellation?) -> LocalHands.Tools?)?
+RunConditions.hands | var hands: ((DebateCancellation?, LocalModel.Tier) -> LocalHands.Tools?)?
 RunConditions.init() | init()
 RunConditions.model | var model: String?
 RunConditions.picking(model:effort:room:) | func picking(model: String?, effort: String?, room: String? = nil) -> RunConditions

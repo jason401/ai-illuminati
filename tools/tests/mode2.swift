@@ -2955,6 +2955,28 @@ do {
     let picked = MemoryStore.localFacts(memory, question: "고수 들어간 음식 추천", limit: 1)
     expect(picked.fixed == ["초음파 연구자", "답변은 반말 한국어"] && picked.related == ["고수 들어간 쌀국수 싫음"],
            "fixed: the profile and how to answer; related: the best match only, up to the limit")
+    // The user's facts of 2026-12-03: a one-letter word picks nothing, a topic's "답변" is not how to answer, a small model a line.
+    var userFacts = MemoryData()
+    userFacts.items = ["답변은 반말 한국어 + 기술 용어 영어. 직설적·기술적으로 엄밀하게, 익숙한 공학 개념 입문 설명은 생략",
+                   "ARF 관련 답변은 본인 논문의 standing-wave radiation force in tissue 프레임워크에 맞춰서",
+                   "전문분야: ultrasound/piezo transducer, SAW/IDT, Lamb wave, ARF, COMSOL·MATLAB",
+                   "작사·음악: 한국어 city pop/jazz pop(서울 야경 감성), Suno로 experimental indie pop",
+                   "Local LLM은 Apple Silicon에서 4-bit 등으로 비교", "투자는 채권·현금 비중 큼", "TODO 큐가 비면 쉬다가 깸",
+                   "San Jose 거주, 운전 안 함. Caltrain(주)·VTA·BART 이용"].map { MemoryItem(text: $0) }
+    let hey = MemoryStore.localFacts(userFacts, question: "야, 산호세는?", limit: 2), rain = MemoryStore.localFacts(userFacts, question: "비 온데?", limit: 2)
+    let oneLine = MemoryStore.localFacts(userFacts, question: "Caltrain 시간표", limit: 0, short: true)
+    expect(hey.related.isEmpty && rain.related.isEmpty && hey.fixed == [userFacts.items[0].text]
+           && MemoryStore.localFacts(userFacts, question: "Caltrain 막차", limit: 2).related == [userFacts.items[7].text]
+           && oneLine.fixed == ["답변은 반말 한국어 + 기술 용어 영어"] && oneLine.related.isEmpty
+           && !MemoryStore.rule(userFacts, question: "야, 비 온데?").isEmpty,
+           "one-letter words pick no fact, the ARF fact is not a style fact, a small model gets the style's first sentence only: \(hey) \(rain) \(oneLine)")
+    // A medium model's prompt carries a small one's: whichever answers gets the chat for its size, what a path added kept.
+    let both = LocalChat.encode(LocalChat.encode(system: "M", turns: [(user: "q", assistant: "a")], user: "facts\n\nQ"), small: LocalChat.encode(system: "S", turns: [], user: "Q"))
+    let around = "[Document]\nDOC" + both
+    expect(LocalChat.messages(LocalChat.fitted(around, tier: .small)).messages == [["role": "system", "content": "S"], ["role": "user", "content": "[Document]\nDOC\n\nQ"]]
+           && LocalChat.messages(LocalChat.fitted(around, tier: .medium)).messages.first?["content"] == "M"
+           && LocalChat.messages(around).messages.count == 4 && LocalChat.fitted("plain", tier: .small) == "plain",
+           "a prompt with chats by size: the small one for a small model, the main one otherwise, the document kept")
     // Sampling: a known family its makers' values, else the download's generation_config.json, else the common one.
     expect(LocalModel.familySampling("qwen3:8b", thinking: false) == .init(temperature: 0.7, topP: 0.8, topK: 20)
            && LocalModel.familySampling("mlx-community/Qwen3-8B-4bit", thinking: true) == .init(temperature: 0.6, topP: 0.95, topK: 20)
@@ -2966,7 +2988,8 @@ do {
     try! FileManager.default.createDirectory(at: snapshot, withIntermediateDirectories: true)
     try! #"{"do_sample": true, "temperature": 0.3, "top_p": 0.85}"#.write(to: snapshot.appendingPathComponent("generation_config.json"), atomically: true, encoding: .utf8)
     expect(LocalModel.serverSampling("test/odd", thinking: false) == .init(temperature: 0.3, topP: 0.85, topK: nil), "an unknown family: the download's own values")
-    expect(LocalModel.budget(.small) == .init(context: 8192, turns: 6, facts: 3, answer: 2048) && LocalModel.budget(.large).answer == 8192, "each size's budget")
+    expect(LocalModel.budget(.small) == .init(context: 8192, turns: 6, facts: 0, answer: 2048) && LocalModel.budget(.medium).facts == 2
+           && LocalModel.budget(.large).answer == 8192, "each size's budget: a small model no matching facts, a medium one two")
     let port = 20_000 + Int.random(in: 0..<2000)
     let address = "http://127.0.0.1:\(port)"
     let script = URL(fileURLWithPath: AccountStore.home).appendingPathComponent("fake_openai.py")
@@ -3706,6 +3729,11 @@ func testIlluminati() {
            "a cloud AI with enough left first, else Illuminati; a chat it took goes back once a cloud AI has enough again")
     Illuminati.roomForTests = Illuminati.Room(total: 8, used: 7.5, freeable: 0)
     expect(AutoPick.choose(list, usage: low, lock: nil, current: nil)?.id == claude.id, "no model fits: the cloud AI with the most left")
+    Illuminati.roomForTests = Illuminati.Room(total: 8, used: 4, freeable: 0)
+    expect(Illuminati.choose([small, medium, large], need: .init(), room: Illuminati.Room(total: 8, used: 4, freeable: 0))?.id == "s" && !Illuminati.ready()
+           && AutoPick.choose(list, usage: low, lock: nil, current: nil)?.id == claude.id
+           && !Discussion.meetingTeam(list, usage: [claude.id: usage(50), codex.id: usage(50)]) { _ in true }.contains(where: Illuminati.isIt),
+           "only a small model fits: it takes no chat, meeting or ask_ai on its own (asked by name, or every cloud AI out, it still answers)")
     Illuminati.roomForTests = roomy
     let half = [claude.id: usage(50), codex.id: usage(50)]
     expect(Discussion.meetingTeam(list, usage: half) { _ in true }.map(\.id) == [claude.id, codex.id, Illuminati.id]

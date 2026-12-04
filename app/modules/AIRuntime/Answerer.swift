@@ -201,8 +201,9 @@ public enum Answerer {
         let model = CloudModels.model(account, picked: run.model)
         let effort = CloudEffort.level(account, hard: run.thinkHard, harder: run.thinkHarder, picked: run.effort, model: model)
         // A model on this Mac with hands (LocalHands) works on the linked folders with the tool loop, not the read protocol.
-        // A model that took no tools (nil) answers with the one reply below.
-        if account.provider == .ollama, LocalHands.enabled(account), let open = run.hands, let tools = open(cancellation, LocalModel.tier(account)) {
+        // A model that took no tools (nil) answers with the one reply below. The loop sends no pictures yet, so an answer
+        // with pictures attached takes the one reply too, which shows them to a vision model.
+        if account.provider == .ollama, images.isEmpty, LocalHands.usable(account), let open = run.hands, let tools = open(cancellation, LocalModel.tier(account)) {
             let answer = LocalHands.answer(account, prompt: prompt, tools: tools, timeout: timeout, cancellation: cancellation, run: run, progress: progress)
             tools.close()
             if let answer { return answer }

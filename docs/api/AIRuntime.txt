@@ -181,6 +181,7 @@ LocalHands.enabled(_:defaults:) | static func enabled(_ account: Account, defaul
 LocalHands.ollamaSend(model:context:) | static func ollamaSend(model: String, context: Int = 65_536) -> LocalAgent.Send
 LocalHands.sendForTests | static var sendForTests: LocalAgent.Send?
 LocalHands.set(_:for:defaults:) | static func set(_ on: Bool, for account: Account, defaults: UserDefaults = .app)
+LocalHands.usable(_:defaults:) | static func usable(_ account: Account, defaults: UserDefaults = .app) -> Bool
 LocalModel | enum LocalModel
 LocalModel.Budget | struct Budget
 LocalModel.Budget.answer | let answer: Int
@@ -346,6 +347,7 @@ LocalWatch.wantGPU(_:by:) | func wantGPU(_ on: Bool, by key: String)
 LocalWeb | enum LocalWeb
 LocalWeb.fetch(_:cancellation:) | static func fetch(_ arguments: [String : Any], cancellation: DebateCancellation? = nil) -> LocalAgent.Output
 LocalWeb.loadForTests | static var loadForTests: ((URLRequest) -> (Data, Int)?)?
+LocalWeb.resolveForTests | static var resolveForTests: ((String) -> [String])?
 LocalWeb.search(_:cancellation:) | static func search(_ arguments: [String : Any], cancellation: DebateCancellation? = nil) -> LocalAgent.Output
 MLXCluster | enum MLXCluster
 MLXCluster.Busy | struct Busy

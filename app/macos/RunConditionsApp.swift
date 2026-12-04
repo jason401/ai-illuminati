@@ -203,10 +203,13 @@ struct LocalToolsApp {
         }
         let limit = min(max((arguments["limit"] as? Int) ?? 8, 1), 20)
         let picks = UserDefaults.app.dictionary(forKey: "autoTeamPicks") as? [String: Bool] ?? [:]
-        let lookup = { ChatLink.shared.conversations().first { $0.id == room }?.enterpriseLock }
-        let lock = Thread.isMainThread ? lookup() : DispatchQueue.main.sync(execute: lookup)
+        let lookup = { ChatLink.shared.conversations().first { $0.id == room } }
+        // A chat that cannot be found is locked to nobody (as Discussion.lock(of:)): its query stays on this Mac.
+        guard let chat = Thread.isMainThread ? lookup() : DispatchQueue.main.sync(execute: lookup) else {
+            return LocalAgent.Output("{\"error\": \"web_search failed: \(why.replacingOccurrences(of: "\"", with: "'")) No cloud AI may search for this chat.\"}", failed: true)
+        }
         let able = AccountStore.load().filter { [.claude, .codex, .gemini].contains($0.provider) && AICapabilities.rule($0, .web) != .off
-            && picks[$0.id] != false && Enterprise.permits($0, lock: lock) }
+            && picks[$0.id] != false && Enterprise.permits($0, lock: chat.enterpriseLock) }
         let prompt = """
         Search the web for: \(query)
 

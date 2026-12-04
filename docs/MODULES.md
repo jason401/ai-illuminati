@@ -474,7 +474,12 @@ streams `LocalStream`/`PullStream`, `LocalModel.ask` and the Ollama requests):
 - `LocalWeb` (2026-12-03, stage 8, `LocalWeb.swift`: `fetch`, `search`, `loadForTests`) and `SearXNG` (`address`, `ensure`,
   `stop`): a local model has no CLI that searches, so the web for its loop lives with the other local runners; the app
   decides per answer whether to offer it (Settings by AI → web, as for the CLIs) and calls these by tool name, falling
-  back to a cloud AI's search while SearXNG is not ready. `loadForTests` stands in for the network, like `sendForTests`.
+  back to a cloud AI's search while SearXNG is not ready. `loadForTests` stands in for the network, like `sendForTests`;
+  `resolveForTests` (2026-12-03) for the resolver, since every web_fetch hop refuses a host with a loopback, private,
+  CGNAT (Tailscale), link-local or ULA address (PaperFetch's rules, kept in Runtime because it cannot import Integrations).
+  `LocalHands.usable` (2026-12-03): hands on and a model not known to refuse tools (Ollama's capabilities, else one
+  whose first loop request failed over tools, kept as `Spec.tools`), so the chat's short prompt promises tools and web
+  only when the loop will run.
   Also stage 8: `LocalAgent.Limits.todoList` (the loop's own todo_list, kept through folding; the caller turns it on),
   `hermesTools(folder:checks:bridge:)` (`checks`: the caller's bridge offers check_syntax, run after each edit) and
   `LocalHands.Tools.listed` with the init's `listed:` (the bridge's tool list, the catalog tool_search shows, so the app's

@@ -404,7 +404,8 @@ public enum LocalModel {
     // What a model can do, read once from Ollama (POST /api/show): whether it reads pictures and how long a
     // conversation it takes. Unknown (older Ollama, model missing) counts as pictures yes, 32K.
     // `parameters`: general.parameter_count; `sampled`: the Modelfile sets its own temperature.
-    struct Details { var vision: Bool; var contextLength: Int?; var thinking = false; var parameters: Int? = nil; var sampled = false }
+    // `tools`: capabilities lists "tools" (nil: Ollama did not say).
+    struct Details { var vision: Bool; var contextLength: Int?; var thinking = false; var parameters: Int? = nil; var sampled = false; var tools: Bool? = nil }
     private static var detailsCache: [String: Details] = [:]
     private static let detailsLock = NSLock()
     static func cachedDetails(_ model: String) -> Details? {
@@ -426,7 +427,8 @@ public enum LocalModel {
         let found = Details(vision: capabilities.map { $0.contains("vision") } ?? true, contextLength: length,
                             thinking: capabilities?.contains("thinking") == true,
                             parameters: (info["general.parameter_count"] as? NSNumber)?.intValue,
-                            sampled: (json["parameters"] as? String)?.contains("temperature") == true)
+                            sampled: (json["parameters"] as? String)?.contains("temperature") == true,
+                            tools: capabilities.map { $0.contains("tools") })
         detailsLock.lock(); detailsCache[key] = found; detailsLock.unlock()
         return found
     }

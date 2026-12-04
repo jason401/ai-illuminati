@@ -3694,6 +3694,7 @@ func testIlluminati() {
            && Illuminati.choose(all, need: .init(quick: true), room: roomy)?.id == "s", "quick work: the model in memory, else the smallest")
     expect(Illuminati.choose(all, need: .init(pictures: true), room: roomy)?.id == "m", "a picture: only a model that reads pictures")
     expect(Illuminati.choose([small, noTools], need: .init(tools: true), room: roomy)?.id == "s", "hands: only a model that takes tools")
+    expect(Illuminati.choose([noTools, pair], need: .init(tools: true), room: roomy)?.id == "n", "hands, but only a tool-less model fits: it answers (one reply)")
     expect(Illuminati.choose([pair], need: .init(), room: roomy) == nil, "a two-Mac model never starts by itself")
     expect(Illuminati.choose(all, need: .init(), room: Illuminati.Room(total: 8, used: 7, freeable: 0)) == nil, "none fits: none")
 
@@ -3827,7 +3828,21 @@ func testIlluminatiFallback() {
     expect(Illuminati.startFailure(refusal) == .memory && Illuminati.startFailure("model requires more system memory (9.1 GiB) than is available (4.2 GiB)") == .memory
            && Illuminati.startFailure("로컬 서버가 시작하다 멈췄어요.\nTraceback") == .start && Illuminati.startFailure("timed out") == nil,
            "what counts as a model that never started")
-    print("PASS: Illuminati fallback (a model refused for memory sits out, the next answers and says so, real earlier turns in the hands loop)")
+    // A model whose first loop request is refused over tools (Ollama's Gemma 3) answers with the one reply and is tool-less
+    // from then on: later answers skip the loop and its short prompt does not promise tools or the web.
+    Illuminati.unbenchForTests(); Illuminati.save([small])
+    UserDefaults.app.set(false, forKey: "localEnabled")   // the one reply fails at once instead of asking Ollama
+    let smallAccount = Illuminati.resolved(small)
+    LocalHands.refusedTools(smallAccount, why: "timed out")
+    expect(Illuminati.spec(id: small.id)?.tools == nil && LocalHands.usable(smallAccount), "a failure that is not about tools marks nothing")
+    LocalHands.sendForTests = { body, _, _ in bodies.append(body); return .failure(.failed("registry.ollama.ai/library/small:4b does not support tools")) }
+    bodies = []
+    _ = Answerer.ask(account, prompt: "hi", run: run)
+    _ = Answerer.ask(account, prompt: "hi again", run: run)
+    expect(bodies.count == 1 && Illuminati.spec(id: small.id)?.tools == false && !LocalHands.usable(smallAccount),
+           "refused over tools: marked tool-less, and the next answer does not try the loop: \(bodies.count)")
+    UserDefaults.app.removeObject(forKey: "localEnabled")
+    print("PASS: Illuminati fallback (a model refused for memory sits out, the next answers and says so, real earlier turns in the hands loop, a tool-less model marked)")
 }
 
 runTest("testIlluminati", testIlluminati)

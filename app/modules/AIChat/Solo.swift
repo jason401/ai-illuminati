@@ -729,7 +729,8 @@ extension Discussion {
                                          need: Illuminati.Need(tools: LocalHands.enabled(account) && id != nil)).account
         let tier = LocalModel.tier(account)
         // Hands in every chat, a plain one in its own folder (RunConditionsApp.swift, stage 8); the web where its switch is on.
-        let hands = LocalHands.enabled(account) && id != nil, web = hands && AICapabilities.rule(account, .web) != .off
+        // A model that takes no tools (LocalHands.usable) answers with one reply: told so, it does not pretend to search.
+        let hands = LocalHands.usable(account) && id != nil, web = hands && AICapabilities.rule(account, .web) != .off
         let choice = LocalModel.prompt(account)
         func prompt(_ size: LocalModel.Tier) -> String {
             let facts = choice == .brief ? nil

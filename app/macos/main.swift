@@ -198,6 +198,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PhoneUsage {
         discussion.saveDrafts()   // unsent message boxes and their pictures wait for the next launch
         ExternalMCP.shared.stopAll()
         LocalServer.stopAll(quitting: true)   // a local server the app started (it would also stop itself within 2 s)
+        SearXNG.stop()   // the SearXNG (or its install) the app started; the helper's --parent watch is the fallback
     }
 
     // Reopening the app (its Dock icon, Spotlight, Finder) always brings up the chat window,

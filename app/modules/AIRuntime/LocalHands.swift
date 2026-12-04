@@ -16,6 +16,31 @@ public enum LocalHands {
         account.provider == .ollama && (defaults.dictionary(forKey: key) as? [String: Bool])?[account.id] != false
     }
 
+    /// Hands on and a model that takes tools (or one not known yet), so the answer gets the tool loop and its prompt
+    /// may say so. Tool-less ones (Gemma 3: Ollama refuses the request) answer with the one reply.
+    public static func usable(_ account: Account, defaults: UserDefaults = .app) -> Bool {
+        enabled(account, defaults: defaults) && takesTools(account) != false
+    }
+
+    // What Ollama says (/api/show capabilities), else what the model showed: its first loop request was refused over
+    // tools (`refusedTools`, kept in Illuminati's list). nil: not known, the loop is tried.
+    static func takesTools(_ account: Account) -> Bool? {
+        guard account.provider == .ollama, !Illuminati.unresolved(account) else { return nil }
+        let spec = Illuminati.spec(of: account)
+        if sendForTests == nil, !LocalServer.isServer(account), let said = LocalModel.details(LocalModel.variant(account).model).tools {
+            if let spec, spec.tools != said { Illuminati.update(spec.id) { $0.tools = said } }
+            return said
+        }
+        return spec?.tools
+    }
+
+    // A failed first request whose error is about tools ("does not support tools", llama.cpp's "tools param requires
+    // --jinja"): this model is tool-less from now on, so later answers skip the loop and their prompt says no tools.
+    static func refusedTools(_ account: Account, why: String) {
+        guard why.lowercased().contains("tool"), let spec = Illuminati.spec(of: account), spec.tools != false else { return }
+        Illuminati.update(spec.id) { $0.tools = false }
+    }
+
     public static func set(_ on: Bool, for account: Account, defaults: UserDefaults = .app) {
         guard account.provider == .ollama else { return }
         var saved = defaults.dictionary(forKey: key) as? [String: Bool] ?? [:]
@@ -108,7 +133,7 @@ public enum LocalHands {
         // No call and a failure: the model may take no tools, so one reply is tried, unless the model never started (the same
         // start would fail again; Answerer.ask moves on to another model).
         if case .failure(.failed(let why)) = result, !called, why != "Cancelled", cancellation?.isCancelled != true,
-           Illuminati.startFailure(why) == nil { return nil }
+           Illuminati.startFailure(why) == nil { refusedTools(account, why: why); return nil }
         if case .success = result, let progress {
             Answerer.report(.stats(LocalStats(tokens: nil, perSecond: nil, firstText: nil, total: Date().timeIntervalSince(begun))), to: progress)
         }

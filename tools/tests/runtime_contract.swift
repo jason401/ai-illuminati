@@ -921,6 +921,8 @@ expect((try? handsAnswer.get()) == "Fixed add()." && handsFiles.files["/w/calc.p
 expect(handsTools == ["read_file", "search_files", "patch", "write_file", "run_check", "delegate_task", "clarify", "todo_list"] && handsActivities.count == 2 && handsActivities[1].contains("calc.py"),
        "Hermes's tools, run_check for the project's test, the helper, the question and the task list, and what it does is shown: \(handsTools) \(handsActivities)")
 expect(((agentBodies.first?["messages"] as? [[String: Any]])?.first?["content"] as? String ?? "").hasPrefix("You are a coding agent working in the folder /w."), "the short coding brief leads the system prompt")
+_ = Answerer.ask(handsAccount, prompt: "what is in this picture?", images: [URL(fileURLWithPath: home + "/no-picture.png")], run: handsRun)
+expect(handsOpened == 1, "an answer with pictures attached skips the loop (it sends no pictures) and takes the one reply, which shows them")
 agentBodies = []; handsWrites = false
 LocalHands.sendForTests = agentModel([["content": "It subtracts."]])
 let handsRead = Answerer.ask(handsAccount, prompt: LocalChat.encode(system: "Be brief.", turns: [(user: "hi", assistant: "hello")], user: "what does add do?"), run: handsRun)
@@ -949,6 +951,12 @@ var webPages: [String: (String, Int)] = [:]
 LocalWeb.loadForTests = { request in
     webRequests.append(request)
     return webPages[request.url!.absoluteString].map { (Data($0.0.utf8), $0.1) }
+}
+// Names resolve here too: inside.example to a LAN address, tailnet.example to Tailscale's, rebound.example to loopback in
+// its IPv4-mapped form; any other to a public address.
+LocalWeb.resolveForTests = { host in
+    ["inside.example": ["192.168.1.10"], "tailnet.example": ["100.101.102.103"], "rebound.example": ["93.184.215.14", "::ffff:127.0.0.1"],
+     "gone.example": []][host] ?? ["93.184.215.14", "2606:2800:21f:cb07:6820:80da:af6b:8b2c"]
 }
 func webFetch(_ arguments: [String: Any], cancellation: DebateCancellation? = nil) -> LocalAgent.Output {
     webRequests = []; return LocalWeb.fetch(arguments, cancellation: cancellation)
@@ -1001,6 +1009,19 @@ webPages["https://example.com/long.txt"] = (String(repeating: "0123456789", coun
 let webCut = webFetch(["url": "https://example.com/long.txt", "max_chars": 25])
 expect(!webCut.failed && webCut.text.hasPrefix("0123456789012345678901234\n[cut at 25 of 100"), "plain text is cut to max_chars, keeping the start: \(webCut.text)")
 expect(webFetch(["url": "https://nowhere.example/"]).failed, "no connection fails")
+for inside in ["http://127.0.0.1:11434/api/tags", "http://localhost:8888/", "http://printer.local/", "http://10.0.0.1/", "http://169.254.169.254/latest",
+               "http://[::1]:8080/", "http://[fe80::1]/", "http://[fd00::5]/", "http://0.0.0.0/", "https://inside.example/admin",
+               "https://tailnet.example/", "https://rebound.example/"] {
+    let refused = webFetch(["url": inside])
+    expect(refused.failed && refused.text.contains("local network") && webRequests.isEmpty, "an address on this Mac, the LAN or the tailnet is never asked: \(inside) \(refused.text)")
+}
+webPages["https://example.com/to-inside"] = ("http://127.0.0.1:11434/api/tags", 302)
+let webInside = webFetch(["url": "https://example.com/to-inside"])
+expect(webInside.failed && webInside.text.contains("local network") && webRequests.count == 1, "a redirect to this Mac is not followed: \(webInside.text)")
+expect(webFetch(["url": "https://gone.example/"]).text.contains("could not find") && webRequests.isEmpty, "a name that does not resolve is not asked")
+for inside in ["http://172.20.1.1/", "http://[64:ff9b::a00:1]/", "http://[2002::1]/", "http://[::ffff:10.1.2.3]/"] {
+    expect(webFetch(["url": inside]).failed && webRequests.isEmpty, "a private address inside NAT64, 6to4 or the IPv4-mapped form is refused too: \(inside)")
+}
 let webStop = DebateCancellation(); webStop.cancel()
 expect(webFetch(["url": "https://example.com/page"], cancellation: webStop).text == "Cancelled", "a stopped answer's fetch is Cancelled")
 
@@ -1074,5 +1095,5 @@ fm.createFile(atPath: webResources.appendingPathComponent("broken").path, conten
 let webBroken = SearXNG.ensure()
 expect(webBroken?.contains("boom from SearXNG") == true, "a SearXNG that does not start says why: \(String(describing: webBroken))")
 unsetenv("AI_ILLUMINATI_TEST_RESOURCES")
-LocalWeb.loadForTests = nil
+LocalWeb.loadForTests = nil; LocalWeb.resolveForTests = nil
 print("PASS: LocalWeb and SearXNG (fetch: schemes, HTML to text, entities, redirects, status errors, binary types, max_chars, Stop; search: install in the background, start and wait, results, engines down, stop)")

@@ -222,8 +222,9 @@ public enum Illuminati {
     static func choose(_ specs: [Spec], need: Need, room: Room) -> Spec? {
         var pool = specs.filter { !$0.isPair }
         if need.pictures, pool.contains(where: { $0.vision == true }) { pool = pool.filter { $0.vision == true } }
-        if need.tools { pool = pool.filter { $0.tools != false } }
-        let fits = pool.filter { needGB($0, context: context($0, need: need)) <= room.available(for: $0) + ($0.id == room.loaded ? 0.5 : 0) }
+        var fits = pool.filter { needGB($0, context: context($0, need: need)) <= room.available(for: $0) + ($0.id == room.loaded ? 0.5 : 0) }
+        // One that takes no tools answers without them (one reply) only when no other fits.
+        if need.tools, fits.contains(where: { $0.tools != false }) { fits = fits.filter { $0.tools != false } }
         guard !fits.isEmpty else { return nil }
         if need.quick { return fits.first { $0.id == room.loaded } ?? fits.min { weightGB($0) < weightGB($1) } }
         func rank(_ spec: Spec) -> Int {

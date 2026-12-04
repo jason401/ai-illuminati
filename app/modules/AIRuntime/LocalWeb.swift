@@ -19,11 +19,13 @@ public enum LocalWeb {
         let deadline = Date().addingTimeInterval(30)
         var hops = 0
         while true {
+            // Every hop: a page or a model's mistake must not reach this Mac, the LAN or the tailnet through the app.
+            if let why = refused(url, before: deadline) { return LocalAgent.Output(why, failed: true) }
             var request = URLRequest(url: url, timeoutInterval: 30)
             request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
             request.setValue("text/html,application/xhtml+xml,text/plain,application/json;q=0.9,*/*;q=0.5", forHTTPHeaderField: "Accept")
             request.setValue("en-US,en;q=0.9,ko;q=0.8", forHTTPHeaderField: "Accept-Language")
-            let reply = load(request, until: deadline, cancellation: cancellation)
+            let reply = load(request, until: deadline, cancellation: cancellation, publicOnly: true)
             if cancellation?.isCancelled == true { return LocalAgent.Output("Cancelled", failed: true) }
             guard let reply else { return LocalAgent.Output(Date() >= deadline ? "web_fetch timed out after 30 s: \(url.absoluteString)" : "web_fetch could not connect to \(url.absoluteString)", failed: true) }
             if let error = reply.error { return LocalAgent.Output("web_fetch failed for \(url.absoluteString): \(error)", failed: true) }
@@ -97,6 +99,78 @@ public enum LocalWeb {
     }
 
     static func web(_ url: URL) -> Bool { ["http", "https"].contains(url.scheme?.lowercased() ?? "") && !(url.host ?? "").isEmpty }
+
+    // MARK: Addresses (the same rules as PaperFetch's, which Runtime cannot import)
+
+    /// Tests: stands in for the resolver (a host → its numeric addresses).
+    public static var resolveForTests: ((String) -> [String])?
+
+    // nil: every address of the host is public. Otherwise why web_fetch does not ask it.
+    static func refused(_ url: URL, before deadline: Date) -> String? {
+        var host = (url.host ?? "").lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        while host.hasSuffix(".") { host.removeLast() }
+        let inside = "web_fetch does not read addresses on this Mac or the local network: \(url.absoluteString)"
+        if host.isEmpty || host == "localhost" || host.hasSuffix(".localhost") || host == "local" || host.hasSuffix(".local") { return inside }
+        guard let ips = numeric(host) != nil ? [host] : resolve(host, before: deadline) else { return "web_fetch timed out after 30 s: \(url.absoluteString)" }
+        if ips.isEmpty { return "web_fetch could not find \(host)" }
+        return ips.allSatisfy({ !blocked(ip: $0) }) ? nil : inside
+    }
+
+    // The address's bytes (4 or 16), nil when it is no numeric address.
+    static func numeric(_ ip: String) -> [UInt8]? {
+        let plain = ip.split(separator: "%").first.map(String.init) ?? ip
+        var v4 = in_addr(), v6 = in6_addr()
+        if inet_pton(AF_INET, plain, &v4) == 1 { return withUnsafeBytes(of: &v4) { Array($0) } }
+        if inet_pton(AF_INET6, plain, &v6) == 1 { return withUnsafeBytes(of: &v6) { Array($0) } }
+        return nil
+    }
+
+    // Loopback, private, CGNAT (Tailscale), link-local, ULA, unspecified, multicast and reserved; one that does not parse
+    // or names a zone (fe80::1%en0) too.
+    static func blocked(ip: String) -> Bool {
+        guard !ip.contains("%"), let bytes = numeric(ip) else { return true }
+        func v4(_ b: ArraySlice<UInt8>) -> Bool {
+            let a = b[b.startIndex], c = b[b.startIndex + 1]
+            return a == 0 || a == 10 || a == 127 || a >= 224 || (a == 169 && c == 254) || (a == 172 && (16...31).contains(c))
+                || (a == 192 && c == 168) || (a == 100 && (64...127).contains(c)) || (a == 192 && c == 0 && b[b.startIndex + 2] == 0)
+                || (a == 198 && (18...19).contains(c))
+        }
+        if bytes.count == 4 { return v4(bytes[...]) }
+        let head = bytes.prefix(12)
+        if head.allSatisfy({ $0 == 0 }) { return true }   // ::, ::1 and the old IPv4-compatible form
+        if head.prefix(10).allSatisfy({ $0 == 0 }) && bytes[10] == 0xff && bytes[11] == 0xff { return v4(bytes[12...]) }   // ::ffff:a.b.c.d
+        if Array(head) == [0, 0x64, 0xff, 0x9b, 0, 0, 0, 0, 0, 0, 0, 0] { return v4(bytes[12...]) }   // NAT64 64:ff9b::/96
+        // Only global unicast, excluding the 6to4 and Teredo transition ranges.
+        return bytes[0] & 0xe0 != 0x20 || (bytes[0] == 0x20 && bytes[1] == 0x02)
+            || (bytes[0] == 0x20 && bytes[1] == 0x01 && bytes[2] == 0 && bytes[3] == 0)
+    }
+
+    // getaddrinfo has no timeout of its own; nil when the deadline came first.
+    static func resolve(_ host: String, before deadline: Date) -> [String]? {
+        if let fake = resolveForTests { return fake(host) }
+        let done = DispatchSemaphore(value: 0), lock = NSLock()
+        var found: [String] = []
+        DispatchQueue.global(qos: .userInitiated).async { let ips = systemResolve(host); lock.lock(); found = ips; lock.unlock(); done.signal() }
+        guard done.wait(timeout: .now() + max(0, deadline.timeIntervalSinceNow)) == .success else { return nil }
+        lock.lock(); defer { lock.unlock() }
+        return found
+    }
+
+    static func systemResolve(_ host: String) -> [String] {
+        var hints = addrinfo(ai_flags: AI_ADDRCONFIG, ai_family: AF_UNSPEC, ai_socktype: SOCK_STREAM, ai_protocol: 0,
+                             ai_addrlen: 0, ai_canonname: nil, ai_addr: nil, ai_next: nil)
+        var list: UnsafeMutablePointer<addrinfo>?
+        guard getaddrinfo(host, "443", &hints, &list) == 0, let first = list else { return [] }
+        defer { freeaddrinfo(list) }
+        var found: [String] = []
+        for info in sequence(first: first, next: { $0.pointee.ai_next }) {
+            var name = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            if getnameinfo(info.pointee.ai_addr, info.pointee.ai_addrlen, &name, socklen_t(name.count), nil, 0, NI_NUMERICHOST) == 0 {
+                found.append(String(cString: name))
+            }
+        }
+        return found
+    }
     static func number(_ value: Any?) -> Int? {
         if let n = value as? Int { return n }
         if let n = value as? Double { return Int(n) }
@@ -105,8 +179,8 @@ public enum LocalWeb {
     static func flat(_ text: String) -> String { text.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ") }
 
     // One request without following redirects (fetch follows them itself, checking each address). nil: no connection,
-    // the deadline or a cancel.
-    static func load(_ request: URLRequest, until deadline: Date, cancellation: DebateCancellation?) -> Reply? {
+    // the deadline or a cancel. `publicOnly`: a reply from an address `blocked(ip:)` refuses is dropped.
+    static func load(_ request: URLRequest, until deadline: Date, cancellation: DebateCancellation?, publicOnly: Bool = false) -> Reply? {
         if let fake = loadForTests {
             guard let (data, status) = fake(request) else { return nil }
             return Reply(data: data, status: status, location: (300..<400).contains(status) ? String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) : nil)
@@ -123,14 +197,27 @@ public enum LocalWeb {
         while receiver.done.wait(timeout: .now() + 0.1) == .timedOut {
             if cancellation?.isCancelled == true || Date() >= deadline { task.cancel(); return nil }
         }
+        guard publicOnly else { return receiver.reply }
+        // URLSession resolves the name again, so where it really connected is checked too (a name that changed after
+        // `refused`). The GET was sent by then, but its answer does not reach the model.
+        _ = receiver.measured.wait(timeout: .now() + 1)
+        guard !receiver.inside else { return Reply(error: "the address answered from this Mac or the local network") }
         return receiver.reply
     }
 
     final class Receiver: NSObject, URLSessionDataDelegate {
-        let done = DispatchSemaphore(value: 0)
+        let done = DispatchSemaphore(value: 0), measured = DispatchSemaphore(value: 0)
         private let lock = NSLock()
-        private var value: Reply?
+        private var value: Reply?, reachedInside = false
         var reply: Reply? { lock.lock(); defer { lock.unlock() }; return value }
+        var inside: Bool { lock.lock(); defer { lock.unlock() }; return reachedInside }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
+            // Through a proxy the address is the proxy's, which may well be on this Mac.
+            let found = metrics.transactionMetrics.contains { !$0.isProxyConnection && $0.remoteAddress.map(LocalWeb.blocked(ip:)) == true }
+            lock.lock(); reachedInside = found; lock.unlock()
+            measured.signal()
+        }
 
         func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                         newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
@@ -139,8 +226,10 @@ public enum LocalWeb {
         func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
                         completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
             let http = response as? HTTPURLResponse
-            var reply = Reply(status: http?.statusCode ?? 200, type: response.mimeType?.lowercased(), charset: response.textEncodingName,
-                              location: http?.value(forHTTPHeaderField: "Location"), url: response.url)
+            let status = http?.statusCode ?? 200
+            // Location counts only on a redirect: a 200 or 201 that also names one still has its page.
+            var reply = Reply(status: status, type: response.mimeType?.lowercased(), charset: response.textEncodingName,
+                              location: (300..<400).contains(status) ? http?.value(forHTTPHeaderField: "Location") : nil, url: response.url)
             let binaryType = reply.status < 300 && LocalWeb.binary(reply) != nil
             if binaryType { reply.data = Data() }
             lock.lock(); value = reply; lock.unlock()

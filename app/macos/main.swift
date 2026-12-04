@@ -38,6 +38,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PhoneUsage {
     private var markTimer: Timer?
     private var runningObservation: AnyCancellable?
     private var updateIdleObservation: AnyCancellable?
+    private var updateProgressObservation: AnyCancellable?
     private var motionObservation: NSObjectProtocol?
     private var iconRenderer: ((MenuMarkFrame?) -> NSImage)?
     private var lastMarkFrame: MenuMarkFrame?
@@ -154,6 +155,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PhoneUsage {
         // The phone page's update screen; an update started there is acknowledged once that page answers again.
         PhoneServer.shared.updates = model.updater
         model.updater.phoneReady = { PhoneServer.shared.reachable($0) }
+        // The panel's update card follows each step while it is open (the rest is read when it opens).
+        updateProgressObservation = model.updater.$progress.removeDuplicates().receive(on: DispatchQueue.main)
+            .sink { [weak self] in self?.panel.content.updateProgress = $0 }
         model.updater.start()
         // The bridge's tool socket and AI Face's older socket open first, then the link to AI Face (as before I).
         ToolHub.shared.start()
@@ -437,10 +441,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PhoneUsage {
                         here: watch.memory, pair: loaded.pair, peer: watch.peer, peerFailed: watch.peerFailed, peerName: loaded.pair ? MLXCluster.settings().peer : "")
         }
         // Also seen with Settings closed; read again each time the panel opens.
-        content.update = model.updater.progress.map { L("업데이트 ", "Update ") + $0.summary(at: Date()) }
-        content.install = model.updater.available.flatMap { next in
-            model.updater.progress?.failed ?? true ? L("새 버전 설치 (\(next.prefix(7)))", "Install New Version (\(next.prefix(7)))") : nil
-        }
+        content.updateProgress = model.updater.progress
+        content.updateOffer = model.updater.available != nil
+        content.updateNext = model.updater.available.map { String($0.prefix(7)) } ?? ""
     }
 
     private func label(for usage: AIUsage) -> String {

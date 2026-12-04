@@ -548,7 +548,8 @@ final class AppModel: ObservableObject {
 }
 
 // Compact pages share the same insets and row rhythm instead of Form's large footers.
-// `help` is the card's explanation: a tooltip over the card (rows with their own help keep theirs), marked by ⓘ.
+// `help` is the card's explanation, behind an info badge beside its title (the same badge as AI Face's and
+// Cats in Menubar's); rows keep their own hover help, or an `info` badge where they explain themselves at length.
 private struct SettingsCard<Content: View>: View {
     let title: String
     var help: String? = nil
@@ -556,9 +557,9 @@ private struct SettingsCard<Content: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 3) {
+            HStack(spacing: 4) {
                 Text(title).font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
-                if help != nil { Image(systemName: "info.circle").font(.system(size: 10)).foregroundStyle(.tertiary) }
+                if let help { InfoBadge(text: help) }
             }
             .padding(.horizontal, 2)
             VStack(spacing: 0) { content }
@@ -566,21 +567,59 @@ private struct SettingsCard<Content: View>: View {
                 .clipShape(RoundedRectangle(cornerRadius: 8))
                 .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.primary.opacity(0.07)))
         }
-        .help(help ?? "")
     }
 }
 
 private struct SettingsRow<Content: View>: View {
     let title: String
+    /// The setting's explanation, shown when the pointer rests on the badge beside the title.
+    var info: String? = nil
     @ViewBuilder var content: Content
 
     var body: some View {
         HStack(spacing: 10) {
-            Text(title).frame(width: 118, alignment: .leading)   // fits "Check automatically" on one line
+            HStack(spacing: 4) {
+                Text(title).fixedSize(horizontal: false, vertical: true)
+                if let info { InfoBadge(text: info) }
+            }
+            .frame(width: 118, alignment: .leading)   // fits "Check automatically" on one line
             HStack(spacing: 6) { content }.frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.horizontal, 10).padding(.vertical, 6)
         .frame(minHeight: 32)
+    }
+}
+
+/// Hover state for an info badge: the popover waits a moment, so passing over it shows nothing.
+private final class InfoHover: ObservableObject {
+    @Published var shown = false
+    private var pending: DispatchWorkItem?
+
+    func hover(_ inside: Bool) {
+        pending?.cancel()
+        guard inside else { shown = false; return }
+        let show = DispatchWorkItem { [weak self] in self?.shown = true }
+        pending = show
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: show)
+    }
+}
+
+/// A small circled exclamation mark beside a title; resting the pointer on it shows the explanation.
+private struct InfoBadge: View {
+    let text: String
+    @StateObject private var hover = InfoHover()
+
+    var body: some View {
+        Image(systemName: "exclamationmark.circle")
+            .font(.system(size: 10, weight: .medium))
+            .foregroundStyle(hover.shown ? Color.primary : Color.secondary)
+            .contentShape(Rectangle())
+            .onHover { hover.hover($0) }
+            .popover(isPresented: Binding(get: { hover.shown }, set: { hover.shown = $0 }), arrowEdge: .bottom) {
+                Text(text).font(.system(size: 11)).fixedSize(horizontal: false, vertical: true)
+                    .frame(width: 240, alignment: .leading).padding(10)
+            }
+            .accessibilityLabel(text)
     }
 }
 
@@ -680,7 +719,7 @@ private struct SettingsAction: View {
 }
 
 // The same General tab as AI Face and Cats in Menubar (docs/SETTINGS_GENERAL.md):
-// App, Updates, Folders, About, in that order. The language follows macOS.
+// App, Updates, Permissions, Folders, About, in that order. The language follows macOS.
 struct GeneralSettingsTab: View {
     @ObservedObject var model: AppModel
 
@@ -855,6 +894,7 @@ private struct MaintenanceSettings: View {
                 .padding(.horizontal, 10).padding(.bottom, 7)
                 .help(updater.status + "\n" + L("시험과 빌드가 통과해야 교체해요. 채팅·게임 중에는 기다려요.", "Installs after tests and build pass. Waits for chats and games."))
         }
+        PermissionsCard(permissions: Permissions.shared)
         SettingsCard(title: L("폴더", "Folders")) {
             SettingsRow(title: L("열기", "Open")) {
                 SettingsAction(title: L("앱 데이터", "App data")) { DataFolders.open(DataFolders.appData) }
@@ -886,7 +926,8 @@ private struct MaintenanceSettings: View {
 // Five segments for fetch, test, build, prepare and restart: done ones full, the current one filling
 // by last time's duration (pulsing when there is none), yellow while waiting, red where it stopped.
 // Below: the step, time elapsed and left, and the last line of output, so a stalled step shows.
-private struct UpdateProgressBar: View {
+// Also drawn in the usage panel's update card (UsagePanel.swift).
+struct UpdateProgressBar: View {
     let progress: UpdateProgress
 
     var body: some View {
@@ -943,6 +984,45 @@ private struct UpdateProgressBar: View {
         let quiet = progress.quiet(at: now).map { L("\(UpdateProgress.duration($0))째 새 출력 없음", "no output for \(UpdateProgress.duration($0))") }
         guard !progress.line.isEmpty || quiet != nil else { return nil }
         return "› " + [progress.line, quiet].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+}
+
+/// Every macOS permission the app uses, in one place (the same card as AI Face's). The rows in Settings by AI stay;
+/// the app never turns a permission off itself, so Settings… opens the System Settings page where it is switched.
+private struct PermissionsCard: View {
+    @ObservedObject var permissions: Permissions
+
+    var body: some View {
+        SettingsCard(title: L("권한", "Permissions"),
+                     help: L("각 권한은 ‘설정…’으로 시스템 설정에서 켜고 꺼요. 앱이 스스로 끄지는 않아요. 화면 기록은 바꾼 뒤 AI Illuminati를 다시 열어야 해요.",
+                             "Use Settings… to turn each permission on or off in System Settings. The app never turns one off itself. Reopen AI Illuminati after changing Screen recording.")) {
+            ForEach(Array(Permission.allCases.enumerated()), id: \.offset) { index, permission in
+                if index > 0 { Divider() }
+                row(permission)
+            }
+            Divider()
+            SettingsRow(title: L("모든 권한", "All permissions")) {
+                SettingsAction(title: L("개인정보 보호 및 보안 열기", "Open Privacy & Security")) { permissions.open(Permissions.everything) }
+            }
+        }
+        .onAppear { permissions.refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in permissions.refresh() }
+    }
+
+    private func row(_ permission: Permission) -> some View {
+        let state = permissions.state(permission)
+        let title = permission == .aiFace ? L("열기", "Open") : permission.asks(state) ? L("허용…", "Allow…") : L("설정…", "Settings…")
+        return SettingsRow(title: permission.title, info: permission.info) {
+            Text(state.title).font(.system(size: 11)).lineLimit(1).minimumScaleFactor(0.85)
+                .foregroundStyle(state == .allowed ? Color.green : Color.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .help(state.title)
+            SettingsAction(title: title) { permissions.act(permission) }
+                .frame(width: 84)
+                .disabled(permission == .aiFace && permissions.face == nil)
+                .help(permission.place())
+                .accessibilityLabel(permission.title + " · " + title)
+        }
     }
 }
 

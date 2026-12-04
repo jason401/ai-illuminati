@@ -32,8 +32,9 @@ final class UsagePanelContent: ObservableObject {
     @Published var style: AppModel.UsageMenuStyle = .cards
     @Published var local: LocalFooter? // the model on this Mac in memory (LocalHUD.swift)
     @Published var localLoaded: String? // its entry: a dot beside it in the list
-    @Published var update: String?     // update progress
-    @Published var install: String?    // "Install New Version (…)"
+    @Published var updateProgress: UpdateProgress?   // the install that runs or failed, drawn as Settings' bar
+    @Published var updateOffer = false   // a new version can be installed now (after a failure: retried)
+    @Published var updateNext = ""       // its short hash
     /// The row whose details show beside the panel.
     @Published var detail: UsagePanelRow?
     var rows: [UsagePanelRow: CGRect] = [:]
@@ -86,14 +87,10 @@ struct UsagePanelView: View {
                 LocalFooterView(footer: local)
                 PanelLine(icon: "eject", text: L("로컬 모델 지금 내리기", "Unload Local Model Now")) { content.act(.unloadLocal) }
             }
-            if content.update != nil || content.install != nil { Divider().padding(.vertical, 4) }
-            if let update = content.update {
-                Text(update).font(.system(size: 12)).foregroundColor(.secondary).padding(.horizontal, 14).padding(.vertical, 2)
-            }
-            if let install = content.install {
-                PanelLine(icon: "arrow.down.circle", text: install) { content.act(.installUpdate) }
-            }
             Divider().padding(.vertical, 6)
+            if content.updateProgress != nil || content.updateOffer {
+                UpdateCard(content: content).padding(.horizontal, 10).padding(.bottom, 6)
+            }
             VStack(spacing: 4) {
                 HStack(spacing: 4) {
                     PanelButton(icon: "bubble.left.and.bubble.right", label: L("채팅창 열기", "Open Chat")) { content.act(.chat) }
@@ -165,7 +162,52 @@ struct UsageDetailView: View {
     }
 }
 
-/// A full-width line that does something (approvals waiting, unloading the local model, installing an update).
+/// The update's own card right above the buttons, as in Cats in Menubar and AI Face: Settings' step bar while it
+/// installs, and the new version with a small Update pill (Retry after a failure). Only the pill takes the click,
+/// so passing over the card on the way out of the panel cannot start an install.
+private struct UpdateCard: View {
+    @ObservedObject var content: UsagePanelContent
+
+    var body: some View {
+        let failed = content.updateProgress?.failed ?? false
+        let offer = content.updateOffer && (content.updateProgress == nil || failed)
+        VStack(alignment: .leading, spacing: 8) {
+            if let progress = content.updateProgress { UpdateProgressBar(progress: progress) }
+            if offer {
+                HStack(spacing: 8) {
+                    Image(systemName: failed ? "exclamationmark.circle.fill" : "arrow.down.circle.fill")
+                        .font(.system(size: 15)).foregroundStyle(failed ? Color.red : Color.accentColor)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(failed ? L("업데이트 실패", "Update failed") : L("새 버전", "New version"))
+                            .font(.system(size: 12, weight: .semibold)).lineLimit(1)
+                        if !content.updateNext.isEmpty {
+                            Text(content.updateNext).font(.system(size: 10, design: .monospaced))
+                                .foregroundStyle(.secondary).lineLimit(1)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                    Button { content.act(.installUpdate) } label: {
+                        Text(failed ? L("다시 시도", "Retry") : L("업데이트", "Update")).font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.white).lineLimit(1)
+                            .padding(.horizontal, 12).frame(height: 22)
+                            .background(RoundedRectangle(cornerRadius: 6).fill(Color.accentColor))
+                            .contentShape(RoundedRectangle(cornerRadius: 6))
+                    }
+                    .buttonStyle(.plainHit)
+                    .fixedSize()
+                    .help(L("새 버전 설치", "Install new version"))
+                    .accessibilityLabel(L("새 버전 설치", "Install new version") + (content.updateNext.isEmpty ? "" : " (\(content.updateNext))"))
+                }
+            }
+        }
+        .padding(.horizontal, 10).padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.05)))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.primary.opacity(0.08)))
+    }
+}
+
+/// A full-width line that does something (approvals waiting, unloading the local model).
 private struct PanelLine: View {
     let icon: String
     var tint: Color = .secondary

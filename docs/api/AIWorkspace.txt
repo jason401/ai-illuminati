@@ -135,6 +135,7 @@ WorkspaceInvocation.init(binding:room:readOnly:backupPath:account:) | init(bindi
 WorkspaceInvocation.localShell | var localShell: LocalShell.Setup? { get }
 WorkspaceInvocation.protectKnowledge(syncFolder:) | mutating func protectKnowledge(syncFolder: URL) -> [String]
 WorkspaceInvocation.readRequests(_:directory:token:tools:) | func readRequests(_ requests: [[String : Any]], directory: URL, token: DebateCancellation?, tools: WorkspaceTools) throws -> (String, [URL])
+WorkspaceInvocation.readsOnly | var readsOnly: Bool { get }
 WorkspaceInvocation.resources | static var resources: URL { get }
 WorkspaceInvocation.room | var room: UUID
 WorkspaceInvocation.writes | var writes: Bool { get }

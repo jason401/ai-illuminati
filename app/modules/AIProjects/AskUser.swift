@@ -159,6 +159,61 @@ public final class AskLink: ToolProvider {
         } catch { return ProjectTools.failure(Self.prefix(outcome) + error.localizedDescription) }
     }
 
+    // Claude's own permission questions (RunConditions.permission): what it would do in its sandbox and cannot without
+    // the user (a network host outside the list, a command or file outside its rules) comes as the same card, with
+    // "Just this once" (the user's choice, 2026-12-04; remembered rules come later). Not counted with ask_user's 3:
+    // a working AI may ask often, so it has its own limit. Opinion mode never edits files: refused without a card.
+    static let maxNative = 12
+    private var nativeAsked: [String: Int] = [:]
+    public func native(_ question: NativePermission, context: ToolContext, readsOnly: Bool) -> NativeVerdict {
+        let edits = ["Edit", "Write", "MultiEdit", "NotebookEdit"].contains(question.tool)
+        guard context.origin == .member, !(readsOnly && edits) else {
+            return .deny("Not allowed here: in this mode you may change only your own folders. Do not try another way; give your view or list the change for the user.")
+        }
+        guard Self.outsideAllowed(context.asker) else { return .deny(Self.outsideOff) }
+        let key = context.room.uuidString + (context.turn?.uuidString ?? "") + "\(context.projectGeneration ?? -1)"
+        lock.lock()
+        let fresh = nativeAsked[key, default: 0] < Self.maxNative
+        if fresh { nativeAsked[key, default: 0] += 1 }
+        lock.unlock()
+        guard fresh else { return .deny("This answer already asked the user \(Self.maxNative) times. Continue without it and list what is left at the end of your reply.") }
+        let (title, detail, auto) = Self.describe(question)
+        var gone = false
+        let (outcome, _) = card(title, detail, auto: auto, allowLabel: L("이번 한 번", "Just this once"), context: context,
+                                stillWanted: { gone = gone || question.over() || !Self.outsideAllowed(context.asker); return !gone })
+        guard !gone else { return .deny("Not allowed: " + Self.outsideOff) }
+        switch outcome {
+        case .allowed, .autoAllowed: return .allow
+        case .refused: return .deny("The user refused. Do not do it another way (no run_outside_sandbox for it either); continue without it or tell the user what is left.")
+        case .timedOut: return .deny("No answer in time; treated as refused. Do not retry now: continue without it and list it at the end of your reply for the user.")
+        }
+    }
+
+    // The card's words for one question, and whether the approval timer may allow it (never the user-only commands).
+    static func describe(_ question: NativePermission) -> (String, String, Bool) {
+        let input = question.input
+        func text(_ key: String) -> String { String((input[key] as? String ?? "").prefix(4000)) }
+        let said = question.summary.map { "\n\n" + L("AI 설명: ", "The AI says: ") + String($0.prefix(1000)) } ?? ""
+        switch question.tool {
+        case "SandboxNetworkAccess":
+            return (L("네트워크 접속", "Network access"),
+                    L("AI 샌드박스에서 이 주소에 접속하려고 해요: ", "The AI's sandbox wants to connect to: ") + text("host"), true)
+        case "Bash":
+            let command = text("command"), userOnly = AutoApproval.userOnly(command)
+            return (L("명령 실행", "Run a command"),
+                    L("AI 샌드박스 규칙 밖의 명령이에요.", "A command outside the AI's sandbox rules.") + "\n$ " + command
+                    + (text("description").isEmpty ? "" : "\n\n" + L("AI 설명: ", "The AI says: ") + text("description"))
+                    + (userOnly ? "\n" + L("직접 확인이 필요한 명령 · 자동 승인 안 함", "Needs your own check · never auto-approved") : ""), !userOnly)
+        case "Read", "Edit", "Write", "MultiEdit", "NotebookEdit", "Glob", "Grep":
+            let path = [text("file_path"), text("notebook_path"), text("path"), question.blockedPath ?? ""].first { !$0.isEmpty } ?? ""
+            return (L("파일 접근", "File access") + " · " + question.tool, L("AI 폴더 밖의 파일이에요: ", "A file outside the AI's folders: ") + path + said, true)
+        default:
+            let data = (try? JSONSerialization.data(withJSONObject: input, options: [.sortedKeys])) ?? Data()
+            return (L("도구 사용", "Use a tool") + " · " + question.tool, String(String(decoding: data, as: UTF8.self).prefix(2000)) + said
+                    + "\n" + L("자동 승인 안 함", "Never auto-approved"), false)
+        }
+    }
+
     // A linked folder or one inside it (symlinks resolved); default the project's root, else the chat's own folder.
     static func folder(_ asked: String?, _ context: ToolContext) -> String? {
         let roots = context.roots.filter(\.directory)

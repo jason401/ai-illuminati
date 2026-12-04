@@ -460,9 +460,10 @@ private func testCapabilityLaunches() {
                    "Codex: Ask acts like On and a second account keeps the default")
         }
         let view = capture(account, WorkspaceInvocation(binding: WorkspaceBinding(roots: roots), room: room))
-        expect(provider == .claude ? !value(view, "--tools").contains("Bash") && !view.contains("bypassPermissions")
+        // Opinion mode: Claude's Bash only inside its sandbox (writes no linked folder), never full access.
+        expect(provider == .claude ? !view.contains("bypassPermissions") && value(view, "--settings").contains("\"allowUnsandboxedCommands\":false")
                : view.contains("features.shell_tool=false") && !view.contains("sandbox_mode=\"danger-full-access\""),
-               "\(provider): account setting adds no terminal to a plain view")
+               "\(provider): account setting adds no unsandboxed terminal to a plain view")
     }
 
     let gemini = Account(id: "rc-gemini-capability-\(UUID())", provider: .gemini, name: "Gemini")

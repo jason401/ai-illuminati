@@ -148,6 +148,7 @@ public struct WorkspaceInvocation {
         self.binding = binding; self.room = room; self.readOnly = readOnly; self.backupPath = backupPath; self.account = account
     }
     var level: WorkspaceLevel { readOnly ? .view : binding.level }
+    public var readsOnly: Bool { level == .view }   // opinion mode: the app refuses Claude's file edits it asks about
     public static var resources: URL {
         // Test executables may supply resources explicitly; production never follows #filePath.
         if let path = ProcessInfo.processInfo.environment["AI_ILLUMINATI_TEST_RESOURCES"],
@@ -219,6 +220,16 @@ public struct WorkspaceInvocation {
 
     var executionFolders: [String] { binding.projectRunID == nil ? binding.roots.filter(\.directory).map(\.path) : ownFolders }
     var ownFolders: [String] { binding.roots.filter { $0.directory && $0.writable == true }.map(\.path) }
+    // Claude's sandbox may write every --add-dir folder (measured with 2.1.300), and a denied folder wins over one
+    // allowed inside it: the linked folders it may not write, and whether one it may write is inside one of them.
+    func sandboxDenied(_ writable: [String]) -> (denied: [String], nested: Bool) {
+        func inside(_ path: String, _ folder: String) -> Bool { path == folder || path.hasPrefix(folder.hasSuffix("/") ? folder : folder + "/") }
+        var denied: [String] = [], nested = false
+        for other in binding.roots.filter(\.directory).map(\.path) where !writable.contains(other) {
+            if writable.contains(where: { inside($0, other) }) { nested = true } else { denied.append(other) }
+        }
+        return (denied, nested)
+    }
     // An Enterprise workspace may forbid Codex's full access (managed requirements: the cloud bundle Codex caches in
     // its home, or /etc/codex). Codex then silently falls back to a read-only root, so full auto asks for workspace-write.
     var codexFullAccessAllowed: Bool {
@@ -321,14 +332,22 @@ public struct WorkspaceInvocation {
             if let i = result.firstIndex(of: "--tools") { result[i + 1] = "Read,Grep,Glob" + (edit ? ",Edit,Write" : "") + (shell ? ",Bash" : "") + (web ? ",WebSearch,WebFetch" : "") }
             if let i = result.firstIndex(of: "--allowedTools") { result.removeSubrange(i...i + 1) }
             let allowedEdit = level != .view && binding.projectRunID == nil ? ",Edit,Write" : own.map { ",Edit(/" + $0 + "/**)" }.joined()
-            result += ["--restricted", "--setting-sources", "", "--disable-slash-commands", "--permission-mode", "dontAsk", "--allowedTools", "Read,Grep,Glob,mcp__illuminati__*" + allowedEdit + (shell ? ",Bash" : "") + (web ? ",WebSearch,WebFetch" : "")
+            // Opinion mode: Bash too, in a sandbox that writes only the AI's own folders (the user's choice, 2026-12-04),
+            // so `ls` or `grep` needs no card. Not for an AI that was asked (it changes nothing), nor when an own folder is
+            // inside another linked folder (that one could not be denied).
+            let writable = level == .view ? own : executionFolders
+            let fence = sandboxDenied(writable)
+            let viewShell = level == .view && terminalAllowed && (binding.origin ?? .member) == .member && !fence.nested
+            let bash = shell || viewShell
+            if viewShell, let i = result.firstIndex(of: "--tools") { result[i + 1] += ",Bash" }
+            result += ["--restricted", "--setting-sources", "", "--disable-slash-commands", "--permission-mode", "dontAsk", "--allowedTools", "Read,Grep,Glob,mcp__illuminati__*" + allowedEdit + (bash ? ",Bash" : "") + (web ? ",WebSearch,WebFetch" : "")
                        + (original.contains("--chrome") ? "," + Answerer.chromeTools : "")]
-            if edit {
+            if edit || viewShell {
                 let protected = (level == .execute ? binding.project?.protectedPaths ?? [] : []) + knowledge
                 var settings: [String: Any] = ["permissions": claudeWritePermissions(protected)]
-                if level == .execute {
-                    settings["sandbox"] = ["enabled": true, "autoAllowBashIfSandboxed": shell, "allowUnsandboxedCommands": false,
-                                           "filesystem": ["allowWrite": executionFolders, "denyWrite": protected]]
+                if level == .execute || viewShell {
+                    settings["sandbox"] = ["enabled": true, "autoAllowBashIfSandboxed": bash, "allowUnsandboxedCommands": false,
+                                           "filesystem": ["allowWrite": writable, "denyWrite": protected + fence.denied]]
                 }
                 result += ["--settings", json(settings)]
             }

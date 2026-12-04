@@ -62,6 +62,21 @@ public final class SteerChannel {
     var unread: Bool { lock.lock(); defer { lock.unlock() }; return !written.isEmpty }
 }
 
+/// A permission question Claude asks while it answers (`--permission-prompt-tool stdio`, a `can_use_tool` control
+/// request; measured with Claude Code 2.1.300): the caller (`RunConditions.permission`) decides, this only carries it.
+/// tool: "Bash", "SandboxNetworkAccess" (input "host"), "Edit"…; over: the answer ended, nobody waits for the decision.
+public struct NativePermission {
+    public let tool: String
+    public let input: [String: Any]
+    public let summary: String?       // Claude's own words for it ("Allow network connection to pypi.org?")
+    public let blockedPath: String?
+    public let over: () -> Bool
+    public init(tool: String, input: [String: Any], summary: String? = nil, blockedPath: String? = nil, over: @escaping () -> Bool = { false }) {
+        self.tool = tool; self.input = input; self.summary = summary; self.blockedPath = blockedPath; self.over = over
+    }
+}
+public enum NativeVerdict: Equatable { case allow, deny(String) }
+
 // One Claude call's side of a SteerChannel: watches its JSON events (tool calls, replayed user messages, the result)
 // and writes into its input while a tool runs. Only the main conversation counts (`parent_tool_use_id` empty).
 final class SteerLink {
@@ -81,6 +96,7 @@ final class SteerLink {
     private var background: Int { max(reported, pending.count) }
     private var waiting = false          // a result came while they ran: the answer comes after they end
     var end: () -> Void = {}
+    var permission: ((NativePermission) -> NativeVerdict)?   // set: Claude's permission questions are answered here
 
     init(channel: SteerChannel, input: FileHandle) { self.channel = channel; self.input = input }
 
@@ -103,6 +119,7 @@ final class SteerLink {
     }
 
     func saw(_ json: [String: Any]) {
+        if json["type"] as? String == "control_request" { respond(json); return }
         guard !answered, json["parent_tool_use_id"] == nil || json["parent_tool_use_id"] is NSNull else { return }
         let type = json["type"] as? String
         let content = (json["message"] as? [String: Any])?["content"]
@@ -152,6 +169,37 @@ final class SteerLink {
         default: break
         }
     }
+
+    // A control request (the permission question, or one this app does not use): answered on its own thread, since a
+    // card may wait for the user while Claude's other events go on. Without an answer Claude would wait for ever.
+    private func respond(_ json: [String: Any]) {
+        guard let id = json["request_id"] as? String, let request = json["request"] as? [String: Any] else { return }
+        let ask = permission
+        DispatchQueue.global().async { [weak self] in
+            var response: [String: Any] = ["subtype": "error", "request_id": id, "error": "Not supported by this app."]
+            if request["subtype"] as? String == "can_use_tool", let ask {
+                let input = request["input"] as? [String: Any] ?? [:]
+                let question = NativePermission(tool: request["tool_name"] as? String ?? "", input: input, summary: request["description"] as? String,
+                                                blockedPath: request["blocked_path"] as? String, over: { [weak self] in self?.isOpen != true })
+                switch ask(question) {
+                case .allow: response = ["subtype": "success", "request_id": id, "response": ["behavior": "allow", "updatedInput": input]]
+                case .deny(let why): response = ["subtype": "success", "request_id": id, "response": ["behavior": "deny", "message": why]]
+                }
+            }
+            guard var data = try? JSONSerialization.data(withJSONObject: ["type": "control_response", "response": response]) else { return }
+            data.append(0x0a)
+            _ = self?.write(data)
+        }
+    }
+    private var isOpen: Bool { lock.lock(); defer { lock.unlock() }; return inputOpen }
+
+    // The first lines of a call that asks: the control handshake the Agent SDK sends before the first message.
+    static let initialize: Data = {
+        var data = (try? JSONSerialization.data(withJSONObject: ["type": "control_request", "request_id": "init-" + UUID().uuidString,
+                                                                  "request": ["subtype": "initialize"]])) ?? Data()
+        data.append(0x0a)
+        return data
+    }()
 
     // Claude's task events (Claude Code 2.1.x): started (a foreground command can move to the background), and ended.
     private func noteTask(_ json: [String: Any]) {

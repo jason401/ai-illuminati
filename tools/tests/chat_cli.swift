@@ -21,8 +21,11 @@ func testChatThroughCLI() {
     import sys, json, os, socket, subprocess, time
     D = sys.argv[1]; args = sys.argv[2:]
     # stream-json input (pictures, or steering: the input stays open while it answers) is one JSON line per message.
+    # A call that asks for permission (--permission-prompt-tool stdio) sends the control handshake first.
     if '--input-format' in args:
-        prompt = ''.join(b.get('text', '') for b in json.loads(sys.stdin.readline())['message']['content'])
+        first = json.loads(sys.stdin.readline())
+        while first.get('type') == 'control_request': first = json.loads(sys.stdin.readline())
+        prompt = ''.join(b.get('text', '') for b in first['message']['content'])
     else: prompt = sys.stdin.read()
     who = 'codex' if 'exec' in args else 'claude'
     reply, ask, commit = 'TL;DR: ok\nok', None, None

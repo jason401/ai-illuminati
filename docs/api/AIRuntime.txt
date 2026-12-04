@@ -427,6 +427,13 @@ MLXCluster.status(deep:after:) | static func status(deep: Bool, after previous: 
 MLXCluster.stop(wait:) | static func stop(wait: TimeInterval? = nil)
 MLXCluster.update(progress:) | static func update(progress: @escaping (String) -> Void) -> (done: Bool, summary: String)
 MLXCluster.versionName(_:) | static func versionName(_ venv: String) -> String
+NativePermission | struct NativePermission
+NativePermission.blockedPath | let blockedPath: String?
+NativePermission.init(tool:input:summary:blockedPath:over:) | init(tool: String, input: [String : Any], summary: String? = nil, blockedPath: String? = nil, over: @escaping () -> Bool = { false })
+NativePermission.input | let input: [String : Any]
+NativePermission.over | let over: () -> Bool
+NativePermission.summary | let summary: String?
+NativePermission.tool | let tool: String
 NativeSessionCall | final class NativeSessionCall
 NativeSessions | final class NativeSessions
 NativeSessions.ask(_:room:prompt:images:timeout:token:web:speaker:appendContext:fresh:persist:invoke:note:) | func ask(_ account: Account, room: UUID, prompt: String, images: [URL], timeout: TimeInterval, token: DebateCancellation, web: Bool, speaker: String, appendContext: Bool = false, fresh: String? = nil, persist: Bool = true, invoke: (String, [URL], NativeSessionCall?) -> Result<String, Answerer.Failure>, note: (String) -> Void) -> Result<String, Answerer.Failure>
@@ -437,6 +444,9 @@ NativeSessions.pinnedAccount(_:room:) | func pinnedAccount(_ provider: Account.P
 NativeSessions.purgeRoom(_:accounts:) | static func purgeRoom(_ room: UUID, accounts: [Account]) throws
 NativeSessions.reset(_:) | func reset(_ room: UUID) throws
 NativeSessions.turnMarker | static let turnMarker: String
+NativeVerdict | enum NativeVerdict
+NativeVerdict.allow | case allow
+NativeVerdict.deny(_:) | case deny(String)
 ReplyHeadline | enum ReplyHeadline
 ReplyHeadline.split(_:) | static func split(_ text: String) -> (headline: String?, text: String)
 RunConditions | struct RunConditions
@@ -452,6 +462,7 @@ RunConditions.folders | var folders: RunConditions.Folders?
 RunConditions.hands | var hands: ((DebateCancellation?, LocalModel.Tier) -> LocalHands.Tools?)?
 RunConditions.init() | init()
 RunConditions.model | var model: String?
+RunConditions.permission | var permission: ((NativePermission) -> NativeVerdict)?
 RunConditions.picking(model:effort:room:) | func picking(model: String?, effort: String?, room: String? = nil) -> RunConditions
 RunConditions.prefix | var prefix: [String]
 RunConditions.processGroup | var processGroup: Bool

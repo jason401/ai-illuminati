@@ -125,14 +125,26 @@ let personal = managedCodex(codexAccount("codex-personal", requirements: schoolR
 expect(personal.contains("sandbox_mode=\"danger-full-access\"") && personal.contains("approval_policy=\"never\""),
        "another account's cached rules are ignored: \(personal)")
 
-// View: read tools only, no Bash, no writes, no sandbox settings; Codex read only.
+// View: read tools and Bash in a sandbox that writes none of the linked folders (each --add-dir would be writable,
+// so it is denied); no edits; Codex read only.
 let view = WorkspaceBinding(roots: [root])
 let viewClaude = try! WorkspaceInvocation(binding: view, room: UUID()).arguments(provider: .claude, original: claudeBase, directory: session, web: false, tools: gateway)
-expect(value(viewClaude, after: "--tools") == "Read,Grep,Glob" && value(viewClaude, after: "--allowedTools") == "Read,Grep,Glob,mcp__illuminati__*"
-       && value(viewClaude, after: "--permission-mode") == "dontAsk" && viewClaude.contains("--restricted") && !viewClaude.contains("--settings")
-       && !viewClaude.contains("--disallowedTools") && !viewClaude.contains("--safe-mode"), "view: Claude reads only: \(viewClaude)")
+let viewSandbox = settings(viewClaude)["sandbox"] as? [String: Any], viewFiles = viewSandbox?["filesystem"] as? [String: Any]
+expect(value(viewClaude, after: "--tools") == "Read,Grep,Glob,Bash" && value(viewClaude, after: "--allowedTools") == "Read,Grep,Glob,mcp__illuminati__*,Bash"
+       && value(viewClaude, after: "--permission-mode") == "dontAsk" && viewClaude.contains("--restricted")
+       && viewSandbox?["enabled"] as? Bool == true && viewSandbox?["allowUnsandboxedCommands"] as? Bool == false
+       && viewFiles?["allowWrite"] as? [String] == [] && viewFiles?["denyWrite"] as? [String] == [folder.path]
+       && !viewClaude.contains("--disallowedTools") && !viewClaude.contains("--safe-mode"), "view: Claude reads, Bash writes no linked folder: \(viewClaude)")
+var consultedView = view; consultedView.origin = .consulted
+let askedClaude = try! WorkspaceInvocation(binding: consultedView, room: UUID()).arguments(provider: .claude, original: claudeBase, directory: session, web: false, tools: gateway)
+expect(value(askedClaude, after: "--tools") == "Read,Grep,Glob" && !askedClaude.contains("--settings"), "an AI that was asked gets no Bash: \(askedClaude)")
+try! fm.createDirectory(at: folder.appendingPathComponent("inner"), withIntermediateDirectories: true)
+let nested = WorkspaceBinding(roots: [root, WorkspaceRoot(path: folder.appendingPathComponent("inner").path, directory: true, writable: true)])
+let nestedClaude = try! WorkspaceInvocation(binding: nested, room: UUID()).arguments(provider: .claude, original: claudeBase, directory: session, web: false, tools: gateway)
+expect(value(nestedClaude, after: "--tools") == "Read,Grep,Glob,Edit,Write" && settings(nestedClaude)["sandbox"] == nil,
+       "an own folder inside another linked one: no Bash in view (that one could not be denied): \(nestedClaude)")
 let webClaude = try! WorkspaceInvocation(binding: view, room: UUID()).arguments(provider: .claude, original: claudeBase, directory: session, web: true, tools: gateway)
-expect(value(webClaude, after: "--tools") == "Read,Grep,Glob,WebSearch,WebFetch", "web adds only the web tools")
+expect(value(webClaude, after: "--tools") == "Read,Grep,Glob,WebSearch,WebFetch,Bash", "web adds only the web tools")
 let viewCodex = try! WorkspaceInvocation(binding: view, room: UUID()).arguments(provider: .codex, original: codexBase, directory: session, web: false, tools: gateway)
 expect(viewCodex.contains("sandbox_mode=\"read-only\"") && viewCodex.contains("features.shell_tool=false") && viewCodex.contains("web_search=\"disabled\"")
        && viewCodex.contains("sandbox_workspace_write.network_access=false") && viewCodex.filter { $0.hasPrefix("sandbox_mode=") }.count == 1,
@@ -142,7 +154,9 @@ let own = base.appendingPathComponent("own"); try! fm.createDirectory(at: own, w
 let viewWithWrites = WorkspaceBinding(roots: [root, WorkspaceRoot(path: own.path, directory: true, writable: true)])
 let ownClaude = try! WorkspaceInvocation(binding: viewWithWrites, room: UUID())
     .arguments(provider: .claude, original: claudeBase, directory: session, web: false, tools: gateway)
-expect(value(ownClaude, after: "--allowedTools") == "Read,Grep,Glob,mcp__illuminati__*,Edit(/\(own.path)/**)", "view: only the chat's own folder is editable")
+expect(value(ownClaude, after: "--allowedTools") == "Read,Grep,Glob,mcp__illuminati__*,Edit(/\(own.path)/**),Bash"
+       && (settings(ownClaude)["sandbox"] as? [String: Any]).flatMap { $0["filesystem"] as? [String: Any] }?["allowWrite"] as? [String] == [own.path],
+       "view: only the chat's own folder is editable, also by Bash")
 
 // Writing needs a finished backup of exactly these folders first.
 let room = UUID()
@@ -158,7 +172,7 @@ for (binding, readOnly) in [(write, false), (viewWithWrites, true)] {
     expect(invocation.protectKnowledge(syncFolder: sync).isEmpty, "limited file writes keep each CLI's sandbox mode")
     let claude = try! invocation.arguments(provider: .claude, original: claudeBase, directory: session, web: false, tools: gateway)
     let gemini = try! invocation.arguments(provider: .gemini, original: geminiBase, directory: session, web: false, tools: gateway)
-    expect(settings(claude)["sandbox"] == nil && writeDenials(claude).contains("Edit(/\(syncKnowledge)/**)")
+    expect((settings(claude)["sandbox"] == nil) == !readOnly && writeDenials(claude).contains("Edit(/\(syncKnowledge)/**)")
            && manifest(claude).object["protectedWritePaths"] as? [String] == knowledgePaths,
            "limited Claude writes protect knowledge in the file tools and bridge")
     expect(writeDenials(gemini).contains("write_file(\(syncKnowledge))") && gemini.contains("--sandbox"),

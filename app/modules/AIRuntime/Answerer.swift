@@ -86,6 +86,9 @@ public struct RunConditions {
     public var hands: ((DebateCancellation?, LocalModel.Tier) -> LocalHands.Tools?)? = nil   // a local model with hands: this answer's tools for its size, opened when it starts
     public var beforeStart: (() -> Void)? = nil   // the caller's own preparation (agy's web rule), just before the arguments
     public var steering: SteerChannel? = nil       // Claude with progress: messages sent while it answers go into the answer
+    // Claude with progress: its permission questions (what `dontAsk` refused without asking) come here, answered by the
+    // caller (the app's approval card). The call runs in `manual` mode with its input open, as with steering.
+    public var permission: ((NativePermission) -> NativeVerdict)? = nil
     public var usageKind: String? = nil            // what the call is for, kept with its tokens when it leaves no log (TokenLedger)
     public var thinkHard = false                   // important work (project work, review, meetings, views, ask_ai): Auto is high (CloudEffort)
     public var thinkHarder = false                 // big work (a TODO retried, helped or an hour-long split's finish): Auto is xhigh
@@ -466,7 +469,17 @@ public enum Answerer {
         } catch { return .failure(.failed("Workspace setup failed: " + error.localizedDescription)) }
         // Steering: the input stays open (stream-json) and Claude says which messages it read (replayed).
         let steering = account.provider == .claude && streamed && launchForTests == nil ? run.steering : nil
-        if !images.isEmpty || steering != nil {
+        // Permission questions: `manual` instead of `dontAsk` (a call with its own mode, bypassPermissions, keeps it),
+        // answered on the open input. Measured with Claude Code 2.1.300: `manual` is the mode that asks.
+        let modes = arguments.indices.filter { arguments[$0] == "--permission-mode" && $0 + 1 < arguments.count }
+        let asks = account.provider == .claude && streamed && run.permission != nil && modes.allSatisfy { arguments[$0 + 1] == "dontAsk" }
+        if asks {
+            for i in modes { arguments[i + 1] = "manual" }
+            if modes.isEmpty { arguments += ["--permission-mode", "manual"] }
+            arguments += ["--permission-prompt-tool", "stdio"]
+        }
+        let channel = steering ?? (asks && launchForTests == nil ? SteerChannel() : nil)
+        if !images.isEmpty || steering != nil || asks {
             if account.provider == .codex && !images.isEmpty {
                 arguments.removeLast()
                 for url in images { arguments += ["--image", url.path] }
@@ -479,7 +492,7 @@ public enum Answerer {
                     let pictures = try images.map { url -> [String: Any] in
                         ["type": "image", "source": ["type": "base64", "media_type": "image/png", "data": try Data(contentsOf: url).base64EncodedString()]]
                     }
-                    inputData = SteerLink.line(prompt, images: pictures)
+                    inputData = SteerLink.line(prompt, images: pictures).map { asks ? SteerLink.initialize + $0 : $0 }
                 } catch { return .failure(.failed("Could not read an attached image.")) }
             }
         }
@@ -533,8 +546,9 @@ public enum Answerer {
         defer { try? FileManager.default.removeItem(atPath: inputFile) }
         var inputHandle: FileHandle?
         // Steering: a pipe instead of the file, kept open for the messages written while a tool runs.
-        let inputPipe = steering?.attach() == true ? Pipe() : nil
-        let steer = inputPipe.map { SteerLink(channel: steering!, input: $0.fileHandleForWriting) }
+        let inputPipe = channel?.attach() == true ? Pipe() : nil
+        let steer = inputPipe.map { SteerLink(channel: channel!, input: $0.fileHandleForWriting) }
+        if asks { steer?.permission = run.permission }
         defer { if let steer { steer.closeInput(); steer.channel.detach() } }
         if let inputData, steer == nil {
             do {

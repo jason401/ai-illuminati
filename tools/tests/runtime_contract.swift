@@ -23,7 +23,7 @@ try! #"""
 #!/bin/sh
 printf '%s\n' "$@" > "$FAKE_DIR/args"
 pwd -P > "$FAKE_DIR/cwd"
-case "$FAKE_MODE" in steer*) exec /usr/bin/python3 "$FAKE_DIR/steer.py" ;; esac
+case "$FAKE_MODE" in steer*) exec /usr/bin/python3 "$FAKE_DIR/steer.py" ;; ask*) exec /usr/bin/python3 "$FAKE_DIR/ask.py" ;; esac
 cat > "$FAKE_DIR/stdin"
 out=""; prev=""; sid=""; for a in "$@"; do
   [ "$prev" = "-o" ] && out="$a"
@@ -496,6 +496,67 @@ expect(answer == "The research is done: games use one head template, sliders sto
 (answer, reads, left, took) = steered("steer-agent-unread", offerOn: isTool)
 expect(answer == "final with change course" && reads == ["change course"] && left.isEmpty,
        "without background_tasks_changed a background agent still counts (not cut off), and a message read on its wake-up is told once: \(String(describing: answer)) \(reads) \(left)")
+
+// Permission questions: a fake Claude that asks as Claude Code 2.1.300 does (`--permission-prompt-tool stdio`): the
+// handshake first, then a can_use_tool control request per question; it waits for each control response.
+try! #"""
+import json, os, sys
+d = os.environ["FAKE_DIR"]; got = []
+def out(o): sys.stdout.write(json.dumps(o) + "\n"); sys.stdout.flush()
+def read():
+    line = sys.stdin.readline()
+    return json.loads(line) if line else None
+first = read(); got.append(first["type"] + ":" + first.get("request", {}).get("subtype", ""))
+out({"type": "control_response", "response": {"subtype": "success", "request_id": first["request_id"], "response": {}}})
+message = read(); got.append(message["type"])
+def ask(n, tool, inp):
+    out({"type": "control_request", "request_id": "r%d" % n, "request": {"subtype": "can_use_tool", "tool_name": tool, "input": inp, "description": "why " + tool}})
+    reply = read()
+    r = reply["response"]
+    got.append("%s:%s:%s" % (r["request_id"], r["response"]["behavior"], r["response"].get("message", json.dumps(r["response"].get("updatedInput")))))
+out({"type": "assistant", "parent_tool_use_id": None, "message": {"content": [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "touch x"}}]}})
+ask(1, "Bash", {"command": "touch x"})
+ask(2, "SandboxNetworkAccess", {"host": "pypi.org"})
+out({"type": "user", "parent_tool_use_id": None, "message": {"content": [{"type": "tool_result", "tool_use_id": "t1"}]}})
+open(d + "/stdin", "w").write("\n".join(got))
+out({"type": "result", "is_error": False, "result": "asked twice"})
+"""#.write(to: fake.appendingPathComponent("ask.py"), atomically: true, encoding: .utf8)
+do {
+    clear()
+    var asked: [String] = []
+    let lock = NSLock()
+    var conditions = run("ask")
+    func mode(_ name: String) -> RunConditions.Folders {
+        RunConditions.Folders(directory: fake, arguments: { args, dir, _ in
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)   // the run folder Workspace would make
+            return args + ["--permission-mode", name]
+        }, read: { _, _, _ in ("", []) })
+    }
+    conditions.folders = mode("dontAsk")
+    conditions.permission = { question in
+        lock.lock(); asked.append(question.tool + ":" + (question.summary ?? "") + ":\(question.over())"); lock.unlock()
+        return question.tool == "Bash" ? .allow : .deny("no network")
+    }
+    let result = Answerer.ask(claude, prompt: "work", timeout: 20, run: conditions, progress: { _ in })
+    let args = read("args").split(separator: "\n").map(String.init)
+    expect((try? result.get()) == "asked twice", "a call that asks still gives its answer: \(result)")
+    expect(args.contains("manual") && !args.contains("dontAsk") && args.contains("--permission-prompt-tool") && args.contains("stdio")
+           && args.contains("--input-format") && !args.contains("--replay-user-messages") && !args.contains("work"),
+           "with a permission handler dontAsk becomes manual and the questions come on the open input: \(args)")
+    let lines = read("stdin").split(separator: "\n").map(String.init)
+    expect(lines.first == "control_request:initialize" && lines.dropFirst().first == "user",
+           "the handshake goes before the first message: \(lines)")
+    expect(lines.contains("r1:allow:{\"command\": \"touch x\"}") && lines.contains("r2:deny:no network"),
+           "each question gets the caller's verdict (allow keeps the input, deny says why): \(lines)")
+    lock.lock()
+    expect(asked == ["Bash:why Bash:false", "SandboxNetworkAccess:why SandboxNetworkAccess:false"], "the caller sees each question while the answer runs: \(asked)")
+    lock.unlock()
+    // Its own mode (full access: bypassPermissions) is kept, and without progress nothing is asked.
+    conditions.folders = mode("bypassPermissions")
+    _ = Answerer.ask(claude, prompt: "work", timeout: 5, run: conditions, progress: { _ in })
+    let bypass = read("args").split(separator: "\n").map(String.init)
+    expect(bypass.contains("bypassPermissions") && !bypass.contains("manual") && !bypass.contains("--permission-prompt-tool"), "full access keeps its mode: \(bypass)")
+}
 
 // Token counts from the CLIs' own logs (TokenLedger), everything in the test home: a Claude message counts once with
 // each field at its highest (a later line that grew adds only the rise, to the hour of its first line); one seen in

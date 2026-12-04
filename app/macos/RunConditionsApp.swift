@@ -2,6 +2,7 @@ import Foundation
 import AIAccounts
 import AIRuntime
 import AIWorkspace
+import AIProjects
 import AIIntegrations
 import AIChat
 import AISpaces
@@ -57,6 +58,14 @@ extension RunConditions {
             // Keep this launch isolated when the terminal is off, even if it is enabled before arguments are built.
             answering.binding.fullAuto = false
             answering.binding.fullAccess = false
+        }
+        // Claude's own permission questions go to the chat's approval card (AskLink.native); full access asks nothing.
+        if account.provider == .claude, !guarded, (workspace.binding.origin ?? .member) == .member {
+            let context = ToolContext(room: workspace.room, roots: workspace.binding.roots, projectRun: workspace.binding.projectRunID,
+                                      projectGeneration: workspace.binding.projectGeneration, asker: account,
+                                      turn: MemoryLink.shared.newestTurn(workspace.room))
+            let readsOnly = answering.readsOnly
+            run.permission = { AskLink.shared.native($0, context: context, readsOnly: readsOnly) }
         }
         let knowledgeSandbox = answering.protectKnowledge(syncFolder: DeviceSync.configuredFolder)
         if !knowledgeSandbox.isEmpty { run.wrapper = (run.wrapper ?? []) + knowledgeSandbox }

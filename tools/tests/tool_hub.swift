@@ -1,6 +1,7 @@
 import Foundation
 import AIAccounts
 import AIWorkspace
+import AIRuntime
 import AIProjects
 import AIChat
 @testable import AIIntegrations
@@ -193,6 +194,43 @@ func testAskUser() {
     expect(again.error && again.text.contains("Not run") && !ProjectCenter.shared.requests.contains { $0.room == mine.room }
            && !FileManager.default.fileExists(atPath: folder.appendingPathComponent("again.txt").path),
            "switched off and on again while the card waits: the card closes and the command does not run: \(again.text)")
+    context.turn = UUID()
+
+    // Claude's own permission questions (AskLink.native): the same card with "Just this once"; opinion mode refuses file
+    // edits without one; the per-AI switch refuses and closes; an answer that ended closes its card.
+    func native(_ question: NativePermission, _ context: ToolContext, readsOnly: Bool = false, answer: Bool?, wait: TimeInterval = 10,
+                onCard: (() -> Void)? = nil) -> (verdict: NativeVerdict?, card: ProjectApproval?) {
+        var verdict: NativeVerdict?
+        let done = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async { verdict = AskLink.shared.native(question, context: context, readsOnly: readsOnly); done.signal() }
+        var card: ProjectApproval?
+        let until = Date().addingTimeInterval(wait)
+        while done.wait(timeout: .now()) != .success && Date() < until {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+            if card == nil, let shown = ProjectCenter.shared.requests.first(where: { $0.room == context.room }) {
+                card = shown
+                onCard?()
+                if let answer { ProjectCenter.shared.decide(shown.id, allow: answer) }
+            }
+        }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        return (verdict, card)
+    }
+    let host = native(NativePermission(tool: "SandboxNetworkAccess", input: ["host": "pypi.org"]), mine, answer: true)
+    expect(host.verdict == .allow && host.card?.detail.contains("pypi.org") == true && host.card?.allowLabel?.isEmpty == false && host.card?.autoApprove == true,
+           "a network host outside the list asks with Just this once: \(String(describing: host.verdict))")
+    let no = native(NativePermission(tool: "Bash", input: ["command": "sudo ls"]), mine, answer: false)
+    if case .deny(let why)? = no.verdict { expect(why.contains("refused"), "refused: \(why)") } else { expect(false, "a refused question is denied") }
+    expect(no.card?.detail.contains("$ sudo ls") == true && no.card?.autoApprove == false, "a user-only command is never auto-approved")
+    let edit = native(NativePermission(tool: "Edit", input: ["file_path": "/x"]), mine, readsOnly: true, answer: true)
+    expect(edit.card == nil && edit.verdict != .allow, "opinion mode refuses a file edit without a card")
+    AICapabilities.set(.off, for: asker, .outside)
+    expect(native(NativePermission(tool: "Bash", input: ["command": "ls"]), mine, answer: true).card == nil, "switched off: refused without a card")
+    AICapabilities.set(.on, for: asker, .outside)
+    var ended = false
+    let over = native(NativePermission(tool: "Bash", input: ["command": "make"], over: { ended }), mine, answer: nil, onCard: { ended = true })
+    expect(over.verdict != .allow && !ProjectCenter.shared.requests.contains { $0.room == mine.room }, "an answer that ended closes its card")
+    expect(native(NativePermission(tool: "Bash", input: ["command": "ls"]), consulted, answer: true).card == nil, "an AI that was asked gets no card")
     context.turn = UUID()
 
     // The timer: a reversible question and an ordinary command are allowed after the grace; user-only ones wait.

@@ -27,7 +27,9 @@ private struct FakeCLI {
         import sys, json, os, time, signal
         D = sys.argv[1]; args = sys.argv[2:]
         if '--input-format' in args:
-            prompt = ''.join(b.get('text', '') for b in json.loads(sys.stdin.readline())['message']['content'])
+            first = json.loads(sys.stdin.readline())
+            while first.get('type') == 'control_request': first = json.loads(sys.stdin.readline())   # the permission handshake
+            prompt = ''.join(b.get('text', '') for b in first['message']['content'])
         else: prompt = sys.stdin.read()
         who = os.path.basename(os.environ.get('CLAUDE_CONFIG_DIR', ''))
         rule = {'chunks': ['TL;DR: ok\nok'], 'end': 'finish'}

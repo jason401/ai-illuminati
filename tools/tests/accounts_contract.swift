@@ -32,8 +32,8 @@ if CommandLine.arguments.contains("--read-capabilities") {
            && AICapabilities.rule(second, .chrome) == .off, "account and capability choices stay separate")
     exit(0)
 }
-expect(AICapability.allCases.map { AICapabilities.rule(first, $0) } == [.on, .on, .off, .off, .off, .off],
-       "terminal and web default to on, other capabilities default to off")
+expect(AICapability.allCases.map { AICapabilities.rule(first, $0) } == [.on, .on, .on, .off, .off, .off, .off],
+       "terminal, outside-the-sandbox requests and web default to on, other capabilities default to off")
 AICapabilities.set(.off, for: first, .terminal)
 AICapabilities.set(.ask, for: first, .screen)
 AICapabilities.set(.on, for: first, .chrome)

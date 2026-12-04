@@ -203,6 +203,7 @@ struct AISettingsGrid: View {
     private func capabilityTitle(_ capability: AICapability) -> String {
         switch capability {
         case .terminal: return L("터미널", "Terminal")
+        case .outside: return L("샌드박스 밖", "Outside sandbox")
         case .web: return L("인터넷", "Web")
         case .screen: return L("화면 보기", "View screen")
         case .input: return L("마우스·키보드", "Mouse & keyboard")
@@ -220,6 +221,8 @@ struct AISettingsGrid: View {
     private func capabilityHelp(_ capability: AICapability) -> String {
         switch capability {
         case .terminal: return L("실행이 허용된 채팅에서 AI가 터미널 명령을 써요.", "Lets the AI use terminal commands in chats that allow execution.")
+        case .outside: return L("켬: 샌드박스 때문에 막히면(설치·네트워크·폴더 밖 쓰기) AI가 승인 카드로 샌드박스 밖 실행을 요청해요. 허용하면 앱이 내 계정으로 실행해요(Git 인증 없음, rm은 휴지통). 끔: 요청하지 못하고, 이미 떠 있는 카드도 허용해도 실행하지 않아요. 터미널을 끄면 이것도 꺼져요.",
+                                "On: when the sandbox blocks the AI (installs, network, writes outside its folders), it asks with an approval card to run the command outside the sandbox; if allowed, the app runs it as your user (no Git credentials, rm to the Trash). Off: it cannot ask, and a card already waiting does not run even if allowed. Turning Terminal off turns this off too.")
         case .web: return L("AI의 웹 검색과 웹페이지 읽기 도구를 써요.", "Lets the AI use its web search and page reading tools.")
         case .screen: return L("이 Mac의 화면이나 창을 봐요.", "Views the screen or a window on this Mac.") + sessionNote
         case .input: return L("이 Mac에서 마우스와 키보드를 써요. ‘물어보기’는 답마다 앱별로 처음 한 번 카드로 물어요. 시스템 설정·키체인·터미널·IDE는 늘 물어보고, AI Illuminati 창과 비밀번호 칸은 늘 막아요. Esc로 멈춰요.",
@@ -236,7 +239,7 @@ struct AISettingsGrid: View {
 
     private func applies(_ capability: AICapability, _ account: Account) -> Bool {
         switch capability {
-        case .terminal, .screen, .input, .apps: return account.provider != .ollama || Illuminati.isIt(account)
+        case .terminal, .outside, .screen, .input, .apps: return account.provider != .ollama || Illuminati.isIt(account)
         case .web: return true
         case .chrome: return account.provider == .claude
         }
@@ -244,8 +247,8 @@ struct AISettingsGrid: View {
 
     @ViewBuilder private func capabilityCell(_ capability: AICapability, _ account: Account) -> some View {
         if applies(capability, account) {
-            CapabilityMenu(account: account, capability: capability, title: capabilityTitle(capability))
-                .help(capabilityHelp(capability) + enterpriseWarning(capability, account))
+            CapabilityMenu(account: account, capability: capability, title: capabilityTitle(capability),
+                           help: capabilityHelp(capability) + enterpriseWarning(capability, account))
         } else {
             Text("—").foregroundStyle(.tertiary)
                 .accessibilityLabel(L("해당 없음", "Not applicable"))
@@ -264,7 +267,7 @@ struct AISettingsGrid: View {
         case .chrome:
             return "\n" + L("크롬에서 읽은 페이지 내용이 학교·회사 계정으로 보내져요.",
                             "Page content read in Chrome is sent to your school or work account.")
-        case .terminal, .web, .apps: return ""
+        case .terminal, .outside, .web, .apps: return ""
         }
     }
 
@@ -380,6 +383,7 @@ private struct CapabilityMenu: View {
     let account: Account
     let capability: AICapability
     let title: String
+    let help: String
     @StateObject private var state: CapabilityPick
     // Chrome has no "ask": the extension asks per site itself. Viewing the screen has none yet (MacControl gives it only on "on").
     // A saved "ask" for either counts as off and shows as off.
@@ -387,19 +391,24 @@ private struct CapabilityMenu: View {
         capability == .input || capability == .apps ? CapabilityRule.allCases : [.off, .on]
     }
 
-    init(account: Account, capability: AICapability, title: String) {
-        self.account = account; self.capability = capability; self.title = title
+    init(account: Account, capability: AICapability, title: String, help: String) {
+        self.account = account; self.capability = capability; self.title = title; self.help = help
         let rule = AICapabilities.rule(account, capability)
-        let onOff = capability == .terminal || capability == .web
+        let onOff = capability == .terminal || capability == .outside || capability == .web
         let asks = capability == .input || capability == .apps
         _state = StateObject(wrappedValue: CapabilityPick(rule != .ask || asks ? rule : onOff ? .on : .off))
     }
 
+    // Outside sandbox needs the terminal (AskLink.outsideAllowed): shown off and greyed while it is off, its own choice kept.
+    private var blocked: Bool { capability == .outside && state.terminalOff }
+    private func readTerminal() { if capability == .outside { state.terminalOff = AICapabilities.rule(account, .terminal) == .off } }
+
     var body: some View {
         Group {
             if choices.count == 2 {
-                Toggle(account.name + " · " + title, isOn: Binding(get: { state.rule == .on }, set: { pick($0 ? .on : .off) }))
+                Toggle(account.name + " · " + title, isOn: Binding(get: { state.rule == .on && !blocked }, set: { pick($0 ? .on : .off) }))
                     .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                    .disabled(blocked)
             } else {
                 // Three choices side by side, the picked one lit: seen at a glance like the switches.
                 Picker(title, selection: Binding(get: { state.rule }, set: pick)) {
@@ -408,8 +417,11 @@ private struct CapabilityMenu: View {
                 .pickerStyle(.segmented).labelsHidden().fixedSize().controlSize(.small)
             }
         }
+        .help(blocked ? L("터미널이 꺼져 있어서 샌드박스 밖 실행도 막혀요.", "Terminal is off, so running outside the sandbox is blocked too.") + "\n" + help : help)
         .accessibilityLabel(account.name + " · " + title)
-        .accessibilityValue(ruleTitle(state.rule))
+        .accessibilityValue(blocked ? ruleTitle(.off) + ", " + L("터미널 꺼짐", "Terminal off") : ruleTitle(state.rule))
+        .onAppear(perform: readTerminal)
+        .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification).receive(on: RunLoop.main)) { _ in readTerminal() }
     }
 
     private func pick(_ rule: CapabilityRule) {
@@ -428,6 +440,7 @@ private struct CapabilityMenu: View {
 
 private final class CapabilityPick: ObservableObject {
     @Published var rule: CapabilityRule
+    @Published var terminalOff = false
     init(_ rule: CapabilityRule) { self.rule = rule }
 }
 

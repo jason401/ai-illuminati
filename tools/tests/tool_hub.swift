@@ -132,7 +132,8 @@ func testAskUser() {
     expect(AskLink.shared.call("run_outside_sandbox", ["command": "pwd", "why": "x"], context: consulted)["isError"] as? Bool == true, "and cannot call them")
 
     // Runs a call on a worker and answers its card on the main thread: allow, refuse, or leave it (nil).
-    func call(_ name: String, _ arguments: [String: Any], _ context: ToolContext, answer: Bool?, wait: TimeInterval = 10) -> (text: String, error: Bool, card: ProjectApproval?) {
+    func call(_ name: String, _ arguments: [String: Any], _ context: ToolContext, answer: Bool?, wait: TimeInterval = 10,
+              onCard: (() -> Void)? = nil) -> (text: String, error: Bool, card: ProjectApproval?) {
         var result: [String: Any] = [:]
         let done = DispatchSemaphore(value: 0)
         DispatchQueue.global().async { result = AskLink.shared.call(name, arguments, context: context); done.signal() }
@@ -142,6 +143,7 @@ func testAskUser() {
             RunLoop.main.run(until: Date().addingTimeInterval(0.02))
             if card == nil, let shown = ProjectCenter.shared.requests.first(where: { $0.room == context.room }) {
                 card = shown
+                onCard?()
                 if let answer { ProjectCenter.shared.decide(shown.id, allow: answer) }
             }
         }
@@ -162,6 +164,25 @@ func testAskUser() {
     // Three cards per answer at most; a new answer (turn) starts again.
     expect(call("ask_user", ["question": "Q?", "why": "x", "reversible": true], context, answer: true).text.contains("limit") == false, "the third card is shown")
     expect(call("ask_user", ["question": "Q?", "why": "x", "reversible": true], context, answer: true).text.contains("already asked 3"), "a fourth is refused")
+    context.turn = UUID()
+
+    // Settings by AI: "Outside sandbox" off (or Terminal off) takes the tool away, refuses a call without a card, and a card
+    // switched off while it waits does not run even when allowed.
+    let asker = Account(id: "ask-outside-" + UUID().uuidString, provider: .claude, name: "Asker")
+    var mine = context; mine.asker = asker
+    expect(AICapabilities.rule(asker, .outside) == .on && names(mine) == ["ask_user", "run_outside_sandbox"], "on by default for every account")
+    AICapabilities.set(.off, for: asker, .outside)
+    let none = call("run_outside_sandbox", ["command": "echo x > off.txt", "why": "test"], mine, answer: true)
+    expect(names(mine) == ["ask_user"] && none.error && none.card == nil && none.text.contains("turned off")
+           && !FileManager.default.fileExists(atPath: folder.appendingPathComponent("off.txt").path), "switched off: no tool, no card, nothing runs")
+    AICapabilities.set(.on, for: asker, .outside); AICapabilities.set(.off, for: asker, .terminal)
+    expect(names(mine) == ["ask_user"] && call("run_outside_sandbox", ["command": "pwd", "why": "x"], mine, answer: true).card == nil,
+           "the terminal off turns it off too")
+    AICapabilities.set(.on, for: asker, .terminal)
+    let late = call("run_outside_sandbox", ["command": "echo late > late.txt", "why": "test"], mine, answer: true,
+                    onCard: { AICapabilities.set(.off, for: asker, .outside) })
+    expect(late.error && late.card != nil && late.text.contains("Not run") && !FileManager.default.fileExists(atPath: folder.appendingPathComponent("late.txt").path),
+           "switched off while the card waits: allowed but not run: \(late.text)")
     context.turn = UUID()
 
     // The timer: a reversible question and an ordinary command are allowed after the grace; user-only ones wait.
@@ -196,5 +217,5 @@ func testAskUser() {
     expect(AutoApproval.at(shown) != nil, "an auto-approvable card shows when the app allows it")
     AutoApproval.stop()
     expect(AutoApproval.at(shown) == nil, "with the timer off it shows the refusal time as before")
-    print("PASS: ask_user / run_outside_sandbox (cards, folder, limit, approval timer, user-only commands)")
+    print("PASS: ask_user / run_outside_sandbox (cards, folder, limit, per-AI switch, approval timer, user-only commands)")
 }

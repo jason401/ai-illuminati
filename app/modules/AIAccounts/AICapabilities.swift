@@ -1,11 +1,12 @@
 import Foundation
 
 public enum AICapability: String, CaseIterable {
-    case terminal, web, screen, input, apps, chrome
+    // outside: asking for run_outside_sandbox's card (on or off only; with the terminal off it is off too).
+    case terminal, outside, web, screen, input, apps, chrome
 
     fileprivate var defaultRule: CapabilityRule {
         switch self {
-        case .terminal, .web: return .on
+        case .terminal, .outside, .web: return .on
         case .screen, .input, .apps, .chrome: return .off
         }
     }

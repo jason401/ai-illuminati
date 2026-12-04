@@ -58,13 +58,22 @@ public final class AskLink: ToolProvider {
     private var asked: [String: Int] = [:]
 
     public func tools() -> [[String: Any]] { [] }
+    // Settings by AI: "Outside sandbox" off, or the terminal off, takes the tool away and stops a card already waiting.
+    // Checked again after the card, by the account's ID: the user may switch it off while the card waits.
+    static func outsideAllowed(_ asker: Account?) -> Bool {
+        guard let asker else { return true }
+        return AICapabilities.rule(asker, .terminal) != .off && AICapabilities.rule(asker, .outside) != .off
+    }
+    static let outsideOff = "Running outside the sandbox is turned off for this AI in Settings by AI (Outside sandbox or Terminal). Do not try another way: continue without it and list the command at the end of your reply for the user."
+
     public func tools(context: ToolContext) -> [[String: Any]] {
         guard context.origin == .member else { return [] }
+        let outside = Self.outsideAllowed(context.asker)
         let string: [String: Any] = ["type": "string"]
         func tool(_ name: String, _ description: String, _ props: [String: Any], _ required: [String]) -> [String: Any] {
             ["name": name, "description": description, "inputSchema": ["type": "object", "properties": props, "required": required, "additionalProperties": false]]
         }
-        return [
+        return ([
             tool("ask_user", "Ask the user to allow or refuse something only they can decide, as an approval card (Mac chat, inbox, iPhone). Use it instead of stopping or ending your answer when you are blocked on the user's permission or choice; it waits for the answer, then continue. Phrase it as one yes/no question; for a choice, ask whether to go with your recommendation. At most 3 per answer. Not for what you may decide yourself.",
                  ["question": string, "why": ["type": "string", "description": "Why you cannot decide this yourself"],
                   "reversible": ["type": "boolean", "description": "true if what you will do can be undone"],
@@ -73,7 +82,7 @@ public final class AskLink: ToolProvider {
                  ["command": string, "why": string,
                   "folder": ["type": "string", "description": "Working folder: one of your linked folders or inside one (default: the project or chat folder)"],
                   "timeout_minutes": ["type": "integer", "description": "1-45, default 10"]], ["command", "why"])
-        ]
+        ]).filter { outside || $0["name"] as? String != "run_outside_sandbox" }
     }
 
     public func call(_ name: String, _ arguments: [String: Any], context: ToolContext) -> [String: Any] {
@@ -127,6 +136,7 @@ public final class AskLink: ToolProvider {
         let command = (arguments["command"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let why = (arguments["why"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !command.isEmpty, command.count <= 4000, !command.contains("\0"), !why.isEmpty, why.count <= 1000 else { return ProjectTools.failure("Give the command (up to 4000 characters) and why it is needed.") }
+        guard Self.outsideAllowed(context.asker) else { return ProjectTools.failure(Self.outsideOff) }
         guard let folder = Self.folder(arguments["folder"] as? String, context) else { return ProjectTools.failure("The folder must be one of your linked folders or inside one.") }
         guard counted(context) else { return ProjectTools.failure("This answer already asked \(Self.maxCards) times. List the commands for the user at the end of your reply instead.") }
         let minutes = max(1, min(45, arguments["timeout_minutes"] as? Int ?? 10))
@@ -136,6 +146,7 @@ public final class AskLink: ToolProvider {
             + (userOnly ? "\n" + L("직접 확인이 필요한 명령 · 자동 승인 안 함", "Needs your own check · never auto-approved") : "")
         let (outcome, token) = card(L("샌드박스 밖 명령", "Run outside the sandbox"), detail, auto: !userOnly, allowLabel: L("실행", "Run"), context: context)
         guard outcome == .allowed || outcome == .autoAllowed else { return Self.reply(outcome, done: nil) }
+        guard Self.outsideAllowed(context.asker) else { return ProjectTools.failure("Not run: " + Self.outsideOff) }
         do {
             let reply = try ProjectProcess.run("/bin/zsh", ["-lc", command], cwd: folder, token: token,
                                                deadline: Date().addingTimeInterval(TimeInterval(minutes) * 60), guarded: true)

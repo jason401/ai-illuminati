@@ -6,6 +6,7 @@ AICapability.apps | case apps
 AICapability.chrome | case chrome
 AICapability.init(rawValue:) | init?(rawValue: String)
 AICapability.input | case input
+AICapability.outside | case outside
 AICapability.screen | case screen
 AICapability.terminal | case terminal
 AICapability.web | case web

@@ -170,6 +170,9 @@ func testAskUser() {
     defer { AutoApproval.grace = grace; AskLink.plainWait = plain; AutoApproval.stop() }
     AutoApproval.start(3600)
     expect(AutoApproval.active(), "the timer is on for its time")
+    expect(UserDefaults.app.double(forKey: AutoApproval.choiceKey) == 3600, "the picked length is kept for the ✓ in Settings and the chat's chip")
+    expect(AutoApproval.hours(7200).contains("2") && AutoApproval.left(3 * 60 + 1).contains("4") && AutoApproval.left(3720).contains("2"),
+           "the chip and Settings show the timer in the same words")
     let auto = call("run_outside_sandbox", ["command": "echo auto > auto.txt", "why": "test"], context, answer: nil)
     expect(!auto.error && auto.text.contains("approval timer") && FileManager.default.fileExists(atPath: folder.appendingPathComponent("auto.txt").path),
            "the timer allows an ordinary command after the grace: \(auto.text)")

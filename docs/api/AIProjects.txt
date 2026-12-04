@@ -14,8 +14,11 @@ AskLink.tools(context:) | func tools(context: ToolContext) -> [[String : Any]]
 AutoApproval | enum AutoApproval
 AutoApproval.active(_:) | static func active(_ now: Date = Date()) -> Bool
 AutoApproval.at(_:now:) | static func at(_ request: ProjectApproval, now: Date = Date()) -> Date?
+AutoApproval.choiceKey | static let choiceKey: String
 AutoApproval.choices | static let choices: [TimeInterval]
 AutoApproval.grace | static var grace: TimeInterval
+AutoApproval.hours(_:) | static func hours(_ seconds: TimeInterval) -> String
+AutoApproval.left(_:) | static func left(_ seconds: TimeInterval) -> String
 AutoApproval.start(_:now:) | static func start(_ seconds: TimeInterval, now: Date = Date())
 AutoApproval.stop() | static func stop()
 AutoApproval.until | static var until: Date? { get }

@@ -1,0 +1,38 @@
+import SwiftUI
+import AILocalization
+import AIAccounts
+import AIProjects
+
+// The approval timer (AutoApproval) in a chat's title bar, left of the linked folders (the user's wish, 2026-12-04): the same
+// app-wide timer as Settings › AI settings › Auto-approve, so it can be switched on where a card shows up. Gray "Auto-approve"
+// while off, accent with the time left while on. Never disabled while an AI answers: a waiting card is the moment to switch it on.
+struct AutoApprovalChip: View {
+    @AppStorage(AutoApproval.untilKey, store: .app) private var until: Double = 0
+    @AppStorage(AutoApproval.choiceKey, store: .app) private var choice: Double = 0
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 30)) { context in
+            let remaining = until - context.date.timeIntervalSince1970
+            Menu {
+                Text(L("승인 카드가 5분 동안 답을 기다리면 앱이 허용 (모든 채팅)", "A card waits 5 minutes for you, then the app allows it (all chats)"))
+                Divider()
+                Button((remaining > 0 ? "" : "✓ ") + L("끔", "Off")) { AutoApproval.stop() }
+                ForEach(AutoApproval.choices, id: \.self) { seconds in
+                    Button((remaining > 0 && choice == seconds ? "✓ " : "") + AutoApproval.hours(seconds)) { AutoApproval.start(seconds) }
+                }
+            } label: {
+                Label(remaining > 0 ? L("자동 승인 · \(AutoApproval.left(remaining))", "Auto-approve · \(AutoApproval.left(remaining))") : L("자동 승인", "Auto-approve"),
+                      systemImage: remaining > 0 ? "checkmark.shield.fill" : "checkmark.shield")
+                    .font(.system(size: 12))
+            }
+            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+            .foregroundColor(remaining > 0 ? .accentColor : .secondary)   // on the menu, as the linked-folders menu
+            .help(remaining > 0
+                  ? L("자동 승인 켜짐: \(AutoApproval.left(remaining)) 남음. 승인 카드가 5분 동안 내 답이 없으면 앱이 허용해요. stable 배포, 메일·외부 MCP, 맥 조작, sudo·Keychain·git push 같은 명령은 항상 내가 정해요. 모든 채팅에 같이 적용돼요.",
+                      "Auto-approve on: \(AutoApproval.left(remaining)) left. A card the app may settle is allowed after 5 minutes without you. Stable, mail and outside MCP tools, Mac control and commands like sudo, Keychain or git push always wait for you. Applies to every chat.")
+                  : L("자동 승인 시간 정하기: 켜 둔 동안 승인 카드가 5분 동안 내 답이 없으면 앱이 허용해요. 모든 채팅에 같이 적용돼요.",
+                      "Set the auto-approve time: while on, a card the app may settle is allowed after 5 minutes without you. Applies to every chat."))
+            .accessibilityLabel(L("자동 승인", "Auto-approve"))
+        }
+    }
+}

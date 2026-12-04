@@ -1430,14 +1430,8 @@ struct AICommonSettings: View {
 // sandbox, a registered project command, a question the AI marked undoable) waits 5 minutes for the user, then the app allows it.
 private struct AutoApprovalCard: View {
     @AppStorage(AutoApproval.untilKey, store: .app) private var until: Double = 0
-    @AppStorage("autoApprovalChoice", store: .app) private var choice: Double = 0
+    @AppStorage(AutoApproval.choiceKey, store: .app) private var choice: Double = 0
     @ObservedObject private var center = ProjectCenter.shared
-
-    private static func hours(_ seconds: TimeInterval) -> String { L("\(Int(seconds / 3600))시간", "\(Int(seconds / 3600)) h") }
-    private static func left(_ seconds: TimeInterval) -> String {
-        let minutes = Int((seconds / 60).rounded(.up))
-        return minutes >= 60 ? L("\(minutes / 60)시간 \(minutes % 60)분", "\(minutes / 60) h \(minutes % 60) min") : L("\(minutes)분", "\(minutes) min")
-    }
 
     // The command of a run_outside_sandbox card, else the card's first line (an AI's question).
     private static func line(_ detail: String) -> String {
@@ -1451,11 +1445,10 @@ private struct AutoApprovalCard: View {
                              "While on, an approval card waits 5 minutes for you, then the app allows it. Only commands outside the sandbox, registered project commands and questions the AI marked undoable. Stable, mail and outside MCP tools, Mac control, Mendeley and commands like sudo, Keychain or git push always wait for you.")) {
             TimelineView(.periodic(from: .now, by: 30)) { context in
                 let remaining = until - context.date.timeIntervalSince1970
-                SettingsRow(title: remaining > 0 ? L("켜짐 · \(Self.left(remaining)) 남음", "On · \(Self.left(remaining)) left") : L("자동 승인", "Auto-approve")) {
-                    SettingsMenu(options: [(L("끔", "Off"), 0.0)] + AutoApproval.choices.map { (Self.hours($0), $0) }, selection: Binding(
+                SettingsRow(title: remaining > 0 ? L("켜짐 · \(AutoApproval.left(remaining)) 남음", "On · \(AutoApproval.left(remaining)) left") : L("자동 승인", "Auto-approve")) {
+                    SettingsMenu(options: [(L("끔", "Off"), 0.0)] + AutoApproval.choices.map { (AutoApproval.hours($0), $0) }, selection: Binding(
                         get: { remaining > 0 ? choice : 0 },
                         set: { seconds in
-                            choice = seconds
                             if seconds > 0 { AutoApproval.start(seconds) } else { AutoApproval.stop() }
                         }))
                 }

@@ -16,8 +16,18 @@ public enum AutoApproval {
         return seconds > 0 ? Date(timeIntervalSince1970: seconds) : nil
     }
     public static func active(_ now: Date = Date()) -> Bool { (until ?? .distantPast) > now }
-    public static func start(_ seconds: TimeInterval, now: Date = Date()) { UserDefaults.app.set(now.addingTimeInterval(seconds).timeIntervalSince1970, forKey: untilKey) }
+    public static let choiceKey = "autoApprovalChoice"   // the length last picked, for the ✓ in Settings and the chat's chip
+    public static func start(_ seconds: TimeInterval, now: Date = Date()) {
+        UserDefaults.app.set(seconds, forKey: choiceKey)
+        UserDefaults.app.set(now.addingTimeInterval(seconds).timeIntervalSince1970, forKey: untilKey)
+    }
     public static func stop() { UserDefaults.app.removeObject(forKey: untilKey) }
+    // "2시간" for a choice, "1시간 52분" for what is left: the same words in Settings and the chat's chip.
+    public static func hours(_ seconds: TimeInterval) -> String { L("\(Int(seconds / 3600))시간", "\(Int(seconds / 3600)) h") }
+    public static func left(_ seconds: TimeInterval) -> String {
+        let minutes = Int((seconds / 60).rounded(.up))
+        return minutes >= 60 ? L("\(minutes / 60)시간 \(minutes % 60)분", "\(minutes / 60) h \(minutes % 60) min") : L("\(minutes)분", "\(minutes) min")
+    }
     // When the app would allow this card by itself; nil: it waits for the user.
     public static func at(_ request: ProjectApproval, now: Date = Date()) -> Date? {
         guard request.autoApprove, active(now) else { return nil }

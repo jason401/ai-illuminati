@@ -66,8 +66,9 @@ extension RunConditions {
                                       turn: MemoryLink.shared.newestTurn(workspace.room))
             let readsOnly = answering.readsOnly, project = workspace.binding.project
             run.permission = { AskLink.shared.native($0, context: context, readsOnly: readsOnly, project: project) }
-            // What the user allowed for this chat or always in its project: Claude does not ask it again.
-            answering.allowRules = PermissionRules.shared.rules(room: workspace.room, project: project)
+            // What the user allowed for this chat or always in its project: Claude does not ask it again (none while
+            // Settings by AI turns its outside sandbox off).
+            answering.allowRules = PermissionRules.shared.rules(room: workspace.room, project: project, asker: account)
         }
         let knowledgeSandbox = answering.protectKnowledge(syncFolder: DeviceSync.configuredFolder)
         if !knowledgeSandbox.isEmpty { run.wrapper = (run.wrapper ?? []) + knowledgeSandbox }

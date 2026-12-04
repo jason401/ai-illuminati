@@ -254,15 +254,25 @@ func testAskUser() {
         NativePermission(tool: "Bash", input: ["command": command], call: "remember-" + room.room.uuidString, suggestions: rules)
     }
     let chatOnce = native(ask(mine), mine, answer: true)
-    expect(chatOnce.card?.scopes == [.chat] && chatOnce.verdict == .allow && PermissionRules.shared.rules(room: mine.room, project: nil).isEmpty,
+    expect(chatOnce.card?.scopes == [.chat] && chatOnce.verdict == .allow && PermissionRules.shared.rules(room: mine.room, project: nil, asker: asker).isEmpty,
            "a chat without a project offers For this chat only; Just this once remembers nothing: \(String(describing: chatOnce.card?.scopes))")
     let forChat = native(ask(mine), mine, answer: true, scope: .chat)
-    expect(forChat.verdict == .allow && PermissionRules.shared.rules(room: mine.room, project: nil) == [rule], "For this chat keeps the rule as Claude wrote it")
+    expect(forChat.verdict == .allow && PermissionRules.shared.rules(room: mine.room, project: nil, asker: asker) == [rule], "For this chat keeps the rule as Claude wrote it")
     let askedAgain = native(ask(mine), mine, answer: false)
     expect(askedAgain.card == nil && askedAgain.verdict == .allow, "the same rule asked again in this chat is allowed without a card")
     var other = mine; other.room = UUID()
     expect(native(ask(other), other, answer: false).card != nil, "another chat still asks")
     expect(native(ask(mine), mine, readsOnly: false, answer: false).card == nil, "and this one still does not")
+    // The next answer is a new Claude call in a new turn: the same command is still run without a card, even if Claude
+    // asks again (the completion test of 2/6-a).
+    var nextTurn = mine; nextTurn.turn = UUID()
+    let nextAsk = native(NativePermission(tool: "Bash", input: ["command": probe], call: "next-answer", suggestions: [rule]), nextTurn, answer: false)
+    expect(nextAsk.card == nil && nextAsk.verdict == .allow, "the chat's next answer runs the same command without a card")
+    // Settings by AI turning the outside sandbox off takes the remembered rules away too: Claude must not skip the card
+    // that refuses it.
+    AICapabilities.set(.off, for: asker, .outside)
+    expect(PermissionRules.shared.rules(room: mine.room, project: nil, asker: asker).isEmpty, "switched off: no remembered rules for the next call")
+    AICapabilities.set(.on, for: asker, .outside)
     // The next answer in the same chat: Claude starts with the rule allowed, so it does not ask (RunConditions.app).
     var launched: [String] = []
     Answerer.launchForTests = { started in launched = started.arguments; return .success("captured") }
@@ -282,10 +292,10 @@ func testAskUser() {
            "Always in this project is saved in the app's data by the project's id")
     var sibling = mine; sibling.room = UUID()
     expect(native(ask(sibling, "make test", ["Bash(make test)"]), sibling, project: project, answer: false).card == nil
-           && PermissionRules.shared.rules(room: sibling.room, project: project) == ["Bash(make test)"], "another chat of the project does not ask again")
+           && PermissionRules.shared.rules(room: sibling.room, project: project, asker: asker) == ["Bash(make test)"], "another chat of the project does not ask again")
     expect(native(ask(sibling, "make test", ["Bash(make test)"]), sibling, answer: false).card != nil, "without the project it asks")
     _ = native(ask(other, "make lint", ["Bash(make lint)"]), other, answer: true, scope: .project)
-    expect(PermissionRules.shared.rules(room: other.room, project: nil).isEmpty, "a scope the card does not offer remembers nothing")
+    expect(PermissionRules.shared.rules(room: other.room, project: nil, asker: asker).isEmpty, "a scope the card does not offer remembers nothing")
     // What is never remembered: user-only commands, commands shown in part, file access, and a rule that is not
     // a command or a domain. A network host is.
     func scopes(_ question: NativePermission) -> [ApprovalScope]? { native(question, inProject, project: project, answer: false).card?.scopes }
@@ -296,6 +306,25 @@ func testAskUser() {
            && scopes(ask(inProject, "make", ["Bash(make)", "Read(//etc/**)"])) == [], "nor a file outside the folders")
     expect(scopes(NativePermission(tool: "SandboxNetworkAccess", input: ["host": "pypi.org"], call: "remember-host", suggestions: ["WebFetch(domain:pypi.org)"])) == [.chat, .project],
            "a network domain may be remembered")
+    // Only a rule that is exactly what the card shows: never a wider command, another host or a wildcard domain.
+    func network(_ name: String, _ rules: [String]) -> NativePermission {
+        NativePermission(tool: "SandboxNetworkAccess", input: ["host": name], call: "remember-host", suggestions: rules)
+    }
+    expect(scopes(ask(inProject, "make test", ["Bash(make:*)"])) == [] && scopes(ask(inProject, "make test", ["Bash(make lint)"])) == []
+           && scopes(ask(inProject, "make test", ["Bash(make test)", "WebFetch(domain:pypi.org)"])) == [], "a rule unlike the shown command is not remembered")
+    expect(scopes(network("pypi.org", ["WebFetch(domain:*.org)"])) == [] && scopes(network("pypi.org", ["WebFetch(domain:evil.com)"])) == []
+           && scopes(network("*.pypi.org", ["WebFetch(domain:*.pypi.org)"])) == [], "nor a domain other than the asked host")
+    // Claude's "deny" or "ask" suggestions never become allow rules.
+    expect(NativePermission.rules([["type": "addRules", "behavior": "deny", "rules": [["toolName": "Bash", "ruleContent": "make"]]],
+                                   ["type": "addRules", "behavior": "ask", "rules": [["toolName": "Bash", "ruleContent": "make"]]],
+                                   ["type": "addRules", "behavior": "allow", "rules": [["toolName": "Bash", "ruleContent": "make test"]]]]) == ["Bash(make test)"],
+           "only allowing suggestions are read")
+    // A project file this version cannot read is never overwritten: no "Always in this project" then.
+    let rulesFile = AccountStore.supportDir + "/project-permissions.json"
+    let savedRules = try? Data(contentsOf: URL(fileURLWithPath: rulesFile))
+    try? Data("not json".utf8).write(to: URL(fileURLWithPath: rulesFile))
+    expect(scopes(ask(inProject, "make docs", ["Bash(make docs)"])) == [.chat], "an unreadable project file offers For this chat only")
+    if let savedRules { try? savedRules.write(to: URL(fileURLWithPath: rulesFile)) }
     context.turn = UUID()
 
     // The timer: a reversible question and an ordinary command are allowed after the grace; user-only ones wait.

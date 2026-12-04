@@ -702,9 +702,11 @@ Public names and why (everything else stays internal: `ProjectError`, `ProjectTo
   (`chat`, `project`, `label`) and `ProjectApproval.scopes` are the card's extra Allow buttons ("For this chat", "Always in
   this project", hidden without a project, and with none for user-only or cut commands and files), which every card
   view (chat, approval window, inbox, iPhone through RemoteChats) shows and sends back with `ProjectCenter.decide(_:allow:scope:)`.
-  `PermissionRules` (`shared`, `rules(room:project:)`): the saved rules (a chat's in memory, a project's in
+  `PermissionRules` (`shared`, `rules(room:project:asker:)`): the saved rules (a chat's in memory, a project's in
   project-permissions.json by project id) that the app gives each Claude call as `WorkspaceInvocation.allowRules`; the
-  same rule asked again is allowed without a card. Checked in testAskUser.
+  same rule asked again is allowed without a card. `asker`: none while Settings by AI turns that AI's outside sandbox
+  off, so a remembered rule never skips the card that refuses. A rule is kept only when it is exactly the shown command
+  or the asked host's domain. Checked in testAskUser.
 - `ProjectBinding.groupKey`: one project across its worktrees (`SidebarProjects.key` forwards to it). It is the binding's `id`
   when it has one, else the Git common folder or root as before.
 - Project ids (2026-11-19): `ProjectBinding.id`/`newID` (AIWorkspace, stored with the binding in chats and TODO lists, so

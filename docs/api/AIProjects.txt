@@ -39,7 +39,7 @@ GitLink.shared | static let shared: GitLink
 GitLink.tools() | func tools() -> [[String : Any]]
 GitLink.tools(context:) | func tools(context: ToolContext) -> [[String : Any]]
 PermissionRules | final class PermissionRules
-PermissionRules.rules(room:project:) | func rules(room: UUID, project: ProjectBinding?) -> [String]
+PermissionRules.rules(room:project:asker:) | func rules(room: UUID, project: ProjectBinding?, asker: Account?) -> [String]
 PermissionRules.shared | static let shared: PermissionRules
 PlanLink | final class PlanLink
 PlanLink.active | var active: Bool { get }

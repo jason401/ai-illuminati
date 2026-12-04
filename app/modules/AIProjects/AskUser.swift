@@ -176,7 +176,7 @@ public final class AskLink: ToolProvider {
         }
         guard Self.outsideAllowed(context.asker) else { return .deny(Self.outsideOff) }
         let rules = Self.rememberable(question)
-        if !rules.isEmpty, Set(rules).isSubset(of: PermissionRules.shared.rules(room: context.room, project: project)) { return .allow }
+        if !rules.isEmpty, Set(rules).isSubset(of: PermissionRules.shared.rules(room: context.room, project: project, asker: context.asker)) { return .allow }
         let key = question.call.isEmpty ? context.room.uuidString + (context.turn?.uuidString ?? "") : question.call
         lock.lock()
         let fresh = nativeAsked[key, default: 0] < Self.maxNative
@@ -185,11 +185,17 @@ public final class AskLink: ToolProvider {
         guard fresh else { return .deny("This answer already asked the user \(Self.maxNative) times. Continue without it and list what is left at the end of your reply.") }
         let (title, detail, auto) = Self.describe(question)
         var gone = false
-        let scopes: [ApprovalScope] = rules.isEmpty ? [] : project == nil ? [.chat] : [.chat, .project]
+        // No "Always in this project" when its file cannot be saved (one this version cannot read is never overwritten).
+        let scopes: [ApprovalScope] = rules.isEmpty ? [] : project == nil || !PermissionRules.shared.canSave ? [.chat] : [.chat, .project]
         let (outcome, _, scope) = card(title, detail, auto: auto, allowLabel: L("이번 한 번", "Just this once"), context: context, scopes: scopes,
                                        stillWanted: { gone = gone || question.over() || !Self.outsideAllowed(context.asker); return !gone })
         guard !gone else { return .deny("Not allowed: " + Self.outsideOff) }
-        if outcome == .allowed, let scope { PermissionRules.shared.remember(rules, scope, room: context.room, project: project) }
+        // Saving the project's file may still fail (disk, permissions): then it is kept for this chat, and the answer's
+        // log says so, rather than looking saved for good.
+        if outcome == .allowed, let scope, !PermissionRules.shared.remember(rules, scope, room: context.room, project: project) {
+            PermissionRules.shared.remember(rules, .chat, room: context.room, project: project)
+            ProjectWork.run(for: context)?.note("Always in this project not saved; kept for this chat: " + rules.joined(separator: ", "))
+        }
         switch outcome {
         case .allowed, .autoAllowed: return .allow
         case .refused: return .deny("The user refused. Do not do it another way (no run_outside_sandbox for it either); continue without it or tell the user what is left.")
@@ -197,16 +203,25 @@ public final class AskLink: ToolProvider {
         }
     }
 
-    // The rules a card may remember: Claude's suggestions when every one is a command (never a user-only one, nor one
-    // the card shows only in part) or a network domain. Files outside the folders are asked each time (no backup there).
+    // The rules a card may remember: Claude's suggestions only when each is exactly what the card shows, so a rule never
+    // allows more than the user saw: the whole command for a Bash question (never a user-only one, nor one the card shows
+    // only in part), the asked host's domain for a network question (no wildcard). Files outside the folders are asked
+    // each time (no backup there).
     static func rememberable(_ question: NativePermission) -> [String] {
-        let whole = question.input["command"] as? String ?? ""
-        guard !question.suggestions.isEmpty, !AutoApproval.userOnly(whole), whole.count <= 4000 else { return [] }
-        let ok = question.suggestions.allSatisfy { rule in
-            if rule.hasPrefix("Bash("), rule.hasSuffix(")"), rule.count > 6 { return !AutoApproval.userOnly(String(rule.dropFirst(5).dropLast())) && rule.count <= 4006 }
-            return rule.range(of: #"^WebFetch\(domain:[A-Za-z0-9.*-]+\)$"#, options: .regularExpression) != nil
+        let shown: String
+        switch question.tool {
+        case "Bash":
+            let whole = question.input["command"] as? String ?? ""
+            guard !whole.isEmpty, !AutoApproval.userOnly(whole), whole.count <= 4000 else { return [] }
+            shown = "Bash(" + whole + ")"
+        case "SandboxNetworkAccess", "WebFetch":
+            let host = question.input["host"] as? String ?? (question.input["url"] as? String).flatMap { URL(string: $0)?.host } ?? ""
+            guard host.range(of: #"^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*$"#, options: .regularExpression) != nil else { return [] }
+            shown = "WebFetch(domain:" + host.lowercased() + ")"
+        default: return []
         }
-        return ok ? question.suggestions : []
+        let rules = Array(Set(question.suggestions.map { $0.hasPrefix("WebFetch(") ? "WebFetch(" + $0.dropFirst(9).lowercased() : $0 }))
+        return rules == [shown] ? rules : []
     }
 
     // The card's words for one question, and whether the approval timer may allow it: never a user-only command, one

@@ -80,10 +80,10 @@ public struct NativePermission {
         self.tool = tool; self.input = input; self.summary = summary; self.blockedPath = blockedPath; self.call = call
         self.suggestions = suggestions; self.over = over
     }
-    /// `permission_suggestions` as rule strings: only "addRules" with a tool and its content (a bare "Bash" would allow
-    /// every command).
+    /// `permission_suggestions` as rule strings: only "addRules" that allow (a "deny" or "ask" one never becomes an
+    /// allow rule), with a tool and its content (a bare "Bash" would allow every command).
     static func rules(_ suggestions: Any?) -> [String] {
-        (suggestions as? [[String: Any]] ?? []).filter { $0["type"] as? String == "addRules" }
+        (suggestions as? [[String: Any]] ?? []).filter { $0["type"] as? String == "addRules" && ($0["behavior"] as? String ?? "allow") == "allow" }
             .flatMap { $0["rules"] as? [[String: Any]] ?? [] }
             .compactMap { rule in
                 guard let tool = rule["toolName"] as? String, !tool.isEmpty, let content = rule["ruleContent"] as? String, !content.isEmpty else { return nil }

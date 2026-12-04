@@ -17,8 +17,10 @@ public final class PermissionRules {
     struct Saved: Codable { var version = 1; var projects: [String: [String]] = [:] }
     static func key(_ project: ProjectBinding) -> String { project.id ?? project.root }
 
-    // What a call in this chat may do without asking: the chat's rules, then its project's.
-    public func rules(room: UUID, project: ProjectBinding?) -> [String] {
+    // What a call in this chat may do without asking: the chat's rules, then its project's. None while Settings by AI
+    // turns this AI's outside sandbox or terminal off: a remembered rule would let Claude skip the card that refuses it.
+    public func rules(room: UUID, project: ProjectBinding?, asker: Account?) -> [String] {
+        guard AskLink.outsideAllowed(asker) else { return [] }
         lock.lock(); defer { lock.unlock() }
         let saved = project.flatMap { load()?.projects[Self.key($0)] } ?? []
         return (chats[room] ?? []) + saved.filter { !(chats[room] ?? []).contains($0) }
@@ -40,6 +42,9 @@ public final class PermissionRules {
             return (try? data.write(to: url, options: .atomic)) != nil
         }
     }
+
+    // false: the project file is there but cannot be read, so "Always in this project" is not offered.
+    var canSave: Bool { lock.lock(); defer { lock.unlock() }; return load() != nil }
 
     // nil: there is a file but it cannot be read.
     private func load() -> Saved? {

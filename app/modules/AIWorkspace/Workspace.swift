@@ -136,6 +136,34 @@ public struct WorkspaceBinding: Codable {
     }
 }
 
+// Hosts Claude's sandbox reaches without a card (sandbox.network.allowedDomains, measured with 2.1.300: a listed host
+// connects, one outside still asks with SandboxNetworkAccess): package registries and Git hosts, so pip, brew, npm, conda
+// and git clone do not ask each time, then the user's own (Settings by AI › every AI).
+public enum SandboxDomains {
+    public static let defaults = ["pypi.org", "files.pythonhosted.org", "github.com", "objects.githubusercontent.com",
+                                  "raw.githubusercontent.com", "codeload.github.com", "formulae.brew.sh", "ghcr.io",
+                                  "registry.npmjs.org", "conda.anaconda.org", "repo.anaconda.com"]
+    static let userKey = "sandboxAllowedDomains"
+    public static var user: [String] {
+        get { (UserDefaults.app.stringArray(forKey: userKey) ?? []).compactMap(domain) }
+        set { UserDefaults.app.set(unique(newValue.compactMap(domain)), forKey: userKey) }
+    }
+    // A host as typed or pasted ("https://Example.org/x" → "example.org"), or "*.host" for its subdomains; nil if not one.
+    public static func domain(_ text: String) -> String? {
+        var host = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let range = host.range(of: "://") { host = String(host[range.upperBound...]) }
+        host = String(host.prefix { $0 != "/" && $0 != ":" })
+        return host.range(of: #"^(\*\.)?[a-z0-9-]+(\.[a-z0-9-]+)+$"#, options: .regularExpression) == nil ? nil : host
+    }
+    // The defaults, the user's, then the domains of the rules this call already allows (WebFetch(domain:…) remembered on a
+    // card), each once.
+    static func merged(_ rules: [String]) -> [String] {
+        let remembered = rules.filter { $0.hasPrefix("WebFetch(domain:") && $0.hasSuffix(")") }.compactMap { domain(String($0.dropFirst(16).dropLast())) }
+        return unique(defaults + user + remembered)
+    }
+    private static func unique(_ list: [String]) -> [String] { var seen = Set<String>(); return list.filter { seen.insert($0).inserted } }
+}
+
 public struct WorkspaceInvocation {
     public var binding: WorkspaceBinding
     public var room: UUID
@@ -355,7 +383,8 @@ public struct WorkspaceInvocation {
                 var settings: [String: Any] = ["permissions": permissions]
                 if level == .execute || viewShell {
                     settings["sandbox"] = ["enabled": true, "autoAllowBashIfSandboxed": bash, "allowUnsandboxedCommands": false,
-                                           "filesystem": ["allowWrite": writable, "denyWrite": protected + fence.denied]]
+                                           "filesystem": ["allowWrite": writable, "denyWrite": protected + fence.denied],
+                                           "network": ["allowedDomains": SandboxDomains.merged(allow)]]
                 }
                 result += ["--settings", json(settings)]
             }

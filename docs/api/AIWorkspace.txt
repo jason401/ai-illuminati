@@ -41,6 +41,10 @@ ProjectBinding.protectedPaths | var protectedPaths: [String] { get }
 ProjectBinding.remote | var remote: String
 ProjectBinding.remoteURL | var remoteURL: String
 ProjectBinding.root | var root: String
+SandboxDomains | enum SandboxDomains
+SandboxDomains.defaults | static let defaults: [String]
+SandboxDomains.domain(_:) | static func domain(_ text: String) -> String?
+SandboxDomains.user | static var user: [String] { get set }
 ToolContext | struct ToolContext
 ToolContext.allowsSkillEdits | var allowsSkillEdits: Bool
 ToolContext.asker | var asker: Account?

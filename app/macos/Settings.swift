@@ -1412,6 +1412,7 @@ struct AICommonSettings: View {
             }
             CollabSettingsCard(model: model)
             AutoApprovalCard()
+            SandboxDomainsCard()
             SettingsCard(title: L("의견 자동 정리", "Sum up views"),
                          help: L("여러 AI가 의견을 내면, 답한 AI 중 사용량이 가장 많이 남은 AI가 결론·합의·갈린 점·결정할 것으로 정리해요. 개별 답변은 그 아래에 접혀요. 정리하지 못하면 개별 답변만 보여요.",
                                  "When several AIs give views, the one with the most usage left sums them up: conclusion, agreements, disagreements, what to decide. The answers fold under it. If it cannot, the answers show as before.")) {
@@ -1464,6 +1465,59 @@ private struct AutoApprovalCard: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 10).padding(.vertical, 6)
+            }
+        }
+    }
+}
+
+// Hosts Claude's sandbox reaches without a "Network access" card (SandboxDomains, AIWorkspace): the fixed defaults
+// shown, the user's own added or removed here. Codex keeps its network off (5/6).
+// (An ObservableObject, not @State: this Mac's Command Line Tools cannot build SwiftUI's @State macro.)
+private final class DomainsDraft: ObservableObject {
+    @Published var domains = SandboxDomains.user
+    @Published var text = ""
+    @Published var invalid = false
+
+    func add() {
+        guard let domain = SandboxDomains.domain(text) else { invalid = !text.trimmingCharacters(in: .whitespaces).isEmpty; return }
+        if !domains.contains(domain) && !SandboxDomains.defaults.contains(domain) { domains.append(domain); SandboxDomains.user = domains }
+        text = ""; invalid = false
+    }
+    func remove(_ domain: String) { domains.removeAll { $0 == domain }; SandboxDomains.user = domains }
+}
+
+private struct SandboxDomainsCard: View {
+    @StateObject private var draft = DomainsDraft()
+
+    var body: some View {
+        SettingsCard(title: L("허용 도메인", "Allowed domains"),
+                     help: L("Claude 샌드박스 안 명령(pip, brew, npm, git clone 등)이 카드 없이 접속하는 주소예요. 목록 밖 주소는 '네트워크 접속' 카드로 물어요. *.example.com은 그 아래 주소 전부예요. ChatGPT(Codex)는 아직 해당 없어요.",
+                             "Hosts that commands in Claude's sandbox (pip, brew, npm, git clone…) reach without a card. Others still ask with a Network access card. *.example.com covers every host under it. Not for ChatGPT (Codex) yet.")) {
+            SettingsRow(title: L("기본", "Built in")) {
+                Text(SandboxDomains.defaults.joined(separator: ", ")).font(.system(size: 11)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+            }
+            ForEach(draft.domains, id: \.self) { domain in
+                Divider()
+                SettingsRow(title: "") {
+                    Text(domain).textSelection(.enabled)
+                    Spacer()
+                    Button { draft.remove(domain) } label: {
+                        Image(systemName: "xmark").frame(width: 22, height: 22)
+                    }.buttonStyle(.plainHit)
+                        .help(L("빼기", "Remove")).accessibilityLabel(L("\(domain) 빼기", "Remove \(domain)"))
+                }
+            }
+            Divider()
+            SettingsRow(title: L("추가", "Add")) {
+                TextField("example.com", text: $draft.text).textFieldStyle(.roundedBorder).onSubmit(draft.add)
+                    .onChange(of: draft.text) { _ in draft.invalid = false }
+                SettingsAction(title: L("추가", "Add"), action: draft.add).frame(width: 64)
+            }
+            if draft.invalid {
+                Text(L("주소 모양이 아니에요. 예: pypi.org, *.example.com", "Not a host name. For example pypi.org, *.example.com"))
+                    .font(.system(size: 11)).foregroundStyle(Color.orange)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 10).padding(.bottom, 6)
             }
         }
     }

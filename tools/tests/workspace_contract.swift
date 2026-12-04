@@ -204,6 +204,28 @@ expect(value(exe, after: "--tools") == "Read,Grep,Glob,Edit,Write,Bash" && value
 let sandbox = settings(exe)["sandbox"] as! [String: Any], files = sandbox["filesystem"] as! [String: Any]
 expect(sandbox["enabled"] as? Bool == true && sandbox["allowUnsandboxedCommands"] as? Bool == false && files["allowWrite"] as? [String] == [folder.path],
        "execute: Bash in the sandbox, writes only in the linked folder")
+// The sandbox reaches package registries and Git hosts without a card, then the user's own hosts and the remembered
+// domains this call allows, each once (view's sandbox gets the same list).
+func allowedDomains(_ args: [String]) -> [String]? {
+    ((settings(args)["sandbox"] as? [String: Any])?["network"] as? [String: Any])?["allowedDomains"] as? [String]
+}
+expect(allowedDomains(exe) == SandboxDomains.defaults && allowedDomains(viewClaude) == SandboxDomains.defaults
+       && ["pypi.org", "files.pythonhosted.org", "github.com", "codeload.github.com", "formulae.brew.sh", "registry.npmjs.org",
+           "conda.anaconda.org"].allSatisfy(SandboxDomains.defaults.contains), "Claude's sandbox gets the default domains: \(String(describing: allowedDomains(exe)))")
+expect(SandboxDomains.domain(" https://Example.ORG:443/simple ") == "example.org" && SandboxDomains.domain("*.example.org") == "*.example.org"
+       && SandboxDomains.domain("pypi.org/simple") == "pypi.org" && ["", "*", "*.org", "exa mple.org", "localhost", "a..b"].allSatisfy { SandboxDomains.domain($0) == nil },
+       "a typed host is cleaned up, a non-host refused")
+SandboxDomains.user = ["Example.org", "example.org", "not a host", "pypi.org", "*.corp.example"]
+expect(SandboxDomains.user == ["example.org", "pypi.org", "*.corp.example"], "the user's list keeps hosts once: \(SandboxDomains.user)")
+var withDomains = WorkspaceInvocation(binding: viewWithWrites, room: room, readOnly: true, backupPath: backup.directory)
+withDomains.allowRules = ["WebFetch(domain:example.org)", "WebFetch(domain:docs.example.net)", "Bash(ls)"]
+let domainArgs = try! withDomains.arguments(provider: .claude, original: claudeBase, directory: session, web: false, tools: gateway)
+expect(allowedDomains(domainArgs) == SandboxDomains.defaults + ["example.org", "*.corp.example", "docs.example.net"],
+       "defaults, the user's, then remembered domains, without duplicates: \(String(describing: allowedDomains(domainArgs)))")
+let domainCodex = try! withDomains.arguments(provider: .codex, original: codexBase, directory: session, web: false, tools: gateway)
+expect(!domainCodex.contains { $0.contains("example.org") } && domainCodex.contains("sandbox_workspace_write.network_access=false"),
+       "Codex keeps its network off (a later step)")
+SandboxDomains.user = []
 expect((files["denyWrite"] as? [String])?.starts(with: localKnowledge) == true
        && localKnowledge.allSatisfy { writeDenials(exe).contains("Edit(/\($0)/**)") },
        "execute without a project: Claude denies knowledge writes in Bash and file tools")

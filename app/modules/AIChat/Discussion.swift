@@ -1023,7 +1023,11 @@ public final class Discussion: ObservableObject {
         let members = crew.map { project ? [$0.lead] : [$0.lead] + $0.others } ?? []
         let localChecker = handLocal == nil ? nil : Self.localReviewer(members: pickedMembers, accounts: model.accounts,
             usage: model.latestUsage, lock: lock(of: id), off: autoOff, automatic: !todoRun)
-        let reviewers = handLocal != nil ? localChecker.map { [$0.id] } ?? [] : project ? crew?.others ?? [] : []
+        // No members checked in a project chat (alone or with @ one AI): its work is reviewed like a TODO's, by an AI the app picks.
+        let autoReview = plain && project && !todoRun && handLocal == nil && mentioned.count <= 1 && memberIDs(room: id).isEmpty
+        let autoCheckers = autoReview ? Self.autoReviewers(model.accounts, usage: model.latestUsage, picks: model.autoTeamPicks,
+                                                           except: mentioned.first) { self.autoAllowed($0, room: id) } : []
+        let reviewers = handLocal != nil ? localChecker.map { [$0.id] } ?? [] : project ? crew?.others ?? autoCheckers : []
         let called = handLocal.map { [$0] } ?? (mentioned.isEmpty ? members : mentioned)
         // A project chat with two or more members taking part: each message is sorted into one (the lead answers, read
         // only), all (every member answers, read only) or work (the lead works, the others review) before anyone
@@ -1051,7 +1055,7 @@ public final class Discussion: ObservableObject {
         let judges = standing.compactMap { id in model.accounts.first { $0.id == id && [.claude, .codex, .gemini].contains($0.provider) } }
         let doers = mentioned.isEmpty ? called : Array(mentioned.prefix(1))
         let checkers = handLocal != nil || mentioned.isEmpty ? reviewers : mentioned.count >= 2 ? Array(mentioned.dropFirst())
-            : project ? memberIDs(room: id).filter { member in
+            : autoReview ? autoCheckers : project ? memberIDs(room: id).filter { member in
                 member != mentioned[0] && model.accounts.contains { $0.id == member && [.claude, .codex, .gemini].contains($0.provider) && permits($0, room: id) }
                 && model.latestUsage[member]?.needsLogin != true && (model.latestUsage[member]?.leftNow ?? 50) > 0
             } : []
@@ -1229,7 +1233,8 @@ public final class Discussion: ObservableObject {
                     return worker.endSolo(id, index, stopped: false)
                 }
                 let note = route == .work
-                    ? localNote ?? Self.routeNote(.work, by: by, names: doers.isEmpty ? team.map(worker.label) : doers.map(name), reviewers: checkers.map(name), forced: forced != nil)
+                    ? localNote ?? Self.routeNote(.work, by: by, names: doers.isEmpty ? team.map(worker.label) : doers.map(name),
+                                                  reviewers: autoReview && !checkers.isEmpty ? [L("자동으로 고른 AI가", "an AI the app picks")] : checkers.map(name), forced: forced != nil)
                     : Self.routeNote(route, by: by, names: answering.map(name), forced: forced != nil, busy: busy)
                 worker.changeTurn(id, index, save: true) { $0.route = route.route; $0.routeOne = route == .one ? true : nil; $0.routeNote = note }
                 let binding = worker.activeWorkspace ?? worker.soloBinding(id)
@@ -1263,7 +1268,7 @@ public final class Discussion: ObservableObject {
                                           extra: Route.opinionNote(project: binding.project?.root ?? "", alone: true, busy: true))
                 }
                 catch { return worker.finish(id, index, error: error.localizedDescription) }
-                // ask_ai during the answer (Peer.swift); with reviewers (a project chat with two or more members) also
+                // ask_ai during the answer (Peer.swift); with reviewers (a project chat with two or more members, or none checked) also
                 // a review of what changed, and the lead fixes what is right.
                 let binding = worker.activeWorkspace ?? worker.soloBinding(id)
                 if let localNote { worker.changeTurn(id, index, save: true) { $0.route = RouteChoice.work.route; $0.routeNote = localNote } }

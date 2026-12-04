@@ -271,6 +271,14 @@ extension Discussion {
         return pick(cloud.filter { members.contains($0.id) })
             ?? (automatic ? pick(cloud.filter { !off.contains($0.id) }) : nil)
     }
+    // Members left automatic in a project chat: the app picks the reviewer as it does for a TODO (AutoPick.todoCrew), from
+    // the AIs picked for automatic teams, allowed here, signed in and with a chat's share left. When the answer changed the
+    // project, Peer.choose takes one of another kind than the AI that worked (the worker is not known before it runs).
+    static func autoReviewers(_ accounts: [Account], usage: [String: AIUsage], picks: [String: Bool], except: String? = nil,
+                              allowed: (Account) -> Bool) -> [String] {
+        accounts.filter { [.claude, .codex, .gemini].contains($0.provider) && $0.id != except && autoPicked($0, picks: picks) && allowed($0)
+            && usage[$0.id]?.needsLogin != true && AutoPick.enough(usage[$0.id], purpose: .chat) }.map(\.id)
+    }
     // A single @ overrides the room's picks. With no @, use the only member or the assigned lead.
     static func handPickedLocal(mentioned: [String], members: [String], leadID: String? = nil, accounts: [Account]) -> String? {
         let picks = mentioned.isEmpty ? members : mentioned

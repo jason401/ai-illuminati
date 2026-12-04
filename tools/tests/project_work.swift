@@ -732,6 +732,20 @@ func testPeerReview() {
            && opinionViews.last?.project == nil && git(["rev-parse", "HEAD"]) == aloneHead,
            "@ one, busy project: that AI answers read only instead of failing as busy")
     ProjectWork.release(aloneHeld)
+    // No members checked: like a TODO, the app picks the reviewer (another kind than the AI that worked); a question is not reviewed.
+    expect(Discussion.autoReviewers([claude, codex], usage: [:], picks: [codex.id: false]) { _ in true } == [claude.id]
+           && Discussion.autoReviewers([claude, codex], usage: [codex.id: { var u = AIUsage(name: "x"); u.needsLogin = true; return u }()], picks: [:]) { _ in true } == [claude.id]
+           && Discussion.autoReviewers([claude, codex], usage: [:], picks: [:], except: claude.id) { _ in true } == [codex.id],
+           "automatic reviewers: switched off, signed out or the AI picked with @ are left out")
+    chat.toggleMember(claude.id)
+    expect(chat.memberIDs.isEmpty, "members automatic again")
+    step = 6
+    let autoReviews = peerPrompts.filter { $0.hasPrefix("[REVIEW]") }.count
+    send("Change README to six.")
+    let autoWork = chat.current.turns.last
+    expect(peerPrompts.filter { $0.hasPrefix("[REVIEW]") }.count == autoReviews + 1 && peerPrompts.last?.contains("+Second 6") == true
+           && autoWork?.peerNotes?.first?.headline?.contains(L("문제 없음", "no issues")) == true && autoWork?.final == "Done 6.",
+           "members automatic: a change is reviewed by an AI the app picks")
     testRoute()
     print("PASS: review (members: lead works, the other opines and reviews read only, four asks per answer, only changes reviewed, one fix in the same turn, older review chats migrate)")
 }

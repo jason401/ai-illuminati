@@ -1,3 +1,25 @@
+AskLink | final class AskLink
+AskLink.Outcome | enum Outcome
+AskLink.Outcome.allowed | case allowed
+AskLink.Outcome.autoAllowed | case autoAllowed
+AskLink.Outcome.refused | case refused
+AskLink.Outcome.timedOut | case timedOut
+AskLink.active | var active: Bool { get }
+AskLink.answerToken | var answerToken: ((UUID) -> DebateCancellation?)?
+AskLink.call(_:_:context:) | func call(_ name: String, _ arguments: [String : Any], context: ToolContext) -> [String : Any]
+AskLink.plainWait | static var plainWait: TimeInterval
+AskLink.shared | static let shared: AskLink
+AskLink.tools() | func tools() -> [[String : Any]]
+AskLink.tools(context:) | func tools(context: ToolContext) -> [[String : Any]]
+AutoApproval | enum AutoApproval
+AutoApproval.active(_:) | static func active(_ now: Date = Date()) -> Bool
+AutoApproval.at(_:now:) | static func at(_ request: ProjectApproval, now: Date = Date()) -> Date?
+AutoApproval.choices | static let choices: [TimeInterval]
+AutoApproval.grace | static var grace: TimeInterval
+AutoApproval.start(_:now:) | static func start(_ seconds: TimeInterval, now: Date = Date())
+AutoApproval.stop() | static func stop()
+AutoApproval.until | static var until: Date? { get }
+AutoApproval.untilKey | static let untilKey: String
 GitLink | final class GitLink
 GitLink.active | var active: Bool { get }
 GitLink.call(_:_:context:) | func call(_ name: String, _ arguments: [String : Any], context: ToolContext) -> [String : Any]
@@ -17,6 +39,7 @@ PlanLink.tools(context:) | func tools(context: ToolContext) -> [[String : Any]]
 ProjectApproval | struct ProjectApproval
 ProjectApproval.allowLabel | var allowLabel: String?
 ProjectApproval.alwaysAllow | var alwaysAllow: (() -> Void)?
+ProjectApproval.autoApprove | var autoApprove: Bool
 ProjectApproval.command | var command: String?
 ProjectApproval.created | var created: Date
 ProjectApproval.deadline | var deadline: Date?
@@ -28,8 +51,10 @@ ProjectApproval.same | var same: String?
 ProjectApproval.title | var title: String
 ProjectCenter | final class ProjectCenter
 ProjectCenter.approve(_:token:deadline:) | func approve(_ request: ProjectApproval, token: DebateCancellation, deadline: Date) -> Bool
+ProjectCenter.autoApproved | @Published var autoApproved: [ProjectApproval] { get set }
 ProjectCenter.cancel(room:) | func cancel(room: UUID? = nil)
 ProjectCenter.decide(_:allow:) | func decide(_ id: UUID, allow: Bool)
+ProjectCenter.decision(_:token:deadline:) | func decision(_ request: ProjectApproval, token: DebateCancellation, deadline: Date) -> AskLink.Outcome
 ProjectCenter.dismiss(_:) | func dismiss(_ id: UUID)
 ProjectCenter.expired | @Published var expired: [ProjectApproval] { get set }
 ProjectCenter.preapproved | var preapproved: ((ProjectApproval) -> Bool)?

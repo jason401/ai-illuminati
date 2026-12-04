@@ -1411,6 +1411,7 @@ struct AICommonSettings: View {
                 }
             }
             CollabSettingsCard(model: model)
+            AutoApprovalCard()
             SettingsCard(title: L("의견 자동 정리", "Sum up views"),
                          help: L("여러 AI가 의견을 내면, 답한 AI 중 사용량이 가장 많이 남은 AI가 결론·합의·갈린 점·결정할 것으로 정리해요. 개별 답변은 그 아래에 접혀요. 정리하지 못하면 개별 답변만 보여요.",
                                  "When several AIs give views, the one with the most usage left sums them up: conclusion, agreements, disagreements, what to decide. The answers fold under it. If it cannot, the answers show as before.")) {
@@ -1422,6 +1423,56 @@ struct AICommonSettings: View {
         }
         .font(.system(size: 12))
         .controlSize(.small)
+    }
+}
+
+// The approval timer (AutoApproval, AIProjects): for the chosen time a card the app may settle (a command outside the
+// sandbox, a registered project command, a question the AI marked undoable) waits 5 minutes for the user, then the app allows it.
+private struct AutoApprovalCard: View {
+    @AppStorage(AutoApproval.untilKey, store: .app) private var until: Double = 0
+    @AppStorage("autoApprovalChoice", store: .app) private var choice: Double = 0
+    @ObservedObject private var center = ProjectCenter.shared
+
+    private static func hours(_ seconds: TimeInterval) -> String { L("\(Int(seconds / 3600))시간", "\(Int(seconds / 3600)) h") }
+    private static func left(_ seconds: TimeInterval) -> String {
+        let minutes = Int((seconds / 60).rounded(.up))
+        return minutes >= 60 ? L("\(minutes / 60)시간 \(minutes % 60)분", "\(minutes / 60) h \(minutes % 60) min") : L("\(minutes)분", "\(minutes) min")
+    }
+
+    // The command of a run_outside_sandbox card, else the card's first line (an AI's question).
+    private static func line(_ detail: String) -> String {
+        let lines = detail.split(separator: "\n").map(String.init)
+        return lines.first { $0.hasPrefix("$ ") } ?? lines.first ?? ""
+    }
+
+    var body: some View {
+        SettingsCard(title: L("자동 승인", "Auto-approve"),
+                     help: L("켜 둔 시간 동안 AI가 승인 카드를 띄우면 5분 동안 내 답을 기다리고, 답이 없으면 앱이 대신 허용해요. 샌드박스 밖 명령, 등록된 프로젝트 명령, AI가 되돌릴 수 있다고 한 질문만 해당해요. stable 배포, 메일·외부 MCP, 맥 조작, Mendeley, sudo·Keychain·git push 같은 명령은 항상 내가 직접 정해요.",
+                             "While on, an approval card waits 5 minutes for you, then the app allows it. Only commands outside the sandbox, registered project commands and questions the AI marked undoable. Stable, mail and outside MCP tools, Mac control, Mendeley and commands like sudo, Keychain or git push always wait for you.")) {
+            TimelineView(.periodic(from: .now, by: 30)) { context in
+                let remaining = until - context.date.timeIntervalSince1970
+                SettingsRow(title: remaining > 0 ? L("켜짐 · \(Self.left(remaining)) 남음", "On · \(Self.left(remaining)) left") : L("자동 승인", "Auto-approve")) {
+                    SettingsMenu(options: [(L("끔", "Off"), 0.0)] + AutoApproval.choices.map { (Self.hours($0), $0) }, selection: Binding(
+                        get: { remaining > 0 ? choice : 0 },
+                        set: { seconds in
+                            choice = seconds
+                            if seconds > 0 { AutoApproval.start(seconds) } else { AutoApproval.stop() }
+                        }))
+                }
+            }
+            if !center.autoApproved.isEmpty {
+                Divider()
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(L("최근 자동 승인", "Recently auto-approved")).font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
+                    ForEach(center.autoApproved.prefix(5)) { request in
+                        Text(request.created.formatted(date: .omitted, time: .shortened) + " · " + request.title + " · " + Self.line(request.detail))
+                            .font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 10).padding(.vertical, 6)
+            }
+        }
     }
 }
 

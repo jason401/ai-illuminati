@@ -161,6 +161,8 @@ extension Discussion {
         ProjectChats.list = { ChatLink.shared.conversations().map(\.projectSummary) }
         DelegateLink.shared.host = self
         ProjectCenter.shared.preapproved = { DelegateLink.shared.preapproved($0) }
+        // ask_user / run_outside_sandbox end with the room's answer (Esc, Stop).
+        AskLink.shared.answerToken = { [weak self] in self?.runToken($0) }
         linkProjectMaker()
     }
 }

@@ -32,21 +32,21 @@ private final class HubFixture: ToolProvider {
 func testToolHub() {
     let expected: [ToolProvider] = [FaceLink.shared, GitLink.shared, PlanLink.shared, PeerLink.shared,
         ConveneLink.shared, DelegateLink.shared, ChatLink.shared, MemoryLink.shared, ProjectMakerLink.shared, TaskLink.shared,
-        TodoAddLink.shared, StorageLink.shared, PictureLink.shared, ExternalMCP.shared, MendeleyTools.shared, SkillLink.shared]
+        TodoAddLink.shared, StorageLink.shared, PictureLink.shared, ExternalMCP.shared, MendeleyTools.shared, SkillLink.shared, AskLink.shared]
     let actual = ToolHub.appProviders
     let appHub = ToolHub(providers: { ToolHub.appProviders })
     let ordinary = ToolContext(room: UUID(), roots: [])
     var consultation = ordinary; consultation.origin = .consulted
     var sideAnswer = ordinary; sideAnswer.origin = .side
     let consultedProviders = appHub.available(context: consultation)
-    let expectedConsulted = expected.filter { $0 !== PeerLink.shared && $0 !== ConveneLink.shared && $0 !== DelegateLink.shared }
+    let expectedConsulted = expected.filter { $0 !== PeerLink.shared && $0 !== ConveneLink.shared && $0 !== DelegateLink.shared && $0 !== AskLink.shared }
     expect(consultedProviders.count == expectedConsulted.count && zip(consultedProviders, expectedConsulted).allSatisfy { $0 === $1 },
-           "consulted provider identities exclude Peer, Convene and Delegate before their own gates")
+           "consulted provider identities exclude Peer, Convene, Delegate and Ask before their own gates")
     let sideProviders = appHub.available(context: sideAnswer), legacyProviders = appHub.available(context: ordinary, legacy: true)
     expect(sideProviders.count == 2 && sideProviders[0] === PeerLink.shared && sideProviders[1] === SkillLink.shared,
            "side answers keep Peer and the read-only skill provider")
     expect(legacyProviders.count == 1 && legacyProviders[0] === FaceLink.shared, "legacy provider identity is Face only")
-    expect(actual.count == 16 && zip(actual, expected).allSatisfy { $0 === $1 }, "the app supplies all 16 providers in order")
+    expect(actual.count == 17 && zip(actual, expected).allSatisfy { $0 === $1 }, "the app supplies all 17 providers in order")
 
     let socket = ToolHub.socketPath
     ToolHub.socketPath = AccountStore.home + "/hub.sock"
@@ -113,4 +113,85 @@ func testToolHub() {
            "AI Face's slow tools are marked slow for the bridge, set_expression and show_* are not")
     try! FileManager.default.removeItem(at: FaceLink.file)
     face.refresh(); _ = face.call("no_such_tool", [:])
+}
+
+// ask_user and run_outside_sandbox (AskLink): any answering AI asks through the approval card instead of stopping. The
+// command runs outside the CLI's sandbox only after the card; the approval timer (AutoApproval) allows an undoable card
+// after its grace when the user does not answer, never a user-only command or an undoable-not question.
+func testAskUser() {
+    ProjectCenter.shared.resume()
+    let folder = URL(fileURLWithPath: AccountStore.home).appendingPathComponent("ask-user")
+    try! FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let room = UUID()
+    var context = ToolContext(room: room, roots: [WorkspaceRoot(path: folder.path, directory: true, writable: true)], turn: UUID())
+    func names(_ context: ToolContext) -> [String] { AskLink.shared.tools(context: context).compactMap { $0["name"] as? String } }
+    expect(names(context) == ["ask_user", "run_outside_sandbox"], "an answering AI gets both tools")
+    var consulted = context; consulted.origin = .consulted
+    var side = context; side.origin = .side
+    expect(names(consulted).isEmpty && names(side).isEmpty, "an AI asked or answering alongside gets neither")
+    expect(AskLink.shared.call("run_outside_sandbox", ["command": "pwd", "why": "x"], context: consulted)["isError"] as? Bool == true, "and cannot call them")
+
+    // Runs a call on a worker and answers its card on the main thread: allow, refuse, or leave it (nil).
+    func call(_ name: String, _ arguments: [String: Any], _ context: ToolContext, answer: Bool?, wait: TimeInterval = 10) -> (text: String, error: Bool, card: ProjectApproval?) {
+        var result: [String: Any] = [:]
+        let done = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async { result = AskLink.shared.call(name, arguments, context: context); done.signal() }
+        var card: ProjectApproval?
+        let until = Date().addingTimeInterval(wait)
+        while done.wait(timeout: .now()) != .success && Date() < until {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+            if card == nil, let shown = ProjectCenter.shared.requests.first(where: { $0.room == context.room }) {
+                card = shown
+                if let answer { ProjectCenter.shared.decide(shown.id, allow: answer) }
+            }
+        }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        let text = ((result["content"] as? [[String: Any]])?.first?["text"] as? String) ?? ""
+        return (text, result["isError"] as? Bool == true, card)
+    }
+
+    AutoApproval.stop()
+    let allowed = call("run_outside_sandbox", ["command": "pwd; echo made > made.txt", "why": "test"], context, answer: true)
+    expect(!allowed.error && allowed.text.contains("Allowed by the user") && allowed.text.contains("exit=0") && allowed.text.contains(folder.lastPathComponent)
+           && FileManager.default.fileExists(atPath: folder.appendingPathComponent("made.txt").path), "an allowed command runs in the chat folder: \(allowed.text)")
+    expect(allowed.card?.detail.contains("$ pwd; echo made > made.txt") == true && allowed.card?.autoApprove == true, "the card shows the exact command")
+    let refused = call("run_outside_sandbox", ["command": "echo no > refused.txt", "why": "test"], context, answer: false)
+    expect(refused.error && refused.text.contains("refused") && !FileManager.default.fileExists(atPath: folder.appendingPathComponent("refused.txt").path),
+           "a refused command does not run")
+    expect(call("run_outside_sandbox", ["command": "pwd", "why": "x", "folder": "/"], context, answer: true).error, "a folder outside the linked ones is refused")
+    // Three cards per answer at most; a new answer (turn) starts again.
+    expect(call("ask_user", ["question": "Q?", "why": "x", "reversible": true], context, answer: true).text.contains("limit") == false, "the third card is shown")
+    expect(call("ask_user", ["question": "Q?", "why": "x", "reversible": true], context, answer: true).text.contains("already asked 3"), "a fourth is refused")
+    context.turn = UUID()
+
+    // The timer: a reversible question and an ordinary command are allowed after the grace; user-only ones wait.
+    let grace = AutoApproval.grace, plain = AskLink.plainWait
+    AutoApproval.grace = 0.5; AskLink.plainWait = 2
+    defer { AutoApproval.grace = grace; AskLink.plainWait = plain; AutoApproval.stop() }
+    AutoApproval.start(3600)
+    expect(AutoApproval.active(), "the timer is on for its time")
+    let auto = call("run_outside_sandbox", ["command": "echo auto > auto.txt", "why": "test"], context, answer: nil)
+    expect(!auto.error && auto.text.contains("approval timer") && FileManager.default.fileExists(atPath: folder.appendingPathComponent("auto.txt").path),
+           "the timer allows an ordinary command after the grace: \(auto.text)")
+    expect(ProjectCenter.shared.autoApproved.first?.detail.contains("echo auto") == true, "and keeps it in the recent list")
+    let push = call("run_outside_sandbox", ["command": "git push origin main", "why": "test"], context, answer: nil)
+    expect(push.error && push.text.contains("No answer"), "git push is never auto-approved: \(push.text)")
+    context.turn = UUID()
+    let sudo = call("run_outside_sandbox", ["command": "cd x && sudo rm thing", "why": "test"], context, answer: nil)
+    expect(sudo.error && sudo.card?.autoApprove == false, "sudo is never auto-approved")
+    let final = call("ask_user", ["question": "Send it?", "why": "x", "reversible": false], context, answer: nil)
+    expect(final.error && final.card?.autoApprove == false, "a question that cannot be undone waits for the user")
+    context.turn = UUID()
+    expect(!call("ask_user", ["question": "Rename?", "why": "x", "reversible": true], context, answer: nil).error, "an undoable question is auto-approved")
+    AutoApproval.stop()
+    let off = call("ask_user", ["question": "Rename?", "why": "x", "reversible": true], context, answer: nil)
+    expect(off.error && off.text.contains("No answer"), "with the timer off nothing is allowed by itself")
+    // The card's countdown says which way it goes.
+    var shown = ProjectApproval(room: room, run: UUID(), title: "t", detail: "d", deadline: Date().addingTimeInterval(600))
+    shown.autoApprove = true
+    AutoApproval.grace = 300; AutoApproval.start(3600)
+    expect(AutoApproval.at(shown) != nil, "an auto-approvable card shows when the app allows it")
+    AutoApproval.stop()
+    expect(AutoApproval.at(shown) == nil, "with the timer off it shows the refusal time as before")
+    print("PASS: ask_user / run_outside_sandbox (cards, folder, limit, approval timer, user-only commands)")
 }

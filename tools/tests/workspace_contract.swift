@@ -83,12 +83,16 @@ for (provider, original) in [(Account.Provider.claude, claudeBase), (.codex, cod
 
 // An Enterprise workspace that forbids full access (its cached cloud requirements): workspace-write on the writable folder,
 // not danger-full-access (Codex would fall back to a read-only root). Allowed or no requirements: full access as before.
-func codexAccount(_ name: String, requirements: String?) -> Account {
+func codexAccount(_ name: String, requirements: String?, cachedFor: String? = nil, signedIn: String? = nil) -> Account {
     let dir = base.appendingPathComponent(name)
     try! fm.createDirectory(at: dir, withIntermediateDirectories: true)
     if let requirements {
-        let bundle: [String: Any] = ["signed_payload": ["bundle": ["requirements_toml": ["enterprise_managed": [["id": "baseline", "contents": requirements]]]]]]
-        try! JSONSerialization.data(withJSONObject: bundle).write(to: dir.appendingPathComponent("cloud-config-bundle-cache.json"))
+        var payload: [String: Any] = ["bundle": ["requirements_toml": ["enterprise_managed": [["id": "baseline", "contents": requirements]]]]]
+        if let cachedFor { payload["account_id"] = cachedFor }
+        try! JSONSerialization.data(withJSONObject: ["signed_payload": payload]).write(to: dir.appendingPathComponent("cloud-config-bundle-cache.json"))
+    }
+    if let signedIn {
+        try! JSONSerialization.data(withJSONObject: ["tokens": ["account_id": signedIn]]).write(to: dir.appendingPathComponent("auth.json"))
     }
     return Account(id: name, provider: .codex, name: name, dir: dir.path)
 }
@@ -107,6 +111,19 @@ expect(blocked.contains("sandbox_mode=\"workspace-write\"") && !blocked.contains
 expect(managedCodex(codexAccount("codex-allowed", requirements: "allowed_sandbox_modes = [\"read-only\", \"workspace-write\", \"danger-full-access\"]")).contains("sandbox_mode=\"danger-full-access\"")
        && managedCodex(codexAccount("codex-plain", requirements: nil)).contains("sandbox_mode=\"danger-full-access\""),
        "Codex keeps full access when its requirements allow it or there are none")
+// Forbidden values are not asked for (Codex would only warn and fall back): an allowed approval policy, cached web search.
+let schoolRules = "allowed_approval_policies = [ \"on-request\", \"untrusted\" ]\nallowed_sandbox_modes = [ \"read-only\", \"workspace-write\" ]\nallowed_web_search_modes = [ \"cached\", \"disabled\" ]\n"
+let school = managedCodex(codexAccount("codex-school", requirements: schoolRules, cachedFor: "school", signedIn: "school"))
+expect(school.contains("approval_policy=\"on-request\"") && !school.contains("approval_policy=\"never\"")
+       && school.contains("sandbox_mode=\"workspace-write\"") && school.contains("sandbox_workspace_write.network_access=false"),
+       "managed Codex: an allowed approval policy, network still off: \(school)")
+let schoolWeb = WorkspaceInvocation(binding: managedRun, room: UUID(), account: codexAccount("codex-school", requirements: schoolRules, cachedFor: "school", signedIn: "school"))
+expect(try! schoolWeb.arguments(provider: .codex, original: codexBase, directory: session, web: true, tools: gateway).contains("web_search=\"cached\""),
+       "managed Codex: live web search becomes cached")
+// A bundle cached for another account (a school login's file copied into a personal home) does not limit this account.
+let personal = managedCodex(codexAccount("codex-personal", requirements: schoolRules, cachedFor: "school", signedIn: "personal"))
+expect(personal.contains("sandbox_mode=\"danger-full-access\"") && personal.contains("approval_policy=\"never\""),
+       "another account's cached rules are ignored: \(personal)")
 
 // View: read tools only, no Bash, no writes, no sandbox settings; Codex read only.
 let view = WorkspaceBinding(roots: [root])

@@ -3547,6 +3547,7 @@ func testInbox() {
 }
 
 runTest("testToolHub", testToolHub)
+runTest("testAskUser", testAskUser)
 
 // What the removed Google Drive left is cleared once: settings, drive.log and the Keychain login (revoked first). A
 // Keychain that fails is tried again; the other MCP switches stay. Fake security and revoke: no real Keychain or network.

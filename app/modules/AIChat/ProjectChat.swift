@@ -198,6 +198,12 @@ struct ApprovalBanner: View {
     // An approval is refused when its time runs out: 15 minutes, less when the work's own time ends first (ProjectRun.deadline),
     // 60 seconds for an outside MCP tool (its macOS notification stays the main way to hear of it).
     static func approvalLeft(_ request: ProjectApproval, now: Date) -> String {
+        // The approval timer (AutoApproval): the app allows it after 5 minutes without the user.
+        if let at = AutoApproval.at(request, now: now) {
+            let left = max(0, at.timeIntervalSince(now))
+            return left < 60 ? L("\(Int(left.rounded(.up)))초 뒤 자동 승인", "auto-approved in \(Int(left.rounded(.up)))s")
+                : L("\(Int((left / 60).rounded(.up)))분 뒤 자동 승인", "auto-approved in \(Int((left / 60).rounded(.up))) min")
+        }
         let left = max(0, (request.deadline ?? now).timeIntervalSince(now))
         if request.alwaysAllow != nil || left < 60 { return L("\(Int(left.rounded(.up)))초 뒤 거절", "denied in \(Int(left.rounded(.up)))s") }
         let minutes = Int((left / 60).rounded(.up))
@@ -276,6 +282,10 @@ public struct ApprovalListView: View {
         let format = DateFormatter(); format.timeStyle = .short; format.dateStyle = .none
         let asked = L("요청 ", "Asked ") + format.string(from: request.created)
         guard let deadline = request.deadline else { return asked }
+        if let at = AutoApproval.at(request, now: now) {
+            let minutes = max(0, Int((at.timeIntervalSince(now) / 60).rounded(.up)))
+            return asked + L(" · \(minutes)분 뒤 자동 승인", " · auto-approved in \(minutes) min")
+        }
         let minutes = max(0, Int((deadline.timeIntervalSince(now) / 60).rounded(.up)))
         return asked + L(" · \(minutes)분 남음", " · \(minutes) min left")
     }

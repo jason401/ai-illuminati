@@ -13,6 +13,8 @@ enum ChatInputRequest {
         <needs-you>the exact request in the user's language</needs-you>
         Keep it under 300 characters. Use this only when blocked on the user. Omit it for optional follow-ups,
         ordinary status reports, or approvals and TODO questions already handled by the app.
+        If a missing permission blocks your work (sandbox, network, installs, files outside your folders), do not stop:
+        run the command with run_outside_sandbox, or ask with ask_user, when you have those tools; they wait for the user's card.
         """
 
     // Split the trailing line out of the visible reply, including while it is still streaming.

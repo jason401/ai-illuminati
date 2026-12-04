@@ -159,6 +159,8 @@ public struct ProjectApproval: Identifiable {
     public var command: String? = nil
     public var same: String? = nil
     public var allowLabel: String? = nil   // the Allow button's words when it allows less than "Allow" says (a Mac control card)
+    // The approval timer may allow it after AutoApproval.grace (AskUser.swift): only cards that stay on this Mac and can be undone.
+    public var autoApprove = false
     public init(room: UUID, run: UUID, title: String, detail: String, created: Date = Date(), deadline: Date? = nil, alwaysAllow: (() -> Void)? = nil) {
         self.room = room; self.run = run; self.title = title; self.detail = detail; self.created = created; self.deadline = deadline; self.alwaysAllow = alwaysAllow
     }
@@ -180,10 +182,15 @@ public final class ProjectCenter: ObservableObject {
     // Asked on the requesting thread before a card is shown: true means the user already allowed this very request
     // (a sub-room's command allowed for its split). No card then.
     public var preapproved: ((ProjectApproval) -> Bool)?
+    // Cards the approval timer allowed, newest first (the settings row lists them).
+    @Published public var autoApproved: [ProjectApproval] = []
     public func approve(_ request: ProjectApproval, token: DebateCancellation, deadline: Date) -> Bool {
+        [.allowed, .autoAllowed].contains(decision(request, token: token, deadline: deadline))
+    }
+    public func decision(_ request: ProjectApproval, token: DebateCancellation, deadline: Date) -> AskLink.Outcome {
         lock.lock(); let enabled = accepting, epoch = approvalEpoch, given = preapproved; lock.unlock()
-        guard enabled else { return false }
-        if let given, given(request) { return true }
+        guard enabled else { return .refused }
+        if let given, given(request) { return .allowed }
         var request = request
         request.deadline = deadline
         DispatchQueue.main.async {
@@ -196,8 +203,12 @@ public final class ProjectCenter: ObservableObject {
         }
         while !token.isCancelled && Date() < deadline {
             lock.lock(); let answer = decisions[request.id], current = accepting && approvalEpoch == epoch; lock.unlock()
-            if !current { return false }
-            if let answer { return answer }
+            if !current { return .refused }
+            if let answer { return answer ? .allowed : .refused }
+            if let at = AutoApproval.at(request), Date() >= at {
+                DispatchQueue.main.async { self.autoApproved = Array(([request] + self.autoApproved).prefix(30)) }
+                return .autoAllowed
+            }
             Thread.sleep(forTimeInterval: 0.1)
         }
         if !token.isCancelled {
@@ -205,8 +216,9 @@ public final class ProjectCenter: ObservableObject {
                 self.lock.lock(); let current = self.accepting && self.approvalEpoch == epoch; self.lock.unlock()
                 if current { self.expired.append(request) }
             }
+            return .timedOut
         }
-        return false
+        return .refused
     }
     public func cancel(room: UUID? = nil) {
         if room == nil { lock.lock(); accepting = false; approvalEpoch += 1; lock.unlock() }
@@ -896,6 +908,7 @@ public final class GitLink: ToolProvider {
             let deadline = min(run.deadline, Date().addingTimeInterval(900))
             var asked = ProjectApproval(room: run.room, run: run.id, title: title, detail: detail)
             asked.command = command; asked.same = same
+            asked.autoApprove = command != nil   // a registered project command (the approval timer may allow it)
             guard ProjectCenter.shared.approve(asked, token: run.attempt, deadline: deadline) else {
                 // 15 minutes unanswered counts as no: the user is away. The chat keeps a note with Ask again.
                 if Date() >= deadline, !run.attempt.isCancelled { throw ProjectError.make("Project approval timed out after 15 minutes; treated as refused. Stop and tell the user they can ask again.") }

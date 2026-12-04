@@ -1,0 +1,173 @@
+import Foundation
+import AIAccounts
+import AILocalization
+import AIRuntime
+import AIWorkspace
+
+// The approval timer (the user's choice, 2026-12-04): switched on for a while (2 or 4 hours…), a card the app may settle
+// waits `grace` (5 minutes) for the user, then the app allows it. Only cards made with `autoApprove`: never stable,
+// outside MCP tools, Mac control, Mendeley or anything else that leaves the Mac or cannot be undone.
+public enum AutoApproval {
+    public static let untilKey = "autoApprovalUntil"
+    public static var grace: TimeInterval = 300   // tests shorten it
+    public static let choices: [TimeInterval] = [3600, 2 * 3600, 4 * 3600, 8 * 3600]
+    public static var until: Date? {
+        let seconds = UserDefaults.app.double(forKey: untilKey)
+        return seconds > 0 ? Date(timeIntervalSince1970: seconds) : nil
+    }
+    public static func active(_ now: Date = Date()) -> Bool { (until ?? .distantPast) > now }
+    public static func start(_ seconds: TimeInterval, now: Date = Date()) { UserDefaults.app.set(now.addingTimeInterval(seconds).timeIntervalSince1970, forKey: untilKey) }
+    public static func stop() { UserDefaults.app.removeObject(forKey: untilKey) }
+    // When the app would allow this card by itself; nil: it waits for the user.
+    public static func at(_ request: ProjectApproval, now: Date = Date()) -> Date? {
+        guard request.autoApprove, active(now) else { return nil }
+        let at = request.created.addingTimeInterval(grace)
+        return request.deadline.map { at < $0 } ?? true ? at : nil
+    }
+    // Commands the app never allows by itself (they need the user even with the timer on): passwords and the Keychain,
+    // the remote, mail, and settings or disks of the whole Mac.
+    static func userOnly(_ command: String) -> Bool {
+        let rules = [#"(^|[\s;&|(`])(sudo|security|gh|osascript|mail|sendmail|launchctl|diskutil|csrutil|dscl|passwd|shutdown|reboot)(\s|$)"#,
+                     #"git\s+(\S+\s+)*push"#, #"defaults\s+(write|delete)"#, #"rm\s+-\S*[rf]\S*\s+(/|~/?)(\s|$)"#]
+        return rules.contains { command.range(of: $0, options: [.regularExpression, .caseInsensitive]) != nil }
+    }
+}
+
+// ask_user and run_outside_sandbox: every answering AI (Claude, ChatGPT, Gemini, a local model with tools) asks through the
+// app's approval card instead of stopping when its work is blocked on the user. The CLIs' own permission prompts cannot
+// reach the app (headless), so the AI calls these tools; what the card allows runs here, as the user, outside the CLI's sandbox.
+public final class AskLink: ToolProvider {
+    public static let shared = AskLink()
+    public var active: Bool { true }
+    // The chat's stop for a room's answer (Esc, Stop): the card goes and the command ends with it. Set by the chat side.
+    public var answerToken: ((UUID) -> DebateCancellation?)?
+    static let maxCards = 3   // per answer, so a stuck AI does not flood the user
+    public static var plainWait: TimeInterval = 600   // a plain chat answer has 15 minutes in all; tests shorten it
+    static let projectWait: TimeInterval = 3300 // under the bridge's 3610 seconds
+    private let lock = NSLock()
+    private var asked: [String: Int] = [:]
+
+    public func tools() -> [[String: Any]] { [] }
+    public func tools(context: ToolContext) -> [[String: Any]] {
+        guard context.origin == .member else { return [] }
+        let string: [String: Any] = ["type": "string"]
+        func tool(_ name: String, _ description: String, _ props: [String: Any], _ required: [String]) -> [String: Any] {
+            ["name": name, "description": description, "inputSchema": ["type": "object", "properties": props, "required": required, "additionalProperties": false]]
+        }
+        return [
+            tool("ask_user", "Ask the user to allow or refuse something only they can decide, as an approval card (Mac chat, inbox, iPhone). Use it instead of stopping or ending your answer when you are blocked on the user's permission or choice; it waits for the answer, then continue. Phrase it as one yes/no question; for a choice, ask whether to go with your recommendation. At most 3 per answer. Not for what you may decide yourself.",
+                 ["question": string, "why": ["type": "string", "description": "Why you cannot decide this yourself"],
+                  "reversible": ["type": "boolean", "description": "true if what you will do can be undone"],
+                  "recommended": ["type": "string", "description": "What you will do if allowed"]], ["question", "why", "reversible"]),
+            tool("run_outside_sandbox", "Run one shell command as the user outside your sandbox after the user's approval card: network, installs (brew, pip, npm), writes outside your folders, tools your sandbox blocks. Use it instead of giving up when a command fails for permission, network or sandbox reasons. zsh login shell, no Git credentials (push only with git_push), rm moves files to the Trash. Returns exit status and output.",
+                 ["command": string, "why": string,
+                  "folder": ["type": "string", "description": "Working folder: one of your linked folders or inside one (default: the project or chat folder)"],
+                  "timeout_minutes": ["type": "integer", "description": "1-45, default 10"]], ["command", "why"])
+        ]
+    }
+
+    public func call(_ name: String, _ arguments: [String: Any], context: ToolContext) -> [String: Any] {
+        guard context.origin == .member else { return ProjectTools.failure("Not available to an AI that was asked or called to a meeting.") }
+        switch name {
+        case "ask_user": return askUser(arguments, context)
+        case "run_outside_sandbox": return runOutside(arguments, context)
+        default: return ProjectTools.failure("Unknown tool: " + name)
+        }
+    }
+
+    public enum Outcome: Equatable { case allowed, autoAllowed, refused, timedOut }
+
+    // One card through ProjectCenter: the project turn's clock stops while it waits, and it ends with the answer.
+    func card(_ title: String, _ detail: String, auto: Bool, allowLabel: String?, context: ToolContext) -> (Outcome, DebateCancellation) {
+        let run = ProjectWork.run(for: context)
+        let stop = answerToken
+        let token = run?.attempt ?? stop.flatMap { stop in Self.onMain { stop(context.room) } } ?? DebateCancellation()
+        var request = ProjectApproval(room: context.room, run: run?.id ?? UUID(), title: title, detail: detail)
+        request.autoApprove = auto
+        request.allowLabel = allowLabel
+        let deadline = run.map { min($0.deadline, Date().addingTimeInterval(Self.projectWait)) } ?? Date().addingTimeInterval(Self.plainWait)
+        run?.beginApproval(); defer { run?.endApproval() }
+        let outcome = ProjectCenter.shared.decision(request, token: token, deadline: deadline)
+        run?.note(title + " → " + "\(outcome)")
+        return (outcome, token)
+    }
+
+    private func counted(_ context: ToolContext) -> Bool {
+        let key = context.room.uuidString + (context.turn?.uuidString ?? "") + "\(context.projectGeneration ?? -1)"
+        lock.lock(); defer { lock.unlock() }
+        guard asked[key, default: 0] < Self.maxCards else { return false }
+        asked[key, default: 0] += 1
+        return true
+    }
+
+    private func askUser(_ arguments: [String: Any], _ context: ToolContext) -> [String: Any] {
+        let question = (arguments["question"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let why = (arguments["why"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !question.isEmpty, question.count <= 1000, !why.isEmpty, why.count <= 1000 else { return ProjectTools.failure("Give a question and why you cannot decide it yourself (each up to 1000 characters).") }
+        guard counted(context) else { return ProjectTools.failure("This answer already asked \(Self.maxCards) times. Decide yourself or list the open question at the end of your reply.") }
+        let reversible = arguments["reversible"] as? Bool == true
+        var detail = question + "\n\n" + L("AI가 정하지 못하는 이유: ", "Why the AI cannot decide: ") + why
+        if let recommended = arguments["recommended"] as? String, !recommended.isEmpty { detail += "\n" + L("허용하면: ", "If allowed: ") + String(recommended.prefix(1000)) }
+        detail += "\n" + (reversible ? L("되돌릴 수 있음", "Can be undone") : L("되돌릴 수 없음 · 자동 승인 안 함", "Cannot be undone · never auto-approved"))
+        let (outcome, _) = card(L("AI의 질문", "Question from the AI"), detail, auto: reversible, allowLabel: nil, context: context)
+        return Self.reply(outcome, done: nil)
+    }
+
+    private func runOutside(_ arguments: [String: Any], _ context: ToolContext) -> [String: Any] {
+        let command = (arguments["command"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let why = (arguments["why"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !command.isEmpty, command.count <= 4000, !command.contains("\0"), !why.isEmpty, why.count <= 1000 else { return ProjectTools.failure("Give the command (up to 4000 characters) and why it is needed.") }
+        guard let folder = Self.folder(arguments["folder"] as? String, context) else { return ProjectTools.failure("The folder must be one of your linked folders or inside one.") }
+        guard counted(context) else { return ProjectTools.failure("This answer already asked \(Self.maxCards) times. List the commands for the user at the end of your reply instead.") }
+        let minutes = max(1, min(45, arguments["timeout_minutes"] as? Int ?? 10))
+        let userOnly = AutoApproval.userOnly(command)
+        let detail = L("AI 샌드박스 밖에서 내 계정으로 실행해요 (네트워크 켜짐, Git 인증 없음, rm은 휴지통).", "Runs as your user outside the AI's sandbox (network on, no Git credentials, rm to the Trash).")
+            + "\n" + folder + "\n$ " + command + "\n\n" + L("이유: ", "Why: ") + why
+            + (userOnly ? "\n" + L("직접 확인이 필요한 명령 · 자동 승인 안 함", "Needs your own check · never auto-approved") : "")
+        let (outcome, token) = card(L("샌드박스 밖 명령", "Run outside the sandbox"), detail, auto: !userOnly, allowLabel: L("실행", "Run"), context: context)
+        guard outcome == .allowed || outcome == .autoAllowed else { return Self.reply(outcome, done: nil) }
+        do {
+            let reply = try ProjectProcess.run("/bin/zsh", ["-lc", command], cwd: folder, token: token,
+                                               deadline: Date().addingTimeInterval(TimeInterval(minutes) * 60), guarded: true)
+            return Self.reply(outcome, done: "exit=\(reply.status)\n" + reply.output)
+        } catch { return ProjectTools.failure(Self.prefix(outcome) + error.localizedDescription) }
+    }
+
+    // A linked folder or one inside it (symlinks resolved); default the project's root, else the chat's own folder.
+    static func folder(_ asked: String?, _ context: ToolContext) -> String? {
+        let roots = context.roots.filter(\.directory)
+        func real(_ path: String) -> String { URL(fileURLWithPath: path).resolvingSymlinksInPath().path }
+        guard let asked, !asked.isEmpty else {
+            let run = ProjectWork.get(context.projectRun)
+            return run.map(\.binding.root).flatMap { $0.isEmpty ? nil : $0 } ?? (roots.first { $0.writable == true } ?? roots.first)?.path
+        }
+        let path = real(asked)
+        var directory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: path, isDirectory: &directory), directory.boolValue,
+              roots.contains(where: { path == real($0.path) || path.hasPrefix(real($0.path) + "/") }) else { return nil }
+        return path
+    }
+
+    static func prefix(_ outcome: Outcome) -> String {
+        outcome == .autoAllowed ? "Allowed by the app's approval timer: the user did not answer in \(Int(AutoApproval.grace / 60)) minutes. Say so in your reply.\n" : "Allowed by the user.\n"
+    }
+    static func reply(_ outcome: Outcome, done: String?) -> [String: Any] {
+        let text: String
+        switch outcome {
+        case .allowed, .autoAllowed: text = prefix(outcome) + (done ?? "Go ahead.")
+        case .refused: text = "The user refused. Do not do it another way; continue without it or tell the user what is left."
+        case .timedOut: text = "No answer in time; treated as refused. Do not retry now: continue without it and list it at the end of your reply for the user."
+        }
+        return ["content": [["type": "text", "text": text]], "isError": outcome == .refused || outcome == .timedOut]
+    }
+    // The chat's state lives on the main thread; a busy main thread (a test waiting on this call) gives nil after a second.
+    private static func onMain<T>(_ work: @escaping () -> T?) -> T? {
+        if Thread.isMainThread { return work() }
+        let box = NSLock(), done = DispatchSemaphore(value: 0)
+        var value: T?
+        DispatchQueue.main.async { let found = work(); box.lock(); value = found; box.unlock(); done.signal() }
+        guard done.wait(timeout: .now() + 1) == .success else { return nil }
+        box.lock(); defer { box.unlock() }
+        return value
+    }
+}

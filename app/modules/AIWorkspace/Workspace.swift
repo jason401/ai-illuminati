@@ -223,19 +223,11 @@ public struct WorkspaceInvocation {
     // its home, or /etc/codex). Codex then silently falls back to a read-only root, so full auto asks for workspace-write.
     var codexFullAccessAllowed: Bool {
         if let codexFullAccessAtSetup { return codexFullAccessAtSetup }
-        guard let account, account.provider == .codex else { return true }
-        var texts = [(try? String(contentsOfFile: "/etc/codex/requirements.toml", encoding: .utf8)) ?? ""]
-        if let data = FileManager.default.contents(atPath: account.codexHome + "/cloud-config-bundle-cache.json"),
-           let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-           let bundle = (object["signed_payload"] as? [String: Any])?["bundle"] as? [String: Any],
-           let managed = (bundle["requirements_toml"] as? [String: Any])?["enterprise_managed"] as? [[String: Any]] {
-            texts += managed.compactMap { $0["contents"] as? String }
-        }
-        return !texts.contains { text in
-            guard let start = text.range(of: "allowed_sandbox_modes") else { return false }
-            let list = text[start.upperBound...].prefix { $0 != "]" }
-            return !list.contains("danger-full-access")
-        }
+        return codexPolicy.allows("sandbox_modes", "danger-full-access")
+    }
+    var codexPolicy: CodexPolicy {
+        guard let account, account.provider == .codex else { return CodexPolicy(texts: []) }
+        return CodexPolicy.load(home: account.codexHome)
     }
 
     static func jsonArgument(_ object: Any) -> String {
@@ -353,19 +345,22 @@ public struct WorkspaceInvocation {
                 i += 1
             }
             let own = level == .view || binding.projectRunID != nil ? ownFolders : []
+            let policy = codexPolicy, approval = json(policy.approval())
             if binding.fullAccessActive, terminalAllowed, codexFullAccessAllowed {
                 // Sub-agents like Claude's Agent tool; they run in this process with the same guarded environment.
-                result = ["-c", "sandbox_mode=\"danger-full-access\"", "-c", "approval_policy=\"never\"", "-c", "features.shell_tool=true",
-                          "-c", "features.multi_agent=true", "-c", "web_search=" + json(webAllowed ? "live" : "disabled"),
+                result = ["-c", "sandbox_mode=\"danger-full-access\"", "-c", "approval_policy=" + approval, "-c", "features.shell_tool=true",
+                          "-c", "features.multi_agent=true", "-c", "web_search=" + json(policy.webSearch(webAllowed ? "live" : "disabled")),
                           "-c", "mcp_servers.illuminati.command=" + json(command), "-c", "mcp_servers.illuminati.args=" + json(args),
                           "-c", "mcp_servers.illuminati.required=true", "-c", "mcp_servers.illuminati.default_tools_approval_mode=\"approve\"",
                           "-c", "mcp_servers.illuminati.tool_timeout_sec=3610"] + base
                 break
             }
-            result = ["-c", "sandbox_mode=" + json(level == .view && own.isEmpty ? "read-only" : "workspace-write"), "-c", "approval_policy=\"never\"", "-c", "features.shell_tool=" + (shell ? "true" : "false"),
+            // Network stays off: under a managed network policy Codex's proxy asks per new domain, and exec cannot ask
+            // (checked 2026-12-04, pypi.org got 403). Commands that need it go through run_outside_sandbox's card.
+            result = ["-c", "sandbox_mode=" + json(level == .view && own.isEmpty ? "read-only" : "workspace-write"), "-c", "approval_policy=" + approval, "-c", "features.shell_tool=" + (shell ? "true" : "false"),
                       "-c", "features.multi_agent=false", "-c", "sandbox_workspace_write.writable_roots=" + json(level == .view ? own : executionFolders),
                       "-c", "sandbox_workspace_write.exclude_slash_tmp=true", "-c", "sandbox_workspace_write.exclude_tmpdir_env_var=true",
-                      "-c", "sandbox_workspace_write.network_access=false", "-c", "web_search=" + json(web ? "live" : "disabled"),
+                      "-c", "sandbox_workspace_write.network_access=false", "-c", "web_search=" + json(policy.webSearch(web ? "live" : "disabled")),
                       "-c", "mcp_servers.illuminati.command=" + json(command), "-c", "mcp_servers.illuminati.args=" + json(args),
                       "-c", "mcp_servers.illuminati.required=true",
                       // The bridge itself allows writes only in the chat folder (or after a backup), so its calls
@@ -457,6 +452,48 @@ public struct WorkspaceInvocation {
         settings["permissions"] = permissions
         arguments += ["--settings", String(decoding: try JSONSerialization.data(withJSONObject: settings, options: .withoutEscapingSlashes), as: UTF8.self)]
     }
+}
+
+// The managed requirements Codex itself applies: /etc/codex and the cloud bundle cached in its home. A bundle cached for
+// another account (a home copied while a school login was active) is ignored, as Codex does; an expired one of the same
+// account still counts, because Codex fetches the same rules again at start.
+struct CodexPolicy {
+    var texts: [String]
+    static func load(home: String) -> CodexPolicy {
+        var texts = [(try? String(contentsOfFile: "/etc/codex/requirements.toml", encoding: .utf8)) ?? ""]
+        if let data = FileManager.default.contents(atPath: home + "/cloud-config-bundle-cache.json"),
+           let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let payload = object["signed_payload"] as? [String: Any],
+           let managed = ((payload["bundle"] as? [String: Any])?["requirements_toml"] as? [String: Any])?["enterprise_managed"] as? [[String: Any]] {
+            let auth = FileManager.default.contents(atPath: home + "/auth.json").flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+            let signedIn = (auth?["tokens"] as? [String: Any])?["account_id"] as? String
+            let cached = payload["account_id"] as? String
+            if signedIn == nil || cached == nil || signedIn == cached { texts += managed.compactMap { $0["contents"] as? String } }
+        }
+        return CodexPolicy(texts: texts)
+    }
+    // `allowed_<key> = [ … ]` of every text that sets it (all must allow); nil when none does.
+    func allowed(_ key: String) -> [String]? {
+        let lists = texts.compactMap { text -> [String]? in
+            guard let start = text.range(of: "allowed_" + key) else { return nil }
+            let rest = text[start.upperBound...]
+            guard let open = rest.firstIndex(of: "[") else { return nil }
+            let body = rest[rest.index(after: open)...].prefix { $0 != "]" }
+            return body.split(separator: "\"", omittingEmptySubsequences: false).enumerated().filter { $0.offset % 2 == 1 }.map { String($0.element) }
+        }
+        guard var result = lists.first else { return nil }
+        for list in lists.dropFirst() { result = result.filter(list.contains) }
+        return result
+    }
+    func allows(_ key: String, _ value: String) -> Bool { allowed(key)?.contains(value) ?? true }
+    // The wanted value when allowed, else the first allowed of the fallbacks: asking for a forbidden value only adds a
+    // warning and Codex's own fallback.
+    func pick(_ key: String, _ wanted: String, _ fallbacks: [String]) -> String {
+        guard let list = allowed(key), !list.contains(wanted) else { return wanted }
+        return fallbacks.first(where: list.contains) ?? list.first ?? wanted
+    }
+    func approval() -> String { pick("approval_policies", "never", ["on-request", "on-failure", "untrusted"]) }
+    func webSearch(_ wanted: String) -> String { wanted == "disabled" ? wanted : pick("web_search_modes", wanted, ["cached", "disabled"]) }
 }
 
 extension GeminiLinks {

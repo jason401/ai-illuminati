@@ -138,22 +138,28 @@ public struct WorkspaceBinding: Codable {
 
 // Hosts Claude's sandbox reaches without a card (sandbox.network.allowedDomains, measured with 2.1.300: a listed host
 // connects, one outside still asks with SandboxNetworkAccess): package registries and Git hosts, so pip, brew, npm, conda
-// and git clone do not ask each time, then the user's own (Settings by AI › every AI).
+// and git clone do not ask each time, then the user's own (Settings by AI › every AI). A brew bottle on ghcr.io redirects
+// to pkg-containers.githubusercontent.com (measured: without it, that host asks).
 public enum SandboxDomains {
     public static let defaults = ["pypi.org", "files.pythonhosted.org", "github.com", "objects.githubusercontent.com",
                                   "raw.githubusercontent.com", "codeload.github.com", "formulae.brew.sh", "ghcr.io",
-                                  "registry.npmjs.org", "conda.anaconda.org", "repo.anaconda.com"]
+                                  "pkg-containers.githubusercontent.com", "registry.npmjs.org", "conda.anaconda.org",
+                                  "repo.anaconda.com"]
     static let userKey = "sandboxAllowedDomains"
     public static var user: [String] {
         get { (UserDefaults.app.stringArray(forKey: userKey) ?? []).compactMap(domain) }
         set { UserDefaults.app.set(unique(newValue.compactMap(domain)), forKey: userKey) }
     }
-    // A host as typed or pasted ("https://Example.org/x" → "example.org"), or "*.host" for its subdomains; nil if not one.
+    // A host as typed or pasted ("https://user:pw@Example.org:443/x" → "example.org", parsed as a URL so a login or port
+    // is never taken for the host), or "*.host" for its subdomains; nil if not one.
     public static func domain(_ text: String) -> String? {
-        var host = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if let range = host.range(of: "://") { host = String(host[range.upperBound...]) }
-        host = String(host.prefix { $0 != "/" && $0 != ":" })
-        return host.range(of: #"^(\*\.)?[a-z0-9-]+(\.[a-z0-9-]+)+$"#, options: .regularExpression) == nil ? nil : host
+        var typed = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let wildcard = typed.hasPrefix("*.")
+        if wildcard { typed.removeFirst(2) } else if !typed.contains("://") { typed = "https://" + typed }
+        guard !(wildcard && typed.contains(where: { "/:@?#".contains($0) })),
+              let host = wildcard ? typed : URLComponents(string: typed)?.host,
+              host.range(of: #"^[a-z0-9-]+(\.[a-z0-9-]+)+$"#, options: .regularExpression) != nil else { return nil }
+        return (wildcard ? "*." : "") + host
     }
     // The defaults, the user's, then the domains of the rules this call already allows (WebFetch(domain:…) remembered on a
     // card), each once.

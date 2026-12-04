@@ -210,10 +210,12 @@ func allowedDomains(_ args: [String]) -> [String]? {
     ((settings(args)["sandbox"] as? [String: Any])?["network"] as? [String: Any])?["allowedDomains"] as? [String]
 }
 expect(allowedDomains(exe) == SandboxDomains.defaults && allowedDomains(viewClaude) == SandboxDomains.defaults
-       && ["pypi.org", "files.pythonhosted.org", "github.com", "codeload.github.com", "formulae.brew.sh", "registry.npmjs.org",
-           "conda.anaconda.org"].allSatisfy(SandboxDomains.defaults.contains), "Claude's sandbox gets the default domains: \(String(describing: allowedDomains(exe)))")
+       && ["pypi.org", "files.pythonhosted.org", "github.com", "codeload.github.com", "formulae.brew.sh", "ghcr.io",
+           "pkg-containers.githubusercontent.com", "registry.npmjs.org", "conda.anaconda.org"].allSatisfy(SandboxDomains.defaults.contains), "Claude's sandbox gets the default domains: \(String(describing: allowedDomains(exe)))")
 expect(SandboxDomains.domain(" https://Example.ORG:443/simple ") == "example.org" && SandboxDomains.domain("*.example.org") == "*.example.org"
-       && SandboxDomains.domain("pypi.org/simple") == "pypi.org" && ["", "*", "*.org", "exa mple.org", "localhost", "a..b"].allSatisfy { SandboxDomains.domain($0) == nil },
+       && SandboxDomains.domain("pypi.org/simple") == "pypi.org" && SandboxDomains.domain("https://user.example:pw@repo.example/a") == "repo.example"
+       && SandboxDomains.domain("user.example:pw@repo.example") == "repo.example" && SandboxDomains.domain("pypi.org:8080") == "pypi.org"
+       && ["", "*", "*.org", "exa mple.org", "localhost", "a..b", "*.a.example@b.example", "*.a.example/x", "*.*.example"].allSatisfy { SandboxDomains.domain($0) == nil },
        "a typed host is cleaned up, a non-host refused")
 SandboxDomains.user = ["Example.org", "example.org", "not a host", "pypi.org", "*.corp.example"]
 expect(SandboxDomains.user == ["example.org", "pypi.org", "*.corp.example"], "the user's list keeps hosts once: \(SandboxDomains.user)")

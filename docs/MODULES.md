@@ -574,8 +574,10 @@ Public names and why (everything else stays internal: `AutoGuard` whole, `Worksp
 - `SandboxDomains` (2026-12-04: `defaults`, `user`, `domain(_:)`): the hosts Claude's sandbox (view and execute, not full
   access) reaches without a "Network access" card, written as `sandbox.network.allowedDomains` (measured with 2.1.300: a
   listed host gets 200 with no `SandboxNetworkAccess` question, example.com still asks; `*.host` covers its subdomains, not
-  the host itself). The defaults are package registries and Git hosts (pip, brew, npm, conda, git clone); `user` is the
-  list the user edits in Settings by AI › every AI (UserDefaults `sandboxAllowedDomains`, cleaned by `domain`, each once);
+  the host itself). The defaults are package registries and Git hosts (pip, brew, npm, conda, git clone), including
+  `pkg-containers.githubusercontent.com` where ghcr.io redirects brew bottles (measured: without it, that host asks); `user`
+  is the list the user edits in Settings by AI › every AI (UserDefaults `sandboxAllowedDomains`, cleaned by `domain`, which
+  reads a pasted URL's real host, never its login or port, and checks `*.host` on its own; each once);
   the remembered `WebFetch(domain:…)` rules the call already allows are added after them without duplicates. A folder
   rule, so it lives here; Codex keeps its network off (a later step). Checked in workspace_contract.
 - `WorkspaceInvocation.protectKnowledge(syncFolder:)` lets the app supply the selected sync folder from AIChat (it

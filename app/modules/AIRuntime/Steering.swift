@@ -65,16 +65,30 @@ public final class SteerChannel {
 /// A permission question Claude asks while it answers (`--permission-prompt-tool stdio`, a `can_use_tool` control
 /// request; measured with Claude Code 2.1.300): the caller (`RunConditions.permission`) decides, this only carries it.
 /// tool: "Bash", "SandboxNetworkAccess" (input "host"), "Edit"…; over: the answer ended, nobody waits for the decision;
-/// call: the same for every question of one Claude call (its own limit of cards).
+/// call: the same for every question of one Claude call (its own limit of cards); suggestions: the rules Claude would
+/// save to stop asking ("Bash(touch probe.txt && echo done)", "WebFetch(domain:pypi.org)"), as it wrote them.
 public struct NativePermission {
     public let tool: String
     public let input: [String: Any]
     public let summary: String?       // Claude's own words for it ("Allow network connection to pypi.org?")
     public let blockedPath: String?
     public let call: String
+    public let suggestions: [String]
     public let over: () -> Bool
-    public init(tool: String, input: [String: Any], summary: String? = nil, blockedPath: String? = nil, call: String = "", over: @escaping () -> Bool = { false }) {
-        self.tool = tool; self.input = input; self.summary = summary; self.blockedPath = blockedPath; self.call = call; self.over = over
+    public init(tool: String, input: [String: Any], summary: String? = nil, blockedPath: String? = nil, call: String = "",
+                suggestions: [String] = [], over: @escaping () -> Bool = { false }) {
+        self.tool = tool; self.input = input; self.summary = summary; self.blockedPath = blockedPath; self.call = call
+        self.suggestions = suggestions; self.over = over
+    }
+    /// `permission_suggestions` as rule strings: only "addRules" with a tool and its content (a bare "Bash" would allow
+    /// every command).
+    static func rules(_ suggestions: Any?) -> [String] {
+        (suggestions as? [[String: Any]] ?? []).filter { $0["type"] as? String == "addRules" }
+            .flatMap { $0["rules"] as? [[String: Any]] ?? [] }
+            .compactMap { rule in
+                guard let tool = rule["toolName"] as? String, !tool.isEmpty, let content = rule["ruleContent"] as? String, !content.isEmpty else { return nil }
+                return tool + "(" + content + ")"
+            }
     }
 }
 public enum NativeVerdict: Equatable { case allow, deny(String) }
@@ -195,6 +209,7 @@ final class SteerLink {
                 let input = request["input"] as? [String: Any] ?? [:]
                 let question = NativePermission(tool: request["tool_name"] as? String ?? "", input: input, summary: request["description"] as? String,
                                                 blockedPath: request["blocked_path"] as? String, call: self?.call ?? "",
+                                                suggestions: NativePermission.rules(request["permission_suggestions"]),
                                                 over: { [weak self] in self?.isOpen != true })
                 switch ask(question) {
                 case .allow: response = ["subtype": "success", "request_id": id, "response": ["behavior": "allow", "updatedInput": input]]

@@ -362,7 +362,8 @@ struct GatheredApprovalCard: View {
             HStack {
                 Button(L("거절", "Deny")) { ProjectCenter.shared.decide(request.id, allow: false) }
                 Spacer()
-                Button(request.same == nil ? L("허용", "Allow") : L("한 번만", "Just once")) { ProjectCenter.shared.decide(request.id, allow: true) }
+                ApprovalScopeButtons(request: request)
+                Button(request.same == nil ? request.allowLabel ?? L("허용", "Allow") : L("한 번만", "Just once")) { ProjectCenter.shared.decide(request.id, allow: true) }
                 if request.same != nil {
                     Button(L("이번 분할 동안 허용", "Allow during this split")) { discussion.allowForSplit(request) }.buttonStyle(.borderedProminent)
                         .help(L("같은 명령(실행 파일·인자·작업 폴더·설정·스크립트가 모두 같을 때)은 이 분할이 끝날 때까지 다시 묻지 않아요.",

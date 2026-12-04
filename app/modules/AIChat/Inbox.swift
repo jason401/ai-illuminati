@@ -224,6 +224,10 @@ struct InboxPanel: View {
                 Button(request.allowLabel ?? L("허용", "Allow")) { center.decide(request.id, allow: true) }.buttonStyle(.borderedProminent)
             }
             .font(.system(size: 12)).controlSize(.small)
+            // 280 pt has no room for them in the same row.
+            if !request.scopes.isEmpty {
+                HStack(spacing: 8) { Spacer(); ApprovalScopeButtons(request: request) }.font(.system(size: 12)).controlSize(.small)
+            }
         }
         .padding(.leading, 23).padding(.trailing, 8).padding(.bottom, 8)
     }

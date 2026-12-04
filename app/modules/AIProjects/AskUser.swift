@@ -97,20 +97,21 @@ public final class AskLink: ToolProvider {
     public enum Outcome: Equatable { case allowed, autoAllowed, refused, timedOut }
 
     // One card through ProjectCenter: the project turn's clock stops while it waits, and it ends with the answer.
-    func card(_ title: String, _ detail: String, auto: Bool, allowLabel: String?, context: ToolContext,
-              stillWanted: (() -> Bool)? = nil) -> (Outcome, DebateCancellation) {
+    func card(_ title: String, _ detail: String, auto: Bool, allowLabel: String?, context: ToolContext, scopes: [ApprovalScope] = [],
+              stillWanted: (() -> Bool)? = nil) -> (Outcome, DebateCancellation, ApprovalScope?) {
         let run = ProjectWork.run(for: context)
         let stop = answerToken
         let token = run?.attempt ?? stop.flatMap { stop in Self.onMain { stop(context.room) } } ?? DebateCancellation()
         var request = ProjectApproval(room: context.room, run: run?.id ?? UUID(), title: title, detail: detail)
         request.autoApprove = auto
         request.allowLabel = allowLabel
+        request.scopes = scopes
         request.stillWanted = stillWanted
         let deadline = run.map { min($0.deadline, Date().addingTimeInterval(Self.projectWait)) } ?? Date().addingTimeInterval(Self.plainWait)
         run?.beginApproval(); defer { run?.endApproval() }
-        let outcome = ProjectCenter.shared.decision(request, token: token, deadline: deadline)
-        run?.note(title + " → " + "\(outcome)")
-        return (outcome, token)
+        let (outcome, scope) = ProjectCenter.shared.settle(request, token: token, deadline: deadline)
+        run?.note(title + " → " + "\(outcome)" + (scope.map { " (\($0.rawValue))" } ?? ""))
+        return (outcome, token, scope)
     }
 
     private func counted(_ context: ToolContext) -> Bool {
@@ -130,7 +131,7 @@ public final class AskLink: ToolProvider {
         var detail = question + "\n\n" + L("AI가 정하지 못하는 이유: ", "Why the AI cannot decide: ") + why
         if let recommended = arguments["recommended"] as? String, !recommended.isEmpty { detail += "\n" + L("허용하면: ", "If allowed: ") + String(recommended.prefix(1000)) }
         detail += "\n" + (reversible ? L("되돌릴 수 있음", "Can be undone") : L("되돌릴 수 없음 · 자동 승인 안 함", "Cannot be undone · never auto-approved"))
-        let (outcome, _) = card(L("AI의 질문", "Question from the AI"), detail, auto: reversible, allowLabel: nil, context: context)
+        let (outcome, _, _) = card(L("AI의 질문", "Question from the AI"), detail, auto: reversible, allowLabel: nil, context: context)
         return Self.reply(outcome, done: nil)
     }
 
@@ -148,7 +149,7 @@ public final class AskLink: ToolProvider {
             + (userOnly ? "\n" + L("직접 확인이 필요한 명령 · 자동 승인 안 함", "Needs your own check · never auto-approved") : "")
         // Switched off while the card waits: the card closes at once, and stays closed if it is switched on again.
         var switchedOff = false
-        let (outcome, token) = card(L("샌드박스 밖 명령", "Run outside the sandbox"), detail, auto: !userOnly, allowLabel: L("실행", "Run"), context: context,
+        let (outcome, token, _) = card(L("샌드박스 밖 명령", "Run outside the sandbox"), detail, auto: !userOnly, allowLabel: L("실행", "Run"), context: context,
                                     stillWanted: { switchedOff = switchedOff || !Self.outsideAllowed(context.asker); return !switchedOff })
         guard !switchedOff, Self.outsideAllowed(context.asker) else { return ProjectTools.failure("Not run: " + Self.outsideOff) }
         guard outcome == .allowed || outcome == .autoAllowed else { return Self.reply(outcome, done: nil) }
@@ -161,17 +162,21 @@ public final class AskLink: ToolProvider {
 
     // Claude's own permission questions (RunConditions.permission): what it would do in its sandbox and cannot without
     // the user (a network host outside the list, a command or file outside its rules) comes as the same card, with
-    // "Just this once" (the user's choice, 2026-12-04; remembered rules come later). Not counted with ask_user's 3:
-    // a working AI may ask often, so it has its own limit, per Claude call (another AI or a retry in the same turn has its
-    // own). Opinion mode never edits files: refused without a card.
+    // "Just this once", "For this chat" and "Always in this project" (the user's choice, 2026-12-04). The last two save
+    // Claude's own suggested rules (PermissionRules): the next calls get them as allowed, and the same rule asked again
+    // in this answer is allowed without a card. Not counted with ask_user's 3: a working AI may ask often, so it has its
+    // own limit, per Claude call (another AI or a retry in the same turn has its own). Opinion mode never edits files:
+    // refused without a card. project: the chat's project; without one there is no "Always in this project".
     static let maxNative = 12
     private var nativeAsked: [String: Int] = [:]
-    public func native(_ question: NativePermission, context: ToolContext, readsOnly: Bool) -> NativeVerdict {
+    public func native(_ question: NativePermission, context: ToolContext, readsOnly: Bool, project: ProjectBinding? = nil) -> NativeVerdict {
         let edits = ["Edit", "Write", "MultiEdit", "NotebookEdit"].contains(question.tool)
         guard context.origin == .member, !(readsOnly && edits) else {
             return .deny("Not allowed here: in this mode you may change only your own folders. Do not try another way; give your view or list the change for the user.")
         }
         guard Self.outsideAllowed(context.asker) else { return .deny(Self.outsideOff) }
+        let rules = Self.rememberable(question)
+        if !rules.isEmpty, Set(rules).isSubset(of: PermissionRules.shared.rules(room: context.room, project: project)) { return .allow }
         let key = question.call.isEmpty ? context.room.uuidString + (context.turn?.uuidString ?? "") : question.call
         lock.lock()
         let fresh = nativeAsked[key, default: 0] < Self.maxNative
@@ -180,14 +185,28 @@ public final class AskLink: ToolProvider {
         guard fresh else { return .deny("This answer already asked the user \(Self.maxNative) times. Continue without it and list what is left at the end of your reply.") }
         let (title, detail, auto) = Self.describe(question)
         var gone = false
-        let (outcome, _) = card(title, detail, auto: auto, allowLabel: L("이번 한 번", "Just this once"), context: context,
-                                stillWanted: { gone = gone || question.over() || !Self.outsideAllowed(context.asker); return !gone })
+        let scopes: [ApprovalScope] = rules.isEmpty ? [] : project == nil ? [.chat] : [.chat, .project]
+        let (outcome, _, scope) = card(title, detail, auto: auto, allowLabel: L("이번 한 번", "Just this once"), context: context, scopes: scopes,
+                                       stillWanted: { gone = gone || question.over() || !Self.outsideAllowed(context.asker); return !gone })
         guard !gone else { return .deny("Not allowed: " + Self.outsideOff) }
+        if outcome == .allowed, let scope { PermissionRules.shared.remember(rules, scope, room: context.room, project: project) }
         switch outcome {
         case .allowed, .autoAllowed: return .allow
         case .refused: return .deny("The user refused. Do not do it another way (no run_outside_sandbox for it either); continue without it or tell the user what is left.")
         case .timedOut: return .deny("No answer in time; treated as refused. Do not retry now: continue without it and list it at the end of your reply for the user.")
         }
+    }
+
+    // The rules a card may remember: Claude's suggestions when every one is a command (never a user-only one, nor one
+    // the card shows only in part) or a network domain. Files outside the folders are asked each time (no backup there).
+    static func rememberable(_ question: NativePermission) -> [String] {
+        let whole = question.input["command"] as? String ?? ""
+        guard !question.suggestions.isEmpty, !AutoApproval.userOnly(whole), whole.count <= 4000 else { return [] }
+        let ok = question.suggestions.allSatisfy { rule in
+            if rule.hasPrefix("Bash("), rule.hasSuffix(")"), rule.count > 6 { return !AutoApproval.userOnly(String(rule.dropFirst(5).dropLast())) && rule.count <= 4006 }
+            return rule.range(of: #"^WebFetch\(domain:[A-Za-z0-9.*-]+\)$"#, options: .regularExpression) != nil
+        }
+        return ok ? question.suggestions : []
     }
 
     // The card's words for one question, and whether the approval timer may allow it: never a user-only command, one

@@ -6,6 +6,17 @@ import AIRuntime
 import AIWorkspace
 import AIProjects
 
+// A card's Allow buttons that also remember the answer (ProjectApproval.scopes: "For this chat", "Always in this
+// project"), beside its plain Allow: the same in the chat's card, the approval window and the inbox.
+struct ApprovalScopeButtons: View {
+    let request: ProjectApproval
+    var body: some View {
+        ForEach(request.scopes, id: \.self) { scope in
+            Button(scope.label) { ProjectCenter.shared.decide(request.id, allow: true, scope: scope) }
+        }
+    }
+}
+
 struct ProjectApprovalView: View {
     let room: UUID
     var discussion: Discussion?
@@ -31,6 +42,7 @@ struct ProjectApprovalView: View {
                         if let always = request.alwaysAllow {
                             Button(L("항상 허용", "Always Allow")) { always(); center.decide(request.id, allow: true) }
                         }
+                        ApprovalScopeButtons(request: request)
                         Button(request.allowLabel ?? L("허용", "Allow")) { center.decide(request.id, allow: true) }.buttonStyle(.borderedProminent)
                     }
                 }.padding(12).background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
@@ -273,6 +285,7 @@ public struct ApprovalListView: View {
                 Button(L("거절", "Deny")) { center.decide(request.id, allow: false) }
                 Button(L("채팅 열기", "Open chat")) { openChat(request.room) }
                 Spacer()
+                ApprovalScopeButtons(request: request)
                 Button(request.allowLabel ?? L("허용", "Allow")) { center.decide(request.id, allow: true) }.buttonStyle(.borderedProminent)
             }
         }.padding(12).background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))

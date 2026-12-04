@@ -509,14 +509,16 @@ def read():
 first = read(); got.append(first["type"] + ":" + first.get("request", {}).get("subtype", ""))
 out({"type": "control_response", "response": {"subtype": "success", "request_id": first["request_id"], "response": {}}})
 message = read(); got.append(message["type"])
-def ask(n, tool, inp):
-    out({"type": "control_request", "request_id": "r%d" % n, "request": {"subtype": "can_use_tool", "tool_name": tool, "input": inp, "description": "why " + tool}})
+def ask(n, tool, inp, rules):
+    out({"type": "control_request", "request_id": "r%d" % n, "request": {"subtype": "can_use_tool", "tool_name": tool, "input": inp, "description": "why " + tool,
+         "permission_suggestions": [{"type": "addRules", "rules": rules, "behavior": "allow", "destination": "localSettings"},
+                                    {"type": "addDirectories", "directories": ["/tmp"], "destination": "session"}]}})
     reply = read()
     r = reply["response"]
     got.append("%s:%s:%s" % (r["request_id"], r["response"]["behavior"], r["response"].get("message", json.dumps(r["response"].get("updatedInput")))))
 out({"type": "assistant", "parent_tool_use_id": None, "message": {"content": [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "touch x"}}]}})
-ask(1, "Bash", {"command": "touch x"})
-ask(2, "SandboxNetworkAccess", {"host": "pypi.org"})
+ask(1, "Bash", {"command": "touch x"}, [{"toolName": "Bash", "ruleContent": "touch x"}, {"toolName": "Bash"}])
+ask(2, "SandboxNetworkAccess", {"host": "pypi.org"}, [{"toolName": "WebFetch", "ruleContent": "domain:pypi.org"}])
 out({"type": "user", "parent_tool_use_id": None, "message": {"content": [{"type": "tool_result", "tool_use_id": "t1"}]}})
 open(d + "/stdin", "w").write("\n".join(got))
 out({"type": "result", "is_error": False, "result": "asked twice"})
@@ -525,6 +527,7 @@ do {
     clear()
     var asked: [String] = []
     var calls: Set<String> = []
+    var suggested: [[String]] = []
     let lock = NSLock()
     var conditions = run("ask")
     func mode(_ name: String) -> RunConditions.Folders {
@@ -535,7 +538,8 @@ do {
     }
     conditions.folders = mode("dontAsk")
     conditions.permission = { question in
-        lock.lock(); asked.append(question.tool + ":" + (question.summary ?? "") + ":\(question.over())"); calls.insert(question.call); lock.unlock()
+        lock.lock(); asked.append(question.tool + ":" + (question.summary ?? "") + ":\(question.over())"); calls.insert(question.call)
+        suggested.append(question.suggestions); lock.unlock()
         return question.tool == "Bash" ? .allow : .deny("no network")
     }
     let result = Answerer.ask(claude, prompt: "work", timeout: 20, run: conditions, progress: { _ in })
@@ -552,6 +556,8 @@ do {
     lock.lock()
     expect(asked == ["Bash:why Bash:false", "SandboxNetworkAccess:why SandboxNetworkAccess:false"], "the caller sees each question while the answer runs: \(asked)")
     expect(calls.count == 1 && calls.first?.isEmpty == false, "one call's questions share one call id: \(calls)")
+    // Claude's suggested rules as rule strings: only addRules with a tool and its content (a bare "Bash" is every command).
+    expect(suggested == [["Bash(touch x)"], ["WebFetch(domain:pypi.org)"]], "each question carries Claude's own rules: \(suggested)")
     lock.unlock()
     // Background work still running at the first result can ask too: the input stays open for that answer and closes
     // once the work ended (so Claude is not kept waiting for input). Each call has its own id for its card limit.

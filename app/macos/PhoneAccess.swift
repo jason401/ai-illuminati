@@ -381,7 +381,7 @@ final class PhoneServer: ObservableObject {
     // POST /api/chat/new {text, images, project?, mentions?, config?} → {id}, GET /api/chat/new[?project=&account=&model=&effort=]
     // (its message box's @ and / lists and chips), POST /api/chat/<id>/send {text, images, mentions?}, POST /api/chat/<id>/notes {text},
     // POST /api/chat/<id>/pictures {turn} (load again), POST /api/chat/<id>/configure {account|model|effort} ("" = Auto),
-    // POST /api/approval/<id> {allow}, POST /api/inbox/<room>/dismiss and /restore (an AI's request out of the inbox, and Undo),
+    // POST /api/approval/<id> {allow, scope?}, POST /api/inbox/<room>/dismiss and /restore (an AI's request out of the inbox, and Undo),
     // GET /api/project?id=<project> (its Project info, only to read), POST /api/fold {key, folded} (a list section or project folder, shared with the Mac's sidebar),
     // GET /api/usage, POST /api/usage/refresh (returns the cached reading immediately),
     // GET /api/update, POST /api/update/check, POST /api/update/install (409 while an update step runs).
@@ -464,7 +464,7 @@ final class PhoneServer: ObservableObject {
                 if let why = RemoteChats.decideKnowledge(id, apply: allow) { return why.isEmpty ? .json(["ok": true]) : .error(409, why) }
                 return .error(409, L("이미 처리된 요청이에요.", "This request was already decided."))
             }
-            ProjectCenter.shared.decide(id, allow: allow)
+            ProjectCenter.shared.decide(id, allow: allow, scope: (request.json?["scope"] as? String).flatMap(ApprovalScope.init(rawValue:)))
             return .json(["ok": true])
         default:
             return .error(404, "not found")

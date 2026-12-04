@@ -159,6 +159,8 @@ public struct ProjectApproval: Identifiable {
     public var command: String? = nil
     public var same: String? = nil
     public var allowLabel: String? = nil   // the Allow button's words when it allows less than "Allow" says (a Mac control card)
+    // More Allow buttons that also remember the answer (Claude's own questions, AskLink.native): one per scope, after allowLabel.
+    public var scopes: [ApprovalScope] = []
     // The approval timer may allow it after AutoApproval.grace (AskUser.swift): only cards that stay on this Mac and can be undone.
     public var autoApprove = false
     // Asked while the card waits: false closes it as refused (run_outside_sandbox switched off in Settings by AI), so turning
@@ -167,6 +169,11 @@ public struct ProjectApproval: Identifiable {
     public init(room: UUID, run: UUID, title: String, detail: String, created: Date = Date(), deadline: Date? = nil, alwaysAllow: (() -> Void)? = nil) {
         self.room = room; self.run = run; self.title = title; self.detail = detail; self.created = created; self.deadline = deadline; self.alwaysAllow = alwaysAllow
     }
+}
+// How long an allowed card's answer is remembered: for this chat (until the app quits) or always in the chat's project.
+public enum ApprovalScope: String, CaseIterable {
+    case chat, project
+    public var label: String { self == .chat ? L("이 채팅 동안", "For this chat") : L("이 프로젝트에서 항상", "Always in this project") }
 }
 // One list for every place that shows approvals: the chat card, the banner, the menu bar, the approval
 // window and the macOS notification all follow `requests`, so deciding in one place clears them all.
@@ -178,10 +185,17 @@ public final class ProjectCenter: ObservableObject {
     public func dismiss(_ id: UUID) { expired.removeAll { $0.id == id } }
     private let lock = NSLock()
     private var decisions: [UUID: Bool] = [:]
+    private var scopes: [UUID: ApprovalScope] = [:]
     private var accepting = true
     private var approvalEpoch = 0
     public func resume() { lock.lock(); accepting = true; lock.unlock() }
-    public func decide(_ id: UUID, allow: Bool) { guard requests.contains(where: { $0.id == id }) else { return }; lock.lock(); decisions[id] = allow; lock.unlock(); requests.removeAll { $0.id == id } }
+    // scope: one of the card's own scopes (another is taken as a plain Allow).
+    public func decide(_ id: UUID, allow: Bool, scope: ApprovalScope? = nil) {
+        guard let request = requests.first(where: { $0.id == id }) else { return }
+        lock.lock(); decisions[id] = allow
+        if allow, let scope, request.scopes.contains(scope) { scopes[id] = scope }
+        lock.unlock(); requests.removeAll { $0.id == id }
+    }
     // Asked on the requesting thread before a card is shown: true means the user already allowed this very request
     // (a sub-room's command allowed for its split). No card then.
     public var preapproved: ((ProjectApproval) -> Bool)?
@@ -191,9 +205,13 @@ public final class ProjectCenter: ObservableObject {
         [.allowed, .autoAllowed].contains(decision(request, token: token, deadline: deadline))
     }
     public func decision(_ request: ProjectApproval, token: DebateCancellation, deadline: Date) -> AskLink.Outcome {
+        settle(request, token: token, deadline: deadline).0
+    }
+    // The decision and, when the user allowed it with one of the card's scopes, that scope.
+    func settle(_ request: ProjectApproval, token: DebateCancellation, deadline: Date) -> (AskLink.Outcome, ApprovalScope?) {
         lock.lock(); let enabled = accepting, epoch = approvalEpoch, given = preapproved; lock.unlock()
-        guard enabled else { return .refused }
-        if let given, given(request) { return .allowed }
+        guard enabled else { return (.refused, nil) }
+        if let given, given(request) { return (.allowed, nil) }
         var request = request
         request.deadline = deadline
         DispatchQueue.main.async {
@@ -201,16 +219,16 @@ public final class ProjectCenter: ObservableObject {
             if current { self.expired.removeAll { $0.room == request.room }; self.requests.append(request) }
         }
         defer {
-            lock.lock(); decisions.removeValue(forKey: request.id); lock.unlock()
+            lock.lock(); decisions.removeValue(forKey: request.id); scopes.removeValue(forKey: request.id); lock.unlock()
             DispatchQueue.main.async { self.requests.removeAll { $0.id == request.id } }
         }
         while !token.isCancelled && Date() < deadline {
-            lock.lock(); let answer = decisions[request.id], current = accepting && approvalEpoch == epoch; lock.unlock()
-            if !current || request.stillWanted?() == false { return .refused }
-            if let answer { return answer ? .allowed : .refused }
+            lock.lock(); let answer = decisions[request.id], scope = scopes[request.id], current = accepting && approvalEpoch == epoch; lock.unlock()
+            if !current || request.stillWanted?() == false { return (.refused, nil) }
+            if let answer { return answer ? (.allowed, scope) : (.refused, nil) }
             if let at = AutoApproval.at(request), Date() >= at {
                 DispatchQueue.main.async { self.autoApproved = Array(([request] + self.autoApproved).prefix(30)) }
-                return .autoAllowed
+                return (.autoAllowed, nil)
             }
             Thread.sleep(forTimeInterval: 0.1)
         }
@@ -219,9 +237,9 @@ public final class ProjectCenter: ObservableObject {
                 self.lock.lock(); let current = self.accepting && self.approvalEpoch == epoch; self.lock.unlock()
                 if current { self.expired.append(request) }
             }
-            return .timedOut
+            return (.timedOut, nil)
         }
-        return .refused
+        return (.refused, nil)
     }
     public func cancel(room: UUID? = nil) {
         if room == nil { lock.lock(); accepting = false; approvalEpoch += 1; lock.unlock() }

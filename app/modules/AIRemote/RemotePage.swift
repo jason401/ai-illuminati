@@ -339,6 +339,7 @@ mark { background:rgba(255,214,10,.45); color:inherit; border-radius:3px; paddin
 .approval .buttons { display:flex; gap:10px; margin-top:10px; }
 .approval button { flex:1; font-size:16px; font-weight:500; padding:10px; border-radius:12px; border:0; }
 .allow { background:var(--accent); color:#fff !important; } .deny { background:var(--fill); }
+.approval button.scope { background:var(--fill); color:var(--accent); }
 .approval button:disabled { opacity:.5; }
 /* The update screen (#update) and the list's update row. */
 .upd { padding:8px 0 24px; line-height:1.5; }
@@ -787,6 +788,12 @@ function chatRow(c, child) {
     (c.approvals ? '<span class="badge">' + c.approvals + '</span>' : '') + '</a>';
 }
 // The inbox's 🔴/🟡 (GET /api/chats "inbox"): a row opens its chat (the AI's request or TODO is answered there);
+// A card's Allow buttons that also remember the answer ("For this chat", "Always in this project"), in their own row.
+function decision(b) { return b.dataset.scope ? { allow: true, scope: b.dataset.scope } : { allow: b.dataset.allow === '1' }; }
+function scopeButtons(scopes, idAttr) {
+  if (!scopes || !scopes.length) return '';
+  return '<div class="buttons">' + scopes.map(s => '<button class="scope" ' + idAttr + ' data-allow="1" data-scope="' + esc(s.scope) + '">' + esc(s.label) + '</button>').join('') + '</div>';
+}
 // a chat's approval has Deny / Allow under it, like its card. Open details stay open while the list redraws.
 const inboxOpen = new Set();
 function inboxRows(items) {
@@ -804,7 +811,8 @@ function inboxRows(items) {
     return row + '<div class="approval inboxcard">' +
       (i.detail ? '<details data-open="' + esc(i.approval) + '"' + (inboxOpen.has(i.approval) ? ' open' : '') + '><summary>' + esc(S.details) + '</summary><pre>' + esc(i.detail) + '</pre></details>' : '') +
       '<div class="buttons"><button class="deny" data-approve="' + esc(i.approval) + '" data-allow="0">' + esc(i.denyLabel || S.deny) + '</button>' +
-      '<button class="allow" data-approve="' + esc(i.approval) + '" data-allow="1">' + esc(i.allowLabel || S.allow) + '</button></div></div>';
+      '<button class="allow" data-approve="' + esc(i.approval) + '" data-allow="1">' + esc(i.allowLabel || S.allow) + '</button></div>' +
+      scopeButtons(i.scopes, 'data-approve="' + esc(i.approval) + '"') + '</div>';
   }).join('');
 }
 $('list').addEventListener('toggle', e => {
@@ -871,8 +879,8 @@ $('list').addEventListener('click', async e => {
   const decide = e.target.closest('button[data-approve]');
   if (decide) {
     e.preventDefault();
-    decide.parentNode.querySelectorAll('button').forEach(x => x.disabled = true);
-    try { await api('/api/approval/' + encodeURIComponent(decide.dataset.approve), { allow: decide.dataset.allow === '1' }); } catch (err) { alert(err.message); }
+    decide.closest('.approval').querySelectorAll('button').forEach(x => x.disabled = true);
+    try { await api('/api/approval/' + encodeURIComponent(decide.dataset.approve), decision(decide)); } catch (err) { alert(err.message); }
     lastList = ''; loadList();
     return;
   }
@@ -1325,7 +1333,8 @@ function renderChat(data, first) {
     $('approvals').innerHTML = data.approvals.map(a => '<div class="approval"><b>' + esc(a.title) + '</b>' +
       (a.detail ? '<details><summary>' + esc(S.details) + '</summary><pre>' + esc(a.detail) + '</pre></details>' : '') +
       '<div class="buttons"><button class="deny" data-id="' + esc(a.id) + '" data-allow="0">' + esc(S.deny) + '</button>' +
-      '<button class="allow" data-id="' + esc(a.id) + '" data-allow="1">' + esc(S.allow) + '</button></div></div>').join('');
+      '<button class="allow" data-id="' + esc(a.id) + '" data-allow="1">' + esc(a.allowLabel || S.allow) + '</button></div>' +
+      scopeButtons(a.scopes, 'data-id="' + esc(a.id) + '"') + '</div>').join('');
   }
   tick();
   if (jump && showFound()) return;
@@ -1469,8 +1478,8 @@ function renderInfo(d) {
 
 $('approvals').addEventListener('click', async e => {
   const b = e.target.closest('button[data-id]'); if (!b) return;
-  b.parentNode.querySelectorAll('button').forEach(x => x.disabled = true);
-  try { await api('/api/approval/' + encodeURIComponent(b.dataset.id), { allow: b.dataset.allow === '1' }); } catch (err) { alert(err.message); }
+  b.closest('.approval').querySelectorAll('button').forEach(x => x.disabled = true);
+  try { await api('/api/approval/' + encodeURIComponent(b.dataset.id), decision(b)); } catch (err) { alert(err.message); }
   lastChat = ''; poll();
 });
 function copyText(text, button) {

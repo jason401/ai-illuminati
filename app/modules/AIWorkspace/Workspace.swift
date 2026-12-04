@@ -144,6 +144,9 @@ public struct WorkspaceInvocation {
     private var knowledgeSyncDirectory: URL?
     private var codexFullAccessAtSetup: Bool?
     public var account: Account? = nil   // who answers (set by Answerer right before the call), for the chat tools
+    // Rules the user allowed on Claude's own permission cards for this chat or project ("Bash(make test)",
+    // "WebFetch(domain:pypi.org)"): Claude's permissions.allow, below its deny rules. Set by the app per call.
+    public var allowRules: [String] = []
     public init(binding: WorkspaceBinding, room: UUID, readOnly: Bool = true, backupPath: String? = nil, account: Account? = nil) {
         self.binding = binding; self.room = room; self.readOnly = readOnly; self.backupPath = backupPath; self.account = account
     }
@@ -342,9 +345,14 @@ public struct WorkspaceInvocation {
             if viewShell, let i = result.firstIndex(of: "--tools") { result[i + 1] += ",Bash" }
             result += ["--restricted", "--setting-sources", "", "--disable-slash-commands", "--permission-mode", "dontAsk", "--allowedTools", "Read,Grep,Glob,mcp__illuminati__*" + allowedEdit + (bash ? ",Bash" : "") + (web ? ",WebSearch,WebFetch" : "")
                        + (original.contains("--chrome") ? "," + Answerer.chromeTools : "")]
-            if edit || viewShell {
+            // Remembered rules only for the tools this call has: a command needs Bash, a domain this AI's web (its sandbox's
+            // network); deny still wins, so knowledge and Git data stay closed.
+            let allow = allowRules.filter { $0.hasPrefix("Bash(") ? bash : $0.hasPrefix("WebFetch(") && webAllowed }
+            if edit || viewShell || !allow.isEmpty {
                 let protected = (level == .execute ? binding.project?.protectedPaths ?? [] : []) + knowledge
-                var settings: [String: Any] = ["permissions": claudeWritePermissions(protected)]
+                var permissions: [String: Any] = claudeWritePermissions(protected)
+                if !allow.isEmpty { permissions["allow"] = allow }
+                var settings: [String: Any] = ["permissions": permissions]
                 if level == .execute || viewShell {
                     settings["sandbox"] = ["enabled": true, "autoAllowBashIfSandboxed": bash, "allowUnsandboxedCommands": false,
                                            "filesystem": ["allowWrite": writable, "denyWrite": protected + fence.denied]]

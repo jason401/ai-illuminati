@@ -104,6 +104,8 @@ public enum RemoteChats {
                 var row = entry(r.id, "red", "approval", name: d.approvalChatName(home), line: L("허가 · ", "Approval · ") + r.title,
                                 time: r.deadline == nil ? nil : ApprovalBanner.approvalLeft(r, now: now), room: chat(home))
                 row["approval"] = r.id.uuidString; row["detail"] = r.detail
+                if let label = r.allowLabel { row["allowLabel"] = label }
+                if !r.scopes.isEmpty { row["scopes"] = Self.scopes(r) }
                 return row
             case .todo(let t):
                 let due = TodoScheduler.shared?.standingIn.contains(t.id) == true ? L("다른 AI가 대신 답하는 중", "Another AI is answering")
@@ -131,6 +133,9 @@ public enum RemoteChats {
         }
         return blocked + check
     }
+
+    // A card's remembering Allow buttons for the page: the scope it sends back with Allow (POST /api/approval {scope}).
+    static func scopes(_ r: ProjectApproval) -> [[String: String]] { r.scopes.map { ["scope": $0.rawValue, "label": $0.label] } }
 
     // The page's swipe on an AI's request (POST /api/inbox/<room>/dismiss) and its Undo (…/restore), the Mac panel's ✓ and
     // Undo (Discussion.dismissInputRequest): only a chat's request, never an approval or a TODO. False: nothing to do.
@@ -226,8 +231,12 @@ public enum RemoteChats {
         for (n, queued) in (chat.queued ?? []).enumerated() {
             turns.append(["key": "queued.\(n).\(queued.text.hashValue)", "mine": true, "text": queued.text, "images": links(queued.images), "waiting": true])
         }
-        let approvals = ProjectCenter.shared.requests.filter { $0.room == room }
-            .map { ["id": $0.id.uuidString, "title": $0.title, "detail": $0.detail] }
+        let approvals = ProjectCenter.shared.requests.filter { $0.room == room }.map { r -> [String: Any] in
+            var card: [String: Any] = ["id": r.id.uuidString, "title": r.title, "detail": r.detail]
+            if let label = r.allowLabel { card["allowLabel"] = label }
+            if !r.scopes.isEmpty { card["scopes"] = Self.scopes(r) }
+            return card
+        }
         var result: [String: Any] = ["id": room.uuidString, "title": chat.title, "working": working, "turns": turns, "approvals": approvals,
                                      "readOnly": chat.meetingOf != nil]
         if let project = WorkingChats.projectName(chat, todo: TodoStore.shared.snapshot, names: ProjectInfoStore.shared.names) { result["project"] = project }

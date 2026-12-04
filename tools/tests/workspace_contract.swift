@@ -178,6 +178,25 @@ for (binding, readOnly) in [(write, false), (viewWithWrites, true)] {
     expect(writeDenials(gemini).contains("write_file(\(syncKnowledge))") && gemini.contains("--sandbox"),
            "limited Gemini writes protect knowledge and keep the terminal sandbox")
 }
+// Rules the user allowed on Claude's own permission cards: permissions.allow beside the deny rules (deny wins, so
+// knowledge stays closed), only for the tools the call has: a command needs Bash, a domain the AI's web.
+let remembered = ["Bash(touch probe.txt && echo done)", "WebFetch(domain:pypi.org)"]
+for (binding, readOnly, bash) in [(write, false, false), (viewWithWrites, true, true)] {
+    var invocation = WorkspaceInvocation(binding: binding, room: room, readOnly: readOnly, backupPath: backup.directory)
+    _ = invocation.protectKnowledge(syncFolder: sync)
+    invocation.allowRules = remembered
+    let claude = try! invocation.arguments(provider: .claude, original: claudeBase, directory: session, web: false, tools: gateway)
+    let allow = (settings(claude)["permissions"] as? [String: Any])?["allow"] as? [String]
+    expect(allow == (bash ? remembered : [remembered[1]]) && writeDenials(claude).contains("Edit(/\(syncKnowledge)/**)"),
+           "remembered rules are allowed below the knowledge denials, Bash only with Bash: \(String(describing: allow))")
+}
+var askedRemembered = WorkspaceInvocation(binding: consultedView, room: UUID())
+askedRemembered.allowRules = remembered
+let askedRules = try! askedRemembered.arguments(provider: .claude, original: claudeBase, directory: session, web: false, tools: gateway)
+expect((settings(askedRules)["permissions"] as? [String: Any])?["allow"] as? [String] == [remembered[1]] && settings(askedRules)["sandbox"] == nil,
+       "without Bash or edits only the domain is given, with no sandbox: \(askedRules)")
+let noRules = try! WorkspaceInvocation(binding: viewWithWrites, room: UUID()).arguments(provider: .claude, original: claudeBase, directory: session, web: false, tools: gateway)
+expect((settings(noRules)["permissions"] as? [String: Any])?["allow"] == nil, "nothing remembered, nothing allowed")
 let exe = try! WorkspaceInvocation(binding: execute, room: room, readOnly: false, backupPath: backup.directory)
     .arguments(provider: .claude, original: claudeBase, directory: session, web: false, tools: gateway)
 expect(value(exe, after: "--tools") == "Read,Grep,Glob,Edit,Write,Bash" && value(exe, after: "--allowedTools") == "Read,Grep,Glob,mcp__illuminati__*,Edit,Write,Bash",

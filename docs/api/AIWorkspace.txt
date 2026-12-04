@@ -128,6 +128,7 @@ WorkspaceFileBridge.listed | var listed: [[String : Any]] { get }
 WorkspaceFileBridge.offered | var offered: [String] { get }
 WorkspaceInvocation | struct WorkspaceInvocation
 WorkspaceInvocation.account | var account: Account?
+WorkspaceInvocation.allowRules | var allowRules: [String]
 WorkspaceInvocation.arguments(provider:original:directory:web:tools:screenTools:) | func arguments(provider: Account.Provider, original: [String], directory: URL, web: Bool, tools: WorkspaceTools, screenTools: WorkspaceTools = { _ in nil }) throws -> [String]
 WorkspaceInvocation.binding | var binding: WorkspaceBinding
 WorkspaceInvocation.fileBridge(in:tools:cancellation:) | func fileBridge(in directory: URL, tools: WorkspaceTools, cancellation: DebateCancellation? = nil) throws -> WorkspaceFileBridge

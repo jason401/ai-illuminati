@@ -1,7 +1,7 @@
 import Foundation
 import AIAccounts
 import AIWorkspace
-import AIRuntime
+@testable import AIRuntime
 import AIProjects
 import AIChat
 @testable import AIIntegrations
@@ -198,11 +198,11 @@ func testAskUser() {
 
     // Claude's own permission questions (AskLink.native): the same card with "Just this once"; opinion mode refuses file
     // edits without one; the per-AI switch refuses and closes; an answer that ended closes its card.
-    func native(_ question: NativePermission, _ context: ToolContext, readsOnly: Bool = false, answer: Bool?, wait: TimeInterval = 10,
-                onCard: (() -> Void)? = nil) -> (verdict: NativeVerdict?, card: ProjectApproval?) {
+    func native(_ question: NativePermission, _ context: ToolContext, readsOnly: Bool = false, project: ProjectBinding? = nil, answer: Bool?,
+                scope: ApprovalScope? = nil, wait: TimeInterval = 10, onCard: (() -> Void)? = nil) -> (verdict: NativeVerdict?, card: ProjectApproval?) {
         var verdict: NativeVerdict?
         let done = DispatchSemaphore(value: 0)
-        DispatchQueue.global().async { verdict = AskLink.shared.native(question, context: context, readsOnly: readsOnly); done.signal() }
+        DispatchQueue.global().async { verdict = AskLink.shared.native(question, context: context, readsOnly: readsOnly, project: project); done.signal() }
         var card: ProjectApproval?
         let until = Date().addingTimeInterval(wait)
         while done.wait(timeout: .now()) != .success && Date() < until {
@@ -210,7 +210,7 @@ func testAskUser() {
             if card == nil, let shown = ProjectCenter.shared.requests.first(where: { $0.room == context.room }) {
                 card = shown
                 onCard?()
-                if let answer { ProjectCenter.shared.decide(shown.id, allow: answer) }
+                if let answer { ProjectCenter.shared.decide(shown.id, allow: answer, scope: scope) }
             }
         }
         RunLoop.main.run(until: Date().addingTimeInterval(0.05))
@@ -246,6 +246,56 @@ func testAskUser() {
     expect(native(NativePermission(tool: "Bash", input: ["command": "make"], call: "call-a"), mine, answer: true).card == nil, "a call past its limit gets no card")
     expect(native(NativePermission(tool: "Bash", input: ["command": "make"], call: "call-b"), mine, answer: true).verdict == .allow,
            "another call in the same turn has its own limit")
+
+    // Remembered answers: "For this chat" and "Always in this project" save Claude's suggested rules as it wrote them;
+    // the same rule asked again is allowed without a card, the next Claude call gets it as permissions.allow.
+    let probe = "touch probe.txt && echo done", rule = "Bash(touch probe.txt && echo done)"
+    func ask(_ room: ToolContext, _ command: String = probe, _ rules: [String] = [rule]) -> NativePermission {
+        NativePermission(tool: "Bash", input: ["command": command], call: "remember-" + room.room.uuidString, suggestions: rules)
+    }
+    let chatOnce = native(ask(mine), mine, answer: true)
+    expect(chatOnce.card?.scopes == [.chat] && chatOnce.verdict == .allow && PermissionRules.shared.rules(room: mine.room, project: nil).isEmpty,
+           "a chat without a project offers For this chat only; Just this once remembers nothing: \(String(describing: chatOnce.card?.scopes))")
+    let forChat = native(ask(mine), mine, answer: true, scope: .chat)
+    expect(forChat.verdict == .allow && PermissionRules.shared.rules(room: mine.room, project: nil) == [rule], "For this chat keeps the rule as Claude wrote it")
+    let askedAgain = native(ask(mine), mine, answer: false)
+    expect(askedAgain.card == nil && askedAgain.verdict == .allow, "the same rule asked again in this chat is allowed without a card")
+    var other = mine; other.room = UUID()
+    expect(native(ask(other), other, answer: false).card != nil, "another chat still asks")
+    expect(native(ask(mine), mine, readsOnly: false, answer: false).card == nil, "and this one still does not")
+    // The next answer in the same chat: Claude starts with the rule allowed, so it does not ask (RunConditions.app).
+    var launched: [String] = []
+    Answerer.launchForTests = { started in launched = started.arguments; return .success("captured") }
+    let next = WorkspaceInvocation(binding: WorkspaceBinding(roots: mine.roots), room: mine.room)
+    _ = Answerer.ask(asker, prompt: "Again.", web: false, run: .app(asker, next), progress: { _ in })
+    Answerer.launchForTests = nil
+    let nextSettings = launched.firstIndex(of: "--settings").flatMap { launched.indices.contains($0 + 1) ? launched[$0 + 1] : nil }
+        .flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }
+    expect((nextSettings?["permissions"] as? [String: Any])?["allow"] as? [String] == [rule], "the chat's next answer starts with it allowed: \(launched)")
+    // A project: Always in this project is saved by the project's id and serves its other chats; a scope the card does
+    // not offer allows once.
+    let project = ProjectBinding(root: folder.path, common: folder.path + "/.git", remote: "", remoteURL: "", id: "project-remember-" + UUID().uuidString)
+    var inProject = mine; inProject.room = UUID()
+    let always = native(ask(inProject, "make test", ["Bash(make test)"]), inProject, project: project, answer: true, scope: .project)
+    expect(always.card?.scopes == [.chat, .project] && always.verdict == .allow
+           && (try? String(contentsOfFile: AccountStore.supportDir + "/project-permissions.json", encoding: .utf8))?.contains(project.id!) == true,
+           "Always in this project is saved in the app's data by the project's id")
+    var sibling = mine; sibling.room = UUID()
+    expect(native(ask(sibling, "make test", ["Bash(make test)"]), sibling, project: project, answer: false).card == nil
+           && PermissionRules.shared.rules(room: sibling.room, project: project) == ["Bash(make test)"], "another chat of the project does not ask again")
+    expect(native(ask(sibling, "make test", ["Bash(make test)"]), sibling, answer: false).card != nil, "without the project it asks")
+    _ = native(ask(other, "make lint", ["Bash(make lint)"]), other, answer: true, scope: .project)
+    expect(PermissionRules.shared.rules(room: other.room, project: nil).isEmpty, "a scope the card does not offer remembers nothing")
+    // What is never remembered: user-only commands, commands shown in part, file access, and a rule that is not
+    // a command or a domain. A network host is.
+    func scopes(_ question: NativePermission) -> [ApprovalScope]? { native(question, inProject, project: project, answer: false).card?.scopes }
+    expect(scopes(ask(inProject, "git push origin main", ["Bash(git push origin main)"])) == [] && scopes(ask(inProject, "sudo ls", ["Bash(sudo ls)"])) == []
+           && scopes(ask(inProject, "make", ["Bash(make)", "Bash(sudo make install)"])) == [], "a user-only command offers no remembering")
+    expect(scopes(ask(inProject, padded, ["Bash(" + padded + ")"])) == [], "nor one the card shows only in part")
+    expect(scopes(NativePermission(tool: "Edit", input: ["file_path": "/x"], call: "remember-file", suggestions: ["Edit(//x)"])) == []
+           && scopes(ask(inProject, "make", ["Bash(make)", "Read(//etc/**)"])) == [], "nor a file outside the folders")
+    expect(scopes(NativePermission(tool: "SandboxNetworkAccess", input: ["host": "pypi.org"], call: "remember-host", suggestions: ["WebFetch(domain:pypi.org)"])) == [.chat, .project],
+           "a network domain may be remembered")
     context.turn = UUID()
 
     // The timer: a reversible question and an ordinary command are allowed after the grace; user-only ones wait.

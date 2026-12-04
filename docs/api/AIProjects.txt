@@ -1,3 +1,8 @@
+ApprovalScope | enum ApprovalScope
+ApprovalScope.chat | case chat
+ApprovalScope.init(rawValue:) | init?(rawValue: String)
+ApprovalScope.label | var label: String { get }
+ApprovalScope.project | case project
 AskLink | final class AskLink
 AskLink.Outcome | enum Outcome
 AskLink.Outcome.allowed | case allowed
@@ -7,7 +12,7 @@ AskLink.Outcome.timedOut | case timedOut
 AskLink.active | var active: Bool { get }
 AskLink.answerToken | var answerToken: ((UUID) -> DebateCancellation?)?
 AskLink.call(_:_:context:) | func call(_ name: String, _ arguments: [String : Any], context: ToolContext) -> [String : Any]
-AskLink.native(_:context:readsOnly:) | func native(_ question: NativePermission, context: ToolContext, readsOnly: Bool) -> NativeVerdict
+AskLink.native(_:context:readsOnly:project:) | func native(_ question: NativePermission, context: ToolContext, readsOnly: Bool, project: ProjectBinding? = nil) -> NativeVerdict
 AskLink.plainWait | static var plainWait: TimeInterval
 AskLink.shared | static let shared: AskLink
 AskLink.tools() | func tools() -> [[String : Any]]
@@ -33,6 +38,9 @@ GitLink.pushDeferred(_:) | func pushDeferred(_ run: ProjectRun) throws -> String
 GitLink.shared | static let shared: GitLink
 GitLink.tools() | func tools() -> [[String : Any]]
 GitLink.tools(context:) | func tools(context: ToolContext) -> [[String : Any]]
+PermissionRules | final class PermissionRules
+PermissionRules.rules(room:project:) | func rules(room: UUID, project: ProjectBinding?) -> [String]
+PermissionRules.shared | static let shared: PermissionRules
 PlanLink | final class PlanLink
 PlanLink.active | var active: Bool { get }
 PlanLink.call(_:_:context:) | func call(_ name: String, _ arguments: [String : Any], context: ToolContext) -> [String : Any]
@@ -52,12 +60,13 @@ ProjectApproval.id | let id: UUID
 ProjectApproval.init(room:run:title:detail:created:deadline:alwaysAllow:) | init(room: UUID, run: UUID, title: String, detail: String, created: Date = Date(), deadline: Date? = nil, alwaysAllow: (() -> Void)? = nil)
 ProjectApproval.room | var room: UUID
 ProjectApproval.same | var same: String?
+ProjectApproval.scopes | var scopes: [ApprovalScope]
 ProjectApproval.title | var title: String
 ProjectCenter | final class ProjectCenter
 ProjectCenter.approve(_:token:deadline:) | func approve(_ request: ProjectApproval, token: DebateCancellation, deadline: Date) -> Bool
 ProjectCenter.autoApproved | @Published var autoApproved: [ProjectApproval] { get set }
 ProjectCenter.cancel(room:) | func cancel(room: UUID? = nil)
-ProjectCenter.decide(_:allow:) | func decide(_ id: UUID, allow: Bool)
+ProjectCenter.decide(_:allow:scope:) | func decide(_ id: UUID, allow: Bool, scope: ApprovalScope? = nil)
 ProjectCenter.decision(_:token:deadline:) | func decision(_ request: ProjectApproval, token: DebateCancellation, deadline: Date) -> AskLink.Outcome
 ProjectCenter.dismiss(_:) | func dismiss(_ id: UUID)
 ProjectCenter.expired | @Published var expired: [ProjectApproval] { get set }

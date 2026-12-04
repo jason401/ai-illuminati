@@ -396,7 +396,9 @@ streams `LocalStream`/`PullStream`, `LocalModel.ask` and the Ollama requests):
 - `NativePermission` (`tool`, `input`, `summary`, `blockedPath`, `call`, `over`, `init`) and `NativeVerdict` (`allow`, `deny`): what
   the permission question carries to the caller and back, so the runtime decides nothing and knows no card. `over` is true
   once the call's input closed (the answer ended): a card still open then closes. `call` is one id per Claude call, so
-  the caller's card limit is per call, not per turn. Checked in runtime_contract (fake CLI).
+  the caller's card limit is per call, not per turn. `suggestions` (2026-12-04): Claude's `permission_suggestions` as
+  rule strings ("Bash(make test)", "WebFetch(domain:pypi.org)"; only addRules with a tool and its content), so the card
+  can remember exactly what Claude would. Checked in runtime_contract (fake CLI).
 - `SteerChannel` (`init`, `live`, `offer`, `close`, `onRead`): the chat hands messages sent while it answers to the running
   answer and gets back what was read and what was not; strings only, so the runtime knows no chat type. Its call side
   (`attach`, `detach`, `tools`, `read`) and `SteerLink` stay internal.
@@ -565,6 +567,10 @@ Public names and why (everything else stays internal: `AutoGuard` whole, `Worksp
   mode, so the app's answer to Claude's permission question refuses file edits there. In opinion mode a member Claude also
   gets Bash in a sandbox that writes only its own folders: every other linked folder goes into `denyWrite` (Claude's sandbox
   may write each `--add-dir` folder, measured 2.1.300), and with an own folder inside another linked one it gets no Bash.
+  `allowRules` (2026-12-04): the rules the user allowed on Claude's own cards for this chat or project (AIProjects'
+  `PermissionRules`, which this module cannot import, so the app sets them per call), written as Claude's
+  `permissions.allow` beside the deny rules (deny wins: knowledge and Git data stay closed); a command rule only with
+  Bash, a domain rule only with the AI's web. Checked in workspace_contract.
 - `WorkspaceInvocation.protectKnowledge(syncFolder:)` lets the app supply the selected sync folder from AIChat (it
   returns no wrapper: full access runs unsandboxed so `brew install --cask`, `sudo` and tools with their own sandbox work). When a workspace permits edits, Claude and agy deny knowledge writes in their file tools and
   the workspace bridge enforces the same paths. Claude execute adds `sandbox.filesystem.denyWrite` for Bash. Skill and
@@ -692,6 +698,13 @@ Public names and why (everything else stays internal: `ProjectError`, `ProjectTo
   settings card's recent list): asking the user from any AI (2026-12-04). `AskLink.native(_:context:readsOnly:)` (2026-12-04):
   Claude's own permission questions as the same card ("Just this once"; its own limit of 12 per answer; opinion mode
   refuses file edits without a card; the "Outside sandbox" switch refuses and closes it), called by the app's `RunConditions.permission`.
+  Remembered answers (2026-12-04): `native(_:context:readsOnly:project:)` takes the chat's project; `ApprovalScope`
+  (`chat`, `project`, `label`) and `ProjectApproval.scopes` are the card's extra Allow buttons ("For this chat", "Always in
+  this project", hidden without a project, and with none for user-only or cut commands and files), which every card
+  view (chat, approval window, inbox, iPhone through RemoteChats) shows and sends back with `ProjectCenter.decide(_:allow:scope:)`.
+  `PermissionRules` (`shared`, `rules(room:project:)`): the saved rules (a chat's in memory, a project's in
+  project-permissions.json by project id) that the app gives each Claude call as `WorkspaceInvocation.allowRules`; the
+  same rule asked again is allowed without a card. Checked in testAskUser.
 - `ProjectBinding.groupKey`: one project across its worktrees (`SidebarProjects.key` forwards to it). It is the binding's `id`
   when it has one, else the Git common folder or root as before.
 - Project ids (2026-11-19): `ProjectBinding.id`/`newID` (AIWorkspace, stored with the binding in chats and TODO lists, so

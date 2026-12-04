@@ -204,26 +204,17 @@ func testRunConditions() {
             expect(plain.contains("group: false") && !plain.contains("AI_ILLUMINATI_PROJECT_PROCESS"), "\(provider): a chat folder needs no project process group")
         }
         expect(folder.contains("exec: <cli>") && !projectOff.contains("sandbox-exec"), "\(provider): restricted runs keep the CLI's own restrictions")
-        expect(folderFull.contains("exec: /usr/bin/sandbox-exec")
-               && projectOn.contains("arg: \"$RESOURCES/project_process.py\"\narg: \"/usr/bin/sandbox-exec\""),
-               "\(provider): both full-access launches enter Seatbelt, inside the process group for project runs")
-        for full in [folderFull, projectOn] {
-            let profile = full.components(separatedBy: "\n").first { $0.hasPrefix("arg: \"(version 1)") } ?? ""
-            expect(profile.contains("/AI Illuminati/skills") && profile.contains("/AI Illuminati/memory")
-                   && profile.contains("/AI Illuminati/projects") && profile.contains("/AI Illuminati/knowledge-candidates.jsonl")
-                   && profile.contains("/AI Illuminati/knowledge-reviews.json") && profile.contains("/AI Illuminati/knowledge-sync.json")
-                   && profile.contains("/AI Illuminati Sync/knowledge") && !profile.contains("/AI Illuminati/chats"),
-                   "\(provider): the Seatbelt profile covers knowledge stores and excludes chat folders")
-        }
+        expect(![folderFull, projectOn].contains { $0.contains("sandbox-exec") } && projectOn.contains("arg: \"$RESOURCES/project_process.py\"\narg: \"<cli>\""),
+               "\(provider): full access runs without Seatbelt (brew cask, sudo), inside the process group for project runs")
     }
     for provider in ["claude", "codex", "gemini"] {
         for kind in ["project-chat-off", "project-chat-on"] {
             let work = block(provider + " " + kind)
             expect(work.contains("exec: /usr/bin/python3\narg: \"$RESOURCES/project_process.py\"") && work.contains("group: true")
-                   && work.contains("/usr/bin/sandbox-exec") == (kind == "project-chat-on")
+                   && !work.contains("/usr/bin/sandbox-exec")
                    && work.contains("env+: AI_ILLUMINATI_PROJECT_PROCESS=\"1\"") && work.contains("env-: GH_TOKEN") == kind.hasSuffix("on")
                    && (provider != "claude" || work.contains("arg: \"$TEST_HOME/run-conditions-project-claude-\(kind.hasSuffix("on"))\"")),
-                   "\(provider) \(kind): ProjectChat's run is wrapped, guarded only when on, and gets its project (Codex full access names no folder)")
+                   "\(provider) \(kind): ProjectChat's run is in its group, guarded only when on, and gets its project (Codex full access names no folder)")
         }
     }
     for kind in ["plain", "folder", "project-on"] {

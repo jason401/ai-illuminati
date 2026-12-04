@@ -254,7 +254,7 @@ public struct WorkspaceInvocation {
     }
 
     private func resolvedKnowledgePath(_ path: String) -> String {
-        // Seatbelt matches the kernel path. Foundation rewrites /private/tmp back to /tmp.
+        // Deny rules need the kernel path too. Foundation rewrites /private/tmp back to /tmp.
         if let resolved = realpath(path, nil) {
             defer { free(resolved) }
             return String(cString: resolved)
@@ -272,30 +272,17 @@ public struct WorkspaceInvocation {
         return originals + aliases
     }
 
-    // The app supplies the configured sync folder. Full access needs a process-wide deny so shell commands,
-    // native file tools and the filesystem bridge all get the same restriction.
+    // The app supplies the configured sync folder; the file tools and the bridge deny knowledge writes with it.
+    // Full access gets no process-wide wrapper (the user's choice, 2026-12-04): inside any Seatbelt profile, even
+    // `(allow default)`, a command cannot start its own sandbox (brew cask, swift build) or run setuid tools (sudo, ps).
+    // A shell command may therefore write the knowledge stores; skills and memory still change through the app's tools.
     public mutating func protectKnowledge(syncFolder: URL) -> [String] {
         knowledgeSyncDirectory = syncFolder.appendingPathComponent("knowledge", isDirectory: true)
-        guard binding.fullAccessActive, let account, AICapabilities.rule(account, .terminal) != .off,
-              account.provider != .ollama else { return [] }
-        if account.provider == .codex {
-            // Choose the wrapper and Codex arguments with the same managed policy.
+        if account?.provider == .codex, binding.fullAccessActive {
+            // Choose Codex's arguments once with the same managed policy.
             codexFullAccessAtSetup = codexFullAccessAllowed
-            guard codexFullAccessAtSetup == true else { return [] }
         }
-
-        let denied = knowledgePathVariants(knowledgeWritePaths)
-        var ancestors = Set<String>()
-        for path in denied {
-            var parent = (path as NSString).deletingLastPathComponent
-            while !parent.isEmpty && parent != "/" && ancestors.insert(parent).inserted {
-                parent = (parent as NSString).deletingLastPathComponent
-            }
-        }
-        let writes = denied.map { "(subpath \(Self.jsonArgument($0)))" }.joined(separator: " ")
-        // Pin each ancestor, including a sync directory that the app has yet to create. Siblings remain writable.
-        let anchors = ancestors.sorted().map { "(literal \(Self.jsonArgument($0)))" }.joined(separator: " ")
-        return ["/usr/bin/sandbox-exec", "-p", "(version 1) (allow default) (deny file-write* \(writes)) (deny file-write-create file-write-unlink \(anchors))"]
+        return []
     }
 
     private func claudeWritePermissions(_ paths: [String]) -> [String: [String]] {
@@ -325,7 +312,7 @@ public struct WorkspaceInvocation {
             let config = String(data: try JSONSerialization.data(withJSONObject: mcp), encoding: .utf8)!
             if let i = result.firstIndex(of: "--mcp-config") { result[i + 1] = config }
             if binding.fullAccessActive && terminalAllowed {
-                // Full auto: every tool, no prompts, and the app's write-only path sandbox (network on).
+                // Full auto: every tool, no prompts, no sandbox; the file tools still never write knowledge.
                 // AutoGuard's environment removes Git credentials and turns rm into the Trash.
                 if let i = result.firstIndex(of: "--tools") { result[i + 1] = "default" }
                 if let i = result.firstIndex(of: "--allowedTools") { result.removeSubrange(i...i + 1) }
@@ -407,7 +394,7 @@ public struct WorkspaceInvocation {
             let full = binding.fullAccessActive && terminalAllowed
             var protected = knowledge
             if full {
-                // Full auto uses the app's write-only path sandbox (network on). AutoGuard's
+                // Full auto runs without a sandbox (network on). AutoGuard's
                 // environment removes Git credentials and turns rm into the Trash.
                 result.removeAll { $0 == "--sandbox" }
                 allow += ["command(*)", "unsandboxed(*)"]

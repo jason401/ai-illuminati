@@ -47,7 +47,7 @@ expect(value(fullClaude, after: "--permission-mode") == "bypassPermissions" && v
        "full access: every tool, no prompts, the folder added, no personal settings")
 let fullCodex = try! WorkspaceInvocation(binding: full, room: UUID()).arguments(provider: .codex, original: codexBase, directory: session, web: false, tools: gateway)
 expect(fullCodex.contains("sandbox_mode=\"danger-full-access\"") && fullCodex.contains("approval_policy=\"never\"")
-       && !fullCodex.contains("--sandbox") && value(fullCodex, after: "-C") == session.path, "Codex full access: runs in the session folder with the app's outer sandbox")
+       && !fullCodex.contains("--sandbox") && value(fullCodex, after: "-C") == session.path, "Codex full access: runs in the session folder without a sandbox")
 
 let support = URL(fileURLWithPath: AccountStore.supportDir, isDirectory: true)
 let syncContainer = base.appendingPathComponent("sync-container")
@@ -67,10 +67,8 @@ for (provider, original) in [(Account.Provider.claude, claudeBase), (.codex, cod
     // Codex reads its managed policy from its home: a test-home one, never this Mac's ~/.codex (it may forbid full access).
     let dir = provider == .codex ? AccountStore.home + "/protected-codex" : nil
     var invocation = WorkspaceInvocation(binding: full, room: UUID(), account: Account(id: "protected-\(provider.rawValue)", provider: provider, name: "test", dir: dir))
-    let wrapper = invocation.protectKnowledge(syncFolder: sync)
-    expect(wrapper.count == 3 && wrapper[0] == "/usr/bin/sandbox-exec" && wrapper[1] == "-p"
-           && knowledgePaths.allSatisfy { wrapper[2].contains($0.replacingOccurrences(of: "\"", with: "\\\"")) },
-           "\(provider): full access passes every protected path to Seatbelt")
+    // No process-wide Seatbelt: inside one, brew cask, swift build and sudo fail.
+    expect(invocation.protectKnowledge(syncFolder: sync).isEmpty, "\(provider): full access runs without a process sandbox")
     let args = try! invocation.arguments(provider: provider, original: original, directory: session, web: false, tools: gateway)
     if provider == .claude {
         let deny = writeDenials(args)
@@ -83,47 +81,6 @@ for (provider, original) in [(Account.Provider.claude, claudeBase), (.codex, cod
     }
 }
 
-// Exercise the generated policy with real OS writes in a throwaway home, including a subprocess, a new file
-// in the configured sync folder, and a chat write beside the protected stores.
-let protectedFiles = [support.appendingPathComponent("skills/example/SKILL.md"),
-                      support.appendingPathComponent("projects/new-project/skills/skills-history.jsonl"),
-                      support.appendingPathComponent("memory/memory.json"),
-                      support.appendingPathComponent("knowledge-candidates.jsonl"),
-                      sync.appendingPathComponent("knowledge/device/state.json")]
-let chatFile = support.appendingPathComponent("chats/test.work/files/note.txt")
-for file in protectedFiles + [chatFile] {
-    try! fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-}
-try! "original".write(to: protectedFiles[0], atomically: true, encoding: .utf8)
-var sandboxed = WorkspaceInvocation(binding: full, room: UUID(), account: Account(id: "protected-claude", provider: .claude, name: "test"))
-let wrapper = sandboxed.protectKnowledge(syncFolder: sync)
-func runInSandbox(_ executable: String, _ arguments: [String], using wrapper: [String]) -> (Int32, String) {
-    let process = Process()
-    let errors = Pipe()
-    process.executableURL = URL(fileURLWithPath: wrapper[0])
-    process.arguments = Array(wrapper.dropFirst()) + [executable] + arguments
-    process.standardError = errors
-    try! process.run()
-    let error = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-    process.waitUntilExit()
-    return (process.terminationStatus, error)
-}
-func writeInSandbox(_ file: URL) -> (Int32, String) {
-    runInSandbox("/bin/sh", ["-c", "/bin/echo changed > \"$1\"", "test", file.path], using: wrapper)
-}
-for file in protectedFiles {
-    let (status, error) = writeInSandbox(file)
-    expect(status == 1, "the launch policy denies writes to \(file.lastPathComponent), exit \(status): \(error)")
-}
-let (chatStatus, chatError) = writeInSandbox(chatFile)
-expect(chatStatus == 0, "the launch policy allows chat files, exit \(chatStatus): \(chatError)")
-expect(try! String(contentsOf: protectedFiles[0], encoding: .utf8) == "original", "a denied write leaves existing contents intact")
-let (moveStatus, moveError) = runInSandbox("/bin/mv", [syncContainer.path, base.appendingPathComponent("moved-sync-container").path], using: wrapper)
-expect(moveStatus == 1 && fm.fileExists(atPath: syncContainer.path), "the launch policy pins sync ancestors, exit \(moveStatus): \(moveError)")
-let missingSync = base.appendingPathComponent("future-sync")
-let futureWrapper = sandboxed.protectKnowledge(syncFolder: missingSync)
-let (createStatus, createError) = runInSandbox("/bin/mkdir", [missingSync.path], using: futureWrapper)
-expect(createStatus == 1 && !fm.fileExists(atPath: missingSync.path), "the launch policy pins a missing sync folder, exit \(createStatus): \(createError)")
 // An Enterprise workspace that forbids full access (its cached cloud requirements): workspace-write on the writable folder,
 // not danger-full-access (Codex would fall back to a read-only root). Allowed or no requirements: full access as before.
 func codexAccount(_ name: String, requirements: String?) -> Account {
@@ -139,9 +96,8 @@ let managedRun = WorkspaceBinding(roots: [WorkspaceRoot(path: folder.path, direc
 expect(managedRun.fullAccessActive, "a full auto project run has full access")
 func managedCodex(_ account: Account) -> [String] {
     var invocation = WorkspaceInvocation(binding: managedRun, room: UUID(), account: account)
-    let wrapper = invocation.protectKnowledge(syncFolder: sync)
+    expect(invocation.protectKnowledge(syncFolder: sync).isEmpty, "managed Codex gets no outer sandbox either")
     let args = try! invocation.arguments(provider: .codex, original: codexBase, directory: session, web: false, tools: gateway)
-    expect(wrapper.isEmpty == args.contains("sandbox_mode=\"workspace-write\""), "the managed fallback keeps only Codex's sandbox")
     return args
 }
 let blocked = managedCodex(codexAccount("codex-managed", requirements: "allowed_approval_policies = [ \"on-request\" ]\nallowed_sandbox_modes = [\n  \"read-only\",\n  \"workspace-write\" ]\n"))

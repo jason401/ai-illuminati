@@ -3170,6 +3170,8 @@ func testMLXCluster() {
     let gemma = LocalModel.account(for: "gemma4:12b")
     expect(LocalModel.engine(gemma) == "Ollama" && LocalModel.engine(one) == "MLX" && LocalModel.engine(pair) == "MLX ×2"
            && LocalModel.engine(raon) == L("서버", "Server"), "engine tags: Ollama, MLX, MLX ×2, Server")
+    expect(LocalWatch.shared.loaded != nil || LocalModel.engine(Illuminati.account) == L("자동", "Auto"),
+           "Illuminati with nothing in memory says Auto, not Ollama")
     expect(LocalModel.shortName(gemma) == "Gemma 4 12B" && LocalModel.shortName(pair) == "Big" && LocalModel.shortName(one) == "Small",
            "menu names leave the tag's part out")
     let status = MLXCluster.status(deep: false)

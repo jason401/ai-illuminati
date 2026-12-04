@@ -250,8 +250,9 @@ public enum LocalModel {
         return rest.isEmpty ? account.name : rest
     }
     // The engine an entry runs on: Ollama, the MLX helper on one Mac or two, or another local server.
+    // Illuminati with nothing in memory has no engine yet: it picks one (Ollama or MLX) per answer.
     public static func engine(_ account: Account) -> String {
-        if Illuminati.unresolved(account) { return LocalWatch.shared.loaded?.engine ?? "Ollama" }
+        if Illuminati.unresolved(account) { return LocalWatch.shared.loaded?.engine ?? L("자동", "Auto") }
         return account.server == nil ? "Ollama" : MLXCluster.isPair(account) ? "MLX ×2" : MLXCluster.isMLX(account) ? "MLX" : L("서버", "Server")
     }
 

@@ -69,6 +69,7 @@
     "test-illuminati": {"executable": "/usr/bin/env", "args": ["AI_ILLUMINATI_TEST_JOBS=1", "AI_ILLUMINATI_TEST_ONLY=testIlluminati,testIlluminatiFallback,testLocalHandsThroughApp,testLocalToolsStage8,testMLXCluster", "/bin/zsh", "tools/tests/run_mode2.sh"]},
     "test-local-lead": {"executable": "/usr/bin/env", "args": ["AI_ILLUMINATI_TEST_ONLY=testLocalLeadPicked,testPickedRoute,testTodoCrew,testStartTurn,testPhoneServer", "/bin/zsh", "tools/tests/run_mode2.sh"]},
     "render-chat-skills": {"executable": "/bin/zsh", "args": ["tools/tests/render_chat.sh", "/tmp/ai-chat-skill-save-previews", "--skills"]},
+    "test-affected-steering": {"executable": "/bin/zsh", "args": ["tools/tests/run_mode2.sh", "--affected", "app/modules/AIRuntime/Steering.swift", "tools/tests/runtime_contract.swift"]},
     "test-affected-docs": {"executable": "/bin/zsh", "args": ["tools/tests/run_mode2.sh", "--affected", "README.md", "CHANGELOG.md", "PRIVACY.md", "SECURITY.md", "docs/INSTALL.md", "docs/USAGE.md", "docs/README.md", "docs/images/chat-overview.png", "tools/render_screenshots.sh", "tools/render_screenshots.swift"]}
   }
 }

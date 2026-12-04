@@ -174,15 +174,18 @@ final class SteerLink {
     /// The answer among one steered call's results. Cut off: the result that ended it. Otherwise Claude ran until it
     /// stopped, writing a result each time an ended background task woke it. Measured with Claude Code 2.1.x: those
     /// results come together at the end, after the tasks' events, an empty one can come first, and the last one can be
-    /// a short note (a timer ended). So: the longest result written after the first (that one was written while the
-    /// work still ran), and the last one after it when that came later.
+    /// a short note (a timer ended). So: the longest result written after the first (that one is usually written while
+    /// the work still ran), and the last one after it when that came later. The first one is the answer when it is
+    /// more than twice as long: Claude finished the work itself while a wait command still ran, and the wake-up only
+    /// reports that it ended.
     static func answer(_ results: [[String: Any]], cutAt: Int?) -> [String: Any]? {
         if let cutAt { return results.indices.contains(cutAt - 1) ? results[cutAt - 1] : results.first }
         func text(_ i: Int) -> String { ((results[i]["result"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
         let written = results.indices.filter { results[$0]["is_error"] as? Bool != true && !text($0).isEmpty }
         guard let last = written.last else { return results.last }
         let woke = written.contains { $0 > 0 } ? written.filter { $0 > 0 } : written
-        let main = woke.dropFirst().reduce(woke[0]) { text($1).count > text($0).count ? $1 : $0 }
+        var main = woke.dropFirst().reduce(woke[0]) { text($1).count > text($0).count ? $1 : $0 }
+        if written[0] == 0, main > 0, text(0).count > 2 * text(main).count { main = 0 }
         guard main < last else { return results[last] }
         var joined = results[last]
         joined["result"] = text(main) + "\n\n" + text(last)

@@ -418,6 +418,18 @@ elif mode == "steer-batched":
     for r in ["", "Waiting for both studies to send their completion notices.", "Both studies are done: the full summary of what they found.", "Timer ended."]:
         out({"type": "result", "is_error": False, "result": r})
     sys.exit(0)
+elif mode == "steer-answer-first":
+    # Claude does the work itself and writes the whole answer while background wait commands still run; their end
+    # wakes it only for a short note about them.
+    out({"type": "assistant", "parent_tool_use_id": None, "message": {"content": [{"type": "tool_use", "id": "b1", "name": "Bash", "input": {"run_in_background": True}}]}})
+    out({"type": "system", "subtype": "background_tasks_changed", "tasks": [{"task_id": "k1"}]})
+    out({"type": "user", "parent_tool_use_id": None, "message": {"content": [{"type": "tool_result", "tool_use_id": "b1"}]}})
+    out({"type": "result", "is_error": False, "result": "The research is done: games use one head template, sliders store numbers, and here is how it fits our app."})
+    time.sleep(1)
+    out({"type": "system", "subtype": "task_notification", "task_id": "k1", "tool_use_id": "b1", "status": "stopped"})
+    out({"type": "system", "subtype": "background_tasks_changed", "tasks": []})
+    out({"type": "result", "is_error": False, "result": "The wait command stopped."})
+    sys.exit(0)
 elif mode == "steer-agent-unread":
     # No background_tasks_changed at all. A message written while a tool runs is read only on the wake-up after the
     # first result: the running agent must not be stopped, and the message is told once.
@@ -478,6 +490,9 @@ expect(answer == "final review" && left.isEmpty,
 (answer, reads, left, took) = steered("steer-batched", offerOn: { _ in false })
 expect(answer == "Both studies are done: the full summary of what they found.\n\nTimer ended." && left.isEmpty,
        "wake-up results that come together at the end: the summary (longest after the first) and the last note: \(String(describing: answer))")
+(answer, reads, left, took) = steered("steer-answer-first", offerOn: { _ in false })
+expect(answer == "The research is done: games use one head template, sliders store numbers, and here is how it fits our app.\n\nThe wait command stopped." && left.isEmpty,
+       "a whole answer written before a wait command ended is kept, not replaced by the note about it: \(String(describing: answer))")
 (answer, reads, left, took) = steered("steer-agent-unread", offerOn: isTool)
 expect(answer == "final with change course" && reads == ["change course"] && left.isEmpty,
        "without background_tasks_changed a background agent still counts (not cut off), and a message read on its wake-up is told once: \(String(describing: answer)) \(reads) \(left)")

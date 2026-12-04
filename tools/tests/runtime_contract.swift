@@ -23,7 +23,7 @@ try! #"""
 #!/bin/sh
 printf '%s\n' "$@" > "$FAKE_DIR/args"
 pwd -P > "$FAKE_DIR/cwd"
-case "$FAKE_MODE" in steer*) exec /usr/bin/python3 "$FAKE_DIR/steer.py" ;; ask*) exec /usr/bin/python3 "$FAKE_DIR/ask.py" ;; esac
+case "$FAKE_MODE" in steer*) exec /usr/bin/python3 "$FAKE_DIR/steer.py" ;; bgask) exec /usr/bin/python3 "$FAKE_DIR/askbg.py" ;; ask*) exec /usr/bin/python3 "$FAKE_DIR/ask.py" ;; esac
 cat > "$FAKE_DIR/stdin"
 out=""; prev=""; sid=""; for a in "$@"; do
   [ "$prev" = "-o" ] && out="$a"
@@ -524,6 +524,7 @@ out({"type": "result", "is_error": False, "result": "asked twice"})
 do {
     clear()
     var asked: [String] = []
+    var calls: Set<String> = []
     let lock = NSLock()
     var conditions = run("ask")
     func mode(_ name: String) -> RunConditions.Folders {
@@ -534,7 +535,7 @@ do {
     }
     conditions.folders = mode("dontAsk")
     conditions.permission = { question in
-        lock.lock(); asked.append(question.tool + ":" + (question.summary ?? "") + ":\(question.over())"); lock.unlock()
+        lock.lock(); asked.append(question.tool + ":" + (question.summary ?? "") + ":\(question.over())"); calls.insert(question.call); lock.unlock()
         return question.tool == "Bash" ? .allow : .deny("no network")
     }
     let result = Answerer.ask(claude, prompt: "work", timeout: 20, run: conditions, progress: { _ in })
@@ -550,6 +551,45 @@ do {
            "each question gets the caller's verdict (allow keeps the input, deny says why): \(lines)")
     lock.lock()
     expect(asked == ["Bash:why Bash:false", "SandboxNetworkAccess:why SandboxNetworkAccess:false"], "the caller sees each question while the answer runs: \(asked)")
+    expect(calls.count == 1 && calls.first?.isEmpty == false, "one call's questions share one call id: \(calls)")
+    lock.unlock()
+    // Background work still running at the first result can ask too: the input stays open for that answer and closes
+    // once the work ended (so Claude is not kept waiting for input). Each call has its own id for its card limit.
+    try! #"""
+    import json, os, sys
+    d = os.environ["FAKE_DIR"]; got = []
+    def out(o): sys.stdout.write(json.dumps(o) + "\n"); sys.stdout.flush()
+    def read():
+        line = sys.stdin.readline()
+        return json.loads(line) if line else None
+    first = read()
+    out({"type": "control_response", "response": {"subtype": "success", "request_id": first["request_id"], "response": {}}})
+    read()
+    out({"type": "assistant", "parent_tool_use_id": None, "message": {"content": [{"type": "tool_use", "id": "b1", "name": "Bash", "input": {"command": "pip install x", "run_in_background": True}}]}})
+    out({"type": "user", "parent_tool_use_id": None, "message": {"content": [{"type": "tool_result", "tool_use_id": "b1"}]}})
+    out({"type": "system", "subtype": "task_started", "task_id": "k1", "tool_use_id": "b1"})
+    out({"type": "system", "subtype": "background_tasks_changed", "tasks": [{"task_id": "k1"}]})
+    out({"type": "result", "is_error": False, "result": "started"})
+    out({"type": "control_request", "request_id": "bg", "request": {"subtype": "can_use_tool", "tool_name": "SandboxNetworkAccess", "input": {"host": "pypi.org"}}})
+    reply = read()
+    got.append("bg:" + (reply["response"]["response"]["behavior"] if reply else "closed"))
+    out({"type": "system", "subtype": "task_notification", "task_id": "k1", "tool_use_id": "b1", "status": "completed"})
+    out({"type": "system", "subtype": "background_tasks_changed", "tasks": []})
+    got.append("eof" if read() is None else "open")
+    open(d + "/stdin", "w").write("\n".join(got))
+    out({"type": "result", "is_error": False, "result": "installed and done"})
+    """#.write(to: fake.appendingPathComponent("askbg.py"), atomically: true, encoding: .utf8)
+    var background = run("bgask")
+    background.folders = mode("dontAsk")
+    background.permission = { question in lock.lock(); asked.append(question.tool + "@" + question.call); lock.unlock(); return .allow }
+    lock.lock(); asked = []; lock.unlock()
+    _ = Answerer.ask(claude, prompt: "work", timeout: 20, run: background, progress: { _ in })
+    expect(read("stdin").split(separator: "\n").map(String.init) == ["bg:allow", "eof"],
+           "a question from background work after the first result is answered, and the input closes when the work ended: \(read("stdin"))")
+    lock.lock()
+    let id = asked.first.map { String($0.dropFirst("SandboxNetworkAccess@".count)) } ?? ""
+    expect(asked.count == 1 && asked[0].hasPrefix("SandboxNetworkAccess@") && !id.isEmpty && !calls.contains(id),
+           "the background question reaches the caller, with this call's own id: \(asked)")
     lock.unlock()
     // Its own mode (full access: bypassPermissions) is kept, and without progress nothing is asked.
     conditions.folders = mode("bypassPermissions")

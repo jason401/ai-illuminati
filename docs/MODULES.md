@@ -393,9 +393,10 @@ streams `LocalStream`/`PullStream`, `LocalModel.ask` and the Ollama requests):
   for the one AI answering alone. `permission` (2026-12-04) is set by the app for a member Claude without full access: a
   call with progress then runs in `manual` with `--permission-prompt-tool stdio` instead of `dontAsk` and its input open
   (handshake first), and each `can_use_tool` request is answered by it (AIProjects' `AskLink.native`, the approval card).
-- `NativePermission` (`tool`, `input`, `summary`, `blockedPath`, `over`, `init`) and `NativeVerdict` (`allow`, `deny`): what
+- `NativePermission` (`tool`, `input`, `summary`, `blockedPath`, `call`, `over`, `init`) and `NativeVerdict` (`allow`, `deny`): what
   the permission question carries to the caller and back, so the runtime decides nothing and knows no card. `over` is true
-  once the call's input closed (the answer ended): a card still open then closes. Checked in runtime_contract (fake CLI).
+  once the call's input closed (the answer ended): a card still open then closes. `call` is one id per Claude call, so
+  the caller's card limit is per call, not per turn. Checked in runtime_contract (fake CLI).
 - `SteerChannel` (`init`, `live`, `offer`, `close`, `onRead`): the chat hands messages sent while it answers to the running
   answer and gets back what was read and what was not; strings only, so the runtime knows no chat type. Its call side
   (`attach`, `detach`, `tools`, `read`) and `SteerLink` stay internal.

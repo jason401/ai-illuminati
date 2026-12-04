@@ -64,15 +64,17 @@ public final class SteerChannel {
 
 /// A permission question Claude asks while it answers (`--permission-prompt-tool stdio`, a `can_use_tool` control
 /// request; measured with Claude Code 2.1.300): the caller (`RunConditions.permission`) decides, this only carries it.
-/// tool: "Bash", "SandboxNetworkAccess" (input "host"), "Edit"…; over: the answer ended, nobody waits for the decision.
+/// tool: "Bash", "SandboxNetworkAccess" (input "host"), "Edit"…; over: the answer ended, nobody waits for the decision;
+/// call: the same for every question of one Claude call (its own limit of cards).
 public struct NativePermission {
     public let tool: String
     public let input: [String: Any]
     public let summary: String?       // Claude's own words for it ("Allow network connection to pypi.org?")
     public let blockedPath: String?
+    public let call: String
     public let over: () -> Bool
-    public init(tool: String, input: [String: Any], summary: String? = nil, blockedPath: String? = nil, over: @escaping () -> Bool = { false }) {
-        self.tool = tool; self.input = input; self.summary = summary; self.blockedPath = blockedPath; self.over = over
+    public init(tool: String, input: [String: Any], summary: String? = nil, blockedPath: String? = nil, call: String = "", over: @escaping () -> Bool = { false }) {
+        self.tool = tool; self.input = input; self.summary = summary; self.blockedPath = blockedPath; self.call = call; self.over = over
     }
 }
 public enum NativeVerdict: Equatable { case allow, deny(String) }
@@ -97,6 +99,7 @@ final class SteerLink {
     private var waiting = false          // a result came while they ran: the answer comes after they end
     var end: () -> Void = {}
     var permission: ((NativePermission) -> NativeVerdict)?   // set: Claude's permission questions are answered here
+    private let call = UUID().uuidString
 
     init(channel: SteerChannel, input: FileHandle) { self.channel = channel; self.input = input }
 
@@ -126,7 +129,10 @@ final class SteerLink {
         let blocks = content as? [[String: Any]] ?? []
         // Counted and read in every state, also while waiting: background work and replays are what Claude did.
         switch type {
-        case "system": noteTask(json); return
+        case "system":
+            noteTask(json)
+            if waiting && background == 0 { closeInput() }   // the work ended: no more questions from it (see "result")
+            return
         case "assistant":
             for block in blocks where block["type"] as? String == "tool_use"
                 && (block["input"] as? [String: Any])?["run_in_background"] as? Bool == true {
@@ -161,7 +167,15 @@ final class SteerLink {
             channel.tools(nil)
             // Background agents still run: Claude wakes when each ends and writes again (the answer: answer(_:cutAt:)).
             // Ending the call now would stop them; a message not read yet goes back to the caller (detach).
-            if background > 0 { waiting = true; closeInput(); return }
+            // A call that asks keeps its input open for the answers to what that work still asks (a host it connects
+            // to), never for messages, until the work ended: at a wake-up's result when either count says so (a count
+            // that missed an end would otherwise keep Claude waiting for input until the time limit), or as it ends.
+            if background > 0 {
+                let woke = waiting
+                waiting = true
+                if permission == nil || (woke && min(reported, pending.count) == 0) { closeInput() }
+                return
+            }
             // The answer is done. A message written but not read would become a second answer: end the call instead,
             // so it goes back to the caller (detach) and is sent as the next message.
             answered = true
@@ -180,7 +194,8 @@ final class SteerLink {
             if request["subtype"] as? String == "can_use_tool", let ask {
                 let input = request["input"] as? [String: Any] ?? [:]
                 let question = NativePermission(tool: request["tool_name"] as? String ?? "", input: input, summary: request["description"] as? String,
-                                                blockedPath: request["blocked_path"] as? String, over: { [weak self] in self?.isOpen != true })
+                                                blockedPath: request["blocked_path"] as? String, call: self?.call ?? "",
+                                                over: { [weak self] in self?.isOpen != true })
                 switch ask(question) {
                 case .allow: response = ["subtype": "success", "request_id": id, "response": ["behavior": "allow", "updatedInput": input]]
                 case .deny(let why): response = ["subtype": "success", "request_id": id, "response": ["behavior": "deny", "message": why]]

@@ -162,7 +162,8 @@ public final class AskLink: ToolProvider {
     // Claude's own permission questions (RunConditions.permission): what it would do in its sandbox and cannot without
     // the user (a network host outside the list, a command or file outside its rules) comes as the same card, with
     // "Just this once" (the user's choice, 2026-12-04; remembered rules come later). Not counted with ask_user's 3:
-    // a working AI may ask often, so it has its own limit. Opinion mode never edits files: refused without a card.
+    // a working AI may ask often, so it has its own limit, per Claude call (another AI or a retry in the same turn has its
+    // own). Opinion mode never edits files: refused without a card.
     static let maxNative = 12
     private var nativeAsked: [String: Int] = [:]
     public func native(_ question: NativePermission, context: ToolContext, readsOnly: Bool) -> NativeVerdict {
@@ -171,7 +172,7 @@ public final class AskLink: ToolProvider {
             return .deny("Not allowed here: in this mode you may change only your own folders. Do not try another way; give your view or list the change for the user.")
         }
         guard Self.outsideAllowed(context.asker) else { return .deny(Self.outsideOff) }
-        let key = context.room.uuidString + (context.turn?.uuidString ?? "") + "\(context.projectGeneration ?? -1)"
+        let key = question.call.isEmpty ? context.room.uuidString + (context.turn?.uuidString ?? "") : question.call
         lock.lock()
         let fresh = nativeAsked[key, default: 0] < Self.maxNative
         if fresh { nativeAsked[key, default: 0] += 1 }
@@ -189,28 +190,35 @@ public final class AskLink: ToolProvider {
         }
     }
 
-    // The card's words for one question, and whether the approval timer may allow it (never the user-only commands).
+    // The card's words for one question, and whether the approval timer may allow it: never a user-only command, one
+    // too long to show whole (the check reads all of it, the card only its start), or a file change (outside the AI's
+    // folders there is no backup to undo it).
     static func describe(_ question: NativePermission) -> (String, String, Bool) {
         let input = question.input
         func text(_ key: String) -> String { String((input[key] as? String ?? "").prefix(4000)) }
+        let never = "\n" + L("자동 승인 안 함", "Never auto-approved")
         let said = question.summary.map { "\n\n" + L("AI 설명: ", "The AI says: ") + String($0.prefix(1000)) } ?? ""
         switch question.tool {
         case "SandboxNetworkAccess":
             return (L("네트워크 접속", "Network access"),
                     L("AI 샌드박스에서 이 주소에 접속하려고 해요: ", "The AI's sandbox wants to connect to: ") + text("host"), true)
         case "Bash":
-            let command = text("command"), userOnly = AutoApproval.userOnly(command)
+            let whole = input["command"] as? String ?? "", command = text("command")
+            let userOnly = AutoApproval.userOnly(whole), cut = command.count < whole.count
             return (L("명령 실행", "Run a command"),
                     L("AI 샌드박스 규칙 밖의 명령이에요.", "A command outside the AI's sandbox rules.") + "\n$ " + command
+                    + (cut ? "\n… " + L("(\(whole.count)자 중 앞부분만 보여요)", "(only the start of \(whole.count) characters)") : "")
                     + (text("description").isEmpty ? "" : "\n\n" + L("AI 설명: ", "The AI says: ") + text("description"))
-                    + (userOnly ? "\n" + L("직접 확인이 필요한 명령 · 자동 승인 안 함", "Needs your own check · never auto-approved") : ""), !userOnly)
+                    + (userOnly ? "\n" + L("직접 확인이 필요한 명령 · 자동 승인 안 함", "Needs your own check · never auto-approved") : cut ? never : ""),
+                    !userOnly && !cut)
         case "Read", "Edit", "Write", "MultiEdit", "NotebookEdit", "Glob", "Grep":
             let path = [text("file_path"), text("notebook_path"), text("path"), question.blockedPath ?? ""].first { !$0.isEmpty } ?? ""
-            return (L("파일 접근", "File access") + " · " + question.tool, L("AI 폴더 밖의 파일이에요: ", "A file outside the AI's folders: ") + path + said, true)
+            let reads = ["Read", "Glob", "Grep"].contains(question.tool)
+            return (L("파일 접근", "File access") + " · " + question.tool, L("AI 폴더 밖의 파일이에요: ", "A file outside the AI's folders: ") + path + said
+                    + (reads ? "" : never), reads)
         default:
             let data = (try? JSONSerialization.data(withJSONObject: input, options: [.sortedKeys])) ?? Data()
-            return (L("도구 사용", "Use a tool") + " · " + question.tool, String(String(decoding: data, as: UTF8.self).prefix(2000)) + said
-                    + "\n" + L("자동 승인 안 함", "Never auto-approved"), false)
+            return (L("도구 사용", "Use a tool") + " · " + question.tool, String(String(decoding: data, as: UTF8.self).prefix(2000)) + said + never, false)
         }
     }
 

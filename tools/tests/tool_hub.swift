@@ -231,6 +231,21 @@ func testAskUser() {
     let over = native(NativePermission(tool: "Bash", input: ["command": "make"], over: { ended }), mine, answer: nil, onCard: { ended = true })
     expect(over.verdict != .allow && !ProjectCenter.shared.requests.contains { $0.room == mine.room }, "an answer that ended closes its card")
     expect(native(NativePermission(tool: "Bash", input: ["command": "ls"]), consulted, answer: true).card == nil, "an AI that was asked gets no card")
+    // What the timer may allow: the whole command is checked (a user-only part past what the card shows) and a long
+    // one that the card cannot show whole waits for the user; file changes always do, reads outside the folders may not.
+    func card(_ tool: String, _ input: [String: Any]) -> ProjectApproval? { native(NativePermission(tool: tool, input: input, call: "timer"), mine, answer: false).card }
+    func timed(_ tool: String, _ input: [String: Any]) -> Bool { card(tool, input)?.autoApprove == true }
+    let padded = String(repeating: "echo ok; ", count: 600)
+    expect(!timed("Bash", ["command": padded + "sudo rm -rf /tmp/x"]) && !timed("Bash", ["command": padded]) && timed("Bash", ["command": "make"]),
+           "a command too long to show, or user-only past the cut, is never auto-approved")
+    expect(card("Bash", ["command": padded])?.detail.contains(String(padded.count)) == true, "the card says it shows only the start")
+    expect(!timed("Edit", ["file_path": "/x"]) && !timed("Write", ["file_path": "/x"]) && !timed("NotebookEdit", ["notebook_path": "/x"])
+           && timed("Read", ["file_path": "/x"]), "a file change outside the folders is never auto-approved; a read may be")
+    // The limit of cards is per Claude call: a call that used it up does not take another call's in the same turn.
+    for _ in 0..<12 { _ = native(NativePermission(tool: "Bash", input: ["command": "make"], call: "call-a"), mine, answer: true) }
+    expect(native(NativePermission(tool: "Bash", input: ["command": "make"], call: "call-a"), mine, answer: true).card == nil, "a call past its limit gets no card")
+    expect(native(NativePermission(tool: "Bash", input: ["command": "make"], call: "call-b"), mine, answer: true).verdict == .allow,
+           "another call in the same turn has its own limit")
     context.turn = UUID()
 
     // The timer: a reversible question and an ordinary command are allowed after the grace; user-only ones wait.

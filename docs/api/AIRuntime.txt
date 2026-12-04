@@ -429,7 +429,8 @@ MLXCluster.update(progress:) | static func update(progress: @escaping (String) -
 MLXCluster.versionName(_:) | static func versionName(_ venv: String) -> String
 NativePermission | struct NativePermission
 NativePermission.blockedPath | let blockedPath: String?
-NativePermission.init(tool:input:summary:blockedPath:over:) | init(tool: String, input: [String : Any], summary: String? = nil, blockedPath: String? = nil, over: @escaping () -> Bool = { false })
+NativePermission.call | let call: String
+NativePermission.init(tool:input:summary:blockedPath:call:over:) | init(tool: String, input: [String : Any], summary: String? = nil, blockedPath: String? = nil, call: String = "", over: @escaping () -> Bool = { false })
 NativePermission.input | let input: [String : Any]
 NativePermission.over | let over: () -> Bool
 NativePermission.summary | let summary: String?

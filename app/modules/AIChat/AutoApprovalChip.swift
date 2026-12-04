@@ -14,7 +14,10 @@ struct AutoApprovalChip: View {
         TimelineView(.periodic(from: .now, by: 30)) { context in
             let remaining = until - context.date.timeIntervalSince1970
             Menu {
-                Text(L("승인 카드가 5분 동안 답을 기다리면 앱이 허용 (모든 채팅)", "A card waits 5 minutes for you, then the app allows it (all chats)"))
+                // Same scope as the Settings card; switching on also settles cards that already waited 5 minutes, in any chat.
+                Text(L("샌드박스 밖 명령·등록된 프로젝트 명령·되돌릴 수 있는 질문 카드만, 5분 동안 답이 없으면 앱이 허용 (모든 채팅)",
+                       "Only cards for commands outside the sandbox, registered project commands and undoable questions: allowed after 5 minutes without you (all chats)"))
+                Text(L("켜면 이미 5분 넘게 기다린 카드는 바로 허용돼요", "Switching on allows cards that already waited 5 minutes at once"))
                 Divider()
                 Button((remaining > 0 ? "" : "✓ ") + L("끔", "Off")) { AutoApproval.stop() }
                 ForEach(AutoApproval.choices, id: \.self) { seconds in
@@ -28,11 +31,12 @@ struct AutoApprovalChip: View {
             .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
             .foregroundColor(remaining > 0 ? .accentColor : .secondary)   // on the menu, as the linked-folders menu
             .help(remaining > 0
-                  ? L("자동 승인 켜짐: \(AutoApproval.left(remaining)) 남음. 승인 카드가 5분 동안 내 답이 없으면 앱이 허용해요. stable 배포, 메일·외부 MCP, 맥 조작, sudo·Keychain·git push 같은 명령은 항상 내가 정해요. 모든 채팅에 같이 적용돼요.",
+                  ? L("자동 승인 켜짐: \(AutoApproval.left(remaining)) 남음. 샌드박스 밖 명령·프로젝트 명령·되돌릴 수 있는 질문 카드는 5분 동안 내 답이 없으면 앱이 허용해요. stable 배포, 메일·외부 MCP, 맥 조작, sudo·Keychain·git push 같은 명령은 항상 내가 정해요. 모든 채팅에 같이 적용돼요.",
                       "Auto-approve on: \(AutoApproval.left(remaining)) left. A card the app may settle is allowed after 5 minutes without you. Stable, mail and outside MCP tools, Mac control and commands like sudo, Keychain or git push always wait for you. Applies to every chat.")
-                  : L("자동 승인 시간 정하기: 켜 둔 동안 승인 카드가 5분 동안 내 답이 없으면 앱이 허용해요. 모든 채팅에 같이 적용돼요.",
-                      "Set the auto-approve time: while on, a card the app may settle is allowed after 5 minutes without you. Applies to every chat."))
+                  : L("자동 승인 시간 정하기: 켜 둔 동안 샌드박스 밖 명령·프로젝트 명령·되돌릴 수 있는 질문 카드는 5분 동안 내 답이 없으면 앱이 허용해요. 켜면 이미 5분 넘게 기다린 카드는 바로 허용돼요. 모든 채팅에 같이 적용돼요.",
+                      "Set the auto-approve time: while on, a card the app may settle is allowed after 5 minutes without you; switching on allows cards that already waited 5 minutes at once. Applies to every chat."))
             .accessibilityLabel(L("자동 승인", "Auto-approve"))
+            .accessibilityValue(remaining > 0 ? L("켜짐, \(AutoApproval.left(remaining)) 남음", "On, \(AutoApproval.left(remaining)) left") : L("끔", "Off"))
         }
     }
 }

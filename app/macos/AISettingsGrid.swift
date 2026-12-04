@@ -221,8 +221,8 @@ struct AISettingsGrid: View {
     private func capabilityHelp(_ capability: AICapability) -> String {
         switch capability {
         case .terminal: return L("실행이 허용된 채팅에서 AI가 터미널 명령을 써요.", "Lets the AI use terminal commands in chats that allow execution.")
-        case .outside: return L("켬: 샌드박스 때문에 막히면(설치·네트워크·폴더 밖 쓰기) AI가 승인 카드로 샌드박스 밖 실행을 요청해요. 허용하면 앱이 내 계정으로 실행해요(Git 인증 없음, rm은 휴지통). 끔: 요청하지 못하고, 이미 떠 있는 카드도 허용해도 실행하지 않아요. 터미널을 끄면 이것도 꺼져요.",
-                                "On: when the sandbox blocks the AI (installs, network, writes outside its folders), it asks with an approval card to run the command outside the sandbox; if allowed, the app runs it as your user (no Git credentials, rm to the Trash). Off: it cannot ask, and a card already waiting does not run even if allowed. Turning Terminal off turns this off too.")
+        case .outside: return L("켬: 샌드박스 때문에 막히면(설치·네트워크·폴더 밖 쓰기) AI가 승인 카드로 샌드박스 밖 실행을 요청해요. 허용하면 앱이 내 계정으로 실행해요(Git 인증 없음, rm은 휴지통). 끔: 요청하지 못하고, 이미 떠 있는 카드는 바로 닫혀요(다시 켜도 돌아오지 않아요). 터미널을 끄면 이것도 꺼져요.",
+                                "On: when the sandbox blocks the AI (installs, network, writes outside its folders), it asks with an approval card to run the command outside the sandbox; if allowed, the app runs it as your user (no Git credentials, rm to the Trash). Off: it cannot ask, and a card already waiting closes at once (it does not come back when switched on again). Turning Terminal off turns this off too.")
         case .web: return L("AI의 웹 검색과 웹페이지 읽기 도구를 써요.", "Lets the AI use its web search and page reading tools.")
         case .screen: return L("이 Mac의 화면이나 창을 봐요.", "Views the screen or a window on this Mac.") + sessionNote
         case .input: return L("이 Mac에서 마우스와 키보드를 써요. ‘물어보기’는 답마다 앱별로 처음 한 번 카드로 물어요. 시스템 설정·키체인·터미널·IDE는 늘 물어보고, AI Illuminati 창과 비밀번호 칸은 늘 막아요. Esc로 멈춰요.",

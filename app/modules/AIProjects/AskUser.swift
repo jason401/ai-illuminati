@@ -59,7 +59,7 @@ public final class AskLink: ToolProvider {
 
     public func tools() -> [[String: Any]] { [] }
     // Settings by AI: "Outside sandbox" off, or the terminal off, takes the tool away and stops a card already waiting.
-    // Checked again after the card, by the account's ID: the user may switch it off while the card waits.
+    // Checked while the card waits and again before running, by the account's ID: the user may switch it off meanwhile.
     static func outsideAllowed(_ asker: Account?) -> Bool {
         guard let asker else { return true }
         return AICapabilities.rule(asker, .terminal) != .off && AICapabilities.rule(asker, .outside) != .off
@@ -97,13 +97,15 @@ public final class AskLink: ToolProvider {
     public enum Outcome: Equatable { case allowed, autoAllowed, refused, timedOut }
 
     // One card through ProjectCenter: the project turn's clock stops while it waits, and it ends with the answer.
-    func card(_ title: String, _ detail: String, auto: Bool, allowLabel: String?, context: ToolContext) -> (Outcome, DebateCancellation) {
+    func card(_ title: String, _ detail: String, auto: Bool, allowLabel: String?, context: ToolContext,
+              stillWanted: (() -> Bool)? = nil) -> (Outcome, DebateCancellation) {
         let run = ProjectWork.run(for: context)
         let stop = answerToken
         let token = run?.attempt ?? stop.flatMap { stop in Self.onMain { stop(context.room) } } ?? DebateCancellation()
         var request = ProjectApproval(room: context.room, run: run?.id ?? UUID(), title: title, detail: detail)
         request.autoApprove = auto
         request.allowLabel = allowLabel
+        request.stillWanted = stillWanted
         let deadline = run.map { min($0.deadline, Date().addingTimeInterval(Self.projectWait)) } ?? Date().addingTimeInterval(Self.plainWait)
         run?.beginApproval(); defer { run?.endApproval() }
         let outcome = ProjectCenter.shared.decision(request, token: token, deadline: deadline)
@@ -144,9 +146,12 @@ public final class AskLink: ToolProvider {
         let detail = L("AI 샌드박스 밖에서 내 계정으로 실행해요 (네트워크 켜짐, Git 인증 없음, rm은 휴지통).", "Runs as your user outside the AI's sandbox (network on, no Git credentials, rm to the Trash).")
             + "\n" + folder + "\n$ " + command + "\n\n" + L("이유: ", "Why: ") + why
             + (userOnly ? "\n" + L("직접 확인이 필요한 명령 · 자동 승인 안 함", "Needs your own check · never auto-approved") : "")
-        let (outcome, token) = card(L("샌드박스 밖 명령", "Run outside the sandbox"), detail, auto: !userOnly, allowLabel: L("실행", "Run"), context: context)
+        // Switched off while the card waits: the card closes at once, and stays closed if it is switched on again.
+        var switchedOff = false
+        let (outcome, token) = card(L("샌드박스 밖 명령", "Run outside the sandbox"), detail, auto: !userOnly, allowLabel: L("실행", "Run"), context: context,
+                                    stillWanted: { switchedOff = switchedOff || !Self.outsideAllowed(context.asker); return !switchedOff })
+        guard !switchedOff, Self.outsideAllowed(context.asker) else { return ProjectTools.failure("Not run: " + Self.outsideOff) }
         guard outcome == .allowed || outcome == .autoAllowed else { return Self.reply(outcome, done: nil) }
-        guard Self.outsideAllowed(context.asker) else { return ProjectTools.failure("Not run: " + Self.outsideOff) }
         do {
             let reply = try ProjectProcess.run("/bin/zsh", ["-lc", command], cwd: folder, token: token,
                                                deadline: Date().addingTimeInterval(TimeInterval(minutes) * 60), guarded: true)

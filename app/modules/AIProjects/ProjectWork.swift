@@ -161,6 +161,9 @@ public struct ProjectApproval: Identifiable {
     public var allowLabel: String? = nil   // the Allow button's words when it allows less than "Allow" says (a Mac control card)
     // The approval timer may allow it after AutoApproval.grace (AskUser.swift): only cards that stay on this Mac and can be undone.
     public var autoApprove = false
+    // Asked while the card waits: false closes it as refused (run_outside_sandbox switched off in Settings by AI), so turning
+    // the setting on again does not bring back a card asked before.
+    var stillWanted: (() -> Bool)? = nil
     public init(room: UUID, run: UUID, title: String, detail: String, created: Date = Date(), deadline: Date? = nil, alwaysAllow: (() -> Void)? = nil) {
         self.room = room; self.run = run; self.title = title; self.detail = detail; self.created = created; self.deadline = deadline; self.alwaysAllow = alwaysAllow
     }
@@ -203,7 +206,7 @@ public final class ProjectCenter: ObservableObject {
         }
         while !token.isCancelled && Date() < deadline {
             lock.lock(); let answer = decisions[request.id], current = accepting && approvalEpoch == epoch; lock.unlock()
-            if !current { return .refused }
+            if !current || request.stillWanted?() == false { return .refused }
             if let answer { return answer ? .allowed : .refused }
             if let at = AutoApproval.at(request), Date() >= at {
                 DispatchQueue.main.async { self.autoApproved = Array(([request] + self.autoApproved).prefix(30)) }

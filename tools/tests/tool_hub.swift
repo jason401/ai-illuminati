@@ -183,6 +183,16 @@ func testAskUser() {
                     onCard: { AICapabilities.set(.off, for: asker, .outside) })
     expect(late.error && late.card != nil && late.text.contains("Not run") && !FileManager.default.fileExists(atPath: folder.appendingPathComponent("late.txt").path),
            "switched off while the card waits: allowed but not run: \(late.text)")
+    // Off and on again while it waits: the card closed when it went off, so allowing afterwards runs nothing.
+    AICapabilities.set(.on, for: asker, .outside)
+    let again = call("run_outside_sandbox", ["command": "echo again > again.txt", "why": "test"], mine, answer: true, onCard: {
+        AICapabilities.set(.off, for: asker, .outside)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+        AICapabilities.set(.on, for: asker, .outside)
+    })
+    expect(again.error && again.text.contains("Not run") && !ProjectCenter.shared.requests.contains { $0.room == mine.room }
+           && !FileManager.default.fileExists(atPath: folder.appendingPathComponent("again.txt").path),
+           "switched off and on again while the card waits: the card closes and the command does not run: \(again.text)")
     context.turn = UUID()
 
     // The timer: a reversible question and an ordinary command are allowed after the grace; user-only ones wait.
@@ -217,5 +227,8 @@ func testAskUser() {
     expect(AutoApproval.at(shown) != nil, "an auto-approvable card shows when the app allows it")
     AutoApproval.stop()
     expect(AutoApproval.at(shown) == nil, "with the timer off it shows the refusal time as before")
+    // Its timed-out notes stay with this room, not the next test's.
+    RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+    ProjectCenter.shared.cancel(room: room)
     print("PASS: ask_user / run_outside_sandbox (cards, folder, limit, per-AI switch, approval timer, user-only commands)")
 }

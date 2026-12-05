@@ -89,7 +89,10 @@ public struct WorkspaceToolLink { var socket: String; var session: String; var f
                     "-c", "mcp_servers.illuminati.required=true",
                     "-c", "mcp_servers.illuminati.default_tools_approval_mode=\"approve\""] + result
         case .gemini:
-            try WorkspaceInvocation.geminiAllow([try WorkspaceInvocation.geminiPlugin(in: directory, command: command, args: args)], deny: [], in: &result)
+            // The assistant writes only through its own tools: agy's file edits are denied (a write_file rule covers its
+            // edit tools too); terminal and web are already off for an assistant engine (Answerer's hook).
+            try WorkspaceInvocation.geminiAllow([try WorkspaceInvocation.geminiPlugin(in: directory, command: command, args: args)],
+                                                deny: assistant ? ["write_file(*)"] : [], in: &result)
             return result
         case .ollama:
             return result

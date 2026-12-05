@@ -38,13 +38,17 @@ extension AssistantStore {
         guard !subject.isEmpty, !text.isEmpty else { throw AssistantFailure.failed(L("주제와 내용이 필요해.", "A subject and text are required.")) }
         lock.lock(); defer { lock.unlock() }
         var list = read("facts.json", [AssistantFact].self) ?? []
-        if let old = supersedes {
+        // The same line again (same subject, kind and text, still current) is the same fact; replacing a line by itself changes nothing.
+        let same = list.first(where: { $0.subject == subject && $0.kind == kind && $0.text == text && $0.current(at: now) })
+        if let old = supersedes, old != same?.id {
             guard let i = list.firstIndex(where: { $0.id == old }) else { throw AssistantFailure.failed(L("바꿀 사실이 없어: ", "No such fact: ") + old) }
             if list[i].validUntil.map({ $0 > now }) ?? true { list[i].validUntil = now }
+            if same != nil { write("facts.json", list) }
         }
-        // The same line again (same subject, kind and text, still current) is the same fact.
-        if let same = list.first(where: { $0.subject == subject && $0.kind == kind && $0.text == text && $0.current(at: now) }) { return same }
-        let fact = AssistantFact(id: "f_" + String(UUID().uuidString.prefix(6)).lowercased(), subject: subject, kind: kind, text: text,
+        if let same { return same }
+        var id: String
+        repeat { id = "f_" + String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(10)).lowercased() } while list.contains { $0.id == id }
+        let fact = AssistantFact(id: id, subject: subject, kind: kind, text: text,
                                  validFrom: validFrom ?? now, validUntil: validUntil, saidAt: now, source: source, tainted: tainted,
                                  supersedes: supersedes, by: by, message: message)
         list.append(fact)

@@ -58,10 +58,12 @@ extension AssistantCenter {
         }
         guard settings.chatCanChange else { return [L("대화로 설정 바꾸기가 꺼져 있어. 설정 창에서만 바꿀 수 있어.", "Chat settings are off; only the settings window can change them.")] }
         let message = answering(room)
+        // A turn that read outside writing (a mail, a message) may have been steered by it: every change is a ⚠ card.
+        let outside = outsideInput(for: room)
         let why = String(why.trimmingCharacters(in: .whitespacesAndNewlines).prefix(300))
         return changes.prefix(10).map { change in
             let id = change["key"] as? String ?? ""
-            if Self.specialKeys.contains(id) { return special(id, change, why: why) }
+            if Self.specialKeys.contains(id) { return special(id, change, why: why, tainted: outside) }
             guard let key = AssistantSettingKey.find(id) else { return "\(id): unknown key. Call assistant_settings_get for the keys." }
             let current = key.read(settings, persona)
             if key.persona && profile != .user { return "\(id): the name and manner change only in the user's own turn." }
@@ -73,29 +75,29 @@ extension AssistantCenter {
                 return "\(id): the value is now \(current.shown) (changed since you looked). Nothing changed; ask again with expect=\(AssistantSettingValue.json(current))."
             }
             if value == current { return "\(id): already \(current.shown)." }
-            if profile == .user && key.grade(current, value) == .a {
+            if profile == .user && !outside && key.grade(current, value) == .a {
                 apply(key, value, by: "chat", message: message)
                 if let change = lastChange {
                     addChip(LaneChip(kind: .setting, id: change, text: L("설정 바꿈: ", "Setting changed: ") + "\(key.title) \(current.shown) → \(value.shown)"), room: room)
                 }
                 return "\(id): applied (\(current.shown) → \(value.shown)). The user sees an undo chip."
             }
-            return settingsCard(key: key.id, title: key.title, from: current, to: value, why: why) ? "\(id): card posted; the user applies it."
+            return settingsCard(key: key.id, title: key.title, from: current, to: value, why: why, tainted: outside) ? "\(id): card posted; the user applies it."
                 : "\(id): too many cards wait already; nothing changed."
         }
     }
 
-    private func special(_ id: String, _ change: [String: Any], why: String) -> String {
+    private func special(_ id: String, _ change: [String: Any], why: String, tainted: Bool) -> String {
         if id == "assistant_on" {
             guard change["value"] as? Bool == false else { return L("비서를 켜는 건 설정 창에서만 돼.", "Turning the assistant on is only in the settings window.") }
             return settingsCard(key: id, title: L("비서 끄기", "Turn the assistant off"), from: .bool(true), to: .bool(false),
-                                why: why + " · " + L("다시 켜려면 설정 창에서.", "Turn it back on in the settings window.")) ? "assistant_on: card posted." : "Too many cards wait."
+                                why: why + " · " + L("다시 켜려면 설정 창에서.", "Turn it back on in the settings window."), tainted: tainted) ? "assistant_on: card posted." : "Too many cards wait."
         }
         let name = (change["value"] as? String ?? "").trimmingCharacters(in: .whitespaces)
         guard let mac = macs().first(where: { $0.name == name || $0.id == name }) else {
             return "host: one of " + macs().map(\.name).joined(separator: ", ") + " (Macs with sync on)."
         }
-        return settingsCard(key: id, title: L("담당 Mac", "Host Mac"), from: .text(owner?.name ?? device().name), to: .text(mac.id + "|" + mac.name), why: why)
+        return settingsCard(key: id, title: L("담당 Mac", "Host Mac"), from: .text(owner?.name ?? device().name), to: .text(mac.id + "|" + mac.name), why: why, tainted: tainted)
             ? "host: card posted." : "Too many cards wait."
     }
 
@@ -108,10 +110,11 @@ extension AssistantCenter {
     }
 
     // A b-grade change as a card: its fields are fixed (hash) and it applies only if the value is still what it showed.
-    @discardableResult func settingsCard(key: String, title: String, from: AssistantSettingValue, to: AssistantSettingValue, why: String) -> Bool {
+    @discardableResult func settingsCard(key: String, title: String, from: AssistantSettingValue, to: AssistantSettingValue, why: String, tainted: Bool = false) -> Bool {
         guard openPlans < AssistantLimits.openPlans else { return false }
+        let why = why.isEmpty ? title : why
         var plan = AssistantPlan(id: UUID(), created: now(), goal: L("설정 바꾸기: ", "Change a setting: ") + title, done: "\(from.shown) → \(to.shown)",
-                                 mode: .settings, action: ["Key": key, "From": from.encoded, "To": to.encoded], why: why.isEmpty ? title : why, tainted: false)
+                                 mode: .settings, action: ["Key": key, "From": from.encoded, "To": to.encoded], why: tainted ? "Outside input · " + why : why, tainted: tainted)
         if key == "host", case .text(let target) = to { plan.done = "\(from.shown) → \(target.split(separator: "|").last ?? "")" }
         plan.hash = plan.fingerprint
         return propose(plan)
@@ -120,8 +123,10 @@ extension AssistantCenter {
     public func settingsCardLines(_ plan: AssistantPlan) -> [String: String] {
         guard let action = plan.action else { return [:] }
         func shown(_ text: String?) -> String { text.flatMap(AssistantSettingValue.decoded)?.shown ?? "" }
+        let after = shown(action["To"])
         return [L("설정", "Setting"): AssistantSettingKey.find(action["Key"] ?? "")?.title ?? action["Key"] ?? "",
-                L("전", "Before"): shown(action["From"]), L("후", "After"): shown(action["To"]).split(separator: "|").last.map(String.init) ?? ""]
+                L("전", "Before"): shown(action["From"]),
+                L("후", "After"): action["Key"] == "host" ? after.split(separator: "|").last.map(String.init) ?? "" : after]
     }
 
     func applySettingsCard(_ plan: AssistantPlan) -> String? {
@@ -221,11 +226,12 @@ extension AssistantCenter {
         guard let kind = plan.routineKind, !settings.automatic.contains(kind), store.cursor("auto-offered-" + kind) == nil else { return }
         let decided = store.plans.filter { $0.routineKind == kind && $0.decided != nil && $0.auto != true }.sorted { ($0.decided ?? .distantPast) > ($1.decided ?? .distantPast) }
         guard decided.count >= 3, decided.prefix(3).allSatisfy({ [.approved, .started, .done].contains($0.state) }) else { return }
-        store.setCursor("auto-offered-" + kind, AssistantStore.day(now()))
         let title = AssistantSettingKey.find("auto_routines")?.title ?? "auto_routines"
-        settingsCard(key: "auto_routines", title: title, from: .list(settings.automatic), to: .list(settings.automatic + [kind]),
+        // The offer counts as made only once its card is up (a full card list tries again after the next approval).
+        guard settingsCard(key: "auto_routines", title: title, from: .list(settings.automatic), to: .list(settings.automatic + [kind]),
                      why: L("이 루틴(\(kind))을 3번 연속 그대로 승인했어. 앞으로는 카드 없이 바로 할까? 외부 글에서 나온 제안은 계속 카드로 와.",
-                            "You approved this routine (\(kind)) unchanged 3 times in a row. Do it without a card from now on? Proposals from outside writing still come as cards."))
+                            "You approved this routine (\(kind)) unchanged 3 times in a row. Do it without a card from now on? Proposals from outside writing still come as cards.")) else { return }
+        store.setCursor("auto-offered-" + kind, AssistantStore.day(now()))
     }
 }
 

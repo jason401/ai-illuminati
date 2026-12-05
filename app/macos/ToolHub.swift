@@ -169,7 +169,8 @@ final class ToolHub {
         func allowed(_ name: String) -> Bool {
             guard let assistant else { return !AssistantFiles.names.contains(name) }
             guard assistant == .worker || AssistantCenter.shared.profile(for: context.room) == assistant else { return false }
-            return AssistantFiles.names.contains(name) || AssistantPolicy.allows(name, profile: assistant)
+            return AssistantFiles.names.contains(name)
+                || AssistantPolicy.allows(name, profile: assistant, notion: assistant == .user && name.contains("__") ? AssistantApp.notionServer?.name : nil)
         }
         switch message["op"] as? String {
         case "tools":

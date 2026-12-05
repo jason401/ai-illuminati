@@ -174,8 +174,9 @@ public final class AssistantTools: ToolProvider {
                 guard let kind = AssistantFact.Kind(rawValue: arguments["kind"] as? String ?? "") else { return Self.failure("kind: " + AssistantFact.Kind.allCases.map(\.rawValue).joined(separator: ", ")) }
                 guard !Self.looksSecret(subject + " " + text) else { return Self.failure("That looks like a password or key; facts keep no secrets.") }
                 let message = center.answering(context.room)
-                if let old = arguments["supersedes"] as? String, profile != .user, let replaced = store.facts.first(where: { $0.id == old }), replaced.rank == 3 {
-                    return Self.failure("\(old) is the user's own word; only the user's turn replaces it.")
+                // The user's own word is replaced only in the user's turn, and not after outside writing was read in it.
+                if let old = arguments["supersedes"] as? String, profile != .user || tainted, let replaced = store.facts.first(where: { $0.id == old }), replaced.rank == 3 {
+                    return Self.failure("\(old) is the user's own word; only the user's turn replaces it, before any outside writing is read.")
                 }
                 let fact = try store.addFact(subject: subject, kind: kind, text: text, validFrom: Self.date(arguments["valid_from"]), validUntil: Self.date(arguments["valid_until"]),
                                              source: message.map { "lane:" + $0.uuidString } ?? "assistant", tainted: tainted, by: "assistant",
@@ -185,7 +186,7 @@ public final class AssistantTools: ToolProvider {
                 return Self.ok("Remembered \(fact.id).")
             case "assistant_fact_expire":
                 let id = arguments["id"] as? String ?? ""
-                let keepUsers = profile != .user
+                let keepUsers = profile != .user || tainted
                 guard store.expireFact(id, at: now, unless: { keepUsers && $0.rank == 3 }) else {
                     return Self.failure("No such current fact\(keepUsers ? ", or it is the user's own word (only the user's turn closes it)" : "").")
                 }

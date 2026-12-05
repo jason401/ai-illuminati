@@ -45,7 +45,7 @@ public struct AssistantSettingChange: Codable, Identifiable, Equatable {
 // user applies), locked (never from the chat). Background turns turn every a into a card.
 public struct AssistantSettingKey {
     public enum Grade: String { case a, b, locked }
-    enum Kind { case bool, int(ClosedRange<Int>), time, text, uuid, list, folders, choice([String]) }
+    enum Kind { case bool, int(ClosedRange<Int>), time, text, uuid, list, folders, choice([String]), options([String]) }
     public let id: String
     let titles: (String, String)
     let kind: Kind
@@ -77,10 +77,13 @@ public struct AssistantSettingKey {
         case .uuid:
             guard let s = (raw as? String)?.trimmingCharacters(in: .whitespaces), s.isEmpty || UUID(uuidString: s) != nil else { return .failure(.failed("\(id) takes a Notion data source id (UUID) or \"\".")) }
             return .success(.text(s))
-        case .list, .folders:
+        case .list, .folders, .options:
             guard let items = raw as? [Any] else { return .failure(.failed("\(id) takes a list of strings (the whole new list).")) }
             let list = items.compactMap { ($0 as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
             guard list.count == items.count, list.count <= 50, list.allSatisfy({ $0.count <= 1000 }) else { return .failure(.failed("\(id): at most 50 non-empty strings.")) }
+            if case .options(let allowed) = kind, let bad = list.first(where: { !allowed.contains($0) }) {
+                return .failure(.failed("\(id): \(bad) is not one of " + allowed.joined(separator: ", ") + "."))
+            }
             if case .folders = kind {
                 var isDirectory: ObjCBool = false
                 for path in list where !(path.hasPrefix("/") && FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory) && isDirectory.boolValue) {
@@ -104,6 +107,7 @@ public struct AssistantSettingKey {
         case .list: return "list of strings"
         case .folders: return "list of absolute folder paths"
         case .choice(let c): return c.joined(separator: "|")
+        case .options(let c): return "list of: " + c.joined(separator: ", ")
         }
     }
 
@@ -190,7 +194,7 @@ public struct AssistantSettingKey {
         Self(id: "future_days", titles: ("기억 범위: 앞 날짜 수", "Board memory: days ahead"), kind: .int(AssistantLimits.futureDays), persona: false,
              read: { s, _ in .int(s.future) }, write: { s, _, v in if case .int(let n) = v { s.futureDays = n } },
              grade: lessIsEasy, rule: "shorter: a, longer: b"),
-        Self(id: "sources", titles: ("상황판 출처", "Board sources"), kind: .list, persona: false,
+        Self(id: "sources", titles: ("상황판 출처", "Board sources"), kind: .options(AssistantSource.allCases.map(\.rawValue)), persona: false,
              read: { s, _ in .list(s.synced.map(\.rawValue)) },
              write: { s, _, v in if case .list(let l) = v { s.sources = l.filter { AssistantSource(rawValue: $0) != nil } } },
              grade: fewerIsEasy, rule: "remove: a, add: b (calendar, mail, notion, todo, messages)"),
@@ -203,7 +207,7 @@ public struct AssistantSettingKey {
         Self(id: "digest_cloud_daily", titles: ("소화용 클라우드 하루 상한", "Cloud digests a day"), kind: .int(AssistantLimits.digestCloudDaily), persona: false,
              read: { s, _ in .int(s.cloudDigests) }, write: { s, _, v in if case .int(let n) = v { s.digestCloud = n } },
              grade: lessIsEasy, rule: "fewer: a, more: b"),
-        Self(id: "auto_routines", titles: ("카드 없이 하는 루틴", "Routines without a card"), kind: .list, persona: false,
+        Self(id: "auto_routines", titles: ("카드 없이 하는 루틴", "Routines without a card"), kind: .options(["calendar", "meetingNotes", "notionTodo"]), persona: false,
              read: { s, _ in .list(s.automatic) },
              write: { s, _, v in if case .list(let l) = v { s.autoRoutines = l.filter { ["calendar", "meetingNotes", "notionTodo"].contains($0) } } },
              grade: fewerIsEasy, rule: "remove: a, add: b (calendar, meetingNotes, notionTodo)"),
@@ -214,6 +218,6 @@ public struct AssistantSettingKey {
              read: { _, p in .text(p.manner) }, write: { _, p, v in if case .text(let t) = v { p.manner = String(t.prefix(500)) } },
              grade: always(.b), rule: "b, only in the user's own turn"),
         Self(id: "chat_settings", titles: ("대화로 설정 바꾸기", "Change settings from the chat"), kind: .bool, persona: false,
-             read: { s, _ in .bool(s.chatCanChange) }, write: { _, _, _ in }, grade: always(.locked), rule: "locked: only the settings window"),
+             read: { s, _ in .bool(s.chatCanChange) }, write: { s, _, v in if case .bool(let b) = v { s.chatSettings = b } }, grade: always(.locked), rule: "locked: only the settings window"),
     ]
 }

@@ -118,10 +118,12 @@ extension AssistantStore {
         return changes
     }
     public var pendingChanges: [SourceChange] { lock.lock(); defer { lock.unlock() }; return read("digest.json", [SourceChange].self) ?? [] }
-    // The digest took these (the first `count`); later ones stay for the next.
-    public func takeChanges(_ count: Int) {
+    // The digest took these; the rest (also lines that came while it ran) stay for the next. By value, not by count:
+    // the 300-line cap may have cut the front of the queue meanwhile.
+    public func takeChanges(_ taken: [SourceChange]) {
         lock.lock(); defer { lock.unlock() }
-        let queue = read("digest.json", [SourceChange].self) ?? []
-        write("digest.json", Array(queue.dropFirst(count)))
+        var queue = read("digest.json", [SourceChange].self) ?? []
+        for change in taken { if let i = queue.firstIndex(of: change) { queue.remove(at: i) } }
+        write("digest.json", queue)
     }
 }

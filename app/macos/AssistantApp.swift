@@ -177,18 +177,21 @@ enum AssistantApp {
 
     private static func start(_ plan: AssistantPlan, center: AssistantCenter, discussion: Discussion) -> Result<String, AssistantFailure> {
         if plan.action != nil { return startRoutine(plan, center: center) }
+        let goal = L("요청자: ", "Requested by: ") + center.persona.shownName + "\n\n" + plan.goal
+            + "\n\n" + L("완료 기준: ", "Done when: ") + plan.done
+        // A TODO as work only joins its board: the scheduler picks the account and the slot.
+        if plan.mode == .todo && plan.access == .work { return startTodoWork(plan, goal: goal) }
         guard discussion.hasWorkSlot else {
             return .failure(.failed(L("동시에 실행할 수 있는 채팅 수에 도달했어.", "The concurrent chat limit was reached.")))
         }
         let accounts = center.orderedEngines
         let account = accounts.first { $0.id == plan.engine } ?? (plan.engine == nil ? accounts.first : nil)
         guard let account else { return .failure(.failed(L("계획에 표시된 AI 계정을 사용할 수 없어.", "The account shown in the plan is unavailable."))) }
-        if let remaining = center.left(account), remaining <= 0 || remaining < center.settings.floor {
-            return .failure(.failed(L("이 계획의 계정에 남겨 둔 쿼터가 부족해.", "The plan’s account is below its quota floor.")))
+        // The user approving is the user's own turn: the floor kept for background turns does not apply, an empty account does.
+        if let remaining = center.left(account), remaining <= 0 {
+            return .failure(.failed(L("이 계획의 계정에 남은 쿼터가 없어.", "The plan’s account has no quota left.")))
         }
         let room = plan.id
-        let goal = L("요청자: ", "Requested by: ") + center.persona.shownName + "\n\n" + plan.goal
-            + "\n\n" + L("완료 기준: ", "Done when: ") + plan.done
         if plan.access == .work { return startWork(plan, goal: goal, account: account, discussion: discussion) }
         var work = ChatTurn(question: goal, route: .opinion)
         work.routeNote = L("비서가 요청한 읽기 전용 작업", "Read-only task requested by the assistant")
@@ -250,22 +253,22 @@ enum AssistantApp {
 
     // Approved as work: a real TODO on its board (the scheduler runs it under the project's own rules and cards) or a
     // normal chat with the plan's AI (the user's usual chat tools and approvals), not the read-only one-shot answer.
-    private static func startWork(_ plan: AssistantPlan, goal: String, account: Account, discussion: Discussion) -> Result<String, AssistantFailure> {
-        if plan.mode == .todo {
-            guard let board = plan.board, let list = TodoStore.shared.snapshot.lists.first(where: { $0.id.uuidString == board && $0.lock == nil }),
-                  list.project != nil else {
-                return .failure(.failed(L("계획에 맞는 개인 TODO 보드를 찾지 못했어.", "The personal TODO board in this plan could not be found.")))
-            }
-            do {
-                var item = TodoItem(listID: list.id, title: String(plan.goal.prefix(120)), detail: goal)
-                item.id = plan.id; item.state = .ready
-                try TodoStore.shared.update { data in
-                    guard data.item(item.id) == nil else { return }
-                    data.items.append(item)
-                }
-            } catch { return .failure(.failed(error.localizedDescription)) }
-            return .success("todo:" + plan.id.uuidString)
+    private static func startTodoWork(_ plan: AssistantPlan, goal: String) -> Result<String, AssistantFailure> {
+        guard let board = plan.board, let list = TodoStore.shared.snapshot.lists.first(where: { $0.id.uuidString == board && $0.lock == nil }),
+              list.project != nil else {
+            return .failure(.failed(L("계획에 맞는 개인 TODO 보드를 찾지 못했어.", "The personal TODO board in this plan could not be found.")))
         }
+        do {
+            var item = TodoItem(listID: list.id, title: String(plan.goal.prefix(120)), detail: goal)
+            item.id = plan.id; item.state = .ready
+            try TodoStore.shared.update { data in
+                guard data.item(item.id) == nil else { return }
+                data.items.append(item)
+            }
+        } catch { return .failure(.failed(error.localizedDescription)) }
+        return .success("todo:" + plan.id.uuidString)
+    }
+    private static func startWork(_ plan: AssistantPlan, goal: String, account: Account, discussion: Discussion) -> Result<String, AssistantFailure> {
         let room = plan.id
         guard !discussion.conversations.contains(where: { $0.id == room }) else { return .failure(.failed(L("이미 시작된 계획이야.", "This plan already started."))) }
         discussion.conversations.insert(Conversation(id: room, title: String(plan.goal.prefix(75)), turns: [], shareToDevices: false), at: 0)
@@ -318,11 +321,22 @@ enum AssistantApp {
         }
     }
 
+    // The connected Notion server, found by its address (any name), only while it is switched on. Read on the main thread.
     static var notionServer: MCPServerEntry? {
-        ExternalMCP.shared.servers.first { entry in
-            guard let url = URL(string: entry.url) else { return false }
-            return url.scheme == "https" && url.host?.lowercased() == "mcp.notion.com"
+        let find = {
+            ExternalMCP.shared.servers.first { entry in
+                guard ExternalMCP.isOn(entry.name), let url = URL(string: entry.url) else { return false }
+                return url.scheme == "https" && url.host?.lowercased() == "mcp.notion.com"
+            }
         }
+        return Thread.isMainThread ? find() : DispatchQueue.main.sync(execute: find)
+    }
+    // The JSON in a tool's text: from its first bracket to its last (a code fence or a closing sentence may wrap it).
+    static func jsonPart(_ text: String) -> Any? {
+        guard let start = text.firstIndex(where: { $0 == "{" || $0 == "[" }) else { return nil }
+        if let whole = try? JSONSerialization.jsonObject(with: Data(text[start...].utf8)) { return whole }
+        guard let end = text.lastIndex(where: { $0 == "}" || $0 == "]" }), end > start else { return nil }
+        return try? JSONSerialization.jsonObject(with: Data(text[start...end].utf8))
     }
     // A read the app makes itself (the fixed sync query, the window's picker): allowed without a card, reads only.
     static func notion(_ tool: String, _ arguments: [String: Any]) -> Result<String, AssistantFailure> {
@@ -344,16 +358,18 @@ enum AssistantApp {
                                                                     "query": "SELECT * FROM \"\(url)\" ORDER BY createdTime DESC LIMIT 40"]])
             if case .failure = result { result = notion("notion-query-data-sources", ["data": ["mode": "rows", "data_source_url": url, "limit": 40]]) }
             switch result {
-            case .success(let text): items += notionRows(text, title: titleKey, label: label)
+            case .success(let text):
+                // An answer that cannot be read is a failed read, not an empty database (which would read as all gone).
+                guard let rows = notionRows(text, title: titleKey, label: label) else { return .failure(.failed(L("Notion 응답을 읽지 못했어.", "Could not read Notion's answer."))) }
+                items += rows
             case .failure(let why): return .failure(why)
             }
         }
         return .success(items)
     }
 
-    static func notionRows(_ text: String, title: String?, label: String) -> [SourceItem] {
-        guard let start = text.firstIndex(where: { $0 == "{" || $0 == "[" }),
-              let json = try? JSONSerialization.jsonObject(with: Data(text[start...].utf8)) else { return [] }
+    static func notionRows(_ text: String, title: String?, label: String) -> [SourceItem]? {
+        guard let json = jsonPart(text) else { return nil }
         func rows(_ value: Any) -> [[String: Any]] {
             if let list = value as? [[String: Any]], list.contains(where: { $0["url"] != nil }) { return list }
             if let object = value as? [String: Any] { return object.values.flatMap(rows) }

@@ -86,7 +86,11 @@ struct AssistantSettingsView: View {
     @StateObject private var state = AssistantWindowState()
 
     // The host's values; on another Mac its last copy (read only).
-    private var shown: AssistantSettings { center.isOwner ? center.settings : center.mirror?.settings ?? center.settings }
+    private var shown: AssistantSettings { center.shownSettings }
+    // Shows the host's value (another Mac's window is read only), writes this Mac's settings.
+    private func bind<T>(_ key: WritableKeyPath<AssistantSettings, T>) -> Binding<T> {
+        Binding(get: { shown[keyPath: key] }, set: { center.settings[keyPath: key] = $0 })
+    }
     private var editable: Bool { center.running }
 
     var body: some View {
@@ -111,10 +115,10 @@ struct AssistantSettingsView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .onAppear {
-            state.rules = center.store.rules
+            state.rules = center.shownRules
             state.important = shown.important.joined(separator: ", ")
         }
-        .onChange(of: center.settings.important) { state.important = $0.joined(separator: ", ") }
+        .onChange(of: shown.important) { state.important = $0.joined(separator: ", ") }
         .alert(L("다시 바뀐 설정", "Changed again"), isPresented: Binding(get: { state.undoAgain != nil }, set: { if !$0 { state.undoAgain = nil } }),
                presenting: state.undoAgain) { again in
             Button(L("그래도 되돌리기", "Undo anyway")) { _ = center.undoSetting(again.id, force: true) }
@@ -156,7 +160,7 @@ struct AssistantSettingsView: View {
                 }
                 if let problem = center.problem { Text(problem).foregroundStyle(.orange) }
                 row(L("상태", "Status"), center.working.map { L("실행 중: ", "Running: ") + $0.rawValue } ?? L("대기", "Idle"))
-                row(L("오늘 자동 실행", "Automatic turns today"), "\(center.wakesToday)/\(min(shown.dailyWakes, AssistantLimits.dailyWakes.upperBound))")
+                row(L("오늘 자동 실행", "Automatic turns today"), "\(center.shownWakesToday)/\(min(shown.dailyWakes, AssistantLimits.dailyWakes.upperBound))")
                 if let next = center.nextWake { row(L("다음 깨움", "Next wake"), AssistantSettingsView.time(next.at) + " · " + next.reason) }
                 Divider()
                 HStack {
@@ -191,7 +195,7 @@ struct AssistantSettingsView: View {
                 }
             }
             Stepper(L("엔진마다 남겨 둘 사용량 \(Int(shown.floor))%", "Each engine keeps \(Int(shown.floor))%"),
-                    value: $center.settings.floor, in: AssistantLimits.floor, step: 5).disabled(!editable)
+                    value: bind(\.floor), in: AssistantLimits.floor, step: 5).disabled(!editable)
             note(L("자동 실행은 하한 아래 계정을 쓰지 않아. 네가 직접 말 건 turn은 하한 위 계정이 없으면 남은 쿼터를 써.",
                    "Automatic turns never use an account under its floor. Your own turn uses what is left when none is above it."))
             note(L("Gemini는 AI별 설정에서 터미널과 웹을 끈 계정만 엔진 목록에 들어와 (비서 도구 밖의 쓰기를 막을 수 없어서).",
@@ -201,11 +205,11 @@ struct AssistantSettingsView: View {
 
     private var routines: some View {
         group {
-            Toggle(L("아침 브리프와 일정 배치 제안", "Morning brief and schedule suggestions"), isOn: $center.settings.briefOn)
+            Toggle(L("아침 브리프와 일정 배치 제안", "Morning brief and schedule suggestions"), isOn: bind(\.briefOn))
             DatePicker(L("아침", "Morning"), selection: time(\.briefTime), displayedComponents: .hourAndMinute)
-            Toggle(L("저녁 Notion 정리 제안", "Evening Notion review"), isOn: $center.settings.eveningOn)
+            Toggle(L("저녁 Notion 정리 제안", "Evening Notion review"), isOn: bind(\.eveningOn))
             DatePicker(L("저녁", "Evening"), selection: time(\.eveningTime), displayedComponents: .hourAndMinute)
-            Toggle(L("밤 요약과 기억 정리", "Night summary and memory tidy"), isOn: $center.settings.nightOn)
+            Toggle(L("밤 요약과 기억 정리", "Night summary and memory tidy"), isOn: bind(\.nightOn))
             DatePicker(L("밤", "Night"), selection: time(\.nightTime), displayedComponents: .hourAndMinute)
             note(L("밤 정리는 그날 대화에서 빠진 기억을 넣고, 안 맞는 사실은 아침에 질문 하나로 물어. 일요일에는 주간 요약을 써.",
                    "The night pass adds what the day's talk left out, asks one morning question about facts that disagree, and writes a week summary on Sundays."))
@@ -214,8 +218,8 @@ struct AssistantSettingsView: View {
 
     private var watch: some View {
         group {
-            Toggle(L("중요 메일 감시", "Watch for important mail"), isOn: $center.settings.mailWatch)
-            Stepper(L("메일 확인 주기 \(shown.mailMinutes)분", "Check mail every \(shown.mailMinutes) min"), value: $center.settings.mailMinutes, in: AssistantLimits.mailMinutes, step: 5)
+            Toggle(L("중요 메일 감시", "Watch for important mail"), isOn: bind(\.mailWatch))
+            Stepper(L("메일 확인 주기 \(shown.mailMinutes)분", "Check mail every \(shown.mailMinutes) min"), value: bind(\.mailMinutes), in: AssistantLimits.mailMinutes, step: 5)
             HStack {
                 TextField(L("중요 발신자와 단어, 쉼표로 구분", "Important senders and words, separated by commas"), text: $state.important)
                 Button(L("저장", "Save")) { center.settings.important = state.important.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty } }
@@ -223,8 +227,8 @@ struct AssistantSettingsView: View {
             Toggle(L("일정 변경 감시 (오늘·내일)", "Watch calendar changes (today, tomorrow)"), isOn: flag(\.calendarWatch))
             Toggle(L("작업 완료 알림", "Watch for finished jobs"), isOn: flag(\.jobWatch))
             Toggle(L("쿼터 리셋 전 작업 제안", "Suggest work before quota resets"), isOn: flag(\.quotaWatch))
-            note(L("메일·일정은 앱이 직접 읽어서 기억해 (쿼터 0). 감시를 켜면 소화 단계가 '지금 알릴 것'이라고 할 때만 비서를 깨워.",
-                   "The app reads mail and the calendar itself (no quota). With watching on, the assistant wakes only when the digest says it matters now."))
+            note(L("메일·일정은 앱이 직접 읽어서 기억해 (쿼터 0). 감시를 켜면 소화 단계가 '지금 알릴 것'이라고 할 때만 비서를 깨워. 메일 감시는 Notion·메시지 변화에도 적용돼.",
+                   "The app reads mail and the calendar itself (no quota). With watching on, the assistant wakes only when the digest says it matters now. Mail watching covers Notion and message changes too."))
         }.disabled(!editable)
     }
 
@@ -259,7 +263,7 @@ struct AssistantSettingsView: View {
                 TextField(L("To Do 제목 필드", "To Do title property"), text: text(\.todoTitle))
             }
             Stepper(L("Notion 동기화 \(shown.notionEvery)분마다", "Sync Notion every \(shown.notionEvery) min"),
-                    value: Binding(get: { center.settings.notionEvery }, set: { center.settings.notionMinutes = $0 }), in: AssistantLimits.notionMinutes, step: 15)
+                    value: Binding(get: { shown.notionEvery }, set: { center.settings.notionMinutes = $0 }), in: AssistantLimits.notionMinutes, step: 15)
             Divider()
             Text(L("상황판에 넣을 출처", "Sources on the board")).font(.headline)
             ForEach(AssistantSource.allCases, id: \.self) { source in
@@ -292,22 +296,22 @@ struct AssistantSettingsView: View {
             Text(L("내가 정하는 것", "Yours to set")).font(.headline)
             DatePicker(L("푸시 금지 시작", "Mute push from"), selection: time(\.quietFrom), displayedComponents: .hourAndMinute)
             DatePicker(L("푸시 다시 켜기", "Resume push at"), selection: time(\.quietTo), displayedComponents: .hourAndMinute)
-            Stepper(L("하루 자동 실행 최대 \(shown.dailyWakes)회", "Up to \(shown.dailyWakes) automatic turns a day"), value: $center.settings.dailyWakes, in: AssistantLimits.dailyWakes)
-            Stepper(L("메일 확인 \(shown.mailMinutes)분마다", "Mail every \(shown.mailMinutes) min"), value: $center.settings.mailMinutes, in: AssistantLimits.mailMinutes, step: 5)
+            Stepper(L("하루 자동 실행 최대 \(shown.dailyWakes)회", "Up to \(shown.dailyWakes) automatic turns a day"), value: bind(\.dailyWakes), in: AssistantLimits.dailyWakes)
+            Stepper(L("메일 확인 \(shown.mailMinutes)분마다", "Mail every \(shown.mailMinutes) min"), value: bind(\.mailMinutes), in: AssistantLimits.mailMinutes, step: 5)
             Stepper(L("기억 범위: 지난 \(shown.past)일", "Memory: \(shown.past) days back"),
-                    value: Binding(get: { center.settings.past }, set: { center.settings.pastDays = $0 }), in: AssistantLimits.pastDays)
+                    value: Binding(get: { shown.past }, set: { center.settings.pastDays = $0 }), in: AssistantLimits.pastDays)
             Stepper(L("기억 범위: 앞으로 \(shown.future)일", "Memory: \(shown.future) days ahead"),
-                    value: Binding(get: { center.settings.future }, set: { center.settings.futureDays = $0 }), in: AssistantLimits.futureDays, step: 7)
-            Picker(L("소화 엔진", "Digest engine"), selection: Binding(get: { center.settings.digestMode }, set: { center.settings.digest = $0 })) {
+                    value: Binding(get: { shown.future }, set: { center.settings.futureDays = $0 }), in: AssistantLimits.futureDays, step: 7)
+            Picker(L("소화 엔진", "Digest engine"), selection: Binding(get: { shown.digestMode }, set: { center.settings.digest = $0 })) {
                 Text(L("로컬 우선, 없으면 클라우드", "Local first, else cloud")).tag("auto")
                 Text(L("로컬만", "Local only")).tag("local")
                 Text(L("클라우드", "Cloud")).tag("cloud")
                 Text(L("끄기 (단어 규칙만)", "Off (word rules only)")).tag("off")
             }.fixedSize()
             Stepper(L("소화용 클라우드 하루 \(shown.cloudDigests)회", "Cloud digests \(shown.cloudDigests) a day"),
-                    value: Binding(get: { center.settings.cloudDigests }, set: { center.settings.digestCloud = $0 }), in: AssistantLimits.digestCloudDaily, step: 5)
+                    value: Binding(get: { shown.cloudDigests }, set: { center.settings.digestCloud = $0 }), in: AssistantLimits.digestCloudDaily, step: 5)
             Toggle(L("채팅으로 설정 바꾸기 (줄이는 쪽은 바로, 늘리는 쪽은 카드)", "Change settings by chatting (less at once, more by card)"),
-                   isOn: Binding(get: { center.settings.chatCanChange }, set: { center.settings.chatSettings = $0 }))
+                   isOn: Binding(get: { shown.chatCanChange }, set: { center.settings.chatSettings = $0 }))
             if !shown.automatic.isEmpty {
                 HStack {
                     Text(L("카드 없이 하는 루틴: ", "Routines without a card: ") + shown.automatic.joined(separator: ", "))
@@ -436,6 +440,7 @@ struct AssistantSettingsView: View {
     private func syncLine(_ source: AssistantSource) -> String {
         guard shown.synced.contains(source) || (source == .mail && shown.mailWatch) || (source == .calendar && shown.calendarWatch == true) else { return L("끔", "Off") }
         if center.syncing.contains(source) { return L("읽는 중…", "Reading…") }
+        guard center.isOwner else { return L("담당 Mac이 읽어", "Read by the host Mac") }
         guard let snap = center.store.snapshot(source) else { return L("아직 안 읽음", "Not read yet") }
         var parts: [String] = []
         if let at = snap.synced { parts.append(L("\(snap.items.count)개 · ", "\(snap.items.count) items · ") + AssistantSettingsView.time(at)) }
@@ -484,7 +489,7 @@ struct AssistantSettingsView: View {
                 switch result {
                 case .failure: window.message = L("Notion 연결(설정 → MCP)을 확인해 줘.", "Check the Notion connection (Settings → MCP).")
                 case .success(let text):
-                    let object = text.firstIndex(of: "{").flatMap { try? JSONSerialization.jsonObject(with: Data(text[$0...].utf8)) as? [String: Any] }
+                    let object = AssistantApp.jsonPart(text) as? [String: Any]
                     window.notionResults = (object?["results"] as? [[String: Any]] ?? []).compactMap { row in
                         let title = row["title"] as? String ?? ""
                         if row["type"] as? String == "database", let id = row["id"] as? String { return (title, id, L("데이터베이스", "database")) }
@@ -504,7 +509,7 @@ struct AssistantSettingsView: View {
             if case .success(let fetched) = AssistantApp.notion("notion-fetch", ["id": id]) { text = fetched }
             // A database answers with its data sources; the schema (title field) is on the data source itself.
             var source = text.range(of: #"collection://[0-9a-fA-F-]{36}"#, options: .regularExpression).map { String(text[$0].dropFirst(13)) }
-            if let found = source, !text.contains(#""type":"title""#), case .success(let schema) = AssistantApp.notion("notion-fetch", ["id": "collection://" + found]) {
+            if let found = source, !text.replacingOccurrences(of: "\\\"", with: "\"").contains(#""type":"title""#), case .success(let schema) = AssistantApp.notion("notion-fetch", ["id": "collection://" + found]) {
                 text = schema
             }
             if source == nil, id.hasPrefix("collection://") { source = String(id.dropFirst(13)) }
@@ -546,7 +551,7 @@ struct AssistantSummaryCard: View {
                 Text([center.displayName, center.owner?.name, center.orderedEngines.first.map(AssistantCenter.label)].compactMap { $0 }.joined(separator: " · "))
                     .font(.system(size: 11)).foregroundStyle(.secondary)
                 Text(L("상태: ", "Status: ") + (center.working == nil ? L("대기", "idle") : L("실행 중", "running"))
-                     + L(" · 오늘 자동 실행 \(center.wakesToday)/\(center.settings.dailyWakes)", " · automatic turns today \(center.wakesToday)/\(center.settings.dailyWakes)"))
+                     + L(" · 오늘 자동 실행 \(center.shownWakesToday)/\(center.shownSettings.dailyWakes)", " · automatic turns today \(center.shownWakesToday)/\(center.shownSettings.dailyWakes)"))
                     .font(.system(size: 11)).foregroundStyle(.secondary)
                 if let warning = center.board.split(separator: "\n").first(where: { $0.hasPrefix("⚠") }) {
                     Text(warning).font(.system(size: 11)).foregroundStyle(.orange)

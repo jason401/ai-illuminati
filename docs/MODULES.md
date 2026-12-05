@@ -113,6 +113,8 @@ buttons and cards. `LaneChip` is the undo line under an answer. `AssistantFact`,
 the digest's parse and apply are public so the contract checks that malformed or secret-bearing output changes nothing.
 `AssistantPlan.Access`, `access`, `auto` and `routineKind` carry the approval choice (read-only answer or real work) and the
 automation the user agreed to; `AssistantCenter.macs` lists Macs the chat may propose as host; `AssistantProfile.digest` has no tools.
+`AssistantCenter.shownSettings`, `shownRules` and `shownWakesToday` give another Mac's window the host's values (read only there);
+`AssistantPolicy.allows(_:profile:notion:)` takes the name of the server the App found at mcp.notion.com, whatever the user called it.
 
 
 ### Module map and dependency graph

@@ -76,7 +76,7 @@ extension AssistantCenter {
         }
         guard let engine, let runDigest else {
             sortByRules(batch)
-            store.takeChanges(batch.count)
+            store.takeChanges(batch)
             return
         }
         digesting = true
@@ -99,31 +99,32 @@ extension AssistantCenter {
             // A failed or malformed digest decides nothing: the user's watch rules sort this batch.
             store.audit(["digest": "failed", "engine": who, "lines": batch.count])
             sortByRules(batch)
-            store.takeChanges(batch.count)
+            store.takeChanges(batch)
             return
         }
         let added = AssistantDigest.apply(result, changes: batch, store: store, now: at)
-        store.takeChanges(batch.count)
+        store.takeChanges(batch)
         store.audit(["digest": "ok", "engine": who, "lines": batch.count, "facts": added.count, "notify": result.notify])
         store.dayLine(L("소화(\(who)): 바뀐 줄 \(batch.count)개, 기억 \(added.count)개", "Digest (\(who)): \(batch.count) changed lines, \(added.count) facts")
                       + (result.why.isEmpty ? "" : " — " + result.why))
         refreshBoard(at)
-        if result.notify, mayWake(for: batch), !queue.contains(where: { $0.kind == .change }) {
-            let lines = batch.filter { $0.change == "+" }.prefix(12).map { "\($0.change) [\($0.source.rawValue)] \($0.text)" }
+        // Only the lines of watched sources go to the turn (new and gone: a cancelled or moved event is both).
+        let watched = batch.filter(isWatched)
+        if result.notify, !watched.isEmpty, !queue.contains(where: { $0.kind == .change }) {
+            let lines = watched.prefix(12).map { "\($0.change) [\($0.source.rawValue)] \($0.text)" }
             queue.append(AssistantTrigger(kind: .change, reason: result.why.isEmpty ? L("중요한 변화", "A change that matters") : result.why,
-                                          payload: lines.joined(separator: "\n"), tainted: !Set(batch.map(\.source)).subtracting([.todo]).isEmpty))
+                                          payload: lines.joined(separator: "\n"), tainted: true))
             pump()
         }
     }
 
     // Whether the user asked to hear about this kind of change (the watch switches); TODOs have their own event.
-    func mayWake(for batch: [SourceChange]) -> Bool {
-        batch.contains { change in
-            switch change.source {
-            case .mail, .notion, .messages: return settings.mailWatch
-            case .calendar: return settings.calendarWatch == true
-            case .todo: return false
-            }
+    // Mail watching covers the other writing from people too (Notion pages, messages).
+    func isWatched(_ change: SourceChange) -> Bool {
+        switch change.source {
+        case .mail, .notion, .messages: return settings.mailWatch
+        case .calendar: return settings.calendarWatch == true
+        case .todo: return false
         }
     }
 

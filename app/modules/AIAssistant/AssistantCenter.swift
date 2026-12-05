@@ -604,6 +604,7 @@ public final class AssistantCenter: ObservableObject {
         finishPending(id)
         queue.removeAll { $0.message == id }
         reload()
+        refreshBoard(now())     // facts from that message leave the board (and the mirror) too
         dirty = true
         writeMirror()
     }
@@ -707,6 +708,14 @@ public final class AssistantCenter: ObservableObject {
         return candidates.min { $0.0 < $1.0 }.map { (at: $0.0, reason: $0.1) }
     }
     public var wakesToday: Int { store.budget(now: now()).wakes }
+    // What the window shows: on another Mac, the host's copy (read only there).
+    public var shownSettings: AssistantSettings { isOwner ? settings : mirror?.settings ?? settings }
+    public var shownRules: String { isOwner ? store.rules : mirror?.rules ?? "" }
+    public var shownWakesToday: Int {
+        guard !isOwner else { return wakesToday }
+        guard let budget = mirror?.budget, budget.day == AssistantStore.day(now()) else { return 0 }
+        return budget.wakes
+    }
 
     // MARK: the iPhone page (App's PhoneAccess routes /api/assistant/…)
     public func remote(limit: Int = 150) -> [String: Any] {

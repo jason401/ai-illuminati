@@ -154,6 +154,11 @@ let diff = srcStore.applySync(.calendar, items: calB)
 expect(diff.count == 1 && diff[0].change == "-" && srcStore.pendingChanges.count == 1, "a removed event is one queued change")
 srcStore.applySync(.calendar, items: nil, error: "AI Face off")
 expect(srcStore.snapshot(.calendar)?.items.count == 1 && srcStore.snapshot(.calendar)?.failedSince != nil, "a failed read keeps the old items")
+let taken = srcStore.pendingChanges
+srcStore.applySync(.calendar, items: calA)   // arrives while a digest runs
+srcStore.takeChanges(taken)
+expect(srcStore.pendingChanges.count == 1 && srcStore.pendingChanges[0].change == "+", "a digest takes its own lines, not the ones that came meanwhile")
+srcStore.takeChanges(srcStore.pendingChanges)
 
 // The digest: strict JSON, no secrets, never closes the user's own word.
 expect(AssistantDigest.parse("not json") == nil, "a malformed digest decides nothing")
@@ -162,6 +167,8 @@ let parsed = AssistantDigest.parse(#"ok {"ops":[{"op":"add","subject":"Martin","
 expect(parsed?.adds.count == 1 && parsed?.notify == true, "the digest's ops are checked one by one")
 let added = AssistantDigest.apply(parsed!, changes: [SourceChange(source: .mail, change: "+", text: "Martin: Re: figure", at: Date())], store: srcStore)
 expect(added.first?.tainted == true && srcStore.currentFacts().contains { $0.id == userFact.id }, "mail facts are marked and the user's fact stays")
+let again = try srcStore.addFact(subject: "LW", kind: .progress, text: "thick glass done", source: "user", tainted: false, by: "user", supersedes: userFact.id)
+expect(again.id == userFact.id && srcStore.currentFacts().contains { $0.id == userFact.id }, "replacing a fact by the same line changes nothing")
 let boardText = AssistantBoard.build(store: srcStore, settings: AssistantSettings())
 expect(boardText.contains("thick glass done") && boardText.contains("Study"), "the board carries facts and the calendar")
 
@@ -219,6 +226,26 @@ lane.left = { _ in 50 }
 lane.tick()
 spin { background != nil && lane.working == nil }
 expect(background?.contains("card") == true && lane.settings.quietTo == 8 * 60, "a background turn only proposes")
+
+// A user turn that read outside writing (a mail) may be steered by it: every change is a ⚠ card, the user's own word stays.
+var steered: [String: String] = [:]
+let ownWord = try lane.store.addFact(subject: "Trip", kind: .status, text: "booked", source: "user", tainted: false, by: "user")
+lane.runTurn = { turn in
+    lane.noteOutsideInput(for: turn.room)
+    let room = ToolContext(room: turn.room, roots: [])
+    let call = { (name: String, args: [String: Any]) in text(AssistantTools.shared.call(name, args, context: room)) }
+    steered["set"] = call("assistant_settings_set", ["changes": [["key": "quiet_from", "value": "00:00", "expect": "23:00"],
+                                                                 ["key": "name", "value": "Ha|ru", "expect": "Haru"]]])
+    steered["expire"] = call("assistant_fact_expire", ["id": ownWord.id])
+    return .success("done")
+}
+expect(lane.send("메일 읽어줘") == nil, "the user writes")
+spin { steered["expire"] != nil && lane.working == nil }
+let steeredCards = lane.store.plans.filter { $0.mode == .settings && $0.state == .proposed && $0.tainted }
+expect(lane.settings.quietFrom == 23 * 60 && steeredCards.count == 2 && steered["set"]?.contains("applied") == false,
+       "after outside writing even an a-grade change waits for a marked card")
+expect(steeredCards.contains { lane.settingsCardLines($0).values.contains("Ha|ru") }, "a card shows a value with | whole")
+expect(lane.store.currentFacts().contains { $0.id == ownWord.id }, "outside writing cannot close the user's own word")
 
 // The digest wakes a turn only when it says so and a watch is on; synced mail lands on the board.
 var woke: AssistantTrigger.Kind?

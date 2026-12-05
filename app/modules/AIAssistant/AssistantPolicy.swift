@@ -24,7 +24,8 @@ public enum AssistantPolicy {
     // Live Notion reads, only while the user is there (their own turn): the user asked, so the query is theirs. Background
     // turns use the app's fixed-query snapshots instead (AssistantSources), so outside writing cannot steer a query.
     static let userReads: Set<String> = ["notion-search", "notion-fetch", "notion-query-data-sources", "notion-query-meeting-notes"]
-    public static func allows(_ name: String, profile: AssistantProfile) -> Bool {
+    // notion: the name of the server the app found at mcp.notion.com (the user may have named it anything).
+    public static func allows(_ name: String, profile: AssistantProfile, notion: String? = nil) -> Bool {
         switch profile {
         case .worker, .digest: return false
         case .tainted where name == "assistant_settings_set": return false
@@ -32,7 +33,8 @@ public enum AssistantPolicy {
         }
         if ownTools.contains(name) || readTools.contains(name) { return true }
         guard profile == .user, let cut = name.range(of: "__", options: .backwards) else { return false }
-        return userReads.contains(String(name[cut.upperBound...])) && name[..<cut.lowerBound].lowercased().contains("notion")
+        let server = String(name[..<cut.lowerBound])
+        return userReads.contains(String(name[cut.upperBound...])) && (server == notion || server.lowercased().contains("notion"))
     }
 
     // What the turn is told about its hands; the gateway enforces it either way.

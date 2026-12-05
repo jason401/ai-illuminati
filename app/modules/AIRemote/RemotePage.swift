@@ -672,7 +672,7 @@ async function api(path, body, timeout) {
   if (abort) options.signal = abort.signal;
   const r = await fetch(path, options).finally(() => clearTimeout(timer));
   const data = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(data.error || r.status);
+  if (!r.ok) { const error = new Error(data.error || r.status); error.status = r.status; throw error; }
   return data;
 }
 
@@ -1887,7 +1887,7 @@ async function loadAssistant() {
     $('chatSub').textContent = [state.ownerName, state.working ? S.answering : state.next].filter(Boolean).join(' · ');
     $('footer').classList.toggle('hidden', !state.enabled || !state.owner || !state.setup);
     $('pick').hidden = true;
-    const signature = stable(state.messages) + state.enabled + state.owner + state.setup + state.ownerURL + state.working;
+    const signature = stable(state.messages) + state.enabled + state.owner + state.setup + state.ownerURL + state.working + (state.board || '');
     if (signature === lastAssistant) return;
     const scroll = $('chatScroll'), bottom = !lastAssistant || scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 100;
     lastAssistant = signature;
@@ -1922,7 +1922,7 @@ async function loadAssistant() {
         body += '<p style="font-size:13px;opacity:.8">' + esc(c.text) + (c.undone ? ' · ' + esc(S.assistantUndone) : '') + '</p>';
         if (state.owner && !c.undone) buttons += action((c.kind === 'setting' ? 'setting/' : 'fact/') + c.id + '/undo', S.assistantUndo);
       }
-      if (state.owner && m.plan && m.plan.link && !m.plan.link.startsWith('routine:')) body += '<p><a href="#c=' + encodeURIComponent(m.plan.link) + '">' + esc(S.assistantWork) + '</a></p>';
+      if (state.owner && m.plan && m.plan.link && !/^(routine|todo):/.test(m.plan.link)) body += '<p><a href="#c=' + encodeURIComponent(m.plan.link) + '">' + esc(S.assistantWork) + '</a></p>';
       if (state.owner && m.kind === 'rule' && !m.decided) buttons += action('rule/' + m.id + '/add', S.assistantRule) + action('rule/' + m.id + '/decline', S.assistantDecline);
       if (state.owner && !m.forgotten && !state.working) buttons += action('forget/' + m.id, S.assistantForget);
       return '<div class="approval">' + meta + body + (buttons ? '<div class="buttons">' + buttons + '</div>' : '') + '</div>';
@@ -1943,7 +1943,7 @@ $('turns').addEventListener('click', async e => {
   try { await api('/api/assistant/' + path, {}); lastAssistant = ''; await loadAssistant(); }
   catch (error) {
     // An undo whose setting changed again since asks once more, then insists.
-    if (path.startsWith('setting/') && path.endsWith('/undo') && confirm(error.message + '\n' + S.assistantAgain)) {
+    if (path.startsWith('setting/') && path.endsWith('/undo') && error.status === 409 && confirm(error.message + '\n' + S.assistantAgain)) {
       try { await api('/api/assistant/' + path + '/force', {}); lastAssistant = ''; await loadAssistant(); return; } catch (again) { alert(again.message); }
     } else alert(error.message);
     button.disabled = false;

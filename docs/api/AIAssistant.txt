@@ -66,6 +66,9 @@ AssistantCenter.settingHistory(limit:) | func settingHistory(limit: Int = 200) -
 AssistantCenter.settings | @Published var settings: AssistantSettings { get set }
 AssistantCenter.settingsCardLines(_:) | func settingsCardLines(_ plan: AssistantPlan) -> [String : String]
 AssistantCenter.shared | static let shared: AssistantCenter
+AssistantCenter.shownRules | var shownRules: String { get }
+AssistantCenter.shownSettings | var shownSettings: AssistantSettings { get }
+AssistantCenter.shownWakesToday | var shownWakesToday: Int { get }
 AssistantCenter.start() | func start()
 AssistantCenter.startPlan | var startPlan: ((AssistantPlan) -> Result<String, AssistantFailure>)?
 AssistantCenter.stop() | func stop()
@@ -214,7 +217,7 @@ AssistantPlan.state | var state: AssistantPlan.State
 AssistantPlan.tainted | var tainted: Bool
 AssistantPlan.why | var why: String
 AssistantPolicy | enum AssistantPolicy
-AssistantPolicy.allows(_:profile:) | static func allows(_ name: String, profile: AssistantProfile) -> Bool
+AssistantPolicy.allows(_:profile:notion:) | static func allows(_ name: String, profile: AssistantProfile, notion: String? = nil) -> Bool
 AssistantPolicy.ownTools | static let ownTools: Set<String>
 AssistantProfile | enum AssistantProfile
 AssistantProfile.background | case background
@@ -379,7 +382,7 @@ AssistantStore.settingChanges(limit:) | func settingChanges(limit: Int = 200) ->
 AssistantStore.settings | var settings: AssistantSettings { get set }
 AssistantStore.snapshot(_:) | func snapshot(_ source: AssistantSource) -> SourceSnapshot?
 AssistantStore.standard | static var standard: URL { get }
-AssistantStore.takeChanges(_:) | func takeChanges(_ count: Int)
+AssistantStore.takeChanges(_:) | func takeChanges(_ taken: [SourceChange])
 AssistantStore.takeDueWakes(now:) | func takeDueWakes(now: Date = Date()) -> [AssistantWake]
 AssistantStore.wakes | var wakes: [AssistantWake] { get }
 AssistantStore.week(_:) | static func week(_ date: Date) -> String

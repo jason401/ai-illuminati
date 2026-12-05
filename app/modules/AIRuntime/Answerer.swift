@@ -511,6 +511,9 @@ public enum Answerer {
         if unlogged && account.provider == .codex && !arguments.contains("--json"), let exec = arguments.firstIndex(of: "exec") { arguments.insert("--json", at: exec + 1) }
         arguments = CloudModels.apply(arguments, provider: account.provider, model: model)
         arguments = CloudEffort.apply(arguments, provider: account.provider, level: effort, model: model)
+        // Codex with progress: app-server instead of exec, so its approval requests reach the caller (CodexAppServer).
+        let server = account.provider == .codex && streamed ? CodexAppServer.plan(arguments, asks: run.permission != nil) : nil
+        if let server { arguments = server.arguments }
         guard let binary = toolForTests ?? binary ?? (launchForTests == nil ? nil : "<cli>") else { return .failure(.missingTool) }
 
         let process = Process()
@@ -545,12 +548,13 @@ public enum Answerer {
         let inputFile = chatDir + "/input-\(UUID().uuidString).jsonl"
         defer { try? FileManager.default.removeItem(atPath: inputFile) }
         var inputHandle: FileHandle?
-        // Steering: a pipe instead of the file, kept open for the messages written while a tool runs.
-        let inputPipe = channel?.attach() == true ? Pipe() : nil
-        let steer = inputPipe.map { SteerLink(channel: channel!, input: $0.fileHandleForWriting) }
+        // Steering: a pipe instead of the file, kept open for the messages written while a tool runs. app-server: its
+        // JSON-RPC requests and answers.
+        let inputPipe = server != nil ? Pipe() : channel?.attach() == true ? Pipe() : nil
+        let steer = server != nil ? nil : inputPipe.map { SteerLink(channel: channel!, input: $0.fileHandleForWriting) }
         if asks { steer?.permission = run.permission }
         defer { if let steer { steer.closeInput(); steer.channel.detach() } }
-        if let inputData, steer == nil {
+        if let inputData, steer == nil, server == nil {
             do {
                 guard FileManager.default.createFile(atPath: inputFile, contents: inputData, attributes: [.posixPermissions: 0o600]) else {
                     return .failure(.failed("Could not prepare private image input."))
@@ -559,7 +563,7 @@ public enum Answerer {
             } catch { return .failure(.failed("Could not prepare image input.")) }
         }
         defer { try? inputHandle?.close() }
-        if steer != nil { Self.ignoreBrokenPipe }
+        if steer != nil || server != nil { Self.ignoreBrokenPipe }
         process.standardInput = inputPipe ?? inputHandle ?? FileHandle.nullDevice
         let began = Date()
         guard (try? process.run()) != nil else { return .failure(.missingTool) }
@@ -569,24 +573,36 @@ public enum Answerer {
             DispatchQueue.global().async { if !steer.write(inputData) { steer.closeInput() } }
         }
 
-        cancellation?.attach(process)
+        // Read both pipes while it runs (a full pipe would stop the tool).
+        var stdout = Data(), stderr = Data(), raw = Data()
+        let stdoutLock = NSLock()
+        let parser = streamed ? StreamParser(provider: account.provider, report: progress!) : nil
+        if let steer { parser?.observe = steer.saw }
+        let turn = server.map { plan in
+            CodexTurn(plan: plan, prompt: prompt, cwd: plan.cwd ?? executionDirectory.path, input: inputPipe!.fileHandleForWriting,
+                      permission: run.permission, report: progress) { line in
+                let data = Data((line + "\n").utf8)
+                stdoutLock.lock(); stdout.append(data); stdoutLock.unlock()
+                parser?.feed(data)
+            }
+        }
+        defer { turn?.close() }
+        turn?.start()
+        // app-server is stopped by the loop below, after turn/interrupt; Stop would end it at once.
+        if turn == nil { cancellation?.attach(process) }
         defer {
             cancellation?.detach(process)
             if run.processGroup { kill(-process.processIdentifier, SIGKILL) }
         }
-        // Read both pipes while it runs (a full pipe would stop the tool).
-        var stdout = Data(), stderr = Data()
         let readers = DispatchGroup()
         readers.enter()
-        let parser = streamed ? StreamParser(provider: account.provider, report: progress!) : nil
-        if let steer { parser?.observe = steer.saw }
-        let stdoutLock = NSLock()
         DispatchQueue.global().async {
             // Read as it arrives (not only at the end) so a streaming reply can be shown while it is written.
             let handle = out.fileHandleForReading
             while true {
                 let chunk = handle.availableData
                 if chunk.isEmpty { break }
+                if let turn { raw.append(chunk); turn.feed(chunk); continue }
                 stdoutLock.lock(); stdout.append(chunk); stdoutLock.unlock()
                 parser?.feed(chunk)
             }
@@ -595,23 +611,27 @@ public enum Answerer {
         readers.enter()
         DispatchQueue.global().async { stderr = err.fileHandleForReading.readDataToEndOfFile(); readers.leave() }
         let deadline = Date().addingTimeInterval(timeout)
-        while readers.wait(timeout: .now() + 0.1) == .timedOut {
+        func stopped() -> Bool {
             if cancellation?.isCancelled == true || Date() >= deadline {
+                turn?.interrupt()
                 DebateCancellation.end(process)
-                return .failure(cancellation?.isCancelled == true ? .failed("Cancelled") : .timedOut)
+                return true
             }
+            // The turn ended and the input closed: app-server ends by itself; one that stays is ended.
+            if let ended = turn?.endedAt, Date().timeIntervalSince(ended) > 3 { DebateCancellation.end(process) }
+            return false
+        }
+        while readers.wait(timeout: .now() + 0.1) == .timedOut {
+            if stopped() { return .failure(cancellation?.isCancelled == true ? .failed("Cancelled") : .timedOut) }
         }
         while process.isRunning {
-            if cancellation?.isCancelled == true || Date() >= deadline {
-                DebateCancellation.end(process)
-                return .failure(cancellation?.isCancelled == true ? .failed("Cancelled") : .timedOut)
-            }
+            if stopped() { return .failure(cancellation?.isCancelled == true ? .failed("Cancelled") : .timedOut) }
             Thread.sleep(forTimeInterval: 0.05)
         }
         process.waitUntilExit()
 
         if run.folders != nil && run.screenTools == nil {
-            for (name, data) in [("last-call.jsonl", stdout), ("last-error.log", stderr)] {
+            for (name, data) in [("last-call.jsonl", turn == nil ? stdout : raw), ("last-error.log", stderr)] {
                 let file = executionDirectory.appendingPathComponent(name)
                 try? data.write(to: file, options: .atomic)
                 try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
@@ -629,6 +649,10 @@ public enum Answerer {
         if unlogged { TokenLedger.recordApp(account, output: output, model: model, kind: run.usageKind, folder: executionDirectory.path) }
         CloudModels.noteSeen(text, account: account, picked: model)
         if account.provider == .codex, let file = try? String(contentsOfFile: outFile, encoding: .utf8) { text = file }
+        if let turn {
+            if let why = turn.failure, !turn.succeeded { return .failure(.failed(modelNote + reason(String(why.suffix(300))))) }
+            text = turn.answer
+        }
         if (account.provider == .claude || account.provider == .gemini) && arguments.contains("--output-format") {
             let results = text.split(separator: "\n").compactMap { line -> [String: Any]? in
                 guard let data = String(line).data(using: .utf8), let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
@@ -648,12 +672,12 @@ public enum Answerer {
             }
         }
         text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard process.terminationStatus == 0 || steer?.cutOff == true, !text.isEmpty else {
+        guard process.terminationStatus == 0 || steer?.cutOff == true || turn?.succeeded == true, !text.isEmpty else {
             let why = (String(data: stderr, encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             return .failure(.failed(modelNote + reason(String(why.suffix(300)))))
         }
         if let progress {
-            let events = arguments.contains("--json") || arguments.contains("stream-json")
+            let events = turn != nil || arguments.contains("--json") || arguments.contains("stream-json")
             let name: String?
             if account.provider == .codex || account.provider == .gemini {
                 name = CloudModels.logged(output, provider: account.provider,

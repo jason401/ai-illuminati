@@ -59,8 +59,9 @@ extension RunConditions {
             answering.binding.fullAuto = false
             answering.binding.fullAccess = false
         }
-        // Claude's own permission questions go to the chat's approval card (AskLink.native); full access asks nothing.
-        if account.provider == .claude, !guarded, (workspace.binding.origin ?? .member) == .member {
+        // Claude's and Codex's own permission questions go to the chat's approval card (AskLink.native); full access asks
+        // nothing. Codex asks only in answers the user watches (app-server, CodexAppServer); its other calls refuse as before.
+        if [.claude, .codex].contains(account.provider), !guarded, (workspace.binding.origin ?? .member) == .member {
             let context = ToolContext(room: workspace.room, roots: workspace.binding.roots, projectRun: workspace.binding.projectRunID,
                                       projectGeneration: workspace.binding.projectGeneration, asker: account,
                                       turn: MemoryLink.shared.newestTurn(workspace.room))

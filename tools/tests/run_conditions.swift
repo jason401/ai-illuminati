@@ -231,6 +231,10 @@ func testRunConditions() {
     let codexChatOff = block("codex project-chat-off"), codexChatOn = block("codex project-chat-on")
     expect(!codexChatOff.contains("danger-full-access") && codexChatOff.contains("sandbox_mode=\\\"workspace-write\\\"") && !codexChatOff.contains("auto-guard")
            && codexChatOn.contains("sandbox_mode=\\\"danger-full-access\\\"") && codexChatOn.contains("auto-guard"), "codex: the project chat's full auto off and on give their own sandbox")
+    // The project chat's answer runs on app-server (CodexAppServer): off asks the app's card (on-request), on asks nothing.
+    expect([codexChatOff, codexChatOn].allSatisfy { $0.contains("arg: \"app-server\"\ndir:") && !$0.contains("arg: \"exec\"") }
+           && codexChatOff.contains("approval_policy=\\\"on-request\\\"") && codexChatOn.contains("approval_policy=\\\"never\\\""),
+           "codex: the project chat answers through app-server, asking only with full auto off")
     // Gemini: the app's tools as a plugin of the launch folder, allowed for the session only; full auto: every command,
     // no terminal sandbox, edits on; off: the sandbox and agy's own permission prompts (denied headless).
     let geminiChatOff = block("gemini project-chat-off"), geminiChatOn = block("gemini project-chat-on")

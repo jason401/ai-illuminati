@@ -1,7 +1,7 @@
 # Codex app-server: 승인 요청 실측과 설계 (권한 5/6-a)
 
 목표: Codex도 Claude처럼 "물어보고 허용"이 되게, 답을 `codex exec` 대신 `codex app-server`로 받는다.
-이 문서는 실측 결과와 설계안까지다. 앱 코드는 아직 바꾸지 않았다.
+5/6-a는 실측과 설계안, 5/6-b(아래 "구현")는 앱 코드다.
 
 - 실측: 2026-12-04, `codex-cli 0.173.0-alpha.4.1` (ChatGPT.app 안의 바이너리), 개인 계정(Plus, 정책 없음)과
   학교 계정(Stanford 관리 정책). 스크립트: [`tools/probes/codex_app_server.py`](../tools/probes/codex_app_server.py).
@@ -156,6 +156,41 @@ reviewer `user`/`auto_review`, web search `cached`/`disabled`, network 관리 �
 3. Workspace: 학교 `workspace-write`에서 네트워크 켜기(승인이 붙은 뒤), 개인은 정책 결정.
 4. 설치 앱에서 학교·개인 손 확인 후 exec 경로 제거 여부 결정.
 
+## 구현 (5/6-b, 2026-12-04)
+
+- `app/modules/AIRuntime/CodexAppServer.swift`: progress가 있는 Codex 답(사용자가 보는 답)만 app-server로. progress 없는
+  호출(검수 보조, 요약 등)은 exec 그대로. `CodexAppServer.plan`이 다 만든 exec 인자를 `-c` 설정 + `app-server`로 바꾼다
+  (`--sandbox`→`-c sandbox_mode`, `--search`→`-c web_search="live"`(이미 `-c web_search`가 있으면 그 값),
+  `-C`→`thread/start.cwd`, `--image`→`localImage`, `--ephemeral`→`thread/start.ephemeral`, `exec resume <id>`→`thread/resume`).
+  모르는 인자가 있으면 exec로 둔다.
+- 알림은 exec 이벤트 모양으로 바꿔 적는다(`thread.started`, `item.started`/`item.completed`, `turn.completed{usage}`,
+  `turn.failed`, `context_compacted`). 그래서 `NativeSessions.observe`, `CloudModels.logged`(rollout의 turn_context),
+  `TokenLedger.recordApp`(ephemeral만; 새 thread의 `tokenUsage.total`), `StreamParser`가 바뀌지 않았다. 글자 조각
+  (`item/agentMessage/delta`)은 Claude처럼 바로 보여 준다. 최종 답은 `final_answer`, 없으면 마지막 agentMessage(exec `-o`와 같음).
+  `thread/start` 결과의 `model`은 쓰지 않는다(설정한 모델일 뿐, 실제 모델은 로그에서).
+- 승인: `RunConditions.permission`이 있으면(앱: full access 아닌 member Codex, `RunConditionsApp.swift`) `approval_policy`
+  `never`를 `on-request`로 바꾼다(Claude의 `dontAsk`→`manual`과 같은 자리). danger-full-access(full auto)와 이미 묻는 정책
+  (학교 `on-request`)은 그대로. 요청 → `NativePermission`: 명령은 `Bash`(감싸기 벗긴 전체 명령, `description`=reason,
+  suggestions `Bash(<명령>)`), 감싸기를 못 벗기면 `Codex command`(카드 "도구 사용", 자동 승인 안 함), 도메인은
+  `SandboxNetworkAccess`(suggestions `WebFetch(domain:<host>)`, 허용=`acceptForSession`), 파일은 `Write`/`Edit`(`item/started`
+  fileChange의 경로·diff). 거절·카드 없음·답이 끝난 뒤는 `decline`. elicitation은 `{"action":"decline"}`, 그 밖 서버 요청은
+  JSON-RPC error.
+- 취소(Stop/Esc, 시간 초과): 이 프로세스는 `DebateCancellation`에 붙이지 않고(붙이면 바로 죽음) 대기 루프가 `turn/interrupt`
+  → 최대 2초 → `DebateCancellation.end`. turn이 끝나고 입력을 닫은 뒤 3초 넘게 살아 있으면 끝낸다.
+- 학교 full auto(정책 때문에 workspace-write + on-request)는 `guarded`라 permission이 없어 지금처럼 모두 decline된다.
+
+### 앱 경로 실측 (개인 계정 codex-main 복사본, 0.173.0-alpha.4.1)
+
+임시 harness(커밋 안 함)가 `Answerer.ask`를 progress·permission과 함께 불렀다. 인자는 project-chat-off와 같은
+`workspace-write` + network false + `approval_policy="never"`(→ on-request로 바뀜).
+
+| 항목 | 결과 |
+|---|---|
+| 명령 승인 왕복 | curl pypi.org가 샌드박스에서 막힘 → `Bash` 질문(`command: curl -sS -o /dev/null -w '%{http_code}' https://pypi.org/simple/`, reason "…outside the sandbox?") → allow → 답 `200`, 12초. 모델 `gpt-6.2-sol`(로그), 세션 id 보고 |
+| 거절 | 같은 질문 → deny → 답 `BLOCKED` |
+| 이어가기 | 그 thread를 `thread/resume`(`-c`만, 파라미터에 sandbox·approval 없음)로 → 앞 명령 정확히 기억. resume 뒤에도 같은 승인 질문이 오고 allow → 200 |
+| 취소 | `sleep 60 && touch late.txt` 승인 후 실행 중 Stop → 1.3초 만에 `Cancelled`, app-server 남지 않음 |
+
 ## 확인 안 함
 
 - MCP 도구(`mcp_servers.illuminati`) 호출의 승인·elicitation이 app-server에서 어떻게 오는지, `mcpToolCall` 항목의 실제 필드.
@@ -163,7 +198,9 @@ reviewer `user`/`auto_review`, web search `cached`/`disabled`, network 관리 �
 - `turn/completed`의 `failed` 모양(로그인 만료, 사용량 초과 등).
 - `item/permissions/requestApproval`, `item/tool/requestUserInput`이 실제로 오는 조건.
 - `acceptForSession`이 새 프로세스의 `thread/resume` 뒤에도 남는지.
-- 승인 대기 중 `turn/interrupt`.
+- 승인 대기 중 `turn/interrupt`(앱은 카드를 닫고 decline을 보내지만 실측 안 함).
+- 학교 계정으로 앱 경로(5/6-b) 도메인 승인 카드. 학교 `workspace-write`의 `network_access`는 아직 false(다음 단계).
+- 설치 앱에서 실제 카드 화면.
 - 그림 입력(`localImage`), `turn/steer`(답 도중 말 걸기), `effort`·`model` 덮어쓰기.
 - 정책 밖 값(학교에서 `danger-full-access`, `never`)을 보냈을 때의 오류 모양.
 - 한 시간 넘는 turn, 로그인 토큰 갱신 중의 turn.

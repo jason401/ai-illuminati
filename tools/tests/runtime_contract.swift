@@ -23,6 +23,7 @@ try! #"""
 #!/bin/sh
 printf '%s\n' "$@" > "$FAKE_DIR/args"
 pwd -P > "$FAKE_DIR/cwd"
+case " $* " in *" app-server "*) exec /usr/bin/python3 "$FAKE_DIR/appserver.py" ;; esac
 case "$FAKE_MODE" in steer*) exec /usr/bin/python3 "$FAKE_DIR/steer.py" ;; bgask) exec /usr/bin/python3 "$FAKE_DIR/askbg.py" ;; ask*) exec /usr/bin/python3 "$FAKE_DIR/ask.py" ;; esac
 cat > "$FAKE_DIR/stdin"
 out=""; prev=""; sid=""; for a in "$@"; do
@@ -37,9 +38,8 @@ case "$FAKE_MODE" in
   group) echo $$ > "$FAKE_DIR/pid"; sh -c 'echo $$ > "$FAKE_DIR/child"; exec sleep 30' </dev/null >/dev/null 2>&1 &
          echo 'left one' ;;
   fail) echo "boom from the tool" >&2; exit 3 ;;
-  modelcodex|modelgemini) exec /usr/bin/python3 "$FAKE_DIR/models.py" "$out" ;;
+  modelgemini) exec /usr/bin/python3 "$FAKE_DIR/models.py" "$out" ;;
   stream) cat "$FAKE_DIR/stream.jsonl" ;;
-  codex) cat "$FAKE_DIR/stream.jsonl"; printf 'codex answer' > "$out" ;;
   session) [ "$sid" = "" ] && sid="$FAKE_SID"
            printf '{"type":"result","session_id":"%s","is_error":false,"result":"TL;DR: short\\n\\nanswer %s"}\n' "$sid" "$FAKE_TURN" ;;
   sessioncompact) [ "$sid" = "" ] && sid="$FAKE_SID"; echo '{"type":"system","subtype":"compact_boundary"}'
@@ -77,7 +77,7 @@ func gone(_ name: String, within seconds: Double = 3) -> Bool {
     while Date() < end { if !alive(pid(name)) { return true }; Thread.sleep(forTimeInterval: 0.05) }
     return false
 }
-func clear() { for name in ["args", "stdin", "pid", "child", "stray", "cwd"] { try? fm.removeItem(at: fake.appendingPathComponent(name)) } }
+func clear() { for name in ["args", "stdin", "pid", "child", "stray", "cwd", "rpc.jsonl", "answers.json", "interrupted"] { try? fm.removeItem(at: fake.appendingPathComponent(name)) } }
 func failure(_ result: Result<String, Answerer.Failure>) -> Answerer.Failure? { if case .failure(let f) = result { return f }; return nil }
 
 // The caller's preparation runs once per start, before the tool; not at all for a stopped token.
@@ -198,54 +198,177 @@ expect(["text:Hel", "text:Hello"].contains(folded.first ?? "") && Array(folded.d
 expect(claudeEvents.first == "text:Hel", "the first piece is sent at once")
 expect(claudeEvents.filter { $0.hasPrefix("activity:") }.count == 2, "every tool start is activity")
 clear()
-let (codexEvents, codexAnswer) = events(codex, [
-    #"{"type":"thread.started","thread_id":"x"}"#,
-    #"{"type":"item.started","item":{"type":"command_execution"}}"#,
-    #"{"type":"item.completed","item":{"type":"agent_message","text":"first"}}"#,
-    #"{"type":"item.started","item":{"type":"web_search"}}"#,
-    #"{"type":"item.completed","item":{"type":"agent_message","text":"second"}}"#,
-], mode: "codex")
-expect(codexAnswer == "codex answer", "Codex's answer is its -o file")
-expect(read("args").contains("--json"), "a streamed Codex call asks for JSON events")
-expect(codexEvents.count == 5 && codexEvents[0].hasPrefix("activity:") && codexEvents[1] == "text:first"
-       && codexEvents[2].hasPrefix("activity:") && codexEvents[3] == "text:second" && codexEvents[4] == "model:", "Codex stream events in order: \(codexEvents)")
+// Codex with progress answers through app-server (CodexAppServer): a fake one speaks its JSON-RPC (FAKE_MODE picks the
+// turn), and every message the app sent is kept in rpc.jsonl. Its notifications become the same progress as exec's.
+try! #"""
+import json, os, sys, time, uuid, datetime, pathlib
+D = os.environ["FAKE_DIR"]; mode = os.environ["FAKE_MODE"]; scenario = os.environ.get("FAKE_TURN", "")
+log = open(D + "/rpc.jsonl", "a"); held = []
+def send(o): sys.stdout.write(json.dumps(dict(jsonrpc="2.0", **o)) + "\n"); sys.stdout.flush()
+def note(method, params): send(dict(method=method, params=params))
+def wait(match):
+    for m in held:
+        if match(m): held.remove(m); return m
+    while True:
+        line = sys.stdin.readline()
+        if not line: sys.exit(0)
+        m = json.loads(line); log.write(line); log.flush()
+        if match(m): return m
+        held.append(m)
+def ask(id, method, params):   # a server request; the app's answer
+    send(dict(id=id, method=method, params=params)); return wait(lambda m: m.get("id") == id and "method" not in m)
+m = wait(lambda m: m.get("method") == "initialize"); send(dict(id=m["id"], result={"userAgent": "fake"}))
+wait(lambda m: m.get("method") == "initialized")
+start = wait(lambda m: m.get("method") in ("thread/start", "thread/resume"))
+tid = start["params"].get("threadId") or str(uuid.uuid4())
+send(dict(id=start["id"], result={"thread": {"id": tid}, "model": "configured-model"}))
+turn = wait(lambda m: m.get("method") == "turn/start")
+send(dict(id=turn["id"], result={"turn": {"id": "turn-1", "status": "inProgress"}}))
+def done(text, status="completed", usage=None, error=None):
+    if usage: note("thread/tokenUsage/updated", {"threadId": tid, "turnId": "turn-1", "tokenUsage": {"total": usage, "last": usage}})
+    items = [{"type": "agentMessage", "id": "m9", "text": text, "phase": "final_answer"}] if text else []
+    note("turn/completed", {"threadId": tid, "turn": {"id": "turn-1", "status": status, "items": items, "error": error}})
+if mode == "appserver":
+    note("item/started", {"item": {"type": "commandExecution", "id": "c1", "command": "/bin/zsh -lc ls"}})
+    for piece in ["fi", "rst"]: note("item/agentMessage/delta", {"itemId": "m1", "delta": piece}); time.sleep(0.12)
+    note("item/completed", {"item": {"type": "agentMessage", "id": "m1", "text": "first", "phase": "commentary"}})
+    note("item/started", {"item": {"type": "webSearch", "id": "w1"}})
+    note("item/completed", {"item": {"type": "agentMessage", "id": "m2", "text": "second", "phase": "final_answer"}})
+    done("second", usage={"inputTokens": 120, "cachedInputTokens": 20, "outputTokens": 7, "reasoningOutputTokens": 3, "totalTokens": 127})
+elif mode == "modelcodex":   # the model is read from this thread's own log
+    if scenario != "missing":
+        path = pathlib.Path(os.environ["CODEX_HOME"]) / "sessions" / ("rollout-" + tid + ".jsonl"); path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"type": "session_meta", "payload": {"id": tid, "cwd": start["params"]["cwd"]}}) + "\n" + json.dumps(
+            {"type": "turn_context", "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(), "payload": {"model": "gpt-actual-" + (scenario or "first")}}) + "\n")
+    done("codex model answer")
+elif mode == "approve":
+    note("item/started", {"item": {"type": "fileChange", "id": "f1", "changes": [{"path": "/x/new.txt", "kind": {"type": "add"}, "diff": "+hi"}]}})
+    answers = {
+        "command": ask(100, "item/commandExecution/requestApproval", {"itemId": "c1", "command": "/bin/zsh -lc 'touch a && echo \"b c\"'", "cwd": "/w", "reason": "needs it"}),
+        "network": ask("n-1", "item/commandExecution/requestApproval", {"itemId": "network#1", "command": "curl https://pypi.org",
+                       "networkApprovalContext": {"host": "PyPI.org", "protocol": "https"}, "reason": "Network access to pypi.org requires approval"}),
+        "file": ask(102, "item/fileChange/requestApproval", {"itemId": "f1", "reason": None}),
+        "odd": ask(103, "item/commandExecution/requestApproval", {"itemId": "c2", "command": "weird wrapper", "cwd": "/w"}),
+        "input": ask(104, "item/tool/requestUserInput", {"questions": []}),
+        "elicit": ask(105, "mcpServer/elicitation/request", {"serverName": "x", "threadId": tid, "turnId": "turn-1"})}
+    json.dump({k: v.get("result") or {"error": v.get("error", {}).get("code")} for k, v in answers.items()}, open(D + "/answers.json", "w"))
+    done("approved")
+elif mode == "hang":   # runs until turn/interrupt
+    open(D + "/pid", "w").write(str(os.getpid()))
+    note("item/started", {"item": {"type": "commandExecution", "id": "c1", "command": "/bin/zsh -lc 'sleep 60'"}})
+    m = wait(lambda m: m.get("method") == "turn/interrupt")
+    open(D + "/interrupted", "w").write(json.dumps(m["params"])); send(dict(id=m["id"], result={}))
+    done("", status="interrupted")
+    time.sleep(30)
+elif mode == "turnfail":
+    note("error", {"error": {"message": "retrying"}, "willRetry": True, "threadId": tid, "turnId": "turn-1"})
+    done("", status="failed", error={"message": "You've hit your usage limit."})
+while sys.stdin.readline(): pass   # the app closes its input when the turn is over: the server ends
+"""#.write(to: fake.appendingPathComponent("appserver.py"), atomically: true, encoding: .utf8)
+func rpc() -> [[String: Any]] {
+    read("rpc.jsonl").split(separator: "\n").compactMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }
+}
+func sent(_ method: String) -> [String: Any]? { rpc().first { $0["method"] as? String == method }?["params"] as? [String: Any] }
+clear()
+let (codexAll, codexAnswer) = events(codex, [], mode: "appserver")
+expect(codexAnswer == "second", "Codex's answer is the turn's final answer: \(codexAnswer ?? "nil")")
+let serverArgs = read("args").split(separator: "\n").map(String.init)
+expect(serverArgs.last == "app-server" && !serverArgs.contains("exec") && serverArgs.contains("approval_policy=\"never\"") && serverArgs.contains("sandbox_mode=\"read-only\""),
+       "a streamed Codex call starts app-server with exec's settings as -c, never asking when nobody answers: \(serverArgs)")
+let threadID = (sent("turn/start")?["threadId"] as? String) ?? "?"
+expect((sent("turn/start")?["input"] as? [[String: Any]])?.first?["text"] as? String == "hi" && sent("thread/start")?["cwd"] as? String != nil,
+       "thread/start gets the folder, turn/start the prompt")
+var codexEvents: [String] = []
+for event in codexAll where !event.hasPrefix("session:") {
+    if let last = codexEvents.last, last.hasPrefix("text:"), event.hasPrefix("text:"), event.hasPrefix(last) { codexEvents[codexEvents.count - 1] = event } else { codexEvents.append(event) }
+}
+expect(codexAll.contains("text:fi") && codexEvents.count == 5 && codexEvents[0].hasPrefix("activity:") && codexEvents[1] == "text:first"
+       && codexEvents[2].hasPrefix("activity:") && codexEvents[3] == "text:second" && codexEvents[4] == "model:", "Codex stream events in order, text as it is written: \(codexAll)")
+expect(codexAll.contains("session:" + threadID), "the thread app-server started is the answer's session: \(codexAll)")
+
+// Codex's approval requests go to the caller as Claude's questions (the app's card): a command as Bash with the whole
+// command inside its shell wrapper, a host as SandboxNetworkAccess (allowed for the answer: acceptForSession), a file
+// change as Write/Edit with its path; one it cannot read is not Bash. Questions the app does not ask are refused.
+clear()
+var asking = run("approve")
+asking.prefix = ["-c", "sandbox_mode=\"workspace-write\"", "-c", "approval_policy=\"never\""]
+var questions: [NativePermission] = []
+let questionLock = NSLock()
+asking.permission = { question in
+    questionLock.lock(); questions.append(question); questionLock.unlock()
+    return ["Bash", "Write"].contains(question.tool) ? .allow : .deny("no")
+}
+expect((try? Answerer.ask(codex, prompt: "hi", run: asking) { _ in }.get()) == "approved", "an answer that asked goes on to its end")
+let approvedArgs = read("args").split(separator: "\n").map(String.init)
+expect(approvedArgs.contains("approval_policy=\"on-request\"") && !approvedArgs.contains("approval_policy=\"never\""),
+       "a sandboxed Codex asks (on-request) when someone answers: \(approvedArgs)")
+let answers = (try? JSONSerialization.jsonObject(with: Data(read("answers.json").utf8))) as? [String: [String: Any]] ?? [:]
+expect(answers["command"]?["decision"] as? String == "accept" && answers["network"]?["decision"] as? String == "decline"
+       && answers["file"]?["decision"] as? String == "accept" && answers["odd"]?["decision"] as? String == "decline"
+       && answers["input"]?["error"] as? Int == -32601 && answers["elicit"]?["action"] as? String == "decline", "each request gets its answer: \(answers)")
+questionLock.lock(); let asked = questions; questionLock.unlock()
+expect(asked.map(\.tool) == ["Bash", "SandboxNetworkAccess", "Write", "Codex command"], "the questions, in order: \(asked.map(\.tool))")
+expect(asked.first?.input["command"] as? String == "touch a && echo \"b c\"" && asked.first?.input["description"] as? String == "needs it"
+       && asked.first?.suggestions == ["Bash(touch a && echo \"b c\")"], "a command is asked whole, out of its wrapper: \(asked.first?.input ?? [:])")
+expect(asked.count == 4 && asked[1].input["host"] as? String == "PyPI.org" && asked[1].suggestions == ["WebFetch(domain:pypi.org)"]
+       && asked[2].input["file_path"] as? String == "/x/new.txt" && asked[2].input["diff"] as? String == "+hi"
+       && asked[3].input["command"] as? String == "weird wrapper" && asked[3].suggestions.isEmpty, "host, file and an unread wrapper as asked")
+expect(Set(asked.map(\.call)).count == 1 && asked.allSatisfy { $0.over() }, "one call's questions share its card limit and end with it")
+clear()
+var silent = run("approve"); silent.prefix = ["-c", "sandbox_mode=\"workspace-write\"", "-c", "approval_policy=\"never\""]
+expect((try? Answerer.ask(codex, prompt: "hi", run: silent) { _ in }.get()) == "approved", "nobody to ask: the answer still ends")
+let refused = (try? JSONSerialization.jsonObject(with: Data(read("answers.json").utf8))) as? [String: [String: Any]] ?? [:]
+expect(["command", "network", "file", "odd"].allSatisfy { refused[$0]?["decision"] as? String == "decline" }
+       && read("args").contains("approval_policy=\"never\""), "without a question to ask, every approval is declined and the policy stays: \(refused)")
+
+// Stop: turn/interrupt first (Codex stops its command), then the server is ended.
+clear()
+let stopTurn = DebateCancellation()
+DispatchQueue.global().asyncAfter(deadline: .now() + 0.8) { stopTurn.cancel() }
+started = Date()
+if case .failed("Cancelled")? = failure(Answerer.ask(codex, prompt: "hi", timeout: 60, cancellation: stopTurn, run: run("hang")) { _ in }) {}
+else { expect(false, "Stop fails a Codex app-server answer") }
+expect(Date().timeIntervalSince(started) < 5 && read("interrupted").contains("\"turn-1\"") && gone("pid"),
+       "Stop interrupts the turn, then ends app-server: \(read("interrupted"))")
+// A failed turn: its error, not the retry note before it.
+clear()
+if case .failed(let why)? = failure(Answerer.ask(codex, prompt: "hi", run: run("turnfail")) { _ in }) { expect(why.contains("usage limit"), "a failed turn's error is passed on: \(why)") }
+else { expect(false, "a failed turn is a failure") }
+// An answer that keeps no log (Mac control, `--ephemeral`): an ephemeral thread, and its tokens in the app's own ledger.
+clear()
+var ephemeral = run("appserver"); ephemeral.screenTools = RunConditions.ScreenTools(finish: {})
+let appLedger = AccountStore.supportDir + "/token-usage-app.jsonl"
+expect(!fm.fileExists(atPath: appLedger), "the app's token ledger starts empty here")
+_ = Answerer.ask(codex, prompt: "hi", run: ephemeral.tagged("appserver-test")) { _ in }
+let ledgerLine = ((try? String(contentsOfFile: appLedger, encoding: .utf8)) ?? "")
+    .split(separator: "\n").last { $0.contains("appserver-test") }.map(String.init) ?? ""
+expect(sent("thread/start")?["ephemeral"] as? Bool == true && ledgerLine.contains("\"codex-rt\"") && ledgerLine.contains("\"output\":7") && ledgerLine.contains("\"cacheRead\":20"),
+       "an ephemeral Codex answer records its turn's tokens: \(ledgerLine)")
+try? fm.removeItem(atPath: appLedger)   // the token tests below start without one
 
 // Real subprocess path for model attribution, entirely under the isolated home. No live CLI or agy settings.
 try! #"""
-import os, sys, json, uuid, datetime, pathlib
-provider = os.environ["FAKE_MODE"]
+import os, sys, json, uuid, pathlib
 scenario = os.environ["FAKE_TURN"]
 sid = str(uuid.uuid4())
 def write(path, rows):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("".join(json.dumps(row) + "\n" for row in rows))
-if provider == "modelcodex":
-    root = pathlib.Path(os.environ["CODEX_HOME"])
-    rows = [
-        {"type":"session_meta", "payload":{"id":sid, "cwd":os.getcwd()}},
-        {"type":"turn_context", "timestamp":datetime.datetime.now(datetime.timezone.utc).isoformat(),
-         "payload":{"model":"gpt-actual-" + (scenario or "first")}}
-    ]
-    if scenario != "missing":
-        write(root / "sessions" / ("rollout-" + sid + ".jsonl"), rows)
-    pathlib.Path(sys.argv[1]).write_text("codex model answer")
-    print(json.dumps({"type":"thread.started", "thread_id":sid}))
-    print(json.dumps({"type":"turn.completed"}))
+# Gemini; Codex's model test runs on the fake app-server above (appserver.py, modelcodex).
+root = pathlib.Path(os.environ["HOME"]) / ".gemini/antigravity-cli/brain"
+if scenario != "missing":
+    write(root / sid / ".system_generated/logs/transcript.jsonl",
+          [{"type":"PLANNER_RESPONSE", "model":"gemini-early"},
+           {"type":"PLANNER_RESPONSE", "model":"gemini-actual"}])
+if scenario.startswith("agy"):  # agy's own stream-json: {"event": ...}
+    print(json.dumps({"event":"init", "conversation_id":sid, "init":{"cwd":"x"}}))
+    ok = scenario == "agy"
+    print(json.dumps({"event":"result", "result":{"conversation_id":sid, "status":"SUCCESS" if ok else "ERROR",
+                      "response":"gemini model answer" if ok else "", "error":"" if ok else "print timeout after 2s"}}))
 else:
-    root = pathlib.Path(os.environ["HOME"]) / ".gemini/antigravity-cli/brain"
-    if scenario != "missing":
-        write(root / sid / ".system_generated/logs/transcript.jsonl",
-              [{"type":"PLANNER_RESPONSE", "model":"gemini-early"},
-               {"type":"PLANNER_RESPONSE", "model":"gemini-actual"}])
-    if scenario.startswith("agy"):  # agy's own stream-json: {"event": ...}
-        print(json.dumps({"event":"init", "conversation_id":sid, "init":{"cwd":"x"}}))
-        ok = scenario == "agy"
-        print(json.dumps({"event":"result", "result":{"conversation_id":sid, "status":"SUCCESS" if ok else "ERROR",
-                          "response":"gemini model answer" if ok else "", "error":"" if ok else "print timeout after 2s"}}))
-    else:
-        print(json.dumps({"type":"system", "subtype":"init", "session_id":sid, "model":"selected-alias"}))
-        print(json.dumps({"type":"result", "session_id":sid, "is_error":scenario == "fail",
-                          "result":"gemini model answer"}))
+    print(json.dumps({"type":"system", "subtype":"init", "session_id":sid, "model":"selected-alias"}))
+    print(json.dumps({"type":"result", "session_id":sid, "is_error":scenario == "fail",
+                      "result":"gemini model answer"}))
 """#.write(to: fake.appendingPathComponent("models.py"), atomically: true, encoding: .utf8)
 let geminiAccount = Account(id: "gemini-rt", provider: .gemini, name: "Gemini")
 func modelAnswer(_ account: Account, scenario: String = "") -> (String?, [String]) {
@@ -318,6 +441,16 @@ expect((try? resumed.get()) == "codex session answer", "a resumed Codex session 
 let codexArgs = read("args").split(separator: "\n").map(String.init)
 expect(read("cwd").trimmingCharacters(in: .newlines).hasSuffix("/" + oldID.uuidString), "the old record's session runs in its own folder")
 expect(codexArgs.contains("resume") && codexArgs.contains(oldSession) && !read("stdin").contains("old"), "Codex resumes with exec resume <id> and only what is new: \(codexArgs)")
+// The same session in an answer the user watches: app-server's thread/resume with the saved id, only what is new.
+clear()
+let watched = sessions.ask(codex, room: oldRoom, prompt: "old\n\nmore\n\nnewest\n[MODE3 SPEECH]\nspeak", images: [], timeout: 30, token: DebateCancellation(), web: false,
+                           speaker: "Codex", invoke: { text, images, call in
+    return Answerer.ask(codex, prompt: text, timeout: 30, images: images, session: call, run: run("appserver")) { _ in }
+}, note: { _ in })
+let resumedText = ((sent("turn/start")?["input"] as? [[String: Any]])?.first?["text"] as? String) ?? ""
+expect((try? watched.get()) == "second" && sent("thread/resume")?["threadId"] as? String == oldSession && sent("thread/start") == nil
+       && resumedText.contains("newest") && !resumedText.contains("old"), "app-server resumes the saved thread with only what is new: \(rpc())")
+expect(sessions.pinnedAccount(.codex, room: oldRoom) == "codex-rt", "the resumed session stays the room's")
 // A stopped answer is not retried and marks the session for a rebuild.
 clear()
 let stop = DebateCancellation()

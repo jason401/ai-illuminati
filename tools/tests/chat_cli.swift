@@ -22,12 +22,24 @@ func testChatThroughCLI() {
     D = sys.argv[1]; args = sys.argv[2:]
     # stream-json input (pictures, or steering: the input stays open while it answers) is one JSON line per message.
     # A call that asks for permission (--permission-prompt-tool stdio) sends the control handshake first.
-    if '--input-format' in args:
+    # Codex with progress speaks JSON-RPC (app-server): the prompt is turn/start's text, the reply turn/completed's answer.
+    server = 'app-server' in args
+    def send(o): print(json.dumps(o), flush=True)
+    if server:
+        start = None
+        while start is None or start.get('method') not in ('thread/start', 'thread/resume', 'turn/start'):
+            start = json.loads(sys.stdin.readline())
+            if start.get('method') == 'initialize': send({'id': start['id'], 'result': {}})
+            if start.get('method') in ('thread/start', 'thread/resume'):
+                send({'id': start['id'], 'result': {'thread': {'id': start['params'].get('threadId', 'fake-thread')}}}); start = None
+        prompt = ''.join(i.get('text', '') for i in start['params']['input'] if i.get('type') == 'text')
+        send({'id': start['id'], 'result': {'turn': {'id': 't1'}}})
+    elif '--input-format' in args:
         first = json.loads(sys.stdin.readline())
         while first.get('type') == 'control_request': first = json.loads(sys.stdin.readline())
         prompt = ''.join(b.get('text', '') for b in first['message']['content'])
     else: prompt = sys.stdin.read()
-    who = 'codex' if 'exec' in args else 'claude'
+    who = 'codex' if 'exec' in args or server else 'claude'
     reply, ask, commit = 'TL;DR: ok\nok', None, None
     for r in json.load(open(D + '/rules.json')):
         if r.get('who', who) == who and r['if'] in prompt:
@@ -51,7 +63,11 @@ func testChatThroughCLI() {
         subprocess.run(['/usr/bin/git', '-C', commit['root'], 'commit', '-qam', commit['message']], check=True)
     sid = args[args.index('--session-id') + 1] if '--session-id' in args else args[args.index('--resume') + 1] if '--resume' in args else ''
     json.dump({'who': who, 'prompt': prompt, 'args': args, 'asked': asked}, open('%s/calls/%f-%d.json' % (D, time.time(), os.getpid()), 'w'))
-    if who == 'codex': open(args[args.index('-o') + 1], 'w').write(reply)
+    if server:
+        send({'method': 'turn/completed', 'params': {'turn': {'id': 't1', 'status': 'completed',
+              'items': [{'type': 'agentMessage', 'text': reply, 'phase': 'final_answer'}]}}})
+        sys.stdin.read()
+    elif who == 'codex': open(args[args.index('-o') + 1], 'w').write(reply)
     elif '--output-format' in args: print(json.dumps({'type': 'result', 'session_id': sid, 'is_error': False, 'result': reply}))
     else: print(reply)
     """#.write(to: fake.appendingPathComponent("fake.py"), atomically: true, encoding: .utf8)

@@ -153,9 +153,13 @@ public final class RemoteServer {
             return RemoteResponse(type: "text/html; charset=utf-8", body: page())
         case ("GET", "/apple-touch-icon.png"), ("GET", "/apple-touch-icon-precomposed.png"), ("GET", "/favicon.ico"):
             return icon.map { RemoteResponse(type: "image/png", body: $0) } ?? .error(404, "no icon")
+        case ("GET", "/manifest.json"), ("GET", "/sw.js"):
+            // The Home Screen app and its service worker fetch these without the key; they hold none.
+            return push == nil ? .error(404, "not found") : RemotePush.file(request.path) ?? .error(404, "not found")
         default:
             guard request.path.hasPrefix("/api/") else { return .error(404, "not found") }
             guard RemoteHTTP.authorized(request, key: key) else { return .error(401, L("QR을 다시 찍어 주세요.", "Scan the QR again.")) }
+            if let push, request.path.hasPrefix("/api/push/") { return push.respond(request) }
             return handler(request)
         }
     }

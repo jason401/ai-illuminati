@@ -277,10 +277,11 @@ elif mode == "turnfail":
     done("", status="failed", error={"message": "You've hit your usage limit."})
 elif mode == "stopask":   # Stop while a card is open
     send(dict(id=200, method="item/commandExecution/requestApproval", params={"itemId": "c1", "command": "/bin/zsh -lc 'rm -rf x'", "cwd": "/w"}))
-    m = wait(lambda m: m.get("method") == "turn/interrupt"); send(dict(id=m["id"], result={}))
-    wait(lambda m: m.get("id") == 200 and "method" not in m)
-    time.sleep(1.5)   # an allow sent late would come now
+    # As Codex 0.173 does (tools/probes/codex_app_server.py --interrupt-pending): the turn ends at once without the card's
+    # answer, then the request is resolved; an answer sent later is ignored (logged below, until the app closes its input).
+    m = wait(lambda m: m.get("method") == "turn/interrupt"); send(dict(id=m["id"], result=None))
     done("", status="interrupted")
+    note("serverRequest/resolved", {"threadId": tid, "requestId": 200})
 elif mode == "lateturn": done("", status="interrupted")
 elif mode == "resolved":   # Codex settles its own request: the card closes, nothing is sent for it
     send(dict(id=400, method="item/commandExecution/requestApproval", params={"itemId": "c1", "command": "/bin/zsh -lc make", "cwd": "/w"}))
@@ -844,11 +845,20 @@ do {
         # A second task this app did not see start (no run_in_background, no task_started): Claude still lists it.
         out({"type": "system", "subtype": "background_tasks_changed", "tasks": [{"task_id": "k1"}, {"task_id": "k2"}]})
         out({"type": "result", "is_error": False, "result": "started"})
+        # As 2.1.300 does (tools/probes/claude_background.py): each end is task_updated, task_notification, the shorter
+        # list, then a wake-up turn that can ask; closing the input at the first wake-up's result fails the last question.
+        out({"type": "system", "subtype": "task_updated", "task_id": "k1", "patch": {"status": "completed"}})
         out({"type": "system", "subtype": "task_notification", "task_id": "k1", "tool_use_id": "b1", "status": "completed"})
         out({"type": "system", "subtype": "background_tasks_changed", "tasks": [{"task_id": "k2"}]})
+        out({"type": "system", "subtype": "init"})
+        out({"type": "control_request", "request_id": "wake1", "request": {"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "echo short"}}})
+        reply = read()
+        got.append("wake1:" + (reply["response"]["response"]["behavior"] if reply else "closed"))
         out({"type": "result", "is_error": False, "result": "one done"})
+        out({"type": "system", "subtype": "task_updated", "task_id": "k2", "patch": {"status": "completed"}})
         out({"type": "system", "subtype": "task_notification", "task_id": "k2", "status": "completed"})
         out({"type": "system", "subtype": "background_tasks_changed", "tasks": []})
+        out({"type": "system", "subtype": "init"})
         out({"type": "control_request", "request_id": "wake2", "request": {"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "echo woke"}}})
         reply = read()
         got.append("wake2:" + (reply["response"]["response"]["behavior"] if reply else "closed"))
@@ -886,7 +896,7 @@ do {
     twoTasks.folders = mode("dontAsk")
     twoTasks.permission = background.permission
     _ = Answerer.ask(claude, prompt: "work", timeout: 20, run: twoTasks, progress: { _ in })
-    expect(read("stdin").split(separator: "\n").map(String.init) == ["wake2:allow", "eof"],
+    expect(read("stdin").split(separator: "\n").map(String.init) == ["wake1:allow", "wake2:allow", "eof"],
            "a wake-up while Claude still lists a task does not close the input; the last one's question is answered: \(read("stdin"))")
     // The user's own MCP servers go in a 0600 claude-mcp-<id>.json (Workspace): removed when the call ends.
     let mcpFile = fake.appendingPathComponent("claude-mcp-test.json").path

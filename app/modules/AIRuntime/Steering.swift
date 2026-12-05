@@ -187,7 +187,8 @@ final class SteerLink {
             // to), never for messages, until the work ended: at a wake-up's result once Claude's own list is empty, or
             // as it ends. Its list, when it sends one, not ours: a task we did not see start (or saw end twice) must not
             // close the input while another still runs. Measured with 2.1.300 and two background commands: the list
-            // shrinks at each end, before that wake-up's result. Ours only for a CLI that never lists them.
+            // shrinks at each end, before that wake-up's result; closed at the first wake-up, the second one's question
+            // fails ("Stream closed") and Claude gives up. Ours only for a CLI that never lists them.
             if background > 0 {
                 let woke = waiting
                 waiting = true

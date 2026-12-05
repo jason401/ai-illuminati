@@ -10,6 +10,9 @@
 #   python3 tools/probes/codex_app_server.py --account <id> --network --app-config --decision decline --config 'features.network_proxy={enabled=true, domains={"pypi.org"="allow"}}' --prompt "..."  # a listed host asks nothing (needs enabled=true and --network)
 #   python3 tools/probes/codex_app_server.py --account codex-main --approval untrusted --interrupt 3 --prompt "Use the shell to run exactly this one command and nothing else: sleep 60 && touch late.txt"
 #   python3 tools/probes/codex_app_server.py --account codex-main --resume           # second app-server, thread/resume, one more turn
+#   python3 tools/probes/codex_app_server.py --account codex-main --approval untrusted --interrupt-pending 3   # turn/interrupt while an
+#        approval waits, then (3 s later) send the --decision anyway: does the command run, when does serverRequest/resolved come
+#   python3 tools/probes/codex_app_server.py --account <id> --decision acceptForSession --resume --resume-prompt same  # asked again after resume?
 #   python3 tools/probes/codex_app_server.py --account codex-main --approval untrusted --delay 300   # answer the approval after 5 minutes
 #   python3 tools/probes/codex_app_server.py --account codex-main --home <temp home> --thread <id> --prompt "..."  # resume an exec thread
 #
@@ -36,7 +39,12 @@ ap.add_argument("--config", action="append", default=[], help="one more `app-ser
                 "'features.network_proxy={enabled=true, domains={\"pypi.org\"=\"allow\"}}' (only with --network)")
 ap.add_argument("--prompt", default="Use the shell to run exactly this one command and nothing else: touch probe.txt && echo done")
 ap.add_argument("--interrupt", type=float, default=None, help="send turn/interrupt this many seconds after a command starts")
+ap.add_argument("--interrupt-pending", type=float, default=None, help="on the first approval request send turn/interrupt, wait this many "
+                "seconds (printing what comes), then send the --decision anyway and watch 15 s more")
 ap.add_argument("--resume", action="store_true", help="after the turn, restart app-server and continue with thread/resume")
+ap.add_argument("--again", action="store_true", help="after the turn, one more turn with --resume-prompt on the same app-server")
+ap.add_argument("--resume-prompt", default=None, help="prompt of the --resume/--again turn; 'same' repeats --prompt "
+                "(default: asks which command ran before)")
 ap.add_argument("--thread", default=None, help="resume this thread id (e.g. one `codex exec` made) instead of thread/start")
 ap.add_argument("--home", default=None, help="use this temporary CODEX_HOME (made by an earlier run) instead of a new copy")
 ap.add_argument("--model", default=None)
@@ -138,7 +146,7 @@ def turn(server, thread, text):
     if not opt.app_config: params.update(approvalPolicy=opt.approval, sandboxPolicy=sandbox_policy())
     if opt.model: params["model"] = opt.model
     rid = server.request("turn/start", params)
-    turn_id = None; final = ""; deltas = 0; command_at = None; interrupted = False; completed = False
+    turn_id = None; final = ""; deltas = 0; command_at = None; interrupted = False; completed = False; asked = 0
     end = time.time() + opt.limit
     while time.time() < end:
         if opt.interrupt is not None and command_at and not interrupted and time.time() - command_at >= opt.interrupt:
@@ -149,6 +157,25 @@ def turn(server, thread, text):
         method = m.get("method"); p = m.get("params") or {}
         if "id" in m and method:          # a server request: an approval or a question
             say("SERVER REQUEST", method, short(p, 1500))
+            if method in APPROVALS: asked += 1
+            if opt.interrupt_pending is not None and method in APPROVALS and not interrupted:
+                interrupted = True; turn_id = turn_id or p.get("turnId"); say("→ turn/interrupt while the approval waits")
+                server.request("turn/interrupt", {"threadId": thread, "turnId": turn_id})
+                until = time.time() + opt.interrupt_pending
+                while time.time() < until:
+                    n = server.read(0.3)
+                    if n:
+                        say("  (pending)", n.get("method") or f"response {n.get('id')}", short(n.get("params") or n.get("result") or n.get("error"), 300))
+                        completed = completed or n.get("method") == "turn/completed"
+                body = answer(p, method); say("→ late answer after interrupt", short(body))
+                server.send({"jsonrpc": "2.0", "id": m["id"], "result": body})
+                until = time.time() + 15
+                while time.time() < until:
+                    n = server.read(0.3)
+                    if n:
+                        say("  (after answer)", n.get("method") or f"response {n.get('id')}", short(n.get("params") or n.get("result") or n.get("error"), 300))
+                        completed = completed or n.get("method") == "turn/completed"
+                break
             if method not in APPROVALS:  # tokens refresh, MCP questions…: other answer shapes, so say "not supported"
                 say("→ error (not supported)")
                 server.send({"jsonrpc": "2.0", "id": m["id"], "error": {"code": -32601, "message": "not supported by probe"}}); continue
@@ -175,7 +202,7 @@ def turn(server, thread, text):
         say(method, short(p, 500))
         if method == "turn/completed": completed = True; break
     if not completed and not failed: fail(f"no turn/completed within {opt.limit:.0f}s")
-    say(f"agentMessage deltas: {deltas}; final answer: {final!r}")
+    say(f"approval requests: {asked}; agentMessage deltas: {deltas}; final answer: {final!r}")
     return final
 
 server = Server()
@@ -192,6 +219,10 @@ try:
     thread = ((r.get("result") or {}).get("thread") or {}).get("id")
     if not thread: raise RuntimeError("no thread")
     turn(server, thread, opt.prompt)
+    again = {None: "What exact shell command did you run in your previous turn? Answer with only the command, run nothing.",
+             "same": opt.prompt}.get(opt.resume_prompt, opt.resume_prompt)
+    if opt.again and not failed:
+        say("one more turn on the same app-server"); turn(server, thread, again)
     if opt.resume and not failed:
         server.stop(); say("server stopped; new server, thread/resume", thread)
         server = Server(); start(server)
@@ -199,7 +230,7 @@ try:
                                                          "sandbox": opt.sandbox, "excludeTurns": True}))
         say("thread/resume →", short(r.get("result") or r.get("error"), 600))
         if "error" in r or not ((r.get("result") or {}).get("thread") or {}).get("id"): raise RuntimeError("thread/resume failed")
-        turn(server, thread, "What exact shell command did you run in your previous turn? Answer with only the command, run nothing.")
+        turn(server, thread, again)
 except (RuntimeError, TimeoutError, EOFError) as e:
     fail(f"{type(e).__name__}: {e}")
 finally:

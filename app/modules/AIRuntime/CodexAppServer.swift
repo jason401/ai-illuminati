@@ -286,6 +286,7 @@ final class CodexTurn {
             lock.lock(); turn = (params["turn"] as? [String: Any])?["id"] as? String ?? turn; lock.unlock()
             interruptIfStopped()
         // Codex settled one of its requests itself (the turn was interrupted, or it no longer waits): that card closes.
+        // Measured with 0.173: turn/interrupt ends the turn at once and this comes right after; a later answer is ignored.
         case "serverRequest/resolved":
             guard let request = params["requestId"] else { return }
             lock.lock(); approvals = approvals.filter { "\($0.value)" != "\(request)" }; lock.unlock()

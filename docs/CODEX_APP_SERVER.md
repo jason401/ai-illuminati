@@ -82,6 +82,27 @@ Server → client (알림)
 | stdin EOF | 개인 | stdin을 닫음 | app-server가 스스로 종료(exit 0) |
 | 학교 경고 | 학교 | | stderr에 `windows.sandbox` 요구값 경고(맥에서는 영향 없음) |
 
+### 후속 실측 (2026-12-04, 권한 리뷰 후속 3, 같은 버전)
+
+스크립트: `codex_app_server.py --interrupt-pending 3`, `--resume`/`--again --resume-prompt same`, `--config`.
+
+| 항목 | 계정 | 조건 | 결과 |
+|---|---|---|---|
+| 승인 대기 중 `turn/interrupt` | 개인·학교 | `untrusted`, `touch probe.txt && echo done`, 승인 요청이 오자마자 interrupt, 3초 뒤 `accept` | interrupt 응답(`result: null`) → **곧바로** `turn/completed` `interrupted` → `serverRequest/resolved {requestId}`. 앱의 답을 기다리지 않는다. 3초 뒤 보낸 `accept`는 **무시**(응답·오류 없음), 명령은 **안 돎**(15초 뒤에도 파일 없음), `item/completed`도 오지 않음 |
+| `acceptForSession` 유지: 같은 app-server | 개인(명령)·학교(도메인) | 첫 turn `acceptForSession` → 같은 서버에서 같은 명령의 둘째 turn | 둘째 turn은 **묻지 않음**(승인 요청 0) |
+| `acceptForSession` 유지: 새 app-server + `thread/resume` | 개인(명령)·학교(도메인 example.org) | 첫 turn `acceptForSession` → 서버 종료 → 새 서버 `thread/resume` → 같은 명령 | **다시 묻는다**(승인 요청 1). 세션 허용은 프로세스 메모리에만 있다 |
+| 정책 deny 도메인 | 학교 | `--app-config --network`, 정책 deny 목록의 한 도메인에 curl | **카드(승인 요청) 없이 바로 막힘**: `exitCode -1`, `CONNECT tunnel failed, response 403`, 출력 `domain is explicitly denied by policy and cannot be approved from this prompt` |
+| 정책 deny 도메인을 앱 허용 목록에 | 학교 | 위 + `-c features.network_proxy={enabled=true, domains={"<그 도메인>"="allow"}}` | 똑같이 바로 막힘(deny가 이김), 승인 요청 없음 |
+| 와일드카드 허용 | 학교 | `domains={"*.example.com"="allow"}`, `www.example.com`과 `example.com`에 curl, decline | `www.example.com`은 **묻지 않고 200**, `example.com`(apex)은 **물음** → decline → 403 `rejected by user`. `*.host`는 하위 도메인만 |
+
+앱에 미치는 것:
+- Stop: 앱은 열린 카드를 닫고 `decline`을 보내지만 Codex는 이미 turn을 끝내고 요청을 정리했다. 그 decline도 무시되고, Stop 뒤
+  허용이 가더라도 명령은 돌지 않는다(앱은 보내지 않는다). 가짜 서버(`runtime_contract` `stopask`)를 이 순서로 바꿨다.
+- 도메인 카드의 `acceptForSession`은 **한 답 안에서만** 남는다(턴마다 app-server). 다음 답에서도 묻지 않게 하려면 카드의
+  '이 채팅 동안'·'항상'(앱 규칙 → 다음 답의 허용 목록)으로 간다. 지금 설계와 같다.
+- 정책 deny 도메인은 카드가 오지 않으니 앱이 할 일이 없다. 사용자가 허용 목록에 넣어도 열리지 않는다.
+- 사용자 '허용 도메인'의 `*.host`는 proxy에서도 하위 도메인만 연다(apex는 따로 넣어야 함).
+
 학교 정책(`configRequirements/read`): approval `on-request`/`untrusted`, sandbox `read-only`/`workspace-write`,
 reviewer `user`/`auto_review`, web search `cached`/`disabled`, network 관리 켜짐(도메인 규칙 159개, 거부 목록 159개).
 정책 밖 값(`danger-full-access`, `never`)을 thread/turn에 보냈을 때의 동작은 확인 안 함.
@@ -233,8 +254,6 @@ reviewer `user`/`auto_review`, web search `cached`/`disabled`, network 관리 �
 - 웹 검색 항목(`webSearch`)의 실제 필드와 `cached` 모드 동작.
 - `turn/completed`의 `failed` 모양(로그인 만료, 사용량 초과 등).
 - `item/permissions/requestApproval`, `item/tool/requestUserInput`이 실제로 오는 조건.
-- `acceptForSession`이 새 프로세스의 `thread/resume` 뒤에도 남는지.
-- 승인 대기 중 `turn/interrupt`를 실제 Codex가 어떻게 받는지(앱은 카드를 닫고 decline을 보낸다: 가짜 서버로만 확인).
 - 설치 앱에서 실제 카드 화면(학교 도메인 카드 포함; 앱 경로는 harness로만 확인), MCP 설정까지 붙인 전체 `-c` 목록.
 - 그림 입력(`localImage`), `turn/steer`(답 도중 말 걸기), `effort`·`model` 덮어쓰기.
 - 정책 밖 값(학교에서 `danger-full-access`, `never`)을 보냈을 때의 오류 모양.

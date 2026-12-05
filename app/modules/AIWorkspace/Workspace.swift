@@ -8,9 +8,10 @@ import AIRuntime
 enum WorkspaceError {
     static func make(_ text: String) -> NSError { NSError(domain: "Materials", code: 1, userInfo: [NSLocalizedDescriptionKey: text]) }
 }
-// The app's one way to AutoGuard (full auto's shims and credential removal, AutoGuard.swift, moved as it was):
+// The app uses AutoGuard for credential removal in card mode and the full set of shims in full auto.
 // AutoGuard itself stays internal and whole; claudeDenied is used here, in Claude's full access arguments.
 public enum FullAutoGuard {
+    public static func credentialsOff(_ base: [String: String]) -> [String: String] { AutoGuard.credentialsOff(base) }
     public static func environment(_ base: [String: String]) -> [String: String] { AutoGuard.environment(base) }
 }
 

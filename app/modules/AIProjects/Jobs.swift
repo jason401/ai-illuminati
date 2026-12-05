@@ -172,7 +172,7 @@ public final class JobLink: ToolProvider {
         try? out.write(contentsOf: Data(header.utf8))
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-        p.arguments = ["-I", "-c", Self.wrapper, doneDir + "/\(id).exit", "/bin/zsh", "-lc", command]
+        p.arguments = ["-I", "-c", Self.wrapper, doneDir + "/\(id).exit", "/bin/zsh"] + ProjectProcess.guardedShellArguments(command)
         p.currentDirectoryURL = URL(fileURLWithPath: folder)
         var environment = ProcessInfo.processInfo.environment
         environment["GIT_TERMINAL_PROMPT"] = "0"; environment["GIT_SSH_COMMAND"] = "/usr/bin/ssh -o BatchMode=yes"

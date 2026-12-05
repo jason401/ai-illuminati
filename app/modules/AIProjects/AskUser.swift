@@ -78,7 +78,9 @@ public final class AskLink: ToolProvider {
                  ["question": string, "why": ["type": "string", "description": "Why you cannot decide this yourself"],
                   "reversible": ["type": "boolean", "description": "true if what you will do can be undone"],
                   "recommended": ["type": "string", "description": "What you will do if allowed"]], ["question", "why", "reversible"]),
-            tool("run_outside_sandbox", "Run one shell command as the user outside your sandbox after the user's approval card: network, installs (brew, pip, npm), writes outside your folders, tools your sandbox blocks. Use it instead of giving up when a command fails for permission, network or sandbox reasons. zsh login shell, no Git credentials (push only with git_push), rm moves files to the Trash. Returns exit status and output. Waits at most 45 minutes: for longer work use job_start.",
+            tool("run_outside_sandbox", "Run one shell command as the user outside your sandbox after the user's approval card: network, installs (brew, pip, npm), writes outside your folders, tools your sandbox blocks. Use it instead of giving up when a command fails for permission, network or sandbox reasons. zsh without startup files or Git credentials; rm moves files to the Trash. Returns exit status and output. Waits at most 45 minutes: for longer work use job_start. "
+                 + L("push는 git_push로 요청하고, 인증이 필요한 private 저장소의 fetch나 clone은 사용자에게 직접 부탁하세요.",
+                     "Use git_push to request a push, and ask the user to fetch or clone private repositories that require credentials."),
                  ["command": string, "why": string,
                   "folder": ["type": "string", "description": "Working folder: one of your linked folders or inside one (default: the project or chat folder)"],
                   "timeout_minutes": ["type": "integer", "description": "1-45, default 10"]], ["command", "why"])
@@ -154,7 +156,7 @@ public final class AskLink: ToolProvider {
         guard !switchedOff, Self.outsideAllowed(context.asker) else { return ProjectTools.failure("Not run: " + Self.outsideOff) }
         guard outcome == .allowed || outcome == .autoAllowed else { return Self.reply(outcome, done: nil) }
         do {
-            let reply = try ProjectProcess.run("/bin/zsh", ["-lc", command], cwd: folder, token: token,
+            let reply = try ProjectProcess.run("/bin/zsh", ProjectProcess.guardedShellArguments(command), cwd: folder, token: token,
                                                deadline: Date().addingTimeInterval(TimeInterval(minutes) * 60), guarded: true)
             return Self.reply(outcome, done: "exit=\(reply.status)\n" + reply.output)
         } catch { return ProjectTools.failure(Self.prefix(outcome) + error.localizedDescription) }

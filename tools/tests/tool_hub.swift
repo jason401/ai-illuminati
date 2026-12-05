@@ -119,6 +119,22 @@ func testToolHub() {
     face.refresh(); _ = face.call("no_such_tool", [:])
 }
 
+private let guardedGitCheck = #"[[ -z ${GH_TOKEN+x} && $(git config --get credential.helper) == '' && $(command -v git) == */auto-guard/commands-bin/git ]]"#
+
+private func seedShellCredentials(in folder: URL) -> () -> Void {
+    let startup = folder.appendingPathComponent("zsh-startup")
+    try! FileManager.default.createDirectory(at: startup, withIntermediateDirectories: true)
+    try! "export GH_TOKEN=fixture-login-token\n".write(to: startup.appendingPathComponent(".zshenv"), atomically: true, encoding: .utf8)
+    let saved = ProcessInfo.processInfo.environment
+    setenv("GH_TOKEN", "fixture-inherited-token", 1)
+    setenv("ZDOTDIR", startup.path, 1)
+    return {
+        for key in ["GH_TOKEN", "ZDOTDIR"] {
+            if let value = saved[key] { setenv(key, value, 1) } else { unsetenv(key) }
+        }
+    }
+}
+
 // ask_user and run_outside_sandbox (AskLink): any answering AI asks through the approval card instead of stopping. The
 // command runs outside the CLI's sandbox only after the card; the approval timer (AutoApproval) allows an undoable card
 // after its grace when the user does not answer, never a user-only command or an undoable-not question.
@@ -157,10 +173,13 @@ func testAskUser() {
     }
 
     AutoApproval.stop()
-    let allowed = call("run_outside_sandbox", ["command": "pwd; echo made > made.txt", "why": "test"], context, answer: true)
+    let restoreCredentials = seedShellCredentials(in: folder)
+    let command = guardedGitCheck + " && pwd && echo made > made.txt"
+    let allowed = call("run_outside_sandbox", ["command": command, "why": "test"], context, answer: true)
+    restoreCredentials()
     expect(!allowed.error && allowed.text.contains("Allowed by the user") && allowed.text.contains("exit=0") && allowed.text.contains(folder.lastPathComponent)
            && FileManager.default.fileExists(atPath: folder.appendingPathComponent("made.txt").path), "an allowed command runs in the chat folder: \(allowed.text)")
-    expect(allowed.card?.detail.contains("$ pwd; echo made > made.txt") == true && allowed.card?.autoApprove == true, "the card shows the exact command")
+    expect(allowed.card?.detail.contains("$ " + command) == true && allowed.card?.autoApprove == true, "the card shows the exact command")
     let refused = call("run_outside_sandbox", ["command": "echo no > refused.txt", "why": "test"], context, answer: false)
     expect(refused.error && refused.text.contains("refused") && !FileManager.default.fileExists(atPath: folder.appendingPathComponent("refused.txt").path),
            "a refused command does not run")
@@ -502,9 +521,11 @@ func testJobs() {
     let stopGrace = JobLink.stopGrace
     JobLink.stopGrace = 1
     defer { JobLink.stopGrace = stopGrace }
-    let command = "echo be''gin; echo $$ > pid.txt; (trap '' TERM; sleep 60; :) & echo $! > child.txt; sleep 60; echo ne''ver"
+    let command = "echo be''gin; " + guardedGitCheck + " || exit 1; echo $$ > pid.txt; (trap '' TERM; sleep 60; :) & echo $! > child.txt; sleep 60; echo ne''ver"
     let beforeStart = Date()
+    let restoreCredentials = seedShellCredentials(in: folder)
     let started = call("job_start", ["command": command, "why": "test"], context, answer: true)
+    restoreCredentials()
     let job = id(started.text)
     expect(!started.error && !job.isEmpty && started.card?.detail.contains("$ echo be''gin") == true && started.card?.autoApprove == true,
            "job_start shows the same card and returns a job id: \(started.text)")

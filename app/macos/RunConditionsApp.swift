@@ -42,9 +42,16 @@ extension RunConditions {
         answering.account = account
         let knowledgeSandbox = answering.protectKnowledge(syncFolder: DeviceSync.configuredFolder)
         let project = workspace.binding.projectRunID != nil
-        let fullAccessWithTerminal = workspace.binding.fullAccessActive && AICapabilities.rule(account, .terminal) != .off
+        let terminalAllowed = AICapabilities.rule(account, .terminal) != .off
+        let fullAccessWithTerminal = workspace.binding.fullAccessActive && terminalAllowed
         let policyFallback = fullAccessWithTerminal && answering.codexFullAccessBlocked
         let guarded = fullAccessWithTerminal && !policyFallback
+        let nativeCards = [.claude, .codex].contains(account.provider) && !guarded && (workspace.binding.origin ?? .member) == .member
+        let cardCredentialsOff = nativeCards && terminalAllowed
+        if cardCredentialsOff && account.provider == .codex {
+            // A login shell could source credentials again after the app removes them.
+            run.prefix += ["-c", "allow_login_shell=false"]
+        }
         // Project work: one cancellable process group (project_process.py), stopped as a whole at the end.
         if project {
             run.wrapper = ["/usr/bin/python3", WorkspaceInvocation.resources.appendingPathComponent("project_process.py").path]
@@ -54,7 +61,8 @@ extension RunConditions {
         run.environment = { base in
             var environment = base
             if project { environment["AI_ILLUMINATI_PROJECT_PROCESS"] = "1" }
-            if guarded { environment = FullAutoGuard.environment(environment) }
+            if guarded { return FullAutoGuard.environment(environment) }
+            if cardCredentialsOff { return FullAutoGuard.credentialsOff(environment) }
             return environment
         }
         if workspace.binding.fullAccessActive && !guarded {
@@ -65,7 +73,7 @@ extension RunConditions {
         if account.provider == .codex { run.codexApprovalPolicyForRequests = answering.codexApprovalPolicyForRequests }
         // Claude's and Codex's own permission questions go to the chat's approval card (AskLink.native); full access asks
         // nothing. A managed Codex fallback asks only while the auto-approval timer is active.
-        if [.claude, .codex].contains(account.provider), !guarded, (workspace.binding.origin ?? .member) == .member {
+        if nativeCards {
             let context = ToolContext(room: workspace.room, roots: workspace.binding.roots, projectRun: workspace.binding.projectRunID,
                                       projectGeneration: workspace.binding.projectGeneration, asker: account,
                                       turn: MemoryLink.shared.newestTurn(workspace.room))

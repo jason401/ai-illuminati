@@ -15,6 +15,7 @@ FileFinder.find(_:roots:base:) | static func find(_ arguments: [String : Any], r
 FileFinder.list(_:roots:base:) | static func list(_ arguments: [String : Any], roots: [String], base: String) -> LocalAgent.Output
 FileFinder.spotlight(_:roots:base:) | static func spotlight(_ arguments: [String : Any], roots: [String], base: String) -> LocalAgent.Output
 FullAutoGuard | enum FullAutoGuard
+FullAutoGuard.credentialsOff(_:) | static func credentialsOff(_ base: [String : String]) -> [String : String]
 FullAutoGuard.environment(_:) | static func environment(_ base: [String : String]) -> [String : String]
 LocalShell | enum LocalShell
 LocalShell.Setup | struct Setup

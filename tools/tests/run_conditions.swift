@@ -230,13 +230,18 @@ func testRunConditions() {
     // Each guard on its own, so a lost layer cannot hide behind another one.
     let blocks = captured.components(separatedBy: "== ").filter { !$0.isEmpty }
     func block(_ name: String) -> String { blocks.first { $0.hasPrefix(name + "\n") } ?? "" }
+    func credentialsOff(_ text: String) -> Bool {
+        text.contains("env+: GH_CONFIG_DIR=") && text.contains("env-: GH_TOKEN") && text.contains("env-: SSH_AUTH_SOCK")
+            && text.contains("env+: GIT_CONFIG_KEY_0=\"credential.helper\"") && text.contains("env+: GIT_CONFIG_VALUE_0=\"\"")
+            && text.contains("/auto-guard/credentials-bin:")
+    }
+    func commandShims(_ text: String) -> Bool { text.contains("/auto-guard/commands-bin:") }
     for provider in ["claude", "codex", "gemini"] {
         let projectOn = block(provider + " project-on"), projectOff = block(provider + " project-off")
         let folderFull = block(provider + " folder-full"), folder = block(provider + " folder")
-        expect(projectOn.contains("env+: PATH=\"$TEST_HOME/Library/Application Support/AI Illuminati/auto-guard/bin:${PATH}\"")
-               && [projectOn, folderFull].allSatisfy { $0.contains("env+: GH_CONFIG_DIR=") && $0.contains("env-: GH_TOKEN") && $0.contains("env-: SSH_AUTH_SOCK") },
-               "\(provider): full access runs with AutoGuard's environment (no GitHub token, no SSH agent)")
-        expect(!projectOff.contains("auto-guard") && !folder.contains("auto-guard"), "\(provider): without full access no AutoGuard environment")
+        expect([projectOn, folderFull].allSatisfy { credentialsOff($0) && commandShims($0) }, "\(provider): full access has credentials off and all shims")
+        expect([projectOff, folder].allSatisfy { credentialsOff($0) == (provider != "gemini") && !commandShims($0) },
+               "\(provider): card-mode credentials are off for Claude and Codex, and neither git nor rm is shimmed")
         for project in [projectOn, projectOff] {
             expect(project.contains("exec: /usr/bin/python3\narg: \"$RESOURCES/project_process.py\"") && project.contains("group: true")
                    && project.contains("env+: AI_ILLUMINATI_PROJECT_PROCESS=\"1\""), "\(provider): project work runs in its own process group")
@@ -253,9 +258,10 @@ func testRunConditions() {
             let work = block(provider + " " + kind)
             expect(work.contains("exec: /usr/bin/python3\narg: \"$RESOURCES/project_process.py\"") && work.contains("group: true")
                    && !work.contains("/usr/bin/sandbox-exec")
-                   && work.contains("env+: AI_ILLUMINATI_PROJECT_PROCESS=\"1\"") && work.contains("env-: GH_TOKEN") == kind.hasSuffix("on")
+                   && work.contains("env+: AI_ILLUMINATI_PROJECT_PROCESS=\"1\"") && credentialsOff(work) == (provider != "gemini" || kind.hasSuffix("on"))
+                   && commandShims(work) == kind.hasSuffix("on")
                    && (provider != "claude" || work.contains("arg: \"$TEST_HOME/run-conditions-project-claude-\(kind.hasSuffix("on"))\"")),
-                   "\(provider) \(kind): ProjectChat's run is in its group, guarded only when on, and gets its project (Codex full access names no folder)")
+                   "\(provider) \(kind): ProjectChat sets the project group, credentials and shims for the launch")
         }
     }
     for kind in ["plain", "folder", "project-on"] {
@@ -265,13 +271,13 @@ func testRunConditions() {
            && !block("claude project-off").contains("bypassPermissions"), "claude: full access on and off give their own permissions")
     expect(block("codex project-on").contains("sandbox_mode=\\\"danger-full-access\\\"") && block("codex project-off").contains("sandbox_mode=\\\"read-only\\\""),
            "codex: full access on and off give their own sandbox")
-    // The chat's full auto switch reaches project work: off = the limited tool, no AutoGuard; on = as before.
     let chatOff = block("claude project-chat-off"), chatOn = block("claude project-chat-on")
-    expect(chatOff.contains("arg: \"--restricted\"") && !chatOff.contains("bypassPermissions") && !chatOff.contains("auto-guard")
-           && chatOn.contains("arg: \"bypassPermissions\"") && chatOn.contains("auto-guard"), "claude: the project chat's full auto off and on give their own permissions")
+    expect(chatOff.contains("arg: \"--restricted\"") && !chatOff.contains("bypassPermissions")
+           && chatOn.contains("arg: \"bypassPermissions\""), "claude: the project chat's full auto off and on give their own permissions")
     let codexChatOff = block("codex project-chat-off"), codexChatOn = block("codex project-chat-on")
-    expect(!codexChatOff.contains("danger-full-access") && codexChatOff.contains("sandbox_mode=\\\"workspace-write\\\"") && !codexChatOff.contains("auto-guard")
-           && codexChatOn.contains("sandbox_mode=\\\"danger-full-access\\\"") && codexChatOn.contains("auto-guard"), "codex: the project chat's full auto off and on give their own sandbox")
+    expect(!codexChatOff.contains("danger-full-access") && codexChatOff.contains("sandbox_mode=\\\"workspace-write\\\"")
+           && codexChatOff.contains("allow_login_shell=false") && codexChatOn.contains("sandbox_mode=\\\"danger-full-access\\\""),
+           "codex: the project chat sets its sandbox and card mode skips login startup files")
     // The project chat's answer runs on app-server (CodexAppServer): off asks the app's card (on-request), on asks nothing.
     expect([codexChatOff, codexChatOn].allSatisfy { $0.contains("arg: \"app-server\"\ndir:") && !$0.contains("arg: \"exec\"") }
            && codexChatOff.contains("approval_policy=\\\"on-request\\\"") && codexChatOn.contains("approval_policy=\\\"never\\\""),
@@ -282,7 +288,7 @@ func testRunConditions() {
     let proxy = "features.network_proxy={enabled=true, domains={" + SandboxDomains.defaults.map { "\\\"\($0)\\\"=\\\"allow\\\"" }.joined(separator: ", ") + "}}"
     expect([schoolOff, schoolOn, schoolTimer].allSatisfy {
         $0.contains("arg: \"app-server\"\ndir:") && $0.contains("sandbox_mode=\\\"workspace-write\\\"") && $0.contains(proxy)
-            && $0.contains("approval_policy=\\\"on-request\\\"") && !$0.contains("auto-guard")
+            && $0.contains("approval_policy=\\\"on-request\\\"") && $0.contains("allow_login_shell=false") && credentialsOff($0) && !commandShims($0)
     }
            && [schoolOff, schoolTimer].allSatisfy { $0.contains("arg: \"sandbox_workspace_write.network_access=true\"") }
            && schoolOn.contains("arg: \"sandbox_workspace_write.network_access=false\"")

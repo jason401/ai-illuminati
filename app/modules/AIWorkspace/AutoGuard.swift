@@ -6,6 +6,7 @@ import AIAccounts
 //   and git_publish_stable (always an approval card). A `git` shim refuses push and history rewrites.
 // - An `rm` shim moves files to the Trash instead of deleting them (temporary folders are deleted normally).
 // - A `security` shim keeps the app's own Keychain logins (Google, remote MCP) out of reach.
+// Card-mode shells use the same credential settings and security shim.
 // Limits: a deliberate script could still call /bin/rm or /usr/bin/security directly; this guards mistakes and
 // injected one-liners, not malice.
 enum AutoGuard {
@@ -63,8 +64,8 @@ enum AutoGuard {
     // `security` by name, also with `-i` and commands on stdin) and certificate lookups pass.
     static let securityShim = """
     #!/bin/bash
-    # AI Illuminati full auto: Keychain access only for Claude Code's own login and certificate lookups.
-    deny() { echo "AI Illuminati full auto: this Keychain access is blocked here (other app logins live in the Keychain)." >&2; exit 1; }
+    # AI Illuminati: Keychain access only for Claude Code's own login and certificate lookups.
+    deny() { echo "AI Illuminati: this Keychain access is blocked here (other app logins live in the Keychain)." >&2; exit 1; }
     re='^Claude Code(-credentials)?(-[0-9a-f]+)?$'
     item() {  # one generic-password command with exactly one -s naming a Claude Code item
       case "$1" in find-generic-password|add-generic-password|delete-generic-password) ;; *) return 1;; esac
@@ -108,28 +109,42 @@ enum AutoGuard {
     exec /usr/bin/security ${top[@]+"${top[@]}"} "$@"
     """
 
-    static func environment(_ base: [String: String]) -> [String: String] {
-        var env = base
-        let bin = folder.appendingPathComponent("bin", isDirectory: true)
-        let gh = folder.appendingPathComponent("gh-empty", isDirectory: true)
+    private static func install(_ shims: [(String, String)], in bin: URL) {
         let fm = FileManager.default
         try? fm.createDirectory(at: bin, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        try? fm.createDirectory(at: gh, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        for (name, text) in [("git", gitShim), ("rm", rmShim), ("security", securityShim)] {
+        for (name, text) in shims {
             let url = bin.appendingPathComponent(name)
             if (try? String(contentsOf: url, encoding: .utf8)) != text {
                 try? text.write(to: url, atomically: true, encoding: .utf8)
             }
             try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
         }
-        env["PATH"] = bin.path + ":" + (base["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin")
+    }
+
+    static func credentialsOff(_ base: [String: String]) -> [String: String] {
+        var env = base
+        let security = folder.appendingPathComponent("credentials-bin", isDirectory: true)
+        let gh = folder.appendingPathComponent("gh-empty", isDirectory: true)
+        install([("security", securityShim)], in: security)
+        try? FileManager.default.createDirectory(at: gh, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        env["PATH"] = security.path + ":" + (base["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin")
         // No credentials: an empty helper list, no prompts, no SSH keys, and an empty GitHub CLI login.
         env["GIT_CONFIG_COUNT"] = "2"; env["GIT_CONFIG_KEY_0"] = "credential.helper"; env["GIT_CONFIG_VALUE_0"] = ""
         env["GIT_CONFIG_KEY_1"] = "credential.https://github.com.helper"; env["GIT_CONFIG_VALUE_1"] = ""
         env["GIT_TERMINAL_PROMPT"] = "0"; env["GIT_ASKPASS"] = "/usr/bin/false"; env["SSH_ASKPASS"] = "/usr/bin/false"
-        env["GIT_SSH_COMMAND"] = "/usr/bin/ssh -o BatchMode=yes -o IdentitiesOnly=yes -i /dev/null"
+        env["GIT_SSH_COMMAND"] = "/usr/bin/ssh -F /dev/null -o BatchMode=yes -o IdentityAgent=none -o IdentitiesOnly=yes -i /dev/null"
         env["GH_CONFIG_DIR"] = gh.path
-        for key in ["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "SSH_AUTH_SOCK"] { env.removeValue(forKey: key) }
+        for key in ["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "SSH_AUTH_SOCK", "GIT_CONFIG_PARAMETERS"] {
+            env.removeValue(forKey: key)
+        }
+        return env
+    }
+
+    static func environment(_ base: [String: String]) -> [String: String] {
+        var env = credentialsOff(base)
+        let bin = folder.appendingPathComponent("commands-bin", isDirectory: true)
+        install([("git", gitShim), ("rm", rmShim)], in: bin)
+        env["PATH"] = env["PATH"].map { bin.path + ":" + $0 }
         return env
     }
 }

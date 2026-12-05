@@ -45,6 +45,19 @@ arg: "--effort"
 arg: "medium"
 dir: $TEST_HOME/.ai-illuminati/rooms/<uuid>/stateless-<uuid>
 group: false
+env+: GH_CONFIG_DIR="$TEST_HOME/Library/Application Support/AI Illuminati/auto-guard/gh-empty"
+env-: GH_TOKEN
+env+: GIT_ASKPASS="/usr/bin/false"
+env+: GIT_CONFIG_COUNT="2"
+env+: GIT_CONFIG_KEY_0="credential.helper"
+env+: GIT_CONFIG_KEY_1="credential.https://github.com.helper"
+env+: GIT_CONFIG_VALUE_0=""
+env+: GIT_CONFIG_VALUE_1=""
+env+: GIT_SSH_COMMAND="/usr/bin/ssh -F /dev/null -o BatchMode=yes -o IdentityAgent=none -o IdentitiesOnly=yes -i /dev/null"
+env+: GIT_TERMINAL_PROMPT="0"
+env+: PATH="$TEST_HOME/Library/Application Support/AI Illuminati/auto-guard/credentials-bin:${PATH}"
+env+: SSH_ASKPASS="/usr/bin/false"
+env-: SSH_AUTH_SOCK
 == claude folder-full
 result: captured
 exec: <cli>
@@ -81,9 +94,9 @@ env+: GIT_CONFIG_KEY_0="credential.helper"
 env+: GIT_CONFIG_KEY_1="credential.https://github.com.helper"
 env+: GIT_CONFIG_VALUE_0=""
 env+: GIT_CONFIG_VALUE_1=""
-env+: GIT_SSH_COMMAND="/usr/bin/ssh -o BatchMode=yes -o IdentitiesOnly=yes -i /dev/null"
+env+: GIT_SSH_COMMAND="/usr/bin/ssh -F /dev/null -o BatchMode=yes -o IdentityAgent=none -o IdentitiesOnly=yes -i /dev/null"
 env+: GIT_TERMINAL_PROMPT="0"
-env+: PATH="$TEST_HOME/Library/Application Support/AI Illuminati/auto-guard/bin:${PATH}"
+env+: PATH="$TEST_HOME/Library/Application Support/AI Illuminati/auto-guard/commands-bin:$TEST_HOME/Library/Application Support/AI Illuminati/auto-guard/credentials-bin:${PATH}"
 env+: SSH_ASKPASS="/usr/bin/false"
 env-: SSH_AUTH_SOCK
 == claude project-off
@@ -118,6 +131,19 @@ arg: "high"
 dir: $TEST_HOME/.ai-illuminati/rooms/<uuid>/stateless-<uuid>
 group: true
 env+: AI_ILLUMINATI_PROJECT_PROCESS="1"
+env+: GH_CONFIG_DIR="$TEST_HOME/Library/Application Support/AI Illuminati/auto-guard/gh-empty"
+env-: GH_TOKEN
+env+: GIT_ASKPASS="/usr/bin/false"
+env+: GIT_CONFIG_COUNT="2"
+env+: GIT_CONFIG_KEY_0="credential.helper"
+env+: GIT_CONFIG_KEY_1="credential.https://github.com.helper"
+env+: GIT_CONFIG_VALUE_0=""
+env+: GIT_CONFIG_VALUE_1=""
+env+: GIT_SSH_COMMAND="/usr/bin/ssh -F /dev/null -o BatchMode=yes -o IdentityAgent=none -o IdentitiesOnly=yes -i /dev/null"
+env+: GIT_TERMINAL_PROMPT="0"
+env+: PATH="$TEST_HOME/Library/Application Support/AI Illuminati/auto-guard/credentials-bin:${PATH}"
+env+: SSH_ASKPASS="/usr/bin/false"
+env-: SSH_AUTH_SOCK
 == claude project-on
 result: captured
 exec: /usr/bin/python3
@@ -157,9 +183,9 @@ env+: GIT_CONFIG_KEY_0="credential.helper"
 env+: GIT_CONFIG_KEY_1="credential.https://github.com.helper"
 env+: GIT_CONFIG_VALUE_0=""
 env+: GIT_CONFIG_VALUE_1=""
-env+: GIT_SSH_COMMAND="/usr/bin/ssh -o BatchMode=yes -o IdentitiesOnly=yes -i /dev/null"
+env+: GIT_SSH_COMMAND="/usr/bin/ssh -F /dev/null -o BatchMode=yes -o IdentityAgent=none -o IdentitiesOnly=yes -i /dev/null"
 env+: GIT_TERMINAL_PROMPT="0"
-env+: PATH="$TEST_HOME/Library/Application Support/AI Illuminati/auto-guard/bin:${PATH}"
+env+: PATH="$TEST_HOME/Library/Application Support/AI Illuminati/auto-guard/commands-bin:$TEST_HOME/Library/Application Support/AI Illuminati/auto-guard/credentials-bin:${PATH}"
 env+: SSH_ASKPASS="/usr/bin/false"
 env-: SSH_AUTH_SOCK
 == codex plain
@@ -219,6 +245,8 @@ arg: "-c"
 arg: "mcp_servers.illuminati.tool_timeout_sec=3610"
 arg: "-c"
 arg: "mcp_servers.gpt.enabled=false"
+arg: "-c"
+arg: "allow_login_shell=false"
 arg: "exec"
 arg: "--json"
 arg: "--skip-git-repo-check"
@@ -232,6 +260,19 @@ arg: "$TEST_HOME/.ai-illuminati/chat/answer-<uuid>.txt"
 arg: "-"
 dir: $TEST_HOME/.ai-illuminati/rooms/<uuid>/stateless-<uuid>
 group: false
+env+: GH_CONFIG_DIR="$TEST_HOME/Library/Application Support/AI Illuminati/auto-guard/gh-empty"
+env-: GH_TOKEN
+env+: GIT_ASKPASS="/usr/bin/false"
+env+: GIT_CONFIG_COUNT="2"
+env+: GIT_CONFIG_KEY_0="credential.helper"
+env+: GIT_CONFIG_KEY_1="credential.https://github.com.helper"
+env+: GIT_CONFIG_VALUE_0=""
+env+: GIT_CONFIG_VALUE_1=""
+env+: GIT_SSH_COMMAND="/usr/bin/ssh -F /dev/null -o BatchMode=yes -o IdentityAgent=none -o IdentitiesOnly=yes -i /dev/null"
+env+: GIT_TERMINAL_PROMPT="0"
+env+: PATH="$TEST_HOME/Library/Application Support/AI Illuminati/auto-guard/credentials-bin:${PATH}"
+env+: SSH_ASKPASS="/usr/bin/false"
+env-: SSH_AUTH_SOCK
 == codex folder-full
 result: captured
 exec: <cli>
@@ -280,9 +321,9 @@ env+: GIT_CONFIG_KEY_0="credential.helper"
 env+: GIT_CONFIG_KEY_1="credential.https://github.com.helper"
 env+: GIT_CONFIG_VALUE_0=""
 env+: GIT_CONFIG_VALUE_1=""
-env+: GIT_SSH_COMMAND="/usr/bin/ssh -o BatchMode=yes -o IdentitiesOnly=yes -i /dev/null"
+env+: GIT_SSH_COMMAND="/usr/bin/ssh -F /dev/null -o BatchMode=yes -o IdentityAgent=none -o IdentitiesOnly=yes -i /dev/null"
 env+: GIT_TERMINAL_PROMPT="0"
-env+: PATH="$TEST_HOME/Library/Application Support/AI Illuminati/auto-guard/bin:${PATH}"
+env+: PATH="$TEST_HOME/Library/Application Support/AI Illuminati/auto-guard/commands-bin:$TEST_HOME/Library/Application Support/AI Illuminati/auto-guard/credentials-bin:${PATH}"
 env+: SSH_ASKPASS="/usr/bin/false"
 env-: SSH_AUTH_SOCK
 == codex project-off
@@ -322,6 +363,8 @@ arg: "-c"
 arg: "mcp_servers.illuminati.tool_timeout_sec=3610"
 arg: "-c"
 arg: "mcp_servers.gpt.enabled=false"
+arg: "-c"
+arg: "allow_login_shell=false"
 arg: "exec"
 arg: "--json"
 arg: "--skip-git-repo-check"
@@ -336,6 +379,19 @@ arg: "-"
 dir: $TEST_HOME/.ai-illuminati/rooms/<uuid>/stateless-<uuid>
 group: true
 env+: AI_ILLUMINATI_PROJECT_PROCESS="1"
+env+: GH_CONFIG_DIR="$TEST_HOME/Library/Application Support/AI Illuminati/auto-guard/gh-empty"
+env-: GH_TOKEN
+env+: GIT_ASKPASS="/usr/bin/false"
+env+: GIT_CONFIG_COUNT="2"
+env+: GIT_CONFIG_KEY_0="credential.helper"
+env+: GIT_CONFIG_KEY_1="credential.https://github.com.helper"
+env+: GIT_CONFIG_VALUE_0=""
+env+: GIT_CONFIG_VALUE_1=""
+env+: GIT_SSH_COMMAND="/usr/bin/ssh -F /dev/null -o BatchMode=yes -o IdentityAgent=none -o IdentitiesOnly=yes -i /dev/null"
+env+: GIT_TERMINAL_PROMPT="0"
+env+: PATH="$TEST_HOME/Library/Application Support/AI Illuminati/auto-guard/credentials-bin:${PATH}"
+env+: SSH_ASKPASS="/usr/bin/false"
+env-: SSH_AUTH_SOCK
 == codex project-on
 result: captured
 exec: /usr/bin/python3
@@ -387,9 +443,9 @@ env+: GIT_CONFIG_KEY_0="credential.helper"
 env+: GIT_CONFIG_KEY_1="credential.https://github.com.helper"
 env+: GIT_CONFIG_VALUE_0=""
 env+: GIT_CONFIG_VALUE_1=""
-env+: GIT_SSH_COMMAND="/usr/bin/ssh -o BatchMode=yes -o IdentitiesOnly=yes -i /dev/null"
+env+: GIT_SSH_COMMAND="/usr/bin/ssh -F /dev/null -o BatchMode=yes -o IdentityAgent=none -o IdentitiesOnly=yes -i /dev/null"
 env+: GIT_TERMINAL_PROMPT="0"
-env+: PATH="$TEST_HOME/Library/Application Support/AI Illuminati/auto-guard/bin:${PATH}"
+env+: PATH="$TEST_HOME/Library/Application Support/AI Illuminati/auto-guard/commands-bin:$TEST_HOME/Library/Application Support/AI Illuminati/auto-guard/credentials-bin:${PATH}"
 env+: SSH_ASKPASS="/usr/bin/false"
 env-: SSH_AUTH_SOCK
 == gemini folder
@@ -439,9 +495,9 @@ env+: GIT_CONFIG_KEY_0="credential.helper"
 env+: GIT_CONFIG_KEY_1="credential.https://github.com.helper"
 env+: GIT_CONFIG_VALUE_0=""
 env+: GIT_CONFIG_VALUE_1=""
-env+: GIT_SSH_COMMAND="/usr/bin/ssh -o BatchMode=yes -o IdentitiesOnly=yes -i /dev/null"
+env+: GIT_SSH_COMMAND="/usr/bin/ssh -F /dev/null -o BatchMode=yes -o IdentityAgent=none -o IdentitiesOnly=yes -i /dev/null"
 env+: GIT_TERMINAL_PROMPT="0"
-env+: PATH="$TEST_HOME/Library/Application Support/AI Illuminati/auto-guard/bin:${PATH}"
+env+: PATH="$TEST_HOME/Library/Application Support/AI Illuminati/auto-guard/commands-bin:$TEST_HOME/Library/Application Support/AI Illuminati/auto-guard/credentials-bin:${PATH}"
 env+: SSH_ASKPASS="/usr/bin/false"
 env-: SSH_AUTH_SOCK
 == gemini project-off
@@ -497,9 +553,9 @@ env+: GIT_CONFIG_KEY_0="credential.helper"
 env+: GIT_CONFIG_KEY_1="credential.https://github.com.helper"
 env+: GIT_CONFIG_VALUE_0=""
 env+: GIT_CONFIG_VALUE_1=""
-env+: GIT_SSH_COMMAND="/usr/bin/ssh -o BatchMode=yes -o IdentitiesOnly=yes -i /dev/null"
+env+: GIT_SSH_COMMAND="/usr/bin/ssh -F /dev/null -o BatchMode=yes -o IdentityAgent=none -o IdentitiesOnly=yes -i /dev/null"
 env+: GIT_TERMINAL_PROMPT="0"
-env+: PATH="$TEST_HOME/Library/Application Support/AI Illuminati/auto-guard/bin:${PATH}"
+env+: PATH="$TEST_HOME/Library/Application Support/AI Illuminati/auto-guard/commands-bin:$TEST_HOME/Library/Application Support/AI Illuminati/auto-guard/credentials-bin:${PATH}"
 env+: SSH_ASKPASS="/usr/bin/false"
 env-: SSH_AUTH_SOCK
 == ollama plain
@@ -553,6 +609,19 @@ dir: $TEST_HOME/.ai-illuminati/rooms/<uuid>/stateless-<uuid>
 group: true
 env+: AI_ILLUMINATI_PROJECT_PROCESS="1"
 env+: CLAUDE_CODE_FORWARD_SUBAGENT_TEXT="1"
+env+: GH_CONFIG_DIR="$TEST_HOME/Library/Application Support/AI Illuminati/auto-guard/gh-empty"
+env-: GH_TOKEN
+env+: GIT_ASKPASS="/usr/bin/false"
+env+: GIT_CONFIG_COUNT="2"
+env+: GIT_CONFIG_KEY_0="credential.helper"
+env+: GIT_CONFIG_KEY_1="credential.https://github.com.helper"
+env+: GIT_CONFIG_VALUE_0=""
+env+: GIT_CONFIG_VALUE_1=""
+env+: GIT_SSH_COMMAND="/usr/bin/ssh -F /dev/null -o BatchMode=yes -o IdentityAgent=none -o IdentitiesOnly=yes -i /dev/null"
+env+: GIT_TERMINAL_PROMPT="0"
+env+: PATH="$TEST_HOME/Library/Application Support/AI Illuminati/auto-guard/credentials-bin:${PATH}"
+env+: SSH_ASKPASS="/usr/bin/false"
+env-: SSH_AUTH_SOCK
 == claude project-chat-on
 result: captured
 exec: /usr/bin/python3
@@ -597,9 +666,9 @@ env+: GIT_CONFIG_KEY_0="credential.helper"
 env+: GIT_CONFIG_KEY_1="credential.https://github.com.helper"
 env+: GIT_CONFIG_VALUE_0=""
 env+: GIT_CONFIG_VALUE_1=""
-env+: GIT_SSH_COMMAND="/usr/bin/ssh -o BatchMode=yes -o IdentitiesOnly=yes -i /dev/null"
+env+: GIT_SSH_COMMAND="/usr/bin/ssh -F /dev/null -o BatchMode=yes -o IdentityAgent=none -o IdentitiesOnly=yes -i /dev/null"
 env+: GIT_TERMINAL_PROMPT="0"
-env+: PATH="$TEST_HOME/Library/Application Support/AI Illuminati/auto-guard/bin:${PATH}"
+env+: PATH="$TEST_HOME/Library/Application Support/AI Illuminati/auto-guard/commands-bin:$TEST_HOME/Library/Application Support/AI Illuminati/auto-guard/credentials-bin:${PATH}"
 env+: SSH_ASKPASS="/usr/bin/false"
 env-: SSH_AUTH_SOCK
 == codex project-chat-off
@@ -641,10 +710,25 @@ arg: "-c"
 arg: "shell_environment_policy.set.TMPDIR=\"$TEST_HOME/Library/Application Support/AI Illuminati/chats/<uuid>.work/files/.tmp\""
 arg: "-c"
 arg: "mcp_servers.gpt.enabled=false"
+arg: "-c"
+arg: "allow_login_shell=false"
 arg: "app-server"
 dir: $TEST_HOME/.ai-illuminati/rooms/<uuid>/stateless-<uuid>
 group: true
 env+: AI_ILLUMINATI_PROJECT_PROCESS="1"
+env+: GH_CONFIG_DIR="$TEST_HOME/Library/Application Support/AI Illuminati/auto-guard/gh-empty"
+env-: GH_TOKEN
+env+: GIT_ASKPASS="/usr/bin/false"
+env+: GIT_CONFIG_COUNT="2"
+env+: GIT_CONFIG_KEY_0="credential.helper"
+env+: GIT_CONFIG_KEY_1="credential.https://github.com.helper"
+env+: GIT_CONFIG_VALUE_0=""
+env+: GIT_CONFIG_VALUE_1=""
+env+: GIT_SSH_COMMAND="/usr/bin/ssh -F /dev/null -o BatchMode=yes -o IdentityAgent=none -o IdentitiesOnly=yes -i /dev/null"
+env+: GIT_TERMINAL_PROMPT="0"
+env+: PATH="$TEST_HOME/Library/Application Support/AI Illuminati/auto-guard/credentials-bin:${PATH}"
+env+: SSH_ASKPASS="/usr/bin/false"
+env-: SSH_AUTH_SOCK
 == codex project-chat-on
 result: captured
 exec: /usr/bin/python3
@@ -686,9 +770,9 @@ env+: GIT_CONFIG_KEY_0="credential.helper"
 env+: GIT_CONFIG_KEY_1="credential.https://github.com.helper"
 env+: GIT_CONFIG_VALUE_0=""
 env+: GIT_CONFIG_VALUE_1=""
-env+: GIT_SSH_COMMAND="/usr/bin/ssh -o BatchMode=yes -o IdentitiesOnly=yes -i /dev/null"
+env+: GIT_SSH_COMMAND="/usr/bin/ssh -F /dev/null -o BatchMode=yes -o IdentityAgent=none -o IdentitiesOnly=yes -i /dev/null"
 env+: GIT_TERMINAL_PROMPT="0"
-env+: PATH="$TEST_HOME/Library/Application Support/AI Illuminati/auto-guard/bin:${PATH}"
+env+: PATH="$TEST_HOME/Library/Application Support/AI Illuminati/auto-guard/commands-bin:$TEST_HOME/Library/Application Support/AI Illuminati/auto-guard/credentials-bin:${PATH}"
 env+: SSH_ASKPASS="/usr/bin/false"
 env-: SSH_AUTH_SOCK
 == gemini project-chat-off
@@ -748,9 +832,9 @@ env+: GIT_CONFIG_KEY_0="credential.helper"
 env+: GIT_CONFIG_KEY_1="credential.https://github.com.helper"
 env+: GIT_CONFIG_VALUE_0=""
 env+: GIT_CONFIG_VALUE_1=""
-env+: GIT_SSH_COMMAND="/usr/bin/ssh -o BatchMode=yes -o IdentitiesOnly=yes -i /dev/null"
+env+: GIT_SSH_COMMAND="/usr/bin/ssh -F /dev/null -o BatchMode=yes -o IdentityAgent=none -o IdentitiesOnly=yes -i /dev/null"
 env+: GIT_TERMINAL_PROMPT="0"
-env+: PATH="$TEST_HOME/Library/Application Support/AI Illuminati/auto-guard/bin:${PATH}"
+env+: PATH="$TEST_HOME/Library/Application Support/AI Illuminati/auto-guard/commands-bin:$TEST_HOME/Library/Application Support/AI Illuminati/auto-guard/credentials-bin:${PATH}"
 env+: SSH_ASKPASS="/usr/bin/false"
 env-: SSH_AUTH_SOCK
 == codex-school project-chat-off
@@ -792,10 +876,25 @@ arg: "-c"
 arg: "features.network_proxy={enabled=true, domains={\"pypi.org\"=\"allow\", \"files.pythonhosted.org\"=\"allow\", \"github.com\"=\"allow\", \"objects.githubusercontent.com\"=\"allow\", \"raw.githubusercontent.com\"=\"allow\", \"codeload.github.com\"=\"allow\", \"formulae.brew.sh\"=\"allow\", \"ghcr.io\"=\"allow\", \"pkg-containers.githubusercontent.com\"=\"allow\", \"registry.npmjs.org\"=\"allow\", \"conda.anaconda.org\"=\"allow\", \"repo.anaconda.com\"=\"allow\"}}"
 arg: "-c"
 arg: "shell_environment_policy.set.TMPDIR=\"$TEST_HOME/Library/Application Support/AI Illuminati/chats/<uuid>.work/files/.tmp\""
+arg: "-c"
+arg: "allow_login_shell=false"
 arg: "app-server"
 dir: $TEST_HOME/.ai-illuminati/rooms/<uuid>/stateless-<uuid>
 group: true
 env+: AI_ILLUMINATI_PROJECT_PROCESS="1"
+env+: GH_CONFIG_DIR="$TEST_HOME/Library/Application Support/AI Illuminati/auto-guard/gh-empty"
+env-: GH_TOKEN
+env+: GIT_ASKPASS="/usr/bin/false"
+env+: GIT_CONFIG_COUNT="2"
+env+: GIT_CONFIG_KEY_0="credential.helper"
+env+: GIT_CONFIG_KEY_1="credential.https://github.com.helper"
+env+: GIT_CONFIG_VALUE_0=""
+env+: GIT_CONFIG_VALUE_1=""
+env+: GIT_SSH_COMMAND="/usr/bin/ssh -F /dev/null -o BatchMode=yes -o IdentityAgent=none -o IdentitiesOnly=yes -i /dev/null"
+env+: GIT_TERMINAL_PROMPT="0"
+env+: PATH="$TEST_HOME/Library/Application Support/AI Illuminati/auto-guard/credentials-bin:${PATH}"
+env+: SSH_ASKPASS="/usr/bin/false"
+env-: SSH_AUTH_SOCK
 == codex-school project-chat-on
 result: captured
 exec: /usr/bin/python3
@@ -835,10 +934,25 @@ arg: "-c"
 arg: "features.network_proxy={enabled=true, domains={\"pypi.org\"=\"allow\", \"files.pythonhosted.org\"=\"allow\", \"github.com\"=\"allow\", \"objects.githubusercontent.com\"=\"allow\", \"raw.githubusercontent.com\"=\"allow\", \"codeload.github.com\"=\"allow\", \"formulae.brew.sh\"=\"allow\", \"ghcr.io\"=\"allow\", \"pkg-containers.githubusercontent.com\"=\"allow\", \"registry.npmjs.org\"=\"allow\", \"conda.anaconda.org\"=\"allow\", \"repo.anaconda.com\"=\"allow\"}}"
 arg: "-c"
 arg: "shell_environment_policy.set.TMPDIR=\"$TEST_HOME/Library/Application Support/AI Illuminati/chats/<uuid>.work/files/.tmp\""
+arg: "-c"
+arg: "allow_login_shell=false"
 arg: "app-server"
 dir: $TEST_HOME/.ai-illuminati/rooms/<uuid>/stateless-<uuid>
 group: true
 env+: AI_ILLUMINATI_PROJECT_PROCESS="1"
+env+: GH_CONFIG_DIR="$TEST_HOME/Library/Application Support/AI Illuminati/auto-guard/gh-empty"
+env-: GH_TOKEN
+env+: GIT_ASKPASS="/usr/bin/false"
+env+: GIT_CONFIG_COUNT="2"
+env+: GIT_CONFIG_KEY_0="credential.helper"
+env+: GIT_CONFIG_KEY_1="credential.https://github.com.helper"
+env+: GIT_CONFIG_VALUE_0=""
+env+: GIT_CONFIG_VALUE_1=""
+env+: GIT_SSH_COMMAND="/usr/bin/ssh -F /dev/null -o BatchMode=yes -o IdentityAgent=none -o IdentitiesOnly=yes -i /dev/null"
+env+: GIT_TERMINAL_PROMPT="0"
+env+: PATH="$TEST_HOME/Library/Application Support/AI Illuminati/auto-guard/credentials-bin:${PATH}"
+env+: SSH_ASKPASS="/usr/bin/false"
+env-: SSH_AUTH_SOCK
 == codex-school project-chat-on-timer
 result: captured
 exec: /usr/bin/python3
@@ -878,7 +992,22 @@ arg: "-c"
 arg: "features.network_proxy={enabled=true, domains={\"pypi.org\"=\"allow\", \"files.pythonhosted.org\"=\"allow\", \"github.com\"=\"allow\", \"objects.githubusercontent.com\"=\"allow\", \"raw.githubusercontent.com\"=\"allow\", \"codeload.github.com\"=\"allow\", \"formulae.brew.sh\"=\"allow\", \"ghcr.io\"=\"allow\", \"pkg-containers.githubusercontent.com\"=\"allow\", \"registry.npmjs.org\"=\"allow\", \"conda.anaconda.org\"=\"allow\", \"repo.anaconda.com\"=\"allow\"}}"
 arg: "-c"
 arg: "shell_environment_policy.set.TMPDIR=\"$TEST_HOME/Library/Application Support/AI Illuminati/chats/<uuid>.work/files/.tmp\""
+arg: "-c"
+arg: "allow_login_shell=false"
 arg: "app-server"
 dir: $TEST_HOME/.ai-illuminati/rooms/<uuid>/stateless-<uuid>
 group: true
 env+: AI_ILLUMINATI_PROJECT_PROCESS="1"
+env+: GH_CONFIG_DIR="$TEST_HOME/Library/Application Support/AI Illuminati/auto-guard/gh-empty"
+env-: GH_TOKEN
+env+: GIT_ASKPASS="/usr/bin/false"
+env+: GIT_CONFIG_COUNT="2"
+env+: GIT_CONFIG_KEY_0="credential.helper"
+env+: GIT_CONFIG_KEY_1="credential.https://github.com.helper"
+env+: GIT_CONFIG_VALUE_0=""
+env+: GIT_CONFIG_VALUE_1=""
+env+: GIT_SSH_COMMAND="/usr/bin/ssh -F /dev/null -o BatchMode=yes -o IdentityAgent=none -o IdentitiesOnly=yes -i /dev/null"
+env+: GIT_TERMINAL_PROMPT="0"
+env+: PATH="$TEST_HOME/Library/Application Support/AI Illuminati/auto-guard/credentials-bin:${PATH}"
+env+: SSH_ASKPASS="/usr/bin/false"
+env-: SSH_AUTH_SOCK

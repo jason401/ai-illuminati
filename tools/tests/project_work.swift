@@ -400,11 +400,11 @@ func testFullAuto() {
                     "printf 'find-generic-password -s \"AI Illuminati MCP\" -w\\n' | security -i",
                     "printf 'find-generic-password -a \"z -s \"Claude Code-credentials\"\" -s \"AI Illuminati Google\" -w\\n' | security -i"] {
         let r = shell(blocked)
-        expect(r.status != 0 && r.output.contains("AI Illuminati full auto"), "security shim blocks: \(blocked)")
+        expect(r.status != 0 && r.output.contains("this Keychain access is blocked here"), "security shim blocks: \(blocked)")
     }
     for passed in ["security find-generic-password -s 'Claude Code-credentials-00000000' -a nobody -w",
                    "printf 'find-generic-password -a \"nobody\" -s \"Claude Code-credentials-00000000\"\\n' | security -i"] {
-        expect(!shell(passed).output.contains("AI Illuminati full auto"), "security shim passes Claude Code's own item: \(passed)")
+        expect(!shell(passed).output.contains("this Keychain access is blocked here"), "security shim passes Claude Code's own item: \(passed)")
     }
     expect(AutoGuard.claudeDenied.contains("Bash(/usr/bin/security:*)"), "Claude Bash cannot call /usr/bin/security directly")
 

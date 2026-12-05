@@ -451,23 +451,30 @@ expect(asked == 2, "a side AI gets the gateway (for ask_ai)")
 let none = manifest(try! WorkspaceInvocation(binding: face, room: UUID()).arguments(provider: .claude, original: claudeBase, directory: session, web: false, tools: { _ in nil }))
 expect(none.object["tools"] == nil, "no gateway running: no tools in the manifest")
 
-// AutoGuard's environment: its shims first on PATH, no Git/GitHub credentials, no SSH agent.
-let env = FullAutoGuard.environment(["PATH": "/usr/bin:/bin", "GH_TOKEN": "x", "GITHUB_TOKEN": "y", "GH_ENTERPRISE_TOKEN": "z", "SSH_AUTH_SOCK": "/tmp/agent", "KEEP": "1"])
-let shims = AccountStore.supportDir + "/auto-guard/bin"
-expect(env["PATH"] == shims + ":/usr/bin:/bin" && env["KEEP"] == "1", "AutoGuard's shims come first on PATH")
-expect(["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "SSH_AUTH_SOCK"].allSatisfy { env[$0] == nil }, "tokens and the SSH agent are removed")
-expect(env["GIT_CONFIG_COUNT"] == "2" && env["GIT_CONFIG_KEY_0"] == "credential.helper" && env["GIT_CONFIG_VALUE_0"] == ""
-       && env["GIT_CONFIG_KEY_1"] == "credential.https://github.com.helper" && env["GIT_CONFIG_VALUE_1"] == ""
-       && env["GIT_TERMINAL_PROMPT"] == "0" && env["GIT_ASKPASS"] == "/usr/bin/false" && env["SSH_ASKPASS"] == "/usr/bin/false"
-       && env["GIT_SSH_COMMAND"] == "/usr/bin/ssh -o BatchMode=yes -o IdentitiesOnly=yes -i /dev/null"
-       && env["GH_CONFIG_DIR"] == AccountStore.supportDir + "/auto-guard/gh-empty", "no Git credential helper, prompt, SSH key or GitHub login")
-for name in ["git", "rm", "security"] {
-    let mode = (try? fm.attributesOfItem(atPath: shims + "/" + name)[.posixPermissions] as? NSNumber)?.intValue
-    expect(mode == 0o700, "the \(name) shim is there and private")
+// Card mode and full auto share the Git credential settings. Only full auto adds git and rm to PATH.
+let removed = ["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "SSH_AUTH_SOCK", "GIT_CONFIG_PARAMETERS"]
+var baseEnv = Dictionary(uniqueKeysWithValues: removed.map { ($0, "fixture") })
+baseEnv["PATH"] = "/usr/bin:/bin"; baseEnv["KEEP"] = "1"
+let cardEnv = FullAutoGuard.credentialsOff(baseEnv), env = FullAutoGuard.environment(baseEnv)
+let guardFolder = AccountStore.supportDir + "/auto-guard"
+let credentialsBin = guardFolder + "/credentials-bin", commandsBin = guardFolder + "/commands-bin"
+expect(cardEnv["PATH"] == credentialsBin + ":/usr/bin:/bin" && env["PATH"] == commandsBin + ":" + credentialsBin + ":/usr/bin:/bin",
+       "card mode uses only the security shim; full auto also uses git and rm")
+for launch in [cardEnv, env] {
+    expect(launch["KEEP"] == "1" && removed.allSatisfy { launch[$0] == nil }, "Git credentials are removed from both environments")
+    expect(launch["GIT_CONFIG_COUNT"] == "2" && launch["GIT_CONFIG_KEY_0"] == "credential.helper" && launch["GIT_CONFIG_VALUE_0"] == ""
+           && launch["GIT_CONFIG_KEY_1"] == "credential.https://github.com.helper" && launch["GIT_CONFIG_VALUE_1"] == ""
+           && launch["GIT_TERMINAL_PROMPT"] == "0" && launch["GIT_ASKPASS"] == "/usr/bin/false" && launch["SSH_ASKPASS"] == "/usr/bin/false"
+           && launch["GIT_SSH_COMMAND"] == "/usr/bin/ssh -F /dev/null -o BatchMode=yes -o IdentityAgent=none -o IdentitiesOnly=yes -i /dev/null"
+           && launch["GH_CONFIG_DIR"] == guardFolder + "/gh-empty", "no Git credential helper, prompt, SSH key or GitHub login")
 }
-func shell(_ command: String) -> (status: Int32, output: String) {
+for path in [commandsBin + "/git", commandsBin + "/rm", credentialsBin + "/security"] {
+    let mode = (try? fm.attributesOfItem(atPath: path)[.posixPermissions] as? NSNumber)?.intValue
+    expect(mode == 0o700, "the shim is there and private: \(path)")
+}
+func shell(_ command: String, environment: [String: String] = env) -> (status: Int32, output: String) {
     let p = Process(), out = Pipe(); p.executableURL = URL(fileURLWithPath: "/bin/bash"); p.arguments = ["-c", command]
-    p.environment = env; p.currentDirectoryURL = folder; p.standardOutput = out; p.standardError = out
+    p.environment = environment; p.currentDirectoryURL = folder; p.standardOutput = out; p.standardError = out
     try! p.run(); let data = out.fileHandleForReading.readDataToEndOfFile(); p.waitUntilExit()
     return (p.terminationStatus, String(decoding: data, as: UTF8.self))
 }
@@ -476,9 +483,10 @@ for blocked in ["git push origin main", "git -C . push --force", "git filter-bra
     expect(r.status != 0 && r.output.contains("git_push"), "the git shim refuses: \(blocked)")
 }
 expect(shell("git --version").status == 0, "other git commands pass")
-for blocked in ["security find-generic-password -s 'AI Illuminati Google' -w", "security dump-keychain"] {
-    let r = shell(blocked)
-    expect(r.status != 0 && r.output.contains("AI Illuminati full auto"), "the security shim refuses: \(blocked)")
+expect(shell("command -v git; command -v rm", environment: cardEnv).output == "/usr/bin/git\n/bin/rm\n", "card mode uses regular git and rm")
+for launch in [cardEnv, env] {
+    let r = shell("security dump-keychain", environment: launch)
+    expect(r.status != 0 && r.output.contains("this Keychain access is blocked here"), "the security shim refuses in both modes")
 }
 let scratch = fm.temporaryDirectory.appendingPathComponent("ws-contract-" + UUID().uuidString)
 try! "x".write(to: scratch, atomically: true, encoding: .utf8)

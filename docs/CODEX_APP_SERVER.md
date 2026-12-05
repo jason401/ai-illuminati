@@ -1,0 +1,164 @@
+# Codex app-server: 승인 요청 실측과 설계 (권한 5/6-a)
+
+목표: Codex도 Claude처럼 "물어보고 허용"이 되게, 답을 `codex exec` 대신 `codex app-server`로 받는다.
+이 문서는 실측 결과와 설계안까지다. 앱 코드는 아직 바꾸지 않았다.
+
+- 실측: 2026-12-04, `codex-cli 0.173.0-alpha.4.1` (ChatGPT.app 안의 바이너리), 개인 계정(Plus, 정책 없음)과
+  학교 계정(Stanford 관리 정책). 스크립트: [`tools/probes/codex_app_server.py`](../tools/probes/codex_app_server.py).
+- 스크립트는 계정 폴더의 `auth.json`·`config.toml`·정책 캐시를 임시 `CODEX_HOME`에 **복사해서** 쓰고, 작업 폴더도
+  `mktemp -d`다. 계정 폴더에는 아무것도 쓰지 않는다(복사본의 로그인이 갱신되면 경고를 찍는다; 이번 실측에선 없었다).
+- 스키마 확인: `codex app-server generate-json-schema --out <dir>` (메서드·파라미터 이름이 버전마다 바뀔 수 있어 이걸로 다시 본다).
+- 참고: github.com/openai/codex `codex-rs/app-server/README.md`.
+
+## 결론
+
+1. 승인은 server→client JSON-RPC **요청**으로 온다. 명령은 `item/commandExecution/requestApproval`, 파일 수정은
+   `item/fileChange/requestApproval`. 답은 `{"decision": ...}`. 답이 올 때까지 turn은 멈춰 있고 **5분 늦게 답해도** 이어진다.
+2. 학교 계정 + `workspaceWrite` + `networkAccess: true`면 **도메인마다** 같은 메서드로 승인 요청이 온다
+   (`networkApprovalContext: {host, protocol}`). accept면 200, decline이면 403 + "rejected by user". → exec에서 403이 나던
+   원인(물을 수 없음)이 app-server에서는 풀린다.
+3. 개인 계정에는 관리 네트워크 정책이 없어서 `networkAccess: true`면 묻지 않고 다 열린다. 네트워크를 끈 채로 두면 모델이
+   스스로 권한 상승(`reason` 포함 요청)을 할 때만 묻는다.
+4. `turn/interrupt`로 실행 중 명령까지 멈춘다. `codex exec`가 만든 thread id도 app-server `thread/resume`로 이어진다.
+5. 설계: **턴마다 app-server 하나를 띄우고 끝나면 닫는다**(지금 exec처럼). 기존 래퍼·프로세스 그룹·취소를 그대로 쓴다.
+   승인 요청은 Claude와 같은 `RunConditions.permission`(`NativePermission` → `NativeVerdict`)으로 넘긴다.
+
+## 메서드 표 (이번에 쓴 것)
+
+Client → server (요청, `id` 있음)
+
+| 메서드 | 쓰임 | 실측 메모 |
+|---|---|---|
+| `initialize` `{clientInfo}` → 다음 `initialized` 알림 | 연결 시작 | 사용량 읽기(`Usage.swift`)와 같은 방식 |
+| `configRequirements/read` | 관리 정책 읽기 | 개인 `requirements: null`; 학교 `allowedApprovalPolicies`, `allowedSandboxModes`, `allowedWebSearchModes`, `network{enabled, domains, deniedDomains}` |
+| `thread/start` `{cwd, approvalPolicy, sandbox}` | 새 대화 | 결과 `thread.id`(= rollout 세션 id), `thread.path` |
+| `thread/resume` `{threadId, cwd, approvalPolicy, sandbox, excludeTurns}` | 이어가기 | 새 프로세스에서도 됨. exec의 `thread_id`도 됨 |
+| `turn/start` `{threadId, input:[{type:"text",text}], approvalPolicy, sandboxPolicy, cwd, model?, effort?}` | 한 번의 답 | 결과 `turn.id`. 그림은 `{type:"localImage", path}` (확인 안 함) |
+| `turn/interrupt` `{threadId, turnId}` | 취소 | `turn/completed` status `interrupted`, 실행 중 명령도 멈춤 |
+
+Server → client (요청: 반드시 답해야 함, 안 하면 turn이 계속 기다림)
+
+| 메서드 | 주요 파라미터 | 답 |
+|---|---|---|
+| `item/commandExecution/requestApproval` | `itemId, threadId, turnId, command, cwd, reason?, commandActions, proposedExecpolicyAmendment?, networkApprovalContext?{host,protocol}, proposedNetworkPolicyAmendments?, availableDecisions` | `{"decision": "accept" \| "acceptForSession" \| "decline" \| "cancel" \| {acceptWithExecpolicyAmendment} \| {applyNetworkPolicyAmendment}}` |
+| `item/fileChange/requestApproval` | `itemId, threadId, turnId, reason?, grantRoot?` (내용은 없음: 같은 `itemId`의 `item/started` fileChange `changes[{path, kind, diff}]`에서 본다) | `{"decision": "accept" \| "acceptForSession" \| "decline" \| "cancel"}` |
+| `item/permissions/requestApproval` | `cwd, permissions{fileSystem, network}, reason` | `{"permissions": {...}, "scope": "turn"\|"session"}` (이번에 오지 않음) |
+| `item/tool/requestUserInput`, `mcpServer/elicitation/request`, `item/tool/call`, `account/chatgptAuthTokens/refresh`, `attestation/generate`, 옛 `execCommandApproval`·`applyPatchApproval` | — | 쓰지 않으면 JSON-RPC error로 바로 답한다 (확인 안 함: 실제로 오는 조건) |
+
+Server → client (알림)
+
+| 메서드 | 내용 |
+|---|---|
+| `thread/started`, `turn/started` | 시작 |
+| `item/started` / `item/completed` | `item.type`: `userMessage`, `agentMessage{text, phase}`, `commandExecution{command, cwd, status, exitCode, aggregatedOutput}`, `fileChange{changes, status}` 실측. 스키마에는 `mcpToolCall`, `webSearch`, `reasoning`, `plan`, `contextCompaction`, `imageView`, `imageGeneration` 등도 있음(실측 안 함) |
+| `item/agentMessage/delta` | `{itemId, delta}` 글자 조각. 답 하나에 6~70개 |
+| `item/commandExecution/outputDelta` | 명령 출력 조각 |
+| `thread/status/changed` | 승인 대기 중이면 `activeFlags: ["waitingOnApproval"]` |
+| `serverRequest/resolved` | 승인 요청이 처리됨 |
+| `thread/tokenUsage/updated` | `tokenUsage{total, last}{inputTokens, cachedInputTokens, outputTokens, reasoningOutputTokens}`, `modelContextWindow` |
+| `turn/completed` | `turn.status`: `completed` \| `interrupted` 실측, 스키마에는 `failed`도 있음(`turn.error`), `turn.items`에 최종 `agentMessage`(`phase: "final_answer"`) |
+| `account/rateLimits/updated`, `mcpServer/startupStatus/updated`, `remoteControl/status/changed`, `account/updated` | 무시해도 됨 |
+
+## 실측 결과
+
+| 항목 | 계정 | 조건 | 결과 |
+|---|---|---|---|
+| (a) 승인 요청 이름·파라미터 | 개인·학교 | `untrusted`, `touch probe.txt && echo done` | `item/commandExecution/requestApproval`. `command`는 `/bin/zsh -lc '…'`로 감싼 문자열, `cwd`, `commandActions`, `proposedExecpolicyAmendment`, `availableDecisions`. `item/started` commandExecution이 요청보다 먼저 온다 |
+| (a) 이유 | 개인 | `on-request`, 네트워크 끔, "막히면 권한 상승해서 다시" | 첫 시도 DNS 실패 후 `reason: "May I retry … outside the sandbox …"`로 요청 → accept → 샌드박스 밖에서 200 |
+| (a) 파일 수정 | 개인 | `untrusted`, apply_patch로 파일 만들기 | `item/fileChange/requestApproval` (`reason: null`, 파일 정보 없음) → accept → 파일 생김 |
+| (b) accept | 개인·학교 | 위와 같음 | 실행, `status: completed`, 파일 생김 |
+| (b) decline | 개인·학교 | 같음 | `status: declined`, 명령 안 돎, **turn은 이어져** 모델이 "막혀서 안 돌았다"고 답함. `availableDecisions`에 `decline`이 없어도 받아들임 |
+| (b) cancel | 개인 | 같음 | `status: declined` + turn이 곧바로 `interrupted`로 끝남 |
+| (c) 도메인 승인 | **학교** | `workspaceWrite` + `networkAccess: true`, `on-request`, curl pypi.org | `itemId: "network#local#https#pypi.org#443#…"`, `reason: "Network access to pypi.org requires approval"`, `networkApprovalContext{host:"pypi.org", protocol:"https"}`, 제안 `allow`/`deny` → accept면 200 |
+| (c) 도메인 거절 | 학교 | example.com, decline | `exitCode: -1`, 출력 `CONNECT tunnel failed, response 403 … rejected by user` |
+| (c) `acceptForSession` | 학교 | 같은 호스트 두 번 | 두 번째는 묻지 않음(200, 200) |
+| (c) `applyNetworkPolicyAmendment` allow | 학교 | 같은 호스트 두 번 | 두 번째 묻지 않음. **`CODEX_HOME/rules/default.rules`에 `network_rule(host="pypi.org", … decision="allow")`가 영구 저장됨** |
+| (c) 개인 네트워크 | 개인 | `networkAccess: true` | 묻지 않고 200 (관리 정책 없음). `false`면 DNS 실패, 묻지 않음 |
+| (d) 스트리밍 | 개인 | | 위 알림 표대로. 최종 답은 마지막 `item/completed` agentMessage 또는 `turn/completed.turn.items`의 `final_answer` |
+| (e) 취소 | 개인 | `sleep 60 && touch late.txt` 시작 3초 뒤 `turn/interrupt` | 즉시 `turn/completed` `interrupted`, 60초 뒤에도 `late.txt` 없음(명령도 멈춤) |
+| (f) 이어가기 | 개인 | 첫 turn 후 서버 종료 → 새 서버 `thread/resume` | 앞 턴 명령을 정확히 기억. `codex exec --json`이 만든 thread id도 `thread/resume`로 이어짐(PELICAN 시험) |
+| (g) 늦은 답 | 개인 | 승인에 300초 뒤 답 | 기다렸다가 실행, 정상 완료 |
+| stdin EOF | 개인 | stdin을 닫음 | app-server가 스스로 종료(exit 0) |
+| 학교 경고 | 학교 | | stderr에 `windows.sandbox` 요구값 경고(맥에서는 영향 없음) |
+
+학교 정책(`configRequirements/read`): approval `on-request`/`untrusted`, sandbox `read-only`/`workspace-write`,
+reviewer `user`/`auto_review`, web search `cached`/`disabled`, network 관리 켜짐(도메인 규칙 159개, 거부 목록 159개).
+정책 밖 값(`danger-full-access`, `never`)을 thread/turn에 보냈을 때의 동작은 확인 안 함.
+
+## 지금 exec 경로와의 대응
+
+`Answerer.swift` codex 분기 + `Workspace.swift` codex 분기 + `StreamParser`(codex) + `NativeSessions`·`TokenUsage`:
+
+| 지금 (exec) | app-server |
+|---|---|
+| `codex [-c …] exec --json --skip-git-repo-check -C dir -o out "prompt"` | `codex app-server [-c …]` (같은 `-c` 설정; `exec`, `--json`, `-o`, `-C`, 프롬프트는 빠짐) → `initialize` → `thread/start {cwd}` → `turn/start {input}` |
+| `exec resume <id>` | `thread/resume {threadId}` (같은 id) |
+| `--sandbox read-only`, `-c sandbox_mode=…`, `-c approval_policy=…` | 그대로 `-c`로 두거나 `thread/start.sandbox`·`approvalPolicy`, `turn/start.sandboxPolicy`로. **하나만** 쓴다(아래 설계) |
+| `--search` / `-c web_search=…` | `-c web_search=…` (app-server에는 `--search` 옵션 없음) |
+| `--image path` | `input`에 `{type:"localImage", path}` (확인 안 함) |
+| `-c developer_instructions=…` | `thread/start.developerInstructions` 또는 그대로 `-c` |
+| JSON `thread.started{thread_id}` (NativeSessions, CloudModels) | `thread/start` 결과 `thread.id` |
+| `item.started` command_execution/mcp_tool_call/web_search/file_change → 활동 표시 | `item/started` `commandExecution`/`fileChange`(실측), `mcpToolCall`/`webSearch`(스키마 이름, 실측 안 함) |
+| `item.completed` agent_message → `.text` | `item/agentMessage/delta`로 글자 단위 표시 가능(Claude처럼), 끝은 `item/completed` agentMessage |
+| `turn.completed{usage}` (TokenLedger) | `thread/tokenUsage/updated`의 `last`/`total` |
+| `turn.failed`, `error` | `turn/completed` status·`error`, `error` 알림 |
+| `-o outFile` 최종 답 | `turn/completed.turn.items` 중 `phase: "final_answer"` |
+| 프로세스 끝 = 답 끝 | `turn/completed` = 답 끝 → stdin 닫기(스스로 종료) → 남으면 그룹 kill |
+
+## 설계안
+
+### 턴마다 app-server 하나 (권장)
+
+- 한 번의 `Answerer.ask`가 지금처럼 프로세스 하나를 띄운다: `run.wrapper`(project_process.py) + `processGroup` + `DebateCancellation`
+  그대로. 인자만 `exec …` 대신 `app-server` + 같은 `-c` 설정.
+- 순서: `initialize` → `initialized` → `thread/start`(새 세션) 또는 `thread/resume`(세션 있음) → `turn/start` → 알림을
+  `StreamParser`(새 codex app-server 갈래)로 → `turn/completed`에서 stdin 닫기. 짧은 유예 뒤에도 살아 있으면 지금처럼 그룹 kill.
+- 취소(Stop/Esc, 시간 초과): 먼저 `turn/interrupt`, 1~2초 안에 `turn/completed`가 없으면 `DebateCancellation.end`.
+- 상주 서버(여러 채팅이 한 서버 공유)는 지금은 하지 않는다: 계정마다 `CODEX_HOME`이 다르고, 래퍼·작업 폴더·`-c` 설정이 답마다
+  다르며(Workspace 분기), 취소·고아 프로세스 정리를 새로 만들어야 한다. 시작 비용은 실측에서 `thread/start`까지 0.1초,
+  MCP 준비 1초 안팎이라 턴마다 띄워도 된다.
+- 설정은 `Workspace.swift`가 만드는 `-c` 목록을 그대로 쓰고, `thread/start`·`turn/start`에는 `cwd`와 입력만 보낸다
+  (정책 확인 `CodexPolicy`가 한 곳에 남는다). `turn/start.sandboxPolicy`는 쓰지 않는다.
+- 네트워크: 승인 경로가 붙은 뒤에만 학교 `workspace-write`에서 `sandbox_workspace_write.network_access=true`로 바꾼다(지금 주석의
+  "exec cannot ask" 이유가 없어짐). 개인은 관리 정책이 없어 `true`면 묻지 않고 다 열리므로 **개인은 false 유지**하고 권한 상승
+  요청(`reason`)으로 묻게 한다. 이건 다음 단계에서 정한다.
+
+### 승인 요청 → `RunConditions.permission`
+
+`SteerLink.respond`(Claude `can_use_tool`)와 같은 모양: 요청마다 다른 스레드에서 `run.permission`을 불러 카드가 기다리는 동안에도
+알림을 계속 읽는다. 답은 JSON-RPC `{"id": <요청 id>, "result": …}`.
+
+| 요청 | `NativePermission` | 허용 | 거절 |
+|---|---|---|---|
+| commandExecution, `networkApprovalContext` 있음 | `tool: "SandboxNetworkAccess"`, `input: ["host": host]`, `summary: reason` (Claude sandbox의 도메인 질문과 같은 이름 → 같은 카드·허용 도메인 목록·자동 승인 규칙) | `acceptForSession` (같은 답 안에서 같은 호스트 재질문 없음) | `decline` |
+| commandExecution (그 밖) | `tool: "Bash"`, `input: ["command": commandActions[0].command ?? command, "cwd": cwd]`, `summary: reason`, `blockedPath`: 없음 | `accept` | `decline` |
+| fileChange | `tool: "Edit"`(새 파일이면 `"Write"`), `input: ["file_path": …, "diff": …]` — 같은 `itemId`의 `item/started` `changes`를 기억해 두고 채움. 여러 파일이면 카드 하나 | `accept` | `decline` |
+| 그 밖 서버 요청 | 묻지 않음 | — | JSON-RPC error(지원 안 함). 답을 안 하면 turn이 멈춘다 |
+
+- `NativeVerdict.deny(message)`의 이유 문장은 Codex에 전할 칸이 없다(`decline`에는 메시지가 없다). 모델은 "rejected by user"만 본다.
+- `cancel`은 쓰지 않는다(turn 전체가 끝남). 사용자가 Stop을 누르면 `turn/interrupt`로 간다.
+- `applyNetworkPolicyAmendment`·`acceptWithExecpolicyAmendment`는 쓰지 않는다: 계정 폴더의 `rules/default.rules`에 영구 저장되어
+  앱의 "기억한 권한" 화면 밖에서 남는다. "항상 허용"은 앱 쪽 목록(허용 도메인, PermissionRules)에 두고 매번 `accept`로 답한다.
+- `over`: `turn/completed`가 오면 true (카드를 닫는다). `call`: 지금 `NativePermission.call`과 같은 호출 id.
+- 자동 승인 타이머·userOnly 검사·잘린 긴 명령 제외는 `NativePermission` 이후 단계(AIProjects)가 이미 하므로 그대로 적용된다.
+  다만 Codex `command`는 `/bin/zsh -lc '…'`로 감싸 오므로, 검사에는 `commandActions[].command`(감싸기 전 명령)를 쓴다.
+
+### 다음 단계 제안 (5/6-b 이후)
+
+1. AIRuntime: codex app-server 실행 갈래(턴마다 프로세스, 알림 → `StreamParser`, 최종 답·토큰·세션 id) + 계약 테스트
+   (가짜 app-server가 승인 요청을 보내는 스크립트). 승인 없이도 지금 exec와 같은 답을 내는지부터.
+2. 승인 요청 → `RunConditions.permission` 연결, 거절·취소·늦은 답 테스트.
+3. Workspace: 학교 `workspace-write`에서 네트워크 켜기(승인이 붙은 뒤), 개인은 정책 결정.
+4. 설치 앱에서 학교·개인 손 확인 후 exec 경로 제거 여부 결정.
+
+## 확인 안 함
+
+- MCP 도구(`mcp_servers.illuminati`) 호출의 승인·elicitation이 app-server에서 어떻게 오는지, `mcpToolCall` 항목의 실제 필드.
+- 웹 검색 항목(`webSearch`)의 실제 필드와 `cached` 모드 동작.
+- `turn/completed`의 `failed` 모양(로그인 만료, 사용량 초과 등).
+- `item/permissions/requestApproval`, `item/tool/requestUserInput`이 실제로 오는 조건.
+- `acceptForSession`이 새 프로세스의 `thread/resume` 뒤에도 남는지.
+- 승인 대기 중 `turn/interrupt`.
+- 그림 입력(`localImage`), `turn/steer`(답 도중 말 걸기), `effort`·`model` 덮어쓰기.
+- 정책 밖 값(학교에서 `danger-full-access`, `never`)을 보냈을 때의 오류 모양.
+- 한 시간 넘는 turn, 로그인 토큰 갱신 중의 turn.

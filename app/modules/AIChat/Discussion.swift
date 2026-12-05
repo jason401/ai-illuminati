@@ -53,6 +53,7 @@ public final class Discussion: ObservableObject {
     var agentSavedAt: [UUID: Date] = [:]
     @Published var splitPlanShown: Set<String> = []   // approved split cards unfolded by the user
     var splitWatch: NSObjectProtocol?
+    var jobEnded: NSObjectProtocol?   // job_start's end, as a line in the chat (linkChatTools)
     weak var host: Discussion?
     private var workers: [UUID: Discussion] = [:]
     // For the open chat (a worker: always its own chat).

@@ -38,6 +38,13 @@ GitLink.pushDeferred(_:) | func pushDeferred(_ run: ProjectRun) throws -> String
 GitLink.shared | static let shared: GitLink
 GitLink.tools() | func tools() -> [[String : Any]]
 GitLink.tools(context:) | func tools(context: ToolContext) -> [[String : Any]]
+JobLink | final class JobLink
+JobLink.active | var active: Bool { get }
+JobLink.call(_:_:context:) | func call(_ name: String, _ arguments: [String : Any], context: ToolContext) -> [String : Any]
+JobLink.resume() | func resume()
+JobLink.shared | static let shared: JobLink
+JobLink.tools() | func tools() -> [[String : Any]]
+JobLink.tools(context:) | func tools(context: ToolContext) -> [[String : Any]]
 PermissionRules | final class PermissionRules
 PermissionRules.rules(room:project:asker:) | func rules(room: UUID, project: ProjectBinding?, asker: Account?) -> [String]
 PermissionRules.shared | static let shared: PermissionRules
@@ -769,5 +776,6 @@ WorkStep.sub | var sub: String?
 WorkStep.subStarted | var subStarted: Date?
 WorkStep.text | var text: String
 extension AIWorkspace: ProjectBinding.groupKey | var groupKey: String { get }
+extension Foundation: NSNotification.Name.projectJobEnded | static let projectJobEnded: Notification.Name
 extension Foundation: NSNotification.Name.projectReleased | static let projectReleased: Notification.Name
 extension Foundation: NSNotification.Name.todoNeedsUser | static let todoNeedsUser: Notification.Name

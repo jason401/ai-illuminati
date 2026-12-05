@@ -2695,6 +2695,11 @@ private struct TurnView: View, Equatable {
             if let plan = turn.plan, !plan.isEmpty {
                 WorkPlanView(steps: plan, note: turn.planNote, running: !turn.status.isEmpty)
             }
+            // Jobs this answer started (job_start) that ended later, one line each.
+            ForEach(Array((turn.jobNotes ?? []).enumerated()), id: \.offset) { _, line in
+                Label(line, systemImage: "clock.badge.checkmark").font(.system(size: 11)).foregroundColor(.secondary)
+                    .textSelection(.enabled).lineLimit(2)
+            }
             if let error = turn.error {
                 Text(error).foregroundColor(.red)
                 if last && !busy && discussion.canRetry(turn) {

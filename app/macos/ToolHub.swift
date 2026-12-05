@@ -70,7 +70,7 @@ private final class ScreenTools: ToolProvider {
 // One app-side gateway. Per-answer capabilities keep other chat modes and arbitrary local
 // pointer paths out; they grant the CLI no credentials and no network access.
 final class ToolHub {
-    static var appProviders: [ToolProvider] { [FaceLink.shared, GitLink.shared, PlanLink.shared, PeerLink.shared, ConveneLink.shared, DelegateLink.shared, ChatLink.shared, MemoryLink.shared, ProjectMakerLink.shared, TaskLink.shared, TodoAddLink.shared, StorageLink.shared, PictureLink.shared, ExternalMCP.shared, MendeleyTools.shared, SkillLink.shared, AskLink.shared] }
+    static var appProviders: [ToolProvider] { [FaceLink.shared, GitLink.shared, PlanLink.shared, PeerLink.shared, ConveneLink.shared, DelegateLink.shared, ChatLink.shared, MemoryLink.shared, ProjectMakerLink.shared, TaskLink.shared, TodoAddLink.shared, StorageLink.shared, PictureLink.shared, ExternalMCP.shared, MendeleyTools.shared, SkillLink.shared, AskLink.shared, JobLink.shared] }
     static let shared: ToolHub = {
         let hub = ToolHub(providers: { appProviders })
         MacControl.approve = ScreenTools.approve
@@ -194,7 +194,7 @@ final class ToolHub {
     func available(context: ToolContext, legacy: Bool = false) -> [ToolProvider] {
         legacy ? [FaceLink.shared]
             : context.origin == .side ? [PeerLink.shared, SkillLink.shared]
-            : context.origin == .consulted ? providers.filter { $0 !== PeerLink.shared && $0 !== ConveneLink.shared && $0 !== DelegateLink.shared && $0 !== AskLink.shared } : providers
+            : context.origin == .consulted ? providers.filter { $0 !== PeerLink.shared && $0 !== ConveneLink.shared && $0 !== DelegateLink.shared && $0 !== AskLink.shared && $0 !== JobLink.shared } : providers
     }
 
     private func listen(at path: String, legacy: Bool) {

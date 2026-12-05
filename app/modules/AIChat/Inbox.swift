@@ -15,6 +15,7 @@ enum ChatInputRequest {
         ordinary status reports, or approvals and TODO questions already handled by the app.
         If a missing permission blocks your work (sandbox, network, installs, files outside your folders), do not stop:
         run the command with run_outside_sandbox, or ask with ask_user, when you have those tools; they wait for the user's card.
+        Work that may take over 45 minutes (a simulation sweep): start it with job_start, which keeps running after your answer.
         """
 
     // Split the trailing line out of the visible reply, including while it is still streaming.

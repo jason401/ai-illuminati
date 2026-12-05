@@ -78,7 +78,7 @@ public final class AskLink: ToolProvider {
                  ["question": string, "why": ["type": "string", "description": "Why you cannot decide this yourself"],
                   "reversible": ["type": "boolean", "description": "true if what you will do can be undone"],
                   "recommended": ["type": "string", "description": "What you will do if allowed"]], ["question", "why", "reversible"]),
-            tool("run_outside_sandbox", "Run one shell command as the user outside your sandbox after the user's approval card: network, installs (brew, pip, npm), writes outside your folders, tools your sandbox blocks. Use it instead of giving up when a command fails for permission, network or sandbox reasons. zsh login shell, no Git credentials (push only with git_push), rm moves files to the Trash. Returns exit status and output.",
+            tool("run_outside_sandbox", "Run one shell command as the user outside your sandbox after the user's approval card: network, installs (brew, pip, npm), writes outside your folders, tools your sandbox blocks. Use it instead of giving up when a command fails for permission, network or sandbox reasons. zsh login shell, no Git credentials (push only with git_push), rm moves files to the Trash. Returns exit status and output. Waits at most 45 minutes: for longer work use job_start.",
                  ["command": string, "why": string,
                   "folder": ["type": "string", "description": "Working folder: one of your linked folders or inside one (default: the project or chat folder)"],
                   "timeout_minutes": ["type": "integer", "description": "1-45, default 10"]], ["command", "why"])
@@ -114,7 +114,7 @@ public final class AskLink: ToolProvider {
         return (outcome, token, scope)
     }
 
-    private func counted(_ context: ToolContext) -> Bool {
+    func counted(_ context: ToolContext) -> Bool {   // job_start counts with these
         let key = context.room.uuidString + (context.turn?.uuidString ?? "") + "\(context.projectGeneration ?? -1)"
         lock.lock(); defer { lock.unlock() }
         guard asked[key, default: 0] < Self.maxCards else { return false }

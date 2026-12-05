@@ -1,0 +1,287 @@
+import Foundation
+import Darwin
+import AIAccounts
+import AILocalization
+import AIWorkspace
+
+// job_start, job_status and job_stop: a command longer than one answer (a COMSOL sweep of hours) runs here, owned by the
+// app, after the same card as run_outside_sandbox. Measured 2026-12-04: a run_in_background task of `claude -p` dies
+// with the CLI, so the AI cannot keep one itself. The job is a small wrapper in its own session, so it outlives the answer
+// and the app: it writes the output to the chat folder's jobs/<id>.log and its exit status to the app's data, where a
+// restarted app finds it again. Jobs belong to one chat; the AI's Esc or Stop does not end them, job_stop does.
+public final class JobLink: ToolProvider {
+    public static let shared = JobLink(file: AccountStore.supportDir + "/jobs.json")
+    public var active: Bool { true }
+    static let maxRunning = 4   // per chat, so a stuck AI does not start sweep after sweep
+    static var stopGrace: TimeInterval = 5   // after SIGTERM, then SIGKILL
+
+    enum State: String, Codable { case running, exited, stopped, lost }
+    struct Job: Codable, Equatable {
+        var id: String
+        var room: UUID
+        var turn: UUID?
+        var command: String
+        var folder: String
+        var log: String
+        var pid: Int32           // the wrapper, also the job's process group
+        var pidStart: Int64      // its start time: a PID used again after a restart is not this job
+        var started: Date
+        var state: State = .running
+        var ended: Date?
+        var exit: Int32?         // a negative value: ended by that signal
+        var stopping: Bool?
+    }
+
+    private let file: String
+    private var doneDir: String { (file as NSString).deletingLastPathComponent + "/jobs" }
+    private let lock = NSLock()
+    private var jobs: [String: Job] = [:]
+    private var watchers: [String: Any] = [:]   // Process for a job started here, a DispatchSource for one found again
+    private var loaded = false
+
+    init(file: String) { self.file = file }
+
+    public func tools() -> [[String: Any]] { [] }
+    public func tools(context: ToolContext) -> [[String: Any]] {
+        guard context.origin == .member, AskLink.outsideAllowed(context.asker) else { return [] }
+        let string: [String: Any] = ["type": "string"]
+        func tool(_ name: String, _ description: String, _ props: [String: Any], _ required: [String]) -> [String: Any] {
+            ["name": name, "description": description, "inputSchema": ["type": "object", "properties": props, "required": required, "additionalProperties": false]]
+        }
+        return [
+            tool("job_start", "Start a long command (over 45 minutes, e.g. a simulation sweep or a long build) that the app runs and keeps running after your answer ends, after the same approval card as run_outside_sandbox. Same shell and limits as run_outside_sandbox. Output goes to the chat folder's jobs/<id>.log. Returns the job id at once; check it later with job_status, end it with job_stop. Your own background processes (&, run_in_background) end with your answer; use this instead.",
+                 ["command": string, "why": string,
+                  "folder": ["type": "string", "description": "Working folder: one of your linked folders or inside one (default: the project or chat folder)"]], ["command", "why"]),
+            tool("job_status", "A job of this chat: running or its exit status, and the last lines of its log. Without id: this chat's jobs.",
+                 ["id": string, "lines": ["type": "integer", "description": "Log lines from the end, 1-200, default 40"]], []),
+            tool("job_stop", "Stop a running job of this chat: its whole process group (SIGTERM, then SIGKILL after 5 seconds).", ["id": string], ["id"]),
+        ]
+    }
+
+    public func call(_ name: String, _ arguments: [String: Any], context: ToolContext) -> [String: Any] {
+        guard context.origin == .member else { return ProjectTools.failure("Not available to an AI that was asked or called to a meeting.") }
+        guard AskLink.outsideAllowed(context.asker) else { return ProjectTools.failure(AskLink.outsideOff) }
+        resume()
+        switch name {
+        case "job_start": return start(arguments, context)
+        case "job_status": return status(arguments, context)
+        case "job_stop": return stop(arguments, context)
+        default: return ProjectTools.failure("Unknown tool: " + name)
+        }
+    }
+
+    private func start(_ arguments: [String: Any], _ context: ToolContext) -> [String: Any] {
+        let command = (arguments["command"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let why = (arguments["why"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !command.isEmpty, command.count <= 4000, !command.contains("\0"), !why.isEmpty, why.count <= 1000 else { return ProjectTools.failure("Give the command (up to 4000 characters) and why it is needed.") }
+        guard let folder = AskLink.folder(arguments["folder"] as? String, context) else { return ProjectTools.failure("The folder must be one of your linked folders or inside one.") }
+        guard running(context.room).count < Self.maxRunning else { return ProjectTools.failure("This chat already runs \(Self.maxRunning) jobs. Wait for one or stop one with job_stop.") }
+        guard AskLink.shared.counted(context) else { return ProjectTools.failure("This answer already asked \(AskLink.maxCards) times. List the command for the user at the end of your reply instead.") }
+        let userOnly = AutoApproval.userOnly(command)
+        let detail = L("앱이 AI 샌드박스 밖에서 내 계정으로 계속 실행해요. 답이 끝나도 돌고, 로그는 채팅 폴더 jobs/에 남아요 (네트워크 켜짐, Git 인증 없음, rm은 휴지통).",
+                       "The app keeps it running as your user outside the AI's sandbox, also after the answer; the log goes to the chat folder's jobs/ (network on, no Git credentials, rm to the Trash).")
+            + "\n" + folder + "\n$ " + command + "\n\n" + L("이유: ", "Why: ") + why
+            + (userOnly ? "\n" + L("직접 확인이 필요한 명령 · 자동 승인 안 함", "Needs your own check · never auto-approved") : "")
+        var switchedOff = false
+        let (outcome, _, _) = AskLink.shared.card(L("오래 걸리는 작업 시작", "Start a long job"), detail, auto: !userOnly, allowLabel: L("시작", "Start"), context: context,
+                                                stillWanted: { switchedOff = switchedOff || !AskLink.outsideAllowed(context.asker); return !switchedOff })
+        guard !switchedOff, AskLink.outsideAllowed(context.asker) else { return ProjectTools.failure("Not started: " + AskLink.outsideOff) }
+        guard outcome == .allowed || outcome == .autoAllowed else { return AskLink.reply(outcome, done: nil) }
+        do {
+            let job = try launch(command, folder: folder, context: context)
+            ProjectWork.run(for: context)?.note("job_start " + job.id + " → " + String(command.prefix(80)))
+            return AskLink.reply(outcome, done: "Started job \(job.id). It keeps running after your answer; the user is told in this chat when it ends.\nLog: \(job.log)\nCheck it with job_status, end it with job_stop.")
+        } catch { return ProjectTools.failure(AskLink.prefix(outcome) + error.localizedDescription) }
+    }
+
+    // The wrapper: its own process group (Process makes one, so setsid only without it), which the answer's group kill and
+    // the app's quit leave alone; the command in that group, SIGTERM ignored by the wrapper only, so job_stop's SIGTERM to
+    // the group reaches the command and the wrapper still writes the status. Leftovers of the group get SIGTERM at the end.
+    static let wrapper = """
+        import os, signal, sys
+        log, done = sys.argv[1], sys.argv[2]
+        if os.getpgrp() != os.getpid(): os.setsid()
+        out = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        signal.signal(signal.SIGTERM, signal.SIG_IGN); signal.signal(signal.SIGHUP, signal.SIG_IGN); signal.signal(signal.SIGINT, signal.SIG_IGN)
+        child = os.fork()
+        if child == 0:
+            for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT): signal.signal(s, signal.SIG_DFL)
+            null = os.open(os.devnull, os.O_RDONLY)
+            os.dup2(null, 0); os.dup2(out, 1); os.dup2(out, 2)
+            os.closerange(3, 256)
+            os.execvp(sys.argv[3], sys.argv[3:])
+        status = os.waitpid(child, 0)[1]
+        code = -os.WTERMSIG(status) if os.WIFSIGNALED(status) else os.WEXITSTATUS(status)
+        with open(done + ".tmp", "w") as f: f.write(str(code))
+        os.rename(done + ".tmp", done)
+        try: os.killpg(0, signal.SIGTERM)
+        except OSError: pass
+        """
+
+    private func launch(_ command: String, folder: String, context: ToolContext) throws -> Job {
+        let id = String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(8)).lowercased()
+        let logs = Self.logFolder(context.room)
+        try FileManager.default.createDirectory(atPath: logs, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(atPath: doneDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let log = logs + "/\(id).log"
+        let header = "$ \(command)\n# \(folder) · \(ISO8601DateFormatter().string(from: Date()))\n"
+        guard FileManager.default.createFile(atPath: log, contents: Data(header.utf8), attributes: [.posixPermissions: 0o600]) else { throw ProjectError.make("Could not write the job's log in the chat folder.") }
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        p.arguments = ["-I", "-c", Self.wrapper, log, doneDir + "/\(id).exit", "/bin/zsh", "-lc", command]
+        p.currentDirectoryURL = URL(fileURLWithPath: folder)
+        var environment = ProcessInfo.processInfo.environment
+        environment["GIT_TERMINAL_PROMPT"] = "0"; environment["GIT_SSH_COMMAND"] = "/usr/bin/ssh -o BatchMode=yes"
+        environment.removeValue(forKey: "AI_ILLUMINATI_PROJECT_PROCESS")
+        p.environment = FullAutoGuard.environment(environment)
+        p.standardInput = FileHandle.nullDevice; p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice
+        p.terminationHandler = { [weak self] _ in self?.ended(id) }
+        do { try p.run() } catch { throw ProjectError.make("Could not start the job.") }
+        let job = Job(id: id, room: context.room, turn: context.turn, command: command, folder: folder, log: log,
+                      pid: p.processIdentifier, pidStart: Self.startTime(p.processIdentifier) ?? 0, started: Date())
+        lock.lock(); jobs[id] = job; watchers[id] = p; lock.unlock()
+        save()
+        return job
+    }
+
+    private func status(_ arguments: [String: Any], _ context: ToolContext) -> [String: Any] {
+        guard let id = arguments["id"] as? String, !id.isEmpty else {
+            let mine = list(context.room)
+            let text = mine.isEmpty ? "This chat has no jobs." : mine.suffix(10).map { Self.line($0) }.joined(separator: "\n")
+            return ["content": [["type": "text", "text": text]]]
+        }
+        guard let job = job(id, room: context.room) else { return ProjectTools.failure("No job \(id) in this chat.") }
+        let lines = max(1, min(200, arguments["lines"] as? Int ?? 40))
+        return ["content": [["type": "text", "text": Self.line(job) + "\nLog: \(job.log)\n--- last \(lines) lines ---\n" + Self.tail(job.log, lines)]]]
+    }
+
+    private func stop(_ arguments: [String: Any], _ context: ToolContext) -> [String: Any] {
+        guard let id = arguments["id"] as? String, var job = job(id, room: context.room) else { return ProjectTools.failure("No job \(arguments["id"] as? String ?? "") in this chat.") }
+        guard job.state == .running else { return ["content": [["type": "text", "text": "Already ended. " + Self.line(job)]]] }
+        job.stopping = true
+        lock.lock(); jobs[id]?.stopping = true; lock.unlock()
+        save()
+        let group = job.pid
+        kill(-group, SIGTERM)
+        let until = Date().addingTimeInterval(Self.stopGrace)
+        while Date() < until, job.state == .running {
+            Thread.sleep(forTimeInterval: 0.1)
+            job = self.job(id, room: context.room) ?? job
+        }
+        if job.state == .running {
+            kill(-group, SIGKILL)
+            let after = Date().addingTimeInterval(2)
+            while Date() < after, job.state == .running { Thread.sleep(forTimeInterval: 0.1); job = self.job(id, room: context.room) ?? job }
+        }
+        ProjectWork.run(for: context)?.note("job_stop " + id)
+        return ["content": [["type": "text", "text": "Stopped. " + Self.line(job)]]]
+    }
+
+    // At app start (and before each call): jobs of an earlier run of the app are found again by PID and its start time;
+    // one that ended meanwhile reads its status; one gone without a status (the Mac restarted, the wrapper was killed) is
+    // marked lost. Each still running is watched until it ends.
+    public func resume() {
+        lock.lock()
+        guard !loaded else { lock.unlock(); return }
+        loaded = true
+        let saved = (try? Data(contentsOf: URL(fileURLWithPath: file))).flatMap { try? JSONDecoder().decode([Job].self, from: $0) } ?? []
+        for job in saved where jobs[job.id] == nil { jobs[job.id] = job }
+        let open = jobs.values.filter { $0.state == .running && watchers[$0.id] == nil }
+        lock.unlock()
+        for job in open {
+            if job.pidStart != 0, Self.startTime(job.pid) == job.pidStart {
+                let source = DispatchSource.makeProcessSource(identifier: job.pid, eventMask: .exit, queue: .global())
+                source.setEventHandler { [weak self] in self?.ended(job.id) }
+                lock.lock(); watchers[job.id] = source; lock.unlock()
+                source.resume()
+                // Ended before the source watched it.
+                if Self.startTime(job.pid) != job.pidStart { ended(job.id) }
+            } else { ended(job.id, restarted: true) }
+        }
+        save()
+    }
+
+    // The wrapper ended: its written status, else stopped (job_stop's SIGKILL) or lost.
+    private func ended(_ id: String, restarted: Bool = false) {
+        lock.lock()
+        guard var job = jobs[id], job.state == .running else { lock.unlock(); return }
+        (watchers.removeValue(forKey: id) as? DispatchSourceProcess)?.cancel()
+        let code = (try? String(contentsOfFile: doneDir + "/\(id).exit", encoding: .utf8)).flatMap { Int32($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+        job.exit = code
+        job.state = job.stopping == true ? .stopped : code != nil ? .exited : restarted ? .lost : .stopped
+        job.ended = Date()
+        jobs[id] = job
+        lock.unlock()
+        save()
+        try? FileManager.default.removeItem(atPath: doneDir + "/\(id).exit")
+        let notice = Self.notice(job)
+        var info: [String: Any] = ["room": job.room, "line": notice, "ok": job.state == .exited && job.exit == 0]
+        if let turn = job.turn { info["turn"] = turn }
+        DispatchQueue.main.async { NotificationCenter.default.post(name: .projectJobEnded, object: nil, userInfo: info) }
+    }
+
+    private func save() {
+        lock.lock()
+        let all = jobs.values.sorted { $0.started < $1.started }
+        lock.unlock()
+        // The newest 200 are kept; older ended ones go (their logs stay in the chat folders).
+        let kept = all.filter { $0.state == .running } + all.filter { $0.state != .running }.suffix(200)
+        guard let data = try? JSONEncoder().encode(kept.sorted { $0.started < $1.started }) else { return }
+        try? FileManager.default.createDirectory(atPath: (file as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+        try? data.write(to: URL(fileURLWithPath: file), options: .atomic)
+    }
+
+    private func job(_ id: String, room: UUID) -> Job? { lock.lock(); defer { lock.unlock() }; return jobs[id].flatMap { $0.room == room ? $0 : nil } }
+    private func list(_ room: UUID) -> [Job] { lock.lock(); defer { lock.unlock() }; return jobs.values.filter { $0.room == room }.sorted { $0.started < $1.started } }
+    private func running(_ room: UUID) -> [Job] { list(room).filter { $0.state == .running } }
+
+    static func logFolder(_ room: UUID) -> String { AccountStore.supportDir + "/chats/\(room.uuidString).work/files/jobs" }
+
+    static func line(_ job: Job) -> String {
+        let took = Int((job.ended ?? Date()).timeIntervalSince(job.started))
+        let time = took >= 3600 ? "\(took / 3600)h \(took % 3600 / 60)m" : took >= 60 ? "\(took / 60)m \(took % 60)s" : "\(took)s"
+        let state: String
+        switch job.state {
+        case .running: state = "running"
+        case .exited: state = (job.exit ?? 0) < 0 ? "ended by signal \(-(job.exit ?? 0))" : "exited with status \(job.exit ?? 0)"
+        case .stopped: state = "stopped by job_stop" + (job.exit.map { $0 < 0 ? " (signal \(-$0))" : " (status \($0))" } ?? "")
+        case .lost: state = "lost: the app restarted and the job was no longer there (Mac restart or killed); its status is unknown"
+        }
+        return "\(job.id) · \(state) · \(time) · $ " + String(job.command.prefix(120))
+    }
+
+    // The chat's one line when a job ends.
+    static func notice(_ job: Job) -> String {
+        let command = String(job.command.prefix(60)) + (job.command.count > 60 ? "…" : "")
+        switch job.state {
+        case .exited where job.exit == 0: return L("작업 \(job.id) 끝남 · ", "Job \(job.id) done · ") + command
+        case .exited: return L("작업 \(job.id) 실패 (종료 코드 \(job.exit ?? 0)) · ", "Job \(job.id) failed (exit \(job.exit ?? 0)) · ") + command
+        case .stopped: return L("작업 \(job.id) 멈춤 · ", "Job \(job.id) stopped · ") + command
+        case .lost, .running: return L("작업 \(job.id) 앱 재시작으로 연결 끊김 · ", "Job \(job.id) lost when the app restarted · ") + command
+        }
+    }
+
+    static func tail(_ path: String, _ lines: Int) -> String {
+        guard let handle = FileHandle(forReadingAtPath: path) else { return "(no log)" }
+        defer { try? handle.close() }
+        let size = (try? handle.seekToEnd()) ?? 0
+        let from = size > 64_000 ? size - 64_000 : 0
+        try? handle.seek(toOffset: from)
+        let text = String(decoding: handle.readDataToEndOfFile(), as: UTF8.self)
+        return text.split(separator: "\n", omittingEmptySubsequences: false).suffix(lines + 1).joined(separator: "\n")
+    }
+
+    // A process's start time in microseconds (sysctl), nil when there is no such process.
+    static func startTime(_ pid: Int32) -> Int64? {
+        var info = kinfo_proc(), size = MemoryLayout<kinfo_proc>.stride
+        var name: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+        guard sysctl(&name, 4, &info, &size, nil, 0) == 0, size > 0, info.kp_proc.p_pid == pid, info.kp_proc.p_stat != SZOMB else { return nil }
+        let start = info.kp_proc.p_un.__p_starttime
+        return Int64(start.tv_sec) * 1_000_000 + Int64(start.tv_usec)
+    }
+}
+
+extension Notification.Name {
+    // A job (job_start) ended: room, turn, line. The chat adds the line to that turn; ApprovalAlerts shows a notification.
+    public static let projectJobEnded = Notification.Name("AIIlluminatiProjectJobEnded")
+}

@@ -19,6 +19,7 @@ final class ApprovalAlerts: NSObject, UNUserNotificationCenterDelegate {
     private var badge: AnyCancellable?
     private var ended: NSObjectProtocol?
     private var todo: NSObjectProtocol?
+    private var job: NSObjectProtocol?
     private var known: Set<UUID> = []
     private var lastPosted: [UUID: Date] = [:]
     private var repeatTimer: Timer?
@@ -39,6 +40,7 @@ final class ApprovalAlerts: NSObject, UNUserNotificationCenterDelegate {
                                           UNNotificationCategory(identifier: Self.doneCategory, actions: [], intentIdentifiers: [])])
         ended = NotificationCenter.default.addObserver(forName: .projectWorkEnded, object: nil, queue: .main) { [weak self] note in self?.workEnded(note) }
         todo = NotificationCenter.default.addObserver(forName: .todoNeedsUser, object: nil, queue: .main) { [weak self] note in self?.todoNeedsUser(note) }
+        job = NotificationCenter.default.addObserver(forName: .projectJobEnded, object: nil, queue: .main) { [weak self] note in self?.jobEnded(note) }
         watching = ProjectCenter.shared.$requests.receive(on: DispatchQueue.main).sink { [weak self] requests in self?.changed(requests) }
         // The Dock counts pending approvals and TODO decisions, like the chat's banner.
         badge = Publishers.CombineLatest(ProjectCenter.shared.$requests, TodoStore.shared.$snapshot)
@@ -115,6 +117,27 @@ final class ApprovalAlerts: NSObject, UNUserNotificationCenterDelegate {
         if ApprovalAlertSettings.sound { content.sound = .default }
         let center = UNUserNotificationCenter.current()
         let send = { center.add(UNNotificationRequest(identifier: "todo-" + UUID().uuidString, content: content, trigger: nil)) }
+        if asked { send(); return }
+        center.requestAuthorization(options: [.alert, .sound, .badge]) { [weak self] granted, _ in
+            DispatchQueue.main.async { self?.asked = true; if granted { send() } }
+        }
+    }
+
+    // A job (job_start) ended, maybe hours after its answer: the chat's line as a notification, opening that chat.
+    private func jobEnded(_ note: Notification) {
+        guard ApprovalAlertSettings.notify, let room = note.userInfo?["room"] as? UUID, let line = note.userInfo?["line"] as? String else { return }
+        let seen = NSApp.isActive && discussion.currentID == room && discussion.viewingRemote == nil
+            && NSApp.keyWindow?.title == L("AI Illuminati 채팅", "AI Illuminati Chat")
+        if seen { return }
+        let content = UNMutableNotificationContent()
+        content.title = note.userInfo?["ok"] as? Bool == true ? L("작업 끝남", "Job done") : L("작업이 끝나지 못했어요", "Job did not finish")
+        content.subtitle = discussion.approvalChatName(room)
+        content.body = line
+        content.categoryIdentifier = Self.doneCategory
+        content.userInfo = ["room": room.uuidString]
+        if ApprovalAlertSettings.sound { content.sound = .default }
+        let center = UNUserNotificationCenter.current()
+        let send = { center.add(UNNotificationRequest(identifier: "job-" + UUID().uuidString, content: content, trigger: nil)) }
         if asked { send(); return }
         center.requestAuthorization(options: [.alert, .sound, .badge]) { [weak self] granted, _ in
             DispatchQueue.main.async { self?.asked = true; if granted { send() } }

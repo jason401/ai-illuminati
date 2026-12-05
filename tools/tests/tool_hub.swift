@@ -2,7 +2,7 @@ import Foundation
 import AIAccounts
 import AIWorkspace
 @testable import AIRuntime
-import AIProjects
+@testable import AIProjects
 import AIChat
 @testable import AIIntegrations
 
@@ -33,21 +33,21 @@ private final class HubFixture: ToolProvider {
 func testToolHub() {
     let expected: [ToolProvider] = [FaceLink.shared, GitLink.shared, PlanLink.shared, PeerLink.shared,
         ConveneLink.shared, DelegateLink.shared, ChatLink.shared, MemoryLink.shared, ProjectMakerLink.shared, TaskLink.shared,
-        TodoAddLink.shared, StorageLink.shared, PictureLink.shared, ExternalMCP.shared, MendeleyTools.shared, SkillLink.shared, AskLink.shared]
+        TodoAddLink.shared, StorageLink.shared, PictureLink.shared, ExternalMCP.shared, MendeleyTools.shared, SkillLink.shared, AskLink.shared, JobLink.shared]
     let actual = ToolHub.appProviders
     let appHub = ToolHub(providers: { ToolHub.appProviders })
     let ordinary = ToolContext(room: UUID(), roots: [])
     var consultation = ordinary; consultation.origin = .consulted
     var sideAnswer = ordinary; sideAnswer.origin = .side
     let consultedProviders = appHub.available(context: consultation)
-    let expectedConsulted = expected.filter { $0 !== PeerLink.shared && $0 !== ConveneLink.shared && $0 !== DelegateLink.shared && $0 !== AskLink.shared }
+    let expectedConsulted = expected.filter { $0 !== PeerLink.shared && $0 !== ConveneLink.shared && $0 !== DelegateLink.shared && $0 !== AskLink.shared && $0 !== JobLink.shared }
     expect(consultedProviders.count == expectedConsulted.count && zip(consultedProviders, expectedConsulted).allSatisfy { $0 === $1 },
-           "consulted provider identities exclude Peer, Convene, Delegate and Ask before their own gates")
+           "consulted provider identities exclude Peer, Convene, Delegate, Ask and Job before their own gates")
     let sideProviders = appHub.available(context: sideAnswer), legacyProviders = appHub.available(context: ordinary, legacy: true)
     expect(sideProviders.count == 2 && sideProviders[0] === PeerLink.shared && sideProviders[1] === SkillLink.shared,
            "side answers keep Peer and the read-only skill provider")
     expect(legacyProviders.count == 1 && legacyProviders[0] === FaceLink.shared, "legacy provider identity is Face only")
-    expect(actual.count == 17 && zip(actual, expected).allSatisfy { $0 === $1 }, "the app supplies all 17 providers in order")
+    expect(actual.count == 18 && zip(actual, expected).allSatisfy { $0 === $1 }, "the app supplies all 18 providers in order")
 
     let socket = ToolHub.socketPath
     ToolHub.socketPath = AccountStore.home + "/hub.sock"
@@ -363,4 +363,118 @@ func testAskUser() {
     RunLoop.main.run(until: Date().addingTimeInterval(0.1))
     ProjectCenter.shared.cancel(room: room)
     print("PASS: ask_user / run_outside_sandbox (cards, folder, limit, per-AI switch, approval timer, user-only commands)")
+}
+
+// job_start / job_status / job_stop: a job outlives the call that started it, its log is read back, job_stop ends its
+// whole process group, its end comes as a line for the chat; the per-AI switch takes the tools away; a restarted app
+// finds a job still running again and marks one gone without a status as lost.
+func testJobs() {
+    ProjectCenter.shared.resume()
+    AutoApproval.stop()
+    let folder = URL(fileURLWithPath: AccountStore.home).appendingPathComponent("jobs-folder")
+    try! FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let asker = Account(id: "jobs-" + UUID().uuidString, provider: .claude, name: "Jobs")
+    var context = ToolContext(room: UUID(), roots: [WorkspaceRoot(path: folder.path, directory: true, writable: true)], asker: asker, turn: UUID())
+    func names(_ context: ToolContext) -> [String] { JobLink.shared.tools(context: context).compactMap { $0["name"] as? String } }
+    expect(names(context) == ["job_start", "job_status", "job_stop"], "an answering AI gets the three job tools")
+    var consulted = context; consulted.origin = .consulted
+    expect(names(consulted).isEmpty && JobLink.shared.call("job_status", [:], context: consulted)["isError"] as? Bool == true, "an AI that was asked gets none")
+    var ended: [[AnyHashable: Any]] = []
+    let watch = NotificationCenter.default.addObserver(forName: .projectJobEnded, object: nil, queue: .main) { ended.append($0.userInfo ?? [:]) }
+    defer { NotificationCenter.default.removeObserver(watch) }
+
+    func call(_ name: String, _ arguments: [String: Any], _ context: ToolContext, answer: Bool? = nil, wait: TimeInterval = 15) -> (text: String, error: Bool, card: ProjectApproval?) {
+        var result: [String: Any] = [:]
+        let done = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async { result = JobLink.shared.call(name, arguments, context: context); done.signal() }
+        var card: ProjectApproval?
+        let until = Date().addingTimeInterval(wait)
+        while done.wait(timeout: .now()) != .success && Date() < until {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+            if card == nil, let shown = ProjectCenter.shared.requests.first(where: { $0.room == context.room }) {
+                card = shown
+                if let answer { ProjectCenter.shared.decide(shown.id, allow: answer) }
+            }
+        }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        return (((result["content"] as? [[String: Any]])?.first?["text"] as? String) ?? "", result["isError"] as? Bool == true, card)
+    }
+    func id(_ text: String) -> String { text.range(of: #"Started job ([0-9a-f]{8})"#, options: .regularExpression).map { String(text[$0].suffix(8)) } ?? "" }
+    func until(_ condition: () -> Bool, _ seconds: TimeInterval = 10) -> Bool {
+        let end = Date().addingTimeInterval(seconds)
+        while !condition() && Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+        return condition()
+    }
+
+    // Started after the card; the call returns at once and the job still runs after it, writing its log.
+    let started = call("job_start", ["command": "echo be''gin; echo $$ > pid.txt; sleep 60; echo ne''ver", "why": "test"], context, answer: true)
+    let job = id(started.text)
+    expect(!started.error && !job.isEmpty && started.card?.detail.contains("$ echo be''gin") == true && started.card?.autoApprove == true,
+           "job_start shows the same card and returns a job id: \(started.text)")
+    let log = AccountStore.supportDir + "/chats/\(context.room.uuidString).work/files/jobs/\(job).log"
+    expect(started.text.contains(log), "the log is in the chat folder's jobs/: \(started.text)")
+    expect(until { (try? String(contentsOfFile: folder.appendingPathComponent("pid.txt").path, encoding: .utf8)) != nil }, "the job runs in the asked folder")
+    let pid = Int32((try? String(contentsOfFile: folder.appendingPathComponent("pid.txt").path, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "") ?? 0
+    expect(pid > 0 && kill(pid, 0) == 0, "the command is still running after the call ended")
+    let running = call("job_status", ["id": job], context)
+    expect(running.text.contains("running") && running.text.contains("\nbegin") && !running.text.contains("\nnever"), "job_status reads its state and log: \(running.text)")
+    expect(call("job_status", [:], context).text.contains(job), "without an id it lists the chat's jobs")
+    var other = context; other.room = UUID()
+    expect(call("job_status", ["id": job], other).error && call("job_stop", ["id": job], other).error, "another chat cannot see or stop it")
+
+    // A restarted app: a new link reading the same file finds the running job again by its PID.
+    let file = AccountStore.supportDir + "/jobs.json"
+    let restarted = JobLink(file: file)
+    restarted.resume()
+    let again = restarted.call("job_status", ["id": job], context: context)
+    expect(((again["content"] as? [[String: Any]])?.first?["text"] as? String)?.contains("running") == true, "a restarted app finds the running job again")
+
+    // job_stop ends the whole group: the command and its sleep.
+    let stopped = call("job_stop", ["id": job], context)
+    expect(stopped.text.contains("stopped") && until { kill(pid, 0) != 0 }, "job_stop ends the process group: \(stopped.text)")
+    expect(!((try? String(contentsOfFile: log, encoding: .utf8)) ?? "").contains("\nnever"), "the rest of the command did not run")
+    expect(until { ended.contains { $0["room"] as? UUID == context.room && ($0["line"] as? String)?.contains(job) == true } },
+           "its end comes as one line for the chat: \(ended)")
+    expect(ended.first { ($0["line"] as? String)?.contains(job) == true }?["turn"] as? UUID == context.turn, "for the answer that started it")
+
+    // One that ends by itself: its exit status.
+    context.turn = UUID()
+    let quick = id(call("job_start", ["command": "echo quick; exit 3", "why": "test"], context, answer: true).text)
+    expect(until { call("job_status", ["id": quick], context).text.contains("exited with status 3") }, "a job that ends gives its exit status")
+    expect(until { ended.contains { ($0["line"] as? String)?.contains(quick) == true && $0["ok"] as? Bool == false } }, "and a line saying it failed")
+    expect(call("job_stop", ["id": quick], context).text.contains("Already ended"), "stopping an ended job changes nothing")
+
+    // A refused card starts nothing; user-only commands are never allowed by the timer.
+    context.turn = UUID()
+    let refused = call("job_start", ["command": "echo no > refused.txt", "why": "test"], context, answer: false)
+    expect(refused.error && refused.text.contains("refused") && !FileManager.default.fileExists(atPath: folder.appendingPathComponent("refused.txt").path), "a refused job does not start")
+    let sudo = call("job_start", ["command": "sudo make", "why": "test"], context, answer: false)
+    expect(sudo.card?.autoApprove == false, "a user-only command is never auto-approved")
+    expect(call("job_start", ["command": "pwd", "why": "x", "folder": "/"], context, answer: true).error, "a folder outside the linked ones is refused")
+
+    // Settings by AI: Outside sandbox or Terminal off takes all three away and refuses a call without a card.
+    context.turn = UUID()
+    AICapabilities.set(.off, for: asker, .outside)
+    let off = call("job_start", ["command": "echo x > off.txt", "why": "test"], context, answer: true)
+    expect(names(context).isEmpty && off.error && off.card == nil && off.text.contains("turned off")
+           && !FileManager.default.fileExists(atPath: folder.appendingPathComponent("off.txt").path), "switched off: no tools, no card, nothing runs")
+    AICapabilities.set(.on, for: asker, .outside); AICapabilities.set(.off, for: asker, .terminal)
+    expect(names(context).isEmpty && call("job_status", [:], context).error, "the terminal off turns them off too")
+    AICapabilities.set(.on, for: asker, .terminal)
+
+    // A job the restarted app no longer finds (its PID gone, no status written): lost, with its line.
+    let lostID = "deadbeef"
+    var saved = (try? JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: file)))) as? [[String: Any]] ?? []
+    var record = saved.first { $0["id"] as? String == job } ?? [:]
+    record["id"] = lostID; record["state"] = "running"; record["pid"] = 99_999; record["stopping"] = nil; record["exit"] = nil; record["ended"] = nil
+    saved.append(record)
+    try! JSONSerialization.data(withJSONObject: saved).write(to: URL(fileURLWithPath: file))
+    let later = JobLink(file: file)
+    later.resume()
+    let lost = ((later.call("job_status", ["id": lostID], context: context)["content"] as? [[String: Any]])?.first?["text"] as? String) ?? ""
+    expect(lost.contains("lost") && lost.contains("restarted"), "a job gone across a restart is marked lost: \(lost)")
+    expect(until { ended.contains { ($0["line"] as? String)?.contains(lostID) == true } }, "and the chat is told")
+    RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+    ProjectCenter.shared.cancel(room: context.room)
+    print("PASS: job_start / job_status / job_stop (outlives the call, log, stop, end line, switch, restart)")
 }

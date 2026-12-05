@@ -163,6 +163,15 @@ extension Discussion {
         ProjectCenter.shared.preapproved = { DelegateLink.shared.preapproved($0) }
         // ask_user / run_outside_sandbox end with the room's answer (Esc, Stop).
         AskLink.shared.answerToken = { [weak self] in self?.runToken($0) }
+        // A job (job_start) ended: one line under the answer that started it, else the chat's newest answer.
+        if let jobEnded { NotificationCenter.default.removeObserver(jobEnded) }
+        jobEnded = NotificationCenter.default.addObserver(forName: .projectJobEnded, object: nil, queue: .main) { [weak self] note in
+            guard let self, let room = note.userInfo?["room"] as? UUID, let line = note.userInfo?["line"] as? String,
+                  let turns = self.conversations.first(where: { $0.id == room })?.turns, !turns.isEmpty else { return }
+            let index = (note.userInfo?["turn"] as? UUID).flatMap { turn in turns.firstIndex { $0.id == turn } } ?? turns.count - 1
+            self.changeTurn(room, index, save: true) { $0.jobNotes = ($0.jobNotes ?? []) + [line] }
+        }
+        JobLink.shared.resume()
         linkProjectMaker()
     }
 }

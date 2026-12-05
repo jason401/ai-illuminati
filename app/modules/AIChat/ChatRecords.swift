@@ -54,6 +54,7 @@ public struct ChatTurn: Identifiable, Codable, Equatable {
     public var error: String?
     public var mode: Int?  // missing in older chats means mode 1
     public var orderNote: String?
+    public var jobNotes: [String]?     // a job (job_start) this answer started ended: one line each, added by the app later
     public var endReason: String?
     public var modeVersion: Int?
     public var tasks: [CollaborationTask]?

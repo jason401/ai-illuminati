@@ -58,6 +58,8 @@ public enum ChatApp {
     // Project info and its rename, the app's icon, the Settings window (the sidebar's button at the bottom).
     // (An outside kind's sidebar rows come in through FolderSources.)
     public struct Screens {
+        public var assistantRow: (Discussion) -> AnyView = { _ in AnyView(EmptyView()) }
+        public var assistant: (Discussion) -> AnyView = { _ in AnyView(EmptyView()) }
         public var boardRow: (Discussion) -> AnyView = { _ in AnyView(EmptyView()) }
         public var board: (Discussion) -> AnyView = { _ in AnyView(EmptyView()) }
         public var cards: (UUID, Discussion) -> AnyView = { _, _ in AnyView(EmptyView()) }

@@ -82,6 +82,25 @@ below cover it.
 
 ## Module map
 
+### AIAssistant (`app/modules/AIAssistant/`)
+
+Owns one persistent conversation, its persona and memory, wake scheduling, and approval plans. The app supplies account
+usage, the isolated CLI launch, notifications, and Mac and phone screens.
+
+| Promise | Users | Contract check | App-path test |
+| --- | --- | --- | --- |
+| The assistant is off until enabled. Only its dedicated turns receive assistant tools and a plan requires explicit approval. | App | assistant_contract | Full test |
+| Identity and memory survive changing engines. The conversation, schedules and approval history are stored under the assistant folder. | App | assistant_contract | Full test |
+
+Public API: `AssistantCenter` drives the screens and accepts app callbacks, `AssistantStore` owns persistent
+state, `AssistantTools` and `AssistantPolicy` connect to the tool gateway. `AssistantTurn`, `AssistantTrigger`,
+`AssistantProfile`, `AssistantFailure`, `AssistantOwner`, `AssistantSettings`, `AssistantPersona`, `LaneMessage`,
+`LedgerItem`, `AssistantWake` and `AssistantPlan` carry values across those boundaries. `AssistantFiles` exposes only approved file reads.
+`AssistantContext` assembles stateless prompts and exposes the quiet response convention for tests.
+`ChatApp.Screens` embeds the assistant UI, `Discussion.hasWorkSlot` checks ordinary chat capacity, and
+`RemoteDevice` exposes the host name and existing authenticated phone connection for message forwarding.
+
+
 ### Module map and dependency graph
 
 The map below is the final ownership; step reports are in `docs/modules-history.md`.
@@ -100,16 +119,18 @@ The map below is the final ownership; step reports are in `docs/modules-history.
 | AIChat | chat records/state/storage, routing, meetings/reviews, ask_ai, attachments, DeviceSync, chat/Space views; Peer/Convene/Delegate/Chat/Memory/Storage/Skill providers | AIAccounts, AILocalization, AIRuntime, AIWorkspace, AIProjects, AISpaces, AIChatRecords |
 | AIIntegrations | external MCP connections and their sign-in, AI Face, Mac control; no providers | AIAccounts, AILocalization, AIRuntime (interface only), AIWorkspace |
 | AIRemote | the iPhone page and its 127.0.0.1 server (key check, HTTP parsing); knows no chat | AILocalization |
-| App (app/macos) | startup, menu/settings, screens, update/login, wiring and explicit 14-provider list; Face/ExternalMCP conformances | all ten modules, each imported directly by the files that use it |
+| AIAssistant | assistant identity, lane, wake schedule, and scoped tool policy | AIAccounts, AILocalization, AIWorkspace, AIRuntime (interface only) |
+| App (app/macos) | startup, menu/settings, screens, update/login, wiring and explicit provider list; Face/ExternalMCP conformances | all eleven modules, each imported directly by the files that use it |
 
 Arrows mean imports, from caller to dependency (all direct edges are in the table):
 
 ```text
-App            -> all ten modules directly
+App            -> all eleven modules directly
 AIChat         -> AIChatRecords, AIProjects, AISpaces, AIWorkspace, AIRuntime, AIAccounts, AILocalization
 AIChatRecords  -> AIWorkspace, AIRuntime, AIAccounts, AILocalization
 AIProjects     -> AIWorkspace, AIRuntime, AIAccounts, AILocalization
 AIIntegrations -> AIWorkspace, AIRuntime, AIAccounts, AILocalization
+AIAssistant    -> AIWorkspace, AIAccounts, AILocalization, AIRuntime (interface only)
 AIWorkspace    -> AIRuntime, AIAccounts, AILocalization
 AIRuntime      -> AIAccounts, AILocalization
 AISpaces       -> AIAccounts, AILocalization

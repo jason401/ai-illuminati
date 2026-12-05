@@ -3,6 +3,7 @@ import AppKit
 import CoreImage
 import WebKit
 import AIAccounts
+import AIAssistant
 import AIChatRecords
 import AILocalization
 import AIRemote
@@ -101,6 +102,25 @@ func testPhoneServer() {
         let response = server.handle(RemoteRequest(method: method, path: String(parts[0]), query: query, body: data))
         return (response.status, ((try? JSONSerialization.jsonObject(with: response.body)) as? [String: Any]) ?? ["raw": response.body])
     }
+    let assistant = AssistantCenter.shared
+    expect(call("GET", "/api/assistant").1["enabled"] as? Bool == false &&
+           call("POST", "/api/assistant/send", ["text": "must not be saved"]).0 == 409,
+           "phone server: the disabled assistant is absent and rejects writes")
+    let originalPersona = assistant.persona
+    assistant.persona = AssistantPersona(name: "Phone assistant", setupDone: true)
+    assistant.enabled = true
+    expect(call("POST", "/api/assistant/send", ["text": "in the assistant lane"]).0 == 200,
+           "phone server: send to the singleton assistant")
+    let lane = call("GET", "/api/assistant").1
+    let laneMessages = lane["messages"] as? [[String: Any]] ?? []
+    let phoneMessage = laneMessages.first { $0["text"] as? String == "in the assistant lane" }
+    expect(lane["name"] as? String == "Phone assistant" && phoneMessage?["device"] as? String == "iPhone",
+           "phone server: assistant lane keeps its persona and the iPhone message")
+    if let id = phoneMessage?["id"] as? String {
+        expect(call("POST", "/api/assistant/forget/" + id, [:]).0 == 200, "phone server: forget the local message")
+    }
+    assistant.enabled = false
+    assistant.persona = originalPersona
     func settle() {
         let deadline = Date().addingTimeInterval(5)
         while !chat.runningRooms.isEmpty && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }

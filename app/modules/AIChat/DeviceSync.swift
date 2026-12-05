@@ -45,6 +45,8 @@ public struct RemoteConnection: Codable, Equatable {
 public struct RemoteDevice: Identifiable, Equatable {
     public var id: String
     var name: String
+    public var assistantName: String { name }
+    public var assistantConnection: URL? { connection?.url }
     var writtenAt: Date?
     var chats: [RemoteChat]
     var connection: RemoteConnection?

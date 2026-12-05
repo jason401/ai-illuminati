@@ -1,0 +1,321 @@
+AssistantCenter | final class AssistantCenter
+AssistantCenter.addRule(from:) | func addRule(from message: LaneMessage)
+AssistantCenter.approve(_:) | @discardableResult func approve(_ id: UUID) -> String?
+AssistantCenter.completePlan(_:ok:summary:) | func completePlan(_ id: UUID, ok: Bool, summary: String)
+AssistantCenter.declineRule(_:) | func declineRule(_ message: LaneMessage)
+AssistantCenter.device | var device: () -> (id: String, name: String)
+AssistantCenter.displayName | var displayName: String { get }
+AssistantCenter.enabled | @Published var enabled: Bool { get set }
+AssistantCenter.enabledKey | static let enabledKey: String
+AssistantCenter.engines | var engines: () -> [Account]
+AssistantCenter.face | var face: ((String) -> Void)?
+AssistantCenter.forget(_:) | func forget(_ id: UUID)
+AssistantCenter.forwarded | var forwarded: ((String, String) -> Void)?
+AssistantCenter.hand(to:name:) | func hand(to deviceID: String, name: String)
+AssistantCenter.init(store:persist:) | init(store: AssistantStore, persist: Bool = false)
+AssistantCenter.isOwner | var isOwner: Bool { get }
+AssistantCenter.isQuiet(_:) | func isQuiet(_ at: Date) -> Bool
+AssistantCenter.label(_:) | static func label(_ account: Account) -> String
+AssistantCenter.laneMessages | var laneMessages: [LaneMessage] { get }
+AssistantCenter.left | var left: (Account) -> Double?
+AssistantCenter.markSeen() | func markSeen()
+AssistantCenter.messages | @Published var messages: [LaneMessage] { get set }
+AssistantCenter.mirror | @Published var mirror: AssistantStore.Mirror? { get set }
+AssistantCenter.nextWake | var nextWake: (at: Date, reason: String)? { get }
+AssistantCenter.noteOutsideInput(for:) | func noteOutsideInput(for room: UUID)
+AssistantCenter.notify | var notify: ((String, String) -> Void)?
+AssistantCenter.now | var now: () -> Date
+AssistantCenter.olderLane(limit:) | func olderLane(limit: Int) -> [LaneMessage]
+AssistantCenter.orderedEngines | var orderedEngines: [Account] { get }
+AssistantCenter.owner | @Published var owner: AssistantOwner? { get set }
+AssistantCenter.ownerQuiet | var ownerQuiet: Bool { get }
+AssistantCenter.persona | @Published var persona: AssistantPersona { get set }
+AssistantCenter.plan(_:) | func plan(_ id: UUID) -> AssistantPlan?
+AssistantCenter.planProgress | var planProgress: ((AssistantPlan) -> (finished: Bool, ok: Bool, summary: String)?)?
+AssistantCenter.post(_:) | func post(_ message: LaneMessage)
+AssistantCenter.problem | @Published var problem: String? { get set }
+AssistantCenter.profile(for:) | func profile(for room: UUID) -> AssistantProfile?
+AssistantCenter.quotaReset | var quotaReset: (() -> Date?)?
+AssistantCenter.readCalendar | var readCalendar: (() -> String?)?
+AssistantCenter.readMail | var readMail: (() -> String?)?
+AssistantCenter.receiveEvent(_:) | func receiveEvent(_ reason: String)
+AssistantCenter.reject(_:) | func reject(_ id: UUID)
+AssistantCenter.reload() | func reload()
+AssistantCenter.remote(limit:) | func remote(limit: Int = 150) -> [String : Any]
+AssistantCenter.remoteAction(_:text:) | func remoteAction(_ parts: [String], text: String) -> String?
+AssistantCenter.reportProblem(_:) | func reportProblem(_ reason: String)
+AssistantCenter.rulesDecided() | func rulesDecided() -> Set<String>
+AssistantCenter.runTurn | var runTurn: ((AssistantTurn) -> Result<String, AssistantFailure>)?
+AssistantCenter.running | var running: Bool { get }
+AssistantCenter.send(_:device:) | @discardableResult func send(_ text: String, device: String? = nil) -> String?
+AssistantCenter.settings | @Published var settings: AssistantSettings { get set }
+AssistantCenter.shared | static let shared: AssistantCenter
+AssistantCenter.start() | func start()
+AssistantCenter.startPlan | var startPlan: ((AssistantPlan) -> Result<String, AssistantFailure>)?
+AssistantCenter.stop() | func stop()
+AssistantCenter.store | let store: AssistantStore
+AssistantCenter.syncFolder | var syncFolder: () -> URL?
+AssistantCenter.takeOver() | func takeOver()
+AssistantCenter.tick() | func tick()
+AssistantCenter.unseen | @Published var unseen: Int { get set }
+AssistantCenter.userMemory | var userMemory: () -> String
+AssistantCenter.wakesToday | var wakesToday: Int { get }
+AssistantCenter.working | @Published var working: AssistantTrigger.Kind? { get set }
+AssistantContext | enum AssistantContext
+AssistantContext.isQuiet(_:) | static func isQuiet(_ answer: String) -> Bool
+AssistantContext.prompt(store:trigger:now:device:userMemory:lane:) | static func prompt(store: AssistantStore, trigger: AssistantTrigger, now: Date = Date(), device: String = "", userMemory: String = "", lane: [LaneMessage]? = nil) -> String
+AssistantContext.quietWord | static let quietWord: String
+AssistantFailure | enum AssistantFailure
+AssistantFailure.failed(_:) | case failed(String)
+AssistantFailure.noEngine | case noEngine
+AssistantFiles | final class AssistantFiles
+AssistantFiles.active | var active: Bool { get }
+AssistantFiles.call(_:_:context:) | func call(_ name: String, _ arguments: [String : Any], context: ToolContext) -> [String : Any]
+AssistantFiles.names | static let names: Set<String>
+AssistantFiles.shared | static let shared: AssistantFiles
+AssistantFiles.tools() | func tools() -> [[String : Any]]
+AssistantFiles.tools(context:) | func tools(context: ToolContext) -> [[String : Any]]
+AssistantOwner | struct AssistantOwner
+AssistantOwner.beat | var beat: Date
+AssistantOwner.busy | var busy: Bool?
+AssistantOwner.device | var device: String
+AssistantOwner.init(from:) | init(from decoder: any Decoder) throws
+AssistantOwner.name | var name: String
+AssistantOwner.since | var since: Date
+AssistantPersona | struct AssistantPersona
+AssistantPersona.Preset | struct Preset
+AssistantPersona.Preset.id | let id: String
+AssistantPersona.Preset.manner | let manner: String
+AssistantPersona.Preset.title | let title: String
+AssistantPersona.init(from:) | init(from decoder: any Decoder) throws
+AssistantPersona.init(name:role:manner:setupDone:) | init(name: String = "", role: String = "", manner: String = "", setupDone: Bool = false)
+AssistantPersona.manner | var manner: String
+AssistantPersona.name | var name: String
+AssistantPersona.presets | static var presets: [AssistantPersona.Preset] { get }
+AssistantPersona.role | var role: String
+AssistantPersona.setupDone | var setupDone: Bool
+AssistantPersona.shownName | var shownName: String { get }
+AssistantPlan | struct AssistantPlan
+AssistantPlan.Mode | enum Mode
+AssistantPlan.Mode.calendar | case calendar
+AssistantPlan.Mode.chat | case chat
+AssistantPlan.Mode.init(rawValue:) | init?(rawValue: String)
+AssistantPlan.Mode.notion | case notion
+AssistantPlan.Mode.todo | case todo
+AssistantPlan.State | enum State
+AssistantPlan.State.approved | case approved
+AssistantPlan.State.done | case done
+AssistantPlan.State.failed | case failed
+AssistantPlan.State.init(rawValue:) | init?(rawValue: String)
+AssistantPlan.State.proposed | case proposed
+AssistantPlan.State.rejected | case rejected
+AssistantPlan.State.started | case started
+AssistantPlan.action | var action: [String : String]?
+AssistantPlan.created | var created: Date
+AssistantPlan.decided | var decided: Date?
+AssistantPlan.done | var done: String
+AssistantPlan.engine | var engine: String?
+AssistantPlan.engineName | var engineName: String?
+AssistantPlan.fingerprint | var fingerprint: String { get }
+AssistantPlan.folders | var folders: [String]?
+AssistantPlan.goal | var goal: String
+AssistantPlan.hash | var hash: String
+AssistantPlan.id | var id: UUID
+AssistantPlan.init(from:) | init(from decoder: any Decoder) throws
+AssistantPlan.link | var link: String?
+AssistantPlan.mode | var mode: AssistantPlan.Mode
+AssistantPlan.project | var project: String?
+AssistantPlan.readFolders | var readFolders: [String] { get }
+AssistantPlan.result | var result: String?
+AssistantPlan.state | var state: AssistantPlan.State
+AssistantPlan.tainted | var tainted: Bool
+AssistantPlan.why | var why: String
+AssistantPolicy | enum AssistantPolicy
+AssistantPolicy.allows(_:profile:) | static func allows(_ name: String, profile: AssistantProfile) -> Bool
+AssistantPolicy.ownTools | static let ownTools: Set<String>
+AssistantProfile | enum AssistantProfile
+AssistantProfile.background | case background
+AssistantProfile.init(rawValue:) | init?(rawValue: String)
+AssistantProfile.tainted | case tainted
+AssistantProfile.user | case user
+AssistantProfile.worker | case worker
+AssistantSettings | struct AssistantSettings
+AssistantSettings.briefOn | var briefOn: Bool
+AssistantSettings.briefTime | var briefTime: Int
+AssistantSettings.calendarName | var calendarName: String?
+AssistantSettings.calendarWatch | var calendarWatch: Bool?
+AssistantSettings.dailyWakes | var dailyWakes: Int
+AssistantSettings.engines | var engines: [String]
+AssistantSettings.eveningOn | var eveningOn: Bool
+AssistantSettings.eveningTime | var eveningTime: Int
+AssistantSettings.floor | var floor: Double
+AssistantSettings.important | var important: [String]
+AssistantSettings.init() | init()
+AssistantSettings.init(from:) | init(from decoder: any Decoder) throws
+AssistantSettings.jobWatch | var jobWatch: Bool?
+AssistantSettings.mailMinutes | var mailMinutes: Int
+AssistantSettings.mailWatch | var mailWatch: Bool
+AssistantSettings.meetingNotesSource | var meetingNotesSource: String?
+AssistantSettings.meetingNotesTitle | var meetingNotesTitle: String?
+AssistantSettings.nightOn | var nightOn: Bool
+AssistantSettings.nightTime | var nightTime: Int
+AssistantSettings.quietFrom | var quietFrom: Int
+AssistantSettings.quietTo | var quietTo: Int
+AssistantSettings.quotaWatch | var quotaWatch: Bool?
+AssistantSettings.readFolders | var readFolders: [String]
+AssistantSettings.todoSource | var todoSource: String?
+AssistantSettings.todoTitle | var todoTitle: String?
+AssistantStore | final class AssistantStore
+AssistantStore.Budget | struct Budget
+AssistantStore.Budget.day | var day: String
+AssistantStore.Budget.init(from:) | init(from decoder: any Decoder) throws
+AssistantStore.Budget.lastBackground | var lastBackground: Date?
+AssistantStore.Budget.ran | var ran: [String : String]
+AssistantStore.Budget.seen | var seen: Date?
+AssistantStore.Budget.wakes | var wakes: Int
+AssistantStore.Mirror | struct Mirror
+AssistantStore.Mirror.budget | var budget: AssistantStore.Budget?
+AssistantStore.Mirror.cursors | var cursors: [String : String]?
+AssistantStore.Mirror.device | var device: String
+AssistantStore.Mirror.init(from:) | init(from decoder: any Decoder) throws
+AssistantStore.Mirror.ledger | var ledger: [LedgerItem]
+AssistantStore.Mirror.messages | var messages: [LaneMessage]
+AssistantStore.Mirror.persona | var persona: AssistantPersona
+AssistantStore.Mirror.plans | var plans: [AssistantPlan]
+AssistantStore.Mirror.rules | var rules: String
+AssistantStore.Mirror.selfNotes | var selfNotes: String
+AssistantStore.Mirror.settings | var settings: AssistantSettings
+AssistantStore.Mirror.wakes | var wakes: [AssistantWake]?
+AssistantStore.Mirror.written | var written: Date
+AssistantStore.addLedger(kind:who:what:due:source:tainted:note:fromMessage:now:) | func addLedger(kind: LedgerItem.Kind, who: String, what: String, due: Date?, source: String?, tainted: Bool, note: String? = nil, fromMessage: UUID? = nil, now: Date = Date()) throws -> LedgerItem
+AssistantStore.addSelfNote(_:at:) | func addSelfNote(_ note: String, at date: Date = Date())
+AssistantStore.adopt(_:) | func adopt(_ mirror: AssistantStore.Mirror)
+AssistantStore.append(_:) | func append(_ message: LaneMessage)
+AssistantStore.audit(_:at:) | func audit(_ entry: [String : Any], at date: Date = Date())
+AssistantStore.budget(now:) | func budget(now: Date = Date()) -> AssistantStore.Budget
+AssistantStore.cancelWake(_:) | @discardableResult func cancelWake(_ id: String) -> Bool
+AssistantStore.changeBudget(now:_:) | func changeBudget(now: Date = Date(), _ change: (inout AssistantStore.Budget) -> Void)
+AssistantStore.changeLedger(_:now:_:) | @discardableResult func changeLedger(_ id: String, now: Date = Date(), _ change: (inout LedgerItem) -> Void) -> LedgerItem?
+AssistantStore.cursor(_:) | func cursor(_ name: String) -> String?
+AssistantStore.day(_:) | func day(_ date: Date) -> String
+AssistantStore.day(_:) | static func day(_ date: Date) -> String
+AssistantStore.dayLine(_:message:at:) | func dayLine(_ line: String, message: UUID? = nil, at date: Date = Date())
+AssistantStore.forget(_:) | @discardableResult func forget(_ id: UUID) -> Bool
+AssistantStore.init(root:) | init(root: URL)
+AssistantStore.ledger | var ledger: [LedgerItem] { get }
+AssistantStore.mirror(device:now:) | func mirror(device: String, now: Date = Date()) -> AssistantStore.Mirror
+AssistantStore.openLedger | var openLedger: [LedgerItem] { get }
+AssistantStore.persona | var persona: AssistantPersona { get set }
+AssistantStore.plan(_:) | func plan(_ id: UUID) -> AssistantPlan?
+AssistantStore.plans | var plans: [AssistantPlan] { get }
+AssistantStore.recent(_:) | func recent(_ count: Int) -> [LaneMessage]
+AssistantStore.root | let root: URL
+AssistantStore.rules | var rules: String { get set }
+AssistantStore.rulesFile | var rulesFile: URL { get }
+AssistantStore.savePlan(_:) | @discardableResult func savePlan(_ plan: AssistantPlan) -> Bool
+AssistantStore.scheduleWake(at:reason:kind:payload:tainted:now:) | func scheduleWake(at: Date, reason: String, kind: AssistantWake.Kind = .wake, payload: String? = nil, tainted: Bool = false, now: Date = Date()) throws -> AssistantWake
+AssistantStore.search(_:limit:) | func search(_ query: String, limit: Int = 20) -> [LaneMessage]
+AssistantStore.selfFile | var selfFile: URL { get }
+AssistantStore.selfNotes | var selfNotes: String { get }
+AssistantStore.setCursor(_:_:) | func setCursor(_ name: String, _ value: String)
+AssistantStore.setDaySummary(_:for:) | func setDaySummary(_ summary: String, for date: Date)
+AssistantStore.setSelfNotes(_:) | func setSelfNotes(_ body: String)
+AssistantStore.settings | var settings: AssistantSettings { get set }
+AssistantStore.standard | static var standard: URL { get }
+AssistantStore.takeDueWakes(now:) | func takeDueWakes(now: Date = Date()) -> [AssistantWake]
+AssistantStore.wakes | var wakes: [AssistantWake] { get }
+AssistantStore.workFolder | var workFolder: URL { get }
+AssistantTools | final class AssistantTools
+AssistantTools.active | var active: Bool { get }
+AssistantTools.call(_:_:context:) | func call(_ name: String, _ arguments: [String : Any], context: ToolContext) -> [String : Any]
+AssistantTools.shared | static let shared: AssistantTools
+AssistantTools.tools() | func tools() -> [[String : Any]]
+AssistantTools.tools(context:) | func tools(context: ToolContext) -> [[String : Any]]
+AssistantTrigger | struct AssistantTrigger
+AssistantTrigger.Kind | enum Kind
+AssistantTrigger.Kind.brief | case brief
+AssistantTrigger.Kind.calendar | case calendar
+AssistantTrigger.Kind.evening | case evening
+AssistantTrigger.Kind.init(rawValue:) | init?(rawValue: String)
+AssistantTrigger.Kind.mail | case mail
+AssistantTrigger.Kind.night | case night
+AssistantTrigger.Kind.quota | case quota
+AssistantTrigger.Kind.todo | case todo
+AssistantTrigger.Kind.user | case user
+AssistantTrigger.Kind.wake | case wake
+AssistantTrigger.init(kind:reason:payload:tainted:message:) | init(kind: AssistantTrigger.Kind, reason: String, payload: String? = nil, tainted: Bool = false, message: UUID? = nil)
+AssistantTrigger.kind | var kind: AssistantTrigger.Kind
+AssistantTrigger.message | var message: UUID?
+AssistantTrigger.payload | var payload: String?
+AssistantTrigger.profile | var profile: AssistantProfile { get }
+AssistantTrigger.reason | var reason: String
+AssistantTrigger.tainted | var tainted: Bool
+AssistantTurn | struct AssistantTurn
+AssistantTurn.account | let account: Account
+AssistantTurn.profile | let profile: AssistantProfile
+AssistantTurn.prompt | let prompt: String
+AssistantTurn.readFolders | let readFolders: [String]
+AssistantTurn.room | let room: UUID
+AssistantTurn.trigger | let trigger: AssistantTrigger
+AssistantTurn.workFolder | let workFolder: URL
+AssistantWake | struct AssistantWake
+AssistantWake.Kind | enum Kind
+AssistantWake.Kind.init(rawValue:) | init?(rawValue: String)
+AssistantWake.Kind.mail | case mail
+AssistantWake.Kind.todo | case todo
+AssistantWake.Kind.wake | case wake
+AssistantWake.at | var at: Date
+AssistantWake.id | var id: String
+AssistantWake.init(from:) | init(from decoder: any Decoder) throws
+AssistantWake.kind | var kind: AssistantWake.Kind
+AssistantWake.payload | var payload: String?
+AssistantWake.reason | var reason: String
+AssistantWake.tainted | var tainted: Bool
+LaneMessage | struct LaneMessage
+LaneMessage.Kind | enum Kind
+LaneMessage.Kind.assistant | case assistant
+LaneMessage.Kind.brief | case brief
+LaneMessage.Kind.init(rawValue:) | init?(rawValue: String)
+LaneMessage.Kind.link | case link
+LaneMessage.Kind.note | case note
+LaneMessage.Kind.plan | case plan
+LaneMessage.Kind.rule | case rule
+LaneMessage.Kind.user | case user
+LaneMessage.at | var at: Date
+LaneMessage.device | var device: String?
+LaneMessage.engine | var engine: String?
+LaneMessage.forgotten | var forgotten: Bool?
+LaneMessage.id | var id: UUID
+LaneMessage.init(from:) | init(from decoder: any Decoder) throws
+LaneMessage.init(id:at:kind:text:engine:trigger:device:plan:) | init(id: UUID = UUID(), at: Date = Date(), kind: LaneMessage.Kind, text: String, engine: String? = nil, trigger: String? = nil, device: String? = nil, plan: UUID? = nil)
+LaneMessage.isForgotten | var isForgotten: Bool { get }
+LaneMessage.kind | var kind: LaneMessage.Kind
+LaneMessage.plan | var plan: UUID?
+LaneMessage.text | var text: String
+LaneMessage.trigger | var trigger: String?
+LedgerItem | struct LedgerItem
+LedgerItem.Kind | enum Kind
+LedgerItem.Kind.deadline | case deadline
+LedgerItem.Kind.init(rawValue:) | init?(rawValue: String)
+LedgerItem.Kind.owe | case owe
+LedgerItem.Kind.waitingOn | case waitingOn
+LedgerItem.Kind.watch | case watch
+LedgerItem.State | enum State
+LedgerItem.State.done | case done
+LedgerItem.State.dropped | case dropped
+LedgerItem.State.init(rawValue:) | init?(rawValue: String)
+LedgerItem.State.open | case open
+LedgerItem.created | var created: Date
+LedgerItem.due | var due: Date?
+LedgerItem.fromMessage | var fromMessage: UUID?
+LedgerItem.id | var id: String
+LedgerItem.init(from:) | init(from decoder: any Decoder) throws
+LedgerItem.kind | var kind: LedgerItem.Kind
+LedgerItem.nextCheck | var nextCheck: Date?
+LedgerItem.note | var note: String?
+LedgerItem.source | var source: String?
+LedgerItem.state | var state: LedgerItem.State
+LedgerItem.tainted | var tainted: Bool
+LedgerItem.updated | var updated: Date
+LedgerItem.what | var what: String
+LedgerItem.who | var who: String

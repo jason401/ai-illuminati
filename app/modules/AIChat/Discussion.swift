@@ -40,6 +40,7 @@ public final class Discussion: ObservableObject {
     @Published public var importingMaterials = false
     @Published public private(set) var stoppingJobsForDeletion = false
     @Published public var viewingRemote: RemoteViewing?   // a chat from another Mac, shown read only
+    @Published public var viewingAssistant = false
     @Published public var viewingBoard = false            // the TODO board in place of the chat (Todo.swift)
     @Published var viewingSpace: String?           // a Space in place of the chat (SpaceView.swift)
     @Published public var boardProject: String?           // the board shows only this project (SidebarProjects.key); nil = all
@@ -48,6 +49,7 @@ public final class Discussion: ObservableObject {
     // set and only that chat), so the run state below (active…, pictures, cancellation) is per chat; the
     // worker hands every change back to the host, which the window shows.
     static let maxRunning = 5
+    public var hasWorkSlot: Bool { host == nil && !importingMaterials && runningRooms.count + subWaiting.count < Self.maxRunning }
     @Published public var runningRooms: Set<UUID> = []
     @Published public var stoppingRooms: Set<UUID> = []
     // Chats whose answer ended while you were elsewhere, not opened since (UnreadChats.swift): room → when it ended.
@@ -739,6 +741,7 @@ public final class Discussion: ObservableObject {
     }
 
     public func open(_ id: UUID) {
+        viewingAssistant = false
         guard !importingMaterials else { return }
         let leaving = currentID != id
         if leaving { stashDraft() }   // the box goes with the chat it was typed in, and comes back with it
@@ -2009,7 +2012,7 @@ public final class Discussion: ObservableObject {
     static var appActive: () -> Bool = { NSApp?.isActive ?? true }
 
     // The open chat is on screen (not the board, a Space or another Mac's chat).
-    var showingChat: Bool { viewingRemote == nil && !viewingBoard && viewingSpace == nil }
+    var showingChat: Bool { !viewingAssistant && viewingRemote == nil && !viewingBoard && viewingSpace == nil }
 
     func canRequestInput(_ room: UUID) -> Bool {
         let chat = conversation(room)

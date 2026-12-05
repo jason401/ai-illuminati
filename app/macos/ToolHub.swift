@@ -7,6 +7,7 @@ import AIProjects
 import AIRuntime
 import AIChat
 import AIIntegrations
+import AIAssistant
 
 extension FaceLink: @retroactive ToolProvider {
     public var active: Bool { Self.active() != nil }
@@ -70,7 +71,7 @@ private final class ScreenTools: ToolProvider {
 // One app-side gateway. Per-answer capabilities keep other chat modes and arbitrary local
 // pointer paths out; they grant the CLI no credentials and no network access.
 final class ToolHub {
-    static var appProviders: [ToolProvider] { [FaceLink.shared, GitLink.shared, PlanLink.shared, PeerLink.shared, ConveneLink.shared, DelegateLink.shared, ChatLink.shared, MemoryLink.shared, ProjectMakerLink.shared, TaskLink.shared, TodoAddLink.shared, StorageLink.shared, PictureLink.shared, ExternalMCP.shared, MendeleyTools.shared, SkillLink.shared, AskLink.shared, JobLink.shared] }
+    static var appProviders: [ToolProvider] { [FaceLink.shared, GitLink.shared, PlanLink.shared, PeerLink.shared, ConveneLink.shared, DelegateLink.shared, ChatLink.shared, MemoryLink.shared, ProjectMakerLink.shared, TaskLink.shared, TodoAddLink.shared, StorageLink.shared, PictureLink.shared, ExternalMCP.shared, MendeleyTools.shared, SkillLink.shared, AskLink.shared, JobLink.shared, AssistantTools.shared, AssistantFiles.shared] }
     static let shared: ToolHub = {
         let hub = ToolHub(providers: { appProviders })
         MacControl.approve = ScreenTools.approve
@@ -90,6 +91,7 @@ final class ToolHub {
         let expires: Date
         var screenScope: UUID?
         let screenOnly: Bool
+        let assistant: AssistantProfile?
     }
     private var sessions: [String: Session] = [:]
     // The app supplies one fixed list; no dynamic registration.
@@ -98,15 +100,15 @@ final class ToolHub {
     }
 
     func register(room: UUID, roots: [WorkspaceRoot], projectRun: UUID? = nil, generation: Int? = nil, asker: Account? = nil,
-                  origin: ToolOrigin = .member, screenScope: UUID? = nil, screenOnly: Bool = false, allowsSkillEdits: Bool = true) -> String {
+                  origin: ToolOrigin = .member, screenScope: UUID? = nil, screenOnly: Bool = false, allowsSkillEdits: Bool = true, assistant: AssistantProfile? = nil) -> String {
         if listenOnRegister { start() }
-        let turn = asker == nil || screenOnly ? nil : MemoryLink.shared.newestTurn(room)   // read before taking the lock (it may wait for the main thread)
+        let turn = asker == nil || screenOnly || assistant != nil ? nil : MemoryLink.shared.newestTurn(room)   // read before taking the lock (it may wait for the main thread)
         lock.lock(); defer { lock.unlock() }
         sessions = sessions.filter { $0.value.expires > now() }
         let key = UUID().uuidString
         var context = ToolContext(room: room, roots: roots, projectRun: projectRun, projectGeneration: generation, asker: asker, turn: turn, origin: origin)
         context.allowsSkillEdits = allowsSkillEdits
-        sessions[key] = Session(context: context, expires: now().addingTimeInterval(7200), screenScope: screenScope, screenOnly: screenOnly)
+        sessions[key] = Session(context: context, expires: now().addingTimeInterval(7200), screenScope: screenScope, screenOnly: screenOnly, assistant: assistant)
         return key
     }
 
@@ -119,6 +121,10 @@ final class ToolHub {
                                       asker: invocation.account, origin: binding.origin ?? .member, screenScope: screenScope, screenOnly: screenOnly,
                                       allowsSkillEdits: binding.allowsSkillEdits != false)
         return WorkspaceToolLink(socket: socketPath, session: session, face: !screenOnly && FaceLink.active() != nil ? FaceLink.socketPath : nil)
+    }
+
+    func revoke(session: String) {
+        lock.lock(); sessions[session] = nil; lock.unlock()
     }
 
     func revoke(project: UUID) { lock.lock(); sessions = sessions.filter { $0.value.context.projectRun != project }; lock.unlock() }
@@ -143,6 +149,7 @@ final class ToolHub {
         let context: ToolContext
         var scope: UUID?
         var screenOnly = false
+        var assistant: AssistantProfile?
         let key = message["session"] as? String ?? ""
         if legacy {
             context = ToolContext(room: UUID(), roots: [])
@@ -154,9 +161,16 @@ final class ToolHub {
             context = session.context
             scope = session.screenScope
             screenOnly = session.screenOnly
+            assistant = session.assistant
         }
         var available = screenOnly ? [] : available(context: context, legacy: legacy)
         if scope != nil && context.origin == .member { available.append(ScreenTools.shared) }
+        if assistant != nil { available = providers }
+        func allowed(_ name: String) -> Bool {
+            guard let assistant else { return !AssistantFiles.names.contains(name) }
+            guard assistant == .worker || AssistantCenter.shared.profile(for: context.room) == assistant else { return false }
+            return AssistantFiles.names.contains(name) || AssistantPolicy.allows(name, profile: assistant)
+        }
         switch message["op"] as? String {
         case "tools":
             // Outside servers' tools may take minutes, Mac hands may wait for a card, AI Face reads Mail (about 17 s) and Mendeley downloads PDFs or reads the whole library;
@@ -168,11 +182,15 @@ final class ToolHub {
                 return listed
             }
             let slow = Set(ExternalMCP.shared.slowTools).union(MacControl.handNames).union(face).union(Mendeley.allToolNames)
-            return ["tools": tools, "slow": tools.compactMap { $0["name"] as? String }.filter(slow.contains)]
+            let exposed = tools.filter { ($0["name"] as? String).map(allowed) == true }
+            return ["tools": exposed, "slow": exposed.compactMap { $0["name"] as? String }.filter(slow.contains)]
         case "call":
             let name = message["name"] as? String ?? ""
-            guard let provider = available.first(where: { $0.active && $0.tools(context: context).contains { $0["name"] as? String == name } }) else {
+            guard allowed(name), let provider = available.first(where: { $0.active && $0.tools(context: context).contains { $0["name"] as? String == name } }) else {
                 return Self.failure("Tool is disconnected, switched off or unavailable: " + name)
+            }
+            if assistant != nil && (AssistantFiles.names.contains(name) || !AssistantPolicy.ownTools.contains(name)) {
+                AssistantCenter.shared.noteOutsideInput(for: context.room)
             }
             let arguments = message["arguments"] as? [String: Any] ?? [:]
             let result = provider === ScreenTools.shared ? ScreenTools.shared.call(name, arguments, context: context, scope: scope)

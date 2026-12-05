@@ -65,7 +65,7 @@ public struct WorkspaceToolLink { var socket: String; var session: String; var f
         self.socket = socket; self.session = session; self.face = face
     }
 
-    public func screenArguments(provider: Account.Provider, original: [String], directory: URL) throws -> [String] {
+    public func screenArguments(provider: Account.Provider, original: [String], directory: URL, assistant: Bool = false) throws -> [String] {
         let (command, args) = try WorkspaceInvocation.bridge(in: directory, manifest: [
             "roots": [], "cache": "", "appToolsOnly": true, "tools": socket, "toolSession": session
         ])
@@ -79,7 +79,7 @@ public struct WorkspaceToolLink { var socket: String; var session: String; var f
             }
             if !result.contains("--permission-mode") { result += ["--permission-mode", "dontAsk"] }
             // Every Mac tool by name; the app's gateway offers only those this AI's settings allow.
-            let allowed = ["screenshot", "windows", "click", "drag", "scroll", "type", "key", "open"].map { "mcp__illuminati__mac_" + $0 }.joined(separator: ",")
+            let allowed = assistant ? "mcp__illuminati__*" : ["screenshot", "windows", "click", "drag", "scroll", "type", "key", "open"].map { "mcp__illuminati__mac_" + $0 }.joined(separator: ",")
             if let i = result.firstIndex(of: "--allowedTools") { result[i + 1] += "," + allowed }
             else { result += ["--allowedTools", allowed] }
             return result + ["--restricted", "--setting-sources", "", "--disable-slash-commands"]

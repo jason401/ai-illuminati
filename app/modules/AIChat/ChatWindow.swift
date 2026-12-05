@@ -95,7 +95,10 @@ struct ChatView<Model: ChatSettings>: View {
                         Divider().opacity(0.5)
                     }
                     // Never wider than what is left: something too wide is cut on the right, the sidebar stays whole.
-                    chat(sidebarShown: inline, wide: wide, notesShown: notesShown, todoShown: todoProject != nil)
+                    Group {
+                        if discussion.viewingAssistant { ChatApp.screens.assistant(discussion) }
+                        else { chat(sidebarShown: inline, wide: wide, notesShown: notesShown, todoShown: todoProject != nil) }
+                    }
                         .frame(minWidth: 0, maxWidth: .infinity).clipped()
                     if notesShown && notesInline {
                         Divider().opacity(0.5)
@@ -175,14 +178,25 @@ struct ChatView<Model: ChatSettings>: View {
             let chats = discussion
             PhotoViewer.shared.chatTitle = { [weak chats] id in chats?.conversations.first { $0.id == id }?.title }
         }
-        .onChange(of: discussion.currentID) { _ in discussion.sidebarOverlay = false; photo.image = nil }
+        .onChange(of: discussion.currentID) { _ in discussion.viewingAssistant = false; discussion.sidebarOverlay = false; photo.image = nil }
+        .onChange(of: discussion.viewingAssistant) {
+            if $0 {
+                discussion.sidebarOverlay = false
+                discussion.notesPanelOpened = false
+                discussion.todoPanelOpened = false
+                discussion.inboxShown = false
+                connect.shown = nil
+                photo.image = nil
+            }
+        }
+        .onChange(of: discussion.viewingBoard) { if $0 { discussion.viewingAssistant = false } }
         // The sliding sidebar (a narrow window) closes too, so it does not cover the inbox opened from it.
         .onChange(of: discussion.inboxShown) { if $0 { connect.shown = nil; discussion.notesPanelOpened = false; discussion.sidebarOverlay = false; discussion.todoPanelOpened = false } }
         .onChange(of: connect.shown) { if $0 != nil { discussion.inboxShown = false; discussion.notesPanelOpened = false; discussion.todoPanelOpened = false } }
         // Leaving the chat (another Mac's chat, the board or a Space) closes the photo, so it does not come back later.
-        .onChange(of: discussion.viewingRemote == nil) { _ in photo.image = nil }
+        .onChange(of: discussion.viewingRemote == nil) { if !$0 { discussion.viewingAssistant = false }; photo.image = nil }
         .onChange(of: discussion.viewingBoard) { _ in photo.image = nil }
-        .onChange(of: discussion.viewingSpace == nil) { _ in photo.image = nil }
+        .onChange(of: discussion.viewingSpace == nil) { if !$0 { discussion.viewingAssistant = false }; photo.image = nil }
         // Back in front, or back from the board/Space/another Mac's chat: the open chat counts as seen.
         .onChange(of: discussion.showingChat) { _ in discussion.seeOpenChat() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in discussion.seeOpenChat() }
@@ -220,7 +234,11 @@ struct ChatView<Model: ChatSettings>: View {
             // The title bar above is macOS's own; it moves the window (no drag view of ours there).
             Color.clear.frame(height: 16)
             VStack(alignment: .leading, spacing: 1) {
-                SidebarRow(discussion: discussion, title: L("새 대화", "New chat"), symbol: "square.and.pencil") { discussion.newConversation() }
+                ChatApp.screens.assistantRow(discussion)
+                SidebarRow(discussion: discussion, title: L("새 대화", "New chat"), symbol: "square.and.pencil") {
+                    discussion.viewingAssistant = false
+                    discussion.newConversation()
+                }
                     .contextMenu { EnterpriseLockButtons(discussion: discussion, room: nil) }
                 if discussion.sidebarSearching {
                     HStack(spacing: 8) {
@@ -477,7 +495,7 @@ struct ChatView<Model: ChatSettings>: View {
     private func workingRow(_ chat: WorkingChat) -> some View {
         let id = chat.conversation.id
         let key = "working." + id.uuidString
-        let selected = id == discussion.currentID && discussion.viewingRemote == nil && !discussion.viewingBoard && discussion.viewingSpace == nil
+        let selected = id == discussion.currentID && discussion.viewingRemote == nil && !discussion.viewingBoard && !discussion.viewingAssistant && discussion.viewingSpace == nil
         let title = chat.conversation.title
         return HStack(spacing: 6) {
             if chat.stopping {
@@ -820,7 +838,7 @@ struct ChatView<Model: ChatSettings>: View {
 
     private func chatRow(_ conversation: Conversation, children: ChatChildren = ChatChildren(), shown: Bool = false, depth: Int = 0, todo: TodoItem.State? = nil,
                          pieceNumber: Int? = nil) -> some View {
-        let selected = conversation.id == discussion.currentID && discussion.viewingRemote == nil && !discussion.viewingBoard && discussion.viewingSpace == nil
+        let selected = conversation.id == discussion.currentID && discussion.viewingRemote == nil && !discussion.viewingBoard && !discussion.viewingAssistant && discussion.viewingSpace == nil
         let hovered = discussion.hoverKey == conversation.id.uuidString
         let todoPrefix = "TODO · "
         let title = conversation.turns.isEmpty && todo == nil ? L("새 대화", "New chat")
@@ -1054,7 +1072,7 @@ struct ChatView<Model: ChatSettings>: View {
             .padding(.leading, 12).padding(.trailing, 18).frame(height: 40)
             // Another chat waits for approval: say so here, whichever chat is open.
             ApprovalBanner(discussion: discussion)
-            if discussion.findOpen && discussion.viewingRemote == nil && !discussion.viewingBoard && discussion.viewingSpace == nil && !discussion.current.turns.isEmpty {
+            if discussion.findOpen && discussion.viewingRemote == nil && !discussion.viewingBoard && !discussion.viewingAssistant && discussion.viewingSpace == nil && !discussion.current.turns.isEmpty {
                 ChatFindBar(discussion: discussion).padding(.horizontal, 28).padding(.bottom, 4)
             }
             if discussion.viewingBoard, let project = discussion.boardProject, discussion.boardTab == .info {
@@ -3749,7 +3767,7 @@ struct ChildRoomRow<Mark: View, Trailing: View>: View {
     @ViewBuilder var mark: () -> Mark
     @ViewBuilder var trailing: () -> Trailing
     var body: some View {
-        let selected = room.id == discussion.currentID && discussion.viewingRemote == nil && !discussion.viewingBoard && discussion.viewingSpace == nil
+        let selected = room.id == discussion.currentID && discussion.viewingRemote == nil && !discussion.viewingBoard && !discussion.viewingAssistant && discussion.viewingSpace == nil
         HStack(spacing: 5) {
             mark().frame(width: 18)
             Text(title).lineLimit(1).truncationMode(.tail).frame(maxWidth: .infinity, alignment: .leading)

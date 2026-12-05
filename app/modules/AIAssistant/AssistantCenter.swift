@@ -1,0 +1,740 @@
+import Foundation
+import Combine
+import CryptoKit
+import AIAccounts
+import AILocalization
+
+// One turn as the App runs it: a fresh CLI call (no session) with this prompt, this engine, the assistant's work folder
+// writable, the read folders read only, and the gateway's tools filtered by `profile` (AssistantPolicy).
+public struct AssistantTurn {
+    public let room: UUID
+    public let account: Account
+    public let prompt: String
+    public let profile: AssistantProfile
+    public let workFolder: URL
+    public let readFolders: [String]
+    public let trigger: AssistantTrigger
+}
+
+// Which Mac the assistant lives on (iCloud folder of DeviceSync, assistant/owner.json). The user picks it in Settings;
+// another Mac never takes over by itself, so a mail never wakes two assistants.
+public struct AssistantOwner: Codable, Equatable {
+    public var device: String
+    public var name: String
+    public var since: Date
+    public var beat: Date
+    public var busy: Bool? = nil
+}
+
+// The assistant's loop on its Mac: the wake queue (the user, the brief/evening/night times, its own wakes, mail that
+// matters), one turn at a time, limits (a day's background turns, 10 minutes between them, quiet hours for pushes),
+// engines in the user's order above their floor, plans the user approves, and the lane the screens show.
+public final class AssistantCenter: ObservableObject {
+    public static let shared = AssistantCenter(store: AssistantStore(root: AssistantStore.standard), persist: true)
+    public static let enabledKey = "assistantEnabled"
+    static let gap: TimeInterval = 600, keep = 400
+
+    public let store: AssistantStore
+    @Published public private(set) var messages: [LaneMessage] = []
+    @Published public private(set) var working: AssistantTrigger.Kind?
+    @Published public private(set) var unseen = 0
+    @Published public private(set) var owner: AssistantOwner?
+    @Published public private(set) var mirror: AssistantStore.Mirror?   // another Mac's lane, read only here
+    @Published public private(set) var problem: String?
+    @Published public var persona: AssistantPersona { didSet { if persona != oldValue { store.persona = persona; dirty = true } } }
+    @Published public var settings: AssistantSettings { didSet { if settings != oldValue { store.settings = settings; dirty = true } } }
+    @Published public var enabled: Bool {
+        didSet {
+            guard enabled != oldValue else { return }
+            if persist { UserDefaults.app.set(enabled, forKey: Self.enabledKey) }
+            enabled ? start() : stop()
+        }
+    }
+
+    // What the App supplies (AssistantApp.swift); tests put their own.
+    public var runTurn: ((AssistantTurn) -> Result<String, AssistantFailure>)?   // blocking, on a worker
+    public var engines: () -> [Account] = { [] }                // cloud accounts the assistant may use
+    public var left: (Account) -> Double? = { _ in nil }        // % left now (the smaller of 5 h and week)
+    public var userMemory: () -> String = { "" }
+    public var device: () -> (id: String, name: String) = { ("this-mac", Host.current().localizedName ?? "Mac") }
+    public var syncFolder: () -> URL? = { nil }                 // nil: one Mac, it is the owner
+    public var notify: ((_ title: String, _ body: String) -> Void)?
+    public var forwarded: ((String, String) -> Void)?
+    public var face: ((String) -> Void)?
+    public var readCalendar: (() -> String?)?
+    public var quotaReset: (() -> Date?)?
+    public var readMail: (() -> String?)?                       // the last day's headers (AI Face mail_messages), on a worker
+    public var startPlan: ((AssistantPlan) -> Result<String, AssistantFailure>)?   // main thread
+    public var planProgress: ((AssistantPlan) -> (finished: Bool, ok: Bool, summary: String)?)?
+    public var now: () -> Date = { Date() }
+
+    private let boot = Date()
+    private let persist: Bool
+    private let lock = NSLock()
+    private var rooms: [UUID: (profile: AssistantProfile, message: UUID?, engine: String, name: String, folders: [String], accounts: [Account], outside: Bool)] = [:]
+    private var queue: [AssistantTrigger] = []
+    private var activeUser: UUID?
+    private var deferredUntil: Date?
+    private var timer: Timer?
+    private var dirty = true
+    private var lastMirror: Date?
+    private var ownerReadable = true
+    private var lastMail: Date?
+    private var mailReading = false
+    private var lastCalendar: Date?
+    private var calendarReading = false
+
+    public init(store: AssistantStore, persist: Bool = false) {
+        self.store = store
+        self.persist = persist
+        persona = store.persona
+        settings = store.settings
+        enabled = persist ? UserDefaults.app.bool(forKey: Self.enabledKey) : false
+        messages = store.recent(Self.keep)
+        countUnseen()
+    }
+
+    // MARK: running or not
+    public func start() {
+        guard enabled else { return }
+        refreshOwner()
+        if owner == nil && ownerReadable { claim() }
+        adoptIfTransferred()
+        for var plan in store.plans where isOwner && plan.state == .approved && (plan.decided ?? now()) < boot {
+            plan.state = .failed
+            plan.result = L("앱이 닫혀 시작 여부를 확인하지 못했어.", "The app closed before confirming whether the plan started.")
+            store.savePlan(plan)
+        }
+        for plan in store.plans where isOwner && plan.state == .started && plan.link?.hasPrefix("routine:") == true && (plan.decided ?? now()) < boot {
+            completePlan(plan.id, ok: false, summary: L("앱이 닫혀 적용 결과를 확인하지 못했어. 다시 제안받기 전에 대상 앱을 확인해 줘.", "The app closed before confirming the change. Check the destination before approving another proposal."))
+        }
+        guard timer == nil else { return }
+        let timer = Timer(timeInterval: 30, repeats: true) { [weak self] _ in self?.tick() }
+        RunLoop.main.add(timer, forMode: .common)
+        self.timer = timer
+        tick()
+    }
+    public func stop() {
+        timer?.invalidate()
+        timer = nil
+        if isOwner { writeMirror() }
+        lock.lock(); rooms.removeAll(); lock.unlock()
+        queue.removeAll()
+    }
+
+    public var isOwner: Bool { ownerReadable && (owner == nil || owner?.device == device().id) }
+    public var running: Bool { enabled && isOwner }
+    public func olderLane(limit: Int) -> [LaneMessage] {
+        isOwner ? store.recent(limit) : Array((mirror?.messages ?? []).suffix(limit))
+    }
+    public var laneMessages: [LaneMessage] { isOwner ? messages : mirror?.messages ?? [] }
+    public var displayName: String { isOwner ? persona.shownName : mirror?.persona.shownName ?? persona.shownName }
+
+    public func reportProblem(_ reason: String) { problem = reason }
+
+    public func receiveEvent(_ reason: String) {
+        guard running, persona.setupDone, settings.jobWatch == true, !queue.contains(where: { $0.kind == .todo }) else { return }
+        queue.append(AssistantTrigger(kind: .todo, reason: L("작업이 끝났어", "A job has finished"),
+                                      payload: String(reason.prefix(500)), tainted: true))
+        pump()
+    }
+
+    private var ownerFile: URL? { syncFolder()?.appendingPathComponent("assistant/owner.json") }
+    private var mirrorFile: URL? { syncFolder()?.appendingPathComponent("assistant/mirror.json") }
+
+    func refreshOwner() {
+        guard let file = ownerFile else { return }
+        do {
+            let read = try AssistantStore.decoder.decode(AssistantOwner.self, from: Data(contentsOf: file))
+            ownerReadable = true
+            if read != owner { owner = read }
+        } catch {
+            ownerReadable = owner == nil && (error as NSError).code == NSFileReadNoSuchFileError
+            if !ownerReadable { problem = L("담당 Mac 정보를 읽을 수 없어.", "The host Mac record is unavailable.") }
+        }
+    }
+    @discardableResult private func writeOwner(_ value: AssistantOwner, replacing expected: AssistantOwner?) -> Bool {
+        guard let file = ownerFile else { return expected == nil || expected?.device == device().id }
+        do {
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true,
+                                                    attributes: [.posixPermissions: 0o700])
+            let data = try AssistantStore.encoder.encode(value)
+            var coordinationError: NSError?
+            var wrote = false
+            NSFileCoordinator().coordinate(writingItemAt: file, options: .forReplacing, error: &coordinationError) { coordinated in
+                let current = (try? Data(contentsOf: coordinated)).flatMap { try? AssistantStore.decoder.decode(AssistantOwner.self, from: $0) }
+                guard current?.device == expected?.device,
+                      current.map({ Int64($0.since.timeIntervalSince1970 * 1000) }) == expected.map({ Int64($0.since.timeIntervalSince1970 * 1000) }),
+                      expected != nil || !FileManager.default.fileExists(atPath: coordinated.path) else { return }
+                do { try data.write(to: coordinated, options: .atomic); wrote = true } catch {}
+            }
+            guard wrote, coordinationError == nil else { throw AssistantFailure.noEngine }
+            owner = value
+            ownerReadable = true
+            problem = nil
+            return true
+        } catch {
+            refreshOwner()
+            problem = L("담당 Mac 변경을 저장하지 못했어.", "Could not save the host Mac change.")
+            return false
+        }
+    }
+    private func claim(replacing previous: AssistantOwner? = nil) {
+        let me = device(), at = now()
+        writeOwner(AssistantOwner(device: me.id, name: me.name, since: at, beat: at), replacing: previous)
+    }
+
+    // Settings' "비서 담당": this Mac takes over (from the other's copy when it is newer), or another Mac is named.
+    public func takeOver() {
+        refreshOwner()
+        guard working == nil, owner?.busy != true || ownerQuiet else {
+            problem = L("현재 담당 Mac의 작업이 끝난 뒤에 옮겨 줘.", "Wait for the host Mac to finish its current work.")
+            return
+        }
+        let previous = owner
+        refreshMirror()
+        claim(replacing: previous)
+        guard isOwner else { return }
+        if let mirror, mirror.device != device().id { store.adopt(mirror); reload() }
+        mirror = nil
+        dirty = true
+        start()
+    }
+    public func hand(to deviceID: String, name: String) {
+        refreshOwner()
+        guard running, working == nil, !store.plans.contains(where: { $0.state == .started }) else {
+            problem = L("진행 중인 작업이 끝나면 옮겨 줘.", "Move after current work finishes.")
+            return
+        }
+        guard ownerFile != nil else {
+            problem = L("Mac 간 동기화를 먼저 켜 줘.", "Turn on sync between Macs first.")
+            return
+        }
+        let at = now()
+        guard writeMirror(), writeOwner(AssistantOwner(device: deviceID, name: name, since: at, beat: at), replacing: owner) else { return }
+        queue.removeAll()
+    }
+    // The owner has not written for a while (asleep, off): other Macs may offer to take over, never by themselves.
+    public var ownerQuiet: Bool { owner.map { now().timeIntervalSince($0.beat) > 1800 } ?? false }
+
+    private func refreshMirror() {
+        guard let file = mirrorFile, let data = try? Data(contentsOf: file),
+              let read = try? AssistantStore.decoder.decode(AssistantStore.Mirror.self, from: data) else { return }
+        if read.written != mirror?.written { mirror = read }
+    }
+    @discardableResult private func writeMirror() -> Bool {
+        guard let file = mirrorFile,
+              let data = try? AssistantStore.encoder.encode(store.mirror(device: device().id, now: now())) else { return false }
+        do {
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true,
+                                                    attributes: [.posixPermissions: 0o700])
+            try data.write(to: file, options: .atomic)
+            lastMirror = now()
+            dirty = false
+            return true
+        } catch {
+            problem = L("비서 대화를 동기화하지 못했어.", "Could not sync the assistant conversation.")
+            return false
+        }
+    }
+
+    private func adoptIfTransferred() {
+        guard isOwner, let holder = owner, let file = mirrorFile, FileManager.default.fileExists(atPath: file.path) else { return }
+        refreshMirror()
+        guard let source = mirror, source.device != holder.device else { mirror = nil; return }
+        store.adopt(source)
+        reload()
+        mirror = nil
+        dirty = true
+    }
+
+    private func refreshHeartbeat(_ at: Date) {
+        guard var me = owner, me.device == device().id else { return }
+        me.beat = at
+        me.busy = working != nil || store.plans.contains { $0.state == .started }
+        writeOwner(me, replacing: owner)
+    }
+
+    // MARK: the loop
+    public func tick() {
+        let wasOwner = isOwner
+        refreshOwner()
+        guard enabled else { return }
+        guard isOwner else { refreshMirror(); return }
+        if !wasOwner { adoptIfTransferred() }
+        let at = now()
+        if syncFolder() != nil, dirty || lastMirror.map({ at.timeIntervalSince($0) > 600 }) ?? true {
+            if owner == nil && ownerReadable { claim() } else { refreshHeartbeat(at) }
+            guard isOwner else { return }
+            writeMirror()
+        }
+        guard persona.setupDone, runTurn != nil else { return }
+        enqueueTimes(at)
+        recoverUserMessages()
+        for wake in store.wakes where wake.at <= at && !queue.contains(where: { $0.scheduledID == wake.id }) {
+            let kind: AssistantTrigger.Kind = wake.kind == .mail ? .mail : wake.kind == .todo ? .todo : .wake
+            var trigger = AssistantTrigger(kind: kind, reason: wake.reason, payload: wake.payload, tainted: wake.tainted)
+            trigger.scheduledID = wake.id
+            queue.append(trigger)
+        }
+        checkPlans()
+        checkMail(at)
+        checkCalendar(at)
+        checkQuota(at)
+        pump()
+    }
+
+    // The brief, evening and night times: once a day each, within 4 hours of the time (a Mac asleep at 8 still briefs at 9,
+    // not at 15).
+    func enqueueTimes(_ at: Date) {
+        let s = settings, today = AssistantStore.day(at)
+        let minute = Calendar.current.component(.hour, from: at) * 60 + Calendar.current.component(.minute, from: at)
+        let ran = store.budget(now: at).ran
+        for (kind, on, time) in [(AssistantTrigger.Kind.brief, s.briefOn, s.briefTime), (.evening, s.eveningOn, s.eveningTime), (.night, s.nightOn, s.nightTime)]
+        where on && minute >= time && minute < time + 240 && ran[kind.rawValue] != today && !queue.contains(where: { $0.kind == kind }) {
+            queue.append(AssistantTrigger(kind: kind, reason: kind.rawValue))
+        }
+    }
+
+    // Mail headers every few minutes: only new ones, matched against the user's important list and the people the ledger
+    // waits on. A match wakes the assistant (marked as outside writing); the rest is one line in the day note.
+    func checkMail(_ at: Date) {
+        guard settings.mailWatch, let readMail, !mailReading,
+              lastMail.map({ at.timeIntervalSince($0) >= Double(max(settings.mailMinutes, 5)) * 60 }) ?? true else { return }
+        lastMail = at; mailReading = true
+        let important = settings.important.map { $0.lowercased() }.filter { $0.count >= 2 }
+        let waited = store.openLedger.filter { $0.kind == .waitingOn }.map { $0.who.lowercased() }.filter { $0.count >= 3 }
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let text = readMail()
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.mailReading = false
+                guard self.running, let text else { return }
+                self.triageMail(text, important: important, waited: waited)
+            }
+        }
+    }
+
+    func triageMail(_ text: String, important: [String], waited: [String]) {
+        let lines = text.components(separatedBy: "\n").filter { $0.hasPrefix("- #") }
+        let ids = lines.map { String($0.dropFirst(3).prefix { !$0.isWhitespace }) }
+        let seenBefore = store.cursor("mail")
+        let seen = Set((seenBefore ?? "").split(separator: ",").map(String.init))
+        store.setCursor("mail", (Array(seen.subtracting(ids)).suffix(300) + ids).joined(separator: ","))
+        guard seenBefore != nil else { return }   // the first look only learns what is already there
+        let fresh = zip(ids, lines).filter { !seen.contains($0.0) }.map(\.1)
+        guard !fresh.isEmpty else { return }
+        let matters = fresh.filter { line in let lower = line.lowercased(); return important.contains(where: lower.contains) || waited.contains(where: lower.contains) }
+        if matters.isEmpty {
+            store.dayLine(L("새 메일 \(fresh.count)통, 알릴 것 없음", "\(fresh.count) new mail, nothing to tell"))
+        } else {
+            queue.append(AssistantTrigger(kind: .mail, reason: L("중요한 새 메일 \(matters.count)통", "\(matters.count) new mail that matter"),
+                                          payload: matters.prefix(10).joined(separator: "\n"), tainted: true))
+            pump()
+        }
+    }
+
+    private func checkCalendar(_ at: Date) {
+        guard settings.calendarWatch == true, let readCalendar, !calendarReading,
+              lastCalendar.map({ at.timeIntervalSince($0) >= 900 }) ?? true else { return }
+        lastCalendar = at
+        calendarReading = true
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let text = readCalendar()
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.calendarReading = false
+                guard self.running, let text else { return }
+                let day = AssistantStore.day(at)
+                let events = text.split(separator: "\n").dropFirst().filter { $0.hasPrefix("- ") }.map(String.init)
+                let byDigest = events.map { (digest: SHA256.hash(data: Data($0.utf8)).description, event: $0) }
+                let previous = (self.store.cursor("calendar") ?? "").split(separator: "\n").map(String.init)
+                let next = [day] + Set(byDigest.map(\.digest)).sorted()
+                guard previous != next else { return }
+                self.store.setCursor("calendar", next.joined(separator: "\n"))
+                if previous.first == day, !self.queue.contains(where: { $0.kind == .calendar }) {
+                    let before = Set(previous.dropFirst()), current = Set(next.dropFirst())
+                    var changes = byDigest.filter { !before.contains($0.digest) }.map { "+ " + $0.event }
+                    let removed = before.subtracting(current).count
+                    if removed > 0 { changes += ["\(removed) event(s) were removed or changed."] }
+                    self.queue.append(AssistantTrigger(kind: .calendar, reason: "Calendar change",
+                        payload: String(changes.joined(separator: "\n").prefix(2000)), tainted: true))
+                    self.pump()
+                }
+            }
+        }
+    }
+
+    private func checkQuota(_ at: Date) {
+        guard settings.quotaWatch == true, let reset = quotaReset?(), reset > at, reset.timeIntervalSince(at) <= 900,
+              !queue.contains(where: { $0.kind == .quota }) else { return }
+        let key = String(Int(reset.timeIntervalSince1970 / 60))
+        guard store.cursor("quota-reset") != key else { return }
+        store.setCursor("quota-reset", key)
+        queue.append(AssistantTrigger(kind: .quota, reason: "A usage window is about to reset"))
+    }
+
+    func checkPlans() {
+        guard let planProgress else { return }
+        for plan in store.plans where plan.state == .started && plan.link?.hasPrefix("routine:") != true {
+            guard let progress = planProgress(plan), progress.finished else { continue }
+            completePlan(plan.id, ok: progress.ok, summary: progress.summary)
+        }
+    }
+
+    public func completePlan(_ id: UUID, ok: Bool, summary: String) {
+        guard var plan = store.plan(id), plan.state == .started else { return }
+        plan.state = ok ? .done : .failed
+        plan.result = String(summary.prefix(8000))
+        store.savePlan(plan)
+        let line = summary.split(separator: "\n").first.map(String.init) ?? ""
+        let status = ok ? L("끝남", "done") : L("멈춤", "stopped")
+        post(LaneMessage(kind: .link, text: "↳ \(plan.goal.prefix(80)) — " + status + (line.isEmpty ? "" : ": \(line.prefix(160))"),
+                         trigger: "plan", plan: id))
+    }
+
+    // One turn at a time; the user's words go first. Background turns keep the day's limit and 10 minutes apart (the
+    // times of day only the limit); a limit reached keeps the wake for later instead of dropping it.
+    func pump() {
+        guard working == nil, running, persona.setupDone, runTurn != nil, !queue.isEmpty else { return }
+        let at = now()
+        let index = queue.firstIndex { $0.kind == .user } ?? queue.firstIndex { [.brief, .evening, .night].contains($0.kind) } ?? 0
+        let trigger = queue[index]
+        if trigger.kind != .user {
+            if let until = deferredUntil, until > at { return }
+            let budget = store.budget(now: at)
+            let timed = [.brief, .evening, .night].contains(trigger.kind)
+            if budget.wakes >= settings.dailyWakes {
+                if trigger.scheduledID != nil { deferredUntil = Calendar.current.startOfDay(for: at).addingTimeInterval(86_400); return }
+                queue.remove(at: index)
+                store.dayLine(L("오늘 깨움 상한(\(settings.dailyWakes)회)이라 넘김: ", "Daily wake limit (\(settings.dailyWakes)) reached, skipped: ") + trigger.reason)
+                return pump()
+            }
+            if !timed, let last = budget.lastBackground, at.timeIntervalSince(last) < Self.gap { return }
+        }
+        guard let engine = pick(trigger.profile) else {
+            if trigger.kind == .user {
+                queue.remove(at: index)
+                if let message = trigger.message { finishPending(message) }
+                post(LaneMessage(kind: .note, text: L("지금 쓸 수 있는 AI 계정이 없어. 설정 → 비서에서 엔진 순서와 하한을 확인해 줘.",
+                                                      "No AI account can answer now. Check the engine order and floor in Settings → Assistant.")))
+            } else {
+                deferredUntil = at.addingTimeInterval(1800)   // every engine is under its floor: wait for the user's share to refill
+            }
+            return
+        }
+        queue.remove(at: index)
+        if let id = trigger.scheduledID { store.cancelWake(id) }
+        if [.brief, .evening, .night].contains(trigger.kind) {
+            store.changeBudget(now: at) { $0.ran[trigger.kind.rawValue] = AssistantStore.day(at) }
+        }
+        run(trigger, engine: engine, tried: [engine.id])
+    }
+
+    // The user's order (Settings), then personal Claude before the rest when none is set; local models only sort mail.
+    public var orderedEngines: [Account] {
+        let all = engines().filter { $0.provider != .ollama }
+        let chosen = settings.engines.compactMap { id in all.first { $0.id == id } }
+        func rank(_ a: Account) -> Int {
+            switch a.provider { case .claude: return a.isSchool ? 1 : 0; case .codex: return a.isSchool ? 3 : 2; case .gemini: return 4; case .ollama: return 9 }
+        }
+        return chosen + all.filter { !settings.engines.contains($0.id) }.sorted { rank($0) < rank($1) }
+    }
+
+    // Each engine keeps its floor for the user. The user's own turn falls back to whatever has anything left; a
+    // background turn waits instead.
+    func pick(_ profile: AssistantProfile, excluding: Set<String> = []) -> Account? {
+        let list = orderedEngines.filter { !excluding.contains($0.id) }
+        return list.first { account in
+            if let quota = left(account) { return quota > 0 && quota >= settings.floor }
+            return profile == .user
+        }
+    }
+
+    public static func label(_ account: Account) -> String {
+        account.name.hasPrefix(account.provider.title) ? account.name : "\(account.provider.title) (\(account.name))"
+    }
+
+    private func run(_ trigger: AssistantTrigger, engine: Account, tried: Set<String>) {
+        guard let runTurn else { return }
+        working = trigger.kind
+        refreshHeartbeat(now())
+        let room = UUID(), at = now(), me = device().name
+        let memory = userMemory()
+        activeUser = trigger.message
+        var current = trigger
+        var lane: [LaneMessage]?
+        if let id = trigger.message, let message = messages.first(where: { $0.id == id && !$0.isForgotten }) {
+            current.payload = message.text
+            let waiting = Set(pendingUserIDs)
+            lane = Array(messages.filter { !waiting.contains($0.id) }.suffix(20))
+        }
+        let prompt = AssistantContext.prompt(store: store, trigger: current, now: at, device: me, userMemory: memory, lane: lane)
+        let turn = AssistantTurn(room: room, account: engine, prompt: prompt, profile: trigger.profile, workFolder: store.workFolder,
+                                 readFolders: settings.readFolders, trigger: trigger)
+        lock.lock(); rooms[room] = (trigger.profile, trigger.message, engine.id, Self.label(engine), settings.readFolders, orderedEngines, trigger.tainted); lock.unlock()
+        store.audit(["turn": room.uuidString, "trigger": trigger.kind.rawValue, "profile": trigger.profile.rawValue, "engine": Self.label(engine)])
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let result = runTurn(turn)
+            DispatchQueue.main.async { self?.finish(trigger, engine: engine, room: room, result: result, tried: tried) }
+        }
+    }
+
+    private func finish(_ trigger: AssistantTrigger, engine: Account, room: UUID, result: Result<String, AssistantFailure>, tried: Set<String>) {
+        lock.lock(); let live = rooms.removeValue(forKey: room) != nil; lock.unlock()
+        refreshOwner()
+        guard live, running else { working = nil; activeUser = nil; pump(); return }
+        let at = now()
+        if trigger.kind != .user { store.changeBudget(now: at) { $0.wakes += 1; $0.lastBackground = at } }
+        switch result {
+        case .success(let answer):
+            let text = answer.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trigger.kind != .user && AssistantContext.isQuiet(text) {
+                store.dayLine(L("조용히 끝남", "Ended quietly") + " (\(trigger.kind.rawValue): \(trigger.reason.prefix(80)))")
+            } else {
+                let kind: LaneMessage.Kind = [.brief, .evening].contains(trigger.kind) ? .brief : .assistant
+                let message = LaneMessage(at: at, kind: kind, text: AssistantContext.isQuiet(text) ? "…" : text, engine: Self.label(engine), trigger: trigger.kind.rawValue)
+                post(message)
+                store.dayLine("\(persona.shownName) (\(trigger.kind.rawValue)): " + String(text.replacingOccurrences(of: "\n", with: " ").prefix(100)), message: message.id, at: at)
+                if trigger.kind != .user { tell(String(text.split(separator: "\n").first ?? "").prefix(180).description, at: at) }
+            }
+            working = nil
+        case .failure(let failure):
+            let why: String
+            switch failure { case .noEngine: why = L("엔진 없음", "no engine"); case .failed(let text): why = text }
+            store.audit(["turn": room.uuidString, "failed": why])
+            let lower = why.lowercased()
+            let quotaFailed = ["quota", "rate limit", "usage limit", "capacity limit", "out of credits", "hit your limit"].contains(where: lower.contains)
+            if trigger.kind == .user, (failure == .noEngine || quotaFailed), let next = pick(.user, excluding: tried) {
+                run(trigger, engine: next, tried: tried.union([next.id]))   // the same turn on the next engine: stateless, nothing is lost
+                return
+            }
+            working = nil
+            if trigger.kind == .user {
+                post(LaneMessage(kind: .note, text: L("답을 받지 못했어: ", "No answer: ") + String(why.prefix(300)), engine: Self.label(engine)))
+            } else {
+                store.dayLine(L("깨움 실패", "Wake failed") + " (\(trigger.kind.rawValue)): " + String(why.prefix(120)))
+            }
+        }
+        if let id = trigger.message { finishPending(id) }
+        activeUser = nil
+        refreshHeartbeat(at)
+        pump()
+    }
+
+    // A background word reaches the user: the face shows it at once; a push only outside quiet hours.
+    private func tell(_ line: String, at: Date) {
+        face?("curious")
+        guard !isQuiet(at) else { return }
+        notify?(persona.shownName, line)
+    }
+    public func isQuiet(_ at: Date) -> Bool {
+        let m = Calendar.current.component(.hour, from: at) * 60 + Calendar.current.component(.minute, from: at)
+        let from = settings.quietFrom, to = settings.quietTo
+        return from == to ? false : from < to ? (m >= from && m < to) : (m >= from || m < to)
+    }
+
+    // MARK: what turns and tools ask
+    public func profile(for room: UUID) -> AssistantProfile? { lock.lock(); defer { lock.unlock() }; return rooms[room]?.profile }
+    public func noteOutsideInput(for room: UUID) {
+        lock.lock(); defer { lock.unlock() }
+        rooms[room]?.outside = true
+    }
+    func outsideInput(for room: UUID) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return rooms[room]?.outside == true
+    }
+    func answering(_ room: UUID) -> UUID? { lock.lock(); defer { lock.unlock() }; return rooms[room]?.message }
+    func scope(_ room: UUID, requested: String? = nil) -> (engine: String, name: String, folders: [String])? {
+        lock.lock(); defer { lock.unlock() }
+        guard let scope = rooms[room] else { return nil }
+        guard let requested, !requested.isEmpty else { return (scope.engine, scope.name, scope.folders) }
+        let matches = scope.accounts.filter { $0.id == requested || $0.name == requested || Self.label($0) == requested }
+        guard matches.count == 1, let account = matches.first else { return nil }
+        return (account.id, Self.label(account), scope.folders)
+    }
+    var openPlans: Int { store.plans.filter { $0.state == .proposed }.count }
+    func changed() { DispatchQueue.main.async { self.objectWillChange.send() } }
+
+    // MARK: the lane
+    public func post(_ message: LaneMessage) {
+        guard Thread.isMainThread else { return DispatchQueue.main.async { self.post(message) } }
+        store.append(message)
+        messages.append(message)
+        if messages.count > Self.keep { messages.removeFirst(messages.count - Self.keep) }
+        dirty = true
+        countUnseen()
+    }
+
+    // The user writes (here, on another screen of this Mac, or from the iPhone through this Mac).
+    private var pendingUserIDs: [UUID] {
+        (store.cursor("pending-user") ?? "").split(separator: ",").compactMap { UUID(uuidString: String($0)) }
+    }
+
+    private func finishPending(_ id: UUID) {
+        store.setCursor("pending-user", pendingUserIDs.filter { $0 != id }.map(\.uuidString).joined(separator: ","))
+    }
+
+    private func recoverUserMessages() {
+        let pending = Set(pendingUserIDs)
+        for message in messages where pending.contains(message.id) && !message.isForgotten && message.id != activeUser &&
+              !queue.contains(where: { $0.message == message.id }) {
+            queue.append(AssistantTrigger(kind: .user, reason: "user", message: message.id))
+        }
+    }
+
+    @discardableResult public func send(_ text: String, device: String? = nil) -> String? {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return L("빈 메시지", "Empty message") }
+        guard enabled else { return L("비서가 꺼져 있어.", "The assistant is off.") }
+        if !isOwner, let owner, let forwarded { forwarded(owner.device, text); return nil }
+        guard isOwner else { return L("비서는 \(owner?.name ?? "다른 Mac")에 있어. 그 Mac에서 말하거나 설정에서 옮겨 줘.", "The assistant lives on \(owner?.name ?? "another Mac"). Talk there or move it in Settings.") }
+        guard persona.setupDone else { return L("담당 Mac에서 비서 이름과 말투를 먼저 설정해 줘.", "Set up the assistant on the host Mac first.") }
+        let message = LaneMessage(at: now(), kind: .user, text: String(text.prefix(20_000)), device: device ?? self.device().name)
+        post(message)
+        store.setCursor("pending-user", (pendingUserIDs + [message.id]).map(\.uuidString).joined(separator: ","))
+        markSeen()
+        queue.append(AssistantTrigger(kind: .user, reason: "user", message: message.id))
+        pump()
+        return nil
+    }
+
+    public func forget(_ id: UUID) {
+        guard running, working == nil, store.forget(id) else { return }
+        finishPending(id)
+        queue.removeAll { $0.message == id }
+        reload()
+        dirty = true
+        writeMirror()
+    }
+    public func reload() { messages = store.recent(Self.keep); persona = store.persona; settings = store.settings; countUnseen() }
+
+    public func markSeen() {
+        guard isOwner, unseen > 0 else { return }
+        let at = now()
+        store.changeBudget(now: at) { $0.seen = messages.last?.at ?? at }
+        countUnseen()
+    }
+    private func countUnseen() {
+        let seen = store.budget(now: now()).seen ?? .distantPast
+        let count = laneMessages.filter { $0.at > seen && $0.kind != .user && !$0.isForgotten }.count
+        if count != unseen { unseen = count }
+    }
+
+    // MARK: plans and rules
+    func propose(_ plan: AssistantPlan) -> Bool {
+        guard store.savePlan(plan) else { return false }
+        post(LaneMessage(at: plan.created, kind: .plan, text: plan.goal, trigger: plan.tainted ? "outside" : "plan", plan: plan.id))
+        return true
+    }
+
+    // Approval runs exactly the plan the card showed: a plan whose fields no longer match its fingerprint is refused.
+    @discardableResult public func approve(_ id: UUID) -> String? {
+        guard running else { return L("담당 Mac에서만 시작할 수 있어.", "Start the plan on the host Mac.") }
+        refreshOwner()
+        guard isOwner, var plan = store.plan(id), plan.state == .proposed else { return L("이미 정해진 계획이야.", "This plan was already decided.") }
+        guard plan.hash == plan.fingerprint else { return L("계획이 바뀌어서 다시 제안받아야 해.", "The plan changed; it must be proposed again.") }
+        guard let startPlan else { return L("이 Mac에서는 계획을 시작할 수 없어.", "Plans cannot start on this Mac.") }
+        plan.state = .approved; plan.decided = now()
+        guard store.savePlan(plan) else { return L("승인을 저장할 수 없어서 시작하지 않았어.", "The plan could not start because approval could not be saved.") }
+        refreshHeartbeat(now())
+        switch startPlan(plan) {
+        case .success(let link):
+            plan.state = .started; plan.link = link
+            store.savePlan(plan)
+            refreshHeartbeat(now())
+            post(LaneMessage(kind: .link, text: "↳ \(plan.goal.prefix(80)) — " + L("시작함", "started"), trigger: "plan", plan: plan.id))
+            store.dayLine(L("계획 승인: ", "Plan approved: ") + plan.goal.prefix(80))
+            return nil
+        case .failure(let failure):
+            plan.state = .failed
+            if case .failed(let why) = failure { plan.result = why }
+            store.savePlan(plan)
+            changed()
+            return plan.result ?? L("시작하지 못했어.", "Could not start.")
+        }
+    }
+    public func reject(_ id: UUID) {
+        guard running, var plan = store.plan(id), plan.state == .proposed else { return }
+        plan.state = .rejected; plan.decided = now()
+        guard store.savePlan(plan) else { return }
+        store.addSelfNote(L("거절된 제안: ", "Declined proposal: ") + plan.goal.prefix(120), at: now())
+        store.dayLine(L("계획 거절: ", "Plan declined: ") + plan.goal.prefix(80))
+        changed()
+    }
+    public func plan(_ id: UUID) -> AssistantPlan? { isOwner ? store.plan(id) : mirror?.plans.first { $0.id == id } }
+
+    // A suggested rule joins rules.md only when the user presses Add.
+    public func rulesDecided() -> Set<String> { Set((store.cursor("rules") ?? "").split(separator: ",").map(String.init)) }
+    public func addRule(from message: LaneMessage) {
+        guard message.kind == .rule, !rulesDecided().contains(message.id.uuidString) else { return }
+        let rules = store.rules.trimmingCharacters(in: .whitespacesAndNewlines)
+        store.rules = (rules.isEmpty ? "" : rules + "\n") + "- " + message.text
+        store.setCursor("rules", (rulesDecided().union([message.id.uuidString])).joined(separator: ","))
+        changed(); dirty = true
+    }
+    public func declineRule(_ message: LaneMessage) {
+        store.setCursor("rules", (rulesDecided().union([message.id.uuidString])).joined(separator: ","))
+        changed()
+    }
+
+    // MARK: status
+    public var nextWake: (at: Date, reason: String)? {
+        let at = now(), s = settings
+        var candidates = store.wakes.map { ($0.at, $0.reason) }
+        let names: [AssistantTrigger.Kind: String] = [.brief: L("아침 브리프", "Morning brief"), .evening: L("저녁 정리", "Evening check"), .night: L("밤 요약", "Night summary")]
+        for (kind, on, time) in [(AssistantTrigger.Kind.brief, s.briefOn, s.briefTime), (.evening, s.eveningOn, s.eveningTime), (.night, s.nightOn, s.nightTime)] where on {
+            let start = Calendar.current.startOfDay(for: at)
+            var when = start.addingTimeInterval(Double(time) * 60)
+            if when <= at { when = when.addingTimeInterval(86400) }
+            candidates.append((when, names[kind] ?? kind.rawValue))
+        }
+        return candidates.min { $0.0 < $1.0 }.map { (at: $0.0, reason: $0.1) }
+    }
+    public var wakesToday: Int { store.budget(now: now()).wakes }
+
+    // MARK: the iPhone page (App's PhoneAccess routes /api/assistant/…)
+    public func remote(limit: Int = 150) -> [String: Any] {
+        let limit = min(max(1, limit), 2_000)
+        let list = !enabled ? [] : isOwner && limit > messages.count ? store.recent(limit) : laneMessages
+        let decided = rulesDecided()
+        let rows: [[String: Any]] = list.suffix(limit).map { m in
+            var row: [String: Any] = ["id": m.id.uuidString, "kind": m.kind.rawValue, "text": m.isForgotten ? "" : m.text,
+                                      "at": ISO8601DateFormatter().string(from: m.at), "forgotten": m.isForgotten]
+            if let engine = m.engine { row["engine"] = engine }
+            if let device = m.device { row["device"] = device }
+            if let id = m.plan, let plan = plan(id) {
+                row["plan"] = ["id": id.uuidString, "goal": plan.goal, "done": plan.done, "mode": plan.mode.rawValue, "project": plan.project ?? "",
+                               "why": plan.why, "tainted": plan.tainted, "state": plan.state.rawValue, "engine": plan.engineName ?? "", "folders": plan.readFolders, "link": plan.link ?? "", "action": plan.action ?? [:]] as [String: Any]
+            }
+            if m.kind == .rule { row["decided"] = decided.contains(m.id.uuidString) }
+            return row
+        }
+        var state: [String: Any] = ["name": displayName, "enabled": enabled, "owner": isOwner, "working": working != nil, "setup": persona.setupDone, "messages": rows]
+        if let owner, !isOwner { state["ownerName"] = owner.name }
+        if let next = nextWake { state["next"] = AssistantContext.stamp(next.at) + " " + next.reason }
+        return state
+    }
+    // POST /api/assistant/send {text}, /plan/<id>/<approve|reject>, /forget/<id>, /rule/<id>/<add|decline>, /seen.
+    public func remoteAction(_ parts: [String], text: String) -> String? {
+        guard running else { return L("담당 Mac에 연결해 줘.", "Connect to the host Mac.") }
+        switch (parts.first, parts.count) {
+        case ("send", 1): return send(text, device: "iPhone")
+        case ("seen", 1): markSeen(); return nil
+        case ("plan", 3):
+            guard isOwner, let id = UUID(uuidString: parts[1]) else { return "bad request" }
+            if parts[2] == "approve" { return approve(id) }
+            if parts[2] == "reject" { reject(id); return nil }
+            return "bad request"
+        case ("forget", 2):
+            guard working == nil, isOwner, let id = UUID(uuidString: parts[1]) else { return "bad request" }
+            forget(id); return nil
+        case ("rule", 3):
+            guard isOwner, let id = UUID(uuidString: parts[1]), let message = messages.first(where: { $0.id == id }) else { return "bad request" }
+            if parts[2] == "add" { addRule(from: message); return nil }
+            if parts[2] == "decline" { declineRule(message); return nil }
+            return "bad request"
+        default: return "bad request"
+        }
+    }
+}

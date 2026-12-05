@@ -28,3 +28,5 @@ tools/tests/token_stats.swift	testTokenStats
 app/macos/PhoneAccess.swift	testPhoneAccess testPhoneServer testPhoneUsage testPhoneUpdates
 tools/tests/phone_access.swift	testPhoneAccess testPhoneServer testPhoneUsage testPhoneUpdates
 tools/tests/failure_recovery.swift	testFailureRecovery testTodoFailureRecovery
+
+app/modules/AIAssistant/	ALL assistant behavior crosses the runtime, phone server and tool gateway

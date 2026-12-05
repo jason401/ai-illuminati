@@ -60,6 +60,8 @@ ChatApp.ScreenAnswer.speaker | let speaker: String
 ChatApp.ScreenAnswer.stop | let stop: () -> Void
 ChatApp.Screens | struct Screens
 ChatApp.Screens.approvals | var approvals: () -> Void
+ChatApp.Screens.assistant | var assistant: (Discussion) -> AnyView
+ChatApp.Screens.assistantRow | var assistantRow: (Discussion) -> AnyView
 ChatApp.Screens.board | var board: (Discussion) -> AnyView
 ChatApp.Screens.boardRow | var boardRow: (Discussion) -> AnyView
 ChatApp.Screens.cards | var cards: (UUID, Discussion) -> AnyView
@@ -330,6 +332,7 @@ Discussion.ended(_:) | func ended(_ room: UUID) -> TodoTurnEnd
 Discussion.fillSpaceLocks() | func fillSpaceLocks()
 Discussion.finishedTodoChatCounts(project:) | func finishedTodoChatCounts(project: String) -> (old: Int, all: Int)
 Discussion.folder(_:) | func folder(_ room: UUID) -> URL
+Discussion.hasWorkSlot | var hasWorkSlot: Bool { get }
 Discussion.hover(_:_:) | func hover(_ key: String, _ inside: Bool)
 Discussion.hoverKey | @Published var hoverKey: String? { get set }
 Discussion.importing | var importing: Bool { get }
@@ -361,6 +364,7 @@ Discussion.stoppingRooms | @Published var stoppingRooms: Set<UUID> { get set }
 Discussion.unreadFile | static var unreadFile: URL?
 Discussion.useWorkFolder(_:path:name:) | func useWorkFolder(_ key: String, path: String, name: String)
 Discussion.userWrote(_:since:) | func userWrote(_ room: UUID, since: Date) -> Bool
+Discussion.viewingAssistant | @Published var viewingAssistant: Bool { get set }
 Discussion.viewingBoard | @Published var viewingBoard: Bool { get set }
 Discussion.viewingRemote | @Published var viewingRemote: RemoteViewing? { get set }
 Discussion.workFolders(_:) | func workFolders(_ key: String) -> (active: String?, others: [String])
@@ -552,6 +556,8 @@ RemoteConnection | struct RemoteConnection
 RemoteConnection.init(address:host:app:writtenAt:) | init(address: String, host: String, app: String, writtenAt: Date = Date())
 RemoteConnection.init(from:) | init(from decoder: any Decoder) throws
 RemoteDevice | struct RemoteDevice
+RemoteDevice.assistantConnection | var assistantConnection: URL? { get }
+RemoteDevice.assistantName | var assistantName: String { get }
 RemoteDevice.id | var id: String
 RemoteViewing | struct RemoteViewing
 RouteSorter | enum RouteSorter

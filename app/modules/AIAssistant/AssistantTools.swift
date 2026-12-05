@@ -1,0 +1,206 @@
+import Foundation
+import AILocalization
+import AIWorkspace
+
+// The assistant's own tools, offered only inside its turns (the room of a running turn): they write its files, nothing
+// else. Calls arrive on the gateway's worker threads; the store is thread safe and lane messages go to the main thread.
+public final class AssistantTools: ToolProvider {
+    public static let shared = AssistantTools(center: { AssistantCenter.shared })
+    private let center: () -> AssistantCenter
+    init(center: @escaping () -> AssistantCenter) { self.center = center }
+    public var active: Bool { true }
+    public func tools() -> [[String: Any]] { [] }
+
+    public func tools(context: ToolContext) -> [[String: Any]] {
+        guard center().profile(for: context.room) != nil else { return [] }
+        return Self.definitions
+    }
+
+    static func tool(_ name: String, _ description: String, _ properties: [String: [String: Any]] = [:], required: [String] = []) -> [String: Any] {
+        ["name": name, "description": description,
+         "inputSchema": ["type": "object", "properties": properties, "required": required] as [String: Any]]
+    }
+    static let text: [String: Any] = ["type": "string"]
+    static let definitions: [[String: Any]] = [
+        tool("assistant_schedule_wake", "Wake yourself later. at: ISO 8601 time, or in_minutes. reason is required and is what you will read when you wake. 10 minutes to 7 days ahead.",
+             ["at": text, "in_minutes": ["type": "integer"], "reason": text], required: ["reason"]),
+        tool("assistant_cancel_wake", "Cancel one of your scheduled wakes by id.", ["id": text], required: ["id"]),
+        tool("assistant_wakes", "List your scheduled wakes."),
+        tool("assistant_ledger_add", "Add an open loop to your ledger. kind: waitingOn (the user waits for someone), owe (someone waits for the user), deadline, watch. due: ISO 8601 date, optional. Never store mail bodies or secrets: one line.",
+             ["kind": ["type": "string", "enum": LedgerItem.Kind.allCases.map(\.rawValue)], "who": text, "what": text, "due": text, "source": text, "note": text],
+             required: ["kind", "who", "what"]),
+        tool("assistant_ledger_update", "Change a ledger item: state open|done|dropped, due, note, next_check (ISO 8601).",
+             ["id": text, "state": ["type": "string", "enum": ["open", "done", "dropped"]], "due": text, "note": text, "next_check": text], required: ["id"]),
+        tool("assistant_ledger_list", "List the ledger (open items; all: true for closed ones too).", ["all": ["type": "boolean"]]),
+        tool("assistant_search_lane", "Search older lane messages (the lane keeps everything; only the latest are in your context).",
+             ["query": text, "limit": ["type": "integer"]], required: ["query"]),
+        tool("assistant_propose_plan", "Propose work for a chat or a TODO; the user approves or declines a card in the lane. mode: chat (a new chat answers it) or todo (project work; give project by name). done: how to know it is finished. engine: an AI's account name, optional. why: what led to it.",
+             ["goal": text, "done": text, "mode": ["type": "string", "enum": ["chat", "todo"]], "project": text, "engine": text, "why": text],
+             required: ["goal", "done", "mode", "why"]),
+        tool("assistant_propose_routine", "Propose one personal calendar work block or one new Notion page. Nothing is written until the user approves. Calendar start and end are local YYYY-MM-DDTHH:mm. Notion kind is meetingNotes or notionTodo; content will go to the configured data source.", [
+            "kind": ["type": "string", "enum": ["calendar", "meetingNotes", "notionTodo"]], "title": text,
+            "start": text, "end": text, "content": text
+        ], required: ["kind", "title"]),
+        tool("assistant_propose_rule", "Suggest a rule for the user's rules (only the user adds it, with a button in the lane).", ["rule": text, "why": text], required: ["rule"]),
+        tool("assistant_self_note", "Add one line to your own notes (self.md): what you proposed and how it went, what you learned about working with the user.",
+             ["note": text], required: ["note"]),
+        tool("assistant_day_summary", "Write today's summary (decisions, done, declined proposals) into the day note; the night wake uses it.",
+             ["summary": text], required: ["summary"]),
+    ]
+
+    static func ok(_ text: String) -> [String: Any] { ["content": [["type": "text", "text": text]], "isError": false] }
+    static func failure(_ text: String) -> [String: Any] { ["content": [["type": "text", "text": text]], "isError": true] }
+    static func json(_ value: Any) -> String {
+        (try? JSONSerialization.data(withJSONObject: value, options: [.sortedKeys])).map { String(decoding: $0, as: UTF8.self) } ?? "[]"
+    }
+    static func date(_ value: Any?) -> Date? {
+        guard let s = (value as? String)?.trimmingCharacters(in: .whitespaces), !s.isEmpty else { return nil }
+        let full = ISO8601DateFormatter()
+        if let d = full.date(from: s) { return d }
+        let local = DateFormatter(); local.locale = Locale(identifier: "en_US_POSIX")
+        for format in ["yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd'T'HH:mm", "yyyy-MM-dd HH:mm", "yyyy-MM-dd"] {
+            local.dateFormat = format
+            if let d = local.date(from: s) { return d }
+        }
+        return nil
+    }
+
+    public func call(_ name: String, _ arguments: [String: Any], context: ToolContext) -> [String: Any] {
+        let center = center()
+        guard let profile = center.profile(for: context.room) else { return Self.failure("Only the assistant's own turns have these tools.") }
+        let store = center.store, now = center.now()
+        let tainted = profile == .tainted || center.outsideInput(for: context.room)
+        center.store.audit(["tool": name, "profile": profile.rawValue])
+        do {
+            switch name {
+            case "assistant_schedule_wake":
+                let at = Self.date(arguments["at"]) ?? (arguments["in_minutes"] as? Int).map { now.addingTimeInterval(Double($0) * 60) }
+                guard let at else { return Self.failure("Give at (ISO 8601) or in_minutes.") }
+                let wake = try store.scheduleWake(at: at, reason: arguments["reason"] as? String ?? "", tainted: tainted, now: now)
+                center.changed()
+                return Self.ok("Scheduled \(wake.id) at \(AssistantContext.stamp(wake.at)).")
+            case "assistant_cancel_wake":
+                return store.cancelWake(arguments["id"] as? String ?? "") ? Self.ok("Cancelled.") : Self.failure("No such wake.")
+            case "assistant_wakes":
+                return Self.ok(Self.json(store.wakes.map { ["id": $0.id, "at": AssistantContext.stamp($0.at), "reason": $0.reason] }))
+            case "assistant_ledger_add":
+                guard let kind = LedgerItem.Kind(rawValue: arguments["kind"] as? String ?? "") else { return Self.failure("kind: waitingOn, owe, deadline or watch.") }
+                let who = (arguments["who"] as? String ?? "").trimmingCharacters(in: .whitespaces)
+                let what = (arguments["what"] as? String ?? "").trimmingCharacters(in: .whitespaces)
+                guard !who.isEmpty, !what.isEmpty else { return Self.failure("who and what are required.") }
+                guard !Self.looksSecret(what), !Self.looksSecret(arguments["note"] as? String ?? "") else {
+                    return Self.failure("That looks like a password or key; the ledger keeps no secrets.")
+                }
+                let item = try store.addLedger(kind: kind, who: String(who.prefix(120)), what: String(what.prefix(300)), due: Self.date(arguments["due"]),
+                                               source: arguments["source"] as? String, tainted: tainted,
+                                               note: (arguments["note"] as? String).map { String($0.prefix(300)) },
+                                               fromMessage: center.answering(context.room), now: now)
+                return Self.ok("Added \(item.id).")
+            case "assistant_ledger_update":
+                let id = arguments["id"] as? String ?? ""
+                let changed = store.changeLedger(id, now: now) { item in
+                    if let s = arguments["state"] as? String, let state = LedgerItem.State(rawValue: s) { item.state = state }
+                    if let due = Self.date(arguments["due"]) { item.due = due }
+                    if let note = arguments["note"] as? String, !Self.looksSecret(note) { item.note = String(note.prefix(300)) }
+                    if let next = Self.date(arguments["next_check"]) { item.nextCheck = next }
+                }
+                return changed == nil ? Self.failure("No such ledger item.") : Self.ok("Updated \(id).")
+            case "assistant_ledger_list":
+                let list = arguments["all"] as? Bool == true ? store.ledger : store.openLedger
+                return Self.ok(list.isEmpty ? "(empty)" : list.map(AssistantContext.line).joined(separator: "\n"))
+            case "assistant_search_lane":
+                let limit = min(max(arguments["limit"] as? Int ?? 10, 1), 30)
+                let found = store.search(arguments["query"] as? String ?? "", limit: limit)
+                return Self.ok(found.isEmpty ? "(nothing)" : found.map { "\(AssistantContext.stamp($0.at)) [\($0.kind.rawValue)] \($0.text.prefix(500))" }.joined(separator: "\n"))
+            case "assistant_propose_plan":
+                let goal = (arguments["goal"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !goal.isEmpty, let mode = AssistantPlan.Mode(rawValue: arguments["mode"] as? String ?? ""), [.chat, .todo].contains(mode) else {
+                    return Self.failure("goal and mode (chat or todo) are required.")
+                }
+                let project = (arguments["project"] as? String)?.trimmingCharacters(in: .whitespaces)
+                if mode == .todo && (project ?? "").isEmpty { return Self.failure("A todo plan needs its project's name.") }
+                guard center.openPlans < 10 else { return Self.failure("10 plans already wait for the user; wait for answers first.") }
+                guard let scope = center.scope(context.room, requested: arguments["engine"] as? String) else { return Self.failure("That AI account is not available. Omit engine to use the current account.") }
+                var plan = AssistantPlan(id: UUID(), created: now, goal: String(goal.prefix(1500)), done: String((arguments["done"] as? String ?? "").prefix(600)),
+                                         mode: mode, project: project, engine: scope.engine, engineName: scope.name, folders: scope.folders,
+                                         why: tainted ? "Outside input · " + String((arguments["why"] as? String ?? "").prefix(400))
+                                             : String((arguments["why"] as? String ?? "").prefix(400)), tainted: tainted)
+                plan.hash = plan.fingerprint
+                guard center.propose(plan) else { return Self.failure("The plan could not be saved.") }
+                return Self.ok("Proposed; the card is in the lane. The user decides.")
+            case "assistant_propose_routine":
+                guard center.openPlans < 10 else { return Self.failure("Wait for the pending approvals.") }
+                return proposeRoutine(arguments, center: center, tainted: tainted, now: now)
+            case "assistant_propose_rule":
+                let rule = (arguments["rule"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !rule.isEmpty else { return Self.failure("rule is required.") }
+                center.post(LaneMessage(kind: .rule, text: String(rule.prefix(500)), trigger: "rule"))
+                return Self.ok("Suggested; the user adds it or not.")
+            case "assistant_self_note":
+                let note = (arguments["note"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !note.isEmpty, !Self.looksSecret(note) else { return Self.failure("Empty, or it looks like a secret.") }
+                store.addSelfNote(String(note.prefix(400)), at: now)
+                return Self.ok("Noted.")
+            case "assistant_day_summary":
+                let summary = (arguments["summary"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !summary.isEmpty else { return Self.failure("summary is required.") }
+                store.setDaySummary(String(summary.prefix(3000)), for: now)
+                return Self.ok("Saved.")
+            default:
+                return Self.failure("Unknown tool " + name)
+            }
+        } catch AssistantFailure.failed(let why) {
+            return Self.failure(why)
+        } catch {
+            return Self.failure(error.localizedDescription)
+        }
+    }
+
+    private func proposeRoutine(_ arguments: [String: Any], center: AssistantCenter, tainted: Bool, now: Date) -> [String: Any] {
+        func field(_ name: String, limit: Int) -> String {
+            String((arguments[name] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines).prefix(limit))
+        }
+        let title = field("title", limit: 160)
+        guard !title.isEmpty, !Self.looksSecret(title) else { return Self.failure("Supply a short title.") }
+        let kind = field("kind", limit: 20), settings = center.store.settings
+        var action: [String: String]
+        let mode: AssistantPlan.Mode
+        if kind == "calendar" {
+            let pattern = #"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$"#
+            let start = field("start", limit: 16), end = field("end", limit: 16)
+            guard let calendar = settings.calendarName, !calendar.isEmpty else { return Self.failure("Set the assistant's personal calendar in Settings first.") }
+            guard start.range(of: pattern, options: .regularExpression) != nil, end.range(of: pattern, options: .regularExpression) != nil,
+                  let from = Self.date(start), let to = Self.date(end), from >= now,
+                  (30 * 60...60 * 60).contains(Int(to.timeIntervalSince(from))) else {
+                return Self.failure("Give a future 30–60 minute block using local YYYY-MM-DDTHH:mm.")
+            }
+            action = ["Calendar": calendar, "Start": start, "End": end]
+            mode = .calendar
+        } else if kind == "meetingNotes" || kind == "notionTodo" {
+            let meeting = kind == "meetingNotes"
+            let source = meeting ? settings.meetingNotesSource : settings.todoSource
+            let key = meeting ? settings.meetingNotesTitle : settings.todoTitle
+            guard let source, let id = UUID(uuidString: source), let key, !key.isEmpty else {
+                return Self.failure("Set the target Notion data source ID and title property in Settings first.")
+            }
+            let body = field("content", limit: 4000)
+            guard !body.isEmpty, !Self.looksSecret(body) else { return Self.failure("Supply content without passwords or keys.") }
+            action = ["Data source": id.uuidString, "Title property": key, "Content": body, "Target": meeting ? "Meeting Notes" : "To Do"]
+            mode = .notion
+        } else { return Self.failure("Choose calendar, meetingNotes or notionTodo.") }
+        let goal = mode == .calendar ? "[AI Illuminati] " + title : title
+        let result = mode == .calendar ? L("개인 일정 블록 하나 추가", "Add one personal work block") : L("Notion 페이지 하나 추가", "Create one Notion page")
+        var plan = AssistantPlan(id: UUID(), created: now, goal: goal, done: result,
+                                 mode: mode, action: action, why: "Assistant routine", tainted: tainted)
+        plan.hash = plan.fingerprint
+        guard center.propose(plan) else { return Self.failure("The plan could not be saved.") }
+        return Self.ok("Proposed. The user must approve the exact change before it is applied.")
+    }
+
+    // Keys and passwords stay out of the assistant's files (the user's memory has the same check, Memory.looksSecret).
+    static func looksSecret(_ text: String) -> Bool {
+        let lower = text.lowercased()
+        if ["password", "passwd", "비밀번호", "api key", "api_key", "secret key", "private key", "-----begin"].contains(where: lower.contains) { return true }
+        return text.range(of: #"(sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[bp]-[A-Za-z0-9-]{10,})"#, options: .regularExpression) != nil
+    }
+}

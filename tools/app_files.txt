@@ -30,3 +30,4 @@ ProjectInfoView.swift screen: the Project info tab
 ProjectMemoryView.swift screen: Project info's project memory section, a few notes per kind, and its window with all (view, edit, archive, delete, undo; saving in AIProjects)
 TodoBoard.swift screen: the TODO board and its report cards
 PhoneAccess.swift screen + connects modules: the Connect iPhone window (Tailscale address QR, iPhones on the tailnet, the phone page switch) and PhoneServer, which hands AIRemote's /api/ calls to AIChat and ProjectCenter
+AssistantApp.swift screen and settings for the assistant, and its app connections

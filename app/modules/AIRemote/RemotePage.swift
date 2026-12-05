@@ -22,6 +22,19 @@ public enum RemotePage {
             "failed": L("보내지 못했어요", "Could not send"),
             "details": L("자세히", "Details"),
             "inbox": L("알림함", "Inbox"),
+            "assistant": L("비서", "Assistant"),
+            "assistantYou": L("나", "You"),
+            "assistantOff": L("Mac 설정에서 비서를 켜 줘.", "Turn on the assistant in Mac Settings."),
+            "assistantSetup": L("담당 Mac에서 이름과 말투를 먼저 정해 줘.", "Choose a name and style on the host Mac."),
+            "assistantHost": L("담당 Mac에 연결", "Connect to the host Mac"),
+            "assistantApprove": L("승인하고 시작", "Approve and start"),
+            "assistantDecline": L("거절", "Decline"),
+            "assistantOutside": L("외부 입력", "Outside input"),
+            "assistantScope": L("읽기 전용 · 작업 채팅 1개", "Read-only · 1 work chat"),
+            "assistantForget": L("잊기", "Forget"),
+            "assistantForgotten": L("잊은 메시지", "Forgotten message"),
+            "assistantRule": L("규칙에 추가", "Add rule"),
+            "assistantWork": L("작업 채팅 열기", "Open work chat"),
             "unreadFailed": L("작업 실패", "Failed"),
             "newChat": L("새 대화", "New chat"),
             "newIn": L("이 프로젝트에 새 대화", "New chat in this project"),
@@ -758,11 +771,12 @@ function route() {
   const h = location.hash;
   let m, id = null, project = null, isNew = false;
   const isUpdate = h === '#update';
+  const isAssistant = h === '#assistant';
   let info = null;
   if ((m = h.match(/^#c=(.+)$/))) id = decodeURIComponent(m[1]);
   else if ((m = h.match(/^#info=(.+)$/))) info = decodeURIComponent(m[1]);
   else if ((m = h.match(/^#new(?:=(.*))?$/))) { isNew = true; project = m[1] ? decodeURIComponent(m[1]) : null; }
-  const key = isUpdate ? 'update' : info !== null ? 'info:' + info : id || (isNew ? 'new:' + (project || '') : null);
+  const key = isAssistant ? 'assistant' : isUpdate ? 'update' : info !== null ? 'info:' + info : id || (isNew ? 'new:' + (project || '') : null);
   const animate = navAnimate; navAnimate = false;
   if (current !== null) { drafts[current] = $('text').value; draftPicked[current] = picked; }
   if (!key) pushed = false;
@@ -779,6 +793,8 @@ function route() {
     $('hint').textContent = '';
     if (id && cache[id]) renderChat(cache[id], true);
     else if (!id) $('turns').innerHTML = '<div class="note">' + esc(S.askAnything) + '</div>';
+    $('pick').hidden = isAssistant;
+    if (isAssistant) { lastAssistant = ''; $('turns').innerHTML = ''; $('chatTitle').textContent = S.assistant; }
     if (isNew) loadComposer(key);
     $('chatScroll').scrollTop = 1e9;
     if (isNew) setTimeout(() => $('text').focus(), animate ? 380 : 0);
@@ -797,7 +813,7 @@ function poll() {
   clearTimeout(timer);
   if (document.hidden) return;
   const onInfo = !!current && current.startsWith('info:');
-  const work = current === 'update' ? loadUpdate() : onInfo ? loadInfo() : chatId && current ? loadChat() : !current ? loadList() : Promise.resolve();
+  const work = current === 'assistant' ? loadAssistant() : current === 'update' ? loadUpdate() : onInfo ? loadInfo() : chatId && current ? loadChat() : !current ? loadList() : Promise.resolve();
   work.finally(() => { timer = setTimeout(poll, current === 'update' ? 2000 : onInfo ? 5000 : current ? 1500 : 4000); });
 }
 
@@ -906,7 +922,9 @@ function renderList(data) {
   showMac(data.device);
   // The Home Screen icon's number follows the inbox while the page is open (an alert set it when it came).
   if (navigator.setAppBadge) { const n = (data.inbox || []).length; (n ? navigator.setAppBadge(n) : navigator.clearAppBadge()).catch(() => {}); }
-  const top = inboxRows(data.inbox);
+  const assistant = data.assistant ? '<a class="row" href="#assistant"><span class="mark"></span><span class="name">' +
+    esc(data.assistant) + '</span>' + (data.assistantUnread ? '<span class="badge">' + data.assistantUnread + '</span>' : '') + '</a>' : '';
+  const top = assistant + inboxRows(data.inbox);
   if (!data.sections.length && !top) { $('list').innerHTML = '<div class="note">' + esc(S.empty) + '</div>'; return; }
   $('list').innerHTML = top + data.sections.map(s => {
     const sf = s.fold && isFolded(s.fold, s.folded) ? ' folded' : '';
@@ -947,6 +965,7 @@ async function loadList() {
   } catch (e) { $('list').innerHTML = '<div class="note">' + esc(String(e.message) === '401' ? S.noKey : (e.message || S.offline)) + '</div>'; lastList = ''; }
 }
 $('list').addEventListener('click', async e => {
+  if (e.target.closest('a[href="#assistant"]')) { e.preventDefault(); go('#assistant'); return; }
   if (Date.now() - swAt < 400) { e.preventDefault(); return; }   // the end of a swipe is no tap
   const act = e.target.closest('.actbtn');
   if (act) { e.preventDefault(); dismissRow(act.closest('.swipe')); return; }
@@ -1851,6 +1870,58 @@ function renderThumbs() {
   canSend();
 }
 $('thumbs').addEventListener('click', e => { const b = e.target.closest('button'); if (b) { photos.splice(+b.dataset.i, 1); renderThumbs(); } });
+let lastAssistant = '', assistantLimit = 150;
+async function loadAssistant() {
+  try {
+    const state = await api('/api/assistant?limit=' + assistantLimit);
+    if (current !== 'assistant') return;
+    $('chatTitle').textContent = state.name || S.assistant;
+    $('chatSub').textContent = [state.ownerName, state.working ? S.answering : state.next].filter(Boolean).join(' · ');
+    $('footer').classList.toggle('hidden', !state.enabled || !state.owner || !state.setup);
+    $('pick').hidden = true;
+    const signature = stable(state.messages) + state.enabled + state.owner + state.setup + state.ownerURL + state.working;
+    if (signature === lastAssistant) return;
+    const scroll = $('chatScroll'), bottom = !lastAssistant || scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 100;
+    lastAssistant = signature;
+    if (!state.enabled) { $('turns').innerHTML = '<div class="note">' + esc(S.assistantOff) + '</div>'; return; }
+    const host = state.ownerURL && /^https:\/\/[^/]+\.ts\.net\//i.test(state.ownerURL)
+      ? '<p><a href="' + esc(state.ownerURL) + '">' + esc(S.assistantHost) + '</a></p>' : '';
+    const action = (path, label) => '<button data-assistant="' + esc(path) + '">' + esc(label) + '</button>';
+    const welcome = state.owner && !state.setup ? '<div class="note">' + esc(S.assistantSetup) + '</div>' : '';
+    const more = state.messages.length === assistantLimit && assistantLimit < 2000 ? '<div class="note">' +
+      action('older', S.showMore.replace('{n}', '150')) + '</div>' : '';
+    $('turns').innerHTML = host + welcome + more + state.messages.map(m => {
+      const who = m.kind === 'user' ? S.assistantYou : state.name;
+      const p = m.kind === 'plan' ? m.plan : null;
+      const meta = '<small>' + esc([who, m.engine].filter(Boolean).join(' · ')) + '</small>';
+      let body = '<div style="white-space:pre-wrap;overflow-wrap:anywhere">' + esc(m.forgotten ? S.assistantForgotten : m.text) + '</div>';
+      let buttons = '';
+      if (p && !m.forgotten) {
+        body += '<div style="white-space:pre-wrap">' + esc([p.done, p.engine, p.project, p.action && Object.keys(p.action).length ? Object.values(p.action).join('\n') : S.assistantScope, ...(p.folders || []),
+          (p.tainted ? S.assistantOutside + ' · ' : '') + p.why].filter(Boolean).join('\n')) + '</div>';
+        if (state.owner && p.state === 'proposed') buttons += action('plan/' + p.id + '/approve', S.assistantApprove) + action('plan/' + p.id + '/reject', S.assistantDecline);
+      }
+      if (state.owner && m.plan && m.plan.link && !m.plan.link.startsWith('routine:')) body += '<p><a href="#c=' + encodeURIComponent(m.plan.link) + '">' + esc(S.assistantWork) + '</a></p>';
+      if (state.owner && m.kind === 'rule' && !m.decided) buttons += action('rule/' + m.id + '/add', S.assistantRule) + action('rule/' + m.id + '/decline', S.assistantDecline);
+      if (state.owner && !m.forgotten && !state.working) buttons += action('forget/' + m.id, S.assistantForget);
+      return '<div class="approval">' + meta + body + (buttons ? '<div class="buttons">' + buttons + '</div>' : '') + '</div>';
+    }).join('');
+    if (bottom) scroll.scrollTop = 1e9;
+    if (state.owner && state.messages.length) api('/api/assistant/seen', {}).catch(() => {});
+  } catch (error) {
+    if (current === 'assistant') $('hint').textContent = error.message;
+  }
+}
+$('turns').addEventListener('click', async e => {
+  const button = e.target.closest('[data-assistant]');
+  if (!button || current !== 'assistant') return;
+  const path = button.dataset.assistant;
+  if (path === 'older') { assistantLimit = Math.min(2000, assistantLimit + 150); await loadAssistant(); return; }
+  if (path.startsWith('forget/') && !confirm(S.assistantForget + '?')) return;
+  button.disabled = true;
+  try { await api('/api/assistant/' + path, {}); lastAssistant = ''; await loadAssistant(); }
+  catch (error) { alert(error.message); button.disabled = false; }
+});
 // A new chat is made on the Mac only when its first message goes; the page then stays on it as `#c=<id>`.
 $('send').addEventListener('click', async () => {
   const key = current, text = $('text').value.trim();
@@ -1859,7 +1930,8 @@ $('send').addEventListener('click', async () => {
   const images = photos.map(p => p.split(',')[1]);
   const mentions = picked.filter(id => { const m = picks.mentions.find(x => x.id === id); return m && text.includes('@' + m.label); });
   try {
-    if (chatId) await api('/api/chat/' + encodeURIComponent(chatId) + '/send', { text, images, mentions });
+    if (key === 'assistant') await api('/api/assistant/send', { text });
+    else if (chatId) await api('/api/chat/' + encodeURIComponent(chatId) + '/send', { text, images, mentions });
     else {
       const made = await api('/api/chat/new', { text, images, project: newProject || undefined, mentions, config: newPicks[key] || undefined });
       if (current === key) {

@@ -1250,6 +1250,7 @@ struct ChatSettingsTab: View {
 
     var body: some View {
         SettingsPage {
+            AssistantSettingsCard(model: model)
             ManageChatsCard(discussion: discussion, access: .shared)
             SettingsCard(title: L("AI별 설정", "Settings by AI"),
                          help: L("AI와 관련된 설정은 모두 이 창에 있어요: AI마다 정하는 표(모델, 생각 깊이, 자동으로 부르기, 엔터프라이즈, 그림 담당, 메뉴바)와 모든 AI 공통 설정(메시지 판정, AI끼리 협업, 의견 자동 정리).",

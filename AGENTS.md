@@ -32,7 +32,8 @@ Each `app/modules/<Name>/` is a Swift module; others see only its `public` names
 - `AIIntegrations` outside MCP, AI Face link, Mac control → Accounts, Localization, Workspace (Runtime
   only through Workspace's interface)
 - `AIRemote` iPhone page and its 127.0.0.1 server → Localization
-- App (`app/macos`): screens, settings, app start, connecting modules; only it imports Integrations.
+- `AIAssistant` lane, persona and wakes → Accounts, Localization, Workspace
+- App: UI, settings, startup and wiring; only it imports Integrations.
 
 Where new code goes: (1) the module that owns the work; (2) App, only if it is a screen, a setting, app start or
 connecting modules; (3) neither: stop and ask the user.
@@ -42,7 +43,7 @@ Never: a dependency outside `tools/module_graph.txt`; logic in an `extension` of
 Only with the user's approval: changing the graph, a new module (`tools/new_module.sh`), removing or merging modules,
 changing a guard (`tools/check_modules.*`, `module_graph.txt`, `build_modules.sh`, run_mode2's module checks,
 `.githooks`; hashed in `tools/module_guard.sha256`).
-If a check fails, fix the code, not the check. Details and examples: `docs/MODULES.md` "Rules".
+Fix the code if a check fails. See `docs/MODULES.md` "Rules".
 
 ## Never break: tests and previews are isolated from the real app
 - Real data: `~/Library/Application Support/AI Illuminati/` (accounts.json, chats, settings) and

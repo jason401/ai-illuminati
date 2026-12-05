@@ -174,6 +174,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PhoneUsage {
         // Chats from your other Macs (off until turned on in Settings → Chat).
         DeviceSync.shared.checkOnline = { PhoneAccess.shared.refresh() }   // Other Macs: which Macs Tailscale sees online
         DeviceSync.shared.start(discussion: discussion)
+        AssistantApp.connect(model: model, discussion: discussion)
         // The iPhone page, when it was turned on in Settings → Chat → Connect iPhone (PhoneAccess.swift).
         PhoneServer.shared.start(discussion: discussion)
         // The Usage window's chat names and links, and token sums from the other Macs (off until turned on there).

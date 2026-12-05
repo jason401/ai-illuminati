@@ -164,5 +164,5 @@ WorkspaceRoot.path | var path: String
 WorkspaceRoot.writable | var writable: Bool?
 WorkspaceToolLink | struct WorkspaceToolLink
 WorkspaceToolLink.init(socket:session:face:) | init(socket: String, session: String, face: String? = nil)
-WorkspaceToolLink.screenArguments(provider:original:directory:) | func screenArguments(provider: Account.Provider, original: [String], directory: URL) throws -> [String]
+WorkspaceToolLink.screenArguments(provider:original:directory:assistant:) | func screenArguments(provider: Account.Provider, original: [String], directory: URL, assistant: Bool = false) throws -> [String]
 WorkspaceTools | typealias WorkspaceTools = (WorkspaceInvocation) -> WorkspaceToolLink?

@@ -8,6 +8,7 @@ import AIRuntime
 import AIChat
 import AIProjects
 import AIRemote
+import AIAssistant
 
 // iPhone access over Tailscale: this Mac's tailnet address as a QR the iPhone camera opens, whether the user's iPhones are
 // on the tailnet now, and (turned on in the window) the phone page: AIRemote's server on 127.0.0.1 with `tailscale serve`
@@ -347,6 +348,12 @@ final class PhoneServer: ObservableObject {
         }
     }
 
+    func notifyAssistant(title: String, body: String) {
+        guard running, idleSeconds() >= Self.atMac else { return }
+        push.send(title: title, body: L("비서 통로에 새 메시지가 있어.", "There is a new message from your assistant."),
+                  tag: "assistant", open: "#assistant", badge: InboxWatch.shared.ids.count + AssistantCenter.shared.unseen)
+    }
+
     // After an update started from the phone page: true once this page answers its key on 127.0.0.1 and Tailscale
     // runs and serves it, so the phone can reach the new app. Calls back on the main queue.
     func reachable(_ done: @escaping (Bool) -> Void) {
@@ -435,12 +442,29 @@ final class PhoneServer: ObservableObject {
         if parts.count > 1, parts[1] == "update" { return handleUpdate(request.method, Array(parts.dropFirst(2)), now: now) }
         guard let discussion else { return .error(404, "not ready") }
         switch (request.method, parts.count > 1 ? parts[1] : "", parts.count) {
+        case ("GET", "assistant", 2):
+            let center = AssistantCenter.shared
+            var result = center.remote(limit: request.query["limit"].flatMap(Int.init) ?? 150)
+            if let id = center.owner?.device, !center.isOwner,
+               let url = DeviceSync.shared.devices.first(where: { $0.id == id })?.assistantConnection {
+                var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+                components?.fragment = "assistant"
+                result["ownerURL"] = components?.url?.absoluteString
+            }
+            return .json(result)
+        case ("POST", "assistant", _):
+            if let reason = AssistantCenter.shared.remoteAction(Array(parts.dropFirst(2)), text: request.json?["text"] as? String ?? "") {
+                return .error(409, reason)
+            }
+            return .json(["ok": true])
         case ("GET", "chats", 2):
             // ?n.<list key>=<rows>: the lists the phone lengthened with "Show more".
             let limits = request.query.reduce(into: [String: Int]()) { out, item in
                 if item.key.hasPrefix("n."), let n = Int(item.value) { out[String(item.key.dropFirst(2))] = min(n, 1000) }
             }
-            return .json(["sections": RemoteChats.list(discussion, limits: limits), "inbox": RemoteChats.inbox(discussion, now: now), "device": deviceName()])
+            return .json(["sections": RemoteChats.list(discussion, limits: limits), "inbox": RemoteChats.inbox(discussion, now: now), "device": deviceName(),
+                          "assistant": AssistantCenter.shared.enabled ? AssistantCenter.shared.displayName : "",
+                          "assistantUnread": AssistantCenter.shared.enabled ? AssistantCenter.shared.unseen : 0])
         case ("GET", "search", 2):
             return .json(["results": RemoteChats.search(discussion, request.query["q"] ?? "")])
         case ("POST", "chat", 3) where parts[2] == "new":

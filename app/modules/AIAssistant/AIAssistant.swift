@@ -1,0 +1,155 @@
+import Foundation
+import CryptoKit
+import AIAccounts
+import AILocalization
+
+// AIAssistant: the assistant's one lane (a conversation that only grows), its self (name, manner, own notes), its
+// memory files (rules, open loops, day notes), its wakes and plans, and which tools each of its turns may use.
+// The loop lives here, not in the model: the app wakes the assistant briefly, builds its context from these files, runs
+// one fresh (stateless) turn and keeps what it said. The App supplies the engine (runTurn), usage, Mail and the screens'
+// places (docs/ASSISTANT.md).
+
+public struct LaneMessage: Codable, Identifiable, Equatable {
+    public enum Kind: String, Codable { case user, assistant, brief, plan, rule, link, note }
+    public var id: UUID
+    public var at: Date
+    public var kind: Kind
+    public var text: String
+    public var engine: String? = nil      // which AI answered ("Claude (개인)"): never hidden, the user knows where data went
+    public var trigger: String? = nil     // why the assistant woke: user, brief, evening, night, wake, mail, todo
+    public var device: String? = nil      // where the user wrote it (a Mac's name, "iPhone")
+    public var plan: UUID? = nil          // the plan card this message shows
+    public var forgotten: Bool? = nil     // "잊기": the text is gone, the place stays
+    public init(id: UUID = UUID(), at: Date = Date(), kind: Kind, text: String, engine: String? = nil, trigger: String? = nil,
+                device: String? = nil, plan: UUID? = nil) {
+        self.id = id; self.at = at; self.kind = kind; self.text = text; self.engine = engine; self.trigger = trigger
+        self.device = device; self.plan = plan
+    }
+    public var isForgotten: Bool { forgotten == true }
+}
+
+// One open loop: who waits for what from whom, until when. Mail bodies are never kept, only a reference and a line.
+public struct LedgerItem: Codable, Identifiable, Equatable {
+    public enum Kind: String, Codable, CaseIterable { case waitingOn, owe, deadline, watch }
+    public enum State: String, Codable { case open, done, dropped }
+    public var id: String
+    public var kind: Kind
+    public var who: String
+    public var what: String
+    public var due: Date? = nil
+    public var source: String? = nil      // "mail:<id>", "user", "todo:<id>"
+    public var tainted: Bool = false      // came from outside writing (a mail, a message)
+    public var state: State = .open
+    public var note: String? = nil
+    public var created: Date
+    public var updated: Date
+    public var nextCheck: Date? = nil
+    public var fromMessage: UUID? = nil   // the lane message it came from (forgetting that message removes it)
+}
+
+// A time the assistant is woken: one it set itself (schedule_wake) or one an event left (a mail that matters).
+public struct AssistantWake: Codable, Identifiable, Equatable {
+    public enum Kind: String, Codable { case wake, mail, todo }
+    public var id: String
+    public var at: Date
+    public var kind: Kind
+    public var reason: String
+    public var payload: String? = nil
+    public var tainted: Bool = false
+}
+
+// "이 일을 이렇게 돌릴게": the assistant proposes; only the user starts it, and exactly what was approved runs.
+public struct AssistantPlan: Codable, Identifiable, Equatable {
+    public enum Mode: String, Codable { case chat, todo, calendar, notion }
+    public enum State: String, Codable { case proposed, approved, rejected, started, done, failed }
+    public var id: UUID
+    public var created: Date
+    public var goal: String
+    public var done: String               // how to know it is finished
+    public var mode: Mode
+    public var project: String? = nil     // a TODO's project (by name)
+    public var engine: String? = nil      // which AI should do it (an account's name), nil: the usual pick
+    public var action: [String: String]? = nil
+    public var engineName: String? = nil
+    public var folders: [String]? = nil
+    public var readFolders: [String] { folders ?? [] }
+    public var why: String                // what led to it (the card's 계기)
+    public var tainted: Bool              // outside writing led to it: shown with ⚠ and never started without the user
+    public var state: State = .proposed
+    public var hash: String = ""          // of the fields above, fixed at proposal; a changed plan is a new plan
+    public var link: String? = nil        // the chat or TODO it became
+    public var result: String? = nil
+    public var decided: Date? = nil
+
+    public var fingerprint: String {
+        let actions = action ?? [:]
+        var fields = [goal, done, mode.rawValue, project ?? "", engine ?? "", engineName ?? "", why, tainted ? "1" : "0"]
+        fields += [String(readFolders.count)] + readFolders
+        fields += [String(actions.count)] + actions.keys.sorted().flatMap { [$0, actions[$0] ?? ""] }
+        let payload = fields.map { "\($0.utf8.count):\($0)" }.joined()
+        return SHA256.hash(data: Data(payload.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+// The assistant's self: the user names it and gives its manner, and can change both at any time. The engine is
+// interchangeable; the self is not.
+public struct AssistantPersona: Codable, Equatable {
+    public var name: String
+    public var role: String       // identity: who it is to the user
+    public var manner: String     // soul: tone, character, what it does not do
+    public var setupDone: Bool
+    public init(name: String = "", role: String = "", manner: String = "", setupDone: Bool = false) {
+        self.name = name; self.role = role; self.manner = manner; self.setupDone = setupDone
+    }
+    public var shownName: String { name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? L("비서", "Assistant") : name }
+
+    public struct Preset: Identifiable, Equatable {
+        public let id: String
+        public let title: String
+        public let manner: String
+    }
+    // The first-run choices; the user can also write their own.
+    public static var presets: [Preset] {
+        [Preset(id: "quiet", title: L("조용함 · 반말", "Quiet · casual"),
+                manner: L("조용하고 짧게 말한다. 확실할 때만 먼저 말을 건다. 반말. 칭찬과 인사말은 하지 않는다.",
+                          "Quiet and brief. Speaks first only when sure. Casual tone. No praise or greetings.")),
+         Preset(id: "warm", title: L("다정함 · 반말", "Warm · casual"),
+                manner: L("다정하지만 군더더기 없이 말한다. 반말. 바쁜 날에는 더 짧게.",
+                          "Warm but to the point. Casual tone. Shorter on busy days.")),
+         Preset(id: "formal", title: L("정중함 · 존댓말", "Polite · formal"),
+                manner: L("정중한 존댓말로 간결하게 말한다. 확실하지 않으면 그렇다고 말한다.",
+                          "Polite and concise. Says so when unsure.")),
+         Preset(id: "blunt", title: L("직설 · 반말", "Blunt · casual"),
+                manner: L("직설적으로 핵심만 말한다. 틀린 가정은 바로 지적한다. 반말.",
+                          "Blunt, only the point. Calls out wrong assumptions at once. Casual tone."))]
+    }
+}
+
+public struct AssistantSettings: Codable, Equatable {
+    public var engines: [String] = []          // account ids in the user's order; empty: personal Claude first, then the rest
+    public var floor: Double = 10              // % an engine must keep for the user (AutoPick's chat bar)
+    public var briefOn = true
+    public var briefTime = 8 * 60              // minutes after midnight
+    public var eveningOn = true
+    public var eveningTime = 18 * 60
+    public var nightOn = true
+    public var nightTime = 23 * 60 + 30
+    public var quietFrom = 23 * 60             // no push between these; the brief carries it
+    public var quietTo = 8 * 60
+    public var dailyWakes = 30                 // background turns a day at most
+    public var calendarName: String? = nil
+    public var meetingNotesSource: String? = nil
+    public var meetingNotesTitle: String? = nil
+    public var todoSource: String? = nil
+    public var todoTitle: String? = nil
+    public var calendarWatch: Bool? = false
+    public var quotaWatch: Bool? = false
+    public var jobWatch: Bool? = false
+    public var mailWatch = false               // read new mail's headers every few minutes (AI Face)
+    public var mailMinutes = 10
+    public var important: [String] = []        // senders or words that always matter (rules beside rules.md)
+    public var readFolders: [String] = []      // folders the assistant may read (never write)
+    public init() {}
+}
+
+public enum AssistantFailure: Error, Equatable { case noEngine, failed(String) }

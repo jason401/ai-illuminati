@@ -3,6 +3,7 @@ import Foundation
 import AIAccounts
 import AIChatRecords
 import AIWorkspace
+import AIAssistant
 import AILocalization
 @testable import AIRuntime
 @testable import AIProjects
@@ -36,7 +37,7 @@ private final class HubFixture: ToolProvider {
 func testToolHub() {
     let expected: [ToolProvider] = [FaceLink.shared, GitLink.shared, PlanLink.shared, PeerLink.shared,
         ConveneLink.shared, DelegateLink.shared, ChatLink.shared, MemoryLink.shared, ProjectMakerLink.shared, TaskLink.shared,
-        TodoAddLink.shared, StorageLink.shared, PictureLink.shared, ExternalMCP.shared, MendeleyTools.shared, SkillLink.shared, AskLink.shared, JobLink.shared]
+        TodoAddLink.shared, StorageLink.shared, PictureLink.shared, ExternalMCP.shared, MendeleyTools.shared, SkillLink.shared, AskLink.shared, JobLink.shared, AssistantTools.shared, AssistantFiles.shared]
     let actual = ToolHub.appProviders
     let appHub = ToolHub(providers: { ToolHub.appProviders })
     let ordinary = ToolContext(room: UUID(), roots: [])
@@ -50,7 +51,7 @@ func testToolHub() {
     expect(sideProviders.count == 2 && sideProviders[0] === PeerLink.shared && sideProviders[1] === SkillLink.shared,
            "side answers keep Peer and the read-only skill provider")
     expect(legacyProviders.count == 1 && legacyProviders[0] === FaceLink.shared, "legacy provider identity is Face only")
-    expect(actual.count == 18 && zip(actual, expected).allSatisfy { $0 === $1 }, "the app supplies all 18 providers in order")
+    expect(actual.count == expected.count && zip(actual, expected).allSatisfy { $0 === $1 }, "the app supplies its providers in order")
 
     let socket = ToolHub.socketPath
     ToolHub.socketPath = AccountStore.home + "/hub.sock"
@@ -91,6 +92,12 @@ func testToolHub() {
            "consulted answers keep ordinary providers")
     expect(!names(reply("tools", legacy: true)).contains("hub_collision") && error(reply("call", legacy: true)),
            "legacy access cannot list or call providers other than Face")
+    let worker = hub.register(room: UUID(), roots: [], assistant: .worker)
+    expect(names(reply("tools", key: worker)).isEmpty && error(reply("call", key: worker)),
+           "an approved assistant work room cannot inherit normal providers")
+    let expiredAssistant = hub.register(room: UUID(), roots: [], assistant: .background)
+    expect(names(reply("tools", key: expiredAssistant)).isEmpty && error(reply("call", key: expiredAssistant)),
+           "a closed assistant turn cannot list or call tools")
     expect(error(reply("other")), "unknown operations fail")
     hub.revoke(project: project)
     expect(error(reply("call")) && error(reply("tools")), "revoked project sessions cannot list or call")

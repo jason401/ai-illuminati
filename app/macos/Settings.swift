@@ -1303,8 +1303,12 @@ private struct ManageChatsCard: View {
             }
             Divider()
             SettingsRow(title: L("대화 전부 지우기", "Delete all chats")) {
-                SettingsAction(title: L("지우기…", "Delete…")) { discussion.deleteAll() }
-                    .disabled(!discussion.canDeleteAll)
+                if discussion.stoppingJobsForDeletion {
+                    ProgressView(L("작업을 멈추는 중…", "Stopping jobs…")).controlSize(.small)
+                } else {
+                    SettingsAction(title: L("지우기…", "Delete…")) { discussion.deleteAll() }
+                        .disabled(!discussion.canDeleteAll)
+                }
             }
         }
         .onAppear { access.refresh() }

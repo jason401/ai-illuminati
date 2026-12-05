@@ -24,6 +24,7 @@ public final class Discussion: ObservableObject {
         transcriptGeneration += 1
     }
     @Published public var importingMaterials = false
+    @Published public private(set) var stoppingJobsForDeletion = false
     @Published public var viewingRemote: RemoteViewing?   // a chat from another Mac, shown read only
     @Published public var viewingBoard = false            // the TODO board in place of the chat (Todo.swift)
     @Published var viewingSpace: String?           // a Space in place of the chat (SpaceView.swift)
@@ -747,9 +748,11 @@ public final class Discussion: ObservableObject {
     }
 
     // Deletes every saved chat (or all but the pinned ones), each the same way as deleting one.
-    public var canDeleteAll: Bool { !anyRunning && !importingMaterials && conversations.contains { $0.hasContent && $0.meetingOf == nil } }
+    public var canDeleteAll: Bool {
+        !stoppingJobsForDeletion && !anyRunning && !importingMaterials && conversations.contains { $0.hasContent && $0.meetingOf == nil }
+    }
     public func deleteAll() {
-        guard !anyRunning, !importingMaterials else { return }
+        guard !stoppingJobsForDeletion, !anyRunning, !importingMaterials else { return }
         let saved = conversations.filter { $0.hasContent && $0.meetingOf == nil }
         guard !saved.isEmpty else { return }
         let pinnedCount = saved.filter { $0.pinned == true }.count
@@ -771,7 +774,10 @@ public final class Discussion: ObservableObject {
         let chosen = saved.filter { !(keepPinned && $0.pinned == true) }
         let ids = Set(chosen.map(\.id))
         confirmJobDeletion(chosen) {
-            guard !self.anyRunning, !self.importingMaterials else { return }
+            guard !self.anyRunning, !self.importingMaterials else {
+                self.deletionBlocked(L("답변이나 자료 가져오기가 진행 중이에요. 끝난 뒤 다시 시도해 주세요.", "A reply or material import is in progress. Try again when it finishes."))
+                return
+            }
             let failed = self.removeChats(self.conversations.filter { ids.contains($0.id) })
             if failed > 0 {
                 let failure = NSAlert()
@@ -786,7 +792,17 @@ public final class Discussion: ObservableObject {
         Set(chats.flatMap { [$0.id] + meetings(of: $0.id).map(\.id) })
     }
 
-    private func confirmJobDeletion(_ chats: [Conversation], alert: NSAlert? = nil, then delete: @escaping () -> Void) {
+    private func deletionBlocked(_ reason: String) {
+        let alert = NSAlert()
+        alert.messageText = L("채팅을 삭제하지 않았어요", "Chats were not deleted")
+        alert.informativeText = reason
+        alert.runModal()
+    }
+
+    private func confirmJobDeletion(_ chats: [Conversation], alert: NSAlert? = nil,
+                                    confirm: (NSAlert) -> NSApplication.ModalResponse = { $0.runModal() },
+                                    then delete: @escaping () -> Void) {
+        guard !stoppingJobsForDeletion else { return }
         func activeJobs() -> [(room: UUID, id: String)] {
             deletionRooms(chats).flatMap { room in JobLink.shared.running(room: room).map { (room, $0.id) } }
         }
@@ -796,8 +812,8 @@ public final class Discussion: ObservableObject {
             alert.addButton(withTitle: L("삭제", "Delete"))
             alert.addButton(withTitle: L("취소", "Cancel"))
             alert.buttons.first?.hasDestructiveAction = true
-            guard alert.runModal() == .alertFirstButtonReturn else { return }
-            confirmJobDeletion(chats, then: delete)
+            guard confirm(alert) == .alertFirstButtonReturn else { return }
+            confirmJobDeletion(chats, confirm: confirm, then: delete)
             return
         }
         let prompt = alert ?? NSAlert()
@@ -813,17 +829,19 @@ public final class Discussion: ObservableObject {
         prompt.addButton(withTitle: L("그냥 지우기 (작업은 계속)", "Delete and Keep Jobs Running"))
         prompt.addButton(withTitle: L("취소", "Cancel"))
         prompt.buttons.prefix(2).forEach { $0.hasDestructiveAction = true }
-        switch prompt.runModal() {
+        let answer = confirm(prompt)
+        guard !stoppingJobsForDeletion else { return }
+        switch answer {
         case .alertFirstButtonReturn:
             let confirmed = activeJobs()
+            guard !confirmed.isEmpty else { delete(); return }
+            stoppingJobsForDeletion = true
             DispatchQueue.global(qos: .userInitiated).async {
-                let results = confirmed.map { JobLink.shared.stop(id: $0.id, room: $0.room) }
+                for job in confirmed { JobLink.shared.stop(id: job.id, room: job.room) }
                 DispatchQueue.main.async {
-                    guard results.allSatisfy({ $0 }), activeJobs().isEmpty else {
-                        let failure = NSAlert()
-                        failure.messageText = L("작업이 아직 실행 중이에요", "Jobs are still running")
-                        failure.informativeText = L("채팅을 남겨뒀어요. 작업을 확인하고 다시 시도해 주세요.", "The chats were kept. Check the jobs and try again.")
-                        failure.runModal()
+                    defer { self.stoppingJobsForDeletion = false }
+                    guard activeJobs().isEmpty else {
+                        self.deletionBlocked(L("아직 실행 중인 작업이 있어요. 작업을 확인하고 다시 시도해 주세요.", "Jobs are still running. Check them and try again."))
                         return
                     }
                     delete()
@@ -894,7 +912,7 @@ public final class Discussion: ObservableObject {
             let scope = finishedTodoCleanupScope(project: project, todo: todo)
             return SidebarProjects.deletable(scope.rooms, todo: todo, meetings: meetings(of:), before: cutoff, protected: scope.protected)
         }
-        guard !importingMaterials else { return }
+        guard !stoppingJobsForDeletion, !importingMaterials else { return }
         let cutoff = days.map { Date().addingTimeInterval(-Double($0) * 86400) }
         let chosen = Set(candidates(before: cutoff).map(\.id))
         guard !chosen.isEmpty else { return }
@@ -905,15 +923,28 @@ public final class Discussion: ObservableObject {
         alert.addButton(withTitle: L("영구 삭제", "Delete"))
         alert.addButton(withTitle: L("취소", "Cancel"))
         alert.buttons.first?.hasDestructiveAction = true
-        guard confirm(alert), !importingMaterials else { return }
+        guard confirm(alert) else { return }
+        guard !importingMaterials else {
+            deletionBlocked(L("자료를 가져오는 중이에요. 끝난 뒤 다시 시도해 주세요.", "A material import is in progress. Try again when it finishes."))
+            return
+        }
         // The modal can yield to an update. Keep only confirmed rooms that are still eligible.
         let stillEligible = candidates(before: cutoff).filter { chosen.contains($0.id) }
-        guard !stillEligible.isEmpty else { return }
+        guard !stillEligible.isEmpty else {
+            deletionBlocked(L("삭제할 수 있는 끝난 TODO 채팅이 없어요.", "There are no finished TODO chats eligible for deletion."))
+            return
+        }
         confirmJobDeletion(stillEligible) {
-            guard !self.importingMaterials else { return }
+            guard !self.importingMaterials else {
+                self.deletionBlocked(L("자료를 가져오는 중이에요. 끝난 뒤 다시 시도해 주세요.", "A material import is in progress. Try again when it finishes."))
+                return
+            }
             let confirmed = Set(stillEligible.map(\.id))
             let eligible = candidates(before: cutoff).filter { confirmed.contains($0.id) }
-            guard !eligible.isEmpty else { return }
+            guard eligible.count == confirmed.count else {
+                self.deletionBlocked(L("삭제할 수 있는 TODO 채팅 목록이 바뀌었어요. 다시 시도해 주세요.", "The list of TODO chats eligible for deletion changed. Try again."))
+                return
+            }
             let failed = self.removeChats(eligible)
             if failed > 0 {
                 let failure = NSAlert()
@@ -928,7 +959,7 @@ public final class Discussion: ObservableObject {
     // worktrees' chats and the meetings too), its TODO lists with their TODOs and attachments, and its project info.
     // The folder on disk and its Git history stay. Refused while any of it runs; checked again after asking.
     func deleteProject(_ key: String, name: String) {
-        guard !importingMaterials else { return }
+        guard !stoppingJobsForDeletion, !importingMaterials else { return }
         func scope() -> (chats: [Conversation], meetings: Int, lists: Set<UUID>, todos: Int) {
             let chats = conversations.filter { $0.meetingOf == nil && $0.workspace?.project.map(SidebarProjects.key) == key }
             let todo = TodoStore.shared.current
@@ -965,7 +996,10 @@ public final class Discussion: ObservableObject {
         if let why = refusal(chosen) { tell(cannot, why); return }
         let confirmed = deletionRooms(chosen.chats)
         confirmJobDeletion(chosen.chats) {
-            guard !self.importingMaterials else { return }
+            guard !self.importingMaterials else {
+                tell(cannot, L("자료를 가져오는 중이에요. 끝난 뒤 다시 시도해 주세요.", "A material import is in progress. Try again when it finishes."))
+                return
+            }
             let current = scope()
             if let why = refusal(current) { tell(cannot, why); return }
             guard self.deletionRooms(current.chats) == confirmed, current.lists == chosen.lists, current.todos == chosen.todos else {
@@ -990,16 +1024,23 @@ public final class Discussion: ObservableObject {
         }
     }
 
-    func delete(_ id: UUID) {
-        guard !runningRooms.contains(id), let conversation = conversations.first(where: { $0.id == id }) else { return }
+    func delete(_ id: UUID, confirm: (NSAlert) -> NSApplication.ModalResponse = { $0.runModal() }) {
+        guard !stoppingJobsForDeletion, !runningRooms.contains(id),
+              let conversation = conversations.first(where: { $0.id == id }) else { return }
         let alert = NSAlert()
         alert.messageText = L("이 대화를 영구 삭제할까요?", "Permanently delete this chat?")
         alert.informativeText = L("‘\(conversation.title)’의 질문, 답변, 대화 요약을 저장된 파일과 함께 삭제합니다. 되돌릴 수 없어요.", "This deletes all messages, answers, and the summary in “\(conversation.title)”, including its saved file. This cannot be undone.")
         alert.informativeText += L("\n이 방이 만든 세션 기록, 자료·첨부 사본, 작업 결과, 파일 백업도 함께 지워져요. 연결한 원본 폴더와 Gemini 자체 기록은 그대로예요.",
                                    "\nThe sessions, material and attachment copies, results and file backups this chat created are deleted too. Linked original folders and Gemini's own history stay.")
-        confirmJobDeletion([conversation], alert: alert) {
-            guard self.runningRooms.isDisjoint(with: self.deletionRooms([conversation])),
-                  let latest = self.conversations.first(where: { $0.id == id }) else { return }
+        confirmJobDeletion([conversation], alert: alert, confirm: confirm) {
+            guard self.runningRooms.isDisjoint(with: self.deletionRooms([conversation])) else {
+                self.deletionBlocked(L("이 채팅이나 하위 채팅에서 답변 중이에요. 끝난 뒤 다시 시도해 주세요.", "This chat or one of its sub-chats is answering. Try again when it finishes."))
+                return
+            }
+            guard let latest = self.conversations.first(where: { $0.id == id }) else {
+                self.deletionBlocked(L("선택한 채팅이 목록에서 사라졌어요.", "The selected chat is no longer in the list."))
+                return
+            }
             self.deleteConfirmed(latest)
         }
     }

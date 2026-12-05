@@ -222,7 +222,7 @@ struct TodoBoardView: View {
         .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
         .help(L("끝난 TODO 채팅 관리", "Manage finished TODO chats"))
         .accessibilityLabel(L("끝난 TODO 채팅 관리", "Manage finished TODO chats"))
-        .disabled(discussion.importingMaterials)
+        .disabled(discussion.importingMaterials || discussion.stoppingJobsForDeletion)
     }
 
     // A list is shown with the name the user gave its project, else the name it was made with.

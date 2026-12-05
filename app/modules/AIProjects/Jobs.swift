@@ -33,17 +33,24 @@ public final class JobLink: ToolProvider {
     }
 
     private let file: String
+    private let processStart: (Int32) -> Int64?
+    private let signalGroup: (Int32, Int32) -> Int32
     private var doneDir: String { (file as NSString).deletingLastPathComponent + "/jobs" }
     private let lock = NSLock()
     private let saveLock = NSLock()   // one save at a time, so an older list never overwrites a newer one
-    private let stopLock = NSLock()
+    private var stopLocks: [String: NSLock] = [:]
     private var jobs: [String: Job] = [:]
     private var watchers: [String: Any] = [:]   // Process for a job started here, a DispatchSource for one found again
     private var stoppingGroups: Set<String> = []
     private var loaded = false
     private var frozen = false   // jobs.json was there but could not be read or copied aside: never saved over
 
-    init(file: String) { self.file = file }
+    init(file: String, processStart: @escaping (Int32) -> Int64? = JobLink.startTime,
+         signalGroup: @escaping (Int32, Int32) -> Int32 = { kill(-$0, $1) }) {
+        self.file = file
+        self.processStart = processStart
+        self.signalGroup = signalGroup
+    }
 
     public struct RunningJob: Identifiable {
         public let id: String
@@ -182,7 +189,7 @@ public final class JobLink: ToolProvider {
         }
         do { try p.run() } catch { lock.unlock(); throw ProjectError.make("Could not start the job.") }
         let job = Job(id: id, room: context.room, turn: context.turn, command: command, folder: folder, log: log,
-                      pid: p.processIdentifier, pidStart: Self.startTime(p.processIdentifier) ?? 0, started: Date())
+                      pid: p.processIdentifier, pidStart: processStart(p.processIdentifier) ?? 0, started: Date())
         jobs[id] = job; watchers[id] = p
         lock.unlock()
         // A job missing from jobs.json could not be found or stopped after a restart: then it does not run at all.
@@ -218,48 +225,84 @@ public final class JobLink: ToolProvider {
         guard let id = arguments["id"] as? String, let result = stopJob(id, room: context.room) else { return ProjectTools.failure("No job \(arguments["id"] as? String ?? "") in this chat.") }
         guard result.wasRunning else { return ["content": [["type": "text", "text": "Already ended. " + Self.line(result.job)]]] }
         ProjectWork.run(for: context)?.note("job_stop " + id)
-        let left = result.gone ? "" : " Some of its processes are still there (process group \(result.job.pid)); they could not be ended."
-        return ["content": [["type": "text", "text": "Stopped. " + Self.line(result.job) + left]]]
+        guard result.gone else {
+            return ProjectTools.failure("Could not stop process group \(result.job.pid). " + Self.line(result.job))
+        }
+        return ["content": [["type": "text", "text": "Stopped. " + Self.line(result.job)]]]
     }
 
     private func stopJob(_ id: String, room: UUID) -> (job: Job, wasRunning: Bool, gone: Bool)? {
-        stopLock.lock(); defer { stopLock.unlock() }
         lock.lock()
-        guard let job = jobs[id], job.room == room else { lock.unlock(); return nil }
+        guard let initial = jobs[id], initial.room == room else { lock.unlock(); return nil }
+        guard initial.state == .running else { lock.unlock(); return (initial, false, true) }
+        let stopLock = stopLocks[id] ?? NSLock()
+        stopLocks[id] = stopLock
+        lock.unlock()
+
+        stopLock.lock()
+        defer { stopLock.unlock() }
+        lock.lock()
+        guard let job = jobs[id] else { lock.unlock(); return nil }
         guard job.state == .running else { lock.unlock(); return (job, false, true) }
-        // The whole group, not only the wrapper: a child ignoring SIGTERM stays after its shell ended, so it gets SIGKILL.
         let group = job.pid
         guard group > 1 else { lock.unlock(); return (job, true, false) }
-        func gone() -> Bool {
-            if let start = Self.startTime(group), job.pidStart != 0 { return start != job.pidStart }
-            return kill(-group, 0) != 0 && errno == ESRCH
-        }
-        func waitForExit(_ seconds: TimeInterval) -> Bool {
-            let until = Date().addingTimeInterval(seconds)
-            while !gone() {
-                if Date() >= until { return false }
-                Thread.sleep(forTimeInterval: 0.1)
-            }
-            return true
-        }
-        if gone() {
-            lock.unlock()
+        let owner = watchers[id] as? Process
+        func finished() -> (Job, Bool, Bool) {
             ended(id, afterStop: true)
             return (self.job(id, room: room) ?? job, true, true)
         }
-        guard stoppingGroups.contains(id) || Self.startTime(group) == job.pidStart else { lock.unlock(); return (job, true, false) }
+        if groupGone(job, owner: owner) {
+            lock.unlock()
+            return finished()
+        }
+
+        // Only a Process launched here can vouch for a job whose start time could not be read at launch.
+        let sameLeader = job.pidStart == 0
+            ? owner?.isRunning == true && getpgid(group) == group
+            : processStart(group) == job.pidStart
+        guard stoppingGroups.contains(id) || sameLeader else { lock.unlock(); return (job, true, false) }
         jobs[id]?.stopping = true
-        stoppingGroups.insert(id)
+        let firstStop = stoppingGroups.insert(id).inserted
         lock.unlock()
         save()
-        kill(-group, SIGTERM)
-        if !waitForExit(Self.stopGrace) {
-            kill(-group, SIGKILL)
-            guard waitForExit(2) else { return (job, true, false) }
+
+        // Recheck after saving and before escalation, since the process group can exit in either interval.
+        guard !groupGone(job, owner: owner) else { return finished() }
+        _ = signalGroup(group, SIGTERM)
+        if !waitForGroup(job, owner: owner, seconds: Self.stopGrace) && !groupGone(job, owner: owner) {
+            _ = signalGroup(group, SIGKILL)
+            guard waitForGroup(job, owner: owner, seconds: 2) else {
+                if firstStop { watchStoppedGroup(job, owner: owner) }
+                return (job, true, false)
+            }
         }
-        // Keep the job listed until every process in its group is gone.
-        ended(id, afterStop: true)
-        return (self.job(id, room: room) ?? job, true, true)
+        return finished()
+    }
+
+    private func groupGone(_ job: Job, owner: Process?) -> Bool {
+        if let start = processStart(job.pid) {
+            if job.pidStart != 0 { return start != job.pidStart }
+            if let owner, !owner.isRunning { return true }
+        }
+        return signalGroup(job.pid, 0) != 0 && errno == ESRCH
+    }
+
+    private func waitForGroup(_ job: Job, owner: Process?, seconds: TimeInterval) -> Bool {
+        let until = ProcessInfo.processInfo.systemUptime + seconds
+        while !groupGone(job, owner: owner) {
+            if ProcessInfo.processInfo.systemUptime >= until { return false }
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+        return true
+    }
+
+    // The wrapper's one exit event may already have fired while we were waiting for the rest of its group.
+    private func watchStoppedGroup(_ job: Job, owner: Process?) {
+        DispatchQueue.global().asyncAfter(deadline: .now() + 1) { [weak self] in
+            guard let self, lock.withLock({ self.stoppingGroups.contains(job.id) }) else { return }
+            if groupGone(job, owner: owner) { ended(job.id, afterStop: true) }
+            else { watchStoppedGroup(job, owner: owner) }
+        }
     }
 
     // At app start (and before each call): jobs of an earlier run of the app are found again by PID and its start time;
@@ -286,13 +329,16 @@ public final class JobLink: ToolProvider {
         let open = jobs.values.filter { $0.state == .running && watchers[$0.id] == nil }
         lock.unlock()
         for job in open {
-            if job.pidStart != 0, Self.startTime(job.pid) == job.pidStart {
+            if job.pidStart != 0, processStart(job.pid) == job.pidStart {
                 let source = DispatchSource.makeProcessSource(identifier: job.pid, eventMask: .exit, queue: .global())
                 source.setEventHandler { [weak self] in self?.ended(job.id) }
-                lock.lock(); watchers[job.id] = source; lock.unlock()
+                lock.withLock {
+                    if jobs[job.id]?.state == .running { watchers[job.id] = source }
+                    else { source.cancel() }
+                }
                 source.resume()
                 // Ended before the source watched it.
-                if Self.startTime(job.pid) != job.pidStart { ended(job.id) }
+                if processStart(job.pid) != job.pidStart { ended(job.id) }
             } else { ended(job.id, restarted: true) }
         }
         save()
@@ -304,6 +350,7 @@ public final class JobLink: ToolProvider {
         guard var job = jobs[id], job.state == .running else { lock.unlock(); return }
         if afterStop { stoppingGroups.remove(id) }
         guard !stoppingGroups.contains(id) else { lock.unlock(); return }
+        stopLocks[id] = nil
         (watchers.removeValue(forKey: id) as? DispatchSourceProcess)?.cancel()
         let code = (try? String(contentsOfFile: doneDir + "/\(id).exit", encoding: .utf8)).flatMap { Int32($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
         job.exit = code

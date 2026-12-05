@@ -1,10 +1,12 @@
+import AppKit
 import Foundation
 import AIAccounts
+import AIChatRecords
 import AIWorkspace
 import AILocalization
 @testable import AIRuntime
 @testable import AIProjects
-import AIChat
+@testable import AIChat
 @testable import AIIntegrations
 
 private final class HubFace: FacePipe {
@@ -469,21 +471,25 @@ func testJobs() {
     let watch = NotificationCenter.default.addObserver(forName: .projectJobEnded, object: nil, queue: .main) { ended.append($0.userInfo ?? [:]) }
     defer { NotificationCenter.default.removeObserver(watch) }
 
-    func call(_ name: String, _ arguments: [String: Any], _ context: ToolContext, answer: Bool? = nil, wait: TimeInterval = 15) -> (text: String, error: Bool, card: ProjectApproval?) {
-        var result: [String: Any] = [:]
-        let done = DispatchSemaphore(value: 0)
-        DispatchQueue.global().async { result = JobLink.shared.call(name, arguments, context: context); done.signal() }
+    func call(_ name: String, _ arguments: [String: Any], _ context: ToolContext, answer: Bool? = nil,
+              link: JobLink = .shared) -> (text: String, error: Bool, card: ProjectApproval?) {
+        var result: [String: Any]?
+        DispatchQueue.global().async {
+            let reply = link.call(name, arguments, context: context)
+            DispatchQueue.main.async { result = reply }
+        }
         var card: ProjectApproval?
-        let until = Date().addingTimeInterval(wait)
-        while done.wait(timeout: .now()) != .success && Date() < until {
+        let deadline = Date().addingTimeInterval(15)
+        while result == nil && Date() < deadline {
             RunLoop.main.run(until: Date().addingTimeInterval(0.02))
             if card == nil, let shown = ProjectCenter.shared.requests.first(where: { $0.room == context.room }) {
                 card = shown
                 if let answer { ProjectCenter.shared.decide(shown.id, allow: answer) }
             }
         }
+        expect(result != nil, "job tool returned: \(name)")
         RunLoop.main.run(until: Date().addingTimeInterval(0.05))
-        return (((result["content"] as? [[String: Any]])?.first?["text"] as? String) ?? "", result["isError"] as? Bool == true, card)
+        return (((result?["content"] as? [[String: Any]])?.first?["text"] as? String) ?? "", result?["isError"] as? Bool == true, card)
     }
     func id(_ text: String) -> String { text.range(of: #"Started job ([0-9a-f]{8})"#, options: .regularExpression).map { String(text[$0].suffix(8)) } ?? "" }
     func until(_ condition: () -> Bool, _ seconds: TimeInterval = 10) -> Bool {
@@ -542,15 +548,13 @@ func testJobs() {
     // The app stops the whole group: the command, its sleep and a child that ignores SIGTERM (SIGKILL after the grace).
     let child = Int32((try? String(contentsOfFile: folder.appendingPathComponent("child.txt").path, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "") ?? 0
     expect(child > 0 && kill(child, 0) == 0, "the job's child runs")
-    let stopping = DispatchGroup()
     let room = context.room
-    var stopped = false
-    stopping.enter()
+    var stopped: Bool?
     DispatchQueue.global().async {
-        stopped = JobLink.shared.stop(id: job, room: room)
-        stopping.leave()
+        let didStop = JobLink.shared.stop(id: job, room: room)
+        DispatchQueue.main.async { stopped = didStop }
     }
-    expect(until { stopping.wait(timeout: .now()) == .success } && stopped && kill(pid, 0) != 0 && kill(child, 0) != 0,
+    expect(until { stopped != nil } && stopped == true && kill(pid, 0) != 0 && kill(child, 0) != 0,
            "the app stop API waits for the entire group, including a child ignoring SIGTERM")
     expect(JobLink.shared.running(room: context.room).isEmpty, "the finished job is removed from the chip")
     expect(!((try? String(contentsOfFile: log, encoding: .utf8)) ?? "").contains("\nnever"), "the rest of the command did not run")
@@ -564,6 +568,81 @@ func testJobs() {
     expect(until { call("job_status", ["id": quick], context).text.contains("exited with status 3") }, "a job that ends gives its exit status")
     expect(until { ended.contains { ($0["line"] as? String)?.contains(quick) == true && $0["ok"] as? Bool == false } }, "and a line saying it failed")
     expect(call("job_stop", ["id": quick], context).text.contains("Already ended"), "stopping an ended job changes nothing")
+
+    // A tracked process can still be stopped when its start time cannot be read. Hold one group's probe
+    // past the wait limit, even after the real process exits and its one-shot watcher has fired.
+    let probeLock = NSLock()
+    var slowGroup: Int32?
+    var sentTerm = false
+    let stalledFile = AccountStore.supportDir + "/jobs-stalled.json"
+    let stalled = JobLink(file: stalledFile, processStart: { _ in nil }, signalGroup: { group, signal in
+        let hold = probeLock.withLock {
+            guard group == slowGroup else { return false }
+            if signal == SIGTERM { sentTerm = true }
+            return signal == 0
+        }
+        return hold ? 0 : kill(-group, signal)
+    })
+    let slow = id(call("job_start", ["command": "sleep 60", "why": "test"], context, answer: true, link: stalled).text)
+    let fast = id(call("job_start", ["command": "sleep 60", "why": "test"], other, answer: true, link: stalled).text)
+    let stalledJobs = try! JSONDecoder().decode([JobLink.Job].self, from: Data(contentsOf: URL(fileURLWithPath: stalledFile)))
+    let slowRecord = stalledJobs.first { $0.id == slow }!
+    expect(!fast.isEmpty && slowRecord.pidStart == 0 && slowRecord.pid > 1, "the stop fixture has no saved process start time")
+    probeLock.withLock { slowGroup = slowRecord.pid }
+    var slowStopped: Bool?
+    DispatchQueue.global().async {
+        let didStop = stalled.stop(id: slow, room: room)
+        DispatchQueue.main.async { slowStopped = didStop }
+    }
+    expect(until { probeLock.withLock { sentTerm } }, "a live Process owned by this app can be signalled without a start time")
+    let fastStopped = call("job_stop", ["id": fast], other, link: stalled)
+    expect(!fastStopped.error && fastStopped.text.contains("Stopped") && slowStopped == nil, "a job in another chat can stop while this group is still being checked")
+    expect(until { slowStopped != nil } && slowStopped == false && stalled.running(room: room).map(\.id) == [slow],
+           "stop reports failure and the chip keeps a group that still looks alive")
+    expect(until { kill(-slowRecord.pid, 0) != 0 && errno == ESRCH }, "the real process group exited")
+    probeLock.withLock { slowGroup = nil }
+    expect(until { stalled.running(room: room).isEmpty }, "the group is removed from the chip when it finally disappears")
+    expect(until { ended.filter { ($0["line"] as? String)?.contains(slow) == true }.count == 1 },
+           "a late group exit sends one end notification")
+
+    // Both confirmation buttons use the jobs of the selected chat and its child records.
+    let host = Discussion(model: AppModel())
+    func chatWithChildJob() -> (parent: Conversation, child: Conversation, job: String, context: ToolContext) {
+        var parent = Conversation()
+        parent.turns = [ChatTurn(question: "Job deletion fixture")]
+        var child = Conversation()
+        child.meetingOf = MeetingLink(room: parent.id, turn: UUID())
+        child.turns = [ChatTurn(question: "Child job")]
+        host.conversations += [parent, child]
+        ChatStore.save(parent)
+        ChatStore.save(child)
+        var childContext = context
+        childContext.room = child.id
+        let job = id(call("job_start", ["command": "sleep 60", "why": "test"], childContext, answer: true).text)
+        expect(!job.isEmpty && JobLink.shared.running(room: parent.id).isEmpty, "only the child chat has a job")
+        return (parent, child, job, childContext)
+    }
+    let keep = chatWithChildJob()
+    let remove = chatWithChildJob()
+    func hasChat(_ id: UUID) -> Bool { host.conversations.contains { $0.id == id } }
+    host.delete(remove.parent.id) { alert in
+        expect(alert.buttons.count == 3, "a job in a child chat requires the job confirmation")
+        return .alertFirstButtonReturn
+    }
+    expect(host.stoppingJobsForDeletion && !host.canDeleteAll && hasChat(remove.parent.id), "deletion waits while jobs stop")
+    host.delete(keep.parent.id) { _ in fatalError("a second deletion must wait for the first") }
+    expect(until { !host.stoppingJobsForDeletion }, "deletion completes after stopping the job")
+    expect(!hasChat(remove.parent.id) && !hasChat(remove.child.id) && JobLink.shared.running(room: remove.child.id).isEmpty,
+           "Stop and Delete stops the child job and removes both chats")
+    expect(hasChat(keep.parent.id) && JobLink.shared.running(room: keep.child.id).map(\.id) == [keep.job], "the other chat and its job remain")
+    host.delete(keep.parent.id) { alert in
+        expect(alert.buttons.count == 3, "the other child job also prompts")
+        return .alertSecondButtonReturn
+    }
+    expect(!hasChat(keep.parent.id) && !hasChat(keep.child.id) && JobLink.shared.running(room: keep.child.id).map(\.id) == [keep.job],
+           "Delete and Keep Jobs Running removes both chats and leaves the child job")
+    expect(JobLink.shared.recentLog(id: keep.job, room: keep.child.id) == nil, "the deleted chat's job log is gone")
+    expect(!call("job_stop", ["id": keep.job], keep.context).error, "the test stops the job it kept")
 
     // A refused card starts nothing; user-only commands are never allowed by the timer.
     context.turn = UUID()

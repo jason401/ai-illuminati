@@ -149,6 +149,12 @@ struct ChatView<Model: ChatSettings>: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if discussion.stoppingJobsForDeletion {
+                ProgressView(L("삭제할 채팅의 작업을 멈추는 중…", "Stopping jobs in chats to be deleted…"))
+                    .controlSize(.small).padding(6).frame(maxWidth: .infinity).background(.regularMaterial)
+            }
+        }
         .background(GeometryReader { geometry in
             Color.clear
                 .onAppear { layout.measure(geometry.size.width) }
@@ -533,7 +539,7 @@ struct ChatView<Model: ChatSettings>: View {
         }
         Divider()
         Button(L("대화 삭제…", "Delete chat…"), role: .destructive) { discussion.delete(conversation.id) }
-            .disabled(discussion.runningRooms.contains(conversation.id))
+            .disabled(discussion.stoppingJobsForDeletion || discussion.runningRooms.contains(conversation.id))
     }
 
     // The same as dragging the chat onto a project folder: the projects it can go into.
@@ -729,6 +735,7 @@ struct ChatView<Model: ChatSettings>: View {
                 Button(L("작업 폴더 연결 끊기…", "Disconnect Work Folder…")) { discussion.disconnectProjectFolder(group.id, name: group.name) }
             }
             Button(L("프로젝트 삭제…", "Delete Project…")) { discussion.deleteProject(group.id, name: group.name) }
+                .disabled(discussion.stoppingJobsForDeletion)
         }
         .disabled(discussion.importingMaterials)
     }

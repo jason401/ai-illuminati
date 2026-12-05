@@ -762,7 +762,8 @@ Public names and why (everything else stays internal: `ProjectError`, `ProjectTo
   Its read-only `RunningJob` exposes `id` for row identity and actions, `command` for the row label, and `started`
   for elapsed time. `Notification.Name.projectJobStarted` (room) and the existing end notification refresh the chip.
   `JobLink.stop(id:room:)` shares the tool's process-group stop and reports whether the job is gone, so the chip and
-  deletion can wait on a worker. `JobLink.recentLog(id:room:)` gives the popover a bounded, checked log read through
+  deletion can wait on a worker. Stops for the same job are serialized. If the group survives the stop wait, it stays
+  listed and watched until it goes away. `JobLink.recentLog(id:room:)` gives the popover a bounded, checked log read through
   the existing job_status reader. All three calls scope access to the given room. Checked in testJobs.
 - `ProjectBinding.groupKey`: one project across its worktrees (`SidebarProjects.key` forwards to it). It is the binding's `id`
   when it has one, else the Git common folder or root as before.
@@ -933,7 +934,9 @@ everything else, Discussion's state above all, stays internal):
   box is kept, the app's own `drafts.json`; tests leave it nil and keep boxes in memory; quitting writes them), `unreadFile` (main.swift says where Unread is kept, the app's own `unread.json`, this Mac only; tests leave it nil), `importingMaterials`, `fillSpaceLocks`, `runningRooms`/`stoppingRooms` and their
   publishers); what the app's screens show (TODO board: `conversations`, `conversation`, `currentID`, `label`, `openBoard`,
   `viewingBoard`, `boardProject`, `hover`/`hoverKey`, `model`, `finishedTodoChatCounts(project:)` (eligible counts for the cleanup menu)
-  and `deleteFinishedTodoChats(project:olderThan:)` (project-scoped cleanup after confirmation); Project info: `listedConversations`, `showBoardTab`, `showTodoPanel` (2026-11-24: the
+  and `deleteFinishedTodoChats(project:olderThan:)` (project-scoped cleanup after confirmation);
+  `stoppingJobsForDeletion` and its publisher let Settings show progress and the TODO board disable repeat deletion
+  while the chat waits for jobs to stop. Project info: `listedConversations`, `showBoardTab`, `showTodoPanel` (2026-11-24: the
   TODO panel's ✕ and Project info's "TODOs left" open or close it and keep that choice),
   `disconnectProjectFolder`, `openTurn` (2026-11-19: a project memory note opens the chat and message it was written in); approvals: `approvalChatName`, `viewingRemote`, `approvalHome` (sub-room P3: a sub-room's request is answered and
   noticed in its main room, ApprovalAlerts); `markTodoDone`: the board's and cards' [Mark as done],

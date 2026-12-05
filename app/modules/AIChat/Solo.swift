@@ -742,7 +742,8 @@ extension Discussion {
         let choice = LocalModel.prompt(account)
         func prompt(_ size: LocalModel.Tier) -> String {
             let facts = choice == .brief ? nil
-                : MemoryStore.localFacts(MemoryStore.shared.snapshot, question: question, limit: LocalModel.budget(size).facts, short: size == .small)
+                : MemoryStore.localFacts(MemoryStore.shared.snapshot.visible(chat: id.flatMap(lock(of:)), account: account), question: question,
+                                         limit: LocalModel.budget(size).facts, short: size == .small)
             return Self.briefPrompt(account, history: history, question: question, facts: facts, tier: size, hands: hands, web: web)
         }
         switch choice {
@@ -1220,7 +1221,8 @@ extension Discussion {
         guard data.enabled else { return "" }
         let read = { id.flatMap { room in (self.host ?? self).conversations.first { $0.id == room } ?? self.conversations.first { $0.id == room } } }
         let chat = Thread.isMainThread ? read() : DispatchQueue.main.sync(execute: read)
-        let known = MemoryStore.rule(data, question: chat?.turns.last?.question ?? "")
+        let lock = chat?.isEnterprise == true ? chat?.enterpriseLock : nil
+        let known = MemoryStore.rule(data.visible(chat: lock, account: account), question: chat?.turns.last?.question ?? "")
         let save = account.provider == .ollama ? "" : MemoryStore.saveRule(data, chat: chat)
         return [known, save].filter { !$0.isEmpty }.joined(separator: "\n")
     }

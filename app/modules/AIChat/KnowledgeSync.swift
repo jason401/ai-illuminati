@@ -15,7 +15,8 @@ import AIProjects
 //   <folder>/knowledge/<deviceID>/skills/<id>/SKILL.md   each skill as this Mac last wrote it
 //   <folder>/knowledge/<deviceID>/state.json             what the lines add up to: a pass writes only the difference
 // Each Mac writes only its own folder (and host.json); it applies the other Macs' lines itself (KnowledgeMerge.swift). Project skills and project memory stay on their Mac (projects differ per Mac).
-// Enterprise skills go too (DeviceSync's includeSchool is for chats); user memory is never saved from Enterprise chats.
+// Enterprise skills go too (DeviceSync's includeSchool is for chats); facts saved in Enterprise chats (MemoryItem.lock) stay
+// on their Mac like those chats: this side reads only the open facts, so it neither writes nor matches the others.
 // Without state.json (the first pass) everything goes out once as `add` lines marked `initial`.
 // A pass compares the stores with state.json, so changes made while it was off or the app was closed go out too;
 // who made a change comes from the skills' history and from MemoryItem/MemoryChange.meeting. Changes in one pass are
@@ -83,7 +84,7 @@ final class KnowledgeSync {
     static let delay: TimeInterval = 3   // several changes in a row become one pass
     static let retry: TimeInterval = 60  // iCloud Drive away or a write failed: try again
 
-    init(sync: DeviceSync, skills: SkillStore = .shared, memory: @escaping () -> MemoryData? = { MemoryStore.shared.readableSnapshot },
+    init(sync: DeviceSync, skills: SkillStore = .shared, memory: @escaping () -> MemoryData? = { MemoryStore.shared.readableSnapshot?.open },
          updateMemory: @escaping ((inout MemoryData) -> Void) -> Bool = { MemoryStore.shared.update($0) },
          candidates: KnowledgeCandidates = .shared, local: URL = URL(fileURLWithPath: AccountStore.supportDir)) {
         self.sync = sync

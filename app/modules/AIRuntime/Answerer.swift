@@ -528,8 +528,10 @@ public enum Answerer {
             process.arguments = arguments
         }
         var executionEnvironment = run.environment(account.environment)
+        // The app's own memory (MemoryStore, project memory) is the only one: Claude Code's auto memory would be a second,
+        // hidden one per account folder that no other AI reads and no cleanup sees.
+        if account.provider == .claude { executionEnvironment["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1" }
         if account.provider == .claude, run.screenTools != nil {
-            executionEnvironment["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1"
             if run.folders == nil {
                 executionEnvironment["CLAUDE_CODE_DISABLE_CLAUDE_MDS"] = "1"
                 executionEnvironment["CLAUDE_CODE_DISABLE_FILE_MENTIONS"] = "1"

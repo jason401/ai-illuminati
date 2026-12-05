@@ -514,6 +514,8 @@ private func testCapabilityLaunches() {
                     expect(listed(manifest).intersection(screenNames) == (rule == .on ? screenNames : []),
                            "\(provider): workspace tools with screen \(rule)")
                     expect(manifest["appToolsOnly"] == nil, "workspace bridge retains its linked file tools")
+                    expect(provider != .claude || launch.environment["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] == "1",
+                           "Claude workspace launch disables auto memory too (the app's memory is the only one)")
                 }
             }
         }

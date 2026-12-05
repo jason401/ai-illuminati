@@ -45,11 +45,7 @@ enum AssistantApp {
             guard let usage = model?.latestUsage[$0.id] else { return nil }
             return usage.needsLogin ? 0 : usage.leftNow
         }
-        center.userMemory = {
-            let memory = MemoryStore.shared.data
-            guard memory.enabled else { return "" }
-            return ([memory.profile] + memory.items.prefix(15).map(\.text)).joined(separator: "\n")
-        }
+        center.userMemory = { MemoryStore.shared.assistantRule(question: $0) }
         center.forwarded = { id, text, done in
             guard let url = devices.devices.first(where: { $0.id == id })?.assistantConnection,
                   var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else {

@@ -82,7 +82,7 @@ AssistantCenter.todoBoard | var todoBoard: ((String) -> String?)?
 AssistantCenter.undoFact(_:) | @discardableResult func undoFact(_ id: String) -> Bool
 AssistantCenter.undoSetting(_:force:) | func undoSetting(_ id: String, force: Bool = false) -> AssistantCenter.UndoResult
 AssistantCenter.unseen | @Published var unseen: Int { get set }
-AssistantCenter.userMemory | var userMemory: () -> String
+AssistantCenter.userMemory | var userMemory: (String) -> String
 AssistantCenter.wakesToday | var wakesToday: Int { get }
 AssistantCenter.working | @Published var working: AssistantTrigger.Kind? { get set }
 AssistantContext | enum AssistantContext

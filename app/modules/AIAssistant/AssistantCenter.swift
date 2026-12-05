@@ -62,7 +62,8 @@ public final class AssistantCenter: ObservableObject {
     public var runTurn: ((AssistantTurn) -> Result<String, AssistantFailure>)?   // blocking, on a worker
     public var engines: () -> [Account] = { [] }                // cloud accounts the assistant may use
     public var left: (Account) -> Double? = { _ in nil }        // % left now (the smaller of 5 h and week)
-    public var userMemory: () -> String = { "" }
+    // The user's saved facts for one turn, those that match its text first (App: MemoryStore's open facts).
+    public var userMemory: (_ question: String) -> String = { _ in "" }
     public var device: () -> (id: String, name: String) = { ("this-mac", Host.current().localizedName ?? "Mac") }
     public var syncFolder: () -> URL? = { nil }                 // nil: one Mac, it is the owner
     public var notify: ((_ title: String, _ body: String) -> Void)?
@@ -436,7 +437,6 @@ public final class AssistantCenter: ObservableObject {
         working = trigger.kind
         refreshHeartbeat(now())
         let room = UUID(), at = now(), me = device().name
-        let memory = userMemory()
         activeUser = trigger.message
         var current = trigger
         var lane: [LaneMessage]?
@@ -453,6 +453,7 @@ public final class AssistantCenter: ObservableObject {
             if !lines.isEmpty { current.payload = lines.joined(separator: "\n\n") }
         }
         refreshBoard(at)
+        let memory = userMemory(current.payload ?? "")
         let prompt = AssistantContext.prompt(store: store, trigger: current, now: at, device: me, userMemory: memory, lane: lane)
         let turn = AssistantTurn(room: room, account: engine, prompt: prompt, profile: trigger.profile, workFolder: store.workFolder,
                                  readFolders: settings.readFolders, trigger: trigger)

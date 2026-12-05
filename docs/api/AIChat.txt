@@ -475,6 +475,7 @@ MemoryItem.by | var by: String?
 MemoryItem.createdAt | var createdAt: Date
 MemoryItem.id | var id: UUID
 MemoryItem.init(from:) | init(from decoder: any Decoder) throws
+MemoryItem.lock | var lock: EnterpriseLock? { get }
 MemoryItem.roomTitle | var roomTitle: String?
 MemoryItem.text | var text: String
 MemoryLink | final class MemoryLink
@@ -485,6 +486,7 @@ MemoryLink.shared | static let shared: MemoryLink
 MemoryLink.tools() | func tools() -> [[String : Any]]
 MemoryLink.tools(context:) | func tools(context: ToolContext) -> [[String : Any]]
 MemoryStore | final class MemoryStore
+MemoryStore.assistantRule(question:) | func assistantRule(question: String) -> String
 MemoryStore.data | @Published var data: MemoryData { get set }
 MemoryStore.profileLimit | static let profileLimit: Int
 MemoryStore.reload() | func reload()

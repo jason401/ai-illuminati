@@ -93,7 +93,8 @@ It runs only on your Mac. The developer runs no server and collects no data from
     `projects/<project>/knowledge-candidates.jsonl`. Review meetings are recorded in `knowledge-reviews.json`.
   - With sync on, this Mac's record of what it took from the other Macs: `knowledge-sync.json`.
 - **What is sent to an AI**, always to the AI service you chose for that answer, under your own account:
-  - Memory: the profile and saved facts go with every plain-chat and project request while memory is on.
+  - Memory: the profile and saved facts go with every plain-chat and project request while memory is on. A fact saved in
+    an Enterprise chat goes only with requests from that organization's Enterprise chats.
   - The `[Skills]` list: the names and short descriptions of the skills that are on (global and the current project's),
     in every request. Skills that are off are not listed.
   - A skill's full text, only when an AI reads it with `skill_read`.
@@ -109,7 +110,7 @@ It runs only on your Mac. The developer runs no server and collects no data from
   review's delete meets your own edit on another Mac, your edit stays), `skills/<id>/SKILL.md`,
   `state.json`, `device.json` (this Mac's name and sync times) and `candidates.jsonl`; `knowledge/host.json` names the Mac
   that holds the review meetings. Your other Macs read these files and apply the changes. Project skills and project
-  memory are never synced. Skills made in Enterprise chats are synced too; memory is never saved from Enterprise chats.
+  memory are never synced. Skills made in Enterprise chats are synced too; facts saved in Enterprise chats stay on their Mac.
 - iCloud Drive is end-to-end encrypted only when Advanced Data Protection is on for your Apple Account. With Standard
   Data Protection (the default) the files are encrypted in transit and on Apple's servers, but Apple holds the keys
   ([Apple: iCloud data security overview](https://support.apple.com/en-us/102651)). Turning sync off stops writing;

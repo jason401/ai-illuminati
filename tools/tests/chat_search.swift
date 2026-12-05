@@ -501,11 +501,52 @@ func testMemory() {
            && chat.briefPrompt(large, chat: open.id, history: [], question: "너 이름 뭐야") == nil
            && short.map { LocalChat.isEncoded($0) && $0.contains("Stanford 초음파") && !$0.contains("COMSOL") } == true,
            "a model on this Mac by size: a small one the profile and matching facts, a large one the full instruction")
-    expect(!offered(locked.id) && chat.memoryRule(claude, chat: locked.id).contains("Stanford") && chat.memoryRule(claude, chat: locked.id).contains("Enterprise chat: nothing from it is saved"),
-           "an Enterprise chat reads memory and never saves, even when asked")
+    // An Enterprise chat saves only for its organization: the fact keeps the chat's lock and goes to no other chat, review
+    // meeting, other Mac or the assistant; an Enterprise account still reads every open fact.
+    let school = Account(id: "mem-school", provider: .claude, name: "Claude (School)", dir: nil, school: true)
+    let worker = Account(id: "mem-work", provider: .codex, name: "ChatGPT (Work)", dir: nil, school: true)
+    func schoolSession(_ room: UUID) -> ToolContext { ToolContext(room: room, roots: [], asker: school, turn: link.newestTurn(room)) }
+    func schoolOffered(_ room: UUID, _ name: String = "remember") -> Bool { link.tools(context: schoolSession(room)).contains { $0["name"] as? String == name } }
+    func toolText(_ r: [String: Any]) -> String { ((r["content"] as? [[String: Any]])?.first?["text"] as? String) ?? "" }
+    func fact(_ id: UUID) -> String? { store.snapshot.items.first { $0.id == id }?.text }
+    expect(!offered(locked.id) && !offered(locked.id, "memory_forget"), "an account the lock keeps out gets no memory tools in it")
+    expect(schoolOffered(locked.id) && chat.memoryRule(school, chat: locked.id).contains("Stanford")
+           && chat.memoryRule(school, chat: locked.id).contains("kept only for this organization's Enterprise chats"),
+           "an Enterprise chat reads memory and, asked to remember, saves for its organization")
+    let kept = link.call("remember", ["text": "학교 과제 마감은 금요일"], context: schoolSession(locked.id))
+    let schoolFact = store.snapshot.items.last!
+    expect(kept["isError"] as? Bool == false && schoolFact.text == "학교 과제 마감은 금요일" && schoolFact.lock?.organization == "school",
+           "the fact keeps the chat's lock")
+    var otherOrg = locked; otherOrg.id = UUID(); otherOrg.enterpriseLock = EnterpriseLock(organization: "work", name: "Work", lockedAt: Date())
+    var personalRoom = open; personalRoom.id = UUID(); personalRoom.enterpriseLock = Enterprise.personalLock
+    chat.conversations += [otherOrg, personalRoom]
+    expect(chat.memoryRule(school, chat: locked.id).contains("금요일") && chat.memoryRule(gemma, chat: locked.id).contains("금요일")
+           && !chat.memoryRule(claude, chat: locked.id).contains("금요일")
+           && !chat.memoryRule(claude, chat: open.id).contains("금요일") && !chat.memoryRule(school, chat: open.id).contains("금요일")
+           && !chat.memoryRule(worker, chat: otherOrg.id).contains("금요일") && !chat.memoryRule(claude, chat: personalRoom.id).contains("금요일")
+           && chat.memoryRule(school, chat: open.id).contains("COMSOL과 MATLAB"),
+           "only that organization's Enterprise chats (its accounts, models on this Mac) get it; open, personal and other organizations' chats do not, Enterprise accounts there neither")
+    expect(!store.snapshot.open.items.contains { $0.id == schoolFact.id } && store.snapshot.open.items.contains { $0.id == saved.id }
+           && !store.assistantRule(question: "학교 과제 마감").contains("금요일") && store.assistantRule(question: "").contains("COMSOL과 MATLAB")
+           && store.assistantRule(question: "").contains("Stanford"),
+           "the review meeting and the other Macs read only open facts; so does the assistant, whichever account runs it")
     chat.change(locked.id) { $0.turns[0].question = "그거 잊어. 기억 고쳐" }
-    expect(!offered(locked.id, "memory_forget") && link.call("memory_forget", ["id": saved.shortID], context: session(locked.id))["isError"] as? Bool == true,
-           "an Enterprise chat cannot forget either")
+    let openFix = link.call("memory_replace", ["id": saved.shortID, "text": "학교 일정으로 바꿈"], context: schoolSession(locked.id))
+    expect(openFix["isError"] as? Bool == true && toolText(openFix).contains("changes only the facts saved in its organization's chats")
+           && link.call("memory_forget", ["id": saved.shortID], context: schoolSession(locked.id))["isError"] as? Bool == true
+           && fact(saved.id) == "COMSOL과 MATLAB을 씀", "an Enterprise chat cannot change a fact every AI reads")
+    expect(link.call("memory_replace", ["id": schoolFact.shortID, "text": "학교 과제 마감은 월요일"], context: schoolSession(locked.id))["isError"] as? Bool == false
+           && fact(schoolFact.id) == "학교 과제 마감은 월요일" && store.snapshot.items.first { $0.id == schoolFact.id }?.lock?.organization == "school",
+           "it changes its own organization's facts, which keep the lock")
+    chat.change(open.id) { $0.turns[$0.turns.count - 1].question = "그거 잊어" }
+    expect(link.call("memory_forget", ["id": schoolFact.shortID], context: session(open.id))["isError"] as? Bool == true && fact(schoolFact.id) != nil,
+           "an open chat cannot see or forget an Enterprise fact")
+    chat.change(open.id) { $0.turns[$0.turns.count - 1].question = "다음 실험은?" }
+    chat.change(locked.id) { $0.turns[0].question = "이거 기억해: 학교 과제" }
+    let reused = link.call("remember", ["text": "학교 과제 마감은 월요일"], context: schoolSession(locked.id))
+    expect(toolText(reused).contains("[\(schoolFact.shortID)]") && store.snapshot.items.filter { $0.text == "학교 과제 마감은 월요일" }.count == 1,
+           "(asked to remember again in its chat: the same fact)")
+    store.remove(schoolFact.id)
 
     // A new fact like a saved one: the answer shows that one with its id, how to fold them into one, and how full memory is.
     chat.change(open.id) { $0.turns[$0.turns.count - 1].question = "다음을 기억해 줘." }
@@ -557,6 +598,7 @@ func testMemory() {
     let dropped = store.snapshot.history.last!.id
     expect(store.undo(forgot) && store.undo(dropped) == false && text(added.id) == "COMSOL과 MATLAB 둘 다 매일 씀", "(put back for the rest)")
 
+    expect(!offered(open.id, "memory_search"), "every fact fits: no memory_search")
     // Many facts: those that match the message, within the limit.
     store.update { data in
         data.items += (0..<200).map { MemoryItem(text: "잡다한 사실 번호 \($0) 입니다 그리고 조금 더 긴 설명을 붙여서 길이를 늘립니다") }
@@ -565,6 +607,9 @@ func testMemory() {
     let many = MemoryStore.rule(store.snapshot, question: "트랜스듀서 공진 주파수 얼마였지?")
     expect(many.contains("2 MHz") && many.contains("others left out") && many.count < MemoryStore.profileLimit + MemoryStore.itemsLimit + 800,
            "over the limit: the matching facts go first and the rest is cut")
+    let found = said(link.call("memory_search", ["query": "공진 주파수"], context: session(open.id)))
+    expect(offered(open.id, "memory_search") && many.contains("memory_search finds them") && found.contains("2 MHz") && !found.contains("잡다한"),
+           "facts left out: memory_search finds those that match")
     let over = said(link.call("remember", ["text": "드립 커피를 좋아함"], context: session(open.id)))
     expect(over.hasPrefix("Saved to memory:") && over.contains("205 of 300 facts") && over.contains("Over that budget") && !over.contains("Nearly full"),
            "over the prompt budget: saved, with a warning only")
@@ -578,5 +623,5 @@ func testMemory() {
     expect(!store.undo(store.snapshot.history.last!.id) && text(added.id) == nil, "Undo of a forget never goes over the limit")
     store.update { $0.enabled = false }
     expect(chat.memoryRule(claude, chat: open.id).isEmpty && !offered(open.id), "memory off: nothing given, nothing saved")
-    print("PASS: memory (profile and facts with short ids, remember only when asked and only for its own message, replace/forget with Undo, similar facts and usage, Enterprise reads only, no secrets or repeats, limits, off)")
+    print("PASS: memory (profile and facts with short ids, remember only when asked and only for its own message, replace/forget with Undo, similar facts and usage, Enterprise facts only for their organization, memory_search, no secrets or repeats, limits, off)")
 }

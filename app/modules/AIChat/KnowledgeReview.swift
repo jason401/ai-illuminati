@@ -228,8 +228,9 @@ public enum KnowledgeReview {
     }
 
     // What the meeting reads: each candidate with the saved skills or facts most like it, then the rules.
+    // Enterprise facts (MemoryItem.lock) never reach the meeting: its AIs are open-chat accounts.
     static func material(_ candidates: [Candidate]) -> String {
-        let memory = MemoryStore.shared.snapshot.items
+        let memory = MemoryStore.shared.snapshot.open.items
         var out: [String] = []
         for c in candidates {
             let row = c.row, content = row.content
@@ -398,7 +399,7 @@ public enum KnowledgeReview {
                 }
             case (.modify, .memory):
                 let text = decision.text ?? c.row.content["text"] ?? ""
-                let items = MemoryStore.shared.snapshot.items
+                let items = MemoryStore.shared.snapshot.open.items
                 guard let key = decision.target ?? c.row.content["replaces_id"], let fact = match(key, in: items, id: \.id)
                 else { refuse("No such saved fact to modify."); break }
                 guard touched.insert(fact.id).inserted else { refuse("This fact was already changed in this review.", retry: true); break }

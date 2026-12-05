@@ -318,8 +318,10 @@ func testProjectMemory() {
     let enterpriseRule = chat.projectMemoryRule(school, chat: locked.id)
     expect(all.isSubset(of: names(schoolSession)) && enterpriseRule.contains("project_memory_add") && enterpriseRule.contains("School"),
            "the matching Enterprise AI receives both write tools and the organization rule")
-    expect(!names(schoolSession).contains("remember") && !ok(link.call("remember", ["text": "Private fixture fact"], context: schoolSession)),
-           "global memory stays read-only")
+    expect(names(schoolSession).contains("remember") && ok(link.call("remember", ["text": "Private fixture fact"], context: schoolSession))
+           && MemoryStore.shared.snapshot.items.last.map { $0.text == "Private fixture fact" && $0.lock?.organization == schoolLock.organization } == true,
+           "a fact saved in an Enterprise chat keeps the chat's lock")
+    MemoryStore.shared.update { $0.items.removeAll { $0.text == "Private fixture fact" } }
     let saved = link.call("project_memory_add", ["kind": "decision", "text": "Enterprise fixture decision"], context: schoolSession)
     let firstEnterprise = store.notes(key).last!
     expect(ok(saved) && firstEnterprise.account == school.id && firstEnterprise.text == "Enterprise fixture decision",

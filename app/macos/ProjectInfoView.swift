@@ -78,6 +78,7 @@ struct ProjectInfoView: View {
 
     private func allowedRules(_ bindings: [ProjectBinding]) -> some View {
         let result = Result { try permissions.entries(project: bindings) }
+        let dateFormat = Date.FormatStyle(date: .abbreviated, time: .omitted, locale: AppLanguage.current.locale)
         return section(L("허용한 명령·도메인", "Allowed commands and domains"), systemImage: "checkmark.shield") {
             switch result {
             case .success(let entries) where entries.isEmpty:
@@ -89,7 +90,7 @@ struct ProjectInfoView: View {
                         VStack(alignment: .leading, spacing: 3) {
                             Text(verbatim: entry.rule).font(.system(size: 12, design: .monospaced))
                                 .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-                            let date = entry.savedAt?.formatted(date: .abbreviated, time: .omitted) ?? L("저장 날짜 없음", "Date unavailable")
+                            let date = entry.savedAt?.formatted(dateFormat) ?? L("저장 날짜 없음", "Date unavailable")
                             Text(verbatim: [date, entry.card].compactMap { $0 }.joined(separator: " · "))
                                 .font(.system(size: 11)).foregroundColor(.secondary)
                         }

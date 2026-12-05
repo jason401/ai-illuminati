@@ -343,29 +343,41 @@ func testAskUser() {
     // A version 1 project entry has only the original rule string. Normal approvals add metadata without changing the format.
     let legacy = ProjectBinding(root: project.root, common: project.common, remote: "", remoteURL: "")
     let identifiedLegacy = ProjectWork.identified(legacy)
-    let legacyRule = "Bash(make clean)"
-    let fixture: [String: Any] = ["version": 1, "projects": [legacy.root: [legacyRule]]]
+    let rootRule = "Bash(make clean)", commonRule = "Bash(make format)", sharedRule = "Bash(make check)"
+    let fixture: [String: Any] = ["version": 1, "projects": [legacy.root: [rootRule, sharedRule], legacy.common: [commonRule, sharedRule]]]
+    let expectedLegacyRules = [commonRule, sharedRule, rootRule]
     try? JSONSerialization.data(withJSONObject: fixture).write(to: rulesURL)
     let legacyEntries = try? PermissionRules.shared.entries(project: [identifiedLegacy])
-    expect(legacyEntries?.map(\.rule) == [legacyRule] && legacyEntries?.first?.savedAt == nil && legacyEntries?.first?.card == nil,
+    expect(legacyEntries?.map(\.rule) == expectedLegacyRules && legacyEntries?.allSatisfy { $0.savedAt == nil && $0.card == nil } == true,
            "rules from 2/6-a appear without invented dates or card labels")
+    func projectLaunchRules(_ binding: ProjectBinding) -> [String]? {
+        let workspace = WorkspaceInvocation(binding: WorkspaceBinding(roots: sibling.roots, project: binding), room: sibling.room)
+        return launchRules(.app(asker, workspace))
+    }
+    expect((try? PermissionRules.shared.entries(project: [legacy]))?.map(\.rule) == expectedLegacyRules,
+           "a legacy binding without an ID lists rules from both keys")
+    expect(projectLaunchRules(identifiedLegacy) == expectedLegacyRules && projectLaunchRules(legacy) == expectedLegacyRules,
+           "legacy project launches with both keys' rules once, with or without an ID")
+    expect(projectLaunchRules(project) == [], "a separate project on the same worktree does not inherit legacy rules")
     let projectRule = "Bash(make docs)", domainRule = "WebFetch(domain:example.org)"
     _ = native(ask(inProject, "make docs", [projectRule]), inProject, project: project, answer: true, scope: .project)
     _ = native(network("example.org", [domainRule]), inProject, project: project, answer: true, scope: .project)
     let entries = try? PermissionRules.shared.entries(project: [project])
     expect(entries?.map(\.rule) == [projectRule, domainRule] && entries?.first?.savedAt != nil
            && entries?.first?.card?.contains(asker.name) == true, "the project list displays the saved date and card label")
-    let siblingWorkspace = WorkspaceInvocation(binding: WorkspaceBinding(roots: sibling.roots, project: project), room: sibling.room)
-    expect(launchRules(.app(asker, siblingWorkspace)) == [projectRule, domainRule], "another project chat launches with both rules")
+    expect(projectLaunchRules(project) == [projectRule, domainRule], "another project chat launches with both rules")
     try? PermissionRules.shared.revoke(projectRule, project: [project])
     expect((try? PermissionRules.shared.entries(project: [project]))?.map(\.rule) == [domainRule]
-           && launchRules(.app(asker, siblingWorkspace)) == [domainRule], "single deletion preserves other rules and updates the next launch")
+           && projectLaunchRules(project) == [domainRule], "single deletion preserves other rules and updates the next launch")
     try? PermissionRules.shared.revoke(nil, project: [project])
     expect((try? PermissionRules.shared.entries(project: [project]))?.isEmpty == true
-           && launchRules(.app(asker, siblingWorkspace)) == [], "clear all removes the remaining rules from the next launch")
-    expect((try? PermissionRules.shared.entries(project: [legacy]))?.map(\.rule) == [legacyRule], "another project using the same root is untouched")
-    try? PermissionRules.shared.revoke(legacyRule, project: [identifiedLegacy])
-    expect((try? PermissionRules.shared.entries(project: [legacy]))?.isEmpty == true, "a legacy rule can be revoked")
+           && projectLaunchRules(project) == [], "clear all removes the remaining rules from the next launch")
+    expect(projectLaunchRules(legacy) == expectedLegacyRules, "clearing a separate project leaves the legacy project untouched")
+    try? PermissionRules.shared.revoke(sharedRule, project: [identifiedLegacy])
+    expect(projectLaunchRules(identifiedLegacy) == [commonRule, rootRule], "single revocation removes the rule from both legacy keys")
+    try? PermissionRules.shared.revoke(nil, project: [legacy])
+    expect((try? PermissionRules.shared.entries(project: [identifiedLegacy]))?.isEmpty == true
+           && projectLaunchRules(identifiedLegacy) == [], "clearing a legacy binding without an ID also revokes common-path rules")
     if let savedRules { try? savedRules.write(to: rulesURL, options: .atomic) }
     context.turn = UUID()
 

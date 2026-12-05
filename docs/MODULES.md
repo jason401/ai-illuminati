@@ -734,7 +734,8 @@ Public names and why (everything else stays internal: `ProjectError`, `ProjectTo
   this project", hidden without a project, and with none for user-only or cut commands and files), which every card
   view (chat, approval window, inbox, iPhone through RemoteChats) shows and sends back with `ProjectCenter.decide(_:allow:scope:)`.
   `PermissionRules` (`shared`, `rules(room:project:asker:)`): the saved rules (a chat's in memory, a project's in
-  project-permissions.json by project id) that the app gives each Claude call as `WorkspaceInvocation.allowRules`; the
+  project-permissions.json by project id) that the app gives each Claude call as `WorkspaceInvocation.allowRules`; legacy
+  bindings check both the Git common path and worktree root for launch, listing, and revocation. The
   same rule asked again is allowed without a card. `asker`: none while Settings by AI turns that AI's outside sandbox
   off, so a remembered rule never skips the card that refuses. A rule is kept only when it is exactly the shown command
   or the asked host's domain. `entries(room:)` gives the title-bar chip its count and list, and `revoke(_:room:)` removes

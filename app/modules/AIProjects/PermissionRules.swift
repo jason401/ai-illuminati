@@ -34,12 +34,14 @@ public final class PermissionRules: ObservableObject {
     }
     static func key(_ project: ProjectBinding) -> String { project.id ?? project.root }
 
-    private static func managementKeys(_ bindings: [ProjectBinding]) -> [String] {
+    private static func projectKeys(_ bindings: [ProjectBinding]) -> [String] {
         var seen = Set<String>()
-        return bindings.flatMap { binding in
-            let key = Self.key(binding)
-            // Old chat bindings acquire their Git common path as the id. Older rules can still use the worktree root.
-            return binding.id == binding.common && key != binding.root ? [key, binding.root] : [key]
+        return bindings.flatMap { binding -> [String] in
+            // Legacy bindings can use either the Git common path or their worktree root.
+            if (binding.id == nil || binding.id == binding.common), !binding.common.isEmpty, binding.common != binding.root {
+                return [binding.common, binding.root]
+            }
+            return [Self.key(binding)]
         }.filter { seen.insert($0).inserted }
     }
 
@@ -54,7 +56,7 @@ public final class PermissionRules: ObservableObject {
         let saved = try load()
         var entries: [Entry] = []
         var seen = Set<String>()
-        let keys = Self.managementKeys(bindings)
+        let keys = Self.projectKeys(bindings)
         for key in keys {
             for rule in saved.projects[key] ?? [] where seen.insert(rule).inserted {
                 let info = keys.compactMap { saved.approvals?[$0]?[rule] }.max { $0.savedAt < $1.savedAt }
@@ -77,7 +79,7 @@ public final class PermissionRules: ObservableObject {
         lock.lock(); defer { lock.unlock() }
         var saved = try load()
         var removed = false
-        for key in Self.managementKeys(bindings) {
+        for key in Self.projectKeys(bindings) {
             guard let old = saved.projects[key] else { continue }
             let remaining = rule.map { value in old.filter { $0 != value } } ?? []
             guard remaining != old else { continue }
@@ -94,8 +96,11 @@ public final class PermissionRules: ObservableObject {
     public func rules(room: UUID, project: ProjectBinding?, asker: Account?) -> [String] {
         guard AskLink.outsideAllowed(asker) else { return [] }
         lock.lock(); defer { lock.unlock() }
-        let saved = project.flatMap { (try? load())?.projects[Self.key($0)] } ?? []
-        return (chats[room] ?? []) + saved.filter { !(chats[room] ?? []).contains($0) }
+        let chatRules = chats[room] ?? []
+        guard let project, let saved = try? load() else { return chatRules }
+        var seen = Set(chatRules)
+        let projectRules = Self.projectKeys([project]).flatMap { saved.projects[$0] ?? [] }
+        return chatRules + projectRules.filter { seen.insert($0).inserted }
     }
 
     // false: not saved (no project, or a file this version cannot read, which is never overwritten).

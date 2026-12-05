@@ -28,7 +28,9 @@ struct AutoApprovalChip: View {
                 }
                 Divider()
                 let count = permissions.entries(room: room).count
-                Button(L("이 채팅에서 허용한 것 \(count)개", "Allowed in this chat (\(count))")) { panel.open = true }
+                Button(L("이 채팅에서 허용한 것 \(count)개", "Allowed in this chat (\(count))")) {
+                    DispatchQueue.main.async { panel.open = true }
+                }
             } label: {
                 Label(remaining > 0 ? L("자동 승인 · \(AutoApproval.left(remaining))", "Auto-approve · \(AutoApproval.left(remaining))") : L("자동 승인", "Auto-approve"),
                       systemImage: remaining > 0 ? "checkmark.shield.fill" : "checkmark.shield")
@@ -43,8 +45,8 @@ struct AutoApprovalChip: View {
                       "Set the auto-approve time: while on, a card the app may settle is allowed after 5 minutes without you; switching on allows cards that already waited 5 minutes at once. Applies to every chat."))
             .accessibilityLabel(L("자동 승인", "Auto-approve"))
             .accessibilityValue(remaining > 0 ? L("켜짐, \(AutoApproval.left(remaining)) 남음", "On, \(AutoApproval.left(remaining)) left") : L("끔", "Off"))
-            .popover(isPresented: $panel.open, arrowEdge: .bottom) { ChatPermissionList(room: room) }
         }
+        .popover(isPresented: $panel.open, arrowEdge: .bottom) { ChatPermissionList(room: room) }
         .onChange(of: room) { _ in panel.open = false }
     }
 }

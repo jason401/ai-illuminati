@@ -582,9 +582,11 @@ Public names and why (everything else stays internal: `AutoGuard` whole, `Worksp
   `PermissionRules`, which this module cannot import, so the app sets them per call), written as Claude's
   `permissions.allow` beside the deny rules (deny wins: knowledge and Git data stay closed); a command rule only with
   Bash, a domain rule only with the AI's web. Checked in workspace_contract.
-  `codexFullAccessBlocked` tells the app when managed Codex must use the card-mode launch for full auto.
-  The fallback attaches a permission handler while the auto-approval timer is active at launch and checks the
-  timer again for each new request. The existing card rules still govern manual and automatic approval.
+  `codexFullAccessBlocked` lets the app detect when managed policy requires a card-mode launch for full auto
+  with the terminal enabled. This fallback attaches a permission handler if the auto-approval timer is active
+  at launch and checks the timer again for each new request. Turning on the timer mid-answer first enables
+  approvals for the next answer if it started without the handler. With the terminal off, the existing
+  card-mode rules govern approval.
   `codexApprovalPolicyForRequests` lets the app pass an allowed asking policy to AIRuntime, or disable
   requests when the managed requirements allow none. The app and the launch arguments use the same
   managed policy for each answer. Checked in run_conditions, workspace_contract and runtime_contract.

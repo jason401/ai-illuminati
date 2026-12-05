@@ -219,11 +219,14 @@ reviewer `user`/`auto_review`, web search `cached`/`disabled`, network 관리 �
   웹 꺼진 AI는 기억한 것 빼고). `network_access`는 여기서 false 그대로(exec는 물을 수 없음).
 - `CodexAppServer.plan`: 승인 핸들러와 관리 정책이 허용한 승인값이 있고, `workspace-write`와 `features.network_proxy`를 쓸 때
   `network_access=true`. 관리 proxy가 없으면(개인) 켜면 묻지 않고 다 열리므로 그대로 false(권한 상승 `Bash` 질문으로 묻는다).
-  학교 Full auto에서 정책이 full access를 막으면 카드 모드의 샌드박스와 환경을 쓴다. 타이머가 켜진 상태에서 시작해야
-  승인 핸들러가 붙고 네트워크 허용 목록이 적용된다. 새 승인 요청을 받으면 타이머를 다시 확인한다.
+  터미널이 켜진 학교 Full auto에서 정책이 full access를 막으면 카드 모드의 샌드박스와 환경을 쓴다.
+  답을 시작할 때 타이머가 켜져 있어야 승인 핸들러가 붙고 네트워크 허용 목록이 적용된다. 진행 중 처음 켜면 다음 답부터 적용된다.
+  승인 핸들러가 붙은 답은 새 승인 요청마다 타이머를 확인한다. 터미널이 꺼져 있으면 기존 카드 모드의 승인 규칙을 따른다.
 - 카드: 기존 `SandboxNetworkAccess` → AskLink "네트워크 접속", 허용은 `acceptForSession`, "항상 허용"은 `WebFetch(domain:)` 규칙 →
   다음 답부터 허용 목록에 들어감. 자동 승인 타이머 대상.
 - exec로 도는 호출(progress 없음)은 network false 그대로라 정책 proxy가 묻는 순간 403(전과 같음).
+- 설치 앱에서 학교 Full auto의 네트워크 카드를 확인하려면 터미널과 타이머를 켜고, 앱의 허용 목록에 없고 관리 정책이
+  차단하지 않는 도메인에 접속하는 새 답을 시작한다. 기본 `pip install`의 PyPI 호스트는 허용 목록에 있다.
 
 
 - MCP 도구(`mcp_servers.illuminati`) 호출의 승인·elicitation이 app-server에서 어떻게 오는지, `mcpToolCall` 항목의 실제 필드.

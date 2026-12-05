@@ -195,7 +195,18 @@ func runConditionsCapture() -> String {
     AutoApproval.stop()
     expect(timerRun.permission?(NativePermission(tool: "SandboxNetworkAccess", input: ["host": "example.com"])) == .deny("The auto-approval timer is off."),
            "a new school approval is declined if the timer was turned off after launch")
-    expect(RunConditions.app(school, schoolAuto).permission == nil, "school full auto with the timer off has no permission handler")
+    let timerOffRun = RunConditions.app(school, schoolAuto)
+    expect(timerOffRun.permission == nil, "school full auto with the timer off has no permission handler")
+    UserDefaults.app.set(Date().addingTimeInterval(3600).timeIntervalSince1970, forKey: AutoApproval.untilKey)
+    expect(timerOffRun.permission == nil && RunConditions.app(school, schoolAuto).permission != nil,
+           "turning on the timer enables approvals for the next school full auto answer")
+    AutoApproval.stop()
+
+    let schoolTerminal = AICapabilities.rule(school, .terminal)
+    AICapabilities.set(.off, for: school, .terminal)
+    expect(RunConditions.app(school, schoolAuto).permission != nil,
+           "school full auto with the terminal off keeps card-mode approvals even with the timer off")
+    AICapabilities.set(schoolTerminal, for: school, .terminal)
 
     writeSchoolRules(schoolRules.replacingOccurrences(of: "\"on-request\", \"untrusted\"", with: "\"never\""))
     let silentRun = RunConditions.app(school, WorkspaceInvocation(binding: off, room: UUID(), account: school))

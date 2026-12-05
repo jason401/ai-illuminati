@@ -42,8 +42,9 @@ extension RunConditions {
         answering.account = account
         let knowledgeSandbox = answering.protectKnowledge(syncFolder: DeviceSync.configuredFolder)
         let project = workspace.binding.projectRunID != nil
-        let policyFallback = workspace.binding.fullAccessActive && answering.codexFullAccessBlocked
-        let guarded = workspace.binding.fullAccessActive && AICapabilities.rule(account, .terminal) != .off && !policyFallback
+        let fullAccessWithTerminal = workspace.binding.fullAccessActive && AICapabilities.rule(account, .terminal) != .off
+        let policyFallback = fullAccessWithTerminal && answering.codexFullAccessBlocked
+        let guarded = fullAccessWithTerminal && !policyFallback
         // Project work: one cancellable process group (project_process.py), stopped as a whole at the end.
         if project {
             run.wrapper = ["/usr/bin/python3", WorkspaceInvocation.resources.appendingPathComponent("project_process.py").path]

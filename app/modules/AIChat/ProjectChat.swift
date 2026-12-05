@@ -317,12 +317,14 @@ extension Discussion {
     // Ask again: opens the chat and sends a short message so the AI checks again and shows a new card.
     // A draft or attached images the user has in the message box stay there, unsent. When the chat cannot
     // answer now (busy, or three chats answering), the note stays so the user can ask again later.
-    func askAgain(_ request: ProjectApproval) {
-        open(request.room)
+    // open: false from the inbox and the phone, which leave the open chat as it is.
+    @discardableResult func askAgain(_ request: ProjectApproval, open opening: Bool = true) -> String? {
+        if opening { open(request.room) }
         let text = request.title.hasPrefix("stable") ? L("stable 배포 다시 진행해 줘", "Please publish stable again")
             : L("방금 허가를 기다리던 작업 다시 진행해 줘", "Please continue the work that was waiting for approval")
-        if let reason = startTurn(room: request.room, question: text) { attachmentError = reason; return }
+        if let reason = startTurn(room: request.room, question: text) { if opening { attachmentError = reason }; return reason }
         ProjectCenter.shared.dismiss(request.id)
+        return nil
     }
     // The permission dialog before a Git project works in full auto (+ menu of a chat and the sidebar Projects +).
     static func allowProjectWork(_ project: ProjectBinding) -> Bool {

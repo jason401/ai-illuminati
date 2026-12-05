@@ -60,6 +60,11 @@ public enum RemotePage {
             "chipModel": L("모델", "Model"),
             "chipEffort": L("thinking", "Thinking"),
             "dismiss": L("빼기", "Remove"),
+            "mine": L("메인방이 맡는 일: ", "The main room's part: "),
+            "parked": L("⏸ 보류됨 · 답하면 다시 진행", "⏸ Parked · answer to go on"),
+            "recommended": L(" (추천)", " (recommended)"),
+            "result": L("결과 보기", "Show the result"),
+            "assumed": L("가정: ", "Assumed: "),
             "dismissed": L("요청을 알림함에서 뺐어요", "Removed from the inbox"),
             "undo": L("되돌리기", "Undo"),
             "notes": L("메모", "Notes"),
@@ -257,6 +262,19 @@ h1 { font-size:30px; font-weight:700; margin:4px 12px 10px; letter-spacing:-.3px
 @media (prefers-reduced-motion: reduce) { .ring, .spin { animation:none; } }
 @keyframes spin { to { transform:rotate(360deg); } }
 /* The inbox atop the list (the Mac's panel): 🔴 blocked and 🟡 to check, the time left on the right. */
+.approval .reason { font-size:14px; margin:0 0 6px; white-space:pre-wrap; overflow-wrap:anywhere; }
+.approval .qitem { font-size:14px; font-weight:500; margin:6px 0 2px; }
+.approval .sub { color:var(--dim); font-size:13px; white-space:pre-wrap; overflow-wrap:anywhere; }
+.approval .sub.warn { color:var(--warn); }
+.approval .opts { display:flex; flex-wrap:wrap; gap:6px; margin:4px 0; }
+.approval .opts button { flex:none; font-size:14px; padding:6px 10px; border-radius:10px; background:var(--fill); color:var(--accent); }
+.approval .acts { flex-wrap:wrap; }
+.approval .acts button { flex:1 1 40%; }
+.approval textarea { width:100%; box-sizing:border-box; margin-top:8px; font:15px -apple-system, system-ui; color:var(--text); background:var(--fill);
+  border:0; border-radius:10px; padding:8px 10px; resize:vertical; }
+.approval ol.plan { margin:4px 0 6px; padding-left:20px; font-size:14px; }
+.approval ol.plan li { margin:4px 0; }
+.approval .result pre { white-space:pre-wrap; overflow-wrap:anywhere; max-height:50vh; overflow:auto; font:13px -apple-system, system-ui; color:var(--text); }
 .dot.red { background:var(--red); } .dot.yellow { background:#f2c200; }
 .row .left { color:var(--dim); font-size:12px; flex:none; max-width:40%; text-align:right; }
 .approval.inboxcard { margin:0 12px 10px 34px; padding:10px 12px; border-radius:12px; box-shadow:none; }
@@ -735,6 +753,8 @@ function back() {
   else { history.replaceState(null, '', location.pathname + location.search); route(); }
 }
 function route() {
+  // A notification's #inbox: the list, whose top is the inbox.
+  if (location.hash === '#inbox') { history.replaceState(null, '', location.pathname + location.search); $('listScroll').scrollTop = 0; }
   const h = location.hash;
   let m, id = null, project = null, isNew = false;
   const isUpdate = h === '#update';
@@ -793,10 +813,59 @@ function chatRow(c, child) {
 }
 // The inbox's 🔴/🟡 (GET /api/chats "inbox"): a row opens its chat (the AI's request or TODO is answered there);
 // A card's Allow buttons that also remember the answer ("For this chat", "Always in this project"), in their own row.
-function decision(b) { return b.dataset.scope ? { allow: true, scope: b.dataset.scope } : { allow: b.dataset.allow === '1' }; }
-function scopeButtons(scopes, idAttr) {
-  if (!scopes || !scopes.length) return '';
-  return '<div class="buttons">' + scopes.map(s => '<button class="scope" ' + idAttr + ' data-allow="1" data-scope="' + esc(s.scope) + '">' + esc(s.label) + '</button>').join('') + '</div>';
+// Always Allow (an outside tool's rule) and Allow during this split (a sub-room's command) are such buttons too.
+function decision(b) {
+  if (b.dataset.always) return { allow: true, always: true };
+  if (b.dataset.split) return { allow: true, split: true };
+  return b.dataset.scope ? { allow: true, scope: b.dataset.scope } : { allow: b.dataset.allow === '1' };
+}
+// A waiting approval's card body, in the inbox and in its chat: a split's parts as a list, what it does (Details), then
+// Deny / Allow and a row of the other Allow buttons.
+function approvalBody(a, idAttr, openKey) {
+  let out = '';
+  if (a.plan) out += '<ol class="plan">' + a.plan.map(p => '<li><b>' + esc(p.name) + '</b> ' + esc(p.goal) + '<div class="sub">' + esc(p.owned) + '</div></li>').join('') + '</ol>' +
+    (a.mine ? '<div class="sub">' + esc(S.mine + a.mine) + '</div>' : '');
+  if (a.detail) out += '<details' + (openKey ? ' data-open="' + esc(openKey) + '"' + (inboxOpen.has(openKey) ? ' open' : '') : '') + '><summary>' + esc(S.details) + '</summary><pre>' + esc(a.detail) + '</pre></details>';
+  out += '<div class="buttons"><button class="deny" ' + idAttr + ' data-allow="0">' + esc(a.denyLabel || S.deny) + '</button>' +
+    '<button class="allow" ' + idAttr + ' data-allow="1">' + esc(a.allowLabel || S.allow) + '</button></div>';
+  const more = (a.scopes || []).map(s => '<button class="scope" ' + idAttr + ' data-allow="1" data-scope="' + esc(s.scope) + '">' + esc(s.label) + '</button>')
+    .concat(a.always ? ['<button class="scope" ' + idAttr + ' data-allow="1" data-always="1">' + esc(a.always) + '</button>'] : [])
+    .concat(a.split ? ['<button class="scope" ' + idAttr + ' data-allow="1" data-split="1">' + esc(a.split) + '</button>'] : []);
+  return out + (more.length ? '<div class="buttons">' + more.join('') + '</div>' : '');
+}
+// A TODO's question (why, each point with its choices: a tap adds "point → choice" to the answer box) or its result.
+function todoBody(i) {
+  const t = i.todo; let out = '';
+  if (t.reason) out += '<div class="reason">' + esc(t.reason) + '</div>';
+  if (t.parked) out += '<div class="sub warn">' + esc(S.parked) + '</div>';
+  for (const q of t.items || []) {
+    out += '<div class="qitem">• ' + esc(q.text) + '</div>';
+    if (q.options && q.options.length) out += '<div class="opts">' + q.options.map(o => '<button data-opt="' + esc(i.id) + '" data-q="' + esc(q.text) + '" data-o="' + esc(o) + '">' +
+      esc(o + (o === q.recommended ? S.recommended : '')) + '</button>').join('') + '</div>';
+  }
+  if (t.result) {
+    const key = 'r.' + i.id;
+    out += '<details class="result" data-open="' + esc(key) + '"' + (inboxOpen.has(key) ? ' open' : '') + '><summary>' + esc(S.result) + '</summary><pre>' + esc(t.result) + '</pre></details>';
+  }
+  if (t.assumptions) out += '<div class="sub">' + esc(S.assumed + t.assumptions) + '</div>';
+  if (t.error) out += '<div class="sub warn">' + esc(t.error) + '</div>';
+  return out;
+}
+// An item's buttons (POST /api/inbox/<id>/<do>), with an answer box when one of them sends text; what was typed is kept
+// while the list redraws.
+const inboxDrafts = {};
+function actionsBody(i) {
+  const box = i.actions.some(a => a.text) ? '<textarea rows="2" data-text="' + esc(i.id) + '" placeholder="' + esc(i.placeholder || '') + '">' + esc(inboxDrafts[i.id] || '') + '</textarea>' : '';
+  return box + '<div class="buttons acts">' + i.actions.map(a => '<button class="' + (a.primary ? 'allow' : 'scope') + '" data-act="' + esc(a.do) + '" data-item="' + esc(i.id) + '"' +
+    (a.text === 'required' ? ' data-need="1"' : '') + (a.confirm ? ' data-confirm="' + esc(a.confirm) + '"' : '') + '>' + esc(a.label) + '</button>').join('') + '</div>';
+}
+async function inboxDo(b) {
+  const id = b.dataset.item, box = $('list').querySelector('textarea[data-text="' + CSS.escape(id) + '"]'), text = box ? box.value.trim() : '';
+  if (b.dataset.need && !text) { if (box) box.focus(); return; }
+  if (b.dataset.confirm && !confirm(b.dataset.confirm)) return;
+  b.closest('.approval').querySelectorAll('button').forEach(x => x.disabled = true);
+  try { await api('/api/inbox/' + encodeURIComponent(id) + '/' + encodeURIComponent(b.dataset.act), { text }); delete inboxDrafts[id]; } catch (err) { alert(err.message); }
+  lastList = ''; loadList();
 }
 // a chat's approval has Deny / Allow under it, like its card. Open details stay open while the list redraws.
 const inboxOpen = new Set();
@@ -811,12 +880,10 @@ function inboxRows(items) {
       : '<div class="row">' + inner + '</div>';
     if (i.dismiss && i.room) return '<div class="swipe" data-dismiss="' + esc(i.room) + '"><div class="act"><button class="actbtn" type="button">' + ICON_CHECK +
       esc(S.dismiss) + '</button></div>' + row + '</div>';
-    if (!i.approval) return row;
-    return row + '<div class="approval inboxcard">' +
-      (i.detail ? '<details data-open="' + esc(i.approval) + '"' + (inboxOpen.has(i.approval) ? ' open' : '') + '><summary>' + esc(S.details) + '</summary><pre>' + esc(i.detail) + '</pre></details>' : '') +
-      '<div class="buttons"><button class="deny" data-approve="' + esc(i.approval) + '" data-allow="0">' + esc(i.denyLabel || S.deny) + '</button>' +
-      '<button class="allow" data-approve="' + esc(i.approval) + '" data-allow="1">' + esc(i.allowLabel || S.allow) + '</button></div>' +
-      scopeButtons(i.scopes, 'data-approve="' + esc(i.approval) + '"') + '</div>';
+    let body = '';
+    if (i.approval) body = approvalBody(i, 'data-approve="' + esc(i.approval) + '"', i.approval);
+    else { if (i.todo) body += todoBody(i); if (i.actions && i.actions.length) body += actionsBody(i); }
+    return body ? row + '<div class="approval inboxcard">' + body + '</div>' : row;
   }).join('');
 }
 $('list').addEventListener('toggle', e => {
@@ -870,7 +937,8 @@ async function loadList() {
     const data = await api(listPath());
     if (searching) return;
     const text = stable(data);
-    if (text === lastList || swBusy()) return;   // a row being swiped or held open is not redrawn under the finger
+    // A row being swiped or held open is not redrawn under the finger, nor an answer box being typed in.
+    if (text === lastList || swBusy() || (document.activeElement && document.activeElement.matches('#list textarea'))) return;
     lastList = text;
     renderList(data);
   } catch (e) { $('list').innerHTML = '<div class="note">' + esc(String(e.message) === '401' ? S.noKey : (e.message || S.offline)) + '</div>'; lastList = ''; }
@@ -880,6 +948,15 @@ $('list').addEventListener('click', async e => {
   const act = e.target.closest('.actbtn');
   if (act) { e.preventDefault(); dismissRow(act.closest('.swipe')); return; }
   if (swOpen) { e.preventDefault(); swClose(); return; }
+  const button = e.target.closest('button[data-act]');
+  if (button) { e.preventDefault(); inboxDo(button); return; }
+  const opt = e.target.closest('button[data-opt]');
+  if (opt) {
+    e.preventDefault();
+    const box = $('list').querySelector('textarea[data-text="' + CSS.escape(opt.dataset.opt) + '"]');
+    if (box) { box.value = (box.value ? box.value + '\n' : '') + opt.dataset.q + ' → ' + opt.dataset.o; inboxDrafts[opt.dataset.opt] = box.value; }
+    return;
+  }
   const decide = e.target.closest('button[data-approve]');
   if (decide) {
     e.preventDefault();
@@ -914,6 +991,7 @@ $('list').addEventListener('click', async e => {
   jump = row.dataset.turn ? { turn: row.dataset.turn, words: row.dataset.words || '' } : null;
   go('#c=' + encodeURIComponent(row.dataset.id));
 });
+$('list').addEventListener('input', e => { const t = e.target.closest('textarea[data-text]'); if (t) inboxDrafts[t.dataset.text] = t.value; });
 $('compose').addEventListener('click', () => go('#new'));
 
 // An AI's request in the inbox (a row with data-dismiss; approvals and TODO items have none) leaves it with a swipe to the
@@ -1334,11 +1412,8 @@ function renderChat(data, first) {
   const cards = stable(data.approvals);
   if ($('approvals')._sig !== cards) {
     $('approvals')._sig = cards;
-    $('approvals').innerHTML = data.approvals.map(a => '<div class="approval"><b>' + esc(a.title) + '</b>' +
-      (a.detail ? '<details><summary>' + esc(S.details) + '</summary><pre>' + esc(a.detail) + '</pre></details>' : '') +
-      '<div class="buttons"><button class="deny" data-id="' + esc(a.id) + '" data-allow="0">' + esc(S.deny) + '</button>' +
-      '<button class="allow" data-id="' + esc(a.id) + '" data-allow="1">' + esc(a.allowLabel || S.allow) + '</button></div>' +
-      scopeButtons(a.scopes, 'data-id="' + esc(a.id) + '"') + '</div>').join('');
+    $('approvals').innerHTML = data.approvals.map(a => '<div class="approval"><b>' + esc((a.sub || '') + a.title) + '</b>' +
+      approvalBody(a, 'data-id="' + esc(a.id) + '"', null) + '</div>').join('');
   }
   tick();
   if (jump && showFound()) return;
@@ -1958,10 +2033,10 @@ $('chatView').addEventListener('wheel', e => {
   else if (wheel > 140) { wheel = 0; if (chatId && !notesOpen) notesShow(true); }
 }, { passive: true });
 
+//__PUSH__
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { lastList = ''; lastChat = ''; } poll(); });
 window.addEventListener('hashchange', route);
 route();
-//__PUSH__
 </script>
 </body>
 </html>

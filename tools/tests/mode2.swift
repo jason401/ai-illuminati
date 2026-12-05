@@ -3531,8 +3531,28 @@ func testInbox() {
            "🔴 is the strip's and the Dock's items: the approval and the TODO decision")
     expect(inbox.check.map(\.id) == [todos.items[1].id], "only the TODO review needs action")
     let unreadChats = UnreadChats.list(conversations: chats, unread: unread, running: [running.id], todo: todos)
-    expect(unreadChats.map(\.id) == [answered.id, failed.id] && unreadChats.map(\.failed) == [false, true],
-           "unseen results and failures go to Unread; working chats are excluded")
+    expect(unreadChats.map(\.id) == [answered.id], "unseen results go to Unread; a failed answer waits in Inbox; working chats are excluded")
+    func failures(_ unread: [UUID: Date]) -> [String] {
+        Inbox.make(requests: [], todos: TodoData(), conversations: chats, running: [running.id], unread: unread).check.compactMap {
+            if case .failed(_, _, let text, _) = $0 { return text }; return nil
+        }
+    }
+    expect(failures(unread) == ["Broke"] && failures([answered.id: Date()]).isEmpty, "an unread failed answer is in Inbox with its error until it is read")
+    // A timed-out approval, a stopped split, a failed job and an outside server's sign-in wait too; a discarded split leaves.
+    var late = ProjectApproval(room: answered.id, run: UUID(), title: "Late", detail: ""); late.deadline = Date()
+    var jobChat = Conversation(); jobChat.turns = [ChatTurn(question: "j")]; jobChat.turns[0].jobFailures = ["Job 1 failed"]
+    var split = Split(id: "s1", room: answered.id, repo: "/r", common: "/r", auto: true,
+                      parts: [Split.Part(n: 1, room: UUID(), goal: "g", owned: ["a"], forbidden: [], interfaces: "", done: "d")])
+    split.parts[0].state = .cancelled; split.paused = true
+    let login = InboxLogin(server: "Notes", oauth: true, at: Date())
+    let more = Inbox.make(requests: [], todos: TodoData(), conversations: [jobChat], running: [], expired: [late], splits: [split], logins: [login])
+    expect(Set(more.check.map(\.id)) == [late.id, Inbox.splitID(split), jobChat.turns[0].id, login.id] && more.ids.count == 4,
+           "timed-out approvals, stopped splits, failed jobs and sign-ins are in Inbox, each with its own id")
+    split.parts[0].removed = true
+    expect(!split.stopped && Inbox.make(requests: [], todos: TodoData(), conversations: [jobChat], running: [jobChat.id], splits: [split]).isEmpty,
+           "a discarded split leaves; a job's failure waits until its chat stops answering")
+    expect(ChatInputRequest.merge(ChatInputRequest.merge(nil, "Pick A", by: "Claude"), "Pick B", by: "Codex") == "Claude: Pick A\nCodex: Pick B"
+           && ChatInputRequest.merge("x", nil, by: "Codex") == "x", "several AIs' requests are kept, each with its name")
     expect(Inbox.line(answered.turns[0].final) == "Finished" && Inbox.projectName(todos.items[0], todos: todos, names: [:]) == "Inbox list",
            "rows show one line and the TODO's list")
     // Handled: approved, decided, reviewed.

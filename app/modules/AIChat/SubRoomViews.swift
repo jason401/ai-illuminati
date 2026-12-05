@@ -266,19 +266,8 @@ struct SplitProgressCard: View {
         }
         .modifier(CardStyle(tint: .accentColor))
     }
-    // Stopped with the main room or by a restart: parts cancelled with their work trees left and nothing answering.
-    private var stopped: Bool {
-        !split.parts.contains(where: \.live) && split.parts.contains { $0.state == .cancelled && !$0.removed } && (split.paused || split.parts.allSatisfy(\.ended))
-    }
-    private func discard() {
-        let main = split.room, id = split.id, discussion = discussion
-        DispatchQueue.global(qos: .userInitiated).async {
-            let problems = discussion.discardSplit(main, id)
-            if !problems.isEmpty {
-                discussion.splitCard(main, headline: L("버리지 못한 작업 폴더", "Work trees not discarded"), text: problems.joined(separator: "\n"), failed: true)
-            }
-        }
-    }
+    private var stopped: Bool { split.stopped }
+    private func discard() { discussion.discardSplitLater(split.room, split.id) }
     @ViewBuilder private func partRow(_ part: Split.Part, now: Date) -> some View {
         let link = SubRoomLink(room: split.room, split: split.id, n: part.n)
         VStack(alignment: .leading, spacing: 3) {

@@ -232,6 +232,19 @@ final class PhoneServer: ObservableObject {
     private var server: RemoteServer?
 
     @Published private(set) var enabled: Bool
+    // iPhone notifications (docs/IPHONE_PUSH_PLAN.md): the Home Screen pages that subscribed, kept in the app's folder (a
+    // test home in tests). Only new inbox items are sent (InboxWatch), a few seconds after they came and only if still there.
+    lazy var push: RemotePush = {
+        let push = RemotePush(folder: URL(fileURLWithPath: AccountStore.supportDir).appendingPathComponent("phone-push", isDirectory: true))
+        push.changed = { [weak self] in self?.pushChanged() }
+        return push
+    }()
+    @Published private(set) var pushDevices: [RemotePush.Device] = []
+    static let pushWait: TimeInterval = 5
+    static let atMac: TimeInterval = 120   // input on this Mac this recently: the Mac's own banner says it, no iPhone alert
+    var idleSeconds: () -> TimeInterval = {
+        CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
+    }
 
     init(enabled: Bool = UserDefaults.app.bool(forKey: PhoneServer.enabledKey)) {
         self.enabled = enabled
@@ -285,6 +298,7 @@ final class PhoneServer: ObservableObject {
             if !status.servesPhone { serve(["serve", "--bg", "--https=443", Self.target]) }
         } else {
             server?.stop(); server = nil; running = false
+            InboxWatch.shared.stop()
             DeviceSync.shared.offerConnection(nil)
             if status.servesPhone { serve(["serve", "--https=443", "off"]) }
         }
@@ -292,6 +306,7 @@ final class PhoneServer: ObservableObject {
 
     func newKey() {
         UserDefaults.app.set(RemoteHTTP.newKey(), forKey: Self.keyKey)
+        push.removeAll()   // the phones that subscribed with the old key are locked out too
         if running { server?.stop(); server = nil; running = false; listen() }
         PhoneAccess.shared.refresh()   // the other Macs get the new address
     }
@@ -299,11 +314,36 @@ final class PhoneServer: ObservableObject {
     private func listen() {
         guard server == nil else { return }
         let icon = NSApp.applicationIconImage.flatMap { Self.png($0, size: 180) }
-        let server = RemoteServer(port: Self.port, key: key, page: { RemotePage.html() }, icon: icon) { [weak self] request in
+        let server = RemoteServer(port: Self.port, key: key, page: { RemotePage.html() }, icon: icon, push: push) { [weak self] request in
             self?.handle(request) ?? .error(404, "not found")
         }
         do { try server.start(); self.server = server; running = true } catch {
             problem = L("폰 페이지를 열지 못했어요: ", "Could not start the phone page: ") + error.localizedDescription
+        }
+        pushChanged()
+    }
+
+    // The inbox is watched only while the page runs and a phone wants alerts.
+    func pushChanged() {
+        if pushDevices != push.devices { pushDevices = push.devices }
+        guard let discussion, enabled, running, push.devices.contains(where: \.on) else { InboxWatch.shared.stop(); return }
+        InboxWatch.shared.appeared = { [weak self] items, count in self?.notify(items, count: count) }
+        InboxWatch.shared.start(discussion)
+    }
+
+    // New inbox items to every phone that is on: each as it is (the same item again replaces its alert), more than three
+    // as one. Not while the user is at this Mac, nor for an item already gone (an approval the timer allowed).
+    func notify(_ items: [InboxWatch.Item], count: Int) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.pushWait) { [weak self] in
+            guard let self, self.running, self.idleSeconds() >= Self.atMac else { return }
+            let still = InboxWatch.shared.ids, left = items.filter { still.contains($0.id) }
+            guard !left.isEmpty else { return }
+            if left.count > 3 {
+                self.push.send(title: L("알림함 \(left.count)건", "\(left.count) in the inbox"), body: left.map(\.title).joined(separator: " · "),
+                               tag: "inbox", open: "#inbox", badge: still.count)
+            } else {
+                for item in left { self.push.send(title: item.title, body: item.body, tag: item.id, open: item.open, badge: still.count) }
+            }
         }
     }
 
@@ -381,7 +421,8 @@ final class PhoneServer: ObservableObject {
     // POST /api/chat/new {text, images, project?, mentions?, config?} → {id}, GET /api/chat/new[?project=&account=&model=&effort=]
     // (its message box's @ and / lists and chips), POST /api/chat/<id>/send {text, images, mentions?}, POST /api/chat/<id>/notes {text},
     // POST /api/chat/<id>/pictures {turn} (load again), POST /api/chat/<id>/configure {account|model|effort} ("" = Auto),
-    // POST /api/approval/<id> {allow, scope?}, POST /api/inbox/<room>/dismiss and /restore (an AI's request out of the inbox, and Undo),
+    // POST /api/approval/<id> {allow, scope?, always?, split?}, POST /api/inbox/<id>/<do> {text?} (an inbox item's button:
+    // dismiss and restore for an AI's request, again, retry, resume, discard, a TODO's answer, delegate, accept, changes, cancel, done),
     // GET /api/project?id=<project> (its Project info, only to read), POST /api/fold {key, folded} (a list section or project folder, shared with the Mac's sidebar),
     // GET /api/usage, POST /api/usage/refresh (returns the cached reading immediately),
     // GET /api/update, POST /api/update/check, POST /api/update/install (409 while an update step runs).
@@ -439,12 +480,10 @@ final class PhoneServer: ObservableObject {
             guard let room = UUID(uuidString: parts[2]), let body = request.json else { return .error(400, "bad request") }
             if let reason = RemoteChats.configure(discussion, room: room, body) { return .error(409, reason) }
             return .json(["ok": true])
-        case ("POST", "inbox", 4) where parts[3] == "dismiss" || parts[3] == "restore":
-            guard let room = UUID(uuidString: parts[2]) else { return .error(400, "bad request") }
-            let done = parts[3] == "dismiss" ? RemoteChats.dismissRequest(discussion, room: room) : RemoteChats.restoreRequest(discussion, room: room)
-            return done ? .json(["ok": true])
-                : .error(409, parts[3] == "dismiss" ? L("알림함에 그 요청이 없어요.", "No such request in the inbox.")
-                                                    : L("그 사이 답장했거나 대화가 바뀌어서 되돌리지 않았어요.", "Not brought back: the chat was answered or changed since."))
+        case ("POST", "inbox", 4):
+            guard let id = UUID(uuidString: parts[2]) else { return .error(400, "bad request") }
+            if let why = RemoteChats.inboxAction(discussion, id: id, do: parts[3], text: (request.json?["text"] as? String) ?? "") { return .error(409, why) }
+            return .json(["ok": true])
         case ("POST", "chat", 4) where parts[3] == "notes":
             guard let room = UUID(uuidString: parts[2]), let text = request.json?["text"] as? String else { return .error(400, "bad request") }
             if let reason = RemoteChats.saveNotes(discussion, room: room, text: text) { return .error(409, reason) }
@@ -458,13 +497,9 @@ final class PhoneServer: ObservableObject {
             guard let key = request.json?["key"] as? String, let folded = request.json?["folded"] as? Bool else { return .error(400, "bad request") }
             return RemoteChats.fold(key, folded: folded) ? .json(["ok": true]) : .error(400, "unknown fold")
         case ("POST", "approval", 3):
-            guard let id = UUID(uuidString: parts[2]), let allow = request.json?["allow"] as? Bool else { return .error(400, "bad request") }
-            guard ProjectCenter.shared.requests.contains(where: { $0.id == id }) else {
-                // A knowledge review's change waiting in the inbox (회의 3/3): Allow applies it, Deny rejects it.
-                if let why = RemoteChats.decideKnowledge(id, apply: allow) { return why.isEmpty ? .json(["ok": true]) : .error(409, why) }
-                return .error(409, L("이미 처리된 요청이에요.", "This request was already decided."))
-            }
-            ProjectCenter.shared.decide(id, allow: allow, scope: (request.json?["scope"] as? String).flatMap(ApprovalScope.init(rawValue:)))
+            guard let id = UUID(uuidString: parts[2]), let body = request.json, let allow = body["allow"] as? Bool else { return .error(400, "bad request") }
+            if let why = RemoteChats.decide(discussion, id: id, allow: allow, scope: body["scope"] as? String,
+                                            always: body["always"] as? Bool == true, split: body["split"] as? Bool == true) { return .error(409, why) }
             return .json(["ok": true])
         default:
             return .error(404, "not found")
@@ -556,6 +591,7 @@ struct PhoneAccessView: View {
             } else {
                 pageSection
                 if server.enabled { qrSection }
+                if server.enabled { Divider(); alertsSection }
                 Divider()
                 phonesSection
                 Divider()
@@ -610,6 +646,26 @@ struct PhoneAccessView: View {
         } else {
             notice(L("MagicDNS 주소가 없어요. Tailscale 관리 콘솔 → DNS에서 MagicDNS를 켜세요.",
                      "No MagicDNS name. Turn on MagicDNS in the Tailscale admin console → DNS."))
+        }
+    }
+
+    // The Home Screen pages that turned on alerts: each on or off, removed, or sent a test.
+    @ViewBuilder private var alertsSection: some View {
+        Text(L("iPhone 알림", "iPhone alerts")).font(.headline)
+        Text(L("알림함에 새 항목이 들어오면 알려요(이 Mac을 쓰는 중이면 생략). iPhone의 홈 화면 앱에서 '알림 켜기'를 누르면 여기에 생겨요.",
+               "New inbox items are sent (not while you use this Mac). Tap 'Turn on alerts' in the iPhone's Home Screen app to add it here."))
+            .font(.system(size: 11)).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+        ForEach(server.pushDevices, id: \.id) { device in
+            HStack(spacing: 8) {
+                Toggle(device.name.isEmpty ? "iPhone" : device.name, isOn: Binding(get: { device.on }, set: { server.push.setOn(device.id, $0); server.pushChanged() }))
+                    .toggleStyle(.switch).controlSize(.small)
+                Spacer()
+                Button(action: { server.push.remove(device.id); server.pushChanged() }) { Image(systemName: "trash") }
+                    .buttonStyle(.borderless).help(L("이 기기 빼기", "Remove this device"))
+            }
+        }
+        if !server.pushDevices.isEmpty {
+            Button(L("테스트 알림", "Send a Test")) { server.push.sendTest() }.controlSize(.small)
         }
     }
 

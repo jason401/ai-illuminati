@@ -170,9 +170,19 @@ extension Discussion {
                   let turns = self.conversations.first(where: { $0.id == room })?.turns, !turns.isEmpty else { return }
             let index = (note.userInfo?["turn"] as? UUID).flatMap { turn in turns.firstIndex { $0.id == turn } } ?? turns.count - 1
             self.changeTurn(room, index, save: true) { $0.jobNotes = ($0.jobNotes ?? []) + [line] }
+            // Failed (not stopped by the AI): the inbox shows it on the chat's newest answer until the user replies.
+            if note.userInfo?["failed"] as? Bool == true {
+                self.changeTurn(room, turns.count - 1, save: true) { $0.jobFailures = ($0.jobFailures ?? []) + [line] }
+            }
         }
         JobLink.shared.resume()
         linkProjectMaker()
+    }
+
+    // A failed job taken out of the inbox (the answer's job notes stay).
+    func dismissJobFailures(_ room: UUID) {
+        guard let turns = conversations.first(where: { $0.id == room })?.turns, !turns.isEmpty else { return }
+        changeTurn(room, turns.count - 1, save: true) { $0.jobFailures = nil }
     }
 }
 

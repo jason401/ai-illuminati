@@ -55,6 +55,7 @@ public struct ChatTurn: Identifiable, Codable, Equatable {
     public var mode: Int?  // missing in older chats means mode 1
     public var orderNote: String?
     public var jobNotes: [String]?     // a job (job_start) this answer started ended: one line each, added by the app later
+    var jobFailures: [String]?         // a job of this chat failed since this answer: in Inbox until the user replies or takes it out
     public var endReason: String?
     public var modeVersion: Int?
     public var tasks: [CollaborationTask]?

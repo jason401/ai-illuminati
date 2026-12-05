@@ -49,6 +49,11 @@ struct Split: Codable, Equatable {
     var seen: Bool?                 // closed, and the user opened the main room since: its Done mark goes (splitBadge)
     var active: Bool { !closed && parts.contains { !$0.ended || $0.live } }
     var finished: Bool { parts.allSatisfy { $0.ended && !$0.live } }
+    // Stopped with the main room or by a restart: parts cancelled with their work trees left and nothing answering. The
+    // progress card and the inbox offer Continue or Discard.
+    var stopped: Bool {
+        !closed && !parts.contains(where: \.live) && parts.contains { $0.state == .cancelled && !$0.removed } && (paused || parts.allSatisfy(\.ended))
+    }
 
     static let most = 2   // sub-rooms per split: three AIs with the main room's
 
@@ -315,6 +320,15 @@ extension Discussion {
             queueSub(part.room, question: L("멈췄던 하위 작업을 이어서 해 주세요.", "Please continue the sub-room's work that was stopped."))
         }
         checkJoin(main)
+    }
+    // "Discard" on the card or in the inbox: off the main thread, problems as a card in the main room.
+    func discardSplitLater(_ main: UUID, _ id: String) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let problems = self.discardSplit(main, id)
+            if !problems.isEmpty {
+                self.splitCard(main, headline: L("버리지 못한 작업 폴더", "Work trees not discarded"), text: problems.joined(separator: "\n"), failed: true)
+            }
+        }
     }
     // "Discard" on the card (call off the main thread): the work trees and branches of parts not merged go (SubWork.discard).
     // Returns the problems; their trees stay.

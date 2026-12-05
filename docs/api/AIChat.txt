@@ -376,6 +376,26 @@ FolderSources | final class FolderSources
 FolderSources.counts | @Published var counts: [String : Int] { get set }
 FolderSources.list | @Published var list: [FolderSource] { get set }
 FolderSources.shared | static let shared: FolderSources
+InboxLogin | struct InboxLogin
+InboxLogin.at | let at: Date
+InboxLogin.init(server:oauth:at:) | init(server: String, oauth: Bool, at: Date)
+InboxLogin.oauth | let oauth: Bool
+InboxLogin.server | let server: String
+InboxOutside | final class InboxOutside
+InboxOutside.logins | @Published var logins: [InboxLogin] { get set }
+InboxOutside.shared | static let shared: InboxOutside
+InboxOutside.signIn | var signIn: ((String) -> Void)?
+InboxWatch | final class InboxWatch
+InboxWatch.Item | struct Item
+InboxWatch.Item.body | let body: String
+InboxWatch.Item.id | let id: String
+InboxWatch.Item.open | let open: String
+InboxWatch.Item.title | let title: String
+InboxWatch.appeared | var appeared: (([InboxWatch.Item], Int) -> Void)?
+InboxWatch.ids | var ids: Set<String> { get }
+InboxWatch.shared | static let shared: InboxWatch
+InboxWatch.start(_:every:) | func start(_ discussion: Discussion, every seconds: TimeInterval = 4)
+InboxWatch.stop() | func stop()
 KnowledgeDecision | struct KnowledgeDecision
 KnowledgeDecision.Action | enum Action
 KnowledgeDecision.Action.add | case add
@@ -515,11 +535,13 @@ RemoteChats.chat(_:_:opened:) | static func chat(_ d: Discussion, _ room: UUID, 
 RemoteChats.composer(_:project:account:model:effort:) | static func composer(_ d: Discussion, project: String?, account: String? = nil, model: String? = nil, effort: String? = nil) -> [String : Any]
 RemoteChats.configure(_:room:_:) | static func configure(_ d: Discussion, room: UUID, _ body: [String : Any]) -> String?
 RemoteChats.create(_:project:text:photos:mentions:config:) | static func create(_ d: Discussion, project: String?, text: String, photos: [Data], mentions: [String] = [], config: [String : String] = [:]) -> (id: UUID?, reason: String?)
+RemoteChats.decide(_:id:allow:scope:always:split:) | static func decide(_ d: Discussion, id: UUID, allow: Bool, scope: String? = nil, always: Bool = false, split: Bool = false) -> String?
 RemoteChats.decideKnowledge(_:apply:) | static func decideKnowledge(_ id: UUID, apply: Bool) -> String?
 RemoteChats.dismissRequest(_:room:) | static func dismissRequest(_ d: Discussion, room: UUID) -> Bool
 RemoteChats.fold(_:folded:) | static func fold(_ key: String, folded: Bool) -> Bool
 RemoteChats.image(_:_:id:) | static func image(_ d: Discussion, _ room: UUID, id: UUID) -> URL?
 RemoteChats.inbox(_:now:) | static func inbox(_ d: Discussion, now: Date = Date()) -> [[String : Any]]
+RemoteChats.inboxAction(_:id:do:text:) | static func inboxAction(_ d: Discussion, id: UUID, do name: String, text: String = "") -> String?
 RemoteChats.list(_:limits:) | static func list(_ d: Discussion, limits: [String : Int] = [:]) -> [[String : Any]]
 RemoteChats.projectInfo(_:project:) | static func projectInfo(_ d: Discussion, project: String) -> [String : Any]?
 RemoteChats.restoreRequest(_:room:) | static func restoreRequest(_ d: Discussion, room: UUID) -> Bool

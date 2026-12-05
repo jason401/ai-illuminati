@@ -1261,6 +1261,15 @@ marks "dismiss"; approvals and TODO items have no such way out) and `configure(_
 the message box's account, model and thinking chips picked on the page and saved in the chat as the Mac's chips save them, checked
 again: an account the chat may call, a model of the one account answering alone, a level its model takes, not while it answers;
 `chat` returns the chips as "config", `composer` takes the new chat's picks as `account`/`model`/`effort` and `create` its `config`).
+`inboxAction(_:id:do:text:)` (2026-12-05: `POST /api/inbox/<id>/<do>`, every inbox item's button from the page with the Mac panel's own
+calls: Dismiss and Undo of a request, Ask again for a timed-out approval, Continue/Discard for a stopped split, Try again for a failed
+answer, a TODO's answer, Your call, Done, Request changes, Stop and Done without answering; `inbox` lists each item's "actions") and
+`decide(_:id:allow:scope:always:split:)` (2026-12-05: `POST /api/approval/<id>`, a card's Allow buttons from the page including Always
+Allow for an outside tool and Allow during this split for a sub-room's command). `InboxLogin` and `InboxOutside` (`shared`, `logins`,
+`signIn`; 2026-12-05): an outside MCP server that stopped for its sign-in lives in AIIntegrations, which AIChat may not import, so the
+App hands the servers to the inbox and its Sign In button back. `InboxWatch` (`shared`, `Item` and its fields, `appeared`, `start`, `stop`, `ids`; 2026-12-05):
+the iPhone notifications follow new inbox items, which only AIChat can work out, and are sent by AIRemote, which only the App may
+use: the App starts it while a phone is subscribed and sends what it reports.
 
 ## Records
 

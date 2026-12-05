@@ -453,6 +453,22 @@ extension Discussion {
         draft = saved; draftMentions = savedMentions; pendingImages = savedImages
     }
 
+    // The inbox's Try again (the Mac panel and the phone, RemoteChats.inboxAction) for a failed answer in any chat, open
+    // or not: the same message, @ names, pictures and way, as a new turn (retry is the open chat's), with canRetry's rule.
+    // nil when it started, else why not.
+    func retryAnswer(_ room: UUID) -> String? {
+        guard host == nil, let chat = conversations.first(where: { $0.id == room }), let turn = chat.turns.last else { return L("대화를 찾지 못했어요.", "Chat not found.") }
+        guard chat.meetingOf == nil, !TodoStore.shared.current.items.contains(where: { $0.room == room && $0.state != .done && $0.state != .cancelled }) else {
+            return L("이 대화는 여기서 다시 시도할 수 없어요.", "This chat cannot be tried again here.")
+        }
+        let route = turn.routeChoice
+        let message = QueuedMessage(text: turn.question, images: turn.images, mentions: turn.mentions, route: route?.rawValue)
+        let ready = prepare(message, room: room, forced: route != nil)
+        if let reason = startTurn(room: room, question: ready.question, mentioned: ready.mentioned, images: ready.images, forced: ready.picked) { return reason }
+        markSeen(room)
+        return nil
+    }
+
     // Opinion mode, summed up: several AIs answered one message at the same time, each in its own column. With two or
     // more good answers, the one of them with the most usage left (the same pick as mode 1's final answer) sums them up; the
     // chat shows that summary first and folds the answers under it, and the next message's context carries the summary

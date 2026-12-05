@@ -349,8 +349,10 @@ func testPhoneServer() {
     let card = (call("GET", "/api/chat/\(room.uuidString)").1["approvals"] as? [[String: Any]])?.first
     expect(card?["id"] as? String == request.id.uuidString && card?["detail"] as? String == "origin main", "phone server: the approval card with its details")
     // The inbox atop the list (the Mac panel's 🔴/🟡): the chat's approval with its detail and chat, an outside tool counting down
-    // with no buttons and no chat, and a chat waiting on the user's reply.
-    let outside = ProjectApproval(room: UUID(), run: UUID(), title: "fake__echo", detail: "{}", deadline: Date().addingTimeInterval(42), alwaysAllow: {})
+    // with its buttons (Always Allow too) and no chat, a timed-out approval with Ask again, a failed answer with Try again,
+    // and a chat waiting on the user's reply.
+    var alwaysSet = false
+    let outside = ProjectApproval(room: UUID(), run: UUID(), title: "fake__echo", detail: "{}", deadline: Date().addingTimeInterval(42), alwaysAllow: { alwaysSet = true })
     let late = ProjectApproval(room: room, run: UUID(), title: "git_push", detail: "origin main")
     ProjectCenter.shared.requests.append(outside)
     ProjectCenter.shared.expired.append(late)
@@ -366,19 +368,29 @@ func testPhoneServer() {
     let ran = inbox.first { $0["id"] as? String == late.id.uuidString }
     expect(mine?["level"] as? String == "red" && mine?["approval"] as? String == request.id.uuidString && mine?["detail"] as? String == "origin main"
            && mine?["room"] as? String == room.uuidString, "phone server: the inbox has the chat's approval with its detail and chat \(inbox)")
-    expect(tool?["kind"] as? String == "outside" && tool?["approval"] == nil && tool?["room"] == nil && (tool?["time"] as? String)?.contains("4") == true,
-           "phone server: an outside tool only counts down in seconds")
-    expect(ran == nil, "phone server: a timed-out approval no longer asks the user to act")
+    expect(tool?["kind"] as? String == "outside" && tool?["approval"] as? String == outside.id.uuidString && tool?["always"] as? String != nil
+           && tool?["room"] == nil && (tool?["time"] as? String)?.contains("4") == true,
+           "phone server: an outside tool counts down in seconds and can be allowed always from the phone")
+    func actions(_ row: [String: Any]?) -> [String] { (row?["actions"] as? [[String: Any]] ?? []).compactMap { $0["do"] as? String } }
+    expect(ran?["kind"] as? String == "expired" && ran?["room"] as? String == room.uuidString && actions(ran) == ["dismiss", "again"],
+           "phone server: a timed-out approval waits with Dismiss and Ask again")
+    let broke = inbox.first { $0["id"] as? String == failed.id.uuidString }
+    expect(broke?["kind"] as? String == "failed" && (broke?["line"] as? String)?.contains("Network error") == true && actions(broke) == ["dismiss", "retry"],
+           "phone server: an unread failed answer waits in the inbox with Try again")
     let input = inbox.first { $0["kind"] as? String == "request" }
     expect(input?["room"] as? String == waiting.id.uuidString && input?["line"] as? String == "Which branch?",
            "phone server: an explicit request links to the exact chat")
     let unreadSection = (data["sections"] as? [[String: Any]])?.first { $0["fold"] as? String == "unread" }
     let unread = unreadSection?["chats"] as? [[String: Any]] ?? []
-    expect(unread.contains { $0["id"] as? String == failed.id.uuidString && $0["failed"] as? Bool == true }
-           && !unread.contains { $0["id"] as? String == waiting.id.uuidString },
-           "phone server: unseen failures are marked in Unread")
-    expect(call("GET", "/api/chat/\(failed.id.uuidString)?open=1").0 == 200 && chat.unreadRooms[failed.id] == nil,
-           "phone server: opening the unread chat marks it read")
+    expect(!unread.contains { $0["id"] as? String == failed.id.uuidString } && !unread.contains { $0["id"] as? String == waiting.id.uuidString },
+           "phone server: a failed answer and a request are in the inbox, not in Unread")
+    expect(call("GET", "/api/chat/\(failed.id.uuidString)?open=1").0 == 200 && chat.unreadRooms[failed.id] == nil
+           && !RemoteChats.inbox(chat).contains { $0["id"] as? String == failed.id.uuidString },
+           "phone server: opening the failed chat marks it read and it leaves the inbox")
+    expect(call("POST", "/api/inbox/\(late.id.uuidString)/retry").0 == 409 && call("POST", "/api/inbox/\(late.id.uuidString)/dismiss").0 == 200
+           && !ProjectCenter.shared.expired.contains { $0.id == late.id }, "phone server: an item takes only its own buttons; Dismiss closes a timed-out approval")
+    expect(call("POST", "/api/approval/\(outside.id.uuidString)", ["allow": true, "always": true]).0 == 200 && alwaysSet
+           && !ProjectCenter.shared.requests.contains { $0.id == outside.id }, "phone server: Always Allow sets the tool's rule and allows")
     expect(call("GET", "/api/chat/\(waiting.id.uuidString)?open=1").0 == 200
            && RemoteChats.inbox(chat).contains { $0["room"] as? String == waiting.id.uuidString },
            "phone server: opening a request leaves it waiting in Inbox")
@@ -395,6 +407,8 @@ func testPhoneServer() {
     let swipePage = String(decoding: RemotePage.html(), as: UTF8.self)
     expect(swipePage.contains("data-dismiss=") && swipePage.contains("'/dismiss', {}") && swipePage.contains("'/restore', {}") && swipePage.contains("swBusy()"),
            "phone page: an AI's request swipes out of the inbox, with Undo")
+    expect(swipePage.contains("data-act=") && swipePage.contains("data-always=") && swipePage.contains("data-split=") && swipePage.contains("function todoBody")
+           && swipePage.contains("'#inbox'"), "phone page: inbox items carry their buttons, TODO questions and the other Allow buttons")
     // Dismiss and Undo saved these chats: gone from the test home too, so a later Discussion (testProjectHandoff's
     // Inbox) does not load them.
     for leftover in [waiting.id, failed.id] { try? ChatStore.delete(chat.conversation(leftover)) }

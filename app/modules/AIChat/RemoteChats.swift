@@ -21,7 +21,7 @@ public enum RemoteChats {
             total > page ? ["key": key, "page": page, "total": total, "hidden": total - listed] : nil
         }
         let todo = TodoStore.shared.snapshot, names = ProjectInfoStore.shared.names
-        let waiting = Dictionary(grouping: ProjectCenter.shared.requests, by: \.room).mapValues(\.count)
+        let waiting = Dictionary(grouping: ProjectCenter.shared.requests, by: { d.approvalHome($0.room) }).mapValues(\.count)
         func row(_ chat: Conversation, depth: Int = 0, detail: String? = nil) -> [String: Any] {
             var row: [String: Any] = ["id": chat.id.uuidString, "title": chat.title, "depth": depth,
                                       "working": d.runningRooms.contains(chat.id), "unread": d.unreadRooms[chat.id] != nil]
@@ -78,15 +78,15 @@ public enum RemoteChats {
         return true
     }
 
-    // The inbox's 🔴 and 🟡 (Inbox.make, the Mac panel's lists), each with its name, one line, the time left and the chat it
-    // opens. A chat's approval carries its id and detail for the page's Allow/Deny (POST /api/approval, like a chat's card);
-    // the rest are answered in their chat (a TODO's through the message box, sendToTodo). An outside MCP tool only counts
-    // down (its macOS notification is the way to answer). A knowledge review's change (회의 3/3) carries its diff as the
-    // detail and Apply / Reject labels; the page sends it to the same POST /api/approval (decideKnowledge).
+    // The inbox's 🔴 and 🟡 (Inbox.of, the Mac panel's lists), each with its name, one line, the time left and the chat it
+    // opens. Everything the Mac panel can do is done here too: an approval carries its id, detail and buttons (Allow,
+    // remembering Allow, Always Allow for an outside tool, Allow during this split for a sub-room's command; POST
+    // /api/approval like a chat's card), a TODO its question or result with an answer box, and every other item its
+    // buttons as "actions" ({do, label, primary?, text?: "optional"|"required", confirm?}; POST /api/inbox/<id>/<do> {text},
+    // inboxAction). A knowledge review's change (회의 3/3) carries its diff and Apply / Reject (decideKnowledge).
     public static func inbox(_ d: Discussion, now: Date = Date()) -> [[String: Any]] {
-        let center = ProjectCenter.shared, todo = TodoStore.shared.snapshot, names = ProjectInfoStore.shared.names
-        let inbox = Inbox.make(requests: center.requests, todos: todo, conversations: d.conversations, running: d.runningRooms,
-                               knowledge: KnowledgeInbox.shared.items)
+        let todo = TodoStore.shared.snapshot, names = ProjectInfoStore.shared.names
+        let inbox = Inbox.of(d)
         func chat(_ room: UUID?) -> String? { room.flatMap { r in d.conversations.contains { $0.id == r } ? r.uuidString : nil } }
         func entry(_ id: UUID, _ level: String, _ kind: String, name: String, line: String, time: String?, room: String?) -> [String: Any] {
             var row: [String: Any] = ["id": id.uuidString, "level": level, "kind": kind, "name": name.isEmpty ? L("새 대화", "New chat") : name, "line": line]
@@ -94,44 +94,184 @@ public enum RemoteChats {
             if let room { row["room"] = room }
             return row
         }
+        func action(_ name: String, _ label: String, primary: Bool = false, text: String? = nil, confirm: String? = nil) -> [String: Any] {
+            var a: [String: Any] = ["do": name, "label": label]
+            if primary { a["primary"] = true }
+            if let text { a["text"] = text }
+            if let confirm { a["confirm"] = confirm }
+            return a
+        }
         let blocked = inbox.blocked.map { item -> [String: Any] in
             switch item {
-            case .approval(let r) where r.alwaysAllow != nil:
-                return entry(r.id, "red", "outside", name: L("외부 도구 허가", "Outside tool approval"), line: r.title,
-                             time: ApprovalBanner.approvalLeft(r, now: now), room: nil)
             case .approval(let r):
-                let home = d.approvalHome(r.room)
-                var row = entry(r.id, "red", "approval", name: d.approvalChatName(home), line: L("허가 · ", "Approval · ") + r.title,
-                                time: r.deadline == nil ? nil : ApprovalBanner.approvalLeft(r, now: now), room: chat(home))
-                row["approval"] = r.id.uuidString; row["detail"] = r.detail
-                if let label = r.allowLabel { row["allowLabel"] = label }
-                if !r.scopes.isEmpty { row["scopes"] = Self.scopes(r) }
-                return row
+                let home = d.approvalHome(r.room), inChat = chat(home)
+                // An outside tool's card (Always Allow) without a chat to name: the approval window's name.
+                let name = r.alwaysAllow != nil && inChat == nil ? L("외부 도구 허가", "Outside tool approval") : d.approvalChatName(home)
+                let card = card(d, r)
+                let row = entry(r.id, "red", r.alwaysAllow != nil ? "outside" : "approval", name: name,
+                                line: L("허가 · ", "Approval · ") + ((card["sub"] as? String) ?? "") + r.title,
+                                time: r.deadline == nil ? nil : ApprovalBanner.approvalLeft(r, now: now), room: inChat)
+                return row.merging(card) { a, _ in a }
             case .todo(let t):
                 let due = TodoScheduler.shared?.standingIn.contains(t.id) == true ? L("다른 AI가 대신 답하는 중", "Another AI is answering")
                     : ApprovalBanner.todoDue(t, data: todo, discussion: d).map { ApprovalBanner.todoLeft($0, now: now) }
-                return entry(t.id, "red", "todo", name: Inbox.projectName(t, todos: todo, names: names),
-                             line: (t.isParked ? L("TODO 결정 필요 · 보류됨 · ", "TODO needs you · parked · ") : L("TODO 결정 필요 · ", "TODO needs you · ")) + t.title,
-                             time: due, room: chat(t.room))
+                var row = entry(t.id, "red", "todo", name: Inbox.projectName(t, todos: todo, names: names),
+                                line: (t.isParked ? L("TODO 결정 필요 · 보류됨 · ", "TODO needs you · parked · ") : L("TODO 결정 필요 · ", "TODO needs you · ")) + t.title,
+                                time: due, room: chat(t.room))
+                row["todo"] = todoCard(t)
+                var buttons = [action("answer", t.question?.kind == .failed ? L("다시 시도 · 답하고 계속", "Try again · Answer and go on") : L("답하고 계속", "Answer and go on"),
+                                      primary: true, text: "optional")]
+                if t.question?.delegable == true { buttons.insert(action("delegate", L("알아서 해", "Your call")), at: 0) }
+                buttons += [action("cancel", L("그만 (취소)", "Stop (cancel)"), confirm: L("이 TODO를 취소할까요?", "Cancel this TODO?") + "\n" + t.title),
+                            action("done", L("답 없이 완료", "Done without answering"), confirm: L("답 없이 완료로 표시할까요?", "Mark it done without answering?") + "\n" + t.title)]
+                row["actions"] = buttons; row["placeholder"] = L("답이나 바뀐 방향", "Your answer or new direction")
+                return row
             }
         }
         let check = inbox.check.map { item -> [String: Any] in
             switch item {
             case .todo(let t):
-                return entry(t.id, "yellow", "review", name: Inbox.projectName(t, todos: todo, names: names), line: L("TODO 결과 확인 · ", "TODO result · ") + t.title,
-                             time: nil, room: chat(t.room))
+                var row = entry(t.id, "yellow", "review", name: Inbox.projectName(t, todos: todo, names: names), line: L("TODO 결과 확인 · ", "TODO result · ") + t.title,
+                                time: nil, room: chat(t.room))
+                row["todo"] = todoCard(t)
+                row["actions"] = [action("changes", L("수정 요청", "Request changes"), text: "required"), action("accept", L("완료", "Done"), primary: true)]
+                row["placeholder"] = L("수정할 점 (수정 요청)", "What to change")
+                return row
             case .request(let room, let name, let text, _):
                 var row = entry(room, "yellow", "request", name: name, line: text, time: nil, room: room.uuidString)
-                row["dismiss"] = true   // the only item a swipe may take out (dismissRequest)
+                row["dismiss"] = true   // a swipe takes it out (dismissRequest), with Undo
                 return row
             case .knowledge(let k):
                 var row = entry(k.id, "yellow", "knowledge", name: k.title, line: k.reason, time: nil, room: nil)
                 row["approval"] = k.id.uuidString; row["detail"] = k.diff.map(\.marked).joined(separator: "\n")
                 row["allowLabel"] = L("적용", "Apply"); row["denyLabel"] = L("거절", "Reject")
                 return row
+            case .expired(let r):
+                let home = d.approvalHome(r.room)
+                var row = entry(r.id, "yellow", "expired", name: d.approvalChatName(home), line: L("허가 기한 지남 · ", "Approval timed out · ") + r.title, time: nil, room: chat(home))
+                row["actions"] = [action("dismiss", L("닫기", "Dismiss")), action("again", L("다시 요청", "Ask again"), primary: true)]
+                return row
+            case .split(let split):
+                var row = entry(Inbox.splitID(split), "yellow", "split", name: d.conversation(split.room).title,
+                                line: L("하위 작업 멈춤 · 작업 폴더는 남아 있어요", "Sub-rooms stopped · work trees kept"), time: nil, room: chat(split.room))
+                row["actions"] = [action("discard", L("버리기", "Discard"), confirm: L("하위 작업을 버릴까요? 합치지 않은 커밋도 같이 지워져요.", "Discard the sub-rooms' work? Commits not merged go with them.")),
+                                  action("resume", L("이어하기", "Continue"), primary: true)]
+                return row
+            case .failed(let room, let name, let text, _):
+                var row = entry(room, "yellow", "failed", name: name, line: L("답변 실패 · ", "Failed · ") + text, time: nil, room: room.uuidString)
+                row["actions"] = [action("dismiss", L("빼기", "Remove")), action("retry", L("다시 시도", "Try again"), primary: true)]
+                return row
+            case .job(let room, let turn, let name, let text, _):
+                var row = entry(turn, "yellow", "job", name: name, line: text, time: nil, room: room.uuidString)
+                row["actions"] = [action("dismiss", L("빼기", "Remove"))]
+                return row
+            case .login(let login):
+                return entry(login.id, "yellow", "login", name: login.server,
+                             line: login.oauth ? L("외부 도구 · 다시 로그인 필요 (Mac에서)", "Outside tool · sign in again (on the Mac)")
+                                               : L("외부 도구 · API 키 필요 (Mac 설정에서)", "Outside tool · needs an API key (in the Mac's Settings)"), time: nil, room: nil)
             }
         }
         return blocked + check
+    }
+
+    // A waiting approval's fields for the page, in the inbox and in its chat: its id, detail and buttons. A sub-room's
+    // request is answered in its main room ("Sub-room n:" before its title, Allow during this split for a command); a
+    // split waiting for approval carries its parts as a list.
+    static func card(_ d: Discussion, _ r: ProjectApproval) -> [String: Any] {
+        var card: [String: Any] = ["approval": r.id.uuidString, "detail": r.detail]
+        if let label = r.allowLabel { card["allowLabel"] = label }
+        if !r.scopes.isEmpty { card["scopes"] = Self.scopes(r) }
+        if r.alwaysAllow != nil { card["always"] = L("항상 허용", "Always Allow") }
+        if let link = d.subLink(r.room) {
+            card["sub"] = L("하위방 \(link.n): ", "Sub-room \(link.n): ")
+            if r.same != nil { card["split"] = L("이번 분할 동안 허용", "Allow during this split"); card["allowLabel"] = L("한 번만", "Just once") }
+        }
+        if let plan = d.splitPlans[r.id] {
+            card["plan"] = plan.parts.map { p -> [String: Any] in
+                ["n": p.n, "name": p.name ?? "", "goal": p.goal, "owned": p.owned.joined(separator: ", ")]
+            }
+            if let mine = plan.mine { card["mine"] = mine }
+        }
+        return card
+    }
+
+    // A TODO's question (why, each point with its choices and the recommended one) or result, as the board's card shows it.
+    static func todoCard(_ t: TodoItem) -> [String: Any] {
+        var card: [String: Any] = ["state": t.state == .review ? "review" : "needsYou", "parked": t.isParked]
+        if let q = t.question {
+            card["kind"] = q.kind.rawValue; card["reason"] = q.reason
+            card["items"] = q.items.map { item -> [String: Any] in
+                var row: [String: Any] = ["text": item.text, "options": item.options]
+                if let recommended = item.recommended { row["recommended"] = recommended }
+                return row
+            }
+        }
+        if t.state == .review, let result = t.result { card["result"] = String(result.prefix(6000)) }
+        if !t.assumptions.isEmpty { card["assumptions"] = t.assumptions.joined(separator: " · ") }
+        if let error = t.lastError { card["error"] = error }
+        return card
+    }
+
+    // A button of an inbox item from the page (POST /api/inbox/<id>/<do> {text}): the same calls as the Mac panel's.
+    // nil when done, otherwise why nothing happened. "restore" is Undo for a request taken out (id: its chat).
+    public static func inboxAction(_ d: Discussion, id: UUID, do name: String, text: String = "") -> String? {
+        let gone = L("이미 처리됐거나 알림함에 없어요.", "Already handled, or not in the inbox.")
+        if name == "restore" { return d.restoreInputRequest(id) ? nil : L("그 사이 답장했거나 대화가 바뀌어서 되돌리지 않았어요.", "Not brought back: the chat was answered or changed since.") }
+        let inbox = Inbox.of(d)
+        if let item = inbox.blocked.first(where: { $0.id == id }) {
+            guard case .todo(let t) = item else { return gone }
+            return todoAction(d, t, name, text)
+        }
+        guard let item = inbox.check.first(where: { $0.id == id }) else { return gone }
+        switch (item, name) {
+        case (.todo(let t), _): return todoAction(d, t, name, text)
+        case (.request(let room, _, _, _), "dismiss"): return d.dismissInputRequest(room) ? nil : gone
+        case (.expired(let r), "dismiss"): ProjectCenter.shared.dismiss(r.id); return nil
+        case (.expired(let r), "again"): return d.askAgain(r, open: false)
+        case (.split(let s), "resume"): d.resumeSplit(s.room, s.id); return nil
+        case (.split(let s), "discard"): d.discardSplitLater(s.room, s.id); return nil
+        case (.failed(let room, _, _, _), "dismiss"): d.markSeen(room); return nil
+        case (.failed(let room, _, _, _), "retry"): return d.retryAnswer(room)
+        case (.job(let room, _, _, _, _), "dismiss"): d.dismissJobFailures(room); return nil
+        default: return L("이 항목에 그 버튼은 없어요.", "This item has no such button.")
+        }
+    }
+
+    // A TODO's buttons, as its card on the board (TodoCard): answer, Your call, Stop, Done without answering; Request
+    // changes and Done for a result. Done is refused while it runs (the Mac asks before stopping it).
+    static func todoAction(_ d: Discussion, _ t: TodoItem, _ name: String, _ text: String) -> String? {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let store = TodoStore.shared, scheduler = TodoScheduler.shared
+        switch (t.state, name) {
+        case (.needsYou, "answer"): store.answer(t.id, text); scheduler?.wake()
+        case (.needsYou, "delegate"):
+            guard t.question?.delegable == true else { return L("이 질문은 AI에게 맡길 수 없어요.", "This question cannot be handed to the AI.") }
+            scheduler?.delegate(t.id)
+        case (.review, "accept"): store.accept(t.id)
+        case (.review, "changes"):
+            guard !text.isEmpty else { return L("수정할 점을 써 주세요.", "Write what to change.") }
+            store.requestChanges(t.id, text); scheduler?.wake()
+        case (_, "cancel"): scheduler?.cancel(t.id)
+        case (_, "done"):
+            guard t.state != .running else { return L("실행 중인 TODO는 Mac에서 완료로 표시해 주세요.", "Mark a running TODO done on the Mac.") }
+            do { try scheduler?.markDone(t.id) } catch { return error.localizedDescription }
+        default: return L("이 항목에 그 버튼은 없어요.", "This item has no such button.")
+        }
+        return nil
+    }
+
+    // Allow / Deny of a waiting approval from the page (POST /api/approval/<id> {allow, scope?, always?, split?}), as its
+    // card's buttons: a remembering scope, Always Allow (an outside tool's rule), Allow during this split. nil: done.
+    public static func decide(_ d: Discussion, id: UUID, allow: Bool, scope: String? = nil, always: Bool = false, split: Bool = false) -> String? {
+        guard let r = ProjectCenter.shared.requests.first(where: { $0.id == id }) else {
+            // A knowledge review's change waiting in the inbox (회의 3/3): Allow applies it, Deny rejects it.
+            if let why = decideKnowledge(id, apply: allow) { return why.isEmpty ? nil : why }
+            return L("이미 처리된 요청이에요.", "This request was already decided.")
+        }
+        if allow, always, let remember = r.alwaysAllow { remember(); ProjectCenter.shared.decide(id, allow: true); return nil }
+        if allow, split, r.same != nil, d.subLink(r.room) != nil { d.allowForSplit(r); return nil }
+        ProjectCenter.shared.decide(id, allow: allow, scope: scope.flatMap(ApprovalScope.init(rawValue:)))
+        return nil
     }
 
     // A card's remembering Allow buttons for the page: the scope it sends back with Allow (POST /api/approval {scope}).
@@ -231,11 +371,9 @@ public enum RemoteChats {
         for (n, queued) in (chat.queued ?? []).enumerated() {
             turns.append(["key": "queued.\(n).\(queued.text.hashValue)", "mine": true, "text": queued.text, "images": links(queued.images), "waiting": true])
         }
-        let approvals = ProjectCenter.shared.requests.filter { $0.room == room }.map { r -> [String: Any] in
-            var card: [String: Any] = ["id": r.id.uuidString, "title": r.title, "detail": r.detail]
-            if let label = r.allowLabel { card["allowLabel"] = label }
-            if !r.scopes.isEmpty { card["scopes"] = Self.scopes(r) }
-            return card
+        // A sub-room's requests wait in its main room (its own chat is hidden), as on the Mac (SubRoomCards).
+        let approvals = ProjectCenter.shared.requests.filter { $0.room == room || d.subLink($0.room)?.room == room }.map { r -> [String: Any] in
+            card(d, r).merging(["id": r.id.uuidString, "title": r.title]) { $1 }
         }
         var result: [String: Any] = ["id": room.uuidString, "title": chat.title, "working": working, "turns": turns, "approvals": approvals,
                                      "readOnly": chat.meetingOf != nil]

@@ -361,7 +361,8 @@ public final class JobLink: ToolProvider {
         save()
         try? FileManager.default.removeItem(atPath: doneDir + "/\(id).exit")
         let notice = Self.notice(job)
-        var info: [String: Any] = ["room": job.room, "line": notice, "ok": job.state == .exited && job.exit == 0]
+        var info: [String: Any] = ["room": job.room, "line": notice, "ok": job.state == .exited && job.exit == 0,
+                                   "failed": job.state == .exited && job.exit != 0 || job.state == .lost]
         if let turn = job.turn { info["turn"] = turn }
         DispatchQueue.main.async { NotificationCenter.default.post(name: .projectJobEnded, object: nil, userInfo: info) }
     }

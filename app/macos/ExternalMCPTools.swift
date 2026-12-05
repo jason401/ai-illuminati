@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 import AILocalization
 import AIWorkspace
 import AIRuntime
@@ -38,5 +39,21 @@ extension ExternalMCP: @retroactive ToolProvider {
                                       title: L("\(server) 도구 사용: \(tool)", "Use \(server) tool: \(tool)"), detail: String(detail.prefix(4000)))
         request.alwaysAllow = { ExternalMCP.shared.setRule(server, tool, .allow) }
         return ProjectCenter.shared.approve(request, token: DebateCancellation(), deadline: Date().addingTimeInterval(ExternalMCP.approvalWait))
+    }
+}
+
+// Outside servers that stopped for a sign-in (or a key) wait in the inbox until they connect again (InboxOutside).
+enum ExternalMCPInbox {
+    private static var watch: AnyCancellable?
+    static func start() {
+        InboxOutside.shared.signIn = { ExternalMCP.shared.signIn($0) }
+        watch = ExternalMCP.shared.$status.receive(on: DispatchQueue.main).sink { status in
+            let before = Dictionary(InboxOutside.shared.logins.map { ($0.server, $0) }) { a, _ in a }
+            let logins = status.filter { $0.value.state == .needsLogin && !$0.value.signingIn }.keys.sorted().map { name in
+                before[name].map { InboxLogin(server: name, oauth: status[name]?.oauth ?? $0.oauth, at: $0.at) }
+                    ?? InboxLogin(server: name, oauth: status[name]?.oauth ?? false, at: Date())
+            }
+            if logins != InboxOutside.shared.logins { InboxOutside.shared.logins = logins }
+        }
     }
 }

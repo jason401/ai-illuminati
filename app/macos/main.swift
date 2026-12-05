@@ -164,6 +164,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PhoneUsage {
         ToolHub.shared.startLegacyFaceSocket(at: FaceLink.socketPath)
         FaceLink.shared.start()
         ExternalMCP.shared.start()   // servers added in Settings → MCP
+        ExternalMCPInbox.start()
         // The model on this Mac in memory and its memory, for the panel and the chat (LocalHUD.swift).
         LocalWatch.shared.enabled = { [weak self] in self.map { $0.model.hasLocal && $0.model.localEnabled } ?? false }
         localObservation = LocalWatch.shared.objectWillChange.receive(on: DispatchQueue.main)

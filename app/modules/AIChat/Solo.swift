@@ -898,7 +898,8 @@ extension Discussion {
                 let speaker = label(account)
                 let toolsBinding = k > 0 && called.count > 1 ? Self.sideView(binding) : binding
                 var instruction = soloInstruction(account, binding: binding, helper: helper, chat: id, spaceRule: k == 0, toolsBinding: toolsBinding)
-                if offersRequest && k == 0 { instruction += ChatInputRequest.rule }
+                // Every AI called may be blocked on the user: each one's request reaches the inbox (merged by name below).
+                if offersRequest { instruction += ChatInputRequest.rule }
                 if !extra.isEmpty { instruction += "\n" + extra }
                 if called.count > 1 {
                     instruction += "\nSeveral AIs answer this message at the same time and do not see each other's replies: give your own view."
@@ -965,7 +966,7 @@ extension Discussion {
                     let failedEntry = entry
                     self.changeTurn(id, index, save: true) { t in
                         var finished = failedEntry
-                        if offersRequest && k == 0 { t.inputRequest = request }
+                        if offersRequest { t.inputRequest = together ? ChatInputRequest.merge(t.inputRequest, request, by: speaker) : request }
                         // Failed while writing: the reply so far stays (one called: as the answer, cut off; several: in its column).
                         let cut = finished.failed ? (together ? t.partials?[accountID] : t.partialBy == speaker ? t.partial : nil) : nil
                         if t.partialBy == speaker { t.partial = nil; t.partialBy = nil; t.activity = nil }

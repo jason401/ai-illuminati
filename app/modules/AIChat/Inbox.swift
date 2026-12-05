@@ -1,4 +1,6 @@
+import AppKit
 import SwiftUI
+import CryptoKit
 import AILocalization
 import AIProjects
 
@@ -31,6 +33,13 @@ enum ChatInputRequest {
         return (reply.isEmpty ? body : reply, body)
     }
 
+    // Several AIs answering one message at once: each one's request on its own line, with its name.
+    static func merge(_ sofar: String?, _ request: String?, by name: String) -> String? {
+        guard let request else { return sofar }
+        let line = name + ": " + request
+        return sofar.map { $0 + "\n" + line } ?? line
+    }
+
     static func pending(in chat: Conversation) -> (text: String, at: Date)? {
         guard chat.meetingOf == nil, chat.subOf == nil, let turn = chat.turns.last,
               let text = turn.inputRequest, let at = turn.answeredAt else { return nil }
@@ -44,36 +53,105 @@ enum ChatInputRequest {
 
 // The inbox follows actions still waiting for the user. Opening a chat only changes its read state.
 // A knowledge review's change to a 🔒 skill or the user's own fact (KnowledgeApproval) waits here for Apply or Reject.
+// The rest wait on the user without an answer box: an approval that ran out of time (Ask again), a split stopped with
+// its main room or by a restart (Continue / Discard), a chat whose answer failed and was not read yet (Try again; it
+// leaves Unread for here), a background job that failed after the answer, an outside MCP server that wants its sign-in.
 enum InboxCheck: Identifiable {
     case todo(TodoItem), request(room: UUID, name: String, text: String, at: Date), knowledge(KnowledgeApproval)
+    case expired(ProjectApproval), split(Split), failed(room: UUID, name: String, text: String, at: Date)
+    case job(room: UUID, turn: UUID, name: String, text: String, at: Date), login(InboxLogin)
     var id: UUID {
-        switch self { case .todo(let t): return t.id; case .request(let room, _, _, _): return room; case .knowledge(let k): return k.id }
+        switch self {
+        case .todo(let t): return t.id
+        case .request(let room, _, _, _), .failed(let room, _, _, _): return room
+        case .knowledge(let k): return k.id
+        case .expired(let r): return r.id
+        case .split(let s): return Inbox.splitID(s)
+        case .job(_, let turn, _, _, _): return turn
+        case .login(let l): return l.id
+        }
     }
     var at: Date {
         switch self {
         case .todo(let t): return t.stateSince ?? t.updatedAt
-        case .request(_, _, _, let at): return at
+        case .request(_, _, _, let at), .failed(_, _, _, let at), .job(_, _, _, _, let at): return at
         case .knowledge(let k): return k.at
+        case .expired(let r): return r.deadline ?? r.created
+        case .split(let s): return s.parts.compactMap(\.finished).max() ?? s.created
+        case .login(let l): return l.at
         }
     }
+}
+
+// An outside MCP server stopped because it wants its sign-in again (Integrations knows; the App hands them here).
+public struct InboxLogin: Equatable {
+    public let server: String
+    public let oauth: Bool        // a browser sign-in (false: an API key under Edit)
+    public let at: Date
+    public init(server: String, oauth: Bool, at: Date) { self.server = server; self.oauth = oauth; self.at = at }
+    var id: UUID { Inbox.uuid("login." + server) }
+}
+public final class InboxOutside: ObservableObject {
+    public static let shared = InboxOutside()
+    @Published public var logins: [InboxLogin] = []
+    public var signIn: ((String) -> Void)?     // opens the server's sign-in (the Mac's browser)
 }
 
 struct Inbox {
     var blocked: [BlockedItem] = []
     var check: [InboxCheck] = []
     var isEmpty: Bool { blocked.isEmpty && check.isEmpty }
+    var ids: Set<UUID> { Set(blocked.map(\.id) + check.map(\.id)) }
 
     static func make(requests: [ProjectApproval], todos: TodoData, conversations: [Conversation], running: Set<UUID>,
-                     knowledge: [KnowledgeApproval] = []) -> Inbox {
+                     knowledge: [KnowledgeApproval] = [], expired: [ProjectApproval] = [], splits: [Split] = [],
+                     unread: [UUID: Date] = [:], logins: [InboxLogin] = []) -> Inbox {
         let todoRooms = Set(todos.items.compactMap(\.room))
-        let chatRequests = conversations.compactMap { chat -> InboxCheck? in
-            guard !running.contains(chat.id), !todoRooms.contains(chat.id), let pending = ChatInputRequest.pending(in: chat) else { return nil }
-            return .request(room: chat.id, name: chat.title, text: pending.text, at: pending.at)
+        var chatChecks: [InboxCheck] = []
+        for chat in conversations where !running.contains(chat.id) && !todoRooms.contains(chat.id) {
+            if let pending = ChatInputRequest.pending(in: chat) {
+                chatChecks.append(.request(room: chat.id, name: chat.title, text: pending.text, at: pending.at))
+            } else if let failure = failure(chat, unread: unread) {
+                chatChecks.append(.failed(room: chat.id, name: chat.title, text: failure.text, at: failure.at))
+            }
+            if chat.meetingOf == nil, let turn = chat.turns.last, let lines = turn.jobFailures, !lines.isEmpty {
+                chatChecks.append(.job(room: chat.id, turn: turn.id, name: chat.title, text: lines.joined(separator: "\n"), at: turn.answeredAt ?? chat.updatedAt))
+            }
         }
-        let check = todos.items.filter { $0.state == .review }.map(InboxCheck.todo) + chatRequests + knowledge.map(InboxCheck.knowledge)
+        let stopped = splits.filter(\.stopped).map(InboxCheck.split)
+        let check = todos.items.filter { $0.state == .review }.map(InboxCheck.todo) + chatChecks + knowledge.map(InboxCheck.knowledge)
+            + expired.map(InboxCheck.expired) + stopped + logins.map(InboxCheck.login)
         return Inbox(blocked: BlockedItem.all(requests: requests, todos: todos),
                      check: check.sorted { $0.at != $1.at ? $0.at > $1.at : $0.id.uuidString < $1.id.uuidString })
     }
+
+    // Everything the chat window knows, for the panel, the sidebar's bell, the phone and the notifications.
+    static func of(_ d: Discussion) -> Inbox {
+        let center = ProjectCenter.shared
+        return make(requests: center.requests, todos: TodoStore.shared.snapshot, conversations: d.conversations, running: d.runningRooms,
+                    knowledge: KnowledgeInbox.shared.items, expired: center.expired, splits: d.splitRecords.values.flatMap { $0 },
+                    unread: d.unreadRooms, logins: InboxOutside.shared.logins)
+    }
+
+    // A chat whose last answer failed (an error, or every reply failed) and that was not read since: here instead of
+    // Unread, until it is opened, tried again or taken out. Not a meeting's or a sub-room's hidden chat (their main room
+    // tells), nor a chat with a request waiting (that row says it).
+    static func failure(_ chat: Conversation, unread: [UUID: Date]) -> (text: String, at: Date)? {
+        guard let at = unread[chat.id], chat.meetingOf == nil, chat.subOf == nil, ChatInputRequest.pending(in: chat) == nil,
+              let turn = chat.turns.last else { return nil }
+        let replies = turn.entries + (turn.moreAnswers ?? [])
+        guard turn.error != nil || (turn.final == nil && !replies.isEmpty && replies.allSatisfy(\.failed)) else { return nil }
+        return (line(turn.error ?? replies.last?.text) ?? L("답하지 못했어요", "No answer"), at)
+    }
+
+    // A stable id for an item that has none of its own (a split, a server).
+    static func uuid(_ text: String) -> UUID {
+        var bytes = Array(Insecure.MD5.hash(data: Data(text.utf8)))
+        bytes[6] = (bytes[6] & 0x0F) | 0x30; bytes[8] = (bytes[8] & 0x3F) | 0x80
+        return UUID(uuid: (bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+                           bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]))
+    }
+    static func splitID(_ split: Split) -> UUID { uuid("split." + split.room.uuidString + "." + split.id) }
 
     // The TODO's project as the sidebar names it, else its list's title.
     static func projectName(_ item: TodoItem, todos: TodoData, names: [String: String]) -> String {
@@ -111,10 +189,10 @@ struct InboxPanel: View {
     @ObservedObject private var projectInfo = ProjectInfoStore.shared
     @ObservedObject private var details = InboxDetails.shared
     @ObservedObject private var knowledge = KnowledgeInbox.shared
+    @ObservedObject private var outside = InboxOutside.shared
 
     var body: some View {
-        let inbox = Inbox.make(requests: center.requests, todos: todos.snapshot, conversations: discussion.conversations, running: discussion.runningRooms,
-                               knowledge: knowledge.items)
+        let inbox = Inbox.of(discussion)
         // Seconds count down only while an outside MCP tool waits (60 seconds); minutes otherwise.
         let seconds = inbox.blocked.contains { if case .approval(let r) = $0 { return r.alwaysAllow != nil }; return false }
         VStack(alignment: .leading, spacing: 0) {
@@ -260,7 +338,74 @@ struct InboxPanel: View {
                 row(change.id, .yellow, name: change.title, line: change.reason, time: nil, help: change.reason, open: nil)
                 knowledgeBox(change)
             }
+        case .expired(let request):
+            let home = discussion.approvalHome(request.room)
+            VStack(alignment: .leading, spacing: 0) {
+                row(request.id, .yellow, name: discussion.approvalChatName(home), line: L("허가 기한 지남 · ", "Approval timed out · ") + request.title, time: nil,
+                    help: L("답이 없어서 거절로 처리했어요. 다시 요청하면 AI가 이어서 해요.", "Unanswered, so it counted as denied. Ask again and the AI goes on."),
+                    dismiss: { center.dismiss(request.id) }) { discussion.open(home) }
+                actions(request.id) {
+                    Button(L("닫기", "Dismiss")) { center.dismiss(request.id) }
+                    Button(L("다시 요청", "Ask again")) { act(request.id) { discussion.askAgain(request, open: false) } }
+                        .buttonStyle(.borderedProminent).disabled(discussion.runningRooms.contains(request.room))
+                }
+            }
+        case .split(let split):
+            let id = Inbox.splitID(split)
+            VStack(alignment: .leading, spacing: 0) {
+                row(id, .yellow, name: discussion.conversation(split.room).title, line: L("하위 작업 멈춤 · 작업 폴더는 남아 있어요", "Sub-rooms stopped · work trees kept"),
+                    time: nil, help: L("이어하기 또는 버리기를 골라 주세요.", "Continue or discard them.")) { discussion.open(split.room) }
+                actions(id) {
+                    Button(L("버리기", "Discard")) { if Self.confirmDiscard() { discussion.discardSplitLater(split.room, split.id) } }
+                    Button(L("이어하기", "Continue")) { discussion.resumeSplit(split.room, split.id) }.buttonStyle(.borderedProminent)
+                }
+            }
+        case .failed(let room, let name, let text, _):
+            VStack(alignment: .leading, spacing: 0) {
+                row(room, .yellow, name: name, line: L("답변 실패 · ", "Failed · ") + text, time: nil, help: text,
+                    dismiss: { discussion.markSeen(room) }) { discussion.open(room) }
+                actions(room) {
+                    Button(L("다시 시도", "Try again")) { act(room) { discussion.retryAnswer(room) } }
+                        .buttonStyle(.borderedProminent).disabled(discussion.runningRooms.contains(room))
+                }
+            }
+        case .job(let room, let turn, let name, let text, _):
+            row(turn, .yellow, name: name, line: text, time: nil, help: text, dismiss: { discussion.dismissJobFailures(room) }) { discussion.open(room) }
+                .contextMenu {
+                    Button(L("채팅 열기", "Open chat")) { discussion.open(room) }
+                    Button(L("알림함에서 빼기", "Remove from inbox")) { discussion.dismissJobFailures(room) }
+                }
+        case .login(let login):
+            VStack(alignment: .leading, spacing: 0) {
+                row(login.id, .yellow, name: login.server, line: login.oauth ? L("외부 도구 · 다시 로그인 필요", "Outside tool · sign in again")
+                                                                         : L("외부 도구 · API 키 필요 (설정 → 외부 도구 → 편집)", "Outside tool · needs an API key (Settings → Outside tools → Edit)"),
+                    time: nil, help: login.server, open: nil)
+                if login.oauth, let signIn = InboxOutside.shared.signIn {
+                    actions(login.id) { Button(L("로그인", "Sign In")) { signIn(login.server) }.buttonStyle(.borderedProminent) }
+                }
+            }
         }
+    }
+
+    // An item's buttons under its row, and why the last one did nothing.
+    private func actions<Buttons: View>(_ id: UUID, @ViewBuilder _ buttons: () -> Buttons) -> some View {
+        VStack(alignment: .trailing, spacing: 4) {
+            if let note = details.failed[id] {
+                Text(note).font(.system(size: 11)).foregroundColor(.red).fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            HStack(spacing: 8) { Spacer(); buttons() }.font(.system(size: 12)).controlSize(.small)
+        }
+        .padding(.leading, 23).padding(.trailing, 8).padding(.bottom, 8)
+    }
+    private func act(_ id: UUID, _ run: () -> String?) { details.failed[id] = run() }
+
+    static func confirmDiscard() -> Bool {
+        let alert = NSAlert()
+        alert.messageText = L("하위 작업을 버릴까요?", "Discard the sub-rooms' work?")
+        alert.informativeText = L("작업 폴더와 브랜치를 지워요. 합치지 않은 커밋도 같이 지워져요.", "Their work trees and branches are removed, with commits not merged.")
+        alert.addButton(withTitle: L("버리기", "Discard")); alert.addButton(withTitle: L("취소", "Cancel"))
+        return alert.runModal() == .alertFirstButtonReturn
     }
 
     // The review's change as a diff (only the changed lines until Details), then Reject / Apply.
@@ -351,3 +496,4 @@ struct InboxPanel: View {
         .accessibilityAddTraits(open == nil ? [] : .isButton)
     }
 }
+

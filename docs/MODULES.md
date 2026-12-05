@@ -646,8 +646,10 @@ Public names and why (everything else stays internal: `AutoGuard` whole, `Worksp
 - `FullAutoGuard.credentialsOff`: RunConditionsApp strips inherited Git/GitHub credentials from Claude and Codex card
   shells while leaving their Git and rm commands available under the CLI's approval rules. It also puts the Keychain shim
   on PATH. `FullAutoGuard.environment` adds the Git and rm shims to that same environment for full auto and guarded app
-  commands. AutoGuard stays internal, including its shims and Claude's full-access deny list. The app's deferred push uses
-  its own environment.
+  commands. `FullAutoGuard.guardedLoginArguments` reapplies those settings and the shim order after zsh login startup for
+  AskLink and JobLink. `FullAutoGuard.codexEnvironment` gives RunConditionsApp a Codex zsh startup that loads the user's
+  toolchain inside the Codex shell and reapplies the credential settings in both card mode and full auto. AutoGuard
+  stays internal, including its shims and Claude's full-access deny list. The app's deferred push uses its own environment.
 - `ToolProvider`, `ToolContext`: the gateway's types, here so later modules (Projects, Chat) can offer tools without
   naming the app; `ToolHub` itself (the socket, the provider list and its order) stays in the app.
 - `WorkspaceBinding.consulted`, `.side`, `opinion(chatFolder:)`, `meeting(folder:)` (C0): what another AI of a chat may

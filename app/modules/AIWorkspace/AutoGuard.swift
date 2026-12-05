@@ -121,30 +121,84 @@ enum AutoGuard {
         }
     }
 
+    private static var credentialsBin: URL { folder.appendingPathComponent("credentials-bin", isDirectory: true) }
+    private static var commandsBin: URL { folder.appendingPathComponent("commands-bin", isDirectory: true) }
+    private static var ghConfig: URL { folder.appendingPathComponent("gh-empty", isDirectory: true) }
+    private static let defaultPath = "/usr/bin:/bin:/usr/sbin:/sbin"
+    private static let toolingPaths = ["/opt/homebrew/bin", "/usr/local/bin"]
+    private static let removedCredentials = [
+        "GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "SSH_AUTH_SOCK", "GIT_CONFIG_PARAMETERS"
+    ]
+
+    // Shared by the launch environment and the reset after zsh startup.
+    private static var credentialSettings: [(String, String)] {
+        [("GIT_CONFIG_COUNT", "2"),
+         ("GIT_CONFIG_KEY_0", "credential.helper"), ("GIT_CONFIG_VALUE_0", ""),
+         ("GIT_CONFIG_KEY_1", "credential.https://github.com.helper"), ("GIT_CONFIG_VALUE_1", ""),
+         ("GIT_TERMINAL_PROMPT", "0"), ("GIT_ASKPASS", "/usr/bin/false"), ("SSH_ASKPASS", "/usr/bin/false"),
+         ("GIT_SSH_COMMAND", "/usr/bin/ssh -F /dev/null -o BatchMode=yes -o IdentityAgent=none -o IdentitiesOnly=yes -i /dev/null"),
+         ("GH_CONFIG_DIR", ghConfig.path)]
+    }
+
     static func credentialsOff(_ base: [String: String]) -> [String: String] {
         var env = base
-        let security = folder.appendingPathComponent("credentials-bin", isDirectory: true)
-        let gh = folder.appendingPathComponent("gh-empty", isDirectory: true)
-        install([("security", securityShim)], in: security)
-        try? FileManager.default.createDirectory(at: gh, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        env["PATH"] = security.path + ":" + (base["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin")
-        // No credentials: an empty helper list, no prompts, no SSH keys, and an empty GitHub CLI login.
-        env["GIT_CONFIG_COUNT"] = "2"; env["GIT_CONFIG_KEY_0"] = "credential.helper"; env["GIT_CONFIG_VALUE_0"] = ""
-        env["GIT_CONFIG_KEY_1"] = "credential.https://github.com.helper"; env["GIT_CONFIG_VALUE_1"] = ""
-        env["GIT_TERMINAL_PROMPT"] = "0"; env["GIT_ASKPASS"] = "/usr/bin/false"; env["SSH_ASKPASS"] = "/usr/bin/false"
-        env["GIT_SSH_COMMAND"] = "/usr/bin/ssh -F /dev/null -o BatchMode=yes -o IdentityAgent=none -o IdentitiesOnly=yes -i /dev/null"
-        env["GH_CONFIG_DIR"] = gh.path
-        for key in ["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "SSH_AUTH_SOCK", "GIT_CONFIG_PARAMETERS"] {
-            env.removeValue(forKey: key)
-        }
+        install([("security", securityShim)], in: credentialsBin)
+        try? FileManager.default.createDirectory(at: ghConfig, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        env["PATH"] = credentialsBin.path + ":" + (base["PATH"] ?? defaultPath)
+        for (name, value) in credentialSettings { env[name] = value }
+        for key in removedCredentials { env.removeValue(forKey: key) }
         return env
     }
 
     static func environment(_ base: [String: String]) -> [String: String] {
         var env = credentialsOff(base)
-        let bin = folder.appendingPathComponent("commands-bin", isDirectory: true)
-        install([("git", gitShim), ("rm", rmShim)], in: bin)
-        env["PATH"] = env["PATH"].map { bin.path + ":" + $0 }
+        install([("git", gitShim), ("rm", rmShim)], in: commandsBin)
+        env["PATH"] = env["PATH"].map { commandsBin.path + ":" + $0 }
+        return env
+    }
+
+    private static func quote(_ value: String) -> String {
+        "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+
+    private static func resetCredentials(guarded: Bool) -> String {
+        let shims = guarded ? [commandsBin.path, credentialsBin.path] : [credentialsBin.path]
+        let assignments = credentialSettings.map { "\($0)=\(quote($1))" }.joined(separator: " ")
+        return """
+        builtin unset \(removedCredentials.joined(separator: " ")) || exit 1
+        builtin export \(assignments) || exit 1
+        builtin typeset -gU path
+        path=(\(shims.map(quote).joined(separator: " ")) "${path[@]}" \(toolingPaths.joined(separator: " ")))
+        """
+    }
+
+    static func guardedLoginArguments(_ command: String) -> [String] {
+        // Keep the user's login environment, then restore the settings and shim order before the approved command.
+        ["-lc", resetCredentials(guarded: true) + "\n" + command]
+    }
+
+    static func codexEnvironment(_ base: [String: String], guarded: Bool) -> [String: String] {
+        var env = guarded ? environment(base) : credentialsOff(base)
+        let startup = folder.appendingPathComponent(guarded ? "codex-full" : "codex-card", isDirectory: true)
+        // Codex's non-login zsh reads this file. Load the user's login environment inside that shell, after
+        // Codex has applied the sandbox, so profiles can set up the toolchain without restoring Git access.
+        install([(".zshenv", """
+        ZDOTDIR=${AI_ILLUMINATI_LOGIN_ZDOTDIR:-$HOME}
+        [[ ! -r "$ZDOTDIR/.zshenv" ]] || builtin source "$ZDOTDIR/.zshenv"
+        [[ ! -r /etc/zprofile ]] || builtin source /etc/zprofile
+        [[ ! -r "${ZDOTDIR:-$HOME}/.zprofile" ]] || builtin source "${ZDOTDIR:-$HOME}/.zprofile"
+        [[ ! -r /etc/zlogin ]] || builtin source /etc/zlogin
+        [[ ! -r "${ZDOTDIR:-$HOME}/.zlogin" ]] || builtin source "${ZDOTDIR:-$HOME}/.zlogin"
+        builtin export ZDOTDIR=\(quote(startup.path))
+        \(resetCredentials(guarded: guarded))
+        """)], in: startup)
+        env["ZDOTDIR"] = startup.path
+        env["AI_ILLUMINATI_LOGIN_ZDOTDIR"] = base["ZDOTDIR"]
+        // Bash or sh can also be selected in Codex. Give them the normal macOS package manager paths without
+        // sourcing a startup file that can overwrite the credential settings.
+        env["PATH"] = env["PATH"].map { $0 + ":" + toolingPaths.joined(separator: ":") }
+        env.removeValue(forKey: "BASH_ENV")
+        env.removeValue(forKey: "ENV")
         return env
     }
 }

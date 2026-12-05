@@ -13,6 +13,10 @@ enum WorkspaceError {
 public enum FullAutoGuard {
     public static func credentialsOff(_ base: [String: String]) -> [String: String] { AutoGuard.credentialsOff(base) }
     public static func environment(_ base: [String: String]) -> [String: String] { AutoGuard.environment(base) }
+    public static func guardedLoginArguments(_ command: String) -> [String] { AutoGuard.guardedLoginArguments(command) }
+    public static func codexEnvironment(_ base: [String: String], guarded: Bool) -> [String: String] {
+        AutoGuard.codexEnvironment(base, guarded: guarded)
+    }
 }
 
 public enum WorkspaceLevel: String, Codable, CaseIterable {

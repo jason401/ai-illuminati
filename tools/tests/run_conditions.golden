@@ -247,6 +247,8 @@ arg: "-c"
 arg: "mcp_servers.gpt.enabled=false"
 arg: "-c"
 arg: "allow_login_shell=false"
+arg: "-c"
+arg: "features.shell_snapshot=false"
 arg: "exec"
 arg: "--json"
 arg: "--skip-git-repo-check"
@@ -270,9 +272,10 @@ env+: GIT_CONFIG_VALUE_0=""
 env+: GIT_CONFIG_VALUE_1=""
 env+: GIT_SSH_COMMAND="/usr/bin/ssh -F /dev/null -o BatchMode=yes -o IdentityAgent=none -o IdentitiesOnly=yes -i /dev/null"
 env+: GIT_TERMINAL_PROMPT="0"
-env+: PATH="$TEST_HOME/Library/Application Support/AI Illuminati/auto-guard/credentials-bin:${PATH}"
+env+: PATH="$TEST_HOME/Library/Application Support/AI Illuminati/auto-guard/credentials-bin:${PATH}:/opt/homebrew/bin:/usr/local/bin"
 env+: SSH_ASKPASS="/usr/bin/false"
 env-: SSH_AUTH_SOCK
+env+: ZDOTDIR="$TEST_HOME/Library/Application Support/AI Illuminati/auto-guard/codex-card"
 == codex folder-full
 result: captured
 exec: <cli>
@@ -300,6 +303,10 @@ arg: "-c"
 arg: "mcp_servers.illuminati.tool_timeout_sec=3610"
 arg: "-c"
 arg: "mcp_servers.gpt.enabled=false"
+arg: "-c"
+arg: "allow_login_shell=false"
+arg: "-c"
+arg: "features.shell_snapshot=false"
 arg: "exec"
 arg: "--json"
 arg: "--skip-git-repo-check"
@@ -323,9 +330,10 @@ env+: GIT_CONFIG_VALUE_0=""
 env+: GIT_CONFIG_VALUE_1=""
 env+: GIT_SSH_COMMAND="/usr/bin/ssh -F /dev/null -o BatchMode=yes -o IdentityAgent=none -o IdentitiesOnly=yes -i /dev/null"
 env+: GIT_TERMINAL_PROMPT="0"
-env+: PATH="$TEST_HOME/Library/Application Support/AI Illuminati/auto-guard/commands-bin:$TEST_HOME/Library/Application Support/AI Illuminati/auto-guard/credentials-bin:${PATH}"
+env+: PATH="$TEST_HOME/Library/Application Support/AI Illuminati/auto-guard/commands-bin:$TEST_HOME/Library/Application Support/AI Illuminati/auto-guard/credentials-bin:${PATH}:/opt/homebrew/bin:/usr/local/bin"
 env+: SSH_ASKPASS="/usr/bin/false"
 env-: SSH_AUTH_SOCK
+env+: ZDOTDIR="$TEST_HOME/Library/Application Support/AI Illuminati/auto-guard/codex-full"
 == codex project-off
 result: captured
 exec: /usr/bin/python3
@@ -365,6 +373,8 @@ arg: "-c"
 arg: "mcp_servers.gpt.enabled=false"
 arg: "-c"
 arg: "allow_login_shell=false"
+arg: "-c"
+arg: "features.shell_snapshot=false"
 arg: "exec"
 arg: "--json"
 arg: "--skip-git-repo-check"
@@ -389,9 +399,10 @@ env+: GIT_CONFIG_VALUE_0=""
 env+: GIT_CONFIG_VALUE_1=""
 env+: GIT_SSH_COMMAND="/usr/bin/ssh -F /dev/null -o BatchMode=yes -o IdentityAgent=none -o IdentitiesOnly=yes -i /dev/null"
 env+: GIT_TERMINAL_PROMPT="0"
-env+: PATH="$TEST_HOME/Library/Application Support/AI Illuminati/auto-guard/credentials-bin:${PATH}"
+env+: PATH="$TEST_HOME/Library/Application Support/AI Illuminati/auto-guard/credentials-bin:${PATH}:/opt/homebrew/bin:/usr/local/bin"
 env+: SSH_ASKPASS="/usr/bin/false"
 env-: SSH_AUTH_SOCK
+env+: ZDOTDIR="$TEST_HOME/Library/Application Support/AI Illuminati/auto-guard/codex-card"
 == codex project-on
 result: captured
 exec: /usr/bin/python3
@@ -421,6 +432,10 @@ arg: "-c"
 arg: "mcp_servers.illuminati.tool_timeout_sec=3610"
 arg: "-c"
 arg: "mcp_servers.gpt.enabled=false"
+arg: "-c"
+arg: "allow_login_shell=false"
+arg: "-c"
+arg: "features.shell_snapshot=false"
 arg: "exec"
 arg: "--json"
 arg: "--skip-git-repo-check"
@@ -445,9 +460,10 @@ env+: GIT_CONFIG_VALUE_0=""
 env+: GIT_CONFIG_VALUE_1=""
 env+: GIT_SSH_COMMAND="/usr/bin/ssh -F /dev/null -o BatchMode=yes -o IdentityAgent=none -o IdentitiesOnly=yes -i /dev/null"
 env+: GIT_TERMINAL_PROMPT="0"
-env+: PATH="$TEST_HOME/Library/Application Support/AI Illuminati/auto-guard/commands-bin:$TEST_HOME/Library/Application Support/AI Illuminati/auto-guard/credentials-bin:${PATH}"
+env+: PATH="$TEST_HOME/Library/Application Support/AI Illuminati/auto-guard/commands-bin:$TEST_HOME/Library/Application Support/AI Illuminati/auto-guard/credentials-bin:${PATH}:/opt/homebrew/bin:/usr/local/bin"
 env+: SSH_ASKPASS="/usr/bin/false"
 env-: SSH_AUTH_SOCK
+env+: ZDOTDIR="$TEST_HOME/Library/Application Support/AI Illuminati/auto-guard/codex-full"
 == gemini folder
 result: captured
 exec: <cli>
@@ -712,6 +728,8 @@ arg: "-c"
 arg: "mcp_servers.gpt.enabled=false"
 arg: "-c"
 arg: "allow_login_shell=false"
+arg: "-c"
+arg: "features.shell_snapshot=false"
 arg: "app-server"
 dir: $TEST_HOME/.ai-illuminati/rooms/<uuid>/stateless-<uuid>
 group: true
@@ -726,9 +744,10 @@ env+: GIT_CONFIG_VALUE_0=""
 env+: GIT_CONFIG_VALUE_1=""
 env+: GIT_SSH_COMMAND="/usr/bin/ssh -F /dev/null -o BatchMode=yes -o IdentityAgent=none -o IdentitiesOnly=yes -i /dev/null"
 env+: GIT_TERMINAL_PROMPT="0"
-env+: PATH="$TEST_HOME/Library/Application Support/AI Illuminati/auto-guard/credentials-bin:${PATH}"
+env+: PATH="$TEST_HOME/Library/Application Support/AI Illuminati/auto-guard/credentials-bin:${PATH}:/opt/homebrew/bin:/usr/local/bin"
 env+: SSH_ASKPASS="/usr/bin/false"
 env-: SSH_AUTH_SOCK
+env+: ZDOTDIR="$TEST_HOME/Library/Application Support/AI Illuminati/auto-guard/codex-card"
 == codex project-chat-on
 result: captured
 exec: /usr/bin/python3
@@ -758,6 +777,10 @@ arg: "-c"
 arg: "mcp_servers.illuminati.tool_timeout_sec=3610"
 arg: "-c"
 arg: "mcp_servers.gpt.enabled=false"
+arg: "-c"
+arg: "allow_login_shell=false"
+arg: "-c"
+arg: "features.shell_snapshot=false"
 arg: "app-server"
 dir: $TEST_HOME/.ai-illuminati/rooms/<uuid>/stateless-<uuid>
 group: true
@@ -772,9 +795,10 @@ env+: GIT_CONFIG_VALUE_0=""
 env+: GIT_CONFIG_VALUE_1=""
 env+: GIT_SSH_COMMAND="/usr/bin/ssh -F /dev/null -o BatchMode=yes -o IdentityAgent=none -o IdentitiesOnly=yes -i /dev/null"
 env+: GIT_TERMINAL_PROMPT="0"
-env+: PATH="$TEST_HOME/Library/Application Support/AI Illuminati/auto-guard/commands-bin:$TEST_HOME/Library/Application Support/AI Illuminati/auto-guard/credentials-bin:${PATH}"
+env+: PATH="$TEST_HOME/Library/Application Support/AI Illuminati/auto-guard/commands-bin:$TEST_HOME/Library/Application Support/AI Illuminati/auto-guard/credentials-bin:${PATH}:/opt/homebrew/bin:/usr/local/bin"
 env+: SSH_ASKPASS="/usr/bin/false"
 env-: SSH_AUTH_SOCK
+env+: ZDOTDIR="$TEST_HOME/Library/Application Support/AI Illuminati/auto-guard/codex-full"
 == gemini project-chat-off
 result: captured
 exec: /usr/bin/python3
@@ -878,6 +902,8 @@ arg: "-c"
 arg: "shell_environment_policy.set.TMPDIR=\"$TEST_HOME/Library/Application Support/AI Illuminati/chats/<uuid>.work/files/.tmp\""
 arg: "-c"
 arg: "allow_login_shell=false"
+arg: "-c"
+arg: "features.shell_snapshot=false"
 arg: "app-server"
 dir: $TEST_HOME/.ai-illuminati/rooms/<uuid>/stateless-<uuid>
 group: true
@@ -892,9 +918,10 @@ env+: GIT_CONFIG_VALUE_0=""
 env+: GIT_CONFIG_VALUE_1=""
 env+: GIT_SSH_COMMAND="/usr/bin/ssh -F /dev/null -o BatchMode=yes -o IdentityAgent=none -o IdentitiesOnly=yes -i /dev/null"
 env+: GIT_TERMINAL_PROMPT="0"
-env+: PATH="$TEST_HOME/Library/Application Support/AI Illuminati/auto-guard/credentials-bin:${PATH}"
+env+: PATH="$TEST_HOME/Library/Application Support/AI Illuminati/auto-guard/credentials-bin:${PATH}:/opt/homebrew/bin:/usr/local/bin"
 env+: SSH_ASKPASS="/usr/bin/false"
 env-: SSH_AUTH_SOCK
+env+: ZDOTDIR="$TEST_HOME/Library/Application Support/AI Illuminati/auto-guard/codex-card"
 == codex-school project-chat-on
 result: captured
 exec: /usr/bin/python3
@@ -936,6 +963,8 @@ arg: "-c"
 arg: "shell_environment_policy.set.TMPDIR=\"$TEST_HOME/Library/Application Support/AI Illuminati/chats/<uuid>.work/files/.tmp\""
 arg: "-c"
 arg: "allow_login_shell=false"
+arg: "-c"
+arg: "features.shell_snapshot=false"
 arg: "app-server"
 dir: $TEST_HOME/.ai-illuminati/rooms/<uuid>/stateless-<uuid>
 group: true
@@ -950,9 +979,10 @@ env+: GIT_CONFIG_VALUE_0=""
 env+: GIT_CONFIG_VALUE_1=""
 env+: GIT_SSH_COMMAND="/usr/bin/ssh -F /dev/null -o BatchMode=yes -o IdentityAgent=none -o IdentitiesOnly=yes -i /dev/null"
 env+: GIT_TERMINAL_PROMPT="0"
-env+: PATH="$TEST_HOME/Library/Application Support/AI Illuminati/auto-guard/credentials-bin:${PATH}"
+env+: PATH="$TEST_HOME/Library/Application Support/AI Illuminati/auto-guard/credentials-bin:${PATH}:/opt/homebrew/bin:/usr/local/bin"
 env+: SSH_ASKPASS="/usr/bin/false"
 env-: SSH_AUTH_SOCK
+env+: ZDOTDIR="$TEST_HOME/Library/Application Support/AI Illuminati/auto-guard/codex-card"
 == codex-school project-chat-on-timer
 result: captured
 exec: /usr/bin/python3
@@ -994,6 +1024,8 @@ arg: "-c"
 arg: "shell_environment_policy.set.TMPDIR=\"$TEST_HOME/Library/Application Support/AI Illuminati/chats/<uuid>.work/files/.tmp\""
 arg: "-c"
 arg: "allow_login_shell=false"
+arg: "-c"
+arg: "features.shell_snapshot=false"
 arg: "app-server"
 dir: $TEST_HOME/.ai-illuminati/rooms/<uuid>/stateless-<uuid>
 group: true
@@ -1008,6 +1040,7 @@ env+: GIT_CONFIG_VALUE_0=""
 env+: GIT_CONFIG_VALUE_1=""
 env+: GIT_SSH_COMMAND="/usr/bin/ssh -F /dev/null -o BatchMode=yes -o IdentityAgent=none -o IdentitiesOnly=yes -i /dev/null"
 env+: GIT_TERMINAL_PROMPT="0"
-env+: PATH="$TEST_HOME/Library/Application Support/AI Illuminati/auto-guard/credentials-bin:${PATH}"
+env+: PATH="$TEST_HOME/Library/Application Support/AI Illuminati/auto-guard/credentials-bin:${PATH}:/opt/homebrew/bin:/usr/local/bin"
 env+: SSH_ASKPASS="/usr/bin/false"
 env-: SSH_AUTH_SOCK
+env+: ZDOTDIR="$TEST_HOME/Library/Application Support/AI Illuminati/auto-guard/codex-card"

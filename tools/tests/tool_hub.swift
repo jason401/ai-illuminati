@@ -119,17 +119,26 @@ func testToolHub() {
     face.refresh(); _ = face.call("no_such_tool", [:])
 }
 
-private let guardedGitCheck = #"[[ -z ${GH_TOKEN+x} && $(git config --get credential.helper) == '' && $(command -v git) == */auto-guard/commands-bin/git ]]"#
+private let guardedGitCheck = #"[[ -z ${GH_TOKEN+x} && -z ${SSH_AUTH_SOCK+x} && $GH_CONFIG_DIR == */auto-guard/gh-empty && $(git config --get credential.helper) == '' && $(command -v git) == */auto-guard/commands-bin/git && $(command -v security) == */auto-guard/credentials-bin/security && $(profile-tool) == profile-ready ]]"#
 
 private func seedShellCredentials(in folder: URL) -> () -> Void {
     let startup = folder.appendingPathComponent("zsh-startup")
     try! FileManager.default.createDirectory(at: startup, withIntermediateDirectories: true)
-    try! "export GH_TOKEN=fixture-login-token\n".write(to: startup.appendingPathComponent(".zshenv"), atomically: true, encoding: .utf8)
+    let tool = startup.appendingPathComponent("profile-tool")
+    try! "#!/bin/sh\necho profile-ready\n".write(to: tool, atomically: true, encoding: .utf8)
+    try! FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: tool.path)
+    try! "export GH_TOKEN=fixture-login-token SSH_AUTH_SOCK=/fixture-agent\n".write(
+        to: startup.appendingPathComponent(".zshenv"), atomically: true, encoding: .utf8)
+    try! """
+    export PATH="$ZDOTDIR:/usr/bin:/bin:/usr/sbin:/sbin"
+    export GIT_CONFIG_VALUE_0=fixture-helper GH_CONFIG_DIR=/fixture-gh
+    """.write(to: startup.appendingPathComponent(".zprofile"), atomically: true, encoding: .utf8)
     let saved = ProcessInfo.processInfo.environment
     setenv("GH_TOKEN", "fixture-inherited-token", 1)
     setenv("ZDOTDIR", startup.path, 1)
+    setenv("HOME", folder.path, 1)
     return {
-        for key in ["GH_TOKEN", "ZDOTDIR"] {
+        for key in ["GH_TOKEN", "ZDOTDIR", "HOME"] {
             if let value = saved[key] { setenv(key, value, 1) } else { unsetenv(key) }
         }
     }
@@ -174,9 +183,9 @@ func testAskUser() {
 
     AutoApproval.stop()
     let restoreCredentials = seedShellCredentials(in: folder)
+    defer { restoreCredentials() }
     let command = guardedGitCheck + " && pwd && echo made > made.txt"
     let allowed = call("run_outside_sandbox", ["command": command, "why": "test"], context, answer: true)
-    restoreCredentials()
     expect(!allowed.error && allowed.text.contains("Allowed by the user") && allowed.text.contains("exit=0") && allowed.text.contains(folder.lastPathComponent)
            && FileManager.default.fileExists(atPath: folder.appendingPathComponent("made.txt").path), "an allowed command runs in the chat folder: \(allowed.text)")
     expect(allowed.card?.detail.contains("$ " + command) == true && allowed.card?.autoApprove == true, "the card shows the exact command")
@@ -278,7 +287,9 @@ func testAskUser() {
     PermissionRules.shared.remember(["Bash(make)"], .chat, room: codexMine.room, project: nil, card: nil)
     let codexCommand = native(NativePermission(tool: "Bash", input: ["command": "make", "cwd": "/work/sub"], call: "codex", suggestions: ["Bash(make)"]), codexMine, answer: false)
     expect(codexCommand.card?.autoApprove == false && codexCommand.card?.scopes == [] && codexCommand.card?.detail.contains("/work/sub") == true
-           && codexCommand.card?.detail.contains("Codex") == true, "a Codex command asks each time with its folder: \(codexCommand.card?.detail ?? "none")")
+           && codexCommand.card?.detail.contains("Codex") == true
+           && codexCommand.card?.detail.contains(L("Git 인증 없음", "no Git credentials")) == true,
+           "a Codex command asks each time with its folder and credential status: \(codexCommand.card?.detail ?? "none")")
     PermissionRules.shared.revoke("Bash(make)", room: codexMine.room)
     let codexHost = native(NativePermission(tool: "SandboxNetworkAccess", input: ["host": "pypi.org"], call: "codex", suggestions: ["WebFetch(domain:pypi.org)"]), codexMine, answer: false)
     expect(codexHost.card?.allowLabel == L("이 답 동안", "For this answer") && codexHost.card?.autoApprove == true, "Codex's host allow says it holds for the answer")
@@ -524,8 +535,8 @@ func testJobs() {
     let command = "echo be''gin; " + guardedGitCheck + " || exit 1; echo $$ > pid.txt; (trap '' TERM; sleep 60; :) & echo $! > child.txt; sleep 60; echo ne''ver"
     let beforeStart = Date()
     let restoreCredentials = seedShellCredentials(in: folder)
+    defer { restoreCredentials() }
     let started = call("job_start", ["command": command, "why": "test"], context, answer: true)
-    restoreCredentials()
     let job = id(started.text)
     expect(!started.error && !job.isEmpty && started.card?.detail.contains("$ echo be''gin") == true && started.card?.autoApprove == true,
            "job_start shows the same card and returns a job id: \(started.text)")

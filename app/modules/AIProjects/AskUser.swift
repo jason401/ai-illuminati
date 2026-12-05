@@ -78,7 +78,7 @@ public final class AskLink: ToolProvider {
                  ["question": string, "why": ["type": "string", "description": "Why you cannot decide this yourself"],
                   "reversible": ["type": "boolean", "description": "true if what you will do can be undone"],
                   "recommended": ["type": "string", "description": "What you will do if allowed"]], ["question", "why", "reversible"]),
-            tool("run_outside_sandbox", "Run one shell command as the user outside your sandbox after the user's approval card: network, installs (brew, pip, npm), writes outside your folders, tools your sandbox blocks. Use it instead of giving up when a command fails for permission, network or sandbox reasons. zsh without startup files or Git credentials; rm moves files to the Trash. Returns exit status and output. Waits at most 45 minutes: for longer work use job_start. "
+            tool("run_outside_sandbox", "Run one shell command as the user outside your sandbox after the user's approval card: network, installs (brew, pip, npm), writes outside your folders, tools your sandbox blocks. Use it instead of giving up when a command fails for permission, network or sandbox reasons. zsh login shell without Git credentials; rm moves files to the Trash. Returns exit status and output. Waits at most 45 minutes: for longer work use job_start. "
                  + L("push는 git_push로 요청하고, 인증이 필요한 private 저장소의 fetch나 clone은 사용자에게 직접 부탁하세요.",
                      "Use git_push to request a push, and ask the user to fetch or clone private repositories that require credentials."),
                  ["command": string, "why": string,
@@ -156,7 +156,7 @@ public final class AskLink: ToolProvider {
         guard !switchedOff, Self.outsideAllowed(context.asker) else { return ProjectTools.failure("Not run: " + Self.outsideOff) }
         guard outcome == .allowed || outcome == .autoAllowed else { return Self.reply(outcome, done: nil) }
         do {
-            let reply = try ProjectProcess.run("/bin/zsh", ProjectProcess.guardedShellArguments(command), cwd: folder, token: token,
+            let reply = try ProjectProcess.run("/bin/zsh", FullAutoGuard.guardedLoginArguments(command), cwd: folder, token: token,
                                                deadline: Date().addingTimeInterval(TimeInterval(minutes) * 60), guarded: true)
             return Self.reply(outcome, done: "exit=\(reply.status)\n" + reply.output)
         } catch { return ProjectTools.failure(Self.prefix(outcome) + error.localizedDescription) }
@@ -201,7 +201,7 @@ public final class AskLink: ToolProvider {
             return .deny("Not allowed here: in this mode you may change only your own folders. Do not try another way; give your view or list the change for the user.")
         }
         guard Self.outsideAllowed(context.asker) else { return .deny(Self.outsideOff) }
-        // Codex asks for a command to run it outside its sandbox (as the user, Git credentials and a real rm): asked each
+        // Codex asks for a command to run it outside its sandbox (as the user, no Git credentials, and a real rm): asked each
         // time, never remembered, so a rule Claude saved for its sandbox never lets Codex skip the card. This AI's web off:
         // a host remembered for another AI is not taken, nor is one remembered here.
         let codex = context.asker?.provider == .codex
@@ -289,8 +289,8 @@ public final class AskLink: ToolProvider {
         case "Bash":
             let whole = input["command"] as? String ?? "", command = text("command")
             let userOnly = AutoApproval.userOnly(whole), cut = command.count < whole.count
-            let head = codex ? L("Codex가 샌드박스 밖에서 내 계정으로 실행하려는 명령이에요 (Git 인증 있음, rm은 휴지통이 아니라 실제 삭제).",
-                                 "Codex wants to run this as your user outside its sandbox (with your Git credentials; rm deletes for real, no Trash).")
+            let head = codex ? L("Codex가 샌드박스 밖에서 내 계정으로 실행하려는 명령이에요 (Git 인증 없음, rm은 실제 삭제).",
+                                 "Codex wants to run this as your user outside its sandbox (no Git credentials, regular rm deletes files).")
                              : L("AI 샌드박스 규칙 밖의 명령이에요.", "A command outside the AI's sandbox rules.")
             return (L("명령 실행", "Run a command"),
                     head + (text("cwd").isEmpty ? "" : "\n" + L("폴더: ", "Folder: ") + text("cwd")) + "\n$ " + command

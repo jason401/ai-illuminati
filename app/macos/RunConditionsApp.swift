@@ -48,9 +48,10 @@ extension RunConditions {
         let guarded = fullAccessWithTerminal && !policyFallback
         let nativeCards = [.claude, .codex].contains(account.provider) && !guarded && (workspace.binding.origin ?? .member) == .member
         let cardCredentialsOff = nativeCards && terminalAllowed
-        if cardCredentialsOff && account.provider == .codex {
-            // A login shell could source credentials again after the app removes them.
-            run.prefix += ["-c", "allow_login_shell=false"]
+        let codexCredentialsOff = account.provider == .codex && (guarded || cardCredentialsOff)
+        if codexCredentialsOff {
+            // AutoGuard's zsh startup applies the credential settings after the profiles. Do not replay a snapshot.
+            run.prefix += ["-c", "allow_login_shell=false", "-c", "features.shell_snapshot=false"]
         }
         // Project work: one cancellable process group (project_process.py), stopped as a whole at the end.
         if project {
@@ -61,6 +62,7 @@ extension RunConditions {
         run.environment = { base in
             var environment = base
             if project { environment["AI_ILLUMINATI_PROJECT_PROCESS"] = "1" }
+            if codexCredentialsOff { return FullAutoGuard.codexEnvironment(environment, guarded: guarded) }
             if guarded { return FullAutoGuard.environment(environment) }
             if cardCredentialsOff { return FullAutoGuard.credentialsOff(environment) }
             return environment

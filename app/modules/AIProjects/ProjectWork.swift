@@ -24,12 +24,6 @@ extension ProjectBinding {
 public enum ProjectProcess {
     public struct Reply { public var status: Int32; public var output: String }
 
-    // Login startup files can restore credentials or put system commands ahead of the shims.
-    // Keep the inherited PATH and make standard Homebrew locations available without loading those files.
-    static func guardedShellArguments(_ command: String) -> [String] {
-        ["-flc", "typeset -U path; path+=(/opt/homebrew/bin /usr/local/bin)\n" + command]
-    }
-
     public static func run(_ executable: String, _ args: [String], cwd: String, token: DebateCancellation? = nil,
                     deadline: Date = Date().addingTimeInterval(60), guarded: Bool = false, extra: [String: String] = [:],
                     onLine: ((String) -> Void)? = nil) throws -> Reply {

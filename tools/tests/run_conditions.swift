@@ -38,7 +38,8 @@ func runConditionsCapture() -> String {
     // no Git, GitHub or SSH settings, a plain PATH, and two credentials the guard must take away.
     let saved = ProcessInfo.processInfo.environment
     let guarded = saved.keys.filter {
-        $0 == "CLAUDE_CODE_FORWARD_SUBAGENT_TEXT" || ["GIT_", "GH_", "GITHUB_", "SSH_", "AI_ILLUMINATI_PROJECT"].contains(where: $0.hasPrefix)
+        ["CLAUDE_CODE_FORWARD_SUBAGENT_TEXT", "ZDOTDIR", "ENV", "BASH_ENV", "AI_ILLUMINATI_LOGIN_ZDOTDIR"].contains($0) ||
+            ["GIT_", "GH_", "GITHUB_", "SSH_", "AI_ILLUMINATI_PROJECT"].contains(where: $0.hasPrefix)
     }
     for key in guarded { unsetenv(key) }
     setenv("PATH", "/usr/bin:/bin", 1); setenv("GH_TOKEN", "test-token", 1); setenv("SSH_AUTH_SOCK", "/tmp/test-agent", 1)
@@ -236,6 +237,10 @@ func testRunConditions() {
             && text.contains("/auto-guard/credentials-bin:")
     }
     func commandShims(_ text: String) -> Bool { text.contains("/auto-guard/commands-bin:") }
+    func codexStartup(_ text: String, guarded: Bool) -> Bool {
+        text.contains("allow_login_shell=false") && text.contains("features.shell_snapshot=false")
+            && text.contains("/auto-guard/codex-" + (guarded ? "full" : "card"))
+    }
     for provider in ["claude", "codex", "gemini"] {
         let projectOn = block(provider + " project-on"), projectOff = block(provider + " project-off")
         let folderFull = block(provider + " folder-full"), folder = block(provider + " folder")
@@ -271,13 +276,17 @@ func testRunConditions() {
            && !block("claude project-off").contains("bypassPermissions"), "claude: full access on and off give their own permissions")
     expect(block("codex project-on").contains("sandbox_mode=\\\"danger-full-access\\\"") && block("codex project-off").contains("sandbox_mode=\\\"read-only\\\""),
            "codex: full access on and off give their own sandbox")
+    expect(["project-on", "folder-full"].allSatisfy { codexStartup(block("codex " + $0), guarded: true) }
+           && ["project-off", "folder"].allSatisfy { codexStartup(block("codex " + $0), guarded: false) },
+           "codex: linked chats use credential-safe startup in card mode and full auto")
     let chatOff = block("claude project-chat-off"), chatOn = block("claude project-chat-on")
     expect(chatOff.contains("arg: \"--restricted\"") && !chatOff.contains("bypassPermissions")
            && chatOn.contains("arg: \"bypassPermissions\""), "claude: the project chat's full auto off and on give their own permissions")
     let codexChatOff = block("codex project-chat-off"), codexChatOn = block("codex project-chat-on")
     expect(!codexChatOff.contains("danger-full-access") && codexChatOff.contains("sandbox_mode=\\\"workspace-write\\\"")
-           && codexChatOff.contains("allow_login_shell=false") && codexChatOn.contains("sandbox_mode=\\\"danger-full-access\\\""),
-           "codex: the project chat sets its sandbox and card mode skips login startup files")
+           && codexStartup(codexChatOff, guarded: false) && codexStartup(codexChatOn, guarded: true)
+           && codexChatOn.contains("sandbox_mode=\\\"danger-full-access\\\""),
+           "codex: the project chat sets its sandbox and credential-safe startup in both modes")
     // The project chat's answer runs on app-server (CodexAppServer): off asks the app's card (on-request), on asks nothing.
     expect([codexChatOff, codexChatOn].allSatisfy { $0.contains("arg: \"app-server\"\ndir:") && !$0.contains("arg: \"exec\"") }
            && codexChatOff.contains("approval_policy=\\\"on-request\\\"") && codexChatOn.contains("approval_policy=\\\"never\\\""),
@@ -288,7 +297,7 @@ func testRunConditions() {
     let proxy = "features.network_proxy={enabled=true, domains={" + SandboxDomains.defaults.map { "\\\"\($0)\\\"=\\\"allow\\\"" }.joined(separator: ", ") + "}}"
     expect([schoolOff, schoolOn, schoolTimer].allSatisfy {
         $0.contains("arg: \"app-server\"\ndir:") && $0.contains("sandbox_mode=\\\"workspace-write\\\"") && $0.contains(proxy)
-            && $0.contains("approval_policy=\\\"on-request\\\"") && $0.contains("allow_login_shell=false") && credentialsOff($0) && !commandShims($0)
+            && $0.contains("approval_policy=\\\"on-request\\\"") && codexStartup($0, guarded: false) && credentialsOff($0) && !commandShims($0)
     }
            && [schoolOff, schoolTimer].allSatisfy { $0.contains("arg: \"sandbox_workspace_write.network_access=true\"") }
            && schoolOn.contains("arg: \"sandbox_workspace_write.network_access=false\"")

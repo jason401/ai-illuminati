@@ -472,8 +472,8 @@ for path in [commandsBin + "/git", commandsBin + "/rm", credentialsBin + "/secur
     let mode = (try? fm.attributesOfItem(atPath: path)[.posixPermissions] as? NSNumber)?.intValue
     expect(mode == 0o700, "the shim is there and private: \(path)")
 }
-func shell(_ command: String, environment: [String: String] = env) -> (status: Int32, output: String) {
-    let p = Process(), out = Pipe(); p.executableURL = URL(fileURLWithPath: "/bin/bash"); p.arguments = ["-c", command]
+func shell(_ command: String, environment: [String: String] = env, executable: String = "/bin/bash") -> (status: Int32, output: String) {
+    let p = Process(), out = Pipe(); p.executableURL = URL(fileURLWithPath: executable); p.arguments = ["-c", command]
     p.environment = environment; p.currentDirectoryURL = folder; p.standardOutput = out; p.standardError = out
     try! p.run(); let data = out.fileHandleForReading.readDataToEndOfFile(); p.waitUntilExit()
     return (p.terminationStatus, String(decoding: data, as: UTF8.self))
@@ -487,6 +487,31 @@ expect(shell("command -v git; command -v rm", environment: cardEnv).output == "/
 for launch in [cardEnv, env] {
     let r = shell("security dump-keychain", environment: launch)
     expect(r.status != 0 && r.output.contains("this Keychain access is blocked here"), "the security shim refuses in both modes")
+}
+// Codex starts zsh without login mode. Even from a GUI PATH, profile tools stay available after the reset.
+let dotfiles = URL(fileURLWithPath: AccountStore.home).appendingPathComponent("launch profiles")
+try! fm.createDirectory(at: dotfiles, withIntermediateDirectories: true)
+try! "export GH_TOKEN=fixture-token SSH_AUTH_SOCK=/fixture-agent\n".write(
+    to: dotfiles.appendingPathComponent(".zshenv"), atomically: true, encoding: .utf8)
+try! "export PATH=\"$ZDOTDIR:/usr/bin:/bin\" GIT_CONFIG_VALUE_0=fixture-helper GH_CONFIG_DIR=/fixture-gh\n".write(
+    to: dotfiles.appendingPathComponent(".zprofile"), atomically: true, encoding: .utf8)
+try! "export GITHUB_TOKEN=fixture-zlogin PROFILE_READY=1\n".write(
+    to: dotfiles.appendingPathComponent(".zlogin"), atomically: true, encoding: .utf8)
+var codexShellBase = baseEnv
+codexShellBase["ZDOTDIR"] = dotfiles.path
+codexShellBase["HOME"] = AccountStore.home
+for guarded in [false, true] {
+    let launch = FullAutoGuard.codexEnvironment(codexShellBase, guarded: guarded)
+    let result = shell(#"""
+    [[ $PROFILE_READY == 1 && ${path[1]} == */auto-guard/*-bin && "${path[2,3]}" == *"launch profiles"*
+       && -z ${GH_TOKEN+x} && -z ${GITHUB_TOKEN+x} && -z ${SSH_AUTH_SOCK+x}
+       && $(git config --get credential.helper) == '' && $GH_CONFIG_DIR == */auto-guard/gh-empty ]] || exit 1
+    command -v git
+    command -v security
+    """#, environment: launch, executable: "/bin/zsh")
+    let expectedGit = guarded ? commandsBin + "/git" : "/usr/bin/git"
+    expect(result.status == 0 && result.output == expectedGit + "\n" + credentialsBin + "/security\n",
+           "Codex preserves the login toolchain after clearing startup credentials (full auto: \(guarded)): \(result.output)")
 }
 let scratch = fm.temporaryDirectory.appendingPathComponent("ws-contract-" + UUID().uuidString)
 try! "x".write(to: scratch, atomically: true, encoding: .utf8)

@@ -667,17 +667,31 @@ struct CodexPolicy {
         return fallbacks.first(where: list.contains) ?? list.first ?? wanted
     }
     // A managed network proxy (`[experimental_network]` or `[network_proxy]` with `enabled = true`): every new host asks,
-    // even with the sandbox's network off. Without one, network on would open every host without asking.
+    // even with the sandbox's network off. Without one, network on would open every host without asking. Which text wins
+    // when they disagree is Codex's choice, so any `enabled = false` keeps it off: then the network stays off as before.
     var managesNetwork: Bool {
-        texts.contains { text in
-            var section = ""
-            for line in text.split(whereSeparator: \.isNewline).map({ $0.trimmingCharacters(in: .whitespaces) }) {
-                if line.hasPrefix("[") { section = line; continue }
-                if ["[experimental_network]", "[network_proxy]"].contains(section),
-                   line.replacingOccurrences(of: " ", with: "").hasPrefix("enabled=true") { return true }
+        let states = texts.flatMap(CodexPolicy.proxyEnabled)
+        return states.contains(true) && !states.contains(false)
+    }
+    // Every `enabled` of the proxy tables in one TOML text: `[table]`, `table.enabled` and `table = { enabled = … }`,
+    // with comments and spaces or tabs anywhere.
+    static func proxyEnabled(_ text: String) -> [Bool] {
+        let tables = ["experimental_network", "network_proxy"]
+        var section = "", found: [Bool] = []
+        for raw in text.split(whereSeparator: \.isNewline) {
+            let line = String(raw.prefix { $0 != "#" }).filter { $0 != " " && $0 != "\t" }
+            if line.hasPrefix("[[") { section = ""; continue }
+            if line.hasPrefix("["), let close = line.firstIndex(of: "]") {
+                section = String(line[line.index(after: line.startIndex)..<close]).replacingOccurrences(of: "\"", with: ""); continue
             }
-            return false
+            let key = (section.isEmpty ? "" : section + ".") + line.replacingOccurrences(of: "\"", with: "")
+            for table in tables {
+                for value in [true, false] {
+                    if key == "\(table).enabled=\(value)" || (key.hasPrefix(table + "={") && key.contains("enabled=\(value)")) { found.append(value) }
+                }
+            }
         }
+        return found
     }
     func approval() -> String { pick("approval_policies", "never", ["on-request", "on-failure", "untrusted"]) }
     func webSearch(_ wanted: String) -> String { wanted == "disabled" ? wanted : pick("web_search_modes", wanted, ["cached", "disabled"]) }

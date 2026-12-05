@@ -7,7 +7,7 @@
 #   python3 tools/probes/codex_app_server.py --account codex-main --decision decline --approval untrusted
 #   python3 tools/probes/codex_app_server.py --account <id> --network --prompt "Run: curl -sS -o /dev/null -w '%{http_code}' https://pypi.org/simple/"
 #   python3 tools/probes/codex_app_server.py --account <id> --network --app-config --decision decline --prompt "..."  # -c settings only, like Workspace.swift
-#   python3 tools/probes/codex_app_server.py --account <id> --network --app-config --decision decline --config 'features.network_proxy.domains={"pypi.org"="allow"}' --prompt "..."  # a listed host asks nothing
+#   python3 tools/probes/codex_app_server.py --account <id> --network --app-config --decision decline --config 'features.network_proxy={enabled=true, domains={"pypi.org"="allow"}}' --prompt "..."  # a listed host asks nothing (needs enabled=true and --network)
 #   python3 tools/probes/codex_app_server.py --account codex-main --approval untrusted --interrupt 3 --prompt "Use the shell to run exactly this one command and nothing else: sleep 60 && touch late.txt"
 #   python3 tools/probes/codex_app_server.py --account codex-main --resume           # second app-server, thread/resume, one more turn
 #   python3 tools/probes/codex_app_server.py --account codex-main --approval untrusted --delay 300   # answer the approval after 5 minutes
@@ -33,7 +33,7 @@ ap.add_argument("--network", action="store_true", help="sandboxPolicy.networkAcc
 ap.add_argument("--app-config", action="store_true", help="pass sandbox, approval and network as `app-server -c …` (as Workspace.swift "
                 "builds them) and leave them out of thread/turn requests")
 ap.add_argument("--config", action="append", default=[], help="one more `app-server -c` setting (repeatable), e.g. "
-                "'features.network_proxy.domains={\"pypi.org\"=\"allow\"}'")
+                "'features.network_proxy={enabled=true, domains={\"pypi.org\"=\"allow\"}}' (only with --network)")
 ap.add_argument("--prompt", default="Use the shell to run exactly this one command and nothing else: touch probe.txt && echo done")
 ap.add_argument("--interrupt", type=float, default=None, help="send turn/interrupt this many seconds after a command starts")
 ap.add_argument("--resume", action="store_true", help="after the turn, restart app-server and continue with thread/resume")

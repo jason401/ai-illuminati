@@ -83,11 +83,11 @@ for (provider, original) in [(Account.Provider.claude, claudeBase), (.codex, cod
 
 // An Enterprise workspace that forbids full access (its cached cloud requirements): workspace-write on the writable folder,
 // not danger-full-access (Codex would fall back to a read-only root). Allowed or no requirements: full access as before.
-func codexAccount(_ name: String, requirements: String?, cachedFor: String? = nil, signedIn: String? = nil) -> Account {
+func codexAccount(_ name: String, requirements: String?, more: [String] = [], cachedFor: String? = nil, signedIn: String? = nil) -> Account {
     let dir = base.appendingPathComponent(name)
     try! fm.createDirectory(at: dir, withIntermediateDirectories: true)
     if let requirements {
-        var payload: [String: Any] = ["bundle": ["requirements_toml": ["enterprise_managed": [["id": "baseline", "contents": requirements]]]]]
+        var payload: [String: Any] = ["bundle": ["requirements_toml": ["enterprise_managed": [["id": "baseline", "contents": requirements]] + more.map { ["id": "more", "contents": $0] }]]]
         if let cachedFor { payload["account_id"] = cachedFor }
         try! JSONSerialization.data(withJSONObject: ["signed_payload": payload]).write(to: dir.appendingPathComponent("cloud-config-bundle-cache.json"))
     }
@@ -378,6 +378,21 @@ var proxyOff = schoolProxy
 proxyOff.account = codexAccount("codex-proxy-off", requirements: proxyRules.replacingOccurrences(of: "enabled = true", with: "enabled = false"), cachedFor: "school", signedIn: "school")
 expect(!(try! proxyOff.arguments(provider: .codex, original: codexBase, directory: session, web: false, tools: gateway)).contains { $0.contains("network_proxy") },
        "a policy without the proxy gets no allow list")
+// TOML variants count (comments, tabs, dotted and inline keys); policies that disagree keep the proxy off.
+func proxyGiven(_ name: String, _ requirements: String, more: [String] = []) -> Bool {
+    var invocation = schoolProxy
+    invocation.account = codexAccount(name, requirements: requirements, more: more, cachedFor: "school", signedIn: "school")
+    return (try! invocation.arguments(provider: .codex, original: codexBase, directory: session, web: false, tools: gateway)).contains { $0.contains("network_proxy") }
+}
+expect(proxyGiven("codex-proxy-comment", "[experimental_network] # managed\nenabled\t=\ttrue # on\n")
+       && proxyGiven("codex-proxy-dotted", "experimental_network.enabled = true\n")
+       && proxyGiven("codex-proxy-inline", "network_proxy = { enabled = true }\n")
+       && proxyGiven("codex-proxy-quoted", "[ \"network_proxy\" ]\nenabled=true\n"), "TOML spellings of a managed proxy count")
+expect(!proxyGiven("codex-proxy-commented", "[experimental_network]\n# enabled = true\n")
+       && !proxyGiven("codex-proxy-domains", "[experimental_network.domains]\n\"enabled\" = \"allow\"\n"), "comments and other tables do not")
+expect(!proxyGiven("codex-proxy-conflict", proxyRules, more: ["[experimental_network]\nenabled = false\n"])
+       && proxyGiven("codex-proxy-agree", proxyRules, more: ["allowed_web_search_modes = [ \"cached\" ]\n"]),
+       "a policy turning the proxy off wins over one turning it on; an unrelated one changes nothing")
 SandboxDomains.user = []
 expect((files["denyWrite"] as? [String])?.starts(with: localKnowledge) == true
        && localKnowledge.allSatisfy { writeDenials(exe).contains("Edit(/\($0)/**)") },

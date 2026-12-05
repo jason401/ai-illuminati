@@ -346,7 +346,9 @@ public struct WorkspaceInvocation {
             // safe-mode disables even explicitly configured MCP servers. restricted mode
             // confines file tools and ignores project/user settings while allowing this bridge.
             result.removeAll { $0 == "--safe-mode" }
-            let useUserSettings = account.map { !$0.isSchool && AICapabilities.rule($0, .userSettings) == .on } ?? false
+            // Only for the AI's own answers: one that was asked or called to a meeting promises to change nothing, and the
+            // user's hooks and MCP servers could.
+            let useUserSettings = (binding.origin ?? .member) == .member && (account.map { !$0.isSchool && AICapabilities.rule($0, .userSettings) == .on } ?? false)
             let userSettings = useUserSettings ? ClaudeUserSettings.load() : nil
             var server: [String: Any] = ["command": command, "args": args]
             server["timeout"] = 3_610_000   // approval cards and ask_ai may take a while; each tool has its own limit in the bridge
@@ -398,8 +400,9 @@ public struct WorkspaceInvocation {
             let viewShell = level == .view && terminalAllowed && (binding.origin ?? .member) == .member && !fence.nested
             let bash = shell || viewShell
             if viewShell, let i = result.firstIndex(of: "--tools") { result[i + 1] += ",Bash" }
-            let personalMCPTools = (userSettings?.mcpAllowedTools ?? []).map { "," + $0 }.joined()
-            result += ["--restricted", "--setting-sources", "", "--disable-slash-commands", "--permission-mode", "dontAsk", "--allowedTools", "Read,Grep,Glob,mcp__illuminati__*" + personalMCPTools + allowedEdit + (bash ? ",Bash" : "") + (web ? ",WebSearch,WebFetch" : "")
+            // The user's own MCP servers are not allowed here as a whole: what their permissions.allow allows runs, the rest
+            // asks on the card (an answer with progress) or is refused, like any tool outside the rules.
+            result += ["--restricted", "--setting-sources", "", "--disable-slash-commands", "--permission-mode", "dontAsk", "--allowedTools", "Read,Grep,Glob,mcp__illuminati__*" + allowedEdit + (bash ? ",Bash" : "") + (web ? ",WebSearch,WebFetch" : "")
                        + (original.contains("--chrome") ? "," + Answerer.chromeTools : "")]
             // Remembered rules only for the tools this call has: a command needs Bash, a domain this AI's web (its sandbox's
             // network); deny still wins, so knowledge and Git data stay closed.
@@ -585,23 +588,6 @@ struct ClaudeUserSettings {
         let lower = head.lowercased()
         if ["edit", "write", "notebookedit", "multiedit"].contains(lower) { return true }
         return lower.contains("*") && !lower.hasPrefix("mcp__")
-    }
-
-    // Claude Code normalizes MCP server names by replacing characters outside [A-Za-z0-9_-] with '_' (measured 2.1.300).
-    // Adding mcp__<name>__* to --allowedTools lets personal MCP servers run under dontAsk without a separate allow rule,
-    // while user permissions.deny rules still override them.
-    var mcpAllowedTools: [String] {
-        var seen = Set<String>()
-        return mcpServers.keys.sorted().compactMap { name -> String? in
-            guard !name.isEmpty else { return nil }
-            let normalized = String(name.unicodeScalars.map { scalar -> Character in
-                let v = scalar.value
-                let ok = (v >= 0x30 && v <= 0x39) || (v >= 0x41 && v <= 0x5A) || (v >= 0x61 && v <= 0x7A) || v == 0x5F || v == 0x2D
-                return ok ? Character(scalar) : "_"
-            })
-            let pattern = "mcp__\(normalized)__*"
-            return seen.insert(pattern).inserted ? pattern : nil
-        }
     }
 
     static func load(home: String = AccountStore.home) -> ClaudeUserSettings {

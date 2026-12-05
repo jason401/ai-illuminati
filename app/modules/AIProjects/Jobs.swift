@@ -43,25 +43,28 @@ public final class JobLink: ToolProvider {
     init(file: String) { self.file = file }
 
     public func tools() -> [[String: Any]] { [] }
+    // Settings by AI's "Outside sandbox" (or Terminal) off takes away job_start only: a job already running can still be
+    // checked and stopped, or switching it off would leave a wrong sweep running with nobody able to end it.
     public func tools(context: ToolContext) -> [[String: Any]] {
-        guard context.origin == .member, AskLink.outsideAllowed(context.asker) else { return [] }
+        guard context.origin == .member else { return [] }
+        let outside = AskLink.outsideAllowed(context.asker)
         let string: [String: Any] = ["type": "string"]
         func tool(_ name: String, _ description: String, _ props: [String: Any], _ required: [String]) -> [String: Any] {
             ["name": name, "description": description, "inputSchema": ["type": "object", "properties": props, "required": required, "additionalProperties": false]]
         }
-        return [
+        return ([
             tool("job_start", "Start a long command (over 45 minutes, e.g. a simulation sweep or a long build) that the app runs and keeps running after your answer ends, after the same approval card as run_outside_sandbox. Same shell and limits as run_outside_sandbox. Output goes to the chat folder's jobs/<id>.log. Returns the job id at once; check it later with job_status, end it with job_stop. Use this instead of your own background processes: run_in_background ends with your answer, and the user's Stop ends everything your answer started, & included.",
                  ["command": string, "why": string,
                   "folder": ["type": "string", "description": "Working folder: one of your linked folders or inside one (default: the project or chat folder)"]], ["command", "why"]),
             tool("job_status", "A job of this chat: running or its exit status, and the last lines of its log. Without id: this chat's jobs.",
                  ["id": string, "lines": ["type": "integer", "description": "Log lines from the end, 1-200, default 40"]], []),
             tool("job_stop", "Stop a running job of this chat: its whole process group (SIGTERM, then SIGKILL after 5 seconds).", ["id": string], ["id"]),
-        ]
+        ]).filter { outside || $0["name"] as? String != "job_start" }
     }
 
     public func call(_ name: String, _ arguments: [String: Any], context: ToolContext) -> [String: Any] {
         guard context.origin == .member else { return ProjectTools.failure("Not available to an AI that was asked or called to a meeting.") }
-        guard AskLink.outsideAllowed(context.asker) else { return ProjectTools.failure(AskLink.outsideOff) }
+        guard name != "job_start" || AskLink.outsideAllowed(context.asker) else { return ProjectTools.failure(AskLink.outsideOff) }
         resume()
         switch name {
         case "job_start": return start(arguments, context)
@@ -123,6 +126,8 @@ public final class JobLink: ToolProvider {
         let id = String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(8)).lowercased()
         let logs = Self.logFolder(context.room)
         try FileManager.default.createDirectory(atPath: logs, withIntermediateDirectories: true)
+        // The chat folder is the AI's: a jobs/ swapped for a link would put the log (and job_status's reads) elsewhere.
+        guard Self.plainFolder(logs) else { throw ProjectError.make("The chat folder's jobs/ is not a plain folder (a link?), so no job was started.") }
         try FileManager.default.createDirectory(atPath: doneDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let log = logs + "/\(id).log"
         let header = "$ \(command)\n# \(folder) · \(ISO8601DateFormatter().string(from: Date()))\n"
@@ -139,6 +144,11 @@ public final class JobLink: ToolProvider {
         p.terminationHandler = { [weak self] _ in self?.ended(id) }
         // Locked from the start to the job's entry: a command that ends at once waits in ended() until it is there.
         lock.lock()
+        // Counted again after the card, under the lock: two cards allowed together would each have seen room for one.
+        guard jobs.values.filter({ $0.room == context.room && $0.state == .running }).count < Self.maxRunning else {
+            lock.unlock(); try? FileManager.default.removeItem(atPath: log)
+            throw ProjectError.make("This chat already runs \(Self.maxRunning) jobs. Wait for one or stop one with job_stop.")
+        }
         do { try p.run() } catch { lock.unlock(); throw ProjectError.make("Could not start the job.") }
         let job = Job(id: id, room: context.room, turn: context.turn, command: command, folder: folder, log: log,
                       pid: p.processIdentifier, pidStart: Self.startTime(p.processIdentifier) ?? 0, started: Date())
@@ -147,7 +157,8 @@ public final class JobLink: ToolProvider {
         // A job missing from jobs.json could not be found or stopped after a restart: then it does not run at all.
         guard save() else {
             lock.lock(); jobs[id] = nil; watchers[id] = nil; lock.unlock()
-            kill(-job.pid, SIGKILL)
+            // The wrapper may not have made its own group yet (setsid): the wrapper itself too.
+            kill(-job.pid, SIGKILL); kill(job.pid, SIGKILL)
             throw ProjectError.make("Could not record the job in the app's data, so it was stopped.")
         }
         return job
@@ -191,7 +202,14 @@ public final class JobLink: ToolProvider {
         lock.lock()
         guard !loaded else { lock.unlock(); return }
         loaded = true
-        let saved = (try? Data(contentsOf: URL(fileURLWithPath: file))).flatMap { try? JSONDecoder().decode([Job].self, from: $0) } ?? []
+        let data = try? Data(contentsOf: URL(fileURLWithPath: file))
+        let decoded = data.flatMap { try? JSONDecoder().decode([Job].self, from: $0) }
+        // A list this version cannot read is kept beside it before the next save replaces it: its jobs may still run.
+        if let data, decoded == nil {
+            try? data.write(to: URL(fileURLWithPath: file + ".unreadable-\(Int(Date().timeIntervalSince1970))"), options: .atomic)
+            NSLog("AI Illuminati: jobs.json could not be read; kept a copy beside it")
+        }
+        let saved = decoded ?? []
         for job in saved where jobs[job.id] == nil { jobs[job.id] = job }
         let open = jobs.values.filter { $0.state == .running && watchers[$0.id] == nil }
         lock.unlock()
@@ -272,6 +290,7 @@ public final class JobLink: ToolProvider {
     // The chat folder is the AI's to change: a log swapped for a link (or a hard link, a pipe) is not read, or job_status
     // would hand the AI any file the app can read.
     static func tail(_ path: String, _ lines: Int) -> String {
+        guard plainFolder((path as NSString).deletingLastPathComponent) else { return "(no log: jobs/ is not a plain folder)" }
         let fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
         guard fd >= 0 else { return "(no log)" }
         var info = stat()
@@ -282,6 +301,12 @@ public final class JobLink: ToolProvider {
         try? handle.seek(toOffset: from)
         let text = String(decoding: handle.readDataToEndOfFile(), as: UTF8.self)
         return text.split(separator: "\n", omittingEmptySubsequences: false).suffix(lines + 1).joined(separator: "\n")
+    }
+
+    // A folder itself, not a link to one (O_NOFOLLOW checks only the log's own name).
+    static func plainFolder(_ path: String) -> Bool {
+        var info = stat()
+        return lstat(path, &info) == 0 && info.st_mode & S_IFMT == S_IFDIR
     }
 
     // A process's start time in microseconds (sysctl), nil when there is no such process.

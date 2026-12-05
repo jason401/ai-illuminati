@@ -154,9 +154,11 @@ final class CodexTurn {
     private var typing: [String: String] = [:], lastSent = Date.distantPast
     private var messages: [String] = [], finalAnswer: String?
     private var total: [String: Any]?
-    private(set) var failure: String?
-    private(set) var succeeded = false
-    private(set) var endedAt: Date?
+    private var failed: String?, completed = false, ended: Date?
+    // Read by the caller's waiting loop while the reader thread writes them: under the lock.
+    var failure: String? { lock.lock(); defer { lock.unlock() }; return failed }
+    var succeeded: Bool { lock.lock(); defer { lock.unlock() }; return completed }
+    var endedAt: Date? { lock.lock(); defer { lock.unlock() }; return ended }
 
     init(plan: CodexAppServer.Plan, prompt: String, cwd: String, input: FileHandle, permission: ((NativePermission) -> NativeVerdict)?,
          report: ((AnswerProgress) -> Void)?, emit: @escaping (String) -> Void) {
@@ -165,7 +167,6 @@ final class CodexTurn {
     }
 
     var finished: Bool { lock.lock(); defer { lock.unlock() }; return done }
-    private var ending: Bool { lock.lock(); defer { lock.unlock() }; return done || stopping }
     // The answer: the turn's final answer, else its last message (what exec's -o file holds).
     var answer: String { lock.lock(); defer { lock.unlock() }; return finalAnswer ?? messages.last ?? "" }
 
@@ -207,7 +208,7 @@ final class CodexTurn {
     // The answer is over, however it ended: open cards close (NativePermission.over) and are declined, then the server
     // reads end of input (after those answers: the same write queue).
     func close() {
-        lock.lock(); done = true; if endedAt == nil { endedAt = Date() }
+        lock.lock(); done = true; if ended == nil { ended = Date() }
         let waiting = approvals, first = !closing; approvals = [:]; replies = [:]; closing = true
         lock.unlock()
         for id in waiting.values { reply(id, ["result": ["decision": "decline"]]) }
@@ -265,7 +266,14 @@ final class CodexTurn {
             lock.lock(); total = (params["tokenUsage"] as? [String: Any])?["total"] as? [String: Any] ?? total; lock.unlock()
         case "error":
             guard params["willRetry"] as? Bool != true, let message = (params["error"] as? [String: Any])?["message"] as? String else { return }
-            lock.lock(); if failure == nil { failure = message }; lock.unlock()
+            lock.lock(); if failed == nil { failed = message }; lock.unlock()
+        // The turn's id as soon as it starts (it may come before turn/start's answer): Stop can interrupt it then.
+        case "turn/started":
+            lock.lock(); turn = (params["turn"] as? [String: Any])?["id"] as? String ?? turn; lock.unlock()
+        // Codex settled one of its requests itself (the turn was interrupted, or it no longer waits): that card closes.
+        case "serverRequest/resolved":
+            guard let request = params["requestId"] else { return }
+            lock.lock(); approvals = approvals.filter { "\($0.value)" != "\(request)" }; lock.unlock()
         case "turn/completed":
             let turn = params["turn"] as? [String: Any] ?? [:]
             for item in turn["items"] as? [[String: Any]] ?? [] where item["type"] as? String == "agentMessage" && item["phase"] as? String == "final_answer" {
@@ -273,7 +281,7 @@ final class CodexTurn {
             }
             switch turn["status"] as? String {
             case "completed":
-                lock.lock(); let usage = plan.resume == nil ? total : nil; succeeded = true; failure = nil; lock.unlock()
+                lock.lock(); let usage = plan.resume == nil ? total : nil; completed = true; failed = nil; lock.unlock()
                 // A new thread's total is this turn's (what TokenLedger.recordApp reads for an ephemeral call).
                 var event: [String: Any] = ["type": "turn.completed"]
                 if let usage {
@@ -291,7 +299,7 @@ final class CodexTurn {
     }
 
     private func end(failed message: String) {
-        lock.lock(); if failure == nil { failure = message }; let why = failure!; lock.unlock()
+        lock.lock(); if failed == nil { failed = message }; let why = failed!; lock.unlock()
         line(["type": "turn.failed", "error": ["message": why]])
         close()
     }
@@ -302,16 +310,22 @@ final class CodexTurn {
         switch method {
         case "item/commandExecution/requestApproval", "item/fileChange/requestApproval":
             let network = (params["networkApprovalContext"] as? [String: Any])?["host"] != nil
-            guard let ask = permission, let question = question(method, params) else { return reply(id, ["result": ["decision": "decline"]]) }
-            lock.lock(); let open = !done && !stopping; nextApproval += 1; let key = nextApproval
+            lock.lock(); let open = permission != nil && !done && !stopping; nextApproval += 1; let key = nextApproval
             if open { approvals[key] = id }; lock.unlock()
-            guard open else { return reply(id, ["result": ["decision": "decline"]]) }
+            guard open, let ask = permission, let question = question(method, params, key: key) else {
+                lock.lock(); approvals[key] = nil; lock.unlock()
+                return reply(id, ["result": ["decision": "decline"]])
+            }
             DispatchQueue.global().async { [weak self] in
                 let verdict = ask(question)
                 guard let self else { return }
-                // Stop or the end has declined it already.
-                lock.lock(); let waiting = approvals.removeValue(forKey: key) != nil; lock.unlock()
-                if waiting { reply(id, ["result": ["decision": verdict == .allow ? (network ? "acceptForSession" : "accept") : "decline"]]) }
+                // Stop, the end or Codex itself has settled it already. The answer is queued under the lock that Stop
+                // takes first: an allow never goes out after Stop's decline and turn/interrupt.
+                lock.lock()
+                if approvals.removeValue(forKey: key) != nil, !done, !stopping {
+                    reply(id, ["result": ["decision": verdict == .allow ? (network ? "acceptForSession" : "accept") : "decline"]])
+                }
+                lock.unlock()
             }
         case "mcpServer/elicitation/request": reply(id, ["result": ["action": "decline"]])
         default: reply(id, ["error": ["code": -32601, "message": "Not supported by this app."]])
@@ -328,9 +342,14 @@ final class CodexTurn {
     // the whole command, a file change as Edit/Write. acceptForSession for a host: the same host is not asked again in
     // this answer. A command whose wrapper cannot be read is shown as it came and is never auto-approved; a file change
     // whose files are unknown (no item/started) or that asks for a whole folder (grantRoot) is not asked: declined.
-    private func question(_ method: String, _ params: [String: Any]) -> NativePermission? {
+    private func question(_ method: String, _ params: [String: Any], key: Int) -> NativePermission? {
         let reason = (params["reason"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-        let over: () -> Bool = { [weak self] in self?.ending ?? true }
+        // Over when the answer ends or stops, or this request no longer waits (Codex resolved it).
+        let over: () -> Bool = { [weak self] in
+            guard let self else { return true }
+            lock.lock(); defer { lock.unlock() }
+            return done || stopping || approvals[key] == nil
+        }
         if method == "item/fileChange/requestApproval" {
             lock.lock(); let items = changes[params["itemId"] as? String ?? ""] ?? []; lock.unlock()
             let paths = items.compactMap { $0["path"] as? String }

@@ -199,7 +199,13 @@ public final class AskLink: ToolProvider {
             return .deny("Not allowed here: in this mode you may change only your own folders. Do not try another way; give your view or list the change for the user.")
         }
         guard Self.outsideAllowed(context.asker) else { return .deny(Self.outsideOff) }
-        let rules = Self.rememberable(question)
+        // Codex asks for a command to run it outside its sandbox (as the user, Git credentials and a real rm): asked each
+        // time, never remembered, so a rule Claude saved for its sandbox never lets Codex skip the card. This AI's web off:
+        // a host remembered for another AI is not taken, nor is one remembered here.
+        let codex = context.asker?.provider == .codex
+        let webOff = context.asker.map { AICapabilities.rule($0, .web) == .off } ?? false
+        let network = ["SandboxNetworkAccess", "WebFetch"].contains(question.tool)
+        let rules = (codex && question.tool == "Bash") || (webOff && network) ? [] : Self.rememberable(question)
         if !rules.isEmpty {
             let saved = PermissionRules.shared.rules(room: context.room, project: project, asker: context.asker)
             if running?.allows(rules, with: saved) ?? Set(rules).isSubset(of: saved) {
@@ -213,13 +219,18 @@ public final class AskLink: ToolProvider {
         if fresh { nativeAsked[key, default: 0] += 1 }
         lock.unlock()
         guard fresh else { return .deny("This answer already asked the user \(Self.maxNative) times. Continue without it and list what is left at the end of your reply.") }
-        let (title, detail, auto) = Self.describe(question)
-        var gone = false
+        let (title, detail, auto) = Self.describe(question, codex: codex)
+        var over = false, off = false
         // No "Always in this project" when its file cannot be saved (one this version cannot read is never overwritten).
         let scopes: [ApprovalScope] = rules.isEmpty ? [] : project == nil || !PermissionRules.shared.canSave ? [.chat] : [.chat, .project]
-        let (outcome, _, scope) = card(title, detail, auto: auto, allowLabel: L("이번 한 번", "Just this once"), context: context, scopes: scopes,
-                                       stillWanted: { gone = gone || question.over() || !Self.outsideAllowed(context.asker); return !gone })
-        guard !gone else { return .deny("Not allowed: " + Self.outsideOff) }
+        // Codex's allow for a host holds for the rest of its answer (acceptForSession), so the button says so.
+        let once = codex && network ? L("이 답 동안", "For this answer") : L("이번 한 번", "Just this once")
+        let (outcome, _, scope) = card(title, detail, auto: auto, allowLabel: once, context: context, scopes: scopes,
+                                       stillWanted: { over = over || question.over(); off = off || !Self.outsideAllowed(context.asker); return !over && !off })
+        // Again after the card: the switch or the answer may have changed since the card's last look, before anything is saved.
+        off = off || !Self.outsideAllowed(context.asker); over = over || question.over()
+        guard !off else { return .deny("Not allowed: " + Self.outsideOff) }
+        guard !over else { return .deny("The answer ended before the user decided; nothing was allowed.") }
         // Saving the project's file may still fail (disk, permissions): then it is kept for this chat, and the answer's
         // log says so, rather than looking saved for good.
         if outcome == .allowed, let scope {
@@ -261,9 +272,10 @@ public final class AskLink: ToolProvider {
     }
 
     // The card's words for one question, and whether the approval timer may allow it: never a user-only command, one
-    // too long to show whole (the check reads all of it, the card only its start), or a file change (outside the AI's
-    // folders there is no backup to undo it).
-    static func describe(_ question: NativePermission) -> (String, String, Bool) {
+    // too long to show whole (the check reads all of it, the card only its start), a file outside the AI's folders (no
+    // backup to undo a change, and a read may be a key or a login), or a command Codex runs outside its sandbox. codex:
+    // Codex asks (its commands run as the user once allowed). The folder a command runs in and a change's diff are shown.
+    static func describe(_ question: NativePermission, codex: Bool = false) -> (String, String, Bool) {
         let input = question.input
         func text(_ key: String) -> String { String((input[key] as? String ?? "").prefix(4000)) }
         let never = "\n" + L("자동 승인 안 함", "Never auto-approved")
@@ -275,17 +287,20 @@ public final class AskLink: ToolProvider {
         case "Bash":
             let whole = input["command"] as? String ?? "", command = text("command")
             let userOnly = AutoApproval.userOnly(whole), cut = command.count < whole.count
+            let head = codex ? L("Codex가 샌드박스 밖에서 내 계정으로 실행하려는 명령이에요 (Git 인증 있음, rm은 휴지통이 아니라 실제 삭제).",
+                                 "Codex wants to run this as your user outside its sandbox (with your Git credentials; rm deletes for real, no Trash).")
+                             : L("AI 샌드박스 규칙 밖의 명령이에요.", "A command outside the AI's sandbox rules.")
             return (L("명령 실행", "Run a command"),
-                    L("AI 샌드박스 규칙 밖의 명령이에요.", "A command outside the AI's sandbox rules.") + "\n$ " + command
+                    head + (text("cwd").isEmpty ? "" : "\n" + L("폴더: ", "Folder: ") + text("cwd")) + "\n$ " + command
                     + (cut ? "\n… " + L("(\(whole.count)자 중 앞부분만 보여요)", "(only the start of \(whole.count) characters)") : "")
                     + (text("description").isEmpty ? "" : "\n\n" + L("AI 설명: ", "The AI says: ") + text("description"))
-                    + (userOnly ? "\n" + L("직접 확인이 필요한 명령 · 자동 승인 안 함", "Needs your own check · never auto-approved") : cut ? never : ""),
-                    !userOnly && !cut)
+                    + (userOnly ? "\n" + L("직접 확인이 필요한 명령 · 자동 승인 안 함", "Needs your own check · never auto-approved") : cut || codex ? never : ""),
+                    !userOnly && !cut && !codex)
         case "Read", "Edit", "Write", "MultiEdit", "NotebookEdit", "Glob", "Grep":
             let path = [text("file_path"), text("notebook_path"), text("path"), question.blockedPath ?? ""].first { !$0.isEmpty } ?? ""
-            let reads = ["Read", "Glob", "Grep"].contains(question.tool)
+            let diff = text("diff")
             return (L("파일 접근", "File access") + " · " + question.tool, L("AI 폴더 밖의 파일이에요: ", "A file outside the AI's folders: ") + path + said
-                    + (reads ? "" : never), reads)
+                    + (diff.isEmpty ? "" : "\n\n" + L("바뀌는 내용:", "The change:") + "\n" + diff) + never, false)
         default:
             let data = (try? JSONSerialization.data(withJSONObject: input, options: [.sortedKeys])) ?? Data()
             return (L("도구 사용", "Use a tool") + " · " + question.tool, String(String(decoding: data, as: UTF8.self).prefix(2000)) + said + never, false)

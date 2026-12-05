@@ -273,7 +273,7 @@ do {
            "full access with userSettings: merges hooks, allow/deny and personal MCP via 0600 file without leaking secrets or env")
 
     // On for personal Claude: view mode keeps --restricted, sandbox.enabled=true, denies read-only linked folder and knowledge,
-    // strips broad Edit/Write/wildcard rules from user allow, and auto-allows personal MCP servers without user allow rules.
+    // strips broad Edit/Write/wildcard rules from user allow, and lets personal MCP tools outside the user's allow rules ask.
     var viewInv = WorkspaceInvocation(binding: viewWithWrites, room: UUID(), account: personal)
     _ = viewInv.protectKnowledge(syncFolder: sync)
     viewInv.allowRules = ["Bash(ls)"]
@@ -289,11 +289,11 @@ do {
            && viewSet["env"] == nil && viewBox?["enabled"] as? Bool == true && viewBox?["allowUnsandboxedCommands"] as? Bool == false
            && (viewSet["hooks"] as? [String: Any])?["PreToolUse"] != nil
            && viewAllow == ["Bash(ls)", "Bash(npm test)"]
-           && viewAllowedTools.contains("mcp__personal__*") && viewAllowedTools.contains("mcp__my_srv__*")
+           && !viewAllowedTools.contains("mcp__personal__*") && !viewAllowedTools.contains("mcp__my_srv__*") && viewAllowedTools.contains("mcp__illuminati__*")
            && viewDeny.contains("Write(/\(folder.path)/**)") && viewDeny.contains("Edit(/\(syncKnowledge)/**)")
            && viewDeny.contains("Bash(rm -rf *)") && viewDeny.contains("mcp__personal__blocked")
            && !viewMCP.raw.hasPrefix("{") && Set(viewMCP.servers.keys) == ["illuminati", "personal", "my.srv"],
-           "view with userSettings: strips file-write allow rules, auto-allows personal MCP under dontAsk, and keeps app protections")
+           "view with userSettings: strips file-write allow rules, personal MCP only by the user's allow rules, and keeps app protections")
 
     // Nested folder (writable child inside read-only parent): parent cannot go in deny, so stripping Edit/Write from user allow
     // keeps writes confined to the writable child folder.
@@ -305,13 +305,13 @@ do {
            && !nestedAllowedTools.contains("Edit") && !nestedAllowedTools.contains("Write") && settings(nestedOn)["sandbox"] == nil,
            "nested folder with userSettings: broad user Edit/Write rules are stripped so the read-only parent stays protected")
 
-    // Consulted view (no edits, no viewShell): still emits --settings when user has hooks/rules, with folder denied.
+    // An AI that was asked (it promises to change nothing): none of the user's hooks, rules or MCP servers.
     let consultedOn = try! WorkspaceInvocation(binding: consultedView, room: UUID(), account: personal)
         .arguments(provider: .claude, original: claudeStrictBase, directory: session, web: false, tools: gateway)
-    expect((settings(consultedOn)["hooks"] as? [String: Any])?["PreToolUse"] != nil
-           && writeDenials(consultedOn).contains("Write(/\(folder.path)/**)")
-           && settings(consultedOn)["sandbox"] == nil,
-           "consulted view with userSettings: emits hooks and write denials without adding a sandbox")
+    let consultedSettings = value(consultedOn, after: "--settings").flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] } ?? [:]
+    expect(consultedSettings["hooks"] == nil && ((consultedSettings["permissions"] as? [String: Any])?["allow"] as? [String] ?? []).isEmpty
+           && Set(mcpConfig(consultedOn).servers.keys) == ["illuminati"] && consultedSettings["sandbox"] == nil,
+           "consulted view with userSettings: no hooks, allow rules or personal MCP")
 
     // disableAllHooks: true skips copying hooks while keeping permissions and personal MCP.
     var disabledHooksJSON = userSettingsJSON

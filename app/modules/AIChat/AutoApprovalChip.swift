@@ -18,8 +18,9 @@ struct AutoApprovalChip: View {
             let remaining = until - context.date.timeIntervalSince1970
             Menu {
                 // Same scope as the Settings card; switching on also settles cards that already waited 5 minutes, in any chat.
-                Text(L("샌드박스 밖 명령·등록된 프로젝트 명령·되돌릴 수 있는 질문 카드만, 5분 동안 답이 없으면 앱이 허용 (모든 채팅)",
-                       "Only cards for commands outside the sandbox, registered project commands and undoable questions: allowed after 5 minutes without you (all chats)"))
+                Text(L("샌드박스 밖 명령·오래 걸리는 작업·등록된 프로젝트 명령·되돌릴 수 있는 질문·Claude 샌드박스 명령과 네트워크 카드만, 5분 동안 답이 없으면 앱이 허용 (모든 채팅)",
+                       "Only cards for commands outside the sandbox, long jobs, registered project commands, undoable questions and Claude's sandbox command and network cards: allowed after 5 minutes without you (all chats)"))
+                Text(L("폴더 밖 파일과 Codex가 샌드박스 밖에서 돌리려는 명령은 늘 직접 정해요", "Files outside the folders and commands Codex runs outside its sandbox always wait for you"))
                 Text(L("켜면 이미 5분 넘게 기다린 카드는 바로 허용돼요", "Switching on allows cards that already waited 5 minutes at once"))
                 Divider()
                 Button((remaining > 0 ? "" : "✓ ") + L("끔", "Off")) { AutoApproval.stop() }

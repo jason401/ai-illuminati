@@ -223,6 +223,10 @@ start = wait(lambda m: m.get("method") in ("thread/start", "thread/resume"))
 tid = start["params"].get("threadId") or str(uuid.uuid4())
 send(dict(id=start["id"], result={"thread": {"id": tid}, "model": "configured-model"}))
 turn = wait(lambda m: m.get("method") == "turn/start")
+if mode == "lateturn":   # turn/started comes first and turn/start's answer only after Stop
+    note("turn/started", {"threadId": tid, "turn": {"id": "turn-early", "status": "inProgress"}})
+    m = wait(lambda m: m.get("method") == "turn/interrupt")
+    open(D + "/interrupted", "w").write(json.dumps(m["params"])); send(dict(id=m["id"], result={}))
 send(dict(id=turn["id"], result={"turn": {"id": "turn-1", "status": "inProgress"}}))
 def done(text, status="completed", usage=None, error=None):
     if usage: note("thread/tokenUsage/updated", {"threadId": tid, "turnId": "turn-1", "tokenUsage": {"total": usage, "last": usage}})
@@ -269,6 +273,12 @@ elif mode == "stopask":   # Stop while a card is open
     wait(lambda m: m.get("id") == 200 and "method" not in m)
     time.sleep(1.5)   # an allow sent late would come now
     done("", status="interrupted")
+elif mode == "lateturn": done("", status="interrupted")
+elif mode == "resolved":   # Codex settles its own request: the card closes, nothing is sent for it
+    send(dict(id=400, method="item/commandExecution/requestApproval", params={"itemId": "c1", "command": "/bin/zsh -lc make", "cwd": "/w"}))
+    time.sleep(0.3); note("serverRequest/resolved", {"threadId": tid, "requestId": 400})
+    time.sleep(1.5)
+    done("resolved")
 elif mode == "early":   # ends without turn/completed, as a crash would
     note("item/completed", {"item": {"type": "agentMessage", "id": "m1", "text": "half way", "phase": "commentary"}})
     sys.exit(0)
@@ -367,6 +377,26 @@ Thread.sleep(forTimeInterval: 0.3)
 let stopAnswers = rpc().filter { ($0["id"] as? Int) == 200 && $0["method"] == nil }.map { ($0["result"] as? [String: Any])?["decision"] as? String ?? "?" }
 questionLock.lock(); let closedByStop = cardClosed; questionLock.unlock()
 expect(stopAnswers == ["decline"] && closedByStop, "Stop closes the open card and declines it, no allow after: \(stopAnswers)")
+// turn/started before turn/start's answer: Stop interrupts that turn already.
+clear()
+let early = DebateCancellation()
+DispatchQueue.global().asyncAfter(deadline: .now() + 0.8) { early.cancel() }
+if case .failed("Cancelled")? = failure(Answerer.ask(codex, prompt: "hi", timeout: 60, cancellation: early, run: run("lateturn")) { _ in }) {}
+else { expect(false, "Stop fails an answer whose turn only started") }
+expect(read("interrupted").contains("\"turn-early\""), "the turn's id from turn/started is interrupted: \(read("interrupted"))")
+// A request Codex resolved itself: its card closes and no answer is sent for it.
+clear()
+var resolving = run("resolved"); resolving.prefix = ["-c", "sandbox_mode=\"workspace-write\""]
+var resolvedClosed = false
+resolving.permission = { question in
+    let until = Date().addingTimeInterval(5)
+    while !question.over() && Date() < until { Thread.sleep(forTimeInterval: 0.05) }
+    questionLock.lock(); resolvedClosed = question.over(); questionLock.unlock()
+    return .allow
+}
+expect((try? Answerer.ask(codex, prompt: "hi", run: resolving) { _ in }.get()) == "resolved", "an answer whose request Codex resolved goes on")
+questionLock.lock(); let closedByCodex = resolvedClosed; questionLock.unlock()
+expect(closedByCodex && !rpc().contains { ($0["id"] as? Int) == 400 && $0["method"] == nil }, "the resolved request's card closes, nothing is sent for it")
 // A server that ends without turn/completed (exit 0) did not finish: its message so far is not the answer.
 clear()
 if case .failed? = failure(Answerer.ask(codex, prompt: "hi", run: run("early")) { _ in }) {}
@@ -761,22 +791,37 @@ do {
     got.append("bg:" + (reply["response"]["response"]["behavior"] if reply else "closed"))
     out({"type": "system", "subtype": "task_notification", "task_id": "k1", "tool_use_id": "b1", "status": "completed"})
     out({"type": "system", "subtype": "background_tasks_changed", "tasks": []})
+    # The wake-up turn (measured with 2.1.300: the input still open, it asks again), then its result closes the input.
+    out({"type": "control_request", "request_id": "wake", "request": {"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "echo woke"}}})
+    reply = read()
+    got.append("wake:" + (reply["response"]["response"]["behavior"] if reply else "closed"))
+    out({"type": "result", "is_error": False, "result": "installed and done"})
     got.append("eof" if read() is None else "open")
     open(d + "/stdin", "w").write("\n".join(got))
-    out({"type": "result", "is_error": False, "result": "installed and done"})
     """#.write(to: fake.appendingPathComponent("askbg.py"), atomically: true, encoding: .utf8)
     var background = run("bgask")
     background.folders = mode("dontAsk")
     background.permission = { question in lock.lock(); asked.append(question.tool + "@" + question.call); lock.unlock(); return .allow }
     lock.lock(); asked = []; lock.unlock()
     _ = Answerer.ask(claude, prompt: "work", timeout: 20, run: background, progress: { _ in })
-    expect(read("stdin").split(separator: "\n").map(String.init) == ["bg:allow", "eof"],
-           "a question from background work after the first result is answered, and the input closes when the work ended: \(read("stdin"))")
+    expect(read("stdin").split(separator: "\n").map(String.init) == ["bg:allow", "wake:allow", "eof"],
+           "a question from background work after the first result is answered, so is one from the wake-up after it, and the input closes at the wake-up's result: \(read("stdin"))")
     lock.lock()
     let id = asked.first.map { String($0.dropFirst("SandboxNetworkAccess@".count)) } ?? ""
-    expect(asked.count == 1 && asked[0].hasPrefix("SandboxNetworkAccess@") && !id.isEmpty && !calls.contains(id),
+    expect(asked.count == 2 && asked[0].hasPrefix("SandboxNetworkAccess@") && !id.isEmpty && !calls.contains(id),
            "the background question reaches the caller, with this call's own id: \(asked)")
     lock.unlock()
+    // The user's own MCP servers go in a 0600 claude-mcp-<id>.json (Workspace): removed when the call ends.
+    let mcpFile = fake.appendingPathComponent("claude-mcp-test.json").path
+    conditions.folders = RunConditions.Folders(directory: fake, arguments: { args, dir, _ in
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        fm.createFile(atPath: mcpFile, contents: Data("{\"token\": \"x\"}".utf8), attributes: [.posixPermissions: 0o600])
+        var args = args
+        if let i = args.firstIndex(of: "--mcp-config") { args[i + 1] = mcpFile } else { args += ["--mcp-config", mcpFile] }
+        return args + ["--permission-mode", "dontAsk"]
+    }, read: { _, _, _ in ("", []) })
+    _ = Answerer.ask(claude, prompt: "work", timeout: 5, run: conditions, progress: { _ in })
+    expect(read("args").contains(mcpFile) && !fm.fileExists(atPath: mcpFile), "a personal MCP file is gone when the call ends")
     // Its own mode (full access: bypassPermissions) is kept, and without progress nothing is asked.
     conditions.folders = mode("bypassPermissions")
     _ = Answerer.ask(claude, prompt: "work", timeout: 5, run: conditions, progress: { _ in })

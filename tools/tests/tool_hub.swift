@@ -1,6 +1,7 @@
 import Foundation
 import AIAccounts
 import AIWorkspace
+import AILocalization
 @testable import AIRuntime
 @testable import AIProjects
 import AIChat
@@ -240,7 +241,33 @@ func testAskUser() {
            "a command too long to show, or user-only past the cut, is never auto-approved")
     expect(card("Bash", ["command": padded])?.detail.contains(String(padded.count)) == true, "the card says it shows only the start")
     expect(!timed("Edit", ["file_path": "/x"]) && !timed("Write", ["file_path": "/x"]) && !timed("NotebookEdit", ["notebook_path": "/x"])
-           && timed("Read", ["file_path": "/x"]), "a file change outside the folders is never auto-approved; a read may be")
+           && !timed("Read", ["file_path": "/x"]) && !timed("Grep", ["path": "/x"]), "a file outside the folders, changed or read, is never auto-approved")
+    expect(card("Edit", ["file_path": "/x", "diff": "-old\n+new"])?.detail.contains("+new") == true, "a change shows its diff")
+    // Switched off at the moment the user allows: nothing is allowed and nothing remembered.
+    let racing = native(NativePermission(tool: "Bash", input: ["command": "make race"], call: "race", suggestions: ["Bash(make race)"]), mine,
+                        answer: true, scope: .chat, onCard: { AICapabilities.set(.off, for: asker, .outside) })
+    AICapabilities.set(.on, for: asker, .outside)
+    expect(racing.verdict != .allow && !PermissionRules.shared.rules(room: mine.room, project: nil, asker: asker).contains("Bash(make race)"),
+           "switched off while the user allows: denied, nothing saved")
+    if case .deny(let why)? = over.verdict { expect(why.contains("answer ended") && !why.contains("turned off"), "an ended answer says so: \(why)") }
+    // Codex asks for a command to run it outside its sandbox: shown with its folder and as such, never auto-approved,
+    // never remembered (a Claude rule for its sandbox does not let it skip the card); its host allow holds for the answer.
+    let codexAsker = Account(id: "codex-native-" + UUID().uuidString, provider: .codex, name: "Native")
+    var codexMine = mine; codexMine.asker = codexAsker
+    PermissionRules.shared.remember(["Bash(make)"], .chat, room: codexMine.room, project: nil, card: nil)
+    let codexCommand = native(NativePermission(tool: "Bash", input: ["command": "make", "cwd": "/work/sub"], call: "codex", suggestions: ["Bash(make)"]), codexMine, answer: false)
+    expect(codexCommand.card?.autoApprove == false && codexCommand.card?.scopes == [] && codexCommand.card?.detail.contains("/work/sub") == true
+           && codexCommand.card?.detail.contains("Codex") == true, "a Codex command asks each time with its folder: \(codexCommand.card?.detail ?? "none")")
+    PermissionRules.shared.revoke("Bash(make)", room: codexMine.room)
+    let codexHost = native(NativePermission(tool: "SandboxNetworkAccess", input: ["host": "pypi.org"], call: "codex", suggestions: ["WebFetch(domain:pypi.org)"]), codexMine, answer: false)
+    expect(codexHost.card?.allowLabel == L("이 답 동안", "For this answer") && codexHost.card?.autoApprove == true, "Codex's host allow says it holds for the answer")
+    // This AI's web off: a host remembered (here for another AI) is not taken, and none is remembered.
+    PermissionRules.shared.remember(["WebFetch(domain:example.net)"], .chat, room: mine.room, project: nil, card: nil)
+    AICapabilities.set(.off, for: asker, .web)
+    let webOff = native(NativePermission(tool: "SandboxNetworkAccess", input: ["host": "example.net"], call: "web-off", suggestions: ["WebFetch(domain:example.net)"]), mine, answer: false)
+    AICapabilities.set(.on, for: asker, .web)
+    expect(webOff.card != nil && webOff.card?.scopes == [], "web off: a remembered host still asks and is not remembered")
+    PermissionRules.shared.revoke("WebFetch(domain:example.net)", room: mine.room)
     // The limit of cards is per Claude call: a call that used it up does not take another call's in the same turn.
     for _ in 0..<12 { _ = native(NativePermission(tool: "Bash", input: ["command": "make"], call: "call-a"), mine, answer: true) }
     expect(native(NativePermission(tool: "Bash", input: ["command": "make"], call: "call-a"), mine, answer: true).card == nil, "a call past its limit gets no card")
@@ -520,15 +547,32 @@ func testJobs() {
     expect(sudo.card?.autoApprove == false, "a user-only command is never auto-approved")
     expect(call("job_start", ["command": "pwd", "why": "x", "folder": "/"], context, answer: true).error, "a folder outside the linked ones is refused")
 
-    // Settings by AI: Outside sandbox or Terminal off takes all three away and refuses a call without a card.
+    // Settings by AI: Outside sandbox or Terminal off takes job_start away and refuses it without a card; a job already
+    // running can still be checked and stopped.
     context.turn = UUID()
+    let late = id(call("job_start", ["command": "sleep 60", "why": "test"], context, answer: true).text)
     AICapabilities.set(.off, for: asker, .outside)
     let off = call("job_start", ["command": "echo x > off.txt", "why": "test"], context, answer: true)
-    expect(names(context).isEmpty && off.error && off.card == nil && off.text.contains("turned off")
-           && !FileManager.default.fileExists(atPath: folder.appendingPathComponent("off.txt").path), "switched off: no tools, no card, nothing runs")
+    expect(names(context) == ["job_status", "job_stop"] && off.error && off.card == nil && off.text.contains("turned off")
+           && !FileManager.default.fileExists(atPath: folder.appendingPathComponent("off.txt").path), "switched off: no job_start, no card, nothing runs")
+    expect(call("job_status", ["id": late], context).text.contains("running"), "a running job is still checked with the switch off")
     AICapabilities.set(.on, for: asker, .outside); AICapabilities.set(.off, for: asker, .terminal)
-    expect(names(context).isEmpty && call("job_status", [:], context).error, "the terminal off turns them off too")
+    expect(names(context) == ["job_status", "job_stop"], "the terminal off takes job_start away too")
+    expect(call("job_stop", ["id": late], context).text.contains("Stopped"), "and the job is still stopped with it off")
     AICapabilities.set(.on, for: asker, .terminal)
+
+    // The chat folder is the AI's: a jobs/ swapped for a link to another folder is neither written nor read.
+    let jobs = AccountStore.supportDir + "/chats/\(context.room.uuidString).work/files/jobs"
+    let elsewhere = folder.appendingPathComponent("elsewhere").path
+    try! FileManager.default.createDirectory(atPath: elsewhere, withIntermediateDirectories: true)
+    try! FileManager.default.moveItem(atPath: jobs, toPath: jobs + ".kept")
+    try! FileManager.default.createSymbolicLink(atPath: jobs, withDestinationPath: elsewhere)
+    context.turn = UUID()
+    let swapped = call("job_start", ["command": "echo x > swapped.txt", "why": "test"], context, answer: true)
+    expect(swapped.error && swapped.text.contains("not a plain folder") && (try? FileManager.default.contentsOfDirectory(atPath: elsewhere))?.isEmpty == true,
+           "a jobs/ link starts nothing and writes nothing through it: \(swapped.text)")
+    expect(call("job_status", ["id": job], context).text.contains("(no log: jobs/"), "nor is a log read through it")
+    try! FileManager.default.removeItem(atPath: jobs); try! FileManager.default.moveItem(atPath: jobs + ".kept", toPath: jobs)
 
     // A job the restarted app no longer finds (its PID gone, no status written): lost, with its line.
     let lostID = "deadbeef"
@@ -542,6 +586,14 @@ func testJobs() {
     let lost = ((later.call("job_status", ["id": lostID], context: context)["content"] as? [[String: Any]])?.first?["text"] as? String) ?? ""
     expect(lost.contains("lost") && lost.contains("restarted"), "a job gone across a restart is marked lost: \(lost)")
     expect(until { ended.contains { ($0["line"] as? String)?.contains(lostID) == true } }, "and the chat is told")
+
+    // A list this version cannot read is kept beside it, not lost at the next save.
+    let broken = AccountStore.supportDir + "/jobs-broken.json"
+    try! Data("not json".utf8).write(to: URL(fileURLWithPath: broken))
+    JobLink(file: broken).resume()
+    let copies = (try? FileManager.default.contentsOfDirectory(atPath: AccountStore.supportDir))?.filter { $0.hasPrefix("jobs-broken.json.unreadable-") } ?? []
+    expect(copies.count == 1 && (try? String(contentsOfFile: AccountStore.supportDir + "/" + copies[0], encoding: .utf8)) == "not json",
+           "an unreadable jobs list is kept: \(copies)")
     RunLoop.main.run(until: Date().addingTimeInterval(0.1))
     ProjectCenter.shared.cancel(room: context.room)
     print("PASS: job_start / job_status / job_stop (outlives the call, log, stop, end line, switch, restart)")

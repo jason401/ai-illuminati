@@ -26,8 +26,9 @@ class WorkspaceTests(unittest.TestCase):
                 sock.settimeout.assert_called_once_with(3610)
                 # Sub-room tools wait for an approval card, work trees or reports (delegate_result up to 300 s); a Mendeley
                 # save, folder, document or annotation change waits for its card (and a save uploads the PDF); a reference check
-                # may fetch a free PDF.
-                for name in ('delegate_plan', 'delegate_result', 'sub_report', 'mendeley_save_pdf', 'mendeley_reference_check', 'mendeley_reference_add', 'mendeley_folder_add', 'mendeley_folder_delete',
+                # may fetch a free PDF. ask_user, run_outside_sandbox and job_start wait for the user's card too (job_start
+                # timed out after 15 s and the job could still start on a late allow); job_stop waits up to 9 s for the group.
+                for name in ('ask_user', 'run_outside_sandbox', 'job_start', 'job_status', 'job_stop', 'delegate_plan', 'delegate_result', 'sub_report', 'mendeley_save_pdf', 'mendeley_reference_check', 'mendeley_reference_add', 'mendeley_folder_add', 'mendeley_folder_delete',
                              'mendeley_document_update', 'mendeley_document_trash', 'mendeley_document_delete', 'mendeley_trash_restore', 'mendeley_file_delete',
                              'mendeley_note_add', 'mendeley_highlight_add', 'mendeley_annotation_update', 'mendeley_annotation_delete'):
                     sock.settimeout.reset_mock()

@@ -547,6 +547,13 @@ public enum Answerer {
         process.standardError = err
         let inputFile = chatDir + "/input-\(UUID().uuidString).jsonl"
         defer { try? FileManager.default.removeItem(atPath: inputFile) }
+        // The user's own MCP servers (Workspace writes them to a 0600 claude-mcp-<id>.json: they may hold tokens) are
+        // removed with the call, however it ends.
+        defer {
+            if let i = arguments.firstIndex(of: "--mcp-config"), i + 1 < arguments.count, (arguments[i + 1] as NSString).lastPathComponent.hasPrefix("claude-mcp-") {
+                try? FileManager.default.removeItem(atPath: arguments[i + 1])
+            }
+        }
         var inputHandle: FileHandle?
         // Steering: a pipe instead of the file, kept open for the messages written while a tool runs. app-server: its
         // JSON-RPC requests and answers.

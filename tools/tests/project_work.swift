@@ -468,7 +468,7 @@ func testFullAuto() {
            "project work gets everything a plain chat gets (shared folders, web, pictures, face)")
     expect(projectText.contains("/repo (linked Git project") && projectText.contains("git_status") && projectText.contains(Discussion.fullAutoNote)
             && projectText.contains("Tabs.") && !projectText.contains("not code") && !projectText.contains("Do not run commands")
-            && !projectText.contains("Markdown file in the chat folder") && !plain.contains("git_status") && plain.contains("Do not run commands"),
+            && !projectText.contains("Markdown file in the chat folder") && !plain.contains("git_status") && plain.contains("Run commands only to look") && !plain.contains("Do not run commands"),
            "only project work adds the Git steps; plain-only lines stay out of it")
     expect(projectText.hasSuffix("[Face rule]") && !projectText.contains("\n\n"), "the face rule ends the instruction, without blank lines")
     let parts = projectText.components(separatedBy: "\n" + NativeSessions.turnMarker + "\n")

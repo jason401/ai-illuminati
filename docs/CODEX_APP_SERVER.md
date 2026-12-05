@@ -54,7 +54,7 @@ Server → client (알림)
 | `item/agentMessage/delta` | `{itemId, delta}` 글자 조각. 답 하나에 6~70개 |
 | `item/commandExecution/outputDelta` | 명령 출력 조각 |
 | `thread/status/changed` | 승인 대기 중이면 `activeFlags: ["waitingOnApproval"]` |
-| `serverRequest/resolved` | 승인 요청이 처리됨 |
+| `serverRequest/resolved` | 승인 요청이 처리됨 (앱: 그 요청의 카드를 닫고 답을 보내지 않음) |
 | `thread/tokenUsage/updated` | `tokenUsage{total, last}{inputTokens, cachedInputTokens, outputTokens, reasoningOutputTokens}`, `modelContextWindow` |
 | `turn/completed` | `turn.status`: `completed` \| `interrupted` 실측, 스키마에는 `failed`도 있음(`turn.error`), `turn.items`에 최종 `agentMessage`(`phase: "final_answer"`) |
 | `account/rateLimits/updated`, `mcpServer/startupStatus/updated`, `remoteControl/status/changed`, `account/updated` | 무시해도 됨 |
@@ -178,6 +178,8 @@ reviewer `user`/`auto_review`, web search `cached`/`disabled`, network 관리 �
   JSON-RPC error.
 - 취소(Stop/Esc, 시간 초과): 이 프로세스는 `DebateCancellation`에 붙이지 않고(붙이면 바로 죽음) 대기 루프가 `turn/interrupt`
   → 최대 2초 → `DebateCancellation.end`. Stop이 시작되면 열린 카드를 닫고 `decline`을 보내며, 그 뒤 허용은 보내지 않는다.
+  허용은 Stop이 먼저 잡는 잠금 안에서 쓰기 순서에 올라가서 `turn/interrupt`보다 늦게 나가지 않는다. turn id는 `turn/started`
+  알림에서도 받아서 `turn/start` 답보다 먼저 Stop해도 interrupt한다(2026-12-04 리뷰 반영).
   turn이 끝나고 입력을 닫은 뒤 3초 넘게 살아 있으면 끝낸다. 쓰기는 따로 순서 큐에서 하므로(상태 lock 밖) 서버가 입력을 안
   읽어도 Stop은 막히지 않는다. `turn/completed` `completed` 없이 서버가 끝나면(종료 코드 0이어도) 실패로 본다.
 - 학교 full auto(정책 때문에 workspace-write + on-request)는 `guarded`라 permission이 없어 지금처럼 모두 decline된다.

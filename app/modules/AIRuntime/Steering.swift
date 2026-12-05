@@ -107,6 +107,7 @@ final class SteerLink {
     // Background agents or commands still running (their end wakes Claude again), counted two ways and the higher
     // one kept: one too many only waits longer, one too few at a cut-off would stop a running agent (end()).
     private var reported = 0             // as Claude last listed them (background_tasks_changed)
+    private var listed = false           // Claude listed them at least once (an older CLI may never)
     private var pending: Set<String> = []          // tool calls started in the background, not ended yet
     private var taskTools: [String: String] = [:]  // task_id → tool_use id
     private var background: Int { max(reported, pending.count) }
@@ -144,8 +145,9 @@ final class SteerLink {
         // Counted and read in every state, also while waiting: background work and replays are what Claude did.
         switch type {
         case "system":
+            // Not closed when the work ends: Claude wakes on its own and that turn may ask too (measured with 2.1.300:
+            // input open, the wake-up asked can_use_tool, then wrote its result). Its result closes the input.
             noteTask(json)
-            if waiting && background == 0 { closeInput() }   // the work ended: no more questions from it (see "result")
             return
         case "assistant":
             for block in blocks where block["type"] as? String == "tool_use"
@@ -187,7 +189,7 @@ final class SteerLink {
             if background > 0 {
                 let woke = waiting
                 waiting = true
-                if permission == nil || (woke && min(reported, pending.count) == 0) { closeInput() }
+                if permission == nil || (woke && (listed ? min(reported, pending.count) : pending.count) == 0) { closeInput() }
                 return
             }
             // The answer is done. A message written but not read would become a second answer: end the call instead,
@@ -235,7 +237,7 @@ final class SteerLink {
     private func noteTask(_ json: [String: Any]) {
         let task = json["task_id"] as? String
         switch json["subtype"] as? String {
-        case "background_tasks_changed": reported = (json["tasks"] as? [Any])?.count ?? 0
+        case "background_tasks_changed": reported = (json["tasks"] as? [Any])?.count ?? 0; listed = true
         case "task_started":
             guard let task, let tool = json["tool_use_id"] as? String else { return }
             taskTools[task] = tool

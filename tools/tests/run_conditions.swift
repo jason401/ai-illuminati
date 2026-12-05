@@ -393,8 +393,8 @@ private func testCapabilityLaunches() {
                 if kind == "folder" {
                     let allowedTools = value(args, "--allowedTools").split(separator: ",").map(String.init)
                     expect((cfg["sandbox"] as? [String: Any])?["enabled"] as? Bool == true
-                           && allowedTools.contains("mcp__mine__*") == on && !allow.contains("Write(**)"),
-                           "Claude userSettings \(rule), folder: sandbox stays on, Write allow stripped, personal MCP allowed under dontAsk")
+                           && !allowedTools.contains("mcp__mine__*") && !allow.contains("Write(**)"),
+                           "Claude userSettings \(rule), folder: sandbox stays on, Write allow stripped, personal MCP not allowed as a whole (it asks)")
                 } else {
                     expect(deny.contains { $0.contains("/skills/**") }, "Claude userSettings \(rule), project: knowledge deny stays")
                 }

@@ -1442,8 +1442,8 @@ private struct AutoApprovalCard: View {
 
     var body: some View {
         SettingsCard(title: L("자동 승인", "Auto-approve"),
-                     help: L("켜 둔 시간 동안 AI가 승인 카드를 띄우면 5분 동안 내 답을 기다리고, 답이 없으면 앱이 대신 허용해요. 샌드박스 밖 명령, 등록된 프로젝트 명령, AI가 되돌릴 수 있다고 한 질문만 해당해요. stable 배포, 메일·외부 MCP, 맥 조작, Mendeley, sudo·Keychain·git push 같은 명령은 항상 내가 직접 정해요.",
-                             "While on, an approval card waits 5 minutes for you, then the app allows it. Only commands outside the sandbox, registered project commands and questions the AI marked undoable. Stable, mail and outside MCP tools, Mac control, Mendeley and commands like sudo, Keychain or git push always wait for you.")) {
+                     help: L("켜 둔 시간 동안 AI가 승인 카드를 띄우면 5분 동안 내 답을 기다리고, 답이 없으면 앱이 대신 허용해요. 샌드박스 밖 명령, 오래 걸리는 작업, 등록된 프로젝트 명령, AI가 되돌릴 수 있다고 한 질문, Claude 샌드박스 명령과 네트워크 접속 카드만 해당해요. stable 배포, 메일·외부 MCP, 맥 조작, Mendeley, sudo·Keychain·git push 같은 명령, AI 폴더 밖 파일(읽기 포함), Codex가 샌드박스 밖에서 돌리려는 명령은 항상 내가 직접 정해요.",
+                             "While on, an approval card waits 5 minutes for you, then the app allows it. Only commands outside the sandbox, long jobs, registered project commands, questions the AI marked undoable, and Claude's sandbox command and network access cards. Stable, mail and outside MCP tools, Mac control, Mendeley, commands like sudo, Keychain or git push, files outside the AI's folders (reads too) and commands Codex wants to run outside its sandbox always wait for you.")) {
             TimelineView(.periodic(from: .now, by: 30)) { context in
                 let remaining = until - context.date.timeIntervalSince1970
                 SettingsRow(title: remaining > 0 ? L("켜짐 · \(AutoApproval.left(remaining)) 남음", "On · \(AutoApproval.left(remaining)) left") : L("자동 승인", "Auto-approve")) {
@@ -1491,8 +1491,8 @@ private struct SandboxDomainsCard: View {
 
     var body: some View {
         SettingsCard(title: L("허용 도메인", "Allowed domains"),
-                     help: L("Claude 샌드박스 안 명령(pip, brew, npm, git clone 등)이 카드 없이 접속하는 주소예요. 목록 밖 주소는 '네트워크 접속' 카드로 물어요. *.example.com은 그 아래 주소 전부예요. ChatGPT(Codex)는 아직 해당 없어요.",
-                             "Hosts that commands in Claude's sandbox (pip, brew, npm, git clone…) reach without a card. Others still ask with a Network access card. *.example.com covers every host under it. Not for ChatGPT (Codex) yet.")) {
+                     help: L("Claude 샌드박스 안 명령(pip, brew, npm, git clone 등)이 카드 없이 접속하는 주소예요. 목록 밖 주소는 '네트워크 접속' 카드로 물어요. *.example.com은 그 아래 주소 전부예요. ChatGPT(Codex)는 관리 네트워크 proxy가 있는 계정(학교)에서, 지켜보는 답에만 같은 목록을 써요. Web을 끈 AI는 기억한 주소를 쓰지 않고 매번 물어요.",
+                             "Hosts that commands in Claude's sandbox (pip, brew, npm, git clone…) reach without a card. Others still ask with a Network access card. *.example.com covers every host under it. ChatGPT (Codex) uses the same list only with a managed network proxy (school accounts), in answers you watch. An AI with Web off uses no remembered host and asks each time.")) {
             SettingsRow(title: L("기본", "Built in")) {
                 Text(SandboxDomains.defaults.joined(separator: ", ")).font(.system(size: 11)).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)

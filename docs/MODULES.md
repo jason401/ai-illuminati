@@ -758,6 +758,12 @@ Public names and why (everything else stays internal: `ProjectError`, `ProjectTo
   `Notification.Name.projectJobEnded` (room, turn, line, ok: the chat adds the line under the answer that started the job,
   ApprovalAlerts shows it as a notification): long jobs that outlive an answer (2026-12-04). AIChat's `ChatTurn.jobNotes` keeps
   those lines with the chat (shown under the answer). Checked in testJobs.
+- `JobLink.running(room:)` gives AIChat the room's active jobs for the title-bar chip and deletion prompt.
+  Its read-only `RunningJob` exposes `id` for row identity and actions, `command` for the row label, and `started`
+  for elapsed time. `Notification.Name.projectJobStarted` (room) and the existing end notification refresh the chip.
+  `JobLink.stop(id:room:)` shares the tool's process-group stop and reports whether the job is gone, so the chip and
+  deletion can wait on a worker. `JobLink.recentLog(id:room:)` gives the popover a bounded, checked log read through
+  the existing job_status reader. All three calls scope access to the given room. Checked in testJobs.
 - `ProjectBinding.groupKey`: one project across its worktrees (`SidebarProjects.key` forwards to it). It is the binding's `id`
   when it has one, else the Git common folder or root as before.
 - Project ids (2026-11-19): `ProjectBinding.id`/`newID` (AIWorkspace, stored with the binding in chats and TODO lists, so

@@ -2042,6 +2042,7 @@ struct ChatView<Model: ChatSettings>: View {
             }
             WindowDragRegion().frame(maxWidth: .infinity, maxHeight: .infinity)
             LocalChip(discussion: discussion)   // a model on this Mac answers this chat: its GPU and memory
+            ChatJobsChip(room: discussion.currentID).id(discussion.currentID)
             AutoApprovalChip(room: discussion.currentID)
             if let workspace = discussion.current.workspace {
                 Menu {

@@ -40,10 +40,17 @@ GitLink.shared | static let shared: GitLink
 GitLink.tools() | func tools() -> [[String : Any]]
 GitLink.tools(context:) | func tools(context: ToolContext) -> [[String : Any]]
 JobLink | final class JobLink
+JobLink.RunningJob | struct RunningJob
+JobLink.RunningJob.command | let command: String
+JobLink.RunningJob.id | let id: String
+JobLink.RunningJob.started | let started: Date
 JobLink.active | var active: Bool { get }
 JobLink.call(_:_:context:) | func call(_ name: String, _ arguments: [String : Any], context: ToolContext) -> [String : Any]
+JobLink.recentLog(id:room:) | func recentLog(id: String, room: UUID) -> String?
 JobLink.resume() | func resume()
+JobLink.running(room:) | func running(room: UUID) -> [JobLink.RunningJob]
 JobLink.shared | static let shared: JobLink
+JobLink.stop(id:room:) | @discardableResult func stop(id: String, room: UUID) -> Bool
 JobLink.tools() | func tools() -> [[String : Any]]
 JobLink.tools(context:) | func tools(context: ToolContext) -> [[String : Any]]
 PermissionRules | final class PermissionRules
@@ -787,5 +794,6 @@ WorkStep.subStarted | var subStarted: Date?
 WorkStep.text | var text: String
 extension AIWorkspace: ProjectBinding.groupKey | var groupKey: String { get }
 extension Foundation: NSNotification.Name.projectJobEnded | static let projectJobEnded: Notification.Name
+extension Foundation: NSNotification.Name.projectJobStarted | static let projectJobStarted: Notification.Name
 extension Foundation: NSNotification.Name.projectReleased | static let projectReleased: Notification.Name
 extension Foundation: NSNotification.Name.todoNeedsUser | static let todoNeedsUser: Notification.Name

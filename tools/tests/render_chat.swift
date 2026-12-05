@@ -17,11 +17,24 @@ import AIWorkspace
         UserDefaults.standard.setVolatileDomain(["mcpOff": ["ai-face"]], forName: UserDefaults.argumentDomain)
         let output = URL(fileURLWithPath: CommandLine.arguments[1])
         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
-        let model = AppModel(persist: false)
-        let chat = Discussion(model: model)
         let previewPermissions = CommandLine.arguments.contains("--permission-rules")
+        let previewJobs = CommandLine.arguments.contains("--jobs")
         var conversation = Conversation()
         conversation.title = "Window spacing preview"
+        if previewJobs {
+            // The fixture uses the renderer's PID for recovery. No commands are launched.
+            let commands = ["zsh tools/tests/run_mode2.sh --affected app/modules/AIChat/ChatWindow.swift app/modules/AIProjects/Jobs.swift",
+                            "comsol batch -inputfile transducer.mph -outputfile sweep.mph", "make", "python3 tools/check_sweep.py"]
+            let pid = getpid()
+            let jobs = commands.enumerated().map { index, command in
+                JobLink.Job(id: "job-\(index)", room: conversation.id, command: command, folder: output.path, log: "",
+                            pid: pid, pidStart: JobLink.startTime(pid)!, started: Date().addingTimeInterval(-[4_500, 670, 47, 3][index]))
+            }
+            try FileManager.default.createDirectory(atPath: AccountStore.supportDir, withIntermediateDirectories: true)
+            try JSONEncoder().encode(jobs).write(to: URL(fileURLWithPath: AccountStore.supportDir + "/jobs.json"))
+        }
+        let model = AppModel(persist: false)
+        let chat = Discussion(model: model)
         var turn = ChatTurn(question: "Can we make the top spacing more compact?")
         turn.mode = 0
         turn.final = "The sidebar starts closer to the title bar. The conversation header remains readable, with room to drag the window."
@@ -293,6 +306,16 @@ import AIWorkspace
                 panel.frame.size = panel.fittingSize
                 panel.layoutSubtreeIfNeeded()
                 try writeBitmap(panel, to: output.appendingPathComponent("chat-permissions-\(theme).png"))
+            }
+            if previewJobs {
+                let jobs = JobLink.shared.running(room: conversation.id)
+                precondition(jobs.count == 4, "The job chip fixture did not load")
+                let panel = NSHostingView(rootView: ChatJobsPanel(room: conversation.id, jobs: jobs)
+                    .background(.regularMaterial).environment(\.colorScheme, appearance == .darkAqua ? .dark : .light))
+                panel.appearance = NSAppearance(named: appearance)
+                panel.frame.size = panel.fittingSize
+                panel.layoutSubtreeIfNeeded()
+                try writeBitmap(panel, to: output.appendingPathComponent("chat-jobs-\(theme).png"))
             }
         }
     }

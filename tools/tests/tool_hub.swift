@@ -460,6 +460,11 @@ func testJobs() {
     expect(names(context) == ["job_start", "job_status", "job_stop"], "an answering AI gets the three job tools")
     var consulted = context; consulted.origin = .consulted
     expect(names(consulted).isEmpty && JobLink.shared.call("job_status", [:], context: consulted)["isError"] as? Bool == true, "an AI that was asked gets none")
+    var startedRooms: [UUID] = []
+    let startedWatch = NotificationCenter.default.addObserver(forName: .projectJobStarted, object: nil, queue: .main) {
+        if let room = $0.userInfo?["room"] as? UUID { startedRooms.append(room) }
+    }
+    defer { NotificationCenter.default.removeObserver(startedWatch) }
     var ended: [[AnyHashable: Any]] = []
     let watch = NotificationCenter.default.addObserver(forName: .projectJobEnded, object: nil, queue: .main) { ended.append($0.userInfo ?? [:]) }
     defer { NotificationCenter.default.removeObserver(watch) }
@@ -488,8 +493,12 @@ func testJobs() {
     }
 
     // Started after the card; the call returns at once and the job still runs after it, writing its log.
+    let stopGrace = JobLink.stopGrace
     JobLink.stopGrace = 1
-    let started = call("job_start", ["command": "echo be''gin; echo $$ > pid.txt; (trap '' TERM; sleep 60; :) & echo $! > child.txt; sleep 60; echo ne''ver", "why": "test"], context, answer: true)
+    defer { JobLink.stopGrace = stopGrace }
+    let command = "echo be''gin; echo $$ > pid.txt; (trap '' TERM; sleep 60; :) & echo $! > child.txt; sleep 60; echo ne''ver"
+    let beforeStart = Date()
+    let started = call("job_start", ["command": command, "why": "test"], context, answer: true)
     let job = id(started.text)
     expect(!started.error && !job.isEmpty && started.card?.detail.contains("$ echo be''gin") == true && started.card?.autoApprove == true,
            "job_start shows the same card and returns a job id: \(started.text)")
@@ -503,6 +512,13 @@ func testJobs() {
     expect(call("job_status", [:], context).text.contains(job), "without an id it lists the chat's jobs")
     var other = context; other.room = UUID()
     expect(call("job_status", ["id": job], other).error && call("job_stop", ["id": job], other).error, "another chat cannot see or stop it")
+    let chip = JobLink.shared.running(room: context.room)
+    expect(chip.map(\.id) == [job] && chip.first?.command == command
+           && chip.first.map { $0.started >= beforeStart && $0.started <= Date() } == true, "the chip has the job's id, command and start time")
+    expect(startedRooms == [context.room], "the saved job refreshes its chat's chip")
+    expect(JobLink.shared.recentLog(id: job, room: context.room)?.contains("\nbegin") == true, "the popover opens the job log")
+    expect(JobLink.shared.running(room: other.room).isEmpty && JobLink.shared.recentLog(id: job, room: other.room) == nil
+           && !JobLink.shared.stop(id: job, room: other.room), "the app's job controls are scoped to their chat")
 
     // A restarted app: a new link reading the same file finds the running job again by its PID.
     let file = AccountStore.supportDir + "/jobs.json"
@@ -510,6 +526,7 @@ func testJobs() {
     restarted.resume()
     let again = restarted.call("job_status", ["id": job], context: context)
     expect(((again["content"] as? [[String: Any]])?.first?["text"] as? String)?.contains("running") == true, "a restarted app finds the running job again")
+    expect(restarted.running(room: context.room).map(\.id) == [job], "the chip includes jobs recovered after restart")
 
     // The log is the AI's to change: swapped for a link to another file, job_status does not read through it.
     let secret = folder.appendingPathComponent("secret.txt").path
@@ -519,14 +536,23 @@ func testJobs() {
     try! FileManager.default.createSymbolicLink(atPath: log, withDestinationPath: secret)
     let linked = call("job_status", ["id": job], context)
     expect(!linked.text.contains("secret-text") && linked.text.contains("(no log"), "a log swapped for a link is not followed: \(linked.text)")
+    expect(JobLink.shared.recentLog(id: job, room: context.room) == nil, "the app log viewer does not follow the link")
     try! FileManager.default.removeItem(atPath: log); try! FileManager.default.moveItem(atPath: kept, toPath: log)
 
-    // job_stop ends the whole group: the command, its sleep and a child that ignores SIGTERM (SIGKILL after the grace).
+    // The app stops the whole group: the command, its sleep and a child that ignores SIGTERM (SIGKILL after the grace).
     let child = Int32((try? String(contentsOfFile: folder.appendingPathComponent("child.txt").path, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "") ?? 0
     expect(child > 0 && kill(child, 0) == 0, "the job's child runs")
-    let stopped = call("job_stop", ["id": job], context)
-    expect(stopped.text.contains("stopped") && !stopped.text.contains("still there") && until { kill(pid, 0) != 0 && kill(child, 0) != 0 },
-           "job_stop ends the process group, also a child ignoring SIGTERM: \(stopped.text)")
+    let stopping = DispatchGroup()
+    let room = context.room
+    var stopped = false
+    stopping.enter()
+    DispatchQueue.global().async {
+        stopped = JobLink.shared.stop(id: job, room: room)
+        stopping.leave()
+    }
+    expect(until { stopping.wait(timeout: .now()) == .success } && stopped && kill(pid, 0) != 0 && kill(child, 0) != 0,
+           "the app stop API waits for the entire group, including a child ignoring SIGTERM")
+    expect(JobLink.shared.running(room: context.room).isEmpty, "the finished job is removed from the chip")
     expect(!((try? String(contentsOfFile: log, encoding: .utf8)) ?? "").contains("\nnever"), "the rest of the command did not run")
     expect(until { ended.contains { $0["room"] as? UUID == context.room && ($0["line"] as? String)?.contains(job) == true } },
            "its end comes as one line for the chat: \(ended)")

@@ -768,12 +768,69 @@ public final class Discussion: ObservableObject {
         case .alertSecondButtonReturn where pinnedCount > 0: keepPinned = true
         default: return
         }
-        let failed = removeChats(saved.filter { !(keepPinned && $0.pinned == true) })
-        if failed > 0 {
-            let failure = NSAlert()
-            failure.messageText = L("\(failed)개 대화를 지우지 못했어요", "Could not delete \(failed) chats")
-            failure.informativeText = L("저장된 파일을 지우지 못한 대화는 그대로 남겨뒀어요.", "Chats whose files could not be deleted were kept.")
-            failure.runModal()
+        let chosen = saved.filter { !(keepPinned && $0.pinned == true) }
+        let ids = Set(chosen.map(\.id))
+        confirmJobDeletion(chosen) {
+            guard !self.anyRunning, !self.importingMaterials else { return }
+            let failed = self.removeChats(self.conversations.filter { ids.contains($0.id) })
+            if failed > 0 {
+                let failure = NSAlert()
+                failure.messageText = L("\(failed)개 대화를 지우지 못했어요", "Could not delete \(failed) chats")
+                failure.informativeText = L("저장된 파일을 지우지 못한 대화는 그대로 남겨뒀어요.", "Chats whose files could not be deleted were kept.")
+                failure.runModal()
+            }
+        }
+    }
+
+    private func deletionRooms(_ chats: [Conversation]) -> Set<UUID> {
+        Set(chats.flatMap { [$0.id] + meetings(of: $0.id).map(\.id) })
+    }
+
+    private func confirmJobDeletion(_ chats: [Conversation], alert: NSAlert? = nil, then delete: @escaping () -> Void) {
+        func activeJobs() -> [(room: UUID, id: String)] {
+            deletionRooms(chats).flatMap { room in JobLink.shared.running(room: room).map { (room, $0.id) } }
+        }
+        let jobs = activeJobs()
+        guard !jobs.isEmpty else {
+            guard let alert else { delete(); return }
+            alert.addButton(withTitle: L("삭제", "Delete"))
+            alert.addButton(withTitle: L("취소", "Cancel"))
+            alert.buttons.first?.hasDestructiveAction = true
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+            confirmJobDeletion(chats, then: delete)
+            return
+        }
+        let prompt = alert ?? NSAlert()
+        if alert == nil {
+            prompt.messageText = L("지울 채팅에서 작업이 실행 중이에요", "Jobs are running in the chats being deleted")
+        } else {
+            prompt.informativeText += "\n\n"
+        }
+        prompt.informativeText += L("실행 중인 작업 \(jobs.count)개가 있어요. 그냥 지우면 작업은 계속되고 채팅 폴더의 로그는 지워져요.",
+                                    (jobs.count == 1 ? "One job is running. " : "\(jobs.count) jobs are running. ")
+                                    + "If you delete now, the jobs keep running and the logs in the chat folders are deleted.")
+        prompt.addButton(withTitle: L("멈추고 지우기", "Stop and Delete"))
+        prompt.addButton(withTitle: L("그냥 지우기 (작업은 계속)", "Delete and Keep Jobs Running"))
+        prompt.addButton(withTitle: L("취소", "Cancel"))
+        prompt.buttons.prefix(2).forEach { $0.hasDestructiveAction = true }
+        switch prompt.runModal() {
+        case .alertFirstButtonReturn:
+            let confirmed = activeJobs()
+            DispatchQueue.global(qos: .userInitiated).async {
+                let results = confirmed.map { JobLink.shared.stop(id: $0.id, room: $0.room) }
+                DispatchQueue.main.async {
+                    guard results.allSatisfy({ $0 }), activeJobs().isEmpty else {
+                        let failure = NSAlert()
+                        failure.messageText = L("작업이 아직 실행 중이에요", "Jobs are still running")
+                        failure.informativeText = L("채팅을 남겨뒀어요. 작업을 확인하고 다시 시도해 주세요.", "The chats were kept. Check the jobs and try again.")
+                        failure.runModal()
+                        return
+                    }
+                    delete()
+                }
+            }
+        case .alertSecondButtonReturn: delete()
+        default: break
         }
     }
 
@@ -852,12 +909,18 @@ public final class Discussion: ObservableObject {
         // The modal can yield to an update. Keep only confirmed rooms that are still eligible.
         let stillEligible = candidates(before: cutoff).filter { chosen.contains($0.id) }
         guard !stillEligible.isEmpty else { return }
-        let failed = removeChats(stillEligible)
-        if failed > 0 {
-            let failure = NSAlert()
-            failure.messageText = L("\(failed)개 채팅을 지우지 못했어요", "Could not delete \(failed) chats")
-            failure.informativeText = L("지우지 못한 채팅은 목록에 남겨뒀어요. 일부 자료는 이미 지워졌을 수 있어요.", "Chats that could not be deleted were kept in the list. Some of their files may already be gone.")
-            failure.runModal()
+        confirmJobDeletion(stillEligible) {
+            guard !self.importingMaterials else { return }
+            let confirmed = Set(stillEligible.map(\.id))
+            let eligible = candidates(before: cutoff).filter { confirmed.contains($0.id) }
+            guard !eligible.isEmpty else { return }
+            let failed = self.removeChats(eligible)
+            if failed > 0 {
+                let failure = NSAlert()
+                failure.messageText = L("\(failed)개 채팅을 지우지 못했어요", "Could not delete \(failed) chats")
+                failure.informativeText = L("지우지 못한 채팅은 목록에 남겨뒀어요. 일부 자료는 이미 지워졌을 수 있어요.", "Chats that could not be deleted were kept in the list. Some of their files may already be gone.")
+                failure.runModal()
+            }
         }
     }
 
@@ -900,21 +963,31 @@ public final class Discussion: ObservableObject {
         // Checked again: a chat may have started answering, a TODO started or a chat joined while the alert was up.
         let chosen = scope()
         if let why = refusal(chosen) { tell(cannot, why); return }
-        // The TODOs first, in one save: if that fails nothing is deleted.
-        do { try TodoStore.shared.deleteLists(chosen.lists) } catch { tell(cannot, error.localizedDescription); return }
-        if viewingBoard && boardProject == key { viewingBoard = false; boardProject = nil }
-        let failed = removeChats(chosen.chats)
-        if failed > 0 {
-            // What is left stays a project, with its name, folders and links.
-            tell(L("\(failed)개 채팅을 지우지 못했어요", "Could not delete \(failed) chats"),
-                 L("TODO는 지웠고, 지우지 못한 채팅은 프로젝트에 남겨뒀어요. 다시 삭제해 보세요.", "The TODOs are deleted; the chats that could not be deleted stay in the project. Try deleting it again."))
-            return
+        let confirmed = deletionRooms(chosen.chats)
+        confirmJobDeletion(chosen.chats) {
+            guard !self.importingMaterials else { return }
+            let current = scope()
+            if let why = refusal(current) { tell(cannot, why); return }
+            guard self.deletionRooms(current.chats) == confirmed, current.lists == chosen.lists, current.todos == chosen.todos else {
+                tell(cannot, L("프로젝트의 채팅이나 TODO가 바뀌었어요. 다시 시도해 주세요.", "The project's chats or TODOs changed. Try again."))
+                return
+            }
+            // The TODOs first, in one save: if that fails nothing is deleted.
+            do { try TodoStore.shared.deleteLists(chosen.lists) } catch { tell(cannot, error.localizedDescription); return }
+            if self.viewingBoard && self.boardProject == key { self.viewingBoard = false; self.boardProject = nil }
+            let failed = self.removeChats(current.chats)
+            if failed > 0 {
+                // What is left stays a project, with its name, folders and links.
+                tell(L("\(failed)개 채팅을 지우지 못했어요", "Could not delete \(failed) chats"),
+                     L("TODO는 지웠고, 지우지 못한 채팅은 프로젝트에 남겨뒀어요. 다시 삭제해 보세요.", "The TODOs are deleted; the chats that could not be deleted stay in the project. Try deleting it again."))
+                return
+            }
+            do { try ProjectInfoStore.shared.forget(key) } catch {
+                tell(L("프로젝트 정보를 지우지 못했어요", "Could not delete the project info"),
+                     L("채팅과 TODO는 지웠어요. 프로젝트 이름·폴더·링크는 남아 있어서, 폴더를 다시 연결하면 다시 보여요.\n", "The chats and TODOs are deleted. Its name, folders and links are left and show again if the folder is linked again.\n") + error.localizedDescription)
+            }
+            SidebarFold.shared.forget(key)
         }
-        do { try ProjectInfoStore.shared.forget(key) } catch {
-            tell(L("프로젝트 정보를 지우지 못했어요", "Could not delete the project info"),
-                 L("채팅과 TODO는 지웠어요. 프로젝트 이름·폴더·링크는 남아 있어서, 폴더를 다시 연결하면 다시 보여요.\n", "The chats and TODOs are deleted. Its name, folders and links are left and show again if the folder is linked again.\n") + error.localizedDescription)
-        }
-        SidebarFold.shared.forget(key)
     }
 
     func delete(_ id: UUID) {
@@ -924,10 +997,15 @@ public final class Discussion: ObservableObject {
         alert.informativeText = L("‘\(conversation.title)’의 질문, 답변, 대화 요약을 저장된 파일과 함께 삭제합니다. 되돌릴 수 없어요.", "This deletes all messages, answers, and the summary in “\(conversation.title)”, including its saved file. This cannot be undone.")
         alert.informativeText += L("\n이 방이 만든 세션 기록, 자료·첨부 사본, 작업 결과, 파일 백업도 함께 지워져요. 연결한 원본 폴더와 Gemini 자체 기록은 그대로예요.",
                                    "\nThe sessions, material and attachment copies, results and file backups this chat created are deleted too. Linked original folders and Gemini's own history stay.")
-        alert.addButton(withTitle: L("삭제", "Delete"))
-        alert.addButton(withTitle: L("취소", "Cancel"))
-        alert.buttons.first?.hasDestructiveAction = true
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        confirmJobDeletion([conversation], alert: alert) {
+            guard self.runningRooms.isDisjoint(with: self.deletionRooms([conversation])),
+                  let latest = self.conversations.first(where: { $0.id == id }) else { return }
+            self.deleteConfirmed(latest)
+        }
+    }
+
+    private func deleteConfirmed(_ conversation: Conversation) {
+        let id = conversation.id
         do {
             try ChatStore.delete(conversation)
         } catch {

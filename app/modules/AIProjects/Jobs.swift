@@ -36,12 +36,37 @@ public final class JobLink: ToolProvider {
     private var doneDir: String { (file as NSString).deletingLastPathComponent + "/jobs" }
     private let lock = NSLock()
     private let saveLock = NSLock()   // one save at a time, so an older list never overwrites a newer one
+    private let stopLock = NSLock()
     private var jobs: [String: Job] = [:]
     private var watchers: [String: Any] = [:]   // Process for a job started here, a DispatchSource for one found again
+    private var stoppingGroups: Set<String> = []
     private var loaded = false
     private var frozen = false   // jobs.json was there but could not be read or copied aside: never saved over
 
     init(file: String) { self.file = file }
+
+    public struct RunningJob: Identifiable {
+        public let id: String
+        public let command: String
+        public let started: Date
+    }
+
+    public func running(room: UUID) -> [RunningJob] {
+        resume()
+        return running(room).map { RunningJob(id: $0.id, command: $0.command, started: $0.started) }
+    }
+
+    // Waits for the process group; callers on the main thread should dispatch this to a worker.
+    @discardableResult public func stop(id: String, room: UUID) -> Bool {
+        resume()
+        return stopJob(id, room: room)?.gone == true
+    }
+
+    public func recentLog(id: String, room: UUID) -> String? {
+        resume()
+        guard let job = job(id, room: room) else { return nil }
+        return try? Self.tail(job.log, 200).get()
+    }
 
     public func tools() -> [[String: Any]] { [] }
     // Settings by AI's "Outside sandbox" (or Terminal) off takes away job_start only: a job already running can still be
@@ -167,6 +192,9 @@ public final class JobLink: ToolProvider {
             kill(-job.pid, SIGKILL); kill(job.pid, SIGKILL)
             throw ProjectError.make("Could not record the job in the app's data, so it was stopped.")
         }
+        DispatchQueue.main.async {
+            NotificationCenter.default.post(name: .projectJobStarted, object: nil, userInfo: ["room": job.room])
+        }
         return job
     }
 
@@ -178,27 +206,60 @@ public final class JobLink: ToolProvider {
         }
         guard let job = job(id, room: context.room) else { return ProjectTools.failure("No job \(id) in this chat.") }
         let lines = max(1, min(200, arguments["lines"] as? Int ?? 40))
-        return ["content": [["type": "text", "text": Self.line(job) + "\nLog: \(job.log)\n--- last \(lines) lines ---\n" + Self.tail(job.log, lines)]]]
+        let log: String
+        switch Self.tail(job.log, lines) {
+        case .success(let text): log = text
+        case .failure(let error): log = error.rawValue
+        }
+        return ["content": [["type": "text", "text": Self.line(job) + "\nLog: \(job.log)\n--- last \(lines) lines ---\n" + log]]]
     }
 
     private func stop(_ arguments: [String: Any], _ context: ToolContext) -> [String: Any] {
-        guard let id = arguments["id"] as? String, var job = job(id, room: context.room) else { return ProjectTools.failure("No job \(arguments["id"] as? String ?? "") in this chat.") }
-        guard job.state == .running else { return ["content": [["type": "text", "text": "Already ended. " + Self.line(job)]]] }
-        job.stopping = true
-        lock.lock(); jobs[id]?.stopping = true; lock.unlock()
-        save()
+        guard let id = arguments["id"] as? String, let result = stopJob(id, room: context.room) else { return ProjectTools.failure("No job \(arguments["id"] as? String ?? "") in this chat.") }
+        guard result.wasRunning else { return ["content": [["type": "text", "text": "Already ended. " + Self.line(result.job)]]] }
+        ProjectWork.run(for: context)?.note("job_stop " + id)
+        let left = result.gone ? "" : " Some of its processes are still there (process group \(result.job.pid)); they could not be ended."
+        return ["content": [["type": "text", "text": "Stopped. " + Self.line(result.job) + left]]]
+    }
+
+    private func stopJob(_ id: String, room: UUID) -> (job: Job, wasRunning: Bool, gone: Bool)? {
+        stopLock.lock(); defer { stopLock.unlock() }
+        lock.lock()
+        guard let job = jobs[id], job.room == room else { lock.unlock(); return nil }
+        guard job.state == .running else { lock.unlock(); return (job, false, true) }
         // The whole group, not only the wrapper: a child ignoring SIGTERM stays after its shell ended, so it gets SIGKILL.
         let group = job.pid
-        func gone() -> Bool { kill(-group, 0) != 0 && errno == ESRCH }
-        func wait(_ seconds: TimeInterval, _ done: () -> Bool) { let until = Date().addingTimeInterval(seconds); while Date() < until, !done() { Thread.sleep(forTimeInterval: 0.1) } }
+        guard group > 1 else { lock.unlock(); return (job, true, false) }
+        func gone() -> Bool {
+            if let start = Self.startTime(group), job.pidStart != 0 { return start != job.pidStart }
+            return kill(-group, 0) != 0 && errno == ESRCH
+        }
+        func waitForExit(_ seconds: TimeInterval) -> Bool {
+            let until = Date().addingTimeInterval(seconds)
+            while !gone() {
+                if Date() >= until { return false }
+                Thread.sleep(forTimeInterval: 0.1)
+            }
+            return true
+        }
+        if gone() {
+            lock.unlock()
+            ended(id, afterStop: true)
+            return (self.job(id, room: room) ?? job, true, true)
+        }
+        guard stoppingGroups.contains(id) || Self.startTime(group) == job.pidStart else { lock.unlock(); return (job, true, false) }
+        jobs[id]?.stopping = true
+        stoppingGroups.insert(id)
+        lock.unlock()
+        save()
         kill(-group, SIGTERM)
-        wait(Self.stopGrace, gone)
-        if !gone() { kill(-group, SIGKILL); wait(2, gone) }
-        wait(2) { self.job(id, room: context.room)?.state != .running }
-        job = self.job(id, room: context.room) ?? job
-        let left = gone() ? "" : " Some of its processes are still there (process group \(group)); they could not be ended."
-        ProjectWork.run(for: context)?.note("job_stop " + id)
-        return ["content": [["type": "text", "text": "Stopped. " + Self.line(job) + left]]]
+        if !waitForExit(Self.stopGrace) {
+            kill(-group, SIGKILL)
+            guard waitForExit(2) else { return (job, true, false) }
+        }
+        // Keep the job listed until every process in its group is gone.
+        ended(id, afterStop: true)
+        return (self.job(id, room: room) ?? job, true, true)
     }
 
     // At app start (and before each call): jobs of an earlier run of the app are found again by PID and its start time;
@@ -238,9 +299,11 @@ public final class JobLink: ToolProvider {
     }
 
     // The wrapper ended: its written status, else stopped (job_stop's SIGKILL) or lost.
-    private func ended(_ id: String, restarted: Bool = false) {
+    private func ended(_ id: String, restarted: Bool = false, afterStop: Bool = false) {
         lock.lock()
         guard var job = jobs[id], job.state == .running else { lock.unlock(); return }
+        if afterStop { stoppingGroups.remove(id) }
+        guard !stoppingGroups.contains(id) else { lock.unlock(); return }
         (watchers.removeValue(forKey: id) as? DispatchSourceProcess)?.cancel()
         let code = (try? String(contentsOfFile: doneDir + "/\(id).exit", encoding: .utf8)).flatMap { Int32($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
         job.exit = code
@@ -301,20 +364,29 @@ public final class JobLink: ToolProvider {
 
     // The chat folder is the AI's to change: a log swapped for a link (or a hard link, a pipe) is not read, or job_status
     // would hand the AI any file the app can read.
-    static func tail(_ path: String, _ lines: Int) -> String {
+    private enum LogError: String, Error {
+        case folder = "(no log: jobs/ is not a plain folder)"
+        case missing = "(no log)"
+        case invalid = "(no log: not a plain file)"
+    }
+
+    private static func tail(_ path: String, _ lines: Int) -> Result<String, LogError> {
         let dir = openFolder((path as NSString).deletingLastPathComponent)
-        guard dir >= 0 else { return "(no log: jobs/ is not a plain folder)" }
+        guard dir >= 0 else { return .failure(.folder) }
         let fd = openat(dir, (path as NSString).lastPathComponent, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
         close(dir)
-        guard fd >= 0 else { return "(no log)" }
+        guard fd >= 0 else { return .failure(.missing) }
         var info = stat()
-        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1 else { close(fd); return "(no log: not a plain file)" }
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1 else { close(fd); return .failure(.invalid) }
         let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-        let size = (try? handle.seekToEnd()) ?? 0
-        let from = size > 64_000 ? size - 64_000 : 0
-        try? handle.seek(toOffset: from)
-        let text = String(decoding: handle.readDataToEndOfFile(), as: UTF8.self)
-        return text.split(separator: "\n", omittingEmptySubsequences: false).suffix(lines + 1).joined(separator: "\n")
+        do {
+            let size = try handle.seekToEnd()
+            let limit: UInt64 = 64_000
+            try handle.seek(toOffset: size > limit ? size - limit : 0)
+            let text = String(decoding: try handle.read(upToCount: Int(limit)) ?? Data(), as: UTF8.self)
+            let count = text.hasSuffix("\n") ? lines + 1 : lines
+            return .success(text.split(separator: "\n", omittingEmptySubsequences: false).suffix(count).joined(separator: "\n"))
+        } catch { return .failure(.missing) }
     }
 
     // A folder itself, not a link to one (O_NOFOLLOW checks only the log's own name), opened: the log is then made or
@@ -332,6 +404,8 @@ public final class JobLink: ToolProvider {
 }
 
 extension Notification.Name {
+    // A new job has been recorded and can be shown in its room's chip.
+    public static let projectJobStarted = Notification.Name("AIIlluminatiProjectJobStarted")
     // A job (job_start) ended: room, turn, line. The chat adds the line to that turn; ApprovalAlerts shows a notification.
     public static let projectJobEnded = Notification.Name("AIIlluminatiProjectJobEnded")
 }

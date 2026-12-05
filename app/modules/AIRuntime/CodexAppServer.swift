@@ -133,7 +133,11 @@ final class CodexTurn {
     private let emit: (String) -> Void      // one exec-shaped event line
     private let call = UUID().uuidString    // NativePermission.call: the card limit of this Codex call
     private let lock = NSLock()
-    private var inputOpen = true
+    // Writes go out in order on their own queue, never under `lock`: a server that stops reading must not stop Stop.
+    private let writes = DispatchQueue(label: "CodexTurn.input")
+    private var inputOpen = true, closing = false
+    private var stopping = false                           // Stop or the time limit: no new allow from here on
+    private var approvals: [Int: Any] = [:], nextApproval = 0   // approval requests still waiting for their answer
     private var pending = Data()
     private var nextID = 0
     private var replies: [Int: (reply: ([String: Any]) -> Void, needed: Bool)] = [:]
@@ -154,6 +158,7 @@ final class CodexTurn {
     }
 
     var finished: Bool { lock.lock(); defer { lock.unlock() }; return done }
+    private var ending: Bool { lock.lock(); defer { lock.unlock() }; return done || stopping }
     // The answer: the turn's final answer, else its last message (what exec's -o file holds).
     var answer: String { lock.lock(); defer { lock.unlock() }; return finalAnswer ?? messages.last ?? "" }
 
@@ -180,21 +185,30 @@ final class CodexTurn {
         }
     }
 
-    // Stop (Esc) or the time limit: Codex ends the turn and the command it runs; a moment for it, then the caller kills.
+    // Stop (Esc) or the time limit: Codex ends the turn and the command it runs, open cards close and are declined (a
+    // card allowed now would run a command after Stop); a moment for it, then the caller kills.
     func interrupt(wait: TimeInterval = 2) {
-        lock.lock(); let ids = (thread, turn), over = done; lock.unlock()
+        lock.lock(); let ids = (thread, turn), over = done; stopping = true
+        let waiting = approvals; approvals = [:]; lock.unlock()
         if !over, let thread = ids.0, let turn = ids.1 { request("turn/interrupt", ["threadId": thread, "turnId": turn], needed: false) { _ in } }
+        for id in waiting.values { reply(id, ["result": ["decision": "decline"]]) }
         let end = Date().addingTimeInterval(wait)
         while !finished && Date() < end && !over { Thread.sleep(forTimeInterval: 0.05) }
         close()
     }
 
-    // The answer is over, however it ended: open cards close (NativePermission.over), the server reads end of input.
+    // The answer is over, however it ended: open cards close (NativePermission.over) and are declined, then the server
+    // reads end of input (after those answers: the same write queue).
     func close() {
         lock.lock(); done = true; if endedAt == nil { endedAt = Date() }
-        if inputOpen { inputOpen = false; try? input.close() }
-        replies = [:]
+        let waiting = approvals, first = !closing; approvals = [:]; replies = [:]; closing = true
         lock.unlock()
+        for id in waiting.values { reply(id, ["result": ["decision": "decline"]]) }
+        guard first else { return }
+        writes.async { [self] in
+            lock.lock(); let open = inputOpen; inputOpen = false; lock.unlock()
+            if open { try? input.close() }
+        }
     }
 
     func feed(_ chunk: Data) {
@@ -278,35 +292,44 @@ final class CodexTurn {
     // A server request: approvals go to the caller's question (none, or the answer ended: declined); questions this app
     // does not ask are refused at once, or the turn would wait for ever.
     private func answer(_ id: Any, _ method: String, _ params: [String: Any]) {
-        let send: ([String: Any]) -> Void = { [weak self] body in
-            var message: [String: Any] = ["jsonrpc": "2.0", "id": id]
-            message.merge(body) { $1 }
-            self?.write(message)
-        }
         switch method {
         case "item/commandExecution/requestApproval", "item/fileChange/requestApproval":
             let network = (params["networkApprovalContext"] as? [String: Any])?["host"] != nil
-            guard let ask = permission, let question = question(method, params) else { return send(["result": ["decision": "decline"]]) }
-            DispatchQueue.global().async {
+            guard let ask = permission, let question = question(method, params) else { return reply(id, ["result": ["decision": "decline"]]) }
+            lock.lock(); let open = !done && !stopping; nextApproval += 1; let key = nextApproval
+            if open { approvals[key] = id }; lock.unlock()
+            guard open else { return reply(id, ["result": ["decision": "decline"]]) }
+            DispatchQueue.global().async { [weak self] in
                 let verdict = ask(question)
-                send(["result": ["decision": verdict == .allow ? (network ? "acceptForSession" : "accept") : "decline"]])
+                guard let self else { return }
+                // Stop or the end has declined it already.
+                lock.lock(); let waiting = approvals.removeValue(forKey: key) != nil; lock.unlock()
+                if waiting { reply(id, ["result": ["decision": verdict == .allow ? (network ? "acceptForSession" : "accept") : "decline"]]) }
             }
-        case "mcpServer/elicitation/request": send(["result": ["action": "decline"]])
-        default: send(["error": ["code": -32601, "message": "Not supported by this app."]])
+        case "mcpServer/elicitation/request": reply(id, ["result": ["action": "decline"]])
+        default: reply(id, ["error": ["code": -32601, "message": "Not supported by this app."]])
         }
+    }
+
+    private func reply(_ id: Any, _ body: [String: Any]) {
+        var message: [String: Any] = ["jsonrpc": "2.0", "id": id]
+        message.merge(body) { $1 }
+        write(message)
     }
 
     // The same questions Claude asks (AskLink.describe's words): a host as SandboxNetworkAccess, a command as Bash with
     // the whole command, a file change as Edit/Write. acceptForSession for a host: the same host is not asked again in
-    // this answer. A command whose wrapper cannot be read is shown as it came and is never auto-approved.
+    // this answer. A command whose wrapper cannot be read is shown as it came and is never auto-approved; a file change
+    // whose files are unknown (no item/started) or that asks for a whole folder (grantRoot) is not asked: declined.
     private func question(_ method: String, _ params: [String: Any]) -> NativePermission? {
         let reason = (params["reason"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-        let over: () -> Bool = { [weak self] in self?.finished ?? true }
+        let over: () -> Bool = { [weak self] in self?.ending ?? true }
         if method == "item/fileChange/requestApproval" {
             lock.lock(); let items = changes[params["itemId"] as? String ?? ""] ?? []; lock.unlock()
             let paths = items.compactMap { $0["path"] as? String }
-            let adds = !items.isEmpty && items.allSatisfy { (($0["kind"] as? [String: Any])?["type"] ?? $0["kind"]) as? String == "add" }
-            var input: [String: Any] = ["file_path": paths.isEmpty ? (params["grantRoot"] as? String ?? "?") : paths.joined(separator: "\n")]
+            guard !paths.isEmpty, paths.count == items.count, (params["grantRoot"] as? String) == nil else { return nil }
+            let adds = items.allSatisfy { (($0["kind"] as? [String: Any])?["type"] ?? $0["kind"]) as? String == "add" }
+            var input: [String: Any] = ["file_path": paths.joined(separator: "\n")]
             let diff = items.compactMap { $0["diff"] as? String }.joined(separator: "\n")
             if !diff.isEmpty { input["diff"] = String(diff.prefix(4000)) }
             return NativePermission(tool: adds ? "Write" : "Edit", input: input, summary: reason, call: call, over: over)
@@ -341,8 +364,10 @@ final class CodexTurn {
     private func write(_ message: [String: Any]) {
         guard var data = try? JSONSerialization.data(withJSONObject: message) else { return }
         data.append(0x0A)
-        lock.lock(); defer { lock.unlock() }
-        guard inputOpen else { return }
-        do { try input.write(contentsOf: data) } catch { inputOpen = false }
+        writes.async { [self] in
+            lock.lock(); let open = inputOpen; lock.unlock()
+            guard open else { return }
+            do { try input.write(contentsOf: data) } catch { lock.lock(); inputOpen = false; lock.unlock() }
+        }
     }
 }

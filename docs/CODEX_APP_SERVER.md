@@ -173,10 +173,13 @@ reviewer `user`/`auto_review`, web search `cached`/`disabled`, network 관리 �
   (학교 `on-request`)은 그대로. 요청 → `NativePermission`: 명령은 `Bash`(감싸기 벗긴 전체 명령, `description`=reason,
   suggestions `Bash(<명령>)`), 감싸기를 못 벗기면 `Codex command`(카드 "도구 사용", 자동 승인 안 함), 도메인은
   `SandboxNetworkAccess`(suggestions `WebFetch(domain:<host>)`, 허용=`acceptForSession`), 파일은 `Write`/`Edit`(`item/started`
-  fileChange의 경로·diff). 거절·카드 없음·답이 끝난 뒤는 `decline`. elicitation은 `{"action":"decline"}`, 그 밖 서버 요청은
+  fileChange의 경로·diff; 경로를 모르거나 `grantRoot`(폴더 전체)를 달라는 요청은 묻지 않고 `decline`). 거절·카드 없음·답이 끝난
+  뒤는 `decline`. elicitation은 `{"action":"decline"}`, 그 밖 서버 요청은
   JSON-RPC error.
 - 취소(Stop/Esc, 시간 초과): 이 프로세스는 `DebateCancellation`에 붙이지 않고(붙이면 바로 죽음) 대기 루프가 `turn/interrupt`
-  → 최대 2초 → `DebateCancellation.end`. turn이 끝나고 입력을 닫은 뒤 3초 넘게 살아 있으면 끝낸다.
+  → 최대 2초 → `DebateCancellation.end`. Stop이 시작되면 열린 카드를 닫고 `decline`을 보내며, 그 뒤 허용은 보내지 않는다.
+  turn이 끝나고 입력을 닫은 뒤 3초 넘게 살아 있으면 끝낸다. 쓰기는 따로 순서 큐에서 하므로(상태 lock 밖) 서버가 입력을 안
+  읽어도 Stop은 막히지 않는다. `turn/completed` `completed` 없이 서버가 끝나면(종료 코드 0이어도) 실패로 본다.
 - 학교 full auto(정책 때문에 workspace-write + on-request)는 `guarded`라 permission이 없어 지금처럼 모두 decline된다.
 
 ### 앱 경로 실측 (개인 계정 codex-main 복사본, 0.173.0-alpha.4.1)
@@ -198,7 +201,7 @@ reviewer `user`/`auto_review`, web search `cached`/`disabled`, network 관리 �
 - `turn/completed`의 `failed` 모양(로그인 만료, 사용량 초과 등).
 - `item/permissions/requestApproval`, `item/tool/requestUserInput`이 실제로 오는 조건.
 - `acceptForSession`이 새 프로세스의 `thread/resume` 뒤에도 남는지.
-- 승인 대기 중 `turn/interrupt`(앱은 카드를 닫고 decline을 보내지만 실측 안 함).
+- 승인 대기 중 `turn/interrupt`를 실제 Codex가 어떻게 받는지(앱은 카드를 닫고 decline을 보낸다: 가짜 서버로만 확인).
 - 학교 계정으로 앱 경로(5/6-b) 도메인 승인 카드. 학교 `workspace-write`의 `network_access`는 아직 false(다음 단계).
 - 설치 앱에서 실제 카드 화면.
 - 그림 입력(`localImage`), `turn/steer`(답 도중 말 걸기), `effort`·`model` 덮어쓰기.

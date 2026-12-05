@@ -263,7 +263,22 @@ elif mode == "hang":   # runs until turn/interrupt
 elif mode == "turnfail":
     note("error", {"error": {"message": "retrying"}, "willRetry": True, "threadId": tid, "turnId": "turn-1"})
     done("", status="failed", error={"message": "You've hit your usage limit."})
-while sys.stdin.readline(): pass   # the app closes its input when the turn is over: the server ends
+elif mode == "stopask":   # Stop while a card is open
+    send(dict(id=200, method="item/commandExecution/requestApproval", params={"itemId": "c1", "command": "/bin/zsh -lc 'rm -rf x'", "cwd": "/w"}))
+    m = wait(lambda m: m.get("method") == "turn/interrupt"); send(dict(id=m["id"], result={}))
+    wait(lambda m: m.get("id") == 200 and "method" not in m)
+    time.sleep(1.5)   # an allow sent late would come now
+    done("", status="interrupted")
+elif mode == "early":   # ends without turn/completed, as a crash would
+    note("item/completed", {"item": {"type": "agentMessage", "id": "m1", "text": "half way", "phase": "commentary"}})
+    sys.exit(0)
+elif mode == "fileodd":   # file changes whose files are unknown
+    note("item/started", {"item": {"type": "fileChange", "id": "f2", "changes": [{"path": "/x/a.txt", "kind": {"type": "update"}, "diff": "-a+b"}]}})
+    answers = {"unknown": ask(300, "item/fileChange/requestApproval", {"itemId": "zz", "reason": None}),
+               "root": ask(301, "item/fileChange/requestApproval", {"itemId": "f2", "grantRoot": "/"})}
+    json.dump({k: v.get("result") for k, v in answers.items()}, open(D + "/answers.json", "w"))
+    done("ok")
+for line in sys.stdin: log.write(line); log.flush()   # the app closes its input when the turn is over: the server ends
 """#.write(to: fake.appendingPathComponent("appserver.py"), atomically: true, encoding: .utf8)
 func rpc() -> [[String: Any]] {
     read("rpc.jsonl").split(separator: "\n").compactMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }
@@ -334,6 +349,38 @@ expect(Date().timeIntervalSince(started) < 5 && read("interrupted").contains("\"
 clear()
 if case .failed(let why)? = failure(Answerer.ask(codex, prompt: "hi", run: run("turnfail")) { _ in }) { expect(why.contains("usage limit"), "a failed turn's error is passed on: \(why)") }
 else { expect(false, "a failed turn is a failure") }
+// Stop while a card is open: the card closes, the request is declined, and an allow given after Stop is never sent.
+clear()
+let stopAsk = DebateCancellation()
+var stopAsking = run("stopask"); stopAsking.prefix = ["-c", "sandbox_mode=\"workspace-write\""]
+var cardClosed = false
+stopAsking.permission = { question in
+    let until = Date().addingTimeInterval(5)
+    while !question.over() && Date() < until { Thread.sleep(forTimeInterval: 0.05) }
+    questionLock.lock(); cardClosed = question.over(); questionLock.unlock()
+    return .allow
+}
+DispatchQueue.global().asyncAfter(deadline: .now() + 0.8) { stopAsk.cancel() }
+if case .failed("Cancelled")? = failure(Answerer.ask(codex, prompt: "hi", timeout: 60, cancellation: stopAsk, run: stopAsking) { _ in }) {}
+else { expect(false, "Stop with an open card fails the answer") }
+Thread.sleep(forTimeInterval: 0.3)
+let stopAnswers = rpc().filter { ($0["id"] as? Int) == 200 && $0["method"] == nil }.map { ($0["result"] as? [String: Any])?["decision"] as? String ?? "?" }
+questionLock.lock(); let closedByStop = cardClosed; questionLock.unlock()
+expect(stopAnswers == ["decline"] && closedByStop, "Stop closes the open card and declines it, no allow after: \(stopAnswers)")
+// A server that ends without turn/completed (exit 0) did not finish: its message so far is not the answer.
+clear()
+if case .failed? = failure(Answerer.ask(codex, prompt: "hi", run: run("early")) { _ in }) {}
+else { expect(false, "an answer without turn/completed is a failure") }
+// A file change whose files are unknown, or one asking for a whole folder, is declined without a card.
+clear()
+var oddFiles = run("fileodd"); oddFiles.prefix = ["-c", "sandbox_mode=\"workspace-write\""]
+var fileQuestions = 0
+oddFiles.permission = { _ in questionLock.lock(); fileQuestions += 1; questionLock.unlock(); return .allow }
+expect((try? Answerer.ask(codex, prompt: "hi", run: oddFiles) { _ in }.get()) == "ok", "declined file changes: the answer still ends")
+let oddAnswers = (try? JSONSerialization.jsonObject(with: Data(read("answers.json").utf8))) as? [String: [String: Any]] ?? [:]
+questionLock.lock(); let fileAsked = fileQuestions; questionLock.unlock()
+expect(fileAsked == 0 && ["unknown", "root"].allSatisfy { oddAnswers[$0]?["decision"] as? String == "decline" },
+       "unknown files or a whole folder are not asked: declined: \(oddAnswers)")
 // An answer that keeps no log (Mac control, `--ephemeral`): an ephemeral thread, and its tokens in the app's own ledger.
 clear()
 var ephemeral = run("appserver"); ephemeral.screenTools = RunConditions.ScreenTools(finish: {})

@@ -650,7 +650,11 @@ public enum Answerer {
         CloudModels.noteSeen(text, account: account, picked: model)
         if account.provider == .codex, let file = try? String(contentsOfFile: outFile, encoding: .utf8) { text = file }
         if let turn {
-            if let why = turn.failure, !turn.succeeded { return .failure(.failed(modelNote + reason(String(why.suffix(300))))) }
+            // Only a completed turn is an answer: a server that ends without turn/completed leaves a message half way.
+            if !turn.succeeded {
+                let why = turn.failure ?? (String(data: stderr, encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                return .failure(.failed(modelNote + reason(String((why.isEmpty ? L("Codex가 답을 끝내지 않고 멈췄어요.", "Codex stopped before it finished the answer.") : why).suffix(300)))))
+            }
             text = turn.answer
         }
         if (account.provider == .claude || account.provider == .gemini) && arguments.contains("--output-format") {

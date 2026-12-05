@@ -453,8 +453,10 @@ public struct WorkspaceInvocation {
                           "-c", "mcp_servers.illuminati.tool_timeout_sec=3610"] + base
                 break
             }
-            // Network stays off: under a managed network policy Codex's proxy asks per new domain, and exec cannot ask
-            // (checked 2026-12-04, pypi.org got 403). Commands that need it go through run_outside_sandbox's card.
+            // Network stays off here: exec cannot ask, and under a managed network policy Codex's proxy asks per new host
+            // whatever this says (checked 2026-12-04: pypi.org 403 in exec). Commands that need it go through
+            // run_outside_sandbox's card. An answer on app-server (CodexAppServer) can ask: it turns network on when the
+            // proxy below is set, so the listed hosts pass and the others reach the card as SandboxNetworkAccess.
             result = ["-c", "sandbox_mode=" + json(level == .view && own.isEmpty ? "read-only" : "workspace-write"), "-c", "approval_policy=" + approval, "-c", "features.shell_tool=" + (shell ? "true" : "false"),
                       "-c", "features.multi_agent=false", "-c", "sandbox_workspace_write.writable_roots=" + json(level == .view ? own : executionFolders),
                       "-c", "sandbox_workspace_write.exclude_slash_tmp=true", "-c", "sandbox_workspace_write.exclude_tmpdir_env_var=true",
@@ -467,6 +469,12 @@ public struct WorkspaceInvocation {
             result += ["-c", "mcp_servers.illuminati.tool_timeout_sec=3610"]
             // /tmp and $TMPDIR stay closed; commands get a temp folder inside the chat folder instead,
             // or mktemp, swiftc and pip fail there while Claude's sandbox gives them one.
+            // The managed proxy's allow list: Claude's sandbox domains (SandboxDomains). Measured with codex 0.173: it
+            // counts only with network on (off, every host asks), and the policy's own deny rules still win.
+            if shell, policy.managesNetwork {
+                let allow = SandboxDomains.merged(webAllowed ? allowRules : []).map { json($0) + "=\"allow\"" }.joined(separator: ", ")
+                result += ["-c", "features.network_proxy={enabled=true, domains={" + allow + "}}"]
+            }
             if shell, let own = ownFolders.first {
                 let tmp = own + "/.tmp"
                 try FileManager.default.createDirectory(atPath: tmp, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
@@ -657,6 +665,19 @@ struct CodexPolicy {
     func pick(_ key: String, _ wanted: String, _ fallbacks: [String]) -> String {
         guard let list = allowed(key), !list.contains(wanted) else { return wanted }
         return fallbacks.first(where: list.contains) ?? list.first ?? wanted
+    }
+    // A managed network proxy (`[experimental_network]` or `[network_proxy]` with `enabled = true`): every new host asks,
+    // even with the sandbox's network off. Without one, network on would open every host without asking.
+    var managesNetwork: Bool {
+        texts.contains { text in
+            var section = ""
+            for line in text.split(whereSeparator: \.isNewline).map({ $0.trimmingCharacters(in: .whitespaces) }) {
+                if line.hasPrefix("[") { section = line; continue }
+                if ["[experimental_network]", "[network_proxy]"].contains(section),
+                   line.replacingOccurrences(of: " ", with: "").hasPrefix("enabled=true") { return true }
+            }
+            return false
+        }
     }
     func approval() -> String { pick("approval_policies", "never", ["on-request", "on-failure", "untrusted"]) }
     func webSearch(_ wanted: String) -> String { wanted == "disabled" ? wanted : pick("web_search_modes", wanted, ["cached", "disabled"]) }

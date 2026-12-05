@@ -7,6 +7,7 @@
 #   python3 tools/probes/codex_app_server.py --account codex-main --decision decline --approval untrusted
 #   python3 tools/probes/codex_app_server.py --account <id> --network --prompt "Run: curl -sS -o /dev/null -w '%{http_code}' https://pypi.org/simple/"
 #   python3 tools/probes/codex_app_server.py --account <id> --network --app-config --decision decline --prompt "..."  # -c settings only, like Workspace.swift
+#   python3 tools/probes/codex_app_server.py --account <id> --network --app-config --decision decline --config 'features.network_proxy.domains={"pypi.org"="allow"}' --prompt "..."  # a listed host asks nothing
 #   python3 tools/probes/codex_app_server.py --account codex-main --approval untrusted --interrupt 3 --prompt "Use the shell to run exactly this one command and nothing else: sleep 60 && touch late.txt"
 #   python3 tools/probes/codex_app_server.py --account codex-main --resume           # second app-server, thread/resume, one more turn
 #   python3 tools/probes/codex_app_server.py --account codex-main --approval untrusted --delay 300   # answer the approval after 5 minutes
@@ -31,6 +32,8 @@ ap.add_argument("--sandbox", default="workspace-write", help="read-only | worksp
 ap.add_argument("--network", action="store_true", help="sandboxPolicy.networkAccess = true")
 ap.add_argument("--app-config", action="store_true", help="pass sandbox, approval and network as `app-server -c …` (as Workspace.swift "
                 "builds them) and leave them out of thread/turn requests")
+ap.add_argument("--config", action="append", default=[], help="one more `app-server -c` setting (repeatable), e.g. "
+                "'features.network_proxy.domains={\"pypi.org\"=\"allow\"}'")
 ap.add_argument("--prompt", default="Use the shell to run exactly this one command and nothing else: touch probe.txt && echo done")
 ap.add_argument("--interrupt", type=float, default=None, help="send turn/interrupt this many seconds after a command starts")
 ap.add_argument("--resume", action="store_true", help="after the turn, restart app-server and continue with thread/resume")
@@ -75,7 +78,7 @@ def fail(why): failed.append(why); say("FAILED:", why)
 class Server:
     def __init__(self):
         env = dict(os.environ, CODEX_HOME=home)
-        self.p = subprocess.Popen([CODEX, "app-server"] + (app_config() if opt.app_config else []), cwd=work, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        self.p = subprocess.Popen([CODEX, "app-server"] + (app_config() if opt.app_config else []) + [a for c in opt.config for a in ("-c", c)], cwd=work, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   stderr=open(os.path.join(home, "stderr.log"), "a"), text=True, bufsize=1, start_new_session=True)
         self.next = 0; self.buffer = ""
     def send(self, o): log.write(json.dumps({"out": o}) + "\n"); self.p.stdin.write(json.dumps(o) + "\n"); self.p.stdin.flush()

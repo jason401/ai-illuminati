@@ -153,7 +153,7 @@ reviewer `user`/`auto_review`, web search `cached`/`disabled`, network 관리 �
 1. AIRuntime: codex app-server 실행 갈래(턴마다 프로세스, 알림 → `StreamParser`, 최종 답·토큰·세션 id) + 계약 테스트
    (가짜 app-server가 승인 요청을 보내는 스크립트). 승인 없이도 지금 exec와 같은 답을 내는지부터.
 2. 승인 요청 → `RunConditions.permission` 연결, 거절·취소·늦은 답 테스트.
-3. Workspace: 학교 `workspace-write`에서 네트워크 켜기(승인이 붙은 뒤), 개인은 정책 결정.
+3. Workspace: 학교 `workspace-write`에서 네트워크 켜기(승인이 붙은 뒤), 개인은 정책 결정. → 5/6-c (아래 "학교 network").
 4. 설치 앱에서 학교·개인 손 확인 후 exec 경로 제거 여부 결정.
 
 ## 구현 (5/6-b, 2026-12-04)
@@ -194,7 +194,34 @@ reviewer `user`/`auto_review`, web search `cached`/`disabled`, network 관리 �
 | 이어가기 | 그 thread를 `thread/resume`(`-c`만, 파라미터에 sandbox·approval 없음)로 → 앞 명령 정확히 기억. resume 뒤에도 같은 승인 질문이 오고 allow → 200 |
 | 취소 | `sleep 60 && touch late.txt` 승인 후 실행 중 Stop → 1.3초 만에 `Cancelled`, app-server 남지 않음 |
 
-## 확인 안 함
+## 학교 network (5/6-c, 2026-12-04)
+
+실측(학교 계정 codex-1792083419 복사본, 0.173.0-alpha.4.1, `tools/probes/codex_app_server.py --app-config [--config …]`과
+`Answerer.ask` 임시 harness(커밋 안 함)):
+
+| 조건 | 결과 |
+|---|---|
+| app-server, `network_access=true`, pypi.org, `acceptForSession` | 도메인 승인 요청(`networkApprovalContext{host:"pypi.org"}`) → 200 |
+| app-server, **`network_access=false`**, pypi.org, accept | **똑같이 묻고 200**. 관리 proxy(`[experimental_network] enabled = true`)는 `network_access`와 상관없이 켜져 있다 |
+| exec, `network_access=false` (지금까지의 exec 설정) | 같은 도메인 승인 → exec는 답 못 함 → 403 `approval request failed`. true일 때와 같다 |
+| `-c 'features.network_proxy={enabled=true, domains={"pypi.org"="allow"}}'` + `network_access=true` | pypi.org는 **묻지 않고 200**, example.com은 묻는다(decline → `rejected by user`) |
+| 같은 허용 목록 + `network_access=false` | pypi.org도 묻는다: 허용 목록은 network가 켜졌을 때만 먹는다 |
+| `features.network_proxy.domains`만 (`enabled` 없이) | 무시됨(pypi.org 물음) |
+| 정책이 deny한 호스트(axess.stanford.edu)를 허용 목록에 넣음 | 모델이 "blocked"라며 명령을 돌리지 않음(정책 deny 목록을 모델이 앎). 문서상 deny가 이김 |
+| 앱 경로(harness: `Answerer.ask` + progress + permission, 아래 구현과 같은 `-c`, MCP 뺌) | pypi.org 카드 없이 200, example.com만 `SandboxNetworkAccess {host}` 질문(suggestions `WebFetch(domain:example.com)`) → allow면 `200\n200`(8초), deny면 명령 거절. 계정 복사본에 `rules/` 안 생김 |
+
+구현:
+- `CodexPolicy.managesNetwork`: 정책 글 중 `[experimental_network]`/`[network_proxy]` 아래 `enabled = true`가 있으면 true.
+- `Workspace.swift` Codex 샌드박스 분기: shell이 있고 `managesNetwork`면 `-c features.network_proxy={enabled=true, domains={…}}`.
+  목록은 Claude sandbox와 같은 `SandboxDomains.merged`(기본 12개 + 사용자 '허용 도메인' + 카드에서 기억한 `WebFetch(domain:)`,
+  웹 꺼진 AI는 기억한 것 빼고). `network_access`는 여기서 false 그대로(exec는 물을 수 없음).
+- `CodexAppServer.plan`: 묻는 답(`asks`, 카드 있음) + `workspace-write` + `features.network_proxy` 설정이 있으면
+  `network_access=true`. 관리 proxy가 없으면(개인) 켜면 묻지 않고 다 열리므로 그대로 false(권한 상승 `Bash` 질문으로 묻는다).
+  학교 full auto(guarded, 카드 없음)도 false.
+- 카드: 기존 `SandboxNetworkAccess` → AskLink "네트워크 접속", 허용은 `acceptForSession`, "항상 허용"은 `WebFetch(domain:)` 규칙 →
+  다음 답부터 허용 목록에 들어감. 자동 승인 타이머 대상.
+- exec로 도는 호출(progress 없음)은 network false 그대로라 정책 proxy가 묻는 순간 403(전과 같음).
+
 
 - MCP 도구(`mcp_servers.illuminati`) 호출의 승인·elicitation이 app-server에서 어떻게 오는지, `mcpToolCall` 항목의 실제 필드.
 - 웹 검색 항목(`webSearch`)의 실제 필드와 `cached` 모드 동작.
@@ -202,8 +229,7 @@ reviewer `user`/`auto_review`, web search `cached`/`disabled`, network 관리 �
 - `item/permissions/requestApproval`, `item/tool/requestUserInput`이 실제로 오는 조건.
 - `acceptForSession`이 새 프로세스의 `thread/resume` 뒤에도 남는지.
 - 승인 대기 중 `turn/interrupt`를 실제 Codex가 어떻게 받는지(앱은 카드를 닫고 decline을 보낸다: 가짜 서버로만 확인).
-- 학교 계정으로 앱 경로(5/6-b) 도메인 승인 카드. 학교 `workspace-write`의 `network_access`는 아직 false(다음 단계).
-- 설치 앱에서 실제 카드 화면.
+- 설치 앱에서 실제 카드 화면(학교 도메인 카드 포함; 앱 경로는 harness로만 확인), MCP 설정까지 붙인 전체 `-c` 목록.
 - 그림 입력(`localImage`), `turn/steer`(답 도중 말 걸기), `effort`·`model` 덮어쓰기.
 - 정책 밖 값(학교에서 `danger-full-access`, `never`)을 보냈을 때의 오류 모양.
 - 한 시간 넘는 turn, 로그인 토큰 갱신 중의 turn.

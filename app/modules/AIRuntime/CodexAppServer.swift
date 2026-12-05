@@ -63,6 +63,13 @@ enum CodexAppServer {
                 let at = options.lastIndex(where: { $0.hasPrefix("approval_policy=") }) {
             options[at] = "approval_policy=\"on-request\""
         }
+        // Under a managed network proxy (Workspace sets its allow list as features.network_proxy) every new host asks
+        // anyway, and app-server can ask: network on, so the listed hosts pass and the others reach the card. Without
+        // that proxy, network on would ask nothing, so it stays as the settings say.
+        if asks, value("sandbox_mode") == "workspace-write", options.contains(where: { $0.hasPrefix("features.network_proxy=") }),
+           let at = options.lastIndex(where: { $0.hasPrefix("sandbox_workspace_write.network_access=") }) {
+            options[at] = "sandbox_workspace_write.network_access=true"
+        }
         plan.model = value("model"); plan.effort = value("model_reasoning_effort"); plan.instructions = value("developer_instructions")
         plan.arguments = options + ["app-server"]
         return plan

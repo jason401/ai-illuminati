@@ -363,7 +363,21 @@ expect(allowedDomains(domainArgs) == SandboxDomains.defaults + ["example.org", "
        "defaults, the user's, then remembered domains, without duplicates: \(String(describing: allowedDomains(domainArgs)))")
 let domainCodex = try! withDomains.arguments(provider: .codex, original: codexBase, directory: session, web: false, tools: gateway)
 expect(!domainCodex.contains { $0.contains("example.org") } && domainCodex.contains("sandbox_workspace_write.network_access=false"),
-       "Codex keeps its network off (a later step)")
+       "Codex without a managed network proxy: network off, no allow list")
+// A managed network proxy (school): the same hosts as its allow list (each new host asks there anyway); network stays
+// off here, app-server turns it on when the answer can ask (CodexAppServer). No proxy, no allow list: nothing added.
+let proxyRules = "allowed_sandbox_modes = [ \"read-only\", \"workspace-write\" ]\n[experimental_network]\nenabled = true\n\n[experimental_network.domains]\n\"deny.example\" = \"deny\"\n"
+var schoolProxy = WorkspaceInvocation(binding: execute, room: room, readOnly: false, backupPath: backup.directory,
+                                      account: codexAccount("codex-proxy", requirements: proxyRules, cachedFor: "school", signedIn: "school"))
+schoolProxy.allowRules = withDomains.allowRules
+let proxyCodex = try! schoolProxy.arguments(provider: .codex, original: codexBase, directory: session, web: false, tools: gateway)
+let proxyHosts = SandboxDomains.defaults + ["example.org", "*.corp.example", "docs.example.net"]
+expect(proxyCodex.contains("features.network_proxy={enabled=true, domains={" + proxyHosts.map { "\"\($0)\"=\"allow\"" }.joined(separator: ", ") + "}}")
+       && proxyCodex.contains("sandbox_workspace_write.network_access=false"), "a managed proxy gets the sandbox domains as its allow list: \(proxyCodex)")
+var proxyOff = schoolProxy
+proxyOff.account = codexAccount("codex-proxy-off", requirements: proxyRules.replacingOccurrences(of: "enabled = true", with: "enabled = false"), cachedFor: "school", signedIn: "school")
+expect(!(try! proxyOff.arguments(provider: .codex, original: codexBase, directory: session, web: false, tools: gateway)).contains { $0.contains("network_proxy") },
+       "a policy without the proxy gets no allow list")
 SandboxDomains.user = []
 expect((files["denyWrite"] as? [String])?.starts(with: localKnowledge) == true
        && localKnowledge.allSatisfy { writeDenials(exe).contains("Edit(/\($0)/**)") },

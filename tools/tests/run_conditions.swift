@@ -146,9 +146,19 @@ func runConditionsCapture() -> String {
     // Project work the way ProjectChat starts it (write and execute, its own backup, a session), Claude, Codex and
     // Gemini, the chat's full auto off and on. The tool answers at once; nothing else runs.
     // soloBinding carries the chat's switch (it dropped it until 2026-11-23, so "off" still ran full auto).
-    for account in accounts where account.provider != .ollama {
+    // A school Codex (managed policy with its network proxy, like Stanford's): workspace-write either way.
+    let schoolDir = URL(fileURLWithPath: home).appendingPathComponent("run-conditions-codex-school")
+    try? FileManager.default.createDirectory(at: schoolDir, withIntermediateDirectories: true)
+    let schoolRules = "allowed_approval_policies = [ \"on-request\", \"untrusted\" ]\nallowed_sandbox_modes = [ \"read-only\", \"workspace-write\" ]\n"
+        + "\n[experimental_network]\nenabled = true\n\n[experimental_network.domains]\n\"deny.example\" = \"deny\"\n"
+    let bundle: [String: Any] = ["signed_payload": ["account_id": "school", "bundle": ["requirements_toml": ["enterprise_managed": [["contents": schoolRules]]]]]]
+    try! JSONSerialization.data(withJSONObject: bundle).write(to: schoolDir.appendingPathComponent("cloud-config-bundle-cache.json"))
+    try! JSONSerialization.data(withJSONObject: ["tokens": ["account_id": "school"]]).write(to: schoolDir.appendingPathComponent("auth.json"))
+    let school = Account(id: "rc-codex-school", provider: .codex, name: "ChatGPT", dir: schoolDir.path)
+    for account in accounts.filter({ $0.provider != .ollama }) + [school] {
+        let label = account.id == school.id ? "codex-school" : account.provider.rawValue
         for fullAuto in [false, true] {
-            let root = URL(fileURLWithPath: home).appendingPathComponent("run-conditions-project-\(account.provider.rawValue)-\(fullAuto)")
+            let root = URL(fileURLWithPath: home).appendingPathComponent("run-conditions-project-\(label)-\(fullAuto)")
             try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
             func git(_ args: [String]) { _ = try! ProjectProcess.git(args, root: root.path) }
             git(["init", "-b", "main"]); git(["config", "user.name", "Fixture"]); git(["config", "user.email", "fixture@example.invalid"])
@@ -167,7 +177,7 @@ func runConditionsCapture() -> String {
             work.draft = "Say hi."; work.send()
             let deadline = Date().addingTimeInterval(30)
             while Date() < deadline && (work.anyRunning || work.current.turns.last?.projectCommitted == nil) { RunLoop.main.run(until: Date().addingTimeInterval(0.03)) }
-            out += "== \(account.provider.rawValue) project-chat-\(fullAuto ? "on" : "off")\nresult: \(work.current.turns.last?.final ?? "none")\n"
+            out += "== \(label) project-chat-\(fullAuto ? "on" : "off")\nresult: \(work.current.turns.last?.final ?? "none")\n"
             for launch in launches { out += describe(launch, account) }
         }
     }
@@ -235,6 +245,15 @@ func testRunConditions() {
     expect([codexChatOff, codexChatOn].allSatisfy { $0.contains("arg: \"app-server\"\ndir:") && !$0.contains("arg: \"exec\"") }
            && codexChatOff.contains("approval_policy=\\\"on-request\\\"") && codexChatOn.contains("approval_policy=\\\"never\\\""),
            "codex: the project chat answers through app-server, asking only with full auto off")
+    // Network: only an answer that can ask (app-server, a card) under a managed proxy turns it on; the proxy's allow list
+    // is Claude's sandbox domains. Without that proxy (rc-codex) or without a card (school full auto) it stays off.
+    let schoolOff = block("codex-school project-chat-off"), schoolOn = block("codex-school project-chat-on")
+    let proxy = "features.network_proxy={enabled=true, domains={" + SandboxDomains.defaults.map { "\\\"\($0)\\\"=\\\"allow\\\"" }.joined(separator: ", ") + "}}"
+    expect([schoolOff, schoolOn].allSatisfy { $0.contains("arg: \"app-server\"\ndir:") && $0.contains("sandbox_mode=\\\"workspace-write\\\"") && $0.contains(proxy) }
+           && schoolOff.contains("arg: \"sandbox_workspace_write.network_access=true\"") && schoolOff.contains("approval_policy=\\\"on-request\\\"")
+           && schoolOn.contains("arg: \"sandbox_workspace_write.network_access=false\"")
+           && codexChatOff.contains("arg: \"sandbox_workspace_write.network_access=false\"") && !codexChatOff.contains("network_proxy"),
+           "codex: network on only for a school answer that asks, with the sandbox domains as its proxy's allow list")
     // Gemini: the app's tools as a plugin of the launch folder, allowed for the session only; full auto: every command,
     // no terminal sandbox, edits on; off: the sandbox and agy's own permission prompts (denied headless).
     let geminiChatOff = block("gemini project-chat-off"), geminiChatOn = block("gemini project-chat-on")

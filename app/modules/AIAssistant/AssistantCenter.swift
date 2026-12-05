@@ -127,6 +127,7 @@ public final class AssistantCenter: ObservableObject {
         for plan in store.plans where isOwner && plan.state == .started && plan.link?.hasPrefix("routine:") == true && (plan.decided ?? now()) < boot {
             completePlan(plan.id, ok: false, summary: L("앱이 닫혀 적용 결과를 확인하지 못했어. 다시 제안받기 전에 대상 앱을 확인해 줘.", "The app closed before confirming the change. Check the destination before approving another proposal."))
         }
+        if isOwner { refreshBoard(now()) }   // the window and the Accounts card show it before the first sync ends
         startTimer()
     }
     private func startTimer() {

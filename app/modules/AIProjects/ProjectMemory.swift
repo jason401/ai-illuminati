@@ -80,6 +80,13 @@ public final class ProjectMemoryStore: ObservableObject {
     }
     static func file(_ project: String) -> URL { folder(project).appendingPathComponent("memory.json") }
     static func historyFile(_ project: String) -> URL { folder(project).appendingPathComponent("memory-history.jsonl") }
+    static func usageFile(_ project: String) -> URL { folder(project).appendingPathComponent("usage.json") }
+
+    // Uses of the project's notes and project skills (UsageLog): a search that found them, a skill_read. Not history.
+    public func recordUse(_ ids: [UUID], project: String, chat: UUID?, now: Date = Date()) {
+        UsageLog.shared.record(ids, chat: chat, in: Self.usageFile(project), now: now)
+    }
+    public func usage(_ project: String) -> [String: UsageEntry] { UsageLog.shared.entries(Self.usageFile(project)) }
 
     // Keep the memory's audience even if the project is deleted and its folder is linked again.
     public func accessLock(_ project: String, protecting proposed: EnterpriseLock? = nil) throws -> EnterpriseLock? {

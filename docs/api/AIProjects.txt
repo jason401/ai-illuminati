@@ -281,6 +281,7 @@ ProjectMemoryStore.edit(_:text:kind:verified:project:) | func edit(_ id: UUID, t
 ProjectMemoryStore.history(_:) | func history(_ project: String) -> [ProjectMemoryChange]
 ProjectMemoryStore.mark(_:) | static func mark(_ text: String) -> String
 ProjectMemoryStore.notes(_:) | func notes(_ project: String) -> [ProjectMemoryNote]
+ProjectMemoryStore.recordUse(_:project:chat:now:) | func recordUse(_ ids: [UUID], project: String, chat: UUID?, now: Date = Date())
 ProjectMemoryStore.replace(_:with:project:by:batch:) | func replace(_ old: UUID, with note: ProjectMemoryNote, project: String, by: String? = nil, batch: UUID? = nil) -> ProjectMemoryStore.Outcome
 ProjectMemoryStore.restore(_:project:) | func restore(_ id: UUID, project: String) -> ProjectMemoryStore.Outcome
 ProjectMemoryStore.revision | @Published var revision: Int { get set }
@@ -290,6 +291,7 @@ ProjectMemoryStore.textLimit | static let textLimit: Int
 ProjectMemoryStore.undo(_:project:) | func undo(_ numbers: [Int], project: String) -> ProjectMemoryStore.Outcome
 ProjectMemoryStore.undo(batch:project:) | func undo(batch: UUID, project: String) -> ProjectMemoryStore.Outcome
 ProjectMemoryStore.undone(_:) | static func undone(_ history: [ProjectMemoryChange]) -> Set<Int>
+ProjectMemoryStore.usage(_:) | func usage(_ project: String) -> [String : UsageEntry]
 ProjectProcess | enum ProjectProcess
 ProjectProcess.Reply | struct Reply
 ProjectProcess.Reply.output | var output: String
@@ -777,6 +779,18 @@ TodoStore.url | let url: URL
 TodoStore.waitingForUser | var waitingForUser: Int { get }
 TodoTurnEnd | struct TodoTurnEnd
 TodoTurnEnd.init(error:unreviewed:) | init(error: String? = nil, unreviewed: Bool = false)
+UsageEntry | struct UsageEntry
+UsageEntry.count | var count: Int
+UsageEntry.init(count:lastUsed:recentChats:) | init(count: Int = 0, lastUsed: Date, recentChats: [UUID] = [])
+UsageEntry.init(from:) | init(from decoder: any Decoder) throws
+UsageEntry.lastUsed | var lastUsed: Date
+UsageEntry.recentChats | var recentChats: [UUID]
+UsageLog | final class UsageLog
+UsageLog.entries(_:) | func entries(_ file: URL) -> [String : UsageEntry]
+UsageLog.flush() | func flush()
+UsageLog.init() | init()
+UsageLog.record(_:chat:in:now:) | func record(_ ids: [UUID], chat: UUID?, in file: URL, now: Date = Date())
+UsageLog.shared | static let shared: UsageLog
 WorkStep | struct WorkStep
 WorkStep.Status | enum Status
 WorkStep.Status.blocked | case blocked

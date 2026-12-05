@@ -135,7 +135,13 @@ enum ProjectMemory {
     static func call(_ name: String, _ arguments: [String: Any], project: String, enterpriseReadOnly: Bool, writes: Bool, context: ToolContext,
                      store: ProjectMemoryStore = .shared) -> [String: Any] {
         func text(_ s: String) -> [String: Any] { ["content": [["type": "text", "text": s]], "isError": false] }
-        if name == "project_memory_search" { return text(search(store.notes(project), query: arguments["query"] as? String ?? "")) }
+        if name == "project_memory_search" {
+            // Only a search by words counts as a use; the newest notes listed for an empty query are not one.
+            let query = arguments["query"] as? String ?? ""
+            let found = matches(store.notes(project), query: query)
+            if !ChatSearch.words(query).isEmpty { store.recordUse(found.map(\.id), project: project, chat: context.room) }
+            return text(describe(found))
+        }
         guard !enterpriseReadOnly else {
             return toolFailure(L("이 Enterprise 대화에서는 프로젝트 메모리를 검색만 할 수 있어요.",
                                  "This Enterprise chat can only search project memory."))
@@ -166,7 +172,9 @@ enum ProjectMemory {
     }
 
     // Matching notes, archived ones too, best first (at most 30); no words: the newest.
-    static func search(_ notes: [ProjectMemoryNote], query: String) -> String {
+    static func search(_ notes: [ProjectMemoryNote], query: String) -> String { describe(matches(notes, query: query)) }
+
+    static func matches(_ notes: [ProjectMemoryNote], query: String) -> [ProjectMemoryNote] {
         let words = ChatSearch.words(query).map { Array(ChatSearch.bigrams($0)) }
         var found: [ProjectMemoryNote]
         if words.isEmpty {
@@ -178,8 +186,12 @@ enum ProjectMemory {
             found = scored.filter { $0.score > 0 }
                 .sorted { $0.score != $1.score ? $0.score > $1.score : $0.note.createdAt > $1.note.createdAt }.map(\.note)
         }
+        return Array(found.prefix(30))
+    }
+
+    static func describe(_ found: [ProjectMemoryNote]) -> String {
         guard !found.isEmpty else { return "No project memory note matches." }
-        return found.prefix(30).map { n in
+        return found.map { n in
             line(n) + " " + n.kind.rawValue + (n.pinned ? ", pinned" : "")
                 + (n.state == .archived ? ", archived" + (n.replacedBy.map { ", replaced by [\(short($0))]" } ?? "") : "")
         }.joined(separator: "\n")

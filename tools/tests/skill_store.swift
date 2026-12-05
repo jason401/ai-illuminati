@@ -576,6 +576,49 @@ func testSkillRead() {
            && !prompt(accounts[0], linked).contains("Project version"),
            "disabling the project entry takes effect immediately and exposes the enabled global entry")
 
+    // Usage (memory plan 1): a skill_read counts in usage.json beside the store, never in skills.json, its history or
+    // the contentHash; a damaged usage.json is copied aside and started again.
+    let globalIndex = SkillStore.folder.appendingPathComponent("skills.json")
+    let projectIndex = ProjectSkillStore.folder(own.groupKey).appendingPathComponent("skills.json")
+    let indexes = (try? Data(contentsOf: globalIndex), try? Data(contentsOf: projectIndex))
+    let histories = (global.history().count, projects.history(own.groupKey).count)
+    let sharedSkill = global.read("shared-procedure")!.record, projectSkill = projects.read("project-procedure", project: own.groupKey)!.record
+    let usedBefore = (global.usage()[sharedSkill.id.uuidString]?.count ?? 0,
+                      ProjectMemoryStore.shared.usage(own.groupKey)[projectSkill.id.uuidString]?.count ?? 0)
+    let readAt = Date()
+    _ = body("shared-procedure", token: personal)
+    _ = body("project-procedure", token: member)
+    let globalUse = global.usage()[sharedSkill.id.uuidString], projectUse = ProjectMemoryStore.shared.usage(own.groupKey)[projectSkill.id.uuidString]
+    expect(globalUse?.count == usedBefore.0 + 1 && globalUse.map { $0.lastUsed >= readAt.addingTimeInterval(-1) } == true
+           && globalUse?.recentChats.first == plain.id
+           && projectUse?.count == usedBefore.1 + 1 && projectUse?.recentChats.first == linked.id
+           && global.usage()[projectSkill.id.uuidString] == nil,
+           "skill_read counts a global read in skills/usage.json and a project read in the project's usage.json")
+    UsageLog.shared.flush()
+    let usageFile = SkillStore.folder.appendingPathComponent("usage.json")
+    expect(fm.fileExists(atPath: usageFile.path)
+           && fm.fileExists(atPath: ProjectMemoryStore.folder(own.groupKey).appendingPathComponent("usage.json").path)
+           && (try? Data(contentsOf: globalIndex)) == indexes.0 && (try? Data(contentsOf: projectIndex)) == indexes.1
+           && global.history().count == histories.0 && projects.history(own.groupKey).count == histories.1
+           && global.read("shared-procedure")?.record.contentHash == sharedSkill.contentHash
+           && projects.read("project-procedure", project: own.groupKey)?.record.contentHash == projectSkill.contentHash
+           && !global.list().contains { $0.name.hasPrefix("usage") },
+           "the saved use leaves skills.json, the history and the contentHash as they were and is not listed as a skill")
+    for _ in 0..<4 { _ = body("shared-procedure", token: token(schoolRoom, school)) }
+    let recent = global.usage()[sharedSkill.id.uuidString]?.recentChats ?? []
+    expect(recent.first == schoolRoom.id && recent.contains(plain.id) && Set(recent).count == recent.count && recent.count <= 3,
+           "the newest chat comes first in recentChats, each chat once")
+    try! Data("{ not json".utf8).write(to: usageFile)
+    UsageLog.shared.forget()
+    expect(global.usage().isEmpty, "a damaged skills usage.json is read as empty")
+    _ = body("shared-procedure", token: personal)
+    UsageLog.shared.flush()
+    let reread = (try? Data(contentsOf: usageFile)).flatMap { try? JSONDecoder().decode([String: AnyCodableUse].self, from: $0) }
+    expect(global.usage()[sharedSkill.id.uuidString]?.count == 1 && reread?[sharedSkill.id.uuidString]?.count == 1
+           && (try? String(contentsOf: SkillStore.folder.appendingPathComponent("usage.broken.json"), encoding: .utf8)) == "{ not json"
+           && (try? Data(contentsOf: globalIndex)) == indexes.0,
+           "a damaged usage.json is copied aside and started again without blocking the read")
+
     let local = accounts[3]
     LocalHands.set(false, for: local)   // the one-reply path; hands are on unless turned off (stage 8)
     defer { LocalHands.set(true, for: local) }
@@ -621,6 +664,9 @@ func testSkillRead() {
     discussion.conversations[1].turns.append(ChatTurn(question: "next"))
     expect(open("shared-procedure", token: member)["isError"] as? Bool == true, "a tool session expires when a new turn starts")
 }
+
+// The saved shape of a use, read back without UsageEntry's date decoding.
+struct AnyCodableUse: Decodable { var count: Int }
 
 func testSkillSave() {
     let requests = ["이걸 스킬로 만들어 줘", "이 스킬을 고쳐 줄래?", "스킬 지워", "스킬을 삭제해 주세요.",

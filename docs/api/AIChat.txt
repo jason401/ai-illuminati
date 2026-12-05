@@ -489,6 +489,7 @@ MemoryStore | final class MemoryStore
 MemoryStore.assistantRule(question:) | func assistantRule(question: String) -> String
 MemoryStore.data | @Published var data: MemoryData { get set }
 MemoryStore.profileLimit | static let profileLimit: Int
+MemoryStore.recordUse(_:chat:now:) | func recordUse(_ ids: [UUID], chat: UUID?, now: Date = Date())
 MemoryStore.reload() | func reload()
 MemoryStore.remove(_:) | func remove(_ id: UUID)
 MemoryStore.removeAll() | func removeAll()
@@ -496,6 +497,7 @@ MemoryStore.setItem(_:text:) | func setItem(_ id: UUID, text: String)
 MemoryStore.setProfile(_:) | func setProfile(_ text: String)
 MemoryStore.shared | static let shared: MemoryStore
 MemoryStore.update(_:) | @discardableResult func update(_ edit: (inout MemoryData) -> Void) -> Bool
+MemoryStore.usage() | func usage() -> [String : UsageEntry]
 PeerLink | final class PeerLink
 PeerLink.active | var active: Bool { get }
 PeerLink.call(_:_:context:) | func call(_ name: String, _ arguments: [String : Any], context: ToolContext) -> [String : Any]
@@ -613,6 +615,7 @@ SkillStore.init(folder:) | init(folder: (() -> URL)? = nil)
 SkillStore.list() | func list() -> [SkillSummary]
 SkillStore.markSeen(_:) | @discardableResult func markSeen(_ name: String) -> Bool
 SkillStore.read(_:) | func read(_ name: String) -> SkillDetail?
+SkillStore.recordRead(_:chat:now:) | func recordRead(_ id: UUID, chat: UUID?, now: Date = Date())
 SkillStore.revision | @Published var revision: Int { get set }
 SkillStore.save(name:description:body:by:id:actor:isNew:now:turn:batch:approved:) | func save(name: String, description: String, body: String, by: SkillAuthor, id: UUID? = nil, actor: String? = nil, isNew: Bool? = nil, now: Date = Date(), turn: UUID? = nil, batch: UUID? = nil, approved: String? = nil) -> SkillOutcome
 SkillStore.setAllEnabled(_:by:actor:now:) | func setAllEnabled(_ enabled: Bool, by: SkillAuthor = .user, actor: String? = nil, now: Date = Date()) -> SkillOutcome
@@ -623,6 +626,7 @@ SkillStore.tombstones() | func tombstones() -> [SkillTombstone]
 SkillStore.undo(batch:by:actor:now:) | func undo(batch: UUID, by: SkillAuthor = .user, actor: String? = nil, now: Date = Date()) -> SkillOutcome
 SkillStore.undo(by:actor:now:change:) | func undo(by: SkillAuthor = .user, actor: String? = nil, now: Date = Date(), change: UUID? = nil) -> SkillOutcome
 SkillStore.undoBlock(batch:) | func undoBlock(batch: UUID) -> String?
+SkillStore.usage() | func usage() -> [String : UsageEntry]
 SpaceRefiner | final class SpaceRefiner
 SpaceRefiner.watchLibrary() | static func watchLibrary()
 SpeechLength | enum SpeechLength

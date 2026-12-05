@@ -103,6 +103,40 @@ func testProjectMemory() {
     expect(ruleA.contains("Keychain에만") && !ruleA.contains("파일 저장 안 함") && found.contains("Keychain에만") && found.contains("archived"),
            "the first AI sees the replacement; search finds the archived note too")
     expect(said(link.call("project_memory_search", [:], context: session(locked.id, school))).contains("Keychain에만"), "Enterprise chats may search")
+
+    // Usage (memory plan 1): a search by words counts the notes it found in the project's usage.json (an Enterprise
+    // chat's too, by id only); the newest notes listed for an empty query are not counted; memory.json and its history stay.
+    let notesNow = store.notes(key)
+    let current = notesNow.first { $0.state == .active }!, archivedNote = notesNow.first { $0.state == .archived }!
+    let memoryBytes = try? Data(contentsOf: ProjectMemoryStore.file(key)), historyCount = store.history(key).count
+    func uses(_ id: UUID) -> Int { store.usage(key)[id.uuidString]?.count ?? 0 }
+    let usedBefore = (uses(current.id), uses(archivedNote.id))
+    let searchedAt = Date()
+    _ = link.call("project_memory_search", ["query": "Keychain 로그인"], context: session(b.id, codex))
+    _ = link.call("project_memory_search", [:], context: session(a.id, claude))
+    _ = link.call("project_memory_search", ["query": "Keychain"], context: session(locked.id, school))
+    let use = store.usage(key)[current.id.uuidString]
+    expect(uses(current.id) == usedBefore.0 + 2 && uses(archivedNote.id) == usedBefore.1 + 2
+           && use.map { $0.lastUsed >= searchedAt.addingTimeInterval(-1) } == true
+           && use?.recentChats.first == locked.id && use?.recentChats.contains(b.id) == true && use?.recentChats.contains(a.id) == true,
+           "each search by words counts the notes it found, archived ones too, with its chat first")
+    UsageLog.shared.flush()
+    let usageFile = ProjectMemoryStore.folder(key).appendingPathComponent("usage.json")
+    let usageText = (try? String(contentsOf: usageFile, encoding: .utf8)) ?? ""
+    expect(usageText.contains(current.id.uuidString) && !usageText.contains("Keychain")
+           && (try? Data(contentsOf: ProjectMemoryStore.file(key))) == memoryBytes && store.history(key).count == historyCount
+           && store.notes(key) == notesNow,
+           "the saved uses keep ids only and leave memory.json and its history as they were")
+    try! Data("[1, 2".utf8).write(to: usageFile)
+    UsageLog.shared.forget()
+    expect(store.usage(key).isEmpty, "a damaged project usage.json is read as empty")
+    expect(said(link.call("project_memory_search", ["query": "Keychain"], context: session(a.id, claude))).contains("Keychain에만"),
+           "a damaged usage.json never stops the search")
+    UsageLog.shared.flush()
+    expect(uses(current.id) == 1 && (try? String(contentsOf: usageFile, encoding: .utf8))?.contains(current.id.uuidString) == true
+           && (try? String(contentsOf: ProjectMemoryStore.folder(key).appendingPathComponent("usage.broken.json"), encoding: .utf8)) == "[1, 2"
+           && store.history(key).count == historyCount,
+           "a damaged project usage.json is copied aside and started again")
     expect(chat.projectMemoryRule(gemma, chat: a.id).contains("Keychain에만") && !chat.projectMemoryRule(gemma, chat: a.id).contains("project_memory_add"),
            "a model without tools reads notes but gets no tool rule")
 

@@ -28,6 +28,10 @@ public final class SkillStore: ObservableObject {
     }
 
     var root: URL { directory.root }   // knowledge sync: whether a name's folder is in the way, whether the store reads
+    // skill_read uses (UsageLog), beside the skills and apart from skills.json and its history.
+    var usageFile: URL { directory.root.appendingPathComponent("usage.json") }
+    public func recordRead(_ id: UUID, chat: UUID?, now: Date = Date()) { UsageLog.shared.record([id], chat: chat, in: usageFile, now: now) }
+    public func usage() -> [String: UsageEntry] { UsageLog.shared.entries(usageFile) }
     public func list() -> [SkillSummary] { directory.list() }
     public func read(_ name: String) -> SkillDetail? { directory.read(name) }
     public func tombstones() -> [SkillTombstone] { directory.tombstones() }
@@ -409,9 +413,14 @@ public final class SkillLink: ToolProvider {
         let scoped = scope.project.flatMap { key in
             Self.mayExpose(slug, under: ProjectSkillStore.folder(key)) ? ProjectSkillStore.shared.read(slug, project: key) : nil
         }
-        let skill = scoped.flatMap { $0.record.enabled ? $0 : nil }
-            ?? (Self.mayExpose(slug, under: SkillStore.folder) ? SkillStore.shared.read(slug) : nil)
+        let project = scoped.flatMap { $0.record.enabled ? $0 : nil }
+        let skill = project ?? (Self.mayExpose(slug, under: SkillStore.folder) ? SkillStore.shared.read(slug) : nil)
         guard let skill, skill.record.enabled else { return unavailable() }
+        if project != nil, let key = scope.project {
+            ProjectMemoryStore.shared.recordUse([skill.record.id], project: key, chat: context.room)
+        } else {
+            SkillStore.shared.recordRead(skill.record.id, chat: context.room)
+        }
         let text = "\(Self.warning)\n[Skill: \(slug)]\n\(skill.document.body)\n[/Skill: \(slug)]\n\(Self.warning)"
         return ["content": [["type": "text", "text": text]], "isError": false]
     }

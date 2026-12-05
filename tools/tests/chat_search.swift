@@ -628,6 +628,37 @@ func testMemory() {
     let found = said(link.call("memory_search", ["query": "공진 주파수"], context: session(open.id)))
     expect(offered(open.id, "memory_search") && many.contains("memory_search finds them") && found.contains("2 MHz") && !found.contains("잡다한"),
            "facts left out: memory_search finds those that match")
+    // Usage (memory plan 1): memory_search counts the facts it found in memory/usage.json, an organization's fact by id
+    // only; memory.json and its history stay as they were, and a damaged usage.json is copied aside and started again.
+    var orgFact = MemoryItem(text: "학교 장비 공진 주파수는 3 MHz"); orgFact.lock = locked.enterpriseLock
+    store.update { $0.items.append(orgFact) }
+    let resonance = store.snapshot.items.first { $0.text == "트랜스듀서 공진 주파수는 2 MHz" }!
+    let memoryBytes = try? Data(contentsOf: MemoryStore.file), changes = store.snapshot.history
+    func uses(_ id: UUID) -> Int { store.usage()[id.uuidString]?.count ?? 0 }
+    let usedBefore = (uses(resonance.id), uses(orgFact.id))
+    let searchedAt = Date()
+    _ = link.call("memory_search", ["query": "공진 주파수"], context: session(open.id))
+    let schoolFound = said(link.call("memory_search", ["query": "공진 주파수"], context: schoolSession(locked.id)))
+    let use = store.usage()[resonance.id.uuidString]
+    expect(schoolFound.contains("3 MHz") && uses(resonance.id) == usedBefore.0 + 2 && uses(orgFact.id) == usedBefore.1 + 1
+           && use.map { $0.lastUsed >= searchedAt.addingTimeInterval(-1) } == true && use?.recentChats.prefix(2) == [locked.id, open.id]
+           && store.usage()[store.snapshot.items.first { $0.text.hasPrefix("잡다한") }!.id.uuidString] == nil,
+           "memory_search counts each fact it found (an organization's only where it is found), with its chat first")
+    UsageLog.shared.flush()
+    let usageText = (try? String(contentsOf: MemoryStore.usageFile, encoding: .utf8)) ?? ""
+    expect(usageText.contains(orgFact.id.uuidString) && !usageText.contains("MHz") && !usageText.contains("School")
+           && (try? Data(contentsOf: MemoryStore.file)) == memoryBytes && store.snapshot.history == changes,
+           "the saved uses keep ids only and leave memory.json and its history as they were")
+    try! Data("garbage".utf8).write(to: MemoryStore.usageFile)
+    UsageLog.shared.forget()
+    expect(store.usage().isEmpty, "a damaged memory usage.json is read as empty")
+    expect(said(link.call("memory_search", ["query": "공진 주파수"], context: session(open.id))).contains("2 MHz"), "a damaged usage.json never stops the search")
+    UsageLog.shared.flush()
+    expect(uses(resonance.id) == 1 && (try? String(contentsOf: MemoryStore.usageFile, encoding: .utf8))?.contains(resonance.id.uuidString) == true
+           && (try? String(contentsOf: MemoryStore.file.deletingLastPathComponent().appendingPathComponent("usage.broken.json"), encoding: .utf8)) == "garbage"
+           && (try? Data(contentsOf: MemoryStore.file)) == memoryBytes,
+           "a damaged memory usage.json is copied aside and started again")
+    store.remove(orgFact.id)
     let over = said(link.call("remember", ["text": "드립 커피를 좋아함"], context: session(open.id)))
     expect(over.hasPrefix("Saved to memory:") && over.contains("205 of 300 facts") && over.contains("Over that budget") && !over.contains("Nearly full"),
            "over the prompt budget: saved, with a warning only")

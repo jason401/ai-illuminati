@@ -6,11 +6,13 @@
 #   python3 tools/probes/codex_app_server.py --account codex-main --decision accept
 #   python3 tools/probes/codex_app_server.py --account codex-main --decision decline --approval untrusted
 #   python3 tools/probes/codex_app_server.py --account <id> --network --prompt "Run: curl -sS -o /dev/null -w '%{http_code}' https://pypi.org/simple/"
-#   python3 tools/probes/codex_app_server.py --account codex-main --interrupt 3      # turn/interrupt 3 s after a command starts
+#   python3 tools/probes/codex_app_server.py --account <id> --network --app-config --decision decline --prompt "..."  # -c settings only, like Workspace.swift
+#   python3 tools/probes/codex_app_server.py --account codex-main --approval untrusted --interrupt 3 --prompt "Use the shell to run exactly this one command and nothing else: sleep 60 && touch late.txt"
 #   python3 tools/probes/codex_app_server.py --account codex-main --resume           # second app-server, thread/resume, one more turn
-#   python3 tools/probes/codex_app_server.py --account codex-main --delay 300        # answer the approval after 5 minutes
+#   python3 tools/probes/codex_app_server.py --account codex-main --approval untrusted --delay 300   # answer the approval after 5 minutes
 #   python3 tools/probes/codex_app_server.py --account codex-main --home <temp home> --thread <id> --prompt "..."  # resume an exec thread
 #
+# Exits 1 when a request fails, the turn does not complete within --limit, or thread/resume fails.
 # Prints one line per message (secrets never appear in the protocol; the account email is masked) and keeps the raw
 # messages in <temp>/messages.jsonl.
 import argparse, json, os, re, select, shutil, signal, subprocess, sys, tempfile, time
@@ -27,6 +29,8 @@ ap.add_argument("--delay", type=float, default=0, help="seconds to wait before a
 ap.add_argument("--approval", default="on-request", help="untrusted | on-request | never")
 ap.add_argument("--sandbox", default="workspace-write", help="read-only | workspace-write")
 ap.add_argument("--network", action="store_true", help="sandboxPolicy.networkAccess = true")
+ap.add_argument("--app-config", action="store_true", help="pass sandbox, approval and network as `app-server -c …` (as Workspace.swift "
+                "builds them) and leave them out of thread/turn requests")
 ap.add_argument("--prompt", default="Use the shell to run exactly this one command and nothing else: touch probe.txt && echo done")
 ap.add_argument("--interrupt", type=float, default=None, help="send turn/interrupt this many seconds after a command starts")
 ap.add_argument("--resume", action="store_true", help="after the turn, restart app-server and continue with thread/resume")
@@ -38,8 +42,13 @@ opt = ap.parse_args()
 
 source = os.path.join(ACCOUNTS, opt.account)
 if not os.path.isfile(os.path.join(source, "auth.json")): sys.exit("no login in " + source)
-home = opt.home or tempfile.mkdtemp(prefix="codex-home-")
-if opt.home and not os.path.basename(home).startswith(("codex-home-", "tmp")): sys.exit("--home must be a temporary copy")
+home = os.path.realpath(opt.home) if opt.home else tempfile.mkdtemp(prefix="codex-home-")
+if opt.home:  # only a copy an earlier run made: resolved inside the temp folder, never at or under an account folder
+    temp, accounts = os.path.realpath(tempfile.gettempdir()), os.path.realpath(ACCOUNTS)
+    inside = lambda path, root: os.path.commonpath([path, root]) == root
+    if (not inside(home, temp) or not os.path.basename(home).startswith("codex-home-") or inside(home, accounts)
+            or inside(accounts, home) or not os.path.isfile(os.path.join(home, "messages.jsonl"))):
+        sys.exit("--home must be a codex-home-* copy made by an earlier run")
 work = tempfile.mkdtemp(prefix="codex-work-")
 for name in COPIED if not opt.home else []:
     if os.path.exists(os.path.join(source, name)): shutil.copy2(os.path.join(source, name), os.path.join(home, name))
@@ -52,10 +61,21 @@ t0 = time.time()
 def say(*parts): print(f"[{time.time() - t0:7.1f}s]", *parts); sys.stdout.flush()
 def short(o, n=600): return EMAIL.sub("<email>", json.dumps(o, ensure_ascii=False))[:n]
 
+def app_config():
+    """The `-c` settings Workspace.swift passes to codex today (sandbox part), for --app-config."""
+    q = json.dumps
+    return ["-c", "sandbox_mode=" + q(opt.sandbox), "-c", "approval_policy=" + q(opt.approval),
+            "-c", "sandbox_workspace_write.writable_roots=" + q([work]), "-c", "sandbox_workspace_write.exclude_slash_tmp=true",
+            "-c", "sandbox_workspace_write.exclude_tmpdir_env_var=true",
+            "-c", "sandbox_workspace_write.network_access=" + ("true" if opt.network else "false")]
+
+failed = []
+def fail(why): failed.append(why); say("FAILED:", why)
+
 class Server:
     def __init__(self):
         env = dict(os.environ, CODEX_HOME=home)
-        self.p = subprocess.Popen([CODEX, "app-server"], cwd=work, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        self.p = subprocess.Popen([CODEX, "app-server"] + (app_config() if opt.app_config else []), cwd=work, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   stderr=open(os.path.join(home, "stderr.log"), "a"), text=True, bufsize=1, start_new_session=True)
         self.next = 0; self.buffer = ""
     def send(self, o): log.write(json.dumps({"out": o}) + "\n"); self.p.stdin.write(json.dumps(o) + "\n"); self.p.stdin.flush()
@@ -85,12 +105,14 @@ class Server:
         except ProcessLookupError: pass
         self.p.wait(5)
 
+APPROVALS = ("item/commandExecution/requestApproval", "item/fileChange/requestApproval", "item/permissions/requestApproval")
+
 def answer(params, method):
-    """The client's reply to one server request."""
+    """The client's reply to one approval request."""
     d = opt.decision
     if method == "item/permissions/requestApproval":
         return {"permissions": params.get("permissions", {}) if d.startswith("accept") else {}, "scope": "turn"}
-    if d == "allow-host":
+    if d == "allow-host" and method == "item/commandExecution/requestApproval":
         host = ((params.get("networkApprovalContext") or {}).get("host") or "")
         amend = (params.get("proposedNetworkPolicyAmendments") or [{"action": "allow", "host": host}])[0]
         return {"decision": {"applyNetworkPolicyAmendment": {"network_policy_amendment": amend}}}
@@ -99,6 +121,7 @@ def answer(params, method):
 def start(server):
     r = server.wait(server.request("initialize", {"clientInfo": {"name": "ai-illuminati-probe", "version": "0.1"}}))
     say("initialize →", short(r.get("result") or r.get("error"), 300))
+    if "error" in r: raise RuntimeError("initialize failed")
     server.send({"jsonrpc": "2.0", "method": "initialized"})
     r = server.wait(server.request("configRequirements/read", {}))
     say("configRequirements/read →", short(r.get("result") or r.get("error"), 900))
@@ -108,11 +131,11 @@ def sandbox_policy():
     return {"type": "workspaceWrite", "writableRoots": [work], "networkAccess": opt.network}
 
 def turn(server, thread, text):
-    params = {"threadId": thread, "input": [{"type": "text", "text": text}], "approvalPolicy": opt.approval,
-              "sandboxPolicy": sandbox_policy(), "cwd": work}
+    params = {"threadId": thread, "input": [{"type": "text", "text": text}], "cwd": work}
+    if not opt.app_config: params.update(approvalPolicy=opt.approval, sandboxPolicy=sandbox_policy())
     if opt.model: params["model"] = opt.model
     rid = server.request("turn/start", params)
-    turn_id = None; final = ""; deltas = 0; command_at = None; interrupted = False
+    turn_id = None; final = ""; deltas = 0; command_at = None; interrupted = False; completed = False
     end = time.time() + opt.limit
     while time.time() < end:
         if opt.interrupt is not None and command_at and not interrupted and time.time() - command_at >= opt.interrupt:
@@ -123,11 +146,20 @@ def turn(server, thread, text):
         method = m.get("method"); p = m.get("params") or {}
         if "id" in m and method:          # a server request: an approval or a question
             say("SERVER REQUEST", method, short(p, 1500))
+            if method not in APPROVALS:  # tokens refresh, MCP questions…: other answer shapes, so say "not supported"
+                say("→ error (not supported)")
+                server.send({"jsonrpc": "2.0", "id": m["id"], "error": {"code": -32601, "message": "not supported by probe"}}); continue
             if opt.delay: say(f"waiting {opt.delay:.0f}s before answering"); time.sleep(opt.delay)
             body = answer(p, method); say("→ answer", short(body))
             server.send({"jsonrpc": "2.0", "id": m["id"], "result": body}); continue
-        if m.get("id") == rid: turn_id = ((m.get("result") or {}).get("turn") or {}).get("id"); say("turn/start →", short(m.get("result") or m.get("error"), 300)); continue
-        if "id" in m: say("response", m["id"], short(m.get("result") or m.get("error"), 300)); continue
+        if m.get("id") == rid:
+            say("turn/start →", short(m.get("result") or m.get("error"), 300))
+            if "error" in m: fail("turn/start"); break
+            turn_id = ((m.get("result") or {}).get("turn") or {}).get("id"); continue
+        if "id" in m:
+            say("response", m["id"], short(m.get("result") or m.get("error"), 300))
+            if "error" in m: fail(f"request {m['id']}")
+            continue
         if method == "item/agentMessage/delta": deltas += 1; continue
         if method in ("item/started", "item/completed"):
             item = p.get("item") or {}
@@ -138,7 +170,8 @@ def turn(server, thread, text):
         if method in ("item/commandExecution/outputDelta", "item/reasoning/summaryTextDelta", "item/reasoning/textDelta",
                       "thread/tokenUsage/updated", "account/rateLimits/updated", "item/reasoning/summaryPartAdded"): continue
         say(method, short(p, 500))
-        if method == "turn/completed": break
+        if method == "turn/completed": completed = True; break
+    if not completed and not failed: fail(f"no turn/completed within {opt.limit:.0f}s")
     say(f"agentMessage deltas: {deltas}; final answer: {final!r}")
     return final
 
@@ -150,20 +183,26 @@ try:
                                                          "sandbox": opt.sandbox, "excludeTurns": True}))
         say("thread/resume →", short(r.get("result") or r.get("error"), 900))
     else:
-        r = server.wait(server.request("thread/start", {"cwd": work, "approvalPolicy": opt.approval, "sandbox": opt.sandbox}))
+        r = server.wait(server.request("thread/start", {"cwd": work} if opt.app_config else
+                                       {"cwd": work, "approvalPolicy": opt.approval, "sandbox": opt.sandbox}))
         say("thread/start →", short(r.get("result") or r.get("error"), 900))
     thread = ((r.get("result") or {}).get("thread") or {}).get("id")
+    if not thread: raise RuntimeError("no thread")
     turn(server, thread, opt.prompt)
-    if opt.resume:
+    if opt.resume and not failed:
         server.stop(); say("server stopped; new server, thread/resume", thread)
         server = Server(); start(server)
         r = server.wait(server.request("thread/resume", {"threadId": thread, "cwd": work, "approvalPolicy": opt.approval,
                                                          "sandbox": opt.sandbox, "excludeTurns": True}))
         say("thread/resume →", short(r.get("result") or r.get("error"), 600))
+        if "error" in r or not ((r.get("result") or {}).get("thread") or {}).get("id"): raise RuntimeError("thread/resume failed")
         turn(server, thread, "What exact shell command did you run in your previous turn? Answer with only the command, run nothing.")
+except (RuntimeError, TimeoutError, EOFError) as e:
+    fail(f"{type(e).__name__}: {e}")
 finally:
     server.stop()
     print("files in work:", sorted(os.listdir(work)))
     now = json.load(open(os.path.join(home, "auth.json"))).get("last_refresh")
     if now != refreshed_at: print("WARNING: the copied login was refreshed; the account's own auth.json was not changed.")
     print("messages:", os.path.join(home, "messages.jsonl"))
+sys.exit(1 if failed else 0)

@@ -71,6 +71,7 @@ Server → client (알림)
 | (b) cancel | 개인 | 같음 | `status: declined` + turn이 곧바로 `interrupted`로 끝남 |
 | (c) 도메인 승인 | **학교** | `workspaceWrite` + `networkAccess: true`, `on-request`, curl pypi.org | `itemId: "network#local#https#pypi.org#443#…"`, `reason: "Network access to pypi.org requires approval"`, `networkApprovalContext{host:"pypi.org", protocol:"https"}`, 제안 `allow`/`deny` → accept면 200 |
 | (c) 도메인 거절 | 학교 | example.com, decline | `exitCode: -1`, 출력 `CONNECT tunnel failed, response 403 … rejected by user` |
+| (c) 구현 인자 그대로 | 학교 | `--app-config`: `app-server -c sandbox_mode="workspace-write" -c approval_policy="on-request" -c sandbox_workspace_write.writable_roots=[work] -c …exclude_slash_tmp=true -c …exclude_tmpdir_env_var=true -c sandbox_workspace_write.network_access=true`, thread/turn에는 `cwd`·입력만 | pypi.org: 같은 도메인 승인 요청 → accept → 200. example.com: decline → 403 `rejected by user`. `turn/start.sandboxPolicy` 없이도 같다 |
 | (c) `acceptForSession` | 학교 | 같은 호스트 두 번 | 두 번째는 묻지 않음(200, 200) |
 | (c) `applyNetworkPolicyAmendment` allow | 학교 | 같은 호스트 두 번 | 두 번째 묻지 않음. **`CODEX_HOME/rules/default.rules`에 `network_rule(host="pypi.org", … decision="allow")`가 영구 저장됨** |
 | (c) 개인 네트워크 | 개인 | `networkAccess: true` | 묻지 않고 200 (관리 정책 없음). `false`면 DNS 실패, 묻지 않음 |
@@ -118,7 +119,8 @@ reviewer `user`/`auto_review`, web search `cached`/`disabled`, network 관리 �
   다르며(Workspace 분기), 취소·고아 프로세스 정리를 새로 만들어야 한다. 시작 비용은 실측에서 `thread/start`까지 0.1초,
   MCP 준비 1초 안팎이라 턴마다 띄워도 된다.
 - 설정은 `Workspace.swift`가 만드는 `-c` 목록을 그대로 쓰고, `thread/start`·`turn/start`에는 `cwd`와 입력만 보낸다
-  (정책 확인 `CodexPolicy`가 한 곳에 남는다). `turn/start.sandboxPolicy`는 쓰지 않는다.
+  (정책 확인 `CodexPolicy`가 한 곳에 남는다). `turn/start.sandboxPolicy`는 쓰지 않는다. 학교 계정에서 이 방식(`-c`만)으로
+  도메인 승인 요청·accept 200·decline 403을 확인했다(실측 결과 표 "구현 인자 그대로"). MCP `-c` 설정까지 붙인 전체 목록은 확인 안 함.
 - 네트워크: 승인 경로가 붙은 뒤에만 학교 `workspace-write`에서 `sandbox_workspace_write.network_access=true`로 바꾼다(지금 주석의
   "exec cannot ask" 이유가 없어짐). 개인은 관리 정책이 없어 `true`면 묻지 않고 다 열리므로 **개인은 false 유지**하고 권한 상승
   요청(`reason`)으로 묻게 한다. 이건 다음 단계에서 정한다.
@@ -131,7 +133,7 @@ reviewer `user`/`auto_review`, web search `cached`/`disabled`, network 관리 �
 | 요청 | `NativePermission` | 허용 | 거절 |
 |---|---|---|---|
 | commandExecution, `networkApprovalContext` 있음 | `tool: "SandboxNetworkAccess"`, `input: ["host": host]`, `summary: reason` (Claude sandbox의 도메인 질문과 같은 이름 → 같은 카드·허용 도메인 목록·자동 승인 규칙) | `acceptForSession` (같은 답 안에서 같은 호스트 재질문 없음) | `decline` |
-| commandExecution (그 밖) | `tool: "Bash"`, `input: ["command": commandActions[0].command ?? command, "cwd": cwd]`, `summary: reason`, `blockedPath`: 없음 | `accept` | `decline` |
+| commandExecution (그 밖) | `tool: "Bash"`, `input: ["command": 감싸기를 벗긴 전체 명령, "cwd": cwd]`, `summary: reason`, `blockedPath`: 없음 (아래 "복합 명령") | `accept` | `decline` |
 | fileChange | `tool: "Edit"`(새 파일이면 `"Write"`), `input: ["file_path": …, "diff": …]` — 같은 `itemId`의 `item/started` `changes`를 기억해 두고 채움. 여러 파일이면 카드 하나 | `accept` | `decline` |
 | 그 밖 서버 요청 | 묻지 않음 | — | JSON-RPC error(지원 안 함). 답을 안 하면 turn이 멈춘다 |
 
@@ -141,7 +143,10 @@ reviewer `user`/`auto_review`, web search `cached`/`disabled`, network 관리 �
   앱의 "기억한 권한" 화면 밖에서 남는다. "항상 허용"은 앱 쪽 목록(허용 도메인, PermissionRules)에 두고 매번 `accept`로 답한다.
 - `over`: `turn/completed`가 오면 true (카드를 닫는다). `call`: 지금 `NativePermission.call`과 같은 호출 id.
 - 자동 승인 타이머·userOnly 검사·잘린 긴 명령 제외는 `NativePermission` 이후 단계(AIProjects)가 이미 하므로 그대로 적용된다.
-  다만 Codex `command`는 `/bin/zsh -lc '…'`로 감싸 오므로, 검사에는 `commandActions[].command`(감싸기 전 명령)를 쓴다.
+- 복합 명령: `accept`는 요청 하나, 곧 `command` 전체를 허용한다. `commandActions`는 `a && b`를 동작 여러 개로 나눠 줄 뿐이라
+  첫 항목만 카드·규칙에 넘기면 `ls && rm -rf x`가 `ls` 허용 규칙으로 통과한다. 그래서 카드와 규칙 검사에는 `command`에서
+  `/bin/zsh -lc '…'` 감싸기만 벗긴 **전체 명령**을 넘긴다(Claude Bash와 같은 문자열 → 기존 복합 명령 검사 그대로). 감싸기 모양이
+  예상과 다르면(벗길 수 없으면) 감싼 문자열 그대로 보여 주고 자동 승인하지 않는다. `commandActions`는 카드의 보조 설명에만 쓴다.
 
 ### 다음 단계 제안 (5/6-b 이후)
 

@@ -1218,7 +1218,7 @@ as main.swift does. Previews import the module.
 
 I falsification table: `docs/modules-history.md`.
 
-### AIRemote (`app/modules/AIRemote/`: AIRemote, RemotePage), 2026-11-17
+### AIRemote (`app/modules/AIRemote/`: AIRemote, RemotePage, RemotePush), 2026-11-17
 The iPhone page (Settings → Chat → Connect iPhone, `app/macos/PhoneAccess.swift`): a small HTTP/1.1 server on 127.0.0.1 only
 (`tailscale serve` brings `https://<mac>.ts.net/` to it) and the one page it serves. It knows no chat: the App's `PhoneServer.handle`
 answers each `/api/` call from AIChat's `RemoteChats` (`RemoteChats.swift`) and
@@ -1229,6 +1229,7 @@ included, reaches 127.0.0.1 and must not send messages or allow its own approval
 | A request is read only whole (head, then Content-Length bytes); chunked, broken or over `maxBody` is refused | PhoneAccess.swift | remote contract | testPhoneServer |
 | `/api/` without the key (or with part of it) is 401; the page and icon need none; nothing else is served | PhoneAccess.swift | remote contract | testPhoneServer |
 | The handler runs on the main queue (the chats are main-thread state) | PhoneAccess.swift | remote contract | testPhoneServer |
+| Web Push (RemotePush): RFC 8291 aes128gcm (Appendix A), VAPID for the endpoint's origin, public https endpoints only, 404/410 removes; `manifest.json`/`sw.js` without the key and holding none, `/api/push/*` after it inside the module | PhoneAccess.swift | web push check (run_mode2 stage 12) | testWebPush |
 
 Public, each with its reason: `RemoteServer` (init, `start`, `stop`, `running`, `port`: the App starts it with its key and handler),
 `RemoteRequest`/`RemoteResponse` (what the handler reads and returns; `json`, `error`), `RemoteHTTP` (`parse`, `authorized`, `newKey`,

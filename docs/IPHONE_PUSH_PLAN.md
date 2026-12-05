@@ -1,7 +1,27 @@
 # iPhone notifications (Web Push) — plan, on hold
 
-Status (2026-11-26): not started, on purpose. The user wants it, but fears too many notifications once it is on.
-Decide again before building; the main open question is "which notifications are worth a buzz", not the technique.
+Status (2026-12-05): the Mac side and the page's part of step 1 are built (`app/modules/AIRemote/RemotePush.swift`,
+checks in `tools/tests/web_push.swift`); the App wiring, the events and the device list come from the main work.
+Not yet tried on a real iPhone. The open question stays "which notifications are worth a buzz", not the technique.
+
+## What was built (step 1)
+
+- `RemotePush(folder:)`: `vapid-key` (raw P-256, made once) and `push-devices.json` (endpoint, `p256dh`, `auth`, name,
+  date, on), both 0600. A broken or lost key makes a new one and drops the subscriptions (they were made for the old key).
+  A device's id is a hash of its endpoint; at most 20 devices, the oldest go.
+- Sending: one aes128gcm record (rs 4096, delimiter 0x02, fresh salt and key per message), VAPID ES256 JWT for the
+  endpoint's origin, 12 h, `sub` a mailto that is not the user's. Headers `TTL` 86400, `Urgency: high`, `Topic` (32
+  base64url characters from a hash of `tag`). The JSON {title, body, tag, open, badge} stays within 3993 bytes, so the
+  body is cut (with "…"). 404/410 removes that subscription. Redirects are not followed.
+- Endpoints: https on 443, a public name (last label letters), no address literal, user info, local or tailnet name.
+  A public name resolving to a private address is not caught (only the key holder subscribes).
+- Server: `GET /manifest.json` and `/sw.js` without the key (no secret in them); `/api/push/key|subscribe|unsubscribe|test`
+  after the key check, answered by RemotePush. Without a RemotePush the server is as before.
+- Page: `<link rel="manifest">` and, in the Home Screen app only, a row "이 iPhone에서 알림 받기" above the list (×
+  hides it for good on that phone). A tap asks permission, subscribes and offers a test alert. A renewed endpoint is
+  sent again quietly; an endpoint the Mac removed brings the row back instead of re-adding itself.
+- `sw.js`: `push` shows the alert (`tag`, `data.open`) and sets or clears the badge; a tap focuses an open window and
+  the page moves to `open` itself (keeping drafts), or opens `/` + `open`.
 
 ## Why Web Push
 
@@ -27,9 +47,11 @@ Pushover (paid, third party), a native iOS app + APNs ($99/year, a new app).
 
 ## Traps found while planning
 
-- Key: the page authenticates with `?k=` saved in `localStorage` (`RemotePage.swift` ~524). A manifest with
-  `start_url: "/"` would open the Home Screen app without the key. Serve the manifest with the key, or leave
-  `start_url` out. `sw.js` and `/api/push/*` need the key too.
+- Key: the page authenticates with `?k=` saved in `localStorage` (`RemotePage.swift` ~582). A manifest with
+  `start_url: "/"` would open the Home Screen app without the key. Decided: the manifest has no `start_url`, so the
+  app starts at the address it was added from (it carries `?k=`; the page does not remove it); an app already added
+  keeps its key in its own storage. A tapped alert opens `/#…` and the page takes the key from that storage.
+  `sw.js` needs no key (it holds none and calls no API); `/api/push/*` does.
 - Today there are only `apple-mobile-web-app-*` meta tags, no manifest and no service worker. After adding them the
   Home Screen icon may need to be removed and added again (check on a real iPhone).
 - No silent push: every push must show an alert or iOS may drop the subscription. So the Mac decides whether to send

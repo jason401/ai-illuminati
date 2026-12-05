@@ -153,7 +153,9 @@ public enum RemotePage {
         ]
         let json = String(data: (try? JSONSerialization.data(withJSONObject: strings)) ?? Data("{}".utf8), encoding: .utf8) ?? "{}"
         return Data(template.replacingOccurrences(of: "__STRINGS__", with: json)
-            .replacingOccurrences(of: "__LANG__", with: L("ko", "en")).utf8)
+            .replacingOccurrences(of: "__LANG__", with: L("ko", "en"))
+            .replacingOccurrences(of: "<!--__PUSHHEAD__-->", with: RemotePush.pageHead())
+            .replacingOccurrences(of: "//__PUSH__", with: RemotePush.pageScript()).utf8)
     }
 
     static let template = #"""
@@ -168,6 +170,7 @@ public enum RemotePage {
 <meta name="apple-mobile-web-app-title" content="AI Illuminati">
 <meta name="color-scheme" content="light dark">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<!--__PUSHHEAD__-->
 <title>AI Illuminati</title>
 <style>
 /* The Mac window's colors: a white chat, a light gray sidebar, the secondary gray, primary washes for bubbles and rows. */
@@ -523,6 +526,7 @@ body.ndrag #notes, body.ndrag #notesShade, body.ninstant #notes, body.ninstant #
       <button class="cancel hidden" id="qCancel"></button>
     </div>
     <a class="row updrow hidden" id="updRow" href="#update"><span class="mark"><span class="dot"></span></span><span class="name"><div id="updRowText"></div></span></a>
+    <div id="pushSlot"></div>
     <div id="list"></div>
     <div id="toast" class="gone" role="status"><span id="toastText"></span><button id="toastUndo"></button></div>
   </div>
@@ -1957,6 +1961,7 @@ $('chatView').addEventListener('wheel', e => {
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { lastList = ''; lastChat = ''; } poll(); });
 window.addEventListener('hashchange', route);
 route();
+//__PUSH__
 </script>
 </body>
 </html>

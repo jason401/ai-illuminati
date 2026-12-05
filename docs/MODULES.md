@@ -1232,7 +1232,10 @@ included, reaches 127.0.0.1 and must not send messages or allow its own approval
 
 Public, each with its reason: `RemoteServer` (init, `start`, `stop`, `running`, `port`: the App starts it with its key and handler),
 `RemoteRequest`/`RemoteResponse` (what the handler reads and returns; `json`, `error`), `RemoteHTTP` (`parse`, `authorized`, `newKey`,
-`maxBody`: the contract checks them, the App makes the key), `RemotePage.html()` (the App hands it to the server).
+`maxBody`: the contract checks them, the App makes the key), `RemotePage.html()` (the App hands it to the server),
+`RemotePush` (`init(folder:)`, `Device`, `devices`, `changed`, `send`, `sendTest`, `setOn`, `remove`, `removeAll`: the App keeps one
+in its own folder, decides what to send from the Inbox, and lists the devices in its iPhone window; the server serves its page part,
+`manifest.json`, `sw.js` and `/api/push/*`), and `RemoteServer.init`'s `push`.
 AIChat's new public names for it (`RemoteChats.swift`, an enum, not an `extension Discussion`): `RemoteChats.list` (the sidebar's
 sections as JSON values, built from the sidebar's own internal lists), `chat(_:_:opened:)` (one chat's messages, answers so far and
 approval cards; opened counts as seen), `image(_:_:id:)` (a picture of that chat only) and `send(_:room:text:photos:)` (the message

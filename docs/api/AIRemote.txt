@@ -9,6 +9,21 @@ RemoteHTTP.newKey() | static func newKey() -> String
 RemoteHTTP.parse(_:) | static func parse(_ data: Data) -> RemoteHTTP.Parsed
 RemotePage | enum RemotePage
 RemotePage.html() | static func html() -> Data
+RemotePush | final class RemotePush
+RemotePush.Device | struct Device
+RemotePush.Device.created | var created: Date
+RemotePush.Device.id | var id: String
+RemotePush.Device.init(from:) | init(from decoder: any Decoder) throws
+RemotePush.Device.name | var name: String
+RemotePush.Device.on | var on: Bool
+RemotePush.changed | var changed: (() -> Void)?
+RemotePush.devices | var devices: [RemotePush.Device] { get }
+RemotePush.init(folder:) | init(folder: URL)
+RemotePush.remove(_:) | func remove(_ id: String)
+RemotePush.removeAll() | func removeAll()
+RemotePush.send(title:body:tag:open:badge:) | func send(title: String, body: String, tag: String, open: String, badge: Int?)
+RemotePush.sendTest() | func sendTest()
+RemotePush.setOn(_:_:) | func setOn(_ id: String, _ on: Bool)
 RemoteRequest | struct RemoteRequest
 RemoteRequest.body | var body: Data
 RemoteRequest.headers | var headers: [String : String]
@@ -26,7 +41,7 @@ RemoteResponse.status | var status: Int
 RemoteResponse.type | var type: String
 RemoteServer | final class RemoteServer
 RemoteServer.Handler | typealias Handler = (RemoteRequest) -> RemoteResponse
-RemoteServer.init(port:key:page:icon:handler:) | init(port: UInt16, key: String, page: @escaping () -> Data, icon: Data? = nil, handler: @escaping RemoteServer.Handler)
+RemoteServer.init(port:key:page:icon:push:handler:) | init(port: UInt16, key: String, page: @escaping () -> Data, icon: Data? = nil, push: RemotePush? = nil, handler: @escaping RemoteServer.Handler)
 RemoteServer.port | let port: UInt16
 RemoteServer.running | var running: Bool { get }
 RemoteServer.start() | func start() throws

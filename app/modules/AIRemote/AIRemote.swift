@@ -98,11 +98,12 @@ public final class RemoteServer {
     private let handler: Handler
     private let page: () -> Data
     private let icon: Data?
+    private let push: RemotePush?
     private var listener: NWListener?
     private let queue = DispatchQueue(label: "AIRemote.server")
 
-    public init(port: UInt16, key: String, page: @escaping () -> Data, icon: Data? = nil, handler: @escaping Handler) {
-        self.port = port; self.key = key; self.page = page; self.icon = icon; self.handler = handler
+    public init(port: UInt16, key: String, page: @escaping () -> Data, icon: Data? = nil, push: RemotePush? = nil, handler: @escaping Handler) {
+        self.port = port; self.key = key; self.page = page; self.icon = icon; self.push = push; self.handler = handler
     }
 
     public var running: Bool { listener != nil }

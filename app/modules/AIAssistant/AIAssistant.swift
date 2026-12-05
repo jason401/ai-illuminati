@@ -20,12 +20,22 @@ public struct LaneMessage: Codable, Identifiable, Equatable {
     public var device: String? = nil      // where the user wrote it (a Mac's name, "iPhone")
     public var plan: UUID? = nil          // the plan card this message shows
     public var forgotten: Bool? = nil     // "잊기": the text is gone, the place stays
+    public var chips: [LaneChip]? = nil   // what this turn changed (a setting, a fact): shown under it with an undo
     public init(id: UUID = UUID(), at: Date = Date(), kind: Kind, text: String, engine: String? = nil, trigger: String? = nil,
                 device: String? = nil, plan: UUID? = nil) {
         self.id = id; self.at = at; self.kind = kind; self.text = text; self.engine = engine; self.trigger = trigger
         self.device = device; self.plan = plan
     }
     public var isForgotten: Bool { forgotten == true }
+}
+
+// A line under an answer: "설정 바꿈 …" or "기억함 …", with its undo (the setting's log entry or the fact's id).
+public struct LaneChip: Codable, Equatable, Identifiable {
+    public enum Kind: String, Codable { case setting, fact }
+    public var kind: Kind
+    public var id: String
+    public var text: String
+    public init(kind: Kind, id: String, text: String) { self.kind = kind; self.id = id; self.text = text }
 }
 
 // One open loop: who waits for what from whom, until when. Mail bodies are never kept, only a reference and a line.
@@ -60,7 +70,10 @@ public struct AssistantWake: Codable, Identifiable, Equatable {
 
 // "이 일을 이렇게 돌릴게": the assistant proposes; only the user starts it, and exactly what was approved runs.
 public struct AssistantPlan: Codable, Identifiable, Equatable {
-    public enum Mode: String, Codable { case chat, todo, calendar, notion }
+    public enum Mode: String, Codable { case chat, todo, calendar, notion, settings }
+    // What the approved work may do; the user picks it on the card (not part of the fixed fields): opinion reads and
+    // answers once, work runs as a normal chat or TODO under the app's usual rules and cards.
+    public enum Access: String, Codable, CaseIterable { case opinion, work }
     public enum State: String, Codable { case proposed, approved, rejected, started, done, failed }
     public var id: UUID
     public var created: Date
@@ -81,6 +94,8 @@ public struct AssistantPlan: Codable, Identifiable, Equatable {
     public var link: String? = nil        // the chat or TODO it became
     public var result: String? = nil
     public var decided: Date? = nil
+    public var access: Access? = nil      // chosen when approved
+    public var auto: Bool? = nil          // approved by an automation the user agreed to (AssistantSettings.autoRoutines)
 
     public var fingerprint: String {
         let actions = action ?? [:]
@@ -151,7 +166,40 @@ public struct AssistantSettings: Codable, Equatable {
     public var mailMinutes = 10
     public var important: [String] = []        // senders or words that always matter (rules beside rules.md)
     public var readFolders: [String] = []      // folders the assistant may read (never write)
+    // Added later: optional, so an older settings.json still reads (a missing key is the default).
+    public var pastDays: Int? = nil            // the board remembers this many days back
+    public var futureDays: Int? = nil          // and this many ahead
+    public var sources: [String]? = nil        // what is synced into the board (AssistantSource raw values)
+    public var digest: String? = nil           // who digests changes: auto (local first), local, cloud, off
+    public var digestCloud: Int? = nil         // cloud digests a day at most
+    public var notionMinutes: Int? = nil
+    public var chatSettings: Bool? = nil       // the assistant may change these from the lane (only the window turns it off/on)
+    public var autoRoutines: [String]? = nil   // routine kinds the user let run without a card (calendar, meetingNotes, notionTodo)
     public init() {}
+
+    public var past: Int { pastDays ?? 14 }
+    public var future: Int { futureDays ?? 60 }
+    public var synced: [AssistantSource] { (sources ?? AssistantSource.defaults.map(\.rawValue)).compactMap(AssistantSource.init(rawValue:)) }
+    public var digestMode: String { digest ?? "auto" }
+    public var cloudDigests: Int { digestCloud ?? 20 }
+    public var notionEvery: Int { notionMinutes ?? 30 }
+    public var chatCanChange: Bool { chatSettings ?? true }
+    public var automatic: [String] { autoRoutines ?? [] }
+}
+
+// What the app reads on its own (no AI, no quota) and keeps as snapshots for the board.
+public enum AssistantSource: String, Codable, CaseIterable {
+    case calendar, mail, notion, todo, messages
+    public static let defaults: [AssistantSource] = [.calendar, .mail, .notion, .todo]   // iMessage is private: off until the user adds it
+    public var title: String {
+        switch self {
+        case .calendar: return L("캘린더", "Calendar")
+        case .mail: return L("메일", "Mail")
+        case .notion: return "Notion"
+        case .todo: return "TODO"
+        case .messages: return "iMessage"
+        }
+    }
 }
 
 public enum AssistantFailure: Error, Equatable { case noEngine, failed(String) }

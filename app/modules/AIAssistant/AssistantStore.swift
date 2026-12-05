@@ -8,17 +8,18 @@ import AILocalization
 //   rules.md            the user's rules;    settings.json  times, engines, limits
 //   ledger.json  wakes.json  plans/<id>.json  budget.json  cursors.json
 //   days/YYYY-MM-DD.md  one line per turn, and the night's summary;  audit.jsonl  tool calls and decisions
+//   facts.json  snapshots/<source>.json  digest.json  now.md (the board)  settings_log.jsonl  weeks/YYYY-Www.md
 //   work/               the only folder a turn may write
 // Thread safe: turns run on workers, the screens on the main thread.
 public final class AssistantStore {
     public let root: URL
-    private let lock = NSLock()
-    private let fm = FileManager.default
-    static let maxLedger = 50, maxWakes = 20, maxSelf = 6000, maxRules = 8000
+    let lock = NSLock()
+    let fm = FileManager.default
+    static let maxLedger = AssistantLimits.openLedger, maxWakes = AssistantLimits.openWakes, maxSelf = 6000, maxRules = 8000
 
     public init(root: URL) {
         self.root = root
-        for dir in ["lane", "days", "plans", "work"] {
+        for dir in ["lane", "days", "plans", "work", "snapshots", "weeks"] {
             try? fm.createDirectory(at: root.appendingPathComponent(dir), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         }
     }
@@ -50,18 +51,18 @@ public final class AssistantStore {
         let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = format; return f.string(from: date)
     }
 
-    private func read<T: Decodable>(_ name: String, _ type: T.Type) -> T? {
+    func read<T: Decodable>(_ name: String, _ type: T.Type) -> T? {
         guard let data = try? Data(contentsOf: root.appendingPathComponent(name)) else { return nil }
         return try? Self.decoder.decode(type, from: data)
     }
-    @discardableResult private func write<T: Encodable>(_ name: String, _ value: T) -> Bool {
+    @discardableResult func write<T: Encodable>(_ name: String, _ value: T) -> Bool {
         do {
             let data = try Self.encoder.encode(value)
             try data.write(to: root.appendingPathComponent(name), options: .atomic)
             return true
         } catch { return false }
     }
-    private func text(_ url: URL) -> String { (try? String(contentsOf: url, encoding: .utf8)) ?? "" }
+    func text(_ url: URL) -> String { (try? String(contentsOf: url, encoding: .utf8)) ?? "" }
 
     // MARK: lane
     private var laneFiles: [URL] {
@@ -126,6 +127,16 @@ public final class AssistantStore {
         var ledger = read("ledger.json", [LedgerItem].self) ?? []
         ledger.removeAll { $0.fromMessage == id }
         write("ledger.json", ledger)
+        var facts = read("facts.json", [AssistantFact].self) ?? []
+        if facts.contains(where: { $0.message == id }) { facts.removeAll { $0.message == id }; write("facts.json", facts) }
+        // Settings stay (they are state, not words); the log only loses its link to the message.
+        let log = root.appendingPathComponent("settings_log.jsonl")
+        let changes = text(log).split(separator: "\n").compactMap { try? Self.decoder.decode(AssistantSettingChange.self, from: Data($0.utf8)) }
+        if changes.contains(where: { $0.message == id }) {
+            let kept = changes.map { change -> AssistantSettingChange in var c = change; if c.message == id { c.message = nil }; return c }
+            try? (kept.compactMap { try? Self.encoder.encode($0) }.map { String(decoding: $0, as: UTF8.self) }.joined(separator: "\n") + "\n")
+                .write(to: log, atomically: true, encoding: .utf8)
+        }
         if let plan = gone.plan, var saved = read("plans/\(plan.uuidString).json", AssistantPlan.self) {
             saved.goal = ""; saved.done = ""; saved.why = ""; saved.result = nil
             saved.action = saved.action.map { $0.mapValues { _ in "" } }   // a routine's content (a Notion page body) goes too
@@ -204,8 +215,8 @@ public final class AssistantStore {
         let reason = reason.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !reason.isEmpty else { throw AssistantFailure.failed(L("깨울 이유를 적어 줘.", "Give a reason for the wake.")) }
         if kind == .wake {
-            guard at.timeIntervalSince(now) >= 600 - 1 else { throw AssistantFailure.failed(L("10분 뒤부터 예약할 수 있어.", "A wake must be at least 10 minutes ahead.")) }
-            guard at.timeIntervalSince(now) <= 7 * 86400 else { throw AssistantFailure.failed(L("7일 안으로만 예약할 수 있어.", "A wake must be within 7 days.")) }
+            guard at.timeIntervalSince(now) >= AssistantLimits.wakeAhead.lowerBound - 1 else { throw AssistantFailure.failed(L("10분 뒤부터 예약할 수 있어.", "A wake must be at least 10 minutes ahead.")) }
+            guard at.timeIntervalSince(now) <= AssistantLimits.wakeAhead.upperBound else { throw AssistantFailure.failed(L("7일 안으로만 예약할 수 있어.", "A wake must be within 7 days.")) }
         }
         // Whole seconds: the saved milliseconds then read back as the same time (no sub-millisecond drift past `now`).
         let at = Date(timeIntervalSince1970: at.timeIntervalSince1970.rounded(.up))
@@ -258,11 +269,12 @@ public final class AssistantStore {
         public var lastBackground: Date?
         public var ran: [String: String] = [:]   // slot (brief, evening, night) → the day it last ran
         public var seen: Date?          // the user last looked at the lane
+        public var digests: Int? = nil  // cloud digests today (a budget of their own)
     }
     public func budget(now: Date = Date()) -> Budget {
         lock.lock(); defer { lock.unlock() }
         var b = read("budget.json", Budget.self) ?? Budget()
-        if b.day != Self.day(now) { b.day = Self.day(now); b.wakes = 0 }
+        if b.day != Self.day(now) { b.day = Self.day(now); b.wakes = 0; b.digests = 0 }
         return b
     }
     public func changeBudget(now: Date = Date(), _ change: (inout Budget) -> Void) {
@@ -296,6 +308,28 @@ public final class AssistantStore {
         try? (body.trimmingCharacters(in: .newlines) + "\n\n## " + L("요약", "Summary") + "\n" + summary + "\n").write(to: file, atomically: true, encoding: .utf8)
     }
 
+    // MARK: settings log
+    // One line per change. A run of window edits to one key within two minutes is one change (a typed name is not ten).
+    public func logSetting(_ change: AssistantSettingChange) {
+        lock.lock(); defer { lock.unlock() }
+        let file = root.appendingPathComponent("settings_log.jsonl")
+        var lines = text(file).split(separator: "\n").map(String.init)
+        if change.by == "window", let last = lines.last, let previous = try? Self.decoder.decode(AssistantSettingChange.self, from: Data(last.utf8)),
+           previous.by == "window", previous.key == change.key, change.at.timeIntervalSince(previous.at) < 120 {
+            var merged = change; merged.id = previous.id; merged.from = previous.from
+            lines.removeLast()
+            if merged.from != merged.to, let data = try? Self.encoder.encode(merged) { lines.append(String(decoding: data, as: UTF8.self)) }
+        } else if let data = try? Self.encoder.encode(change) {
+            lines.append(String(decoding: data, as: UTF8.self))
+        }
+        try? (lines.suffix(2000).joined(separator: "\n") + "\n").write(to: file, atomically: true, encoding: .utf8)
+    }
+    public func settingChanges(limit: Int = 200) -> [AssistantSettingChange] {
+        lock.lock(); defer { lock.unlock() }
+        let lines = text(root.appendingPathComponent("settings_log.jsonl")).split(separator: "\n").suffix(limit)
+        return lines.compactMap { try? Self.decoder.decode(AssistantSettingChange.self, from: Data($0.utf8)) }
+    }
+
     public func audit(_ entry: [String: Any], at date: Date = Date()) {
         var entry = entry
         entry["at"] = ISO8601DateFormatter().string(from: date)
@@ -324,13 +358,15 @@ public final class AssistantStore {
         public var wakes: [AssistantWake]? = nil
         public var cursors: [String: String]? = nil
         public var budget: Budget? = nil
+        public var facts: [AssistantFact]? = nil
+        public var board: String? = nil
     }
     public func mirror(device: String, now: Date = Date()) -> Mirror {
         lock.lock()
         let cursors = read("cursors.json", [String: String].self)
         lock.unlock()
         return Mirror(device: device, written: now, persona: persona, settings: settings, rules: rules, selfNotes: selfNotes, ledger: ledger,
-               plans: plans, messages: recent(Int.max), wakes: wakes, cursors: cursors, budget: budget(now: now))
+               plans: plans, messages: recent(Int.max), wakes: wakes, cursors: cursors, budget: budget(now: now), facts: facts, board: board)
     }
     // Taking over: the copy replaces this Mac's state when it is newer than this Mac's newest message.
     public func adopt(_ mirror: Mirror) {
@@ -342,6 +378,7 @@ public final class AssistantStore {
         if let wakes = mirror.wakes { write("wakes.json", wakes) }
         if let cursors = mirror.cursors { write("cursors.json", cursors) }
         if let budget = mirror.budget { write("budget.json", budget) }
+        if let facts = mirror.facts { write("facts.json", facts) }
         let localFiles = laneFiles
         for file in localFiles { try? fm.removeItem(at: file) }
         let planFolder = root.appendingPathComponent("plans")

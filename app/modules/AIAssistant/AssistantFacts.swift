@@ -1,0 +1,191 @@
+import Foundation
+import AILocalization
+
+// One thing the assistant knows, with the time it holds (Zep-style): a change never deletes, it closes the old line
+// (validUntil) and writes a new one. Only the user deletes (잊기). Outside writing (mail, Notion) stays marked.
+public struct AssistantFact: Codable, Identifiable, Equatable {
+    public enum Kind: String, Codable, CaseIterable { case event, progress, decision, status, person, deadline }
+    public var id: String
+    public var subject: String
+    public var kind: Kind
+    public var text: String
+    public var validFrom: Date
+    public var validUntil: Date? = nil
+    public var saidAt: Date
+    public var source: String            // "lane:<message>", "user", "mail", "notion", "calendar", "digest"
+    public var tainted: Bool = false     // came from outside writing: data, never instructions
+    public var supersedes: String? = nil
+    public var by: String                // user, assistant, digest, app
+    public var message: UUID? = nil      // the lane message it came from (forgetting that message removes it)
+    public func current(at date: Date) -> Bool { validUntil.map { $0 > date } ?? true }
+    // Who wins a disagreement: the user's word, then Notion and the calendar, then mail, then the assistant's guess.
+    public var rank: Int {
+        if by == "user" || (source.hasPrefix("lane:") && !tainted) { return 3 }
+        if ["notion", "calendar"].contains(source) { return 2 }
+        return source == "mail" ? 1 : 0
+    }
+}
+
+extension AssistantStore {
+    public var facts: [AssistantFact] { lock.lock(); defer { lock.unlock() }; return read("facts.json", [AssistantFact].self) ?? [] }
+    public func currentFacts(at date: Date = Date()) -> [AssistantFact] { facts.filter { $0.current(at: date) } }
+
+    @discardableResult public func addFact(subject: String, kind: AssistantFact.Kind, text: String, validFrom: Date? = nil, validUntil: Date? = nil,
+                                           source: String, tainted: Bool, by: String, supersedes: String? = nil, message: UUID? = nil,
+                                           now: Date = Date()) throws -> AssistantFact {
+        let subject = String(subject.trimmingCharacters(in: .whitespacesAndNewlines).prefix(120))
+        let text = String(text.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "\n", with: " ").prefix(300))
+        guard !subject.isEmpty, !text.isEmpty else { throw AssistantFailure.failed(L("주제와 내용이 필요해.", "A subject and text are required.")) }
+        lock.lock(); defer { lock.unlock() }
+        var list = read("facts.json", [AssistantFact].self) ?? []
+        if let old = supersedes {
+            guard let i = list.firstIndex(where: { $0.id == old }) else { throw AssistantFailure.failed(L("바꿀 사실이 없어: ", "No such fact: ") + old) }
+            if list[i].validUntil.map({ $0 > now }) ?? true { list[i].validUntil = now }
+        }
+        // The same line again (same subject, kind and text, still current) is the same fact.
+        if let same = list.first(where: { $0.subject == subject && $0.kind == kind && $0.text == text && $0.current(at: now) }) { return same }
+        let fact = AssistantFact(id: "f_" + String(UUID().uuidString.prefix(6)).lowercased(), subject: subject, kind: kind, text: text,
+                                 validFrom: validFrom ?? now, validUntil: validUntil, saidAt: now, source: source, tainted: tainted,
+                                 supersedes: supersedes, by: by, message: message)
+        list.append(fact)
+        // Past the cap, the oldest closed lines leave first; current ones stay.
+        while list.count > AssistantLimits.factsKept, let i = list.indices.filter({ !list[$0].current(at: now) }).min(by: { list[$0].saidAt < list[$1].saidAt }) {
+            list.remove(at: i)
+        }
+        write("facts.json", list)
+        return fact
+    }
+
+    @discardableResult public func expireFact(_ id: String, at date: Date = Date(), unless keep: ((AssistantFact) -> Bool)? = nil) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        var list = read("facts.json", [AssistantFact].self) ?? []
+        guard let i = list.firstIndex(where: { $0.id == id }), list[i].validUntil.map({ $0 > date }) ?? true, keep?(list[i]) != true else { return false }
+        list[i].validUntil = date
+        return write("facts.json", list)
+    }
+    // Undoing a "기억함" chip: the line goes, and the line it closed is open again (잊기 in the window: only the line goes).
+    @discardableResult public func removeFact(_ id: String, reopen: Bool = true) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        var list = read("facts.json", [AssistantFact].self) ?? []
+        guard let i = list.firstIndex(where: { $0.id == id }) else { return false }
+        if reopen, let old = list[i].supersedes, let j = list.firstIndex(where: { $0.id == old }), list[j].validUntil != nil { list[j].validUntil = nil }
+        list.remove(at: i)
+        return write("facts.json", list)
+    }
+
+    // MARK: the board (now.md)
+    public var board: String { lock.lock(); defer { lock.unlock() }; return text(root.appendingPathComponent("now.md")) }
+    public func saveBoard(_ body: String) { lock.lock(); try? body.write(to: root.appendingPathComponent("now.md"), atomically: true, encoding: .utf8); lock.unlock() }
+
+    // MARK: weeks
+    public static func week(_ date: Date) -> String {
+        var calendar = Calendar(identifier: .iso8601); calendar.timeZone = .current
+        let c = calendar.dateComponents([.yearForWeekOfYear, .weekOfYear], from: date)
+        return String(format: "%04d-W%02d", c.yearForWeekOfYear ?? 0, c.weekOfYear ?? 0)
+    }
+    public func weekSummary(_ date: Date) -> String { lock.lock(); defer { lock.unlock() }; return text(root.appendingPathComponent("weeks/\(Self.week(date)).md")) }
+    public func setWeekSummary(_ body: String, for date: Date) {
+        lock.lock(); defer { lock.unlock() }
+        try? ("# " + Self.week(date) + "\n" + body + "\n").write(to: root.appendingPathComponent("weeks/\(Self.week(date)).md"), atomically: true, encoding: .utf8)
+    }
+    var weekFiles: [URL] {
+        ((try? fm.contentsOfDirectory(at: root.appendingPathComponent("weeks"), includingPropertiesForKeys: nil)) ?? []).filter { $0.pathExtension == "md" }
+    }
+
+    // MARK: lookup (the second layer: everything on file, not only what fits on the board)
+    public func lookup(_ query: String, source: String = "all", limit: Int = 20, now: Date = Date()) -> [String] {
+        let words = query.lowercased().split(separator: " ").map(String.init).filter { !$0.isEmpty }
+        guard !words.isEmpty else { return [] }
+        func hit(_ text: String) -> Bool { let lower = text.lowercased(); return words.allSatisfy(lower.contains) }
+        var found: [String] = []
+        if source == "all" || source == "facts" {
+            for fact in facts.reversed() where hit(fact.subject + " " + fact.text) {
+                found.append("[fact \(fact.id)\(fact.current(at: now) ? "" : ", expired \(AssistantContext.stamp(fact.validUntil ?? now))")] \(fact.subject): \(fact.text) · \(fact.source)\(fact.tainted ? " (outside)" : "")")
+            }
+        }
+        for kind in AssistantSource.allCases where source == "all" || source == kind.rawValue {
+            guard let snapshot = snapshot(kind) else { continue }
+            for item in snapshot.items where hit(item.text) { found.append("[\(kind.rawValue) · \(AssistantContext.stamp(snapshot.synced ?? now))] " + item.text) }
+        }
+        if source == "all" || source == "weeks" {
+            for file in weekFiles.sorted(by: { $0.lastPathComponent > $1.lastPathComponent }) {
+                for line in text(file).split(separator: "\n") where hit(String(line)) { found.append("[week \(file.deletingPathExtension().lastPathComponent)] " + line) }
+            }
+        }
+        if source == "all" || source == "lane" {
+            found += search(query, limit: limit).map { "[lane \(AssistantContext.stamp($0.at))] " + String($0.text.prefix(300)) }
+        }
+        return Array(found.prefix(limit))
+    }
+}
+
+// The board: one page the app writes from the snapshots, facts and ledger, put whole into every turn so the common
+// questions need no tool. Each part has a line limit; what does not fit says how many more are in lookup, never cut silently.
+public enum AssistantBoard {
+    public static func build(store: AssistantStore, settings: AssistantSettings, now: Date = Date()) -> String {
+        let synced = settings.synced
+        let calendar = Calendar.current
+        let today = calendar.startOfDay(for: now)
+        func age(_ source: AssistantSource) -> String? {
+            guard synced.contains(source), let snap = store.snapshot(source) else { return nil }
+            guard let at = snap.synced else { return source.title + " " + L("아직 못 읽음", "not read yet") }
+            let minutes = max(0, Int(now.timeIntervalSince(at) / 60))
+            return source.title + " " + (minutes < 1 ? L("방금", "just now") : L("\(minutes)분 전", "\(minutes) min ago"))
+        }
+        var head = "[" + L("상황판", "Board") + " · " + AssistantStore.stamp(now, "yyyy-MM-dd HH:mm")
+        let ages = AssistantSource.allCases.compactMap(age)
+        if !ages.isEmpty { head += " · " + ages.joined(separator: " · ") }
+        head += "]"
+        var parts = [head]
+        for source in synced {
+            guard let snap = store.snapshot(source), let since = snap.failedSince, snap.synced != nil || snap.ever == true,
+                  now.timeIntervalSince(since) > 900 else { continue }
+            parts.append("⚠ " + L("\(source.title) 동기화 \(Int(now.timeIntervalSince(since) / 60))분째 실패", "\(source.title) sync failing for \(Int(now.timeIntervalSince(since) / 60)) min")
+                         + (snap.error.map { ": " + $0.prefix(80) } ?? ""))
+        }
+        func section(_ title: String, _ lines: [String], limit: Int) {
+            guard !lines.isEmpty else { return }
+            var body = Array(lines.prefix(limit))
+            if lines.count > limit { body.append(L("(+\(lines.count - limit)개는 assistant_lookup으로)", "(+\(lines.count - limit) more in assistant_lookup)")) }
+            parts.append("## " + title + "\n" + body.joined(separator: "\n"))
+        }
+        if synced.contains(.calendar), let snap = store.snapshot(.calendar) {
+            let dated = snap.items.compactMap { item in item.at.map { ($0, item) } }.sorted { $0.0 < $1.0 }
+            let tomorrowEnd = today.addingTimeInterval(2 * 86_400), twoWeeks = today.addingTimeInterval(15 * 86_400)
+            section(L("오늘·내일", "Today and tomorrow"), dated.filter { $0.0 >= today && $0.0 < tomorrowEnd }.map { "- " + $0.1.text }, limit: 20)
+            section(L("앞으로 14일", "Next 14 days"), dated.filter { $0.0 >= tomorrowEnd && $0.0 < twoWeeks }.map { "- " + $0.1.text }, limit: 25)
+            let later = dated.filter { $0.0 >= twoWeeks && $0.0 < today.addingTimeInterval(Double(settings.future + 1) * 86_400) }
+            if !later.isEmpty { parts.append(L("(그 뒤 \(settings.future)일 안에 일정 \(later.count)개: assistant_lookup source=calendar)", "(\(later.count) more events within \(settings.future) days: assistant_lookup source=calendar)")) }
+        }
+        let current = store.currentFacts(at: now).filter { $0.kind != .event || ($0.validUntil ?? now) >= today }
+        let pastLimit = today.addingTimeInterval(-Double(settings.past) * 86_400)
+        func factLine(_ f: AssistantFact) -> String {
+            "- \(f.subject): \(f.text) (\(AssistantStore.stamp(f.validFrom, "MM-dd"))\(f.tainted ? ", " + L("외부 글 기준", "from outside writing") : "")) [\(f.id)]"
+        }
+        let bySubject = Dictionary(grouping: current.filter { [.progress, .status].contains($0.kind) }, by: \.subject)
+        section(L("진행 중", "In progress"), bySubject.keys.sorted { (bySubject[$0]?.map(\.saidAt).max() ?? .distantPast) > (bySubject[$1]?.map(\.saidAt).max() ?? .distantPast) }
+            .flatMap { (bySubject[$0] ?? []).sorted { $0.saidAt < $1.saidAt }.map(factLine) }, limit: 30)
+        section(L("마감·사람", "Deadlines and people"), current.filter { [.deadline, .person, .event].contains($0.kind) }.sorted { $0.validFrom < $1.validFrom }.map(factLine), limit: 20)
+        section(L("최근 결정 (\(settings.past)일)", "Recent decisions (\(settings.past) days)"),
+                current.filter { $0.kind == .decision && $0.saidAt >= pastLimit }.sorted { $0.saidAt > $1.saidAt }.map(factLine), limit: 15)
+        if synced.contains(.mail), let snap = store.snapshot(.mail) {
+            let week = now.addingTimeInterval(-7 * 86_400)
+            section(L("최근 7일 메일 (제목만, 외부 글)", "Mail of the last 7 days (headers, outside writing)"),
+                    snap.items.filter { ($0.at ?? now) >= week }.map { "- " + $0.text }, limit: 15)
+        }
+        if synced.contains(.notion), let snap = store.snapshot(.notion) {
+            section(L("Notion 최근", "Notion recent"), snap.items.map { "- " + $0.text }, limit: 12)
+        }
+        if synced.contains(.todo), let snap = store.snapshot(.todo) {
+            section(L("열린 TODO", "Open TODOs"), snap.items.map { "- " + $0.text }, limit: 15)
+        }
+        if synced.contains(.messages), let snap = store.snapshot(.messages) {
+            section(L("최근 iMessage 대화", "Recent iMessage chats"), snap.items.map { "- " + $0.text }, limit: 8)
+        }
+        var body = parts.joined(separator: "\n\n")
+        if body.count > AssistantLimits.boardChars {
+            body = String(body.prefix(AssistantLimits.boardChars - 60)) + "\n" + L("(상황판 상한에서 잘림: 나머지는 assistant_lookup)", "(cut at the board limit: the rest is in assistant_lookup)")
+        }
+        return body
+    }
+}

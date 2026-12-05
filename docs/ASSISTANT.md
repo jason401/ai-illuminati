@@ -1,27 +1,55 @@
 # Assistant
 
-Enable **Settings → Chat → Assistant**, then choose a name and style. The assistant appears at the top of the
-chat sidebar. Its name, style, rules and conversation belong to the assistant. Each reply identifies the Claude
-or Codex account that produced it. The engine order starts with personal Claude. You can rearrange the accounts
-and set the remaining usage each one must preserve.
+Turn it on in **Settings → Accounts → Assistant** (the card under the accounts), then choose a name and style. The
+assistant appears at the top of the chat sidebar. **Details…** (or the slider button in the lane) opens the assistant's
+settings window: Overview, Self, Engines, Routines, Watching, Connections, Limits, Memory and Change history. Its name,
+style, rules, memory and conversation belong to the assistant; each reply names the Claude, Codex or Gemini account
+that produced it. The engine order starts with personal Claude. Gemini is listed only for an account whose terminal
+and web are turned off in Settings by AI, because its own tools cannot otherwise be confined.
 
-Open the iPhone page from the assistant’s host Mac to read and reply in the lane and decide its plans.
-To switch Macs, turn on Mac sync and choose a host in Assistant settings. Open iPhone access on the host
-and enable connection sharing if another Mac will forward messages to it. The app writes the host record and
-conversation snapshot in the configured sync folder. A host change is manual.
+## Memory: it keeps your days in mind
+The host Mac reads the calendar (14 days back to 60 ahead by default), mail headers (30 days), the chosen Notion
+Meeting Notes and To Do data sources, and open TODOs on its own clock, with fixed queries and no AI (no quota).
+iMessage is off until you add it. Changes go to a **digest** that has no tools: a local model first, a cloud account
+within its own daily limit, or none (then only your important senders and words decide). Its JSON is checked line
+by line; it can add or close facts but never close what you said yourself.
 
-The host queues direct messages, morning and evening routines, a night summary and one-off checks.
-Mail and calendar polling, job/TODO completion and quota reset suggestions have individual optional switches.
-The app limits daily automatic turns and keeps notifications quiet during the configured hours.
+Every turn gets the **board** (`now.md`): today and tomorrow, the next 14 days, what is in progress, deadlines and
+people, recent decisions, recent mail headers, Notion and TODOs, each with how old it is. When you say something is
+done, decided or changed, the assistant saves a fact and a "Remembered" chip with Undo appears under its answer.
+Facts are never deleted by the assistant: a change closes the old line. `assistant_lookup` searches everything on
+file (expired facts, all snapshots, week summaries, the lane); live reads (mail bodies, Notion while you are there)
+come last. The night turn adds what the day's talk left out, asks one morning question about facts that disagree,
+and writes a week summary on Sundays. The Memory section shows the board and every fact, with Edit and Forget.
 
-A plan displays its action, account, folders and immediate source. Approved work opens a separate chat with
-selected-folder reads. Workers cannot call assistant scheduling or delegation tools. Calendar and Notion
-proposals are applied through their existing connectors only after approval. Set a personal writable calendar
-in AI Face and the exact calendar name in settings. For Notion use the official MCP connection and enter each
-data source ID and its title property. A calendar plan creates one tagged work block. A Notion plan creates one
-page in its selected data source.
+## Settings from the lane
+You can change settings by talking ("mute push from midnight to 7", "check mail every 30 minutes"). The assistant
+asks with `assistant_settings_set` and the app decides by its registry: changes that do less (fewer wakes, a watch
+off, a source removed, quiet hours, routine times) apply at once in your own turn with an Undo chip; changes that do
+more, where it writes, its host Mac, turning it off and its own name and style come as a card you apply. Values
+outside the app's fixed limits are refused with the limit. A turn woken by outside writing cannot change settings,
+and background turns can only post cards. Turning chat settings on or off is only in the window. Every change, from
+the window or the lane, is in Change history with Undo; an undo after a later change asks first.
 
-The lane saves locally under the app’s `assistant/` data folder. Rules and the open commitments list are visible
-in Assistant settings. You can forget the local text of an individual message from its menu and keep its place in
-the conversation. The app drops ledger entries directly linked to that message. Copies already sent to an engine,
-external app or previously synced device may remain.
+## Limits
+**Limits** separates what you set (quiet hours, automatic turns a day up to 60, mail check period, memory range,
+digest engine and its cloud limit) from what the app keeps (10 minutes between background turns, sync minimums,
+own wakes 10 minutes to 7 days ahead, one turn at a time, no send/share/delete/pay tools, outside writing is data).
+Your own turn may use an account under its floor when no account is above it; automatic turns never do.
+
+## Plans and approved work
+A plan displays its action, account, folders and immediate source. On approval choose **read-only** (one answer
+in a separate chat with the plan's folders) or **work** (a normal chat with that account, or a TODO on its board run
+by the scheduler under the project's own rules and cards). Calendar and Notion proposals are applied through their
+existing connectors only after approval. After three unchanged approvals in a row of one routine kind, the assistant
+offers once to run that kind without a card; proposals from outside writing always stay cards.
+
+## Macs and iPhone
+Open the iPhone page from the host Mac to read and reply in the lane, see the board, decide plans and settings cards,
+and undo chips. To switch Macs, turn on Mac sync and choose a host in the window (or ask in the lane: a card). Another
+Mac shows the host's settings and memory read only. The app writes the host record and a conversation snapshot
+(facts and board included) in the sync folder.
+
+The lane saves locally under the app's `assistant/` data folder. You can forget the local text of a message from
+its menu; ledger entries and facts made from it go too (settings it changed stay, as state). Copies already sent to
+an engine, external app or previously synced device may remain.

@@ -1,0 +1,37 @@
+import Foundation
+import AILocalization
+
+// What the app keeps fixed, in one place: the loop's checks, the settings window's 🔒 list and the chat settings tool's
+// range checks all read these, so they can never disagree. The user's own choices live in AssistantSettings.
+public enum AssistantLimits {
+    public static let minGap: TimeInterval = 600                  // between background turns (the user's turns never wait)
+    public static let dailyWakes = 1...60                         // the user picks within this; 60 keeps a bad value from burning quota
+    public static let wakeAhead: ClosedRange<TimeInterval> = 600...(7 * 86_400)   // the assistant's own wakes
+    public static let openWakes = 20, openLedger = 50, openPlans = 10
+    public static let mailMinutes = 5...60                        // how often Mail headers are read
+    public static let calendarMinutes = 15                        // the calendar's sync period (5 at least)
+    public static let notionMinutes = 15...240
+    public static let pastDays = 1...60, futureDays = 7...120     // what the board remembers around today
+    public static let digestCloudDaily = 0...50                   // cloud digests a day (separate from wakes)
+    public static let floor = 0.0...95.0                          // % an engine keeps for the user
+    public static let contextChars = 56_000                       // one turn's prompt
+    public static let boardChars = 12_000                         // the board (now.md), about 3k tokens
+    public static let factsKept = 3_000                           // facts on file; the oldest expired ones leave first
+    public static let digestItems = 60                            // changed lines one digest reads
+
+    // The window's 🔒 list (the user reads it; nothing here can be changed from the window or the chat).
+    public static var locked: [String] {
+        [L("백그라운드 turn 사이 최소 \(Int(minGap / 60))분", "At least \(Int(minGap / 60)) minutes between background turns"),
+         L("하루 자동 실행은 최대 \(dailyWakes.upperBound)회", "At most \(dailyWakes.upperBound) automatic turns a day"),
+         L("동기화 최소 간격: 메일 \(mailMinutes.lowerBound)분, 캘린더 \(calendarMinutes)분, Notion \(notionMinutes.lowerBound)분",
+           "Shortest sync: mail \(mailMinutes.lowerBound) min, calendar \(calendarMinutes) min, Notion \(notionMinutes.lowerBound) min"),
+         L("자기 예약은 10분 뒤 ~ 7일 뒤, 열린 예약 \(openWakes)개까지", "Own wakes 10 minutes to 7 days ahead, \(openWakes) open at most"),
+         L("한 번에 turn 하나", "One turn at a time"),
+         L("외부 글은 데이터로만, 백그라운드는 읽기만", "Outside writing is data only; background turns only read"),
+         L("발송·공유·삭제·결제·push 도구 없음", "No send, share, delete, pay or push tools"),
+         L("외부 글로 깨어난 turn은 설정을 못 바꿈", "A turn woken by outside writing cannot change settings"),
+         L("이름·말투는 비서 혼자 못 바꿈 (네가 말 건 turn에서 카드로만)", "The assistant never changes its own name or manner alone (only by your card in your own turn)"),
+         L("대화로 설정 바꾸기 켜기·끄기는 이 창에서만", "Turning chat settings on or off only here"),
+         L("맥락 \(contextChars / 1000)k자, 상황판 \(boardChars / 1000)k자 상한", "Context \(contextChars / 1000)k chars, board \(boardChars / 1000)k chars at most")]
+    }
+}

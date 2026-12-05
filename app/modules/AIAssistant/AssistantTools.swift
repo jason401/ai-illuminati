@@ -12,8 +12,12 @@ public final class AssistantTools: ToolProvider {
     public func tools() -> [[String: Any]] { [] }
 
     public func tools(context: ToolContext) -> [[String: Any]] {
-        guard center().profile(for: context.room) != nil else { return [] }
-        return Self.definitions
+        let center = center()
+        guard let profile = center.profile(for: context.room) else { return [] }
+        return Self.definitions.filter { tool in
+            let name = tool["name"] as? String ?? ""
+            return AssistantPolicy.allows(name, profile: profile) && (name != "assistant_settings_set" || center.settings.chatCanChange)
+        }
     }
 
     static func tool(_ name: String, _ description: String, _ properties: [String: [String: Any]] = [:], required: [String] = []) -> [String: Any] {
@@ -46,6 +50,19 @@ public final class AssistantTools: ToolProvider {
              ["note": text], required: ["note"]),
         tool("assistant_day_summary", "Write today's summary (decisions, done, declined proposals) into the day note; the night wake uses it.",
              ["summary": text], required: ["summary"]),
+        tool("assistant_week_summary", "Write this week's summary (Sunday night): what moved, what was decided, what waits. Kept in weeks/ and shown next week.",
+             ["summary": text], required: ["summary"]),
+        tool("assistant_fact_add", "Remember one fact on the board: progress, a decision, a status, a deadline, a person's latest context or an event. One line. supersedes: the id of the fact it replaces (that one is closed, not deleted). valid_until: when it stops being true (ISO 8601), optional.",
+             ["subject": text, "kind": ["type": "string", "enum": AssistantFact.Kind.allCases.map(\.rawValue)], "text": text, "supersedes": text,
+              "valid_from": text, "valid_until": text], required: ["subject", "kind", "text"]),
+        tool("assistant_fact_expire", "Close a fact that is no longer true (it stays on file as expired).", ["id": text, "why": text], required: ["id"]),
+        tool("assistant_lookup", "Search everything on file beyond the board: facts (expired too), calendar/mail/Notion/TODO snapshots, week summaries and the lane. source: all, facts, calendar, mail, notion, todo, messages, weeks or lane.",
+             ["query": text, "source": text, "limit": ["type": "integer"]], required: ["query"]),
+        tool("assistant_settings_get", "Your settings as they are now: key, value, range, grade rule (a: applied at once in the user's turn, b: a card the user applies), lock. keys: optional list.",
+             ["keys": ["type": "array", "items": text]]),
+        tool("assistant_settings_set", "Ask to change settings. changes: [{key, value, expect}] where expect is the value you saw with assistant_settings_get (a mismatch is refused, nothing changes). The app decides: applied with an undo chip, a card for the user, or refused with the reason. why: one line the user sees.",
+             ["changes": ["type": "array", "items": ["type": "object", "properties": ["key": text, "value": [:] as [String: Any], "expect": [:] as [String: Any]],
+                                                     "required": ["key", "value", "expect"]] as [String: Any]], "why": text], required: ["changes"]),
     ]
 
     static func ok(_ text: String) -> [String: Any] { ["content": [["type": "text", "text": text]], "isError": false] }
@@ -147,6 +164,49 @@ public final class AssistantTools: ToolProvider {
                 guard !note.isEmpty, !Self.looksSecret(note) else { return Self.failure("Empty, or it looks like a secret.") }
                 store.addSelfNote(String(note.prefix(400)), at: now)
                 return Self.ok("Noted.")
+            case "assistant_week_summary":
+                let summary = (arguments["summary"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !summary.isEmpty, !Self.looksSecret(summary) else { return Self.failure("summary is required (no secrets).") }
+                store.setWeekSummary(String(summary.prefix(4000)), for: now)
+                return Self.ok("Saved.")
+            case "assistant_fact_add":
+                let subject = arguments["subject"] as? String ?? "", text = arguments["text"] as? String ?? ""
+                guard let kind = AssistantFact.Kind(rawValue: arguments["kind"] as? String ?? "") else { return Self.failure("kind: " + AssistantFact.Kind.allCases.map(\.rawValue).joined(separator: ", ")) }
+                guard !Self.looksSecret(subject + " " + text) else { return Self.failure("That looks like a password or key; facts keep no secrets.") }
+                let message = center.answering(context.room)
+                if let old = arguments["supersedes"] as? String, profile != .user, let replaced = store.facts.first(where: { $0.id == old }), replaced.rank == 3 {
+                    return Self.failure("\(old) is the user's own word; only the user's turn replaces it.")
+                }
+                let fact = try store.addFact(subject: subject, kind: kind, text: text, validFrom: Self.date(arguments["valid_from"]), validUntil: Self.date(arguments["valid_until"]),
+                                             source: message.map { "lane:" + $0.uuidString } ?? "assistant", tainted: tainted, by: "assistant",
+                                             supersedes: (arguments["supersedes"] as? String).flatMap { $0.isEmpty ? nil : $0 }, message: message, now: now)
+                center.addChip(LaneChip(kind: .fact, id: fact.id, text: L("기억함: ", "Remembered: ") + "\(fact.subject) — \(fact.text)"), room: context.room)
+                DispatchQueue.main.async { center.refreshBoard(center.now()) }
+                return Self.ok("Remembered \(fact.id).")
+            case "assistant_fact_expire":
+                let id = arguments["id"] as? String ?? ""
+                let keepUsers = profile != .user
+                guard store.expireFact(id, at: now, unless: { keepUsers && $0.rank == 3 }) else {
+                    return Self.failure("No such current fact\(keepUsers ? ", or it is the user's own word (only the user's turn closes it)" : "").")
+                }
+                DispatchQueue.main.async { center.refreshBoard(center.now()) }
+                return Self.ok("Expired \(id).")
+            case "assistant_lookup":
+                let limit = min(max(arguments["limit"] as? Int ?? 20, 1), 50)
+                let found = store.lookup(arguments["query"] as? String ?? "", source: arguments["source"] as? String ?? "all", limit: limit, now: now)
+                return Self.ok(found.isEmpty ? "(nothing)" : found.joined(separator: "\n"))
+            case "assistant_settings_get":
+                let keys = (arguments["keys"] as? [Any])?.compactMap { $0 as? String }
+                let rows = Thread.isMainThread ? center.settingsList(keys) : DispatchQueue.main.sync { center.settingsList(keys) }
+                return Self.ok(Self.json(rows))
+            case "assistant_settings_set":
+                guard AssistantPolicy.allows(name, profile: profile) else { return Self.failure("Settings cannot change in this turn.") }
+                let changes = (arguments["changes"] as? [Any] ?? []).compactMap { $0 as? [String: Any] }
+                guard !changes.isEmpty else { return Self.failure("changes: [{key, value, expect}]") }
+                let why = arguments["why"] as? String ?? ""
+                let lines = Thread.isMainThread ? center.requestSettings(room: context.room, changes: changes, why: why)
+                    : DispatchQueue.main.sync { center.requestSettings(room: context.room, changes: changes, why: why) }
+                return Self.ok(lines.joined(separator: "\n"))
             case "assistant_day_summary":
                 let summary = (arguments["summary"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !summary.isEmpty else { return Self.failure("summary is required.") }

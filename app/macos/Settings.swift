@@ -1104,6 +1104,7 @@ struct AccountsSettingsTab: View {
             Text(L("계정을 추가하면 브라우저 로그인을 위해 터미널이 열려요. 같은 ChatGPT 계정을 중복 추가하지 마세요.",
                    "Adding opens Terminal for browser sign-in. Add each ChatGPT account only once."))
                 .font(.system(size: 11)).foregroundStyle(.secondary)
+            AssistantSummaryCard(model: model)
             if model.hasLocal {
                 // Models on this Mac (Ollama, MLX, local servers): the window that picks, downloads and deletes them.
                 SettingsCard(title: L("로컬 모델 (내 Mac)", "Local Models (this Mac)")) {
@@ -1250,7 +1251,6 @@ struct ChatSettingsTab: View {
 
     var body: some View {
         SettingsPage {
-            AssistantSettingsCard(model: model)
             ManageChatsCard(discussion: discussion, access: .shared)
             SettingsCard(title: L("AI별 설정", "Settings by AI"),
                          help: L("AI와 관련된 설정은 모두 이 창에 있어요: AI마다 정하는 표(모델, 생각 깊이, 자동으로 부르기, 엔터프라이즈, 그림 담당, 메뉴바)와 모든 AI 공통 설정(메시지 판정, AI끼리 협업, 의견 자동 정리).",

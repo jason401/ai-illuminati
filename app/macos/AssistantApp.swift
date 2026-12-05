@@ -21,11 +21,26 @@ enum AssistantApp {
         center.syncFolder = { devices.settings.enabled && devices.folderAvailable ? devices.folder : nil }
         center.engines = { [weak model] in
             (model?.accounts ?? []).filter {
-                if $0.provider == .claude { return true }
-                if $0.provider == .codex { return CodexUsage.binary != nil }
-                return false
+                switch $0.provider {
+                case .claude: return true
+                case .codex: return CodexUsage.binary != nil
+                case .gemini: return geminiConfined($0)
+                case .ollama: return false
+                }
             }
         }
+        center.macs = { devices.devices.map { ($0.id, $0.assistantName) } }
+        center.hasLocalModel = { [weak model] in model.map { $0.localEnabled && $0.accounts.contains(where: Illuminati.isIt) } ?? false }
+        center.runDigest = { [weak model] prompt, account in
+            if let account {
+                if case .success(let answer) = run(account, room: UUID(), prompt: prompt, profile: .digest, roots: []) { return answer }
+                return nil
+            }
+            guard let local = DispatchQueue.main.sync(execute: { model?.accounts.first(where: Illuminati.isIt) }) else { return nil }
+            if case .success(let answer) = Answerer.ask(local, prompt: prompt, timeout: 240, run: RunConditions().tagged("assistant-digest")) { return answer }
+            return nil
+        }
+        center.readSource = { source, settings, at in read(source, settings: settings, at: at) }
         center.left = { [weak model] in
             guard let usage = model?.latestUsage[$0.id] else { return nil }
             return usage.needsLogin ? 0 : usage.leftNow
@@ -66,11 +81,6 @@ enum AssistantApp {
             }
             return Thread.isMainThread ? find() : DispatchQueue.main.sync(execute: find)
         }
-        center.readCalendar = {
-            let reply = FaceLink.shared.call("calendar_events", [:])
-            guard reply["isError"] as? Bool != true else { return nil }
-            return (reply["content"] as? [[String: Any]])?.first?["text"] as? String
-        }
         center.quotaReset = { [weak model] in
             let at = Date()
             return center.orderedEngines.compactMap { engine -> Date? in
@@ -81,11 +91,6 @@ enum AssistantApp {
                     .filter { $0 > at }.min()
             }.min()
         }
-        center.readMail = {
-            let reply = FaceLink.shared.call("mail_messages", ["days": 1, "limit": 50])
-            guard reply["isError"] as? Bool != true else { return nil }
-            return (reply["content"] as? [[String: Any]])?.first?["text"] as? String
-        }
         center.face = { FaceLink.shared.show($0) }
         center.notify = { title, body in PhoneServer.shared.notifyAssistant(title: title, body: body) }
         center.startPlan = { [weak discussion] plan in
@@ -93,6 +98,17 @@ enum AssistantApp {
             return start(plan, center: center, discussion: discussion)
         }
         center.planProgress = { [weak discussion] plan in
+            if let link = plan.link, link.hasPrefix("todo:") {
+                guard let item = TodoStore.shared.snapshot.items.first(where: { $0.id.uuidString == link.dropFirst(5) }) else {
+                    return (true, false, L("TODO를 찾지 못했어.", "The TODO could not be found."))
+                }
+                switch item.state {
+                case .done: return (true, true, item.result ?? L("완료", "Done"))
+                case .review: return (true, true, item.result ?? L("검토 기다림", "Waiting for review"))
+                case .cancelled: return (true, false, item.lastError ?? L("취소됨", "Cancelled"))
+                default: return nil
+                }
+            }
             guard let room = plan.link.flatMap(UUID.init(uuidString:)),
                   let turn = discussion?.conversations.first(where: { $0.id == room })?.turns.last else {
                 return (true, false, L("작업 채팅을 찾지 못했어.", "The work chat could not be found."))
@@ -124,9 +140,15 @@ enum AssistantApp {
         center.start()
     }
 
+    // Gemini (agy) cannot be held to the gateway's tools alone the way Claude (--restricted) and Codex are; it runs the
+    // assistant only on an account whose terminal and web the user turned off (Answerer then blocks both by hook).
+    static func geminiConfined(_ account: Account) -> Bool {
+        account.provider == .gemini && AICapabilities.rule(account, .terminal) == .off && AICapabilities.rule(account, .web) == .off
+    }
+
     private static func run(_ account: Account, room: UUID, prompt: String, profile: AssistantProfile,
                             roots: [String]) -> Result<String, AssistantFailure> {
-        guard account.provider == .claude || account.provider == .codex else { return .failure(.noEngine) }
+        guard account.provider == .claude || account.provider == .codex || geminiConfined(account) else { return .failure(.noEngine) }
         let allowed = roots.map { WorkspaceRoot(path: $0, directory: true, writable: false) }
         let key = ToolHub.shared.register(room: room, roots: allowed, asker: account, origin: .consulted, assistant: profile)
         defer { ToolHub.shared.revoke(session: key) }
@@ -167,6 +189,7 @@ enum AssistantApp {
         let room = plan.id
         let goal = L("요청자: ", "Requested by: ") + center.persona.shownName + "\n\n" + plan.goal
             + "\n\n" + L("완료 기준: ", "Done when: ") + plan.done
+        if plan.access == .work { return startWork(plan, goal: goal, account: account, discussion: discussion) }
         var work = ChatTurn(question: goal, route: .opinion)
         work.routeNote = L("비서가 요청한 읽기 전용 작업", "Read-only task requested by the assistant")
         let label = AssistantCenter.label(account)
@@ -225,6 +248,129 @@ enum AssistantApp {
         return .success(room.uuidString)
     }
 
+    // Approved as work: a real TODO on its board (the scheduler runs it under the project's own rules and cards) or a
+    // normal chat with the plan's AI (the user's usual chat tools and approvals), not the read-only one-shot answer.
+    private static func startWork(_ plan: AssistantPlan, goal: String, account: Account, discussion: Discussion) -> Result<String, AssistantFailure> {
+        if plan.mode == .todo {
+            guard let board = plan.board, let list = TodoStore.shared.snapshot.lists.first(where: { $0.id.uuidString == board && $0.lock == nil }),
+                  list.project != nil else {
+                return .failure(.failed(L("계획에 맞는 개인 TODO 보드를 찾지 못했어.", "The personal TODO board in this plan could not be found.")))
+            }
+            do {
+                var item = TodoItem(listID: list.id, title: String(plan.goal.prefix(120)), detail: goal)
+                item.id = plan.id; item.state = .ready
+                try TodoStore.shared.update { data in
+                    guard data.item(item.id) == nil else { return }
+                    data.items.append(item)
+                }
+            } catch { return .failure(.failed(error.localizedDescription)) }
+            return .success("todo:" + plan.id.uuidString)
+        }
+        let room = plan.id
+        guard !discussion.conversations.contains(where: { $0.id == room }) else { return .failure(.failed(L("이미 시작된 계획이야.", "This plan already started."))) }
+        discussion.conversations.insert(Conversation(id: room, title: String(plan.goal.prefix(75)), turns: [], shareToDevices: false), at: 0)
+        _ = RemoteChats.configure(discussion, room: room, ["account": account.id])   // a chat that cannot pick keeps its usual routing
+        if let reason = RemoteChats.send(discussion, room: room, text: goal, photos: []) {
+            discussion.conversations.removeAll { $0.id == room && $0.turns.isEmpty }
+            return .failure(.failed(reason))
+        }
+        return .success(room.uuidString)
+    }
+
+    // The app's own fixed reads: nothing an AI wrote decides what is read. On a worker.
+    private static func read(_ source: AssistantSource, settings: AssistantSettings, at: Date) -> Result<[SourceItem], AssistantFailure> {
+        func face(_ name: String, _ arguments: [String: Any]) -> Result<String, AssistantFailure> {
+            let reply = FaceLink.shared.call(name, arguments)
+            let text = (reply["content"] as? [[String: Any]] ?? []).compactMap { $0["text"] as? String }.joined(separator: "\n")
+            return reply["isError"] as? Bool == true ? .failure(.failed(String(text.prefix(200)))) : .success(text)
+        }
+        let day = { (date: Date) in AssistantStore.day(date) }
+        switch source {
+        case .calendar:
+            let today = Calendar.current.startOfDay(for: at)
+            let last = today.addingTimeInterval(Double(settings.future) * 86_400)
+            var start = today.addingTimeInterval(-Double(settings.past) * 86_400), items: [SourceItem] = []
+            while start <= last {   // calendar_events reads 62 days at most
+                let end = min(start.addingTimeInterval(61 * 86_400), last)
+                switch face("calendar_events", ["start": day(start), "end": day(end)]) {
+                case .success(let text): items += AssistantSources.calendarItems(text, now: at)
+                case .failure(let why): return .failure(why)
+                }
+                start = end.addingTimeInterval(86_400)
+            }
+            return .success(items)
+        case .mail:
+            return face("mail_messages", ["days": 30, "limit": 50]).map { AssistantSources.mailItems($0, now: at) }
+        case .messages:
+            return face("messages_chats", [:]).map { text in
+                AssistantSources.lineItems(text.components(separatedBy: "\n").filter { $0.hasPrefix("- ") }.map { String($0.dropFirst(2)) }, prefix: "i")
+            }
+        case .todo:
+            let lines = DispatchQueue.main.sync { () -> [String] in
+                let data = TodoStore.shared.snapshot
+                let boards = Dictionary(data.lists.filter { $0.lock == nil }.map { ($0.id, $0.title) }, uniquingKeysWith: { a, _ in a })
+                return data.items.filter { boards[$0.listID] != nil && ![.done, .cancelled].contains($0.state) }
+                    .map { "\($0.id.uuidString)|\($0.title) · \(boards[$0.listID] ?? "") · \($0.state.rawValue)" }
+            }
+            return .success(AssistantSources.lineItems(lines, prefix: "t"))
+        case .notion:
+            return readNotion(settings)
+        }
+    }
+
+    static var notionServer: MCPServerEntry? {
+        ExternalMCP.shared.servers.first { entry in
+            guard let url = URL(string: entry.url) else { return false }
+            return url.scheme == "https" && url.host?.lowercased() == "mcp.notion.com"
+        }
+    }
+    // A read the app makes itself (the fixed sync query, the window's picker): allowed without a card, reads only.
+    static func notion(_ tool: String, _ arguments: [String: Any]) -> Result<String, AssistantFailure> {
+        guard let server = notionServer else { return .failure(.noEngine) }
+        let reads: Set<String> = ["notion-query-data-sources", "notion-search", "notion-fetch"]
+        guard reads.contains(tool) else { return .failure(.noEngine) }
+        let reply = ExternalMCP.shared.call(server.name + "__" + tool, arguments, approve: { name, asked in name == server.name && asked == tool })
+        let text = (reply["content"] as? [[String: Any]] ?? []).compactMap { $0["text"] as? String }.filter { !$0.hasPrefix("[Result from") }.joined(separator: "\n")
+        return reply["isError"] as? Bool == true ? .failure(.failed(String(text.prefix(200)))) : .success(text)
+    }
+
+    // The newest pages of the two configured data sources (Meeting Notes, To Do): title, date, kind, by page URL.
+    private static func readNotion(_ settings: AssistantSettings) -> Result<[SourceItem], AssistantFailure> {
+        var items: [SourceItem] = []
+        for (source, titleKey, label) in [(settings.meetingNotesSource, settings.meetingNotesTitle, "Meeting Notes"), (settings.todoSource, settings.todoTitle, "To Do")] {
+            guard let source, let id = UUID(uuidString: source) else { continue }
+            let url = "collection://" + id.uuidString.lowercased()
+            var result = notion("notion-query-data-sources", ["data": ["mode": "sql", "data_source_urls": [url],
+                                                                    "query": "SELECT * FROM \"\(url)\" ORDER BY createdTime DESC LIMIT 40"]])
+            if case .failure = result { result = notion("notion-query-data-sources", ["data": ["mode": "rows", "data_source_url": url, "limit": 40]]) }
+            switch result {
+            case .success(let text): items += notionRows(text, title: titleKey, label: label)
+            case .failure(let why): return .failure(why)
+            }
+        }
+        return .success(items)
+    }
+
+    static func notionRows(_ text: String, title: String?, label: String) -> [SourceItem] {
+        guard let start = text.firstIndex(where: { $0 == "{" || $0 == "[" }),
+              let json = try? JSONSerialization.jsonObject(with: Data(text[start...].utf8)) else { return [] }
+        func rows(_ value: Any) -> [[String: Any]] {
+            if let list = value as? [[String: Any]], list.contains(where: { $0["url"] != nil }) { return list }
+            if let object = value as? [String: Any] { return object.values.flatMap(rows) }
+            if let list = value as? [Any] { return list.flatMap(rows) }
+            return []
+        }
+        return rows(json).prefix(40).compactMap { row in
+            guard let url = row["url"] as? String else { return nil }
+            let properties = row["properties"] as? [String: Any] ?? row
+            let name = (title.flatMap { properties[$0] as? String } ?? properties["Name"] as? String ?? properties["title"] as? String ?? "").prefix(120)
+            let date = properties.first { $0.key.hasPrefix("date:") && $0.key.hasSuffix(":start") }?.value as? String ?? (row["createdTime"] as? String).map { String($0.prefix(10)) }
+            let status = ["Status", "State", "Done", "Type"].compactMap { properties[$0].map { "\($0)" } }.first
+            let line = [String(name), date.map { String($0.prefix(16)) }, status, label].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+            return SourceItem(id: "n" + url, text: line)
+        }
+    }
+
     private static func startRoutine(_ plan: AssistantPlan, center: AssistantCenter) -> Result<String, AssistantFailure> {
         guard let action = plan.action else { return .failure(.noEngine) }
         let apply: () -> [String: Any]
@@ -244,10 +390,7 @@ enum AssistantApp {
             let field = meeting ? center.settings.meetingNotesTitle : center.settings.todoTitle
             guard let target = action["Data source"], let source, UUID(uuidString: source) == UUID(uuidString: target),
                   let titleKey = action["Title property"], titleKey == field, let body = action["Content"],
-                  let server = ExternalMCP.shared.servers.first(where: { entry in
-                      guard let url = URL(string: entry.url) else { return false }
-                      return url.scheme == "https" && url.host?.lowercased() == "mcp.notion.com"
-                  }) else {
+                  let server = notionServer else {
                 return .failure(.failed(L("Notion 연결과 데이터 소스 설정을 확인해 줘.", "Check the Notion connection and data source settings.")))
             }
             apply = {
@@ -255,7 +398,7 @@ enum AssistantApp {
                     ["parent": ["data_source_id": target], "pages": [["properties": [titleKey: plan.goal], "content": body]]],
                     approve: { name, tool in name == server.name && tool == "notion-create-pages" })
             }
-        case .chat, .todo:
+        case .chat, .todo, .settings:
             return .failure(.noEngine)
         }
         DispatchQueue.global(qos: .userInitiated).async {
@@ -306,8 +449,9 @@ private struct AssistantSidebar: View {
 private final class AssistantLaneState: ObservableObject {
     @Published var text = ""
     @Published var error = ""
-    @Published var details = false
     @Published var toForget: LaneMessage?
+    @Published var access: [UUID: AssistantPlan.Access] = [:]
+    @Published var undoAgain: (id: String, why: String)?
     @Published var historyLimit = 0
     @Published var sending = false
 }
@@ -326,7 +470,7 @@ private struct AssistantLane: View {
                 Text(center.displayName).font(.headline)
                 Spacer()
                 if center.working != nil { ProgressView().controlSize(.small) }
-                Button { state.details.toggle() } label: { Image(systemName: "slider.horizontal.3") }
+                Button { AssistantSettingsWindow.shared.show(model: model) } label: { Image(systemName: "slider.horizontal.3") }
                     .help(L("비서 설정과 기억", "Assistant settings and memory"))
             }
             .buttonStyle(.borderless).padding(12)
@@ -351,11 +495,11 @@ private struct AssistantLane: View {
                 }
             }
         }
-        .sheet(isPresented: $state.details) {
-            ScrollView { AssistantSettingsCard(model: model).padding(20) }
-                .frame(width: 540, height: 570)
-                .safeAreaInset(edge: .bottom) { Button(L("닫기", "Close")) { state.details = false }.padding(10) }
-        }
+        .alert(L("다시 바뀐 설정", "Changed again"), isPresented: Binding(get: { state.undoAgain != nil }, set: { if !$0 { state.undoAgain = nil } }),
+               presenting: state.undoAgain) { again in
+            Button(L("그래도 되돌리기", "Undo anyway")) { _ = center.undoSetting(again.id, force: true) }
+            Button(L("취소", "Cancel"), role: .cancel) {}
+        } message: { again in Text(again.why) }
         .confirmationDialog(L("이 메시지의 로컬 내용을 지울까?", "Forget this message on this Mac?"),
                             isPresented: Binding(get: { state.toForget != nil }, set: { if !$0 { state.toForget = nil } }),
                             presenting: state.toForget) { message in
@@ -399,6 +543,10 @@ private struct AssistantLane: View {
                    discussion.conversations.contains(where: { $0.id == room }) {
                     Button(L("작업 채팅 열기", "Open work chat")) { discussion.open(room) }
                 }
+                if let room = message.plan.flatMap(center.plan).flatMap(\.link), room.hasPrefix("todo:"),
+                   let chat = TodoStore.shared.snapshot.items.first(where: { $0.id.uuidString == room.dropFirst(5) })?.room {
+                    Button(L("TODO 채팅 열기", "Open TODO chat")) { discussion.open(chat) }
+                }
                 if message.kind == .rule && center.running && !center.rulesDecided().contains(message.id.uuidString) {
                     HStack {
                         Button(L("규칙에 추가", "Add rule")) { center.addRule(from: message) }
@@ -406,6 +554,7 @@ private struct AssistantLane: View {
                     }
                 }
             }
+            chips(message)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .contextMenu {
@@ -413,30 +562,82 @@ private struct AssistantLane: View {
         }
     }
 
+    // "설정 바꿈 …" / "기억함 …" under an answer, each with its undo.
+    @ViewBuilder private func chips(_ message: LaneMessage) -> some View {
+        if let chips = message.chips, !chips.isEmpty, !message.isForgotten {
+            VStack(alignment: .leading, spacing: 3) {
+                ForEach(chips) { chip in
+                    HStack(spacing: 6) {
+                        Image(systemName: chip.kind == .setting ? "gearshape" : "brain").foregroundStyle(.secondary)
+                        Text(chip.text).lineLimit(2)
+                        if center.chipUndone(chip) { Text(L("되돌림", "undone")).foregroundStyle(.secondary) }
+                        else if center.running {
+                            Button(L("되돌리기", "Undo")) {
+                                if chip.kind == .fact { center.undoFact(chip.id); return }
+                                switch center.undoSetting(chip.id) {
+                                case .done: break
+                                case .changedSince(let why): state.undoAgain = (chip.id, why)
+                                case .failed(let why): state.error = why
+                                }
+                            }.buttonStyle(.link)
+                        }
+                    }
+                    .font(.caption)
+                }
+            }
+        }
+    }
+
     private func planCard(_ plan: AssistantPlan) -> some View {
         VStack(alignment: .leading, spacing: 7) {
             Text(plan.goal).font(.headline)
+            if plan.mode == .settings {
+                ForEach(center.settingsCardLines(plan).sorted(by: { $0.key < $1.key }), id: \.key) { line in
+                    Text(line.key + ": " + line.value).textSelection(.enabled)
+                }
+                Text(plan.why).foregroundStyle(.secondary)
+                if plan.state == .proposed && center.running {
+                    HStack {
+                        Button(L("적용", "Apply")) { state.error = center.approve(plan.id) ?? "" }.buttonStyle(.borderedProminent)
+                        Button(L("취소", "Cancel")) { center.reject(plan.id) }
+                    }
+                } else { Text([plan.state.rawValue, plan.result].compactMap { $0 }.joined(separator: " · ")).foregroundStyle(.secondary) }
+            } else { workCard(plan) }
+        }
+        .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+        .background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    @ViewBuilder private func workCard(_ plan: AssistantPlan) -> some View {
             Text(plan.done)
             Text([plan.mode.rawValue, plan.engineName, plan.project].compactMap { $0 }.joined(separator: " · "))
             if let action = plan.action {
                 ForEach(action.keys.sorted(), id: \.self) { key in
                     Text((action[key] ?? "")).textSelection(.enabled)
                 }
-            } else {
-                Text(L("읽기 전용 · 작업 채팅 1개", "Read-only · 1 work chat"))
             }
             if !plan.readFolders.isEmpty { Text(plan.readFolders.joined(separator: "\n")) }
             Text((plan.tainted ? L("외부 입력 · ", "Outside input · ") : "") + plan.why)
             if plan.state == .proposed && center.running {
+                if plan.action == nil {
+                    // What approving allows: a read-only answer, or real work under the app's usual rules and cards.
+                    Picker(L("권한", "Access"), selection: Binding(get: { state.access[plan.id] ?? (plan.mode == .todo ? .work : .opinion) },
+                                                                 set: { state.access[plan.id] = $0 })) {
+                        Text(L("읽기 전용 답 1번", "Read-only, one answer")).tag(AssistantPlan.Access.opinion)
+                        Text(plan.mode == .todo ? L("TODO로 실행 (프로젝트 규칙)", "Run as a TODO (project rules)") : L("일반 채팅으로 실행", "Run as a normal chat"))
+                            .tag(AssistantPlan.Access.work)
+                    }
+                    .pickerStyle(.radioGroup)
+                }
                 HStack {
-                    Button(L("승인하고 시작", "Approve and start")) { state.error = center.approve(plan.id) ?? "" }
+                    Button(L("승인하고 시작", "Approve and start")) { state.error = center.approve(plan.id, access: state.access[plan.id]) ?? "" }
                         .buttonStyle(.borderedProminent)
                     Button(L("거절", "Decline")) { center.reject(plan.id) }
                 }
-            } else { Text(plan.state.rawValue).foregroundStyle(.secondary) }
-        }
-        .padding(12).frame(maxWidth: .infinity, alignment: .leading)
-        .background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
+            } else {
+                Text([plan.state.rawValue, plan.access.map { $0 == .work ? L("작업", "work") : L("읽기 전용", "read-only") },
+                      plan.auto == true ? L("자동 승인", "auto-approved") : nil].compactMap { $0 }.joined(separator: " · ")).foregroundStyle(.secondary)
+            }
     }
 
     // Another Mac keeps the words in the field until the host Mac has them.
@@ -455,12 +656,12 @@ private struct AssistantLane: View {
     }
 }
 
-private final class AssistantPersonaDraft: ObservableObject {
+final class AssistantPersonaDraft: ObservableObject {
     @Published var persona = AssistantPersona()
     var base = AssistantPersona()   // what this editor last read: only fields changed from it are saved
 }
 
-private struct AssistantPersonaEditor: View {
+struct AssistantPersonaEditor: View {
     @ObservedObject var center: AssistantCenter
     @StateObject private var draft = AssistantPersonaDraft()
 
@@ -490,159 +691,6 @@ private struct AssistantPersonaEditor: View {
             if draft.persona.manner == draft.base.manner { draft.persona.manner = saved.manner }
             draft.persona.setupDone = saved.setupDone
             draft.base = saved
-        }
-    }
-}
-
-private final class AssistantSettingsDraft: ObservableObject {
-    @Published var rules = ""
-    @Published var important = ""
-}
-
-struct AssistantSettingsCard: View {
-    @ObservedObject var model: AppModel
-    @ObservedObject private var center = AssistantCenter.shared
-    @ObservedObject private var devices = DeviceSync.shared
-    @StateObject private var draft = AssistantSettingsDraft()
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Toggle(L("비서", "Assistant"), isOn: $center.enabled).font(.headline)
-            if center.enabled {
-                HStack {
-                    Text(L("담당 Mac", "Host Mac"))
-                    Spacer()
-                    Menu(center.owner?.name ?? devices.deviceName) {
-                        Button(devices.deviceName) { center.takeOver() }
-                        ForEach(devices.devices) { mac in
-                            Button(mac.assistantName) { center.hand(to: mac.id, name: mac.assistantName) }.disabled(!center.running)
-                        }
-                    }
-                    .fixedSize()
-                }
-                if !devices.settings.enabled {
-                    Text(L("다른 Mac에서 쓰려면 채팅 설정의 Mac 간 동기화를 켜 줘.", "Enable sync between Macs in Chat settings to use another Mac."))
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                if let problem = center.problem { Text(problem).foregroundStyle(.secondary) }
-                if center.running {
-                    Divider()
-                    AssistantPersonaEditor(center: center)
-                    Divider()
-                    accountOrder
-                    Toggle(L("아침 브리프와 일정 배치 제안", "Morning brief and schedule suggestions"), isOn: $center.settings.briefOn)
-                    Toggle(L("저녁 Notion 정리 제안", "Evening Notion review"), isOn: $center.settings.eveningOn)
-                    Toggle(L("밤 요약", "Night summary"), isOn: $center.settings.nightOn)
-                    DisclosureGroup(L("루틴 시간과 적용 대상", "Routine times and destinations")) {
-                        DatePicker(L("아침", "Morning"), selection: time(\.briefTime), displayedComponents: .hourAndMinute)
-                        DatePicker(L("저녁", "Evening"), selection: time(\.eveningTime), displayedComponents: .hourAndMinute)
-                        DatePicker(L("밤", "Night"), selection: time(\.nightTime), displayedComponents: .hourAndMinute)
-                        DatePicker(L("푸시 끄기", "Mute push from"), selection: time(\.quietFrom), displayedComponents: .hourAndMinute)
-                        DatePicker(L("푸시 다시 켜기", "Resume push at"), selection: time(\.quietTo), displayedComponents: .hourAndMinute)
-                        Stepper(L("하루 자동 실행 최대 \(center.settings.dailyWakes)회", "Up to \(center.settings.dailyWakes) automatic turns per day"),
-                                value: $center.settings.dailyWakes, in: 1...60)
-                        TextField(L("내 캘린더 이름 (AI Face에서 쓰기 허용)", "Personal calendar name (write enabled in AI Face)"), text: value(\.calendarName))
-                        TextField(L("Notion Meeting Notes 데이터 소스 ID", "Notion Meeting Notes data source ID"), text: value(\.meetingNotesSource))
-                        TextField(L("Meeting Notes 제목 필드", "Meeting Notes title property"), text: value(\.meetingNotesTitle))
-                        TextField(L("Notion To Do 데이터 소스 ID", "Notion To Do data source ID"), text: value(\.todoSource))
-                        TextField(L("To Do 제목 필드", "To Do title property"), text: value(\.todoTitle))
-                    }
-                    Toggle(L("오늘 일정 변경 감시", "Watch for changes to today’s calendar"), isOn: toggle(\.calendarWatch))
-                    Toggle(L("쿼터 리셋 전 작업 제안", "Suggest work before quota resets"), isOn: toggle(\.quotaWatch))
-                    Toggle(L("작업 완료 알림", "Watch for completed jobs"), isOn: Binding(get: { center.settings.jobWatch == true }, set: { center.settings.jobWatch = $0 }))
-                    Toggle(L("중요 메일 감시", "Watch for important mail"), isOn: $center.settings.mailWatch)
-                    if center.settings.mailWatch {
-                        HStack {
-                            TextField(L("중요 발신자와 단어, 쉼표로 구분", "Important senders and words, separated by commas"), text: $draft.important)
-                            Button(L("저장", "Save")) {
-                                center.settings.important = draft.important.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
-                            }
-                        }
-                    }
-                    HStack {
-                        Text(L("비서가 읽을 폴더", "Folders the assistant can read"))
-                        Spacer()
-                        Button(L("추가…", "Add…"), action: pickFolder)
-                    }
-                    ForEach(center.settings.readFolders, id: \.self) { path in
-                        HStack {
-                            Text(path).lineLimit(1).truncationMode(.middle)
-                            Spacer()
-                            Button { center.settings.readFolders.removeAll { $0 == path } } label: { Image(systemName: "minus.circle") }
-                        }
-                    }
-                    DisclosureGroup(L("규칙과 기억", "Rules and memory")) {
-                        TextEditor(text: $draft.rules).frame(minHeight: 55)
-                        Button(L("규칙 저장", "Save rules")) { center.store.rules = draft.rules }
-                        ForEach(center.store.openLedger) { item in
-                            HStack {
-                                Text([item.who, item.what].filter { !$0.isEmpty }.joined(separator: " · "))
-                                Spacer()
-                                Button(L("완료", "Done")) {
-                                    _ = center.store.changeLedger(item.id) { $0.state = .done }
-                                    center.reload()
-                                }
-                            }
-                        }
-                        if !center.store.selfNotes.isEmpty { Text(center.store.selfNotes).textSelection(.enabled) }
-                    }
-                }
-            }
-        }
-        .padding(12).background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 10))
-        .onAppear {
-            draft.rules = center.store.rules
-            draft.important = center.settings.important.joined(separator: ", ")
-        }
-    }
-
-    private var accountOrder: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(L("AI 우선순위", "Engine priority")).font(.subheadline.weight(.semibold))
-            ForEach(Array(center.orderedEngines.enumerated()), id: \.element.id) { index, account in
-                HStack {
-                    Text(AssistantCenter.label(account))
-                    Spacer()
-                    Button { move(index, by: -1) } label: { Image(systemName: "chevron.up") }.disabled(index == 0)
-                    Button { move(index, by: 1) } label: { Image(systemName: "chevron.down") }.disabled(index + 1 == center.orderedEngines.count)
-                }
-            }
-            Stepper(L("남겨 둘 사용량 \(Int(center.settings.floor))%", "Keep \(Int(center.settings.floor))% available"),
-                    value: $center.settings.floor, in: 0...95, step: 5)
-        }
-    }
-
-    private func toggle(_ key: WritableKeyPath<AssistantSettings, Bool?>) -> Binding<Bool> {
-        Binding(get: { center.settings[keyPath: key] == true }, set: { center.settings[keyPath: key] = $0 })
-    }
-
-    private func value(_ key: WritableKeyPath<AssistantSettings, String?>) -> Binding<String> {
-        Binding(get: { center.settings[keyPath: key] ?? "" }, set: { center.settings[keyPath: key] = $0 })
-    }
-
-    private func time(_ key: WritableKeyPath<AssistantSettings, Int>) -> Binding<Date> {
-        Binding(get: {
-            let minute = center.settings[keyPath: key]
-            return Calendar.current.date(bySettingHour: minute / 60, minute: minute % 60, second: 0, of: Date()) ?? Date()
-        }, set: {
-            let parts = Calendar.current.dateComponents([.hour, .minute], from: $0)
-            center.settings[keyPath: key] = (parts.hour ?? 0) * 60 + (parts.minute ?? 0)
-        })
-    }
-
-    private func move(_ index: Int, by delta: Int) {
-        var ids = center.orderedEngines.map(\.id)
-        guard ids.indices.contains(index), ids.indices.contains(index + delta) else { return }
-        ids.swapAt(index, index + delta)
-        center.settings.engines = ids
-    }
-
-    private func pickFolder() {
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        if panel.runModal() == .OK, let path = panel.url?.path, !center.settings.readFolders.contains(path) {
-            center.settings.readFolders.append(path)
         }
     }
 }

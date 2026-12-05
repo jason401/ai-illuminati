@@ -35,6 +35,14 @@ public enum RemotePage {
             "assistantForgotten": L("잊은 메시지", "Forgotten message"),
             "assistantRule": L("규칙에 추가", "Add rule"),
             "assistantWork": L("작업 채팅 열기", "Open work chat"),
+            "assistantUndo": L("되돌리기", "Undo"),
+            "assistantUndone": L("되돌림", "undone"),
+            "assistantApply": L("적용", "Apply"),
+            "assistantCancel": L("취소", "Cancel"),
+            "assistantReadOnly": L("읽기만 승인", "Approve read-only"),
+            "assistantAsWork": L("작업으로 승인", "Approve as work"),
+            "assistantBoard": L("상황판", "Board"),
+            "assistantAgain": L("그래도 되돌릴까?", "Undo anyway?"),
             "unreadFailed": L("작업 실패", "Failed"),
             "newChat": L("새 대화", "New chat"),
             "newIn": L("이 프로젝트에 새 대화", "New chat in this project"),
@@ -1890,16 +1898,29 @@ async function loadAssistant() {
     const welcome = state.owner && !state.setup ? '<div class="note">' + esc(S.assistantSetup) + '</div>' : '';
     const more = state.messages.length === assistantLimit && assistantLimit < 2000 ? '<div class="note">' +
       action('older', S.showMore.replace('{n}', '150')) + '</div>' : '';
-    $('turns').innerHTML = host + welcome + more + state.messages.map(m => {
+    const board = state.board ? '<details class="note"><summary>' + esc(S.assistantBoard) + '</summary><div style="white-space:pre-wrap;font-size:12px">' + esc(state.board) + '</div></details>' : '';
+    $('turns').innerHTML = host + welcome + board + more + state.messages.map(m => {
       const who = m.kind === 'user' ? S.assistantYou : state.name;
       const p = m.kind === 'plan' ? m.plan : null;
       const meta = '<small>' + esc([who, m.engine].filter(Boolean).join(' · ')) + '</small>';
       let body = '<div style="white-space:pre-wrap;overflow-wrap:anywhere">' + esc(m.forgotten ? S.assistantForgotten : m.text) + '</div>';
       let buttons = '';
-      if (p && !m.forgotten) {
+      if (p && !m.forgotten && p.mode === 'settings') {
+        body += '<div style="white-space:pre-wrap">' + esc([...Object.keys(p.action || {}).sort().map(k => k + ': ' + p.action[k]), p.why, p.state !== 'proposed' ? [p.state, p.result].filter(Boolean).join(' · ') : ''].filter(Boolean).join('\n')) + '</div>';
+        if (state.owner && p.state === 'proposed') buttons += action('plan/' + p.id + '/approve', S.assistantApply) + action('plan/' + p.id + '/reject', S.assistantCancel);
+      } else if (p && !m.forgotten) {
         body += '<div style="white-space:pre-wrap">' + esc([p.done, p.engine, p.project, p.action && Object.keys(p.action).length ? Object.values(p.action).join('\n') : S.assistantScope, ...(p.folders || []),
-          (p.tainted ? S.assistantOutside + ' · ' : '') + p.why].filter(Boolean).join('\n')) + '</div>';
-        if (state.owner && p.state === 'proposed') buttons += action('plan/' + p.id + '/approve', S.assistantApprove) + action('plan/' + p.id + '/reject', S.assistantDecline);
+          (p.tainted ? S.assistantOutside + ' · ' : '') + p.why, p.state !== 'proposed' ? [p.state, p.access].filter(Boolean).join(' · ') : ''].filter(Boolean).join('\n')) + '</div>';
+        if (state.owner && p.state === 'proposed') {
+          const work = p.mode === 'chat' || p.mode === 'todo';
+          buttons += work ? action('plan/' + p.id + '/approve/opinion', S.assistantReadOnly) + action('plan/' + p.id + '/approve/work', S.assistantAsWork)
+            : action('plan/' + p.id + '/approve', S.assistantApprove);
+          buttons += action('plan/' + p.id + '/reject', S.assistantDecline);
+        }
+      }
+      for (const c of (m.chips || [])) {
+        body += '<p style="font-size:13px;opacity:.8">' + esc(c.text) + (c.undone ? ' · ' + esc(S.assistantUndone) : '') + '</p>';
+        if (state.owner && !c.undone) buttons += action((c.kind === 'setting' ? 'setting/' : 'fact/') + c.id + '/undo', S.assistantUndo);
       }
       if (state.owner && m.plan && m.plan.link && !m.plan.link.startsWith('routine:')) body += '<p><a href="#c=' + encodeURIComponent(m.plan.link) + '">' + esc(S.assistantWork) + '</a></p>';
       if (state.owner && m.kind === 'rule' && !m.decided) buttons += action('rule/' + m.id + '/add', S.assistantRule) + action('rule/' + m.id + '/decline', S.assistantDecline);
@@ -1920,7 +1941,13 @@ $('turns').addEventListener('click', async e => {
   if (path.startsWith('forget/') && !confirm(S.assistantForget + '?')) return;
   button.disabled = true;
   try { await api('/api/assistant/' + path, {}); lastAssistant = ''; await loadAssistant(); }
-  catch (error) { alert(error.message); button.disabled = false; }
+  catch (error) {
+    // An undo whose setting changed again since asks once more, then insists.
+    if (path.startsWith('setting/') && path.endsWith('/undo') && confirm(error.message + '\n' + S.assistantAgain)) {
+      try { await api('/api/assistant/' + path + '/force', {}); lastAssistant = ''; await loadAssistant(); return; } catch (again) { alert(again.message); }
+    } else alert(error.message);
+    button.disabled = false;
+  }
 });
 // A new chat is made on the Mac only when its first message goes; the page then stays on it as `#c=<id>`.
 $('send').addEventListener('click', async () => {

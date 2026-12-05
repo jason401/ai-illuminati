@@ -33,7 +33,7 @@ public struct AssistantOwner: Codable, Equatable {
 public final class AssistantCenter: ObservableObject {
     public static let shared = AssistantCenter(store: AssistantStore(root: AssistantStore.standard), persist: true)
     public static let enabledKey = "assistantEnabled"
-    static let gap: TimeInterval = 600, keep = 400
+    static let keep = 400
 
     public let store: AssistantStore
     @Published public private(set) var messages: [LaneMessage] = []
@@ -41,9 +41,15 @@ public final class AssistantCenter: ObservableObject {
     @Published public private(set) var unseen = 0
     @Published public private(set) var owner: AssistantOwner?
     @Published public private(set) var mirror: AssistantStore.Mirror?   // another Mac's lane, read only here
-    @Published public private(set) var problem: String?
-    @Published public var persona: AssistantPersona { didSet { if persona != oldValue { store.persona = persona; dirty = true } } }
-    @Published public var settings: AssistantSettings { didSet { if settings != oldValue { store.settings = settings; dirty = true } } }
+    @Published public internal(set) var problem: String?
+    @Published public var persona: AssistantPersona {
+        didSet { if persona != oldValue { store.persona = persona; dirty = true; logChanges(settings, oldValue, settings, persona) } }
+    }
+    @Published public var settings: AssistantSettings {
+        didSet { if settings != oldValue { store.settings = settings; dirty = true; logChanges(oldValue, persona, settings, persona) } }
+    }
+    @Published public internal(set) var board = ""             // now.md as last built
+    @Published public internal(set) var syncing: Set<AssistantSource> = []
     @Published public var enabled: Bool {
         didSet {
             guard enabled != oldValue else { return }
@@ -62,9 +68,13 @@ public final class AssistantCenter: ObservableObject {
     public var notify: ((_ title: String, _ body: String) -> Void)?
     public var forwarded: ((_ device: String, _ text: String, _ done: @escaping (String?) -> Void) -> Void)?   // done: nil or why it failed, main thread
     public var face: ((String) -> Void)?
-    public var readCalendar: (() -> String?)?
     public var quotaReset: (() -> Date?)?
-    public var readMail: (() -> String?)?                       // the last day's headers (AI Face mail_messages), on a worker
+    // One fixed read of a source (AI Face, Notion, the TODO board) on a worker: its items, or why it failed.
+    public var readSource: ((AssistantSource, AssistantSettings, Date) -> Result<[SourceItem], AssistantFailure>)?
+    // The digest's engine on a worker: nil runs the local model, an account a cloud one with no tools. nil: no answer.
+    public var runDigest: ((_ prompt: String, _ account: Account?) -> String?)?
+    public var hasLocalModel: () -> Bool = { false }
+    public var macs: () -> [(id: String, name: String)] = { [] }   // Macs the assistant can be handed to
     public var startPlan: ((AssistantPlan) -> Result<String, AssistantFailure>)?   // main thread
     public var todoBoard: ((String) -> String?)?                // a personal TODO board's id by its name, nil: none or several
     public var planProgress: ((AssistantPlan) -> (finished: Bool, ok: Bool, summary: String)?)?
@@ -73,18 +83,24 @@ public final class AssistantCenter: ObservableObject {
     private let boot = Date()
     private let persist: Bool
     private let lock = NSLock()
-    private var rooms: [UUID: (profile: AssistantProfile, message: UUID?, engine: String, name: String, folders: [String], accounts: [Account], outside: Bool)] = [:]
-    private var queue: [AssistantTrigger] = []
+    struct Room {
+        var profile: AssistantProfile, message: UUID?, engine: String, name: String, folders: [String], accounts: [Account], outside: Bool
+        var chips: [LaneChip] = []
+    }
+    var rooms: [UUID: Room] = [:]
+    var queue: [AssistantTrigger] = []
     private var activeUser: UUID?
     private var deferredUntil: Date?
     private var timer: Timer?
-    private var dirty = true
+    var dirty = true
+    var settingSource: String?          // who is changing settings now (nil: the window); "quiet" logs nothing
+    var settingMessage: UUID?           // the lane message that asked for it
+    var lastChange: String?             // the log id of the change just made (for its chip)
     private var lastMirror: Date?
     private var ownerReadable = true
-    private var lastMail: Date?
-    private var mailReading = false
-    private var lastCalendar: Date?
-    private var calendarReading = false
+    var lastSync: [AssistantSource: Date] = [:]
+    var digesting = false
+    var lastDigest: Date?
     private var awaitingCopy = false
 
     public init(store: AssistantStore, persist: Bool = false) {
@@ -302,8 +318,8 @@ public final class AssistantCenter: ObservableObject {
             queue.append(trigger)
         }
         checkPlans()
-        checkMail(at)
-        checkCalendar(at)
+        syncSources(at)
+        checkDigest(at)
         checkQuota(at)
         pump()
     }
@@ -317,75 +333,6 @@ public final class AssistantCenter: ObservableObject {
         for (kind, on, time) in [(AssistantTrigger.Kind.brief, s.briefOn, s.briefTime), (.evening, s.eveningOn, s.eveningTime), (.night, s.nightOn, s.nightTime)]
         where on && minute >= time && minute < time + 240 && ran[kind.rawValue] != today && !queue.contains(where: { $0.kind == kind }) {
             queue.append(AssistantTrigger(kind: kind, reason: kind.rawValue))
-        }
-    }
-
-    // Mail headers every few minutes: only new ones, matched against the user's important list and the people the ledger
-    // waits on. A match wakes the assistant (marked as outside writing); the rest is one line in the day note.
-    func checkMail(_ at: Date) {
-        guard settings.mailWatch, let readMail, !mailReading,
-              lastMail.map({ at.timeIntervalSince($0) >= Double(max(settings.mailMinutes, 5)) * 60 }) ?? true else { return }
-        lastMail = at; mailReading = true
-        let important = settings.important.map { $0.lowercased() }.filter { $0.count >= 2 }
-        let waited = store.openLedger.filter { $0.kind == .waitingOn }.map { $0.who.lowercased() }.filter { $0.count >= 3 }
-        DispatchQueue.global(qos: .utility).async { [weak self] in
-            let text = readMail()
-            DispatchQueue.main.async {
-                guard let self else { return }
-                self.mailReading = false
-                guard self.running, let text else { return }
-                self.triageMail(text, important: important, waited: waited)
-            }
-        }
-    }
-
-    func triageMail(_ text: String, important: [String], waited: [String]) {
-        let lines = text.components(separatedBy: "\n").filter { $0.hasPrefix("- #") }
-        let ids = lines.map { String($0.dropFirst(3).prefix { !$0.isWhitespace }) }
-        let seenBefore = store.cursor("mail")
-        let seen = Set((seenBefore ?? "").split(separator: ",").map(String.init))
-        store.setCursor("mail", (Array(seen.subtracting(ids)).suffix(300) + ids).joined(separator: ","))
-        guard seenBefore != nil else { return }   // the first look only learns what is already there
-        let fresh = zip(ids, lines).filter { !seen.contains($0.0) }.map(\.1)
-        guard !fresh.isEmpty else { return }
-        let matters = fresh.filter { line in let lower = line.lowercased(); return important.contains(where: lower.contains) || waited.contains(where: lower.contains) }
-        if matters.isEmpty {
-            store.dayLine(L("새 메일 \(fresh.count)통, 알릴 것 없음", "\(fresh.count) new mail, nothing to tell"))
-        } else {
-            queue.append(AssistantTrigger(kind: .mail, reason: L("중요한 새 메일 \(matters.count)통", "\(matters.count) new mail that matter"),
-                                          payload: matters.prefix(10).joined(separator: "\n"), tainted: true))
-            pump()
-        }
-    }
-
-    private func checkCalendar(_ at: Date) {
-        guard settings.calendarWatch == true, let readCalendar, !calendarReading,
-              lastCalendar.map({ at.timeIntervalSince($0) >= 900 }) ?? true else { return }
-        lastCalendar = at
-        calendarReading = true
-        DispatchQueue.global(qos: .utility).async { [weak self] in
-            let text = readCalendar()
-            DispatchQueue.main.async {
-                guard let self else { return }
-                self.calendarReading = false
-                guard self.running, let text else { return }
-                let day = AssistantStore.day(at)
-                let events = text.split(separator: "\n").dropFirst().filter { $0.hasPrefix("- ") }.map(String.init)
-                let byDigest = events.map { (digest: SHA256.hash(data: Data($0.utf8)).description, event: $0) }
-                let previous = (self.store.cursor("calendar") ?? "").split(separator: "\n").map(String.init)
-                let next = [day] + Set(byDigest.map(\.digest)).sorted()
-                guard previous != next else { return }
-                self.store.setCursor("calendar", next.joined(separator: "\n"))
-                if previous.first == day, !self.queue.contains(where: { $0.kind == .calendar }) {
-                    let before = Set(previous.dropFirst()), current = Set(next.dropFirst())
-                    var changes = byDigest.filter { !before.contains($0.digest) }.map { "+ " + $0.event }
-                    let removed = before.subtracting(current).count
-                    if removed > 0 { changes += ["\(removed) event(s) were removed or changed."] }
-                    self.queue.append(AssistantTrigger(kind: .calendar, reason: "Calendar change",
-                        payload: String(changes.joined(separator: "\n").prefix(2000)), tainted: true))
-                    self.pump()
-                }
-            }
         }
     }
 
@@ -428,13 +375,14 @@ public final class AssistantCenter: ObservableObject {
             if let until = deferredUntil, until > at { return }
             let budget = store.budget(now: at)
             let timed = [.brief, .evening, .night].contains(trigger.kind)
-            if budget.wakes >= settings.dailyWakes {
+            let limit = min(settings.dailyWakes, AssistantLimits.dailyWakes.upperBound)
+            if budget.wakes >= limit {
                 if trigger.scheduledID != nil { deferredUntil = Calendar.current.startOfDay(for: at).addingTimeInterval(86_400); return }
                 queue.remove(at: index)
-                store.dayLine(L("오늘 깨움 상한(\(settings.dailyWakes)회)이라 넘김: ", "Daily wake limit (\(settings.dailyWakes)) reached, skipped: ") + trigger.reason)
+                store.dayLine(L("오늘 깨움 상한(\(limit)회)이라 넘김: ", "Daily wake limit (\(limit)) reached, skipped: ") + trigger.reason)
                 return pump()
             }
-            if !timed, let last = budget.lastBackground, at.timeIntervalSince(last) < Self.gap { return }
+            if !timed, let last = budget.lastBackground, at.timeIntervalSince(last) < AssistantLimits.minGap { return }
         }
         guard let engine = pick(trigger.profile) else {
             if trigger.kind == .user {
@@ -466,14 +414,16 @@ public final class AssistantCenter: ObservableObject {
         return chosen + all.filter { !settings.engines.contains($0.id) }.sorted { rank($0) < rank($1) }
     }
 
-    // Each engine keeps its floor for the user. The user's own turn falls back to whatever has anything left; a
-    // background turn waits instead.
+    // Each engine keeps its floor for the user's other chats. The user's own turn first looks above the floor, then
+    // takes whatever has anything left (the floor exists for the user, and this is the user asking); a background turn waits.
     func pick(_ profile: AssistantProfile, excluding: Set<String> = []) -> Account? {
         let list = orderedEngines.filter { !excluding.contains($0.id) }
-        return list.first { account in
+        if let above = list.first(where: { account in
             if let quota = left(account) { return quota > 0 && quota >= settings.floor }
             return profile == .user
-        }
+        }) { return above }
+        guard profile == .user else { return nil }
+        return list.first { (left($0) ?? 0) > 0 }
     }
 
     public static func label(_ account: Account) -> String {
@@ -494,10 +444,21 @@ public final class AssistantCenter: ObservableObject {
             let waiting = Set(pendingUserIDs)
             lane = Array(messages.filter { !waiting.contains($0.id) }.suffix(20))
         }
+        if trigger.kind == .night {
+            let questions = memoryQuestions(now: at)
+            var lines: [String] = []
+            if !questions.conflicts.isEmpty { lines.append("Facts that disagree:\n" + questions.conflicts.joined(separator: "\n")) }
+            if !questions.stale.isEmpty { lines.append("Progress nobody mentioned for 30 days:\n" + questions.stale.joined(separator: "\n")) }
+            if !lines.isEmpty { current.payload = lines.joined(separator: "\n\n") }
+        }
+        refreshBoard(at)
         let prompt = AssistantContext.prompt(store: store, trigger: current, now: at, device: me, userMemory: memory, lane: lane)
         let turn = AssistantTurn(room: room, account: engine, prompt: prompt, profile: trigger.profile, workFolder: store.workFolder,
                                  readFolders: settings.readFolders, trigger: trigger)
-        lock.lock(); rooms[room] = (trigger.profile, trigger.message, engine.id, Self.label(engine), settings.readFolders, orderedEngines, trigger.tainted); lock.unlock()
+        lock.lock()
+        rooms[room] = Room(profile: trigger.profile, message: trigger.message, engine: engine.id, name: Self.label(engine), folders: settings.readFolders,
+                           accounts: orderedEngines, outside: trigger.tainted)
+        lock.unlock()
         store.audit(["turn": room.uuidString, "trigger": trigger.kind.rawValue, "profile": trigger.profile.rawValue, "engine": Self.label(engine)])
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let result = runTurn(turn)
@@ -506,7 +467,8 @@ public final class AssistantCenter: ObservableObject {
     }
 
     private func finish(_ trigger: AssistantTrigger, engine: Account, room: UUID, result: Result<String, AssistantFailure>, tried: Set<String>) {
-        lock.lock(); let live = rooms.removeValue(forKey: room) != nil; lock.unlock()
+        lock.lock(); let ended = rooms.removeValue(forKey: room); lock.unlock()
+        let live = ended != nil, chips = ended?.chips ?? []
         refreshOwner()
         guard live, running else { working = nil; activeUser = nil; pump(); return }
         let at = now()
@@ -516,9 +478,11 @@ public final class AssistantCenter: ObservableObject {
             let text = answer.trimmingCharacters(in: .whitespacesAndNewlines)
             if trigger.kind != .user && AssistantContext.isQuiet(text) {
                 store.dayLine(L("조용히 끝남", "Ended quietly") + " (\(trigger.kind.rawValue): \(trigger.reason.prefix(80)))")
+                if !chips.isEmpty { var note = LaneMessage(at: at, kind: .note, text: "…", engine: Self.label(engine)); note.chips = chips; post(note) }
             } else {
                 let kind: LaneMessage.Kind = [.brief, .evening].contains(trigger.kind) ? .brief : .assistant
-                let message = LaneMessage(at: at, kind: kind, text: AssistantContext.isQuiet(text) ? "…" : text, engine: Self.label(engine), trigger: trigger.kind.rawValue)
+                var message = LaneMessage(at: at, kind: kind, text: AssistantContext.isQuiet(text) ? "…" : text, engine: Self.label(engine), trigger: trigger.kind.rawValue)
+                if !chips.isEmpty { message.chips = chips }
                 post(message)
                 store.dayLine("\(persona.shownName) (\(trigger.kind.rawValue)): " + String(text.replacingOccurrences(of: "\n", with: " ").prefix(100)), message: message.id, at: at)
                 if trigger.kind != .user { tell(String(text.split(separator: "\n").first ?? "").prefix(180).description, at: at) }
@@ -536,7 +500,9 @@ public final class AssistantCenter: ObservableObject {
             }
             working = nil
             if trigger.kind == .user {
-                post(LaneMessage(kind: .note, text: L("답을 받지 못했어: ", "No answer: ") + String(why.prefix(300)), engine: Self.label(engine)))
+                var note = LaneMessage(kind: .note, text: L("답을 받지 못했어: ", "No answer: ") + String(why.prefix(300)), engine: Self.label(engine))
+                if !chips.isEmpty { note.chips = chips }
+                post(note)
             } else {
                 store.dayLine(L("깨움 실패", "Wake failed") + " (\(trigger.kind.rawValue)): " + String(why.prefix(120)))
             }
@@ -579,6 +545,7 @@ public final class AssistantCenter: ObservableObject {
         return (account.id, Self.label(account), scope.folders)
     }
     var openPlans: Int { store.plans.filter { $0.state == .proposed }.count }
+    func addChip(_ chip: LaneChip, room: UUID) { lock.lock(); rooms[room]?.chips.append(chip); lock.unlock() }
     func changed() { DispatchQueue.main.async { self.objectWillChange.send() } }
 
     // MARK: the lane
@@ -639,7 +606,12 @@ public final class AssistantCenter: ObservableObject {
         dirty = true
         writeMirror()
     }
-    public func reload() { messages = store.recent(Self.keep); persona = store.persona; settings = store.settings; countUnseen() }
+    public func reload() {
+        settingSource = "quiet"
+        messages = store.recent(Self.keep); persona = store.persona; settings = store.settings
+        settingSource = nil
+        countUnseen()
+    }
 
     public func markSeen() {
         guard isOwner, unseen > 0 else { return }
@@ -657,17 +629,25 @@ public final class AssistantCenter: ObservableObject {
     func propose(_ plan: AssistantPlan) -> Bool {
         guard store.savePlan(plan) else { return false }
         post(LaneMessage(at: plan.created, kind: .plan, text: plan.goal, trigger: plan.tainted ? "outside" : "plan", plan: plan.id))
+        // A routine the user let run without a card (S8) starts at once, still shown as a card; outside writing never does.
+        if let kind = plan.routineKind, !plan.tainted, settings.automatic.contains(kind) {
+            let auto = plan.id
+            DispatchQueue.main.async { [weak self] in _ = self?.approve(auto, automatic: true) }
+        }
         return true
     }
 
     // Approval runs exactly the plan the card showed: a plan whose fields no longer match its fingerprint is refused.
-    @discardableResult public func approve(_ id: UUID) -> String? {
+    @discardableResult public func approve(_ id: UUID, access: AssistantPlan.Access? = nil, automatic: Bool = false) -> String? {
         guard running else { return L("담당 Mac에서만 시작할 수 있어.", "Start the plan on the host Mac.") }
         refreshOwner()
         guard isOwner, var plan = store.plan(id), plan.state == .proposed else { return L("이미 정해진 계획이야.", "This plan was already decided.") }
         guard plan.hash == plan.fingerprint else { return L("계획이 바뀌어서 다시 제안받아야 해.", "The plan changed; it must be proposed again.") }
+        if plan.mode == .settings { return applySettingsCard(plan) }
         guard let startPlan else { return L("이 Mac에서는 계획을 시작할 수 없어.", "Plans cannot start on this Mac.") }
         plan.state = .approved; plan.decided = now()
+        if [.chat, .todo].contains(plan.mode) { plan.access = access ?? (plan.mode == .todo ? .work : .opinion) }
+        if automatic { plan.auto = true }
         guard store.savePlan(plan) else { return L("승인을 저장할 수 없어서 시작하지 않았어.", "The plan could not start because approval could not be saved.") }
         refreshHeartbeat(now())
         switch startPlan(plan) {
@@ -675,8 +655,10 @@ public final class AssistantCenter: ObservableObject {
             plan.state = .started; plan.link = link
             store.savePlan(plan)
             refreshHeartbeat(now())
-            post(LaneMessage(kind: .link, text: "↳ \(plan.goal.prefix(80)) — " + L("시작함", "started"), trigger: "plan", plan: plan.id))
+            post(LaneMessage(kind: .link, text: "↳ \(plan.goal.prefix(80)) — " + (automatic ? L("자동으로 시작함", "started automatically") : L("시작함", "started")),
+                             trigger: "plan", plan: plan.id))
             store.dayLine(L("계획 승인: ", "Plan approved: ") + plan.goal.prefix(80))
+            if !automatic { suggestAutomation(after: plan) }
             return nil
         case .failure(let failure):
             plan.state = .failed
@@ -737,25 +719,29 @@ public final class AssistantCenter: ObservableObject {
             if let device = m.device { row["device"] = device }
             if let id = m.plan, !m.isForgotten, let plan = plan(id) {
                 row["plan"] = ["id": id.uuidString, "goal": plan.goal, "done": plan.done, "mode": plan.mode.rawValue, "project": plan.project ?? "",
-                               "why": plan.why, "tainted": plan.tainted, "state": plan.state.rawValue, "engine": plan.engineName ?? "", "folders": plan.readFolders, "link": plan.link ?? "", "action": plan.action ?? [:]] as [String: Any]
+                               "why": plan.why, "tainted": plan.tainted, "state": plan.state.rawValue, "engine": plan.engineName ?? "", "folders": plan.readFolders, "link": plan.link ?? "",
+                               "action": plan.mode == .settings ? settingsCardLines(plan) : plan.action ?? [:], "access": plan.access?.rawValue ?? "", "result": plan.result ?? ""] as [String: Any]
             }
             if m.kind == .rule { row["decided"] = decided.contains(m.id.uuidString) }
+            if let chips = m.chips, !m.isForgotten { row["chips"] = chips.map { ["kind": $0.kind.rawValue, "id": $0.id, "text": $0.text, "undone": chipUndone($0)] } }
             return row
         }
         var state: [String: Any] = ["name": displayName, "enabled": enabled, "owner": isOwner, "working": working != nil, "setup": persona.setupDone, "messages": rows]
+        if !board.isEmpty || mirror?.board != nil { state["board"] = isOwner ? board : mirror?.board ?? "" }
         if let owner, !isOwner { state["ownerName"] = owner.name }
         if let next = nextWake { state["next"] = AssistantContext.stamp(next.at) + " " + next.reason }
         return state
     }
-    // POST /api/assistant/send {text}, /plan/<id>/<approve|reject>, /forget/<id>, /rule/<id>/<add|decline>, /seen.
+    // POST /api/assistant/send {text}, /plan/<id>/<approve|reject>[/opinion|work], /forget/<id>, /rule/<id>/<add|decline>, /seen,
+    // /setting/<change id>/undo[/force], /fact/<id>/undo.
     public func remoteAction(_ parts: [String], text: String) -> String? {
         guard running else { return L("담당 Mac에 연결해 줘.", "Connect to the host Mac.") }
         switch (parts.first, parts.count) {
         case ("send", 1): return send(text, device: "iPhone")
         case ("seen", 1): markSeen(); return nil
-        case ("plan", 3):
+        case ("plan", 3), ("plan", 4):
             guard isOwner, let id = UUID(uuidString: parts[1]) else { return "bad request" }
-            if parts[2] == "approve" { return approve(id) }
+            if parts[2] == "approve" { return approve(id, access: parts.count == 4 ? AssistantPlan.Access(rawValue: parts[3]) : nil) }
             if parts[2] == "reject" { reject(id); return nil }
             return "bad request"
         case ("forget", 2):
@@ -766,6 +752,15 @@ public final class AssistantCenter: ObservableObject {
             if parts[2] == "add" { addRule(from: message); return nil }
             if parts[2] == "decline" { declineRule(message); return nil }
             return "bad request"
+        case ("setting", 3), ("setting", 4):
+            guard isOwner, parts[2] == "undo" else { return "bad request" }
+            switch undoSetting(parts[1], force: parts.count == 4 && parts[3] == "force") {
+            case .done: return nil
+            case .changedSince(let why), .failed(let why): return why
+            }
+        case ("fact", 3):
+            guard isOwner, parts[2] == "undo" else { return "bad request" }
+            return undoFact(parts[1]) ? nil : L("이미 지운 기억이야.", "Already undone.")
         default: return "bad request"
         }
     }

@@ -1,0 +1,236 @@
+import Foundation
+import AILocalization
+
+extension AssistantPlan {
+    // A calendar block or Notion page proposal, by the name the automation setting uses.
+    public var routineKind: String? {
+        switch mode {
+        case .calendar: return "calendar"
+        case .notion: return action?["Target"] == "Meeting Notes" ? "meetingNotes" : "notionTodo"
+        default: return nil
+        }
+    }
+}
+
+// Settings from the lane: the assistant only asks (assistant_settings_get/set); the app checks the registry, the turn's
+// profile and the value it expected, then applies (a), shows a card (b) or refuses (locked, out of range). Every change,
+// from here or the window, goes to settings_log.jsonl and can be undone.
+extension AssistantCenter {
+    public enum UndoResult: Equatable { case done, changedSince(String), failed(String) }
+    // Two settings that are not plain values: turning the assistant off and handing it to another Mac (cards only).
+    static let specialKeys = ["assistant_on", "host"]
+
+    func logChanges(_ oldSettings: AssistantSettings, _ oldPersona: AssistantPersona, _ newSettings: AssistantSettings, _ newPersona: AssistantPersona) {
+        guard settingSource != "quiet" else { return }
+        let at = now()
+        for key in AssistantSettingKey.all {
+            let before = key.read(oldSettings, oldPersona), after = key.read(newSettings, newPersona)
+            guard before != after else { continue }
+            let change = AssistantSettingChange(id: "s_" + String(UUID().uuidString.prefix(8)).lowercased(), at: at, by: settingSource ?? "window",
+                                                key: key.id, from: before, to: after, message: settingMessage)
+            store.logSetting(change)
+            lastChange = change.id
+        }
+    }
+
+    // assistant_settings_get: every key (or the asked ones) with value, range, grade rule and lock.
+    func settingsList(_ keys: [String]?) -> [[String: Any]] {
+        var rows: [[String: Any]] = AssistantSettingKey.all.filter { keys?.contains($0.id) ?? true }.map { key in
+            ["key": key.id, "title": key.title, "value": key.read(settings, persona).json, "range": key.range, "grade": key.rule,
+             "locked": key.grade(key.read(settings, persona), key.read(settings, persona)) == .locked]
+        }
+        if keys?.contains("assistant_on") ?? true {
+            rows.append(["key": "assistant_on", "title": L("비서 켜기", "Assistant on"), "value": enabled, "range": "false only",
+                         "grade": "b (turning on is only in the settings window)", "locked": false])
+        }
+        if keys?.contains("host") ?? true {
+            rows.append(["key": "host", "title": L("담당 Mac", "Host Mac"), "value": owner?.name ?? device().name,
+                         "range": (macs().map(\.name)).joined(separator: "|"), "grade": "b", "locked": false])
+        }
+        rows.append(["key": "_app_limits", "title": L("앱 고정 (바꿀 수 없음)", "App limits (fixed)"), "value": AssistantLimits.locked, "locked": true])
+        return rows
+    }
+
+    // assistant_settings_set: one line of result per change, which the assistant repeats to the user.
+    func requestSettings(room: UUID, changes: [[String: Any]], why: String) -> [String] {
+        guard let profile = profile(for: room), profile == .user || profile == .background else {
+            return ["Settings cannot change in this turn."]
+        }
+        guard settings.chatCanChange else { return [L("대화로 설정 바꾸기가 꺼져 있어. 설정 창에서만 바꿀 수 있어.", "Chat settings are off; only the settings window can change them.")] }
+        let message = answering(room)
+        let why = String(why.trimmingCharacters(in: .whitespacesAndNewlines).prefix(300))
+        return changes.prefix(10).map { change in
+            let id = change["key"] as? String ?? ""
+            if Self.specialKeys.contains(id) { return special(id, change, why: why) }
+            guard let key = AssistantSettingKey.find(id) else { return "\(id): unknown key. Call assistant_settings_get for the keys." }
+            let current = key.read(settings, persona)
+            if key.persona && profile != .user { return "\(id): the name and manner change only in the user's own turn." }
+            if key.grade(current, current) == .locked { return "\(id): locked. " + L("설정 창에서만 바꿀 수 있어.", "Only the settings window changes it.") }
+            let value: AssistantSettingValue
+            switch key.parse(change["value"]) { case .success(let v): value = v; case .failure(.failed(let reason)): return reason; case .failure: return "\(id): bad value." }
+            guard change.keys.contains("expect") else { return "\(id): give expect (the value you saw with assistant_settings_get)." }
+            guard case .success(let expected) = key.parse(change["expect"]), expected == current else {
+                return "\(id): the value is now \(current.shown) (changed since you looked). Nothing changed; ask again with expect=\(AssistantSettingValue.json(current))."
+            }
+            if value == current { return "\(id): already \(current.shown)." }
+            if profile == .user && key.grade(current, value) == .a {
+                apply(key, value, by: "chat", message: message)
+                if let change = lastChange {
+                    addChip(LaneChip(kind: .setting, id: change, text: L("설정 바꿈: ", "Setting changed: ") + "\(key.title) \(current.shown) → \(value.shown)"), room: room)
+                }
+                return "\(id): applied (\(current.shown) → \(value.shown)). The user sees an undo chip."
+            }
+            return settingsCard(key: key.id, title: key.title, from: current, to: value, why: why) ? "\(id): card posted; the user applies it."
+                : "\(id): too many cards wait already; nothing changed."
+        }
+    }
+
+    private func special(_ id: String, _ change: [String: Any], why: String) -> String {
+        if id == "assistant_on" {
+            guard change["value"] as? Bool == false else { return L("비서를 켜는 건 설정 창에서만 돼.", "Turning the assistant on is only in the settings window.") }
+            return settingsCard(key: id, title: L("비서 끄기", "Turn the assistant off"), from: .bool(true), to: .bool(false),
+                                why: why + " · " + L("다시 켜려면 설정 창에서.", "Turn it back on in the settings window.")) ? "assistant_on: card posted." : "Too many cards wait."
+        }
+        let name = (change["value"] as? String ?? "").trimmingCharacters(in: .whitespaces)
+        guard let mac = macs().first(where: { $0.name == name || $0.id == name }) else {
+            return "host: one of " + macs().map(\.name).joined(separator: ", ") + " (Macs with sync on)."
+        }
+        return settingsCard(key: id, title: L("담당 Mac", "Host Mac"), from: .text(owner?.name ?? device().name), to: .text(mac.id + "|" + mac.name), why: why)
+            ? "host: card posted." : "Too many cards wait."
+    }
+
+    func apply(_ key: AssistantSettingKey, _ value: AssistantSettingValue, by: String, message: UUID?) {
+        var s = settings, p = persona
+        key.write(&s, &p, value)
+        settingSource = by; settingMessage = message; lastChange = nil
+        if key.persona { persona = p } else { settings = s }
+        settingSource = nil; settingMessage = nil
+    }
+
+    // A b-grade change as a card: its fields are fixed (hash) and it applies only if the value is still what it showed.
+    @discardableResult func settingsCard(key: String, title: String, from: AssistantSettingValue, to: AssistantSettingValue, why: String) -> Bool {
+        guard openPlans < AssistantLimits.openPlans else { return false }
+        var plan = AssistantPlan(id: UUID(), created: now(), goal: L("설정 바꾸기: ", "Change a setting: ") + title, done: "\(from.shown) → \(to.shown)",
+                                 mode: .settings, action: ["Key": key, "From": from.encoded, "To": to.encoded], why: why.isEmpty ? title : why, tainted: false)
+        if key == "host", case .text(let target) = to { plan.done = "\(from.shown) → \(target.split(separator: "|").last ?? "")" }
+        plan.hash = plan.fingerprint
+        return propose(plan)
+    }
+
+    public func settingsCardLines(_ plan: AssistantPlan) -> [String: String] {
+        guard let action = plan.action else { return [:] }
+        func shown(_ text: String?) -> String { text.flatMap(AssistantSettingValue.decoded)?.shown ?? "" }
+        return [L("설정", "Setting"): AssistantSettingKey.find(action["Key"] ?? "")?.title ?? action["Key"] ?? "",
+                L("전", "Before"): shown(action["From"]), L("후", "After"): shown(action["To"]).split(separator: "|").last.map(String.init) ?? ""]
+    }
+
+    func applySettingsCard(_ plan: AssistantPlan) -> String? {
+        var plan = plan
+        guard let action = plan.action, let id = action["Key"], let from = action["From"].flatMap(AssistantSettingValue.decoded),
+              let to = action["To"].flatMap(AssistantSettingValue.decoded) else { return L("카드를 읽을 수 없어.", "The card cannot be read.") }
+        func fail(_ why: String) -> String {
+            plan.state = .failed; plan.decided = now(); plan.result = why
+            store.savePlan(plan); changed()
+            return why
+        }
+        plan.decided = now()
+        var chips: [LaneChip] = []
+        switch id {
+        case "assistant_on":
+            plan.state = .done; plan.result = L("꺼짐", "Off")
+            store.savePlan(plan)
+            post(LaneMessage(kind: .link, text: "↳ " + L("비서를 껐어. 다시 켜려면 설정 창에서.", "The assistant is off. Turn it on in the settings window."), trigger: "settings", plan: plan.id))
+            DispatchQueue.main.async { self.enabled = false }
+            return nil
+        case "host":
+            guard case .text(let target) = to, let mac = target.split(separator: "|").first.map(String.init) else { return fail(L("카드를 읽을 수 없어.", "The card cannot be read.")) }
+            plan.state = .done; plan.result = String(target.split(separator: "|").last ?? "")
+            store.savePlan(plan)
+            problem = nil
+            hand(to: mac, name: plan.result ?? mac)
+            return problem.map(fail)
+        default:
+            guard let key = AssistantSettingKey.find(id) else { return fail(L("없는 설정이야.", "No such setting.")) }
+            guard key.read(settings, persona) == from else { return fail(L("그 사이 값이 바뀌어서 적용하지 않았어.", "The value changed meanwhile, so nothing was applied.")) }
+            apply(key, to, by: "card", message: nil)
+            if let change = lastChange { chips.append(LaneChip(kind: .setting, id: change, text: "\(key.title) \(from.shown) → \(to.shown)")) }
+        }
+        plan.state = .done; plan.result = L("적용함", "Applied")
+        store.savePlan(plan)
+        var line = LaneMessage(kind: .link, text: "↳ " + L("설정 바꿈: ", "Setting changed: ") + plan.done, trigger: "settings", plan: plan.id)
+        line.chips = chips
+        post(line)
+        return nil
+    }
+
+    // The window's memory edits: the user's own word (rank above everything) closes the old line and writes the new.
+    public func editFact(_ id: String, text: String) -> String? {
+        guard running, let old = store.facts.first(where: { $0.id == id }) else { return L("담당 Mac에서만 고칠 수 있어.", "Only on the host Mac.") }
+        do { try store.addFact(subject: old.subject, kind: old.kind, text: text, source: "user", tainted: false, by: "user", supersedes: id, now: now()) }
+        catch AssistantFailure.failed(let why) { return why } catch { return error.localizedDescription }
+        memoryChanged()
+        return nil
+    }
+    public func forgetFact(_ id: String) {
+        guard running, store.removeFact(id, reopen: false) else { return }
+        memoryChanged()
+    }
+    public func memoryChanged() { refreshBoard(now()); dirty = true; changed() }
+
+    // Undo one change. It applies the old value only if the setting is still what that change made it (or the user
+    // insists after being told it changed again).
+    public func undoSetting(_ id: String, force: Bool = false) -> UndoResult {
+        guard running else { return .failed(L("담당 Mac에서만 바꿀 수 있어.", "Only on the host Mac.")) }
+        guard let change = store.settingChanges(limit: 2000).last(where: { $0.id == id }), let key = AssistantSettingKey.find(change.key) else {
+            return .failed(L("되돌릴 기록이 없어.", "No such change."))
+        }
+        let current = key.read(settings, persona)
+        if current == change.from { markUndone(id); return .done }
+        if current != change.to && !force {
+            return .changedSince(L("그 뒤에 다시 바뀌었어 (지금 \(current.shown)). 그래도 \(change.from.shown)(으)로 되돌릴까?",
+                                   "It changed again since (now \(current.shown)). Undo to \(change.from.shown) anyway?"))
+        }
+        apply(key, change.from, by: "undo", message: nil)
+        markUndone(id)
+        changed()
+        return .done
+    }
+    private func markUndone(_ id: String) {
+        let undone = (store.cursor("undone") ?? "").split(separator: ",").map(String.init)
+        store.setCursor("undone", (undone.suffix(300) + [id]).joined(separator: ","))
+    }
+
+    @discardableResult public func undoFact(_ id: String) -> Bool {
+        guard running, store.removeFact(id) else { return false }
+        memoryChanged()
+        return true
+    }
+
+    public func chipUndone(_ chip: LaneChip) -> Bool {
+        switch chip.kind {
+        case .setting: return (store.cursor("undone") ?? "").split(separator: ",").contains { $0 == chip.id }
+        case .fact: return isOwner ? !store.facts.contains { $0.id == chip.id } : !(mirror?.facts ?? []).contains { $0.id == chip.id }
+        }
+    }
+
+    // The window shows the change history (newest first).
+    public func settingHistory(limit: Int = 200) -> [AssistantSettingChange] { Array(store.settingChanges(limit: limit).reversed()) }
+
+    // Three approvals in a row of the same routine, none declined: offer, once, to let that kind run without a card.
+    func suggestAutomation(after plan: AssistantPlan) {
+        guard let kind = plan.routineKind, !settings.automatic.contains(kind), store.cursor("auto-offered-" + kind) == nil else { return }
+        let decided = store.plans.filter { $0.routineKind == kind && $0.decided != nil && $0.auto != true }.sorted { ($0.decided ?? .distantPast) > ($1.decided ?? .distantPast) }
+        guard decided.count >= 3, decided.prefix(3).allSatisfy({ [.approved, .started, .done].contains($0.state) }) else { return }
+        store.setCursor("auto-offered-" + kind, AssistantStore.day(now()))
+        let title = AssistantSettingKey.find("auto_routines")?.title ?? "auto_routines"
+        settingsCard(key: "auto_routines", title: title, from: .list(settings.automatic), to: .list(settings.automatic + [kind]),
+                     why: L("이 루틴(\(kind))을 3번 연속 그대로 승인했어. 앞으로는 카드 없이 바로 할까? 외부 글에서 나온 제안은 계속 카드로 와.",
+                            "You approved this routine (\(kind)) unchanged 3 times in a row. Do it without a card from now on? Proposals from outside writing still come as cards."))
+    }
+}
+
+extension AssistantSettingValue {
+    static func json(_ value: AssistantSettingValue) -> String {
+        (try? JSONSerialization.data(withJSONObject: [value.json], options: [])).map { String(decoding: $0, as: UTF8.self).dropFirst().dropLast() }.map(String.init) ?? ""
+    }
+}

@@ -91,6 +91,8 @@ usage, the isolated CLI launch, notifications, and Mac and phone screens.
 | --- | --- | --- | --- |
 | The assistant is off until enabled. Only its dedicated turns receive assistant tools and a plan requires explicit approval. | App | assistant_contract | Full test |
 | Identity and memory survive changing engines and hand-overs between Macs. The conversation, schedules and approval history are stored under the assistant folder. | App | assistant_contract | Full test |
+| Fixed limits live in `AssistantLimits` only. The lane changes settings only through the registry (`AssistantSettingKey`): a-grade at once with an undo in the user's own turn, everything else a card; outside writing, workers and the digest never change settings; every change is logged and undoable. | App | assistant_contract | Full test |
+| The app reads calendar, mail headers, Notion and TODOs with its own fixed queries; a tool-less digest turns changes into marked facts and wakes a turn only when it says so and a watch is on; the user's own facts outrank everything else. | App | assistant_contract | Full test |
 
 Public API: `AssistantCenter` drives the screens and accepts app callbacks, `AssistantStore` owns persistent
 state, `AssistantTools` and `AssistantPolicy` connect to the tool gateway. `AssistantTurn`, `AssistantTrigger`,
@@ -102,6 +104,15 @@ state, `AssistantTools` and `AssistantPolicy` connect to the tool gateway. `Assi
 `AssistantOwner.from` names the Mac that handed the assistant over, so the new host waits for its copy; `AssistantPlan.board` is that fixed id.
 `ChatApp.Screens` embeds the assistant UI, `Discussion.hasWorkSlot` checks ordinary chat capacity, and
 `RemoteDevice` exposes the host name and existing authenticated phone connection for message forwarding.
+v2 (memory and settings): `AssistantLimits` is public so the settings window lists the same fixed values the loop enforces.
+`AssistantSettingKey`, `AssistantSettingValue` and `AssistantSettingChange` let the window name keys and show the change history the
+chat tools write; `AssistantCenter.undoSetting`, `UndoResult`, `settingHistory`, `chipUndone` and `settingsCardLines` serve its undo
+buttons and cards. `LaneChip` is the undo line under an answer. `AssistantFact`, `AssistantBoard`, `SourceItem`, `SourceSnapshot`,
+`SourceChange`, `AssistantSource` and `AssistantDigest` are the memory the App's readers fill (`readSource`, `runDigest`,
+`hasLocalModel`) and the window shows (`board`, `syncing`, `syncNow`, `refreshBoard`, `editFact`, `forgetFact`, `memoryChanged`);
+the digest's parse and apply are public so the contract checks that malformed or secret-bearing output changes nothing.
+`AssistantPlan.Access`, `access`, `auto` and `routineKind` carry the approval choice (read-only answer or real work) and the
+automation the user agreed to; `AssistantCenter.macs` lists Macs the chat may propose as host; `AssistantProfile.digest` has no tools.
 
 
 ### Module map and dependency graph

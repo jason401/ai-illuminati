@@ -123,4 +123,124 @@ newHost.tick()
 expect(newHost.running && newStore.persona.name == "Haru" && newStore.recent(5).contains { $0.text == "Before the hand-over" },
        "the new host starts from the handed-over copy")
 newHost.enabled = false; oldHost.enabled = false
+
+// v2: limits in one place, settings from the lane, facts and the board, synced sources, the digest.
+func spin(_ done: () -> Bool) {
+    let deadline = Date().addingTimeInterval(10)
+    while !done() && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+}
+func text(_ reply: [String: Any]) -> String { ((reply["content"] as? [[String: Any]])?.first?["text"] as? String) ?? "" }
+expect(AssistantSettingKey.find("daily_wakes") != nil && AssistantLimits.dailyWakes.upperBound == 60 && !AssistantLimits.locked.isEmpty,
+       "the registry and the fixed limits are one source")
+expect(AssistantPolicy.allows("assistant_settings_get", profile: .tainted) && !AssistantPolicy.allows("assistant_settings_set", profile: .tainted),
+       "outside writing reads settings but never changes them")
+for profile: AssistantProfile in [.worker, .digest] {
+    expect(!AssistantPolicy.allows("assistant_settings_get", profile: profile) && !AssistantPolicy.allows("mail_messages", profile: profile),
+           "a worker or the digest has no assistant tools")
+}
+expect(AssistantPolicy.allows("notion__notion-fetch", profile: .user) && !AssistantPolicy.allows("notion__notion-fetch", profile: .background)
+       && !AssistantPolicy.allows("notion__notion-create-pages", profile: .user) && !AssistantPolicy.allows("other__notion-fetch", profile: .user),
+       "live Notion reads only in the user's own turn, never writes")
+
+// Sources: ids ignore AI Face's per-answer numbers and the unread mark; the first read only learns.
+let calA = AssistantSources.calendarItems("x\n- 12-05 Sat 15:00–15:30 Study [Cal] #e2\n- 12-06 Sun all day Trip [Cal] #e3")
+let calB = AssistantSources.calendarItems("x\n- 12-05 Sat 15:00–15:30 Study [Cal] #e1")
+expect(calA.count == 2 && calA[0].id == calB[0].id && calA[0].at != nil, "calendar lines keep their id across answers")
+expect(AssistantSources.mailItems("- #m1 12-05 Sat 12:35 [unread] A <a@b>: Hi [G]")[0].id == AssistantSources.mailItems("- #m4 12-05 Sat 12:35 A <a@b>: Hi [G]")[0].id,
+       "reading a mail is not a change")
+let srcStore = AssistantStore(root: root.appendingPathComponent("sources"))
+expect(srcStore.applySync(.calendar, items: calA).isEmpty, "the first read learns")
+let diff = srcStore.applySync(.calendar, items: calB)
+expect(diff.count == 1 && diff[0].change == "-" && srcStore.pendingChanges.count == 1, "a removed event is one queued change")
+srcStore.applySync(.calendar, items: nil, error: "AI Face off")
+expect(srcStore.snapshot(.calendar)?.items.count == 1 && srcStore.snapshot(.calendar)?.failedSince != nil, "a failed read keeps the old items")
+
+// The digest: strict JSON, no secrets, never closes the user's own word.
+expect(AssistantDigest.parse("not json") == nil, "a malformed digest decides nothing")
+let userFact = try srcStore.addFact(subject: "LW", kind: .progress, text: "thick glass done", source: "user", tainted: false, by: "user")
+let parsed = AssistantDigest.parse(#"ok {"ops":[{"op":"add","subject":"Martin","kind":"person","text":"replied about figure"},{"op":"add","subject":"x","kind":"status","text":"password is hunter2"},{"op":"expire","id":"\#(userFact.id)"}],"notify":true,"why":"reply"}"#)
+expect(parsed?.adds.count == 1 && parsed?.notify == true, "the digest's ops are checked one by one")
+let added = AssistantDigest.apply(parsed!, changes: [SourceChange(source: .mail, change: "+", text: "Martin: Re: figure", at: Date())], store: srcStore)
+expect(added.first?.tainted == true && srcStore.currentFacts().contains { $0.id == userFact.id }, "mail facts are marked and the user's fact stays")
+let boardText = AssistantBoard.build(store: srcStore, settings: AssistantSettings())
+expect(boardText.contains("thick glass done") && boardText.contains("Study"), "the board carries facts and the calendar")
+
+// Settings and facts from the lane (the shared center, in this test's home).
+let lane = AssistantCenter.shared
+lane.persona = AssistantPersona(name: "Haru", setupDone: true)
+var plain = AssistantSettings(); plain.briefOn = false; plain.eveningOn = false; plain.nightOn = false; plain.floor = 10
+lane.settings = plain
+lane.engines = { [Account(id: "lane-claude", provider: .claude, name: "Lane Claude")] }
+lane.left = { _ in 5 }   // under the floor: the user's own turn still runs
+var replies: [String: String] = [:]
+lane.runTurn = { turn in
+    let room = ToolContext(room: turn.room, roots: [])
+    let call = { (name: String, args: [String: Any]) in text(AssistantTools.shared.call(name, args, context: room)) }
+    replies["get"] = call("assistant_settings_get", ["keys": ["quiet_from"]])
+    replies["a"] = call("assistant_settings_set", ["changes": [["key": "quiet_from", "value": "00:00", "expect": "23:00"]], "why": "late week"])
+    replies["b"] = call("assistant_settings_set", ["changes": [["key": "daily_wakes", "value": 40, "expect": 30]]])
+    replies["range"] = call("assistant_settings_set", ["changes": [["key": "daily_wakes", "value": 100, "expect": 30]]])
+    replies["stale"] = call("assistant_settings_set", ["changes": [["key": "mail_minutes", "value": 30, "expect": 15]]])
+    replies["locked"] = call("assistant_settings_set", ["changes": [["key": "chat_settings", "value": false, "expect": true]]])
+    replies["fact"] = call("assistant_fact_add", ["subject": "Eye paper", "kind": "status", "text": "submitted"])
+    return .success("done")
+}
+lane.enabled = true
+expect(lane.send("push는 자정부터") == nil, "the user writes")
+spin { lane.working == nil && lane.messages.last?.kind == .assistant }
+expect(replies["get"]?.contains("23:00") == true, "get shows the value")
+expect(lane.settings.quietFrom == 0 && replies["a"]?.contains("applied") == true, "a-grade applies at once in the user's turn")
+expect(lane.settings.dailyWakes == 30 && replies["b"]?.contains("card") == true, "b-grade waits for the user's card")
+expect(replies["range"]?.contains("1–60") == true && replies["stale"]?.contains("changed since") == true && replies["locked"]?.contains("locked") == true,
+       "out of range, a stale expect and a locked key change nothing")
+let answer = lane.messages.last!
+let settingChip = answer.chips?.first { $0.kind == .setting }, factChip = answer.chips?.first { $0.kind == .fact }
+expect(settingChip != nil && factChip != nil && lane.board.contains("submitted"), "the answer carries both chips and the board the fact")
+expect(lane.undoSetting(settingChip!.id) == .done && lane.settings.quietFrom == 23 * 60, "the chip undoes the change")
+expect(lane.undoFact(factChip!.id) && !lane.board.contains("submitted"), "the fact chip undoes the fact")
+let settingsCard = lane.store.plans.first { $0.mode == .settings && $0.state == .proposed }
+expect(settingsCard != nil && lane.approve(settingsCard!.id) == nil && lane.settings.dailyWakes == 40, "the card applies the exact change")
+lane.settings.mailMinutes = 20   // the window
+expect(lane.settingHistory().first?.by == "window" && lane.settingHistory().contains { $0.by == "chat" } && lane.settingHistory().contains { $0.by == "card" },
+       "every change is logged with who made it")
+
+// A background turn never applies: even an a-grade change becomes a card.
+var background: String?
+lane.runTurn = { turn in
+    background = text(AssistantTools.shared.call("assistant_settings_set", ["changes": [["key": "quiet_to", "value": "07:00", "expect": "08:00"]]],
+                                                  context: ToolContext(room: turn.room, roots: [])))
+    return .success("QUIET")
+}
+var laneClock = Date()
+lane.now = { laneClock }
+_ = try lane.store.scheduleWake(at: laneClock.addingTimeInterval(700), reason: "look", now: laneClock)
+laneClock = laneClock.addingTimeInterval(701)
+lane.left = { _ in 50 }
+lane.tick()
+spin { background != nil && lane.working == nil }
+expect(background?.contains("card") == true && lane.settings.quietTo == 8 * 60, "a background turn only proposes")
+
+// The digest wakes a turn only when it says so and a watch is on; synced mail lands on the board.
+var woke: AssistantTrigger.Kind?
+var reads = 0
+lane.runTurn = { turn in woke = turn.trigger.kind; return .success("QUIET") }
+lane.settings.mailWatch = true
+lane.hasLocalModel = { true }
+lane.runDigest = { _, account in account == nil ? #"{"ops":[{"op":"add","subject":"Martin","kind":"person","text":"replied"}],"notify":true,"why":"Martin replied"}"# : nil }
+lane.readSource = { source, _, _ in
+    guard source == .mail else { return .success([]) }
+    reads += 1
+    return .success(AssistantSources.mailItems(reads == 1 ? "- #m1 12-05 Sat 09:00 Old <o@x>: old [G]" : "- #m1 12-05 Sat 09:00 Old <o@x>: old [G]\n- #m2 12-05 Sat 10:00 Martin <m@x>: Re: figure [G]"))
+}
+laneClock = laneClock.addingTimeInterval(700)
+lane.syncNow()
+spin { reads == 1 && lane.syncing.isEmpty }
+laneClock = laneClock.addingTimeInterval(700)
+lane.syncNow()
+spin { woke != nil }
+expect(woke == .change && lane.store.currentFacts().contains { $0.subject == "Martin" && $0.tainted } && lane.board.contains("Martin"),
+       "a digested reply becomes a marked fact and wakes one turn")
+let laneMirror = lane.store.mirror(device: "x")
+expect(laneMirror.facts?.contains { $0.subject == "Martin" } == true, "the hand-over copy carries the facts")
+lane.enabled = false
 print("PASS: AIAssistant contract")

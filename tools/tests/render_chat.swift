@@ -4,7 +4,7 @@ import AIChatRecords
 import AILocalization
 import AIAccounts
 import AIWorkspace
-import AIProjects
+@testable import AIProjects
 @testable import AIChat
 
 // Offscreen fixture rendering only: no real chats, credentials, AI calls or screen capture.
@@ -13,12 +13,13 @@ import AIProjects
         _ = NSApplication.shared
         NSApp.setActivationPolicy(.prohibited)
         ChatScreensApp.connect()   // the app's screens in the chat window, as main.swift connects them
-        AppLanguage.current = .english
+        AppLanguage.current = ProcessInfo.processInfo.environment["CHAT_LANGUAGE"] == "ko" ? .korean : .english
         UserDefaults.standard.setVolatileDomain(["mcpOff": ["ai-face"]], forName: UserDefaults.argumentDomain)
         let output = URL(fileURLWithPath: CommandLine.arguments[1])
         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
         let model = AppModel(persist: false)
         let chat = Discussion(model: model)
+        let previewPermissions = CommandLine.arguments.contains("--permission-rules")
         var conversation = Conversation()
         conversation.title = "Window spacing preview"
         var turn = ChatTurn(question: "Can we make the top spacing more compact?")
@@ -85,6 +86,12 @@ import AIProjects
         if CommandLine.arguments.contains("--projects") {
             // The sidebar by project: a repository with a chat, its meeting and a TODO chat; a folded one; a plain chat.
             let repo = ProjectBinding(root: "/tmp/preview/AI Illuminati", common: "/tmp/preview/AI Illuminati/.git", remote: "origin", remoteURL: "")
+            if previewPermissions {
+                let rules = PermissionRules.shared
+                rules.remember(["Bash(make test)", "WebFetch(domain:docs.example.org)"], .project, room: conversation.id, project: repo, card: "Claude (Personal)")
+                rules.remember(["Bash(swift test --filter PermissionRulesTests --scratch-path /tmp/preview/swift-tests)", "WebFetch(domain:example.org)"],
+                               .chat, room: conversation.id, project: nil, card: nil)
+            }
             let face = ProjectBinding(root: "/tmp/preview/AI Face", common: "/tmp/preview/AI Face/.git", remote: "origin", remoteURL: "")
             // A documents project (no Git): its folder has no branch badge.
             let papers = ProjectBinding(root: "/tmp/preview/Papers", common: "/tmp/preview/Papers", remote: "", remoteURL: "", kind: ProjectBinding.documentsKind)
@@ -275,11 +282,24 @@ import AIProjects
             let height = Double(ProcessInfo.processInfo.environment["CHAT_HEIGHT"] ?? "") ?? 720
             window.setContentSize(NSSize(width: width, height: height))
             for _ in 0..<5 { host.view.layoutSubtreeIfNeeded(); window.displayIfNeeded(); RunLoop.main.run(until: Date().addingTimeInterval(0.04)) }
-            let view = window.contentView!.superview ?? host.view
-            let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
-            view.cacheDisplay(in: view.bounds, to: bitmap)
-            try bitmap.representation(using: .png, properties: [:])!.write(to: output.appendingPathComponent(appearance == .darkAqua ? "chat-dark.png" : "chat-light.png"))
+            let theme = appearance == .darkAqua ? "dark" : "light"
+            try writeBitmap(window.contentView!.superview ?? host.view, to: output.appendingPathComponent("chat-\(theme).png"))
             window.contentView = nil
+            if previewPermissions {
+                // The native Menu and its popover open in separate windows. Render the popover's actual SwiftUI content.
+                let panel = NSHostingView(rootView: ChatPermissionList(room: conversation.id)
+                    .background(.regularMaterial).environment(\.colorScheme, appearance == .darkAqua ? .dark : .light))
+                panel.appearance = NSAppearance(named: appearance)
+                panel.frame.size = panel.fittingSize
+                panel.layoutSubtreeIfNeeded()
+                try writeBitmap(panel, to: output.appendingPathComponent("chat-permissions-\(theme).png"))
+            }
         }
+    }
+
+    private static func writeBitmap(_ view: NSView, to url: URL) throws {
+        let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        try bitmap.representation(using: .png, properties: [:])!.write(to: url)
     }
 }

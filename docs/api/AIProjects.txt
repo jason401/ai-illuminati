@@ -13,6 +13,7 @@ AskLink.active | var active: Bool { get }
 AskLink.answerToken | var answerToken: ((UUID) -> DebateCancellation?)?
 AskLink.call(_:_:context:) | func call(_ name: String, _ arguments: [String : Any], context: ToolContext) -> [String : Any]
 AskLink.native(_:context:readsOnly:project:) | func native(_ question: NativePermission, context: ToolContext, readsOnly: Bool, project: ProjectBinding? = nil) -> NativeVerdict
+AskLink.nativeHandler(context:readsOnly:project:allowRules:) | func nativeHandler(context: ToolContext, readsOnly: Bool, project: ProjectBinding?, allowRules: [String]) -> (NativePermission) -> NativeVerdict
 AskLink.plainWait | static var plainWait: TimeInterval
 AskLink.shared | static let shared: AskLink
 AskLink.tools() | func tools() -> [[String : Any]]
@@ -46,6 +47,15 @@ JobLink.shared | static let shared: JobLink
 JobLink.tools() | func tools() -> [[String : Any]]
 JobLink.tools(context:) | func tools(context: ToolContext) -> [[String : Any]]
 PermissionRules | final class PermissionRules
+PermissionRules.Entry | struct Entry
+PermissionRules.Entry.card | let card: String?
+PermissionRules.Entry.rule | let rule: String
+PermissionRules.Entry.savedAt | let savedAt: Date?
+PermissionRules.entries(project:) | func entries(project bindings: [ProjectBinding]) throws -> [PermissionRules.Entry]
+PermissionRules.entries(room:) | func entries(room: UUID) -> [String]
+PermissionRules.objectWillChange | let objectWillChange: ObservableObjectPublisher
+PermissionRules.revoke(_:project:) | func revoke(_ rule: String?, project bindings: [ProjectBinding]) throws
+PermissionRules.revoke(_:room:) | func revoke(_ rule: String, room: UUID)
 PermissionRules.rules(room:project:asker:) | func rules(room: UUID, project: ProjectBinding?, asker: Account?) -> [String]
 PermissionRules.shared | static let shared: PermissionRules
 PlanLink | final class PlanLink

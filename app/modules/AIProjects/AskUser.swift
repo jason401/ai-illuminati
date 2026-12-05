@@ -170,13 +170,43 @@ public final class AskLink: ToolProvider {
     static let maxNative = 12
     private var nativeAsked: [String: Int] = [:]
     public func native(_ question: NativePermission, context: ToolContext, readsOnly: Bool, project: ProjectBinding? = nil) -> NativeVerdict {
+        native(question, context: context, readsOnly: readsOnly, project: project, running: nil)
+    }
+
+    // The running call keeps its launch rules and its own scoped approvals even if they are revoked in the UI.
+    public func nativeHandler(context: ToolContext, readsOnly: Bool, project: ProjectBinding?, allowRules: [String]) -> (NativePermission) -> NativeVerdict {
+        let running = RunningRules(allowRules)
+        return { self.native($0, context: context, readsOnly: readsOnly, project: project, running: running) }
+    }
+
+    private final class RunningRules {
+        private let lock = NSLock()
+        private var rules: Set<String>
+        init(_ rules: [String]) { self.rules = Set(rules) }
+        func allows(_ requested: [String], with saved: [String]) -> Bool {
+            lock.lock(); defer { lock.unlock() }
+            return Set(requested).isSubset(of: rules.union(saved))
+        }
+        func remember(_ added: [String]) {
+            lock.lock(); defer { lock.unlock() }
+            rules.formUnion(added)
+        }
+    }
+
+    private func native(_ question: NativePermission, context: ToolContext, readsOnly: Bool, project: ProjectBinding?, running: RunningRules?) -> NativeVerdict {
         let edits = ["Edit", "Write", "MultiEdit", "NotebookEdit"].contains(question.tool)
         guard context.origin == .member, !(readsOnly && edits) else {
             return .deny("Not allowed here: in this mode you may change only your own folders. Do not try another way; give your view or list the change for the user.")
         }
         guard Self.outsideAllowed(context.asker) else { return .deny(Self.outsideOff) }
         let rules = Self.rememberable(question)
-        if !rules.isEmpty, Set(rules).isSubset(of: PermissionRules.shared.rules(room: context.room, project: project, asker: context.asker)) { return .allow }
+        if !rules.isEmpty {
+            let saved = PermissionRules.shared.rules(room: context.room, project: project, asker: context.asker)
+            if running?.allows(rules, with: saved) ?? Set(rules).isSubset(of: saved) {
+                running?.remember(rules)
+                return .allow
+            }
+        }
         let key = question.call.isEmpty ? context.room.uuidString + (context.turn?.uuidString ?? "") : question.call
         lock.lock()
         let fresh = nativeAsked[key, default: 0] < Self.maxNative
@@ -192,9 +222,15 @@ public final class AskLink: ToolProvider {
         guard !gone else { return .deny("Not allowed: " + Self.outsideOff) }
         // Saving the project's file may still fail (disk, permissions): then it is kept for this chat, and the answer's
         // log says so, rather than looking saved for good.
-        if outcome == .allowed, let scope, !PermissionRules.shared.remember(rules, scope, room: context.room, project: project) {
-            PermissionRules.shared.remember(rules, .chat, room: context.room, project: project)
-            ProjectWork.run(for: context)?.note("Always in this project not saved; kept for this chat: " + rules.joined(separator: ", "))
+        if outcome == .allowed, let scope {
+            let card = context.asker.map { account in
+                account.name.hasPrefix(account.provider.title) ? account.name : "\(account.provider.title) (\(account.name))"
+            }
+            if !PermissionRules.shared.remember(rules, scope, room: context.room, project: project, card: card) {
+                PermissionRules.shared.remember(rules, .chat, room: context.room, project: project, card: card)
+                ProjectWork.run(for: context)?.note("Always in this project not saved; kept for this chat: " + rules.joined(separator: ", "))
+            }
+            running?.remember(rules)
         }
         switch outcome {
         case .allowed, .autoAllowed: return .allow

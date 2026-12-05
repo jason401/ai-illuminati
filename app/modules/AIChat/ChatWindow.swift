@@ -2042,7 +2042,7 @@ struct ChatView<Model: ChatSettings>: View {
             }
             WindowDragRegion().frame(maxWidth: .infinity, maxHeight: .infinity)
             LocalChip(discussion: discussion)   // a model on this Mac answers this chat: its GPU and memory
-            AutoApprovalChip()   // the approval timer, for every chat (AutoApprovalChip.swift)
+            AutoApprovalChip(room: discussion.currentID)
             if let workspace = discussion.current.workspace {
                 Menu {
                     ForEach(workspace.roots, id: \.path) { root in

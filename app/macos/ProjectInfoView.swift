@@ -26,6 +26,7 @@ struct ProjectInfoView: View {
     @ObservedObject private var store = ProjectInfoStore.shared
     @ObservedObject private var todos = TodoStore.shared
     @ObservedObject private var draft = ProjectInfoDraft.shared
+    @ObservedObject private var permissions = PermissionRules.shared
 
     private var group: ProjectGroup? {
         SidebarProjects.group(discussion.listedConversations.filter(\.hasContent), todo: todos.snapshot, pinned: [], names: store.names).projects.first { $0.id == project }
@@ -39,6 +40,7 @@ struct ProjectInfoView: View {
                 header(group)
                 if let why = draft.error ?? store.saveError { Text(why).font(.system(size: 12)).foregroundColor(.red) }
                 if let group, group.bindings.first?.isFolderless != true { repository(group); rules(group) }
+                if let group { allowedRules(group.bindings) }
                 // Where the project works and what it reads or edits beside it; the AIs' notes after, folded until opened.
                 folders(group)
                 links
@@ -72,6 +74,52 @@ struct ProjectInfoView: View {
             }
             .font(.system(size: 12)).foregroundColor(.secondary)
         }
+    }
+
+    private func allowedRules(_ bindings: [ProjectBinding]) -> some View {
+        let result = Result { try permissions.entries(project: bindings) }
+        return section(L("허용한 명령·도메인", "Allowed commands and domains"), systemImage: "checkmark.shield") {
+            switch result {
+            case .success(let entries) where entries.isEmpty:
+                Text(L("이 프로젝트에 저장된 허용 규칙이 없어요.", "This project has no saved permission rules."))
+                    .font(.system(size: 12)).foregroundColor(.secondary)
+            case .success(let entries):
+                ForEach(entries, id: \.rule) { entry in
+                    HStack(alignment: .top, spacing: 8) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(verbatim: entry.rule).font(.system(size: 12, design: .monospaced))
+                                .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                            let date = entry.savedAt?.formatted(date: .abbreviated, time: .omitted) ?? L("저장 날짜 없음", "Date unavailable")
+                            Text(verbatim: [date, entry.card].compactMap { $0 }.joined(separator: " · "))
+                                .font(.system(size: 11)).foregroundColor(.secondary)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        Button { revokeRule(entry.rule, in: bindings) } label: {
+                            Image(systemName: "trash").font(.system(size: 12)).frame(width: 22, height: 22)
+                        }
+                        .buttonStyle(.plainHit).foregroundColor(.secondary)
+                        .help(L("규칙 삭제", "Remove rule"))
+                        .accessibilityLabel(L("규칙 삭제: \(entry.rule)", "Remove rule: \(entry.rule)"))
+                    }
+                }
+                Button(L("모두 지우기", "Clear all")) { revokeRule(nil, in: bindings) }
+                    .buttonStyle(.link).font(.system(size: 12))
+            case .failure(let error):
+                Text(error.localizedDescription).font(.system(size: 12)).foregroundColor(.red)
+            }
+        }
+    }
+
+    private func revokeRule(_ rule: String?, in bindings: [ProjectBinding]) {
+        if rule == nil {
+            let alert = NSAlert()
+            alert.messageText = L("이 프로젝트의 허용 규칙을 모두 지울까요?", "Clear all permission rules for this project?")
+            alert.addButton(withTitle: L("취소", "Cancel"))
+            alert.addButton(withTitle: L("모두 지우기", "Clear all"))
+            guard alert.runModal() == .alertSecondButtonReturn else { return }
+        }
+        do { try permissions.revoke(rule, project: bindings); draft.error = nil }
+        catch { draft.error = error.localizedDescription }
     }
 
     private func rename(_ current: String) {

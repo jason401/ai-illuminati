@@ -274,14 +274,25 @@ func testAskUser() {
     expect(PermissionRules.shared.rules(room: mine.room, project: nil, asker: asker).isEmpty, "switched off: no remembered rules for the next call")
     AICapabilities.set(.on, for: asker, .outside)
     // The next answer in the same chat: Claude starts with the rule allowed, so it does not ask (RunConditions.app).
-    var launched: [String] = []
-    Answerer.launchForTests = { started in launched = started.arguments; return .success("captured") }
+    func launchRules(_ run: RunConditions) -> [String]? {
+        var launched: [String] = []
+        Answerer.launchForTests = { started in launched = started.arguments; return .success("captured") }
+        defer { Answerer.launchForTests = nil }
+        _ = Answerer.ask(asker, prompt: "Again.", web: false, run: run, progress: { _ in })
+        let settings = launched.firstIndex(of: "--settings").flatMap { launched.indices.contains($0 + 1) ? launched[$0 + 1] : nil }
+            .flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }
+        return (settings?["permissions"] as? [String: Any]).map { $0["allow"] as? [String] ?? [] }
+    }
     let next = WorkspaceInvocation(binding: WorkspaceBinding(roots: mine.roots), room: mine.room)
-    _ = Answerer.ask(asker, prompt: "Again.", web: false, run: .app(asker, next), progress: { _ in })
-    Answerer.launchForTests = nil
-    let nextSettings = launched.firstIndex(of: "--settings").flatMap { launched.indices.contains($0 + 1) ? launched[$0 + 1] : nil }
-        .flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }
-    expect((nextSettings?["permissions"] as? [String: Any])?["allow"] as? [String] == [rule], "the chat's next answer starts with it allowed: \(launched)")
+    let running = RunConditions.app(asker, next)
+    expect(launchRules(running) == [rule], "the chat's next answer starts with the rule allowed")
+    expect(PermissionRules.shared.entries(room: mine.room) == [rule], "the chip lists the chat's rule")
+    PermissionRules.shared.revoke(rule, room: mine.room)
+    expect(PermissionRules.shared.entries(room: mine.room).isEmpty, "the chat rule disappears from the list")
+    expect(launchRules(.app(asker, next)) == [], "the revoked chat rule is missing from the next Workspace arguments")
+    let runningAsk = NativePermission(tool: "Bash", input: ["command": probe], call: "running-answer",
+                                      suggestions: [rule], over: { true })
+    expect(running.permission?(runningAsk) == .allow, "the already running answer keeps the rule it started with")
     // A project: Always in this project is saved by the project's id and serves its other chats; a scope the card does
     // not offer allows once.
     let project = ProjectBinding(root: folder.path, common: folder.path + "/.git", remote: "", remoteURL: "", id: "project-remember-" + UUID().uuidString)
@@ -321,10 +332,41 @@ func testAskUser() {
            "only allowing suggestions are read")
     // A project file this version cannot read is never overwritten: no "Always in this project" then.
     let rulesFile = AccountStore.supportDir + "/project-permissions.json"
+    let rulesURL = URL(fileURLWithPath: rulesFile)
     let savedRules = try? Data(contentsOf: URL(fileURLWithPath: rulesFile))
-    try? Data("not json".utf8).write(to: URL(fileURLWithPath: rulesFile))
+    let brokenRules = Data("not json".utf8)
+    try? brokenRules.write(to: rulesURL)
     expect(scopes(ask(inProject, "make docs", ["Bash(make docs)"])) == [.chat], "an unreadable project file offers For this chat only")
-    if let savedRules { try? savedRules.write(to: URL(fileURLWithPath: rulesFile)) }
+    expect((try? PermissionRules.shared.revoke(nil, project: [project])) == nil && (try? Data(contentsOf: rulesURL)) == brokenRules,
+           "clear all leaves an unreadable project file intact")
+
+    // A version 1 project entry has only the original rule string. Normal approvals add metadata without changing the format.
+    let legacy = ProjectBinding(root: project.root, common: project.common, remote: "", remoteURL: "")
+    let identifiedLegacy = ProjectWork.identified(legacy)
+    let legacyRule = "Bash(make clean)"
+    let fixture: [String: Any] = ["version": 1, "projects": [legacy.root: [legacyRule]]]
+    try? JSONSerialization.data(withJSONObject: fixture).write(to: rulesURL)
+    let legacyEntries = try? PermissionRules.shared.entries(project: [identifiedLegacy])
+    expect(legacyEntries?.map(\.rule) == [legacyRule] && legacyEntries?.first?.savedAt == nil && legacyEntries?.first?.card == nil,
+           "rules from 2/6-a appear without invented dates or card labels")
+    let projectRule = "Bash(make docs)", domainRule = "WebFetch(domain:example.org)"
+    _ = native(ask(inProject, "make docs", [projectRule]), inProject, project: project, answer: true, scope: .project)
+    _ = native(network("example.org", [domainRule]), inProject, project: project, answer: true, scope: .project)
+    let entries = try? PermissionRules.shared.entries(project: [project])
+    expect(entries?.map(\.rule) == [projectRule, domainRule] && entries?.first?.savedAt != nil
+           && entries?.first?.card?.contains(asker.name) == true, "the project list displays the saved date and card label")
+    let siblingWorkspace = WorkspaceInvocation(binding: WorkspaceBinding(roots: sibling.roots, project: project), room: sibling.room)
+    expect(launchRules(.app(asker, siblingWorkspace)) == [projectRule, domainRule], "another project chat launches with both rules")
+    try? PermissionRules.shared.revoke(projectRule, project: [project])
+    expect((try? PermissionRules.shared.entries(project: [project]))?.map(\.rule) == [domainRule]
+           && launchRules(.app(asker, siblingWorkspace)) == [domainRule], "single deletion preserves other rules and updates the next launch")
+    try? PermissionRules.shared.revoke(nil, project: [project])
+    expect((try? PermissionRules.shared.entries(project: [project]))?.isEmpty == true
+           && launchRules(.app(asker, siblingWorkspace)) == [], "clear all removes the remaining rules from the next launch")
+    expect((try? PermissionRules.shared.entries(project: [legacy]))?.map(\.rule) == [legacyRule], "another project using the same root is untouched")
+    try? PermissionRules.shared.revoke(legacyRule, project: [identifiedLegacy])
+    expect((try? PermissionRules.shared.entries(project: [legacy]))?.isEmpty == true, "a legacy rule can be revoked")
+    if let savedRules { try? savedRules.write(to: rulesURL, options: .atomic) }
     context.turn = UUID()
 
     // The timer: a reversible question and an ordinary command are allowed after the grace; user-only ones wait.

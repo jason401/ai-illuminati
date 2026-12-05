@@ -353,8 +353,19 @@ public struct WorkspaceInvocation {
             var mcpServers: [String: Any] = userSettings?.mcpServers ?? [:]
             mcpServers["illuminati"] = server
             let mcp = ["mcpServers": mcpServers]
-            let config = String(data: try JSONSerialization.data(withJSONObject: mcp), encoding: .utf8)!
-            if let i = result.firstIndex(of: "--mcp-config") { result[i + 1] = config }
+            if let i = result.firstIndex(of: "--mcp-config"), i + 1 < result.count {
+                let data = try JSONSerialization.data(withJSONObject: mcp)
+                if let userSettings, !userSettings.mcpServers.isEmpty {
+                    // Personal MCP configs may hold Authorization headers or env tokens: pass a 0600 session file, never argv.
+                    let mcpFile = directory.appendingPathComponent("claude-mcp-\(UUID().uuidString).json")
+                    guard FileManager.default.createFile(atPath: mcpFile.path, contents: data, attributes: [.posixPermissions: 0o600]) else {
+                        throw WorkspaceError.make("MCP 설정 파일을 만들 수 없습니다.")
+                    }
+                    result[i + 1] = mcpFile.path
+                } else {
+                    result[i + 1] = String(decoding: data, as: UTF8.self)
+                }
+            }
             if binding.fullAccessActive && terminalAllowed {
                 // Full auto: every tool, no prompts, no sandbox; the file tools still never write knowledge.
                 // AutoGuard's environment removes Git credentials and turns rm into the Trash.
@@ -387,12 +398,15 @@ public struct WorkspaceInvocation {
             let viewShell = level == .view && terminalAllowed && (binding.origin ?? .member) == .member && !fence.nested
             let bash = shell || viewShell
             if viewShell, let i = result.firstIndex(of: "--tools") { result[i + 1] += ",Bash" }
-            result += ["--restricted", "--setting-sources", "", "--disable-slash-commands", "--permission-mode", "dontAsk", "--allowedTools", "Read,Grep,Glob,mcp__illuminati__*" + allowedEdit + (bash ? ",Bash" : "") + (web ? ",WebSearch,WebFetch" : "")
+            let personalMCPTools = (userSettings?.mcpAllowedTools ?? []).map { "," + $0 }.joined()
+            result += ["--restricted", "--setting-sources", "", "--disable-slash-commands", "--permission-mode", "dontAsk", "--allowedTools", "Read,Grep,Glob,mcp__illuminati__*" + personalMCPTools + allowedEdit + (bash ? ",Bash" : "") + (web ? ",WebSearch,WebFetch" : "")
                        + (original.contains("--chrome") ? "," + Answerer.chromeTools : "")]
             // Remembered rules only for the tools this call has: a command needs Bash, a domain this AI's web (its sandbox's
             // network); deny still wins, so knowledge and Git data stay closed.
             let allow = allowRules.filter { $0.hasPrefix("Bash(") ? bash : $0.hasPrefix("WebFetch(") && webAllowed }
-            if edit || viewShell || !allow.isEmpty || userSettings?.hasSettings == true {
+            let userAllow = userSettings?.restrictedAllow ?? []
+            let hasUserSettings = !(userSettings?.hooks.isEmpty ?? true) || !(userSettings?.deny.isEmpty ?? true) || !userAllow.isEmpty
+            if edit || viewShell || !allow.isEmpty || hasUserSettings {
                 let protected = (level == .execute ? binding.project?.protectedPaths ?? [] : []) + knowledge
                 let writeDenyPaths: [String]
                 if userSettings != nil {
@@ -405,7 +419,7 @@ public struct WorkspaceInvocation {
                 if let userSettings, !userSettings.deny.isEmpty {
                     permissions["deny"] = ((permissions["deny"] as? [String]) ?? []) + userSettings.deny
                 }
-                let mergedAllow = allow + (userSettings?.allow ?? [])
+                let mergedAllow = allow + userAllow
                 if !mergedAllow.isEmpty { permissions["allow"] = mergedAllow }
                 var settings: [String: Any] = ["permissions": permissions]
                 if let userSettings, !userSettings.hooks.isEmpty { settings["hooks"] = userSettings.hooks }
@@ -550,14 +564,45 @@ struct ClaudeUserSettings {
     var allow: [String] = []
     var deny: [String] = []
     var mcpServers: [String: Any] = [:]
-    var hasSettings: Bool { !hooks.isEmpty || !allow.isEmpty || !deny.isEmpty }
+
+    // Outside full access, the app's own --allowedTools already sets the exact writable scope; dropping file-write rules
+    // (and non-MCP wildcards) from user allow rules prevents widening writes into a read-only parent of a writable subfolder
+    // (which cannot be placed in permissions.deny) or a read-only linked file.
+    var restrictedAllow: [String] { allow.filter { !Self.isFileWriteRule($0) } }
+
+    static func isFileWriteRule(_ rule: String) -> Bool {
+        let head = (rule.split(separator: "(", maxSplits: 1).first.map(String.init) ?? rule)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if head.isEmpty { return true }
+        let lower = head.lowercased()
+        if ["edit", "write", "notebookedit", "multiedit"].contains(lower) { return true }
+        return lower.contains("*") && !lower.hasPrefix("mcp__")
+    }
+
+    // Claude Code normalizes MCP server names by replacing characters outside [A-Za-z0-9_-] with '_' (measured 2.1.300).
+    // Adding mcp__<name>__* to --allowedTools lets personal MCP servers run under dontAsk without a separate allow rule,
+    // while user permissions.deny rules still override them.
+    var mcpAllowedTools: [String] {
+        var seen = Set<String>()
+        return mcpServers.keys.sorted().compactMap { name -> String? in
+            guard !name.isEmpty else { return nil }
+            let normalized = String(name.unicodeScalars.map { scalar -> Character in
+                let v = scalar.value
+                let ok = (v >= 0x30 && v <= 0x39) || (v >= 0x41 && v <= 0x5A) || (v >= 0x61 && v <= 0x7A) || v == 0x5F || v == 0x2D
+                return ok ? Character(scalar) : "_"
+            })
+            let pattern = "mcp__\(normalized)__*"
+            return seen.insert(pattern).inserted ? pattern : nil
+        }
+    }
 
     static func load(home: String = AccountStore.home) -> ClaudeUserSettings {
         var out = ClaudeUserSettings()
         let settingsURL = URL(fileURLWithPath: home + "/.claude/settings.json")
         if let data = try? Data(contentsOf: settingsURL),
            let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-            if let hooks = json["hooks"] as? [String: Any], !hooks.isEmpty { out.hooks = hooks }
+            if json["disableAllHooks"] as? Bool != true,
+               let hooks = json["hooks"] as? [String: Any], !hooks.isEmpty { out.hooks = hooks }
             if let perms = json["permissions"] as? [String: Any] {
                 if let allow = perms["allow"] as? [Any] { out.allow = allow.compactMap { $0 as? String } }
                 if let deny = perms["deny"] as? [Any] { out.deny = deny.compactMap { $0 as? String } }
@@ -567,7 +612,7 @@ struct ClaudeUserSettings {
         if let data = try? Data(contentsOf: mcpURL),
            let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
            let servers = json["mcpServers"] as? [String: Any] {
-            for (name, config) in servers where name != "illuminati" {
+            for (name, config) in servers where name != "illuminati" && !name.isEmpty {
                 if let dict = config as? [String: Any] { out.mcpServers[name] = dict }
             }
         }

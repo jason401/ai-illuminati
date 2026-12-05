@@ -314,8 +314,9 @@ private func testCapabilityLaunches() {
     AICapabilities.set(.off, for: chromeAccount, .chrome)
 
     // My Claude Code settings (.userSettings): off by default; when on (personal Claude only), merges ~/.claude hooks,
-    // allow/deny rules and personal MCP from AccountStore.home (never the real ~/.claude) while keeping --setting-sources "",
-    // --strict-mcp-config, --restricted (non-full-access), app knowledge denials and sandbox. Enterprise and "ask" stay off.
+    // allow/deny rules and personal MCP from AccountStore.home (never the real ~/.claude) via a 0600 session file while
+    // keeping --setting-sources "", --strict-mcp-config, --restricted (non-full-access), app knowledge denials and sandbox.
+    // Personal MCPs get mcp__<name>__* in --allowedTools without needing a separate user allow rule. Enterprise and "ask" stay off.
     do {
         let fm = FileManager.default
         let claudeDir = URL(fileURLWithPath: AccountStore.home + "/.claude", isDirectory: true)
@@ -326,11 +327,11 @@ private func testCapabilityLaunches() {
             "env": ["ANTHROPIC_API_KEY": "sk-never"],
             "sandbox": ["enabled": false],
             "hooks": ["PreToolUse": [["matcher": ".*", "hooks": [["type": "command", "command": "echo hook"]]]]],
-            "permissions": ["allow": ["Bash(make test)", "mcp__mine__run"], "deny": ["Bash(sudo *)"]]
+            "permissions": ["allow": ["Bash(make test)", "Write(**)"], "deny": ["Bash(sudo *)"]]
         ]).write(to: settingsFile, options: .atomic)
         try! JSONSerialization.data(withJSONObject: [
             "mcpServers": [
-                "mine": ["command": "/bin/echo", "args": ["mine"]],
+                "mine": ["command": "/bin/echo", "args": ["mine"], "headers": ["Authorization": "Bearer secret-token"]],
                 "illuminati": ["command": "/bin/false", "args": ["bad"]]
             ]
         ]).write(to: mcpFile, options: .atomic)
@@ -341,7 +342,9 @@ private func testCapabilityLaunches() {
         let personal = Account(id: "rc-user-settings-\(UUID())", provider: .claude, name: "Claude", dir: root.path, school: false)
         let enterprise = Account(id: "rc-user-settings-school-\(UUID())", provider: .claude, name: "Claude (학교)", dir: root.path, school: true)
         func jsonArg(_ args: [String], _ flag: String) -> [String: Any] {
-            (try? JSONSerialization.jsonObject(with: Data(value(args, flag).utf8))) as? [String: Any] ?? [:]
+            let raw = value(args, flag)
+            let data = raw.hasPrefix("{") ? Data(raw.utf8) : ((try? Data(contentsOf: URL(fileURLWithPath: raw))) ?? Data())
+            return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
         }
         let folderInv = WorkspaceInvocation(binding: WorkspaceBinding(roots: roots), room: room)
         for rule in [CapabilityRule.off, .ask, .on] {
@@ -353,18 +356,22 @@ private func testCapabilityLaunches() {
                 let perms = cfg["permissions"] as? [String: Any]
                 let allow = perms?["allow"] as? [String] ?? []
                 let deny = perms?["deny"] as? [String] ?? []
+                let mcpRaw = value(args, "--mcp-config")
                 let mcp = (jsonArg(args, "--mcp-config")["mcpServers"] as? [String: [String: Any]]) ?? [:]
                 expect(args.contains("--strict-mcp-config") && value(args, "--setting-sources") == ""
                        && (kind == "folder" ? args.contains("--restricted") : args.contains("bypassPermissions")),
                        "Claude userSettings \(rule), \(kind): CLI guards stay intact")
                 expect(((cfg["hooks"] as? [String: Any])?["PreToolUse"] != nil) == on
-                       && allow.contains("mcp__mine__run") == on && deny.contains("Bash(sudo *)") == on
+                       && allow.contains("Bash(make test)") == on && deny.contains("Bash(sudo *)") == on
                        && (mcp["mine"] != nil) == on && mcp["illuminati"]?["command"] as? String == "/usr/bin/python3"
+                       && mcpRaw.hasPrefix("{") == !on && !args.joined(separator: " ").contains("secret-token")
                        && cfg["env"] == nil,
-                       "Claude userSettings \(rule), \(kind): hooks, rules and personal MCP follow the switch without leaking env or hijacking illuminati")
+                       "Claude userSettings \(rule), \(kind): hooks, rules and personal MCP follow the switch via 0600 file without leaking secrets")
                 if kind == "folder" {
-                    expect((cfg["sandbox"] as? [String: Any])?["enabled"] as? Bool == true,
-                           "Claude userSettings \(rule), folder: app sandbox overrides user sandbox.enabled=false")
+                    let allowedTools = value(args, "--allowedTools").split(separator: ",").map(String.init)
+                    expect((cfg["sandbox"] as? [String: Any])?["enabled"] as? Bool == true
+                           && allowedTools.contains("mcp__mine__*") == on && !allow.contains("Write(**)"),
+                           "Claude userSettings \(rule), folder: sandbox stays on, Write allow stripped, personal MCP allowed under dontAsk")
                 } else {
                     expect(deny.contains { $0.contains("/skills/**") }, "Claude userSettings \(rule), project: knowledge deny stays")
                 }
@@ -374,7 +381,8 @@ private func testCapabilityLaunches() {
         let schoolArgs = capture(enterprise, invocation)
         let schoolCfg = jsonArg(schoolArgs, "--settings")
         let schoolMCP = (jsonArg(schoolArgs, "--mcp-config")["mcpServers"] as? [String: Any]) ?? [:]
-        expect(schoolCfg["hooks"] == nil && (schoolCfg["permissions"] as? [String: Any])?["allow"] == nil && schoolMCP["mine"] == nil,
+        expect(schoolCfg["hooks"] == nil && (schoolCfg["permissions"] as? [String: Any])?["allow"] == nil
+               && value(schoolArgs, "--mcp-config").hasPrefix("{") && schoolMCP["mine"] == nil,
                "Enterprise Claude account keeps userSettings locked off")
         AICapabilities.set(.off, for: personal, .userSettings)
     }

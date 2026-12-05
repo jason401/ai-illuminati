@@ -579,14 +579,18 @@ Public names and why (everything else stays internal: `AutoGuard` whole, `Worksp
   Bash, a domain rule only with the AI's web. Checked in workspace_contract.
   Per-AI `AICapability.userSettings` (2026-12-04, internal `ClaudeUserSettings`): off by default and locked off for
   Enterprise accounts. When on for a personal Claude account, `arguments` reads `AccountStore.home/.claude/settings.json`
-  (`hooks`, `permissions.allow`, `permissions.deny`) and `AccountStore.home/.claude.json` (top-level `mcpServers`, never
-  overwriting `"illuminati"`) and merges them into `--settings` and `--mcp-config` while keeping `--setting-sources ""`,
-  `--strict-mcp-config` and (outside full access) `--restricted`. Measured on Claude Code 2.1.300: `--setting-sources user`
-  reads `$CLAUDE_CONFIG_DIR` instead of `~/.claude`, is ignored under `--restricted`, and imports `env.ANTHROPIC_API_KEY`
-  from `settings.json`; explicit merging works for every Claude account folder, runs hooks and allow rules and personal MCPs
-  under `--restricted`, keeps file-tool confinement, never leaks API keys or user `sandbox.enabled: false`, and keeps app
-  `permissions.deny` (knowledge, Git data, read-only linked folders) and `--disallowedTools` winning over user `allow`.
-  Checked in workspace_contract and run_conditions.
+  (`hooks` unless `disableAllHooks: true`, `permissions.allow`, `permissions.deny`) and `AccountStore.home/.claude.json`
+  (top-level `mcpServers`, never overwriting `"illuminati"`) and merges them into `--settings` and a `0600` session file
+  passed to `--mcp-config` (so MCP `headers`/`env` secrets stay out of argv) while keeping `--setting-sources ""`,
+  `--strict-mcp-config` and (outside full access) `--restricted`. Outside full access, file-write rules (`Edit`/`Write`/
+  `NotebookEdit`/`MultiEdit` and non-MCP wildcards) are stripped from user `allow` so nested read-only parent folders stay
+  protected, and each personal MCP server gets `mcp__<normalized>__*` in `--allowedTools` so it works under `dontAsk`
+  without a separate allow rule (while user `permissions.deny` still wins). Measured on Claude Code 2.1.300:
+  `--setting-sources user` reads `$CLAUDE_CONFIG_DIR` instead of `~/.claude`, is ignored under `--restricted`, and imports
+  `env.ANTHROPIC_API_KEY` from `settings.json`; explicit merging works for every Claude account folder, runs hooks and
+  allow rules and personal MCPs under `--restricted`, keeps file-tool confinement, never leaks API keys or user
+  `sandbox.enabled: false`, and keeps app `permissions.deny` (knowledge, Git data, read-only linked folders) and
+  `--disallowedTools` winning over user `allow`. Checked in workspace_contract and run_conditions.
 - `SandboxDomains` (2026-12-04: `defaults`, `user`, `domain(_:)`): the hosts Claude's sandbox (view and execute, not full
   access) reaches without a "Network access" card, written as `sandbox.network.allowedDomains` (measured with 2.1.300: a
   listed host gets 200 with no `SandboxNetworkAccess` question, example.com still asks; `*.host` covers its subdomains, not

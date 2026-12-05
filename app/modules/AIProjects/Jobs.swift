@@ -39,6 +39,7 @@ public final class JobLink: ToolProvider {
     private var jobs: [String: Job] = [:]
     private var watchers: [String: Any] = [:]   // Process for a job started here, a DispatchSource for one found again
     private var loaded = false
+    private var frozen = false   // jobs.json was there but could not be read or copied aside: never saved over
 
     init(file: String) { self.file = file }
 
@@ -98,22 +99,21 @@ public final class JobLink: ToolProvider {
         } catch { return ProjectTools.failure(AskLink.prefix(outcome) + error.localizedDescription) }
     }
 
-    // The wrapper: its own process group (Process makes one, so setsid only without it), which the answer's group kill and
+    // The wrapper: its output is the log (opened by the app); its own process group (Process makes one, so setsid only without it), which the answer's group kill and
     // the app's quit leave alone; the command in that group, SIGTERM ignored by the wrapper only, so job_stop's SIGTERM to
     // the group reaches the command and the wrapper still writes the status. Leftovers of the group get SIGTERM at the end.
     static let wrapper = """
         import os, signal, sys
-        log, done = sys.argv[1], sys.argv[2]
+        done = sys.argv[1]
         if os.getpgrp() != os.getpid(): os.setsid()
-        out = os.open(log, os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW)
         signal.signal(signal.SIGTERM, signal.SIG_IGN); signal.signal(signal.SIGHUP, signal.SIG_IGN); signal.signal(signal.SIGINT, signal.SIG_IGN)
         child = os.fork()
         if child == 0:
             for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT): signal.signal(s, signal.SIG_DFL)
             null = os.open(os.devnull, os.O_RDONLY)
-            os.dup2(null, 0); os.dup2(out, 1); os.dup2(out, 2)
+            os.dup2(null, 0); os.dup2(1, 2)
             os.closerange(3, 256)
-            os.execvp(sys.argv[3], sys.argv[3:])
+            os.execvp(sys.argv[2], sys.argv[2:])
         status = os.waitpid(child, 0)[1]
         code = -os.WTERMSIG(status) if os.WIFSIGNALED(status) else os.WEXITSTATUS(status)
         with open(done + ".tmp", "w") as f: f.write(str(code))
@@ -127,26 +127,32 @@ public final class JobLink: ToolProvider {
         let logs = Self.logFolder(context.room)
         try FileManager.default.createDirectory(atPath: logs, withIntermediateDirectories: true)
         // The chat folder is the AI's: a jobs/ swapped for a link would put the log (and job_status's reads) elsewhere.
-        guard Self.plainFolder(logs) else { throw ProjectError.make("The chat folder's jobs/ is not a plain folder (a link?), so no job was started.") }
+        // Opened once and the log made inside that folder, so a swap after the check changes nothing.
+        let dir = Self.openFolder(logs)
+        guard dir >= 0 else { throw ProjectError.make("The chat folder's jobs/ is not a plain folder (a link?), so no job was started.") }
+        defer { close(dir) }
         try FileManager.default.createDirectory(atPath: doneDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let log = logs + "/\(id).log"
+        let fd = openat(dir, "\(id).log", O_WRONLY | O_APPEND | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
+        guard fd >= 0 else { throw ProjectError.make("Could not write the job's log in the chat folder.") }
+        let out = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         let header = "$ \(command)\n# \(folder) · \(ISO8601DateFormatter().string(from: Date()))\n"
-        guard FileManager.default.createFile(atPath: log, contents: Data(header.utf8), attributes: [.posixPermissions: 0o600]) else { throw ProjectError.make("Could not write the job's log in the chat folder.") }
+        try? out.write(contentsOf: Data(header.utf8))
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-        p.arguments = ["-I", "-c", Self.wrapper, log, doneDir + "/\(id).exit", "/bin/zsh", "-lc", command]
+        p.arguments = ["-I", "-c", Self.wrapper, doneDir + "/\(id).exit", "/bin/zsh", "-lc", command]
         p.currentDirectoryURL = URL(fileURLWithPath: folder)
         var environment = ProcessInfo.processInfo.environment
         environment["GIT_TERMINAL_PROMPT"] = "0"; environment["GIT_SSH_COMMAND"] = "/usr/bin/ssh -o BatchMode=yes"
         environment.removeValue(forKey: "AI_ILLUMINATI_PROJECT_PROCESS")
         p.environment = FullAutoGuard.environment(environment)
-        p.standardInput = FileHandle.nullDevice; p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice
+        p.standardInput = FileHandle.nullDevice; p.standardOutput = out; p.standardError = FileHandle.nullDevice
         p.terminationHandler = { [weak self] _ in self?.ended(id) }
         // Locked from the start to the job's entry: a command that ends at once waits in ended() until it is there.
         lock.lock()
         // Counted again after the card, under the lock: two cards allowed together would each have seen room for one.
         guard jobs.values.filter({ $0.room == context.room && $0.state == .running }).count < Self.maxRunning else {
-            lock.unlock(); try? FileManager.default.removeItem(atPath: log)
+            lock.unlock(); unlinkat(dir, "\(id).log", 0)
             throw ProjectError.make("This chat already runs \(Self.maxRunning) jobs. Wait for one or stop one with job_stop.")
         }
         do { try p.run() } catch { lock.unlock(); throw ProjectError.make("Could not start the job.") }
@@ -202,13 +208,18 @@ public final class JobLink: ToolProvider {
         lock.lock()
         guard !loaded else { lock.unlock(); return }
         loaded = true
+        var info = stat()
+        let there = lstat(file, &info) == 0
         let data = try? Data(contentsOf: URL(fileURLWithPath: file))
         let decoded = data.flatMap { try? JSONDecoder().decode([Job].self, from: $0) }
         // A list this version cannot read is kept beside it before the next save replaces it: its jobs may still run.
-        if let data, decoded == nil {
-            try? data.write(to: URL(fileURLWithPath: file + ".unreadable-\(Int(Date().timeIntervalSince1970))"), options: .atomic)
-            NSLog("AI Illuminati: jobs.json could not be read; kept a copy beside it")
+        // One that cannot be read at all, or not copied, is never saved over (job_start then refuses: unrecorded).
+        if there && data == nil { frozen = true }
+        else if let data, decoded == nil {
+            frozen = (try? data.write(to: URL(fileURLWithPath: file + ".unreadable-\(Int(Date().timeIntervalSince1970))"), options: .atomic)) == nil
         }
+        if frozen { NSLog("AI Illuminati: jobs.json could not be read or copied aside; it is not saved over") }
+        else if data != nil && decoded == nil { NSLog("AI Illuminati: jobs.json could not be read; kept a copy beside it") }
         let saved = decoded ?? []
         for job in saved where jobs[job.id] == nil { jobs[job.id] = job }
         let open = jobs.values.filter { $0.state == .running && watchers[$0.id] == nil }
@@ -248,8 +259,9 @@ public final class JobLink: ToolProvider {
     @discardableResult private func save() -> Bool {
         saveLock.lock(); defer { saveLock.unlock() }
         lock.lock()
-        let all = jobs.values.sorted { $0.started < $1.started }
+        let all = jobs.values.sorted { $0.started < $1.started }, held = frozen
         lock.unlock()
+        guard !held else { return false }
         // The newest 200 are kept; older ended ones go (their logs stay in the chat folders).
         let kept = all.filter { $0.state == .running } + all.filter { $0.state != .running }.suffix(200)
         guard let data = try? JSONEncoder().encode(kept.sorted { $0.started < $1.started }) else { return false }
@@ -290,8 +302,10 @@ public final class JobLink: ToolProvider {
     // The chat folder is the AI's to change: a log swapped for a link (or a hard link, a pipe) is not read, or job_status
     // would hand the AI any file the app can read.
     static func tail(_ path: String, _ lines: Int) -> String {
-        guard plainFolder((path as NSString).deletingLastPathComponent) else { return "(no log: jobs/ is not a plain folder)" }
-        let fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+        let dir = openFolder((path as NSString).deletingLastPathComponent)
+        guard dir >= 0 else { return "(no log: jobs/ is not a plain folder)" }
+        let fd = openat(dir, (path as NSString).lastPathComponent, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+        close(dir)
         guard fd >= 0 else { return "(no log)" }
         var info = stat()
         guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1 else { close(fd); return "(no log: not a plain file)" }
@@ -303,11 +317,9 @@ public final class JobLink: ToolProvider {
         return text.split(separator: "\n", omittingEmptySubsequences: false).suffix(lines + 1).joined(separator: "\n")
     }
 
-    // A folder itself, not a link to one (O_NOFOLLOW checks only the log's own name).
-    static func plainFolder(_ path: String) -> Bool {
-        var info = stat()
-        return lstat(path, &info) == 0 && info.st_mode & S_IFMT == S_IFDIR
-    }
+    // A folder itself, not a link to one (O_NOFOLLOW checks only the log's own name), opened: the log is then made or
+    // read relative to it, never by its path again. -1 when it is a link or no folder.
+    static func openFolder(_ path: String) -> Int32 { open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW) }
 
     // A process's start time in microseconds (sysctl), nil when there is no such process.
     static func startTime(_ pid: Int32) -> Int64? {

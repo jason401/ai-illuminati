@@ -24,7 +24,7 @@ try! #"""
 printf '%s\n' "$@" > "$FAKE_DIR/args"
 pwd -P > "$FAKE_DIR/cwd"
 case " $* " in *" app-server "*) exec /usr/bin/python3 "$FAKE_DIR/appserver.py" ;; esac
-case "$FAKE_MODE" in steer*) exec /usr/bin/python3 "$FAKE_DIR/steer.py" ;; bgask) exec /usr/bin/python3 "$FAKE_DIR/askbg.py" ;; ask*) exec /usr/bin/python3 "$FAKE_DIR/ask.py" ;; esac
+case "$FAKE_MODE" in steer*) exec /usr/bin/python3 "$FAKE_DIR/steer.py" ;; bgask*) exec /usr/bin/python3 "$FAKE_DIR/askbg.py" ;; ask*) exec /usr/bin/python3 "$FAKE_DIR/ask.py" ;; esac
 cat > "$FAKE_DIR/stdin"
 out=""; prev=""; sid=""; for a in "$@"; do
   [ "$prev" = "-o" ] && out="$a"
@@ -221,8 +221,16 @@ m = wait(lambda m: m.get("method") == "initialize"); send(dict(id=m["id"], resul
 wait(lambda m: m.get("method") == "initialized")
 start = wait(lambda m: m.get("method") in ("thread/start", "thread/resume"))
 tid = start["params"].get("threadId") or str(uuid.uuid4())
+if mode == "slowthread": time.sleep(1.5)   # Stop comes before the thread's id: no turn/start may follow
 send(dict(id=start["id"], result={"thread": {"id": tid}, "model": "configured-model"}))
 turn = wait(lambda m: m.get("method") == "turn/start")
+if mode == "lateid":   # Stop before the turn has an id; turn/started only after it
+    time.sleep(1.2)
+    note("turn/started", {"threadId": tid, "turn": {"id": "turn-late", "status": "inProgress"}})
+    m = wait(lambda m: m.get("method") == "turn/interrupt")
+    open(D + "/interrupted", "w").write(json.dumps(m["params"])); send(dict(id=m["id"], result={}))
+    note("turn/completed", {"threadId": tid, "turn": {"id": "turn-late", "status": "interrupted", "items": []}})
+    time.sleep(5); sys.exit(0)
 if mode == "lateturn":   # turn/started comes first and turn/start's answer only after Stop
     note("turn/started", {"threadId": tid, "turn": {"id": "turn-early", "status": "inProgress"}})
     m = wait(lambda m: m.get("method") == "turn/interrupt")
@@ -384,6 +392,21 @@ DispatchQueue.global().asyncAfter(deadline: .now() + 0.8) { early.cancel() }
 if case .failed("Cancelled")? = failure(Answerer.ask(codex, prompt: "hi", timeout: 60, cancellation: early, run: run("lateturn")) { _ in }) {}
 else { expect(false, "Stop fails an answer whose turn only started") }
 expect(read("interrupted").contains("\"turn-early\""), "the turn's id from turn/started is interrupted: \(read("interrupted"))")
+// Stop before the turn has an id: it is interrupted when turn/started comes after Stop.
+clear()
+let beforeID = DebateCancellation()
+DispatchQueue.global().asyncAfter(deadline: .now() + 0.6) { beforeID.cancel() }
+if case .failed("Cancelled")? = failure(Answerer.ask(codex, prompt: "hi", timeout: 60, cancellation: beforeID, run: run("lateid")) { _ in }) {}
+else { expect(false, "Stop before the turn's id fails the answer") }
+expect(read("interrupted").contains("\"turn-late\""), "a turn whose id comes after Stop is still interrupted: \(read("interrupted"))")
+// Stop while the thread starts: no turn is started after it.
+clear()
+let beforeThread = DebateCancellation()
+DispatchQueue.global().asyncAfter(deadline: .now() + 0.6) { beforeThread.cancel() }
+if case .failed("Cancelled")? = failure(Answerer.ask(codex, prompt: "hi", timeout: 60, cancellation: beforeThread, run: run("slowthread")) { _ in }) {}
+else { expect(false, "Stop while the thread starts fails the answer") }
+Thread.sleep(forTimeInterval: 0.3)
+expect(!rpc().contains { $0["method"] as? String == "turn/start" }, "no turn/start after Stop: \(rpc().compactMap { $0["method"] as? String })")
 // A request Codex resolved itself: its card closes and no answer is sent for it.
 clear()
 var resolving = run("resolved"); resolving.prefix = ["-c", "sandbox_mode=\"workspace-write\""]
@@ -785,6 +808,21 @@ do {
     out({"type": "user", "parent_tool_use_id": None, "message": {"content": [{"type": "tool_result", "tool_use_id": "b1"}]}})
     out({"type": "system", "subtype": "task_started", "task_id": "k1", "tool_use_id": "b1"})
     out({"type": "system", "subtype": "background_tasks_changed", "tasks": [{"task_id": "k1"}]})
+    if os.environ["FAKE_MODE"] == "bgask2":
+        # A second task this app did not see start (no run_in_background, no task_started): Claude still lists it.
+        out({"type": "system", "subtype": "background_tasks_changed", "tasks": [{"task_id": "k1"}, {"task_id": "k2"}]})
+        out({"type": "result", "is_error": False, "result": "started"})
+        out({"type": "system", "subtype": "task_notification", "task_id": "k1", "tool_use_id": "b1", "status": "completed"})
+        out({"type": "system", "subtype": "background_tasks_changed", "tasks": [{"task_id": "k2"}]})
+        out({"type": "result", "is_error": False, "result": "one done"})
+        out({"type": "system", "subtype": "task_notification", "task_id": "k2", "status": "completed"})
+        out({"type": "system", "subtype": "background_tasks_changed", "tasks": []})
+        out({"type": "control_request", "request_id": "wake2", "request": {"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "echo woke"}}})
+        reply = read()
+        got.append("wake2:" + (reply["response"]["response"]["behavior"] if reply else "closed"))
+        out({"type": "result", "is_error": False, "result": "both done"})
+        got.append("eof" if read() is None else "open")
+        open(d + "/stdin", "w").write("\n".join(got)); sys.exit(0)
     out({"type": "result", "is_error": False, "result": "started"})
     out({"type": "control_request", "request_id": "bg", "request": {"subtype": "can_use_tool", "tool_name": "SandboxNetworkAccess", "input": {"host": "pypi.org"}}})
     reply = read()
@@ -811,6 +849,13 @@ do {
     expect(asked.count == 2 && asked[0].hasPrefix("SandboxNetworkAccess@") && !id.isEmpty && !calls.contains(id),
            "the background question reaches the caller, with this call's own id: \(asked)")
     lock.unlock()
+    // Two tasks, one this app did not see start: the input stays open until Claude's own list is empty.
+    var twoTasks = run("bgask2")
+    twoTasks.folders = mode("dontAsk")
+    twoTasks.permission = background.permission
+    _ = Answerer.ask(claude, prompt: "work", timeout: 20, run: twoTasks, progress: { _ in })
+    expect(read("stdin").split(separator: "\n").map(String.init) == ["wake2:allow", "eof"],
+           "a wake-up while Claude still lists a task does not close the input; the last one's question is answered: \(read("stdin"))")
     // The user's own MCP servers go in a 0600 claude-mcp-<id>.json (Workspace): removed when the call ends.
     let mcpFile = fake.appendingPathComponent("claude-mcp-test.json").path
     conditions.folders = RunConditions.Folders(directory: fake, arguments: { args, dir, _ in

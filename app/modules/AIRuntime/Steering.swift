@@ -184,12 +184,14 @@ final class SteerLink {
             // Background agents still run: Claude wakes when each ends and writes again (the answer: answer(_:cutAt:)).
             // Ending the call now would stop them; a message not read yet goes back to the caller (detach).
             // A call that asks keeps its input open for the answers to what that work still asks (a host it connects
-            // to), never for messages, until the work ended: at a wake-up's result when either count says so (a count
-            // that missed an end would otherwise keep Claude waiting for input until the time limit), or as it ends.
+            // to), never for messages, until the work ended: at a wake-up's result once Claude's own list is empty, or
+            // as it ends. Its list, when it sends one, not ours: a task we did not see start (or saw end twice) must not
+            // close the input while another still runs. Measured with 2.1.300 and two background commands: the list
+            // shrinks at each end, before that wake-up's result. Ours only for a CLI that never lists them.
             if background > 0 {
                 let woke = waiting
                 waiting = true
-                if permission == nil || (woke && (listed ? min(reported, pending.count) : pending.count) == 0) { closeInput() }
+                if permission == nil || (woke && (listed ? reported : pending.count) == 0) { closeInput() }
                 return
             }
             // The answer is done. A message written but not read would become a second answer: end the call instead,

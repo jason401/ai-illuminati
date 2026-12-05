@@ -594,6 +594,13 @@ func testJobs() {
     let copies = (try? FileManager.default.contentsOfDirectory(atPath: AccountStore.supportDir))?.filter { $0.hasPrefix("jobs-broken.json.unreadable-") } ?? []
     expect(copies.count == 1 && (try? String(contentsOfFile: AccountStore.supportDir + "/" + copies[0], encoding: .utf8)) == "not json",
            "an unreadable jobs list is kept: \(copies)")
+    // One that cannot be read at all (no permission) is not saved over: its jobs could not be found again.
+    let locked = AccountStore.supportDir + "/jobs-locked.json"
+    try! Data("[\"old list\"]".utf8).write(to: URL(fileURLWithPath: locked))
+    chmod(locked, 0)
+    JobLink(file: locked).resume()
+    chmod(locked, 0o600)
+    expect((try? String(contentsOfFile: locked, encoding: .utf8)) == "[\"old list\"]", "a jobs list that cannot be read is not overwritten")
     RunLoop.main.run(until: Date().addingTimeInterval(0.1))
     ProjectCenter.shared.cancel(room: context.room)
     print("PASS: job_start / job_status / job_stop (outlives the call, log, stop, end line, switch, restart)")

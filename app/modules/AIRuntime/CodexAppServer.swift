@@ -144,6 +144,7 @@ final class CodexTurn {
     private let writes = DispatchQueue(label: "CodexTurn.input")
     private var inputOpen = true, closing = false
     private var stopping = false                           // Stop or the time limit: no new allow from here on
+    private var interruptSent = false                      // turn/interrupt went out (once, when the turn's id is known)
     private var approvals: [Int: Any] = [:], nextApproval = 0   // approval requests still waiting for their answer
     private var pending = Data()
     private var nextID = 0
@@ -180,7 +181,9 @@ final class CodexTurn {
             else if plan.ephemeral { params["ephemeral"] = true }
             request(plan.resume == nil ? "thread/start" : "thread/resume", params) { [self] result in
                 guard let id = (result["thread"] as? [String: Any])?["id"] as? String else { return end(failed: "Codex started no thread.") }
-                lock.lock(); thread = id; lock.unlock()
+                lock.lock(); thread = id; let stopped = stopping; lock.unlock()
+                // Stop came while the thread started: no turn is started after it.
+                if stopped { return end(failed: "Cancelled") }
                 // No model here: thread/start names the configured one; the model it ran comes from its log (CloudModels.logged).
                 line(["type": "thread.started", "thread_id": id])
                 var turnParams: [String: Any] = ["threadId": id, "cwd": cwd,
@@ -188,6 +191,7 @@ final class CodexTurn {
                 if let effort = plan.effort { turnParams["effort"] = effort }
                 request("turn/start", turnParams) { [self] result in
                     lock.lock(); turn = (result["turn"] as? [String: Any])?["id"] as? String ?? turn; lock.unlock()
+                    interruptIfStopped()
                 }
             }
         }
@@ -196,13 +200,23 @@ final class CodexTurn {
     // Stop (Esc) or the time limit: Codex ends the turn and the command it runs, open cards close and are declined (a
     // card allowed now would run a command after Stop); a moment for it, then the caller kills.
     func interrupt(wait: TimeInterval = 2) {
-        lock.lock(); let ids = (thread, turn), over = done; stopping = true
+        lock.lock(); let over = done; stopping = true
         let waiting = approvals; approvals = [:]; lock.unlock()
-        if !over, let thread = ids.0, let turn = ids.1 { request("turn/interrupt", ["threadId": thread, "turnId": turn], needed: false) { _ in } }
+        interruptIfStopped()
         for id in waiting.values { reply(id, ["result": ["decision": "decline"]]) }
         let end = Date().addingTimeInterval(wait)
         while !finished && Date() < end && !over { Thread.sleep(forTimeInterval: 0.05) }
         close()
+    }
+
+    // After Stop, the turn is interrupted as soon as its id is known (turn/started or turn/start's answer may come only
+    // after Stop, during its wait), once.
+    private func interruptIfStopped() {
+        lock.lock()
+        let ids = (thread, turn), send = stopping && !done && !interruptSent && thread != nil && turn != nil
+        if send { interruptSent = true }
+        lock.unlock()
+        if send, let thread = ids.0, let turn = ids.1 { request("turn/interrupt", ["threadId": thread, "turnId": turn], needed: false) { _ in } }
     }
 
     // The answer is over, however it ended: open cards close (NativePermission.over) and are declined, then the server
@@ -270,6 +284,7 @@ final class CodexTurn {
         // The turn's id as soon as it starts (it may come before turn/start's answer): Stop can interrupt it then.
         case "turn/started":
             lock.lock(); turn = (params["turn"] as? [String: Any])?["id"] as? String ?? turn; lock.unlock()
+            interruptIfStopped()
         // Codex settled one of its requests itself (the turn was interrupted, or it no longer waits): that card closes.
         case "serverRequest/resolved":
             guard let request = params["requestId"] else { return }

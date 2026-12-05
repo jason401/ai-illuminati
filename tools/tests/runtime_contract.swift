@@ -277,11 +277,16 @@ elif mode == "turnfail":
     done("", status="failed", error={"message": "You've hit your usage limit."})
 elif mode == "stopask":   # Stop while a card is open
     send(dict(id=200, method="item/commandExecution/requestApproval", params={"itemId": "c1", "command": "/bin/zsh -lc 'rm -rf x'", "cwd": "/w"}))
-    # As Codex 0.173 does (tools/probes/codex_app_server.py --interrupt-pending): the turn ends at once without the card's
-    # answer, then the request is resolved; an answer sent later is ignored (logged below, until the app closes its input).
+    # As Codex 0.173 does (tools/probes/codex_app_server.py --interrupt-pending): the turn ends without the card's answer,
+    # then the request is resolved; an answer sent later is ignored. Real Codex ends at once; here a second passes first,
+    # all of it logged by a reader of its own, so the app's decline and any allow it wrongly sent after Stop are in rpc.jsonl.
     m = wait(lambda m: m.get("method") == "turn/interrupt"); send(dict(id=m["id"], result=None))
+    import threading
+    reader = threading.Thread(target=lambda: [log.write(line) or log.flush() for line in sys.stdin]); reader.start()
+    time.sleep(1)
     done("", status="interrupted")
     note("serverRequest/resolved", {"threadId": tid, "requestId": 200})
+    reader.join(); sys.exit(0)
 elif mode == "lateturn": done("", status="interrupted")
 elif mode == "resolved":   # Codex settles its own request: the card closes, nothing is sent for it
     send(dict(id=400, method="item/commandExecution/requestApproval", params={"itemId": "c1", "command": "/bin/zsh -lc make", "cwd": "/w"}))

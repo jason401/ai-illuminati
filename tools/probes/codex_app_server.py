@@ -205,12 +205,16 @@ def turn(server, thread, text):
     say(f"approval requests: {asked}; agentMessage deltas: {deltas}; final answer: {final!r}")
     return final
 
+def resume_params(thread):   # --app-config: like thread/start and CodexAppServer.swift, the -c settings only
+    params = {"threadId": thread, "cwd": work, "excludeTurns": True}
+    if not opt.app_config: params.update(approvalPolicy=opt.approval, sandbox=opt.sandbox)
+    return params
+
 server = Server()
 try:
     start(server)
     if opt.thread:
-        r = server.wait(server.request("thread/resume", {"threadId": opt.thread, "cwd": work, "approvalPolicy": opt.approval,
-                                                         "sandbox": opt.sandbox, "excludeTurns": True}))
+        r = server.wait(server.request("thread/resume", resume_params(opt.thread)))
         say("thread/resume →", short(r.get("result") or r.get("error"), 900))
     else:
         r = server.wait(server.request("thread/start", {"cwd": work} if opt.app_config else
@@ -226,8 +230,7 @@ try:
     if opt.resume and not failed:
         server.stop(); say("server stopped; new server, thread/resume", thread)
         server = Server(); start(server)
-        r = server.wait(server.request("thread/resume", {"threadId": thread, "cwd": work, "approvalPolicy": opt.approval,
-                                                         "sandbox": opt.sandbox, "excludeTurns": True}))
+        r = server.wait(server.request("thread/resume", resume_params(thread)))
         say("thread/resume →", short(r.get("result") or r.get("error"), 600))
         if "error" in r or not ((r.get("result") or {}).get("thread") or {}).get("id"): raise RuntimeError("thread/resume failed")
         turn(server, thread, again)

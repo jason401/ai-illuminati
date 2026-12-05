@@ -90,14 +90,14 @@ Server → client (알림)
 |---|---|---|---|
 | 승인 대기 중 `turn/interrupt` | 개인·학교 | `untrusted`, `touch probe.txt && echo done`, 승인 요청이 오자마자 interrupt, 3초 뒤 `accept` | interrupt 응답(`result: null`) → **곧바로** `turn/completed` `interrupted` → `serverRequest/resolved {requestId}`. 앱의 답을 기다리지 않는다. 3초 뒤 보낸 `accept`는 **무시**(응답·오류 없음), 명령은 **안 돎**(15초 뒤에도 파일 없음), `item/completed`도 오지 않음 |
 | `acceptForSession` 유지: 같은 app-server | 개인(명령)·학교(도메인) | 첫 turn `acceptForSession` → 같은 서버에서 같은 명령의 둘째 turn | 둘째 turn은 **묻지 않음**(승인 요청 0) |
-| `acceptForSession` 유지: 새 app-server + `thread/resume` | 개인(명령)·학교(도메인 example.org) | 첫 turn `acceptForSession` → 서버 종료 → 새 서버 `thread/resume` → 같은 명령 | **다시 묻는다**(승인 요청 1). 세션 허용은 프로세스 메모리에만 있다 |
+| `acceptForSession` 유지: 새 app-server + `thread/resume` | 개인(명령)·학교(도메인 example.org) | 첫 turn `acceptForSession` → 서버 종료 → 새 서버 `thread/resume` → 같은 명령 | **다시 묻는다**(승인 요청 1). 세션 허용은 프로세스 메모리에만 있다. 학교는 앱과 같은 모양(`--app-config`: `thread/resume`에 `-c`만, approval·sandbox 파라미터 없음)으로 다시 확인해도 같음 |
 | 정책 deny 도메인 | 학교 | `--app-config --network`, 정책 deny 목록의 한 도메인에 curl | **카드(승인 요청) 없이 바로 막힘**: `exitCode -1`, `CONNECT tunnel failed, response 403`, 출력 `domain is explicitly denied by policy and cannot be approved from this prompt` |
 | 정책 deny 도메인을 앱 허용 목록에 | 학교 | 위 + `-c features.network_proxy={enabled=true, domains={"<그 도메인>"="allow"}}` | 똑같이 바로 막힘(deny가 이김), 승인 요청 없음 |
 | 와일드카드 허용 | 학교 | `domains={"*.example.com"="allow"}`, `www.example.com`과 `example.com`에 curl, decline | `www.example.com`은 **묻지 않고 200**, `example.com`(apex)은 **물음** → decline → 403 `rejected by user`. `*.host`는 하위 도메인만 |
 
 앱에 미치는 것:
 - Stop: 앱은 열린 카드를 닫고 `decline`을 보내지만 Codex는 이미 turn을 끝내고 요청을 정리했다. 그 decline도 무시되고, Stop 뒤
-  허용이 가더라도 명령은 돌지 않는다(앱은 보내지 않는다). 가짜 서버(`runtime_contract` `stopask`)를 이 순서로 바꿨다.
+  허용이 가더라도 명령은 돌지 않는다(앱은 보내지 않는다). 가짜 서버(`runtime_contract` `stopask`)를 이 순서로 바꿨다(턴을 끝내기 전 1초 동안 앱이 보낸 것을 모두 기록해, Stop 뒤 허용이 나가면 테스트가 잡는다).
 - 도메인 카드의 `acceptForSession`은 **한 답 안에서만** 남는다(턴마다 app-server). 다음 답에서도 묻지 않게 하려면 카드의
   '이 채팅 동안'·'항상'(앱 규칙 → 다음 답의 허용 목록)으로 간다. 지금 설계와 같다.
 - 정책 deny 도메인은 카드가 오지 않으니 앱이 할 일이 없다. 사용자가 허용 목록에 넣어도 열리지 않는다.

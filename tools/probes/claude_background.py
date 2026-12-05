@@ -9,7 +9,7 @@
 #
 # Uses the default Claude login (~/.claude), never an app account folder; the work folder is a new temporary folder and
 # the session is not saved (--no-session-persistence). Tools: Bash only; no settings or MCP are loaded.
-import argparse, json, os, select, subprocess, sys, tempfile, time, uuid
+import argparse, json, os, select, signal, subprocess, sys, tempfile, time, uuid
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--claude", default=os.path.expanduser("~/.local/bin/claude"))
@@ -41,23 +41,28 @@ start = time.time(); wakes = -1; asks = []
 def t(): return "%6.1f" % (time.time() - start)
 send({"type": "control_request", "request_id": str(uuid.uuid4()), "request": {"subtype": "initialize"}})
 send({"type": "user", "message": {"role": "user", "content": prompt}})
-buffer = ""
-while time.time() - start < opt.limit:
-    ready, _, _ = select.select([p.stdout], [], [], 1)
-    if not ready:
-        if p.poll() is not None: break
-        continue
-    line = p.stdout.readline()
-    if not line: break
+buffer = b""; ended = False
+def lines():   # whole lines from the raw pipe: select() sees only the pipe, never a file object's read-ahead
+    global buffer, ended
+    while b"\n" not in buffer and not ended:
+        ready, _, _ = select.select([p.stdout], [], [], 1)
+        if not ready: return []
+        chunk = os.read(p.stdout.fileno(), 1 << 20)
+        if not chunk: ended = True
+        buffer += chunk
+    *done, buffer = buffer.split(b"\n")
+    if ended and buffer: done.append(buffer); buffer = b""
+    return [d.decode() for d in done if d]
+def handle(line):   # True: stop reading (the long task's wake-up wrote woke.txt)
+    global wakes, open_input
     try: o = json.loads(line)
-    except ValueError: print(t(), "RAW", line[:120]); continue
+    except ValueError: print(t(), "RAW", line[:120]); return False
     ty = o.get("type")
     if ty == "control_request":
         r = o["request"]; print(t(), "ASK", r.get("subtype"), json.dumps(r.get("input"))[:120]); asks.append(json.dumps(r.get("input")))
         if r.get("subtype") == "can_use_tool":
             send({"type": "control_response", "response": {"subtype": "success", "request_id": o["request_id"],
                                                            "response": {"behavior": "allow", "updatedInput": r.get("input", {})}}})
-    elif ty == "control_response": continue
     elif ty == "system":
         tasks = o.get("tasks")
         status = o.get("status") or (o.get("patch") or {}).get("status")
@@ -75,12 +80,18 @@ while time.time() - start < opt.limit:
         print(t(), "RESULT", "first" if wakes == 0 else f"wake {wakes}", o.get("subtype"), repr(str(o.get("result"))[:60]))
         if opt.close_at_wake and wakes == opt.close_at_wake and open_input:
             open_input = False; p.stdin.close(); print(t(), "input closed")
-        if os.path.exists(os.path.join(work, "woke.txt")): print(t(), "woke.txt exists"); break
-else:
-    print(t(), "TIMEOUT")
+        if os.path.exists(os.path.join(work, "woke.txt")): print(t(), "woke.txt exists"); return True
+    return False
+stop = False
+while not stop and time.time() - start < opt.limit:
+    got = lines()
+    if not got and ended: break
+    stop = any(handle(line) for line in got)
+if not stop and not ended: print(t(), "TIMEOUT")
 if open_input: p.stdin.close()
 try: p.wait(timeout=60); print(t(), "exit", p.returncode)
-except subprocess.TimeoutExpired: print(t(), "still running; killing"); p.kill()
+except subprocess.TimeoutExpired:   # its own session (start_new_session): the background shells go with it
+    print(t(), "still running; killing"); os.killpg(p.pid, signal.SIGKILL); p.wait()
 err = p.stderr.read().strip()
 if err: print("stderr:", err[:400])
 print("files:", sorted(os.listdir(work)), "questions:", len(asks))

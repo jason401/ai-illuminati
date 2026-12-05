@@ -26,11 +26,17 @@ enum ChatViewSize {
     static let sidebarFits = sidebarWidth + 1 + minSize.width
     // The notes sit beside a chat that keeps at least this much.
     static let wide: CGFloat = 700
-    static let notesWidth: CGFloat = 280
-    static let todoWidth: CGFloat = 340   // a project's TODO panel: a TODO's title and state on one line
+    static let panelWidth: CGFloat = 340
+    static var notesWidth: CGFloat { panelWidth }  // Inbox.swift until it moves to panelWidth
     static let infoBeside: CGFloat = 440   // Project info keeps this much beside the TODO panel (its sections wrap), else the panel slides over it
     static let bottomSlack: CGFloat = 80
     static let bottomID = "transcript-bottom"
+}
+
+enum ChatPanelVisibility {
+    static func shows(manuallyOpened: Bool, automatic: Bool, fits: Bool, wasClosed: Bool) -> Bool {
+        manuallyOpened || (automatic && fits && !wasClosed)
+    }
 }
 
 struct ChatView<Model: ChatSettings>: View {
@@ -61,18 +67,23 @@ struct ChatView<Model: ChatSettings>: View {
         let inline = wide && !discussion.sidebarHidden
         // The notes sit beside the chat when it keeps at least `wide` points, else they slide over it.
         let notesInline = inline ? layout.notesFit : layout.notesFitAlone
-        // Notes belong to a chat: a project folder (board or info) or another Mac's chat hides them, and they come
-        // back when a chat of this Mac is open again.
-        // Another Mac opened from Other Macs takes the notes' place (MacConnect.swift).
-        // The inbox takes the same place, over the board and Spaces too; opening one of the three closes the others.
-        // A project's TODOs take it beside its Project info, never together with the inbox or another Mac.
         let inboxShown = discussion.inboxShown
         let macShown = inboxShown ? nil : connect.shown.flatMap { id in sync.devices.first { $0.id == id } }
         let macInline = inline ? layout.macFit : layout.macFitAlone
-        let todoProject = discussion.todoPanelShown && !inboxShown && macShown == nil && discussion.viewingBoard && discussion.boardTab == .info
-            ? discussion.boardProject : nil
+        let panelAvailable = !inboxShown && macShown == nil
         let todoInline = inline ? layout.todoFit : layout.todoFitAlone
-        let notesShown = !inboxShown && macShown == nil && discussion.notesShown && !discussion.viewingBoard && discussion.viewingRemote == nil && discussion.viewingSpace == nil
+        let showingInfo = discussion.viewingBoard && discussion.boardTab == .info
+        let todoProject = discussion.boardProject.flatMap { project -> String? in
+            guard panelAvailable && ChatPanelVisibility.shows(manuallyOpened: showingInfo && discussion.todoPanelOpened,
+                                                              automatic: showingInfo, fits: todoInline,
+                                                              wasClosed: discussion.todoPanelWasClosed(project)) else { return nil }
+            return project
+        }
+        let room = discussion.currentID
+        let showingChat = discussion.showingChat
+        let notesShown = panelAvailable && ChatPanelVisibility.shows(manuallyOpened: showingChat && discussion.notesPanelOpened,
+                                                                    automatic: showingChat, fits: notesInline,
+                                                                    wasClosed: discussion.notesPanelClosedRooms.contains(room))
         // A clicked photo is shown large over the whole window until it is closed.
         let photoShown = photo.image != nil && !discussion.viewingBoard && discussion.viewingSpace == nil
         Group {
@@ -84,11 +95,11 @@ struct ChatView<Model: ChatSettings>: View {
                         Divider().opacity(0.5)
                     }
                     // Never wider than what is left: something too wide is cut on the right, the sidebar stays whole.
-                    chat(sidebarShown: inline, wide: wide)
+                    chat(sidebarShown: inline, wide: wide, notesShown: notesShown, todoShown: todoProject != nil)
                         .frame(minWidth: 0, maxWidth: .infinity).clipped()
                     if notesShown && notesInline {
                         Divider().opacity(0.5)
-                        NotesPanel(room: discussion.currentID) { discussion.notesShown = false }
+                        NotesPanel(room: room) { discussion.showNotesPanel(false, room: room) }
                     }
                     if let macShown, macInline {
                         Divider().opacity(0.5)
@@ -100,13 +111,13 @@ struct ChatView<Model: ChatSettings>: View {
                     }
                     if let todoProject, todoInline {
                         Divider().opacity(0.5)
-                        ChatApp.screens.todoPanel(discussion, todoProject).frame(width: ChatViewSize.todoWidth)
+                        ChatApp.screens.todoPanel(discussion, todoProject).frame(width: ChatViewSize.panelWidth)
                     }
                 }
                 if let todoProject, !todoInline {
                     HStack(spacing: 0) {
                         Spacer(minLength: 0)
-                        ChatApp.screens.todoPanel(discussion, todoProject).frame(width: ChatViewSize.todoWidth)
+                        ChatApp.screens.todoPanel(discussion, todoProject).frame(width: ChatViewSize.panelWidth)
                             .background(Color(nsColor: .windowBackgroundColor))
                             .shadow(color: .black.opacity(0.25), radius: 12)
                     }
@@ -130,7 +141,7 @@ struct ChatView<Model: ChatSettings>: View {
                 if notesShown && !notesInline {
                     HStack(spacing: 0) {
                         Spacer(minLength: 0)
-                        NotesPanel(room: discussion.currentID) { discussion.notesShown = false }
+                        NotesPanel(room: room) { discussion.showNotesPanel(false, room: room) }
                             .background(Color(nsColor: .windowBackgroundColor))
                             .shadow(color: .black.opacity(0.25), radius: 12)
                     }
@@ -165,11 +176,9 @@ struct ChatView<Model: ChatSettings>: View {
             PhotoViewer.shared.chatTitle = { [weak chats] id in chats?.conversations.first { $0.id == id }?.title }
         }
         .onChange(of: discussion.currentID) { _ in discussion.sidebarOverlay = false; photo.image = nil }
-        .onChange(of: discussion.notesShown) { if $0 { connect.shown = nil; discussion.inboxShown = false } }
         // The sliding sidebar (a narrow window) closes too, so it does not cover the inbox opened from it.
-        .onChange(of: discussion.inboxShown) { if $0 { connect.shown = nil; discussion.notesShown = false; discussion.sidebarOverlay = false; discussion.todoPanelShown = false } }
-        .onChange(of: connect.shown) { if $0 != nil { discussion.inboxShown = false; discussion.todoPanelShown = false } }
-        .onChange(of: discussion.todoPanelShown) { if $0 { connect.shown = nil; discussion.inboxShown = false } }
+        .onChange(of: discussion.inboxShown) { if $0 { connect.shown = nil; discussion.notesPanelOpened = false; discussion.sidebarOverlay = false; discussion.todoPanelOpened = false } }
+        .onChange(of: connect.shown) { if $0 != nil { discussion.inboxShown = false; discussion.notesPanelOpened = false; discussion.todoPanelOpened = false } }
         // Leaving the chat (another Mac's chat, the board or a Space) closes the photo, so it does not come back later.
         .onChange(of: discussion.viewingRemote == nil) { _ in photo.image = nil }
         .onChange(of: discussion.viewingBoard) { _ in photo.image = nil }
@@ -360,10 +369,9 @@ struct ChatView<Model: ChatSettings>: View {
     }
 
     // Opens or closes a project's TODO panel (it takes the inbox's place); the orange number counts what waits for the user.
-    private func todoPanelButton(_ project: String) -> some View {
+    private func todoPanelButton(_ project: String, shown: Bool) -> some View {
         let lists = todos.snapshot.lists.filter { $0.project.map(SidebarProjects.key) == project }.map(\.id)
         let waiting = SidebarProjects.waiting(todos.snapshot, lists: lists)
-        let shown = discussion.todoPanelShown && !discussion.inboxShown && connect.shown == nil
         return Button(action: { discussion.showTodoPanel(!shown) }) {
             HStack(spacing: 5) {
                 Image(systemName: "checklist")
@@ -953,12 +961,12 @@ struct ChatView<Model: ChatSettings>: View {
         .background(selected ? Color.primary.opacity(0.10) : hovered ? Color.primary.opacity(0.05) : .clear, in: RoundedRectangle(cornerRadius: 8))
         .contentShape(Rectangle())
         .onTapGesture {
-            if device.connection?.url != nil { discussion.notesShown = false; connect.toggle(device) } else { connect.toggleCopies(device.id) }
+            if device.connection?.url != nil { connect.toggle(device) } else { connect.toggleCopies(device.id) }
         }
         .onHover { inside in discussion.hover("mac." + device.id, inside) }
         .contextMenu {
             if device.connection?.url != nil {
-                Button(L("옆에 열기", "Open Beside")) { discussion.notesShown = false; connect.shown = device.id }
+                Button(L("옆에 열기", "Open Beside")) { connect.shown = device.id }
                 Button(L("새 창으로 열기", "Open in New Window")) { connect.openWindow(device) }
                 Divider()
             }
@@ -1006,7 +1014,7 @@ struct ChatView<Model: ChatSettings>: View {
         .disabled(discussion.importingMaterials)
     }
 
-    private func chat(sidebarShown: Bool, wide: Bool) -> some View {
+    private func chat(sidebarShown: Bool, wide: Bool, notesShown: Bool, todoShown: Bool) -> some View {
         VStack(spacing: 0) {
             // Every mode shares the plain chat's layout; a team mode only adds a pill and a settings chip
             // in the message box.
@@ -1028,7 +1036,7 @@ struct ChatView<Model: ChatSettings>: View {
                     } else {
                         Text(L("프로젝트 정보", "Project info")).font(.system(size: 13, weight: .medium)).lineLimit(1)
                         WindowDragRegion().frame(maxWidth: .infinity, maxHeight: .infinity)
-                        todoPanelButton(project)
+                        todoPanelButton(project, shown: todoShown)
                     }
                 } else if discussion.viewingBoard {
                     Text(L("할 일 보드", "TODO board")).font(.system(size: 13, weight: .medium)).lineLimit(1)
@@ -1041,7 +1049,7 @@ struct ChatView<Model: ChatSettings>: View {
                         .font(.system(size: 11)).foregroundColor(.secondary).lineLimit(1)
                     WindowDragRegion().frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
-                    soloHeader
+                    soloHeader(notesShown: notesShown)
                 }
             }
             .padding(.leading, 12).padding(.trailing, 18).frame(height: 40)
@@ -2018,7 +2026,8 @@ struct ChatView<Model: ChatSettings>: View {
     }
 
     // Mode 0: this chat's folder and links on the right; everything else lives in the message box.
-    private var soloHeader: some View {
+    private func soloHeader(notesShown: Bool) -> some View {
+        let room = discussion.currentID
         let project = WorkingChats.titleProject(discussion.current, in: discussion.conversations, todo: todos.snapshot, names: projectInfo.names)
         let titled = !discussion.current.turns.isEmpty
         return HStack(spacing: 6) {
@@ -2070,12 +2079,12 @@ struct ChatView<Model: ChatSettings>: View {
                       ? L("이 대화에 연결한 폴더: AI가 읽고 쓰고 지울 수 있어요 (답하기 전에 자동 백업)", "Folders linked to this chat: its AI may read, edit and delete (backed up before each answer)")
                       : L("이 대화에 연결한 폴더: 권한은 모드 설정(입력창 오른쪽)에서 정해요", "Folders linked to this chat: set access in the mode settings (right of the message box)"))
             }
-            Button(action: { discussion.notesShown.toggle() }) {
+            Button(action: { discussion.showNotesPanel(!notesShown, room: room) }) {
                 Image(systemName: "note.text").frame(width: 24, height: 24)
             }
             .buttonStyle(.plainHit)
-            .foregroundColor(discussion.notesShown ? .accentColor : .secondary)
-            .help(discussion.notesShown ? L("메모 접기", "Hide notes") : L("메모 펼치기 (AI는 읽기만 해요)", "Show notes (the AI only reads them)"))
+            .foregroundColor(notesShown ? .accentColor : .secondary)
+            .help(notesShown ? L("메모 접기", "Hide notes") : L("메모 펼치기 (AI는 읽기만 해요)", "Show notes (the AI only reads them)"))
             .accessibilityLabel(L("메모", "Notes"))
         }
     }
@@ -3250,7 +3259,7 @@ private struct MultilineInput: NSViewRepresentable {
 }
 
 // Which side panels fit in the chat window (no @State: this Mac's Command Line Tools cannot build SwiftUI's @State macro). Published only when one changes.
-private final class ChatLayout: ObservableObject {
+final class ChatLayout: ObservableObject {
     static let shared = ChatLayout()
     @Published private(set) var wide = true
     @Published private(set) var notesFit = true
@@ -3262,17 +3271,19 @@ private final class ChatLayout: ObservableObject {
 
     func measure(_ width: CGFloat) {
         let isWide = width >= ChatViewSize.sidebarFits
-        let fit = width - ChatViewSize.sidebarWidth - 1 - ChatViewSize.notesWidth >= ChatViewSize.wide
-        let fitAlone = width - ChatViewSize.notesWidth >= ChatViewSize.wide
+        let beside = width - ChatViewSize.panelWidth
+        let besideWithSidebar = beside - ChatViewSize.sidebarWidth - 1
+        let fit = besideWithSidebar >= ChatViewSize.wide
+        let fitAlone = beside >= ChatViewSize.wide
         if isWide != wide { wide = isWide }
         if fit != notesFit { notesFit = fit }
         if fitAlone != notesFitAlone { notesFitAlone = fitAlone }
-        let mac = width - ChatViewSize.sidebarWidth - 1 - MacConnect.panelWidth >= ChatViewSize.minSize.width
-        let macAlone = width - MacConnect.panelWidth >= ChatViewSize.minSize.width
+        let mac = besideWithSidebar >= ChatViewSize.minSize.width
+        let macAlone = beside >= ChatViewSize.minSize.width
         if mac != macFit { macFit = mac }
         if macAlone != macFitAlone { macFitAlone = macAlone }
-        let todo = width - ChatViewSize.sidebarWidth - 1 - ChatViewSize.todoWidth >= ChatViewSize.infoBeside
-        let todoAlone = width - ChatViewSize.todoWidth >= ChatViewSize.infoBeside
+        let todo = besideWithSidebar >= ChatViewSize.infoBeside
+        let todoAlone = beside >= ChatViewSize.infoBeside
         if todo != todoFit { todoFit = todo }
         if todoAlone != todoFitAlone { todoFitAlone = todoAlone }
     }
@@ -3344,7 +3355,7 @@ private struct NotesPanel: View {
                 .font(.system(size: 11)).foregroundColor(.secondary)
                 .padding(.horizontal, 14).padding(.bottom, 12)
         }
-        .frame(width: ChatViewSize.notesWidth)
+        .frame(width: ChatViewSize.panelWidth)
         .frame(maxHeight: .infinity)
         .background(Color.primary.opacity(0.035))
         .onAppear { notes.open(room) }

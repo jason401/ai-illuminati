@@ -292,29 +292,38 @@ extension SidebarProjects {
 }
 
 extension Discussion {
+    private static let closedTodoPanelsKey = "sidebar.closedTodoPanels"
+
     // The TODO board in place of the chat: one project's (a click on its folder) or every project's. A project's opens
-    // on Project info with its TODOs in the panel beside it, as the user left that panel, unless the inbox holds the
-    // place; `tab: .todo` asks for its whole board instead.
+    // on Project info; ChatView opens its TODOs beside it when there is room. `tab: .todo` asks for its whole board.
     public func openBoard(project: String?, tab: BoardTab? = nil) {
         commitComposing()
+        if !viewingBoard || boardProject != project { todoPanelOpened = false }
         viewingRemote = nil; viewingSpace = nil; boardProject = project; viewingBoard = true; sidebarOverlay = false
         boardTab = project == nil ? .todo : tab ?? .info
-        if project != nil, !inboxShown, !UserDefaults.app.bool(forKey: BoardTab.panelClosedKey) { todoPanelShown = true }
     }
     public func showBoardTab(_ tab: BoardTab) { boardTab = tab }
-    // The panel's button and ✕: the only ones that change whether it opens with a project (the inbox or another Mac
-    // taking its place close it for now only). It takes the place from the inbox.
+    func todoPanelWasClosed(_ project: String) -> Bool {
+        UserDefaults.app.stringArray(forKey: Self.closedTodoPanelsKey)?.contains(project) == true
+    }
+
     public func showTodoPanel(_ shown: Bool) {
-        todoPanelShown = shown
-        UserDefaults.app.set(!shown, forKey: BoardTab.panelClosedKey)
-        if shown { inboxShown = false }
+        guard viewingBoard, boardTab == .info, let project = boardProject else { return }
+        if shown {
+            inboxShown = false
+            MacConnect.shared.shown = nil
+        } else {
+            let defaults = UserDefaults.app
+            var closed = Set(defaults.stringArray(forKey: Self.closedTodoPanelsKey) ?? [])
+            if closed.insert(project).inserted { defaults.set(closed.sorted(), forKey: Self.closedTodoPanelsKey) }
+        }
+        todoPanelOpened = shown
     }
 }
 
 // What a project folder shows in place of the chat: Project info (its TODOs in the panel beside it) or its whole TODO board.
 public enum BoardTab: String {
     case info, todo
-    static let panelClosedKey = "sidebar.todoPanelClosed"
 }
 
 // Dragging a chat onto a project folder (or "Move to project" in its menu) links it to that project, like

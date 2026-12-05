@@ -12,4 +12,16 @@ done
 zsh tools/build_modules.sh "$PREVIEW_DIR/modules" -enable-testing -target "$(uname -m)-apple-macos13.0" -module-cache-path "$PREVIEW_DIR/cache"
 xcrun swiftc -swift-version 5 -target "$(uname -m)-apple-macos13.0" -module-cache-path "$PREVIEW_DIR/cache" -I "$PREVIEW_DIR/modules" -o "$PREVIEW_DIR/render" \
   "$PREVIEW_DIR/modules"/lib*.a "${SOURCES[@]}" tools/tests/render_chat.swift tools/tests/search_fixtures.swift
-AI_ILLUMINATI_TEST_HOME="$PREVIEW_DIR/data" "$PREVIEW_DIR/render" "$OUTPUT_DIR" "${@:2}"
+if [[ ${2-} == --side-panels ]]; then
+  for WIDTH in 1040 1300; do
+    for SIDEBAR in 0 1; do
+      LABEL="${WIDTH}-sidebar-${SIDEBAR}"
+      AI_ILLUMINATI_TEST_HOME="$PREVIEW_DIR/notes-$LABEL" CHAT_WIDTH="$WIDTH" CHAT_SIDEBAR="$SIDEBAR" \
+        "$PREVIEW_DIR/render" "$OUTPUT_DIR/notes-$LABEL"
+      AI_ILLUMINATI_TEST_HOME="$PREVIEW_DIR/todo-$LABEL" CHAT_WIDTH="$WIDTH" CHAT_SIDEBAR="$SIDEBAR" CHAT_BOARD=info \
+        "$PREVIEW_DIR/render" "$OUTPUT_DIR/todo-$LABEL" --projects
+    done
+  done
+else
+  AI_ILLUMINATI_TEST_HOME="$PREVIEW_DIR/data" "$PREVIEW_DIR/render" "$OUTPUT_DIR" "${@:2}"
+fi

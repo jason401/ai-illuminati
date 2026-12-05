@@ -217,9 +217,10 @@ reviewer `user`/`auto_review`, web search `cached`/`disabled`, network 관리 �
 - `Workspace.swift` Codex 샌드박스 분기: shell이 있고 `managesNetwork`면 `-c features.network_proxy={enabled=true, domains={…}}`.
   목록은 Claude sandbox와 같은 `SandboxDomains.merged`(기본 12개 + 사용자 '허용 도메인' + 카드에서 기억한 `WebFetch(domain:)`,
   웹 꺼진 AI는 기억한 것 빼고). `network_access`는 여기서 false 그대로(exec는 물을 수 없음).
-- `CodexAppServer.plan`: 묻는 답(`asks`, 카드 있음) + `workspace-write` + `features.network_proxy` 설정이 있으면
+- `CodexAppServer.plan`: 승인 핸들러와 관리 정책이 허용한 승인값이 있고, `workspace-write`와 `features.network_proxy`를 쓸 때
   `network_access=true`. 관리 proxy가 없으면(개인) 켜면 묻지 않고 다 열리므로 그대로 false(권한 상승 `Bash` 질문으로 묻는다).
-  학교 full auto(guarded, 카드 없음)도 false.
+  학교 Full auto에서 정책이 full access를 막으면 카드 모드의 샌드박스와 환경을 쓴다. 타이머가 켜진 상태에서 시작해야
+  승인 핸들러가 붙고 네트워크 허용 목록이 적용된다. 새 승인 요청을 받으면 타이머를 다시 확인한다.
 - 카드: 기존 `SandboxNetworkAccess` → AskLink "네트워크 접속", 허용은 `acceptForSession`, "항상 허용"은 `WebFetch(domain:)` 규칙 →
   다음 답부터 허용 목록에 들어감. 자동 승인 타이머 대상.
 - exec로 도는 호출(progress 없음)은 network false 그대로라 정책 proxy가 묻는 순간 403(전과 같음).

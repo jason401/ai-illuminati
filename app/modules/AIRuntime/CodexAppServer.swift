@@ -15,10 +15,9 @@ enum CodexAppServer {
         var model: String?, effort: String?, instructions: String?
     }
 
-    // exec's arguments as app-server's; nil for one it does not know, and that call stays on exec. asks: someone answers
-    // approval requests, so a sandboxed run asks (`on-request`) where exec could only refuse (`never`); full access, which
-    // asks nothing, keeps its policy, and a policy that already asks is left as it is.
-    static func plan(_ arguments: [String], asks: Bool) -> Plan? {
+    // With a permission handler, the caller supplies an allowed policy for asking where exec could only refuse.
+    // Unknown arguments keep the call on exec.
+    static func plan(_ arguments: [String], approvalForRequests: String?) -> Plan? {
         guard let exec = arguments.firstIndex(of: "exec") else { return nil }
         var options: [String] = [], search = false
         var i = 0
@@ -57,16 +56,17 @@ enum CodexAppServer {
         // app-server has no --search: exec's live search, unless the settings already chose (the managed policy's pick).
         if search && value("web_search") == nil { options += ["-c", "web_search=\"live\""] }
         // exec answers without asking unless told otherwise; app-server would take the account's own config.toml.
-        let approval = value("approval_policy")
-        if approval == nil { options += ["-c", "approval_policy=" + Answerer.tomlString(asks ? "on-request" : "never")] }
-        else if approval == "never", asks, value("sandbox_mode") != "danger-full-access",
+        let approval = value("approval_policy"), sandbox = value("sandbox_mode")
+        let askingPolicy = sandbox == "danger-full-access" ? nil : approvalForRequests
+        if approval == nil { options += ["-c", "approval_policy=" + Answerer.tomlString(askingPolicy ?? "never")] }
+        else if approval == "never", let askingPolicy,
                 let at = options.lastIndex(where: { $0.hasPrefix("approval_policy=") }) {
-            options[at] = "approval_policy=\"on-request\""
+            options[at] = "approval_policy=" + Answerer.tomlString(askingPolicy)
         }
         // Under a managed network proxy (Workspace sets its allow list as features.network_proxy) every new host asks
         // anyway, and app-server can ask: network on, so the listed hosts pass and the others reach the card. Without
         // that proxy, network on would ask nothing, so it stays as the settings say.
-        if asks, value("sandbox_mode") == "workspace-write", options.contains(where: { $0.hasPrefix("features.network_proxy=") }),
+        if askingPolicy != nil, sandbox == "workspace-write", options.contains(where: { $0.hasPrefix("features.network_proxy=") }),
            let at = options.lastIndex(where: { $0.hasPrefix("sandbox_workspace_write.network_access=") }) {
             options[at] = "sandbox_workspace_write.network_access=true"
         }

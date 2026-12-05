@@ -354,6 +354,38 @@ let refused = (try? JSONSerialization.jsonObject(with: Data(read("answers.json")
 expect(["command", "network", "file", "odd"].allSatisfy { refused[$0]?["decision"] as? String == "decline" }
        && read("args").contains("approval_policy=\"never\""), "without a question to ask, every approval is declined and the policy stays: \(refused)")
 
+// The caller's managed policy controls whether app-server can ask and use the proxy allow list.
+let managedFolders = RunConditions.Folders(directory: fake, arguments: { arguments, directory, _ in
+    try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+    var args = arguments
+    if let sandbox = args.firstIndex(of: "--sandbox") { args[sandbox + 1] = "workspace-write" }
+    return ["-c", "approval_policy=\"never\"", "-c", "sandbox_workspace_write.network_access=false",
+            "-c", "features.network_proxy={enabled=true}"] + args
+}, read: { _, _, _ in fatalError("the fake Codex requests no files") })
+clear()
+var managedAsking = asking
+managedAsking.prefix = []
+managedAsking.folders = managedFolders
+managedAsking.codexApprovalPolicyForRequests = "untrusted"
+let managedAnswer = Answerer.ask(codex, prompt: "hi", run: managedAsking) { _ in }
+expect((try? managedAnswer.get()) == "approved", "managed Codex answers with an allowed asking policy: \(managedAnswer)")
+let managedArgs = read("args").split(separator: "\n")
+expect(managedArgs.contains("approval_policy=\"untrusted\"") && !managedArgs.contains("approval_policy=\"on-request\"")
+       && managedArgs.contains("sandbox_workspace_write.network_access=true"), "app-server uses the allowed policy with the managed proxy: \(managedArgs)")
+clear()
+var managedSilent = silent
+managedSilent.prefix = []
+managedSilent.folders = managedFolders
+managedSilent.codexApprovalPolicyForRequests = nil
+managedSilent.permission = { _ in expect(false, "a forbidden approval cannot reach the caller"); return .deny("no") }
+let managedSilentAnswer = Answerer.ask(codex, prompt: "hi", run: managedSilent) { _ in }
+expect((try? managedSilentAnswer.get()) == "approved", "managed Codex answers without asking when its policy forbids it: \(managedSilentAnswer)")
+let managedSilentArgs = read("args").split(separator: "\n")
+let managedRefused = (try? JSONSerialization.jsonObject(with: Data(read("answers.json").utf8))) as? [String: [String: Any]] ?? [:]
+expect(managedSilentArgs.contains("approval_policy=\"never\"") && managedSilentArgs.contains("sandbox_workspace_write.network_access=false")
+       && ["command", "network", "file", "odd"].allSatisfy { managedRefused[$0]?["decision"] as? String == "decline" },
+       "when the managed policy forbids asking, app-server keeps never and declines requests with network off")
+
 // Stop: turn/interrupt first (Codex stops its command), then the server is ended.
 clear()
 let stopTurn = DebateCancellation()

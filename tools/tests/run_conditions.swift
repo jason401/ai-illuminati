@@ -32,6 +32,7 @@ func runConditionsCapture() -> String {
     model.sharedFolders = []
     let chat = Discussion(model: model)
     let wasLocal = UserDefaults.app.object(forKey: "localEnabled")
+    let wasAutoApproval = UserDefaults.app.object(forKey: AutoApproval.untilKey)
     UserDefaults.app.set(false, forKey: "localEnabled")   // the local model never starts Ollama here
     // The same starting environment wherever the test runs (also inside a project run, which already has the guards):
     // no Git, GitHub or SSH settings, a plain PATH, and two credentials the guard must take away.
@@ -43,6 +44,7 @@ func runConditionsCapture() -> String {
     setenv("PATH", "/usr/bin:/bin", 1); setenv("GH_TOKEN", "test-token", 1); setenv("SSH_AUTH_SOCK", "/tmp/test-agent", 1)
     defer {
         UserDefaults.app.set(wasLocal, forKey: "localEnabled"); Answerer.launchForTests = nil
+        UserDefaults.app.set(wasAutoApproval, forKey: AutoApproval.untilKey)
         for key in ["PATH", "GH_TOKEN", "SSH_AUTH_SOCK"] + guarded { if let value = saved[key] { setenv(key, value, 1) } else { unsetenv(key) } }
     }
 
@@ -151,14 +153,20 @@ func runConditionsCapture() -> String {
     try? FileManager.default.createDirectory(at: schoolDir, withIntermediateDirectories: true)
     let schoolRules = "allowed_approval_policies = [ \"on-request\", \"untrusted\" ]\nallowed_sandbox_modes = [ \"read-only\", \"workspace-write\" ]\n"
         + "\n[experimental_network]\nenabled = true\n\n[experimental_network.domains]\n\"deny.example\" = \"deny\"\n"
-    let bundle: [String: Any] = ["signed_payload": ["account_id": "school", "bundle": ["requirements_toml": ["enterprise_managed": [["contents": schoolRules]]]]]]
-    try! JSONSerialization.data(withJSONObject: bundle).write(to: schoolDir.appendingPathComponent("cloud-config-bundle-cache.json"))
+    func writeSchoolRules(_ rules: String) {
+        let bundle: [String: Any] = ["signed_payload": ["account_id": "school", "bundle": ["requirements_toml": ["enterprise_managed": [["contents": rules]]]]]]
+        try! JSONSerialization.data(withJSONObject: bundle).write(to: schoolDir.appendingPathComponent("cloud-config-bundle-cache.json"))
+    }
+    writeSchoolRules(schoolRules)
     try! JSONSerialization.data(withJSONObject: ["tokens": ["account_id": "school"]]).write(to: schoolDir.appendingPathComponent("auth.json"))
     let school = Account(id: "rc-codex-school", provider: .codex, name: "ChatGPT", dir: schoolDir.path)
     for account in accounts.filter({ $0.provider != .ollama }) + [school] {
         let label = account.id == school.id ? "codex-school" : account.provider.rawValue
-        for fullAuto in [false, true] {
-            let root = URL(fileURLWithPath: home).appendingPathComponent("run-conditions-project-\(label)-\(fullAuto)")
+        let variants = account.id == school.id ? [(false, false), (true, false), (true, true)] : [(false, false), (true, false)]
+        for (fullAuto, timer) in variants {
+            UserDefaults.app.set(timer ? Date().addingTimeInterval(3600).timeIntervalSince1970 : 0, forKey: AutoApproval.untilKey)
+            let suffix = timer ? "-timer" : ""
+            let root = URL(fileURLWithPath: home).appendingPathComponent("run-conditions-project-\(label)-\(fullAuto)\(suffix)")
             try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
             func git(_ args: [String]) { _ = try! ProjectProcess.git(args, root: root.path) }
             git(["init", "-b", "main"]); git(["config", "user.name", "Fixture"]); git(["config", "user.email", "fixture@example.invalid"])
@@ -177,10 +185,22 @@ func runConditionsCapture() -> String {
             work.draft = "Say hi."; work.send()
             let deadline = Date().addingTimeInterval(30)
             while Date() < deadline && (work.anyRunning || work.current.turns.last?.projectCommitted == nil) { RunLoop.main.run(until: Date().addingTimeInterval(0.03)) }
-            out += "== \(label) project-chat-\(fullAuto ? "on" : "off")\nresult: \(work.current.turns.last?.final ?? "none")\n"
+            out += "== \(label) project-chat-\(fullAuto ? "on" : "off")\(suffix)\nresult: \(work.current.turns.last?.final ?? "none")\n"
             for launch in launches { out += describe(launch, account) }
         }
     }
+    let schoolAuto = WorkspaceInvocation(binding: on, room: UUID(), account: school)
+    let timerRun = RunConditions.app(school, schoolAuto)
+    expect(timerRun.permission != nil, "school full auto with the timer on attaches a permission handler")
+    AutoApproval.stop()
+    expect(timerRun.permission?(NativePermission(tool: "SandboxNetworkAccess", input: ["host": "example.com"])) == .deny("The auto-approval timer is off."),
+           "a new school approval is declined if the timer was turned off after launch")
+    expect(RunConditions.app(school, schoolAuto).permission == nil, "school full auto with the timer off has no permission handler")
+
+    writeSchoolRules(schoolRules.replacingOccurrences(of: "\"on-request\", \"untrusted\"", with: "\"never\""))
+    let silentRun = RunConditions.app(school, WorkspaceInvocation(binding: off, room: UUID(), account: school))
+    expect(silentRun.permission == nil && silentRun.codexApprovalPolicyForRequests == nil,
+           "school card mode has no permission handler when the managed policy allows only never")
     return out
 }
 
@@ -245,15 +265,18 @@ func testRunConditions() {
     expect([codexChatOff, codexChatOn].allSatisfy { $0.contains("arg: \"app-server\"\ndir:") && !$0.contains("arg: \"exec\"") }
            && codexChatOff.contains("approval_policy=\\\"on-request\\\"") && codexChatOn.contains("approval_policy=\\\"never\\\""),
            "codex: the project chat answers through app-server, asking only with full auto off")
-    // Network: only an answer that can ask (app-server, a card) under a managed proxy turns it on; the proxy's allow list
-    // is Claude's sandbox domains. Without that proxy (rc-codex) or without a card (school full auto) it stays off.
+    // Network: a managed proxy gets the sandbox domains when the answer can ask.
     let schoolOff = block("codex-school project-chat-off"), schoolOn = block("codex-school project-chat-on")
+    let schoolTimer = block("codex-school project-chat-on-timer")
     let proxy = "features.network_proxy={enabled=true, domains={" + SandboxDomains.defaults.map { "\\\"\($0)\\\"=\\\"allow\\\"" }.joined(separator: ", ") + "}}"
-    expect([schoolOff, schoolOn].allSatisfy { $0.contains("arg: \"app-server\"\ndir:") && $0.contains("sandbox_mode=\\\"workspace-write\\\"") && $0.contains(proxy) }
-           && schoolOff.contains("arg: \"sandbox_workspace_write.network_access=true\"") && schoolOff.contains("approval_policy=\\\"on-request\\\"")
+    expect([schoolOff, schoolOn, schoolTimer].allSatisfy {
+        $0.contains("arg: \"app-server\"\ndir:") && $0.contains("sandbox_mode=\\\"workspace-write\\\"") && $0.contains(proxy)
+            && $0.contains("approval_policy=\\\"on-request\\\"") && !$0.contains("auto-guard")
+    }
+           && [schoolOff, schoolTimer].allSatisfy { $0.contains("arg: \"sandbox_workspace_write.network_access=true\"") }
            && schoolOn.contains("arg: \"sandbox_workspace_write.network_access=false\"")
            && codexChatOff.contains("arg: \"sandbox_workspace_write.network_access=false\"") && !codexChatOff.contains("network_proxy"),
-           "codex: network on only for a school answer that asks, with the sandbox domains as its proxy's allow list")
+           "school Codex uses the card sandbox in full auto and turns on the proxy allow list when the timer lets it ask")
     // Gemini: the app's tools as a plugin of the launch folder, allowed for the session only; full auto: every command,
     // no terminal sandbox, edits on; off: the sandbox and agy's own permission prompts (denied headless).
     let geminiChatOff = block("gemini project-chat-off"), geminiChatOn = block("gemini project-chat-on")

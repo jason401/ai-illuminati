@@ -118,8 +118,17 @@ expect(school.contains("approval_policy=\"on-request\"") && !school.contains("ap
        && school.contains("sandbox_mode=\"workspace-write\"") && school.contains("sandbox_workspace_write.network_access=false"),
        "managed Codex: an allowed approval policy, network still off: \(school)")
 let schoolWeb = WorkspaceInvocation(binding: managedRun, room: UUID(), account: codexAccount("codex-school", requirements: schoolRules, cachedFor: "school", signedIn: "school"))
-expect(try! schoolWeb.arguments(provider: .codex, original: codexBase, directory: session, web: true, tools: gateway).contains("web_search=\"cached\""),
-       "managed Codex: live web search becomes cached")
+expect(schoolWeb.codexFullAccessBlocked && schoolWeb.codexApprovalPolicyForRequests == "on-request"
+       && (try! schoolWeb.arguments(provider: .codex, original: codexBase, directory: session, web: true, tools: gateway)).contains("web_search=\"cached\""),
+       "managed Codex: the app sees the full-access block and the allowed asking policy; live web search becomes cached")
+let limitedRules = "allowed_approval_policies = [\"never\", \"untrusted\"]"
+let limited = WorkspaceInvocation(binding: managedRun, room: UUID(), account: codexAccount("codex-untrusted", requirements: limitedRules))
+expect(limited.codexApprovalPolicyForRequests == "untrusted",
+       "Codex can ask with untrusted when managed rules forbid on-request")
+let silent = WorkspaceInvocation(binding: managedRun, room: UUID(), account: codexAccount("codex-never", requirements: limitedRules,
+    more: ["allowed_approval_policies = [\"never\", \"on-request\"]"]))
+expect(silent.codexApprovalPolicyForRequests == nil,
+       "Codex cannot ask when the managed lists have only never in common")
 // A bundle cached for another account (a school login's file copied into a personal home) does not limit this account.
 let personal = managedCodex(codexAccount("codex-personal", requirements: schoolRules, cachedFor: "school", signedIn: "personal"))
 expect(personal.contains("sandbox_mode=\"danger-full-access\"") && personal.contains("approval_policy=\"never\""),

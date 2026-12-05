@@ -131,10 +131,12 @@ WorkspaceFileBridge.init(command:arguments:cancellation:cleanup:) | init(command
 WorkspaceFileBridge.listed | var listed: [[String : Any]] { get }
 WorkspaceFileBridge.offered | var offered: [String] { get }
 WorkspaceInvocation | struct WorkspaceInvocation
-WorkspaceInvocation.account | var account: Account?
+WorkspaceInvocation.account | var account: Account? { get set }
 WorkspaceInvocation.allowRules | var allowRules: [String]
 WorkspaceInvocation.arguments(provider:original:directory:web:tools:screenTools:) | func arguments(provider: Account.Provider, original: [String], directory: URL, web: Bool, tools: WorkspaceTools, screenTools: WorkspaceTools = { _ in nil }) throws -> [String]
 WorkspaceInvocation.binding | var binding: WorkspaceBinding
+WorkspaceInvocation.codexApprovalPolicyForRequests | var codexApprovalPolicyForRequests: String? { get }
+WorkspaceInvocation.codexFullAccessBlocked | var codexFullAccessBlocked: Bool { get }
 WorkspaceInvocation.fileBridge(in:tools:cancellation:) | func fileBridge(in directory: URL, tools: WorkspaceTools, cancellation: DebateCancellation? = nil) throws -> WorkspaceFileBridge
 WorkspaceInvocation.init(binding:room:readOnly:backupPath:account:) | init(binding: WorkspaceBinding, room: UUID, readOnly: Bool = true, backupPath: String? = nil, account: Account? = nil)
 WorkspaceInvocation.localShell | var localShell: LocalShell.Setup? { get }

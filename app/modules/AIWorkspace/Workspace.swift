@@ -176,8 +176,10 @@ public struct WorkspaceInvocation {
     var readOnly: Bool = true
     var backupPath: String?
     private var knowledgeSyncDirectory: URL?
-    private var codexFullAccessAtSetup: Bool?
-    public var account: Account? = nil   // who answers (set by Answerer right before the call), for the chat tools
+    private var codexPolicyAtSetup: CodexPolicy?
+    public var account: Account? = nil {   // who answers, for the chat tools and managed policy
+        didSet { codexPolicyAtSetup = nil }
+    }
     // Rules the user allowed on Claude's own permission cards for this chat or project ("Bash(make test)",
     // "WebFetch(domain:pypi.org)"): Claude's permissions.allow, below its deny rules. Set by the app per call.
     public var allowRules: [String] = []
@@ -269,11 +271,14 @@ public struct WorkspaceInvocation {
     }
     // An Enterprise workspace may forbid Codex's full access (managed requirements: the cloud bundle Codex caches in
     // its home, or /etc/codex). Codex then silently falls back to a read-only root, so full auto asks for workspace-write.
-    var codexFullAccessAllowed: Bool {
-        if let codexFullAccessAtSetup { return codexFullAccessAtSetup }
-        return codexPolicy.allows("sandbox_modes", "danger-full-access")
+    public var codexFullAccessBlocked: Bool {
+        account?.provider == .codex && !codexPolicy.allows("sandbox_modes", "danger-full-access")
     }
-    var codexPolicy: CodexPolicy {
+    public var codexApprovalPolicyForRequests: String? {
+        account?.provider == .codex ? codexPolicy.approvalForRequests() : nil
+    }
+    private var codexPolicy: CodexPolicy {
+        if let codexPolicyAtSetup { return codexPolicyAtSetup }
         guard let account, account.provider == .codex else { return CodexPolicy(texts: []) }
         return CodexPolicy.load(home: account.codexHome)
     }
@@ -318,9 +323,9 @@ public struct WorkspaceInvocation {
     // A shell command may therefore write the knowledge stores; skills and memory still change through the app's tools.
     public mutating func protectKnowledge(syncFolder: URL) -> [String] {
         knowledgeSyncDirectory = syncFolder.appendingPathComponent("knowledge", isDirectory: true)
-        if account?.provider == .codex, binding.fullAccessActive {
-            // Choose Codex's arguments once with the same managed policy.
-            codexFullAccessAtSetup = codexFullAccessAllowed
+        if let account, account.provider == .codex {
+            // Use one policy for the app's card decision and the CLI's launch arguments.
+            codexPolicyAtSetup = CodexPolicy.load(home: account.codexHome)
         }
         return []
     }
@@ -447,7 +452,7 @@ public struct WorkspaceInvocation {
             }
             let own = level == .view || binding.projectRunID != nil ? ownFolders : []
             let policy = codexPolicy, approval = json(policy.approval())
-            if binding.fullAccessActive, terminalAllowed, codexFullAccessAllowed {
+            if binding.fullAccessActive, terminalAllowed, policy.allows("sandbox_modes", "danger-full-access") {
                 // Sub-agents like Claude's Agent tool; they run in this process with the same guarded environment.
                 result = ["-c", "sandbox_mode=\"danger-full-access\"", "-c", "approval_policy=" + approval, "-c", "features.shell_tool=true",
                           "-c", "features.multi_agent=true", "-c", "web_search=" + json(policy.webSearch(webAllowed ? "live" : "disabled")),
@@ -679,7 +684,12 @@ struct CodexPolicy {
         }
         return found
     }
-    func approval() -> String { pick("approval_policies", "never", ["on-request", "on-failure", "untrusted"]) }
+    private static let askingPolicies = ["on-request", "on-failure", "untrusted"]
+    func approval() -> String { pick("approval_policies", "never", Self.askingPolicies) }
+    func approvalForRequests() -> String? {
+        guard let allowed = allowed("approval_policies") else { return Self.askingPolicies.first }
+        return Self.askingPolicies.first(where: allowed.contains)
+    }
     func webSearch(_ wanted: String) -> String { wanted == "disabled" ? wanted : pick("web_search_modes", wanted, ["cached", "disabled"]) }
 }
 

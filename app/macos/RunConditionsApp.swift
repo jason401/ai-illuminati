@@ -37,8 +37,13 @@ extension RunConditions {
             }
             return run
         }
+        // The arguments know who answers (the chat tools ask for it); file requests are read as before, without it.
+        var answering = workspace
+        answering.account = account
+        let knowledgeSandbox = answering.protectKnowledge(syncFolder: DeviceSync.configuredFolder)
         let project = workspace.binding.projectRunID != nil
-        let guarded = workspace.binding.fullAccessActive && AICapabilities.rule(account, .terminal) != .off
+        let policyFallback = workspace.binding.fullAccessActive && answering.codexFullAccessBlocked
+        let guarded = workspace.binding.fullAccessActive && AICapabilities.rule(account, .terminal) != .off && !policyFallback
         // Project work: one cancellable process group (project_process.py), stopped as a whole at the end.
         if project {
             run.wrapper = ["/usr/bin/python3", WorkspaceInvocation.resources.appendingPathComponent("project_process.py").path]
@@ -51,16 +56,14 @@ extension RunConditions {
             if guarded { environment = FullAutoGuard.environment(environment) }
             return environment
         }
-        // The arguments know who answers (the chat tools ask for it); file requests are read as before, without it.
-        var answering = workspace
-        answering.account = account
         if workspace.binding.fullAccessActive && !guarded {
-            // Keep this launch isolated when the terminal is off, even if it is enabled before arguments are built.
+            // Keep the card-mode launch if the terminal or managed policy blocks full access at setup.
             answering.binding.fullAuto = false
             answering.binding.fullAccess = false
         }
+        if account.provider == .codex { run.codexApprovalPolicyForRequests = answering.codexApprovalPolicyForRequests }
         // Claude's and Codex's own permission questions go to the chat's approval card (AskLink.native); full access asks
-        // nothing. Codex asks only in answers the user watches (app-server, CodexAppServer); its other calls refuse as before.
+        // nothing. A managed Codex fallback asks only while the auto-approval timer is active.
         if [.claude, .codex].contains(account.provider), !guarded, (workspace.binding.origin ?? .member) == .member {
             let context = ToolContext(room: workspace.room, roots: workspace.binding.roots, projectRun: workspace.binding.projectRunID,
                                       projectGeneration: workspace.binding.projectGeneration, asker: account,
@@ -69,9 +72,14 @@ extension RunConditions {
             // What the user allowed for this chat or always in its project: Claude does not ask it again (none while
             // Settings by AI turns its outside sandbox off).
             answering.allowRules = PermissionRules.shared.rules(room: workspace.room, project: project, asker: account)
-            run.permission = AskLink.shared.nativeHandler(context: context, readsOnly: answering.readsOnly, project: project, allowRules: answering.allowRules)
+            if run.codexApprovalPolicyForRequests != nil, !policyFallback || AutoApproval.active() {
+                let handler = AskLink.shared.nativeHandler(context: context, readsOnly: answering.readsOnly, project: project, allowRules: answering.allowRules)
+                run.permission = { question in
+                    guard !policyFallback || AutoApproval.active() else { return .deny("The auto-approval timer is off.") }
+                    return handler(question)
+                }
+            }
         }
-        let knowledgeSandbox = answering.protectKnowledge(syncFolder: DeviceSync.configuredFolder)
         if !knowledgeSandbox.isEmpty { run.wrapper = (run.wrapper ?? []) + knowledgeSandbox }
         if account.provider == .ollama, workspace.binding.origin != .consulted {
             var context = ToolContext(room: workspace.room, roots: workspace.binding.roots,

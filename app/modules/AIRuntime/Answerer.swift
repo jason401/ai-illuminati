@@ -89,6 +89,7 @@ public struct RunConditions {
     // Claude with progress: its permission questions (what `dontAsk` refused without asking) come here, answered by the
     // caller (the app's approval card). The call runs in `manual` mode with its input open, as with steering.
     public var permission: ((NativePermission) -> NativeVerdict)? = nil
+    public var codexApprovalPolicyForRequests: String? = "on-request"   // nil when managed policy rules out approval requests
     public var usageKind: String? = nil            // what the call is for, kept with its tokens when it leaves no log (TokenLedger)
     public var thinkHard = false                   // important work (project work, review, meetings, views, ask_ai): Auto is high (CloudEffort)
     public var thinkHarder = false                 // big work (a TODO retried, helped or an hour-long split's finish): Auto is xhigh
@@ -512,7 +513,9 @@ public enum Answerer {
         arguments = CloudModels.apply(arguments, provider: account.provider, model: model)
         arguments = CloudEffort.apply(arguments, provider: account.provider, level: effort, model: model)
         // Codex with progress: app-server instead of exec, so its approval requests reach the caller (CodexAppServer).
-        let server = account.provider == .codex && streamed ? CodexAppServer.plan(arguments, asks: run.permission != nil) : nil
+        let codexPermission = run.codexApprovalPolicyForRequests == nil ? nil : run.permission
+        let approvalForRequests = codexPermission == nil ? nil : run.codexApprovalPolicyForRequests
+        let server = account.provider == .codex && streamed ? CodexAppServer.plan(arguments, approvalForRequests: approvalForRequests) : nil
         if let server { arguments = server.arguments }
         guard let binary = toolForTests ?? binary ?? (launchForTests == nil ? nil : "<cli>") else { return .failure(.missingTool) }
 
@@ -587,7 +590,7 @@ public enum Answerer {
         if let steer { parser?.observe = steer.saw }
         let turn = server.map { plan in
             CodexTurn(plan: plan, prompt: prompt, cwd: plan.cwd ?? executionDirectory.path, input: inputPipe!.fileHandleForWriting,
-                      permission: run.permission, report: progress) { line in
+                      permission: codexPermission, report: progress) { line in
                 let data = Data((line + "\n").utf8)
                 stdoutLock.lock(); stdout.append(data); stdoutLock.unlock()
                 parser?.feed(data)

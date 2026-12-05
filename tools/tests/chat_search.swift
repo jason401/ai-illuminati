@@ -517,6 +517,24 @@ func testMemory() {
     let schoolFact = store.snapshot.items.last!
     expect(kept["isError"] as? Bool == false && schoolFact.text == "학교 과제 마감은 금요일" && schoolFact.lock?.organization == "school",
            "the fact keeps the chat's lock")
+    expect(chat.memoryRule(school, chat: locked.id).contains("학교 과제 마감은 금요일 (") && chat.memoryRule(school, chat: locked.id).contains(", this organization only)")
+           && link.tools(context: schoolSession(locked.id)).contains { ($0["description"] as? String)?.contains("kept only for this organization's") == true },
+           "an Enterprise chat sees which facts are its organization's, and its remember tool says where the fact goes")
+    var consulted = schoolSession(locked.id); consulted.origin = .consulted
+    expect(!link.tools(context: consulted).contains { $0["name"] as? String == "remember" }
+           && link.call("remember", ["text": "물어본 AI가 저장"], context: consulted)["isError"] as? Bool == true,
+           "an AI asked through ask_ai never writes the user's memory")
+    let near = toolText(link.call("remember", ["text": "COMSOL과 MATLAB 학교에서 씀"], context: schoolSession(locked.id)))
+    expect(near.hasPrefix("Saved to memory:") && !near.contains(saved.shortID) && !near.contains("memory_forget"),
+           "an Enterprise fact like an open one: no advice to fold it into a fact the chat cannot change")
+    store.remove(store.snapshot.items.last!.id)
+    chat.change(open.id) { $0.turns[$0.turns.count - 1].question = "그거 잊어. 기억 고쳐" }
+    let sameWords = link.call("memory_replace", ["id": saved.shortID, "text": "학교 과제 마감은 금요일"], context: session(open.id))
+    expect(sameWords["isError"] as? Bool == false && fact(saved.id) == "학교 과제 마감은 금요일",
+           "an open chat's change is not refused for an Enterprise fact's words it cannot see")
+    let back = store.snapshot.history.last!
+    expect(store.undo(back.id) && fact(saved.id) == "COMSOL과 MATLAB을 씀", "(Undo puts the open fact back)")
+    chat.change(open.id) { $0.turns[$0.turns.count - 1].question = "다음 실험은?" }
     var otherOrg = locked; otherOrg.id = UUID(); otherOrg.enterpriseLock = EnterpriseLock(organization: "work", name: "Work", lockedAt: Date())
     var personalRoom = open; personalRoom.id = UUID(); personalRoom.enterpriseLock = Enterprise.personalLock
     chat.conversations += [otherOrg, personalRoom]

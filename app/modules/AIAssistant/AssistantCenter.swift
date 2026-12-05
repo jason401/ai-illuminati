@@ -453,7 +453,8 @@ public final class AssistantCenter: ObservableObject {
             if !lines.isEmpty { current.payload = lines.joined(separator: "\n\n") }
         }
         refreshBoard(at)
-        let memory = userMemory(current.payload ?? "")
+        // A wake, TODO or mail says what it is about in its reason; the payload alone is often empty.
+        let memory = userMemory([current.reason, current.payload ?? ""].joined(separator: "\n"))
         let prompt = AssistantContext.prompt(store: store, trigger: current, now: at, device: me, userMemory: memory, lane: lane)
         let turn = AssistantTurn(room: room, account: engine, prompt: prompt, profile: trigger.profile, workFolder: store.workFolder,
                                  readFolders: settings.readFolders, trigger: trigger)

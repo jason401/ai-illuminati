@@ -27,7 +27,6 @@ enum ChatViewSize {
     // The notes sit beside a chat that keeps at least this much.
     static let wide: CGFloat = 700
     static let panelWidth: CGFloat = 340
-    static var notesWidth: CGFloat { panelWidth }  // Inbox.swift until it moves to panelWidth
     static let infoBeside: CGFloat = 440   // Project info keeps this much beside the TODO panel (its sections wrap), else the panel slides over it
     static let bottomSlack: CGFloat = 80
     static let bottomID = "transcript-bottom"
@@ -51,6 +50,7 @@ struct ChatView<Model: ChatSettings>: View {
     @ObservedObject private var connect = MacConnect.shared
     @ObservedObject private var approvals = ProjectCenter.shared
     @ObservedObject private var knowledge = KnowledgeInbox.shared
+    @ObservedObject private var outside = InboxOutside.shared   // the inbox's sign-ins (the bell counts them)
     @ObservedObject private var folds = SidebarFold.shared
     @ObservedObject private var folderSources = FolderSources.shared
     @ObservedObject private var todos = TodoStore.shared
@@ -446,8 +446,7 @@ struct ChatView<Model: ChatSettings>: View {
 
     // The red badge counts what blocks work, like the Dock. The second number counts requests and reviews.
     private var inboxRow: some View {
-        let inbox = Inbox.make(requests: approvals.requests, todos: todos.snapshot, conversations: discussion.conversations, running: discussion.runningRooms,
-                               knowledge: knowledge.items)
+        let inbox = Inbox.of(discussion)
         let hovered = discussion.hoverKey == "row.inbox"
         return Button(action: { discussion.inboxShown.toggle() }) {
             HStack(spacing: 8) {

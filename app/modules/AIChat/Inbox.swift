@@ -242,7 +242,7 @@ struct InboxPanel: View {
                 }
             }
         }
-        .frame(width: ChatViewSize.notesWidth)
+        .frame(width: ChatViewSize.panelWidth)
         .frame(maxHeight: .infinity)
         .background(Color.primary.opacity(0.035))
     }
@@ -291,7 +291,7 @@ struct InboxPanel: View {
                     .padding(6).background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 6))
             }
             HStack(spacing: 8) {
-                // Whenever there is a detail: in 280 pt even one line can wrap past four, and Allow comes after reading it whole.
+                // Whenever there is a detail: in the panel's width even one line can wrap past four, and Allow comes after reading it whole.
                 if !request.detail.isEmpty {
                     Button(open ? L("접기", "Less") : L("자세히", "Details")) {
                         if open { details.open.remove(request.id) } else { details.open.insert(request.id) }
@@ -303,7 +303,7 @@ struct InboxPanel: View {
                 Button(request.allowLabel ?? L("허용", "Allow")) { center.decide(request.id, allow: true) }.buttonStyle(.borderedProminent)
             }
             .font(.system(size: 12)).controlSize(.small)
-            // 280 pt has no room for them in the same row.
+            // The panel has no room for them in the same row.
             if !request.scopes.isEmpty {
                 HStack(spacing: 8) { Spacer(); ApprovalScopeButtons(request: request) }.font(.system(size: 12)).controlSize(.small)
             }

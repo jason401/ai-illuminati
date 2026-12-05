@@ -903,6 +903,8 @@ function chatSub(detail) { $('chatSub')._detail = detail; return [macName, detai
 showMac(macName);
 function renderList(data) {
   showMac(data.device);
+  // The Home Screen icon's number follows the inbox while the page is open (an alert set it when it came).
+  if (navigator.setAppBadge) { const n = (data.inbox || []).length; (n ? navigator.setAppBadge(n) : navigator.clearAppBadge()).catch(() => {}); }
   const top = inboxRows(data.inbox);
   if (!data.sections.length && !top) { $('list').innerHTML = '<div class="note">' + esc(S.empty) + '</div>'; return; }
   $('list').innerHTML = top + data.sections.map(s => {

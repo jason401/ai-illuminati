@@ -9,7 +9,7 @@ import AILocalization
 // Each Mac's pages share one data store that keeps nothing past this launch, apart from every other site.
 final class MacConnect: ObservableObject {
     static let shared = MacConnect()
-    static let panelWidth: CGFloat = 400
+    static let windowWidth: CGFloat = 400
     @Published var shown: String?                 // the Mac in the side panel
     @Published var copiesOpen: Set<String> = []   // Macs whose saved read-only copies are listed in the sidebar
     private var pages: [String: MacPage] = [:]    // the panel's page per Mac, kept so closing the panel does not reload it
@@ -50,7 +50,7 @@ final class MacConnect: ObservableObject {
         window.title = device.name
         window.isReleasedWhenClosed = false
         window.contentMinSize = NSSize(width: 320, height: 480)
-        window.setContentSize(NSSize(width: Self.panelWidth, height: 820))
+        window.setContentSize(NSSize(width: Self.windowWidth, height: 820))
         window.center()
         window.setFrameAutosaveName("mac-connect." + device.id)
         windows[device.id] = window
@@ -227,7 +227,7 @@ struct MacPanel: View {
                 .padding(24).frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .frame(width: MacConnect.panelWidth)
+        .frame(width: ChatViewSize.panelWidth)
         .frame(maxHeight: .infinity)
     }
 }

@@ -1745,22 +1745,38 @@ func testDisconnectProjectFolder() {
            , "name, shared folders and links stay under the key")
     expect(SidebarFold.shared.isPinned(new) && chat.boardProject == new,
            "pin and open board follow the project")
-    // A project opens on Project info with its TODOs in the panel beside it; the panel and the inbox take turns, and only
-    // the panel's own ✕ keeps it closed for the next project.
-    chat.showTodoPanel(true); chat.todoPanelShown = false
+    // The panel opens automatically beside Project info when it fits. Only closing the panel records a dismissal.
+    let layout = ChatLayout()
+    let oldKeySetting = UserDefaults.app.object(forKey: "sidebar.todoPanelClosed")
+    UserDefaults.app.set(true, forKey: "sidebar.todoPanelClosed")
+    defer { UserDefaults.app.set(oldKeySetting, forKey: "sidebar.todoPanelClosed") }
+    func showsTodo(fits: Bool) -> Bool {
+        guard let project = chat.boardProject, !chat.inboxShown, chat.viewingBoard, chat.boardTab == .info else { return false }
+        return ChatPanelVisibility.shows(manuallyOpened: chat.todoPanelOpened, automatic: true,
+                                         fits: fits, wasClosed: chat.todoPanelWasClosed(project))
+    }
     chat.openBoard(project: new)
-    expect(chat.boardTab == .info && chat.todoPanelShown, "a project opens on Project info with its TODO panel")
-    chat.inboxShown = true; chat.showTodoPanel(true)
-    expect(chat.todoPanelShown && !chat.inboxShown, "opening the TODO panel closes the inbox")
-    chat.inboxShown = true; chat.todoPanelShown = false
+    layout.measure(1031)
+    expect(chat.boardTab == .info && showsTodo(fits: layout.todoFit), "Project info opens its TODO panel when it fits, ignoring the old global preference")
+    layout.measure(1030)
+    expect(!showsTodo(fits: layout.todoFit), "the automatic TODO panel hides when the window narrows")
+    layout.measure(1031)
+    expect(showsTodo(fits: layout.todoFit), "the automatic TODO panel returns when the window widens")
+    chat.inboxShown = true
+    expect(!showsTodo(fits: true), "Project info leaves the open inbox in place")
+    chat.showTodoPanel(true)
+    expect(showsTodo(fits: false) && !chat.inboxShown, "manually opening the TODO panel closes the inbox and shows it even without room beside")
+    chat.showTodoPanel(false)
     chat.openBoard(project: new)
-    expect(!chat.todoPanelShown && chat.inboxShown, "a project opened from the open inbox leaves the inbox in place")
-    chat.inboxShown = false; chat.showTodoPanel(false)
-    chat.openBoard(project: new)
-    expect(!chat.todoPanelShown, "a closed TODO panel stays closed for the next project")
+    expect(!showsTodo(fits: true), "a closed TODO panel stays closed in the same project")
+    chat.showTodoPanel(true)
+    expect(showsTodo(fits: false), "manually opening overrides a dismissed TODO panel")
+    let otherProject = SidebarProjects.key(chat.conversation(loose).workspace!.project!)
+    chat.openBoard(project: otherProject)
+    expect(!chat.todoPanelOpened && showsTodo(fits: true), "dismissing one project's panel leaves the next project's automatic panel enabled")
     chat.openBoard(project: new, tab: .todo)
-    expect(chat.boardTab == .todo, "a TODO without a chat opens the project's whole board")
-    chat.showTodoPanel(true); chat.todoPanelShown = false
+    expect(chat.boardTab == .todo && !showsTodo(fits: true), "a TODO without a chat opens the whole board without a side panel")
+    checkNotesPanel()
     let grouped = SidebarProjects.group(chat.listedConversations, todo: todos.current, pinned: [], names: ProjectInfoStore.shared.names).projects
     expect(grouped.filter { $0.id == new }.count == 1 && grouped.first { $0.id == new }?.bindings.allSatisfy(\.isFolderless) == true && grouped.first { $0.id == new }?.name == "repo",
            "the sidebar shows one folderless project under its old name")
@@ -1869,6 +1885,63 @@ func testDisconnectProjectFolder() {
     try! reopened.switchWorkFolder(oldKey, to: oldBinding.root)
     expect(reopened.conversation(oldChat.id).workspace?.project?.root == oldBinding.root && reopened.workFolders(oldKey).others == [newRoot], "switching back works")
     print("PASS: disconnect work folder (folderless, keeps its key as id, chats, TODO lists, info, memory, pin and tab kept, worktree roots removed, refusals, keep read only; project ids for one folder)")
+}
+
+private func checkNotesPanel() {
+    let previouslyClosed = ChatNotes.closedPanels
+    defer { ChatNotes.closedPanels = previouslyClosed }
+    let previousMac = MacConnect.shared.shown
+    defer { MacConnect.shared.shown = previousMac }
+    var a = Conversation(), b = Conversation()
+    a.turns = [ChatTurn(question: "First chat")]
+    b.turns = [ChatTurn(question: "Second chat")]
+    let unknown = UUID()
+    ChatStore.save(a); ChatStore.save(b)
+    ChatNotes.closedPanels.insert(unknown)
+    let chat = Discussion(model: AppModel())
+    expect(!ChatNotes.closedPanels.contains(unknown), "startup prunes dismissed notes for missing chat IDs")
+    let layout = ChatLayout()
+    func showsNotes(fits: Bool) -> Bool {
+        ChatPanelVisibility.shows(manuallyOpened: chat.notesPanelOpened, automatic: chat.showingChat,
+                                  fits: fits, wasClosed: chat.notesPanelClosedRooms.contains(chat.currentID))
+    }
+
+    chat.open(a.id)
+    layout.measure(1300)
+    expect(showsNotes(fits: layout.notesFit), "at 1300pt notes appear automatically with a sidebar")
+    layout.measure(1040)
+    expect(!showsNotes(fits: layout.notesFit) && showsNotes(fits: layout.notesFitAlone),
+           "at 1040pt notes appear automatically only without a sidebar")
+    expect(layout.todoFit && !layout.macFit && layout.macFitAlone, "at 1040pt the Project info and other Mac panels use their own fit thresholds")
+    layout.measure(1300)
+    expect(showsNotes(fits: layout.notesFit) && layout.macFit, "widening restores automatic notes and leaves room for another Mac")
+    chat.showNotesPanel(false, room: a.id)
+    expect(!showsNotes(fits: true) && ChatNotes.closedPanels.contains(a.id), "closing notes remembers that chat ID")
+    chat.inboxShown = true
+    MacConnect.shared.shown = "fixture"
+    chat.showNotesPanel(true, room: a.id)
+    expect(showsNotes(fits: false) && !chat.inboxShown && MacConnect.shared.shown == nil,
+           "manually opening notes overrides fit and a remembered close and takes the panel space")
+    chat.open(b.id)
+    expect(!chat.notesPanelOpened && showsNotes(fits: true), "the next chat gets its own automatic notes")
+    chat.open(a.id)
+    expect(!showsNotes(fits: true), "returning to a dismissed chat keeps its automatic notes closed")
+    chat.change(b.id, save: true) { $0.title = "Second chat saved first" }
+    chat.change(a.id, save: true) { $0.title = "Moved to the top" }
+    expect(chat.conversations.first?.id == a.id && ChatNotes.closedPanels.contains(a.id), "saving and reordering a chat retains its dismissal")
+    let reopened = Discussion(model: AppModel())
+    expect(reopened.notesPanelClosedRooms.contains(a.id), "the notes dismissal survives reloading the chats")
+    chat.open(b.id)
+    chat.openBoard(project: nil)
+    expect(!showsNotes(fits: true), "the board does not open a chat's notes automatically")
+    chat.open(a.id)
+    ChatNotes.shared.open(a.id)
+    ChatNotes.shared.text = "Pending notes"
+    expect(chat.removeChats([a, b]) == 0, "test chats were deleted")
+    ChatNotes.shared.flush()
+    expect(!ChatNotes.closedPanels.contains(a.id) && !chat.notesPanelClosedRooms.contains(a.id)
+           && !FileManager.default.fileExists(atPath: ChatNotes.file(a.id).path),
+           "deleting a chat drops its dismissal and cancels any pending notes save")
 }
 
 // Opinion mode, several answers summed up (Route.swift, digestOpinions): the answerer with the most usage left writes one summary,

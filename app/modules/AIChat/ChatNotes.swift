@@ -1,4 +1,5 @@
 import Foundation
+import AIAccounts
 
 // The user's notes for one chat, in the panel on the right of the chat window. They are kept next to the
 // chat folder, not in it, so the AIs (which may write in the chat folder) cannot change them; each answer
@@ -7,6 +8,15 @@ final class ChatNotes: ObservableObject {
     static let shared = ChatNotes()
     // Longer notes reach the AI cut to this many characters, with a line saying so.
     static let promptLimit = 20_000
+    private static let closedPanelsKey = "chat.closedNotesPanels"
+
+    static var closedPanels: Set<UUID> {
+        get { Set((UserDefaults.app.stringArray(forKey: closedPanelsKey) ?? []).compactMap(UUID.init(uuidString:))) }
+        set {
+            if newValue.isEmpty { UserDefaults.app.removeObject(forKey: closedPanelsKey) }
+            else { UserDefaults.app.set(newValue.map(\.uuidString).sorted(), forKey: closedPanelsKey) }
+        }
+    }
 
     @Published private(set) var room: UUID?
     @Published var text = "" { didSet { if text != oldValue, room != nil { scheduleSave() } } }
@@ -44,6 +54,13 @@ final class ChatNotes: ObservableObject {
     func flush() {
         pending?.cancel(); pending = nil
         if let room { Self.save(text, room: room) }
+    }
+
+    // A deleted chat's pending save must not recreate its notes on disk.
+    func discard() {
+        pending?.cancel(); pending = nil
+        room = nil
+        text = ""
     }
 
     private func scheduleSave() {

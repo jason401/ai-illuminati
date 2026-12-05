@@ -14,7 +14,7 @@ import AIWorkspace
         NSApp.setActivationPolicy(.prohibited)
         ChatScreensApp.connect()   // the app's screens in the chat window, as main.swift connects them
         AppLanguage.current = ProcessInfo.processInfo.environment["CHAT_LANGUAGE"] == "ko" ? .korean : .english
-        UserDefaults.standard.setVolatileDomain(["mcpOff": ["ai-face"]], forName: UserDefaults.argumentDomain)
+        UserDefaults.app.set(["ai-face"], forKey: "mcpOff")
         let output = URL(fileURLWithPath: CommandLine.arguments[1])
         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
         let previewPermissions = CommandLine.arguments.contains("--permission-rules")

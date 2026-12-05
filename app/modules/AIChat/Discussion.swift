@@ -13,10 +13,24 @@ import AIProjects
 // 4) that AI updates the conversation's short summary, which is the context for the next question.
 // The chat rules from Settings go at the top of every message.
 public final class Discussion: ObservableObject {
-    @Published public var conversations: [Conversation]
+    @Published public var conversations: [Conversation] {
+        didSet {
+            guard host == nil, conversations.count < oldValue.count else { return }
+            let known = Set(conversations.map(\.id))
+            pruneClosedNotesPanels(keeping: known)
+            if let room = ChatNotes.shared.room, !known.contains(room), oldValue.contains(where: { $0.id == room }) {
+                ChatNotes.shared.discard()
+            }
+        }
+    }
     @Published public var currentID: UUID {
         // Coming back to a chat starts again from its latest turns.
-        didSet { if currentID != oldValue { closeFind(); showLatestTurns(); pickedRoute = nil; splitSeen(currentID) } }
+        didSet {
+            if currentID != oldValue {
+                notesPanelOpened = false
+                closeFind(); showLatestTurns(); pickedRoute = nil; splitSeen(currentID)
+            }
+        }
     }
     func showLatestTurns() {
         shownTurns = Self.turnPage; reachedBottom = false; loadingEarlier = false; earlierRowInView = false
@@ -294,14 +308,13 @@ public final class Discussion: ObservableObject {
     @Published var jumpTurn: UUID?
     @Published var jumpCount = 0
     @Published public var hoverKey: String?
-    // The notes panel on the right of the chat window, open or folded (the same for every chat).
-    @Published var notesShown = UserDefaults.standard.bool(forKey: "notesShown") {
-        didSet { UserDefaults.standard.set(notesShown, forKey: "notesShown") }
-    }
+    // Manual opens belong to the current chat; ChatView decides when notes open automatically.
+    @Published var notesPanelOpened = false
+    @Published private(set) var notesPanelClosedRooms: Set<UUID> = []
     // The inbox panel (Inbox.swift) in the notes' place; closed at launch, so it is never a window that stays up.
     @Published var inboxShown = false
-    // A project's TODOs on the right of its Project info, in the inbox's place (one of the two at a time; ChatView).
-    @Published var todoPanelShown = false
+    // Manual opens belong to the current project; ChatView decides when its TODOs open automatically.
+    @Published var todoPanelOpened = false
     @Published var teamSettingsOpen = false   // the team mode settings popover in the message box
     // @ in the message box: the accounts picked so far, and the list while it is open.
     @Published var draftMentions: [String] = [] { didSet { if draftMentions != oldValue { draftsChanged() } } }
@@ -406,6 +419,8 @@ public final class Discussion: ObservableObject {
         let fresh = blanks.first ?? drafted.first ?? Conversation()
         conversations = [fresh] + drafted.filter { $0.id != fresh.id } + loaded.filter(\.hasContent)
         currentID = fresh.id
+        notesPanelClosedRooms = ChatNotes.closedPanels
+        pruneClosedNotesPanels(keeping: Set(conversations.map(\.id)))
         roomDrafts = saved
         unreadRooms = Self.loadUnread(known: Set(loaded.map(\.id)))
         restoreDraft()
@@ -681,6 +696,24 @@ public final class Discussion: ObservableObject {
 
     public var current: Conversation { conversation(currentID) }
     public func conversation(_ room: UUID) -> Conversation { conversations.first { $0.id == room } ?? Conversation() }
+
+    func showNotesPanel(_ shown: Bool, room: UUID) {
+        guard room == currentID, showingChat else { return }
+        if shown {
+            inboxShown = false
+            MacConnect.shared.shown = nil
+        } else if notesPanelClosedRooms.insert(room).inserted {
+            ChatNotes.closedPanels = notesPanelClosedRooms
+        }
+        notesPanelOpened = shown
+    }
+
+    private func pruneClosedNotesPanels(keeping known: Set<UUID>) {
+        let remaining = notesPanelClosedRooms.intersection(known)
+        guard remaining != notesPanelClosedRooms else { return }
+        notesPanelClosedRooms = remaining
+        ChatNotes.closedPanels = remaining
+    }
 
     // Starts an empty chat (reuses the open one if it is still empty).
     func newConversation() {
@@ -1503,8 +1536,11 @@ public final class Discussion: ObservableObject {
             if save {
                 self.conversations[i].updatedAt = Date()
                 ChatStore.save(self.conversations[i])
-                let moved = self.conversations.remove(at: i)
-                self.conversations.insert(moved, at: 0)
+                if i > 0 {
+                    // Publish the reorder together so observers never see the moved chat as removed.
+                    let reordered = [self.conversations[i]] + self.conversations[..<i]
+                    self.conversations.replaceSubrange(0...i, with: reordered)
+                }
             }
         }
         if Thread.isMainThread { apply() } else { DispatchQueue.main.async(execute: apply) }

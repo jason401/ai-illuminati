@@ -635,13 +635,13 @@ func testMemory() {
     let resonance = store.snapshot.items.first { $0.text == "트랜스듀서 공진 주파수는 2 MHz" }!
     let memoryBytes = try? Data(contentsOf: MemoryStore.file), changes = store.snapshot.history
     func uses(_ id: UUID) -> Int { store.usage()[id.uuidString]?.count ?? 0 }
-    let usedBefore = (uses(resonance.id), uses(orgFact.id))
+    let usedBefore = (uses(resonance.id), uses(orgFact.id)), lastBefore = store.usage()[resonance.id.uuidString]?.lastUsed ?? .distantPast
     let searchedAt = Date()
     _ = link.call("memory_search", ["query": "공진 주파수"], context: session(open.id))
     let schoolFound = said(link.call("memory_search", ["query": "공진 주파수"], context: schoolSession(locked.id)))
     let use = store.usage()[resonance.id.uuidString]
     expect(schoolFound.contains("3 MHz") && uses(resonance.id) == usedBefore.0 + 2 && uses(orgFact.id) == usedBefore.1 + 1
-           && use.map { $0.lastUsed >= searchedAt.addingTimeInterval(-1) } == true && use?.recentChats.prefix(2) == [locked.id, open.id]
+           && use.map { $0.lastUsed >= searchedAt && $0.lastUsed > lastBefore } == true && use?.recentChats.prefix(2) == [locked.id, open.id]
            && store.usage()[store.snapshot.items.first { $0.text.hasPrefix("잡다한") }!.id.uuidString] == nil,
            "memory_search counts each fact it found (an organization's only where it is found), with its chat first")
     UsageLog.shared.flush()

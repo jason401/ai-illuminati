@@ -585,11 +585,12 @@ func testSkillRead() {
     let sharedSkill = global.read("shared-procedure")!.record, projectSkill = projects.read("project-procedure", project: own.groupKey)!.record
     let usedBefore = (global.usage()[sharedSkill.id.uuidString]?.count ?? 0,
                       ProjectMemoryStore.shared.usage(own.groupKey)[projectSkill.id.uuidString]?.count ?? 0)
+    let lastBefore = global.usage()[sharedSkill.id.uuidString]?.lastUsed ?? .distantPast
     let readAt = Date()
     _ = body("shared-procedure", token: personal)
     _ = body("project-procedure", token: member)
     let globalUse = global.usage()[sharedSkill.id.uuidString], projectUse = ProjectMemoryStore.shared.usage(own.groupKey)[projectSkill.id.uuidString]
-    expect(globalUse?.count == usedBefore.0 + 1 && globalUse.map { $0.lastUsed >= readAt.addingTimeInterval(-1) } == true
+    expect(globalUse?.count == usedBefore.0 + 1 && globalUse.map { $0.lastUsed >= readAt && $0.lastUsed > lastBefore } == true
            && globalUse?.recentChats.first == plain.id
            && projectUse?.count == usedBefore.1 + 1 && projectUse?.recentChats.first == linked.id
            && global.usage()[projectSkill.id.uuidString] == nil,

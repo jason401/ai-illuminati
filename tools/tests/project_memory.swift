@@ -110,14 +110,14 @@ func testProjectMemory() {
     let current = notesNow.first { $0.state == .active }!, archivedNote = notesNow.first { $0.state == .archived }!
     let memoryBytes = try? Data(contentsOf: ProjectMemoryStore.file(key)), historyCount = store.history(key).count
     func uses(_ id: UUID) -> Int { store.usage(key)[id.uuidString]?.count ?? 0 }
-    let usedBefore = (uses(current.id), uses(archivedNote.id))
+    let usedBefore = (uses(current.id), uses(archivedNote.id)), lastBefore = store.usage(key)[current.id.uuidString]?.lastUsed ?? .distantPast
     let searchedAt = Date()
     _ = link.call("project_memory_search", ["query": "Keychain 로그인"], context: session(b.id, codex))
     _ = link.call("project_memory_search", [:], context: session(a.id, claude))
     _ = link.call("project_memory_search", ["query": "Keychain"], context: session(locked.id, school))
     let use = store.usage(key)[current.id.uuidString]
     expect(uses(current.id) == usedBefore.0 + 2 && uses(archivedNote.id) == usedBefore.1 + 2
-           && use.map { $0.lastUsed >= searchedAt.addingTimeInterval(-1) } == true
+           && use.map { $0.lastUsed >= searchedAt && $0.lastUsed > lastBefore } == true
            && use?.recentChats.first == locked.id && use?.recentChats.contains(b.id) == true && use?.recentChats.contains(a.id) == true,
            "each search by words counts the notes it found, archived ones too, with its chat first")
     UsageLog.shared.flush()
@@ -137,6 +137,26 @@ func testProjectMemory() {
            && (try? String(contentsOf: ProjectMemoryStore.folder(key).appendingPathComponent("usage.broken.json"), encoding: .utf8)) == "[1, 2"
            && store.history(key).count == historyCount,
            "a damaged project usage.json is copied aside and started again")
+    try! Data("{\"\(current.id.uuidString)\": {\"count\": \(Int.max), \"lastUsed\": \"2026-01-01T00:00:00Z\", \"recentChats\": []}}".utf8).write(to: usageFile)
+    UsageLog.shared.forget()
+    _ = link.call("project_memory_search", ["query": "Keychain"], context: session(a.id, claude))
+    expect(uses(current.id) == 1 && (try? String(contentsOf: ProjectMemoryStore.folder(key).appendingPathComponent("usage.broken.json"), encoding: .utf8))?.contains("\(Int.max)") == true,
+           "an impossible count is damage too: copied aside and started again instead of overflowing")
+    UsageLog.shared.flush()
+    // A store folder deleted before the save drops its waiting uses, from memory too: made again, it starts empty.
+    let gone = URL(fileURLWithPath: AccountStore.supportDir).appendingPathComponent("usage-gone"), goneFile = gone.appendingPathComponent("usage.json")
+    try! FileManager.default.createDirectory(at: gone, withIntermediateDirectories: true)
+    let goneLog = UsageLog(), goneID = UUID()
+    goneLog.record([goneID], chat: nil, in: goneFile)
+    try! FileManager.default.removeItem(at: gone)
+    goneLog.flush()
+    try! FileManager.default.createDirectory(at: gone, withIntermediateDirectories: true)
+    goneLog.record([UUID()], chat: nil, in: goneFile)
+    goneLog.flush()
+    expect(!FileManager.default.fileExists(atPath: goneFile.path) || goneLog.entries(goneFile)[goneID.uuidString] == nil
+           && (try? String(contentsOf: goneFile, encoding: .utf8))?.contains(goneID.uuidString) == false,
+           "uses dropped with a deleted folder do not come back when the folder is made again")
+    try? FileManager.default.removeItem(at: gone)
     expect(chat.projectMemoryRule(gemma, chat: a.id).contains("Keychain에만") && !chat.projectMemoryRule(gemma, chat: a.id).contains("project_memory_add"),
            "a model without tools reads notes but gets no tool rule")
 

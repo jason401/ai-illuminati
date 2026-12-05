@@ -22,6 +22,7 @@ public final class UsageLog {
     public static let shared = UsageLog()
     static let recentLimit = 3
     static let delay: TimeInterval = 60    // uses are saved together once a minute; the app saves the rest when it quits
+    static let countLimit = 1 << 40        // a larger (or negative) count is damage; far below Int.max, so += 1 never traps
 
     private let lock = NSLock()
     private var files: [String: [String: UsageEntry]] = [:]   // by path, as read or recorded since
@@ -62,7 +63,14 @@ public final class UsageLog {
         lock.lock(); defer { lock.unlock() }
         scheduled = false
         for path in dirty.sorted() {
-            if Self.write(files[path] ?? [:], to: URL(fileURLWithPath: path)) { dirty.remove(path) }
+            let file = URL(fileURLWithPath: path)
+            var folder: ObjCBool = false
+            // Only next to its store: a folder deleted meanwhile (a project or memory removed, a test cleaning up) is not
+            // made again for it, and its uses are dropped, from memory too, so a folder made again later starts empty.
+            guard FileManager.default.fileExists(atPath: file.deletingLastPathComponent().path, isDirectory: &folder), folder.boolValue else {
+                dirty.remove(path); files[path] = nil; continue
+            }
+            if Self.write(files[path] ?? [:], to: file) { dirty.remove(path) }
         }
     }
 
@@ -74,13 +82,14 @@ public final class UsageLog {
     }()
     private static let decoder: JSONDecoder = { let d = JSONDecoder(); d.dateDecodingStrategy = .iso8601; return d }()
 
-    // A usage.json that cannot be read is copied aside (usage.broken.json) and started again empty: it is extra
+    // A usage.json that cannot be read (or holds an impossible count) is copied aside (usage.broken.json) and started again empty: it is extra
     // information, so it never stops a write.
     private func load(_ file: URL) -> [String: UsageEntry] {
         if let known = files[file.path] { return known }
         var entries: [String: UsageEntry] = [:]
         if let data = try? Data(contentsOf: file) {
-            if let decoded = try? Self.decoder.decode([String: UsageEntry].self, from: data) {
+            if let decoded = try? Self.decoder.decode([String: UsageEntry].self, from: data),
+               decoded.values.allSatisfy({ (0...Self.countLimit).contains($0.count) }) {
                 entries = decoded
             } else {
                 let aside = file.deletingLastPathComponent().appendingPathComponent("usage.broken.json")
@@ -92,11 +101,7 @@ public final class UsageLog {
         return entries
     }
 
-    // Only next to its store: a folder deleted meanwhile (a project or memory removed, a test cleaning up) is not made
-    // again for it, and its uses are dropped.
     private static func write(_ entries: [String: UsageEntry], to file: URL) -> Bool {
-        var folder: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: file.deletingLastPathComponent().path, isDirectory: &folder), folder.boolValue else { return true }
         do {
             try encoder.encode(entries).write(to: file, options: .atomic)
             try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)

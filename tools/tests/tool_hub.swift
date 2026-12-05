@@ -407,7 +407,8 @@ func testJobs() {
     }
 
     // Started after the card; the call returns at once and the job still runs after it, writing its log.
-    let started = call("job_start", ["command": "echo be''gin; echo $$ > pid.txt; sleep 60; echo ne''ver", "why": "test"], context, answer: true)
+    JobLink.stopGrace = 1
+    let started = call("job_start", ["command": "echo be''gin; echo $$ > pid.txt; (trap '' TERM; sleep 60; :) & echo $! > child.txt; sleep 60; echo ne''ver", "why": "test"], context, answer: true)
     let job = id(started.text)
     expect(!started.error && !job.isEmpty && started.card?.detail.contains("$ echo be''gin") == true && started.card?.autoApprove == true,
            "job_start shows the same card and returns a job id: \(started.text)")
@@ -429,9 +430,22 @@ func testJobs() {
     let again = restarted.call("job_status", ["id": job], context: context)
     expect(((again["content"] as? [[String: Any]])?.first?["text"] as? String)?.contains("running") == true, "a restarted app finds the running job again")
 
-    // job_stop ends the whole group: the command and its sleep.
+    // The log is the AI's to change: swapped for a link to another file, job_status does not read through it.
+    let secret = folder.appendingPathComponent("secret.txt").path
+    try! "secret-text".write(toFile: secret, atomically: true, encoding: .utf8)
+    let kept = log + ".kept"
+    try! FileManager.default.moveItem(atPath: log, toPath: kept)
+    try! FileManager.default.createSymbolicLink(atPath: log, withDestinationPath: secret)
+    let linked = call("job_status", ["id": job], context)
+    expect(!linked.text.contains("secret-text") && linked.text.contains("(no log"), "a log swapped for a link is not followed: \(linked.text)")
+    try! FileManager.default.removeItem(atPath: log); try! FileManager.default.moveItem(atPath: kept, toPath: log)
+
+    // job_stop ends the whole group: the command, its sleep and a child that ignores SIGTERM (SIGKILL after the grace).
+    let child = Int32((try? String(contentsOfFile: folder.appendingPathComponent("child.txt").path, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "") ?? 0
+    expect(child > 0 && kill(child, 0) == 0, "the job's child runs")
     let stopped = call("job_stop", ["id": job], context)
-    expect(stopped.text.contains("stopped") && until { kill(pid, 0) != 0 }, "job_stop ends the process group: \(stopped.text)")
+    expect(stopped.text.contains("stopped") && !stopped.text.contains("still there") && until { kill(pid, 0) != 0 && kill(child, 0) != 0 },
+           "job_stop ends the process group, also a child ignoring SIGTERM: \(stopped.text)")
     expect(!((try? String(contentsOfFile: log, encoding: .utf8)) ?? "").contains("\nnever"), "the rest of the command did not run")
     expect(until { ended.contains { $0["room"] as? UUID == context.room && ($0["line"] as? String)?.contains(job) == true } },
            "its end comes as one line for the chat: \(ended)")

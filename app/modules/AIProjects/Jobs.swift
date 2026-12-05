@@ -6,7 +6,7 @@ import AIWorkspace
 
 // job_start, job_status and job_stop: a command longer than one answer (a COMSOL sweep of hours) runs here, owned by the
 // app, after the same card as run_outside_sandbox. Measured 2026-12-04: a run_in_background task of `claude -p` dies
-// with the CLI, so the AI cannot keep one itself. The job is a small wrapper in its own session, so it outlives the answer
+// with the CLI, and the user's Stop ends every process of the answer, `&` too, so the AI cannot keep one itself. The job is a small wrapper in its own session, so it outlives the answer
 // and the app: it writes the output to the chat folder's jobs/<id>.log and its exit status to the app's data, where a
 // restarted app finds it again. Jobs belong to one chat; the AI's Esc or Stop does not end them, job_stop does.
 public final class JobLink: ToolProvider {
@@ -35,6 +35,7 @@ public final class JobLink: ToolProvider {
     private let file: String
     private var doneDir: String { (file as NSString).deletingLastPathComponent + "/jobs" }
     private let lock = NSLock()
+    private let saveLock = NSLock()   // one save at a time, so an older list never overwrites a newer one
     private var jobs: [String: Job] = [:]
     private var watchers: [String: Any] = [:]   // Process for a job started here, a DispatchSource for one found again
     private var loaded = false
@@ -49,7 +50,7 @@ public final class JobLink: ToolProvider {
             ["name": name, "description": description, "inputSchema": ["type": "object", "properties": props, "required": required, "additionalProperties": false]]
         }
         return [
-            tool("job_start", "Start a long command (over 45 minutes, e.g. a simulation sweep or a long build) that the app runs and keeps running after your answer ends, after the same approval card as run_outside_sandbox. Same shell and limits as run_outside_sandbox. Output goes to the chat folder's jobs/<id>.log. Returns the job id at once; check it later with job_status, end it with job_stop. Your own background processes (&, run_in_background) end with your answer; use this instead.",
+            tool("job_start", "Start a long command (over 45 minutes, e.g. a simulation sweep or a long build) that the app runs and keeps running after your answer ends, after the same approval card as run_outside_sandbox. Same shell and limits as run_outside_sandbox. Output goes to the chat folder's jobs/<id>.log. Returns the job id at once; check it later with job_status, end it with job_stop. Use this instead of your own background processes: run_in_background ends with your answer, and the user's Stop ends everything your answer started, & included.",
                  ["command": string, "why": string,
                   "folder": ["type": "string", "description": "Working folder: one of your linked folders or inside one (default: the project or chat folder)"]], ["command", "why"]),
             tool("job_status", "A job of this chat: running or its exit status, and the last lines of its log. Without id: this chat's jobs.",
@@ -101,7 +102,7 @@ public final class JobLink: ToolProvider {
         import os, signal, sys
         log, done = sys.argv[1], sys.argv[2]
         if os.getpgrp() != os.getpid(): os.setsid()
-        out = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        out = os.open(log, os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW)
         signal.signal(signal.SIGTERM, signal.SIG_IGN); signal.signal(signal.SIGHUP, signal.SIG_IGN); signal.signal(signal.SIGINT, signal.SIG_IGN)
         child = os.fork()
         if child == 0:
@@ -136,11 +137,19 @@ public final class JobLink: ToolProvider {
         p.environment = FullAutoGuard.environment(environment)
         p.standardInput = FileHandle.nullDevice; p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice
         p.terminationHandler = { [weak self] _ in self?.ended(id) }
-        do { try p.run() } catch { throw ProjectError.make("Could not start the job.") }
+        // Locked from the start to the job's entry: a command that ends at once waits in ended() until it is there.
+        lock.lock()
+        do { try p.run() } catch { lock.unlock(); throw ProjectError.make("Could not start the job.") }
         let job = Job(id: id, room: context.room, turn: context.turn, command: command, folder: folder, log: log,
                       pid: p.processIdentifier, pidStart: Self.startTime(p.processIdentifier) ?? 0, started: Date())
-        lock.lock(); jobs[id] = job; watchers[id] = p; lock.unlock()
-        save()
+        jobs[id] = job; watchers[id] = p
+        lock.unlock()
+        // A job missing from jobs.json could not be found or stopped after a restart: then it does not run at all.
+        guard save() else {
+            lock.lock(); jobs[id] = nil; watchers[id] = nil; lock.unlock()
+            kill(-job.pid, SIGKILL)
+            throw ProjectError.make("Could not record the job in the app's data, so it was stopped.")
+        }
         return job
     }
 
@@ -161,20 +170,18 @@ public final class JobLink: ToolProvider {
         job.stopping = true
         lock.lock(); jobs[id]?.stopping = true; lock.unlock()
         save()
+        // The whole group, not only the wrapper: a child ignoring SIGTERM stays after its shell ended, so it gets SIGKILL.
         let group = job.pid
+        func gone() -> Bool { kill(-group, 0) != 0 && errno == ESRCH }
+        func wait(_ seconds: TimeInterval, _ done: () -> Bool) { let until = Date().addingTimeInterval(seconds); while Date() < until, !done() { Thread.sleep(forTimeInterval: 0.1) } }
         kill(-group, SIGTERM)
-        let until = Date().addingTimeInterval(Self.stopGrace)
-        while Date() < until, job.state == .running {
-            Thread.sleep(forTimeInterval: 0.1)
-            job = self.job(id, room: context.room) ?? job
-        }
-        if job.state == .running {
-            kill(-group, SIGKILL)
-            let after = Date().addingTimeInterval(2)
-            while Date() < after, job.state == .running { Thread.sleep(forTimeInterval: 0.1); job = self.job(id, room: context.room) ?? job }
-        }
+        wait(Self.stopGrace, gone)
+        if !gone() { kill(-group, SIGKILL); wait(2, gone) }
+        wait(2) { self.job(id, room: context.room)?.state != .running }
+        job = self.job(id, room: context.room) ?? job
+        let left = gone() ? "" : " Some of its processes are still there (process group \(group)); they could not be ended."
         ProjectWork.run(for: context)?.note("job_stop " + id)
-        return ["content": [["type": "text", "text": "Stopped. " + Self.line(job)]]]
+        return ["content": [["type": "text", "text": "Stopped. " + Self.line(job) + left]]]
     }
 
     // At app start (and before each call): jobs of an earlier run of the app are found again by PID and its start time;
@@ -220,15 +227,16 @@ public final class JobLink: ToolProvider {
         DispatchQueue.main.async { NotificationCenter.default.post(name: .projectJobEnded, object: nil, userInfo: info) }
     }
 
-    private func save() {
+    @discardableResult private func save() -> Bool {
+        saveLock.lock(); defer { saveLock.unlock() }
         lock.lock()
         let all = jobs.values.sorted { $0.started < $1.started }
         lock.unlock()
         // The newest 200 are kept; older ended ones go (their logs stay in the chat folders).
         let kept = all.filter { $0.state == .running } + all.filter { $0.state != .running }.suffix(200)
-        guard let data = try? JSONEncoder().encode(kept.sorted { $0.started < $1.started }) else { return }
+        guard let data = try? JSONEncoder().encode(kept.sorted { $0.started < $1.started }) else { return false }
         try? FileManager.default.createDirectory(atPath: (file as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
-        try? data.write(to: URL(fileURLWithPath: file), options: .atomic)
+        return (try? data.write(to: URL(fileURLWithPath: file), options: .atomic)) != nil
     }
 
     private func job(_ id: String, room: UUID) -> Job? { lock.lock(); defer { lock.unlock() }; return jobs[id].flatMap { $0.room == room ? $0 : nil } }
@@ -261,9 +269,14 @@ public final class JobLink: ToolProvider {
         }
     }
 
+    // The chat folder is the AI's to change: a log swapped for a link (or a hard link, a pipe) is not read, or job_status
+    // would hand the AI any file the app can read.
     static func tail(_ path: String, _ lines: Int) -> String {
-        guard let handle = FileHandle(forReadingAtPath: path) else { return "(no log)" }
-        defer { try? handle.close() }
+        let fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+        guard fd >= 0 else { return "(no log)" }
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1 else { close(fd); return "(no log: not a plain file)" }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         let size = (try? handle.seekToEnd()) ?? 0
         let from = size > 64_000 ? size - 64_000 : 0
         try? handle.seek(toOffset: from)

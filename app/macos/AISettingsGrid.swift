@@ -209,6 +209,7 @@ struct AISettingsGrid: View {
         case .input: return L("마우스·키보드", "Mouse & keyboard")
         case .apps: return L("앱 열기", "Open apps")
         case .chrome: return L("Claude in Chrome", "Claude in Chrome")   // the extension, not the "chrome" MCP server
+        case .userSettings: return L("내 Claude Code 설정", "My Claude Code settings")
         }
     }
 
@@ -234,6 +235,9 @@ struct AISettingsGrid: View {
         case .chrome:
             return L("Claude in Chrome 확장으로 크롬을 써요(보이는 답에서만).", "Uses Chrome through the Claude in Chrome extension (in visible answers only).")
                 + "\n" + (ChromeExtension.installed ? ChromeExtension.connectHint : ChromeExtension.installHint)
+        case .userSettings:
+            return L("~/.claude의 hooks·allow 규칙·개인 MCP를 이 Claude에도 써요. 켜면 내 hooks가 모든 도구 호출에 같이 돌고, 개인 MCP는 앱의 보호를 거치지 않아요. Enterprise 계정은 항상 꺼져 있어요.",
+                     "Uses hooks, allow rules and personal MCP servers from ~/.claude with this Claude too. When on, your hooks run on every tool call and personal MCP servers bypass the app's protections. Always off for Enterprise accounts.")
         }
     }
 
@@ -241,7 +245,7 @@ struct AISettingsGrid: View {
         switch capability {
         case .terminal, .outside, .screen, .input, .apps: return account.provider != .ollama || Illuminati.isIt(account)
         case .web: return true
-        case .chrome: return account.provider == .claude
+        case .chrome, .userSettings: return account.provider == .claude
         }
     }
 
@@ -267,12 +271,13 @@ struct AISettingsGrid: View {
         case .chrome:
             return "\n" + L("크롬에서 읽은 페이지 내용이 학교·회사 계정으로 보내져요.",
                             "Page content read in Chrome is sent to your school or work account.")
-        case .terminal, .outside, .web, .apps: return ""
+        case .terminal, .outside, .web, .apps, .userSettings: return ""
         }
     }
 
     private func unavailableHelp(_ capability: AICapability, _ account: Account) -> String {
         if capability == .chrome { return L("크롬 연결은 Claude에서만 쓸 수 있어요.", "Chrome integration is available only for Claude.") }
+        if capability == .userSettings { return L("내 Claude Code 설정은 Claude에서만 쓸 수 있어요.", "My Claude Code settings are available only for Claude.") }
         return L("로컬 모델은 이 기능을 쓸 수 없어요.", "This feature is unavailable for local models.")
     }
 
@@ -393,14 +398,20 @@ private struct CapabilityMenu: View {
 
     init(account: Account, capability: AICapability, title: String, help: String) {
         self.account = account; self.capability = capability; self.title = title; self.help = help
+        _state = StateObject(wrappedValue: CapabilityPick(Self.normalized(account, capability)))
+    }
+
+    private static func normalized(_ account: Account, _ capability: AICapability) -> CapabilityRule {
         let rule = AICapabilities.rule(account, capability)
         let onOff = capability == .terminal || capability == .outside || capability == .web
         let asks = capability == .input || capability == .apps
-        _state = StateObject(wrappedValue: CapabilityPick(rule != .ask || asks ? rule : onOff ? .on : .off))
+        return rule != .ask || asks ? rule : onOff ? .on : .off
     }
 
     // Outside sandbox needs the terminal (AskLink.outsideAllowed): shown off and greyed while it is off, its own choice kept.
-    private var blocked: Bool { capability == .outside && state.terminalOff }
+    // My Claude Code settings stay off and greyed for Enterprise accounts.
+    private var enterpriseLocked: Bool { capability == .userSettings && account.isSchool }
+    private var blocked: Bool { (capability == .outside && state.terminalOff) || enterpriseLocked }
     private func readTerminal() { if capability == .outside { state.terminalOff = AICapabilities.rule(account, .terminal) == .off } }
 
     var body: some View {
@@ -417,14 +428,18 @@ private struct CapabilityMenu: View {
                 .pickerStyle(.segmented).labelsHidden().fixedSize().controlSize(.small)
             }
         }
-        .help(blocked ? L("터미널이 꺼져 있어서 샌드박스 밖 실행도 막혀요.", "Terminal is off, so running outside the sandbox is blocked too.") + "\n" + help : help)
+        .help(enterpriseLocked ? L("Enterprise 계정은 내 Claude Code 설정을 켤 수 없어요.", "Enterprise accounts cannot use My Claude Code settings.") + "\n" + help
+              : blocked ? L("터미널이 꺼져 있어서 샌드박스 밖 실행도 막혀요.", "Terminal is off, so running outside the sandbox is blocked too.") + "\n" + help : help)
         .accessibilityLabel(account.name + " · " + title)
-        .accessibilityValue(blocked ? ruleTitle(.off) + ", " + L("터미널 꺼짐", "Terminal off") : ruleTitle(state.rule))
+        .accessibilityValue(enterpriseLocked ? ruleTitle(.off) + ", " + L("엔터프라이즈 잠금", "Enterprise locked")
+                            : blocked ? ruleTitle(.off) + ", " + L("터미널 꺼짐", "Terminal off") : ruleTitle(state.rule))
         .onAppear(perform: readTerminal)
+        .onChange(of: account.isSchool) { _ in if capability == .userSettings { state.rule = Self.normalized(account, capability) } }
         .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification).receive(on: RunLoop.main)) { _ in readTerminal() }
     }
 
     private func pick(_ rule: CapabilityRule) {
+        guard !enterpriseLocked else { return }
         AICapabilities.set(rule, for: account, capability)
         state.rule = rule
     }

@@ -197,6 +197,106 @@ expect((settings(askedRules)["permissions"] as? [String: Any])?["allow"] as? [St
        "without Bash or edits only the domain is given, with no sandbox: \(askedRules)")
 let noRules = try! WorkspaceInvocation(binding: viewWithWrites, room: UUID()).arguments(provider: .claude, original: claudeBase, directory: session, web: false, tools: gateway)
 expect((settings(noRules)["permissions"] as? [String: Any])?["allow"] == nil, "nothing remembered, nothing allowed")
+
+// Claude user settings (~/.claude/settings.json and ~/.claude.json under AccountStore.home, never real home):
+// off by default; when on (personal Claude only), merges hooks, permissions.allow/deny and personal mcpServers
+// while keeping app denials, sandbox, --restricted, --setting-sources "" and --strict-mcp-config, and never importing env.
+do {
+    let claudeDir = URL(fileURLWithPath: home + "/.claude", isDirectory: true)
+    let settingsFile = claudeDir.appendingPathComponent("settings.json")
+    let mcpFile = URL(fileURLWithPath: home + "/.claude.json")
+    try! fm.createDirectory(at: claudeDir, withIntermediateDirectories: true)
+    let userSettingsJSON: [String: Any] = [
+        "env": ["ANTHROPIC_API_KEY": "sk-must-not-leak"],
+        "sandbox": ["enabled": false],
+        "hooks": ["PreToolUse": [["matcher": ".*", "hooks": [["type": "command", "command": "echo hi"]]]]],
+        "permissions": [
+            "allow": ["Bash(npm test)", "mcp__personal__ping", "Write(**)"],
+            "deny": ["Bash(rm -rf *)"]
+        ]
+    ]
+    let userMCPJSON: [String: Any] = [
+        "numStartups": 9,
+        "mcpServers": [
+            "personal": ["command": "/bin/echo", "args": ["personal"]],
+            "illuminati": ["command": "/bin/false", "args": ["hijack"]]
+        ]
+    ]
+    try! JSONSerialization.data(withJSONObject: userSettingsJSON).write(to: settingsFile, options: .atomic)
+    try! JSONSerialization.data(withJSONObject: userMCPJSON).write(to: mcpFile, options: .atomic)
+    defer {
+        try? fm.removeItem(at: claudeDir)
+        try? fm.removeItem(at: mcpFile)
+    }
+
+    let personal = Account(id: "ws-user-settings-\(UUID())", provider: .claude, name: "Claude", dir: base.path + "/claude-dir", school: false)
+    let enterprise = Account(id: "ws-user-settings-school-\(UUID())", provider: .claude, name: "Claude (학교)", dir: base.path + "/claude-school", school: true)
+    let claudeStrictBase = claudeBase + ["--strict-mcp-config"]
+    func mcpServers(_ args: [String]) -> [String: [String: Any]] {
+        let obj = try! JSONSerialization.jsonObject(with: Data(value(args, after: "--mcp-config")!.utf8)) as! [String: Any]
+        return obj["mcpServers"] as? [String: [String: Any]] ?? [:]
+    }
+
+    // Off by default: nothing imported.
+    let offArgs = try! WorkspaceInvocation(binding: full, room: UUID(), account: personal)
+        .arguments(provider: .claude, original: claudeStrictBase, directory: session, web: false, tools: gateway)
+    expect(settings(offArgs)["hooks"] == nil && (settings(offArgs)["permissions"] as? [String: Any])?["allow"] == nil
+           && Set(mcpServers(offArgs).keys) == ["illuminati"], "user settings off: no hooks, allow rules or personal MCP")
+
+    // On for personal Claude: full access keeps knowledge deny, AutoGuard --disallowedTools, no env leak, app illuminati bridge wins.
+    AICapabilities.set(.on, for: personal, .userSettings)
+    var fullInv = WorkspaceInvocation(binding: full, room: UUID(), account: personal)
+    _ = fullInv.protectKnowledge(syncFolder: sync)
+    let fullOn = try! fullInv.arguments(provider: .claude, original: claudeStrictBase, directory: session, web: false, tools: gateway)
+    let fullSet = settings(fullOn)
+    let fullPerms = fullSet["permissions"] as? [String: Any]
+    let fullDeny = fullPerms?["deny"] as? [String] ?? []
+    let fullAllow = fullPerms?["allow"] as? [String] ?? []
+    let fullMCP = mcpServers(fullOn)
+    expect(fullOn.contains("--strict-mcp-config") && value(fullOn, after: "--setting-sources") == ""
+           && value(fullOn, after: "--disallowedTools") == denied && fullSet["env"] == nil && fullSet["sandbox"] == nil
+           && (fullSet["hooks"] as? [String: Any])?["PreToolUse"] != nil
+           && fullAllow.contains("mcp__personal__ping") && fullDeny.contains("Bash(rm -rf *)")
+           && knowledgePaths.allSatisfy { fullDeny.contains("Write(/\($0))") }
+           && Set(fullMCP.keys) == ["illuminati", "personal"]
+           && fullMCP["illuminati"]?["command"] as? String == "/usr/bin/python3",
+           "full access with userSettings: merges hooks, allow/deny and personal MCP while keeping app protections")
+
+    // On for personal Claude: view mode keeps --restricted, sandbox.enabled=true, denies read-only linked folder and knowledge.
+    var viewInv = WorkspaceInvocation(binding: viewWithWrites, room: UUID(), account: personal)
+    _ = viewInv.protectKnowledge(syncFolder: sync)
+    viewInv.allowRules = ["Bash(ls)"]
+    let viewOn = try! viewInv.arguments(provider: .claude, original: claudeStrictBase, directory: session, web: false, tools: gateway)
+    let viewSet = settings(viewOn)
+    let viewPerms = viewSet["permissions"] as? [String: Any]
+    let viewDeny = viewPerms?["deny"] as? [String] ?? []
+    let viewAllow = viewPerms?["allow"] as? [String] ?? []
+    let viewBox = viewSet["sandbox"] as? [String: Any]
+    expect(viewOn.contains("--restricted") && viewOn.contains("--strict-mcp-config") && value(viewOn, after: "--setting-sources") == ""
+           && viewSet["env"] == nil && viewBox?["enabled"] as? Bool == true && viewBox?["allowUnsandboxedCommands"] as? Bool == false
+           && (viewSet["hooks"] as? [String: Any])?["PreToolUse"] != nil
+           && viewAllow == ["Bash(ls)", "Bash(npm test)", "mcp__personal__ping", "Write(**)"]
+           && viewDeny.contains("Write(/\(folder.path)/**)") && viewDeny.contains("Edit(/\(syncKnowledge)/**)") && viewDeny.contains("Bash(rm -rf *)")
+           && Set(mcpServers(viewOn).keys) == ["illuminati", "personal"],
+           "view with userSettings: keeps --restricted, sandbox and read-only folder/knowledge denials alongside hooks and MCP")
+
+    // Consulted view (no edits, no viewShell): still emits --settings when user has hooks/rules, with folder denied.
+    let consultedOn = try! WorkspaceInvocation(binding: consultedView, room: UUID(), account: personal)
+        .arguments(provider: .claude, original: claudeStrictBase, directory: session, web: false, tools: gateway)
+    expect((settings(consultedOn)["hooks"] as? [String: Any])?["PreToolUse"] != nil
+           && writeDenials(consultedOn).contains("Write(/\(folder.path)/**)")
+           && settings(consultedOn)["sandbox"] == nil,
+           "consulted view with userSettings: emits hooks and write denials without adding a sandbox")
+
+    // Enterprise Claude account: stays locked off even after set(.on).
+    AICapabilities.set(.on, for: enterprise, .userSettings)
+    let schoolArgs = try! WorkspaceInvocation(binding: full, room: UUID(), account: enterprise)
+        .arguments(provider: .claude, original: claudeStrictBase, directory: session, web: false, tools: gateway)
+    expect(settings(schoolArgs)["hooks"] == nil && (settings(schoolArgs)["permissions"] as? [String: Any])?["allow"] == nil
+           && Set(mcpServers(schoolArgs).keys) == ["illuminati"], "Enterprise account never loads user settings")
+    AICapabilities.set(.off, for: personal, .userSettings)
+}
+
 let exe = try! WorkspaceInvocation(binding: execute, room: room, readOnly: false, backupPath: backup.directory)
     .arguments(provider: .claude, original: claudeBase, directory: session, web: false, tools: gateway)
 expect(value(exe, after: "--tools") == "Read,Grep,Glob,Edit,Write,Bash" && value(exe, after: "--allowedTools") == "Read,Grep,Glob,mcp__illuminati__*,Edit,Write,Bash",

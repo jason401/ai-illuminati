@@ -9,6 +9,7 @@ AICapability.input | case input
 AICapability.outside | case outside
 AICapability.screen | case screen
 AICapability.terminal | case terminal
+AICapability.userSettings | case userSettings
 AICapability.web | case web
 Account | struct Account
 Account.Provider | enum Provider

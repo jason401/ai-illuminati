@@ -312,6 +312,73 @@ private func testCapabilityLaunches() {
         expect(background.contains("--no-chrome") && !background.contains("--chrome"), "Claude chrome \(rule): a background call never gets Chrome")
     }
     AICapabilities.set(.off, for: chromeAccount, .chrome)
+
+    // My Claude Code settings (.userSettings): off by default; when on (personal Claude only), merges ~/.claude hooks,
+    // allow/deny rules and personal MCP from AccountStore.home (never the real ~/.claude) while keeping --setting-sources "",
+    // --strict-mcp-config, --restricted (non-full-access), app knowledge denials and sandbox. Enterprise and "ask" stay off.
+    do {
+        let fm = FileManager.default
+        let claudeDir = URL(fileURLWithPath: AccountStore.home + "/.claude", isDirectory: true)
+        let settingsFile = claudeDir.appendingPathComponent("settings.json")
+        let mcpFile = URL(fileURLWithPath: AccountStore.home + "/.claude.json")
+        try! fm.createDirectory(at: claudeDir, withIntermediateDirectories: true)
+        try! JSONSerialization.data(withJSONObject: [
+            "env": ["ANTHROPIC_API_KEY": "sk-never"],
+            "sandbox": ["enabled": false],
+            "hooks": ["PreToolUse": [["matcher": ".*", "hooks": [["type": "command", "command": "echo hook"]]]]],
+            "permissions": ["allow": ["Bash(make test)", "mcp__mine__run"], "deny": ["Bash(sudo *)"]]
+        ]).write(to: settingsFile, options: .atomic)
+        try! JSONSerialization.data(withJSONObject: [
+            "mcpServers": [
+                "mine": ["command": "/bin/echo", "args": ["mine"]],
+                "illuminati": ["command": "/bin/false", "args": ["bad"]]
+            ]
+        ]).write(to: mcpFile, options: .atomic)
+        defer {
+            try? fm.removeItem(at: claudeDir)
+            try? fm.removeItem(at: mcpFile)
+        }
+        let personal = Account(id: "rc-user-settings-\(UUID())", provider: .claude, name: "Claude", dir: root.path, school: false)
+        let enterprise = Account(id: "rc-user-settings-school-\(UUID())", provider: .claude, name: "Claude (학교)", dir: root.path, school: true)
+        func jsonArg(_ args: [String], _ flag: String) -> [String: Any] {
+            (try? JSONSerialization.jsonObject(with: Data(value(args, flag).utf8))) as? [String: Any] ?? [:]
+        }
+        let folderInv = WorkspaceInvocation(binding: WorkspaceBinding(roots: roots), room: room)
+        for rule in [CapabilityRule.off, .ask, .on] {
+            AICapabilities.set(rule, for: personal, .userSettings)
+            let on = rule == .on
+            for (kind, ws) in [("folder", folderInv), ("project", invocation)] {
+                let args = capture(personal, ws)
+                let cfg = jsonArg(args, "--settings")
+                let perms = cfg["permissions"] as? [String: Any]
+                let allow = perms?["allow"] as? [String] ?? []
+                let deny = perms?["deny"] as? [String] ?? []
+                let mcp = (jsonArg(args, "--mcp-config")["mcpServers"] as? [String: [String: Any]]) ?? [:]
+                expect(args.contains("--strict-mcp-config") && value(args, "--setting-sources") == ""
+                       && (kind == "folder" ? args.contains("--restricted") : args.contains("bypassPermissions")),
+                       "Claude userSettings \(rule), \(kind): CLI guards stay intact")
+                expect(((cfg["hooks"] as? [String: Any])?["PreToolUse"] != nil) == on
+                       && allow.contains("mcp__mine__run") == on && deny.contains("Bash(sudo *)") == on
+                       && (mcp["mine"] != nil) == on && mcp["illuminati"]?["command"] as? String == "/usr/bin/python3"
+                       && cfg["env"] == nil,
+                       "Claude userSettings \(rule), \(kind): hooks, rules and personal MCP follow the switch without leaking env or hijacking illuminati")
+                if kind == "folder" {
+                    expect((cfg["sandbox"] as? [String: Any])?["enabled"] as? Bool == true,
+                           "Claude userSettings \(rule), folder: app sandbox overrides user sandbox.enabled=false")
+                } else {
+                    expect(deny.contains { $0.contains("/skills/**") }, "Claude userSettings \(rule), project: knowledge deny stays")
+                }
+            }
+        }
+        AICapabilities.set(.on, for: enterprise, .userSettings)
+        let schoolArgs = capture(enterprise, invocation)
+        let schoolCfg = jsonArg(schoolArgs, "--settings")
+        let schoolMCP = (jsonArg(schoolArgs, "--mcp-config")["mcpServers"] as? [String: Any]) ?? [:]
+        expect(schoolCfg["hooks"] == nil && (schoolCfg["permissions"] as? [String: Any])?["allow"] == nil && schoolMCP["mine"] == nil,
+               "Enterprise Claude account keeps userSettings locked off")
+        AICapabilities.set(.off, for: personal, .userSettings)
+    }
+
     for provider in [Account.Provider.claude, .codex] {
         let account = Account(id: "rc-capability-\(provider)-\(UUID())", provider: provider, name: "Capabilities", dir: root.path)
         let control = Account(id: "rc-control-\(provider)-\(UUID())", provider: provider, name: "Control", dir: root.path)

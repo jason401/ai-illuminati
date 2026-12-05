@@ -270,6 +270,11 @@ can share the same types. `AICapabilities.rule` is the shared read API and `AICa
 screen's write API. The settings screen decides which choices to offer each provider.
 `AICapability.outside` (2026-12-04): Settings by AI's "Outside sandbox" switch, read by AIProjects' `AskLink` before
 it offers `run_outside_sandbox` and again before it runs an allowed card.
+`AICapability.userSettings` (2026-12-04): Settings by AI's Claude-only "My Claude Code settings" switch (off by default;
+always `.off` for Enterprise and non-Claude accounts, enforced in both `AICapabilities.rule` and `AICapabilities.set`).
+Read by AIWorkspace's `WorkspaceInvocation.arguments` to optionally merge hooks, `permissions.allow`/`deny` and personal
+`mcpServers` from `AccountStore.home` (`~/.claude/settings.json` and `~/.claude.json`, isolated to `AI_ILLUMINATI_TEST_HOME`
+in tests).
 
 ### AILocalization (`app/modules/AILocalization/Language.swift`)
 Only `L()` and `AppLanguage`: every part uses them, so they depend on nothing (no shared "Core" module).
@@ -572,6 +577,16 @@ Public names and why (everything else stays internal: `AutoGuard` whole, `Worksp
   `PermissionRules`, which this module cannot import, so the app sets them per call), written as Claude's
   `permissions.allow` beside the deny rules (deny wins: knowledge and Git data stay closed); a command rule only with
   Bash, a domain rule only with the AI's web. Checked in workspace_contract.
+  Per-AI `AICapability.userSettings` (2026-12-04, internal `ClaudeUserSettings`): off by default and locked off for
+  Enterprise accounts. When on for a personal Claude account, `arguments` reads `AccountStore.home/.claude/settings.json`
+  (`hooks`, `permissions.allow`, `permissions.deny`) and `AccountStore.home/.claude.json` (top-level `mcpServers`, never
+  overwriting `"illuminati"`) and merges them into `--settings` and `--mcp-config` while keeping `--setting-sources ""`,
+  `--strict-mcp-config` and (outside full access) `--restricted`. Measured on Claude Code 2.1.300: `--setting-sources user`
+  reads `$CLAUDE_CONFIG_DIR` instead of `~/.claude`, is ignored under `--restricted`, and imports `env.ANTHROPIC_API_KEY`
+  from `settings.json`; explicit merging works for every Claude account folder, runs hooks and allow rules and personal MCPs
+  under `--restricted`, keeps file-tool confinement, never leaks API keys or user `sandbox.enabled: false`, and keeps app
+  `permissions.deny` (knowledge, Git data, read-only linked folders) and `--disallowedTools` winning over user `allow`.
+  Checked in workspace_contract and run_conditions.
 - `SandboxDomains` (2026-12-04: `defaults`, `user`, `domain(_:)`): the hosts Claude's sandbox (view and execute, not full
   access) reaches without a "Network access" card, written as `sandbox.network.allowedDomains` (measured with 2.1.300: a
   listed host gets 200 with no `SandboxNetworkAccess` question, example.com still asks; `*.host` covers its subdomains, not

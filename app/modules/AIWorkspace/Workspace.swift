@@ -346,9 +346,13 @@ public struct WorkspaceInvocation {
             // safe-mode disables even explicitly configured MCP servers. restricted mode
             // confines file tools and ignores project/user settings while allowing this bridge.
             result.removeAll { $0 == "--safe-mode" }
+            let useUserSettings = account.map { !$0.isSchool && AICapabilities.rule($0, .userSettings) == .on } ?? false
+            let userSettings = useUserSettings ? ClaudeUserSettings.load() : nil
             var server: [String: Any] = ["command": command, "args": args]
             server["timeout"] = 3_610_000   // approval cards and ask_ai may take a while; each tool has its own limit in the bridge
-            let mcp = ["mcpServers": ["illuminati": server]]
+            var mcpServers: [String: Any] = userSettings?.mcpServers ?? [:]
+            mcpServers["illuminati"] = server
+            let mcp = ["mcpServers": mcpServers]
             let config = String(data: try JSONSerialization.data(withJSONObject: mcp), encoding: .utf8)!
             if let i = result.firstIndex(of: "--mcp-config") { result[i + 1] = config }
             if binding.fullAccessActive && terminalAllowed {
@@ -357,7 +361,13 @@ public struct WorkspaceInvocation {
                 if let i = result.firstIndex(of: "--tools") { result[i + 1] = "default" }
                 if let i = result.firstIndex(of: "--allowedTools") { result.removeSubrange(i...i + 1) }
                 let denied = AutoGuard.claudeDenied + (webAllowed ? [] : ["WebSearch", "WebFetch"])
-                let settings = ["permissions": claudeWritePermissions(knowledge)]
+                var permissions: [String: Any] = claudeWritePermissions(knowledge)
+                if let userSettings {
+                    if !userSettings.deny.isEmpty { permissions["deny"] = ((permissions["deny"] as? [String]) ?? []) + userSettings.deny }
+                    if !userSettings.allow.isEmpty { permissions["allow"] = userSettings.allow }
+                }
+                var settings: [String: Any] = ["permissions": permissions]
+                if let userSettings, !userSettings.hooks.isEmpty { settings["hooks"] = userSettings.hooks }
                 result += ["--setting-sources", "", "--disable-slash-commands", "--permission-mode", "bypassPermissions",
                            "--disallowedTools", denied.joined(separator: ","), "--settings", json(settings)]
                 for root in binding.roots where root.directory { result += ["--add-dir", root.path] }
@@ -382,14 +392,26 @@ public struct WorkspaceInvocation {
             // Remembered rules only for the tools this call has: a command needs Bash, a domain this AI's web (its sandbox's
             // network); deny still wins, so knowledge and Git data stay closed.
             let allow = allowRules.filter { $0.hasPrefix("Bash(") ? bash : $0.hasPrefix("WebFetch(") && webAllowed }
-            if edit || viewShell || !allow.isEmpty {
+            if edit || viewShell || !allow.isEmpty || userSettings?.hasSettings == true {
                 let protected = (level == .execute ? binding.project?.protectedPaths ?? [] : []) + knowledge
-                var permissions: [String: Any] = claudeWritePermissions(protected)
-                if !allow.isEmpty { permissions["allow"] = allow }
+                let writeDenyPaths: [String]
+                if userSettings != nil {
+                    var seen = Set<String>()
+                    writeDenyPaths = (protected + (binding.project?.protectedPaths ?? []) + fence.denied).filter { seen.insert($0).inserted }
+                } else {
+                    writeDenyPaths = protected
+                }
+                var permissions: [String: Any] = claudeWritePermissions(writeDenyPaths)
+                if let userSettings, !userSettings.deny.isEmpty {
+                    permissions["deny"] = ((permissions["deny"] as? [String]) ?? []) + userSettings.deny
+                }
+                let mergedAllow = allow + (userSettings?.allow ?? [])
+                if !mergedAllow.isEmpty { permissions["allow"] = mergedAllow }
                 var settings: [String: Any] = ["permissions": permissions]
+                if let userSettings, !userSettings.hooks.isEmpty { settings["hooks"] = userSettings.hooks }
                 if level == .execute || viewShell {
                     settings["sandbox"] = ["enabled": true, "autoAllowBashIfSandboxed": bash, "allowUnsandboxedCommands": false,
-                                           "filesystem": ["allowWrite": writable, "denyWrite": protected + fence.denied],
+                                           "filesystem": ["allowWrite": writable, "denyWrite": userSettings == nil ? protected + fence.denied : writeDenyPaths],
                                            "network": ["allowedDomains": SandboxDomains.merged(allow)]]
                 }
                 result += ["--settings", json(settings)]
@@ -513,6 +535,43 @@ public struct WorkspaceInvocation {
         if !added.isEmpty { permissions["deny"] = deny + added }
         settings["permissions"] = permissions
         arguments += ["--settings", String(decoding: try JSONSerialization.data(withJSONObject: settings, options: .withoutEscapingSlashes), as: UTF8.self)]
+    }
+}
+
+// User Claude Code customizations from AccountStore.home (~/.claude/settings.json and ~/.claude.json).
+// AccountStore.home keeps tests inside AI_ILLUMINATI_TEST_HOME and never reads the real ~/.claude.
+// Only hooks, permissions.allow/deny and top-level mcpServers (excluding "illuminati") are merged into --settings and
+// --mcp-config: --setting-sources "" and --strict-mcp-config stay on so env.ANTHROPIC_API_KEY, apiKeyHelper,
+// additionalDirectories and project .mcp.json cannot leak in, and --restricted still confines file tools while running
+// hooks/allow from --settings and servers from --mcp-config (measured on Claude Code 2.1.300; accounts with
+// CLAUDE_CONFIG_DIR also read ~/.claude this way).
+struct ClaudeUserSettings {
+    var hooks: [String: Any] = [:]
+    var allow: [String] = []
+    var deny: [String] = []
+    var mcpServers: [String: Any] = [:]
+    var hasSettings: Bool { !hooks.isEmpty || !allow.isEmpty || !deny.isEmpty }
+
+    static func load(home: String = AccountStore.home) -> ClaudeUserSettings {
+        var out = ClaudeUserSettings()
+        let settingsURL = URL(fileURLWithPath: home + "/.claude/settings.json")
+        if let data = try? Data(contentsOf: settingsURL),
+           let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            if let hooks = json["hooks"] as? [String: Any], !hooks.isEmpty { out.hooks = hooks }
+            if let perms = json["permissions"] as? [String: Any] {
+                if let allow = perms["allow"] as? [Any] { out.allow = allow.compactMap { $0 as? String } }
+                if let deny = perms["deny"] as? [Any] { out.deny = deny.compactMap { $0 as? String } }
+            }
+        }
+        let mcpURL = URL(fileURLWithPath: home + "/.claude.json")
+        if let data = try? Data(contentsOf: mcpURL),
+           let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let servers = json["mcpServers"] as? [String: Any] {
+            for (name, config) in servers where name != "illuminati" {
+                if let dict = config as? [String: Any] { out.mcpServers[name] = dict }
+            }
+        }
+        return out
     }
 }
 

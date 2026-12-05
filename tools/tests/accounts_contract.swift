@@ -19,27 +19,41 @@ expect(AccountStore.supportDir == home + "/Library/Application Support/AI Illumi
 expect(UserDefaults.app !== UserDefaults.standard, "a test must not use the app's real settings")
 
 // Capability rules: fresh accounts get defaults and saved choices survive a fresh process.
-let first = Account(id: "capabilities-1", provider: .claude, name: "Claude")
-let second = Account(id: "capabilities-2", provider: .claude, name: "Claude")
+let first = Account(id: "capabilities-1", provider: .claude, name: "Claude", school: false)
+let second = Account(id: "capabilities-2", provider: .claude, name: "Claude", school: false)
+let schoolClaude = Account(id: "capabilities-school", provider: .claude, name: "Claude (학교)", school: true)
+let inferredSchool = Account(id: "capabilities-inferred", provider: .claude, name: "Claude (학교)")
+let nonClaude = Account(id: "capabilities-codex", provider: .codex, name: "ChatGPT", school: false)
 if CommandLine.arguments.contains("--read-capabilities") {
     var renamed = first
     renamed.name = "Renamed"
     expect(AICapabilities.rule(renamed, .terminal) == .off
            && AICapabilities.rule(renamed, .screen) == .ask
-           && AICapabilities.rule(renamed, .chrome) == .on, "a fresh process reads the same rules by account ID")
+           && AICapabilities.rule(renamed, .chrome) == .on
+           && AICapabilities.rule(renamed, .userSettings) == .on, "a fresh process reads the same rules by account ID")
     expect(AICapabilities.rule(second, .terminal) == .ask
            && AICapabilities.rule(second, .screen) == .off
-           && AICapabilities.rule(second, .chrome) == .off, "account and capability choices stay separate")
+           && AICapabilities.rule(second, .chrome) == .off
+           && AICapabilities.rule(second, .userSettings) == .off, "account and capability choices stay separate")
     exit(0)
 }
-expect(AICapability.allCases.map { AICapabilities.rule(first, $0) } == [.on, .on, .on, .off, .off, .off, .off],
+expect(AICapability.allCases.map { AICapabilities.rule(first, $0) } == [.on, .on, .on, .off, .off, .off, .off, .off],
        "terminal, outside-the-sandbox requests and web default to on, other capabilities default to off")
 AICapabilities.set(.off, for: first, .terminal)
 AICapabilities.set(.ask, for: first, .screen)
 AICapabilities.set(.on, for: first, .chrome)
+AICapabilities.set(.on, for: first, .userSettings)
 AICapabilities.set(.ask, for: second, .terminal)
-expect(AICapabilities.rule(first, .screen) == .ask && AICapabilities.rule(first, .web) == .on,
+expect(AICapabilities.rule(first, .screen) == .ask && AICapabilities.rule(first, .web) == .on
+       && AICapabilities.rule(first, .userSettings) == .on,
        "a write is readable at once and keeps other capability defaults")
+// userSettings is locked off for Enterprise and non-Claude accounts, even if turned on before or after.
+for locked in [schoolClaude, inferredSchool, nonClaude] {
+    AICapabilities.set(.on, for: locked, .userSettings)
+    expect(AICapabilities.rule(locked, .userSettings) == .off, "userSettings stays off for Enterprise and non-Claude accounts: \(locked.id)")
+}
+var becameSchool = first; becameSchool.school = true
+expect(AICapabilities.rule(becameSchool, .userSettings) == .off, "marking an account Enterprise immediately locks userSettings off")
 expect(UserDefaults.app.synchronize(), "flush test settings before the fresh process reads")
 let reader = Process()
 reader.executableURL = URL(fileURLWithPath: CommandLine.arguments[0])

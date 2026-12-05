@@ -445,12 +445,7 @@ extension Discussion {
     }
     func retry(_ turn: ChatTurn) {
         guard !running, canRetry(turn) else { return }
-        let saved = draft, savedMentions = draftMentions, savedImages = pendingImages
-        draft = turn.question; draftMentions = turn.mentions ?? []; pendingImages = turn.images ?? []
-        forcedRoute = turn.routeChoice
-        send()
-        forcedRoute = nil
-        draft = saved; draftMentions = savedMentions; pendingImages = savedImages
+        attachmentError = retryAnswer(currentID)
     }
 
     // The inbox's Try again (the Mac panel and the phone, RemoteChats.inboxAction) for a failed answer in any chat, open
@@ -461,10 +456,12 @@ extension Discussion {
         guard chat.meetingOf == nil, !TodoStore.shared.current.items.contains(where: { $0.room == room && $0.state != .done && $0.state != .cancelled }) else {
             return L("이 대화는 여기서 다시 시도할 수 없어요.", "This chat cannot be tried again here.")
         }
-        let route = turn.routeChoice
-        let message = QueuedMessage(text: turn.question, images: turn.images, mentions: turn.mentions, route: route?.rawValue)
-        let ready = prepare(message, room: room, forced: route != nil)
-        if let reason = startTurn(room: room, question: ready.question, mentioned: ready.mentioned, images: ready.images, forced: ready.picked) { return reason }
+        // The saved turn is already read (its @ names and "/way" taken out of the text), so it is not read again: prepare
+        // would drop the @ names it no longer finds in the text. Only those the chat's company lock still allows go.
+        let mentioned = (turn.mentions ?? []).filter { id in
+            model.accounts.first { $0.id == id }.map { Enterprise.permits($0, lock: chat.enterpriseLock) } ?? false
+        }
+        if let reason = startTurn(room: room, question: turn.question, mentioned: mentioned, images: turn.images ?? [], forced: turn.routeChoice) { return reason }
         markSeen(room)
         return nil
     }

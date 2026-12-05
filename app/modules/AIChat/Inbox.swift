@@ -118,7 +118,8 @@ struct Inbox {
                 chatChecks.append(.job(room: chat.id, turn: turn.id, name: chat.title, text: lines.joined(separator: "\n"), at: turn.answeredAt ?? chat.updatedAt))
             }
         }
-        let stopped = splits.filter(\.stopped).map(InboxCheck.split)
+        // A deleted chat leaves its splits on disk (recoverSplits skips them too): only a chat still here is shown.
+        let stopped = splits.filter { split in split.stopped && conversations.contains { $0.id == split.room } }.map(InboxCheck.split)
         let check = todos.items.filter { $0.state == .review }.map(InboxCheck.todo) + chatChecks + knowledge.map(InboxCheck.knowledge)
             + expired.map(InboxCheck.expired) + stopped + logins.map(InboxCheck.login)
         return Inbox(blocked: BlockedItem.all(requests: requests, todos: todos),

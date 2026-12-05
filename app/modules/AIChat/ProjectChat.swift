@@ -322,7 +322,20 @@ extension Discussion {
         if opening { open(request.room) }
         let text = request.title.hasPrefix("stable") ? L("stable 배포 다시 진행해 줘", "Please publish stable again")
             : L("방금 허가를 기다리던 작업 다시 진행해 줘", "Please continue the work that was waiting for approval")
-        if let reason = startTurn(room: request.room, question: text) { if opening { attachmentError = reason }; return reason }
+        func failed(_ reason: String) -> String { if opening { attachmentError = reason }; return reason }
+        // A sub-room goes on through its split (its state and work tree checked), a TODO's chat through its TODO; a plain
+        // turn there would pass by both. The inbox and the phone reach these without the chat open.
+        if let link = subLink(request.room) {
+            guard messageSub(link, text, from: L("[사용자가 보냄] ", "[From the user] ")) != nil else {
+                return failed(L("이 하위 작업은 이미 끝났거나 버려졌어요.", "This sub-room's work has already ended or been discarded."))
+            }
+        } else {
+            switch sendToTodo(.init(question: text, mentioned: [], picked: nil, images: []), room: request.room) {
+            case .failed(let reason): return failed(reason)
+            case .sent: break
+            case .notTodo: if let reason = startTurn(room: request.room, question: text) { return failed(reason) }
+            }
+        }
         ProjectCenter.shared.dismiss(request.id)
         return nil
     }

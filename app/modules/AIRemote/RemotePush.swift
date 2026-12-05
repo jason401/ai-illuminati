@@ -400,22 +400,22 @@ public final class RemotePush {
       const bytes = s => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - s.length % 4) % 4)), c => c.charCodeAt(0));
       const same = (a, b) => !!a && a.byteLength === b.length && new Uint8Array(a).every((x, i) => x === b[i]);
       const deviceName = () => /iPad/.test(navigator.userAgent) ? 'iPad' : /iPhone/.test(navigator.userAgent) ? 'iPhone' : /Mac/.test(navigator.userAgent) ? 'Mac' : 'Browser';
-      function row(text, sub, button) {
+      function row(text, sub, button, keep) {   // keep: the offer's × hides it on this device for good; others only close
         const slot = $('pushSlot');
         if (!text) { slot.innerHTML = ''; return; }
         slot.innerHTML = '<div class="row updrow" id="pushRow"><span class="mark"><span class="dot"></span></span><span class="name"><div>' + esc(text) +
           '</div>' + (sub ? '<div class="sub">' + esc(sub) + '</div>' : '') + '</span>' +
           (button ? '<button id="pushBtn">' + esc(button) + '</button>' : '') + '<button id="pushHide" aria-label="' + esc(P.hide) + '">×</button></div>';
-        $('pushHide').onclick = e => { e.stopPropagation(); localStorage.setItem('pushHide', '1'); row(''); };
+        $('pushHide').onclick = e => { e.stopPropagation(); if (keep) localStorage.setItem('pushHide', '1'); row(''); };
       }
       async function send(sub) {
         const j = sub.toJSON();
         await api('/api/push/subscribe', { endpoint: j.endpoint, keys: j.keys, name: deviceName() });
-        localStorage.setItem('pushOn', '1'); localStorage.setItem('pushEnd', j.endpoint);
+        localStorage.setItem('pushOn', '1'); localStorage.setItem('pushEnd', j.endpoint); localStorage.removeItem('pushHide');
       }
       function offer() {
         if (localStorage.getItem('pushHide') || Notification.permission === 'denied') return row('');
-        row(P.on, P.onSub);
+        row(P.on, P.onSub, '', true);
         $('pushRow').onclick = turnOn;
       }
       async function turnOn() {

@@ -864,6 +864,7 @@ async function inboxDo(b) {
   if (b.dataset.need && !text) { if (box) box.focus(); return; }
   if (b.dataset.confirm && !confirm(b.dataset.confirm)) return;
   b.closest('.approval').querySelectorAll('button').forEach(x => x.disabled = true);
+  if (box) box.blur();   // a tapped button leaves the focus in the answer box (iOS, WebKit), and loadList skips a list being typed in
   try { await api('/api/inbox/' + encodeURIComponent(id) + '/' + encodeURIComponent(b.dataset.act), { text }); delete inboxDrafts[id]; } catch (err) { alert(err.message); }
   lastList = ''; loadList();
 }

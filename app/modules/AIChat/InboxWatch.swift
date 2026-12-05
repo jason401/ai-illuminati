@@ -44,9 +44,13 @@ public final class InboxWatch {
         guard let discussion, discussion.host == nil else { return [] }
         return RemoteChats.inbox(discussion).compactMap { row in
             guard let id = row["id"] as? String else { return nil }
-            let room = row["room"] as? String
+            // Only what its chat shows can be done there (its approval cards, an AI's request); a TODO, a timed-out
+            // approval, a stopped split, a failure or a job has its buttons in the page's inbox. Opening a failed answer's
+            // chat would also count it as seen and take it out of the inbox before its Try again was seen.
+            let room = row["room"] as? String, kind = row["kind"] as? String ?? ""
+            let inChat = ["approval", "outside", "request"].contains(kind)
             return Item(id: id, title: row["name"] as? String ?? "AI Illuminati", body: row["line"] as? String ?? "",
-                        open: room.map { "#c=" + $0 } ?? "#inbox")
+                        open: inChat ? room.map { "#c=" + $0 } ?? "#inbox" : "#inbox")
         }
     }
 }

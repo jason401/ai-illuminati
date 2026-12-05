@@ -3545,9 +3545,11 @@ func testInbox() {
                       parts: [Split.Part(n: 1, room: UUID(), goal: "g", owned: ["a"], forbidden: [], interfaces: "", done: "d")])
     split.parts[0].state = .cancelled; split.paused = true
     let login = InboxLogin(server: "Notes", oauth: true, at: Date())
-    let more = Inbox.make(requests: [], todos: TodoData(), conversations: [jobChat], running: [], expired: [late], splits: [split], logins: [login])
+    let more = Inbox.make(requests: [], todos: TodoData(), conversations: [jobChat, answered], running: [], expired: [late], splits: [split], logins: [login])
     expect(Set(more.check.map(\.id)) == [late.id, Inbox.splitID(split), jobChat.turns[0].id, login.id] && more.ids.count == 4,
            "timed-out approvals, stopped splits, failed jobs and sign-ins are in Inbox, each with its own id")
+    expect(Inbox.make(requests: [], todos: TodoData(), conversations: [jobChat], running: [jobChat.id], splits: [split]).isEmpty,
+           "a stopped split of a deleted chat is not in Inbox")
     split.parts[0].removed = true
     expect(!split.stopped && Inbox.make(requests: [], todos: TodoData(), conversations: [jobChat], running: [jobChat.id], splits: [split]).isEmpty,
            "a discarded split leaves; a job's failure waits until its chat stops answering")

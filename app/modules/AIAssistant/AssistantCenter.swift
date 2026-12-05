@@ -24,6 +24,7 @@ public struct AssistantOwner: Codable, Equatable {
     public var since: Date
     public var beat: Date
     public var busy: Bool? = nil
+    public var from: String? = nil      // the Mac that handed it over: its copy must arrive before this Mac runs
 }
 
 // The assistant's loop on its Mac: the wake queue (the user, the brief/evening/night times, its own wakes, mail that
@@ -59,12 +60,13 @@ public final class AssistantCenter: ObservableObject {
     public var device: () -> (id: String, name: String) = { ("this-mac", Host.current().localizedName ?? "Mac") }
     public var syncFolder: () -> URL? = { nil }                 // nil: one Mac, it is the owner
     public var notify: ((_ title: String, _ body: String) -> Void)?
-    public var forwarded: ((String, String) -> Void)?
+    public var forwarded: ((_ device: String, _ text: String, _ done: @escaping (String?) -> Void) -> Void)?   // done: nil or why it failed, main thread
     public var face: ((String) -> Void)?
     public var readCalendar: (() -> String?)?
     public var quotaReset: (() -> Date?)?
     public var readMail: (() -> String?)?                       // the last day's headers (AI Face mail_messages), on a worker
     public var startPlan: ((AssistantPlan) -> Result<String, AssistantFailure>)?   // main thread
+    public var todoBoard: ((String) -> String?)?                // a personal TODO board's id by its name, nil: none or several
     public var planProgress: ((AssistantPlan) -> (finished: Bool, ok: Bool, summary: String)?)?
     public var now: () -> Date = { Date() }
 
@@ -83,6 +85,7 @@ public final class AssistantCenter: ObservableObject {
     private var mailReading = false
     private var lastCalendar: Date?
     private var calendarReading = false
+    private var awaitingCopy = false
 
     public init(store: AssistantStore, persist: Bool = false) {
         self.store = store
@@ -99,7 +102,7 @@ public final class AssistantCenter: ObservableObject {
         guard enabled else { return }
         refreshOwner()
         if owner == nil && ownerReadable { claim() }
-        adoptIfTransferred()
+        guard adoptIfTransferred() else { return startTimer() }
         for var plan in store.plans where isOwner && plan.state == .approved && (plan.decided ?? now()) < boot {
             plan.state = .failed
             plan.result = L("앱이 닫혀 시작 여부를 확인하지 못했어.", "The app closed before confirming whether the plan started.")
@@ -108,6 +111,9 @@ public final class AssistantCenter: ObservableObject {
         for plan in store.plans where isOwner && plan.state == .started && plan.link?.hasPrefix("routine:") == true && (plan.decided ?? now()) < boot {
             completePlan(plan.id, ok: false, summary: L("앱이 닫혀 적용 결과를 확인하지 못했어. 다시 제안받기 전에 대상 앱을 확인해 줘.", "The app closed before confirming the change. Check the destination before approving another proposal."))
         }
+        startTimer()
+    }
+    private func startTimer() {
         guard timer == nil else { return }
         let timer = Timer(timeInterval: 30, repeats: true) { [weak self] _ in self?.tick() }
         RunLoop.main.add(timer, forMode: .common)
@@ -117,13 +123,13 @@ public final class AssistantCenter: ObservableObject {
     public func stop() {
         timer?.invalidate()
         timer = nil
-        if isOwner { writeMirror() }
+        if isOwner && !awaitingCopy { writeMirror() }
         lock.lock(); rooms.removeAll(); lock.unlock()
         queue.removeAll()
     }
 
     public var isOwner: Bool { ownerReadable && (owner == nil || owner?.device == device().id) }
-    public var running: Bool { enabled && isOwner }
+    public var running: Bool { enabled && isOwner && !awaitingCopy }
     public func olderLane(limit: Int) -> [LaneMessage] {
         isOwner ? store.recent(limit) : Array((mirror?.messages ?? []).suffix(limit))
     }
@@ -197,6 +203,7 @@ public final class AssistantCenter: ObservableObject {
         guard isOwner else { return }
         if let mirror, mirror.device != device().id { store.adopt(mirror); reload() }
         mirror = nil
+        awaitingCopy = false
         dirty = true
         start()
     }
@@ -211,7 +218,7 @@ public final class AssistantCenter: ObservableObject {
             return
         }
         let at = now()
-        guard writeMirror(), writeOwner(AssistantOwner(device: deviceID, name: name, since: at, beat: at), replacing: owner) else { return }
+        guard writeMirror(), writeOwner(AssistantOwner(device: deviceID, name: name, since: at, beat: at, from: device().id), replacing: owner) else { return }
         queue.removeAll()
     }
     // The owner has not written for a while (asleep, off): other Macs may offer to take over, never by themselves.
@@ -238,14 +245,31 @@ public final class AssistantCenter: ObservableObject {
         }
     }
 
-    private func adoptIfTransferred() {
-        guard isOwner, let holder = owner, let file = mirrorFile, FileManager.default.fileExists(atPath: file.path) else { return }
+    // A Mac handed the assistant waits for the copy the old host wrote at the hand-over (iCloud may deliver owner.json
+    // first): until then it neither runs nor writes its own copy over that one. false while waiting.
+    @discardableResult private func adoptIfTransferred() -> Bool {
+        awaitingCopy = false
+        guard isOwner, let holder = owner else { return true }
+        guard let from = holder.from, from != holder.device else {
+            guard let file = mirrorFile, FileManager.default.fileExists(atPath: file.path) else { return true }
+            refreshMirror()
+            guard let source = mirror, source.device != holder.device else { mirror = nil; return true }
+            store.adopt(source)
+            reload(); mirror = nil; dirty = true
+            return true
+        }
+        let key = String(Int64(holder.since.timeIntervalSince1970 * 1000))
+        guard store.cursor("adopted") != key else { return true }
         refreshMirror()
-        guard let source = mirror, source.device != holder.device else { mirror = nil; return }
+        guard let source = mirror, source.device == from, source.written >= holder.since else {
+            awaitingCopy = true
+            problem = L("이전 담당 Mac의 비서 기록이 동기화되길 기다리는 중이야.", "Waiting for the previous host Mac's assistant copy to sync.")
+            return false
+        }
         store.adopt(source)
-        reload()
-        mirror = nil
-        dirty = true
+        store.setCursor("adopted", key)   // after adopt: it replaces cursors.json
+        reload(); mirror = nil; dirty = true; problem = nil
+        return true
     }
 
     private func refreshHeartbeat(_ at: Date) {
@@ -261,7 +285,7 @@ public final class AssistantCenter: ObservableObject {
         refreshOwner()
         guard enabled else { return }
         guard isOwner else { refreshMirror(); return }
-        if !wasOwner { adoptIfTransferred() }
+        if !wasOwner || awaitingCopy || owner?.from != nil { guard adoptIfTransferred() else { return } }
         let at = now()
         if syncFolder() != nil, dirty || lastMirror.map({ at.timeIntervalSince($0) > 600 }) ?? true {
             if owner == nil && ownerReadable { claim() } else { refreshHeartbeat(at) }
@@ -424,7 +448,8 @@ public final class AssistantCenter: ObservableObject {
             return
         }
         queue.remove(at: index)
-        if let id = trigger.scheduledID { store.cancelWake(id) }
+        // A wake cancelled after it was queued (assistant_cancel_wake while another turn ran) is gone from the file: drop it.
+        if let id = trigger.scheduledID, !store.cancelWake(id) { return pump() }
         if [.brief, .evening, .night].contains(trigger.kind) {
             store.changeBudget(now: at) { $0.ran[trigger.kind.rawValue] = AssistantStore.day(at) }
         }
@@ -583,11 +608,18 @@ public final class AssistantCenter: ObservableObject {
         }
     }
 
-    @discardableResult public func send(_ text: String, device: String? = nil) -> String? {
+    // From another Mac the words go to the host; `delivered` says when the host took them (nil) or why not.
+    @discardableResult public func send(_ text: String, device: String? = nil, delivered: ((String?) -> Void)? = nil) -> String? {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return L("빈 메시지", "Empty message") }
         guard enabled else { return L("비서가 꺼져 있어.", "The assistant is off.") }
-        if !isOwner, let owner, let forwarded { forwarded(owner.device, text); return nil }
+        if !isOwner, let owner, let forwarded {
+            forwarded(owner.device, text) { [weak self] failure in
+                if let failure { self?.problem = failure }
+                delivered?(failure)
+            }
+            return nil
+        }
         guard isOwner else { return L("비서는 \(owner?.name ?? "다른 Mac")에 있어. 그 Mac에서 말하거나 설정에서 옮겨 줘.", "The assistant lives on \(owner?.name ?? "another Mac"). Talk there or move it in Settings.") }
         guard persona.setupDone else { return L("담당 Mac에서 비서 이름과 말투를 먼저 설정해 줘.", "Set up the assistant on the host Mac first.") }
         let message = LaneMessage(at: now(), kind: .user, text: String(text.prefix(20_000)), device: device ?? self.device().name)
@@ -703,7 +735,7 @@ public final class AssistantCenter: ObservableObject {
                                       "at": ISO8601DateFormatter().string(from: m.at), "forgotten": m.isForgotten]
             if let engine = m.engine { row["engine"] = engine }
             if let device = m.device { row["device"] = device }
-            if let id = m.plan, let plan = plan(id) {
+            if let id = m.plan, !m.isForgotten, let plan = plan(id) {
                 row["plan"] = ["id": id.uuidString, "goal": plan.goal, "done": plan.done, "mode": plan.mode.rawValue, "project": plan.project ?? "",
                                "why": plan.why, "tainted": plan.tainted, "state": plan.state.rawValue, "engine": plan.engineName ?? "", "folders": plan.readFolders, "link": plan.link ?? "", "action": plan.action ?? [:]] as [String: Any]
             }

@@ -67,7 +67,8 @@ public struct AssistantPlan: Codable, Identifiable, Equatable {
     public var goal: String
     public var done: String               // how to know it is finished
     public var mode: Mode
-    public var project: String? = nil     // a TODO's project (by name)
+    public var project: String? = nil     // a TODO's project (by name, as the card shows it)
+    public var board: String? = nil       // that board's id, fixed at proposal: a renamed board never takes the work
     public var engine: String? = nil      // which AI should do it (an account's name), nil: the usual pick
     public var action: [String: String]? = nil
     public var engineName: String? = nil
@@ -86,6 +87,7 @@ public struct AssistantPlan: Codable, Identifiable, Equatable {
         var fields = [goal, done, mode.rawValue, project ?? "", engine ?? "", engineName ?? "", why, tainted ? "1" : "0"]
         fields += [String(readFolders.count)] + readFolders
         fields += [String(actions.count)] + actions.keys.sorted().flatMap { [$0, actions[$0] ?? ""] }
+        if let board { fields += ["board", board] }
         let payload = fields.map { "\($0.utf8.count):\($0)" }.joined()
         return SHA256.hash(data: Data(payload.utf8)).map { String(format: "%02x", $0) }.joined()
     }

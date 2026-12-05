@@ -90,13 +90,16 @@ usage, the isolated CLI launch, notifications, and Mac and phone screens.
 | Promise | Users | Contract check | App-path test |
 | --- | --- | --- | --- |
 | The assistant is off until enabled. Only its dedicated turns receive assistant tools and a plan requires explicit approval. | App | assistant_contract | Full test |
-| Identity and memory survive changing engines. The conversation, schedules and approval history are stored under the assistant folder. | App | assistant_contract | Full test |
+| Identity and memory survive changing engines and hand-overs between Macs. The conversation, schedules and approval history are stored under the assistant folder. | App | assistant_contract | Full test |
 
 Public API: `AssistantCenter` drives the screens and accepts app callbacks, `AssistantStore` owns persistent
 state, `AssistantTools` and `AssistantPolicy` connect to the tool gateway. `AssistantTurn`, `AssistantTrigger`,
 `AssistantProfile`, `AssistantFailure`, `AssistantOwner`, `AssistantSettings`, `AssistantPersona`, `LaneMessage`,
 `LedgerItem`, `AssistantWake` and `AssistantPlan` carry values across those boundaries. `AssistantFiles` exposes only approved file reads.
 `AssistantContext` assembles stateless prompts and exposes the quiet response convention for tests.
+`AssistantCenter.todoBoard` lets the app resolve a TODO board's id when a plan is proposed (a renamed board never takes approved work);
+`AssistantCenter.forwarded` and `send(_:device:delivered:)` report when the host Mac received words written on another Mac;
+`AssistantOwner.from` names the Mac that handed the assistant over, so the new host waits for its copy; `AssistantPlan.board` is that fixed id.
 `ChatApp.Screens` embeds the assistant UI, `Discussion.hasWorkSlot` checks ordinary chat capacity, and
 `RemoteDevice` exposes the host name and existing authenticated phone connection for message forwarding.
 

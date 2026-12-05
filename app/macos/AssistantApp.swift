@@ -35,23 +35,20 @@ enum AssistantApp {
             guard memory.enabled else { return "" }
             return ([memory.profile] + memory.items.prefix(15).map(\.text)).joined(separator: "\n")
         }
-        center.forwarded = { id, text in
+        center.forwarded = { id, text, done in
             guard let url = devices.devices.first(where: { $0.id == id })?.assistantConnection,
                   var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
-                center.reportProblem(L("담당 Mac의 iPhone 연결 주소가 필요해.", "The host Mac needs to share its iPhone connection."))
-                return
+                return done(L("담당 Mac의 iPhone 연결 주소가 필요해.", "The host Mac needs to share its iPhone connection."))
             }
             parts.path = "/api/assistant/send"
-            guard let endpoint = parts.url else { return }
+            guard let endpoint = parts.url else { return done(L("담당 Mac 주소가 잘못됐어.", "The host Mac address is invalid.")) }
             var request = URLRequest(url: endpoint)
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = try? JSONSerialization.data(withJSONObject: ["text": text])
             URLSession.shared.dataTask(with: request) { _, response, _ in
-                guard (response as? HTTPURLResponse)?.statusCode != 200 else { return }
-                DispatchQueue.main.async {
-                    center.reportProblem(L("담당 Mac으로 메시지를 보내지 못했어.", "Could not send the message to the host Mac."))
-                }
+                let ok = (response as? HTTPURLResponse)?.statusCode == 200
+                DispatchQueue.main.async { done(ok ? nil : L("담당 Mac으로 메시지를 보내지 못했어.", "Could not send the message to the host Mac.")) }
             }.resume()
         }
         center.runTurn = { turn in
@@ -61,6 +58,13 @@ enum AssistantApp {
                 return "\n\nAvailable work engines: \(engines). Personal TODO boards: \(projects)."
             }
             return run(turn.account, room: turn.room, prompt: turn.prompt + choices, profile: turn.profile, roots: turn.readFolders)
+        }
+        center.todoBoard = { name in
+            let find = { () -> String? in
+                let boards = TodoStore.shared.snapshot.lists.filter { $0.title == name && $0.lock == nil && $0.project != nil }
+                return boards.count == 1 ? boards[0].id.uuidString : nil
+            }
+            return Thread.isMainThread ? find() : DispatchQueue.main.sync(execute: find)
         }
         center.readCalendar = {
             let reply = FaceLink.shared.call("calendar_events", [:])
@@ -169,7 +173,7 @@ enum AssistantApp {
         var todoID: UUID?
         if plan.mode == .todo {
             let lists = TodoStore.shared.snapshot.lists
-            guard let list = lists.first(where: { $0.title == plan.project && $0.lock == nil }),
+            guard let board = plan.board, let list = lists.first(where: { $0.id.uuidString == board && $0.lock == nil }),
                   list.project != nil else {
                 return .failure(.failed(L("계획에 맞는 개인 TODO 보드를 찾지 못했어.", "The personal TODO board in this plan could not be found.")))
             }
@@ -305,6 +309,7 @@ private final class AssistantLaneState: ObservableObject {
     @Published var details = false
     @Published var toForget: LaneMessage?
     @Published var historyLimit = 0
+    @Published var sending = false
 }
 
 private struct AssistantLane: View {
@@ -340,7 +345,7 @@ private struct AssistantLane: View {
                         TextField(L("비서에게 말 걸기", "Message your assistant"), text: $state.text, axis: .vertical)
                             .textFieldStyle(.plain).lineLimit(1...6)
                         Button(action: send) { Image(systemName: "arrow.up.circle.fill").font(.title2) }
-                            .buttonStyle(.plain).disabled(state.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            .buttonStyle(.plain).disabled(state.sending || state.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                     .padding(10).background(.quaternary, in: RoundedRectangle(cornerRadius: 10)).padding(12)
                 }
@@ -434,14 +439,25 @@ private struct AssistantLane: View {
         .background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
     }
 
+    // Another Mac keeps the words in the field until the host Mac has them.
     private func send() {
-        if let reason = center.send(state.text) { state.error = reason }
-        else { state.text = ""; state.error = "" }
+        let words = state.text, lane = state
+        if center.isOwner {
+            if let reason = center.send(words) { state.error = reason } else { state.text = ""; state.error = "" }
+            return
+        }
+        lane.sending = true
+        let reason = center.send(words) { failure in
+            lane.sending = false
+            if let failure { lane.error = failure } else { if lane.text == words { lane.text = "" }; lane.error = "" }
+        }
+        if let reason { lane.sending = false; lane.error = reason }
     }
 }
 
 private final class AssistantPersonaDraft: ObservableObject {
     @Published var persona = AssistantPersona()
+    var base = AssistantPersona()   // what this editor last read: only fields changed from it are saved
 }
 
 private struct AssistantPersonaEditor: View {
@@ -457,14 +473,24 @@ private struct AssistantPersonaEditor: View {
             }
             TextField(L("말투와 성격", "Tone and personality"), text: $draft.persona.manner, axis: .vertical).lineLimit(2...5)
             Button(draft.persona.setupDone ? L("저장", "Save") : L("시작", "Get started")) {
-                draft.persona.name = String(draft.persona.name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(80))
-                draft.persona.manner = String(draft.persona.manner.prefix(500))
-                draft.persona.setupDone = true
-                center.persona = draft.persona
+                // Two editors may be open (Settings and the lane's sheet): a field this one did not touch keeps the saved value.
+                var next = center.persona
+                if draft.persona.name != draft.base.name { next.name = String(draft.persona.name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(80)) }
+                if draft.persona.manner != draft.base.manner { next.manner = String(draft.persona.manner.prefix(500)) }
+                next.setupDone = true
+                center.persona = next
+                draft.persona = next; draft.base = next
             }
             .buttonStyle(.borderedProminent)
         }
-        .onAppear { draft.persona = center.persona }
+        .onAppear { draft.persona = center.persona; draft.base = center.persona }
+        .onChange(of: center.persona) { saved in
+            // Follow a change saved elsewhere in the fields not being edited here.
+            if draft.persona.name == draft.base.name { draft.persona.name = saved.name }
+            if draft.persona.manner == draft.base.manner { draft.persona.manner = saved.manner }
+            draft.persona.setupDone = saved.setupDone
+            draft.base = saved
+        }
     }
 }
 

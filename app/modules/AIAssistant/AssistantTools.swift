@@ -120,11 +120,17 @@ public final class AssistantTools: ToolProvider {
                 let project = (arguments["project"] as? String)?.trimmingCharacters(in: .whitespaces)
                 if mode == .todo && (project ?? "").isEmpty { return Self.failure("A todo plan needs its project's name.") }
                 guard center.openPlans < 10 else { return Self.failure("10 plans already wait for the user; wait for answers first.") }
+                var board: String?
+                if mode == .todo, let project {
+                    board = center.todoBoard?(project)
+                    guard board != nil else { return Self.failure("No single personal TODO board is named \(project); use one of the listed names.") }
+                }
                 guard let scope = center.scope(context.room, requested: arguments["engine"] as? String) else { return Self.failure("That AI account is not available. Omit engine to use the current account.") }
                 var plan = AssistantPlan(id: UUID(), created: now, goal: String(goal.prefix(1500)), done: String((arguments["done"] as? String ?? "").prefix(600)),
                                          mode: mode, project: project, engine: scope.engine, engineName: scope.name, folders: scope.folders,
                                          why: tainted ? "Outside input · " + String((arguments["why"] as? String ?? "").prefix(400))
                                              : String((arguments["why"] as? String ?? "").prefix(400)), tainted: tainted)
+                plan.board = board
                 plan.hash = plan.fingerprint
                 guard center.propose(plan) else { return Self.failure("The plan could not be saved.") }
                 return Self.ok("Proposed; the card is in the lane. The user decides.")

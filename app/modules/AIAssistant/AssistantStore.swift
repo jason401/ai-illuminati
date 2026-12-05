@@ -127,7 +127,9 @@ public final class AssistantStore {
         ledger.removeAll { $0.fromMessage == id }
         write("ledger.json", ledger)
         if let plan = gone.plan, var saved = read("plans/\(plan.uuidString).json", AssistantPlan.self) {
-            saved.goal = ""; saved.done = ""; saved.why = ""; if saved.state == .proposed { saved.state = .rejected }
+            saved.goal = ""; saved.done = ""; saved.why = ""; saved.result = nil
+            saved.action = saved.action.map { $0.mapValues { _ in "" } }   // a routine's content (a Notion page body) goes too
+            if saved.state == .proposed { saved.state = .rejected }
             write("plans/\(plan.uuidString).json", saved)
         }
         let dayFile = root.appendingPathComponent("days/\(Self.day(gone.at)).md")

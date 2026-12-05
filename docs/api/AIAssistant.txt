@@ -10,7 +10,7 @@ AssistantCenter.enabledKey | static let enabledKey: String
 AssistantCenter.engines | var engines: () -> [Account]
 AssistantCenter.face | var face: ((String) -> Void)?
 AssistantCenter.forget(_:) | func forget(_ id: UUID)
-AssistantCenter.forwarded | var forwarded: ((String, String) -> Void)?
+AssistantCenter.forwarded | var forwarded: ((String, String, @escaping (String?) -> Void) -> Void)?
 AssistantCenter.hand(to:name:) | func hand(to deviceID: String, name: String)
 AssistantCenter.init(store:persist:) | init(store: AssistantStore, persist: Bool = false)
 AssistantCenter.isOwner | var isOwner: Bool { get }
@@ -47,7 +47,7 @@ AssistantCenter.reportProblem(_:) | func reportProblem(_ reason: String)
 AssistantCenter.rulesDecided() | func rulesDecided() -> Set<String>
 AssistantCenter.runTurn | var runTurn: ((AssistantTurn) -> Result<String, AssistantFailure>)?
 AssistantCenter.running | var running: Bool { get }
-AssistantCenter.send(_:device:) | @discardableResult func send(_ text: String, device: String? = nil) -> String?
+AssistantCenter.send(_:device:delivered:) | @discardableResult func send(_ text: String, device: String? = nil, delivered: ((String?) -> Void)? = nil) -> String?
 AssistantCenter.settings | @Published var settings: AssistantSettings { get set }
 AssistantCenter.shared | static let shared: AssistantCenter
 AssistantCenter.start() | func start()
@@ -57,6 +57,7 @@ AssistantCenter.store | let store: AssistantStore
 AssistantCenter.syncFolder | var syncFolder: () -> URL?
 AssistantCenter.takeOver() | func takeOver()
 AssistantCenter.tick() | func tick()
+AssistantCenter.todoBoard | var todoBoard: ((String) -> String?)?
 AssistantCenter.unseen | @Published var unseen: Int { get set }
 AssistantCenter.userMemory | var userMemory: () -> String
 AssistantCenter.wakesToday | var wakesToday: Int { get }
@@ -79,6 +80,7 @@ AssistantOwner | struct AssistantOwner
 AssistantOwner.beat | var beat: Date
 AssistantOwner.busy | var busy: Bool?
 AssistantOwner.device | var device: String
+AssistantOwner.from | var from: String?
 AssistantOwner.init(from:) | init(from decoder: any Decoder) throws
 AssistantOwner.name | var name: String
 AssistantOwner.since | var since: Date
@@ -111,6 +113,7 @@ AssistantPlan.State.proposed | case proposed
 AssistantPlan.State.rejected | case rejected
 AssistantPlan.State.started | case started
 AssistantPlan.action | var action: [String : String]?
+AssistantPlan.board | var board: String?
 AssistantPlan.created | var created: Date
 AssistantPlan.decided | var decided: Date?
 AssistantPlan.done | var done: String

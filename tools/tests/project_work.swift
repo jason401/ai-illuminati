@@ -1772,6 +1772,8 @@ func testDisconnectProjectFolder() {
     chat.showTodoPanel(true)
     expect(showsTodo(fits: false), "manually opening overrides a dismissed TODO panel")
     let otherProject = SidebarProjects.key(chat.conversation(loose).workspace!.project!)
+    chat.openBoard(project: otherProject); chat.openBoard(project: new)
+    expect(!chat.todoPanelOpened && showsTodo(fits: true), "opened again by hand, the panel opens by itself again too")
     chat.openBoard(project: otherProject)
     expect(!chat.todoPanelOpened && showsTodo(fits: true), "dismissing one project's panel leaves the next project's automatic panel enabled")
     chat.openBoard(project: new, tab: .todo)
@@ -1920,8 +1922,9 @@ private func checkNotesPanel() {
     chat.inboxShown = true
     MacConnect.shared.shown = "fixture"
     chat.showNotesPanel(true, room: a.id)
-    expect(showsNotes(fits: false) && !chat.inboxShown && MacConnect.shared.shown == nil,
-           "manually opening notes overrides fit and a remembered close and takes the panel space")
+    expect(showsNotes(fits: false) && !chat.inboxShown && MacConnect.shared.shown == nil && !ChatNotes.closedPanels.contains(a.id),
+           "manually opening notes overrides fit and a remembered close, takes the panel space and opens by itself again later")
+    chat.showNotesPanel(false, room: a.id)
     chat.open(b.id)
     expect(!chat.notesPanelOpened && showsNotes(fits: true), "the next chat gets its own automatic notes")
     chat.open(a.id)

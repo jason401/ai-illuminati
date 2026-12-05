@@ -309,12 +309,14 @@ extension Discussion {
 
     public func showTodoPanel(_ shown: Bool) {
         guard viewingBoard, boardTab == .info, let project = boardProject else { return }
+        let defaults = UserDefaults.app
+        var closed = Set(defaults.stringArray(forKey: Self.closedTodoPanelsKey) ?? [])
+        // The latest choice is remembered: opened again by hand, it opens by itself again too.
         if shown {
             inboxShown = false
             MacConnect.shared.shown = nil
+            if closed.remove(project) != nil { defaults.set(closed.sorted(), forKey: Self.closedTodoPanelsKey) }
         } else {
-            let defaults = UserDefaults.app
-            var closed = Set(defaults.stringArray(forKey: Self.closedTodoPanelsKey) ?? [])
             if closed.insert(project).inserted { defaults.set(closed.sorted(), forKey: Self.closedTodoPanelsKey) }
         }
         todoPanelOpened = shown

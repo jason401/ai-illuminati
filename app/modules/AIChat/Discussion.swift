@@ -699,9 +699,11 @@ public final class Discussion: ObservableObject {
 
     func showNotesPanel(_ shown: Bool, room: UUID) {
         guard room == currentID, showingChat else { return }
+        // The latest choice is remembered: opened again by hand, it opens by itself again too.
         if shown {
             inboxShown = false
             MacConnect.shared.shown = nil
+            if notesPanelClosedRooms.remove(room) != nil { ChatNotes.closedPanels = notesPanelClosedRooms }
         } else if notesPanelClosedRooms.insert(room).inserted {
             ChatNotes.closedPanels = notesPanelClosedRooms
         }

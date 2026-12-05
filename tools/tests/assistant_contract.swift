@@ -37,6 +37,10 @@ for profile: AssistantProfile in [.user, .background, .tainted] {
     }
 }
 expect(!AssistantPolicy.allows("assistant_propose_plan", profile: .worker), "worker cannot delegate")
+expect(AssistantPolicy.allows("work__notion-search", profile: .user, notion: "work"), "the user's turn reads the Notion server the app found")
+expect(!AssistantPolicy.allows("notion__notion-search", profile: .user, notion: "work"), "another server named notion is not that server")
+expect(!AssistantPolicy.allows("notion__notion-search", profile: .user), "no live Notion read while Notion is off")
+expect(!AssistantPolicy.allows("work__notion-search", profile: .background, notion: "work"), "background turns read no live Notion")
 let folder = root.appendingPathComponent("files")
 try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
 let inside = folder.appendingPathComponent("readme.txt"), outside = root.appendingPathComponent("outside.txt")
@@ -138,8 +142,8 @@ for profile: AssistantProfile in [.worker, .digest] {
     expect(!AssistantPolicy.allows("assistant_settings_get", profile: profile) && !AssistantPolicy.allows("mail_messages", profile: profile),
            "a worker or the digest has no assistant tools")
 }
-expect(AssistantPolicy.allows("notion__notion-fetch", profile: .user) && !AssistantPolicy.allows("notion__notion-fetch", profile: .background)
-       && !AssistantPolicy.allows("notion__notion-create-pages", profile: .user) && !AssistantPolicy.allows("other__notion-fetch", profile: .user),
+expect(AssistantPolicy.allows("notion__notion-fetch", profile: .user, notion: "notion") && !AssistantPolicy.allows("notion__notion-fetch", profile: .background, notion: "notion")
+       && !AssistantPolicy.allows("notion__notion-create-pages", profile: .user, notion: "notion") && !AssistantPolicy.allows("other__notion-fetch", profile: .user, notion: "notion"),
        "live Notion reads only in the user's own turn, never writes")
 
 // Sources: ids ignore AI Face's per-answer numbers and the unread mark; the first read only learns.

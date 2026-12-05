@@ -331,12 +331,33 @@ enum AssistantApp {
         }
         return Thread.isMainThread ? find() : DispatchQueue.main.sync(execute: find)
     }
-    // The JSON in a tool's text: from its first bracket to its last (a code fence or a closing sentence may wrap it).
+    // The JSON in a tool's text (a code fence, a "[Note]" or a markdown link may wrap it): the first bracket whose matching
+    // close, counted outside strings, parses as JSON.
     static func jsonPart(_ text: String) -> Any? {
-        guard let start = text.firstIndex(where: { $0 == "{" || $0 == "[" }) else { return nil }
-        if let whole = try? JSONSerialization.jsonObject(with: Data(text[start...].utf8)) { return whole }
-        guard let end = text.lastIndex(where: { $0 == "}" || $0 == "]" }), end > start else { return nil }
-        return try? JSONSerialization.jsonObject(with: Data(text[start...end].utf8))
+        let chars = Array(text.unicodeScalars)
+        var start = 0
+        while let open = chars[start...].firstIndex(where: { $0 == "{" || $0 == "[" }) {
+            var depth: [Unicode.Scalar] = [], inString = false, escaped = false, end: Int?
+            scan: for i in open..<chars.count {
+                let c = chars[i]
+                if inString {
+                    if escaped { escaped = false } else if c == "\\" { escaped = true } else if c == "\"" { inString = false }
+                    continue
+                }
+                switch c {
+                case "\"": inString = true
+                case "{": depth.append("}")
+                case "[": depth.append("]")
+                case "}", "]":
+                    guard depth.popLast() == c else { break scan }
+                    if depth.isEmpty { end = i; break scan }
+                default: break
+                }
+            }
+            if let end, let found = try? JSONSerialization.jsonObject(with: Data(String(String.UnicodeScalarView(chars[open...end])).utf8)) { return found }
+            start = (end ?? open) + 1     // a balanced block that is not JSON ("[text](url)") is skipped whole
+        }
+        return nil
     }
     // A read the app makes itself (the fixed sync query, the window's picker): allowed without a card, reads only.
     static func notion(_ tool: String, _ arguments: [String: Any]) -> Result<String, AssistantFailure> {

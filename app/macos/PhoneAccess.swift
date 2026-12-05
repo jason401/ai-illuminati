@@ -455,7 +455,8 @@ final class PhoneServer: ObservableObject {
         case ("POST", "assistant", _):
             let action = Array(parts.dropFirst(2))
             // An undo whose setting changed again since is the one conflict the page asks about again (409); other failures are 400.
-            if action.count >= 3, action[0] == "setting", action[2] == "undo", AssistantCenter.shared.isOwner {
+            // Not the host (any more) is a plain failure from undoSetting, not a conflict.
+            if action.count == 3 || (action.count == 4 && action[3] == "force"), action[0] == "setting", action[2] == "undo" {
                 switch AssistantCenter.shared.undoSetting(action[1], force: action.count == 4 && action[3] == "force") {
                 case .done: return .json(["ok": true])
                 case .changedSince(let why): return .error(409, why)

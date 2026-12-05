@@ -166,11 +166,13 @@ final class ToolHub {
         var available = screenOnly ? [] : available(context: context, legacy: legacy)
         if scope != nil && context.origin == .member { available.append(ScreenTools.shared) }
         if assistant != nil { available = providers }
+        // Looked up once: off the main thread it waits for the main thread, so not once per listed tool.
+        let notion = assistant == .user ? AssistantApp.notionServer?.name : nil
         func allowed(_ name: String) -> Bool {
             guard let assistant else { return !AssistantFiles.names.contains(name) }
             guard assistant == .worker || AssistantCenter.shared.profile(for: context.room) == assistant else { return false }
             return AssistantFiles.names.contains(name)
-                || AssistantPolicy.allows(name, profile: assistant, notion: assistant == .user && name.contains("__") ? AssistantApp.notionServer?.name : nil)
+                || AssistantPolicy.allows(name, profile: assistant, notion: notion)
         }
         switch message["op"] as? String {
         case "tools":

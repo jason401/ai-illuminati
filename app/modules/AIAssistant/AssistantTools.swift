@@ -178,9 +178,15 @@ public final class AssistantTools: ToolProvider {
                 if let old = arguments["supersedes"] as? String, profile != .user || tainted, let replaced = store.facts.first(where: { $0.id == old }), replaced.rank == 3 {
                     return Self.failure("\(old) is the user's own word; only the user's turn replaces it, before any outside writing is read.")
                 }
+                let known = Set(store.facts.map(\.id))
                 let fact = try store.addFact(subject: subject, kind: kind, text: text, validFrom: Self.date(arguments["valid_from"]), validUntil: Self.date(arguments["valid_until"]),
                                              source: message.map { "lane:" + $0.uuidString } ?? "assistant", tainted: tainted, by: "assistant",
                                              supersedes: (arguments["supersedes"] as? String).flatMap { $0.isEmpty ? nil : $0 }, message: message, now: now)
+                // The same current line came back: no chip, since undoing it would delete that older fact.
+                if known.contains(fact.id) {
+                    DispatchQueue.main.async { center.refreshBoard(center.now()) }
+                    return Self.ok("Already remembered as \(fact.id).")
+                }
                 center.addChip(LaneChip(kind: .fact, id: fact.id, text: L("기억함: ", "Remembered: ") + "\(fact.subject) — \(fact.text)"), room: context.room)
                 DispatchQueue.main.async { center.refreshBoard(center.now()) }
                 return Self.ok("Remembered \(fact.id).")

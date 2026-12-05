@@ -66,6 +66,7 @@ enum AssistantSettingsSection: String, CaseIterable, Identifiable {
 
 private final class AssistantWindowState: ObservableObject {
     @Published var rules = ""
+    var rulesShown = ""     // what the editor last took from the lane, to tell an unsaved edit from a stale copy
     @Published var important = ""
     @Published var editing: String?
     @Published var editText = ""
@@ -115,10 +116,14 @@ struct AssistantSettingsView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .onAppear {
-            state.rules = center.shownRules
+            state.rules = center.shownRules; state.rulesShown = center.shownRules
             state.important = shown.important.joined(separator: ", ")
         }
         .onChange(of: shown.important) { state.important = $0.joined(separator: ", ") }
+        .onChange(of: center.shownRules) { new in
+            if !center.isOwner || state.rules == state.rulesShown { state.rules = new }
+            state.rulesShown = new
+        }
         .alert(L("다시 바뀐 설정", "Changed again"), isPresented: Binding(get: { state.undoAgain != nil }, set: { if !$0 { state.undoAgain = nil } }),
                presenting: state.undoAgain) { again in
             Button(L("그래도 되돌리기", "Undo anyway")) { _ = center.undoSetting(again.id, force: true) }
@@ -553,7 +558,7 @@ struct AssistantSummaryCard: View {
                 Text(L("상태: ", "Status: ") + (center.working == nil ? L("대기", "idle") : L("실행 중", "running"))
                      + L(" · 오늘 자동 실행 \(center.shownWakesToday)/\(center.shownSettings.dailyWakes)", " · automatic turns today \(center.shownWakesToday)/\(center.shownSettings.dailyWakes)"))
                     .font(.system(size: 11)).foregroundStyle(.secondary)
-                if let warning = center.board.split(separator: "\n").first(where: { $0.hasPrefix("⚠") }) {
+                if let warning = (center.isOwner ? center.board : center.mirror?.board ?? "").split(separator: "\n").first(where: { $0.hasPrefix("⚠") }) {
                     Text(warning).font(.system(size: 11)).foregroundStyle(.orange)
                 }
                 if let problem = center.problem { Text(problem).font(.system(size: 11)).foregroundStyle(.orange) }

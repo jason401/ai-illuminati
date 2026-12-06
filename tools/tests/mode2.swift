@@ -3822,8 +3822,9 @@ func testIlluminatiFallback() {
     let text = (try? answer.get()) ?? "\(answer)"
     let sent = bodies.last?["messages"] as? [[String: Any]] ?? []
     expect(bodies.count == 2 && text.hasSuffix("Stanford: no rain today.") && text.contains("Big 9B") && text.contains("Small 4B")
+           && text.contains("This Mac: not enough memory (needs 6.6 GB + 1.5 GB spare, 4.4 GB available)") && !text.contains("stopped while starting")
            && Illuminati.pin("fb-room") == small.id && Illuminati.isBenched(big.id),
-           "the big MLX model is refused for memory: the small one answers at once, says so, and the chat keeps it: \(text) \(bodies.count)")
+           "the big MLX model is refused for memory: the small one answers at once, says so with the helper's numbers, and the chat keeps it: \(text) \(bodies.count)")
     expect(sent.map { $0["role"] as? String ?? "" } == ["system", "user", "assistant", "user"]
            && sent[1]["content"] as? String == "여기는 날씨 어때 stanford" && sent[2]["content"] as? String == "Stanford is 11°C."
            && (sent[3]["content"] as? String ?? "").hasPrefix("비 온데?") && !(sent[3]["content"] as? String ?? "").contains("[Earlier in this chat]")
@@ -3832,23 +3833,25 @@ func testIlluminatiFallback() {
     bodies = []
     _ = Answerer.ask(account, prompt: "hi", run: run)
     expect(bodies.map { $0["model"] as? String ?? "" } == [small.model], "while it sits out, the next answer does not try it again")
-    Illuminati.unbenchForTests()
     let picked = run.picking(model: big.id, effort: nil)
     bodies = []
     let pickedAnswer = Answerer.ask(account, prompt: "hi", run: picked)
-    expect(bodies.count == 2 && ((try? pickedAnswer.get()) ?? "").contains("Small 4B"), "a model picked by hand that cannot start: another answers and the reply says so")
+    expect(bodies.map { $0["model"] as? String ?? "" } == [big.model, small.model] && ((try? pickedAnswer.get()) ?? "").contains("Small 4B"),
+           "a model picked by hand is tried again while it sits out; when it cannot start, another answers and the reply says so")
+    Illuminati.unbenchForTests()
     Illuminati.unbenchForTests()
     LocalHands.sendForTests = { body, _, _ in bodies.append(body); return .failure(.failed(refusal)) }
     bodies = []
     let none = Answerer.ask(account, prompt: "hi", run: run.picking(model: big.id, effort: nil))
     expect(bodies.count == 2, "every model refused: each is tried once, then the failure shows: \(none) \(bodies.count)")
-    // The Mac's memory as the MLX helper reads it: an MLX model goes by free, inactive and purgeable pages, Ollama's by all
-    // that is not in use.
-    let tight = Illuminati.Room(total: 16, used: 9, freeable: 4.5, ready: 0.5)
+    // The Mac's memory as the MLX helper reads it: all that is not in use counts, the file cache too (few free and
+    // inactive pages kept a model out that fit, 2026-12-05), within the GPU limit.
+    let tight = Illuminati.Room(total: 16, used: 9.5, freeable: 0, ready: 0.5)
     expect(Illuminati.choose([big, small], need: .init(), room: tight)?.id == small.id
-           && Illuminati.choose([big, small], need: .init(), room: Illuminati.Room(total: 16, used: 9, freeable: 4.5, ready: 4))?.id == big.id
-           && Illuminati.choose([big], need: .init(), room: Illuminati.Room(total: 16, used: 9, freeable: 4.5))?.id == big.id,
-           "an MLX model fits by what the helper counts; without that reading, as before")
+           && Illuminati.choose([big, small], need: .init(), room: Illuminati.Room(total: 16, used: 9, freeable: 4.5, ready: 0.5))?.id == big.id
+           && Illuminati.choose([big], need: .init(), room: Illuminati.Room(total: 16, used: 9, freeable: 4.5))?.id == big.id
+           && Illuminati.choose([big, small], need: .init(), room: Illuminati.Room(total: 8, used: 0, freeable: 0, ready: 8))?.id == small.id,
+           "an MLX model fits by what the helper counts: the file cache counts, the GPU limit holds")
     expect(Illuminati.startFailure(refusal) == .memory && Illuminati.startFailure("model requires more system memory (9.1 GiB) than is available (4.2 GiB)") == .memory
            && Illuminati.startFailure("로컬 서버가 시작하다 멈췄어요.\nTraceback") == .start && Illuminati.startFailure("timed out") == nil,
            "what counts as a model that never started")

@@ -726,17 +726,20 @@ class ClusterTests(unittest.TestCase):
         with self.assertRaises(module.Refused):
             module.check_memory(mem, 10.5, "Here")    # over the GPU limit
         module.check_memory(mem, 6.0, "Here")         # 0.5 GB into the spare: pressure normal, swap steady
+        module.check_memory(mem, 8.0, "Here")         # the whole spare and 1 GB of other apps: macOS compresses them
         with self.assertRaises(module.Refused):
-            module.check_memory(mem, 6.6, "Here")     # 1.1 GB into the 1.5 GB spare: more than the edge
+            module.check_memory(mem, 8.1, "Here")     # more than that
         with self.assertRaises(module.Refused):
-            module.check_memory(dict(mem, pressure=2), 6.0, "Here")   # the edge only while pressure is normal
-        # Read again while short: memory freed meanwhile counts; swap that grew meanwhile takes the edge away.
-        later = iter([dict(mem, available_gb=7.2), dict(mem, available_gb=9.0)])
-        self.assertEqual(module.check_memory(mem, 7.0, "Here", read=lambda: next(later), wait=5)["available_gb"], 9.0)
+            module.check_memory(dict(mem, pressure=2), 6.0, "Here")   # pushing only while pressure is normal
+        # Read again while short: memory freed meanwhile counts; swap that grew meanwhile leaves only the edge.
+        later = iter([dict(mem, available_gb=7.2), dict(mem, available_gb=10.0)])
+        self.assertEqual(module.check_memory(mem, 8.5, "Here", read=lambda: next(later), wait=5)["available_gb"], 10.0)
+        module.check_memory(mem, 6.0, "Here", read=lambda: dict(mem, swap_used_gb=2.5), wait=1)
         with self.assertRaises(module.Refused):
-            module.check_memory(mem, 6.0, "Here", read=lambda: dict(mem, swap_used_gb=2.5), wait=1)
+            module.check_memory(mem, 6.6, "Here", read=lambda: dict(mem, swap_used_gb=2.5), wait=1)
         here = module.memory()
         self.assertGreater(here["total_gb"], 0)
+        self.assertLessEqual(here["available_gb"], here["total_gb"])
         self.assertIn(here["pressure"], (1, 2, 4))
 
 

@@ -182,14 +182,14 @@ public enum Illuminati {
         // What a model may take: what is free once the app's model is out, less a margin for the Mac, and no more than
         // the GPU may use (macOS gives it about two thirds to three quarters, LocalModel.fit).
         var available: Double { min(total * 0.75, total - (used - freeable) - Room.margin) }
-        // What the MLX helper lets a model take (mlx_cluster.py check_memory): it unloads Ollama, then counts only free,
-        // inactive and purgeable pages, not the rest of the file cache that `available` counts; it keeps the margin (1 GB of
-        // it may go while pressure is normal and swap is steady) and a GPU limit of two thirds up to 36 GB. Counting like
-        // `available` picked a 6.6 GB MLX model the helper then refused with 4.4 GB free.
+        // What the MLX helper lets a model take (mlx_cluster.py memory, check_memory): it unloads Ollama, then counts all
+        // that is not in use (the file cache too, as `available`), within a GPU limit of two thirds up to 36 GB. The pick
+        // here keeps the margin (1 GB of it may go while pressure is normal and swap is steady); the helper pushes further
+        // for a model picked by hand, so one the app picks by itself never leans on other apps.
         var availableMLX: Double {
             let limit = total * (total <= 36 ? 0.67 : 0.75) - 0.5
-            guard let ready else { return min(limit, available) }
-            return min(limit, ready + freeable - (pressure == .normal && !swapGrowing ? Room.margin - 1 : Room.margin))
+            let free = max(ready.map { $0 + freeable } ?? 0, total - (used - freeable))
+            return min(limit, free - (pressure == .normal && !swapGrowing ? Room.margin - 1 : Room.margin))
         }
         func available(for spec: Spec) -> Double { MLXCluster.isMLX(Illuminati.resolved(spec)) ? availableMLX : available }
         static let margin = 1.5
@@ -285,10 +285,13 @@ public enum Illuminati {
             "시작 명령을 실행하지 못했어요"].contains(where: lower.contains) { return .start }
         return nil
     }
-    // The line over an answer another model gave instead.
-    static func movedNote(_ from: Spec, _ to: Spec, _ why: StartFailure) -> String {
-        why == .memory
-            ? L("(메모리가 모자라 \(from.title) 모델 대신 \(to.title) 모델이 답했어요.)", "(\(from.title) did not fit in memory, so \(to.title) answered.)")
+    // The line over an answer another model gave instead, with the refusal's own line (the MLX helper's numbers), so a
+    // shortfall can be checked instead of guessed.
+    static func movedNote(_ from: Spec, _ to: Spec, _ why: StartFailure, reason: String = "") -> String {
+        let line = reason.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+            .first { startFailure($0) == why }.map { " " + $0.replacingOccurrences(of: "MLX: ", with: "") } ?? ""
+        return why == .memory
+            ? L("(메모리가 모자라 \(from.title) 모델 대신 \(to.title) 모델이 답했어요.\(line))", "(\(from.title) did not fit in memory, so \(to.title) answered.\(line))")
             : L("(\(from.title) 모델이 켜지지 않아 \(to.title) 모델이 답했어요.)", "(\(from.title) did not start, so \(to.title) answered.)")
     }
 
@@ -306,8 +309,9 @@ public enum Illuminati {
     // The model to answer with, as a resolved account (any other account comes back as it is). `picked`: the chat's or
     // the caller's pick (a model id or name); `room`: the chat or TODO whose model stays. A pick or pin that no longer
     // exists, cannot read the attached pictures, or no longer fits is picked again. When nothing fits the smallest
-    // answers (`squeezed` true: the reply says so). A model that just could not start (bench) is passed over, a pick too,
-    // until every model has failed.
+    // answers (`squeezed` true: the reply says so). A model that just could not start (bench) is passed over until every
+    // model has failed, Settings' default too; one picked by hand for this chat is tried again each answer (the user asked
+    // for it, and the MLX helper makes room for it), and only the answer it fails in goes to another.
     public static func resolve(_ account: Account, room key: String? = nil, picked: String? = nil,
                                need: Need = Need()) -> (account: Account, spec: Spec?, squeezed: Bool) {
         guard unresolved(account) else { return (account, spec(of: account), false) }
@@ -315,7 +319,8 @@ public enum Illuminati {
         guard !all.isEmpty else { return (account, nil, false) }
         let usable = all.filter { !isBenched($0.id) }
         let list = usable.isEmpty ? all : usable
-        if let picked = (picked.flatMap(spec(named:)) ?? defaultModel.flatMap(spec(id:))).flatMap({ pick in list.contains { $0.id == pick.id } ? pick : nil }) {
+        let hand = picked.flatMap(spec(named:)).flatMap { pick in all.contains { $0.id == pick.id } ? pick : nil }
+        if let picked = hand ?? defaultModel.flatMap(spec(id:)).flatMap({ pick in list.contains { $0.id == pick.id } ? pick : nil }) {
             if let key { setPin(key, picked.id) }
             return (resolved(picked), picked, false)
         }

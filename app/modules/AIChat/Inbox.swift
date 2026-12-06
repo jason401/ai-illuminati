@@ -354,11 +354,15 @@ struct InboxPanel: View {
         case .split(let split):
             let id = Inbox.splitID(split)
             VStack(alignment: .leading, spacing: 0) {
-                row(id, .yellow, name: discussion.conversation(split.room).title, line: L("하위 작업 멈춤 · 작업 폴더는 남아 있어요", "Sub-rooms stopped · work trees kept"),
+                row(id, .yellow, name: discussion.conversation(split.room).title,
+                    line: split.parts.contains { $0.state == .failed && !$0.removed }
+                        ? L("하위 작업이 보고 없이 끝남", "A sub-room ended without a report")
+                        : L("하위 작업 멈춤 · 작업 폴더는 남아 있어요", "Sub-rooms stopped · work trees kept"),
                     time: nil, help: L("이어하기 또는 버리기를 골라 주세요.", "Continue or discard them.")) { discussion.open(split.room) }
                 actions(id) {
                     Button(L("버리기", "Discard")) { if Self.confirmDiscard() { discussion.discardSplitLater(split.room, split.id) } }
                     Button(L("이어하기", "Continue")) { discussion.resumeSplit(split.room, split.id) }.buttonStyle(.borderedProminent)
+                        .disabled(!discussion.canResume(split))
                 }
             }
         case .failed(let room, let name, let text, _):

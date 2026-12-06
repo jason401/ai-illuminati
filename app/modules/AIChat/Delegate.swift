@@ -34,6 +34,8 @@ struct Split: Codable, Equatable {
         var ended: Bool { ![.creating, .ready, .running].contains(state) }
         // Ended without a report, its work tree still there: Continue runs it again, Discard removes it.
         var unfinished: Bool { [.cancelled, .failed].contains(state) && !removed }
+        // Continue can run it again: its work tree was made (a failed SubWork.create leaves none, and no sub-room either).
+        var restartable: Bool { unfinished && tree != nil }
     }
     var id: String
     var room: UUID
@@ -315,10 +317,14 @@ extension Discussion {
     }
 
     // "Continue" on the card: the stopped or failed parts run again in their work trees (a turn each, places as when approved).
+    // A failed part may come after its join turn was already put in (a failure does not pause the split), so the join
+    // mark is cleared too, else the parts' new reports never get one; nothing to run again changes nothing.
     func resumeSplit(_ main: UUID, _ id: String) {
         guard let split = SplitStore.shared.split(main, id), !split.closed else { return }
-        SplitStore.shared.change(main, id) { $0.paused = false; $0.delivered = false }
-        for part in split.parts where part.unfinished && part.tree != nil && conversations.contains(where: { $0.id == part.room }) {
+        let parts = split.parts.filter(canRestart)
+        guard !parts.isEmpty else { return }
+        SplitStore.shared.change(main, id) { $0.paused = false; $0.delivered = false; $0.joinAdded = false }
+        for part in parts {
             SplitStore.shared.changePart(SubRoomLink(room: main, split: id, n: part.n)) { $0.state = .ready }
             queueSub(part.room, question: part.state == .failed
                 ? L("끝나지 않은 하위 작업을 이어서 하고, 끝나면 sub_report로 보고해 주세요.", "Please continue the sub-room's unfinished work and end with sub_report.")
@@ -326,6 +332,8 @@ extension Discussion {
         }
         checkJoin(main)
     }
+    func canRestart(_ part: Split.Part) -> Bool { part.restartable && conversations.contains { $0.id == part.room } }
+    func canResume(_ split: Split) -> Bool { split.parts.contains(where: canRestart) }
     // "Discard" on the card or in the inbox: off the main thread, problems as a card in the main room.
     func discardSplitLater(_ main: UUID, _ id: String) {
         DispatchQueue.global(qos: .userInitiated).async {

@@ -257,6 +257,8 @@ struct SplitProgressCard: View {
                         Spacer()
                         Button(L("버리기", "Discard")) { state.discarding = true }
                         Button(L("이어하기", "Continue")) { discussion.resumeSplit(split.room, split.id) }.buttonStyle(.borderedProminent)
+                            .disabled(!discussion.canResume(split))
+                            .help(discussion.canResume(split) ? "" : L("작업 폴더가 만들어지지 않아 이어할 수 없어요. 버리기로 정리해 주세요.", "Its work tree was never made, so it cannot go on. Discard clears it."))
                     }
                     .confirmationDialog(L("하위 작업을 버릴까요?", "Discard the sub-rooms' work?"), isPresented: $state.discarding) {
                         Button(L("작업 폴더와 브랜치 지우기", "Remove their work trees and branches"), role: .destructive) { discard() }

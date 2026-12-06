@@ -361,12 +361,8 @@ public enum LocalModel {
         #if !arch(arm64)
         return L("Apple 칩 Mac에서만 쓸 수 있어요.", "Needs a Mac with Apple silicon.")
         #else
-        let needed = Int((downloadGB + 2).rounded(.up))
-        let home = URL(fileURLWithPath: AccountStore.home)
-        if let free = try? home.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage,
-           Int(free >> 30) < needed {
-            return L("디스크 여유가 \(needed)GB 이상 필요해요 (지금 \(Int(free >> 30))GB).", "Needs \(needed) GB of free disk space (now \(Int(free >> 30)) GB).")
-        }
+        if let missing = LocalStorage.ollamaMissingReason() { return missing }
+        if let space = LocalStorage.pullSpaceFailure(downloadGB: downloadGB) { return space }
         return nil
         #endif
     }
@@ -432,10 +428,27 @@ public enum LocalModel {
         detailsLock.lock(); detailsCache[key] = found; detailsLock.unlock()
         return found
     }
+    private static let serverLock = NSLock()
+    private static var managedServer: Process?
+    private static var pullingCount = 0
+    static var isPulling: Bool { serverLock.lock(); defer { serverLock.unlock() }; return pullingCount > 0 }
+    static func stopManagedServer() {
+        serverLock.lock(); let process = managedServer; managedServer = nil; serverLock.unlock()
+        guard let process, process.isRunning else { return }
+        DebateCancellation.end(process)
+        process.waitUntilExit()
+    }
+
     // Downloads a model inside the app (POST /api/pull, streamed), reporting the step and how far it is
     // (0…1, nil while there is no total). Returns nil when done, else why it failed.
     public static func pull(_ model: String, cancellation: DebateCancellation?, progress: @escaping (String, Double?) -> Void) -> String? {
-        guard ensureServer() else { return binary == nil ? L("Ollama가 설치돼 있지 않아요.", "Ollama is not installed.") : L("Ollama를 켜지 못했어요.", "Could not start Ollama.") }
+        if let missing = LocalStorage.ollamaMissingReason() { return missing }
+        if let space = LocalStorage.pullSpaceFailure(model: model) { return space }
+        guard ensureServer() else {
+            return LocalStorage.ollamaMissingReason() ?? (binary == nil ? L("Ollama가 설치돼 있지 않아요.", "Ollama is not installed.") : L("Ollama를 켜지 못했어요.", "Could not start Ollama."))
+        }
+        serverLock.lock(); pullingCount += 1; serverLock.unlock()
+        defer { serverLock.lock(); pullingCount = max(0, pullingCount - 1); serverLock.unlock() }
         var request = URLRequest(url: server.appendingPathComponent("api/pull"))
         request.httpMethod = "POST"
         request.timeoutInterval = 600   // between pieces; a big model takes far longer in all
@@ -476,6 +489,7 @@ public enum LocalModel {
 
     // Starts Ollama when it is installed but not running, and waits up to 15 s for it.
     public static func ensureServer() -> Bool {
+        if LocalStorage.ollamaMissingReason() != nil { return false }
         if installedModels() != nil { return true }
         guard let binary else { return false }
         let process = Process()
@@ -487,6 +501,7 @@ public enum LocalModel {
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
         guard (try? process.run()) != nil else { return false }
+        serverLock.lock(); managedServer = process; serverLock.unlock()
         for _ in 0..<30 {
             Thread.sleep(forTimeInterval: 0.5)
             if installedModels(timeout: 1) != nil { return true }
@@ -505,9 +520,12 @@ public enum LocalModel {
         guard enabled else {
             return .failure(.failed(L("Illuminati가 꺼져 있어요. 설정 → 채팅 → AI별 설정의 모델 칸에서 켤 수 있어요.", "Illuminati is turned off. Turn it on in the Model column of Settings → Chat → Settings by AI.")))
         }
+        if let missing = LocalStorage.ollamaMissingReason() {
+            return .failure(.failed(missing))
+        }
         guard ensureServer() else {
-            return .failure(.failed(binary == nil ? L("Ollama가 설치돼 있지 않아요. 설정 → 계정 → 계정 추가 → 로컬 모델 (내 Mac)에서 설치하세요.", "Ollama is not installed. Install a model in Settings → Accounts → Add account → Local Models (this Mac).")
-                                    : L("Ollama를 켜지 못했어요.", "Could not start Ollama.")))
+            return .failure(.failed(LocalStorage.ollamaMissingReason() ?? (binary == nil ? L("Ollama가 설치돼 있지 않아요. 설정 → 계정 → 계정 추가 → 로컬 모델 (내 Mac)에서 설치하세요.", "Ollama is not installed. Install a model in Settings → Accounts → Add account → Local Models (this Mac).")
+                                    : L("Ollama를 켜지 못했어요.", "Could not start Ollama."))))
         }
         var waiting = false
         while gate.wait(timeout: .now() + 0.2) == .timedOut {
@@ -758,6 +776,11 @@ public enum LocalUsage {
         guard LocalModel.binary != nil else {
             result.needsLogin = true
             result.note = L("설치가 필요해요 (설정 → 계정)", "Needs installing (Settings → Accounts)")
+            return result
+        }
+        if let missing = LocalStorage.ollamaMissingReason() {
+            result.needsLogin = true
+            result.note = missing
             return result
         }
         if let names = LocalModel.installedModels() {

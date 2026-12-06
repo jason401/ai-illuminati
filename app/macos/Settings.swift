@@ -1111,6 +1111,10 @@ struct AccountsSettingsTab: View {
                     SettingsRow(title: L("모델", "Models")) {
                         SettingsAction(title: L("고르기·받기·지우기…", "Pick, download, delete…")) { LocalModelsWindow.shared.show(model: model) }
                     }
+                    Divider()
+                    SettingsRow(title: L("저장 위치", "Storage")) {
+                        SettingsAction(title: L("위치 보기·옮기기…", "View or move…")) { LocalModelsWindow.shared.show(model: model) }
+                    }
                 }
             }
     }

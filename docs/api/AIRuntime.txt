@@ -317,6 +317,52 @@ LocalStats.perSecond | var perSecond: Double?
 LocalStats.promptPerSecond | var promptPerSecond: Double?
 LocalStats.tokens | var tokens: Int?
 LocalStats.total | var total: TimeInterval
+LocalStorage | enum LocalStorage
+LocalStorage.Backup | struct Backup
+LocalStorage.Backup.bytes | let bytes: Int64
+LocalStorage.Backup.path | let path: String
+LocalStorage.Entry | struct Entry
+LocalStorage.Entry.bytes | let bytes: Int64
+LocalStorage.Entry.freeBytes | let freeBytes: Int64?
+LocalStorage.Entry.kind | let kind: LocalStorage.Kind
+LocalStorage.Entry.state | let state: LocalStorage.State
+LocalStorage.Kind | enum Kind
+LocalStorage.Kind.hub | case hub
+LocalStorage.Kind.init(rawValue:) | init?(rawValue: String)
+LocalStorage.Kind.ollama | case ollama
+LocalStorage.MoveResult | struct MoveResult
+LocalStorage.MoveResult.error | let error: String?
+LocalStorage.MoveResult.externalBackups | let externalBackups: [String]
+LocalStorage.Progress | struct Progress
+LocalStorage.Progress.copiedBytes | let copiedBytes: Int64
+LocalStorage.Progress.fraction | let fraction: Double?
+LocalStorage.Progress.step | let step: String
+LocalStorage.Progress.totalBytes | let totalBytes: Int64
+LocalStorage.State | enum State
+LocalStorage.State.custom(reason:) | case custom(reason: String)
+LocalStorage.State.external(target:volume:) | case external(target: String, volume: String)
+LocalStorage.State.internal | case `internal`
+LocalStorage.State.missing(target:volume:) | case missing(target: String, volume: String)
+LocalStorage.Status | struct Status
+LocalStorage.Status.backupBytes | var backupBytes: Int64 { get }
+LocalStorage.Status.backups | let backups: [LocalStorage.Backup]
+LocalStorage.Status.customReason | var customReason: String? { get }
+LocalStorage.Status.displayLocation | var displayLocation: String { get }
+LocalStorage.Status.freeBytes | var freeBytes: Int64? { get }
+LocalStorage.Status.hub | let hub: LocalStorage.Entry
+LocalStorage.Status.isExternal | var isExternal: Bool { get }
+LocalStorage.Status.missingVolume | var missingVolume: String? { get }
+LocalStorage.Status.ollama | let ollama: LocalStorage.Entry
+LocalStorage.Status.totalBytes | var totalBytes: Int64 { get }
+LocalStorage.deleteBackups() | static func deleteBackups() -> (freedBytes: Int64, error: String?)
+LocalStorage.formatBytes(_:) | static func formatBytes(_ bytes: Int64) -> String
+LocalStorage.hasOllamaManifests() | static func hasOllamaManifests() -> Bool
+LocalStorage.move(to:cancellation:stopOllamaApp:startOllamaApp:progress:) | static func move(to root: URL, cancellation: DebateCancellation? = nil, stopOllamaApp: (() -> Bool)? = nil, startOllamaApp: (() -> Bool)? = nil, progress: ((LocalStorage.Progress) -> Void)? = nil) -> LocalStorage.MoveResult
+LocalStorage.ollamaMissingReason() | static func ollamaMissingReason() -> String?
+LocalStorage.restartOllamaIfNeeded(stopOllamaApp:startOllamaApp:) | @discardableResult static func restartOllamaIfNeeded(stopOllamaApp: (() -> Bool)? = nil, startOllamaApp: (() -> Bool)? = nil) -> Bool
+LocalStorage.returnToInternal(cancellation:stopOllamaApp:startOllamaApp:progress:) | static func returnToInternal(cancellation: DebateCancellation? = nil, stopOllamaApp: (() -> Bool)? = nil, startOllamaApp: (() -> Bool)? = nil, progress: ((LocalStorage.Progress) -> Void)? = nil) -> LocalStorage.MoveResult
+LocalStorage.status(ollamaModelCount:) | static func status(ollamaModelCount: Int? = nil) -> LocalStorage.Status
+LocalStorage.usesVolume(_:) | static func usesVolume(_ mountPath: String) -> Bool
 LocalThinking | enum LocalThinking
 LocalThinking.choice(_:stepped:) | static func choice(_ level: String?, stepped: Bool) -> String
 LocalThinking.level(_:hard:quick:defaults:) | static func level(_ account: Account, hard: Bool, quick: Bool = false, defaults: UserDefaults = .app) -> String?
@@ -351,6 +397,7 @@ LocalWeb.resolveForTests | static var resolveForTests: ((String) -> [String])?
 LocalWeb.search(_:cancellation:) | static func search(_ arguments: [String : Any], cancellation: DebateCancellation? = nil) -> LocalAgent.Output
 MLXCluster | enum MLXCluster
 MLXCluster.Busy | struct Busy
+MLXCluster.Busy.beatS | let beatS: Double?
 MLXCluster.Busy.by | let by: String?
 MLXCluster.Busy.init(from:) | init(from decoder: any Decoder) throws
 MLXCluster.Busy.model | let model: String?
@@ -367,6 +414,7 @@ MLXCluster.Entry.title | let title: String
 MLXCluster.Facts | struct Facts
 MLXCluster.Facts.busy | let busy: MLXCluster.Busy?
 MLXCluster.Facts.diskFreeGb | let diskFreeGb: Double?
+MLXCluster.Facts.hubOk | let hubOk: Bool?
 MLXCluster.Facts.init(from:) | init(from decoder: any Decoder) throws
 MLXCluster.Facts.memory | let memory: MLXCluster.Memory?
 MLXCluster.Facts.models | let models: [MLXCluster.Model]
@@ -375,14 +423,23 @@ MLXCluster.Facts.running | let running: MLXCluster.Running?
 MLXCluster.Facts.venvs | let venvs: [MLXCluster.Venv]
 MLXCluster.Link | struct Link
 MLXCluster.Link.cable | let cable: Bool
+MLXCluster.Link.code | var code: String?
 MLXCluster.Link.common | let common: String?
+MLXCluster.Link.found | var found: String?
 MLXCluster.Link.init(from:) | init(from decoder: any Decoder) throws
 MLXCluster.Link.ipSet | let ipSet: Bool
+MLXCluster.Link.listening | var listening: Bool?
+MLXCluster.Link.log | var log: [String]?
+MLXCluster.Link.mode | var mode: String?
 MLXCluster.Link.myIp | let myIp: String?
+MLXCluster.Link.paired | var paired: Bool?
+MLXCluster.Link.pairedSince | var pairedSince: Double?
+MLXCluster.Link.pairing | var pairing: Double?
 MLXCluster.Link.peer | let peer: String?
 MLXCluster.Link.peerIp | let peerIp: String?
 MLXCluster.Link.remote | let remote: MLXCluster.Facts?
 MLXCluster.Link.rttMs | let rttMs: Double?
+MLXCluster.Link.seenS | var seenS: Double?
 MLXCluster.Link.ssh | let ssh: Bool?
 MLXCluster.Link.stage | let stage: Int
 MLXCluster.Link.why | let why: String?
@@ -413,18 +470,23 @@ MLXCluster.Venv.mlxLm | let mlxLm: String
 MLXCluster.Venv.name | let name: String
 MLXCluster.account(repo:title:pair:pipeline:) | static func account(repo: String, title: String, pair: Bool, pipeline: Bool) -> Account
 MLXCluster.address | static let address: String
+MLXCluster.cancelPair() | static func cancelPair()
 MLXCluster.catalog | static var catalog: [MLXCluster.Entry] { get }
 MLXCluster.cleanup() | static func cleanup()
 MLXCluster.command(repo:pair:pipeline:) | static func command(repo: String, pair: Bool, pipeline: Bool) -> String
 MLXCluster.configure(peer:myIP:peerIP:) | static func configure(peer: String, myIP: String, peerIP: String) -> String?
 MLXCluster.isMLX(_:) | static func isMLX(_ account: Account) -> Bool
 MLXCluster.isPair(_:) | static func isPair(_ account: Account) -> Bool
+MLXCluster.pair() | static func pair() -> String?
+MLXCluster.peerName | static var peerName: String { get }
 MLXCluster.port | static let port: Int
 MLXCluster.pull(_:revision:pair:cancellation:progress:) | static func pull(_ repo: String, revision: String?, pair: Bool, cancellation: DebateCancellation, progress: @escaping (Bool, Double?) -> Void) -> String?
+MLXCluster.releaseHere() | static func releaseHere()
 MLXCluster.remove(_:pair:) | static func remove(_ repo: String, pair: Bool) -> String?
 MLXCluster.settings() | static func settings() -> (peer: String, myIP: String, peerIP: String)
 MLXCluster.status(deep:after:) | static func status(deep: Bool, after previous: MLXCluster.Status? = nil) -> MLXCluster.Status?
 MLXCluster.stop(wait:) | static func stop(wait: TimeInterval? = nil)
+MLXCluster.unpair() | static func unpair()
 MLXCluster.update(progress:) | static func update(progress: @escaping (String) -> Void) -> (done: Bool, summary: String)
 MLXCluster.versionName(_:) | static func versionName(_ venv: String) -> String
 NativePermission | struct NativePermission

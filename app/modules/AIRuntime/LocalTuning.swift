@@ -93,7 +93,7 @@ extension LocalModel {
         familySampling(model, thinking: thinking) ?? downloadedSampling(model) ?? commonSampling
     }
     static func downloadedSampling(_ repo: String) -> Sampling? {
-        let snapshots = URL(fileURLWithPath: AccountStore.home + "/.cache/huggingface/hub/models--" + repo.replacingOccurrences(of: "/", with: "--") + "/snapshots")
+        let snapshots = URL(fileURLWithPath: MLXCluster.hub + "/models--" + repo.replacingOccurrences(of: "/", with: "--") + "/snapshots")
         let folders = (try? FileManager.default.contentsOfDirectory(at: snapshots, includingPropertiesForKeys: nil)) ?? []
         for folder in folders {
             guard let data = try? Data(contentsOf: folder.appendingPathComponent("generation_config.json")),

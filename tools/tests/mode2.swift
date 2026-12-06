@@ -3869,6 +3869,201 @@ func testIlluminatiFallback() {
     print("PASS: Illuminati fallback (a model refused for memory sits out, the next answers and says so, real earlier turns in the hands loop, a tool-less model marked)")
 }
 
+func testLocalStorage() {
+    let fm = FileManager.default
+    let home = AccountStore.home
+    let ollama = LocalStorage.ollamaPath
+    let hub = LocalStorage.hubPath
+    let extRoot = home + "/local-storage-ext"
+    let extRoot2 = home + "/local-storage-ext2"
+    let pullsDir = MLXCluster.home + "/pulls"
+    let savedServer = LocalModel.server
+    defer {
+        LocalModel.server = savedServer
+        LocalStorage.envForTests = nil
+        LocalStorage.launchctlForTests = nil
+        LocalStorage.freeBytesForTests = nil
+        LocalStorage.fsTypeForTests = nil
+        LocalStorage.isLocalVolumeForTests = nil
+        LocalStorage.failSwapForTests = nil
+        LocalStorage.postSwapVerifyForTests = nil
+        for path in [home + "/.ollama", home + "/.cache/huggingface", extRoot, extRoot2, pullsDir + "/test-pull.json"] {
+            try? fm.removeItem(atPath: path)
+        }
+    }
+    try? fm.removeItem(atPath: home + "/.ollama")
+    try? fm.removeItem(atPath: home + "/.cache/huggingface")
+    try? fm.removeItem(atPath: extRoot)
+    try? fm.removeItem(atPath: extRoot2)
+
+    // 1. Clean test home: internal, 0 bytes, and status/guard never auto-mkdir model folders.
+    LocalStorage.envForTests = [:]
+    LocalStorage.launchctlForTests = .some(nil)
+    let empty = LocalStorage.status(ollamaModelCount: nil)
+    expect(empty.ollama.state == .internal && empty.hub.state == .internal && empty.totalBytes == 0 && empty.backups.isEmpty,
+           "empty storage starts internal with 0 bytes")
+    expect(LocalStorage.ollamaMissingReason() == nil && !fm.fileExists(atPath: ollama) && !fm.fileExists(atPath: hub),
+           "checking storage never auto-creates model folders")
+
+    // 2. api/tags has models while manifests is empty -> custom warning.
+    let mismatch = LocalStorage.status(ollamaModelCount: 2)
+    expect(mismatch.customReason != nil, "models in api/tags with empty manifests is treated as custom")
+
+    // 3. Populate fake Ollama (blobs + manifest) and HF hub (blob + two relative symlinks + generation_config.json).
+    try! fm.createDirectory(atPath: ollama + "/blobs", withIntermediateDirectories: true)
+    try! fm.createDirectory(atPath: ollama + "/manifests/registry.ollama.ai/library/demo", withIntermediateDirectories: true)
+    let blobA = Data(repeating: 0x41, count: 1024), blobB = Data(repeating: 0x42, count: 2048)
+    try! blobA.write(to: URL(fileURLWithPath: ollama + "/blobs/sha256-aaaa"))
+    try! blobB.write(to: URL(fileURLWithPath: ollama + "/blobs/sha256-bbbb"))
+    let manifest = #"{"schemaVersion":2,"config":{"digest":"sha256:aaaa","size":1024},"layers":[{"digest":"sha256:bbbb","size":2048}]}"#
+    try! Data(manifest.utf8).write(to: URL(fileURLWithPath: ollama + "/manifests/registry.ollama.ai/library/demo/latest"))
+
+    let hfModel = hub + "/models--org--demo"
+    try! fm.createDirectory(atPath: hfModel + "/blobs", withIntermediateDirectories: true)
+    try! fm.createDirectory(atPath: hfModel + "/snapshots/rev1", withIntermediateDirectories: true)
+    let hfBlob = Data(repeating: 0x55, count: 4096)
+    try! hfBlob.write(to: URL(fileURLWithPath: hfModel + "/blobs/hash1"))
+    try! fm.createSymbolicLink(atPath: hfModel + "/snapshots/rev1/model.safetensors", withDestinationPath: "../../blobs/hash1")
+    try! fm.createSymbolicLink(atPath: hfModel + "/snapshots/rev1/dup.safetensors", withDestinationPath: "../../blobs/hash1")
+    let genCfg = Data(#"{"do_sample":true,"temperature":0.85,"top_p":0.92,"top_k":30}"#.utf8)
+    try! genCfg.write(to: URL(fileURLWithPath: hfModel + "/snapshots/rev1/generation_config.json"))
+
+    let filled = LocalStorage.status(ollamaModelCount: 1)
+    let expectedOllamaBytes = Int64(blobA.count + blobB.count + manifest.utf8.count)
+    let expectedHubBytes = Int64(hfBlob.count + genCfg.count)
+    expect(filled.ollama.state == .internal && filled.hub.state == .internal && filled.customReason == nil,
+           "populated manifests clears custom mismatch")
+    expect(filled.ollama.bytes == expectedOllamaBytes && filled.hub.bytes == expectedHubBytes,
+           "sizes follow symlinks and count shared target once: ollama=\(filled.ollama.bytes)/\(expectedOllamaBytes), hub=\(filled.hub.bytes)/\(expectedHubBytes)")
+    expect(LocalModel.downloadedSampling("org/demo")?.temperature == 0.85,
+           "LocalTuning reads generation_config.json via MLXCluster.hub")
+
+    // 4. OLLAMA_MODELS env and launchctl block moving.
+    try! fm.createDirectory(atPath: extRoot, withIntermediateDirectories: true)
+    LocalStorage.freeBytesForTests = { _ in 100 * (1 << 30) }
+    LocalStorage.envForTests = ["OLLAMA_MODELS": "/custom/ollama"]
+    expect(LocalStorage.status().customReason != nil && LocalStorage.move(to: URL(fileURLWithPath: extRoot)).error != nil,
+           "OLLAMA_MODELS env marks custom and blocks move")
+    LocalStorage.envForTests = [:]
+    LocalStorage.launchctlForTests = .some("/launchctl/ollama")
+    expect(LocalStorage.status().customReason != nil && LocalStorage.move(to: URL(fileURLWithPath: extRoot)).error != nil,
+           "launchctl OLLAMA_MODELS marks custom and blocks move")
+    LocalStorage.launchctlForTests = .some(nil)
+
+    // 5. Destination validation: exFAT, network volume, low space, ancestor/self.
+    LocalStorage.fsTypeForTests = { _ in "exfat" }
+    expect(LocalStorage.move(to: URL(fileURLWithPath: extRoot)).error?.contains("exFAT") == true, "exFAT is refused")
+    LocalStorage.fsTypeForTests = { _ in "apfs" }
+    LocalStorage.isLocalVolumeForTests = { _ in false }
+    expect(LocalStorage.move(to: URL(fileURLWithPath: extRoot)).error != nil, "non-local volume is refused")
+    LocalStorage.isLocalVolumeForTests = { _ in true }
+    LocalStorage.freeBytesForTests = { _ in 10 * (1 << 30) }
+    expect(LocalStorage.move(to: URL(fileURLWithPath: extRoot)).error != nil, "less than size+15GB free is refused")
+    LocalStorage.freeBytesForTests = { _ in 100 * (1 << 30) }
+    expect(LocalStorage.move(to: URL(fileURLWithPath: home)).error != nil, "ancestor folder is refused")
+
+    // 6. Active MLX pull blocks move; done pull allows it.
+    try! fm.createDirectory(atPath: pullsDir, withIntermediateDirectories: true)
+    try! Data(#"{"state":"pulling"}"#.utf8).write(to: URL(fileURLWithPath: pullsDir + "/test-pull.json"))
+    expect(LocalStorage.move(to: URL(fileURLWithPath: extRoot)).error != nil, "active MLX pull blocks move")
+    try! Data(#"{"state":"done"}"#.utf8).write(to: URL(fileURLWithPath: pullsDir + "/test-pull.json"))
+
+    // 7. Rollback on mid-swap failure and on post-swap verification failure.
+    LocalStorage.failSwapForTests = { $0 == .hub }
+    let failedSwap = LocalStorage.move(to: URL(fileURLWithPath: extRoot))
+    LocalStorage.failSwapForTests = nil
+    expect(failedSwap.error != nil && LocalStorage.status().ollama.state == .internal && LocalStorage.status().hub.state == .internal
+           && LocalStorage.status().backups.isEmpty && !fm.fileExists(atPath: extRoot + "/ollama") && !fm.fileExists(atPath: extRoot + "/ollama.partial"),
+           "mid-swap failure rolls back both folders and cleans destination")
+
+    LocalStorage.postSwapVerifyForTests = { "simulated post-swap failure" }
+    let failedPost = LocalStorage.move(to: URL(fileURLWithPath: extRoot))
+    LocalStorage.postSwapVerifyForTests = nil
+    expect(failedPost.error == "simulated post-swap failure" && LocalStorage.status().ollama.state == .internal && LocalStorage.status().hub.state == .internal,
+           "post-swap failure rolls back both folders")
+
+    // 8. Successful move to external root.
+    var sawProgress = false
+    let moved = LocalStorage.move(to: URL(fileURLWithPath: extRoot)) { _ in sawProgress = true }
+    expect(moved.error == nil && sawProgress, "move succeeds and reports progress: \(moved.error ?? "")")
+    expect(fm.fileExists(atPath: extRoot + "/.metadata_never_index"), "Spotlight exclusion file created at root")
+    let afterMove = LocalStorage.status(ollamaModelCount: 1)
+    expect(afterMove.isExternal && afterMove.missingVolume == nil && afterMove.customReason == nil
+           && afterMove.ollama.bytes == expectedOllamaBytes && afterMove.hub.bytes == expectedHubBytes,
+           "after move: external state, same deduplicated sizes")
+    expect(afterMove.backups.count == 2 && afterMove.backupBytes == expectedOllamaBytes + expectedHubBytes,
+           "originals kept as .bak-* backups: \(afterMove.backups)")
+    expect(LocalStorage.usesVolume(extRoot) && !LocalStorage.usesVolume("/Volumes/SomeOtherDisk"), "usesVolume matches external root")
+    let movedSnap = extRoot + "/huggingface-hub/models--org--demo/snapshots/rev1/model.safetensors"
+    expect((try? fm.destinationOfSymbolicLink(atPath: movedSnap)) == "../../blobs/hash1",
+           "HF snapshot relative symlink preserved after ditto copy")
+    expect(LocalModel.downloadedSampling("org/demo")?.temperature == 0.85,
+           "LocalTuning still reads generation_config.json through external symlink")
+
+    // 9. verifyCopy catches mismatched counts/bytes, missing Ollama blob, and broken HF symlink.
+    let brokenOllama = home + "/local-storage-broken-ollama"
+    defer { try? fm.removeItem(atPath: brokenOllama) }
+    try! fm.copyItem(atPath: extRoot + "/ollama", toPath: brokenOllama)
+    try! fm.removeItem(atPath: brokenOllama + "/blobs/sha256-bbbb")
+    expect(LocalStorage.verifyCopy(source: extRoot + "/ollama", destination: brokenOllama, kind: .ollama) != nil,
+           "verifyCopy rejects missing Ollama blob (count/bytes mismatch)")
+    // Same count/bytes, but manifest references a missing blob:
+    expect(LocalStorage.verifyCopy(source: brokenOllama, destination: brokenOllama, kind: .ollama)?.contains("sha256-bbbb") == true,
+           "verifyCopy checks manifest blob references directly")
+    let brokenHub = home + "/local-storage-broken-hub"
+    defer { try? fm.removeItem(atPath: brokenHub) }
+    try! fm.copyItem(atPath: extRoot + "/huggingface-hub", toPath: brokenHub)
+    try! fm.removeItem(atPath: brokenHub + "/models--org--demo/blobs/hash1")
+    expect(LocalStorage.verifyCopy(source: extRoot + "/huggingface-hub", destination: brokenHub, kind: .hub) != nil,
+           "verifyCopy rejects broken HF snapshot symlink (count/bytes mismatch)")
+    // Same count/bytes, but snapshot symlink is dangling:
+    expect(LocalStorage.verifyCopy(source: brokenHub, destination: brokenHub, kind: .hub) != nil,
+           "verifyCopy checks HF snapshot symlink resolution directly")
+
+    // 10. Permanently delete previous copies (.bak-*).
+    let deleted = LocalStorage.deleteBackups()
+    expect(deleted.error == nil && deleted.freedBytes == expectedOllamaBytes + expectedHubBytes && LocalStorage.status().backups.isEmpty,
+           "deleteBackups removes .bak-* copies and frees bytes")
+
+    // 11. Dangling symlink guard (external disk unplugged) blocks ensureServer, ask, pull, unsuitable, LocalModelStore.start.
+    let savedOllamaTarget = try! fm.destinationOfSymbolicLink(atPath: ollama)
+    try! fm.removeItem(atPath: ollama)
+    try! fm.createSymbolicLink(atPath: ollama, withDestinationPath: "/Volumes/FakeSSD/AI-Models/ollama")
+    let missingStatus = LocalStorage.status()
+    expect(missingStatus.missingVolume == "FakeSSD" && LocalStorage.ollamaMissingReason()?.contains("FakeSSD") == true,
+           "dangling symlink reports missing volume name")
+    expect(!LocalModel.ensureServer(), "ensureServer refuses when external disk is missing")
+    let askMissing = LocalModel.ask(LocalModel.legacy[0], prompt: "hi", images: [], timeout: 5, cancellation: nil, progress: nil)
+    if case .failure(.failed(let why)) = askMissing { expect(why.contains("FakeSSD"), "ask failure names missing volume: \(why)") }
+    else { expect(false, "ask must fail when disk is missing") }
+    expect(LocalModel.pull("qwen3:8b", cancellation: nil) { _, _ in }?.contains("FakeSSD") == true, "pull failure names missing volume")
+    expect(LocalModel.unsuitable(downloadGB: 1)?.contains("FakeSSD") == true, "unsuitable names missing volume")
+    let store = LocalModelStore()
+    store.start()
+    expect(!store.starting && store.startFailure?.contains("FakeSSD") == true, "LocalModelStore.start refuses when disk is missing")
+    expect(!fm.fileExists(atPath: "/Volumes/FakeSSD/AI-Models/ollama"), "missing guard never auto-creates target")
+
+    // Restore valid external symlink and check pull space refusal (< model + 15GB).
+    try! fm.removeItem(atPath: ollama)
+    try! fm.createSymbolicLink(atPath: ollama, withDestinationPath: savedOllamaTarget)
+    LocalStorage.freeBytesForTests = { _ in 10 * (1 << 30) }
+    expect(LocalModel.pull("qwen3:8b", cancellation: nil) { _, _ in } != nil && LocalModel.unsuitable(downloadGB: 5) != nil,
+           "pull and unsuitable refuse when volume has less than model+15GB free")
+    LocalStorage.freeBytesForTests = { _ in 100 * (1 << 30) }
+
+    // 12. Return to internal SSD.
+    let returned = LocalStorage.returnToInternal()
+    expect(returned.error == nil && returned.externalBackups.count == 2, "returnToInternal succeeds and keeps external .bak copies: \(returned)")
+    let afterReturn = LocalStorage.status(ollamaModelCount: 1)
+    expect(!afterReturn.isExternal && afterReturn.ollama.state == .internal && afterReturn.hub.state == .internal
+           && afterReturn.ollama.bytes == expectedOllamaBytes && afterReturn.hub.bytes == expectedHubBytes,
+           "after return: both internal with identical sizes")
+    let internalSnap = hub + "/models--org--demo/snapshots/rev1/model.safetensors"
+    expect((try? fm.destinationOfSymbolicLink(atPath: internalSnap)) == "../../blobs/hash1",
+           "HF relative symlink preserved after returning to internal")
+    print("PASS: LocalStorage (status, custom/OLLAMA_MODELS, validation, move/ditto/verify/rollback, dangling guards, pull space, delete backups, return to internal)")
+}
+
 runTest("testIlluminati", testIlluminati)
 runTest("testRunConditions", testRunConditions)
 runTest("testMacHands", testMacHands)
@@ -3902,6 +4097,7 @@ runTest("testKnowledgeSyncReviewHost", testKnowledgeSyncReviewHost)
 
 runTest("testClaudeAgentStream", testClaudeAgentStream)
 runTest("testMLXCluster", testMLXCluster)
+runTest("testLocalStorage", testLocalStorage)
 runTest("testAgentRooms", testAgentRooms)
 runTest("testProjectHandoff", testProjectHandoff)
 runTest("testDocumentsProject", testDocumentsProject)

@@ -29,6 +29,12 @@ final class LocalModelStore: ObservableObject {
         didSet { if showAll { loadLibrary() } }
     }
     @Published var checking = false                      // looking up a typed name's size
+    @Published var storage: LocalStorage.Status?
+    @Published var storageMoving = false
+    @Published var storageProgress: LocalStorage.Progress?
+    @Published var storageMessage: String?
+    @Published var storageError = false
+    private var storageCancellation: DebateCancellation?
     // Server examples the user hid (by model name); "Show all" lists them again with a button to bring them back.
     @Published var hiddenPresets = UserDefaults.app.stringArray(forKey: "localModels.hiddenServerPresets") ?? [] {
         didSet { UserDefaults.app.set(hiddenPresets, forKey: "localModels.hiddenServerPresets") }
@@ -38,8 +44,123 @@ final class LocalModelStore: ObservableObject {
         DispatchQueue.global(qos: .userInitiated).async {
             let list = LocalModel.installed(timeout: 2)
             let version = list == nil ? nil : LocalModel.version()
-            DispatchQueue.main.async { self.installed = list; self.version = version; self.checked = true; done?() }
+            let storage = LocalStorage.status(ollamaModelCount: list?.count)
+            DispatchQueue.main.async {
+                self.installed = list; self.version = version; self.storage = storage; self.checked = true
+                done?()
+            }
             if LocalModel.refreshCatalog() { DispatchQueue.main.async { self.catalog = LocalModel.catalog } }
+        }
+    }
+
+    static func quitOllamaApp() -> Bool {
+        let apps = NSWorkspace.shared.runningApplications.filter {
+            $0.bundleIdentifier?.lowercased().contains("ollama") == true || $0.localizedName == "Ollama"
+        }
+        guard !apps.isEmpty else { return true }
+        apps.forEach { $0.terminate() }
+        let until = Date().addingTimeInterval(5)
+        while Date() < until && apps.contains(where: { !$0.isTerminated }) { Thread.sleep(forTimeInterval: 0.1) }
+        return apps.allSatisfy(\.isTerminated)
+    }
+
+    static func relaunchOllama() -> Bool {
+        let app = URL(fileURLWithPath: "/Applications/Ollama.app")
+        guard FileManager.default.fileExists(atPath: app.path) else { return LocalModel.ensureServer() }
+        DispatchQueue.main.async { NSWorkspace.shared.open(app) }
+        for _ in 0..<30 {
+            Thread.sleep(forTimeInterval: 0.5)
+            if LocalModel.installedModels(timeout: 1) != nil { return true }
+        }
+        return false
+    }
+
+    func moveStorage() {
+        guard !storageMoving else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.prompt = L("여기로 옮기기", "Move Here")
+        panel.message = L("Ollama와 MLX 모델을 저장할 폴더를 고르세요 (APFS 또는 HFS+ 디스크만 지원).", "Choose a folder for Ollama and MLX models (APFS or HFS+ disks only).")
+        guard panel.runModal() == .OK, let root = panel.url else { return }
+        runStorageMove { cancel, report in
+            LocalStorage.move(to: root, cancellation: cancel, stopOllamaApp: Self.quitOllamaApp, startOllamaApp: Self.relaunchOllama, progress: report)
+        } doneNote: { _ in L("모델 폴더를 옮겼어요. 동작을 확인한 뒤 [이전 사본 지우기]로 내장 공간을 비우세요.", "Moved the model folders. Check that models work, then press Delete Previous Copy to free internal space.") }
+    }
+
+    func returnStorageToInternal() {
+        guard !storageMoving else { return }
+        let alert = NSAlert()
+        alert.messageText = L("모델 폴더를 내장 SSD로 되돌릴까요?", "Return models to the internal SSD?")
+        alert.informativeText = L("외장 디스크의 모델을 내장 SSD로 복사한 뒤 심볼릭 링크를 해제해요. 외장의 기존 폴더는 .bak 사본으로 남겨 둬요.",
+                                  "Copies models back to the internal SSD and removes the symlinks. The external folders are kept as .bak copies.")
+        alert.addButton(withTitle: L("되돌리기", "Return"))
+        alert.addButton(withTitle: L("취소", "Cancel"))
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        runStorageMove { cancel, report in
+            LocalStorage.returnToInternal(cancellation: cancel, stopOllamaApp: Self.quitOllamaApp, startOllamaApp: Self.relaunchOllama, progress: report)
+        } doneNote: { result in
+            if result.externalBackups.isEmpty { return L("내장 SSD로 되돌렸어요.", "Returned to the internal SSD.") }
+            return L("내장 SSD로 되돌렸어요. 외장 사본은 남겨 두었어요: ", "Returned to the internal SSD. External copies kept at: ")
+                + result.externalBackups.map { ($0 as NSString).lastPathComponent }.joined(separator: ", ")
+        }
+    }
+
+    private func runStorageMove(_ work: @escaping (DebateCancellation, @escaping (LocalStorage.Progress) -> Void) -> LocalStorage.MoveResult,
+                                doneNote: @escaping (LocalStorage.MoveResult) -> String) {
+        let cancel = DebateCancellation()
+        storageCancellation = cancel
+        storageMessage = nil
+        storageError = false
+        storageMoving = true
+        storageProgress = nil
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = work(cancel) { p in DispatchQueue.main.async { self.storageProgress = p } }
+            DispatchQueue.main.async {
+                self.storageMoving = false
+                self.storageProgress = nil
+                self.storageCancellation = nil
+                if let err = result.error {
+                    self.storageError = !cancel.isCancelled
+                    self.storageMessage = err
+                } else {
+                    self.storageError = false
+                    self.storageMessage = doneNote(result)
+                }
+                self.refresh()
+                MLXStore.shared.refresh(deep: false)
+            }
+        }
+    }
+
+    func cancelStorageMove() { storageCancellation?.cancel() }
+
+    func confirmDeleteBackups() {
+        guard let current = storage, !current.backups.isEmpty else { return }
+        let size = LocalStorage.formatBytes(current.backupBytes)
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = L("이전 사본(\(size))을 완전히 지울까요?", "Permanently delete previous copies (\(size))?")
+        alert.informativeText = L("휴지통을 거치지 않고 바로 삭제해 디스크 공간을 비워요. 되돌릴 수 없어요.\n\n",
+                                  "Deletes immediately without Trash to free disk space. This cannot be undone.\n\n")
+            + current.backups.map(\.path).joined(separator: "\n")
+        alert.addButton(withTitle: L("완전히 지우기", "Delete Permanently"))
+        alert.addButton(withTitle: L("취소", "Cancel"))
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = LocalStorage.deleteBackups()
+            DispatchQueue.main.async {
+                if let err = result.error {
+                    self.storageError = true
+                    self.storageMessage = err
+                } else {
+                    self.storageError = false
+                    self.storageMessage = L("이전 사본 \(LocalStorage.formatBytes(result.freedBytes))를 지웠어요.", "Deleted \(LocalStorage.formatBytes(result.freedBytes)) of previous copies.")
+                }
+                self.refresh()
+            }
         }
     }
 
@@ -152,6 +273,11 @@ final class LocalModelStore: ObservableObject {
     // Turns Ollama on: its app when there is one (it keeps running on its own), else `ollama serve`; waits up to 15 s.
     func start() {
         guard !starting else { return }
+        if let missing = LocalStorage.ollamaMissingReason() {
+            startFailure = missing
+            message = missing
+            return
+        }
         starting = true
         startFailure = nil
         let app = URL(fileURLWithPath: "/Applications/Ollama.app")
@@ -164,7 +290,7 @@ final class LocalModelStore: ObservableObject {
             } else { ok = LocalModel.ensureServer() }
             DispatchQueue.main.async {
                 self.starting = false
-                if !ok { self.startFailure = L("Ollama를 켜지 못했어요.", "Could not start Ollama.") }
+                if !ok { self.startFailure = LocalStorage.ollamaMissingReason() ?? L("Ollama를 켜지 못했어요.", "Could not start Ollama.") }
                 self.refresh()
             }
         }
@@ -235,6 +361,7 @@ struct LocalModelsView: View {
             }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
+                    storageSection
                     installedSection
                     ForEach([LocalModel.Fit.good, .tight, .tooBig], id: \.rawValue) { fit in
                         if fit != .tooBig || store.showAll { recommended(fit) }
@@ -261,6 +388,69 @@ struct LocalModelsView: View {
     private func header(_ title: String) -> some View {
         Text(title).font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
             .padding(.horizontal, 10).padding(.top, 10).padding(.bottom, 4)
+    }
+
+    // Where Ollama and MLX models live: internal SSD, external symlink, missing disk, or custom Ollama setting.
+    @ViewBuilder private var storageSection: some View {
+        if let status = store.storage {
+            let detail = LocalStorage.formatBytes(status.totalBytes)
+                + (status.freeBytes.map { L(" · 남은 공간 ", " · ") + LocalStorage.formatBytes($0) + L("", " free") } ?? "")
+            let color: Color = status.missingVolume != nil ? .red : status.customReason != nil ? .orange : .primary
+            header(L("모델 저장 위치", "Model storage"))
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 6) {
+                    Text(status.displayLocation).font(.system(size: 12, weight: .medium)).foregroundStyle(color).lineLimit(1)
+                    if status.missingVolume == nil {
+                        Text("· " + detail).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    Spacer(minLength: 4)
+                }
+                if let custom = status.customReason {
+                    Text(custom).font(.system(size: 10)).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                } else if let volume = status.missingVolume {
+                    Text(L("모델 폴더가 있는 외장 디스크(\(volume))가 연결돼 있지 않아요.", "The external disk (\(volume)) holding your model folder is not connected."))
+                        .font(.system(size: 10)).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+                }
+                if store.storageMoving {
+                    let progress = store.storageProgress
+                    HStack(spacing: 8) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            if let f = progress?.fraction { ProgressView(value: f) } else { ProgressView().controlSize(.small) }
+                            Text(progress.map { $0.step + ($0.totalBytes > 0 ? " · \(LocalStorage.formatBytes($0.copiedBytes)) / \(LocalStorage.formatBytes($0.totalBytes))" : "") }
+                                 ?? L("준비하는 중…", "Preparing…"))
+                                .font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                        Button(L("취소", "Cancel")) { store.cancelStorageMove() }
+                    }
+                } else {
+                    HStack(spacing: 6) {
+                        Button(L("다른 곳으로 옮기기…", "Move…")) { store.moveStorage() }
+                            .disabled(status.customReason != nil || status.missingVolume != nil)
+                        if status.isExternal && status.missingVolume == nil && status.customReason == nil {
+                            Button(L("내장으로 되돌리기", "Return to Internal")) { store.returnStorageToInternal() }
+                        }
+                        if !status.backups.isEmpty {
+                            Button(L("이전 사본 지우기 (\(LocalStorage.formatBytes(status.backupBytes)))", "Delete Previous Copy (\(LocalStorage.formatBytes(status.backupBytes)))")) {
+                                store.confirmDeleteBackups()
+                            }
+                        }
+                        Spacer(minLength: 0)
+                    }
+                }
+                if let note = store.storageMessage {
+                    HStack(alignment: .top, spacing: 4) {
+                        Text(note).font(.system(size: 10)).foregroundStyle(store.storageError ? Color.orange : Color.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 4)
+                        Button { store.storageMessage = nil } label: { Image(systemName: "xmark") }.buttonStyle(.plainHit).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .controlSize(.small)
+            .padding(8)
+            .background(RoundedRectangle(cornerRadius: 6).fill(Color.secondary.opacity(0.08)))
+            .padding(.horizontal, 10).padding(.vertical, 4)
+        }
     }
 
     // What Ollama already has: in the list or not, with Delete.

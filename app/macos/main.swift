@@ -34,6 +34,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PhoneUsage {
     private var pullTimer: Timer?
     private var memoryCleanupTimer: Timer?
     private var wakeObservation: NSObjectProtocol?
+    private var mountObservation: NSObjectProtocol?
+    private var unmountObservation: NSObjectProtocol?
 
     private var markTimer: Timer?
     private var runningObservation: AnyCancellable?
@@ -132,6 +134,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PhoneUsage {
         wakeObservation = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
             DispatchQueue.main.asyncAfter(deadline: .now() + 20) { self?.autoPullProjects() }   // the network comes back after wake
         }
+        mountObservation = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didMountNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.handleVolumeMounted()
+        }
+        unmountObservation = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willUnmountNotification, object: nil, queue: .main) { [weak self] note in
+            self?.handleVolumeWillUnmount(note)
+        }
         // The halo works while any chat is answering and shimmers when the last one finishes.
         runningObservation = discussion.$runningRooms.map { !$0.isEmpty }.removeDuplicates().sink { [weak self] running in
             guard let self else { return }
@@ -195,6 +203,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PhoneUsage {
         markTimer?.invalidate()
         memoryCleanupTimer?.invalidate()
         if let motionObservation { NSWorkspace.shared.notificationCenter.removeObserver(motionObservation) }
+        if let mountObservation { NSWorkspace.shared.notificationCenter.removeObserver(mountObservation) }
+        if let unmountObservation { NSWorkspace.shared.notificationCenter.removeObserver(unmountObservation) }
         TodoScheduler.shared?.closeClocks()
         discussion.cancelAll()
         discussion.saveDrafts()   // unsent message boxes and their pictures wait for the next launch
@@ -304,6 +314,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PhoneUsage {
         guard model.autoPullMain else { return }
         let projects = SidebarProjects.group(discussion.listedConversations.filter(\.hasContent), todo: TodoStore.shared.snapshot, pinned: []).projects
         GitBranchStore.shared.autoPull(projects.flatMap(\.bindings))
+    }
+
+    // External model disk mounted: if Ollama started earlier with 0 models while manifests exist, restart it.
+    private func handleVolumeMounted() {
+        DispatchQueue.global(qos: .utility).async {
+            LocalStorage.restartOllamaIfNeeded(stopOllamaApp: LocalModelStore.quitOllamaApp, startOllamaApp: LocalModelStore.relaunchOllama)
+            DispatchQueue.main.async {
+                LocalModelStore.shared.refresh()
+                LocalWatch.shared.refresh()
+                self.refresh()
+            }
+        }
+    }
+
+    // External model disk ejecting: unload mmap'd models and stop servers before the volume disappears.
+    private func handleVolumeWillUnmount(_ note: Notification) {
+        let path = (note.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL)?.path
+        DispatchQueue.global(qos: .userInitiated).async {
+            let affected = path.map { LocalStorage.usesVolume($0) } ?? LocalStorage.status().isExternal
+            guard affected else { return }
+            LocalServer.stopAll(quitting: true)
+            MLXCluster.stop(wait: 3)
+            LocalModel.unload()
+            DispatchQueue.main.async {
+                LocalWatch.shared.refresh()
+                LocalModelStore.shared.refresh()
+            }
+        }
     }
 
     func phoneUsageSnapshot() -> PhoneUsageSnapshot {
@@ -442,7 +480,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PhoneUsage {
         content.local = loaded.map { loaded in
             LocalFooter(title: entry.map(LocalModel.shortName) ?? loaded.title, engine: entry.map(LocalModel.engine) ?? loaded.engine,
                         answering: watch.answering, minutes: watch.answering ? nil : LocalGauge.minutesLeft(loaded.until),
-                        here: watch.memory, pair: loaded.pair, peer: watch.peer, peerFailed: watch.peerFailed, peerName: loaded.pair ? MLXCluster.settings().peer : "")
+                        here: watch.memory, pair: loaded.pair, peer: watch.peer, peerFailed: watch.peerFailed, peerName: loaded.pair ? MLXCluster.peerName : "")
         }
         // Also seen with Settings closed; read again each time the panel opens.
         content.updateProgress = model.updater.progress

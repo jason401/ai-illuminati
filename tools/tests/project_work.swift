@@ -1222,7 +1222,7 @@ func testQueuedMessages() {
     var prompts: [String] = [], hold = true
     chat.workspaceAnswer = { _, prompt, _, _, _ in
         lock.lock(); prompts.append(prompt); let n = prompts.count, wait = hold; lock.unlock()
-        if wait { gate.wait() }
+        if wait { _ = gate.wait(timeout: .now() + 30) }   // never stuck: a missed signal fails the checks below instead
         return .success("done \(n)")
     }
     func turns() -> [ChatTurn] { chat.conversation(room).turns }
@@ -1263,21 +1263,24 @@ func testQueuedMessages() {
     // Steering: with a channel that can take it, the message goes into the answer; read, it is that turn's; not read, it comes back.
     lock.lock(); hold = true; lock.unlock()
     chat.draft = "sixth"; chat.send()
-    let channel = chat.steers[room]!
+    // The answer starts on its worker: wait for its channel instead of reading it at once (a crash under load).
+    settle { chat.steers[room] != nil }
+    guard let channel = chat.steers[room] else { expect(false, "the turn has a steering channel"); return }
     expect(channel.attach(), "the turn has an open channel")
     var written: [String] = []
     channel.tools { written.append($0); return true }
     chat.draft = "steer me"; chat.send()
     chat.draft = "not read"; chat.send()
     expect(chat.current.queued == nil && chat.steering[room]?.count == 2 && written.count == 2, "both went into the answer, nothing queued")
-    channel.read(written[0])
-    settle { turns()[4].followUps != nil }
-    expect(turns()[4].followUps == ["steer me"], "a read message is that turn's: \(String(describing: turns()[4].followUps))")
+    if let first = written.first { channel.read(first) }
+    settle { turns().count > 4 && turns()[4].followUps != nil }
+    let steered = turns().count > 4 ? turns()[4].followUps : nil
+    expect(steered == ["steer me"], "a read message is that turn's: \(String(describing: steered))")
     channel.detach()
     lock.lock(); hold = false; lock.unlock()
     gate.signal()
     settle { turns().count == 6 && turns()[5].final != nil }
-    expect(turns().count == 6 && turns()[5].question == "not read" && chat.steering[room] == nil, "an unread one is sent as the next message")
+    expect(turns().count == 6 && turns().last?.question == "not read" && chat.steering[room] == nil, "an unread one is sent as the next message")
     print("PASS: queued messages (sent together, keeps its place, saved, Stop keeps them, Send now, batches by way, steering read and unread)")
 }
 

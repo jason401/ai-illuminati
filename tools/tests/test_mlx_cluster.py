@@ -144,7 +144,8 @@ class ClusterTests(unittest.TestCase):
                         MLX_CLUSTER_SSH=str(bin_ / "ssh"), MLX_CLUSTER_PING=str(bin_ / "ping"), MLX_CLUSTER_IFCONFIG=str(bin_ / "ifconfig"),
                         MLX_CLUSTER_NETWORKSETUP=str(bin_ / "networksetup"), MLX_CLUSTER_PYPI="http://127.0.0.1:%d/pypi" % port,
                         MLX_CLUSTER_HF_API="http://127.0.0.1:%d/api" % port, FAKE_PY=PY, AI_ILLUMINATI_LANG="en",
-                        MLX_CLUSTER_RESERVE_GB="0", MLX_CLUSTER_NAME="here")   # the memory check must not depend on what this Mac has free
+                        MLX_CLUSTER_RESERVE_GB="0", MLX_CLUSTER_NAME="here",   # the memory check must not depend on what this Mac has free
+                        MLX_CLUSTER_CHECK_S="0.5", MLX_CLUSTER_BEAT_S="3")     # a lost cable or beat is seen in seconds, not 10-15
         self.env.pop("MLX_CLUSTER_HOME", None)
         self.serves = []
 
@@ -676,7 +677,6 @@ class ClusterTests(unittest.TestCase):
         self.assertIn("not pairing", ask({"op": "pair", "pub": "2"}, signed=False)[-1]["_err"])   # no key exchange after [Connect] ended
 
     def test_rank_ends_itself_when_the_beats_stop(self):
-        self.env["MLX_CLUSTER_BEAT_S"] = "3"
         self.pair_up()
         self.pull("fake/model", "--pair")
         p, port = self.serve("--model", "fake/model", "--pair")

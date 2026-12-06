@@ -212,7 +212,8 @@ do {
     expect(pipes[1].mailStarted.wait(timeout: .now() + 2) == .success, "the slow call started")
     let asked = Date()
     let listed = face.tools().count, moods = face.moods(), slow = FaceLink.slowTools(face.tools())
-    expect(Date().timeIntervalSince(asked) < 0.3 && listed == 3 && moods == ["happy", "sad"] && slow == ["mail_messages"],
+    // Under 1 s, well below the slow call's 1.5 s: a busy Mac (contracts compile beside it) cannot fail it.
+    expect(Date().timeIntervalSince(asked) < 1.0 && listed == 3 && moods == ["happy", "sad"] && slow == ["mail_messages"],
            "the tool list does not wait behind a slow call")
     expect(done.wait(timeout: .now() + 5) == .success && slowReply["isError"] as? Bool == false, "and the slow call still ends with its answer")
     // (e) The wait counts from the ask: a call in line behind another gets only what is left of its own wait, and

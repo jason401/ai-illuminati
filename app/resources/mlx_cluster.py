@@ -63,6 +63,7 @@ KO = (os.environ.get("AI_ILLUMINATI_LANG") or "ko") != "en"
 RESERVE_GB = float(os.environ.get("MLX_CLUSTER_RESERVE_GB") or 1.5)   # left for macOS and other apps (tests set 0)
 KV_GB = float(os.environ.get("MLX_CLUSTER_KV_GB") or 1.0)             # KV cache and activations for an ordinary context
 BEAT_LIMIT = float(os.environ.get("MLX_CLUSTER_BEAT_S") or 10)    # rank 1 ends itself after this long without a beat
+CHECK_S = float(os.environ.get("MLX_CLUSTER_CHECK_S") or 3)       # serve checks the other Mac this often (tests: shorter)
 HELLO_PORT = int(os.environ.get("MLX_CLUSTER_HELLO_PORT") or 52741)
 RING_PORT = int(os.environ.get("MLX_CLUSTER_RING_PORT") or 32323)   # mlx.launch's first ring port
 PROTO = 1       # the paired protocol; a Mac with another number is told to update its app
@@ -1295,7 +1296,10 @@ def pull_here(repo, revision, progress):
             while child.poll() is None:
                 # Over ssh a cancel shows as a broken pipe here: hf (its own session) ends with it below.
                 progress(step="download", bytes=repo_bytes(model_dir(repo)), total=total)
-                time.sleep(1)
+                try:
+                    child.wait(timeout=1)   # a finished download goes on at once
+                except subprocess.TimeoutExpired:
+                    pass
         finally:
             if child.poll() is None:
                 try:
@@ -1716,7 +1720,7 @@ def cmd_serve(args):
                 code = child.returncode or 1   # mlx.launch says 0 even when a rank died
                 log(say("서버가 멈췄어요. 위 기록에 이유가 있어요.", "The server stopped; the lines above say why."))
                 break
-            if args.pair and time.time() - last_ping >= 3:
+            if args.pair and time.time() - last_ping >= CHECK_S:
                 last_ping = time.time()
                 answers = ping(cfg["peer_ip"]) is not None if via_ssh else channel(["beat", run_id], timeout=2.5)[0]
                 misses = 0 if answers else misses + 1

@@ -174,11 +174,15 @@ public enum Illuminati {
         var swapGrowing = false
         var loaded: String? = nil   // the model in memory (spec id)
         var ready: Double? = nil    // free, inactive and purgeable pages: what the MLX helper counts (nil: not read)
+        var wired: Double? = nil    // iogpu.wired_limit_mb in GB, when someone set it (nil: macOS's own limit)
         init(total: Double, used: Double, freeable: Double, pressure: LocalGauge.Pressure = .normal, swapGrowing: Bool = false, loaded: String? = nil,
-             ready: Double? = nil) {
+             ready: Double? = nil, wired: Double? = nil) {
             self.total = total; self.used = used; self.freeable = freeable; self.pressure = pressure; self.swapGrowing = swapGrowing; self.loaded = loaded
-            self.ready = ready
+            self.ready = ready; self.wired = wired
         }
+        // The MLX helper's GPU limit (mlx_cluster.py memory): iogpu.wired_limit_mb when set, else two thirds up to 36 GB
+        // and three quarters above; less 0.5 GB as check_memory takes it.
+        var mlxLimit: Double { (wired ?? total * (total <= 36 ? 0.67 : 0.75)) - 0.5 }
         // What a model may take: what is free once the app's model is out, less a margin for the Mac, and no more than
         // the GPU may use (macOS gives it about two thirds to three quarters, LocalModel.fit).
         var available: Double { min(total * 0.75, total - (used - freeable) - Room.margin) }
@@ -188,7 +192,7 @@ public enum Illuminati {
         // fits without other apps; the helper itself pushes up to 1 GB further into them for whatever model starts (one
         // picked by hand, or the app's pick when memory shrank before it started or nothing fits and the smallest goes).
         var availableMLX: Double {
-            let limit = total * (total <= 36 ? 0.67 : 0.75) - 0.5
+            let limit = mlxLimit
             let free = max(ready.map { $0 + freeable } ?? 0, total - (used - freeable))
             return min(limit, free - (pressure == .normal && !swapGrowing ? Room.margin - 1 : Room.margin))
         }
@@ -263,7 +267,12 @@ public enum Illuminati {
         let freeable = loaded.map { !$0.server || $0.account != nil } == true ? Double(memory.model) / gb : 0
         let specID = loaded.flatMap { loaded in models.first { loaded.isFor(resolved($0)) }?.id }
         return Room(total: Double(memory.total) / gb, used: Double(memory.used) / gb, freeable: freeable, pressure: memory.pressure,
-                    swapGrowing: growing, loaded: specID, ready: LocalGauge.ready().map { Double($0) / gb })
+                    swapGrowing: growing, loaded: specID, ready: LocalGauge.ready().map { Double($0) / gb }, wired: wiredLimit())
+    }
+    private static func wiredLimit() -> Double? {
+        var mb: Int64 = 0, size = MemoryLayout<Int64>.size   // an int32 fills the low half
+        guard sysctlbyname("iogpu.wired_limit_mb", &mb, &size, nil, 0) == 0, mb > 0 else { return nil }
+        return Double(mb) / 1024
     }
 
     // MARK: The model menu: what each model needs and whether it fits now
@@ -288,7 +297,7 @@ public enum Illuminati {
     // This Mac: what is not in use once the app's model is out, and the GPU limit (MLX's two thirds, Ollama's three quarters).
     static func free(_ room: Room, mlx: Bool) -> Free {
         let free = mlx ? max(room.ready.map { $0 + room.freeable } ?? 0, room.total - (room.used - room.freeable)) : room.total - (room.used - room.freeable)
-        return Free(free: max(0, free), limit: mlx ? room.total * (room.total <= 36 ? 0.67 : 0.75) - 0.5 : room.total * 0.75)
+        return Free(free: max(0, free), limit: mlx ? room.mlxLimit : room.total * 0.75)
     }
     static func mlxFit(need: Double, free: Double, limit: Double, pressed: Bool, swapGrowing: Bool) -> Fit {
         if need > limit { return .overLimit }
@@ -314,8 +323,12 @@ public enum Illuminati {
         let need = weightGB(spec) / (spec.isPair ? 2 : 1) + mlxKV, mac = free(room, mlx: true)
         let here: Fit = loaded ? .fits : mlxFit(need: need, free: mac.free, limit: mac.limit, pressed: pressed, swapGrowing: room.swapGrowing)
         guard spec.isPair else { return Check(need: need, fit: here, here: here, peer: nil, loaded: loaded) }
-        let there: Fit = loaded ? .fits : peer.map { mlxFit(need: need, free: $0.availableGb, limit: $0.gpuLimitGb - 0.5, pressed: false, swapGrowing: false) } ?? .unknown
-        func rank(_ fit: Fit) -> Int { switch fit { case .fits: return 0; case .tight: return 1; case .unknown: return 2; case .short: return 3; case .overLimit: return 4 } }
+        let there: Fit = loaded ? .fits : peer.map { mlxFit(need: need, free: $0.availableGb, limit: $0.gpuLimitGb - 0.5, pressed: ($0.pressure ?? 1) != 1,
+                                                            swapGrowing: false) } ?? .unknown
+        // The worse Mac counts; of two short ones, the one further short.
+        func rank(_ fit: Fit) -> Double {
+            switch fit { case .fits: return 0; case .tight: return 1; case .unknown: return 2; case .short(let by): return 3 + by; case .overLimit: return .infinity }
+        }
         return Check(need: need, fit: rank(there) > rank(here) ? there : here, here: here, peer: there, loaded: loaded)
     }
     // Every model's check, and this Mac's free memory for MLX and for Ollama, read once (the menu's main thread: no waiting).
@@ -328,7 +341,7 @@ public enum Illuminati {
     // A one-Mac model's two-Mac twin (the same repo, "· two Macs"), while this Mac is paired: what answers first when it
     // does not fit here.
     public static func twin(_ spec: Spec) -> Spec? {
-        guard !spec.isPair, MLXCluster.isMLX(resolved(spec)), MLXCluster.hasPair else { return nil }
+        guard !spec.isPair, MLXCluster.isMLX(resolved(spec)), MLXCluster.hasPeer else { return nil }
         return models.first { $0.isPair && $0.model == spec.model }
     }
 
@@ -343,14 +356,15 @@ public enum Illuminati {
     }
     static func unbenchForTests() { lock.lock(); benched = [:]; lock.unlock() }
     // Why a failed answer never got its model running: .memory (the MLX helper or Ollama refused it), .start (its
-    // server stopped while starting, or its command did not run); nil for any other failure (a timeout, a broken reply).
+    // server stopped or never answered while starting, or its command did not run); nil for any other failure (an answer
+    // that timed out, a broken reply).
     enum StartFailure { case memory, start }
     static func startFailure(_ why: String) -> StartFailure? {
         let lower = why.lowercased()
         if ["not enough memory", "메모리가 모자라요", "over the gpu limit", "gpu 한도", "requires more system memory", "out of memory",
             "insufficient memory"].contains(where: lower.contains) { return .memory }
         if ["the local server stopped while starting", "로컬 서버가 시작하다 멈췄어요", "could not run the start command",
-            "시작 명령을 실행하지 못했어요"].contains(where: lower.contains) { return .start }
+            "시작 명령을 실행하지 못했어요", "the local server did not start in time", "로컬 서버가 제때 켜지지 않았어요"].contains(where: lower.contains) { return .start }
         return nil
     }
     // The line over an answer another model gave instead, with the refusal's own line (the MLX helper's numbers), so a

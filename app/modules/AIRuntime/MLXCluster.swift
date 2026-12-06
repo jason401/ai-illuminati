@@ -79,6 +79,7 @@ public enum MLXCluster {
     public struct Venv: Codable, Equatable { public let name: String; public let mlx: String; public let mlxLm: String }
     public struct Memory: Codable, Equatable {
         public let totalGb: Double; public let availableGb: Double; public let gpuLimitGb: Double; public let swapUsedGb: Double
+        public var pressure: Int? = nil   // kern.memorystatus_vm_pressure_level: 1 normal, 2 warn, 4 critical
     }
     public struct Model: Codable, Equatable { public let repo: String; public let gb: Double; public let complete: Bool }
     public struct Running: Codable, Equatable { public let model: String; public let pair: Bool; public let since: Double }
@@ -182,7 +183,8 @@ public enum MLXCluster {
     public static func status(deep: Bool, after previous: Status? = nil) -> Status? {
         let result = run(["status"] + (deep ? ["--deep"] : []), timeout: deep ? 30 : 10)
         guard let fresh = result.last.flatMap({ decode(Status.self, $0) }) else { return nil }
-        if deep, let memory = fresh.link.remote?.memory { peerLock.lock(); peerSeen = (memory, Date()); peerLock.unlock() }
+        // A full look that no longer reaches the other Mac forgets what it had, so the menu shows no old numbers.
+        if deep { peerLock.lock(); peerSeen = fresh.link.remote?.memory.map { (memory: $0, at: Date()) }; peerLock.unlock() }
         guard !deep, let old = previous?.link, old.remote != nil, old.ssh == true, fresh.link.stage == 2,
               old.mode == fresh.link.mode, old.paired == fresh.link.paired, fresh.link.badSig != true else { return fresh }
         var link = fresh.link
@@ -196,22 +198,25 @@ public enum MLXCluster {
 
     // The other Mac's memory as a full status last read it (the models window's, or the chat's model menu asking), for
     // the menu to say whether a two-Mac model fits there too. `refreshPeer` reads it again in the background when it is
-    // older than a minute and this Mac is paired; `done` runs on the main thread when a new one came.
+    // older than a minute and this Mac is paired; `done` runs on the main thread when it changed (also when it is gone).
+    // The minute counts from the last try, so an unplugged or sleeping Mac is not asked again on every hover.
     private static let peerLock = NSLock()
     private static var peerSeen: (memory: Memory, at: Date)?
     private static var peerAsking = false
+    private static var peerTried: Date?
     public static var peerMemorySeen: (memory: Memory, at: Date)? { peerLock.lock(); defer { peerLock.unlock() }; return peerSeen }
     static func setPeerMemoryForTests(_ memory: Memory?) { peerLock.lock(); peerSeen = memory.map { ($0, Date()) }; peerLock.unlock() }
     public static func refreshPeer(done: @escaping () -> Void) {
         peerLock.lock()
-        let due = hasPair && !peerAsking && peerSeen.map { Date().timeIntervalSince($0.at) > 60 } != false
-        if due { peerAsking = true }
+        let due = hasPeer && !peerAsking && peerTried.map { Date().timeIntervalSince($0) > 60 } != false
+        if due { peerAsking = true; peerTried = Date() }
+        let had = peerSeen != nil
         peerLock.unlock()
         guard due else { return }
         DispatchQueue.global(qos: .utility).async {
-            let got = status(deep: true)?.link.remote?.memory != nil
-            peerLock.lock(); peerAsking = false; peerLock.unlock()
-            if got { DispatchQueue.main.async(execute: done) }
+            if status(deep: true) == nil { peerLock.lock(); peerSeen = nil; peerLock.unlock() }
+            peerLock.lock(); peerAsking = false; let has = peerSeen != nil; peerLock.unlock()
+            if has || had { DispatchQueue.main.async(execute: done) }
         }
     }
 
@@ -234,6 +239,8 @@ public enum MLXCluster {
     // MARK: Pairing (the app's own link over the cable)
 
     static var hasPair: Bool { FileManager.default.fileExists(atPath: home + "/pair.json") }
+    // Paired, or set up over ssh (cluster.json's peer): the helper reaches the other Mac either way (peer_target).
+    static var hasPeer: Bool { hasPair || !settings().peer.isEmpty }
     private static let listenLock = NSLock()
     private static var listener: Process?
     private static var watching = false
@@ -269,7 +276,10 @@ public enum MLXCluster {
     }
     public static func cancelPair() { run(["pair", "--cancel"], timeout: 10) }
     // Forgets the other Mac here and, when it is there, there too.
-    public static func unpair() { run(["unpair"], timeout: 15) }
+    public static func unpair() {
+        run(["unpair"], timeout: 15)
+        peerLock.lock(); peerSeen = nil; peerTried = nil; peerLock.unlock()
+    }
     // The lent Mac's [Clean Up Now]: ends the rank the other Mac started here and lets this Mac sleep again.
     public static func releaseHere() { run(["release", "--force"], timeout: 30) }
 

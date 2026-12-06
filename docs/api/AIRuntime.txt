@@ -467,6 +467,7 @@ MLXCluster.Memory | struct Memory
 MLXCluster.Memory.availableGb | let availableGb: Double
 MLXCluster.Memory.gpuLimitGb | let gpuLimitGb: Double
 MLXCluster.Memory.init(from:) | init(from decoder: any Decoder) throws
+MLXCluster.Memory.pressure | var pressure: Int?
 MLXCluster.Memory.swapUsedGb | let swapUsedGb: Double
 MLXCluster.Memory.totalGb | let totalGb: Double
 MLXCluster.Model | struct Model

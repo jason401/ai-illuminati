@@ -571,8 +571,10 @@ streams `LocalStream`/`PullStream`, `LocalModel.ask` and the Ollama requests):
   2026-12-05: `checks()` with `Check` (`need`, `fit`, `here`, `peer`, `loaded`), `Fit` and `Free` (`free`, `limit`): the chat's
   model menu (AIChat) shows each model's need and whether it fits now before anyone asks, judged as the MLX helper and Ollama
   judge a model picked by hand; reading memory and the rules stay here. `twin(_:)`: the menu marks a one-Mac model whose
-  two-Mac entry answers when it does not fit here (Answerer tries it first). `MLXCluster.peerMemorySeen` and
-  `refreshPeer(done:)`: the other Mac's memory from the last full status, read again at most once a minute while paired.
+  two-Mac entry answers when it does not fit here (Answerer tries it first, for a hand pick only). `MLXCluster.peerMemorySeen` and
+  `refreshPeer(done:)`: the other Mac's memory from the last full status, tried again at most once a minute while paired
+  (or set up over ssh), forgotten when the other Mac no longer answers. `Memory.pressure`: the other Mac's memory pressure,
+  so the menu judges it as the helper does.
 - The local model gauge (2026-12-01, `LocalGauge.swift`): `LocalGauge` (`Pressure`, `Memory` with `total`/`used`/`model`/
   `swap`/`pressure`/`others`/`free`, `memory(model:)`, `gpu()`, `gb`, `wholeGB`, `minutesLeft`) and `LocalWatch` (`shared`,
   `Sample`, the published `loaded`/`memory`/`peer`/`peerFailed`/`answering`/`gpu`, `enabled`, `start`, `refresh`, `refreshPeer`,

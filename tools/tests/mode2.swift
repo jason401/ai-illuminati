@@ -3867,12 +3867,20 @@ func testIlluminatiFallback() {
     Illuminati.unbenchForTests(); calls = 0
     LocalHands.sendForTests = { body, _, _ in
         calls += 1; bodies.append(body)
-        return calls == 1 ? .failure(.failed(refusal)) : calls == 2 ? .failure(.failed("Two-Mac mode cannot start.")) : .success(["choices": [["message": ["content": "small here"]]]])
+        return calls == 1 ? .failure(.failed(refusal)) : calls == 2 ? .failure(.failed("The local server did not start in time.")) : .success(["choices": [["message": ["content": "small here"]]]])
     }
     bodies = []
     let pastTwin = (try? Answerer.ask(account, prompt: "hi", run: run.picking(model: big.id, effort: nil)).get()) ?? ""
     expect(bodies.map { $0["model"] as? String ?? "" } == [big.model, big.model, small.model] && pastTwin.contains("Small 4B") && Illuminati.isBenched(bigPair.id),
            "the twin cannot start: the next that fits answers: \(pastTwin)")
+    Illuminati.unbenchForTests(); calls = 0
+    LocalHands.sendForTests = { body, _, _ in
+        calls += 1; bodies.append(body)
+        return calls == 1 ? .failure(.failed(refusal)) : .success(["choices": [["message": ["content": "small here"]]]])
+    }
+    bodies = []; Illuminati.setPin("fb-room", nil)
+    _ = Answerer.ask(account, prompt: "hi", run: run)
+    expect(bodies.map { $0["model"] as? String ?? "" } == [big.model, small.model], "the app's own pick never goes to two Macs: \(bodies.map { $0["model"] ?? "" })")
     try? fm.removeItem(atPath: pairFile)
     Illuminati.unbenchForTests(); Illuminati.save([big, small])
     // The model menu's check, as the helper judges a model picked by hand: its weights and 1 GB, with the 1.5 GB spare, of
@@ -3895,6 +3903,11 @@ func testIlluminatiFallback() {
            && short(Illuminati.check(bigPair, room: plenty, peer: peerLow).peer, 1.8) && short(fit(bigPair, plenty, peer: peerLow), 1.8)
            && fit(bigPair, Illuminati.Room(total: 8, used: 0, freeable: 0), peer: peerOK) == .fits,
            "a two-Mac model: half the weights on each Mac, the worse Mac counts, unknown until the other Mac is read: \(pairCheck)")
+    let lowHere = Illuminati.Room(total: 18, used: 15.4, freeable: 0)   // 2.6 GB free: 0.2 GB short after pushing
+    let peerPressed = MLXCluster.Memory(totalGb: 16, availableGb: 4, gpuLimitGb: 10.7, swapUsedGb: 0, pressure: 2)   // 1.3 GB short
+    expect(short(fit(bigPair, lowHere, peer: peerLow), 1.8) && short(fit(bigPair, plenty, peer: peerPressed), 1.3)
+           && Illuminati.Room(total: 18, used: 0, freeable: 0, wired: 14).mlxLimit == 13.5,
+           "both Macs short: the further short shows; the other Mac's pressure counts; a set wired limit is the GPU limit")
     // The Mac's memory as the MLX helper reads it: all that is not in use counts, the file cache too (few free and
     // inactive pages kept a model out that fit, 2026-12-05), within the GPU limit.
     let tight = Illuminati.Room(total: 16, used: 9.5, freeable: 0, ready: 0.5)

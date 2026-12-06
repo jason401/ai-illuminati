@@ -2243,6 +2243,8 @@ struct ChatView<Model: ChatSettings>: View {
         // Read just before the menu opens (the pointer reaches the chip first), so its numbers are the Mac's now.
         .onHover { inside in if inside, let account, Illuminati.isIt(account) { modelChoices.readMemory() } }
         .onAppear { if let account, Illuminati.isIt(account) { modelChoices.readMemory() } }
+        // The chip stays on screen while the AI chip changes, so switching to Illuminati reads too (a click with no hover).
+        .onChange(of: account?.id) { _ in if let account, Illuminati.isIt(account) { modelChoices.readMemory() } }
         .disabled(account == nil || account.map { $0.provider == .ollama && !Illuminati.isIt($0) } == true)
         .help(account == nil ? L("모델: 계정을 하나 고르면 그 계정의 모델을 정할 수 있어요", "Model: pick one account to choose its model")
               : L("이 채팅에서 쓸 모델. 계정을 바꾸거나 자동으로 돌리면 모델도 자동이 돼요.", "The model for this chat. Changing the account, or setting it to automatic, sets the model back to automatic."))
@@ -4392,8 +4394,8 @@ enum ModelMemoryText {
             if let peer = r.peer {
                 let minutes = Int(now.timeIntervalSince(peer.at) / 60)
                 let age = minutes < 1 ? L("방금", "just now") : L("\(minutes)분 전", "\(minutes) min ago")
-                lines.append(L("\(name): 쓸 수 있는 메모리 \(gb(peer.memory.availableGb))GB · GPU 한도 \(gb(peer.memory.gpuLimitGb))GB · \(age)",
-                               "\(name): \(gb(peer.memory.availableGb)) GB free · GPU limit \(gb(peer.memory.gpuLimitGb)) GB · \(age)"))
+                lines.append(L("\(name): 쓸 수 있는 메모리 \(gb(peer.memory.availableGb))GB · GPU 한도 \(gb(peer.memory.gpuLimitGb - 0.5))GB · \(age)",
+                               "\(name): \(gb(peer.memory.availableGb)) GB free · GPU limit \(gb(peer.memory.gpuLimitGb - 0.5)) GB · \(age)"))
             } else {
                 lines.append(L("\(name): 메모리를 아직 못 읽었어요 (연결돼 있으면 곧 읽어요)", "\(name): memory not read yet (soon, while paired)"))
             }

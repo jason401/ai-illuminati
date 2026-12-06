@@ -124,6 +124,18 @@ now = run_log.load()
 run_log.out = real_out
 assert now['models_mb'] == 2048 and now['top_cpu'][0] == '50% python3.12', now
 
+# Stage 9 under memory pressure: 2 shards when macOS says warn or swap grew since the start; local models only said.
+calm = {'pressure': 1, 'swap_mb': 100, 'models_mb': 0}
+assert run_log.shards(4, calm, calm) == (4, []), run_log.shards(4, calm, calm)
+jobs, notes = run_log.shards(4, calm, dict(calm, pressure=2))
+assert jobs == 2 and 'warn' in notes[0], notes
+jobs, notes = run_log.shards(4, calm, dict(calm, swap_mb=1200))
+assert jobs == 2 and 'swap grew 1100 MB' in notes[0], notes
+assert run_log.shards(4, {}, dict(calm, swap_mb=5000)) == (4, []), 'no start reading: no swap comparison'
+assert run_log.shards(2, calm, dict(calm, pressure=4)) == (2, []), 'two or fewer stay'
+jobs, notes = run_log.shards(4, calm, dict(calm, models_mb=8192))
+assert jobs == 4 and notes == ['WARN: local models hold 8.0 GB; timing tests may be slower (unload them in the app to free memory)'], notes
+
 # Only the newest KEEP lines stay.
 run_log.KEEP = 5
 run('flaky', 'testZ')

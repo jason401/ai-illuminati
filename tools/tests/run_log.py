@@ -49,7 +49,29 @@ def load():
             'free_pct': number(out('sysctl', '-n', 'kern.memorystatus_level').strip()),   # the "System-wide memory free percentage"
             'swap_mb': number(swap.group(1)) if swap else None,
             'models_mb': round(sum(p[1] for p in models)),   # Ollama and MLX processes' memory
+            'pressure': number(out('sysctl', '-n', 'kern.memorystatus_vm_pressure_level').strip()),   # 1 normal, 2 warn, 4 critical
             'top_cpu': [f'{p[0]:.0f}% {p[2]}' for p in sorted(procs, reverse=True)[:5]]}
+
+
+SWAP_GROWN_MB = 1024     # swap that grew this much since the run started: the shards fight over memory
+MODELS_WARN_MB = 4096    # local models holding this much: said, not unloaded (the user may be using them)
+
+
+def shards(jobs, start, now):
+    """Stage 9's shard count under memory pressure: 2 instead of more when macOS says warn or worse, or swap grew
+    since the run started (each shard runs its own copy of the app, fake CLIs and git). Returns (jobs, notes)."""
+    notes, why = [], []
+    if (now.get('pressure') or 1) >= 2:
+        why.append(f"memory pressure {'critical' if now['pressure'] >= 4 else 'warn'}")
+    grown = (now.get('swap_mb') or 0) - (start.get('swap_mb') or 0)
+    if start.get('swap_mb') is not None and now.get('swap_mb') is not None and grown >= SWAP_GROWN_MB:
+        why.append(f'swap grew {grown:.0f} MB since the start')
+    if why and jobs > 2:
+        notes.append(f'NOTE: {jobs} -> 2 test shards ({"; ".join(why)})')
+        jobs = 2
+    if (now.get('models_mb') or 0) >= MODELS_WARN_MB:
+        notes.append(f"WARN: local models hold {now['models_mb'] / 1024:.1f} GB; timing tests may be slower (unload them in the app to free memory)")
+    return jobs, notes
 
 
 def read_times(folder):
@@ -307,6 +329,7 @@ def main(argv=None):
         rec.add_argument('--' + name, default='')
     note = sub.add_parser('flaky'); note.add_argument('test'); note.add_argument('--why', default='')
     sub.add_parser('load')
+    sq = sub.add_parser('shards'); sq.add_argument('jobs', type=int); sq.add_argument('start')
     a = parser.parse_args(argv)
     if a.command == 'record':
         record(a)
@@ -314,6 +337,13 @@ def main(argv=None):
         flaky(a)
     elif a.command == 'load':
         print(json.dumps(load()))
+    elif a.command == 'shards':
+        try:
+            start = json.loads(Path(a.start).read_text())
+        except (OSError, ValueError):
+            start = {}
+        jobs, notes = shards(a.jobs, start, load())
+        print('\n'.join([str(jobs)] + notes))
     else:
         report(a if a.command == 'report' else rep.parse_args([]))
 

@@ -346,8 +346,9 @@ late_stages() {
   limit 60 "$TEST_DIR/web-push-check"
   stage_end
 }
+# At a lower priority (nice 10): stage 9's timing checks get the CPU first, these compiles take what is left.
 late_start() {
-  watched $$ "$LEFT" zsh -fc "set -eu; zmodload zsh/datetime; $(typeset -p TEST_DIR CACHE MODULES SELECT SPACE_WEB SCREENS J)
+  watched $$ "$LEFT" nice -n 10 zsh -fc "set -eu; zmodload zsh/datetime; $(typeset -p TEST_DIR CACHE MODULES SELECT SPACE_WEB SCREENS J)
     $(typeset -f limit secs stage_end stage part late_stages); STAGE= STAGE_T0=; late_stages" \
     > "$TEST_DIR/late.log" 2>&1 < /dev/null &
   LATE_PID=$!
@@ -372,6 +373,13 @@ TEST_JOBS=${AI_ILLUMINATI_TEST_JOBS:-$(( P_CORES < 4 ? P_CORES : 4 ))}
 [[ $TEST_JOBS == <1-> ]] || { echo "FAIL: AI_ILLUMINATI_TEST_JOBS must be 1 or more, not '$TEST_JOBS'" >&2; exit 2 }
 # --affected with fewer picked tests than shards: no copy only for the checks outside runTest.
 (( ! SELECT || ${#TESTS} >= TEST_JOBS )) || TEST_JOBS=$(( ${#TESTS} ? ${#TESTS} : 1 ))
+# Memory short now (macOS pressure warn or worse, or swap grew since the start): 2 shards, said; a count set by hand
+# stays. Local models holding much memory are only named (run_log.py shards).
+SQUEEZE=(${(f)"$(PYTHONDONTWRITEBYTECODE=1 python3 tools/tests/run_log.py shards $TEST_JOBS "$TEST_DIR/load-start.json" 2>/dev/null)"}) || SQUEEZE=()
+if (( ${#SQUEEZE} )); then
+  [[ -n ${AI_ILLUMINATI_TEST_JOBS-} || ${SQUEEZE[1]} != <1-> ]] || TEST_JOBS=${SQUEEZE[1]}
+  for line in ${SQUEEZE[2,-1]}; do [[ -n ${AI_ILLUMINATI_TEST_JOBS-} && $line == NOTE:* ]] || echo "    $line"; done
+fi
 # The tests a shard ran (its "▶" lines, in order), as the command that rebuilds and reruns just them in one program
 # with a fresh test home ($TEST_DIR is gone by then; the outside checks run as in the shard).
 shard_rerun() { local names=(${${(M)${(f)"$(<"$TEST_DIR/app-tests-$1.log")"}:#▶ *}#▶ }); echo "AI_ILLUMINATI_TEST_JOBS=1 AI_ILLUMINATI_TEST_ONLY=${(j:,:)names:--} zsh tools/tests/run_mode2.sh" }

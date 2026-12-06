@@ -120,6 +120,7 @@ AssistantFact.subject | var subject: String
 AssistantFact.supersedes | var supersedes: String?
 AssistantFact.tainted | var tainted: Bool
 AssistantFact.text | var text: String
+AssistantFact.topic(_:) | static func topic(_ subject: String) -> String
 AssistantFact.validFrom | var validFrom: Date
 AssistantFact.validUntil | var validUntil: Date?
 AssistantFailure | enum AssistantFailure
@@ -333,7 +334,7 @@ AssistantStore.Mirror.selfNotes | var selfNotes: String
 AssistantStore.Mirror.settings | var settings: AssistantSettings
 AssistantStore.Mirror.wakes | var wakes: [AssistantWake]?
 AssistantStore.Mirror.written | var written: Date
-AssistantStore.addFact(subject:kind:text:validFrom:validUntil:source:tainted:by:supersedes:message:now:) | @discardableResult func addFact(subject: String, kind: AssistantFact.Kind, text: String, validFrom: Date? = nil, validUntil: Date? = nil, source: String, tainted: Bool, by: String, supersedes: String? = nil, message: UUID? = nil, now: Date = Date()) throws -> AssistantFact
+AssistantStore.addFact(subject:kind:text:validFrom:validUntil:source:tainted:by:supersedes:message:keepUserWord:now:) | @discardableResult func addFact(subject: String, kind: AssistantFact.Kind, text: String, validFrom: Date? = nil, validUntil: Date? = nil, source: String, tainted: Bool, by: String, supersedes: String? = nil, message: UUID? = nil, keepUserWord: Bool = false, now: Date = Date()) throws -> AssistantFact
 AssistantStore.addLedger(kind:who:what:due:source:tainted:note:fromMessage:now:) | func addLedger(kind: LedgerItem.Kind, who: String, what: String, due: Date?, source: String?, tainted: Bool, note: String? = nil, fromMessage: UUID? = nil, now: Date = Date()) throws -> LedgerItem
 AssistantStore.addSelfNote(_:at:) | func addSelfNote(_ note: String, at date: Date = Date())
 AssistantStore.adopt(_:) | func adopt(_ mirror: AssistantStore.Mirror)
@@ -350,6 +351,7 @@ AssistantStore.cursor(_:) | func cursor(_ name: String) -> String?
 AssistantStore.day(_:) | func day(_ date: Date) -> String
 AssistantStore.day(_:) | static func day(_ date: Date) -> String
 AssistantStore.dayLine(_:message:at:) | func dayLine(_ line: String, message: UUID? = nil, at date: Date = Date())
+AssistantStore.disagreements(at:) | func disagreements(at date: Date = Date()) -> [[AssistantFact]]
 AssistantStore.expireFact(_:at:unless:) | @discardableResult func expireFact(_ id: String, at date: Date = Date(), unless keep: ((AssistantFact) -> Bool)? = nil) -> Bool
 AssistantStore.facts | var facts: [AssistantFact] { get }
 AssistantStore.forget(_:) | @discardableResult func forget(_ id: UUID) -> Bool

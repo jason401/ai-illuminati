@@ -52,7 +52,7 @@ public final class AssistantTools: ToolProvider {
              ["summary": text], required: ["summary"]),
         tool("assistant_week_summary", "Write this week's summary (Sunday night): what moved, what was decided, what waits. Kept in weeks/ and shown next week.",
              ["summary": text], required: ["summary"]),
-        tool("assistant_fact_add", "Remember one fact on the board: progress, a decision, a status, a deadline, a person's latest context or an event. One line. supersedes: the id of the fact it replaces (that one is closed, not deleted). valid_until: when it stops being true (ISO 8601), optional.",
+        tool("assistant_fact_add", "Remember one fact on the board: progress, a decision, a status, a deadline, a person's latest context or an event. One line. supersedes: the id of the fact it replaces (that one is closed, not deleted); without it, a current fact with the same subject and kind is replaced (events and deadlines only at the same time). valid_until: when it stops being true (ISO 8601), optional.",
              ["subject": text, "kind": ["type": "string", "enum": AssistantFact.Kind.allCases.map(\.rawValue)], "text": text, "supersedes": text,
               "valid_from": text, "valid_until": text], required: ["subject", "kind", "text"]),
         tool("assistant_fact_expire", "Close a fact that is no longer true (it stays on file as expired).", ["id": text, "why": text], required: ["id"]),
@@ -181,7 +181,8 @@ public final class AssistantTools: ToolProvider {
                 let known = Set(store.facts.map(\.id))
                 let fact = try store.addFact(subject: subject, kind: kind, text: text, validFrom: Self.date(arguments["valid_from"]), validUntil: Self.date(arguments["valid_until"]),
                                              source: message.map { "lane:" + $0.uuidString } ?? "assistant", tainted: tainted, by: "assistant",
-                                             supersedes: (arguments["supersedes"] as? String).flatMap { $0.isEmpty ? nil : $0 }, message: message, now: now)
+                                             supersedes: (arguments["supersedes"] as? String).flatMap { $0.isEmpty ? nil : $0 }, message: message,
+                                             keepUserWord: profile != .user || tainted, now: now)
                 // The same current line came back: no chip, since undoing it would delete that older fact.
                 if known.contains(fact.id) {
                     DispatchQueue.main.async { center.refreshBoard(center.now()) }

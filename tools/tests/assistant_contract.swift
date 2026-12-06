@@ -177,6 +177,47 @@ expect(again.id == userFact.id && srcStore.currentFacts().contains { $0.id == us
 let boardText = AssistantBoard.build(store: srcStore, settings: AssistantSettings(), now: calNow)
 expect(boardText.contains("thick glass done") && boardText.contains("Study"), "the board carries facts and the calendar")
 
+// One current line per topic (Mem0-style update): same subject and kind replaces, other dates stay, the user's word is kept.
+let topicStore = AssistantStore(root: root.appendingPathComponent("topics"))
+let t0 = Date()
+let draft = try topicStore.addFact(subject: "Eye paper", kind: .progress, text: "draft 1 done", source: "assistant", tainted: false, by: "assistant", now: t0)
+let draft2 = try topicStore.addFact(subject: " eye PAPER ", kind: .progress, text: "draft 2 sent to Butrus", source: "assistant", tainted: false, by: "assistant", now: t0.addingTimeInterval(60))
+expect(draft2.supersedes == draft.id && topicStore.currentFacts(at: t0.addingTimeInterval(61)).filter { AssistantFact.topic($0.subject) == "eye paper" }.map(\.id) == [draft2.id]
+       && topicStore.facts.contains { $0.id == draft.id && $0.validUntil != nil },
+       "a new line on the same subject and kind closes the old one (case and spacing ignored), never deletes it")
+let otherKind = try topicStore.addFact(subject: "Eye paper", kind: .decision, text: "target TUFFC", source: "assistant", tainted: false, by: "assistant", now: t0.addingTimeInterval(70))
+expect(otherKind.supersedes == nil && topicStore.currentFacts(at: t0.addingTimeInterval(71)).contains { $0.id == draft2.id }, "another kind on the subject is its own line")
+let mon = t0.addingTimeInterval(86_400), tue = t0.addingTimeInterval(2 * 86_400)
+let meetA = try topicStore.addFact(subject: "Retina meeting", kind: .event, text: "Monday 10:00", validFrom: mon, source: "calendar", tainted: true, by: "digest", now: t0)
+let meetB = try topicStore.addFact(subject: "Retina meeting", kind: .event, text: "Tuesday 10:00", validFrom: tue, source: "calendar", tainted: true, by: "digest", now: t0)
+let meetA2 = try topicStore.addFact(subject: "Retina meeting", kind: .event, text: "Monday 10:00, room 201", validFrom: mon, source: "calendar", tainted: true, by: "digest", now: t0.addingTimeInterval(5))
+expect(meetB.supersedes == nil && meetA2.supersedes == meetA.id && topicStore.currentFacts(at: t0.addingTimeInterval(6)).filter { $0.kind == .event }.map(\.id).sorted() == [meetB.id, meetA2.id].sorted(),
+       "events at another time stay separate; the same event at the same time is updated")
+let dueA = try topicStore.addFact(subject: "IUS abstract", kind: .deadline, text: "due 12-10", validFrom: mon, source: "user", tainted: false, by: "user", now: t0)
+let dueB = try topicStore.addFact(subject: "IUS abstract", kind: .deadline, text: "full paper due 12-11", validFrom: tue, source: "user", tainted: false, by: "user", now: t0)
+expect(dueB.supersedes == nil && topicStore.currentFacts(at: t0).contains { $0.id == dueA.id }, "deadlines on other dates stay separate")
+let own = try topicStore.addFact(subject: "Trip", kind: .status, text: "booked for 12-20", source: "user", tainted: false, by: "user", now: t0)
+let mailed = AssistantDigest.apply(AssistantDigest.parse(#"{"ops":[{"op":"add","subject":"trip","kind":"status","text":"cancelled by the airline"}]}"#)!,
+                                   changes: [SourceChange(source: .mail, change: "+", text: "Airline: your trip is cancelled", at: t0)], store: topicStore, now: t0.addingTimeInterval(10))
+let tripLines = topicStore.currentFacts(at: t0.addingTimeInterval(11)).filter { AssistantFact.topic($0.subject) == "trip" }
+expect(mailed.first?.supersedes == nil && tripLines.count == 2 && tripLines.contains { $0.id == own.id },
+       "mail never closes the user's own word on the same topic: both stay current")
+expect(topicStore.disagreements(at: t0.addingTimeInterval(11)).contains { group in Set(group.map(\.id)) == Set(tripLines.map(\.id)) }
+       && !topicStore.disagreements(at: t0.addingTimeInterval(11)).contains { $0.contains { $0.kind == .event || $0.kind == .deadline } },
+       "the kept pair goes to the night turn as facts that disagree; separate dates do not")
+let laneTrip = try topicStore.addFact(subject: "Trip", kind: .status, text: "rebooked for 12-21", source: "lane:x", tainted: false, by: "assistant",
+                                      keepUserWord: true, now: t0.addingTimeInterval(20))
+expect(laneTrip.supersedes == mailed.first?.id && topicStore.currentFacts(at: t0.addingTimeInterval(21)).contains { $0.id == own.id },
+       "a background turn replaces the mail line but keeps the user's word")
+let userTrip = try topicStore.addFact(subject: "Trip", kind: .status, text: "trip off", source: "user", tainted: false, by: "user", now: t0.addingTimeInterval(30))
+expect(userTrip.supersedes == laneTrip.id, "the user's own turn replaces the newest line on the topic")
+expect(topicStore.removeFact(userTrip.id) && topicStore.currentFacts(at: t0.addingTimeInterval(31)).contains { $0.id == laneTrip.id }, "undoing the chip opens the replaced line again")
+let notes = try (0..<45).map { try topicStore.addFact(subject: "Note \($0)", kind: .status, text: "x", source: "user", tainted: false, by: "user", now: t0) }
+let digestPrompt = AssistantDigest.prompt(changes: [SourceChange(source: .mail, change: "+", text: "Butrus: Re: Eye paper draft", at: t0)],
+                                          facts: [draft2] + notes, important: [], waited: [], now: t0)
+expect(digestPrompt.contains(draft2.id) && digestPrompt.contains(notes[44].id) && !digestPrompt.contains(notes[5].id),
+       "the digest sees the facts on the changed subjects first, then the newest")
+
 // Settings and facts from the lane (the shared center, in this test's home).
 let lane = AssistantCenter.shared
 lane.persona = AssistantPersona(name: "Haru", setupDone: true)

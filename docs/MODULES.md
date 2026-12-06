@@ -92,7 +92,7 @@ usage, the isolated CLI launch, notifications, and Mac and phone screens.
 | The assistant is off until enabled. Only its dedicated turns receive assistant tools and a plan requires explicit approval. | App | assistant_contract | Full test |
 | Identity and memory survive changing engines and hand-overs between Macs. The conversation, schedules and approval history are stored under the assistant folder. | App | assistant_contract | Full test |
 | Fixed limits live in `AssistantLimits` only. The lane changes settings only through the registry (`AssistantSettingKey`): a-grade at once with an undo in the user's own turn, everything else a card; outside writing, workers and the digest never change settings; every change is logged and undoable. | App | assistant_contract | Full test |
-| The app reads calendar, mail headers, Notion and TODOs with its own fixed queries; a tool-less digest turns changes into marked facts and wakes a turn only when it says so and a watch is on; the user's own facts outrank everything else. | App | assistant_contract | Full test |
+| The app reads calendar, mail headers, Notion and TODOs with its own fixed queries; a tool-less digest turns changes into marked facts and wakes a turn only when it says so and a watch is on; the user's own facts outrank everything else; a new fact replaces the current one on its subject (not other dates, never a higher rank). | App | assistant_contract | Full test |
 
 Public API: `AssistantCenter` drives the screens and accepts app callbacks, `AssistantStore` owns persistent
 state, `AssistantTools` and `AssistantPolicy` connect to the tool gateway. `AssistantTurn`, `AssistantTrigger`,
@@ -117,6 +117,10 @@ automation the user agreed to; `AssistantCenter.macs` lists Macs the chat may pr
 `AssistantPolicy.allows(_:profile:notion:)` takes the name of the server the App found at mcp.notion.com, whatever the user called it.
 `AssistantCenter.userMemory` takes the turn's text, so the App gives the user's saved facts that match it first
 (`MemoryStore.assistantRule`, 2026-12-05) instead of the oldest ones.
+`AssistantFact.topic` is the one subject key (case and spacing ignored) that `addFact` uses to replace a topic's current line by
+itself; `addFact(keepUserWord:)` lets the tool gateway keep the user's word open in background or outside-steered turns;
+`AssistantStore.disagreements` lists current facts that disagree (what a higher rank kept open) for the night turn, public so the
+contract checks that a protected user fact reaches it (2026-12-06).
 
 
 ### Module map and dependency graph

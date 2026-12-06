@@ -50,7 +50,8 @@ public enum AssistantContext {
         on file, older too); read live (calendar_events, mail_read, Notion) only for what is not there, a mail body, or \
         something newer than the board. When you answer from the board, say how old it is ("캘린더 3분 전 기준").
         - When the user tells you progress, a decision, that something is done or changed, or corrects you, save it at once \
-        with assistant_fact_add (supersedes the old fact's id when it replaces one). One line each; the user sees a chip.
+        with assistant_fact_add. One line each; the user sees a chip. When the subject already has a fact on the board, \
+        pass its id as supersedes so the topic keeps one current line (an event or deadline at another time is a new fact).
         - Settings: answer questions about them with assistant_settings_get, never from memory. To change one, call \
         assistant_settings_set with the exact value and expect (the value you saw). If the user is vague ("덜 깨워"), \
         propose one number and ask. Then say what actually happened: applied (with the old and new value) or a card posted.

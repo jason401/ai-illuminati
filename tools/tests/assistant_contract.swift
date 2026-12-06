@@ -297,16 +297,23 @@ expect(AssistantContext.nightCheck(store: checkStore, now: c0.addingTimeInterval
 let rival = try checkStore.addFact(subject: "LW paper", kind: .progress, text: "submitted", source: "mail", tainted: true, by: "digest", now: c0.addingTimeInterval(32 * day))
 let disputedNight = AssistantContext.nightCheck(store: checkStore, now: c0.addingTimeInterval(32 * day))
 expect(rival.supersedes == nil && disputedNight.asked.isEmpty && disputedNight.text.hasPrefix("Facts that disagree")
-       && disputedNight.text.components(separatedBy: userProgress.id).count == 2,
+       && disputedNight.text.components(separatedBy: userProgress.id).count == 2 && Set(disputedNight.disputes) == [userProgress.id, rival.id],
        "a night with a disagreement keeps the one question for it; a disputed line is not listed twice")
+// A line with an end date ends by itself: it is never due for a check (review, low).
+let endStore = AssistantStore(root: root.appendingPathComponent("ends"))
+let onLeave = try endStore.addFact(subject: "Martin", kind: .status, text: "on leave", validUntil: c0.addingTimeInterval(90 * day), source: "user", tainted: false, by: "user", now: c0)
+let openLeave = try endStore.addFact(subject: "Emma", kind: .status, text: "on leave", source: "user", tainted: false, by: "user", now: c0)
+expect(onLeave.recheckAt == nil && openLeave.recheckAt != nil && endStore.dueFacts(at: c0.addingTimeInterval(60 * day)).map(\.id) == [openLeave.id],
+       "a status that ends on its own date is not asked about; one without an end is")
 
 // 잊기: out of the facts at once, back with Undo for 30 days, then gone; erasing early is the user's. The copy for other Macs never has it.
 let history = checkStore.root.appendingPathComponent("facts-history.jsonl")
 expect(checkStore.forgetFact(venue.id, at: c0.addingTimeInterval(day)) && !checkStore.facts.contains { $0.id == venue.id }
        && checkStore.forgotten(at: c0.addingTimeInterval(day)).map(\.fact) == [venue] && checkStore.lookup("TUFFC").isEmpty,
        "a forgotten fact leaves the facts and lookup and waits in the history")
-let checkCopy = String(decoding: try JSONEncoder().encode(checkStore.mirror(device: "x", now: c0.addingTimeInterval(day))), as: UTF8.self)
-expect(!checkCopy.contains("TUFFC") && FileManager.default.fileExists(atPath: history.path), "the hand-over copy carries no forgotten fact")
+let checkCopy = checkStore.mirror(device: "x", now: c0.addingTimeInterval(day))
+expect(checkCopy.facts?.contains(venue) == false && checkCopy.forgotten?.map(\.fact) == [venue] && FileManager.default.fileExists(atPath: history.path),
+       "the hand-over copy carries the forgotten fact only as its Undo line")
 expect(checkStore.restoreFact(venue.id, at: c0.addingTimeInterval(30 * day)) && checkStore.currentFacts(at: c0.addingTimeInterval(30 * day)).contains(venue)
        && checkStore.forgotten(at: c0.addingTimeInterval(30 * day)).isEmpty, "Undo within 30 days brings the line back as it was")
 expect(checkStore.forgetFact(venue.id, at: c0.addingTimeInterval(31 * day)) && checkStore.forgetFact(mailStatus.id, at: c0.addingTimeInterval(40 * day))
@@ -320,6 +327,34 @@ expect(checkStore.forgetFact(spoken.id, at: c0.addingTimeInterval(41 * day)) && 
        && !checkStore.forgotten(at: c0.addingTimeInterval(41 * day)).contains { $0.fact.id == spoken.id }, "forgetting the message takes its forgotten fact out of the history too")
 expect(checkStore.eraseForgotten(mailStatus.id, at: c0.addingTimeInterval(41 * day)) && checkStore.forgotten(at: c0.addingTimeInterval(41 * day)).isEmpty
        && !checkStore.restoreFact(mailStatus.id, at: c0.addingTimeInterval(41 * day)), "the user can erase a forgotten line for good")
+
+// Hand-over (review A4): the Undo list goes whole with the copy and replaces the other Mac's, so a fact whose message one Mac
+// forgot never comes back from another Mac's older list. A copy from before that keeps only this Mac's lines for facts it lacks.
+let macB = AssistantStore(root: root.appendingPathComponent("macB")), macA = AssistantStore(root: root.appendingPathComponent("macA"))
+let h0 = Date(timeIntervalSince1970: 1_810_000_000)
+let figuresSaid = LaneMessage(at: h0, kind: .user, text: "Eye paper: figures done")
+macB.append(figuresSaid)
+let figures = try macB.addFact(subject: "Eye paper", kind: .progress, text: "figures done", source: "lane:x", tainted: false, by: "user",
+                               message: figuresSaid.id, now: h0)
+expect(macB.forgetFact(figures.id, at: h0.addingTimeInterval(60)), "B forgets the fact in the window")
+macA.adopt(macB.mirror(device: "B", now: h0.addingTimeInterval(120)))
+expect(macA.forgotten(at: h0.addingTimeInterval(120)).map(\.fact.id) == [figures.id], "A takes over with B's Undo list")
+expect(macA.forget(figuresSaid.id) && macA.forgotten(at: h0.addingTimeInterval(150)).isEmpty, "A forgets the message, and its fact's Undo with it")
+macB.adopt(macA.mirror(device: "A", now: h0.addingTimeInterval(180)))
+expect(!macB.restoreFact(figures.id, at: h0.addingTimeInterval(200)) && !macB.facts.contains { $0.id == figures.id }
+       && macB.forgotten(at: h0.addingTimeInterval(200)).isEmpty, "back on B, Undo cannot bring back the fact A forgot with its message")
+let macC = AssistantStore(root: root.appendingPathComponent("macC"))
+let lostVisa = try macC.addFact(subject: "Visa", kind: .status, text: "filed", source: "user", tainted: false, by: "user", now: h0)
+let keptVenue = try macC.addFact(subject: "Venue", kind: .decision, text: "TUFFC", source: "user", tainted: false, by: "user", now: h0)
+expect(macC.forgetFact(lostVisa.id, at: h0.addingTimeInterval(60)) && macC.forgetFact(keptVenue.id, at: h0.addingTimeInterval(60)), "C forgets two lines")
+var olderCopy = macA.mirror(device: "A", now: h0.addingTimeInterval(300))
+olderCopy.forgotten = nil; olderCopy.facts = (olderCopy.facts ?? []) + [keptVenue]
+macC.adopt(olderCopy)
+expect(macC.forgotten(at: h0.addingTimeInterval(300)).map(\.fact.id) == [lostVisa.id] && macC.facts.contains { $0.id == keptVenue.id },
+       "an older copy without the Undo list: only the Undo of a fact the copy lacks stays")
+// The window reads the history again only when the file changed (here another writer emptied it).
+try Data().write(to: macC.root.appendingPathComponent("facts-history.jsonl"))
+expect(macC.forgotten(at: h0.addingTimeInterval(300)).isEmpty, "a changed history file is read again")
 
 // Settings and facts from the lane (the shared center, in this test's home).
 let lane = AssistantCenter.shared
@@ -519,18 +554,63 @@ expect(woke == .change && lane.store.currentFacts().contains { $0.subject == "Ma
 let laneMirror = lane.store.mirror(device: "x")
 expect(laneMirror.facts?.contains { $0.subject == "Martin" } == true, "the hand-over copy carries the facts")
 
-// The night turn gets the user's stale line as the morning question (its date starts over); the window forgets and undoes.
+// The morning question (review A5, low): the night picks it; its lines count as asked only once the brief puts it in the lane
+// (a quiet brief asks nothing). A disagreement asked about waits 7 days, and meanwhile the most overdue line the user said is asked.
+lane.readSource = nil; lane.runDigest = nil; lane.settings.mailWatch = false
 let staleWord = try lane.store.addFact(subject: "Grant", kind: .status, text: "draft with Butrus", source: "user", tainted: false, by: "user",
                                        now: laneClock.addingTimeInterval(-15 * 86_400))
-var nightPrompt: String?
-lane.runTurn = { turn in if turn.trigger.kind == .night { nightPrompt = turn.prompt }; return .success("QUIET") }
-lane.settings.nightOn = true
-lane.settings.nightTime = Calendar.current.component(.hour, from: laneClock) * 60 + Calendar.current.component(.minute, from: laneClock)
-lane.tick()
-spin { nightPrompt != nil && lane.working == nil }
-expect(nightPrompt?.contains(staleWord.id) == true && nightPrompt?.contains("ask in the morning") == true
-       && abs((lane.store.facts.first { $0.id == staleWord.id }?.checked ?? .distantPast).timeIntervalSince(laneClock)) < 1,
-       "the night turn asks about the stale line once: \(nightPrompt?.suffix(600) ?? "no night turn")")
+let lwMine = try lane.store.addFact(subject: "LW paper", kind: .progress, text: "resimulating", source: "user", tainted: false, by: "user",
+                                    now: laneClock.addingTimeInterval(-86_400))
+let lwMail = try lane.store.addFact(subject: "LW paper", kind: .progress, text: "submitted", source: "mail", tainted: true, by: "digest", now: laneClock)
+var nightPrompts: [String] = [], timedRuns = 0, briefText = "QUIET"
+lane.runTurn = { turn in
+    guard [.night, .brief].contains(turn.trigger.kind) else { return .success("QUIET") }
+    if turn.trigger.kind == .night {
+        nightPrompts.append(turn.prompt)
+        lane.store.setDaySummary("Question: 아직 Butrus와 초안 중이야?", for: laneClock)
+    }
+    timedRuns += 1
+    return .success(turn.trigger.kind == .brief ? briefText : "QUIET")
+}
+func runTimed(_ kind: AssistantTrigger.Kind) {
+    let minute = Calendar.current.component(.hour, from: laneClock) * 60 + Calendar.current.component(.minute, from: laneClock)
+    var s = lane.settings
+    s.nightOn = kind == .night; s.briefOn = kind == .brief
+    if kind == .night { s.nightTime = minute } else { s.briefTime = minute }
+    lane.settings = s
+    let before = timedRuns
+    lane.tick()
+    spin { timedRuns > before && lane.working == nil }
+    expect(timedRuns > before, "the \(kind.rawValue) turn ran")
+}
+func checkedAt(_ id: String) -> Date? { lane.store.facts.first { $0.id == id }?.checked }
+func nightWhy() -> String { nightPrompts.last?.components(separatedBy: "[Why you woke]").last ?? "" }   // the board lists every id
+runTimed(.night)
+expect(nightWhy().contains("Facts that disagree") && nightWhy().contains(lwMail.id) && !nightWhy().contains(staleWord.id),
+       "a disagreement takes the night's one question: \(nightWhy())")
+laneClock = laneClock.addingTimeInterval(60)
+runTimed(.brief)
+expect(Set(AssistantContext.nightCheck(store: lane.store, now: laneClock).disputes) == [lwMine.id, lwMail.id] && checkedAt(staleWord.id) == nil,
+       "a quiet brief put no question in the lane: nothing counts as asked")
+laneClock = laneClock.addingTimeInterval(86_400)
+runTimed(.night)
+laneClock = laneClock.addingTimeInterval(60)
+briefText = "좋은 아침. 질문: LW paper는 아직 재시뮬레이션 중이야, 아니면 제출했어?"
+runTimed(.brief)
+let askedDay = laneClock
+let afterAsk = AssistantContext.nightCheck(store: lane.store, now: askedDay.addingTimeInterval(86_400))
+expect(afterAsk.disputes.isEmpty && afterAsk.asked == [staleWord.id] && !afterAsk.text.contains(lwMail.id),
+       "the asked disagreement waits; meanwhile the most overdue line is the question: \(afterAsk.text)")
+expect(Set(AssistantContext.nightCheck(store: lane.store, now: askedDay.addingTimeInterval(7 * 86_400 + 60)).disputes) == [lwMine.id, lwMail.id],
+       "after 7 days the disagreement is asked again")
+laneClock = laneClock.addingTimeInterval(86_400)
+runTimed(.night)
+expect(nightWhy().contains(staleWord.id) && nightWhy().contains("ask in the morning") && !nightWhy().contains(lwMail.id) && checkedAt(staleWord.id) == nil,
+       "the night asks about the stale line; not checked before the brief")
+laneClock = laneClock.addingTimeInterval(60)
+briefText = "좋은 아침. 질문: Grant 초안은 아직 Butrus와 작업 중이야?"
+runTimed(.brief)
+expect(abs((checkedAt(staleWord.id) ?? .distantPast).timeIntervalSince(laneClock)) < 1, "the brief asked it: its check date starts over")
 lane.forgetFact(staleWord.id)
 expect(lane.forgottenFacts.first?.fact.id == staleWord.id && !lane.board.contains("draft with Butrus")
        && lane.store.mirror(device: "x").facts?.contains { $0.id == staleWord.id } == false, "잊기 leaves the board and the copy, and waits for Undo")

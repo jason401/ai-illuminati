@@ -106,7 +106,7 @@ public final class AssistantCenter: ObservableObject {
     var settingMessage: UUID?           // the lane message that asked for it
     var lastChange: String?             // the log id of the change just made (for its chip)
     private var lastMirror: Date?
-    private var nightAsked: [String] = []    // the user's stale line this night turn asks about (checked once it succeeds)
+    private var nightAsked: (checks: [String], disputes: [String]) = ([], [])   // what this night turn's question is about
     private var ownerReadable = true
     var lastSync: [AssistantSource: Date] = [:]
     var digesting = false
@@ -457,7 +457,7 @@ public final class AssistantCenter: ObservableObject {
         if trigger.kind == .night {
             let check = AssistantContext.nightCheck(store: store, now: at)
             if !check.text.isEmpty { current.payload = check.text }
-            nightAsked = check.asked
+            nightAsked = (check.asked, check.disputes)
             store.pruneForgotten(at: at)
         }
         refreshBoard(at)
@@ -485,11 +485,15 @@ public final class AssistantCenter: ObservableObject {
         guard live, running else { working = nil; activeUser = nil; pump(); return }
         let at = now()
         if trigger.kind != .user { store.changeBudget(now: at) { $0.wakes += 1; $0.lastBackground = at } }
-        let asked = trigger.kind == .night ? nightAsked : []
-        nightAsked = []
+        let asked = trigger.kind == .night ? nightAsked : (checks: [], disputes: [])
+        nightAsked = ([], [])
         switch result {
         case .success(let answer):
-            store.markChecked(asked, at: at)      // asked once; again only after another check period
+            // The question waits for the morning brief; its lines count as asked only once it is in the lane.
+            if trigger.kind == .night {
+                store.pendingQuestion = asked.checks.isEmpty && asked.disputes.isEmpty ? nil
+                    : AssistantStore.Question(night: at, checks: asked.checks, disputes: asked.disputes)
+            }
             let text = answer.trimmingCharacters(in: .whitespacesAndNewlines)
             if trigger.kind != .user && AssistantContext.isQuiet(text) {
                 store.dayLine(L("조용히 끝남", "Ended quietly") + " (\(trigger.kind.rawValue): \(trigger.reason.prefix(80)))")
@@ -501,6 +505,7 @@ public final class AssistantCenter: ObservableObject {
                 post(message)
                 store.dayLine("\(persona.shownName) (\(trigger.kind.rawValue)): " + String(text.replacingOccurrences(of: "\n", with: " ").prefix(100)), message: message.id, at: at)
                 if trigger.kind != .user { tell(String(text.split(separator: "\n").first ?? "").prefix(180).description, at: at) }
+                if trigger.kind == .brief { questionWentOut(at) }
             }
             working = nil
         case .failure(let failure):
@@ -526,6 +531,17 @@ public final class AssistantCenter: ObservableObject {
         activeUser = nil
         refreshHeartbeat(at)
         pump()
+    }
+
+    // The morning brief reached the lane with last night's question (the night summary has one): its lines are checked
+    // (a new check period) and its disagreement waits AssistantLimits.disputeAgain before it is asked again.
+    private func questionWentOut(_ at: Date) {
+        guard let question = store.pendingQuestion else { return }
+        store.pendingQuestion = nil
+        let summary = store.day(question.night).components(separatedBy: "\n## ").dropFirst().joined(separator: "\n")
+        guard at.timeIntervalSince(question.night) < 86_400, summary.contains("Question:") || summary.contains("질문:") else { return }
+        store.markChecked(question.checks, at: at)
+        store.markAsked(question.disputes, at: at)
     }
 
     // A background word reaches the user: the face shows it at once; a push only outside quiet hours.

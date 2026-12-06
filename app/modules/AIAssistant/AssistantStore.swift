@@ -15,6 +15,7 @@ public final class AssistantStore {
     public let root: URL
     let lock = NSLock()
     let fm = FileManager.default
+    var historyCache: (stamp: String, lines: [AssistantForgotten])?   // facts-history.jsonl as last read (under the lock)
     static let maxLedger = AssistantLimits.openLedger, maxWakes = AssistantLimits.openWakes, maxSelf = 6000, maxRules = 8000
 
     public init(root: URL) {
@@ -350,7 +351,8 @@ public final class AssistantStore {
 
     // MARK: copy for the other Macs
     // What another Mac shows (read only) and what a Mac that takes over starts from: the self, rules, settings, ledger,
-    // plans and the last 500 messages. Audit and day notes stay on the Mac that wrote them.
+    // plans, the whole lane, the facts and the forgotten facts' Undo (facts-history.jsonl). Audit and day notes stay on the
+    // Mac that wrote them.
     public struct Mirror: Codable {
         public var device: String
         public var written: Date
@@ -366,13 +368,16 @@ public final class AssistantStore {
         public var budget: Budget? = nil
         public var facts: [AssistantFact]? = nil
         public var board: String? = nil
+        public var forgotten: [AssistantForgotten]? = nil
     }
     public func mirror(device: String, now: Date = Date()) -> Mirror {
         lock.lock()
         let cursors = read("cursors.json", [String: String].self)
+        let forgotten = forgottenLines(at: now)
         lock.unlock()
         return Mirror(device: device, written: now, persona: persona, settings: settings, rules: rules, selfNotes: selfNotes, ledger: ledger,
-               plans: plans, messages: recent(Int.max), wakes: wakes, cursors: cursors, budget: budget(now: now), facts: facts, board: board)
+               plans: plans, messages: recent(Int.max), wakes: wakes, cursors: cursors, budget: budget(now: now), facts: facts, board: board,
+               forgotten: forgotten)
     }
     // Taking over: the copy replaces this Mac's state when it is newer than this Mac's newest message.
     public func adopt(_ mirror: Mirror) {
@@ -385,6 +390,14 @@ public final class AssistantStore {
         if let cursors = mirror.cursors { write("cursors.json", cursors) }
         if let budget = mirror.budget { write("budget.json", budget) }
         if let facts = mirror.facts { write("facts.json", facts) }
+        // The Undo list is replaced whole like facts.json, never merged: a line the other Mac forgot for good (or with its
+        // message) must not come back from this Mac's older list. A copy from before it was carried keeps only this Mac's
+        // Undo lines for facts the copy does not have.
+        if let forgotten = mirror.forgotten { writeForgotten(forgotten) } else {
+            let ids = Set((read("facts.json", [AssistantFact].self) ?? []).map(\.id))
+            let kept = forgottenLines(at: mirror.written).filter { !ids.contains($0.fact.id) }
+            writeForgotten(kept)
+        }
         let localFiles = laneFiles
         for file in localFiles { try? fm.removeItem(at: file) }
         let planFolder = root.appendingPathComponent("plans")

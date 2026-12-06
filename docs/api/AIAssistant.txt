@@ -95,7 +95,7 @@ AssistantCenter.wakesToday | var wakesToday: Int { get }
 AssistantCenter.working | @Published var working: AssistantTrigger.Kind? { get set }
 AssistantContext | enum AssistantContext
 AssistantContext.isQuiet(_:) | static func isQuiet(_ answer: String) -> Bool
-AssistantContext.nightCheck(store:now:) | static func nightCheck(store: AssistantStore, now: Date = Date()) -> (text: String, asked: [String])
+AssistantContext.nightCheck(store:now:) | static func nightCheck(store: AssistantStore, now: Date = Date()) -> (text: String, asked: [String], disputes: [String])
 AssistantContext.prompt(store:trigger:now:device:userMemory:lane:skills:) | static func prompt(store: AssistantStore, trigger: AssistantTrigger, now: Date = Date(), device: String = "", userMemory: String = "", lane: [LaneMessage]? = nil, skills: [(name: String, description: String)] = []) -> String
 AssistantContext.quietWord | static let quietWord: String
 AssistantDigest | enum AssistantDigest
@@ -156,6 +156,7 @@ AssistantLimits.contextChars | static let contextChars: Int
 AssistantLimits.dailyWakes | static let dailyWakes: ClosedRange<Int>
 AssistantLimits.digestCloudDaily | static let digestCloudDaily: ClosedRange<Int>
 AssistantLimits.digestItems | static let digestItems: Int
+AssistantLimits.disputeAgain | static let disputeAgain: TimeInterval
 AssistantLimits.factsKept | static let factsKept: Int
 AssistantLimits.floor | static let floor: ClosedRange<Double>
 AssistantLimits.forgetUndo | static let forgetUndo: TimeInterval
@@ -345,6 +346,7 @@ AssistantStore.Mirror.budget | var budget: AssistantStore.Budget?
 AssistantStore.Mirror.cursors | var cursors: [String : String]?
 AssistantStore.Mirror.device | var device: String
 AssistantStore.Mirror.facts | var facts: [AssistantFact]?
+AssistantStore.Mirror.forgotten | var forgotten: [AssistantForgotten]?
 AssistantStore.Mirror.init(from:) | init(from decoder: any Decoder) throws
 AssistantStore.Mirror.ledger | var ledger: [LedgerItem]
 AssistantStore.Mirror.messages | var messages: [LaneMessage]

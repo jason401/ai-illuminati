@@ -18,9 +18,14 @@ public struct AssistantFact: Codable, Identifiable, Equatable {
     public var by: String                // user, assistant, digest, app
     public var message: UUID? = nil      // the lane message it came from (forgetting that message removes it)
     public var checked: Date? = nil      // the same line came again, or the user was asked about it: its check date starts over
+    var asked: Date? = nil               // the morning question asked the user about a disagreement this line is in
     public func current(at date: Date) -> Bool { validUntil.map { $0 > date } ?? true }
-    // When a progress or status line wants checking again (AssistantLimits.recheck); other kinds keep until replaced.
-    public var recheckAt: Date? { AssistantLimits.recheck(kind).map { max(saidAt, checked ?? saidAt).addingTimeInterval($0) } }
+    // When a progress or status line wants checking again (AssistantLimits.recheck); other kinds keep until replaced. A line
+    // with an end date ends by itself: nothing to check.
+    public var recheckAt: Date? {
+        guard validUntil == nil else { return nil }
+        return AssistantLimits.recheck(kind).map { max(saidAt, checked ?? saidAt).addingTimeInterval($0) }
+    }
     // Mail, digests, Notion and the calendar are read again on their own, so the night turn closes their stale lines;
     // what the user said only the user can settle (one morning question).
     public var fromOutside: Bool { tainted || ["mail", "digest", "notion", "calendar"].contains(source) }
@@ -129,6 +134,26 @@ extension AssistantStore {
         for i in list.indices where ids.contains(list[i].id) { list[i].checked = date }
         return write("facts.json", list)
     }
+    // A disagreement the morning question asked about: not asked again for AssistantLimits.disputeAgain.
+    @discardableResult func markAsked(_ ids: [String], at date: Date) -> Bool {
+        guard !ids.isEmpty else { return false }
+        lock.lock(); defer { lock.unlock() }
+        var list = read("facts.json", [AssistantFact].self) ?? []
+        for i in list.indices where ids.contains(list[i].id) { list[i].asked = date }
+        return write("facts.json", list)
+    }
+
+    // The night's question waits in cursors.json (a hand-over keeps it) until the morning brief puts it in the lane; only
+    // then are its lines checked (a question that never went out asks nothing).
+    struct Question: Codable, Equatable {
+        var night: Date
+        var checks: [String]       // the user's stale lines (markChecked)
+        var disputes: [String]     // the disagreement asked about (markAsked)
+    }
+    var pendingQuestion: Question? {
+        get { cursor("question").flatMap { try? Self.decoder.decode(Question.self, from: Data($0.utf8)) } }
+        set { setCursor("question", newValue.flatMap { try? Self.encoder.encode($0) }.map { String(decoding: $0, as: UTF8.self) } ?? "") }
+    }
 
     @discardableResult public func expireFact(_ id: String, at date: Date = Date(), unless keep: ((AssistantFact) -> Bool)? = nil) -> Bool {
         lock.lock(); defer { lock.unlock() }
@@ -149,7 +174,7 @@ extension AssistantStore {
 
     // MARK: forgetting (잊기 in the window)
     // The line leaves facts.json at once (no turn sees it again) but waits in facts-history.jsonl for 30 days so the user can
-    // undo; older lines leave that file too. The file stays on this Mac: the hand-over copy never carries it.
+    // undo; older lines leave that file too. The hand-over copy carries it whole (Mirror.forgotten), like facts.json.
     @discardableResult public func forgetFact(_ id: String, at date: Date = Date()) -> Bool {
         lock.lock(); defer { lock.unlock() }
         var list = read("facts.json", [AssistantFact].self) ?? []
@@ -184,9 +209,14 @@ extension AssistantStore {
     }
     public func pruneForgotten(at date: Date = Date()) { lock.lock(); _ = forgottenLines(at: date); lock.unlock() }
     // Reads the history and drops what is past the undo window (rewriting the file only then). Call under the lock.
+    // The window draws often: the file is read again only when its change time or size moved.
     func forgottenLines(at date: Date) -> [AssistantForgotten] {
-        let all = text(root.appendingPathComponent("facts-history.jsonl")).split(separator: "\n")
-            .compactMap { try? Self.decoder.decode(AssistantForgotten.self, from: Data($0.utf8)) }
+        let file = root.appendingPathComponent("facts-history.jsonl")
+        let all: [AssistantForgotten]
+        if let stamp = historyStamp(file), let cache = historyCache, cache.stamp == stamp { all = cache.lines } else {
+            all = text(file).split(separator: "\n").compactMap { try? Self.decoder.decode(AssistantForgotten.self, from: Data($0.utf8)) }
+            historyCache = historyStamp(file).map { (stamp: $0, lines: all) }
+        }
         let kept = all.filter { date.timeIntervalSince($0.at) < AssistantLimits.forgetUndo }
         if kept.count != all.count { writeForgotten(kept) }
         return kept
@@ -194,8 +224,15 @@ extension AssistantStore {
     @discardableResult func writeForgotten(_ lines: [AssistantForgotten]) -> Bool {
         let file = root.appendingPathComponent("facts-history.jsonl")
         let body = lines.compactMap { try? Self.encoder.encode($0) }.map { String(decoding: $0, as: UTF8.self) + "\n" }.joined()
-        do { try Data(body.utf8).write(to: file, options: .atomic); try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path); return true }
+        historyCache = nil
+        do { try Data(body.utf8).write(to: file, options: .atomic); try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path) }
         catch { return false }
+        historyCache = historyStamp(file).map { (stamp: $0, lines: lines) }
+        return true
+    }
+    private func historyStamp(_ file: URL) -> String? {
+        guard let attributes = try? fm.attributesOfItem(atPath: file.path), let modified = attributes[.modificationDate] as? Date else { return nil }
+        return "\(modified.timeIntervalSince1970)|\((attributes[.size] as? NSNumber)?.intValue ?? 0)"
     }
 
     // MARK: the board (now.md)

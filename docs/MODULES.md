@@ -129,8 +129,12 @@ assistant's own inference is rank 0 (2026-12-06).
 progress (30 days) and status (14 days) a check date: the night turn closes stale lines from mail, digests, Notion or the calendar and
 asks one morning question about the user's own; public so the contract checks the split. `AssistantForgotten`,
 `AssistantStore.forgetFact`/`forgotten`/`restoreFact`/`eraseForgotten`/`pruneForgotten` and `AssistantCenter.forgottenFacts`/
-`undoForget`/`eraseForgotten` keep the window's 잊기 in `facts-history.jsonl` for a 30-day Undo (this Mac only, never in the
-hand-over copy) (2026-12-06).
+`undoForget`/`eraseForgotten` keep the window's 잊기 in `facts-history.jsonl` for a 30-day Undo (2026-12-06).
+`AssistantStore.Mirror.forgotten` (2026-12-06, assistant memory 4/4): the hand-over copy carries that Undo list and the taking Mac
+replaces its own with it, so a fact one Mac forgot cannot come back from another Mac's older list; public like the copy's other
+parts. `nightCheck`'s `disputes` are the disagreement the morning question is about: its lines and the user's stale line count as
+asked only after the morning brief put the question in the lane, and an asked disagreement waits 7 days
+(`AssistantLimits.disputeAgain`, public with the other limits).
 `AssistantCenter.proposeUserFact`, `skills` and `readSkill` (2026-12-06, memory plan 3-5, 3-6): the App queues a lasting fact about
 the user from `assistant_user_fact_propose` in AIChat's candidate inbox for the knowledge review (the assistant never writes the
 user's facts) and gives the enabled global skills for the prompt's `[Skills]` list and `skill_read`; the module imports no AIChat.

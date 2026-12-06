@@ -197,14 +197,19 @@ public enum AssistantContext {
 
     // The night (sleep-time): what the app finds itself before the night turn. Facts that disagree; progress and status past
     // their check date (AssistantLimits.recheck), split by who can settle them: lines from mail, digests, Notion or the
-    // calendar the turn closes; one line the user said becomes the morning question, but only on a night with no disagreement
-    // (one question a morning). `asked` is that line: its date starts over once the turn succeeds.
-    public static func nightCheck(store: AssistantStore, now: Date = Date()) -> (text: String, asked: [String]) {
+    // calendar the turn closes. One morning question: the first disagreement not asked about in the last 7 days
+    // (AssistantLimits.disputeAgain), else the most overdue line the user said. `asked` and `disputes` are those lines; they
+    // count as asked only once the morning brief has put the question in the lane.
+    public static func nightCheck(store: AssistantStore, now: Date = Date()) -> (text: String, asked: [String], disputes: [String]) {
         func line(_ f: AssistantFact) -> String {
             "\(f.id) \(f.subject) [\(f.kind.rawValue)]: \(f.text) (\(f.source), \(stamp(max(f.saidAt, f.checked ?? f.saidAt))))"
         }
-        let groups = Array(store.disagreements(at: now).prefix(8))
-        let disputed = Set(groups.flatMap { $0.map(\.id) })
+        let all = store.disagreements(at: now)
+        let disputed = Set(all.flatMap { $0.map(\.id) })
+        // Asked lately: every line of it was in that question (a new line joining it makes it a new disagreement).
+        let groups = Array(all.filter { group in
+            !group.allSatisfy { fact in fact.asked.map { now.timeIntervalSince($0) < AssistantLimits.disputeAgain } ?? false }
+        }.prefix(8))
         let due = store.dueFacts(at: now).filter { !disputed.contains($0.id) }
         let close = due.filter(\.fromOutside).prefix(8).map(line)
         let ask = groups.isEmpty ? Array(due.filter { !$0.fromOutside }.prefix(1)) : []
@@ -214,11 +219,14 @@ public enum AssistantContext {
             parts.append("The user's own word, not confirmed since. Do not expire it; ask in the morning whether it still holds (your one \"Question:\"):\n"
                          + ask.map(line).joined(separator: "\n"))
         }
-        if !groups.isEmpty { parts.append("Facts that disagree:\n" + groups.map { $0.map(line).joined(separator: " / ") }.joined(separator: "\n")) }
+        if !groups.isEmpty {
+            parts.append("Facts that disagree (settle what the board, mail or calendar settles; if only the user can, your one \"Question:\" is about the first line):\n"
+                         + groups.map { $0.map(line).joined(separator: " / ") }.joined(separator: "\n"))
+        }
         if !close.isEmpty {
             parts.append("Progress and status from outside sources not confirmed for \(Int(AssistantLimits.statusRecheck / 86_400))+ (status) or \(Int(AssistantLimits.progressRecheck / 86_400))+ days (progress). "
                          + "Expire each one the board, mail or calendar no longer supports; add it again only if they still say it:\n" + close.joined(separator: "\n"))
         }
-        return (parts.joined(separator: "\n\n"), ask.map(\.id))
+        return (parts.joined(separator: "\n\n"), ask.map(\.id), groups.first?.map(\.id) ?? [])
     }
 }

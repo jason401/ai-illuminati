@@ -179,7 +179,7 @@ extension AssistantCenter {
         memoryChanged()
         return nil
     }
-    // 잊기: out of every turn at once, back with Undo for 30 days (facts-history.jsonl on this Mac only).
+    // 잊기: out of every turn at once, back with Undo for 30 days (facts-history.jsonl, carried whole by the hand-over copy).
     public func forgetFact(_ id: String) {
         guard running, store.forgetFact(id, at: now()) else { return }
         memoryChanged()

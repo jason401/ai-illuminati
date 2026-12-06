@@ -63,13 +63,13 @@ public enum ProjectMemoryCleanupLink {
         worker.prepareMeeting(room: room, binding: WorkspaceBinding(roots: []), appCalled: true)
         let rules = discussion.model.chatRules.trimmingCharacters(in: .whitespacesAndNewlines)
         let leader = team.first { [.claude, .codex, .gemini].contains($0.provider) }?.provider ?? team[0].provider
-        let notes = ProjectMemory.cleanupLines(ProjectMemoryStore.shared.notes(group.id), uses: ProjectMemoryStore.shared.usage(group.id))
+        let notes = ProjectMemoryStore.shared.notes(group.id), uses = ProjectMemoryStore.shared.usage(group.id)
         DispatchQueue.global(qos: .utility).async {
             var applied = false
             defer {
                 if !applied { _ = ProjectMemoryCleanup.recordAttempt(group.id, at: Date()) }
             }
-            let input = material(group: group, notes: notes, chats: chats, tasks: tasks, since: since, now: now, token: token)
+            let input = material(group: group, notes: notes, uses: uses, chats: chats, tasks: tasks, since: since, now: now, token: token)
             guard !token.isCancelled else { worker.finish(room, 0); return }
             let brief = Discussion.meetingBrief(state: "", history: [], source: "", brief: input.text, appCalled: true)
             let result = worker.runDebate(question: topic, history: [], rules: rules, team: team, leader: leader,
@@ -96,8 +96,12 @@ public enum ProjectMemoryCleanupLink {
         turn.final != nil && turn.error == nil && turn.cutOff != true && (turn.answeredAt ?? turn.askedAt ?? fallback) > since
     }
 
-    private static func material(group: ProjectGroup, notes: [String], chats: [Conversation], tasks: [TodoItem], since: Date, now: Date,
+    private static func material(group: ProjectGroup, notes: [ProjectMemoryNote], uses: [String: UsageEntry], chats: [Conversation],
+                                 tasks: [TodoItem], since: Date, now: Date,
                                  token: DebateCancellation) -> (text: String, chats: Set<UUID>, commits: [String]) {
+        // A note whose commit or path is gone is only marked: a rename is the usual cause, and nothing is deleted.
+        let roots = group.bindings.filter { !$0.isDocuments }.map(\.root)
+        let lines = ProjectMemory.cleanupLines(notes, uses: uses, missing: ProjectMemoryEvidence.check(notes, roots: roots, token: token))
         let pending = ProjectMemoryCleanup.pending(group.id)
         let previousEvidence = Set(pending.flatMap(\.evidence))
         let oldChats = Set(previousEvidence.compactMap(UUID.init(uuidString:)))
@@ -152,7 +156,7 @@ public enum ProjectMemoryCleanupLink {
         }
         let text = [
             ("Active memory (each line ends with its use: project_memory_search hits on this Mac since 2026-12-05, one sign among"
-                + " others, never a reason on its own to archive a note)", notes),
+                + " others, never a reason on its own to archive a note; \(evidenceRule))", lines),
             ("Saved summaries of chats with recent answers or deferred evidence", summaries.map { "[\($0.id.uuidString)]\n\($0.summary)" }
                 + (missing == 0 ? [] : ["\(missing) recently answered chats have no saved summary."])),
             ("Recent Git commits", commits.map(\.line)),
@@ -179,7 +183,13 @@ public enum ProjectMemoryCleanupLink {
     decisions. Do not restore deleted notes or infer facts from missing material.
     A note's "used"/"never used" counts project_memory_search hits on this Mac since 2026-12-05: one sign among others,
     never a reason on its own to archive a note.
+    \(evidenceRule.prefix(1).uppercased() + evidenceRule.dropFirst()).
     """ }
+
+    static let evidenceRule = "a line marked (evidence missing: …) cites a commit the repository no longer reaches or a path"
+        + " no longer in the work tree, often only a rebase or a rename: when the material shows other evidence (a new commit,"
+        + " the renamed path), fix the note with it; otherwise leave it as it is or propose archive with evidence like any"
+        + " change; missing evidence alone never justifies removing a note"
 
     private static func edits(from text: String) -> [ProjectMemoryEdit]? {
         let decoder = JSONDecoder()

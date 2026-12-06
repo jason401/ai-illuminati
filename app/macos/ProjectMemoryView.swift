@@ -23,6 +23,27 @@ final class ProjectMemoryDraft: ObservableObject {
     @Published var open = UserDefaults.app.bool(forKey: "projectInfo.memoryOpen") { didSet { UserDefaults.app.set(open, forKey: "projectInfo.memoryOpen") } }
 }
 
+// The screen's "근거 확인 필요" marks (AIProjects ProjectMemoryEvidence), checked off the main thread when the notes
+// change or a window shows them again. The check keeps its own cache by note and HEAD, so Git runs rarely.
+final class ProjectMemoryEvidenceMarks: ObservableObject {
+    static let shared = ProjectMemoryEvidenceMarks()
+    @Published private(set) var missing: [String: [UUID: ProjectMemoryEvidence.Missing]] = [:]
+    private var checked: [String: Int] = [:]   // project → the store revision last checked
+    private let queue = DispatchQueue(label: "ai-illuminati.memory-evidence", qos: .utility)
+
+    // Cheap when nothing changed: `roots` is read only when a check starts.
+    func refresh(_ project: String, revision: Int, roots: () -> [String]) {
+        guard checked[project] != revision else { return }
+        checked[project] = revision
+        let notes = ProjectMemoryStore.shared.notes(project), dirs = roots()
+        queue.async {
+            let found = ProjectMemoryEvidence.check(notes, roots: dirs)
+            DispatchQueue.main.async { if self.missing[project] != found { self.missing[project] = found } }
+        }
+    }
+    func stale(_ project: String) { checked[project] = nil }
+}
+
 struct ProjectMemorySection: View {
     @ObservedObject var discussion: Discussion
     let project: String   // SidebarProjects.key
@@ -30,6 +51,7 @@ struct ProjectMemorySection: View {
     @ObservedObject var draft = ProjectMemoryDraft.shared   // the window has its own, so editing there leaves the tab alone
     @ObservedObject private var memory = ProjectMemoryStore.shared
     @ObservedObject private var todos = TodoStore.shared
+    @ObservedObject private var marks = ProjectMemoryEvidenceMarks.shared
 
     static let shownChanges = 100
     static let shortList = 3   // notes per kind on Project info; the rest in the window
@@ -42,6 +64,7 @@ struct ProjectMemorySection: View {
         let history = memory.history(project)
         let uses = memory.usage(project)   // not published: read on each redraw, and again when the window is shown
         let folded = !full && !draft.open
+        let _ = folded ? () : marks.refresh(project, revision: memory.revision, roots: roots)
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 if full {
@@ -211,12 +234,29 @@ struct ProjectMemorySection: View {
                     Text(note.text).font(.system(size: 13)).textSelection(.enabled).lineLimit(full ? nil : 2)
                         .fixedSize(horizontal: false, vertical: true).help(full ? "" : note.text)
                     Text(meta(note, all: all, use: uses[note.id.uuidString])).font(.system(size: 11)).foregroundColor(.secondary)
+                    if note.state == .active, let gone = marks.missing[project]?[note.id] {
+                        Label(L("근거 확인 필요", "Check the evidence"), systemImage: "exclamationmark.triangle.fill")
+                            .font(.system(size: 11)).foregroundColor(.orange).help(Self.evidence(gone))
+                    }
                 }
                 Spacer(minLength: 6)
                 buttons(note)
             }
         }
         .padding(.vertical, 2)
+    }
+
+    // The project's Git work trees, for the evidence check.
+    private func roots() -> [String] {
+        SidebarProjects.group(discussion.listedConversations.filter(\.hasContent), todo: todos.snapshot, pinned: [])
+            .projects.first { $0.id == project }?.bindings.filter { !$0.isDocuments }.map(\.root) ?? []
+    }
+
+    static func evidence(_ gone: ProjectMemoryEvidence.Missing) -> String {
+        L("이 메모가 가리키는 근거가 지금 저장소에 없어요 (rebase·force push, 이름 바꿈 등). 메모는 그대로 두고 표시만 해요. 정리 회의가 새 근거를 찾으면 고쳐요.",
+          "The evidence this note cites is not in the repository now (a rebase, force push or rename). The note is kept as it is; the cleanup meeting fixes it when it finds new evidence.")
+            + (gone.commits.isEmpty ? "" : "\ncommit: " + gone.commits.joined(separator: ", "))
+            + (gone.paths.isEmpty ? "" : L("\n경로: ", "\npath: ") + gone.paths.joined(separator: ", "))
     }
 
     private func meta(_ note: ProjectMemoryNote, all: [ProjectMemoryNote], use: UsageEntry?) -> String {
@@ -416,6 +456,7 @@ final class ProjectMemoryWindow {
             w.setFrameAutosaveName("AIIlluminatiProjectMemoryWindow")
             windows[project] = w
         } else {
+            ProjectMemoryEvidenceMarks.shared.stale(project)   // files or HEAD may have changed since
             ProjectMemoryStore.shared.objectWillChange.send()   // uses since it was last open (UsageLog publishes nothing)
         }
         NSApp.activate(ignoringOtherApps: true)

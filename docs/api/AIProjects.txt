@@ -239,6 +239,13 @@ ProjectMemoryEdit.kind | var kind: ProjectMemoryEdit.Kind
 ProjectMemoryEdit.noteKind | var noteKind: ProjectMemoryNote.Kind?
 ProjectMemoryEdit.text | var text: String?
 ProjectMemoryEdit.verified | var verified: Bool?
+ProjectMemoryEvidence | enum ProjectMemoryEvidence
+ProjectMemoryEvidence.Missing | struct Missing
+ProjectMemoryEvidence.Missing.commits | var commits: [String]
+ProjectMemoryEvidence.Missing.isEmpty | var isEmpty: Bool { get }
+ProjectMemoryEvidence.Missing.paths | var paths: [String]
+ProjectMemoryEvidence.Missing.tag | var tag: String { get }
+ProjectMemoryEvidence.check(_:roots:token:) | static func check(_ notes: [ProjectMemoryNote], roots: [String], token: DebateCancellation? = nil) -> [UUID : ProjectMemoryEvidence.Missing]
 ProjectMemoryNote | struct ProjectMemoryNote
 ProjectMemoryNote.Kind | enum Kind
 ProjectMemoryNote.Kind.decision | case decision

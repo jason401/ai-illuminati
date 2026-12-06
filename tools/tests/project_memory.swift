@@ -715,6 +715,30 @@ func testProjectMemoryCleanup() {
             store.recordUse([used.id], project: key, chat: nil, now: Date(timeIntervalSince1970: 1_796_040_000))   // 2026-11-30 12:00 UTC
         } else { expect(false, "active fixture note saved") }
         _ = store.add(ProjectMemoryNote(kind: .decision, text: "unused fixture note"), project: key)
+
+        // Evidence gone (memory plan 4-1): a commit dropped by a reset and a file moved are marked, the notes stay.
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("app"), withIntermediateDirectories: true)
+        try "let x = 1".write(to: root.appendingPathComponent("app/old.swift"), atomically: true, encoding: .utf8)
+        _ = try ProjectProcess.git(["add", "app/old.swift"], root: repo)
+        let kept = try commit("add evidence file", daysAgo: 1)
+        let gone = try commit("commit about to be dropped", daysAgo: 1)
+        let staleText = "evidence fixture note [\(gone)] app/old.swift에서 고침"
+        let keptText = "kept fixture note [\(kept), main만] app/ 아래, AIProjects/ProjectMemory.swift, tools/tests/test_*.py, github.com/x/y"
+        _ = store.add(ProjectMemoryNote(kind: .decision, text: staleText), project: key)
+        _ = store.add(ProjectMemoryNote(kind: .decision, text: keptText), project: key)
+        expect(ProjectMemoryEvidence.check(store.notes(key), roots: [repo]).isEmpty, "every cited commit and path is there at first")
+        _ = try ProjectProcess.git(["reset", "-q", "--hard", "HEAD~1"], root: repo)
+        _ = try ProjectProcess.git(["mv", "app/old.swift", "app/new.swift"], root: repo)
+        _ = try commit("rename the evidence file", daysAgo: 1)
+        let marked = ProjectMemoryEvidence.check(store.notes(key), roots: [repo])
+        let staleNote = store.notes(key).first { $0.text == staleText }
+        let staleTag = "(evidence missing: commit \(gone.prefix(10)) / path app/old.swift)"
+        expect(marked.count == 1 && marked[staleNote?.id ?? UUID()]?.tag == staleTag,
+               "after a new HEAD the dropped commit and the moved file are marked; module names, globs and web addresses are not paths")
+        let other = ProjectMemoryNote(kind: .decision, text: "x")
+        expect(ProjectMemoryEvidence.commits(in: ProjectMemoryNote(kind: .log, text: "[\(String(other.id.uuidString.prefix(8)).lowercased()), 20261205, abc1234]"),
+                                             ids: [String(other.id.uuidString.prefix(8)).lowercased()]) == ["abc1234"],
+               "another note's id and a number are not commits")
         if case .saved(let archived) = store.add(ProjectMemoryNote(kind: .decision, text: "archived fixture note"), project: key) {
             _ = store.archive(archived.id, project: key)
         } else { expect(false, "archive fixture note saved") }
@@ -798,6 +822,14 @@ func testProjectMemoryCleanup() {
         }, "each note line ends with its use, or (never used), and every speaker is told it is only one sign")
         expect(prompts.contains { $0.1.contains("[MEETING RESULT]") && $0.1.contains("never a reason on its own to archive") },
                "the result prompt says use is only one sign")
+        expect(speeches.allSatisfy { _, prompt, _ in
+            prompt.contains(staleText) && prompt.contains(staleTag) && prompt.contains("missing evidence alone never justifies removing")
+                && prompt.split(separator: "\n").filter { $0.contains("kept fixture note") }.allSatisfy { !$0.contains("(evidence missing:") }
+        } && prompts.contains { $0.1.contains("[MEETING RESULT]") && $0.1.contains("fix the note with it")
+            && $0.1.contains("missing evidence alone never justifies removing") },
+               "the meeting sees the mark on the stale note only, and is told to fix it from new evidence or leave it")
+        expect(store.notes(key).filter { [staleText, keptText].contains($0.text) }.allSatisfy { $0.state == .active }
+               && store.notes(key).filter { [staleText, keptText].contains($0.text) }.count == 2, "marked notes stay as they were")
         expect(!start(), "automatic cleanup does not immediately repeat")
 
         discussion.workspaceAnswer = { _, prompt, _, _, _ in

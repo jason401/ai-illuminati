@@ -588,7 +588,7 @@ public enum LocalStorage {
         return false
     }
 
-    private static func bootTime() -> Int? {
+    static func bootTime() -> Int? {
         var tv = timeval(), size = MemoryLayout<timeval>.size
         guard sysctlbyname("kern.boottime", &tv, &size, nil, 0) == 0 else { return nil }
         return Int(tv.tv_sec)

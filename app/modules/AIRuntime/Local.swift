@@ -434,9 +434,41 @@ public enum LocalModel {
     static var isPulling: Bool { serverLock.lock(); defer { serverLock.unlock() }; return pullingCount > 0 }
     static func stopManagedServer() {
         serverLock.lock(); let process = managedServer; managedServer = nil; serverLock.unlock()
-        guard let process, process.isRunning else { return }
-        DebateCancellation.end(process)
-        process.waitUntilExit()
+        if let process, process.isRunning {
+            DebateCancellation.end(process)
+            process.waitUntilExit()
+        }
+        stopRecordedServer()
+    }
+
+    // `ollama serve` outlives the app (quit, update, crash); the record lets the next launch stop it as its own
+    // instead of calling it "started elsewhere".
+    static var serverRecordPath: String { AccountStore.home + "/.ai-illuminati/ollama-serve.json" }
+
+    private static func recordServer(_ process: Process) {
+        guard let path = processPath(process.processIdentifier) else { return }
+        var record: [String: Any] = ["pid": Int(process.processIdentifier), "path": path]
+        if let boot = LocalStorage.bootTime() { record["boot"] = boot }
+        try? FileManager.default.createDirectory(atPath: (serverRecordPath as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+        if let data = try? JSONSerialization.data(withJSONObject: record) { try? data.write(to: URL(fileURLWithPath: serverRecordPath), options: .atomic) }
+    }
+
+    private static func stopRecordedServer() {
+        guard let data = FileManager.default.contents(atPath: serverRecordPath) else { return }
+        defer { try? FileManager.default.removeItem(atPath: serverRecordPath) }
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let pid = (json["pid"] as? Int).map(Int32.init), pid > 1, let path = json["path"] as? String,
+              (json["boot"] as? Int) == LocalStorage.bootTime(),
+              processPath(pid) == path else { return }   // a reused pid belongs to someone else
+        kill(pid, SIGTERM)
+        for _ in 0..<50 where kill(pid, 0) == 0 { Thread.sleep(forTimeInterval: 0.1) }
+        if kill(pid, 0) == 0 { kill(pid, SIGKILL); Thread.sleep(forTimeInterval: 0.2) }
+    }
+
+    private static func processPath(_ pid: Int32) -> String? {
+        var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
+        guard proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 else { return nil }
+        return String(cString: buffer)
     }
 
     // Downloads a model inside the app (POST /api/pull, streamed), reporting the step and how far it is
@@ -502,6 +534,7 @@ public enum LocalModel {
         process.standardError = FileHandle.nullDevice
         guard (try? process.run()) != nil else { return false }
         serverLock.lock(); managedServer = process; serverLock.unlock()
+        recordServer(process)
         for _ in 0..<30 {
             Thread.sleep(forTimeInterval: 0.5)
             if installedModels(timeout: 1) != nil { return true }

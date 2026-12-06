@@ -4139,7 +4139,31 @@ func testLocalStorage() {
     let internalSnap = hub + "/models--org--demo/snapshots/rev1/model.safetensors"
     expect((try? fm.destinationOfSymbolicLink(atPath: internalSnap)) == "../../blobs/hash1",
            "HF relative symlink preserved after returning to internal")
-    print("PASS: LocalStorage (status, custom/OLLAMA_MODELS, validation, move/ditto/verify/rollback, dangling guards, pull space, delete backups, return to internal)")
+
+    // 13. An `ollama serve` an earlier launch recorded is stopped as the app's own; a pid now running something else is not.
+    func sleeper() -> Process {
+        let p = Process(); p.executableURL = URL(fileURLWithPath: "/bin/sleep"); p.arguments = ["30"]; try! p.run(); return p
+    }
+    func writeRecord(_ p: Process, path: String, boot: Int? = LocalStorage.bootTime()) {
+        var record: [String: Any] = ["pid": Int(p.processIdentifier), "path": path]
+        if let boot { record["boot"] = boot }
+        try! JSONSerialization.data(withJSONObject: record).write(to: URL(fileURLWithPath: LocalModel.serverRecordPath))
+    }
+    expect(LocalModel.serverRecordPath.hasPrefix(home + "/"), "server record stays in the test home")
+    let orphan = sleeper(), stranger = sleeper(), oldBoot = sleeper()
+    defer { [stranger, oldBoot].forEach { if $0.isRunning { $0.terminate() } } }
+    try? fm.createDirectory(atPath: (LocalModel.serverRecordPath as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+    writeRecord(orphan, path: "/bin/sleep")
+    LocalModel.stopManagedServer()
+    orphan.waitUntilExit()
+    expect(!fm.fileExists(atPath: LocalModel.serverRecordPath), "recorded server stopped and its record removed")
+    writeRecord(stranger, path: "/usr/local/bin/ollama")
+    LocalModel.stopManagedServer()
+    expect(stranger.isRunning && !fm.fileExists(atPath: LocalModel.serverRecordPath), "a reused pid (other program) is left running")
+    writeRecord(oldBoot, path: "/bin/sleep", boot: (LocalStorage.bootTime() ?? 0) - 100)
+    LocalModel.stopManagedServer()
+    expect(oldBoot.isRunning, "a record from an earlier boot is ignored")
+    print("PASS: LocalStorage (status, custom/OLLAMA_MODELS, validation, move/ditto/verify/rollback, dangling guards, pull space, delete backups, return to internal, recorded ollama serve)")
 }
 
 runTest("testIlluminati", testIlluminati)

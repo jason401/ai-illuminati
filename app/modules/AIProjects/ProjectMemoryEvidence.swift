@@ -69,6 +69,57 @@ public enum ProjectMemoryEvidence {
         return found
     }
 
+    // Open progress notes (memory plan 4-2) unchanged for `staleDays` with no commit in that time on what they name: a
+    // commit or path they cite, a file whose name they mention, or a subject sharing two longer words with them. Only a
+    // sign for the cleanup meeting: finished work becomes a log note, stopped or unclear work stays. `changed`: the user's
+    // last edit of a note (an AI's change replaces the note, so a new createdAt). No roots: the age alone; a repository
+    // Git cannot read marks nothing.
+    public static let staleDays = 14
+    public static func stale(_ notes: [ProjectMemoryNote], changed: [UUID: Date] = [:], roots: [String], now: Date = Date(),
+                             token: DebateCancellation? = nil) -> Set<UUID> {
+        let since = now.addingTimeInterval(-Double(staleDays) * 86_400)
+        let old = notes.filter { $0.state == .active && $0.kind == .progress && max($0.createdAt, changed[$0.id] ?? .distantPast) < since }
+        guard !old.isEmpty else { return [] }
+        var log: [(hash: String, subject: String, files: [String])] = []
+        let start = ISO8601DateFormatter().string(from: since)
+        for root in roots {
+            guard token?.isCancelled != true,
+                  let reply = try? ProjectProcess.gitReply(["log", "--no-show-signature", "--since=\(start)", "--format=%x1e%H%x09%s", "--name-only"],
+                                                           root: root, token: token, timeout: 10), reply.status == 0 else { return [] }
+            for entry in reply.output.split(separator: "\u{1e}") {
+                let lines = entry.split(separator: "\n").map(String.init)
+                guard let head = lines.first?.split(separator: "\t", maxSplits: 1), let hash = head.first else { continue }
+                log.append((hash.lowercased(), head.count > 1 ? String(head[1]) : "", Array(lines.dropFirst())))
+            }
+        }
+        let ids = Set(notes.map { String($0.id.uuidString.prefix(8)).lowercased() })
+        return Set(old.filter { note in
+            let cited = commits(in: note, ids: ids), words = topicWords(note.text)
+            let paths = matches(path, note.text).map { found -> String in
+                var p = found
+                while let last = p.last, ".-/".contains(last) { p.removeLast() }
+                return p
+            }.filter { $0.contains("/") }
+            return !log.contains { c in
+                cited.contains { c.hash.hasPrefix($0) || $0.hasPrefix(c.hash) }
+                    || c.files.contains { file in
+                        let stem = (file as NSString).lastPathComponent.split(separator: ".").first.map(String.init) ?? ""
+                        return paths.contains { file == $0 || file.hasPrefix($0 + "/") }
+                            || (stem.count >= 5 && note.text.range(of: stem, options: .caseInsensitive) != nil)
+                    }
+                    || topicWords(c.subject).intersection(words).count >= 2
+            }
+        }.map(\.id))
+    }
+
+    // ASCII words of four letters or more, the usual ones aside: what a commit subject and a note can share.
+    private static let common: Set<String> = ["with", "from", "that", "this", "when", "into", "only", "than", "then", "them",
+                                              "also", "each", "more", "have", "make", "show", "keep", "after", "before", "where"]
+    private static func topicWords(_ text: String) -> Set<String> {
+        Set(text.lowercased().split { !($0.isASCII && ($0.isLetter || $0.isNumber)) }.map(String.init)
+            .filter { $0.count >= 4 && $0.contains(where: \.isLetter) && !common.contains($0) })
+    }
+
     private static let bracket = try! NSRegularExpression(pattern: #"\[([^\[\]\n]*)\]"#)
     private static let hex = try! NSRegularExpression(pattern: #"(?<![A-Za-z0-9])[0-9A-Fa-f]{7,40}(?![A-Za-z0-9])"#)
     // A relative path of two parts or more, ASCII-bounded so Korean around it is fine; a glob or <placeholder> is none.

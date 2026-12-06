@@ -1129,6 +1129,12 @@ func testKnowledgeReview() {
     let usedAt = Date(timeIntervalSince1970: 1_796_040_000)   // 2026-11-30 12:00 UTC: the same day in every time zone near it
     global.recordRead(reviewSkill.id, chat: nil, now: usedAt); global.recordRead(reviewSkill.id, chat: nil, now: usedAt)
     memory.recordUse([userFact.id], chat: nil, now: usedAt)
+    // Memory plan 4-3: an open fact and a project note on one topic that disagree on progress; a note that agrees is no conflict.
+    guard case .saved(let lwFact) = memory.remember("LW 논문 PZT 물성 오류로 재시뮬레이션 중", room: nil, turn: nil, roomTitle: nil,
+                                                    by: "Claude", scope: .work)
+    else { expect(false, "conflict fact saved"); return }
+    _ = ProjectMemoryStore.shared.add(ProjectMemoryNote(kind: .decision, text: "LW 논문 PZT 물성 재시뮬레이션 완료, 결과 정리함"), project: key)
+    _ = ProjectMemoryStore.shared.add(ProjectMemoryNote(kind: .progress, text: "LW 논문 PZT 물성 재시뮬레이션 진행 중"), project: key)
     let decisions = """
     The meeting agreed:
     ```json
@@ -1173,7 +1179,7 @@ func testKnowledgeReview() {
 
     expect(KnowledgeReviewLink.run(in: discussion) && !KnowledgeReviewLink.run(in: discussion), "one review runs at a time")
     waitForMeeting()
-    expect(KnowledgeReview.records().isEmpty && global.read("first-steps") == nil && memory.snapshot.items.count == 2
+    expect(KnowledgeReview.records().isEmpty && global.read("first-steps") == nil && memory.snapshot.items.count == 3
            && ((try? inbox.pendingRows().count) ?? 0) == 12, "a broken result applies nothing and leaves every candidate pending")
     expect(speeches.count == 2 && speeches.allSatisfy { p in
         ["[Review material]", id("first-steps"), "Write the plan first.", "[s:\(String(reviewSkill.id.uuidString.prefix(8)).lowercased())]",
@@ -1185,6 +1191,11 @@ func testKnowledgeReview() {
             && p.contains("사용자는 표 정리를 선호한다 (the user's) (used 1×, last 2026-11-30)")
             && p.contains("Steps the user wrote (never used)") && p.contains("one sign among others")
     }, "similar skills and facts end with their use, or (never used), and the rules say it is only one sign")
+    expect(speeches.allSatisfy { p in
+        let lines = p.split(separator: "\n").filter { $0.contains("possible conflict:") }
+        return lines.count == 1 && lines[0].contains("[m:\(lwFact.shortID)] LW 논문 PZT 물성 오류로 재시뮬레이션 중 (in progress)")
+            && lines[0].contains("재시뮬레이션 완료, 결과 정리함 (decision, finished)") && p.contains("always waits for the user's approval")
+    }, "a fact and a project note that disagree on progress are one possible-conflict line; a note that agrees is none")
 
     answer = decisions
     expect(KnowledgeReviewLink.run(in: discussion), "the second review starts")
@@ -1309,6 +1320,32 @@ func testKnowledgeReview() {
            && global.read("shared-steps")?.document.description == "Use when sharing steps" && global.read("review-output")?.document.body == "Old body",
            "the review undoes once the file is back")
 
+    // A fact from a possible conflict changes only with the user's approval; any other "m:" modify is ignored.
+    let conflictReview = UUID()
+    let conflictDecisions = KnowledgeReview.decisions(from: """
+    [{"candidate":"m:\(lwFact.shortID)","action":"modify","text":"LW 논문 PZT 물성 재시뮬레이션 끝남","reason":"프로젝트 노트가 완료"},
+     {"candidate":"m:\(userFact.shortID)","action":"modify","text":"바꾸면 안 되는 사실","reason":"충돌 줄에 없음"}]
+    """) ?? []
+    guard case .applied(let conflictRecord) = KnowledgeReview.apply(conflictDecisions, meeting: conflictReview, attendees: ["a", "b"],
+                                                                    candidates: [], conflicts: [lwFact])
+    else { expect(false, "the conflict review applies"); return }
+    let waitingFix = conflictRecord.outcomes.first
+    expect(conflictRecord.outcomes.count == 1 && waitingFix?.result == .waiting && waitingFix?.fact == lwFact.id
+           && waitingFix?.proposal?.oldText == lwFact.text && memory.snapshot.items.first { $0.id == lwFact.id }?.text == lwFact.text
+           && memory.snapshot.items.first { $0.id == userFact.id }?.text == userFact.text,
+           "the conflicting fact's change waits in the Inbox; a fact not in a conflict line is not touched")
+    expect(KnowledgeApproval.decide(waitingFix!.candidate, apply: true) == .applied
+           && memory.snapshot.items.first { $0.id == lwFact.id }?.text == "LW 논문 PZT 물성 재시뮬레이션 끝남",
+           "the user's approval applies it")
+    expect(KnowledgeReview.undo(conflictReview) == nil && memory.snapshot.items.first { $0.id == lwFact.id }?.text == lwFact.text,
+           "and the review's Undo takes it back")
+
+    // Enterprise project notes never reach an open review: a locked chat or a saved audience keeps the project out.
+    expect(KnowledgeReviewLink.openProjects(discussion) == [key], "the linked project is compared")
+    discussion.change(linked.id) { $0.enterpriseLock = locked.enterpriseLock }
+    expect(KnowledgeReviewLink.openProjects(discussion).isEmpty, "a project with an Enterprise chat is not compared")
+    discussion.change(linked.id) { $0.enterpriseLock = nil }
+
     // Memory turned off, or a project with an Enterprise audience: their candidates wait.
     propose(.memory, ["text": "꺼진 동안의 후보"], chat: plain)
     propose(.skill, skill("locked-project", "Body."), chat: linked, project: key)
@@ -1321,6 +1358,9 @@ func testKnowledgeReview() {
     waiting = KnowledgeReviewLink.eligible(discussion)
     expect(!waiting.contains { $0.project == key } && waiting.contains { $0.row.content["text"] == "꺼진 동안의 후보" },
            "a project with a saved Enterprise audience keeps its candidates and skills out of the review")
+    expect(KnowledgeReviewLink.openProjects(discussion).isEmpty
+           && KnowledgeReview.conflicts(memory.snapshot.open.items, notes: ProjectMemoryStore.shared.notes(key).map { (key, $0) }).count == 1,
+           "its notes are not compared with the facts, though they would conflict")
 
     testKnowledgeApproval()
     testKnowledgeScopeClassification()

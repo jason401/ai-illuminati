@@ -99,9 +99,13 @@ public enum ProjectMemoryCleanupLink {
     private static func material(group: ProjectGroup, notes: [ProjectMemoryNote], uses: [String: UsageEntry], chats: [Conversation],
                                  tasks: [TodoItem], since: Date, now: Date,
                                  token: DebateCancellation) -> (text: String, chats: Set<UUID>, commits: [String]) {
-        // A note whose commit or path is gone is only marked: a rename is the usual cause, and nothing is deleted.
+        // A note whose commit or path is gone is only marked: a rename is the usual cause, and nothing is deleted. So is
+        // long-unchanged progress: the meeting judges from the material whether it finished.
         let roots = group.bindings.filter { !$0.isDocuments }.map(\.root)
-        let lines = ProjectMemory.cleanupLines(notes, uses: uses, missing: ProjectMemoryEvidence.check(notes, roots: roots, token: token))
+        var edited: [UUID: Date] = [:]
+        for change in ProjectMemoryStore.shared.history(group.id) where change.action == "edit" { edited[change.note.id] = change.at }
+        let lines = ProjectMemory.cleanupLines(notes, uses: uses, missing: ProjectMemoryEvidence.check(notes, roots: roots, token: token),
+                                               stale: ProjectMemoryEvidence.stale(notes, changed: edited, roots: roots, now: now, token: token))
         let pending = ProjectMemoryCleanup.pending(group.id)
         let previousEvidence = Set(pending.flatMap(\.evidence))
         let oldChats = Set(previousEvidence.compactMap(UUID.init(uuidString:)))
@@ -156,7 +160,7 @@ public enum ProjectMemoryCleanupLink {
         }
         let text = [
             ("Active memory (each line ends with its use: project_memory_search hits on this Mac since 2026-12-05, one sign among"
-                + " others, never a reason on its own to archive a note; \(evidenceRule))", lines),
+                + " others, never a reason on its own to archive a note; \(evidenceRule); \(staleRule))", lines),
             ("Saved summaries of chats with recent answers or deferred evidence", summaries.map { "[\($0.id.uuidString)]\n\($0.summary)" }
                 + (missing == 0 ? [] : ["\(missing) recently answered chats have no saved summary."])),
             ("Recent Git commits", commits.map(\.line)),
@@ -174,7 +178,8 @@ public enum ProjectMemoryCleanupLink {
     hashes shown in the material), and agreed (a Boolean). Only mark agreed true when the discussion supports that
     change and no participant's objection remains. Reconsider deferred items and return the ones that still merit
     consideration, with agreed false if still disputed. Remove deferred proposals that are no longer relevant.
-    Kinds: merge (two or more notes into text), fix (one note with corrected text), shorten (one note with shorter text),
+    Kinds: merge (two or more notes into text), fix (one note with corrected text, and noteKind when its kind changes),
+    shorten (one note with shorter text),
     archive (obsolete notes or resolved progress), add (new text and noteKind), verify (one note and verified true
     or false), resolve (contradictory notes, with keep set to one of the IDs in ids).
     noteKind may be decision, progress, or log. Set verified only when the evidence supports the change.
@@ -184,12 +189,18 @@ public enum ProjectMemoryCleanupLink {
     A note's "used"/"never used" counts project_memory_search hits on this Mac since 2026-12-05: one sign among others,
     never a reason on its own to archive a note.
     \(evidenceRule.prefix(1).uppercased() + evidenceRule.dropFirst()).
+    \(staleRule.prefix(1).uppercased() + staleRule.dropFirst()).
     """ }
 
     static let evidenceRule = "a line marked (evidence missing: …) cites a commit the repository no longer reaches or a path"
         + " no longer in the work tree, often only a rebase or a rename: when the material shows other evidence (a new commit,"
         + " the renamed path), fix the note with it; otherwise leave it as it is or propose archive with evidence like any"
         + " change; missing evidence alone never justifies removing a note"
+
+    static let staleRule = "a progress line marked (stale progress: \(ProjectMemoryEvidence.staleDays)+ days) has not changed in"
+        + " that time and no commit since touched what it names: when the material shows the work finished, replace it with a"
+        + " log note (fix with noteKind log, evidence as for any change); when it shows the work stopped, or shows nothing"
+        + " either way, leave it as it is"
 
     private static func edits(from text: String) -> [ProjectMemoryEdit]? {
         let decoder = JSONDecoder()

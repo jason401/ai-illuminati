@@ -246,6 +246,8 @@ ProjectMemoryEvidence.Missing.isEmpty | var isEmpty: Bool { get }
 ProjectMemoryEvidence.Missing.paths | var paths: [String]
 ProjectMemoryEvidence.Missing.tag | var tag: String { get }
 ProjectMemoryEvidence.check(_:roots:token:) | static func check(_ notes: [ProjectMemoryNote], roots: [String], token: DebateCancellation? = nil) -> [UUID : ProjectMemoryEvidence.Missing]
+ProjectMemoryEvidence.stale(_:changed:roots:now:token:) | static func stale(_ notes: [ProjectMemoryNote], changed: [UUID : Date] = [:], roots: [String], now: Date = Date(), token: DebateCancellation? = nil) -> Set<UUID>
+ProjectMemoryEvidence.staleDays | static let staleDays: Int
 ProjectMemoryNote | struct ProjectMemoryNote
 ProjectMemoryNote.Kind | enum Kind
 ProjectMemoryNote.Kind.decision | case decision

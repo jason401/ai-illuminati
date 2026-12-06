@@ -53,12 +53,13 @@ enum ProjectMemory {
     }
 
     // `uses`: the project's usage.json (ProjectMemoryStore.usage), shown at each line's end; `missing`: the evidence
-    // gone from the repository (ProjectMemoryEvidence), after it.
+    // gone from the repository (ProjectMemoryEvidence), after it; `stale`: progress notes long unchanged (ProjectMemoryEvidence.stale).
     static func cleanupLines(_ notes: [ProjectMemoryNote], uses: [String: UsageEntry] = [:],
-                             missing: [UUID: ProjectMemoryEvidence.Missing] = [:]) -> [String] {
+                             missing: [UUID: ProjectMemoryEvidence.Missing] = [:], stale: Set<UUID> = []) -> [String] {
         notes.filter { $0.state == .active }.map {
             line($0) + " [\($0.kind.rawValue)\($0.pinned ? ", pinned" : "")] " + UsageEntry.tag(uses[$0.id.uuidString])
                 + (missing[$0.id].map { " " + $0.tag } ?? "")
+                + (stale.contains($0.id) ? " (stale progress: \(ProjectMemoryEvidence.staleDays)+ days)" : "")
         }
     }
 

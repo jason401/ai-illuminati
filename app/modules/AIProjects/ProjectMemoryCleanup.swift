@@ -9,7 +9,7 @@ import Foundation
 public struct ProjectMemoryEdit: Codable, Equatable {
     public enum Kind: String, Codable, CaseIterable {
         case merge      // several notes into one new note (`text`), the others archived
-        case fix, shorten   // one note replaced by `text`
+        case fix, shorten   // one note replaced by `text` (a fix may change its kind: finished progress becomes a log)
         case archive    // the notes in `ids` to the archive
         case add        // a new note (`text`, `noteKind`)
         case verify     // checked (`verified` true) or a guess again
@@ -187,7 +187,7 @@ public enum ProjectMemoryCleanup {
                 case .fix, .shorten:
                     guard targets.count == 1, let i = targets.first else { drop("needs one note"); continue }
                     if edit.kind == .shorten, (text ?? "").count >= notes[i].text.count { drop("not shorter"); continue }
-                    let note = fresh(notes[i].kind, verified: edit.verified ?? notes[i].verified, pinned: notes[i].pinned, replaces: notes[i].id)
+                    let note = fresh(edit.kind == .fix ? edit.noteKind ?? notes[i].kind : notes[i].kind, verified: edit.verified ?? notes[i].verified, pinned: notes[i].pinned, replaces: notes[i].id)
                     let old = archive(i, by: note.id)
                     notes.append(note)
                     lines.append(ProjectMemoryChange(at: now, action: "replace", note: note, old: old.id, archived: old,

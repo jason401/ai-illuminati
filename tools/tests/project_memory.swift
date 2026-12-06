@@ -624,6 +624,16 @@ private func checkProjectMemoryCleanupStorage() {
     expect(saved(store.undo(batch: meeting, project: key)) != nil && current(a.id)?.state == .active && current(b.id)?.state == .active
            && current(c.id)?.state == .active && current(merged!.id)?.state == .archived, "the whole cleanup is undone at once")
 
+    // A finished progress note becomes a log note by a fix with noteKind log (memory plan 4-2).
+    let finished = UUID()
+    let logged = applied(ProjectMemoryCleanup.apply([ProjectMemoryEdit(kind: .fix, ids: [c.id.uuidString], text: "재로그인 검증 끝남",
+                                                                       noteKind: .log, evidence: [hash], agreed: true)],
+                                                    meeting: finished, attendees: ["Claude", "Codex"], chats: [], commits: [hash], project: key, now: now))
+    let log = store.notes(key).first { $0.state == .active && $0.text == "재로그인 검증 끝남" }
+    expect(logged?.fixed == 1 && log?.kind == .log && log?.replaces == c.id && current(c.id)?.state == .archived,
+           "a fix may turn progress into a log note")
+    expect(saved(store.undo(batch: finished, project: key)) != nil && current(c.id)?.state == .active, "and is undone like any cleanup")
+
     // At most 30 edits at once; the rest wait.
     let many = (0..<35).map { ProjectMemoryEdit(kind: .add, text: "할 일 \($0)", noteKind: .progress, evidence: [hash], agreed: true) }
     let capped = applied(ProjectMemoryCleanup.apply(many, meeting: UUID(), attendees: ["Claude", "Gemini"], chats: [], commits: [hash], project: key, now: now))
@@ -739,6 +749,21 @@ func testProjectMemoryCleanup() {
         expect(ProjectMemoryEvidence.commits(in: ProjectMemoryNote(kind: .log, text: "[\(String(other.id.uuidString.prefix(8)).lowercased()), 20261205, abc1234]"),
                                              ids: [String(other.id.uuidString.prefix(8)).lowercased()]) == ["abc1234"],
                "another note's id and a number are not commits")
+        // Long-unchanged progress (memory plan 4-2): 20 days old with no commit since on what it names is marked; one whose
+        // file a recent commit touched, one the user edited since and a new one are not; the notes stay.
+        let oldDay = now.addingTimeInterval(-20 * 86_400)
+        let staleProgress = "stale progress fixture: 측정 정리 진행 중"
+        let movingProgress = "moving progress fixture: app/new.swift 손보는 중"
+        let editedProgress = "edited progress fixture: 옛 설명"
+        let progressTag = "(stale progress: 14+ days)"
+        guard case .saved(let oldProgress) = store.add(ProjectMemoryNote(kind: .progress, text: staleProgress, createdAt: oldDay), project: key),
+              case .saved(let movingNote) = store.add(ProjectMemoryNote(kind: .progress, text: movingProgress, createdAt: oldDay), project: key),
+              case .saved(let editedNote) = store.add(ProjectMemoryNote(kind: .progress, text: editedProgress, createdAt: oldDay), project: key)
+        else { expect(false, "progress fixtures saved"); return }
+        _ = store.edit(editedNote.id, text: editedProgress + " 고침", kind: .progress, verified: false, project: key)
+        expect(ProjectMemoryEvidence.stale(store.notes(key), changed: [editedNote.id: now], roots: [repo], now: now) == [oldProgress.id]
+               && ProjectMemoryEvidence.stale(store.notes(key), roots: [], now: now) == [oldProgress.id, movingNote.id, editedNote.id],
+               "only old progress with no commit on what it names is stale; without a repository the age alone counts")
         if case .saved(let archived) = store.add(ProjectMemoryNote(kind: .decision, text: "archived fixture note"), project: key) {
             _ = store.archive(archived.id, project: key)
         } else { expect(false, "archive fixture note saved") }
@@ -828,6 +853,17 @@ func testProjectMemoryCleanup() {
         } && prompts.contains { $0.1.contains("[MEETING RESULT]") && $0.1.contains("fix the note with it")
             && $0.1.contains("missing evidence alone never justifies removing") },
                "the meeting sees the mark on the stale note only, and is told to fix it from new evidence or leave it")
+        expect(speeches.allSatisfy { _, prompt, _ in
+            let lines = prompt.split(separator: "\n")
+            return lines.contains { $0.contains(staleProgress) && $0.hasSuffix(progressTag) }
+                && lines.filter { ["moving progress fixture", "edited progress fixture", "active fixture note"].contains(where: $0.contains) }
+                    .allSatisfy { !$0.contains(progressTag) }
+                && prompt.contains("replace it with a log note")
+        } && prompts.contains { $0.1.contains("[MEETING RESULT]") && $0.1.contains("fix with noteKind log")
+            && $0.1.contains("shows nothing either way, leave it as it is") },
+               "only the old progress note is marked stale, and the meeting is told: finished → log note, stopped or unclear → as it is")
+        expect(store.notes(key).filter { [staleProgress, movingProgress].contains($0.text) && $0.state == .active && $0.kind == .progress }.count == 2,
+               "stale progress notes stay as they were")
         expect(store.notes(key).filter { [staleText, keptText].contains($0.text) }.allSatisfy { $0.state == .active }
                && store.notes(key).filter { [staleText, keptText].contains($0.text) }.count == 2, "marked notes stay as they were")
         expect(!start(), "automatic cleanup does not immediately repeat")

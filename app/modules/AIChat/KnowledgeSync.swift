@@ -61,6 +61,7 @@ struct KnowledgeState: Codable, Equatable {
     var memory: [String: String] = [:]   // fact id → text hash
     var memoryScopes: [String: String]?  // fact id → scope raw value (or "" when user-cleared); omitted when empty
     var profile: String?                 // nil: no profile
+    var memoryRecovered: Double?         // the unreadable memory.json kept aside that the facts were last taken over from
 }
 
 struct KnowledgeHost: Codable, Equatable {
@@ -80,6 +81,7 @@ final class KnowledgeSync {
     let skills: SkillStore
     let memory: () -> MemoryData?   // nil: memory.json could not be read (not the same as empty)
     let updateMemory: ((inout MemoryData) -> Void) -> Bool
+    let recovered: () -> Date?      // when an unreadable memory.json was last kept aside (MemoryStore.recoveredAt)
     let candidates: KnowledgeCandidates
     let local: URL                  // this Mac's own record of what it read (KnowledgeMerge.swift)
     // The global inbox candidates proposed here that may go to the other Macs (set by the app: chat there, not Enterprise).
@@ -103,12 +105,14 @@ final class KnowledgeSync {
 
     init(sync: DeviceSync, skills: SkillStore = .shared, memory: @escaping () -> MemoryData? = { MemoryStore.shared.readableSnapshot?.open },
          updateMemory: @escaping ((inout MemoryData) -> Void) -> Bool = { MemoryStore.shared.update($0) },
+         recovered: @escaping () -> Date? = { MemoryStore.shared.recoveredAt },
          candidates: KnowledgeCandidates = .shared, local: URL = URL(fileURLWithPath: AccountStore.supportDir)) {
         self.sync = sync
         self.deviceID = sync.deviceID
         self.skills = skills
         self.memory = memory
         self.updateMemory = updateMemory
+        self.recovered = recovered
         self.candidates = candidates
         self.local = local
     }
@@ -218,10 +222,10 @@ final class KnowledgeSync {
                     // Still this folder: one left meanwhile has its host.json let go, and this read must not claim it again.
                     guard self.target?.folder == target.folder, self.isAllowed else { return }
                     let merged = self.merge(remote, now: Date())
-                    let memory = self.memory()   // read now, while it is on
+                    let memory = self.memory(), recovered = self.recovered()   // read now, while it is on
                     let usage = self.usageSummary(now: Date())
                     self.io.async {
-                        if self.pass(target, memory: memory, remote: remote, shared: merged.shared,
+                        if self.pass(target, memory: memory, recovered: recovered, remote: remote, shared: merged.shared,
                                      mergedScopes: merged.scopes, usage: usage) == nil { DispatchQueue.main.async { self.retryLater() } }
                     }
                 }
@@ -244,9 +248,9 @@ final class KnowledgeSync {
         allow(true)
         let remote = io.sync { read(target, now: now) }
         let merged = merge(remote, now: now)
-        let memory = self.memory()
+        let memory = self.memory(), recovered = self.recovered()
         let usage = usageSummary(now: now)
-        return io.sync { pass(target, memory: memory, remote: remote, shared: merged.shared, mergedScopes: merged.scopes, usage: usage, now: now) }
+        return io.sync { pass(target, memory: memory, recovered: recovered, remote: remote, shared: merged.shared, mergedScopes: merged.scopes, usage: usage, now: now) }
     }
 
     // Main thread (the project list lives there).
@@ -267,7 +271,7 @@ final class KnowledgeSync {
     }
 
     @discardableResult
-    private func pass(_ target: Target, memory data: MemoryData?, remote: KnowledgeRemote, shared: [KnowledgeCandidate]?,
+    private func pass(_ target: Target, memory data: MemoryData?, recovered: Date? = nil, remote: KnowledgeRemote, shared: [KnowledgeCandidate]?,
                       mergedScopes: [String: String] = [:], usage: UsageSummary? = nil, now: Date = Date()) -> Int? {
         guard isAllowed else { return nil }
         let fm = FileManager.default
@@ -375,11 +379,16 @@ final class KnowledgeSync {
         }
 
         // Memory: the profile and each fact. A fact without `meeting` is the user's, typed or asked for (Memory.swift).
-        // An unreadable memory.json stays as it was written, not every fact deleted.
+        // An unreadable memory.json stays as it was written, not every fact deleted. Saved over once kept aside
+        // (MemoryStore.update), the facts and profile gone with it were never read here: this Mac stops listing them, with
+        // no tombstone, so the other Macs keep theirs.
+        let recoveredMark = recovered?.timeIntervalSinceReferenceDate
+        let unread = data != nil && recoveredMark.map { $0 > (was.memoryRecovered ?? -.infinity) } == true
+        state.memoryRecovered = data == nil ? was.memoryRecovered : [recoveredMark, was.memoryRecovered].compactMap { $0 }.max()
         if let data {
             let profile = data.profile.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : data.profile
             state.profile = profile.map { SkillDocument.hash($0) }
-            if state.profile != was.profile {
+            if state.profile != was.profile && !(unread && profile == nil) {
                 line(.profile, profile == nil ? .delete : was.profile == nil ? .add : .modify, "profile", at: now, by: .user,
                      base: was.profile, hash: state.profile, text: profile)
             }
@@ -429,7 +438,7 @@ final class KnowledgeSync {
                 }
             }
             state.memoryScopes = scopes.isEmpty ? nil : scopes
-            for (id, before) in was.memory.sorted(by: { $0.key < $1.key }) where state.memory[id] == nil {
+            for (id, before) in was.memory.sorted(by: { $0.key < $1.key }) where state.memory[id] == nil && !unread {
                 let change = data.history.last { $0.old.id.uuidString == id && $0.new == nil }
                 let at = change?.at ?? now
                 line(.memory, .delete, id, at: at, by: change?.meeting == nil ? .user : .meeting, base: before, hash: nil, lifecycleAt: at)

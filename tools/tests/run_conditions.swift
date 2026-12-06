@@ -228,6 +228,11 @@ func testRunConditions() {
     expect(RunConditions.app(plainGemini).beforeStart != nil, "plain Gemini chat adds agy's web rule before it starts")
     expect(RunConditions.app(Account(id: "rc-claude", provider: .claude, name: "Claude")).beforeStart == nil
            && RunConditions.app(Account(id: "rc-codex", provider: .codex, name: "Codex")).beforeStart == nil, "only Gemini gets the web rule")
+    // The sign-in renewal (one tiny claude -p, Usage.swift) is a Claude run too: auto memory off, the account's folder kept.
+    let renewing = Account(id: "rc-claude-renew", provider: .claude, name: "Claude", dir: "/tmp/rc-claude-renew")
+    let renewal = ClaudeUsage.renewEnvironment(renewing)
+    expect(renewal["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] == "1" && renewal["CLAUDE_CONFIG_DIR"] == "/tmp/rc-claude-renew"
+           && renewal["ANTHROPIC_API_KEY"] == nil, "the sign-in renewal disables Claude Code's auto memory like every other Claude run")
     // Each guard on its own, so a lost layer cannot hide behind another one.
     let blocks = captured.components(separatedBy: "== ").filter { !$0.isEmpty }
     func block(_ name: String) -> String { blocks.first { $0.hasPrefix(name + "\n") } ?? "" }

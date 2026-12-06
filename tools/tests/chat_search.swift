@@ -644,6 +644,14 @@ func testMemory() {
            && !chat.memoryRule(worker, chat: otherOrg.id).contains("금요일") && !chat.memoryRule(claude, chat: personalRoom.id).contains("금요일")
            && chat.memoryRule(school, chat: open.id).contains("COMSOL과 MATLAB"),
            "only that organization's Enterprise chats (its accounts, models on this Mac) get it; open, personal and other organizations' chats do not, Enterprise accounts there neither")
+    // A fact's old versions are no more visible than the fact: an open chat's or a kept-out account's AI never gets them.
+    var withHistory = MemoryData()
+    withHistory.history = [MemoryChange(old: MemoryItem(text: "조직의 옛 문장", lock: locked.enterpriseLock), new: nil),
+                           MemoryChange(old: MemoryItem(text: "열린 옛 문장"), new: "열린 새 문장")]
+    expect(withHistory.open.history.map(\.old.text) == ["열린 옛 문장"]
+           && withHistory.visible(chat: locked.enterpriseLock, account: school).history.count == 2
+           && withHistory.visible(chat: locked.enterpriseLock, account: claude).history.map(\.old.text) == ["열린 옛 문장"],
+           "visible() leaves out the history of the facts it leaves out")
     expect(!store.snapshot.open.items.contains { $0.id == schoolFact.id } && store.snapshot.open.items.contains { $0.id == saved.id }
            && !store.assistantRule(question: "학교 과제 마감").contains("금요일") && store.assistantRule(question: "").contains("COMSOL과 MATLAB")
            && store.assistantRule(question: "").contains("Stanford"),
@@ -671,6 +679,39 @@ func testMemory() {
            && broken.update { $0.profile = "open edit" } && (try? String(contentsOf: MemoryStore.enterpriseFile, encoding: .utf8)) == "broken",
            "an unreadable enterprise.json is kept: no locked fact is saved over it, open edits still are")
     try? FileManager.default.removeItem(at: MemoryStore.enterpriseFile)
+    // An unreadable memory.json is copied aside before the first save over it (like accounts.json), and the memory window says so.
+    try? Data("{not memory".utf8).write(to: MemoryStore.file)
+    let unread = MemoryStore()
+    expect(unread.readableSnapshot == nil && unread.keptCopy == nil && unread.fileUnreadable && MemoryStore.copies().isEmpty,
+           "unreadable, nothing saved yet: no copy, and the memory window says the file was not read")
+    expect(!unread.update { _ in } && !unread.update { $0.items.removeAll { $0.text == "없는 사실" } } && MemoryStore.copies().isEmpty
+           && (try? String(contentsOf: MemoryStore.file, encoding: .utf8)) == "{not memory" && unread.readableSnapshot == nil,
+           "a call that changes nothing never copies nor saves over the unread file")
+    expect(unread.update { $0.profile = "after" }, "the first save over an unreadable memory.json goes through")
+    let copies = MemoryStore.copies()
+    let copyFile = MemoryStore.file.deletingLastPathComponent().appendingPathComponent(copies.first?.name ?? "-")
+    expect(copies.count == 1 && copies[0].name.hasPrefix("memory.unreadable-") && (try? String(contentsOf: copyFile, encoding: .utf8)) == "{not memory"
+           && (try? FileManager.default.attributesOfItem(atPath: copyFile.path)[.posixPermissions] as? Int) == 0o600
+           && unread.readableSnapshot?.profile == "after" && !unread.fileUnreadable
+           && unread.recoveredAt.map { Int($0.timeIntervalSince1970) } == Int(copies[0].at.timeIntervalSince1970),
+           "the unreadable memory.json is kept next to it, owner only, before the save")
+    unread.update { $0.profile = "again" }
+    expect(MemoryStore.copies().count == 1 && unread.keptCopy == copyFile && MemoryStore().keptCopy == copyFile,
+           "only the first save copies; the memory window shows the copy, after a restart too")
+    expect(Enterprise.closedReads(room: open.id, account: school).contains(copyFile.path), "no AI reads the copy (it may be from before the split)")
+    let recoveredAt = unread.recoveredAt
+    try? FileManager.default.removeItem(at: copyFile)
+    let afterCleanup = MemoryStore()
+    expect(afterCleanup.keptCopy == nil && afterCleanup.recoveredAt == recoveredAt && recoveredAt != nil,
+           "the copy removed: the line goes, the time it was kept stays for KnowledgeSync (no tombstones)")
+    try? Data("{not memory".utf8).write(to: MemoryStore.file)
+    try? FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: MemoryStore.file.path)
+    let sealed = MemoryStore()
+    expect(!sealed.update { $0.profile = "lost?" } && MemoryStore.copies().isEmpty && sealed.keptCopy == nil,
+           "a memory.json that cannot be copied either is never written over")
+    try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: MemoryStore.file.path)
+    expect((try? String(contentsOf: MemoryStore.file, encoding: .utf8)) == "{not memory", "it stays as it was")
+    try? FileManager.default.removeItem(at: MemoryStore.recoveredFile)
     store.update { $0 = moved.snapshot }
     let chatsBefore = ChatLink.shared.conversations
     ChatLink.shared.conversations = { chat.conversations }
@@ -799,11 +840,30 @@ func testMemory() {
     let over = said(link.call("remember", ["text": "드립 커피를 좋아함"], context: session(open.id)))
     expect(over.hasPrefix("Saved to memory:") && over.contains("205 of 300 facts") && over.contains("Over that budget") && !over.contains("Nearly full"),
            "over the prompt budget: saved, with a warning only")
-    store.update { data in data.items += (0..<(MemoryStore.maxItems - 1 - data.items.count)).map { MemoryItem(text: "채우기 \($0)") } }
+    store.update { data in data.items += (0..<(MemoryStore.maxItems - 1 - MemoryStore.count(data.items, organization: nil))).map { MemoryItem(text: "채우기 \($0)") } }
     let last = link.call("remember", ["text": "마지막 한 줄"], context: session(open.id))
     expect(last["isError"] as? Bool == false && said(last).contains("300 of 300 facts") && said(last).contains("Nearly full"), "near the limit: still saved, with a warning")
     let full = link.call("remember", ["text": "넘치는 한 줄"], context: session(open.id))
-    expect(full["isError"] as? Bool == true && said(full).contains("Memory is full") && store.snapshot.items.count == MemoryStore.maxItems, "at the limit new facts are still refused")
+    expect(full["isError"] as? Bool == true && said(full).contains("Memory is full") && MemoryStore.count(store.snapshot.items, organization: nil) == MemoryStore.maxItems,
+           "at the limit new facts are still refused")
+    // Each organization's facts count apart, with their own limit: a full open memory never refuses an Enterprise chat, an
+    // organization's full memory never refuses an open chat, and the refusal says which one is full.
+    let orgNote = toolText(link.call("remember", ["text": "조직 기억은 따로 셈"], context: schoolSession(locked.id)))
+    expect(orgNote.hasPrefix("Saved to memory:") && orgNote.contains("of 300 facts saved in this organization's chats;"),
+           "the open memory full: an Enterprise chat still saves, counted against its organization's limit")
+    let org = locked.enterpriseLock!
+    store.update { data in
+        let have = MemoryStore.count(data.items, organization: org.organization)
+        data.items += (0..<(MemoryStore.maxItems - have)).map { MemoryItem(text: "조직 채우기 \($0)", lock: org) }
+    }
+    let orgFull = link.call("remember", ["text": "넘치는 조직 한 줄"], context: schoolSession(locked.id))
+    expect(orgFull["isError"] as? Bool == true && said(orgFull).contains("This organization's memory is full") && !said(orgFull).hasPrefix("Memory is full"),
+           "the organization's memory full: its chat is refused with the reason")
+    store.remove(store.snapshot.items.last { $0.lock == nil && $0.text.hasPrefix("채우기") }!.id)
+    let openAgain = link.call("remember", ["text": "열린 방은 조직 사실과 따로 셈"], context: session(open.id))
+    expect(openAgain["isError"] as? Bool == false && said(openAgain).contains("300 of 300 facts;"),
+           "300 of the organization's facts saved: an open chat still saves up to its own 300")
+    store.update { $0.items.removeAll { $0.text.hasPrefix("조직 채우기") || $0.text == "조직 기억은 따로 셈" } }
     _ = link.call("memory_forget", ["id": added.shortID], context: session(open.id))
     _ = link.call("remember", ["text": "자리를 채운 한 줄"], context: session(open.id))
     expect(!store.undo(store.snapshot.history.last!.id) && text(added.id) == nil, "Undo of a forget never goes over the limit")

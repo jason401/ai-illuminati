@@ -342,12 +342,16 @@ private struct Merger {
     private var mineLast: [String: KnowledgeChange] = [:]        // this Mac's last line per item
     private var unsure = false                                   // a Mac's lines not known yet (they wait)
     private var marks: [String: (value: Bool, at: Date)] = [:]   // skill → the latest trial mark any line carries
+    // An unreadable memory.json was saved over since this Mac's state.json (MemoryStore.recoveredAt): the facts and profile
+    // that state lists and memory lacks were never read here, not removed, so they are no change of this Mac's.
+    private let freshRecovery: Bool
     static let none = "-"                                        // the hash of "nothing" (a profile cleared)
 
     init(sync: KnowledgeSync, remote: KnowledgeRemote, cursor: KnowledgeCursor, now: Date) {
         self.sync = sync; self.remote = remote; self.cursor = cursor; self.now = now
         skillRestores = KnowledgeSync.skillRestores(sync.skills.history())
         unsure = remote.others.contains(where: \.pending)
+        freshRecovery = sync.recovered().map { $0.timeIntervalSinceReferenceDate > (remote.myState?.memoryRecovered ?? -.infinity) } ?? false
         for line in remote.mine { mineLast[line.kind.rawValue + ":" + line.id] = line }
         var removed: [String: Date] = [:], added: [String: Date] = [:], kept: Set<String> = []
         let all = (remote.mine.map(Optional.some) + remote.others.flatMap(\.lines)).compactMap { $0 }
@@ -730,7 +734,7 @@ private struct Merger {
         var here = data.items.first { $0.id.uuidString == id(key) }
         let meeting: UUID? = line.by == .meeting ? KnowledgeSync.syncedMeeting : nil
         // A fact this Mac removed and has not written out yet is a tombstone too.
-        let pendingDelete = here == nil && remote.myState?.memory[id(key)] != nil
+        let pendingDelete = !freshRecovery && here == nil && remote.myState?.memory[id(key)] != nil
         if line.op == .delete {
             guard let item = here, !overruled(line, key),
                   !supersededDelete(line, key, localRestore: item.restoredAt) else { return true }
@@ -874,7 +878,7 @@ private struct Merger {
         let text = data.profile.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : data.profile
         let mine = text.map { SkillDocument.hash($0) } ?? Self.none, theirs = line.hash ?? Self.none
         var extra: [String: String] = [:]
-        if let was = remote.myState.map({ $0.profile ?? Self.none }), was != mine { extra[mine] = was }
+        if !freshRecovery, let was = remote.myState.map({ $0.profile ?? Self.none }), was != mine { extra[mine] = was }
         let key = "profile:profile"
         let at = mineLast[key].flatMap { $0.hash ?? Self.none == mine ? $0.at : nil } ?? now
         if mine == theirs || behind(theirs, at: line.at, mine: mine, mineAt: { at }, key, extra: extra) { return true }

@@ -283,6 +283,20 @@ public enum KnowledgeReview {
         return snapshot.open.items.filter { $0.scope == nil && $0.scopeByUser != true && !skip.contains($0.id) }
     }
 
+    // The unclassified facts one review classifies: at most `classifyShown` characters of their lines, so a long memory's
+    // first classification goes in several reviews one after another; the facts no review showed yet come first.
+    static let classifyShown = 6_000
+    static func classifyLine(_ item: MemoryItem) -> String { "- [m:\(item.shortID)] \(item.text)" }
+    static func classifyBatch(_ facts: [MemoryItem], shown: Set<UUID>, limit: Int = classifyShown) -> [MemoryItem] {
+        var batch: [MemoryItem] = [], used = 0
+        for item in facts.filter({ !shown.contains($0.id) }) + facts.filter({ shown.contains($0.id) }) {
+            let size = classifyLine(item).count + 1
+            guard batch.isEmpty || used + size <= limit else { break }
+            batch.append(item); used += size
+        }
+        return batch
+    }
+
     // What the meeting reads: each candidate with the saved skills or facts most like it, any unclassified open facts,
     // then the rules. Enterprise facts (MemoryItem.lock) never reach the meeting: its AIs are open-chat accounts.
     static func material(_ candidates: [Candidate], unclassified: [MemoryItem] = [], conflicts: [Conflict] = [],
@@ -346,9 +360,7 @@ public enum KnowledgeReview {
         }
         if !unclassified.isEmpty {
             var lines = ["[Unclassified saved facts — classify scope only, do not change text]"]
-            for item in unclassified {
-                lines.append("- [m:\(item.shortID)] \(item.text)")
-            }
+            lines += unclassified.map(classifyLine)
             out.append(lines.joined(separator: "\n"))
         }
         if !conflicts.isEmpty {
@@ -1046,6 +1058,9 @@ public enum KnowledgeReviewLink {
 
     private static func start(in discussion: Discussion, candidates: [KnowledgeReview.Candidate], unclassified: [MemoryItem],
                               unused: [KnowledgeReview.Unused], team: [Account], partial: Bool, minSpeakers: Int, fixedNow: Date?, done: ((String) -> Void)?) -> Bool {
+        // The rest wait for the next review (an automatic one an hour later: those facts are still unseen).
+        let shown = Set(KnowledgeReview.records().filter { !$0.attendees.isEmpty }.flatMap { $0.classified ?? [] })
+        let unclassified = KnowledgeReview.classifyBatch(unclassified, shown: shown)
         running = true
         let topic = L("스킬·기억 검토", "Skill and memory review")
         let room = discussion.openMeeting(topic: topic)

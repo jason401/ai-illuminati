@@ -108,9 +108,11 @@ public struct MemoryData: Codable, Equatable {
 
     // The facts an AI answering a chat with `chat` lock may be given: the open ones, and in an Enterprise chat those saved
     // in chats of its organization (only when the account itself may join that chat: the gate is checked again here).
+    // Their history too: an old version of a fact is no more visible than the fact.
     func visible(chat: EnterpriseLock?, account: Account?) -> MemoryData {
         var copy = self
         copy.items = items.filter { Self.sees($0, chat: chat, account: account) }
+        copy.history = history.filter { Self.sees($0.old, chat: chat, account: account) }
         return copy
     }
     static func sees(_ item: MemoryItem, chat: EnterpriseLock?, account: Account?) -> Bool {
@@ -136,7 +138,8 @@ public struct MemoryData: Codable, Equatable {
             else { return false }
             items[i] = entry.old
         } else {
-            guard !items.contains(where: { $0.id == entry.old.id }), items.count < MemoryStore.maxItems else { return false }
+            guard !items.contains(where: { $0.id == entry.old.id }),
+                  MemoryStore.count(items, organization: entry.old.lock?.organization) < MemoryStore.maxItems else { return false }
             var item = entry.old
             item.restoredAt = now
             let at = items.firstIndex { $0.createdAt > item.createdAt } ?? items.endIndex
@@ -172,20 +175,31 @@ public final class MemoryStore: ObservableObject {
     public static let profileLimit = 2_400    // characters (about 600 tokens), always given
     static let itemsLimit = 6_000      // about 1,500 tokens of facts; more: those that match the message
     static let itemLength = 300
-    static let maxItems = 300
+    static let maxItems = 300           // open facts; each organization's (MemoryItem.lock) count apart, with the same limit
     static let maxHistory = 200
 
     @Published public private(set) var data = MemoryData()
+    // The newest copy of a memory.json that could not be read, kept aside before a save went over it (Settings ▸ Memory
+    // says so while it is there).
+    @Published public private(set) var keptCopy: URL?
+    // memory.json is there but could not be read, and nothing is saved over it yet (Settings ▸ Memory says so).
+    @Published public private(set) var fileUnreadable = false
     private let lock = NSLock()       // tool calls come from several threads: one change at a time
     private var current = MemoryData()
     private var unreadable = false    // memory.json is there but could not be read: `current` is empty, not emptied
     private var lockedUnreadable = false  // enterprise.json is there but could not be read: kept, and no locked fact is saved
+    private var copied = false        // the unreadable memory.json is copied aside: saving may go over it
+    private var kept: String?         // the newest copy's name
+    private var recovered: Date?      // when the last one was copied aside (recoveredFile)
     var problem: String?
 
     static var file: URL { URL(fileURLWithPath: AccountStore.supportDir + "/memory/memory.json") }
     // The locked facts and their history; no AI reads it from disk (Enterprise.closedReads).
     static var enterpriseFile: URL { URL(fileURLWithPath: AccountStore.supportDir + "/memory/enterprise.json") }
     static var usageFile: URL { URL(fileURLWithPath: AccountStore.supportDir + "/memory/usage.json") }
+    // When an unreadable memory.json was last copied aside, apart from the copies, so removing them never makes
+    // KnowledgeSync take the facts gone with it for deleted.
+    static var recoveredFile: URL { URL(fileURLWithPath: AccountStore.supportDir + "/memory/recovered.json") }
 
     // Facts memory_search found (UsageLog), kept apart from memory.json and its history; Enterprise facts by id too.
     public func recordUse(_ ids: [UUID], chat: UUID?, now: Date = Date()) { UsageLog.shared.record(ids, chat: chat, in: Self.usageFile, now: now) }
@@ -199,6 +213,9 @@ public final class MemoryStore: ObservableObject {
         let locked = (try? Data(contentsOf: Self.enterpriseFile)).flatMap { try? JSONDecoder().decode(LockedMemory.self, from: $0) }
         unreadable = decoded == nil && FileManager.default.fileExists(atPath: Self.file.path)
         lockedUnreadable = locked == nil && FileManager.default.fileExists(atPath: Self.enterpriseFile.path)
+        copied = false
+        kept = Self.copies().max { $0.at < $1.at }?.name
+        recovered = (try? Data(contentsOf: Self.recoveredFile)).flatMap { try? JSONDecoder().decode([String: Date].self, from: $0)["at"] }
         current = Self.joined(decoded ?? MemoryData(), locked ?? LockedMemory())
         // A memory.json written before the split may still hold locked facts: move them out at once.
         if let decoded, !lockedUnreadable, decoded.items.contains(where: { $0.lock != nil }) || decoded.history.contains(where: { $0.old.lock != nil }) {
@@ -227,14 +244,21 @@ public final class MemoryStore: ObservableObject {
     var snapshot: MemoryData { lock.lock(); defer { lock.unlock() }; return current }
     // The same, nil while memory.json cannot be read (KnowledgeSync must not take that for everything deleted).
     var readableSnapshot: MemoryData? { lock.lock(); defer { lock.unlock() }; return unreadable ? nil : current }
+    // When the newest unreadable memory.json was kept aside: KnowledgeSync takes the facts gone with it for unread, not deleted.
+    var recoveredAt: Date? { lock.lock(); defer { lock.unlock() }; return recovered }
 
-    // Changes and saves; true only when it is on disk.
+    // Changes and saves; true only when it is on disk. A memory.json that could not be read is left as it is by a call that
+    // changes nothing, and copied aside first by one that does, like accounts.json (left as it is when that fails too).
     @discardableResult
     public func update(_ edit: (inout MemoryData) -> Void) -> Bool {
         lock.lock()
         var next = current
         edit(&next)
-        let saved = Self.write(next, lockedUnreadable: lockedUnreadable)
+        if unreadable && !copied && next != current, let copy = Self.copyAside() {
+            kept = copy.name
+            if Self.mark(copy.at) { recovered = copy.at; copied = true }
+        }
+        let saved = (!unreadable || copied && next != current) && Self.write(next, lockedUnreadable: lockedUnreadable)
         if saved { current = next; unreadable = false }
         let copy = current
         lock.unlock()
@@ -244,7 +268,42 @@ public final class MemoryStore: ObservableObject {
 
     // Always the latest saved state, so a late copy from another thread never shows an older one.
     private func publish(_ copy: MemoryData) {
-        if Thread.isMainThread { data = snapshot } else { DispatchQueue.main.async { self.data = self.snapshot } }
+        let show = {
+            self.data = self.snapshot
+            let (name, unread) = { self.lock.lock(); defer { self.lock.unlock() }; return (self.kept, self.unreadable) }()
+            let copy = name.map { Self.file.deletingLastPathComponent().appendingPathComponent($0) }
+            if self.keptCopy != copy { self.keptCopy = copy }
+            if self.fileUnreadable != unread { self.fileUnreadable = unread }
+        }
+        if Thread.isMainThread { show() } else { DispatchQueue.main.async(execute: show) }
+    }
+
+    // memory.unreadable-<time>[-n].json next to memory.json: never over an earlier copy, owner only like memory.json.
+    static let copyPrefix = "memory.unreadable-"
+    static func copies() -> [(name: String, at: Date)] {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: file.deletingLastPathComponent().path)) ?? []
+        return names.compactMap { name in
+            guard name.hasPrefix(copyPrefix), name.hasSuffix(".json"),
+                  let time = name.dropFirst(copyPrefix.count).dropLast(5).split(separator: "-").first.flatMap({ Double($0) }) else { return nil }
+            return (name, Date(timeIntervalSince1970: time))
+        }
+    }
+    private static func copyAside(now: Date = Date()) -> (name: String, at: Date)? {
+        let fm = FileManager.default, time = Int(now.timeIntervalSince1970)
+        for n in 0..<10 {
+            let name = copyPrefix + "\(time)" + (n == 0 ? "" : "-\(n)") + ".json"
+            let copy = file.deletingLastPathComponent().appendingPathComponent(name)
+            guard !fm.fileExists(atPath: copy.path) else { continue }
+            guard (try? fm.copyItem(at: file, to: copy)) != nil else { return nil }
+            try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: copy.path)
+            return (name, now)
+        }
+        return nil
+    }
+    private static func mark(_ at: Date) -> Bool {
+        guard let data = try? JSONEncoder().encode(["at": at]), (try? data.write(to: recoveredFile, options: .atomic)) != nil else { return false }
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: recoveredFile.path)
+        return true
     }
 
     // enterprise.json first, so moving locked facts out of memory.json never loses them. An unreadable enterprise.json is
@@ -365,7 +424,7 @@ public final class MemoryStore: ObservableObject {
             if let same = data.items.first(where: { $0.text.lowercased() == key && ($0.lock == nil || $0.lock?.organization == lock?.organization) }) {
                 result = .duplicate(same); return
             }
-            guard data.items.count < Self.maxItems else { result = .refused("Memory is full (\(Self.maxItems) facts). Ask the user to remove some in Settings ▸ Memory."); return }
+            guard Self.count(data.items, organization: lock?.organization) < Self.maxItems else { result = .refused(Self.full(lock)); return }
             let item = MemoryItem(text: clean, room: room, turn: turn, roomTitle: roomTitle, by: by, meeting: meeting, lock: lock, scope: scope)
             data.items.append(item)
             result = .saved(item)
@@ -682,16 +741,28 @@ public final class MemoryStore: ObservableObject {
         "- [" + item.shortID + "] " + item.text + " (" + ChatLink.day(item.createdAt) + (item.lock == nil ? "" : ", this organization only") + ")"
     }
 
-    // How full memory is: facts against maxItems, and their prompt lines against itemsLimit (over it, only the
-    // facts that match each message are given). A warning, never a refusal (only maxItems refuses).
-    static func usage(_ data: MemoryData) -> String {
+    // The facts that count against maxItems together: the open ones (nil), or one organization's. An organization's
+    // facts never fill the open memory, so an open chat is never refused for a reason it cannot see.
+    static func count(_ items: [MemoryItem], organization: String?) -> Int { items.filter { $0.lock?.organization == organization }.count }
+    static func full(_ lock: EnterpriseLock?) -> String {
+        guard let lock else { return "Memory is full (\(maxItems) facts). Ask the user to remove some in Settings ▸ Memory." }
+        return "This organization's memory is full (\(maxItems) facts saved in \(lock.name) chats; the facts every chat reads count apart). "
+            + "Ask the user to remove some of this organization's facts in Settings ▸ Memory."
+    }
+
+    // How full memory is: the facts of `organization` (nil: the open ones) against maxItems, and the prompt lines of
+    // every fact given against itemsLimit (over it, only the facts that match each message are given). A warning, never
+    // a refusal (only maxItems refuses).
+    static func usage(_ data: MemoryData, organization: String? = nil) -> String {
         let used = data.items.reduce(0) { $0 + promptLine($1).count + 1 }
-        var line = "Memory use: \(data.items.count) of \(maxItems) facts; \(used) of \(itemsLimit) characters given with every message."
+        let count = count(data.items, organization: organization)
+        let whose = organization == nil ? "facts" : "facts saved in this organization's chats"
+        var line = "Memory use: \(count) of \(maxItems) \(whose); \(used) of \(itemsLimit) characters given with every message."
         if used > itemsLimit {
             line += " Over that budget only the facts that match each message (and the newest) are given: merge related facts with memory_replace or forget outdated ones."
         }
-        if data.items.count * 10 >= maxItems * 8 {
-            line += " Nearly full: at \(maxItems) facts new ones are refused."
+        if count * 10 >= maxItems * 8 {
+            line += " Nearly full: at \(maxItems) \(whose) new ones are refused."
         }
         return line
     }
@@ -706,7 +777,7 @@ public final class MemoryStore: ObservableObject {
             // Forget first: replacing with words this new fact already has is refused as a duplicate.
             lines.append("If this updates one of them, first remove this new one ([" + item.shortID + "]) with memory_forget, then change that one with memory_replace.")
         }
-        lines.append(usage(data))
+        lines.append(usage(data, organization: item.lock?.organization))
         return lines.joined(separator: "\n")
     }
 
@@ -1004,7 +1075,7 @@ public final class MemoryLink: ToolProvider {
         case .saved(let item):
             return ["content": [["type": "text", "text": MemoryStore.savedNote(item, in: store.snapshot.visible(chat: lock, account: context.asker))]], "isError": false]
         case .duplicate(let item):
-            let note = "Already in memory: [" + item.shortID + "] " + item.text + "\n" + MemoryStore.usage(store.snapshot.visible(chat: lock, account: context.asker))
+            let note = "Already in memory: [" + item.shortID + "] " + item.text + "\n" + MemoryStore.usage(store.snapshot.visible(chat: lock, account: context.asker), organization: item.lock?.organization)
             return ["content": [["type": "text", "text": note]], "isError": false]
         case .refused(let why): return toolFailure(why)
         }

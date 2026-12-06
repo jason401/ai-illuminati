@@ -75,7 +75,9 @@ public enum Enterprise {
             guard chat.isEnterprise, chat.id != room, let lock = chat.enterpriseLock else { return false }
             return !(here?.organization == lock.organization && permits(account, lock: lock))
         }
-        return [MemoryStore.enterpriseFile.path] + closed.flatMap { chat in
+        // An unreadable memory.json kept aside may be one from before the split, with locked facts in it.
+        let folder = MemoryStore.file.deletingLastPathComponent().path
+        return [MemoryStore.enterpriseFile.path] + MemoryStore.copies().map { folder + "/" + $0.name } + closed.flatMap { chat in
             ["/\(chat.id.uuidString).json", "/\(chat.id.uuidString).work", "/\(chat.id.uuidString).assets"].map { ChatPaths.dir + $0 }
                 + [NativeSessions.directory(chat.id).path]
         }

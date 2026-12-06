@@ -1809,6 +1809,21 @@ private func testKnowledgeScopeClassification() {
     expect(unclassifiedIDs == [coreFact.id, workFact.id, personalFact.id]
            && !unclassifiedIDs.contains(enterpriseFact.id) && !unclassifiedIDs.contains(userPickedFact.id),
            "unclassifiedFacts includes only open facts without scope and excludes Enterprise and user-classified facts")
+    // A long memory's first classification: at most 6,000 characters of fact lines per review, the rest in the next ones,
+    // the facts no review showed yet first.
+    let longFacts = (0..<40).map { MemoryItem(text: "긴 미분류 사실 \($0) " + String(repeating: "가", count: 250)) }
+    let firstBatch = KnowledgeReview.classifyBatch(longFacts, shown: [])
+    let size = { (batch: [MemoryItem]) in batch.reduce(0) { $0 + KnowledgeReview.classifyLine($1).count + 1 } }
+    let secondBatch = KnowledgeReview.classifyBatch(longFacts, shown: Set(firstBatch.map(\.id)))
+    expect(!firstBatch.isEmpty && firstBatch.count < longFacts.count && size(firstBatch) <= KnowledgeReview.classifyShown
+           && size(firstBatch + [longFacts[firstBatch.count]]) > KnowledgeReview.classifyShown
+           && firstBatch.map(\.id) == longFacts.prefix(firstBatch.count).map(\.id)
+           && secondBatch.prefix(longFacts.count - firstBatch.count).map(\.id) == longFacts.dropFirst(firstBatch.count).map(\.id)
+           && size(secondBatch) <= KnowledgeReview.classifyShown,
+           "classification material is cut at 6,000 characters, and the next review starts with the facts not shown yet")
+    expect(KnowledgeReview.classifyBatch(longFacts.prefix(3).map { $0 }, shown: []).count == 3
+           && KnowledgeReview.classifyBatch([longFacts[0]], shown: [], limit: 10).count == 1,
+           "a short list goes whole; one fact always goes even when longer than the limit")
 
     let model = AppModel(persist: false)
     model.accounts = [Account(id: "cls-claude", provider: .claude, name: "Claude"), Account(id: "cls-codex", provider: .codex, name: "ChatGPT")]

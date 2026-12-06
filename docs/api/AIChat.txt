@@ -500,6 +500,8 @@ MemoryScope.work | case work
 MemoryStore | final class MemoryStore
 MemoryStore.assistantRule(question:) | func assistantRule(question: String) -> String
 MemoryStore.data | @Published var data: MemoryData { get set }
+MemoryStore.fileUnreadable | @Published var fileUnreadable: Bool { get set }
+MemoryStore.keptCopy | @Published var keptCopy: URL? { get set }
 MemoryStore.profileLimit | static let profileLimit: Int
 MemoryStore.recordUse(_:chat:now:) | func recordUse(_ ids: [UUID], chat: UUID?, now: Date = Date())
 MemoryStore.reload() | func reload()

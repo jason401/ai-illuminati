@@ -274,8 +274,9 @@ func testKnowledgeSync() {
     let syncA = DeviceSync(deviceID: "mac-a", persist: false, settings: on)
     expect(!syncA.settings.enabled && !syncA.settings.includeSchool, "it is on while chats from other Macs are off, Enterprise chats not included")
     let skills = SkillStore(folder: { skillsDir })
-    var memory = MemoryData(), memoryBroken = false
+    var memory = MemoryData(), memoryBroken = false, recoveredAt: Date? = nil
     let a = KnowledgeSync(sync: syncA, skills: skills, memory: { memoryBroken ? nil : memory }, updateMemory: { edit in edit(&memory); return true },
+                          recovered: { recoveredAt },
                           candidates: KnowledgeCandidates(root: root.appendingPathComponent("local-a")), local: root.appendingPathComponent("local-a"))
     _ = skills.save(name: "lens-cleaning", description: "Clean a lens", body: "1. Blow off dust", by: .user)
     _ = skills.save(name: "school-procedure", description: "Made in an Enterprise chat", body: "Steps", by: .ai)
@@ -431,6 +432,18 @@ func testKnowledgeSync() {
            "older Macs decode new scope lines without error and see base == hash on scope-only updates")
     expect(a.syncNow() == 0, "unchanged scope writes no extra line")
 
+    // memory.json unreadable, then saved over once kept aside (MemoryStore.update): the facts and profile gone with it were
+    // never read here, so no tombstone goes out and the other Macs keep theirs; later deletes go out as usual.
+    let beforeRecovery = lines().count
+    memory = MemoryData(); recoveredAt = Date(timeIntervalSince1970: 1_800_001_000)
+    expect(a.syncNow() == 0 && lines().count == beforeRecovery, "a memory.json kept aside unread and saved over writes no tombstones")
+    let afterRecovery = MemoryItem(text: "Saved after the recovery", by: "Claude")
+    memory.items = [afterRecovery]
+    expect(a.syncNow() == 1 && lines().last?.op == .add, "a fact saved after it goes out")
+    memory.items = []
+    expect(a.syncNow() == 1 && lines().last?.op == .delete && lines().last?.id == afterRecovery.id.uuidString,
+           "and so does its delete: only the save over the unread file is taken for unread")
+
     print("PASS: knowledge sync: own folder, first full export, modify/enable/disable/tombstones with base hashes, scope sync & legacy compatibility, host kept, off writes nothing, unreadable stores and cut lines")
 }
 
@@ -443,7 +456,7 @@ func testKnowledgeSyncMerge() {
     try? fm.createDirectory(at: folder, withIntermediateDirectories: true)
     final class Mac {
         let sync: KnowledgeSync, skills: SkillStore, inbox: KnowledgeCandidates, support: URL
-        var memory = MemoryData()
+        var memory = MemoryData(), recovered: Date?
         init(_ id: String, _ name: String, root: URL, folder: URL) {
             var on = DeviceSyncSettings(); on.folder = folder.path; on.deviceName = name; on.syncsKnowledge = true
             support = root.appendingPathComponent(id)
@@ -453,7 +466,7 @@ func testKnowledgeSyncMerge() {
             var box: Mac?
             sync = KnowledgeSync(sync: DeviceSync(deviceID: id, persist: false, settings: on), skills: skills,
                                  memory: { box?.memory }, updateMemory: { edit in guard let mac = box else { return false }; edit(&mac.memory); return true },
-                                 candidates: inbox, local: support)
+                                 recovered: { box?.recovered }, candidates: inbox, local: support)
             box = self
         }
         func body(_ name: String) -> String? { skills.read(name)?.document.body }
@@ -788,6 +801,23 @@ func testKnowledgeSyncMerge() {
     expect(text(mini, scopedA.id) == "Drinks pour-over coffee every morning"
            && scopeOf(mini, scopedA.id) == .personal,
            "an older Mac's text edit without scope and an unknown future scope both preserve the local scope")
+
+    // memory.json unreadable on one Mac and saved over (MemoryStore.update keeps it aside): what its state.json still lists
+    // was never read there, so the profile the other Mac changed meanwhile is taken, and no fact or profile is deleted.
+    let recoveryFolder = root.appendingPathComponent("sync-recovery")
+    try? fm.createDirectory(at: recoveryFolder, withIntermediateDirectories: true)
+    let broke = Mac("mac-r1", "Mac mini", root: root, folder: recoveryFolder), other = Mac("mac-r2", "MacBook", root: root, folder: recoveryFolder)
+    let caltrain = MemoryItem(text: "Rides Caltrain", createdAt: at(800))
+    broke.memory.profile = "Postdoc"; broke.memory.items = [caltrain]
+    _ = broke.sync.syncNow(now: at(801)); _ = other.sync.syncNow(now: at(802)); _ = broke.sync.syncNow(now: at(803))
+    other.memory.profile = "Postdoc at Stanford"; _ = other.sync.syncNow(now: at(804))
+    let afterUnread = MemoryItem(text: "Saved after the unread file", createdAt: at(805))
+    broke.memory = MemoryData(); broke.memory.items = [afterUnread]; broke.recovered = at(805)
+    _ = broke.sync.syncNow(now: at(806))
+    expect(broke.memory.profile == "Postdoc at Stanford", "the other Mac's profile change is taken, not beaten by a clear never made")
+    _ = other.sync.syncNow(now: at(807))
+    expect(other.memory.profile == "Postdoc at Stanford" && Set(other.memory.items.map(\.id)) == [caltrain.id, afterUnread.id],
+           "the other Mac keeps its facts and profile and gets the new fact")
 
     print("PASS: knowledge sync 2/3: other Macs' changes applied once, waits for SKILL.md, tombstones, user first (also over an AI delete), undone edits, held conflicts, profile clears, conflict-merge candidates, scope sync & legacy compatibility, review Mac and takeover")
 }

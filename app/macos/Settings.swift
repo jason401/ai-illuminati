@@ -1705,6 +1705,24 @@ struct MemoryView: View {
                 Spacer()
                 Button(L("모두 지우기…", "Remove all…")) { confirmClear() }.disabled(memory.data.items.isEmpty)
             }
+            if memory.fileUnreadable {
+                // Before anything is saved over it: what shows here is not what was saved.
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
+                    Text(L("기억 파일을 읽지 못했어요. 여기서 고치면 원래 파일을 따로 보관한 뒤 저장해요.",
+                           "The memory file could not be read. A change here keeps the original aside before saving."))
+                        .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            } else if let kept = memory.keptCopy {
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
+                    Text(L("기억 파일을 못 읽어 따로 보관했어요: \(kept.lastPathComponent)",
+                           "The memory file could not be read, so it was kept aside: \(kept.lastPathComponent)"))
+                        .font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(2)
+                    Spacer()
+                    Button(L("Finder에서 보기", "Show in Finder")) { NSWorkspace.shared.activateFileViewerSelecting([kept]) }
+                }
+            }
             if memory.data.items.isEmpty {
                 Text(L("아직 없어요. 채팅에서 \"기억해\"라고 말하면 여기에 쌓여요.", "Nothing yet. Say \"remember …\" in a chat and it lands here."))
                     .font(.system(size: 11)).foregroundStyle(.secondary)

@@ -331,6 +331,13 @@ public enum ClaudeUsage {
     // The saved sign-in key lasts only hours and Claude Code renews it only when it actually sends a
     // request (`claude auth status` just reports "logged in"). So when the key has expired, send one tiny
     // request with the smallest model and no tools; Claude Code renews the key itself. Waits up to 60 s.
+    // Like every Claude run of the app (Answerer), with Claude Code's own auto memory off: the app's memory is the only one.
+    static func renewEnvironment(_ account: Account) -> [String: String] {
+        var environment = account.environment
+        environment["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1"
+        return environment
+    }
+
     private static func renew(binary: String, account: Account) {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: binary)
@@ -338,7 +345,7 @@ public enum ClaudeUsage {
                              "--safe-mode", "--strict-mcp-config", "--mcp-config", "{\"mcpServers\":{}}", "--no-chrome"]
         process.currentDirectoryURL = URL(fileURLWithPath: Answerer.chatDir)
         process.standardInput = FileHandle.nullDevice
-        process.environment = account.environment
+        process.environment = renewEnvironment(account)
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
         guard (try? process.run()) != nil else { return }

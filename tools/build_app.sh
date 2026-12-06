@@ -104,6 +104,7 @@ cat > "$OUT/Contents/Info.plist" <<PLIST
 <key>CFBundleLocalizations</key><array><string>en</string><string>ko</string></array>
 <key>LSMinimumSystemVersion</key><string>13.0</string>
 <key>LSUIElement</key><true/>
+<key>NSLocalNetworkUsageDescription</key><string>Two Macs joined by a Thunderbolt cable run one MLX model together. 두 Mac을 Thunderbolt 케이블로 이어 MLX 모델 하나를 같이 돌려요.</string>
 </dict></plist>
 PLIST
 

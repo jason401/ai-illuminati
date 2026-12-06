@@ -5,8 +5,9 @@ import AILocalization
 import AIRuntime
 
 // The MLX part of the models window (MLXCluster.swift): MLX itself (install, update on both Macs), the link to the
-// other Mac (stages 0–5, ping, memory of both, "prepare to unplug"), and MLX models for one Mac or two with install,
-// delete and progress. A model joins the account list when it is installed; asking it starts the helper's server.
+// other Mac (stages 0–5, [Connect] on both Macs, ping, memory of both, "prepare to unplug"), and MLX models for one Mac
+// or two with install, delete and progress. A model joins the account list when it is installed; asking it starts the
+// helper's server. The ssh settings stay behind the ⋯ menu for those who set them up before.
 final class MLXStore: ObservableObject {
     static let shared = MLXStore()
 
@@ -23,11 +24,13 @@ final class MLXStore: ObservableObject {
     @Published var editingLink = false
     @Published var typed = ""
     @Published var speed: LocalServer.Speed?
+    @Published var pairFailure: String?
     private var timer: Timer?
     private var lastDeep = Date.distantPast
     private var reading = false
+    private var matched = false              // the MLX of both Macs was matched once this session
 
-    // While the window is open: the cable and a ping every 3 s, the other Mac over ssh every 20 s while a cable is in.
+    // While the window is open: the cable and a ping every 3 s, the other Mac every 20 s while a cable is in.
     func start() {
         refresh(deep: true)
         timer?.invalidate()
@@ -50,7 +53,15 @@ final class MLXStore: ObservableObject {
                 self.speed = LocalServer.lastSpeed
                 guard let fresh else { return }
                 if fresh.here.running != nil { self.detached = false }
+                let justPaired = fresh.link.paired == true && self.status?.link.paired != true && self.status != nil
                 self.status = fresh
+                if justPaired { self.lastDeep = .distantPast }   // the next tick asks the other Mac at once
+                // Paired and the other Mac answers, but no MLX in common: both get the newest, once a session.
+                if deep, fresh.link.mode == "pair", fresh.link.stage == 3, fresh.link.common == nil, fresh.here.venvs.isEmpty == false,
+                   fresh.link.remote != nil, self.updating == nil, !self.matched {
+                    self.matched = true
+                    self.update()
+                }
             }
         }
     }
@@ -142,6 +153,29 @@ final class MLXStore: ObservableObject {
         }
     }
 
+    // [Connect] / [Cancel] / unpair / the lent Mac's [Clean Up Now]: the helper, off the main thread.
+    func pair() {
+        pairFailure = nil
+        DispatchQueue.global(qos: .userInitiated).async {
+            let failure = MLXCluster.pair()
+            DispatchQueue.main.async { self.pairFailure = failure; self.refresh(deep: false) }
+        }
+    }
+    func cancelPair() { background { MLXCluster.cancelPair() } }
+    func unpair() {
+        let alert = NSAlert()
+        alert.messageText = L("짝을 풀까요?", "Unpair?")
+        alert.informativeText = L("두 Mac 모두 짝을 잊어요. 다시 쓰려면 두 Mac에서 [연결]을 눌러요.", "Both Macs forget the pairing. To use two Macs again, press Connect on both.")
+        alert.addButton(withTitle: L("짝 풀기", "Unpair"))
+        alert.addButton(withTitle: L("취소", "Cancel"))
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        background { MLXCluster.unpair() }
+    }
+    func releaseHere() { background { MLXCluster.releaseHere() } }
+    private func background(_ work: @escaping () -> Void) {
+        DispatchQueue.global(qos: .userInitiated).async { work(); DispatchQueue.main.async { self.refresh(deep: false) } }
+    }
+
     // Off the main thread (the helper is a Python process); `done` gets why not, or nil.
     func saveLink(peer: String, myIP: String, peerIP: String, done: @escaping (String?) -> Void) {
         DispatchQueue.global(qos: .userInitiated).async {
@@ -190,13 +224,13 @@ struct MLXSection: View {
             if store.updating != nil { ProgressView().controlSize(.small) }
             Button(version == nil ? L("MLX 설치", "Install MLX") : L("MLX 업데이트", "Update MLX")) { store.update() }
                 .disabled(store.updating != nil)
-                .help(L("PyPI의 최신 mlx·mlx-lm을 새 venv에 받고 자가 시험을 통과하면 바꿔요. 상대 Mac에 ssh가 닿으면 같이 해요.",
-                        "Gets the newest mlx and mlx-lm from PyPI into a new venv and switches after a self test; the other Mac too when ssh reaches it."))
+                .help(L("PyPI의 최신 mlx·mlx-lm을 새 venv에 받고 자가 시험을 통과하면 바꿔요. 상대 Mac에 닿으면 같이 해요.",
+                        "Gets the newest mlx and mlx-lm from PyPI into a new venv and switches after a self test; the other Mac too when it can be reached."))
         }
     }
 
-    private static let stageNames = [L("케이블 없음", "No cable"), L("케이블 연결됨", "Cable in"), L("Thunderbolt 통신 OK", "Thunderbolt OK"),
-                                     L("상대 Mac 제어 OK", "Other Mac reachable"), L("두 대 준비됨", "Two Macs ready"), L("두 대 실행 중", "Two Macs running")]
+    private static let stageNames = [L("케이블 없음", "No cable"), L("케이블 연결됨", "Cable in"), L("상대 Mac 찾음", "Other Mac found"),
+                                     L("상대 앱 응답 OK", "Other app answers"), L("두 대 준비됨", "Two Macs ready"), L("두 대 실행 중", "Two Macs running")]
 
     // The link to the other Mac: how far it goes (0–5), why not further, both Macs' memory, and unplugging safely.
     private var linkCard: some View {
@@ -213,16 +247,26 @@ struct MLXSection: View {
                 if let rtt = link?.rttMs { Text(String(format: "· %.2f ms", rtt)).font(.system(size: 11)).foregroundStyle(.secondary) }
                 if store.checking { ProgressView().controlSize(.mini) }
                 Spacer()
-                Button(L("다시 확인", "Check")) { store.refresh(deep: true) }.disabled(store.checking)
-                Button(L("두 대 설정…", "Two Macs…")) { store.editingLink = true }
+                linkButtons
             }
-            if let why = link?.why { Text(why).font(.system(size: 10)).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
+            if let why = link?.why {
+                Text(why + (link?.pairing.map { String(format: L(" · %d:%02d 남음", " · %d:%02d left"), Int($0) / 60, Int($0) % 60) } ?? ""))
+                    .font(.system(size: 10)).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            }
+            if let failure = store.pairFailure { Text(failure).font(.system(size: 10)).foregroundStyle(.orange) }
+            pairLines
             if let memory = here?.memory { Text(L("이 Mac", "This Mac") + memoryLine(memory)).font(.system(size: 10)).foregroundStyle(.secondary) }
             if let memory = link?.remote?.memory { Text(L("상대 Mac", "Other Mac") + memoryLine(memory)).font(.system(size: 10)).foregroundStyle(.secondary) }
             if let busy = here?.busy {
-                Text(L("\(busy.by ?? "다른 Mac")이(가) 이 Mac을 두 대 모드로 쓰는 중이에요. 이 Mac의 MLX 모델은 그동안 켜지지 않아요.",
-                       "\(busy.by ?? "The other Mac") is using this Mac in two-Mac mode; this Mac's MLX models do not start meanwhile."))
-                    .font(.system(size: 10)).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                HStack(alignment: .top) {
+                    Text(L("\(busy.by ?? "다른 Mac")이(가) 이 Mac을 두 대 모드로 쓰는 중이에요. 이 Mac의 MLX 모델은 그동안 켜지지 않아요.",
+                           "\(busy.by ?? "The other Mac") is using this Mac in two-Mac mode; this Mac's MLX models do not start meanwhile.")
+                         + (busy.beatS.map { String(format: L(" 신호 %.0f초 전 · 10초 끊기면 이 Mac이 스스로 정리해요.", " Last signal %.0f s ago; after 10 s without one this Mac cleans up by itself."), $0) } ?? ""))
+                        .font(.system(size: 10)).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    Button(L("지금 정리", "Clean Up Now")) { store.releaseHere() }
+                        .help(L("상대 Mac이 이 Mac에서 켠 rank를 끄고 메모리를 비워요.", "Ends the rank the other Mac started here and frees its memory."))
+                }
             }
             if let running = here?.running {
                 HStack {
@@ -249,6 +293,46 @@ struct MLXSection: View {
         .background(RoundedRectangle(cornerRadius: 6).fill(Color.secondary.opacity(0.08)))
         .padding(.horizontal, 10).padding(.vertical, 4)
         .sheet(isPresented: $store.editingLink) { MLXLinkEditor(store: store, draft: MLXLinkDraft()) }
+    }
+
+    // Not paired: [Connect] (or [Cancel] while it waits for the other Mac). Paired, or set up over ssh: [Check] and a
+    // menu with unpairing and the ssh settings.
+    @ViewBuilder private var linkButtons: some View {
+        if link?.mode == "pair" && link?.paired != true {
+            if link?.pairing != nil {
+                Button(L("취소", "Cancel")) { store.cancelPair() }
+            } else {
+                Button(L("연결", "Connect")) { store.pair() }
+                    .help(L("두 Mac에서 2분 안에 누르면 케이블로 서로 찾아 짝을 맺어요. 처음 한 번만 하면 돼요.",
+                            "Press it on both Macs within 2 minutes: they find each other over the cable and pair. Only once."))
+            }
+        } else {
+            Button(L("다시 확인", "Check")) { store.refresh(deep: true) }.disabled(store.checking)
+        }
+        Menu {
+            if link?.paired == true { Button(L("짝 풀기…", "Unpair…")) { store.unpair() } }
+            Button(L("ssh로 직접 설정 (고급)…", "Set Up over ssh (Advanced)…")) { store.editingLink = true }
+        } label: { Image(systemName: "ellipsis") }
+            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+    }
+
+    // The pair: who, both cable addresses, the code both screens show for the first ten minutes, the last events.
+    @ViewBuilder private var pairLines: some View {
+        if let link, link.mode == "pair", link.paired == true, let peer = link.peer {
+            let fresh = (link.pairedSince ?? 0) > Date().timeIntervalSince1970 - 600
+            if fresh, let code = link.code {
+                Label(L("짝 맺음: \(peer) · 코드 \(code) — 두 Mac 화면의 숫자가 같으면 정상이에요", "Paired: \(peer) · code \(code) — the same number on both Macs means all is well"),
+                      systemImage: "checkmark.circle.fill").font(.system(size: 10)).foregroundStyle(.green)
+            } else {
+                Text(L("짝: ", "Pair: ") + peer + ((link.myIp != nil && link.peerIp != nil) ? " · \(link.myIp!) ↔ \(link.peerIp!)" : ""))
+                    .font(.system(size: 10)).foregroundStyle(.secondary)
+            }
+        } else if let link, link.mode == "pair", link.paired != true, let found = link.found, !found.isEmpty {
+            Text(L("케이블 건너편: ", "Across the cable: ") + found).font(.system(size: 10)).foregroundStyle(.secondary)
+        }
+        if let log = link?.log, !log.isEmpty, link?.mode == "pair" {
+            Text(L("기록  ", "Log  ") + log.joined(separator: " · ")).font(.system(size: 9)).foregroundStyle(.tertiary).lineLimit(2)
+        }
     }
 
     private func memoryLine(_ m: MLXCluster.Memory) -> String {
@@ -295,7 +379,7 @@ struct MLXSection: View {
             }
             .disabled(here?.venvs.isEmpty != false)
             .help(here?.venvs.isEmpty != false ? L("MLX를 먼저 설치해 주세요", "Install MLX first")
-                  : pair ? L("이 Mac과 상대 Mac에 모두 받아요 (ssh, 케이블 없어도 됨)", "Downloads on this Mac and the other Mac (ssh; no cable needed)") : L("이 Mac에 받아요", "Downloads on this Mac"))
+                  : pair ? L("이 Mac과 상대 Mac에 모두 받아요", "Downloads on this Mac and the other Mac") : L("이 Mac에 받아요", "Downloads on this Mac"))
         }
     }
 
@@ -348,7 +432,10 @@ struct MLXLinkEditor: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(L("두 대 설정", "Two Macs")).font(.headline)
+            Text(L("ssh로 두 대 설정 (고급)", "Two Macs over ssh (Advanced)")).font(.headline)
+            Text(L("보통은 필요 없어요: 두 Mac에서 [연결]을 누르면 케이블로 알아서 이어져요. 이름을 저장하면 ssh 방식을 쓰고, 비우고 저장하면 [연결] 방식으로 돌아가요.",
+                   "Usually not needed: pressing Connect on both Macs links them over the cable. Saving a name uses ssh instead; saving it empty goes back to Connect."))
+                .font(.system(size: 10)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             field(L("상대 Mac의 ssh 이름 (Tailscale 이름, 예: younghuns-macbook-pro 또는 user@이름)", "The other Mac's ssh name (its Tailscale name, e.g. my-macbook or user@name)")) {
                 TextField("younghuns-macbook-pro", text: $draft.peer).textFieldStyle(.roundedBorder)
             }

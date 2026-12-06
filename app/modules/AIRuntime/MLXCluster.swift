@@ -6,8 +6,10 @@ import AILocalization
 // `mlx.launch` for two). The app adds no server or proxy: `mlx_cluster.py` (app resources, Python standard library)
 // installs and updates MLX, gets and deletes models, checks the link to the other Mac and starts and stops a run.
 // Each MLX model is a local server entry (LocalServer.swift) whose start command runs that helper, so it starts when
-// the model is asked and stops after the keep time, like every local server. Two-Mac runs are cleaned up by the
-// helper on both Macs (ssh over Tailscale, so also after the cable is pulled); a killed app is cleaned at the next start.
+// the model is asked and stops after the keep time, like every local server. Two Macs reach each other through the
+// helper's `listen`, which the app keeps running while this Mac is paired or [Connect] is pressed (signed requests over
+// the cable only; the other Mac's rank ends itself when the beats stop), or over ssh when the advanced settings name
+// the other Mac. A killed app's run is cleaned at the next start.
 public enum MLXCluster {
     public static let port = 8080
     public static let address = "http://127.0.0.1:\(port)"
@@ -80,7 +82,7 @@ public enum MLXCluster {
     }
     public struct Model: Codable, Equatable { public let repo: String; public let gb: Double; public let complete: Bool }
     public struct Running: Codable, Equatable { public let model: String; public let pair: Bool; public let since: Double }
-    public struct Busy: Codable, Equatable { public let by: String?; public let model: String? }
+    public struct Busy: Codable, Equatable { public let by: String?; public let model: String?; public let beatS: Double? }
     public struct Facts: Codable, Equatable {
         public let venvs: [Venv]
         public let memory: Memory?
@@ -89,8 +91,10 @@ public enum MLXCluster {
         public let busy: Busy?
         public let running: Running?
         public let python: String?
+        public let hubOk: Bool?                // false: the external disk with the model folder is not connected
     }
-    // Stages: 0 no cable, 1 cable in, 2 the other Mac answers over the cable, 3 ssh works, 4 ready, 5 two Macs running.
+    // Stages: 0 no cable, 1 cable in, 2 the other Mac found and answers over the cable, 3 it answers commands, 4 ready,
+    // 5 two Macs running. `mode` "pair" (the app's own link) or "ssh" (the advanced settings); the rest is the pair's.
     public struct Link: Codable, Equatable {
         public let stage: Int
         public let cable: Bool
@@ -103,6 +107,15 @@ public enum MLXCluster {
         public let common: String?
         public let why: String?
         public let remote: Facts?
+        public var mode: String? = nil
+        public var paired: Bool? = nil
+        public var pairing: Double? = nil      // seconds of [Connect] left
+        public var code: String? = nil         // the 4 digits both Macs show
+        public var pairedSince: Double? = nil
+        public var listening: Bool? = nil
+        public var seenS: Double? = nil        // the other Mac's last hello, seconds ago
+        public var found: String? = nil        // a Mac heard before pairing
+        public var log: [String]? = nil
     }
     public struct Status: Codable, Equatable { public let here: Facts; public let link: Link }
 
@@ -169,8 +182,11 @@ public enum MLXCluster {
         let result = run(["status"] + (deep ? ["--deep"] : []), timeout: deep ? 30 : 10)
         guard let fresh = result.last.flatMap({ decode(Status.self, $0) }) else { return nil }
         guard !deep, let old = previous?.link, old.remote != nil, old.ssh == true, fresh.link.stage == 2 else { return fresh }
-        let link = Link(stage: old.common != nil ? 4 : 3, cable: fresh.link.cable, ipSet: fresh.link.ipSet, rttMs: fresh.link.rttMs, ssh: old.ssh,
-                        peer: fresh.link.peer, myIp: fresh.link.myIp, peerIp: fresh.link.peerIp, common: old.common, why: old.why, remote: old.remote)
+        var link = fresh.link
+        link = Link(stage: old.common != nil ? 4 : 3, cable: link.cable, ipSet: link.ipSet, rttMs: link.rttMs, ssh: old.ssh, peer: link.peer,
+                    myIp: link.myIp, peerIp: link.peerIp, common: old.common, why: old.why, remote: old.remote, mode: link.mode, paired: link.paired,
+                    pairing: link.pairing, code: link.code, pairedSince: link.pairedSince, listening: link.listening, seenS: link.seenS,
+                    found: link.found, log: link.log)
         return Status(here: fresh.here, link: link)
     }
 
@@ -182,6 +198,55 @@ public enum MLXCluster {
         let saved = (try? Data(contentsOf: URL(fileURLWithPath: home + "/cluster.json"))).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: String] } ?? [:]
         return (saved["peer"] ?? "", saved["my_ip"] ?? "10.77.0.1", saved["peer_ip"] ?? "10.77.0.2")
     }
+    // The other Mac's name for the menu: the ssh name when one is set, else the paired Mac's.
+    public static var peerName: String {
+        let ssh = settings().peer
+        guard ssh.isEmpty else { return ssh }
+        let pair = (try? Data(contentsOf: URL(fileURLWithPath: home + "/pair.json"))).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        return pair?["peer_name"] as? String ?? ""
+    }
+
+    // MARK: Pairing (the app's own link over the cable)
+
+    static var hasPair: Bool { FileManager.default.fileExists(atPath: home + "/pair.json") }
+    private static let listenLock = NSLock()
+    private static var listener: Process?
+    private static var watching = false
+
+    // Keeps the helper's `listen` running while this Mac is paired or pairing; it ends with the app (it watches its
+    // parent), and a second one ends at once (a lock), so asking again is harmless. Checked every 15 s.
+    static func keepListening() {
+        listenLock.lock()
+        defer { listenLock.unlock() }
+        if listener?.isRunning != true, hasPair || FileManager.default.fileExists(atPath: home + "/pairing.json"), let script {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: python)
+            process.arguments = [script, "listen", "--parent", String(ProcessInfo.processInfo.processIdentifier)]
+            process.environment = ProcessInfo.processInfo.environment.merging(environment) { $1 }
+            process.standardInput = FileHandle.nullDevice
+            process.standardOutput = FileHandle.nullDevice
+            process.standardError = FileHandle.nullDevice
+            if (try? process.run()) != nil { listener = process }
+        }
+        guard !watching else { return }
+        watching = true
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 15) {
+            listenLock.lock(); watching = false; listenLock.unlock()
+            keepListening()
+        }
+    }
+
+    // [Connect]: two minutes for the other Mac to press it too; the helpers make the shared key over the cable.
+    public static func pair() -> String? {
+        let failure = run(["pair", "--start", "--wait", "120"], timeout: 10).error
+        if failure == nil { keepListening() }
+        return failure
+    }
+    public static func cancelPair() { run(["pair", "--cancel"], timeout: 10) }
+    // Forgets the other Mac here and, when it is there, there too.
+    public static func unpair() { run(["unpair"], timeout: 15) }
+    // The lent Mac's [Clean Up Now]: ends the rank the other Mac started here and lets this Mac sleep again.
+    public static func releaseHere() { run(["release", "--force"], timeout: 30) }
 
     // Newest MLX from PyPI on this Mac, and on the other Mac when ssh reaches it. `progress` gets short lines.
     // Returns the summary: what each Mac has now, or why not.
@@ -245,8 +310,10 @@ public enum MLXCluster {
         return LocalGauge.memory(totalGB: usage.totalGb, usedGB: usage.usedGb, modelGB: usage.modelGb, swapGB: usage.swapUsedGb, pressure: usage.pressure)
     }
 
-    // At app start: a run left by a killed app is ended on both Macs. Nothing to do (no helper started) otherwise.
+    // At app start: a run left by a killed app is ended on both Macs, and a paired Mac starts listening. Nothing to do
+    // (no helper started) otherwise.
     public static func cleanup() {
+        keepListening()
         guard FileManager.default.fileExists(atPath: home + "/run.json") || FileManager.default.fileExists(atPath: home + "/pending.json")
                 || FileManager.default.fileExists(atPath: home + "/busy.json") else { return }
         run(["cleanup"], timeout: 90)

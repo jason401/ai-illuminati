@@ -27,8 +27,10 @@ echo "64 bytes from $5: icmp_seq=0 ttl=64 time=0.42 ms"
 FAKE_NETWORKSETUP = '''#!/bin/sh
 printf 'Hardware Port: Thunderbolt Bridge\\nDevice: bridge0\\n\\nHardware Port: Thunderbolt 1\\nDevice: en9\\n'
 '''
+# The bridge of both pretend Macs is 127.0.0.1 (their listens differ by port).
 FAKE_IFCONFIG = '''#!/bin/sh
 if [ "$1" = "-a" ]; then [ -e "$ROOT/cable" ] && echo "	inet 10.77.0.1 netmask 0xffffff00 broadcast 10.77.0.255"; exit 0; fi
+[ "$1" = "bridge0" ] && [ -e "$ROOT/cable" ] && [ ! -e "$ROOT/bridge-off" ] && echo "	inet 127.0.0.1 netmask 0xff000000"
 [ -e "$ROOT/cable" ] && echo "	status: active" || echo "	status: inactive"
 '''
 # The venv's python: stays a shell process whose command line looks like a real server's, so release finds it.
@@ -112,6 +114,11 @@ def free_port():
         s.bind(("127.0.0.1", 0)); return s.getsockname()[1]
 
 
+def free_udp_port():
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.bind(("127.0.0.1", 0)); return s.getsockname()[1]
+
+
 class ClusterTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -137,7 +144,7 @@ class ClusterTests(unittest.TestCase):
                         MLX_CLUSTER_SSH=str(bin_ / "ssh"), MLX_CLUSTER_PING=str(bin_ / "ping"), MLX_CLUSTER_IFCONFIG=str(bin_ / "ifconfig"),
                         MLX_CLUSTER_NETWORKSETUP=str(bin_ / "networksetup"), MLX_CLUSTER_PYPI="http://127.0.0.1:%d/pypi" % port,
                         MLX_CLUSTER_HF_API="http://127.0.0.1:%d/api" % port, FAKE_PY=PY, AI_ILLUMINATI_LANG="en",
-                        MLX_CLUSTER_RESERVE_GB="0")   # the memory check must not depend on what this Mac has free
+                        MLX_CLUSTER_RESERVE_GB="0", MLX_CLUSTER_NAME="here")   # the memory check must not depend on what this Mac has free
         self.env.pop("MLX_CLUSTER_HOME", None)
         self.serves = []
 
@@ -209,8 +216,8 @@ class ClusterTests(unittest.TestCase):
 
     def test_link_stages(self):
         _, lines, _ = self.mlx("status")
-        self.assertEqual(lines[-1]["link"]["stage"], 0)
-        self.assertIn("settings", lines[-1]["link"]["why"])
+        self.assertEqual((lines[-1]["link"]["stage"], lines[-1]["link"]["mode"]), (0, "pair"))
+        self.assertIn("Plug in", lines[-1]["link"]["why"])
         self.connect()
         _, lines, _ = self.mlx("status")   # without --deep: no ssh, cheap enough to poll
         link = lines[-1]["link"]
@@ -419,7 +426,7 @@ class ClusterTests(unittest.TestCase):
         self.assertFalse(self.peer_file("busy.json").exists())
 
     def peer_env(self):
-        return dict(self.env, HOME=str(self.root / "peer"), HF_HUB_CACHE=str(self.root / "peer/.cache/huggingface/hub"))
+        return dict(self.env, HOME=str(self.root / "peer"), HF_HUB_CACHE=str(self.root / "peer/.cache/huggingface/hub"), MLX_CLUSTER_NAME="peer")
 
     def wait_for(self, check, seconds=15):
         for _ in range(int(seconds * 10)):
@@ -570,9 +577,143 @@ class ClusterTests(unittest.TestCase):
     def test_peer_usage_needs_the_other_mac(self):
         code, lines, _ = self.mlx("peer-usage")
         self.assertEqual(code, 2)
-        self.assertIn("other Mac's name", lines[-1]["error"])
+        self.assertIn("No other Mac is paired", lines[-1]["error"])
         code, lines, err = self.mlx("usage")
         self.assertEqual((code, lines[-1]["model_gb"]), (0, 0), err)
+
+    # MARK: paired over the cable (no ssh)
+
+    def side_env(self, side):
+        return self.env if side == "here" else self.peer_env()
+
+    def side_file(self, side, name):
+        return self.root / side / ".ai-illuminati/mlx" / name
+
+    def on(self, side, *args, timeout=60):
+        out = subprocess.run([PY, str(HELPER), *args, "--json"], env=self.side_env(side), capture_output=True, text=True, timeout=timeout)
+        return out.returncode, [json.loads(l) for l in out.stdout.splitlines() if l.startswith("{")], out.stderr
+
+    def listen(self, side):
+        env = dict(self.side_env(side), MLX_CLUSTER_HELLO_PORT=str(self.hello[side]), MLX_CLUSTER_NAME=side,
+                   MLX_CLUSTER_HELLO_TO="127.0.0.1:%d" % self.hello["peer" if side == "here" else "here"])
+        p = subprocess.Popen([PY, str(HELPER), "listen"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.serves.append(p)
+        return p
+
+    def pair_up(self):
+        self.mark("cable")
+        self.hello = {"here": free_udp_port(), "peer": free_udp_port()}
+        for side in ("here", "peer"):
+            self.assertEqual(self.on(side, "pair", "--start")[0], 0)
+        self.listeners = {side: self.listen(side) for side in ("here", "peer")}
+        both = lambda: self.side_file("here", "pair.json").exists() and self.side_file("peer", "pair.json").exists()
+        self.assertTrue(self.wait_for(both, 20), "the two Macs did not pair")
+        # Both listens know the other's address once a signed hello came in.
+        self.assertTrue(self.wait_for(lambda: self.on("here", "status")[1][-1]["link"]["stage"] >= 2, 15))
+        return [json.loads(self.side_file(side, "pair.json").read_text()) for side in ("here", "peer")]
+
+    def test_pair_and_run_two_macs_over_the_cable(self):
+        self.mark("cable")
+        _, lines, _ = self.on("here", "status")
+        self.assertIn("Press Connect on both", lines[-1]["link"]["why"])
+        here, peer = self.pair_up()
+        self.assertEqual((here["key"], here["code"], here["peer_name"], peer["peer_name"]), (peer["key"], peer["code"], "peer", "here"))
+        self.assertRegex(here["code"], r"^\d{4}$")
+        self.assertEqual(self.side_file("here", "pair.json").stat().st_mode & 0o777, 0o600)
+        self.assertFalse(self.side_file("here", "pairing.json").exists())
+        _, lines, _ = self.on("here", "status", "--deep")
+        link = lines[-1]["link"]
+        self.assertEqual((link["stage"], link["peer"], link["common"], link["why"], link["paired"], link["code"]),
+                         (4, "peer", "venv-9.0.0-9.0.1", None, True, here["code"]))
+        # Getting, serving and stopping reach the other Mac over the channel, never ssh.
+        self.assertEqual(self.pull("fake/model", "--pair")["peer"], "ok")
+        p, port = self.serve("--model", "fake/model", "--pair", "--pipeline")
+        self.assertTrue(self.wait_for(lambda: self.ranks("peer")))
+        self.assertIn("--pipeline", self.ranks("peer")[0])
+        self.assertEqual(json.loads(self.side_file("peer", "busy.json").read_text())["by"], "here")
+        ring = json.loads(self.side_file("here", "hostfile.json").read_text())
+        self.assertEqual(ring, [["127.0.0.1:32323"], ["127.0.0.1:32324"]])
+        self.assertEqual(json.loads(self.side_file("peer", "rank-hostfile.json").read_text()), ring)
+        self.assertEqual(self.on("here", "status")[1][-1]["link"]["stage"], 5)
+        code, lines, err = self.on("here", "peer-usage")
+        self.assertEqual(code, 0, err)
+        self.assertGreater(lines[-1]["model_gb"], 0)
+        self.mlx("stop")
+        p.wait(timeout=30)
+        self.assertTrue(self.wait_for(lambda: not self.ranks("peer"), 5))
+        self.assertEqual(self.ranks("here"), [])
+        self.assertFalse(self.side_file("peer", "busy.json").exists())
+        self.assertFalse((self.root / "ssh.log").exists())
+        # Unpairing tells the other Mac, and both listens end.
+        self.assertEqual(self.on("here", "unpair")[0], 0)
+        self.assertFalse(self.side_file("peer", "pair.json").exists())
+        for listener in self.listeners.values():
+            listener.wait(timeout=15)
+
+    def test_channel_refuses_what_is_not_signed_allowed_and_fresh(self):
+        here, _ = self.pair_up()
+        state = json.loads(self.side_file("here", "link.json").read_text())
+        spec = importlib.util.spec_from_file_location("mlx_cluster_channel", HELPER)
+        module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
+        me = json.loads(self.side_file("here", "node.json").read_text())["id"]
+
+        def ask(body, key=here["key"], signed=True):
+            body = dict({"op": "run", "v": 1, "id": me, "ts": time.time(), "nonce": os.urandom(8).hex()}, **body)
+            with socket.create_connection((state["peer_ip"], state["peer_port"]), timeout=10) as s:
+                s.sendall((json.dumps(module.sign(body, key) if signed else body) + "\n").encode())
+                return [json.loads(l) for l in s.makefile("rb")]
+        self.assertEqual(ask({"args": ["facts"]})[-1]["_exit"], 0)
+        self.assertIn("signature", ask({"args": ["facts"]}, signed=False)[-1]["_err"])
+        self.assertIn("signature", ask({"args": ["facts"]}, key="00" * 32)[-1]["_err"])
+        self.assertIn("old", ask({"args": ["facts"], "ts": time.time() - 600})[-1]["_err"])
+        again = {"args": ["facts"], "nonce": "same-nonce"}
+        self.assertEqual(ask(again)[-1]["_exit"], 0)
+        self.assertIn("replayed", ask(again)[-1]["_err"])
+        for args in (["serve", "--model", "fake/model"], ["config", "--peer", "x"], ["update"], ["pull", "fake/model", "--pair"], ["listen"], []):
+            self.assertIn("not allowed", ask({"args": args})[-1]["_err"], args)
+        self.assertIn("not pairing", ask({"op": "pair", "pub": "2"}, signed=False)[-1]["_err"])   # no key exchange after [Connect] ended
+
+    def test_rank_ends_itself_when_the_beats_stop(self):
+        self.env["MLX_CLUSTER_BEAT_S"] = "3"
+        self.pair_up()
+        self.pull("fake/model", "--pair")
+        p, port = self.serve("--model", "fake/model", "--pair")
+        self.assertTrue(self.wait_for(lambda: self.ranks("peer")))
+        p.kill(); p.wait()   # rank 0's helper gone without a word (the app force quit)
+        subprocess.run(["/usr/bin/pkill", "-KILL", "-f", str(self.root / "here" / ".ai-illuminati")], capture_output=True)
+        self.assertTrue(self.wait_for(lambda: not self.ranks("peer") and not self.side_file("peer", "busy.json").exists(), 15))
+
+    def test_other_app_gone_cleans_both_macs(self):
+        self.pair_up()
+        self.pull("fake/model", "--pair")
+        p, port = self.serve("--model", "fake/model", "--pair")
+        self.assertTrue(self.wait_for(lambda: self.ranks("peer")))
+        self.listeners["peer"].kill()   # the other Mac's app is gone (or the cable): beats fail
+        self.assertEqual(p.wait(timeout=30), 3)
+        self.assertEqual(self.ranks("here"), [])
+        self.assertTrue(self.wait_for(lambda: not self.ranks("peer"), 15))
+        self.assertFalse(self.side_file("here", "pending.json").exists())   # nothing left to retry: the rank cleaned itself
+        self.assertTrue(self.wait_for(lambda: "not open" in (self.on("here", "status")[1][-1]["link"]["why"] or ""), 15))
+
+    def test_why_not_order_when_paired(self):
+        self.mark("cable"); self.mark("bridge-off")
+        self.on("here", "pair", "--start")
+        self.assertIn("Thunderbolt Bridge is off", self.on("here", "status")[1][-1]["link"]["why"])
+        self.mark("bridge-off", False)
+        self.assertIn("other Mac too", self.on("here", "status")[1][-1]["link"]["why"])
+        self.on("here", "pair", "--cancel")
+        self.assertIn("Press Connect on both", self.on("here", "status")[1][-1]["link"]["why"])
+
+    def test_missing_model_disk_refuses(self):
+        hub = self.root / "here/.cache/huggingface/hub"
+        hub.parent.mkdir(parents=True)
+        hub.symlink_to(self.root / "gone-disk/hf-hub")
+        code, lines, _ = self.mlx("pull", "fake/model")
+        self.assertIn("external disk", lines[-1]["here_error"])
+        self.assertFalse((self.root / "gone-disk").exists())   # nothing made in its place
+        self.assertFalse(self.mlx("facts")[1][-1]["hub_ok"])
+        code, lines, _ = self.mlx("serve", "--model", "fake/model")
+        self.assertEqual(code, 2)
 
     def test_memory_rule(self):
         spec = importlib.util.spec_from_file_location("mlx_cluster_memory", HELPER)

@@ -1,32 +1,48 @@
 #!/usr/bin/env python3
 """MLX models for AI Illuminati, on this Mac or on two Macs joined by a Thunderbolt cable.
 
-The app runs this helper; it adds no server of its own. One Mac: the official `mlx_lm server`. Two Macs: the official
-`mlx.launch` (ring backend over the cable) runs `mlx_lm server` on both, and only this Mac (rank 0) opens HTTP on
-127.0.0.1. Control goes over ssh (the Tailscale name), so cleaning up still reaches the other Mac when the cable is
-gone. The other Mac needs no copy of this file: commands for it send this file over ssh (`python3 - <command>`).
+The app runs this helper; it adds no server of its own. One Mac: the official `mlx_lm server`. Two Macs: each Mac runs
+`mlx_lm server` with its own MLX_RANK and the same ring hostfile (what the official `mlx.launch` does), and only the Mac
+that chats (rank 0) opens HTTP on 127.0.0.1.
+
+Two ways to reach the other Mac:
+- Paired (the default): both apps keep `listen` running. It finds the other Mac over the cable (a UDP hello on the
+  Thunderbolt Bridge only), and the first [Connect] on both Macs makes a shared key (Diffie-Hellman over the cable, a
+  4-digit code both screens show). Every later command is a signed request on a TCP port bound to the bridge, and only
+  the commands in ALLOWED run. A rank 1 ends itself when rank 0's beat stops for BEAT_LIMIT seconds (cable out, the
+  other app gone), so nothing has to reach it to clean up.
+- ssh (advanced, `config --peer`): commands go over ssh (the Tailscale name); this file is sent over ssh
+  (`python3 - <command>`), so the other Mac needs no copy, and cleaning up still reaches it without the cable.
 
 Commands (JSON on stdout with --json; progress as one JSON object per line):
-  status [--deep]          this Mac, the link to the other Mac (cable, ping, ssh) and, with --deep, the other Mac
-  config [--peer H] [--my-ip IP] [--peer-ip IP] [--clear]
+  status [--deep]          this Mac, the link to the other Mac and, with --deep, the other Mac
+  config [--peer H] [--my-ip IP] [--peer-ip IP] [--clear]   the ssh way
+  listen [--parent PID]    kept running by the app while it is paired or pairing (ends with the app)
+  pair --start [--wait S] | pair --cancel | unpair
   update [--local-only]    newest mlx + mlx-lm from PyPI into a new venv beside the old ones, self test, then switch
   models                   models in the Hugging Face cache of this Mac
   pull REPO [--revision SHA] [--pair]   official `hf download`; --pair: on both Macs
   rm REPO [--pair]
   serve --model REPO [--port 8080] [--pair [--pipeline]] [--local-ranks N]
   stop [--wait S] | cleanup   ends what serve started on both Macs (also orphans of a crash)
-  facts | prep | release | usage   used over ssh on the other Mac (usage: memory used, the model's part, pressure)
+  facts | prep | rank | release | usage   asked by the other Mac (usage: memory used, the model's part, pressure)
   peer-usage               the other Mac's usage, for the app's menu during a two-Mac run
 
 Only the Python standard library, and Python 3.9 (macOS's own python3) must run it.
 """
 import argparse
+import fcntl
+import hashlib
+import hmac
 import json
 import os
 import re
+import select
 import shlex
 import shutil
 import signal
+import socket
+import socketserver
 import subprocess
 import sys
 import tempfile
@@ -46,6 +62,11 @@ HF_API = os.environ.get("MLX_CLUSTER_HF_API") or "https://huggingface.co/api"
 KO = (os.environ.get("AI_ILLUMINATI_LANG") or "ko") != "en"
 RESERVE_GB = float(os.environ.get("MLX_CLUSTER_RESERVE_GB") or 1.5)   # left for macOS and other apps (tests set 0)
 KV_GB = float(os.environ.get("MLX_CLUSTER_KV_GB") or 1.0)             # KV cache and activations for an ordinary context
+BEAT_LIMIT = float(os.environ.get("MLX_CLUSTER_BEAT_S") or 10)    # rank 1 ends itself after this long without a beat
+HELLO_PORT = int(os.environ.get("MLX_CLUSTER_HELLO_PORT") or 52741)
+RING_PORT = int(os.environ.get("MLX_CLUSTER_RING_PORT") or 32323)   # mlx.launch's first ring port
+PROTO = 1       # the paired protocol; a Mac with another number is told to update its app
+APP = "ai-illuminati-mlx"
 EDGE_GB = 1.0   # of the spare, how much a model may still take while memory pressure is normal and swap holds still
 # A rank or server from this helper's venvs, here only: another home's (a test's, the other Mac's) is not ours.
 # Either spelling of the home (/tmp is /private/tmp), as the command line has the one it was started with.
@@ -83,10 +104,12 @@ def read_json(path, default=None):
         return default
 
 
-def write_json(path, value):
+def write_json(path, value, private=False):
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + ".tmp"
+    tmp = "%s.%d.tmp" % (path, threading.get_ident())   # listen writes from several threads
     with open(tmp, "w") as f:
+        if private:
+            os.chmod(tmp, 0o600)
         json.dump(value, f, indent=1)
     os.replace(tmp, path)
 
@@ -119,10 +142,33 @@ def version_key(text):
 CONFIG = os.path.join(HOME, "cluster.json")
 RUN = os.path.join(HOME, "run.json")      # what serve runs now, on the Mac that serves
 BUSY = os.path.join(HOME, "busy.json")    # this Mac is the other Mac's rank 1
+NODE = os.path.join(HOME, "node.json")    # this Mac's id for pairing
+PAIR = os.path.join(HOME, "pair.json")    # the other Mac: id, name, shared key, code (0600)
+PAIRING = os.path.join(HOME, "pairing.json")   # [Connect] is pressed: until when
+LINK = os.path.join(HOME, "link.json")    # what listen sees now: addresses, the other Mac's last hello, a short log
+BEAT = os.path.join(HOME, "beat.json")    # the last beat from the Mac this one is rank 1 for
 
 
 def config():
     return read_json(CONFIG, {}) or {}
+
+
+def paired():
+    info = read_json(PAIR)
+    return info if isinstance(info, dict) and info.get("peer_id") and info.get("key") else None
+
+
+def peer_target():
+    """How to reach the other Mac: its ssh name when one is set (the advanced way), else "pair:<id>", or None."""
+    peer = config().get("peer")
+    if peer:
+        return peer
+    info = paired()
+    return "pair:" + info["peer_id"] if info else None
+
+
+def no_peer():
+    return say("상대 Mac과 짝이 없어요. 두 Mac에서 [연결]을 눌러 주세요.", "No other Mac is paired. Press Connect on both Macs.")
 
 
 def cmd_config(args):
@@ -219,10 +265,10 @@ def cmd_usage(args):
 
 
 def cmd_peer_usage(args):
-    """The other Mac's `usage`, over ssh, for the app's menu while two Macs run a model."""
-    peer = config().get("peer")
+    """The other Mac's `usage`, for the app's menu while two Macs run a model."""
+    peer = peer_target()
     if not peer:
-        raise Refused(say("두 대 설정(상대 Mac 이름)이 비어 있어요.", "The two-Mac settings (other Mac's name) are empty."))
+        raise Refused(no_peer())
     ok, value, err = remote(peer, ["usage", "--json"], timeout=15)
     if not ok or not isinstance(value, dict) or "used_gb" not in value:
         raise Refused(say("상대 Mac의 메모리를 읽지 못했어요: ", "Could not read the other Mac's memory: ") + (err or ""))
@@ -236,6 +282,23 @@ def disk_free_gb(path):
         return round(shutil.disk_usage(path or "/").free / (1 << 30), 1)
     except OSError:
         return None
+
+
+def hub_missing():
+    """The model folder (or a folder above it) is a link whose target is gone: the external disk the models were moved
+    to is not connected. Nothing may download into or serve from it then: a download would fill the internal disk."""
+    path = HUB
+    while path and path != os.path.dirname(path):
+        if os.path.islink(path) and not os.path.exists(path):
+            return True
+        path = os.path.dirname(path)
+    return False
+
+
+def check_hub():
+    if hub_missing():
+        raise Refused(say("모델 폴더가 있는 외장 디스크가 연결돼 있지 않아요 (%s)." % os.path.realpath(HUB),
+                          "The external disk with the model folder is not connected (%s)." % os.path.realpath(HUB)))
 
 
 def model_dir(repo):
@@ -372,9 +435,13 @@ def running():
 
 
 def facts():
+    lent = busy()
+    beat = read_json(BEAT) or {}
+    if lent and beat.get("run") == lent.get("run") and beat.get("at"):
+        lent = dict(lent, beat_s=round(time.time() - beat["at"], 1))   # the lending Mac's card: its last beat
     return {"venvs": [{k: v[k] for k in ("name", "mlx", "mlx_lm")} for v in venvs()], "memory": memory(),
-            "disk_free_gb": disk_free_gb(HUB), "models": models(), "busy": busy(), "running": running(),
-            "python": base_python()}
+            "disk_free_gb": disk_free_gb(HUB), "models": models(), "busy": lent, "running": running(),
+            "python": base_python(), "hub_ok": not hub_missing(), "proto": PROTO}
 
 
 def cmd_facts(args):
@@ -398,9 +465,10 @@ def ip_here(ip):
     return bool(ip) and re.search(r"inet " + re.escape(ip) + r"\b", run([IFCONFIG, "-a"]).stdout) is not None
 
 
-def ping(ip):
-    """Round trip in ms, or None."""
-    out = run([PING, "-c", "1", "-t", "1", ip], timeout=3)
+def ping(ip, device=None):
+    """Round trip in ms, or None. With `device` the ping leaves by that interface: a 169.254 address is on every
+    interface, and the route macOS picks for it is usually Wi-Fi's."""
+    out = run([PING, "-c", "1", "-t", "1"] + (["-b", device] if device and not ip.startswith("127.") else []) + [ip], timeout=3)
     m = re.search(r"time[=<]([\d.]+) ?ms", out.stdout)
     return float(m.group(1)) if out.returncode == 0 and m else None
 
@@ -420,7 +488,10 @@ def remote_command(args):
 
 
 def remote(host, args, timeout=20, stream=None):
-    """Runs a command of this file on the other Mac. Returns (ok, parsed JSON or None, error text)."""
+    """Runs a command of this file on the other Mac: over the paired channel ("pair:<id>") or ssh. Returns (ok, parsed
+    JSON or None, error text)."""
+    if host.startswith("pair:"):
+        return channel(["run", args], timeout, stream)
     with open(os.path.abspath(__file__), "rb") as f:
         source = f.read()
     cmd = ssh_args(host) + [remote_command(args)]
@@ -444,8 +515,11 @@ def remote(host, args, timeout=20, stream=None):
         timer.start()
         last = None
         try:
-            process.stdin.write(source)
-            process.stdin.close()
+            try:
+                process.stdin.write(source)
+                process.stdin.close()
+            except OSError:   # ssh ended before it read this file (the other Mac is away): its exit code says so
+                pass
             for line in process.stdout:
                 try:
                     last = json.loads(line)
@@ -462,21 +536,493 @@ def remote(host, args, timeout=20, stream=None):
         return code == 0, last, errors.read().decode(errors="replace").strip()[-600:]
 
 
+# MARK: Paired over the cable ------------------------------------------------------------------------------------------
+# Both apps keep `listen` running. Hellos go to the bridge's broadcast address once a second; requests are one JSON line
+# on TCP, signed with the shared key (HMAC-SHA256 over the request with a time and a nonce), and answered with the
+# command's JSON lines and {"_exit": code, "_err": text}. Sockets are bound to the bridge (IP_BOUND_IF), so nothing
+# leaves or arrives by Wi-Fi or Tailscale.
+
+ALLOWED = ("facts", "prep", "rank", "release", "usage", "update", "pull", "rm")
+IP_BOUND_IF = 25   # <netinet/in.h>
+# RFC 3526 group 14 (2048-bit MODP, generator 2).
+DH_P = int("FFFFFFFFFFFFFFFFC90FDAA22168C234C4C6628B80DC1CD129024E088A67CC74020BBEA63B139B22514A08798E3404DDEF9519B3CD3A431B"
+           "302B0A6DF25F14374FE1356D6D51C245E485B576625E7EC6F44C42E9A637ED6B0BFF5CB6F406B7EDEE386BFB5A899FA5AE9F24117C4B1FE6"
+           "49286651ECE45B3DC2007CB8A163BF0598DA48361C55D39A69163FA8FD24CF5F83655D23DCA3AD961C62F356208552BB9ED529077096966D"
+           "670C354E4ABC9804F1746C08CA18217C32905E462E36CE3BE39E772C180E86039B2783A2EC07A28FB5C55DF06F4C52C9DE2BCBF695581718"
+           "3995497CEA956AE515D2261898FA051015728E5A8AACAA68FFFFFFFFFFFFFFFF", 16)
+
+
+def node_id():
+    info = read_json(NODE) or {}
+    if not info.get("id"):
+        info = {"id": os.urandom(8).hex()}
+        write_json(NODE, info)
+    return info["id"]
+
+
+def computer_name():
+    name = os.environ.get("MLX_CLUSTER_NAME") or run(["/usr/sbin/scutil", "--get", "ComputerName"]).stdout.strip()
+    return name or os.uname()[1]
+
+
+def canonical(body):
+    return json.dumps({k: v for k, v in body.items() if k != "mac"}, sort_keys=True, separators=(",", ":")).encode()
+
+
+def sign(body, key):
+    return dict(body, mac=hmac.new(bytes.fromhex(key), canonical(body), hashlib.sha256).hexdigest())
+
+
+def signed_by(body, key):
+    mac = body.get("mac")
+    return isinstance(mac, str) and hmac.compare_digest(mac, hmac.new(bytes.fromhex(key), canonical(body), hashlib.sha256).hexdigest())
+
+
+def pairing_until():
+    until = (read_json(PAIRING) or {}).get("until") or 0
+    return until if until > time.time() else None
+
+
+def bridge_device():
+    m = re.search(r"Hardware Port: Thunderbolt Bridge\nDevice: (\S+)", run([NETWORKSETUP, "-listallhardwareports"]).stdout)
+    return m.group(1) if m else None
+
+
+def bridge_address(device):
+    """(ip, broadcast, device) of the Thunderbolt Bridge, or None while it has no IPv4 address."""
+    if not device:
+        return None
+    m = re.search(r"inet (\d+\.\d+\.\d+\.\d+) netmask (0x[0-9a-f]+)(?: broadcast (\d+\.\d+\.\d+\.\d+))?", run([IFCONFIG, device]).stdout)
+    if not m:
+        return None
+    ip, mask = m.group(1), int(m.group(2), 16)
+    if m.group(3):
+        return ip, m.group(3), device
+    value = sum(int(p) << (24 - 8 * i) for i, p in enumerate(ip.split(".")))
+    value |= ~mask & 0xFFFFFFFF
+    return ip, ".".join(str(value >> s & 255) for s in (24, 16, 8, 0)), device
+
+
+def bind_to(sock, device, ip):
+    if device and not ip.startswith("127."):
+        sock.setsockopt(socket.IPPROTO_IP, IP_BOUND_IF, socket.if_nametoindex(device))
+
+
+def link_state():
+    """What listen wrote, while it runs (it writes every second)."""
+    state = read_json(LINK)
+    if not state or not alive(state.get("pid")) or time.time() - (state.get("at") or 0) > 5:
+        return None
+    return state
+
+
+def channel(request, timeout=20, stream=None):
+    """One signed request to the other Mac's listen: ["run", args] runs a command there, ["beat", run], ["unpair"].
+    Returns (ok, last JSON line or None, error text) like the ssh way."""
+    info = paired()
+    if not info:
+        return False, None, no_peer()
+    state = link_state() or {}
+    if state.get("peer_id") != info["peer_id"] or not state.get("peer_port") or time.time() - (state.get("seen") or 0) > 15:
+        return False, None, say("상대 Mac의 AI Illuminati가 응답하지 않아요 (케이블, 앱이 켜져 있는지 확인해 주세요).",
+                                "The other Mac's AI Illuminati does not answer (check the cable and that the app is open).")
+    body = {"op": request[0], "v": PROTO, "id": node_id(), "ts": time.time(), "nonce": os.urandom(12).hex()}
+    if request[0] == "run":
+        body["args"] = list(request[1])
+    elif request[0] == "beat":
+        body["run"] = request[1]
+    data = (json.dumps(sign(body, info["key"])) + "\n").encode()
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    timer = threading.Timer(timeout, lambda: sock.shutdown(socket.SHUT_RDWR))
+    timer.daemon = True
+    last, code, err = None, None, ""
+    try:
+        bind_to(sock, state.get("device"), state["peer_ip"])
+        sock.settimeout(min(timeout, 5))
+        sock.connect((state["peer_ip"], state["peer_port"]))
+        sock.settimeout(None)
+        timer.start()
+        sock.sendall(data)
+        for line in sock.makefile("rb"):
+            try:
+                value = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(value, dict) and "_exit" in value:
+                code, err = value["_exit"], value.get("_err") or ""
+                break
+            last = value
+            if stream:
+                stream(value)
+    except OSError as e:
+        err = str(e)
+    finally:
+        timer.cancel()
+        sock.close()
+    if code is None:
+        return False, last, err or say("상대 Mac이 답을 끝내지 않았어요.", "The other Mac did not finish its answer.")
+    return code == 0, last, err
+
+
+def allowed(args):
+    if not isinstance(args, list) or not args or not all(isinstance(a, str) and len(a) < 8192 for a in args) or len(args) > 40:
+        return False
+    if args[0] not in ALLOWED or "--pair" in args:
+        return False
+    return args[0] != "update" or "--local-only" in args
+
+
+class Listener:
+    """listen's state; the TCP server's threads share it."""
+
+    def __init__(self):
+        self.id, self.name = node_id(), computer_name()
+        self.lock = threading.Lock()
+        old = read_json(LINK) or {}
+        self.state = {"pid": os.getpid(), "v": PROTO, "id": self.id, "name": self.name, "device": None, "my_ip": None, "port": None,
+                      "peer_id": None, "peer_name": None, "peer_ip": None, "peer_port": None, "seen": None,
+                      "found": None, "bad_sig": None, "old_proto": None, "send_error": None, "log": (old.get("log") or [])[-12:]}
+        self.address = None
+        self.udp = None
+        self.server = None
+        self.nonces = {}
+        self.joining = False
+
+    def note(self, text):
+        with self.lock:
+            self.state["log"] = (self.state["log"] + [time.strftime("%H:%M ") + text])[-12:]
+
+    def save(self):
+        with self.lock:
+            self.state["at"] = time.time()
+            write_json(LINK, self.state)
+
+    def close(self):
+        if self.udp:
+            self.udp.close()
+            self.udp = None
+        if self.server:
+            self.server.shutdown()
+            self.server.server_close()
+            self.server = None
+
+    def bind(self, address):
+        self.close()
+        self.address = address
+        with self.lock:
+            self.state.update(my_ip=address and address[0], device=address and address[2], port=None)
+        if not address:
+            return
+        ip, _, device = address
+        try:
+            udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            udp.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            udp.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+            udp.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+            bind_to(udp, device, ip)
+            udp.bind((ip if ip.startswith("127.") else "", HELLO_PORT))
+            udp.setblocking(False)
+            server = Server((ip, 0), Handler, bind_and_activate=False)
+            server.listener = self
+            bind_to(server.socket, device, ip)
+            server.server_bind()
+            server.server_activate()
+        except OSError as e:
+            self.note(say("케이블 쪽 포트를 열지 못했어요: ", "Could not open the cable's port: ") + str(e))
+            with self.lock:
+                self.state["send_error"] = str(e)
+            return
+        self.udp, self.server = udp, server
+        threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.5}, daemon=True).start()
+        with self.lock:
+            self.state["port"] = server.server_address[1]
+        self.note(say("케이블 주소 ", "Cable address ") + ip)
+
+    def destinations(self):
+        given = os.environ.get("MLX_CLUSTER_HELLO_TO")   # tests: two pretend Macs on 127.0.0.1
+        if given:
+            return [(h, int(p)) for h, p in (d.rsplit(":", 1) for d in given.split(","))]
+        return [(self.address[1], HELLO_PORT)]
+
+    def hello(self):
+        info = paired()
+        body = {"app": APP, "v": PROTO, "id": self.id, "name": self.name, "port": self.state["port"],
+                "pairing": bool(pairing_until()), "ts": time.time()}
+        data = json.dumps(sign(body, info["key"]) if info else body).encode()
+        error = None
+        for dest in self.destinations():
+            try:
+                self.udp.sendto(data, dest)
+            except OSError as e:
+                error = str(e)
+        with self.lock:
+            if error and not self.state["send_error"]:
+                self.state["log"] = (self.state["log"] + [time.strftime("%H:%M ") + error])[-12:]
+            self.state["send_error"] = error
+
+    def receive(self):
+        while True:
+            try:
+                data, addr = self.udp.recvfrom(4096)
+            except (BlockingIOError, OSError):
+                return
+            try:
+                msg = json.loads(data)
+            except ValueError:
+                continue
+            if isinstance(msg, dict) and msg.get("app") == APP and msg.get("id") != self.id:
+                self.on_hello(msg, addr[0])
+
+    def on_hello(self, msg, ip):
+        now = time.time()
+        if msg.get("v") != PROTO:
+            with self.lock:
+                self.state["old_proto"] = now
+            return
+        info = paired()
+        try:
+            port = int(msg.get("port") or 0)
+        except (TypeError, ValueError):
+            return
+        with self.lock:
+            self.state["found"] = {"id": msg.get("id"), "name": str(msg.get("name") or "")[:80], "ip": ip, "port": port,
+                                   "pairing": bool(msg.get("pairing")), "at": now}
+            if info and msg.get("id") == info["peer_id"]:
+                if signed_by(msg, info["key"]):
+                    if self.state["seen"] is None or now - self.state["seen"] > 15:
+                        self.state["log"] = (self.state["log"] + [time.strftime("%H:%M ") + say("상대 Mac 찾음", "Other Mac found")])[-12:]
+                    self.state.update(peer_id=info["peer_id"], peer_name=info.get("peer_name"), peer_ip=ip, peer_port=port,
+                                      seen=now, bad_sig=None)
+                elif not msg.get("pairing"):
+                    self.state["bad_sig"] = now
+        # Both pressed Connect: the Mac with the lower id starts the key exchange.
+        if msg.get("pairing") and pairing_until() and str(self.id) < str(msg.get("id")) and not self.joining and port:
+            self.joining = True
+            threading.Thread(target=self.join, args=(ip, port, msg.get("id")), daemon=True).start()
+
+    def join(self, ip, port, their_id):
+        try:
+            secret = int.from_bytes(os.urandom(32), "big")
+            request = {"op": "pair", "v": PROTO, "id": self.id, "name": self.name, "pub": "%x" % pow(2, secret, DH_P)}
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+                bind_to(sock, self.address and self.address[2], ip)
+                sock.settimeout(5)
+                sock.connect((ip, port))
+                sock.sendall((json.dumps(request) + "\n").encode())
+                answer = json.loads(sock.makefile("rb").readline() or b"{}")
+            theirs = int(str(answer.get("pub") or "0"), 16)
+            if answer.get("id") != their_id or not 1 < theirs < DH_P - 1:
+                raise ValueError("bad answer")
+            self.paired_with(their_id, answer.get("name"), ip, port, pow(theirs, secret, DH_P))
+        except (OSError, ValueError) as e:
+            self.note(say("짝 맺기 실패 (다시 시도해요): ", "Pairing failed (trying again): ") + str(e))
+        finally:
+            self.joining = False
+
+    def answer_pair(self, request, ip):
+        theirs = int(str(request.get("pub") or "0"), 16)
+        if not pairing_until() or request.get("v") != PROTO or not 1 < theirs < DH_P - 1 or not request.get("id"):
+            return {"_exit": 13, "_err": "not pairing"}
+        secret = int.from_bytes(os.urandom(32), "big")
+        found = self.state.get("found") or {}
+        self.paired_with(request["id"], request.get("name"), ip, found.get("port") if found.get("id") == request["id"] else None,
+                         pow(theirs, secret, DH_P))
+        return {"id": self.id, "name": self.name, "pub": "%x" % pow(2, secret, DH_P)}
+
+    def paired_with(self, their_id, name, ip, port, shared):
+        ids = "|".join(sorted([str(self.id), str(their_id)]))
+        key = hashlib.sha256(b"ai-illuminati-pair|" + shared.to_bytes(256, "big") + b"|" + ids.encode()).hexdigest()
+        code = "%04d" % (int(hashlib.sha256(bytes.fromhex(key) + b"code").hexdigest(), 16) % 10000)
+        name = str(name or "")[:80] or say("상대 Mac", "Other Mac")
+        write_json(PAIR, {"peer_id": their_id, "peer_name": name, "key": key, "code": code, "since": time.time()}, private=True)
+        remove(PAIRING)
+        with self.lock:
+            self.state.update(peer_id=their_id, peer_name=name, peer_ip=ip, peer_port=port, seen=time.time(), bad_sig=None)
+        self.note(say("짝 맺음: %s · 코드 %s" % (name, code), "Paired: %s · code %s" % (name, code)))
+
+    def fresh(self, nonce):
+        now = time.time()
+        with self.lock:
+            self.nonces = {n: t for n, t in self.nonces.items() if now - t < 180}
+            if not isinstance(nonce, str) or not nonce or nonce in self.nonces:
+                return False
+            self.nonces[nonce] = now
+            return True
+
+
+class Server(socketserver.ThreadingTCPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+
+class Handler(socketserver.StreamRequestHandler):
+    def reply(self, value):
+        self.wfile.write((json.dumps(value, ensure_ascii=False) + "\n").encode())
+        self.wfile.flush()
+
+    def handle(self):
+        listener = self.server.listener
+        try:
+            request = json.loads(self.rfile.readline(65536) or b"{}")
+        except ValueError:
+            return
+        if not isinstance(request, dict):
+            return
+        try:
+            if request.get("op") == "pair":
+                return self.reply(listener.answer_pair(request, self.client_address[0]))
+            info = paired()
+            why = None
+            if not info or request.get("id") != info["peer_id"] or not signed_by(request, info["key"]):
+                why = "signature"
+            elif not isinstance(request.get("ts"), (int, float)) or abs(time.time() - request["ts"]) > 60:
+                why = "old request"
+            elif not listener.fresh(request.get("nonce")):
+                why = "replayed request"
+            if why:
+                listener.note(say("거절한 요청: ", "Refused a request: ") + why)
+                return self.reply({"_exit": 13, "_err": "refused: " + why})
+            with listener.lock:
+                listener.state["seen"] = time.time()
+            op = request.get("op")
+            if op == "beat":
+                write_json(BEAT, {"run": str(request.get("run") or ""), "at": time.time()})
+                return self.reply({"_exit": 0})
+            if op == "unpair":
+                remove(PAIR)
+                listener.note(say("상대 Mac이 짝을 풀었어요", "The other Mac unpaired"))
+                return self.reply({"_exit": 0})
+            args = request.get("args")
+            if op != "run" or not allowed(args):
+                listener.note(say("거절한 명령: ", "Refused a command: ") + str(args)[:60])
+                return self.reply({"_exit": 13, "_err": "refused: command not allowed"})
+            self.run(args + ([] if "--json" in args else ["--json"]))
+        except OSError:
+            pass
+
+    def run(self, args):
+        """Runs this file's command here and passes its JSON lines on. A closed connection (the other Mac cancelled)
+        ends the command, the way a cancelled ssh does."""
+        with tempfile.TemporaryFile() as errors:
+            process = subprocess.Popen([sys.executable, os.path.abspath(__file__)] + args, stdin=subprocess.DEVNULL,
+                                       stdout=subprocess.PIPE, stderr=errors, start_new_session=True)
+            try:
+                for line in process.stdout:
+                    self.wfile.write(line)
+                    self.wfile.flush()
+            except OSError:
+                try:
+                    os.killpg(process.pid, signal.SIGTERM)
+                except OSError:
+                    pass
+                process.wait()
+                return
+            code = process.wait()
+            errors.seek(0)
+            said = [l[5:] for l in errors.read().decode(errors="replace").splitlines() if l.startswith("MLX: ")]
+            self.reply({"_exit": code, "_err": (said[-1] if said else "")[-600:]})
+
+
+def cmd_listen(args):
+    """Kept running by the app while this Mac is paired or [Connect] is pressed; ends with the app (its parent), when
+    neither holds any more, or when another listen already runs."""
+    os.makedirs(HOME, exist_ok=True)
+    lock = open(os.path.join(HOME, "listen.lock"), "a")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return {"listening": False, "already": True}
+    for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(s, lambda *_: sys.exit(0))
+    listener = Listener()
+    device = bridge_device()
+    started, checked, said = time.time(), 0.0, 0.0
+    try:
+        while True:
+            now = time.time()
+            if args.parent and os.getppid() != args.parent:
+                break
+            if not paired() and not pairing_until() and now - started > 5:
+                break
+            if now - checked >= 3:
+                checked = now
+                address = bridge_address(device or bridge_device())
+                if address != listener.address:
+                    listener.bind(address)
+            if listener.udp and now - said >= 1:
+                said = now
+                listener.hello()
+                listener.save()
+            if listener.udp:
+                if select.select([listener.udp], [], [], 0.3)[0]:
+                    listener.receive()
+            else:
+                listener.save()
+                time.sleep(0.5)
+    finally:
+        listener.close()
+        with listener.lock:
+            listener.state["pid"] = None
+        listener.save()
+    return {"listening": False}
+
+
+def cmd_pair(args):
+    if args.cancel:
+        remove(PAIRING)
+        return {"pairing": False}
+    os.makedirs(HOME, exist_ok=True)
+    write_json(PAIRING, {"until": time.time() + args.wait})
+    return {"pairing": True, "until": time.time() + args.wait}
+
+
+def cmd_unpair(args):
+    if paired():
+        channel(["unpair"], timeout=3)   # the other Mac forgets the key too, when it is there
+    remove(PAIR)
+    remove(PAIRING)
+    return {"paired": False}
+
+
 def link(deep=False):
-    """Stages: 0 no cable, 1 cable in, 2 the other Mac answers over the cable, 3 ssh works, 4 ready (the same MLX on
-    both), 5 two Macs running. Each check is reported on its own too."""
+    """Stages: 0 no cable, 1 cable in, 2 the other Mac found and answers over the cable, 3 the other Mac answers
+    commands, 4 ready (the same MLX on both), 5 two Macs running. Each check is reported on its own too."""
     cfg = config()
     ports = thunderbolt_ports()
-    state = {"ports": ports, "cable": any(p["active"] for p in ports), "peer": cfg.get("peer"),
-             "my_ip": cfg.get("my_ip"), "peer_ip": cfg.get("peer_ip"), "ip_set": ip_here(cfg.get("my_ip")),
+    state = {"ports": ports, "cable": any(p["active"] for p in ports), "mode": "ssh" if cfg.get("peer") else "pair",
+             "peer": cfg.get("peer"), "my_ip": cfg.get("my_ip"), "peer_ip": cfg.get("peer_ip"), "ip_set": ip_here(cfg.get("my_ip")),
              "rtt_ms": None, "ssh": None, "remote": None, "common": None, "stage": 0, "why": None}
     if state["cable"]:
         state["stage"] = 1
-    if deep or state["cable"]:
+    target = cfg.get("peer")
+    if state["mode"] == "pair":
+        info, seen = paired(), link_state()
+        device = (seen or {}).get("device") or bridge_device()
+        address = bridge_address(device)
+        state.update(my_ip=address and address[0], ip_set=address is not None, peer=info and info.get("peer_name"),
+                     paired=info is not None, pairing=max(0, round(pairing_until() - time.time())) if pairing_until() else None,
+                     code=info and info.get("code"), paired_since=info and info.get("since"), listening=seen is not None,
+                     log=(seen or read_json(LINK) or {}).get("log", [])[-3:])
+        found = (seen or {}).get("found") or {}
+        fresh = lambda at: at is not None and time.time() - at < 5
+        if info and seen and seen.get("peer_id") == info["peer_id"] and fresh(seen.get("seen")):
+            state["peer_ip"] = seen.get("peer_ip")
+            state["seen_s"] = round(time.time() - seen["seen"], 1)
+            target = "pair:" + info["peer_id"]
+        elif fresh(found.get("at")):
+            state["peer_ip"], state["found"] = found.get("ip"), found.get("name")
+        else:
+            state["peer_ip"] = None
+        state["bad_sig"] = bool(seen and fresh(seen.get("bad_sig")))
+        state["old_proto"] = bool(seen and fresh(seen.get("old_proto")))
+        state["send_error"] = (seen or {}).get("send_error")
+        if state["cable"] and state["peer_ip"]:
+            state["rtt_ms"] = ping(state["peer_ip"], device)
+    elif deep or state["cable"]:
         if cfg.get("peer_ip"):
             state["rtt_ms"] = ping(cfg["peer_ip"])
-    if deep and cfg.get("peer"):
-        ok, value, err = remote(cfg["peer"], ["facts", "--json"], timeout=15)
+    if deep and target:
+        ok, value, err = remote(target, ["facts", "--json"], timeout=15)
         state["ssh"] = ok and value is not None
         state["remote"] = value if ok else None
         if not ok:
@@ -495,7 +1041,7 @@ def link(deep=False):
     now = running()
     if now and now.get("pair"):
         state["stage"] = 5
-    state["why"] = why_not(state, cfg, deep)
+    state["why"] = why_not(state, cfg, deep) if state["mode"] == "ssh" else why_not_paired(state, deep)
     return state
 
 
@@ -516,6 +1062,42 @@ def why_not(state, cfg, deep):
         return say("ssh로 %s에 접속하지 못했어요 (원격 로그인·SSH 키)." % cfg["peer"], "Could not reach %s over ssh (Remote Login, SSH key)." % cfg["peer"])
     if not state["common"]:
         return say("두 Mac에 같은 MLX 버전이 없어요. [MLX 업데이트]를 눌러 주세요.", "The two Macs have no MLX version in common. Press Update MLX.")
+    return None
+
+
+def why_not_paired(state, deep):
+    """The first thing in the way, in the order a person can fix it."""
+    if state["stage"] >= 4:
+        return None
+    if not state["cable"]:
+        return say("Thunderbolt 케이블을 꽂아 주세요.", "Plug in the Thunderbolt cable.")
+    if not state["ip_set"]:
+        return say("Thunderbolt Bridge가 꺼져 있어요. 시스템 설정 → 네트워크에서 켜 주세요.",
+                   "Thunderbolt Bridge is off. Turn it on in System Settings → Network.")
+    if state.get("old_proto"):
+        return say("상대 Mac의 앱이 다른 버전이에요. 두 Mac의 AI Illuminati를 같은 버전으로 업데이트해 주세요.",
+                   "The other Mac's app is a different version. Update AI Illuminati on both Macs to the same version.")
+    if state.get("send_error") and not state["peer_ip"]:
+        return say("케이블로 신호를 보내지 못했어요. 시스템 설정 → 개인정보 보호 및 보안 → 로컬 네트워크에서 AI Illuminati를 켜 주세요.",
+                   "Could not send over the cable. Turn on AI Illuminati in System Settings → Privacy & Security → Local Network.")
+    if state.get("bad_sig"):
+        return say("짝이 바뀌었어요. 두 Mac에서 [연결]을 다시 눌러 주세요.", "The pairing changed. Press Connect again on both Macs.")
+    if not state.get("paired"):
+        if state.get("pairing"):
+            return say("상대 Mac에서도 앱을 열고 [연결]을 눌러 주세요.", "Open the app on the other Mac too and press Connect.")
+        return say("두 Mac에서 [연결]을 눌러 주세요.", "Press Connect on both Macs.")
+    if not state["peer_ip"]:
+        return say("상대 Mac의 AI Illuminati가 꺼져 있어요.", "AI Illuminati on the other Mac is not open.")
+    if state["rtt_ms"] is None:
+        return say("케이블로 상대 Mac(%s)이 응답하지 않아요." % state["peer_ip"], "The other Mac (%s) does not answer over the cable." % state["peer_ip"])
+    if not deep:
+        return None
+    if not state["ssh"]:
+        return say("상대 Mac의 앱이 응답하지 않아요: ", "The other Mac's app does not answer: ") + (state.get("ssh_error") or "")[-200:]
+    if not state["remote"].get("hub_ok", True):
+        return say("상대 Mac의 모델 폴더가 있는 외장 디스크가 연결돼 있지 않아요.", "The other Mac's external disk with the model folder is not connected.")
+    if not state["common"]:
+        return say("두 Mac의 MLX 버전이 달라요. [MLX 업데이트]로 맞춰요.", "The two Macs have different MLX versions. Update MLX makes them match.")
     return None
 
 
@@ -618,7 +1200,7 @@ def cmd_update(args):
     except OSError as e:   # PyPI not reachable
         result["here_error"] = say("PyPI에 접속하지 못했어요: ", "Could not reach PyPI: ") + str(e)
         emit(side="here", step="failed", error=result["here_error"])
-    peer = config().get("peer")
+    peer = peer_target()
     if peer and not args.local_only:
         ok, value, err = remote(peer, ["update", "--local-only", "--json"], timeout=2400,
                                 stream=lambda line: line.get("side") == "here" and emit(**dict(line, side="peer")))
@@ -649,6 +1231,7 @@ def hf_files(repo, revision):
 
 
 def pull_here(repo, revision, progress):
+    check_hub()
     v = venvs()
     if not v:
         raise Refused(say("MLX가 아직 없어요. [MLX 설치]를 먼저 눌러 주세요.", "MLX is not installed yet. Press Install MLX first."))
@@ -709,9 +1292,9 @@ def cmd_pull(args):
         emit(side="here", step="failed", error=str(e))
         return result
     if args.pair:
-        peer = config().get("peer")
+        peer = peer_target()
         if not peer:
-            result["peer_error"] = say("상대 Mac 이름이 비어 있어요.", "The other Mac's name is empty.")
+            result["peer_error"] = no_peer()
             return result
         extra = ["--revision", args.revision] if args.revision else []
         ok, value, err = remote(peer, ["pull", args.repo, "--json"] + extra, timeout=86400,
@@ -751,8 +1334,8 @@ def cmd_rm(args):
     except Refused as e:
         result["here_error"] = str(e)
         return result   # the other Mac's copy stays too: nothing is deleted on one side only because this one refused
-    if args.pair and config().get("peer"):
-        ok, value, err = remote(config()["peer"], ["rm", args.repo, "--json"])
+    if args.pair and peer_target():
+        ok, value, err = remote(peer_target(), ["rm", args.repo, "--json"])
         result["peer"] = (value or {}).get("here") if ok else None
         if not ok or (value or {}).get("here_error"):
             result["peer_error"] = (value or {}).get("here_error") or say("상대 Mac에서 지우지 못했어요. ", "Could not delete on the other Mac. ") + (err or "")[-200:]
@@ -815,6 +1398,7 @@ def unload_ollama(wait=5.0):
 
 def cmd_prep(args):
     """On the other Mac before it becomes rank 1: free, Ollama empty, memory enough, kept awake."""
+    check_hub()
     now = running()
     if now:
         raise Refused(say("상대 Mac이 자기 MLX 모델(%s)을 쓰는 중이에요." % now.get("model"), "The other Mac is running its own MLX model (%s)." % now.get("model")))
@@ -866,6 +1450,55 @@ def cmd_release(args):
     return {"ended": release_here(force=args.force)}
 
 
+def cmd_rank(args):
+    """Paired, on the other Mac after prep: starts its rank 1 under a watcher of its own (rank-watch) and returns. The
+    watcher outlives listen and this command, and ends the rank once rank 0's beats stop."""
+    info = read_json(BUSY)
+    if not info or info.get("run") != args.run:
+        raise Refused(say("상대 Mac이 준비되지 않았어요 (prep 먼저).", "The other Mac is not prepared (prep first)."))
+    if not any(v["name"] == args.venv for v in venvs()):
+        raise Refused(say("상대 Mac에 %s가 없어요." % args.venv, "The other Mac does not have %s." % args.venv))
+    try:
+        ring, server = json.loads(args.ring), json.loads(args.server)
+    except ValueError:
+        raise Refused("bad ring or server")
+    if (not isinstance(ring, list) or len(ring) < 2 or not all(isinstance(n, list) and n and all(isinstance(a, str) and re.fullmatch(r"[\d.]+:\d+", a) for a in n) for n in ring)
+            or not isinstance(server, list) or server[:3] != ["-m", "mlx_lm", "server"] or not all(isinstance(a, str) for a in server)):
+        raise Refused("bad ring or server")
+    write_json(os.path.join(HOME, "rank-hostfile.json"), ring)
+    write_json(BEAT, {"run": args.run, "at": time.time()})   # the wait for the first beat starts now
+    with open(os.path.join(HOME, "rank.log"), "ab") as out:
+        watch = subprocess.Popen([sys.executable, os.path.abspath(__file__), "rank-watch", "--venv", args.venv, "--run", args.run,
+                                  "--server", args.server], stdin=subprocess.DEVNULL, stdout=out, stderr=out, start_new_session=True)
+    write_json(BUSY, dict(info, watch=watch.pid))
+    return {"ok": True, "watch": watch.pid}
+
+
+def cmd_rank_watch(args):
+    venv = [v for v in venvs() if v["name"] == args.venv][0]
+    env = dict(os.environ, MLX_RANK="1", MLX_HOSTFILE=os.path.join(HOME, "rank-hostfile.json"), HF_HUB_CACHE=HUB,
+               HF_HUB_OFFLINE="1", HF_HUB_DISABLE_TELEMETRY="1")
+    child = subprocess.Popen([os.path.join(venv["path"], "bin", "python")] + json.loads(args.server), stdin=subprocess.PIPE, env=env)
+    why = None
+    try:
+        while why is None:
+            time.sleep(0.5)
+            beat, mine = read_json(BEAT) or {}, read_json(BUSY) or {}
+            if child.poll() is not None:
+                why = say("rank가 멈췄어요", "the rank stopped")
+            elif mine.get("run") != args.run:
+                why = say("정리됐어요", "released")
+            elif beat.get("run") != args.run or time.time() - (beat.get("at") or 0) > BEAT_LIMIT:
+                why = say("상대 Mac의 신호가 %d초 끊겼어요" % BEAT_LIMIT, "no beat from the other Mac for %d s" % BEAT_LIMIT)
+    finally:
+        log(say("rank 1을 끝내요: ", "Ending rank 1: ") + (why or ""))
+        if (read_json(BUSY) or {}).get("run") == args.run:
+            release_here()
+        elif child.poll() is None:
+            child.terminate()
+    return {"ended": why}
+
+
 def kill_group(pgid, wait=5.0):
     try:
         os.killpg(pgid, signal.SIGTERM)
@@ -886,14 +1519,17 @@ def kill_group(pgid, wait=5.0):
 
 def cleanup(info):
     """Ends a run on both Macs: the launcher's process group here (SIGTERM, 5 s, SIGKILL; only while it is still what
-    serve started), then the other Mac's rank over ssh (Tailscale, so it works without the cable; also after a restart
-    of this Mac, the other Mac's state does not depend on it), then the record."""
+    serve started), then the other Mac's rank (over ssh: Tailscale, so it works without the cable, and also after a
+    restart of this Mac; paired: over the cable when it is there, else the rank ends itself), then the record."""
     if group_ours(info):
         kill_group(info["pgid"])
     peer = info.get("peer")
     if peer:
         ok, _, err = remote(peer, ["release", "--json"], timeout=30)
-        if not ok:
+        if not ok and peer.startswith("pair:"):
+            # Not reached (cable out, the other app closed): its rank ends itself once the beats stop.
+            log(say("상대 Mac에 닿지 않아요. 신호가 끊기면 상대 Mac이 스스로 정리해요: ", "The other Mac cannot be reached; it cleans up by itself once the beats stop: ") + err[-200:])
+        elif not ok:
             log(say("상대 Mac을 정리하지 못했어요 (다음에 켤 때 다시 정리해요): ", "Could not clean up the other Mac (it is tried again next time): ") + err[-200:])
             pending = read_json(os.path.join(HOME, "pending.json"), []) or []
             if peer not in pending:
@@ -950,12 +1586,17 @@ def cmd_serve(args):
     if not here:
         raise Refused(say("MLX가 아직 없어요. [MLX 설치]를 눌러 주세요.", "MLX is not installed yet. Press Install MLX."))
     venv = here[0]
-    if args.pair:
+    check_hub()
+    via_ssh = bool(cfg.get("peer"))
+    target = peer_target()
+    if args.pair and via_ssh:
         for key in ("peer", "my_ip", "peer_ip"):
             if not cfg.get(key):
                 raise Refused(say("두 대 설정이 비어 있어요 (상대 Mac 이름, IP).", "The two-Mac settings are empty (other Mac's name, IPs)."))
         if os.path.realpath(HOME) != os.path.realpath(os.path.expanduser("~/" + REMOTE_HOME)):
             raise Refused("MLX_CLUSTER_HOME must be ~/%s for two Macs" % REMOTE_HOME)
+    elif args.pair and not target:
+        raise Refused(no_peer())
     run_id = "%d-%d" % (int(time.time()), os.getpid())
     # Written before anything slow: the app's stop finds this serve (and signals it) from the first second, and after
     # a kill the next start's cleanup finds the run. `peer` is set just before the other Mac is touched.
@@ -971,6 +1612,7 @@ def cmd_serve(args):
                 raise Refused(state["why"] or say("두 대 모드를 켤 수 없어요.", "Two-Mac mode cannot start."))
             venv = [v for v in here if v["name"] == state["common"]][0]
             info["venv"] = venv["path"]
+            ips = (cfg["my_ip"], cfg["peer_ip"]) if via_ssh else (state["my_ip"], state["peer_ip"])
         unload_ollama()
         share = have[0]["gb"] * 1e9 / (1 << 30) / (ranks if args.pair else 1)   # ranks on this Mac alone share its memory
         check_memory(memory(), share + KV_GB, say("이 Mac", "This Mac"), read=memory)
@@ -980,6 +1622,23 @@ def cmd_serve(args):
         server += args.extra or []
         env = dict(os.environ, HF_HUB_CACHE=HUB, HF_HUB_OFFLINE="1", HF_HUB_DISABLE_TELEMETRY="1")
         if not pair:
+            cmd = [os.path.join(venv["path"], "bin", "python")] + server
+        elif args.pair and not via_ssh:
+            # Paired: each Mac starts its own rank with the ring file mlx.launch would write (one "ip:port" per rank).
+            ring = [["%s:%d" % (ips[0], RING_PORT)], ["%s:%d" % (ips[1], RING_PORT + 1)]]
+            hostfile = os.path.join(HOME, "hostfile.json")
+            write_json(hostfile, ring)
+            info["peer"] = target
+            write_json(RUN, info)
+            ok, value, err = remote(target, ["prep", "--json", "--venv", venv["name"], "--model", args.model,
+                                             "--ranks", str(ranks), "--run", run_id, "--by", computer_name()], timeout=60)
+            if not ok:
+                raise Refused((value or {}).get("error") or err or say("상대 Mac을 준비하지 못했어요.", "Could not prepare the other Mac."))
+            ok, value, err = remote(target, ["rank", "--json", "--venv", venv["name"], "--run", run_id, "--ring", json.dumps(ring),
+                                             "--server", json.dumps(server)], timeout=30)
+            if not ok:
+                raise Refused((value or {}).get("error") or err or say("상대 Mac의 rank를 켜지 못했어요.", "Could not start the other Mac's rank."))
+            env.update(MLX_RANK="0", MLX_HOSTFILE=hostfile)
             cmd = [os.path.join(venv["path"], "bin", "python")] + server
         else:
             # mlx.launch runs the host named 127.0.0.1 here without ssh, the others over ssh (its RemoteProcess).
@@ -1020,7 +1679,8 @@ def cmd_serve(args):
                 break
             if args.pair and time.time() - last_ping >= 3:
                 last_ping = time.time()
-                misses = 0 if ping(cfg["peer_ip"]) is not None else misses + 1
+                answers = ping(cfg["peer_ip"]) is not None if via_ssh else channel(["beat", run_id], timeout=2.5)[0]
+                misses = 0 if answers else misses + 1
                 if misses >= 3:
                     log(say("Thunderbolt로 상대 Mac이 응답하지 않아요 (케이블이 빠졌거나 잠자기). 두 Mac 모두 정리해요.",
                             "The other Mac stopped answering over Thunderbolt (cable out or asleep). Cleaning up both Macs."))
@@ -1110,9 +1770,20 @@ def main():
     p.add_argument("--venv", required=True); p.add_argument("--model", required=True); p.add_argument("--ranks", type=int, default=2)
     p.add_argument("--run", default=""); p.add_argument("--by", default=""); p.set_defaults(go=cmd_prep)
     p = sub.add_parser("release"); p.add_argument("--force", action="store_true"); p.set_defaults(go=cmd_release)
+    p = sub.add_parser("rank")
+    p.add_argument("--venv", required=True); p.add_argument("--run", required=True); p.add_argument("--ring", required=True)
+    p.add_argument("--server", required=True); p.set_defaults(go=cmd_rank)
+    p = sub.add_parser("rank-watch")
+    p.add_argument("--venv", required=True); p.add_argument("--run", required=True); p.add_argument("--server", required=True)
+    p.set_defaults(go=cmd_rank_watch)
+    p = sub.add_parser("listen"); p.add_argument("--parent", type=int); p.set_defaults(go=cmd_listen)
+    p = sub.add_parser("pair")
+    p.add_argument("--start", action="store_true"); p.add_argument("--cancel", action="store_true")
+    p.add_argument("--wait", type=float, default=120); p.set_defaults(go=cmd_pair)
+    p = sub.add_parser("unpair"); p.set_defaults(go=cmd_unpair)
     p = sub.add_parser("usage"); p.set_defaults(go=cmd_usage)
     p = sub.add_parser("peer-usage"); p.set_defaults(go=cmd_peer_usage)
-    for name in ("status", "facts", "config", "update", "models", "pull", "rm", "stop", "cleanup", "prep", "release", "serve", "usage", "peer-usage"):
+    for name in sub.choices:
         sub.choices[name].add_argument("--json", action="store_true", dest="json_late", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if getattr(args, "extra", None) and args.extra[:1] == ["--"]:

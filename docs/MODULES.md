@@ -121,6 +121,10 @@ automation the user agreed to; `AssistantCenter.macs` lists Macs the chat may pr
 itself; `addFact(keepUserWord:)` lets the tool gateway keep the user's word open in background or outside-steered turns;
 `AssistantStore.disagreements` lists current facts that disagree (what a higher rank kept open) for the night turn, public so the
 contract checks that a protected user fact reaches it (2026-12-06).
+`AssistantPolicy.readsOutside` is the one list of reads that bring someone else's writing (mail, messages, chats, files, web,
+outside MCP); `AssistantCenter.noteToolCall` lets the tool gateway report each call so only those taint the turn, not the calendar,
+TODOs or skills; public so the contract checks both. `assistant_fact_add(from_user:)` marks the user's word (rank 3); the
+assistant's own inference is rank 0 (2026-12-06).
 `AssistantFact.checked`, `recheckAt` and `fromOutside`, `AssistantStore.dueFacts`/`markChecked` and `AssistantContext.nightCheck` give
 progress (30 days) and status (14 days) a check date: the night turn closes stale lines from mail, digests, Notion or the calendar and
 asks one morning question about the user's own; public so the contract checks the split. `AssistantForgotten`,

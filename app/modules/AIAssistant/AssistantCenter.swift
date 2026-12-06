@@ -545,6 +545,10 @@ public final class AssistantCenter: ObservableObject {
         lock.lock(); defer { lock.unlock() }
         rooms[room]?.outside = true
     }
+    // The tool gateway reports every call; only a read of someone else's writing (AssistantPolicy.readsOutside) marks the turn.
+    public func noteToolCall(_ name: String, for room: UUID) {
+        if AssistantPolicy.readsOutside(name) { noteOutsideInput(for: room) }
+    }
     func outsideInput(for room: UUID) -> Bool {
         lock.lock(); defer { lock.unlock() }
         return rooms[room]?.outside == true

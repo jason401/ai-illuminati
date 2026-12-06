@@ -54,9 +54,9 @@ public final class AssistantTools: ToolProvider {
              ["summary": text], required: ["summary"]),
         tool("assistant_week_summary", "Write this week's summary (Sunday night): what moved, what was decided, what waits. Kept in weeks/ and shown next week.",
              ["summary": text], required: ["summary"]),
-        tool("assistant_fact_add", "Remember one fact on the board: progress, a decision, a status, a deadline, a person's latest context or an event. One line. supersedes: the id of the fact it replaces (that one is closed, not deleted); without it, only a progress or status line replaces the current one with the same subject and kind; a changed decision, person, event or deadline needs its id here. valid_from: when an event or deadline is. valid_until: when it stops being true (ISO 8601), optional.",
+        tool("assistant_fact_add", "Remember one fact on the board: progress, a decision, a status, a deadline, a person's latest context or an event. One line. supersedes: the id of the fact it replaces (that one is closed, not deleted); without it, only a progress or status line replaces the current one with the same subject and kind; a changed decision, person, event or deadline needs its id here. valid_from: when an event or deadline is. valid_until: when it stops being true (ISO 8601), optional. from_user: true only when the user said this line in their message this turn; your inference, or what you read in a tool, leaves it false (it then ranks below the calendar and mail).",
              ["subject": text, "kind": ["type": "string", "enum": AssistantFact.Kind.allCases.map(\.rawValue)], "text": text, "supersedes": text,
-              "valid_from": text, "valid_until": text], required: ["subject", "kind", "text"]),
+              "valid_from": text, "valid_until": text, "from_user": ["type": "boolean"]], required: ["subject", "kind", "text"]),
         tool("assistant_user_fact_propose", "Propose one lasting fact about the user for the app's memory, which every AI of the app reads: a preference, a habit or who they are (\"회의는 화요일\", \"고수 싫어함\"). It is a candidate: the app's knowledge review decides, nothing is saved now. Progress, plans and schedules go to assistant_fact_add instead. One line in the user's language, no secrets. evidence: what the user said and when. At most one per turn.",
              ["text": text, "evidence": text], required: ["text", "evidence"]),
         tool("assistant_fact_expire", "Close a fact that is no longer true (it stays on file as expired).", ["id": text, "why": text], required: ["id"]),
@@ -186,8 +186,10 @@ public final class AssistantTools: ToolProvider {
                     return Self.failure("\(old) is the user's own word; only the user's turn replaces it, before any outside writing is read.")
                 }
                 let known = Set(store.facts.map(\.id))
+                // The user's word only from the user's own message, in a turn that read no one else's writing; the rest is a guess.
+                let fromUser = arguments["from_user"] as? Bool == true && profile == .user && message != nil && !tainted
                 let fact = try store.addFact(subject: subject, kind: kind, text: text, validFrom: Self.date(arguments["valid_from"]), validUntil: Self.date(arguments["valid_until"]),
-                                             source: message.map { "lane:" + $0.uuidString } ?? "assistant", tainted: tainted, by: "assistant",
+                                             source: message.map { "lane:" + $0.uuidString } ?? "assistant", tainted: tainted, by: fromUser ? "user" : "assistant",
                                              supersedes: (arguments["supersedes"] as? String).flatMap { $0.isEmpty ? nil : $0 }, message: message,
                                              keepUserWord: profile != .user || tainted, now: now)
                 // The same current line came back: no chip, since undoing it would delete that older fact.

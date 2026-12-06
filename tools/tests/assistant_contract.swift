@@ -206,10 +206,14 @@ expect(mailed.first?.supersedes == nil && tripLines.count == 2 && tripLines.cont
 expect(topicStore.disagreements(at: t0.addingTimeInterval(11)).contains { group in Set(group.map(\.id)) == Set(tripLines.map(\.id)) }
        && !topicStore.disagreements(at: t0.addingTimeInterval(11)).contains { $0.contains { $0.kind == .event || $0.kind == .deadline } },
        "the kept pair goes to the night turn as facts that disagree; separate dates do not")
-let laneTrip = try topicStore.addFact(subject: "Trip", kind: .status, text: "rebooked for 12-21", source: "lane:x", tainted: false, by: "assistant",
+let guessTrip = try topicStore.addFact(subject: "Trip", kind: .status, text: "maybe rebooked", source: "lane:x", tainted: false, by: "assistant",
+                                       keepUserWord: true, now: t0.addingTimeInterval(15))
+expect(guessTrip.rank == 0 && guessTrip.supersedes == nil, "the assistant's own guess ranks below mail and closes nothing above it")
+expect(topicStore.expireFact(guessTrip.id, at: t0.addingTimeInterval(16)), "the guess is closed")
+let laneTrip = try topicStore.addFact(subject: "Trip", kind: .status, text: "rebooked for 12-21", source: "lane:x", tainted: false, by: "user",
                                       keepUserWord: true, now: t0.addingTimeInterval(20))
-expect(laneTrip.supersedes == mailed.first?.id && topicStore.currentFacts(at: t0.addingTimeInterval(21)).contains { $0.id == own.id },
-       "a background turn replaces the mail line but keeps the user's word")
+expect(laneTrip.rank == 3 && laneTrip.supersedes == mailed.first?.id && topicStore.currentFacts(at: t0.addingTimeInterval(21)).contains { $0.id == own.id },
+       "the user's word from the lane replaces the mail line; with keepUserWord the older word stays")
 let userTrip = try topicStore.addFact(subject: "Trip", kind: .status, text: "trip off", source: "user", tainted: false, by: "user", now: t0.addingTimeInterval(30))
 expect(userTrip.supersedes == laneTrip.id, "the user's own turn replaces the newest line on the topic")
 expect(topicStore.removeFact(userTrip.id) && topicStore.currentFacts(at: t0.addingTimeInterval(31)).contains { $0.id == laneTrip.id }, "undoing the chip opens the replaced line again")
@@ -391,6 +395,43 @@ expect(lane.settings.quietFrom == 23 * 60 && steeredCards.count == 2 && steered[
        "after outside writing even an a-grade change waits for a marked card")
 expect(steeredCards.contains { lane.settingsCardLines($0).values.contains("Ha|ru") }, "a card shows a value with | whole")
 expect(lane.store.currentFacts().contains { $0.id == ownWord.id }, "outside writing cannot close the user's own word")
+
+// Only reads of someone else's writing mark the turn: after the calendar, TODOs or a skill the user's word stays theirs (rank 3),
+// after a mail it is tainted, and the assistant's own inference is a guess (rank 0).
+for name in ["calendar_events", "calendar_list", "todo_list", "skill_read", "project_memory_search", "assistant_lookup", "assistant_fact_add"] {
+    expect(!AssistantPolicy.readsOutside(name), "\(name) is the app's own record")
+}
+for name in ["mail_messages", "mail_read", "messages_read", "messages_search", "read_chat", "assistant_read_file", "web_fetch",
+             "work__notion-fetch", "gdrive__read_file_content", "some_new_read"] {
+    expect(AssistantPolicy.readsOutside(name), "\(name) brings outside writing")
+}
+var said: [String: String] = [:]
+var turnReads: [String] = []
+lane.runTurn = { turn in
+    for name in turnReads { lane.noteToolCall(name, for: turn.room) }
+    let room = ToolContext(room: turn.room, roots: [])
+    let call = { (name: String, args: [String: Any]) in text(AssistantTools.shared.call(name, args, context: room)) }
+    if turnReads.contains("mail_read") {
+        said["mail"] = call("assistant_fact_add", ["subject": "Grant", "kind": "status", "text": "renewal approved", "from_user": true])
+    } else {
+        said["word"] = call("assistant_fact_add", ["subject": "Retina deck", "kind": "progress", "text": "slides done", "from_user": true])
+        said["guess"] = call("assistant_fact_add", ["subject": "Retina deck", "kind": "decision", "text": "probably shown Tuesday"])
+    }
+    return .success("done")
+}
+turnReads = ["calendar_events", "todo_list", "skill_read"]
+expect(lane.send("Retina deck 슬라이드 다 했어") == nil, "the user writes")
+spin { said["guess"] != nil && lane.working == nil }
+let deckWord = lane.store.facts.first { $0.subject == "Retina deck" && $0.kind == .progress }
+let deckGuess = lane.store.facts.first { $0.subject == "Retina deck" && $0.kind == .decision }
+expect(deckWord?.tainted == false && deckWord?.rank == 3 && deckWord?.by == "user" && deckWord?.source.hasPrefix("lane:") == true,
+       "a turn that only looked at the calendar, TODOs and a skill keeps the user's word at rank 3")
+expect(deckGuess?.by == "assistant" && deckGuess?.rank == 0, "the assistant's own inference is a guess at rank 0")
+turnReads = ["calendar_events", "mail_read"]
+expect(lane.send("그 메일 보고 정리해줘") == nil, "the user writes")
+spin { said["mail"] != nil && lane.working == nil }
+let grant = lane.store.facts.first { $0.subject == "Grant" }
+expect(grant?.tainted == true && grant?.by == "assistant" && grant?.rank == 0, "a turn that read a mail stays tainted, even for what it calls the user's word")
 
 // A lasting fact about the user is a proposal for the app's memory (the App's knowledge review), never saved here; the
 // user's skills are listed so skill_read can be used, within 800 characters, those that match the turn first.

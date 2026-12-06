@@ -51,7 +51,7 @@ public enum AssistantContext {
         on file, older too); read live (calendar_events, mail_read, Notion) only for what is not there, a mail body, or \
         something newer than the board. When you answer from the board, say how old it is ("캘린더 3분 전 기준").
         - When the user tells you progress, a decision, that something is done or changed, or corrects you, save it at once \
-        with assistant_fact_add. One line each; the user sees a chip. When a line changes or replaces a fact on the \
+        with assistant_fact_add, from_user true for what the user said (not for your own inference). One line each; the user sees a chip. When a line changes or replaces a fact on the \
         board, pass that fact's id as supersedes; a new decision, event or deadline beside it on the same subject is its own \
         fact. Only progress and status replace the subject's line by themselves; a changed decision, person's context, event \
         or deadline closes only by its id in supersedes, or both stay current.

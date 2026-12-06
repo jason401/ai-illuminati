@@ -192,9 +192,7 @@ final class ToolHub {
             guard allowed(name), let provider = available.first(where: { $0.active && $0.tools(context: context).contains { $0["name"] as? String == name } }) else {
                 return Self.failure("Tool is disconnected, switched off or unavailable: " + name)
             }
-            if assistant != nil && (AssistantFiles.names.contains(name) || !AssistantPolicy.ownTools.contains(name)) {
-                AssistantCenter.shared.noteOutsideInput(for: context.room)
-            }
+            if assistant != nil { AssistantCenter.shared.noteToolCall(name, for: context.room) }
             let arguments = message["arguments"] as? [String: Any] ?? [:]
             let result = provider === ScreenTools.shared ? ScreenTools.shared.call(name, arguments, context: context, scope: scope)
                 : provider.call(name, arguments, context: context)

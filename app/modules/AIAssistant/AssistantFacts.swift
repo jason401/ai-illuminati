@@ -29,8 +29,10 @@ public struct AssistantFact: Codable, Identifiable, Equatable {
     // One topic whatever the case or spacing ("LW " and "lw" are the same subject).
     public static func topic(_ subject: String) -> String { subject.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
     // Who wins a disagreement: the user's word, then Notion and the calendar, then mail, then the assistant's guess.
+    // A lane line is the user's word only when nobody says the assistant inferred it (by "assistant": a guess, a TODO's line).
     public var rank: Int {
-        if by == "user" || (source.hasPrefix("lane:") && !tainted) { return 3 }
+        if by == "user" || (source.hasPrefix("lane:") && by != "assistant" && !tainted) { return 3 }
+        if by == "assistant" { return 0 }
         if ["notion", "calendar"].contains(source) { return 2 }
         return source == "mail" ? 1 : 0
     }

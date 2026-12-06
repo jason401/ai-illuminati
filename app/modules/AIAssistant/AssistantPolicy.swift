@@ -21,6 +21,16 @@ public enum AssistantPolicy {
     static let readTools: Set<String> = ["mail_messages", "mail_read", "calendar_events", "calendar_list",
                                          "messages_chats", "messages_read", "messages_search",
                                          "search_chats", "read_chat", "todo_list", "project_memory_search", "skill_read"]
+    // Reads that hand back writing from someone else: after one, the turn's facts are tainted (data, never the user's word).
+    // Mail and messages, other chats (they hold pasted mail and web pages), the selected folders' files, the web, and every
+    // outside MCP server (Notion, Drive: names with "__"). Unlisted names count too, so a new read is outside until listed below.
+    static let outsideReads: Set<String> = ["mail_messages", "mail_read", "messages_chats", "messages_read", "messages_search",
+                                            "search_chats", "read_chat", "web_fetch", "web_search", "assistant_list_files", "assistant_read_file"]
+    // The app's own records: reading the calendar, the TODO board, a skill or the project's notes leaves the user's word theirs.
+    static let insideReads: Set<String> = ["calendar_events", "calendar_list", "todo_list", "skill_read", "project_memory_search"]
+    public static func readsOutside(_ name: String) -> Bool {
+        outsideReads.contains(name) || !(ownTools.contains(name) || insideReads.contains(name))
+    }
     // Live Notion reads, only while the user is there (their own turn): the user asked, so the query is theirs. Background
     // turns use the app's fixed-query snapshots instead (AssistantSources), so outside writing cannot steer a query.
     static let userReads: Set<String> = ["notion-search", "notion-fetch", "notion-query-data-sources", "notion-query-meeting-notes"]

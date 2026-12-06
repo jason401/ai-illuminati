@@ -38,6 +38,7 @@ AssistantCenter.messages | @Published var messages: [LaneMessage] { get set }
 AssistantCenter.mirror | @Published var mirror: AssistantStore.Mirror? { get set }
 AssistantCenter.nextWake | var nextWake: (at: Date, reason: String)? { get }
 AssistantCenter.noteOutsideInput(for:) | func noteOutsideInput(for room: UUID)
+AssistantCenter.noteToolCall(_:for:) | func noteToolCall(_ name: String, for room: UUID)
 AssistantCenter.notify | var notify: ((String, String) -> Void)?
 AssistantCenter.now | var now: () -> Date
 AssistantCenter.olderLane(limit:) | func olderLane(limit: Int) -> [LaneMessage]
@@ -238,6 +239,7 @@ AssistantPlan.why | var why: String
 AssistantPolicy | enum AssistantPolicy
 AssistantPolicy.allows(_:profile:notion:) | static func allows(_ name: String, profile: AssistantProfile, notion: String? = nil) -> Bool
 AssistantPolicy.ownTools | static let ownTools: Set<String>
+AssistantPolicy.readsOutside(_:) | static func readsOutside(_ name: String) -> Bool
 AssistantProfile | enum AssistantProfile
 AssistantProfile.background | case background
 AssistantProfile.digest | case digest

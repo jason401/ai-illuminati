@@ -10,6 +10,9 @@ Feature and design notes live in `docs/`; read them only when the task needs the
   temp folder, runs the Python tests (`tools/tests/test_*.py`) and checks that the real `accounts.json` is unchanged.
   Quicker while working: `--affected <changed paths>` runs only the tests `tools/test_map.txt` picks (unclear: all);
   see `docs/MODULES.md` "Which tests a change needs".
+- Run log: every test run adds a line (stage, part and app test times, failures, load) to
+  `~/Library/Logs/AI Illuminati/test-runs/runs.jsonl`; `python3 tools/tests/run_log.py` reports slow, grown, failed
+  and flaky tests. A failure you judge flaky: `python3 tools/tests/run_log.py flaky <test> --why "<reason>"`.
 - Build: `zsh tools/build_app.sh --stage` (`build`). Builds and signs `AI Illuminati.update.app` only; never
   touches the installed app. Needs the "AI Illuminati Local Signing" Keychain identity, so it fails in a sandbox.
 - The build compiles `app/macos/*.swift`, but the test script has its own `swiftc` file list: add a new

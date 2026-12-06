@@ -57,6 +57,15 @@ save_failure() {
   (( ${#old} > FAIL_KEEP )) && rm -rf -- "${old[@]:$FAIL_KEEP}"
   echo "failure log: $dir" >&2
 }
+# Every run that got past the start, passed or not, adds one line to the run log (tools/tests/run_log.py: its stage and
+# part times, each app test's time and result, the machine's load at the start and the end), so slow, growing and
+# flaky tests can be read back later: python3 tools/tests/run_log.py. Never changes the run's exit code.
+run_record() {
+  [[ -n ${RUN_T0-} ]] || return 0
+  PYTHONDONTWRITEBYTECODE=1 python3 tools/tests/run_log.py record "$TEST_DIR" --rc $1 --secs $(secs $RUN_T0) \
+    --stage="${STAGE-}" --stage-secs "${STAGE_T0:+$(secs $STAGE_T0)}" --args="${ARGS[*]:-}" --select ${SELECT:-0} \
+    --jobs "${TEST_JOBS-}" --failed-shard "${${SHARD_FAILED-}%% *}" >&2 || true
+}
 # The real account list must come out of the tests exactly as it went in, so every exit checks it: a pass, a failed
 # or timed out stage, Ctrl-C/TERM and --modules. A changed file adds its FAIL; a passing run then fails (exit 1), a
 # failing one keeps its own exit code. The app's Stop (SIGKILL) skips the trap, so a stopped run is not checked.
@@ -69,7 +78,7 @@ accounts_check() {
   (( $1 )) && STAGE="${STAGE:-none}; the real accounts.json changed" || STAGE="the real accounts.json check"
   return 1
 }
-trap 'RC=$?; late_stop; (( ! ${+functions[contracts_stop]} )) || contracts_stop; (( ! ${+functions[shards_stop]} )) || shards_stop; accounts_check $RC || (( RC )) || RC=1; save_failure $RC; rm -rf "$TEST_DIR"; exit $RC' EXIT
+trap 'RC=$?; late_stop; (( ! ${+functions[contracts_stop]} )) || contracts_stop; (( ! ${+functions[shards_stop]} )) || shards_stop; accounts_check $RC || (( RC )) || RC=1; save_failure $RC; run_record $RC; rm -rf "$TEST_DIR"; exit $RC' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 # Compiler module cache (the SDK's clang modules: Foundation, AppKit, SwiftUI, …) kept between runs; homes, data and
@@ -152,11 +161,21 @@ LEFT="(${TEST_DIR//./\\.}|${${TEST_DIR:A}//./\\.})/"
 # "[n/m] name" before each stage: the app shows it under the current step (project_run). When a stage ends,
 # "  [n] name: x.x s" (its parts indented under it), and the whole run's time at the end: where the time goes.
 zmodload zsh/datetime
+# Each stage and part time also goes to $TEST_DIR/times.tsv for the run log (run_record).
 RUN_T0=$EPOCHREALTIME STAGE= STAGE_T0=
 secs() { printf '%.1f' $(( EPOCHREALTIME - $1 )) }
-stage_end() { [[ -n $STAGE ]] && echo "  [${${STAGE#\[}%%/*}] ${STAGE#*\] }: $(secs $STAGE_T0) s"; STAGE= }
+stage_end() {
+  [[ -n $STAGE ]] || return 0
+  local n=${${STAGE#\[}%%/*} name=${STAGE#*\] } s=$(secs $STAGE_T0)
+  echo "  [$n] $name: $s s"; printf 'stage\t%s\t%s\t%s\n' $n $name $s >> "$TEST_DIR/times.tsv"; STAGE=
+}
 stage() { stage_end; STAGE=$1 STAGE_T0=$EPOCHREALTIME; echo "$1" }
-part() { echo "    $1: $(secs $2) s${3:+ $3}" }
+# The contracts' parts run in their own zsh, without STAGE.
+part() {
+  local s=$(secs $2)
+  echo "    $1: $s s${3:+ $3}"; printf 'part\t%s\t%s\t%s\n' "${${${STAGE-}#\[}%%/*}" $1 $s >> "$TEST_DIR/times.tsv"
+}
+PYTHONDONTWRITEBYTECODE=1 python3 tools/tests/run_log.py load > "$TEST_DIR/load-start.json" 2>/dev/null || true
 stage "[1/12] Module guards and the data folder rule"
 # >>> module checks (hashed in tools/module_guard.sha256: changing them needs the user's approval)
 limit 60 zsh tools/check_modules.sh fast
@@ -271,12 +290,20 @@ limit 300 xcrun swiftc -swift-version 5 $J -module-cache-path "$CACHE" -o "$TEST
 stage "[5/12] Installer tests"
 PYTHONDONTWRITEBYTECODE=1 limit 600 python3 tools/tests/test_install_app.py
 stage "[6/12] Workspace MCP tests"
+# Each file's time as a part: this stage is the slowest after stage 9 and 2.
+PART_T0=$EPOCHREALTIME
 PYTHONDONTWRITEBYTECODE=1 limit 600 python3 tools/tests/test_workspace_mcp.py
+part "test_workspace_mcp.py" $PART_T0; PART_T0=$EPOCHREALTIME
 PYTHONDONTWRITEBYTECODE=1 limit 300 python3 tools/tests/test_mlx_cluster.py   # the MLX helper, with pretend Macs
+part "test_mlx_cluster.py" $PART_T0; PART_T0=$EPOCHREALTIME
 PYTHONDONTWRITEBYTECODE=1 limit 120 python3 tools/tests/test_searxng_helper.py   # the SearXNG helper (stage 8), no network
+part "test_searxng_helper.py" $PART_T0; PART_T0=$EPOCHREALTIME
+PYTHONDONTWRITEBYTECODE=1 limit 60 python3 tools/tests/test_run_log.py   # this script's run log and its report
+part "test_run_log.py" $PART_T0; PART_T0=$EPOCHREALTIME
 # The local tool loop's terminal command (tools/illuminati_agent) with a fake model; its absolute path finds workspace_mcp.py.
 limit 300 xcrun swiftc -swift-version 5 $J -module-cache-path "$CACHE" -I "$MODULES" -o "$TEST_DIR/illuminati-agent" "$PWD/tools/illuminati_agent/main.swift" "$MODULES"/lib{AILocalization,AIAccounts,AIRuntime,AIWorkspace}.a
 ILLUMINATI_AGENT_BIN="$TEST_DIR/illuminati-agent" PYTHONDONTWRITEBYTECODE=1 limit 120 python3 tools/tests/test_illuminati_agent.py
+part "illuminati_agent (compile and test_illuminati_agent.py)" $PART_T0
 stage "[7/12] Material fixtures"
 PYTHONDONTWRITEBYTECODE=1 limit 300 python3 tools/tests/material_fixtures.py "$TEST_DIR/data/material-fixtures"
 # Stages 10-12 need only the modules (stage 2), so they run beside 8-9 (about 24 s less; docs/modules-followup.md

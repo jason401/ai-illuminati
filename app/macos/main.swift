@@ -336,6 +336,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PhoneUsage {
             guard affected else { return }
             LocalServer.stopAll(quitting: true)
             MLXCluster.stop(wait: 3)
+            MLXCluster.releaseHere()   // a rank 1 lent to the other Mac maps the model files too
             LocalModel.unload()
             DispatchQueue.main.async {
                 LocalWatch.shared.refresh()

@@ -298,7 +298,8 @@ struct MLXSection: View {
     // Not paired: [Connect] (or [Cancel] while it waits for the other Mac). Paired, or set up over ssh: [Check] and a
     // menu with unpairing and the ssh settings.
     @ViewBuilder private var linkButtons: some View {
-        if link?.mode == "pair" && link?.paired != true {
+        // A key the other Mac no longer has (it unpaired) also needs [Connect]: pairing again replaces it.
+        if link?.mode == "pair" && (link?.paired != true || link?.badSig == true || link?.pairing != nil) {
             if link?.pairing != nil {
                 Button(L("취소", "Cancel")) { store.cancelPair() }
             } else {

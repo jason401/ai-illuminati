@@ -422,6 +422,7 @@ MLXCluster.Facts.python | let python: String?
 MLXCluster.Facts.running | let running: MLXCluster.Running?
 MLXCluster.Facts.venvs | let venvs: [MLXCluster.Venv]
 MLXCluster.Link | struct Link
+MLXCluster.Link.badSig | var badSig: Bool?
 MLXCluster.Link.cable | let cable: Bool
 MLXCluster.Link.code | var code: String?
 MLXCluster.Link.common | let common: String?

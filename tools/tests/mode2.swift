@@ -3964,9 +3964,20 @@ func testLocalStorage() {
 
     // 6. Active MLX pull blocks move; done pull allows it.
     try! fm.createDirectory(atPath: pullsDir, withIntermediateDirectories: true)
-    try! Data(#"{"state":"pulling"}"#.utf8).write(to: URL(fileURLWithPath: pullsDir + "/test-pull.json"))
+    try! Data(#"{"state":"pulling","pid":\#(getpid())}"#.utf8).write(to: URL(fileURLWithPath: pullsDir + "/test-pull.json"))
     expect(LocalStorage.move(to: URL(fileURLWithPath: extRoot)).error != nil, "active MLX pull blocks move")
+    try! Data(#"{"state":"pulling"}"#.utf8).write(to: URL(fileURLWithPath: pullsDir + "/test-pull.json"))
+    expect(!LocalStorage.hasActiveMLXPull(), "a stopped pull (its mark kept, no live helper) does not block moving")
     try! Data(#"{"state":"done"}"#.utf8).write(to: URL(fileURLWithPath: pullsDir + "/test-pull.json"))
+
+    // 6b. A file, or a dangling link, where a model folder would go is refused before copying.
+    let blocker = extRoot + "/ollama"
+    fm.createFile(atPath: blocker, contents: Data("keep".utf8))
+    expect(LocalStorage.move(to: URL(fileURLWithPath: extRoot)).error != nil && fm.fileExists(atPath: blocker), "a file named ollama is refused and kept")
+    try? fm.removeItem(atPath: blocker)
+    try! fm.createSymbolicLink(atPath: blocker, withDestinationPath: "/nonexistent-model-disk/ollama")
+    expect(LocalStorage.move(to: URL(fileURLWithPath: extRoot)).error != nil, "a dangling link named ollama is refused")
+    try? fm.removeItem(atPath: blocker)
 
     // 7. Rollback on mid-swap failure and on post-swap verification failure.
     LocalStorage.failSwapForTests = { $0 == .hub }

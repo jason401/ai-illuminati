@@ -91,7 +91,9 @@ public enum LocalHands {
             }
             (model, send) = (name, LocalServer.agentSend(account, address: address, thinking: thinking))
         } else {
-            guard LocalModel.ensureServer() else { return .failure(.failed(L("Ollama를 켜지 못했어요.", "Could not start Ollama."))) }
+            guard LocalModel.ensureServer() else {
+                return .failure(.failed(LocalStorage.ollamaMissingReason() ?? L("Ollama를 켜지 못했어요.", "Could not start Ollama.")))
+            }
             let variant = LocalModel.variant(account)
             let context = min(contextTokens, LocalModel.details(variant.model).contextLength ?? contextTokens)
             limits.contextTokens = context
@@ -363,7 +365,9 @@ extension LocalModel {
     // Requests and replies are turned from and into the OpenAI format the loop speaks.
     static func agentSend(_ model: String, context: Int, thinking: String?) -> LocalAgent.Send {
         { body, timeout, cancellation in
-            guard ensureServer() else { return .failure(.failed(L("Ollama를 켜지 못했어요.", "Could not start Ollama."))) }
+            guard ensureServer() else {
+                return .failure(.failed(LocalStorage.ollamaMissingReason() ?? L("Ollama를 켜지 못했어요.", "Could not start Ollama.")))
+            }
             while gate.wait(timeout: .now() + 0.2) == .timedOut {
                 if cancellation?.isCancelled == true { return .failure(.failed("Cancelled")) }
             }

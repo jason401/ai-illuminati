@@ -561,6 +561,8 @@ class ClusterTests(unittest.TestCase):
         self.assertTrue(self.wait_for(lambda: not hf_on_peer(), 10))
         mark = json.loads(self.peer_file("pulls/fake--model.json").read_text())
         self.assertEqual(mark["state"], "pulling")   # so the other Mac does not count it as there
+        self.assertIn("pid", mark)   # the app checks this helper is gone before it lets the storage move
+        self.assertTrue(self.wait_for(lambda: subprocess.run(["/bin/kill", "-0", str(mark["pid"])], capture_output=True).returncode != 0, 10))
 
     def test_local_ranks_share_this_mac(self):
         self.pull()

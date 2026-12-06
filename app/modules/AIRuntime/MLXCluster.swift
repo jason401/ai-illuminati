@@ -116,6 +116,7 @@ public enum MLXCluster {
         public var seenS: Double? = nil        // the other Mac's last hello, seconds ago
         public var found: String? = nil        // a Mac heard before pairing
         public var log: [String]? = nil
+        public var badSig: Bool? = nil         // the other Mac's hello is signed with another key: pair again
     }
     public struct Status: Codable, Equatable { public let here: Facts; public let link: Link }
 
@@ -181,12 +182,14 @@ public enum MLXCluster {
     public static func status(deep: Bool, after previous: Status? = nil) -> Status? {
         let result = run(["status"] + (deep ? ["--deep"] : []), timeout: deep ? 30 : 10)
         guard let fresh = result.last.flatMap({ decode(Status.self, $0) }) else { return nil }
-        guard !deep, let old = previous?.link, old.remote != nil, old.ssh == true, fresh.link.stage == 2 else { return fresh }
+        guard !deep, let old = previous?.link, old.remote != nil, old.ssh == true, fresh.link.stage == 2,
+              old.mode == fresh.link.mode, old.paired == fresh.link.paired, fresh.link.badSig != true else { return fresh }
         var link = fresh.link
-        link = Link(stage: old.common != nil ? 4 : 3, cable: link.cable, ipSet: link.ipSet, rttMs: link.rttMs, ssh: old.ssh, peer: link.peer,
+        let ready = old.common != nil && old.remote?.hubOk != false && fresh.here.hubOk != false
+        link = Link(stage: ready ? 4 : 3, cable: link.cable, ipSet: link.ipSet, rttMs: link.rttMs, ssh: old.ssh, peer: link.peer,
                     myIp: link.myIp, peerIp: link.peerIp, common: old.common, why: old.why, remote: old.remote, mode: link.mode, paired: link.paired,
                     pairing: link.pairing, code: link.code, pairedSince: link.pairedSince, listening: link.listening, seenS: link.seenS,
-                    found: link.found, log: link.log)
+                    found: link.found, log: link.log, badSig: link.badSig)
         return Status(here: fresh.here, link: link)
     }
 

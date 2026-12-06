@@ -516,7 +516,7 @@ streams `LocalStream`/`PullStream`, `LocalModel.ask` and the Ollama requests):
   2026-12-05, pairing over the cable: `pair`, `cancelPair`, `unpair` ([Connect], [Cancel] and the ⋯ menu of the link
   card), `releaseHere` (the lent Mac's [Clean Up Now]), `peerName` (the menu's other-Mac line: the pair's name or the
   ssh name), the pair's state in `Link` (`mode`, `paired`, `pairing`, `code`, `pairedSince`, `listening`, `seenS`,
-  `found`, `log`), `Busy.beatS` (the lending Mac's last beat) and `Facts.hubOk` (the other Mac's model disk). Keeping
+  `found`, `log`, `badSig`), `Busy.beatS` (the lending Mac's last beat) and `Facts.hubOk` (the other Mac's model disk). Keeping
   `listen` running stays internal (cleanup at start and `pair` start it).
 - `LocalStorage` (2026-12-05, `LocalStorage.swift`: `Kind`, `State`, `Entry`, `Backup`, `Status`, `Progress`, `MoveResult`,
   `status`, `ollamaMissingReason`, `hasOllamaManifests`, `usesVolume`, `restartOllamaIfNeeded`, `move`, `returnToInternal`,

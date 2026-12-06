@@ -118,10 +118,10 @@ public enum LocalStorage {
 
     // Fast filesystem-only guard for LocalModel.ensureServer / ask / pull / LocalModelStore.start.
     public static func ollamaMissingReason() -> String? {
-        if ollamaModelsEnv() != nil { return nil }
+        // lstat first: only a dangling link needs the slower OLLAMA_MODELS lookup (launchctl).
         guard let target = symlinkTarget(atPath: ollamaPath) else { return nil }
         let resolved = resolveRelativeSymlink(target, relativeTo: ollamaPath)
-        guard !exists(atPath: resolved) else { return nil }
+        guard !exists(atPath: resolved), ollamaModelsEnv() == nil else { return nil }
         let volume = volumeName(fromTarget: resolved)
         return L("모델 폴더가 있는 외장 디스크(\(volume))가 연결돼 있지 않아요.",
                  "The external disk (\(volume)) holding your model folder is not connected.")
@@ -379,10 +379,11 @@ public enum LocalStorage {
         }
 
         if let why = postSwapVerify(wasOllamaRunning: wasOllamaRunning, beforeOllamaCount: beforeOllamaCount, startOllamaApp: startOllamaApp) {
-            rollback()
+            undoSwap(rollback, wasOllamaRunning: wasOllamaRunning, stopOllamaApp: stopOllamaApp, startOllamaApp: startOllamaApp)
             return MoveResult(error: why, externalBackups: [])
         }
 
+        rememberBackups(externalBackups)
         return MoveResult(error: nil, externalBackups: externalBackups)
     }
 
@@ -485,10 +486,11 @@ public enum LocalStorage {
         }
 
         if let why = postSwapVerify(wasOllamaRunning: wasOllamaRunning, beforeOllamaCount: beforeOllamaCount, startOllamaApp: startOllamaApp) {
-            rollback()
+            undoSwap(rollback, wasOllamaRunning: wasOllamaRunning, stopOllamaApp: stopOllamaApp, startOllamaApp: startOllamaApp)
             return MoveResult(error: why, externalBackups: [])
         }
 
+        rememberBackups(externalBackups)
         return MoveResult(error: nil, externalBackups: externalBackups)
     }
 
@@ -529,9 +531,12 @@ public enum LocalStorage {
                 }
             }
             let destSub = rootPath + "/" + kind.subname
-            if exists(atPath: destSub) {
-                let contents = (try? FileManager.default.contentsOfDirectory(atPath: destSub))?.filter { $0 != ".DS_Store" } ?? []
-                if !contents.isEmpty {
+            var st = stat()
+            if lstat(destSub, &st) == 0 {
+                // A file, a link (even a dangling one) or an unreadable folder would be replaced after a long copy.
+                let contents = (st.st_mode & S_IFMT) == S_IFDIR
+                    ? (try? FileManager.default.contentsOfDirectory(atPath: destSub))?.filter { $0 != ".DS_Store" } : nil
+                if contents?.isEmpty != true {
                     return L("고른 폴더 안에 이미 '\(kind.subname)' 폴더가 비어 있지 않아요. 새 폴더를 골라 주세요.",
                              "The chosen folder already has a non-empty “\(kind.subname)” folder. Please choose an empty folder.")
                 }
@@ -575,9 +580,18 @@ public enum LocalStorage {
             let path = pullsDir + "/" + name
             guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
-            if (json["state"] as? String) == "pulling" { return true }
+            // A stopped or failed pull keeps its "pulling" mark (the model counts as incomplete): only a live helper counts.
+            guard (json["state"] as? String) == "pulling", let pid = (json["pid"] as? Int).map(Int32.init), pid > 0 else { continue }
+            if let boot = json["boot"] as? Int, boot != bootTime() { continue }
+            if kill(pid, 0) == 0 || errno == EPERM { return true }
         }
         return false
+    }
+
+    private static func bootTime() -> Int? {
+        var tv = timeval(), size = MemoryLayout<timeval>.size
+        guard sysctlbyname("kern.boottime", &tv, &size, nil, 0) == 0 else { return nil }
+        return Int(tv.tv_sec)
     }
 
     private static func stopAllLocalEngines(stopOllamaApp: (() -> Bool)?) -> String? {
@@ -589,6 +603,11 @@ public enum LocalStorage {
         LocalModel.stopManagedServer()
         if isRealHome, let stopOllamaApp, !stopOllamaApp() {
             return L("Ollama 앱을 종료하지 못했어요. Ollama를 직접 종료한 뒤 다시 시도해 주세요.", "Could not quit Ollama. Quit Ollama manually and try again.")
+        }
+        // An `ollama serve` from Terminal or brew services keeps the folder open.
+        if isRealHome, LocalModel.installedModels(timeout: 1) != nil {
+            return L("다른 곳에서 켠 Ollama(터미널의 ollama serve, brew services 등)가 아직 돌고 있어요. 그걸 끈 뒤 다시 시도해 주세요.",
+                     "An Ollama started elsewhere (ollama serve in Terminal, brew services…) is still running. Stop it and try again.")
         }
         return nil
     }
@@ -606,6 +625,32 @@ public enum LocalStorage {
                      "Ollama could not see all models in the moved folder (\(afterCount)/\(beforeOllamaCount)), so the originals were restored. Check macOS Removable Volumes permission.")
         }
         return nil
+    }
+
+    // The Ollama postSwapVerify started holds the new folder: stop it, put the folders back, start it on them again.
+    private static func undoSwap(_ rollback: () -> Void, wasOllamaRunning: Bool,
+                                 stopOllamaApp: (() -> Bool)?, startOllamaApp: (() -> Bool)?) {
+        if isRealHome, wasOllamaRunning {
+            LocalModel.stopManagedServer()
+            _ = stopOllamaApp?()
+        }
+        rollback()
+        if isRealHome, wasOllamaRunning { _ = startOllamaApp?() ?? LocalModel.ensureServer() }
+    }
+
+    // `.bak` copies left on a disk findBackups does not scan (the old external folder after a move elsewhere).
+    static var backupListPath: String { AccountStore.home + "/.ai-illuminati/model-backups.json" }
+
+    private static func rememberBackups(_ paths: [String]) {
+        guard !paths.isEmpty else { return }
+        let all = Array(Set(rememberedBackups() + paths)).sorted()
+        try? FileManager.default.createDirectory(atPath: (backupListPath as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+        if let data = try? JSONSerialization.data(withJSONObject: all) { try? data.write(to: URL(fileURLWithPath: backupListPath), options: .atomic) }
+    }
+
+    private static func rememberedBackups() -> [String] {
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: backupListPath)) else { return [] }
+        return (try? JSONSerialization.jsonObject(with: data) as? [String]) ?? []
     }
 
     private static func copyWithDitto(from src: String, to dst: String, baseBytes: Int64, totalBytes: Int64,
@@ -824,6 +869,10 @@ public enum LocalStorage {
         }
         if case .external(let target, _) = hub {
             scan(parent: (target as NSString).deletingLastPathComponent, prefix: Kind.hub.externalBackupPrefix)
+        }
+        let seen = Set(found.map(\.path))
+        for path in rememberedBackups() where !seen.contains(path) && symlinkTarget(atPath: path) == nil && liveDirectory(atPath: path) != nil {
+            found.append(Backup(path: path, bytes: directoryBytes(atPath: path)))
         }
         return found
     }

@@ -714,6 +714,7 @@ class Listener:
         if not address:
             return
         ip, _, device = address
+        udp = None
         try:
             udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             udp.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -728,7 +729,11 @@ class Listener:
             server.server_bind()
             server.server_activate()
         except OSError as e:
-            self.note(say("케이블 쪽 포트를 열지 못했어요: ", "Could not open the cable's port: ") + str(e))
+            if udp:
+                udp.close()
+            self.address = None   # the main loop tries again on its next check (permission given, address settled)
+            if self.state.get("send_error") != str(e):   # once per cause, not every retry
+                self.note(say("케이블 쪽 포트를 열지 못했어요: ", "Could not open the cable's port: ") + str(e))
             with self.lock:
                 self.state["send_error"] = str(e)
             return
@@ -1036,7 +1041,8 @@ def link(deep=False):
         state["stage"] = 2
         if state["ssh"]:
             state["stage"] = 3
-            if state["common"]:
+            # The venvs stay on the internal disk: without either model folder the two Macs are not ready.
+            if state["common"] and state["remote"].get("hub_ok", True) and not hub_missing():
                 state["stage"] = 4
     now = running()
     if now and now.get("pair"):
@@ -1060,9 +1066,17 @@ def why_not(state, cfg, deep):
         return None
     if not state["ssh"]:
         return say("ssh로 %s에 접속하지 못했어요 (원격 로그인·SSH 키)." % cfg["peer"], "Could not reach %s over ssh (Remote Login, SSH key)." % cfg["peer"])
+    if hub_missing() or not state["remote"].get("hub_ok", True):
+        return hub_why()
     if not state["common"]:
         return say("두 Mac에 같은 MLX 버전이 없어요. [MLX 업데이트]를 눌러 주세요.", "The two Macs have no MLX version in common. Press Update MLX.")
     return None
+
+
+def hub_why():
+    if hub_missing():
+        return say("이 Mac의 모델 폴더가 있는 외장 디스크가 연결돼 있지 않아요.", "This Mac's external disk with the model folder is not connected.")
+    return say("상대 Mac의 모델 폴더가 있는 외장 디스크가 연결돼 있지 않아요.", "The other Mac's external disk with the model folder is not connected.")
 
 
 def why_not_paired(state, deep):
@@ -1094,8 +1108,8 @@ def why_not_paired(state, deep):
         return None
     if not state["ssh"]:
         return say("상대 Mac의 앱이 응답하지 않아요: ", "The other Mac's app does not answer: ") + (state.get("ssh_error") or "")[-200:]
-    if not state["remote"].get("hub_ok", True):
-        return say("상대 Mac의 모델 폴더가 있는 외장 디스크가 연결돼 있지 않아요.", "The other Mac's external disk with the model folder is not connected.")
+    if hub_missing() or not state["remote"].get("hub_ok", True):
+        return hub_why()
     if not state["common"]:
         return say("두 Mac의 MLX 버전이 달라요. [MLX 업데이트]로 맞춰요.", "The two Macs have different MLX versions. Update MLX makes them match.")
     return None
@@ -1138,6 +1152,15 @@ def latest(package):
 def update_here(progress):
     mlx, lm = latest("mlx"), latest("mlx-lm")
     name = "venv-%s-%s" % (mlx, lm)
+    os.makedirs(HOME, exist_ok=True)
+    # Both Macs may ask at once (each updates itself and the other right after pairing): one build at a time, and
+    # the second finds the first one's `.ready` instead of wiping its folder.
+    with open(os.path.join(HOME, "update.lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return build_venv(name, mlx, lm, progress)
+
+
+def build_venv(name, mlx, lm, progress):
     path = os.path.join(HOME, name)
     if read_json(os.path.join(path, ".ready")):
         progress(step="ready", name=name, mlx=mlx, mlx_lm=lm, changed=False)
@@ -1249,7 +1272,7 @@ def pull_here(repo, revision, progress):
         cmd += ["--revision", revision]
     env = dict(os.environ, HF_HUB_CACHE=HUB, HF_HUB_DISABLE_TELEMETRY="1", HF_HUB_DISABLE_PROGRESS_BARS="1")
     # Until it finishes the model counts as not complete (also when this helper is killed on the way).
-    write_json(pull_mark(repo), {"state": "pulling", "revision": revision, "since": time.time()})
+    write_json(pull_mark(repo), {"state": "pulling", "revision": revision, "since": time.time(), "pid": os.getpid(), "boot": boot_time()})
 
     def stop(*_):
         sys.exit(1)
@@ -1578,6 +1601,7 @@ def cmd_serve(args):
     pair = args.pair or args.local_ranks > 1
     ranks = 2 if args.pair else max(1, args.local_ranks)
     cfg = config()
+    check_hub()   # before models(): a missing disk would read as "not on this Mac"
     have = [m for m in models() if m["repo"] == args.model and m["complete"]]
     if not have:
         raise Refused(say("모델 %s가 이 Mac에 없어요. 모델 목록에서 먼저 설치해 주세요." % args.model,
@@ -1586,7 +1610,6 @@ def cmd_serve(args):
     if not here:
         raise Refused(say("MLX가 아직 없어요. [MLX 설치]를 눌러 주세요.", "MLX is not installed yet. Press Install MLX."))
     venv = here[0]
-    check_hub()
     via_ssh = bool(cfg.get("peer"))
     target = peer_target()
     if args.pair and via_ssh:

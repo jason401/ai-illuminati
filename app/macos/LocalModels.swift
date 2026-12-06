@@ -87,7 +87,11 @@ final class LocalModelStore: ObservableObject {
         guard panel.runModal() == .OK, let root = panel.url else { return }
         runStorageMove { cancel, report in
             LocalStorage.move(to: root, cancellation: cancel, stopOllamaApp: Self.quitOllamaApp, startOllamaApp: Self.relaunchOllama, progress: report)
-        } doneNote: { _ in L("모델 폴더를 옮겼어요. 동작을 확인한 뒤 [이전 사본 지우기]로 내장 공간을 비우세요.", "Moved the model folders. Check that models work, then press Delete Previous Copy to free internal space.") }
+        } doneNote: { result in
+            let note = L("모델 폴더를 옮겼어요. 동작을 확인한 뒤 [이전 사본 지우기]로 이전 공간을 비우세요.", "Moved the model folders. Check that models work, then press Delete Previous Copy to free the old space.")
+            if result.externalBackups.isEmpty { return note }
+            return note + L(" 이전 외장 사본: ", " Previous external copies: ") + result.externalBackups.joined(separator: ", ")
+        }
     }
 
     func returnStorageToInternal() {

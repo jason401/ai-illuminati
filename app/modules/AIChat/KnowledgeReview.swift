@@ -72,11 +72,15 @@ public struct KnowledgeReviewRecord: Codable, Equatable, Identifiable {
     public var partial: Bool = false      // true when fewer than two cloud companies met (24h fallback or single-company)
     public var undoneAt: Date?
     var classified: [UUID]?               // unclassified open facts the meeting was shown for scope classification
+    // Trial skills the app made regular as the review started (read in two chats; memory plan 5-2), in the same batch.
+    struct Promotion: Codable, Equatable { var skill: String; var project: String? }
+    var promoted: [Promotion] = []
+    public var promotedCount: Int { promoted.count }   // the Skills window's last-review line
 
     public var applied: Int { outcomes.filter { $0.result == .applied }.count }
     public var waiting: Int { outcomes.filter { $0.result == .waiting }.count }
 
-    private enum CodingKeys: String, CodingKey { case id, at, attendees, candidates, outcomes, projects, partial, undoneAt, classified }
+    private enum CodingKeys: String, CodingKey { case id, at, attendees, candidates, outcomes, projects, partial, undoneAt, classified, promoted }
 }
 
 extension KnowledgeReviewRecord {
@@ -92,6 +96,7 @@ extension KnowledgeReviewRecord {
         partial = try c.decodeIfPresent(Bool.self, forKey: .partial) ?? false
         undoneAt = try c.decodeIfPresent(Date.self, forKey: .undoneAt)
         classified = try c.decodeIfPresent([UUID].self, forKey: .classified)
+        promoted = try c.decodeIfPresent([Promotion].self, forKey: .promoted) ?? []
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -105,6 +110,7 @@ extension KnowledgeReviewRecord {
         if partial { try c.encode(partial, forKey: .partial) }
         try c.encodeIfPresent(undoneAt, forKey: .undoneAt)
         if let classified, !classified.isEmpty { try c.encode(classified, forKey: .classified) }
+        if !promoted.isEmpty { try c.encode(promoted, forKey: .promoted) }
     }
 }
 
@@ -434,8 +440,21 @@ public enum KnowledgeReview {
     // All valid `classify` decisions are grouped into one Inbox approval outcome (scope only, never rewriting text).
     // A fact shown in a possible conflict (`conflicts`) may be modified by "m:<id>": that waits for the user's approval
     // (Inbox), even for a fact a review added.
+    // Trial skills read in two different chats (usage.json's recentChats, which the assistant's reads never join), per
+    // store (project nil: global). The app promotes them itself; the meeting does not judge them (memory plan 5-2).
+    static func readyTrials(projects: [String]) -> [Trials] {
+        func ready(_ skills: [SkillSummary], _ usage: [String: UsageEntry]) -> Set<UUID> {
+            Set(skills.filter { $0.record.isTrial && $0.record.enabled && Set(usage[$0.id.uuidString]?.recentChats ?? []).count >= 2 }.map(\.id))
+        }
+        let global = Trials(project: nil, ids: ready(SkillStore.shared.list(), SkillStore.shared.usage()))
+        let scoped = projects.map { Trials(project: $0, ids: ready(ProjectSkillStore.shared.list($0), ProjectMemoryStore.shared.usage($0))) }
+        return ([global] + scoped).filter { !$0.ids.isEmpty }
+    }
+    struct Trials: Equatable { var project: String?; var ids: Set<UUID> }
+
     static func apply(_ decisions: [KnowledgeDecision], meeting: UUID, attendees: [String], candidates shown: [Candidate],
-                      unclassified: [MemoryItem] = [], conflicts: [MemoryItem] = [], partial: Bool = false, now: Date = Date()) -> Outcome {
+                      unclassified: [MemoryItem] = [], conflicts: [MemoryItem] = [], trials: [Trials] = [], partial: Bool = false,
+                      now: Date = Date()) -> Outcome {
         precondition(Thread.isMainThread)
         var records = Self.records()
         if records.contains(where: { $0.id == meeting }) { return .refused("This review was already applied.") }
@@ -448,6 +467,14 @@ public enum KnowledgeReview {
         var states: [UUID: KnowledgeCandidate.State] = [:], seen = Set<UUID>(), touched = Set<UUID>()
         var classifyDecisions: [KnowledgeDecision] = []
         let by = L("지식 검토 회의", "Knowledge review")
+        // Before the decisions, so a modify of a promoted skill keeps it regular and the batch Undo goes back in order.
+        // A promotion the user undid, or a skill undone, locked or edited since the review started, is skipped.
+        for t in trials {
+            let done = t.project.map { ProjectSkillStore.shared.promoteTrials(t.ids, project: $0, actor: by, now: now, batch: meeting) }
+                ?? SkillStore.shared.promoteTrials(t.ids, actor: by, now: now, batch: meeting)
+            record.promoted += done.map { KnowledgeReviewRecord.Promotion(skill: $0.name, project: t.project) }
+            if let p = t.project, !done.isEmpty, !record.projects.contains(p) { record.projects.append(p) }
+        }
         for decision in decisions {
             if decision.action == .classify { classifyDecisions.append(decision); continue }
             if decision.action == .modify, decision.candidate.trimmingCharacters(in: .whitespaces).lowercased().hasPrefix("m:") {
@@ -606,6 +633,7 @@ public enum KnowledgeReview {
         guard records[i].undoneAt == nil else { return L("이미 되돌린 검토예요.", "This review was already undone.") }
         // From the record, not the stores' history: an unreadable store must block, not be skipped.
         let hasGlobal = records[i].outcomes.contains { $0.result == .applied && $0.skill != nil && $0.project == nil }
+            || records[i].promoted.contains { $0.project == nil }
         let projects = records[i].projects
         if let block = (hasGlobal ? SkillStore.shared.undoBlock(batch: meeting) : nil)
             ?? projects.lazy.compactMap({ ProjectSkillStore.shared.undoBlock(batch: meeting, project: $0) }).first { return block }
@@ -791,6 +819,8 @@ public enum KnowledgeReviewLink {
         let leader = team.first { [.claude, .codex, .gemini].contains($0.provider) }?.provider ?? team[0].provider
         let partialNote = partial ? "\nNote: This is a partial review (fewer than two cloud companies were available)." : ""
         let snapshot = MemoryStore.shared.snapshot
+        // Decided as the review starts, from the uses so far; applied with the review's record so its Undo covers them.
+        let trials = KnowledgeReview.readyTrials(projects: projectKeys(discussion))
         let conflicts = snapshot.enabled ? KnowledgeReview.conflicts(snapshot.open.items, notes: openProjects(discussion).flatMap { key in
             ProjectMemoryStore.shared.notes(key).map { (project: key, note: $0) }
         }) : []
@@ -821,14 +851,16 @@ public enum KnowledgeReviewLink {
                 let attendedCompanies = Set(team.filter { Discussion.meets($0) && result.attendees.contains(discussion.label($0)) }.map(\.provider))
                 let isPartial = partial || attendedCompanies.count < 2
                 switch KnowledgeReview.apply(decisions, meeting: room, attendees: result.attendees, candidates: candidates,
-                                             unclassified: unclassified, conflicts: conflicts.map(\.fact), partial: isPartial, now: finishedAt) {
+                                             unclassified: unclassified, conflicts: conflicts.map(\.fact), trials: trials,
+                                             partial: isPartial, now: finishedAt) {
                 case .applied(let record):
                     _ = KnowledgeReview.recordAttempt(at: finishedAt, failures: 0)
                     worker.finish(room, 0)
                     let dropped = record.outcomes.filter { $0.result == .dropped || $0.result == .refused }.count
                     let head = record.partial ? L("부분 검토 끝", "Partial review done") : L("검토 끝", "Review done")
+                    let promoted = record.promoted.isEmpty ? "" : L(" · 정식 \(record.promoted.count)개", " · \(record.promoted.count) promoted")
                     done?(L("\(head) · 적용 \(record.applied)개 · 승인 대기 \(record.waiting)개 · 버림 \(dropped)개",
-                            "\(head) · \(record.applied) applied · \(record.waiting) awaiting approval · \(dropped) dropped"))
+                            "\(head) · \(record.applied) applied · \(record.waiting) awaiting approval · \(dropped) dropped") + promoted)
                 case .refused(let why):
                     let line = L("검토 결과를 적용하지 못했어요. ", "Could not apply the review. ") + why
                     worker.finish(room, 0, error: line); done?(line)
@@ -842,13 +874,17 @@ public enum KnowledgeReviewLink {
     // locked chat, meeting or TODO list, since the review's AIs are any open-chat accounts (personal or school).
     static func openProjects(_ discussion: Discussion) -> [String] {
         let todos = TodoStore.shared.current
-        let keys = Set(discussion.conversations.compactMap { $0.workspace?.project.map(SidebarProjects.key) }
-                       + todos.lists.compactMap { $0.project.map(SidebarProjects.key) })
-        return keys.sorted().filter { key in
+        return projectKeys(discussion).filter { key in
             let (_, rooms, lists) = discussion.projectParts(key, todos: todos)
             guard rooms.allSatisfy({ $0.enterpriseLock == nil }), lists.allSatisfy({ $0.lock == nil }) else { return false }
             do { return try ProjectMemoryStore.shared.accessLock(key) == nil } catch { return false }
         }
+    }
+
+    // Every project a chat or TODO list is in. Trial promotion goes to all of them: the app flips a flag, no AI reads.
+    static func projectKeys(_ discussion: Discussion) -> [String] {
+        Set(discussion.conversations.compactMap { $0.workspace?.project.map(SidebarProjects.key) }
+            + TodoStore.shared.current.lists.compactMap { $0.project.map(SidebarProjects.key) }).sorted()
     }
 
     static func eligible(_ discussion: Discussion) -> [KnowledgeReview.Candidate] {

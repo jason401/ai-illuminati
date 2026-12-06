@@ -55,6 +55,9 @@ public final class SkillStore: ObservableObject {
     }
 
     @discardableResult public func markSeen(_ name: String) -> Bool { directory.markSeen(name) }
+    func promoteTrials(_ ready: Set<UUID>, actor: String? = nil, now: Date = Date(), batch: UUID? = nil) -> [SkillRecord] {
+        directory.promoteTrials(ready, actor: actor, now: now, batch: batch)
+    }
     public func setLocked(_ name: String, _ locked: Bool) -> SkillOutcome { directory.setLocked(name, locked) }
 
     public func delete(_ name: String, by: SkillAuthor = .user,
@@ -283,7 +286,7 @@ public final class SkillLink: ToolProvider {
     // The assistant (AIAssistant, wired by the App; memory plan 3-5, 3-6). It has no chat, so it gets only the enabled
     // global skills: a project's may be an Enterprise one, and the assistant is never an Enterprise room.
     public static func assistantSkills() -> [(name: String, description: String)] {
-        available(project: nil).map { ($0.name, $0.description.split(whereSeparator: \.isNewline).joined(separator: " ")) }
+        available(project: nil).map { ($0.name, listed($0)) }
     }
 
     public static func assistantRead(_ name: String) -> String? {
@@ -320,20 +323,24 @@ public final class SkillLink: ToolProvider {
         return blocks.filter { !$0.isEmpty }.joined(separator: "\n")
     }
 
+    // A trial skill (an AI's or a meeting's, not yet read in two chats) stays usable, only marked (memory plan 5-1).
+    static func listed(_ skill: SkillSummary) -> String {
+        (skill.record.isTrial ? "(trial) " : "") + skill.description.split(whereSeparator: \.isNewline).joined(separator: " ")
+    }
+
     static func rule(project: String?, question: String, local: Bool) -> String {
         let skills = available(project: project)
         guard !skills.isEmpty else { return "" }
         let localCall = #" To call it, return only JSON {"skill_read":{"name":"the-skill-name"}} and wait for the app reply."#
         let header = "[Skills] " + warning + (local ? localCall : "")
-        let lines = skills.map { skill in
-            "- \(skill.name) — " + skill.description.split(whereSeparator: \.isNewline).joined(separator: " ")
-        }
+        let lines = skills.map { "- \($0.name) — " + listed($0) }
         let full = ([header] + lines).joined(separator: "\n")
         if full.count <= budget { return full }
 
         let words = ChatSearch.words(question).map { Array(ChatSearch.bigrams($0)) }
-        let scores = lines.map { line in
-            ChatSearch.coverage(words, in: ChatSearch.bigrams(line, letters: true)).reduce(0, +)
+        // Scored without the "(trial) " mark, so a question with "trial" in it does not favor every trial skill.
+        let scores = skills.map { skill in
+            ChatSearch.coverage(words, in: ChatSearch.bigrams("- \(skill.name) — " + skill.description, letters: true)).reduce(0, +)
         }
         let order = skills.indices.sorted { a, b in
             if scores[a] != scores[b] { return scores[a] > scores[b] }

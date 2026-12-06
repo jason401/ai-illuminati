@@ -453,6 +453,7 @@ KnowledgeReviewRecord.init(from:) | init(from decoder: any Decoder) throws
 KnowledgeReviewRecord.outcomes | var outcomes: [KnowledgeReviewRecord.Outcome]
 KnowledgeReviewRecord.partial | var partial: Bool
 KnowledgeReviewRecord.projects | var projects: [String]
+KnowledgeReviewRecord.promotedCount | var promotedCount: Int { get }
 KnowledgeReviewRecord.undoneAt | var undoneAt: Date?
 KnowledgeReviewRecord.waiting | var waiting: Int { get }
 LocalMemoryBar | @MainActor struct LocalMemoryBar

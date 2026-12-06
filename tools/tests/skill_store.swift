@@ -192,6 +192,33 @@ func testSkillStore() {
            "an old skills.json's locks come off once; a lock set after that stays")
     try? fm.removeItem(at: oldFolder)
 
+    // Trial (memory plan 5-1): only an AI's or a meeting's new skill; skills.json writes the key only when true, and a
+    // file from before (no key) reads as regular.
+    let trialFolder = URL(fileURLWithPath: AccountStore.home).appendingPathComponent("skills-trial", isDirectory: true)
+    let trialStore = SkillStore(folder: { trialFolder })
+    let trialIndex = trialFolder.appendingPathComponent("skills.json")
+    let aiNew = saved(trialStore.save(name: "ai-new", description: "An AI's", body: "x", by: .ai))
+    let meetingNew = saved(trialStore.save(name: "meeting-new", description: "A meeting's", body: "x", by: .meeting))
+    let userNew = saved(trialStore.save(name: "user-new", description: "The user's", body: "x", by: .user))
+    let trialText = (try? String(contentsOf: trialIndex, encoding: .utf8)) ?? ""
+    expect(aiNew?.trial == true && meetingNew?.trial == true && userNew?.trial == false && aiNew?.isTrial == true
+           && trialText.components(separatedBy: "\"trial\" : true").count == 3 && !trialText.contains("\"trial\" : false")
+           && SkillStore(folder: { trialFolder }).read("meeting-new")?.record.trial == true,
+           "an AI's or a meeting's new skill is saved as a trial, the user's is not")
+    expect(saved(trialStore.save(name: "user-new", description: "The user's", body: "edited", by: .meeting))?.trial == false
+           && saved(trialStore.save(name: "meeting-new", description: "A meeting's", body: "edited", by: .ai))?.trial == true
+           && saved(trialStore.save(name: "ai-new", description: "An AI's", body: "taken over", by: .user))?.trial == false,
+           "editing a regular skill never makes it a trial; an AI's edit keeps a trial; the user's own save makes it regular")
+    expect(saved(trialStore.setLocked("meeting-new", true)) != nil && trialStore.read("meeting-new")?.record.trial == true
+           && trialStore.read("meeting-new")?.record.isTrial == false,
+           "a locked skill is the user's: never treated as a trial")
+    var trialJSON = try! JSONSerialization.jsonObject(with: Data(contentsOf: trialIndex)) as! [String: Any]
+    trialJSON["skills"] = (trialJSON["skills"] as! [[String: Any]]).map { var r = $0; r.removeValue(forKey: "trial"); return r }
+    try! JSONSerialization.data(withJSONObject: trialJSON).write(to: trialIndex)
+    expect(SkillStore(folder: { trialFolder }).list().count == 3 && SkillStore(folder: { trialFolder }).list().allSatisfy { !$0.record.trial },
+           "an old skills.json without the trial key reads every skill as regular")
+    try? fm.removeItem(at: trialFolder)
+
     // 4. AI/meeting skill lifecycle: unlocked -> AI update -> external edit locks it -> AI refused!
     guard let aiSkill = saved(global.save(name: "daily-quest", description: "Daily schedule builder",
                                           body: "Step 1", by: .ai, actor: "Codex", now: t0.addingTimeInterval(10))) else {
@@ -1242,6 +1269,8 @@ func testKnowledgeReview() {
         return record.outcomes.first { $0.candidate == candidate }
     }
     let added = global.read("first-steps")
+    expect(added?.record.trial == true && scoped.read("plot-results", project: key)?.record.trial == true
+           && global.read("locked-steps")?.record.trial == false, "a skill the review adds is a trial; the user's locked one is not")
     expect(added?.record.createdBy == .meeting && added?.record.enabled == true && added?.record.isNew == true
            && added?.record.userLocked == false && added?.document.description == "Use before coding",
            "an added global skill is by the meeting, on and new, with the meeting's wording")
@@ -1398,9 +1427,75 @@ func testKnowledgeReview() {
            && KnowledgeReview.conflicts(memory.snapshot.open.items, notes: ProjectMemoryStore.shared.notes(key).map { (key, $0) }).count == 1,
            "its notes are not compared with the facts, though they would conflict")
 
+    testTrialPromotion(project: key)
     testKnowledgeApproval()
     testKnowledgeScopeClassification()
     testKnowledgeReviewIdleScheduling()
+}
+
+// Memory plan 5-2: a trial skill read in two different chats becomes regular when the next review starts, by the app,
+// in the review's batch: its Undo takes the promotion back, and a promotion undone is not made again.
+private func testTrialPromotion(project key: String) {
+    let global = SkillStore.shared, scoped = ProjectSkillStore.shared
+    func saved(_ outcome: SkillOutcome) -> SkillRecord? { if case .saved(let r) = outcome { return r }; return nil }
+    guard let twice = saved(global.save(name: "trial-twice", description: "Read in two chats", body: "x", by: .meeting)),
+          let once = saved(global.save(name: "trial-once", description: "Read in one chat", body: "x", by: .ai)),
+          let locked = saved(global.save(name: "trial-locked", description: "Locked by the user", body: "x", by: .ai)),
+          let mine = saved(global.save(name: "trial-mine", description: "The user's own", body: "x", by: .user)),
+          let off = saved(global.save(name: "trial-off", description: "Turned off by the user", body: "x", by: .ai)),
+          let edited = saved(global.save(name: "trial-edited", description: "The user's edit undone", body: "x", by: .ai)),
+          let inProject = saved(scoped.save(name: "trial-project", description: "A project's", body: "x", by: .meeting, project: key))
+    else { expect(false, "trial fixtures saved"); return }
+    _ = global.setLocked("trial-locked", true)
+    _ = global.setEnabled("trial-off", false)
+    _ = global.save(name: "trial-edited", description: "The user's edit undone", body: "y", by: .user)
+    _ = global.undo()
+    let listed = SkillLink.rule(project: key, question: "", local: false)
+    expect(listed.contains("- trial-twice — (trial) Read in two chats") && listed.contains("- trial-project — (trial) A project's")
+           && listed.contains("- trial-mine — The user's own") && listed.contains("- trial-locked — Locked by the user"),
+           "the [Skills] list marks only trial skills, a locked one not")
+    let chatA = UUID(), chatB = UUID()
+    for id in [twice.id, locked.id, mine.id, off.id, edited.id] { global.recordRead(id, chat: chatA); global.recordRead(id, chat: chatB) }
+    global.recordRead(once.id, chat: chatA); global.recordRead(once.id, chat: chatA); global.recordRead(once.id, chat: nil)
+    ProjectMemoryStore.shared.recordUse([inProject.id], project: key, chat: chatA)
+    ProjectMemoryStore.shared.recordUse([inProject.id], project: key, chat: chatB)
+    let ready = KnowledgeReview.readyTrials(projects: [key])
+    expect(global.read("trial-edited")?.record.trial == true, "undoing the user's own save of a trial makes it a trial again")
+    expect(ready == [.init(project: nil, ids: [twice.id, edited.id]), .init(project: key, ids: [inProject.id])],
+           "ready: trials read in two different chats (one chat many times, or the assistant, is not enough; locked, off and regular ones never)")
+
+    let first = UUID()
+    guard case .applied(let record) = KnowledgeReview.apply([], meeting: first, attendees: ["A", "B"], candidates: [], trials: ready)
+    else { expect(false, "a review with promotions applies"); return }
+    expect(Set(record.promoted.map(\.skill)) == ["trial-twice", "trial-edited", "trial-project"] && record.promoted.last?.project == key
+           && record.projects == [key] && KnowledgeReview.records().last?.promoted == record.promoted,
+           "the review records what it promoted")
+    expect(global.read("trial-twice")?.record.trial == false && scoped.read("trial-project", project: key)?.record.trial == false
+           && global.read("trial-once")?.record.trial == true && global.read("trial-locked")?.record.trial == true
+           && global.read("trial-locked")?.record.userLocked == true && global.read("trial-mine")?.record.trial == false
+           && global.read("trial-edited")?.record.trial == false && global.read("trial-off")?.record.trial == true,
+           "the ready trials become regular; the others, and the locked one, stay as they are")
+    let line = global.history().last { $0.name == "trial-twice" }
+    expect(line?.action == .update && line?.batch == first && line?.items.first?.before?.markdown == line?.items.first?.after?.markdown
+           && !global.list().first { $0.name == "trial-twice" }!.externallyModified,
+           "a promotion is one update line in the review's batch, text unchanged")
+    expect(KnowledgeReview.undo(first) == nil && global.read("trial-twice")?.record.trial == true
+           && scoped.read("trial-project", project: key)?.record.trial == true, "the review's Undo takes the promotions back")
+
+    // The user undid the promotion, or the skill, before the next review applies: nothing is promoted.
+    guard let gone = saved(global.save(name: "trial-gone", description: "Undone by the user", body: "x", by: .ai)) else {
+        expect(false, "trial-gone saved"); return
+    }
+    global.recordRead(gone.id, chat: chatA); global.recordRead(gone.id, chat: chatB)
+    let again = KnowledgeReview.readyTrials(projects: [key])
+    expect(again.first?.ids == [twice.id, edited.id, gone.id], "still ready by use")
+    _ = global.undo(change: global.history().last { $0.name == "trial-gone" && $0.action == .add }!.id)
+    guard case .applied(let second) = KnowledgeReview.apply([], meeting: UUID(), attendees: ["A", "B"], candidates: [], trials: again)
+    else { expect(false, "the next review applies"); return }
+    expect(second.promoted.isEmpty && global.read("trial-twice")?.record.trial == true
+           && scoped.read("trial-project", project: key)?.record.trial == true && global.read("trial-gone") == nil,
+           "a promotion the user undid (here with its whole review) is not made again, and an undone skill stays gone")
+    print("PASS: trial skills (marked in [Skills], promoted after reads in two chats, Undo, undone promotion not repeated)")
 }
 
 // Memory plan 2-1: KnowledgeReview classifies unclassified open facts into core/work/personal as ONE Inbox approval

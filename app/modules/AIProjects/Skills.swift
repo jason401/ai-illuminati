@@ -333,9 +333,14 @@ public struct SkillRecord: Codable, Identifiable, Equatable {
     public var contentHash: String
     public var isNew: Bool
     public var updatedAt: Date
+    // Added by an AI or a meeting and not yet read in two different chats (memory plan 5-1): the [Skills] list marks it
+    // "(trial)" until the next knowledge review promotes it. Files from before have no key: false.
+    public var trial: Bool
+    // A locked skill is the user's: never shown or promoted as a trial.
+    public var isTrial: Bool { trial && !userLocked }
 
     public init(id: UUID = UUID(), name: String, enabled: Bool = true, createdBy: SkillAuthor,
-                userLocked: Bool, contentHash: String, isNew: Bool = false, updatedAt: Date = Date()) {
+                userLocked: Bool, contentHash: String, isNew: Bool = false, updatedAt: Date = Date(), trial: Bool = false) {
         self.id = id
         self.name = name
         self.enabled = enabled
@@ -344,6 +349,35 @@ public struct SkillRecord: Codable, Identifiable, Equatable {
         self.contentHash = contentHash
         self.isNew = isNew
         self.updatedAt = updatedAt
+        self.trial = trial
+    }
+
+    private enum CodingKeys: String, CodingKey { case id, name, enabled, createdBy, userLocked, contentHash, isNew, updatedAt, trial }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        enabled = try c.decode(Bool.self, forKey: .enabled)
+        createdBy = try c.decode(SkillAuthor.self, forKey: .createdBy)
+        userLocked = try c.decode(Bool.self, forKey: .userLocked)
+        contentHash = try c.decode(String.self, forKey: .contentHash)
+        isNew = try c.decode(Bool.self, forKey: .isNew)
+        updatedAt = try c.decode(Date.self, forKey: .updatedAt)
+        trial = try c.decodeIfPresent(Bool.self, forKey: .trial) ?? false
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(name, forKey: .name)
+        try c.encode(enabled, forKey: .enabled)
+        try c.encode(createdBy, forKey: .createdBy)
+        try c.encode(userLocked, forKey: .userLocked)
+        try c.encode(contentHash, forKey: .contentHash)
+        try c.encode(isNew, forKey: .isNew)
+        try c.encode(updatedAt, forKey: .updatedAt)
+        if trial { try c.encode(trial, forKey: .trial) }
     }
 }
 
@@ -669,6 +703,7 @@ public final class SkillDirectory {
                 updated.contentHash = written.hash
                 updated.userLocked = true
                 updated.isNew = isNew ?? false
+                updated.trial = false
                 updated.updatedAt = now
                 index.skills.append(updated)
                 let before = SkillSnapshot(record: synthetic, markdown: diskRaw)
@@ -715,6 +750,8 @@ public final class SkillDirectory {
                 // A direct chat save records user ownership. The before snapshot keeps the earlier author.
                 if by == .user && turn != nil { updated.createdBy = .user }
                 if let isNew { updated.isNew = isNew } else if by == .user { updated.isNew = false }
+                // The user's own save makes it theirs; an AI or meeting edit keeps whatever it was (no new trial).
+                if by == .user { updated.trial = false }
                 updated.updatedAt = now
                 index.skills[i] = updated
                 let before = SkillSnapshot(record: effective, markdown: priorRaw)
@@ -746,7 +783,8 @@ public final class SkillDirectory {
                 userLocked: false,
                 contentHash: written.hash,
                 isNew: isNew ?? (by != .user),
-                updatedAt: now
+                updatedAt: now,
+                trial: by != .user
             )
             index.skills.append(record)
             let after = SkillSnapshot(record: record, markdown: written.raw)
@@ -888,6 +926,47 @@ public final class SkillDirectory {
             tx.rollback()
             return false
         }
+    }
+
+    // Makes trial skills regular (memory plan 5-2): `ready` are the ones the knowledge review found read in two chats.
+    // Each is one update line in the review's batch, so the review's Undo takes it back, and a promotion undone once is
+    // not made again. A locked or turned-off skill, one changed outside the app or one no longer a trial stays as it is.
+    public func promoteTrials(_ ready: Set<UUID>, by: SkillAuthor = .meeting, actor: String? = nil,
+                              now: Date = Date(), batch: UUID? = nil) -> [SkillRecord] {
+        let now = Self.isoSecond(now)
+        var promoted: [SkillRecord] = []
+        defer { if !promoted.isEmpty { onChange?() } }
+        lock.lock(); defer { lock.unlock() }
+        guard !ready.isEmpty, var index = loadIndex(), let history = loadHistory() else { return [] }
+        let undone = Self.undoneIDs(history)
+        // Only an app's promotion counts here: the user's own save of a trial (also trial → regular) undone is not one.
+        let refused = Set(history.filter { undone.contains($0.id) && $0.by != .user }.flatMap(\.items).compactMap { item -> UUID? in
+            guard let before = item.before?.record, let after = item.after?.record, before.trial, !after.trial else { return nil }
+            return after.id
+        })
+        for i in index.skills.indices {
+            let record = index.skills[i]
+            guard ready.contains(record.id), record.isTrial, record.enabled, !refused.contains(record.id),
+                  case .present(_, let hash, let raw?, _) = inspectDiskSkill(record.name), hash == record.contentHash else { continue }
+            var updated = record
+            updated.trial = false
+            updated.updatedAt = now
+            index.skills[i] = updated
+            let entry = SkillHistoryEntry(at: now, action: .update, by: by, actor: actor, skillID: record.id, name: record.name,
+                                          items: [SkillHistoryItem(before: SkillSnapshot(record: record, markdown: raw),
+                                                                   after: SkillSnapshot(record: updated, markdown: raw))],
+                                          batch: batch)
+            var tx = FileTransaction(root: root)
+            do {
+                try persist(index: index, append: entry, tx: &tx)
+                tx.commit()
+                promoted.append(updated)
+            } catch {
+                tx.rollback()
+                index.skills[i] = record
+            }
+        }
+        return promoted
     }
 
     // The user's 🔒 switch (Skills window). Locked: AIs and meetings need the user's approval in the Inbox to change, turn
@@ -1603,6 +1682,9 @@ public final class ProjectSkillStore: ObservableObject {
     }
 
     @discardableResult public func markSeen(_ name: String, project: String) -> Bool { directory(project).markSeen(name) }
+    public func promoteTrials(_ ready: Set<UUID>, project: String, actor: String? = nil, now: Date = Date(), batch: UUID? = nil) -> [SkillRecord] {
+        directory(project).promoteTrials(ready, actor: actor, now: now, batch: batch)
+    }
     public func setLocked(_ name: String, _ locked: Bool, project: String) -> SkillOutcome { directory(project).setLocked(name, locked) }
 
     public func delete(_ name: String, project: String, by: SkillAuthor = .user,

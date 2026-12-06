@@ -164,6 +164,7 @@ enum SkillsCatalog {
         return head + " · \(SkillDetailPane.day(record.at))"
             + L(" · 적용 \(record.applied)개", " · \(record.applied) applied")
             + (record.waiting == 0 ? "" : L(" · 승인 대기 \(record.waiting)개", " · \(record.waiting) awaiting approval"))
+            + (record.promotedCount == 0 ? "" : L(" · 시험→정식 \(record.promotedCount)개", " · \(record.promotedCount) trial promoted"))
     }
 
     private static func failure(_ outcome: SkillOutcome) -> String? {
@@ -310,11 +311,11 @@ struct SkillsView: View {
             if let note = draft.note {
                 Text(note).font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
-            if let last = KnowledgeReview.records().last, last.undoneAt == nil, last.applied + last.waiting > 0 || last.partial {
+            if let last = KnowledgeReview.records().last, last.undoneAt == nil, last.applied + last.waiting + last.promotedCount > 0 || last.partial {
                 HStack(spacing: 8) {
                     Text(SkillsCatalog.reviewSummary(last))
                         .font(.system(size: 11)).foregroundStyle(.secondary)
-                    if last.applied > 0 {
+                    if last.applied + last.promotedCount > 0 {
                         Button(L("이 검토 되돌리기", "Undo this review")) {
                             let failure = KnowledgeReview.undo(last.id)
                             draft.error = failure
@@ -514,6 +515,13 @@ private struct SkillRow: View {
                             .padding(.horizontal, 4).padding(.vertical, 1)
                             .background(Capsule().fill(Color.accentColor))
                             .help(L("새로 들어온 스킬이에요.", "Newly added skill."))
+                    }
+                    if record.isTrial {
+                        Text(L("시험", "trial")).font(.system(size: 9, weight: .semibold)).foregroundStyle(.orange)
+                            .padding(.horizontal, 4).padding(.vertical, 1)
+                            .overlay(Capsule().stroke(Color.orange, lineWidth: 1))
+                            .help(L("AI나 회의가 만든 시험 스킬이에요. 쓰는 데는 문제없고, 서로 다른 채팅 2곳에서 읽히면 다음 지식 검토 때 정식이 돼요.",
+                                    "A trial skill an AI or a meeting made. It works as usual; once read in two different chats, the next knowledge review makes it regular."))
                     }
                 }
                 Text(row.skill.description.isEmpty ? L("설명 없음", "No description")

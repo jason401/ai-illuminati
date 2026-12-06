@@ -9,10 +9,11 @@ The log is ~/Library/Logs/AI Illuminati/test-runs/runs.jsonl (beside test-failur
 or the file AI_ILLUMINATI_TEST_RUNS names. The newest KEEP lines stay. Recording never fails a run: run_mode2.sh
 ignores this script's exit code.
 """
-import argparse, datetime, fcntl, hashlib, json, os, re, statistics, subprocess, sys
+import argparse, datetime, fcntl, hashlib, json, os, re, statistics, subprocess, sys, tempfile
 from pathlib import Path
 
 KEEP = 500
+REPO = Path(__file__).resolve().parents[2]
 
 
 def log_path():
@@ -38,9 +39,12 @@ def load():
     """The machine's load now: what else was running when a test was slow or failed."""
     avg = re.findall(r'[\d.]+', out('sysctl', '-n', 'vm.loadavg'))
     swap = re.search(r'used = ([\d.]+)M', out('sysctl', 'vm.swapusage'))
-    procs = [line.split(None, 2) for line in out('ps', '-Axo', 'pcpu=,rss=,comm=').splitlines()]
-    procs = [(number(p[0]) or 0, (number(p[1]) or 0) / 1024, os.path.basename(p[2])) for p in procs if len(p) == 3]
-    models = [p for p in procs if re.search(r'ollama|mlx', p[2], re.I)]
+    # comm names the program; args is needed to find MLX, a python running "-m mlx_lm server".
+    args = dict(line.split(None, 1) for line in out('ps', '-Axo', 'pid=,args=').splitlines() if len(line.split(None, 1)) == 2)
+    procs = [line.split(None, 3) for line in out('ps', '-Axo', 'pid=,pcpu=,rss=,comm=').splitlines()]
+    procs = [(number(p[1]) or 0, (number(p[2]) or 0) / 1024, os.path.basename(p[3]), args.get(p[0], p[3]))
+             for p in procs if len(p) == 4]
+    models = [p for p in procs if re.search(r'ollama|mlx', p[3], re.I)]
     return {'load1': number(avg[0]) if avg else None,
             'free_pct': number(out('sysctl', '-n', 'kern.memorystatus_level').strip()),   # the "System-wide memory free percentage"
             'swap_mb': number(swap.group(1)) if swap else None,
@@ -86,31 +90,40 @@ def read_tests(folder, failed_shard, app_failed):
 
 
 def git_state():
-    """HEAD and a hash of the uncommitted changes: two runs with both equal ran the same code."""
-    head = out('git', 'rev-parse', '--short=12', 'HEAD').strip()
-    diff = out('git', 'diff', 'HEAD') + out('git', 'ls-files', '--others', '--exclude-standard')
-    return {'head': head, 'branch': out('git', 'branch', '--show-current').strip(), 'dirty': bool(diff),
+    """HEAD and a hash of the uncommitted changes (new files by their contents): two runs with both equal ran the
+    same code."""
+    git = ('git', '-C', str(REPO))
+    head = out(*git, 'rev-parse', '--short=12', 'HEAD').strip()
+    new = out(*git, 'ls-files', '--others', '--exclude-standard').splitlines()
+    diff = out(*git, 'diff', '--binary', 'HEAD') + ''.join(f'{n}\n' for n in new)
+    if new:
+        diff += out(*git, 'hash-object', '--', *(str(REPO / n) for n in new))
+    return {'head': head, 'branch': out(*git, 'branch', '--show-current').strip(), 'dirty': bool(diff),
             'code': hashlib.sha1((head + diff).encode()).hexdigest()[:12]}
 
 
 def append(entry, path=None):
+    """A new file put in place whole: a report reading meanwhile or a kill mid-write never sees half a log."""
     path = path or log_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, 'a+') as f:
-        fcntl.flock(f, fcntl.LOCK_EX)   # two runs at once both keep their line
-        f.seek(0)
-        lines = f.read().splitlines()[-(KEEP - 1):] + [json.dumps(entry, ensure_ascii=False)]
-        f.seek(0); f.truncate(); f.write('\n'.join(lines) + '\n')
+    with open(path.with_name(path.name + '.lock'), 'a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)   # two runs at once both keep their line
+        lines = path.read_text().splitlines()[-(KEEP - 1):] if path.exists() else []
+        with tempfile.NamedTemporaryFile('w', dir=path.parent, prefix=path.name + '.', delete=False) as f:
+            f.write('\n'.join(lines + [json.dumps(entry, ensure_ascii=False)]) + '\n')
+        os.replace(f.name, path)
     return path
 
 
 def record(a):
     folder = Path(a.folder)
     stages, parts = read_times(folder)
-    if a.stage and a.rc:   # the stage that failed never reached stage_end
+    result = 'pass' if a.rc == 0 else 'stopped' if a.rc in (130, 143) else 'fail'
+    if a.stage and a.rc:   # the stage that failed or was stopped never reached stage_end
         n = re.match(r'\[(\d+)/', a.stage)
-        stages.setdefault(n.group(1) if n else '?', {'name': a.stage, 'secs': number(a.stage_secs), 'failed': True})
-    tests, failed = read_tests(folder, a.failed_shard, bool(a.rc) and a.stage.startswith('[9/'))
+        stages.setdefault(n.group(1) if n else '?', {'name': a.stage, 'secs': number(a.stage_secs), 'failed' if result == 'fail' else result: True})
+    # Ctrl-C/TERM: the open tests were stopped, not failed (else a later pass would look flaky).
+    tests, failed = read_tests(folder, a.failed_shard if result == 'fail' else '', result == 'fail' and a.stage.startswith('[9/'))
     if a.select == '1':
         mode = 'affected'
     elif os.environ.get('AI_ILLUMINATI_TEST_ONLY'):
@@ -125,10 +138,10 @@ def record(a):
         start_load = None
     now = datetime.datetime.now().astimezone()
     entry = {'kind': 'run', 'time': (now - datetime.timedelta(seconds=number(a.secs) or 0)).isoformat(timespec='seconds'),
-             'result': 'pass' if a.rc == 0 else 'stopped' if a.rc in (130, 143) else 'fail', 'rc': a.rc,
+             'result': result, 'rc': a.rc,
              'secs': number(a.secs), 'mode': mode, 'args': a.args, 'jobs': int(a.jobs) if a.jobs.isdigit() else None,
              **git_state(), 'mac': out('sysctl', '-n', 'hw.model').strip(),
-             'failed_stage': a.stage if a.rc else '', 'failed_tests': failed,
+             'failed_stage': a.stage if result == 'fail' else '', 'failed_tests': failed,
              'stages': stages, 'parts': parts, 'tests': tests,
              'load_start': start_load, 'load_end': load()}
     print(f'run log: {append(entry)}')
@@ -176,9 +189,9 @@ def report(a):
     path = log_path()
     lines = [json.loads(line) for line in path.read_text().splitlines() if line.strip()] if path.exists() else []
     runs = [r for r in lines if r.get('kind') == 'run'][-a.last:] if a.last else [r for r in lines if r.get('kind') == 'run']
-    notes = [r for r in lines if r.get('kind') == 'flaky-note']
     if not runs:
         print(f'no runs in {path} yet'); return
+    notes = [r for r in lines if r.get('kind') == 'flaky-note' and r['time'] >= runs[0]['time']]
     full = [r for r in runs if r['mode'] == 'full']
     passed = [r for r in full if r['result'] == 'pass']
     print(f'{len(runs)} runs from {runs[0]["time"][:16]} to {runs[-1]["time"][:16]} ({path})')
@@ -204,11 +217,13 @@ def report(a):
         print('\nSlowest parts (s)')
         table(sorted(((n, f1(q(v, .5)), f1(q(v, .9))) for n, v in parts.items()), key=lambda r: -float(r[1]))[:a.top], ['part', 'p50', 'p90'])
 
-    tests = {}
+    tests, passed_tests = {}, {}
     for r in full:
         for t in r['tests']:
             if t['result'] == 'pass':
                 tests.setdefault(t['name'], []).append(t['secs'])
+                if r['result'] == 'pass':
+                    passed_tests.setdefault(t['name'], []).append(t['secs'])
     if tests:
         print(f'\nSlowest app tests in full runs (s; {len(tests)} tests)')
         table(sorted(((n, f1(q(v, .5)), f1(q(v, .9)), len(v)) for n, v in tests.items()), key=lambda r: -float(r[1]))[:a.top],
@@ -218,7 +233,7 @@ def report(a):
     for r in passed:
         for n, s in r['stages'].items():
             series.setdefault(f'[{n}] {s["name"]}', []).append(s['secs'])
-    rows = grown(series) + grown(tests)
+    rows = grown(series) + grown(passed_tests)
     print('\nGrown (oldest third vs newest third of the passing full runs, s)')
     if rows:
         table(rows, ['name', 'before', 'now', 'change'])
@@ -239,23 +254,24 @@ def report(a):
             print('\nFailures per test (all modes)')
             table(sorted(((t, c) for t, c in count.items()), key=lambda r: -r[1]), ['test', 'failed'])
 
-    # Flaky: the same code (HEAD and uncommitted changes) failed a test, then a later run passed it.
-    failed_with, flaky_rows = {}, {}
+    # Flaky: the same code (HEAD and uncommitted changes) both failed and passed a test, in either order.
+    seen = {}
     for r in runs:
-        fails = failed_with.setdefault(r['code'], set())
         for t in r['tests']:
-            if t['result'] == 'fail':
-                fails.add(t['name'])
-            elif t['result'] == 'pass' and t['name'] in fails:
-                fails.discard(t['name']); flaky_rows[t['name']] = flaky_rows.get(t['name'], 0) + 1
-    marked = {}
+            if t['result'] in ('pass', 'fail'):
+                seen.setdefault((r['code'], t['name']), set()).add(t['result'])
+    flaky_rows, marked, why = {}, {}, {}
+    for (_, name), results in seen.items():
+        if len(results) == 2:
+            flaky_rows[name] = flaky_rows.get(name, 0) + 1
     for n in notes:
         marked[n['test']] = marked.get(n['test'], 0) + 1
+        why[n['test']] = n.get('why') or why.get(n['test'], '')
     if flaky_rows or marked:
-        print('\nFlaky (failed, then passed with the same code; and AI notes)')
+        print('\nFlaky (failed and passed with the same code; and AI notes with the newest reason)')
         names = sorted(set(flaky_rows) | set(marked), key=lambda t: -(flaky_rows.get(t, 0) + marked.get(t, 0)))
-        table([(t, flaky_rows.get(t, 0), marked.get(t, 0), sum(t in r['failed_tests'] for r in failures)) for t in names],
-              ['test', 'passed later', 'noted', 'failed'])
+        table([(t, flaky_rows.get(t, 0), marked.get(t, 0), sum(t in r['failed_tests'] for r in failures), why.get(t, '')[:60])
+               for t in names], ['test', 'same code', 'noted', 'failed', 'why'])
 
     def loads(group, key):
         return f1(q([(r.get('load_end') or {}).get(key) for r in group], .5))

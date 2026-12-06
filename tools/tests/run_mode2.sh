@@ -167,7 +167,7 @@ secs() { printf '%.1f' $(( EPOCHREALTIME - $1 )) }
 stage_end() {
   [[ -n $STAGE ]] || return 0
   local n=${${STAGE#\[}%%/*} name=${STAGE#*\] } s=$(secs $STAGE_T0)
-  echo "  [$n] $name: $s s"; printf 'stage\t%s\t%s\t%s\n' $n $name $s >> "$TEST_DIR/times.tsv"; STAGE=
+  echo "  [$n] $name: $s s"; printf 'stage\t%s\t%s\t%s\n' $n $name $s >> "$TEST_DIR/times.tsv"; STAGE= STAGE_T0=
 }
 stage() { stage_end; STAGE=$1 STAGE_T0=$EPOCHREALTIME; echo "$1" }
 # The contracts' parts run in their own zsh, without STAGE.

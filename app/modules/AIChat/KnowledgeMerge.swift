@@ -341,6 +341,7 @@ private struct Merger {
     private var userMade: [String: Set<String>] = [:]            // item → the hashes a user's add or modify made
     private var mineLast: [String: KnowledgeChange] = [:]        // this Mac's last line per item
     private var unsure = false                                   // a Mac's lines not known yet (they wait)
+    private var marks: [String: (value: Bool, at: Date)] = [:]   // skill → the latest trial mark any line carries
     static let none = "-"                                        // the hash of "nothing" (a profile cleared)
 
     init(sync: KnowledgeSync, remote: KnowledgeRemote, cursor: KnowledgeCursor, now: Date) {
@@ -367,6 +368,10 @@ private struct Merger {
                 if overruled(line, key) { kept.insert(key) } else { removed[key] = max(removed[key] ?? line.changedAt, line.changedAt) }
             }
             if line.op == .add { added[key] = max(added[key] ?? line.changedAt, line.changedAt) }
+            if line.kind == .skill, let mark = line.trial {
+                let seen = (value: mark, at: line.trialChangedAt)
+                if marks[key].map({ Self.later(seen, $0) }) ?? true { marks[key] = seen }
+            }
             if let at = line.restoredAt, at > (restores[key]?.changedAt ?? .distantPast) {
                 restores[key] = line
             }
@@ -518,6 +523,7 @@ private struct Merger {
                 created = true
             }
             detail = current()
+            if let here = detail, !trial(line, here, key, created: created, from: mac) { return false }
         }
         // On/off: the later switch, the user's over an AI's; a skill just added takes the other Mac's.
         guard let line = toggle, let enabled = line.enabled, let here = detail ?? current(), here.record.enabled != enabled else { return true }
@@ -528,6 +534,30 @@ private struct Merger {
         }
         return Self.done(skills.setEnabled(here.name, enabled, by: line.by, now: line.at))
             || Self.done(skills.setEnabled(here.name, enabled, by: .user, now: line.at))
+    }
+
+    // The trial mark (memory review S2), apart from the text: a line without it (an older Mac) leaves it; a 🔒 skill or one
+    // the user made or saved here stays regular; else the latest change of the mark any Mac's line or this Mac's history
+    // knows wins, a tie to regular (a skill just made here takes the line's). The latest of all lines, not this one's alone:
+    // a mark this Mac already had at a later time leaves no history here, and a late echo must not beat it. Set by .meeting,
+    // like a review's promotion. false: the store waits.
+    private func trial(_ line: KnowledgeChange, _ here: SkillDetail, _ key: String, created: Bool, from mac: KnowledgeRemote.Mac) -> Bool {
+        guard let mark = line.trial, !here.record.userLocked else { return true }
+        var want = (value: mark, at: line.trialChangedAt)
+        if let seen = marks[key], Self.later(seen, want) { want = seen }
+        guard here.record.trial != want.value else { return true }
+        if !created {
+            let mine = KnowledgeSync.trialChange(here.record, sync.skills.history())
+            if want.value, mine.user { return true }
+            guard Self.later(want, (here.record.trial, mine.at)) else { return true }
+        }
+        if case .refused = sync.skills.setTrial(here.name, want.value, now: want.at) { return false }
+        return true
+    }
+
+    // Which change of a trial mark is the later one; at the same moment, regular (the same on every Mac).
+    static func later(_ a: (value: Bool, at: Date), _ b: (value: Bool, at: Date)) -> Bool {
+        a.at != b.at ? a.at > b.at : !a.value && b.value
     }
 
     private enum Placed { case saved(SkillRecord), skipped, wait }

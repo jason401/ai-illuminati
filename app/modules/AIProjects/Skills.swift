@@ -971,8 +971,13 @@ public final class SkillDirectory {
         guard !ready.isEmpty, var index = loadIndex(), let history = loadHistory() else { return [] }
         let undone = Self.undoneIDs(history)
         // Only an app's promotion counts here: the user's own save of a trial (also trial → regular) undone is not one.
-        let refused = Set(history.filter { undone.contains($0.id) && $0.by != .user }.flatMap(\.items).compactMap { item -> UUID? in
+        var refused = Set(history.filter { undone.contains($0.id) && $0.by != .user }.flatMap(\.items).compactMap { item -> UUID? in
             guard let before = item.before?.record, let after = item.after?.record, before.trial, !after.trial else { return nil }
+            return after.id
+        })
+        // A promotion undone on another Mac comes here as an update back to trial (setTrial): not made again either.
+        refused.formUnion(history.filter { $0.action == .update && !undone.contains($0.id) }.flatMap(\.items).compactMap { item -> UUID? in
+            guard let before = item.before?.record, let after = item.after?.record, !before.trial, after.trial else { return nil }
             return after.id
         })
         for i in index.skills.indices {
@@ -998,6 +1003,44 @@ public final class SkillDirectory {
             }
         }
         return promoted
+    }
+
+    // Another Mac's trial mark (knowledge sync, memory review S2): one update line, the text as it is. A 🔒 skill (or one
+    // changed outside the app) is the user's and stays as it is: .needsApproval. .refused: the store cannot be read or written.
+    public func setTrial(_ name: String, _ trial: Bool, by: SkillAuthor = .meeting, actor: String? = nil,
+                         now: Date = Date()) -> SkillOutcome {
+        let now = Self.isoSecond(now)
+        guard SkillDocument.isValidSlug(name) else { return .refused(L("올바른 스킬 이름이 아니에요.", "Invalid skill name.")) }
+        var changed = false
+        defer { if changed { onChange?() } }
+        lock.lock(); defer { lock.unlock() }
+        guard var index = loadIndex(), loadHistory() != nil, let i = index.skills.firstIndex(where: { $0.name == name }) else {
+            return .refused(L("스킬 저장소를 읽지 못해서 바꾸지 않았어요.", "The skill store could not be read."))
+        }
+        let record = index.skills[i]
+        guard case .present(_, let hash, let raw?, _) = inspectDiskSkill(name) else {
+            return .refused(L("스킬 저장소를 읽지 못해서 바꾸지 않았어요.", "The skill store could not be read."))
+        }
+        let effective = resolveRecord(name: name, tracked: record, diskHash: hash, tombstones: index.tombstones).record
+        if effective.userLocked && by != .user { return .needsApproval(effective, approvalMessage()) }
+        guard record.trial != trial else { return .saved(record) }
+        var updated = record
+        updated.trial = trial
+        updated.updatedAt = now
+        index.skills[i] = updated
+        let entry = SkillHistoryEntry(at: now, action: .update, by: by, actor: actor, skillID: record.id, name: record.name,
+                                      items: [SkillHistoryItem(before: SkillSnapshot(record: record, markdown: raw),
+                                                               after: SkillSnapshot(record: updated, markdown: raw))])
+        var tx = FileTransaction(root: root)
+        do {
+            try persist(index: index, append: entry, tx: &tx)
+            tx.commit()
+            changed = true
+            return .saved(updated)
+        } catch {
+            tx.rollback()
+            return .refused(saveFailure(error))
+        }
     }
 
     // The user's 🔒 switch (Skills window). Locked: AIs and meetings need the user's approval in the Inbox to change, turn

@@ -44,14 +44,19 @@ struct KnowledgeChange: Codable, Equatable {
     var scope: String?
     var scopeBy: SkillAuthor?
     var scopeAt: Double?
+    // A skill's trial mark after it (memory review S2) and when that last changed; nil (an older Mac): left as it is.
+    // A promotion or its Undo alone goes as a modify with base == hash, which older Macs take as nothing new.
+    var trial: Bool?
+    var trialAt: Double?
 
     var changedAt: Date { lifecycleAt.map(Date.init(timeIntervalSinceReferenceDate:)) ?? at }
     var restoredAt: Date? { op == .add && lifecycleAt != nil ? changedAt : nil }
     var scopeChangedAt: Date { scopeAt.map(Date.init(timeIntervalSinceReferenceDate:)) ?? changedAt }
+    var trialChangedAt: Date { trialAt.map(Date.init(timeIntervalSinceReferenceDate:)) ?? changedAt }
 }
 
 struct KnowledgeState: Codable, Equatable {
-    struct Skill: Codable, Equatable { var name: String; var hash: String; var enabled: Bool }
+    struct Skill: Codable, Equatable { var name: String; var hash: String; var enabled: Bool; var trial: Bool? = nil }   // nil: an older state.json
     var skills: [String: Skill] = [:]
     var memory: [String: String] = [:]   // fact id → text hash
     var memoryScopes: [String: String]?  // fact id → scope raw value (or "" when user-cleared); omitted when empty
@@ -294,11 +299,13 @@ final class KnowledgeSync {
         var lines: [KnowledgeChange] = []
         func line(_ kind: KnowledgeChange.Kind, _ op: KnowledgeChange.Op, _ id: String, at: Date, by: SkillAuthor, base: String?,
                   hash: String?, name: String? = nil, enabled: Bool? = nil, text: String? = nil, createdAt: Date? = nil,
-                  lifecycleAt: Date? = nil, scope: String? = nil, scopeBy: SkillAuthor? = nil, scopeAt: Date? = nil) {
+                  lifecycleAt: Date? = nil, scope: String? = nil, scopeBy: SkillAuthor? = nil, scopeAt: Date? = nil,
+                  trial: (value: Bool, at: Date)? = nil) {
             lines.append(KnowledgeChange(kind: kind, op: op, id: id, at: at, by: by, base: base, hash: hash, name: name,
                                          enabled: enabled, text: text, initial: initial, device: deviceID, createdAt: createdAt,
                                          lifecycleAt: lifecycleAt?.timeIntervalSinceReferenceDate,
-                                         scope: scope, scopeBy: scopeBy, scopeAt: scopeAt?.timeIntervalSinceReferenceDate))
+                                         scope: scope, scopeBy: scopeBy, scopeAt: scopeAt?.timeIntervalSinceReferenceDate,
+                                         trial: trial?.value, trialAt: trial?.at.timeIntervalSinceReferenceDate))
         }
         var exportedRestores: [KnowledgeChange.Kind: [String: Date]] = [:]
         for row in remote.mine {
@@ -320,7 +327,10 @@ final class KnowledgeSync {
             let id = summary.id.uuidString
             guard let detail = skills.read(summary.name) else { state.skills[id] = was.skills[id]; continue }
             let text = detail.document.render()
-            let current = KnowledgeState.Skill(name: summary.name, hash: SkillDocument.hash(text), enabled: detail.record.enabled)
+            let current = KnowledgeState.Skill(name: summary.name, hash: SkillDocument.hash(text), enabled: detail.record.enabled,
+                                               trial: detail.record.trial)
+            let mark = Self.trialChange(detail.record, history)
+            let trial = (value: detail.record.trial, at: mark.at)
             let before = was.skills[id]
             let file = skillFolder(id).appendingPathComponent("SKILL.md")
             if before?.hash != current.hash || Self.presence(file) == .missing {
@@ -332,11 +342,20 @@ final class KnowledgeSync {
             state.skills[id] = current
             if let restored = skillRestores[id], before == nil || newRestore(.skill, id, restored) {
                 let (by, _) = Self.author(summary, detail.record, history, toggle: false)
-                line(.skill, .add, id, at: restored, by: by, base: nil, hash: current.hash, name: current.name, enabled: current.enabled, lifecycleAt: restored)
+                line(.skill, .add, id, at: restored, by: by, base: nil, hash: current.hash, name: current.name, enabled: current.enabled,
+                     lifecycleAt: restored, trial: trial)
             } else if before?.hash != current.hash {
                 let (by, at) = Self.author(summary, detail.record, history, toggle: false)
                 line(.skill, before == nil ? .add : .modify, id, at: at, by: by, base: renamed[id] ?? before?.hash, hash: current.hash,
-                     name: current.name, enabled: current.enabled)
+                     name: current.name, enabled: current.enabled, trial: trial)
+            } else if let before, before.trial.map({ $0 != current.trial }) ?? (mark.changed || !detail.record.trial) {
+                // Only the trial mark changed (promoted, or its Undo). A state.json from before the mark: once, when the
+                // history says it changed or it is regular (a regular skill another Mac took in as a trial before this
+                // line existed becomes regular there: a tie goes to regular). The text's author and time as usual, so the
+                // line never passes for a new text.
+                let (by, at) = Self.author(summary, detail.record, history, toggle: false)
+                line(.skill, .modify, id, at: at, by: by, base: before.hash, hash: current.hash, name: current.name,
+                     enabled: current.enabled, trial: trial)
             }
             if let before, before.enabled != current.enabled {
                 let (by, at) = Self.author(summary, detail.record, history, toggle: true)
@@ -460,6 +479,23 @@ final class KnowledgeSync {
             return toggle ? before?.enabled != after.enabled : before?.contentHash != after.contentHash || before?.name != after.name
         } }
         return latest.map { ($0.by, $0.at) } ?? (record.createdBy, record.updatedAt)
+    }
+
+    // When the skill's trial mark last changed (its add, a promotion, the user's save, an Undo), the time the other Macs weigh
+    // it by; `changed`: by more than its add; `user`: regular since the user's own add or save (never an Undo), also one
+    // that found it regular already: the user's skill now.
+    static func trialChange(_ record: SkillRecord, _ history: [SkillHistoryEntry]) -> (at: Date, changed: Bool, user: Bool) {
+        for entry in history.reversed() {
+            for item in entry.items {
+                guard let after = item.after?.record, after.id == record.id else { continue }
+                let user = entry.by == .user && (entry.action == .add || entry.action == .update) && !after.trial
+                guard let before = item.before?.record else { return (entry.changeAt, false, user) }
+                if before.trial != after.trial || user {
+                    return (entry.changeAt, before.trial != after.trial, user)
+                }
+            }
+        }
+        return (record.updatedAt, false, record.createdBy == .user && !record.trial)
     }
 
     // The first Mac to turn this on holds the review meetings; a host.json already there stays as it is.

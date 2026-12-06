@@ -4203,6 +4203,7 @@ runTest("testKnowledgeSyncNameClash", testKnowledgeSyncNameClash)
 runTest("testKnowledgeSyncPlaceholders", testKnowledgeSyncPlaceholders)
 runTest("testKnowledgeSyncReviewHost", testKnowledgeSyncReviewHost)
 runTest("testKnowledgeSyncUsage", testKnowledgeSyncUsage)
+runTest("testKnowledgeSyncTrial", testKnowledgeSyncTrial)
 
 runTest("testClaudeAgentStream", testClaudeAgentStream)
 runTest("testMLXCluster", testMLXCluster)

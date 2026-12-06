@@ -1357,3 +1357,124 @@ func testKnowledgeSyncUsage() {
            "a damaged usage.json is copied to usage.unreadable-<time>.json before the log starts again")
     print("PASS: knowledge sync usage: another Mac's skill reads keep a skill off the unused review and join trial chats, sync off goes by this Mac alone, the summary is hashed and written hourly at most, an unreadable usage.json is kept")
 }
+
+/// Trial skills across Macs (memory review S2): a promotion and its Undo go to the other Mac; an older Mac's line leaves the mark.
+func testKnowledgeSyncTrial() {
+    let fm = FileManager.default
+    let root = URL(fileURLWithPath: AccountStore.home).appendingPathComponent("knowledge-trial-" + UUID().uuidString)
+    defer { try? fm.removeItem(at: root) }
+    let folder = root.appendingPathComponent("sync")
+    try? fm.createDirectory(at: folder, withIntermediateDirectories: true)
+    final class Mac {
+        let sync: KnowledgeSync, skills: SkillStore
+        var memory = MemoryData()
+        init(_ id: String, _ name: String, root: URL, folder: URL) {
+            var on = DeviceSyncSettings(); on.folder = folder.path; on.deviceName = name; on.syncsKnowledge = true
+            let support = root.appendingPathComponent(id)
+            skills = SkillStore(folder: { support.appendingPathComponent("skills") })
+            var box: Mac?
+            sync = KnowledgeSync(sync: DeviceSync(deviceID: id, persist: false, settings: on), skills: skills, memory: { box?.memory },
+                                 updateMemory: { edit in guard let mac = box else { return false }; edit(&mac.memory); return true },
+                                 candidates: KnowledgeCandidates(root: support), local: support)
+            box = self
+        }
+        func trial(_ name: String) -> Bool? { skills.read(name)?.record.trial }
+        func lines() -> [KnowledgeChange] { KnowledgeSync.lines(sync.myFolder(sync.target!.folder).appendingPathComponent("changes.jsonl")).compactMap { $0 } }
+    }
+    let mini = Mac("mac-a", "Mac mini", root: root, folder: folder), book = Mac("mac-b", "MacBook", root: root, folder: folder)
+    let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+    func at(_ s: TimeInterval) -> Date { t0.addingTimeInterval(s) }
+    func round(_ a: Mac, _ b: Mac, _ s: TimeInterval) { _ = a.sync.syncNow(now: at(s)); _ = b.sync.syncNow(now: at(s + 1)); _ = a.sync.syncNow(now: at(s + 2)) }
+
+    _ = mini.skills.save(name: "trial-tool", description: "A review's new skill", body: "1. Try it", by: .ai, now: at(1))
+    _ = mini.skills.save(name: "old-tool", description: "Another new skill", body: "1. Old", by: .ai, now: at(2))
+    _ = mini.skills.save(name: "user-tool", description: "One the user will save", body: "1. Mine", by: .ai, now: at(3))
+    round(mini, book, 10)
+    let trialID = mini.skills.read("trial-tool")!.record.id
+    expect(book.trial("trial-tool") == true && book.trial("old-tool") == true && book.lines().allSatisfy { $0.kind != .skill || $0.trial == true },
+           "an AI's new skill is a trial on both Macs, and its lines say so")
+
+    // Promoted on the review Mac: one modify line on the same hash, and the other Mac makes it regular too.
+    let review = UUID()
+    expect(mini.skills.promoteTrials([trialID], now: at(100), batch: review).count == 1, "the review promotes it here")
+    let before = mini.lines().count
+    expect(mini.sync.syncNow(now: at(110)) == 1, "the promotion alone is one line")
+    let promotion = mini.lines().dropFirst(before).first
+    expect(promotion?.op == .modify && promotion?.base == promotion?.hash && promotion?.trial == false && promotion?.trialChangedAt == at(100)
+           && promotion?.by == .ai, "a modify on the same hash, trial false at the promotion's time, the text still the AI's")
+    _ = book.sync.syncNow(now: at(111))
+    expect(book.trial("trial-tool") == false && book.skills.read("trial-tool")?.record.isTrial == false
+           && book.skills.read("trial-tool")?.document.body == "1. Try it", "promoted on A → regular on B, the text as it was")
+
+    // Undone on the review Mac before it reads the other Mac's echo: the later change of the mark wins on both.
+    if case .updated(let back) = mini.skills.undo(batch: review, now: at(200)), back.count == 1 {} else { expect(false, "the review's Undo takes the promotion back") }
+    expect(mini.trial("trial-tool") == true, "a trial again here")
+    _ = mini.sync.syncNow(now: at(210))
+    expect(mini.trial("trial-tool") == true, "the other Mac's earlier echo (regular) does not beat the later Undo")
+    _ = book.sync.syncNow(now: at(211)); _ = mini.sync.syncNow(now: at(212))
+    expect(book.trial("trial-tool") == true && mini.trial("trial-tool") == true, "Undo on A → a trial again on B")
+    expect(book.skills.promoteTrials([trialID], now: at(220)).isEmpty, "a promotion undone on another Mac is not made again here either")
+
+    // A line from an older app (no trial field) leaves the mark as it is.
+    let oldID = mini.skills.read("old-tool")!.record.id
+    _ = mini.skills.promoteTrials([oldID], now: at(300))
+    _ = mini.skills.save(name: "old-tool", description: "Another new skill", body: "1. Old\n2. Newer", by: .ai, now: at(301))
+    let file = mini.sync.myFolder(folder).appendingPathComponent("changes.jsonl")
+    let kept = (try? Data(contentsOf: file)) ?? Data()
+    _ = mini.sync.syncNow(now: at(310))
+    let written = ((try? Data(contentsOf: file)) ?? Data()).dropFirst(kept.count)
+    var stripped = kept
+    for row in written.split(separator: 10) {
+        var json = (try? JSONSerialization.jsonObject(with: Data(row))) as? [String: Any] ?? [:]
+        json["trial"] = nil; json["trialAt"] = nil
+        stripped.append(try! JSONSerialization.data(withJSONObject: json, options: [.sortedKeys])); stripped.append(10)
+    }
+    try! stripped.write(to: file)
+    _ = book.sync.syncNow(now: at(311))
+    expect(book.skills.read("old-tool")?.document.body == "1. Old\n2. Newer" && book.trial("old-tool") == true,
+           "an older app's line brings the text but never changes the trial mark")
+
+    // The user saved it on B: a later trial line from A does not make it a trial there.
+    let userID = mini.skills.read("user-tool")!.record.id
+    let second = UUID()
+    _ = mini.skills.promoteTrials([userID], now: at(400), batch: second)
+    _ = mini.sync.syncNow(now: at(410)); _ = book.sync.syncNow(now: at(411))
+    _ = book.skills.save(name: "user-tool", description: "One the user will save", body: "1. Mine, fixed", by: .user, now: at(500))
+    if case .updated(let back) = mini.skills.undo(batch: second, now: at(600)), back.count == 1 {} else { expect(false, "the second review is undone") }
+    _ = mini.sync.syncNow(now: at(610)); _ = book.sync.syncNow(now: at(611)); _ = mini.sync.syncNow(now: at(612))
+    expect(book.trial("user-tool") == false && book.skills.read("user-tool")?.document.body == "1. Mine, fixed",
+           "saved by the user, it stays regular whatever comes")
+    expect(mini.trial("user-tool") == false && mini.skills.read("user-tool")?.document.body == "1. Mine, fixed",
+           "and the user's save makes it regular on A too")
+
+    // Made before the trial mark on C, taken in as a trial on D by an app before these lines: once both update, regular on both.
+    let folder2 = root.appendingPathComponent("sync2")
+    try? fm.createDirectory(at: folder2, withIntermediateDirectories: true)
+    let c = Mac("mac-c", "Mac C", root: root, folder: folder2), d = Mac("mac-d", "Mac D", root: root, folder: folder2)
+    _ = c.skills.save(name: "legacy-tool", description: "Made before trials", body: "1. Old way", by: .ai, now: at(1))
+    round(c, d, 10)
+    func strip(_ value: Any) -> Any {
+        if let dict = value as? [String: Any] {
+            return dict.filter { $0.key != "trial" && $0.key != "trialAt" }.mapValues(strip)
+        }
+        if let list = value as? [Any] { return list.map(strip) }
+        return value
+    }
+    for top in [root.appendingPathComponent("mac-c"), folder2] {
+        for case let file as URL in fm.enumerator(at: top, includingPropertiesForKeys: nil)! where ["json", "jsonl"].contains(file.pathExtension) {
+            guard let data = try? Data(contentsOf: file) else { continue }
+            let rows = file.pathExtension == "jsonl" ? data.split(separator: 10).map { Data($0) } : [data]
+            var out = Data()
+            for row in rows {
+                guard let json = try? JSONSerialization.jsonObject(with: row) else { out.append(row); continue }
+                out.append(try! JSONSerialization.data(withJSONObject: strip(json), options: [.sortedKeys]))
+                if file.pathExtension == "jsonl" { out.append(10) }
+            }
+            try! out.write(to: file)
+        }
+    }
+    expect(c.trial("legacy-tool") == false && d.trial("legacy-tool") == true, "regular where it was made, a trial where it was taken in")
+    round(c, d, 100)
+    expect(c.trial("legacy-tool") == false && d.trial("legacy-tool") == false, "after the update both have it regular")
+    print("PASS: knowledge sync trial: a promotion and its Undo reach the other Mac (the later change of the mark wins), an older app's line leaves the mark, a skill the user saved stays regular, one made before the mark becomes regular on both")
+}

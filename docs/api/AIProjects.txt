@@ -430,6 +430,7 @@ SkillDirectory.save(name:description:body:by:id:actor:isNew:now:turn:batch:appro
 SkillDirectory.setAllEnabled(_:by:actor:now:) | func setAllEnabled(_ enabled: Bool, by: SkillAuthor = .user, actor: String? = nil, now: Date = Date()) -> SkillOutcome
 SkillDirectory.setEnabled(_:_:by:actor:now:batch:) | func setEnabled(_ name: String, _ enabled: Bool, by: SkillAuthor = .user, actor: String? = nil, now: Date = Date(), batch: UUID? = nil) -> SkillOutcome
 SkillDirectory.setLocked(_:_:) | func setLocked(_ name: String, _ locked: Bool) -> SkillOutcome
+SkillDirectory.setTrial(_:_:by:actor:now:) | func setTrial(_ name: String, _ trial: Bool, by: SkillAuthor = .meeting, actor: String? = nil, now: Date = Date()) -> SkillOutcome
 SkillDirectory.tombstones() | func tombstones() -> [SkillTombstone]
 SkillDirectory.undo(batch:by:actor:now:) | func undo(batch: UUID, by: SkillAuthor = .user, actor: String? = nil, now: Date = Date()) -> SkillOutcome
 SkillDirectory.undo(by:actor:now:change:) | func undo(by: SkillAuthor = .user, actor: String? = nil, now: Date = Date(), change: UUID? = nil) -> SkillOutcome

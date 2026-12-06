@@ -58,6 +58,7 @@ public final class SkillStore: ObservableObject {
     func promoteTrials(_ ready: Set<UUID>, actor: String? = nil, now: Date = Date(), batch: UUID? = nil) -> [SkillRecord] {
         directory.promoteTrials(ready, actor: actor, now: now, batch: batch)
     }
+    func setTrial(_ name: String, _ trial: Bool, now: Date) -> SkillOutcome { directory.setTrial(name, trial, now: now) }
     public func setLocked(_ name: String, _ locked: Bool) -> SkillOutcome { directory.setLocked(name, locked) }
 
     public func delete(_ name: String, by: SkillAuthor = .user,

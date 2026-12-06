@@ -821,26 +821,27 @@ func testRequestReview() {
     send("Change the README again.")
     lock.lock(); let pair = Array(reviewers.suffix(2)); lock.unlock()
     expect(reviewCount() == before + 2 && Set(pair).count == 2 && !pair.contains(claude.id) && replies.last?.contains("no issues") == true
-           && chat.current.turns.last?.error == nil, "a reviewer that fails gives way to the next member once")
+           && chat.current.turns.last?.error == nil && chat.current.turns.last?.unreviewed == nil, "a reviewer that fails gives way to the next member once (reviewed: no TODO note)")
 
     // Both fail: no review, and the work goes on (no problem reported, the step is not blocked).
     failures = 2
     send("Change it a third time.")
     let failed = chat.current.turns.last
     expect(replies.last?.hasPrefix("No review: the review failed") == true && failed?.error == nil && failed?.final == "Done \(step)."
-           && failed?.plan?.allSatisfy { $0.status == .done } == true, "nobody could review: go on without it")
+           && failed?.plan?.allSatisfy { $0.status == .done } == true && failed?.unreviewed == true, "nobody could review: go on without it")
     let ended = Date().addingTimeInterval(3)
     while Date() < ended && problems.count < 3 { RunLoop.main.run(until: Date().addingTimeInterval(0.03)) }
     expect(problems.count == 3 && problems.allSatisfy { ($0 as? String) == nil }, "a review that could not be done is no problem for the turn (it pushes, a TODO is not an error)")
 
     // Too slow: the lead goes on after the wait; the late review only updates its card.
     let wait = Peer.reviewWait
-    Peer.reviewWait = 1; delay = 2.5
+    // `took` also has the snapshot's git calls before the wait: a wide margin under the reviewer's delay.
+    Peer.reviewWait = 1; delay = 4
     send("Change it a fourth time.")
     let slow = chat.current.turns.last
-    expect(replies.last?.contains("no result within") == true && took < 2 && slow?.error == nil
+    expect(replies.last?.contains("no result within") == true && took < 3 && slow?.error == nil && slow?.unreviewed == true
            && slow?.plan?.first?.text.contains(L("검토 없이 진행", "Went on without a review")) == true, "a late review does not hold the lead")
-    let late = Date().addingTimeInterval(5)
+    let late = Date().addingTimeInterval(7)
     while Date() < late && chat.current.turns.last?.peerNotes?.first?.headline?.contains(L("검수 중", "reviewing")) != false { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
     expect(chat.current.turns.last?.peerNotes?.first?.headline?.contains(L("문제 없음", "no issues")) == true && leadPrompts.count == 4,
            "the late result shows on its card; the lead is not called again")

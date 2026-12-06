@@ -46,6 +46,7 @@ func testCollabLog() {
         CollabEvent(kind: .ask, chat: chatID, failed: 1, smallTalk: true), CollabEvent(kind: .ask, chat: chatID), CollabEvent(kind: .meeting, chat: chatID),
         CollabEvent(kind: .outcome, chat: chatID, outcome: "yes"), CollabEvent(kind: .outcome, chat: chatID, outcome: "unknown"),
         CollabEvent(kind: .review, chat: chatID, failed: 0, points: 3), CollabEvent(kind: .review, chat: chatID, failed: 0, points: 0), CollabEvent(kind: .review, chat: chatID, points: 2, taken: 1, left: 1),
+        CollabEvent(kind: .review, chat: chatID, purpose: "request_review", seconds: 300, skipped: "no result within 5 minutes"),
         CollabEvent(kind: .reviewed, chat: chatID, points: 3, taken: 2, left: 1), CollabEvent(kind: .request, chat: chatID, priorCalls: 0)])
     expect(summary == CollabLog.Summary(asks: 2, meetings: 1, failedAsks: 1, smallTalk: 1, yes: 1, partly: 0, no: 0, unknown: 1, reviews: 3, points: 5, taken: 3, left: 2,
                                         requests: 1, requestsAfterNone: 1), "the summary counts calls, outcomes, review points (also older review lines), small talk and the user's requests")
@@ -57,6 +58,8 @@ func testCollabLog() {
     let legacy = PeerLink.Session(room: room, turn: turn, review: true) { _, _ in asked += 1; return "view" }
     legacy.mode = .off
     PeerLink.shared.open(legacy)
+    expect(names(PeerLink.shared.tools(context: member)) == ["ask_peer"], "request_review only once project work offers it (not for a local model's finisher)")
+    PeerLink.shared.offerReview(legacy) { _, _ in "reviewed" }
     expect(names(PeerLink.shared.tools(context: member)) == ["request_review", "ask_peer"] && ConveneLink.shared.tools(context: member).isEmpty, "off: only ask_peer (and request_review for work under review), no meetings")
     expect(PeerLink.shared.call("ask_ai", ["message": "x"], context: member)["isError"] as? Bool == true && asked == 0, "off: ask_ai is refused")
     expect(text(PeerLink.shared.call("ask_peer", ["message": "plan"], context: member)) == "view", "off: ask_peer works as before")

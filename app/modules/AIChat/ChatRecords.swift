@@ -88,6 +88,7 @@ public struct ChatTurn: Identifiable, Codable, Equatable {
     public var answeredAt: Date?       // when the answer finished
     public var peerNotes: [Entry]?     // mode 0: opinions the AI asked for and reviews of the work (Peer.swift)
     public var peerFolded: Bool?       // collaboration "on its own" (CollabLog.swift): those cards folded into one line
+    var unreviewed: Bool?              // project work went on without its review (the reviewer failed or was too slow)
     public var route: ChatRoute?       // project chat with members: how this message was answered (Route.swift)
     public var routeNote: String?      // "Opinion · 3 AIs · judged by Gemma 4 E4B", shown above the answer
     public var routeOne: Bool?         // with route opinion: only the lead answered (nil: everyone did)

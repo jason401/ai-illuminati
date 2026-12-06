@@ -20,6 +20,7 @@ enum Peer {
     // request_review waits this long for the review; a reviewer still running after that goes on (up to reviewTimeout)
     // and only its card is updated. The review is advice: the full test is the gate (a test may shorten it).
     static var reviewWait: TimeInterval = 300
+    static let noReviewer = "no other member can review now"
     static let diffLimit = 80_000                // characters of diff the reviewer gets in the prompt
     static let kinds: [Account.Provider] = [.claude, .codex, .gemini]   // who may be asked
 
@@ -388,6 +389,7 @@ public final class PeerLink: ToolProvider {
         return true
     }
     func offerReview(_ session: Session, _ handler: ((Account?, String) -> String)?) { lock.lock(); session.requestReview = handler; lock.unlock() }
+    func reviewOffered(_ session: Session) -> Bool { lock.lock(); defer { lock.unlock() }; return session.review && session.requestReview != nil }
     func held(_ id: UUID, in session: Session) -> HeldMeeting? { lock.lock(); defer { lock.unlock() }; return session.held[id] }
     func session(_ room: UUID) -> Session? { lock.lock(); defer { lock.unlock() }; return sessions[room] }
     // Every asker's calls whose outcome is not logged yet; they count as logged from now.
@@ -418,7 +420,7 @@ public final class PeerLink: ToolProvider {
                         "required": ["summary"], "additionalProperties": false]]
     public func tools(context: ToolContext) -> [[String: Any]] {
         guard let session = session(for: context) else { return [] }
-        let review = session.review ? [Self.requestReviewTool] : []
+        let review = reviewOffered(session) ? [Self.requestReviewTool] : []
         if session.legacy {
             return review + [["name": "ask_peer",
                      "description": "Ask a different kind of AI for a second opinion on your plan or a hard question. It reads the same folders but changes nothing. Self-contained message; at most \(Peer.legacyAsks) calls per answer.",
@@ -623,7 +625,7 @@ extension Discussion {
         let peers = Peer.pick(asker: account, to: nil, count: Peer.maxAtOnce, members: session.members, accounts: model.accounts,
                               usage: model.latestUsage, off: autoOff, lock: lock(of: room ?? session.room), label: label).accounts
         guard !peers.isEmpty else { return "" }
-        let reviewer = session.review ? peerAccount(for: account, reviewers: session.members.filter { $0 != account.id }, room: session.room).map(label) : nil
+        let reviewer = PeerLink.shared.reviewOffered(session) ? peerAccount(for: account, reviewers: session.members.filter { $0 != account.id }, room: session.room).map(label) : nil
         let meeting = session.convene == nil ? [] : session.meetable(account).map(label)
         if brief && reviewer == nil { return Peer.briefRule(peers: peers.map(label), meeting: meeting.count >= 2) }
         return Peer.rule(peers: peers.map(label), reviewer: reviewer, meeting: meeting)
@@ -635,14 +637,18 @@ extension Discussion {
     struct ReviewFindings { var note: String; var entry: UUID; var points: Int; var headline: String; var text: String }
     func reviewChanges(id: UUID, index: Int, worker: Account, reviewers: [String], binding: WorkspaceBinding, root: String,
                        start: ProjectSnapshot, question: String, reply: String, token: DebateCancellation, requested: Bool = false,
-                       started: (Account) -> Void = { _ in }, reviewed: (Bool) -> Void = { _ in }) -> ReviewFindings? {
+                       session: PeerLink.Session? = nil, started: (Account) -> Void = { _ in }, reviewed: (Bool) -> Void = { _ in }) -> ReviewFindings? {
         guard let work = start.changes(root: root), let peer = peerAccount(for: worker, reviewers: reviewers.filter { $0 != worker.id }, room: id) else { return nil }
-        let name = label(peer), begun = Date()
+        let name = label(peer), begun = Date(), session = session ?? activePeerSession
         started(peer)
         var entry = ChatTurn.Entry(round: 1, speaker: name, text: L("검수 중…", "Reviewing…"), failed: false)
         entry.headline = L("변경 검수 · 검수 중…", "Review of the changes · reviewing…")
         let entryID = entry.id
-        changeTurn(id, index, save: true) { $0.peerNotes = ($0.peerNotes ?? []) + [entry]; $0.status = L("\(name)가 검수하는 중…", "\(name) is reviewing…") }
+        // request_review runs while the lead still works: its status (spinner, elapsed time) stays the lead's.
+        changeTurn(id, index, save: true) {
+            $0.peerNotes = ($0.peerNotes ?? []) + [entry]
+            if !requested { $0.status = L("\(name)가 검수하는 중…", "\(name) is reviewing…") }
+        }
         var view = Self.peerView(binding)
         for before in [start.before].compactMap({ $0 }) + start.folders.compactMap(\.start.before) { view.roots.append(WorkspaceRoot(path: before, directory: true)) }
         let prompt = Peer.reviewPrompt(peer: name, worker: label(worker), project: root, roots: view.roots, question: question,
@@ -670,10 +676,10 @@ extension Discussion {
         let finished = done
         changeTurn(id, index, save: true) { turn in
             if let i = turn.peerNotes?.firstIndex(where: { $0.id == entryID }) { turn.peerNotes?[i] = finished }
-            turn.status = ""
+            if !requested { turn.status = "" }
         }
         reviewed(!finished.failed && !token.isCancelled)   // false: the review failed, timed out or was stopped
-        CollabLog.add(CollabEvent(kind: .review, chat: id, turn: activePeerSession?.turn, mode: (activePeerSession?.mode ?? model.collaboration).rawValue,
+        CollabLog.add(CollabEvent(kind: .review, chat: id, turn: session?.turn, mode: (session?.mode ?? model.collaboration).rawValue,
                                   from: worker.id, fromKind: worker.provider.rawValue, to: [peer.id], toKinds: [peer.provider.rawValue],
                                   purpose: requested ? "request_review" : "changes", failed: finished.failed ? 1 : 0, points: findings?.points ?? 0,
                                   seconds: (Date().timeIntervalSince(begun) * 10).rounded() / 10))
@@ -689,14 +695,15 @@ extension Discussion {
         if let earlier = state.outcome { return "The review was already requested in this answer (\(earlier)). Do not request it again; go on." }
         guard start.changes(root: root) != nil else { return "Nothing changed in the project yet, so there is nothing to review. Make the changes first." }
         guard state.begin() else { return "The review was already requested in this answer. Do not request it again; go on." }
-        let begun = Date(), done = DispatchSemaphore(value: 0)
+        // The answer's session, taken now: a late review ends after it closed.
+        let begun = Date(), done = DispatchSemaphore(value: 0), session = activePeerSession
         let others = reviewers.filter { $0 != worker.id }
         DispatchQueue.global(qos: .userInitiated).async {
             var tried: [String] = []
             while true {
                 var peer: Account?, ok = false
                 let findings = self.reviewChanges(id: id, index: index, worker: worker, reviewers: others.filter { !tried.contains($0) }, binding: binding,
-                                                  root: root, start: start, question: question, reply: summary, token: token, requested: true,
+                                                  root: root, start: start, question: question, reply: summary, token: token, requested: true, session: session,
                                                   started: { peer = $0; tried.append($0.id); if state.waiting { step(L("검토: \(self.label($0))", "Review: \(self.label($0))"), .doing) } },
                                                   reviewed: { ok = $0 })
                 let name = peer.map(self.label)
@@ -704,23 +711,25 @@ extension Discussion {
                 guard state.waiting else { return }
                 if token.isCancelled { state.finish(.skipped("stopped")); break }
                 if let name, ok {
-                    step(L("검토: \(name)", "Review: \(name)"), .done)
-                    state.finish(findings.map { .findings($0, by: name) } ?? .clean(by: name)); break
+                    if state.finish(findings.map { .findings($0, by: name) } ?? .clean(by: name)) { step(L("검토: \(name)", "Review: \(name)"), .done) }
+                    break
                 }
                 let left = Peer.reviewWait - Date().timeIntervalSince(begun)
                 if name != nil, tried.count < 2, left > 5 { continue }   // failed at once: the next member, once
-                let why = name == nil && tried.isEmpty ? "no other member can review now" : "the review failed (\(tried.count) tried)"
-                step(L("검토 없이 진행", "Went on without a review"), .done)
-                state.finish(.skipped(why)); break
+                let why = name == nil && tried.isEmpty ? Peer.noReviewer : "the review failed (\(tried.count) tried)"
+                if state.finish(.skipped(why)) { step(L("검토 없이 진행", "Went on without a review"), .done) }
+                break
             }
             done.signal()
         }
-        if done.wait(timeout: .now() + Peer.reviewWait) == .timedOut {
+        if done.wait(timeout: .now() + Peer.reviewWait) == .timedOut,
+           state.finish(.skipped("no result within \(Int(Peer.reviewWait / 60)) minutes; a late review shows only as a card for the user")) {
             step(L("검토 없이 진행 (\(Int(Peer.reviewWait / 60))분 초과)", "Went on without a review (over \(Int(Peer.reviewWait / 60)) min)"), .done)
-            state.finish(.skipped("no result within \(Int(Peer.reviewWait / 60)) minutes; a late review shows only as a card for the user"))
         }
         if case .skipped(let why)? = state.result {
-            CollabLog.add(CollabEvent(kind: .review, chat: id, turn: activePeerSession?.turn, mode: (activePeerSession?.mode ?? model.collaboration).rawValue,
+            // A TODO notes it (TodoChatsApp.ended); with no member to ask it just goes on, as without request_review.
+            if why != Peer.noReviewer && !token.isCancelled { changeTurn(id, index, save: true) { $0.unreviewed = true } }
+            CollabLog.add(CollabEvent(kind: .review, chat: id, turn: session?.turn, mode: (session?.mode ?? model.collaboration).rawValue,
                                       from: worker.id, fromKind: worker.provider.rawValue, purpose: "request_review",
                                       seconds: (Date().timeIntervalSince(begun) * 10).rounded() / 10, skipped: why))
         }
@@ -750,7 +759,12 @@ extension Discussion {
             }
         }
         func begin() -> Bool { lock.lock(); defer { lock.unlock() }; if asked { return false }; asked = true; return true }
-        func finish(_ value: Result) { lock.lock(); if answered == nil { answered = value }; lock.unlock() }
+        // True only for the first result: only that one may set the step (a late review and the time limit can race).
+        @discardableResult func finish(_ value: Result) -> Bool {
+            lock.lock(); defer { lock.unlock() }
+            guard answered == nil else { return false }
+            answered = value; return true
+        }
     }
 
     // After the lead's fix pass: the review card counts the points and what the lead says it took or left.

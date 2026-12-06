@@ -70,8 +70,8 @@ extension Discussion: TodoChats {
     }
     public func ended(_ room: UUID) -> TodoTurnEnd {
         let turn = conversation(room).turns.last
-        // ask_ai cards always have a headline: a failed card without one is the review.
-        return TodoTurnEnd(error: turn?.error, unreviewed: turn?.peerNotes?.contains { $0.failed && $0.headline == nil } == true)
+        // Set by the review itself: a failed first reviewer that the next one replaced does not count, a too slow one does.
+        return TodoTurnEnd(error: turn?.error, unreviewed: turn?.unreviewed == true)
     }
     public func stop(_ room: UUID) { runToken(room)?.cancel() }
 

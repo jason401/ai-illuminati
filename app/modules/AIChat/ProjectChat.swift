@@ -591,9 +591,10 @@ extension Discussion {
                 && model.latestUsage[reviewerID]?.needsLogin != true && (model.latestUsage[reviewerID]?.leftNow ?? 50) > 0
         }
         // request_review (Peer.swift): the lead asks for the review during its answer, before its one full test. Without
-        // the call the review below runs after the answer, as before.
+        // the call the review below runs after the answer, as before. Not for a local model's work: the cloud AI that
+        // checks and commits it is its review.
         let requested = ReviewRequest()
-        if let start, let session = activePeerSession, session.review {
+        if let start, pickedLocal == nil, let session = activePeerSession, session.review {
             let snapshot = start
             PeerLink.shared.offerReview(session) { [weak self] asker, summary in
                 guard let self, let asker, [.claude, .codex, .gemini].contains(asker.provider) else { return "No review runs for this AI. Go on." }
@@ -762,6 +763,7 @@ extension Discussion {
                         reviewer = self.label(peer); run.setAppStep(0, L("검토: \(self.label(peer))", "Review: \(self.label(peer))"), .doing)
                     } reviewed: { reviewOK = $0 }
                     // A review that could not be done is advice missed, not a failure: the work still pushes (the card says why).
+                    if let reviewer, !reviewOK, !cancellation.isCancelled { changeTurn(id, index, save: true) { $0.unreviewed = true } }
                     if let reviewer {
                         run.setAppStep(0, reviewOK || cancellation.isCancelled ? L("검토: \(reviewer)", "Review: \(reviewer)")
                                        : L("검토 없이 진행: \(reviewer) 실패", "Went on without a review: \(reviewer) failed"), .done)

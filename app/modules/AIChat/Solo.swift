@@ -1165,7 +1165,7 @@ extension Discussion {
     func soloInstruction(_ account: Account, binding: WorkspaceBinding, helper: String, project: ProjectPart? = nil, chat id: UUID? = nil,
                          spaceRule: Bool = true, toolsBinding: WorkspaceBinding? = nil) -> String {
         let question = lastQuestion(id), linked = linkedProject(id)
-        let skills = id.map { SkillLink.shared.rule(account, room: $0, binding: toolsBinding ?? binding, question: question) } ?? ""
+        let skills = smallLocal(account, chat: id) ? "" : id.map { SkillLink.shared.rule(account, room: $0, binding: toolsBinding ?? binding, question: question) } ?? ""
         let folders = Self.soloFolders(binding, shared: model.activeSharedFolders, project: project?.root)
         pictureLock.lock(); let images = !activeImages.isEmpty || imageNumber > 0; pictureLock.unlock()
         let needs = InstructionNeeds(question: question, images: images, project: project != nil && project?.folderless != true,
@@ -1184,6 +1184,16 @@ extension Discussion {
                                 memory: [memoryRule(account, chat: id), projectMemoryRule(account, chat: id), skills]
                                     .filter { !$0.isEmpty }.joined(separator: "\n"),
                                 linked: project == nil ? linked : nil, needs: needs)
+    }
+
+    // Memory plan 5-5: a small model on this Mac (LocalModel.Tier.small, under ~5B) gets no [Skills] list even on the full
+    // instruction: the more skills it sees, the likelier it reads a wrong one, and its short prompt (briefPrompt) has none.
+    // Illuminati is resolved as briefPrompt does, so the size is the model's that answers. Medium and large keep the list.
+    func smallLocal(_ account: Account, chat id: UUID?) -> Bool {
+        guard account.provider == .ollama else { return false }
+        let account = Illuminati.resolve(account, room: id?.uuidString, picked: id.flatMap { chatPicks(account, room: $0).model },
+                                         need: Illuminati.Need(tools: LocalHands.enabled(account) && id != nil)).account
+        return LocalModel.tier(account, probe: !Thread.isMainThread) == .small
     }
 
     // The project this chat is linked to, also while an opinion runs without it.

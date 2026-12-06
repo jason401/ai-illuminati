@@ -366,7 +366,7 @@ ProjectSkillStore.read(_:project:) | func read(_ name: String, project: String) 
 ProjectSkillStore.revision | @Published var revision: Int { get set }
 ProjectSkillStore.save(name:description:body:by:project:id:actor:isNew:now:turn:batch:approved:) | func save(name: String, description: String, body: String, by: SkillAuthor, project: String, id: UUID? = nil, actor: String? = nil, isNew: Bool? = nil, now: Date = Date(), turn: UUID? = nil, batch: UUID? = nil, approved: String? = nil) -> SkillOutcome
 ProjectSkillStore.setAllEnabled(_:project:by:actor:now:) | func setAllEnabled(_ enabled: Bool, project: String, by: SkillAuthor = .user, actor: String? = nil, now: Date = Date()) -> SkillOutcome
-ProjectSkillStore.setEnabled(_:_:project:by:actor:now:) | func setEnabled(_ name: String, _ enabled: Bool, project: String, by: SkillAuthor = .user, actor: String? = nil, now: Date = Date()) -> SkillOutcome
+ProjectSkillStore.setEnabled(_:_:project:by:actor:now:batch:) | func setEnabled(_ name: String, _ enabled: Bool, project: String, by: SkillAuthor = .user, actor: String? = nil, now: Date = Date(), batch: UUID? = nil) -> SkillOutcome
 ProjectSkillStore.setLocked(_:_:project:) | func setLocked(_ name: String, _ locked: Bool, project: String) -> SkillOutcome
 ProjectSkillStore.shared | static let shared: ProjectSkillStore
 ProjectSkillStore.tombstones(_:) | func tombstones(_ project: String) -> [SkillTombstone]
@@ -428,7 +428,7 @@ SkillDirectory.read(_:) | func read(_ name: String) -> SkillDetail?
 SkillDirectory.root | var root: URL { get }
 SkillDirectory.save(name:description:body:by:id:actor:isNew:now:turn:batch:approved:) | func save(name: String, description: String, body: String, by: SkillAuthor, id: UUID? = nil, actor: String? = nil, isNew: Bool? = nil, now: Date = Date(), turn: UUID? = nil, batch: UUID? = nil, approved: String? = nil) -> SkillOutcome
 SkillDirectory.setAllEnabled(_:by:actor:now:) | func setAllEnabled(_ enabled: Bool, by: SkillAuthor = .user, actor: String? = nil, now: Date = Date()) -> SkillOutcome
-SkillDirectory.setEnabled(_:_:by:actor:now:) | func setEnabled(_ name: String, _ enabled: Bool, by: SkillAuthor = .user, actor: String? = nil, now: Date = Date()) -> SkillOutcome
+SkillDirectory.setEnabled(_:_:by:actor:now:batch:) | func setEnabled(_ name: String, _ enabled: Bool, by: SkillAuthor = .user, actor: String? = nil, now: Date = Date(), batch: UUID? = nil) -> SkillOutcome
 SkillDirectory.setLocked(_:_:) | func setLocked(_ name: String, _ locked: Bool) -> SkillOutcome
 SkillDirectory.tombstones() | func tombstones() -> [SkillTombstone]
 SkillDirectory.undo(batch:by:actor:now:) | func undo(batch: UUID, by: SkillAuthor = .user, actor: String? = nil, now: Date = Date()) -> SkillOutcome
@@ -492,6 +492,10 @@ SkillRecord.name | var name: String
 SkillRecord.trial | var trial: Bool
 SkillRecord.updatedAt | var updatedAt: Date
 SkillRecord.userLocked | var userLocked: Bool
+SkillReview | enum SkillReview
+SkillReview.due(_:usage:history:now:) | static func due(_ skills: [SkillSummary], usage: [String : UsageEntry], history: [SkillHistoryEntry], now: Date = Date()) -> [UUID : Int]
+SkillReview.regularDays | static let regularDays: Int
+SkillReview.trialDays | static let trialDays: Int
 SkillSnapshot | struct SkillSnapshot
 SkillSnapshot.init(from:) | init(from decoder: any Decoder) throws
 SkillSnapshot.init(record:markdown:) | init(record: SkillRecord, markdown: String? = nil)

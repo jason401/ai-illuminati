@@ -45,8 +45,8 @@ public final class SkillStore: ObservableObject {
     }
 
     public func setEnabled(_ name: String, _ enabled: Bool, by: SkillAuthor = .user,
-                           actor: String? = nil, now: Date = Date()) -> SkillOutcome {
-        directory.setEnabled(name, enabled, by: by, actor: actor, now: now)
+                           actor: String? = nil, now: Date = Date(), batch: UUID? = nil) -> SkillOutcome {
+        directory.setEnabled(name, enabled, by: by, actor: actor, now: now, batch: batch)
     }
 
     public func setAllEnabled(_ enabled: Bool, by: SkillAuthor = .user,

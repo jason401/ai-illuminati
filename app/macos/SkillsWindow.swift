@@ -106,6 +106,17 @@ enum SkillsCatalog {
         (row.project.map { ProjectMemoryStore.shared.usage($0.id) } ?? SkillStore.shared.usage())[row.skill.record.id.uuidString]
     }
 
+    // Memory plan 5-3: rows up for the knowledge review (a trial unread 30 days, a regular one 60) → days unused.
+    static func unused(_ rows: [SkillRowItem]) -> [String: Int] {
+        var out: [String: Int] = [:]
+        for (project, group) in Dictionary(grouping: rows, by: { $0.project?.id }) {
+            let days = SkillReview.due(group.map(\.skill), usage: project.map { ProjectMemoryStore.shared.usage($0) } ?? SkillStore.shared.usage(),
+                                       history: project.map { ProjectSkillStore.shared.history($0) } ?? SkillStore.shared.history())
+            for row in group { if let d = days[row.skill.id] { out[row.id] = d } }
+        }
+        return out
+    }
+
     static func markSeen(_ row: SkillRowItem) {
         guard row.skill.record.isNew else { return }
         if let project = row.project { ProjectSkillStore.shared.markSeen(row.skill.name, project: project.id) } else { SkillStore.shared.markSeen(row.skill.name) }
@@ -274,6 +285,7 @@ struct SkillsView: View {
             return draft.filter
         }()
         let rows = all.filter { SkillsCatalog.shows($0, filter) }
+        let unused = SkillsCatalog.unused(rows)
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Button(L("모두 켜기", "Turn all on")) { draft.error = SkillsCatalog.setAll(true, filter: filter, projects: known) }
@@ -335,7 +347,7 @@ struct SkillsView: View {
             } else {
                 HStack(alignment: .top, spacing: 10) {
                     List(rows, selection: $draft.selected) { row in
-                        SkillRow(row: row) { on in draft.error = SkillsCatalog.set(row, on) }.tag(row.id)
+                        SkillRow(row: row, unusedDays: unused[row.id]) { on in draft.error = SkillsCatalog.set(row, on) }.tag(row.id)
                     }
                     .listStyle(.inset)
                     .frame(minWidth: 240, idealWidth: 290, maxWidth: 330)
@@ -499,6 +511,7 @@ private struct SkillDetailPane: View {
 
 private struct SkillRow: View {
     let row: SkillRowItem
+    var unusedDays: Int? = nil
     let set: (Bool) -> Void
 
     var body: some View {
@@ -522,6 +535,13 @@ private struct SkillRow: View {
                             .overlay(Capsule().stroke(Color.orange, lineWidth: 1))
                             .help(L("AI나 회의가 만든 시험 스킬이에요. 쓰는 데는 문제없고, 서로 다른 채팅 2곳에서 읽히면 다음 지식 검토 때 정식이 돼요.",
                                     "A trial skill an AI or a meeting made. It works as usual; once read in two different chats, the next knowledge review makes it regular."))
+                    }
+                    if let days = unusedDays {
+                        Text(L("검토 대상", "to review")).font(.system(size: 9, weight: .semibold)).foregroundStyle(.secondary)
+                            .padding(.horizontal, 4).padding(.vertical, 1)
+                            .overlay(Capsule().stroke(Color.secondary, lineWidth: 1))
+                            .help(L("\(days)일 동안 읽히지 않았어요. 다음 지식 검토 회의가 고칠지·합칠지·끌지 정해요. 지우지는 않고, 끈 것도 되돌릴 수 있어요.",
+                                    "Not read for \(days) days. The next knowledge review decides whether to fix, merge or turn it off. Nothing is deleted, and turning off can be undone."))
                     }
                 }
                 Text(row.skill.description.isEmpty ? L("설명 없음", "No description")

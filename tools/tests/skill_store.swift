@@ -568,6 +568,12 @@ func testSkillRead() {
                && !instruction.contains("other-procedure") && !instruction.contains("foreign-alias"),
                "\(account.provider) gets only enabled metadata for the current scope")
     }
+    // Memory plan 5-5: a small model on this Mac (under ~5B) gets no [Skills] list, even on the full instruction; medium keeps it.
+    let small = Account(id: "skill-small", provider: .ollama, name: "Small", model: "tiny-test:1b")
+    let medium = Account(id: "skill-medium", provider: .ollama, name: "Medium", model: "mid-test:9b")
+    expect(!prompt(small, linked).contains("[Skills]") && !prompt(small, linked).contains("shared-procedure")
+           && prompt(medium, linked).contains("[Skills] " + SkillLink.warning) && prompt(medium, linked).contains("- shared-procedure — Check the result"),
+           "a small local model's prompt has no skill list; a medium one's does")
     expect(!prompt(accounts[1], plain).contains("project-procedure") && prompt(accounts[1], plain).contains("Global version"),
            "plain chats only list global skills, including ones saved by a school account")
     let fileOnly = WorkspaceBinding(roots: [])
@@ -1214,7 +1220,7 @@ func testKnowledgeReview() {
      {"candidate":"\(id("first-steps"))","action":"drop","reason":"a second decision is ignored"}]
     ```
     """
-    expect(KnowledgeReview.decisions(from: #"[{"candidate":"c:1","action":"merge","reason":"x"}]"#) == nil
+    expect(KnowledgeReview.decisions(from: #"[{"candidate":"c:1","action":"rename","reason":"x"}]"#) == nil
            && KnowledgeReview.decisions(from: "no list") == nil && KnowledgeReview.decisions(from: decisions)?.count == 11,
            "an unknown action or missing list decodes to nothing; a fenced list decodes")
 
@@ -1431,6 +1437,87 @@ func testKnowledgeReview() {
     testKnowledgeApproval()
     testKnowledgeScopeClassification()
     testKnowledgeReviewIdleScheduling()
+    testUnusedSkills(project: key)
+}
+
+// Memory plan 5-3: a skill unread and unchanged for 30 days (trial) or 60 (regular) is shown to the review as "(unused N
+// days)". The meeting may fix it, merge it into a similar one or turn it off, all in the review's batch (Undo); nothing
+// is deleted, and a locked or turned-off skill is never up for review. Last in testKnowledgeReview: it empties the stores.
+private func testUnusedSkills(project key: String) {
+    let fm = FileManager.default, global = SkillStore.shared, scoped = ProjectSkillStore.shared
+    try? fm.removeItem(at: SkillStore.folder)
+    try? fm.removeItem(at: ProjectSkillStore.folder(key))
+    UsageLog.shared.forget()
+    let day: TimeInterval = 86_400, start = SkillReview.logStart, made = start.addingTimeInterval(-10 * day)
+    func saved(_ outcome: SkillOutcome) -> SkillRecord? { if case .saved(let r) = outcome { return r }; return nil }
+    guard let trial = saved(global.save(name: "idle-trial", description: "Use when plotting idle data", body: "Plot it.", by: .ai, now: made)),
+          let regular = saved(global.save(name: "idle-regular", description: "Use when checking idle logs", body: "Read the log.", by: .user, now: made)),
+          let used = saved(global.save(name: "used-regular", description: "Use when sorting files", body: "Sort.", by: .user, now: made)),
+          saved(global.save(name: "idle-locked", description: "Use when plotting by hand", body: "Locked body.", by: .user, now: made)) != nil,
+          saved(global.save(name: "idle-off", description: "Use when nothing", body: "Off body.", by: .ai, now: made)) != nil,
+          let target = saved(global.save(name: "plot-guide", description: "Use when plotting data", body: "Plot with labels.", by: .user, now: made)),
+          let inProject = saved(scoped.save(name: "idle-project", description: "Use when building the project", body: "Build.", by: .meeting,
+                                            project: key, now: made))
+    else { expect(false, "unused skill fixtures saved"); return }
+    _ = global.setLocked("idle-locked", true)
+    _ = global.setEnabled("idle-off", false)
+    global.recordRead(used.id, chat: UUID(), now: start.addingTimeInterval(20 * day))
+    let at45 = start.addingTimeInterval(45 * day), at70 = start.addingTimeInterval(70 * day)
+    expect(trial.trial && !regular.trial && inProject.trial
+           && SkillReview.due(global.list(), usage: global.usage(), history: global.history(), now: at45) == [trial.id: 45],
+           "at 45 days only the trial is due, counted from the log's start, not from before it")
+    expect(SkillReview.due(global.list(), usage: global.usage(), history: global.history(), now: at70) == [trial.id: 70, regular.id: 70, target.id: 70],
+           "at 70 days the regular ones are due too; one read 50 days ago is not, a locked or turned-off one never")
+    let unused = KnowledgeReview.unusedSkills(projects: [key], now: at70)
+    expect(unused.map(\.skill.name) == ["idle-project", "idle-regular", "idle-trial", "plot-guide"] && unused[0].project == key
+           && unused.allSatisfy { $0.days == 70 }, "the review finds the global and the project's unused skills: \(unused.map(\.skill.name))")
+    func s(_ id: UUID) -> String { "s:" + String(id.uuidString.prefix(8)).lowercased() }
+    let material = KnowledgeReview.material([], unused: unused)
+    let trialPart = material.components(separatedBy: "\n\n").first { $0.hasPrefix("[Unused skill] [\(s(trial.id))]") } ?? ""
+    expect(trialPart.hasPrefix("[Unused skill] [\(s(trial.id))] global · idle-trial (trial) — Use when plotting idle data (never used)")
+           && trialPart.contains("(unused 70 days)") && trialPart.contains("- [\(s(target.id))] global · plot-guide")
+           && trialPart.contains("body: Plot with labels.") && !material.contains("idle-off")
+           && material.contains("[Unused skill] [\(s(inProject.id))] project · idle-project (trial)") && material.contains("never a reason on its own")
+           && KnowledgeReview.rules.contains("Nothing is deleted"), "the material shows each unused skill with its similar ones:\n\(material)")
+
+    let first = UUID()
+    let decisions = [
+        KnowledgeDecision(candidate: s(trial.id), action: .merge, target: s(target.id), body: "Plot with labels.\nKeep idle runs apart.", reason: "covered"),
+        KnowledgeDecision(candidate: s(regular.id), action: .disable, reason: "no longer needed"),
+        KnowledgeDecision(candidate: s(inProject.id), action: .modify, description: "Use when building or packaging the project"),
+        KnowledgeDecision(candidate: s(used.id), action: .disable),          // not shown: ignored
+        KnowledgeDecision(candidate: s(target.id), action: .drop),           // shown, but already changed by the merge
+    ]
+    guard case .applied(let record) = KnowledgeReview.apply(decisions, meeting: first, attendees: ["A", "B"], candidates: [], unused: unused, now: at70)
+    else { expect(false, "a review of unused skills applies"); return }
+    expect(record.outcomes.map(\.result) == [.applied, .applied, .applied, .refused] && record.unused == unused.map(\.skill.id)
+           && record.projects == [key] && KnowledgeReview.records().last?.unused == record.unused,
+           "merge, disable and modify apply; a skill not shown is ignored: \(record.outcomes.map { "\($0.result) \($0.reason)" })")
+    let names = ["idle-trial", "idle-regular", "used-regular", "idle-locked", "idle-off", "plot-guide"]
+    expect(names.allSatisfy { global.read($0) != nil } && scoped.read("idle-project", project: key) != nil, "nothing is deleted")
+    expect(global.read("plot-guide")?.document.body == "Plot with labels.\nKeep idle runs apart." && global.read("plot-guide")?.record.enabled == true
+           && global.read("idle-trial")?.record.enabled == false && global.read("idle-regular")?.record.enabled == false
+           && scoped.read("idle-project", project: key)?.document.description == "Use when building or packaging the project"
+           && global.history().last { $0.name == "idle-regular" }.map { $0.action == .disable && $0.batch == first } == true,
+           "the merge target holds both, the merged and the unneeded ones are off, in the review's batch")
+    expect(KnowledgeReview.unusedSkills(projects: [key], now: at70).isEmpty, "a fixed skill gets a fresh 30/60 days; off ones are not up again")
+    expect(KnowledgeReview.undo(first) == nil && global.read("idle-trial")?.record.enabled == true && global.read("idle-regular")?.record.enabled == true
+           && global.read("plot-guide")?.document.body == "Plot with labels."
+           && scoped.read("idle-project", project: key)?.document.description == "Use when building the project",
+           "the review's Undo turns them back on and restores the texts")
+
+    // A locked target waits for the user and the unused one stays on; a skill locked since the material was made is refused.
+    let again = KnowledgeReview.unusedSkills(projects: [key], now: at70)
+    _ = global.setLocked("idle-regular", true)
+    guard case .applied(let second) = KnowledgeReview.apply([
+        KnowledgeDecision(candidate: s(trial.id), action: .merge, target: "idle-locked", body: "Locked body.\nPlot idle runs too."),
+        KnowledgeDecision(candidate: s(regular.id), action: .disable),
+    ], meeting: UUID(), attendees: ["A", "B"], candidates: [], unused: again, now: at70)
+    else { expect(false, "the second review applies"); return }
+    expect(second.outcomes.map(\.result) == [.waiting, .refused] && second.outcomes[0].proposal?.body == "Locked body.\nPlot idle runs too."
+           && global.read("idle-locked")?.document.body == "Locked body." && global.read("idle-trial")?.record.enabled == true
+           && global.read("idle-regular")?.record.enabled == true, "locked skills change only with the user's approval")
+    print("PASS: unused skills (30/60 days, shown to the review, merge/disable/modify in its batch, Undo, nothing deleted, locked kept)")
 }
 
 // Memory plan 5-2: a trial skill read in two different chats becomes regular when the next review starts, by the app,

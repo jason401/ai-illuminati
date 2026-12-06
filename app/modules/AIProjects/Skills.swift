@@ -435,6 +435,36 @@ public struct SkillSummary: Identifiable, Equatable {
     }
 }
 
+// Memory plan 5-3: a skill nobody read for a while is up for the knowledge review, which may fix, merge or turn it off
+// (never delete it). A trial after 30 days, a regular one after 60, counted from its last skill_read or its last change
+// (made, edited, fixed by a review: a fresh text gets a fresh chance), whichever is later, but never from before the
+// usage log began (older reads were not counted). On ones only, and never a locked one: that is the user's, and the
+// review leaves it as it is.
+public enum SkillReview {
+    public static let trialDays = 30, regularDays = 60
+    static var logStart: Date { Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 5)) ?? .distantPast }
+
+    // Each skill due for review → the calendar days it went unused.
+    public static func due(_ skills: [SkillSummary], usage: [String: UsageEntry], history: [SkillHistoryEntry],
+                           now: Date = Date()) -> [UUID: Int] {
+        let undone = SkillDirectory.undoneIDs(history)
+        var changed: [UUID: Date] = [:]
+        for entry in history where [.add, .update].contains(entry.action) && !undone.contains(entry.id) {
+            for id in Set([entry.skillID] + entry.items.map { $0.after?.record.id }).compactMap({ $0 }) {
+                changed[id] = max(changed[id] ?? entry.at, entry.at)
+            }
+        }
+        let calendar = Calendar.current
+        var out: [UUID: Int] = [:]
+        for skill in skills where skill.record.enabled && !skill.record.userLocked {
+            let since = max(usage[skill.id.uuidString]?.lastUsed ?? .distantPast, changed[skill.id] ?? skill.record.updatedAt, logStart)
+            let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: since), to: calendar.startOfDay(for: now)).day ?? 0
+            if days >= (skill.record.isTrial ? trialDays : regularDays) { out[skill.id] = days }
+        }
+        return out
+    }
+}
+
 public struct SkillDetail: Identifiable, Equatable {
     public var id: UUID { record.id }
     public var name: String { record.name }
@@ -801,8 +831,9 @@ public final class SkillDirectory {
         }
     }
 
+    // `batch`: a knowledge review turning off an unused skill (memory plan 5-3), undone with the whole review.
     public func setEnabled(_ name: String, _ enabled: Bool, by: SkillAuthor = .user,
-                           actor: String? = nil, now: Date = Date()) -> SkillOutcome {
+                           actor: String? = nil, now: Date = Date(), batch: UUID? = nil) -> SkillOutcome {
         let now = Self.isoSecond(now)
         guard SkillDocument.isValidSlug(name) else {
             return .refused(L("올바른 스킬 이름이 아니에요.", "Invalid skill name."))
@@ -838,7 +869,7 @@ public final class SkillDirectory {
         if let i = trackedIndex { index.skills[i] = afterRecord } else { index.skills.append(afterRecord) }
         let item = SkillHistoryItem(before: SkillSnapshot(record: beforeRecord), after: SkillSnapshot(record: afterRecord))
         let entry = SkillHistoryEntry(at: now, action: enabled ? .enable : .disable, by: by, actor: actor,
-                                      skillID: afterRecord.id, name: afterRecord.name, items: [item])
+                                      skillID: afterRecord.id, name: afterRecord.name, items: [item], batch: batch)
         var tx = FileTransaction(root: root)
         do {
             try persist(index: index, append: entry, tx: &tx)
@@ -1672,8 +1703,8 @@ public final class ProjectSkillStore: ObservableObject {
     }
 
     public func setEnabled(_ name: String, _ enabled: Bool, project: String, by: SkillAuthor = .user,
-                           actor: String? = nil, now: Date = Date()) -> SkillOutcome {
-        directory(project).setEnabled(name, enabled, by: by, actor: actor, now: now)
+                           actor: String? = nil, now: Date = Date(), batch: UUID? = nil) -> SkillOutcome {
+        directory(project).setEnabled(name, enabled, by: by, actor: actor, now: now, batch: batch)
     }
 
     public func setAllEnabled(_ enabled: Bool, project: String, by: SkillAuthor = .user,

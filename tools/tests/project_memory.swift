@@ -135,13 +135,13 @@ func testProjectMemory() {
            "a damaged usage.json never stops the search")
     UsageLog.shared.flush()
     expect(uses(current.id) == 1 && (try? String(contentsOf: usageFile, encoding: .utf8))?.contains(current.id.uuidString) == true
-           && (try? String(contentsOf: ProjectMemoryStore.folder(key).appendingPathComponent("usage.broken.json"), encoding: .utf8)) == "[1, 2"
+           && unreadableUsage(ProjectMemoryStore.folder(key)).contains("[1, 2")
            && store.history(key).count == historyCount,
            "a damaged project usage.json is copied aside and started again")
     try! Data("{\"\(current.id.uuidString)\": {\"count\": \(Int.max), \"lastUsed\": \"2026-01-01T00:00:00Z\", \"recentChats\": []}}".utf8).write(to: usageFile)
     UsageLog.shared.forget()
     _ = link.call("project_memory_search", ["query": "Keychain"], context: session(a.id, claude))
-    expect(uses(current.id) == 1 && (try? String(contentsOf: ProjectMemoryStore.folder(key).appendingPathComponent("usage.broken.json"), encoding: .utf8))?.contains("\(Int.max)") == true,
+    expect(uses(current.id) == 1 && unreadableUsage(ProjectMemoryStore.folder(key)).contains { $0.contains("\(Int.max)") },
            "an impossible count is damage too: copied aside and started again instead of overflowing")
     UsageLog.shared.flush()
     // A store folder deleted before the save drops its waiting uses, from memory too: made again, it starts empty.

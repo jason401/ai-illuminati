@@ -792,7 +792,7 @@ func testMemory() {
     expect(said(link.call("memory_search", ["query": "공진 주파수"], context: session(open.id))).contains("2 MHz"), "a damaged usage.json never stops the search")
     UsageLog.shared.flush()
     expect(uses(resonance.id) == 1 && (try? String(contentsOf: MemoryStore.usageFile, encoding: .utf8))?.contains(resonance.id.uuidString) == true
-           && (try? String(contentsOf: MemoryStore.file.deletingLastPathComponent().appendingPathComponent("usage.broken.json"), encoding: .utf8)) == "garbage"
+           && unreadableUsage(MemoryStore.file.deletingLastPathComponent()).contains("garbage")
            && (try? Data(contentsOf: MemoryStore.file)) == memoryBytes,
            "a damaged memory usage.json is copied aside and started again")
     store.remove(orgFact.id)

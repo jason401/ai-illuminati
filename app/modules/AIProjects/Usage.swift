@@ -46,6 +46,7 @@ public final class UsageLog {
     private let lock = NSLock()
     private var files: [String: [String: UsageEntry]] = [:]   // by path, as read or recorded since
     private var dirty: Set<String> = []
+    private var kept: Set<String> = []   // a usage.json there but not readable nor copied aside: never written over
     private var scheduled = false
 
     public init() {}
@@ -89,35 +90,53 @@ public final class UsageLog {
             guard FileManager.default.fileExists(atPath: file.deletingLastPathComponent().path, isDirectory: &folder), folder.boolValue else {
                 dirty.remove(path); files[path] = nil; continue
             }
+            if kept.contains(path) { dirty.remove(path); continue }   // its uses stay in memory until the app quits
             if Self.write(files[path] ?? [:], to: file) { dirty.remove(path) }
         }
     }
 
     // Read again from disk on the next use (tests); what is waiting is dropped.
-    func forget() { lock.lock(); files = [:]; dirty = []; lock.unlock() }
+    func forget() { lock.lock(); files = [:]; dirty = []; kept = []; lock.unlock() }
 
     private static let encoder: JSONEncoder = {
         let e = JSONEncoder(); e.dateEncodingStrategy = .iso8601; e.outputFormatting = [.prettyPrinted, .sortedKeys]; return e
     }()
     private static let decoder: JSONDecoder = { let d = JSONDecoder(); d.dateDecodingStrategy = .iso8601; return d }()
 
-    // A usage.json that cannot be read (or holds an impossible count) is copied aside (usage.broken.json) and started again empty: it is extra
-    // information, so it never stops a write.
+    // A usage.json there that cannot be read (no permission, damaged, an impossible count) is never written over: like
+    // accounts.json it is copied aside first (usage.unreadable-<time>.json) and the log starts again empty; one that cannot
+    // be copied either stays as it is. Only a missing file is a plain start. It is extra information, so it never stops a use.
     private func load(_ file: URL) -> [String: UsageEntry] {
         if let known = files[file.path] { return known }
         var entries: [String: UsageEntry] = [:]
-        if let data = try? Data(contentsOf: file) {
+        do {
+            let data = try Data(contentsOf: file)
             if let decoded = try? Self.decoder.decode([String: UsageEntry].self, from: data),
                decoded.values.allSatisfy({ (0...Self.countLimit).contains($0.count) }) {
                 entries = decoded
-            } else {
-                let aside = file.deletingLastPathComponent().appendingPathComponent("usage.broken.json")
-                try? FileManager.default.removeItem(at: aside)
-                try? FileManager.default.copyItem(at: file, to: aside)
-            }
+            } else if !Self.copyAside(file, data: data) { kept.insert(file.path) }
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            // None yet: a plain start.
+        } catch {
+            if !Self.copyAside(file, data: nil) { kept.insert(file.path) }
         }
         files[file.path] = entries
         return entries
+    }
+
+    // Next to it, never over an earlier copy, owner only like usage.json (it holds chat ids); `data` nil: the file system
+    // copies it (it could not be read here).
+    private static func copyAside(_ file: URL, data: Data?) -> Bool {
+        let fm = FileManager.default, base = "usage.unreadable-\(Int(Date().timeIntervalSince1970))"
+        for n in 0..<10 {
+            let copy = file.deletingLastPathComponent().appendingPathComponent(base + (n == 0 ? "" : "-\(n)") + ".json")
+            guard !fm.fileExists(atPath: copy.path) else { continue }
+            if let data { return fm.createFile(atPath: copy.path, contents: data, attributes: [.posixPermissions: 0o600]) }
+            guard (try? fm.copyItem(at: file, to: copy)) != nil else { return false }
+            try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: copy.path)
+            return true
+        }
+        return false
     }
 
     private static func write(_ entries: [String: UsageEntry], to file: URL) -> Bool {

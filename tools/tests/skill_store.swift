@@ -660,7 +660,7 @@ func testSkillRead() {
     UsageLog.shared.flush()
     let reread = (try? Data(contentsOf: usageFile)).flatMap { try? JSONDecoder().decode([String: AnyCodableUse].self, from: $0) }
     expect(global.usage()[sharedSkill.id.uuidString]?.count == 1 && reread?[sharedSkill.id.uuidString]?.count == 1
-           && (try? String(contentsOf: SkillStore.folder.appendingPathComponent("usage.broken.json"), encoding: .utf8)) == "{ not json"
+           && unreadableUsage(SkillStore.folder).contains("{ not json")
            && (try? Data(contentsOf: globalIndex)) == indexes.0,
            "a damaged usage.json is copied aside and started again without blocking the read")
 
@@ -2352,4 +2352,10 @@ private func testKnowledgeReviewIdleScheduling() {
     expect(ticked == 0, "TodoScheduler.tick and startNow do not fire onTick")
     scheduler.scheduledTick()
     expect(ticked == 1, "TodoScheduler.scheduledTick invokes onTick hook")
+}
+
+// The copies UsageLog made of usage.json files it could not read, in `folder`, oldest first.
+func unreadableUsage(_ folder: URL) -> [String] {
+    ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).filter { $0.hasPrefix("usage.unreadable-") }.sorted()
+        .compactMap { try? String(contentsOf: folder.appendingPathComponent($0), encoding: .utf8) }
 }

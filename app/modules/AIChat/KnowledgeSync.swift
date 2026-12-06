@@ -14,6 +14,7 @@ import AIProjects
 //                                                        enable and disable, with the hash it was made on
 //   <folder>/knowledge/<deviceID>/skills/<id>/SKILL.md   each skill as this Mac last wrote it
 //   <folder>/knowledge/<deviceID>/state.json             what the lines add up to: a pass writes only the difference
+//   <folder>/knowledge/<deviceID>/usage-summary.json     its skill uses, for the review Mac's unused and trial checks (UsageShare.swift)
 // Each Mac writes only its own folder (and host.json); it applies the other Macs' lines itself (KnowledgeMerge.swift). Project skills and project memory stay on their Mac (projects differ per Mac).
 // Enterprise skills go too (DeviceSync's includeSchool is for chats); facts saved in Enterprise chats (MemoryItem.lock) stay
 // on their Mac like those chats: this side reads only the open facts, so it neither writes nor matches the others.
@@ -78,6 +79,8 @@ final class KnowledgeSync {
     let local: URL                  // this Mac's own record of what it read (KnowledgeMerge.swift)
     // The global inbox candidates proposed here that may go to the other Macs (set by the app: chat there, not Enterprise).
     var shareable: () -> Set<UUID> = { [] }
+    // The projects whose skill uses go in this Mac's usage summary (set by the app, main thread: no Enterprise audience).
+    var usageProjects: () -> [String] = { [] }
     let io = DispatchQueue(label: "knowledge-sync")
     private var subscriptions: [AnyCancellable] = []
     private var timer: Timer?
@@ -87,6 +90,9 @@ final class KnowledgeSync {
     private var allowed = false   // the switch as the io queue sees it: turned off, a pass already queued writes nothing
     private var hostCache: String?   // the review Mac as the last pass found it
     private var syncing: URL?        // the sync folder while sync is on (main thread): left, host.json goes
+    private var othersUsage: [String: UsageSummary] = [:]   // the other Macs' usage summaries as the last read found them
+    private var usageFolder: URL?          // the sync folder they were read in
+    private var usageUnknown = false       // one there but never read yet (not downloaded)
     static let delay: TimeInterval = 3   // several changes in a row become one pass
     static let retry: TimeInterval = 60  // iCloud Drive away or a write failed: try again
 
@@ -121,6 +127,11 @@ final class KnowledgeSync {
         }
         KnowledgeReviewLink.isReviewHost = { [weak self] in self?.isReviewHost ?? true }
         KnowledgeReviewLink.takesSynced = { [weak self] in self?.sync.settings.syncsKnowledge ?? true }
+        KnowledgeReviewLink.sharedUsage = { [weak self] in
+            guard let self else { return [] }
+            return self.sharedUsage()
+        }
+        usageProjects = { [weak discussion] in discussion.map(KnowledgeReviewLink.openProjects) ?? [] }
         let ticker = Timer(timeInterval: DeviceSync.interval, repeats: true) { [weak self] _ in self?.wake() }
         ticker.tolerance = 30
         RunLoop.main.add(ticker, forMode: .common)
@@ -144,6 +155,33 @@ final class KnowledgeSync {
         guard sync.settings.syncsKnowledge else { return true }
         lock.lock(); defer { lock.unlock() }
         return hostCache == deviceID
+    }
+
+    // The other Macs' skill uses for the review (main thread); none with sync off: then this Mac's alone decide. nil: one
+    // is there but not downloaded yet, so a skill may look unused only for lack of it.
+    func sharedUsage() -> [UsageSummary]? {
+        guard sync.settings.syncsKnowledge else { return [] }
+        lock.lock(); defer { lock.unlock() }
+        return usageUnknown ? nil : othersUsage.keys.sorted().compactMap { othersUsage[$0] }
+    }
+
+    // What a read of `folder` found (io queue): a Mac's summary not downloaded yet stays as the last read there found it.
+    // Global skills under this Mac's id: one made on both Macs before they synced is one skill here (the cursor's alias).
+    func keepUsage(_ found: [String: UsageSummary], pending: Set<String>, folder: URL) {
+        let alias = loadCursor().alias
+        var kept = found.mapValues { summary -> UsageSummary in
+            var summary = summary
+            summary.skills = Dictionary(summary.skills.map { key, use in
+                (alias["skill:" + key].map { String($0.dropFirst("skill:".count)) } ?? key, use)
+            }, uniquingKeysWith: { a, b in a.lastUsed >= b.lastUsed ? a : b })
+            return summary
+        }
+        lock.lock(); defer { lock.unlock() }
+        let before = usageFolder == folder ? othersUsage : [:]
+        for mac in pending { kept[mac] = before[mac] }
+        othersUsage = kept
+        usageFolder = folder
+        usageUnknown = pending.contains { kept[$0] == nil }
     }
 
     private func follow() { leaveIfMoved(); schedule() }
@@ -176,9 +214,10 @@ final class KnowledgeSync {
                     guard self.target?.folder == target.folder, self.isAllowed else { return }
                     let merged = self.merge(remote, now: Date())
                     let memory = self.memory()   // read now, while it is on
+                    let usage = self.usageSummary(now: Date())
                     self.io.async {
                         if self.pass(target, memory: memory, remote: remote, shared: merged.shared,
-                                     mergedScopes: merged.scopes) == nil { DispatchQueue.main.async { self.retryLater() } }
+                                     mergedScopes: merged.scopes, usage: usage) == nil { DispatchQueue.main.async { self.retryLater() } }
                     }
                 }
             }
@@ -201,12 +240,30 @@ final class KnowledgeSync {
         let remote = io.sync { read(target, now: now) }
         let merged = merge(remote, now: now)
         let memory = self.memory()
-        return io.sync { pass(target, memory: memory, remote: remote, shared: merged.shared, mergedScopes: merged.scopes, now: now) }
+        let usage = usageSummary(now: now)
+        return io.sync { pass(target, memory: memory, remote: remote, shared: merged.shared, mergedScopes: merged.scopes, usage: usage, now: now) }
+    }
+
+    // Main thread (the project list lives there).
+    func usageSummary(now: Date) -> UsageSummary {
+        UsageShare.summary(skills: skills.list(), usage: skills.usage(), projects: usageProjects(), now: now)
+    }
+
+    // This Mac's skill uses for the review Mac: when UsageShare says it is due, never over one not downloaded yet.
+    private func shareUsage(_ summary: UsageSummary, to mine: URL, now: Date) {
+        let file = mine.appendingPathComponent(UsageShare.fileName)
+        let old = Self.fetch(file)
+        guard old.presence != .pending else { return }
+        var summary = summary
+        summary.at = now
+        let was = old.data.flatMap { try? Self.decoder().decode(UsageSummary.self, from: $0) }
+        guard UsageShare.due(summary, over: was, now: now), let data = try? Self.encoder().encode(summary) else { return }
+        try? data.write(to: file, options: .atomic)
     }
 
     @discardableResult
     private func pass(_ target: Target, memory data: MemoryData?, remote: KnowledgeRemote, shared: [KnowledgeCandidate]?,
-                      mergedScopes: [String: String] = [:], now: Date = Date()) -> Int? {
+                      mergedScopes: [String: String] = [:], usage: UsageSummary? = nil, now: Date = Date()) -> Int? {
         guard isAllowed else { return nil }
         let fm = FileManager.default
         let mine = myFolder(target.folder)
@@ -228,6 +285,7 @@ final class KnowledgeSync {
             lock.lock(); hostCache = host; lock.unlock()
         }
         heartbeat(mine, name: target.name, info: remote.myInfo, now: now)
+        if let usage { shareUsage(usage, to: mine, now: now) }
         if let shared { share(shared, to: mine, was: remote.myCandidates) }
         let old = stateData.data.flatMap { try? Self.decoder().decode(KnowledgeState.self, from: $0) }
         let initial: Bool? = old == nil ? true : nil

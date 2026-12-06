@@ -1209,3 +1209,151 @@ func testKnowledgeSyncReviewHost() {
            "the MacBook's next pass writes its device.json again")
     print("PASS: knowledge sync review Mac: no takeover on host.json's age alone or a device.json not read (none, broken, folder gone), takeover on a week-old one or one marked left, released when sync is turned off in Settings")
 }
+
+// Memory review S1: each Mac's skill uses travel as a summary (UsageShare.swift), so the review Mac never takes a skill
+// read only on another Mac for unused, and with sync off it goes by its own uses alone. usage.json itself stays here.
+func testKnowledgeSyncUsage() {
+    let fm = FileManager.default
+    let root = URL(fileURLWithPath: AccountStore.home).appendingPathComponent("knowledge-usage-" + UUID().uuidString)
+    defer { try? fm.removeItem(at: root) }
+    let folder = root.appendingPathComponent("sync")
+    try? fm.createDirectory(at: folder, withIntermediateDirectories: true)
+    final class Mac {
+        let device: DeviceSync
+        let sync: KnowledgeSync
+        let skills: SkillStore
+        var memory = MemoryData()
+        init(_ id: String, _ name: String, root: URL, folder: URL) {
+            var on = DeviceSyncSettings(); on.folder = folder.path; on.deviceName = name; on.syncsKnowledge = true
+            let support = root.appendingPathComponent(id)
+            var box: Mac?
+            device = DeviceSync(deviceID: id, persist: false, settings: on)
+            skills = SkillStore(folder: { support.appendingPathComponent("skills") })
+            sync = KnowledgeSync(sync: device, skills: skills, memory: { box?.memory },
+                                 updateMemory: { edit in guard let mac = box else { return false }; edit(&mac.memory); return true },
+                                 candidates: KnowledgeCandidates(root: support), local: support)
+            box = self
+        }
+    }
+    let mini = Mac("mac-a", "Mac mini", root: root, folder: folder), book = Mac("mac-b", "MacBook", root: root, folder: folder)
+    let t0 = Date(timeIntervalSince1970: 1_800_000_000), day: TimeInterval = 86_400, hour: TimeInterval = 3_600
+    func at(_ s: TimeInterval) -> Date { t0.addingTimeInterval(s) }
+    _ = mini.skills.save(name: "daily-tool", description: "Used daily on the MacBook", body: "1. Do it", by: .user, now: at(0))
+    _ = mini.skills.save(name: "trial-tool", description: "A review's new skill", body: "1. Try it", by: .ai, now: at(0))
+    let fact = MemoryItem(text: "Uses Caltrain", createdAt: at(0))
+    mini.memory.items = [fact]
+    mini.sync.leaveIfMoved(); book.sync.leaveIfMoved()
+    _ = mini.sync.syncNow(now: at(10)); _ = book.sync.syncNow(now: at(20)); _ = mini.sync.syncNow(now: at(30))
+    let daily = mini.skills.list().first { $0.name == "daily-tool" }!, trial = mini.skills.list().first { $0.name == "trial-tool" }!
+    expect(mini.sync.isReviewHost && book.skills.list().map(\.id).contains(daily.id) && trial.record.isTrial,
+           "the Mac mini holds the reviews and the MacBook has the same skills")
+
+    // The MacBook reads the skill every day; the Mac mini never does.
+    let chatA = UUID(), chatB = UUID()
+    for d in 1...49 { book.skills.recordRead(daily.id, chat: chatA, now: at(Double(d) * day)) }
+    book.skills.recordRead(trial.id, chat: chatA, now: at(49 * day))
+    MemoryStore.shared.recordUse([fact.id], chat: chatA, now: at(49 * day))
+    _ = book.sync.syncNow(now: at(50 * day))
+    let summaryFile = book.sync.myFolder(folder).appendingPathComponent(UsageShare.fileName)
+    let text = (try? String(contentsOf: summaryFile, encoding: .utf8)) ?? ""
+    let written = (try? Data(contentsOf: summaryFile)).flatMap { try? DeviceSync.decoder().decode(UsageSummary.self, from: $0) }
+    expect(written?.skills[daily.id.uuidString]?.count == 49 && written?.skills[daily.id.uuidString]?.chats == [UsageShare.chat(chatA)],
+           "the MacBook's summary has the skill's uses, its chats as short hashes")
+    expect(!text.contains(chatA.uuidString) && !text.contains("daily-tool") && !text.contains(fact.id.uuidString)
+           && !fm.fileExists(atPath: book.sync.myFolder(folder).appendingPathComponent("usage.json").path),
+           "no chat id, skill name or fact id goes, and usage.json itself stays on its Mac")
+
+    _ = mini.sync.syncNow(now: at(70 * day))
+    let shared = mini.sync.sharedUsage() ?? []
+    func dueHere(_ shared: [UsageSummary]) -> [UUID: Int] {
+        SkillReview.due(mini.skills.list(), usage: UsageShare.entries(mini.skills.list(), local: mini.skills.usage(), project: nil, shared: shared),
+                        history: mini.skills.history(), now: at(70 * day))
+    }
+    expect(shared.count == 1 && dueHere(shared)[daily.id] == nil && dueHere([])[daily.id] == 70,
+           "a skill read only on another Mac is not up for the unused review on the review Mac (alone, 70 days unused)")
+    expect(UsageShare.entries(mini.skills.list(), local: mini.skills.usage(), project: nil, shared: shared)[daily.id.uuidString]?.count == 49,
+           "the meeting's tag counts the other Mac's reads")
+    let sameName = UsageSummary(at: at(0), skills: [UUID().uuidString: .init(name: UsageShare.short("daily-tool"), lastUsed: at(69 * day), count: 1, chats: [])])
+    expect(dueHere([sameName])[daily.id] == 70, "a global skill is the same by id only: one deleted there and made again under its name is new")
+
+    // Trials: two different chats over both Macs; one chat seen on both counts once.
+    mini.skills.recordRead(trial.id, chat: chatA, now: at(69 * day))
+    func chats() -> Int { UsageShare.combined(mini.skills.list(), local: mini.skills.usage(), project: nil, shared: mini.sync.sharedUsage() ?? [])[trial.id]?.chats.count ?? 0 }
+    expect(chats() == 1, "the same chat on two Macs is one chat")
+    mini.skills.recordRead(trial.id, chat: chatB, now: at(69 * day + 1))
+    expect(chats() == 2, "a chat on each Mac makes two")
+
+    // Sync off: the review Mac by its own uses alone.
+    mini.device.settings.syncsKnowledge = false
+    expect(mini.sync.sharedUsage()?.isEmpty == true && dueHere(mini.sync.sharedUsage() ?? [])[daily.id] == 70, "sync off: only this Mac's uses decide")
+    mini.device.settings.syncsKnowledge = true
+
+    // Made on both Macs before they synced: the other Mac's id is the alias of this Mac's skill.
+    let otherID = UUID().uuidString
+    var cursor = mini.sync.loadCursor(); cursor.alias["skill:" + otherID] = "skill:" + daily.id.uuidString
+    expect(mini.sync.saveCursor(cursor), "the cursor is saved")
+    mini.sync.keepUsage(["mac-x": UsageSummary(at: at(0), skills: [otherID: .init(name: "", lastUsed: at(69 * day), count: 1, chats: [])])],
+                        pending: [], folder: folder)
+    expect(dueHere(mini.sync.sharedUsage() ?? [])[daily.id] == nil, "another Mac's id for a skill made on both counts through the sync's alias")
+    mini.sync.keepUsage([:], pending: [], folder: root.appendingPathComponent("other-sync"))
+    mini.sync.keepUsage([:], pending: ["mac-x"], folder: folder)
+    expect(mini.sync.sharedUsage() == nil, "another folder's summaries are not kept for this one")
+
+    // A summary there but not downloaded yet: no skill is up for the unused review until it is read.
+    let macC = KnowledgeSync.folder(folder).appendingPathComponent("mac-c")
+    try! fm.createDirectory(at: macC, withIntermediateDirectories: true)
+    try! Data().write(to: macC.appendingPathComponent("." + UsageShare.fileName + ".icloud"))
+    _ = mini.sync.syncNow(now: at(70 * day + 10))
+    expect(mini.sync.sharedUsage() == nil && KnowledgeReview.unusedSkills(projects: [], shared: nil).isEmpty,
+           "a summary not downloaded yet holds the unused review back")
+    try! fm.removeItem(at: macC)
+    _ = mini.sync.syncNow(now: at(70 * day + 20))
+    expect(mini.sync.sharedUsage()?.count == 1, "once it is gone or read, the review goes on")
+
+    // Written at most hourly when the uses changed, else once a day.
+    let first = try? Data(contentsOf: summaryFile)
+    _ = book.sync.syncNow(now: at(50 * day + 600))
+    expect((try? Data(contentsOf: summaryFile)) == first, "an unchanged summary is not written again")
+    book.skills.recordRead(daily.id, chat: chatB, now: at(50 * day + 1200))
+    _ = book.sync.syncNow(now: at(50 * day + 1800))
+    expect((try? Data(contentsOf: summaryFile)) == first, "a change within the hour waits")
+    _ = book.sync.syncNow(now: at(50 * day + hour + 1))
+    let changed = (try? Data(contentsOf: summaryFile)).flatMap { try? DeviceSync.decoder().decode(UsageSummary.self, from: $0) }
+    expect(changed?.skills[daily.id.uuidString]?.count == 50 && changed?.at == at(50 * day + hour + 1), "an hour after the last write it goes")
+    _ = book.sync.syncNow(now: at(51 * day + hour + 2))
+    let refreshed = (try? Data(contentsOf: summaryFile)).flatMap { try? DeviceSync.decoder().decode(UsageSummary.self, from: $0) }
+    expect(refreshed?.at == at(51 * day + hour + 2) && refreshed?.skills == changed?.skills, "unchanged, it is written again once a day")
+
+    // Project skills under their project's folder name (projects with an Enterprise audience are left out by the app).
+    let project = root.appendingPathComponent("project").path
+    defer { try? fm.removeItem(at: ProjectSkillStore.folder(project).deletingLastPathComponent()) }
+    if case .saved(let skill) = ProjectSkillStore.shared.save(name: "project-step", description: "Project", body: "1. Step", by: .user, project: project) {
+        ProjectMemoryStore.shared.recordUse([skill.id], project: project, chat: chatA, now: at(52 * day))
+        book.sync.usageProjects = { [project] }
+        let summary = book.sync.usageSummary(now: at(52 * day))
+        expect(summary.projects[UsageShare.project(project)]?[skill.id.uuidString]?.count == 1 && !summary.projects.keys.contains(project)
+               && UsageShare.combined(ProjectSkillStore.shared.list(project), local: [:], project: project, shared: [summary])[skill.id]?.count == 1,
+               "a project skill's uses go under the project's hashed folder name and count for the same project")
+    } else { expect(false, "the project skill was saved") }
+
+    // usage.json there but unreadable is never written over; a damaged one is copied aside first.
+    let log = UsageLog(), store = root.appendingPathComponent("store"), file = store.appendingPathComponent("usage.json")
+    try! fm.createDirectory(at: store, withIntermediateDirectories: true)
+    let original = Data("{\"keep\": 1}".utf8)
+    try! original.write(to: file)
+    try! fm.setAttributes([.posixPermissions: 0], ofItemAtPath: file.path)
+    log.record([UUID()], chat: nil, in: file)
+    log.flush()
+    try! fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+    expect((try? Data(contentsOf: file)) == original, "an unreadable usage.json is kept as it was, not written over")
+    let fresh = UUID(), again = UsageLog()
+    try! Data("{ not json".utf8).write(to: file)
+    again.record([fresh], chat: nil, in: file)
+    again.flush()
+    let copies = ((try? fm.contentsOfDirectory(atPath: store.path)) ?? []).filter { $0.hasPrefix("usage.unreadable-") && $0.hasSuffix(".json") }
+    let mode = copies.first.flatMap { (try? fm.attributesOfItem(atPath: store.appendingPathComponent($0).path))?[.posixPermissions] as? Int }
+    expect(copies.count == 1 && (try? String(contentsOf: store.appendingPathComponent(copies[0]), encoding: .utf8)) == "{ not json" && mode == 0o600
+           && ((try? String(contentsOf: file, encoding: .utf8)) ?? "").contains(fresh.uuidString),
+           "a damaged usage.json is copied to usage.unreadable-<time>.json before the log starts again")
+    print("PASS: knowledge sync usage: another Mac's skill reads keep a skill off the unused review and join trial chats, sync off goes by this Mac alone, the summary is hashed and written hourly at most, an unreadable usage.json is kept")
+}

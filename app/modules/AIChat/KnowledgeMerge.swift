@@ -153,6 +153,7 @@ extension KnowledgeSync {
         let hosts = claims ?? []
         remote.hostKnown = claims != nil
         var unsure: Set<String> = []
+        var usage: [String: UsageSummary] = [:], usagePending: Set<String> = []
         for entry in entries {
             let name = entry.lastPathComponent
             guard name != deviceID, !name.hasPrefix("."), (try? entry.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true else { continue }
@@ -170,8 +171,12 @@ extension KnowledgeSync {
             }
             mac.candidates = (shared.data ?? Data()).split(separator: 10)
                 .compactMap { try? Self.decoder().decode(KnowledgeCandidate.self, from: Data($0)) }
+            let uses = Self.fetch(entry.appendingPathComponent(UsageShare.fileName))
+            if uses.presence == .pending { usagePending.insert(name) }
+            usage[name] = uses.data.flatMap { try? Self.decoder().decode(UsageSummary.self, from: $0) }
             remote.others.append(mac)
         }
+        keepUsage(usage, pending: usagePending, folder: target.folder)
         var devices = Dictionary(remote.others.compactMap { mac in mac.info.map { (mac.id, $0) } }, uniquingKeysWith: { a, _ in a })
         devices[deviceID] = KnowledgeDevice(name: target.name, since: remote.myInfo?.since ?? now, at: now)
         if remote.hostKnown {

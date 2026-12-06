@@ -288,7 +288,12 @@ public enum KnowledgeReview {
     static func material(_ candidates: [Candidate], unclassified: [MemoryItem] = [], conflicts: [Conflict] = [],
                          unused: [Unused] = []) -> String {
         let memory = MemoryStore.shared.snapshot.open.items
-        let skillUses = SkillStore.shared.usage(), factUses = MemoryStore.shared.usage()
+        let shared = KnowledgeReviewLink.sharedUsage() ?? []
+        func skillUses(_ project: String?) -> [String: UsageEntry] {
+            project.map { UsageShare.entries(ProjectSkillStore.shared.list($0), local: ProjectMemoryStore.shared.usage($0), project: $0, shared: shared) }
+                ?? UsageShare.entries(SkillStore.shared.list(), local: SkillStore.shared.usage(), project: nil, shared: shared)
+        }
+        let globalUses = skillUses(nil), factUses = MemoryStore.shared.usage()
         var out: [String] = []
         for c in candidates {
             let row = c.row, content = row.content
@@ -312,9 +317,9 @@ public enum KnowledgeReview {
                     }
                 }
                 lines.append("Similar saved skills:" + (shown.isEmpty ? " none" : ""))
-                let projectUses = c.project.map { ProjectMemoryStore.shared.usage($0) } ?? [:]
+                let projectUses = c.project.map { skillUses($0) } ?? [:]
                 for s in shown {
-                    let uses = (s.scope == "global" ? skillUses : projectUses)[s.skill.record.id.uuidString]
+                    let uses = (s.scope == "global" ? globalUses : projectUses)[s.skill.record.id.uuidString]
                     let detail = s.scope == "global" ? SkillStore.shared.read(s.skill.name)
                         : c.project.flatMap { ProjectSkillStore.shared.read(s.skill.name, project: $0) }
                     // Line breaks stay: a modify copies this body, and a flattened one came back as one paragraph.
@@ -351,7 +356,7 @@ public enum KnowledgeReview {
         }
         for u in unused {
             let skills = u.project.map { ProjectSkillStore.shared.list($0) } ?? SkillStore.shared.list()
-            let uses = (u.project.map { ProjectMemoryStore.shared.usage($0) } ?? skillUses)
+            let uses = u.project.map { skillUses($0) } ?? globalUses
             func line(_ skill: SkillSummary) -> String {
                 let detail = u.project.map { ProjectSkillStore.shared.read(skill.name, project: $0) } ?? SkillStore.shared.read(skill.name)
                 let body = detail.map { String($0.document.body.prefix(similarBodyShown)).replacingOccurrences(of: "\n", with: "\n  ") } ?? ""
@@ -441,7 +446,7 @@ public enum KnowledgeReview {
       "personal". Never change its text: classify sets scope only, and all classifications go to the user as one Inbox item.
     - Keep a skill body's line breaks: one rule or step per line, as in the saved skill.
     - 🔒 skills and the user's own facts may be modified too: the app keeps that change for the user's approval.
-    - "used"/"never used" counts skill reads and search hits on this Mac since 2026-12-05: one sign among others,
+    - "used"/"never used" counts skill reads (on every Mac that syncs skills) and search hits on this Mac since 2026-12-05: one sign among others,
       never a reason on its own to drop or remove anything.
     - A "possible conflict" line pairs a saved fact and a project note on the same topic that disagree on whether the work
       goes on or is over; the words may match by chance. When the material shows which is current, you may return action
@@ -472,14 +477,32 @@ public enum KnowledgeReview {
     // Memory plan 5-3: skills due for review (SkillReview.due), global and those of `projects`, longest unused first.
     struct Unused { let skill: SkillSummary; let project: String?; let days: Int }
     static let unusedShown = 8
-    static func unusedSkills(projects: [String], now: Date = Date()) -> [Unused] {
-        func due(_ skills: [SkillSummary], _ usage: [String: UsageEntry], _ history: [SkillHistoryEntry], _ project: String?) -> [Unused] {
-            let days = SkillReview.due(skills, usage: usage, history: history, now: now)
-            return skills.compactMap { s in days[s.id].map { Unused(skill: s, project: project, days: $0) } }
+    // With sync on, a read on another Mac counts too (`shared`): the review's "off" goes to every Mac. No other Mac's
+    // uses known yet (nil): none.
+    static func unusedSkills(projects: [String], shared: [UsageSummary]? = KnowledgeReviewLink.sharedUsage(), now: Date = Date()) -> [Unused] {
+        guard let shared else { return [] }
+        func due(_ project: String?) -> [Unused] {
+            let skills = project.map { ProjectSkillStore.shared.list($0) } ?? SkillStore.shared.list()
+            return unusedDays(skills, project: project, shared: shared, now: now).compactMap { id, days in
+                skills.first { $0.id == id }.map { Unused(skill: $0, project: project, days: days) }
+            }
         }
-        let all = due(SkillStore.shared.list(), SkillStore.shared.usage(), SkillStore.shared.history(), nil)
-            + projects.flatMap { due(ProjectSkillStore.shared.list($0), ProjectMemoryStore.shared.usage($0), ProjectSkillStore.shared.history($0), $0) }
+        let all = due(nil) + projects.flatMap { due($0) }
         return Array(all.sorted { $0.days != $1.days ? $0.days > $1.days : $0.skill.name < $1.skill.name }.prefix(unusedShown))
+    }
+
+    // One store's skills due for review → the days unused, from its uses on every Mac that shares them.
+    static func unusedDays(_ skills: [SkillSummary], project: String?, shared: [UsageSummary], now: Date) -> [UUID: Int] {
+        let local = project.map { ProjectMemoryStore.shared.usage($0) } ?? SkillStore.shared.usage()
+        let history = project.map { ProjectSkillStore.shared.history($0) } ?? SkillStore.shared.history()
+        return SkillReview.due(skills, usage: UsageShare.entries(skills, local: local, project: project, shared: shared), history: history, now: now)
+    }
+
+    // Read since the review started, here or on another Mac (or another Mac's uses not known now): its off no longer holds.
+    static func stillUnused(_ u: Unused, now: Date) -> Bool {
+        guard let shared = KnowledgeReviewLink.sharedUsage() else { return false }
+        let skills = u.project.map { ProjectSkillStore.shared.list($0) } ?? SkillStore.shared.list()
+        return unusedDays(skills, project: u.project, shared: shared, now: now)[u.skill.id] != nil
     }
 
     // Saves one skill as the meeting's into `outcome`: applied, or waiting for the user with its before and after (a
@@ -531,6 +554,9 @@ public enum KnowledgeReview {
             default: return "The skill was not turned off."
             }
         }
+        if [.disable, .merge].contains(decision.action), !stillUnused(u, now: now) {
+            return refuse("The skill was used since the review started.")
+        }
         switch decision.action {
         case .disable:
             if let why = off() { return refuse(why) }
@@ -566,14 +592,16 @@ public enum KnowledgeReview {
         return outcome
     }
 
-    // Trial skills read in two different chats (usage.json's recentChats, which the assistant's reads never join), per
-    // store (project nil: global). The app promotes them itself; the meeting does not judge them (memory plan 5-2).
-    static func readyTrials(projects: [String]) -> [Trials] {
-        func ready(_ skills: [SkillSummary], _ usage: [String: UsageEntry]) -> Set<UUID> {
-            Set(skills.filter { $0.record.isTrial && $0.record.enabled && Set(usage[$0.id.uuidString]?.recentChats ?? []).count >= 2 }.map(\.id))
+    // Trial skills read in two different chats (usage.json's recentChats, which the assistant's reads never join; with sync
+    // on, the chats of every Mac's summary together), per store (project nil: global). The app promotes them itself; the
+    // meeting does not judge them (memory plan 5-2).
+    static func readyTrials(projects: [String], shared: [UsageSummary] = KnowledgeReviewLink.sharedUsage() ?? []) -> [Trials] {
+        func ready(_ skills: [SkillSummary], _ usage: [String: UsageEntry], _ project: String?) -> Set<UUID> {
+            let uses = UsageShare.combined(skills, local: usage, project: project, shared: shared)
+            return Set(skills.filter { $0.record.isTrial && $0.record.enabled && (uses[$0.id]?.chats.count ?? 0) >= 2 }.map(\.id))
         }
-        let global = Trials(project: nil, ids: ready(SkillStore.shared.list(), SkillStore.shared.usage()))
-        let scoped = projects.map { Trials(project: $0, ids: ready(ProjectSkillStore.shared.list($0), ProjectMemoryStore.shared.usage($0))) }
+        let global = Trials(project: nil, ids: ready(SkillStore.shared.list(), SkillStore.shared.usage(), nil))
+        let scoped = projects.map { Trials(project: $0, ids: ready(ProjectSkillStore.shared.list($0), ProjectMemoryStore.shared.usage($0), $0)) }
         return ([global] + scoped).filter { !$0.ids.isEmpty }
     }
     struct Trials: Equatable { var project: String?; var ids: Set<UUID> }
@@ -826,6 +854,9 @@ public enum KnowledgeReviewLink {
     // Rows from other Macs or sync conflicts (`origin`) only while sync is on: a Mac that turned it off holds reviews of its
     // own again, and the new review Mac takes those rows.
     static var takesSynced: () -> Bool = { true }
+    // The other Macs' skill uses (KnowledgeSync.sharedUsage): none with sync off, so this Mac's alone decide; nil while one
+    // is not downloaded yet, so no skill is up for the unused review then (UsageShare.swift).
+    static var sharedUsage: () -> [UsageSummary]? = { [] }
 
     // Who may meet for a review: the cloud AIs `meetingTeam` picks, but only those with enough left for a chat
     // (`AutoPick.enough(.chat)`), so a review the app opens on its own never takes the user's last 10%. Meetings the

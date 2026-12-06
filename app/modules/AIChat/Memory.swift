@@ -520,49 +520,135 @@ public final class MemoryStore: ObservableObject {
     // personal for no reason and cost tokens on every message. Core, work and unclassified facts always stay.
     static let personalScore = 0.25
     static func related(_ items: [MemoryItem], question: String) -> (kept: [MemoryItem], personal: Int) {
-        let words = matchWords(question), topics = personalTopics(question)
+        let said = prose(question)
+        let words = matchWords(said), topics = topicsSaid(said)
         let kept = items.filter { $0.scope != .personal || matters(words, topics, $0) }
         return (kept, items.count - kept.count)
     }
-    static func matters(_ words: [[String]], _ topics: [[String]], _ item: MemoryItem) -> Bool {
+    static func matters(_ words: [[String]], _ topics: [Topic], _ item: MemoryItem) -> Bool {
         relevance(words, item) >= personalScore || onTopic(topics, item)
     }
-    static func onTopic(_ topics: [[String]], _ item: MemoryItem) -> Bool {
+    static func onTopic(_ topics: [Topic], _ item: MemoryItem) -> Bool {
         guard !topics.isEmpty else { return false }
         let words = tokens(item.text)
-        return topics.contains { topic in topic.contains { t in words.contains { says($0, t) } } }
+        return topics.contains { topic in (topic.words + topic.facts).contains { mentions(words, $0) } }
+    }
+
+    // The user's own words of a message, which personal facts are picked by: no ``` block, `code`, or pasted log line (over
+    // 200 letters, a stack frame, a timestamped, leveled or compiler line). A pasted log said "일정 시간마다", "in-flight" or
+    // "schedule" and brought the personal facts into nearly every code chat.
+    // A log level only as one ("WARN ", "[info]", "error:"), so "Info about flights" stays.
+    static let logLine = #"^\s*((?i:at\s+\S+\s*\(.*:\d+|at\s+\S+:\d+|#\d+\s|frame\s+#\d+|\*?\s*thread\s+#?\d+|\d+\s+\S+\s+0x[0-9a-f]+|file\s+".*",\s+line\s+\d|traceback\s|caused by:|exception in thread|fatal error:|\S+\.\w+:\d+(:\d+)?:\s|\[?\d{4}-\d{2}-\d{2}[ t]\d{2}:\d{2}|\[?\d{2}:\d{2}:\d{2}|\[(trace|debug|info|warn|warning|error|fatal)\]|(trace|debug|info|warn|warning|error|fatal):)|(TRACE|DEBUG|INFO|WARN|WARNING|ERROR|FATAL)\b|[A-Z]\w*(Error|Exception)\b)"#
+    static func prose(_ text: String) -> String {
+        var kept: [Substring] = [], fence: String? = nil, logged = false
+        for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            // A block ends only at its own marker; "```let x = 1``` …" opens and closes on one line (and goes as `code`).
+            if let marker = ["```", "~~~"].first(where: trimmed.hasPrefix) {
+                if fence == nil, !trimmed.dropFirst(3).contains(marker) { fence = marker; continue }
+                if marker == fence { fence = nil; continue }
+            }
+            if fence != nil || line.count > 200 { continue }
+            if line.range(of: logLine, options: .regularExpression) != nil { logged = true; continue }
+            // The indented lines under a log line are its own (a traceback's source lines, more frames).
+            if logged, line.first?.isWhitespace == true, !trimmed.isEmpty { continue }
+            logged = false
+            kept.append(line)
+        }
+        return kept.joined(separator: "\n").replacingOccurrences(of: "`[^`\n]*`", with: " ", options: .regularExpression)
     }
 
     // Personal topics (the scope's own list). "점심 추천해 줘" shares no word with "음식: 땅콩 알레르기", nor "Plan my
     // Tuesday schedule" with "하루 일정: 9시 시작": by shared words alone the recall set got 70%. A message word of a topic
-    // brings the personal facts that name it. Words common in code chats are left out (menu, run, train, sleep, device,
-    // photo, cat, 메뉴, 사진, 그림, 디스크, 모니터), so a code chat still gets none.
-    static let topics: [[String]] = [
-        ["음식", "식사", "식단", "점심", "저녁", "아침", "맛집", "식당", "카페", "커피", "요리", "레시피", "간식", "알레르기", "채식", "카페인",
-         "food", "meal", "lunch", "dinner", "breakfast", "restaurant", "cafe", "coffee", "recipe", "snack", "diet", "allergy", "vegetarian", "caffeine"],
-        ["여행", "나들이", "당일치기", "기차", "열차", "비행기", "항공", "공항", "직항", "호텔", "숙소", "관광", "교통", "대중교통",
-         "travel", "trip", "flight", "airport", "hotel", "vacation", "transit"],
-        ["추석", "설날", "명절", "연휴", "부모님", "가족", "귀국", "holiday", "thanksgiving", "christmas", "parents"],
-        ["살까", "사야", "살지", "구매", "구입", "쇼핑", "가성비", "리퍼", "buy", "purchase", "shopping", "refurbished"],
-        ["노트북", "맥북", "태블릿", "아이패드", "laptop", "macbook", "tablet", "ipad"],
-        ["일정", "스케줄", "schedule"],
-        ["수면", "취침", "기상", "카페인", "caffeine"],
-        ["운동", "헬스", "수영", "자전거", "러닝", "스트레칭", "허리", "건강", "workout", "exercise", "gym", "fitness", "swim"],
-        ["책", "독서", "소설", "도서", "오디오북", "book", "novel", "audiobook"],
-        ["음악", "노래", "작곡", "작사", "앨범", "플레이리스트", "music", "song", "playlist", "album"],
-        ["게임", "game"],
-        ["고양이", "강아지", "반려동물", "사료", "pet", "puppy", "kitten"],
-        ["투자", "포트폴리오", "주식", "채권", "배당", "펀드", "연금", "invest", "investment", "investing", "portfolio", "stock", "bond", "etf", "dividend"],
-        ["취미", "수채화", "카메라", "필름", "hobby", "painting", "camera"],
-        ["독일어", "일본어", "중국어", "외국어", "어학", "duolingo"],
+    // brings the personal facts that name it or one of its `facts` words. A word that is often code or work means only in
+    // a phrase ("my schedule", "video game", "stock market"; words in a row, "*" ends a Korean word's start) and stays
+    // among `facts`; words common in code chats are left out (menu, run, train, sleep, device, photo, 메뉴, 사진, 디스크).
+    struct Topic { let words: [String]; var facts: [String] = [] }
+    static let weekdays = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+    static let topics: [Topic] = [
+        Topic(words: ["음식", "식사", "식단", "점심", "맛집", "식당", "카페", "커피", "요리", "레시피", "간식", "알레르기", "채식", "카페인",
+                      "아침 식사", "아침 메뉴", "아침 먹*", "저녁 식사", "저녁 메뉴", "저녁 먹*", "뭐 먹*", "해먹*", "배고*",
+                      "food", "meal", "lunch", "dinner", "breakfast", "brunch", "restaurant", "cafe", "coffee", "latte", "recipe",
+                      "snack", "diet", "allergy", "vegetarian", "caffeine", "cook", "cooking", "to eat"]),
+        Topic(words: ["여행", "나들이", "당일치기", "기차", "열차", "비행기", "항공", "공항", "직항", "호텔", "숙소", "관광", "교통", "대중교통",
+                      "다녀올까*", "다녀오려*", "travel", "trip", "flights", "a flight", "flight to", "direct flight", "airport", "hotel", "vacation", "transit"],
+              facts: ["flight"]),
+        // Places to go: where the user lives and how they get around.
+        Topic(words: ["동네", "근교", "집 근처", "이 근처", "근처 맛집", "맛집", "식당", "카페", "near me", "near home", "around here", "in town",
+                      "spots nearby", "nearby spots", "places nearby", "nearby places", "restaurant", "restaurants", "cafe", "brunch"],
+              facts: ["거주", "대중교통", "도보", "transit"]),
+        Topic(words: ["추석", "설날", "명절", "연휴", "부모님", "가족", "귀국", "엄마", "아빠", "holiday", "holidays", "thanksgiving", "christmas",
+                      "my parents", "my family", "my mom", "my dad"],
+              facts: ["parents"]),
+        Topic(words: ["살까", "사야", "살지", "구매", "구입", "쇼핑", "가성비", "리퍼", "사려는*", "사려고", "should i buy", "to buy", "buy a", "buying",
+                      "purchase", "shopping", "refurbished"],
+              facts: ["buy"]),
+        Topic(words: ["노트북", "맥북", "태블릿", "아이패드", "이어폰", "헤드폰", "에어팟", "휴대폰", "핸드폰", "스마트폰",
+                      "laptop", "macbook", "tablet", "ipad", "earbuds", "headphones", "airpods", "smartphone"],
+              facts: ["기기", "device", "devices"]),
+        // A weekday alone is often work ("목요일 group meeting", "Monday to Friday" in a cron job).
+        Topic(words: ["일정", "스케줄", "my schedule", "schedule my", "daily schedule", "my day", "my week", "my calendar",
+                      "today s schedule", "tomorrow s schedule"] + weekdays.flatMap { ["next " + $0, "this " + $0, "my " + $0, $0 + " schedule"] },
+              facts: ["schedule"]),
+        Topic(words: ["수면", "취침", "기상", "잠이", "잠을", "잠들*", "카페인", "caffeine", "bedtime", "insomnia", "asleep"]),
+        Topic(words: ["운동", "헬스", "수영", "자전거", "러닝", "스트레칭", "허리", "건강", "workout", "gym", "fitness", "swim", "swimming",
+                      "cycling", "stretching", "back pain", "in shape", "exercise routine", "exercise plan"],
+              facts: ["exercise"]),
+        Topic(words: ["책", "독서", "소설", "도서", "오디오북", "들을만한*", "들을 만한", "들을 거", "book", "books", "novels", "audiobook", "audiobooks", "to listen to"], facts: ["novel"]),
+        Topic(words: ["음악", "노래", "작곡", "작사", "앨범", "플레이리스트", "들을만한*", "들을 만한", "들을 거", "music", "song", "songs", "playlist", "album", "to listen to"]),
+        Topic(words: ["게임", "video game", "board game", "new game", "game to play", "games to play", "gaming"], facts: ["game"]),
+        Topic(words: ["고양이", "강아지", "반려동물", "사료", "간식", "pet", "pets", "puppy", "kitten", "my cat", "my dog", "cat food"], facts: ["cat", "dog"]),
+        Topic(words: ["투자", "포트폴리오", "주식", "채권", "배당", "펀드", "연금", "invest", "investment", "investing", "portfolio",
+                      "stock market", "the market", "stocks", "bonds", "etf", "etfs", "dividend", "index fund"],
+              facts: ["stock", "bond", "fund"]),
+        Topic(words: ["취미", "수채화", "필름 카메라", "hobby", "hobbies", "paint", "painting", "watercolor", "film camera", "photography"],
+              facts: ["카메라", "필름", "camera"]),
+        Topic(words: ["독일어", "일본어", "중국어", "외국어", "어학", "duolingo", "language learning", "learn german", "learning german"]),
     ]
-    static func personalTopics(_ question: String) -> [[String]] {
-        let words = tokens(question)
-        return topics.filter { topic in topic.contains { t in words.contains { says($0, t) } } }
+    // Where a topic word means something else: a quantity ("일정 시간마다"), physics, code or work.
+    static let otherMeanings: [[String]] = [
+        "일정 시간", "일정 기간", "일정 간격", "일정 수준", "일정 범위", "일정 비율", "일정 부분", "일정 이상", "일정 이하", "일정 크기",
+        "일정 값", "일정 속도", "일정 온도", "일정 압력", "일정 전압", "일정 주기", "일정 거리", "일정 정도", "일정 조건", "일정 횟수",
+        "일정 금액", "일정 개수", "일정 량", "운동 에너지", "운동 방정식", "운동 방향", "브라운 운동", "머신 러닝", "딥 러닝", "러닝 레이트",
+        "헬스 체크", "건강 체크", "건강 상태", "주피터 노트북", "jupyter 노트북", "노트북 셀", "기상 데이터", "기상 정보", "기상 예보",
+        "address book", "order book", "phone book", "pet project", "pet scan", "pet imaging", "round trip", "여행 판매원", "travel time",
+        "travel distance", "transit time", "fitness function", "fitness landscape", "listen to port", "listen to events",
+        "listen to changes", "listen to the port", "listen to notifications", "contentful paint", "first paint", "paint event",
+        "paint events", "browser paint", "paint timing",
+    ].map { $0.split(separator: " ").map(String.init) }
+    static func personalTopics(_ question: String) -> [Topic] { topicsSaid(prose(question)) }
+    static func topicsSaid(_ said: String) -> [Topic] {
+        let words = tokens(said)
+        return topics.filter { $0.words.contains { mentions(words, $0) } }
     }
-    // Words split at spaces, punctuation and symbols on both sides ("점심/저녁", "음식·식당"), so "MacBook" is no book.
+    // Words split at spaces, punctuation and symbols ("점심/저녁", "음식·식당", "today's"), so "MacBook" is no book; "-", "_"
+    // and "." inside a word keep it whole, so "in-flight", "game_state" and "stock.price" are no topic.
     static func tokens(_ text: String) -> [String] {
-        text.lowercased().split { $0.isWhitespace || $0.isPunctuation || $0.isSymbol }.map(String.init)
+        text.lowercased().split { $0.isWhitespace || (($0.isPunctuation || $0.isSymbol) && !"-_.".contains($0)) }
+            .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "-_.")) }.filter { !$0.isEmpty }
+    }
+    // `words` say `term` somewhere: one word (`says`, not in `otherMeanings` there) or a phrase, its words in a row.
+    static func mentions(_ words: [String], _ term: String) -> Bool {
+        let parts = term.split(separator: " ").map(String.init)
+        guard !parts.isEmpty, words.count >= parts.count else { return false }
+        return (0...(words.count - parts.count)).contains { i in
+            parts.indices.allSatisfy { matches(words[i + $0], parts[$0]) } && !parts.indices.contains { otherMeaning(words, at: i + $0) }
+        }
+    }
+    static func matches(_ word: String, _ part: String) -> Bool {
+        part.hasSuffix("*") ? word.hasPrefix(part.dropLast()) : says(word, part)
+    }
+    static func otherMeaning(_ words: [String], at i: Int) -> Bool {
+        otherMeanings.contains { other in
+            other.indices.contains { j in
+                guard i - j >= 0, i - j + other.count <= words.count, says(words[i], other[j]) else { return false }
+                return other.indices.allSatisfy { k in k == j || around(words[i - j + k], other[k]) }
+            }
+        }
+    }
+    // A Korean word around it may go on ("시간마다", "에너지는"); an English one only as itself or its plural.
+    static func around(_ word: String, _ part: String) -> Bool {
+        says(word, part) || part.unicodeScalars.allSatisfy { (0xAC00...0xD7A3).contains($0.value) } && word.hasPrefix(part)
     }
     // The word is the topic word, its plural, or (Korean) it with a particle ("점심으로", "책은"): "책임", "일정한" and
     // "모니터링" are other words.
@@ -646,11 +732,12 @@ public final class MemoryStore: ObservableObject {
     static func pick(_ items: [MemoryItem], question: String, limit: Int) -> (chosen: [String], left: Int) {
         let all = items.map(promptLine)
         guard all.reduce(0, { $0 + $1.count + 1 }) > limit else { return (all, 0) }
-        let words = matchWords(question), topics = personalTopics(question)
+        let text = prose(question), words = matchWords(question), said = matchWords(text), topics = topicsSaid(text)
         var scored: [(Double, Int)] = []
-        // A personal fact on the message's topic ranks as one that just matches (`related` kept it for that).
+        // A personal fact on the message's topic ranks as one that just matches (`related` kept it for that); by the
+        // user's own words only, as there.
         for (i, item) in items.enumerated() {
-            var score = relevance(words, item)
+            var score = relevance(item.scope == .personal ? said : words, item)
             if score < personalScore, item.scope == .personal, onTopic(topics, item) { score = personalScore }
             if score > 0 { scored.append((score, i)) }
         }
@@ -723,12 +810,13 @@ public final class MemoryStore: ObservableObject {
         let fixedIDs = data.items.filter { $0.scope != .personal && isStyle($0.text) }.prefix(fixedLimit).map(\.id)
         var fixed = profile.isEmpty ? [] : [short ? firstSentence(profile) : String(profile.prefix(fixedProfileLimit))]
         fixed += data.items.filter { fixedIDs.contains($0.id) }.map { short ? firstSentence($0.text) : $0.text }
-        let words = matchWords(question), topics = personalTopics(question)
+        let text = prose(question), words = matchWords(question), said = matchWords(text), topics = topicsSaid(text)
         guard !words.isEmpty || !topics.isEmpty, limit > 0 else { return (fixed, []) }
-        // A personal fact also when the message is about its topic (the rule of a chat's instruction, `related`).
+        // A personal fact also when the message is about its topic (the rule of a chat's instruction, `related`), and by
+        // the user's own words only, as there.
         let scored = data.items.enumerated().compactMap { i, item -> (Double, Int)? in
             guard !fixedIDs.contains(item.id) else { return nil }
-            let score = relevance(words, item)
+            let score = relevance(item.scope == .personal ? said : words, item)
             if score >= personalScore { return (score, i) }
             return item.scope == .personal && onTopic(topics, item) ? (personalScore, i) : nil
         }

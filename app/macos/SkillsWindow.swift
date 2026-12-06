@@ -101,6 +101,11 @@ enum SkillsCatalog {
         return now
     }
 
+    // skill_read uses: a global skill's in skills/usage.json, a project skill's in its project's usage.json.
+    static func usage(_ row: SkillRowItem) -> UsageEntry? {
+        (row.project.map { ProjectMemoryStore.shared.usage($0.id) } ?? SkillStore.shared.usage())[row.skill.record.id.uuidString]
+    }
+
     static func markSeen(_ row: SkillRowItem) {
         guard row.skill.record.isNew else { return }
         if let project = row.project { ProjectSkillStore.shared.markSeen(row.skill.name, project: project.id) } else { SkillStore.shared.markSeen(row.skill.name) }
@@ -515,7 +520,7 @@ private struct SkillRow: View {
                      : row.skill.description.split(whereSeparator: \.isNewline).joined(separator: " "))
                     .font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
                     .help(row.skill.description)
-                Text(row.project?.name ?? L("전역", "Global"))
+                Text((row.project?.name ?? L("전역", "Global")) + " · " + UsageEntry.line(SkillsCatalog.usage(row)))
                     .font(.system(size: 10)).foregroundStyle(.tertiary).lineLimit(1)
             }
             Spacer()

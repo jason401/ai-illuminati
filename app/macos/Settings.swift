@@ -1710,9 +1710,10 @@ struct MemoryView: View {
                     .font(.system(size: 11)).foregroundStyle(.secondary)
                 Spacer()
             } else {
+                let uses = memory.usage()
                 List {
                     ForEach(memory.data.items.reversed()) { item in
-                        MemoryRow(item: item)
+                        MemoryRow(item: item, uses: uses[item.id.uuidString])
                     }
                 }
                 .listStyle(.inset)
@@ -1738,6 +1739,7 @@ struct MemoryView: View {
 
 private struct MemoryRow: View {
     let item: MemoryItem
+    let uses: UsageEntry?   // memory_search hits (MemoryStore.usage)
 
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
@@ -1746,7 +1748,7 @@ private struct MemoryRow: View {
                 TextField("", text: Binding(get: { item.text }, set: { MemoryStore.shared.setItem(item.id, text: $0) }), axis: .vertical)
                     .textFieldStyle(.plain).font(.system(size: 12))
                 // A fact saved in an Enterprise chat goes only to that organization's Enterprise chats.
-                Text(([item.lock.map { "Enterprise · " + $0.name }, ChatLink.day(item.createdAt), item.roomTitle, item.by]).compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
+                Text(([item.lock.map { "Enterprise · " + $0.name }, ChatLink.day(item.createdAt), UsageEntry.line(uses), item.roomTitle, item.by]).compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
                     .font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
                     .help(item.lock.map { L("\($0.name) Enterprise 방에서 저장한 기억이라, 같은 조직의 Enterprise 방에서만 AI에게 줘요.",
                                             "Saved in a \($0.name) Enterprise chat: given to AIs only in that organization's Enterprise chats.") } ?? "")

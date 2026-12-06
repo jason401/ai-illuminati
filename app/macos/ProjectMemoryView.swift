@@ -40,6 +40,7 @@ struct ProjectMemorySection: View {
         let notes = memory.notes(project)
         let active = notes.filter { $0.state == .active }, archived = notes.filter { $0.state == .archived }
         let history = memory.history(project)
+        let uses = memory.usage(project)   // not published: read on each redraw, and again when the window is shown
         let folded = !full && !draft.open
         VStack(alignment: .leading, spacing: 8) {
             HStack {
@@ -107,7 +108,7 @@ struct ProjectMemorySection: View {
                     if !list.isEmpty {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(Self.title(kind) + " \(list.count)").font(.system(size: 12, weight: .semibold)).foregroundColor(.secondary)
-                            ForEach(short) { row($0, all: notes) }
+                            ForEach(short) { row($0, all: notes, uses: uses) }
                             if short.count < list.count {
                                 Button(L("\(list.count - short.count)개 더 보기 (새 창)", "\(list.count - short.count) more (in a window)")) {
                                     ProjectMemoryWindow.shared.show(discussion: discussion, project: project)
@@ -200,7 +201,7 @@ struct ProjectMemorySection: View {
 
     // MARK: A note
 
-    private func row(_ note: ProjectMemoryNote, all: [ProjectMemoryNote]) -> some View {
+    private func row(_ note: ProjectMemoryNote, all: [ProjectMemoryNote], uses: [String: UsageEntry]) -> some View {
         HStack(alignment: .top, spacing: 6) {
             Image(systemName: note.pinned ? "pin.fill" : "circle.fill")
                 .font(.system(size: note.pinned ? 11 : 5)).foregroundColor(note.pinned ? .orange : .secondary)
@@ -209,7 +210,7 @@ struct ProjectMemorySection: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(note.text).font(.system(size: 13)).textSelection(.enabled).lineLimit(full ? nil : 2)
                         .fixedSize(horizontal: false, vertical: true).help(full ? "" : note.text)
-                    Text(meta(note, all: all)).font(.system(size: 11)).foregroundColor(.secondary)
+                    Text(meta(note, all: all, use: uses[note.id.uuidString])).font(.system(size: 11)).foregroundColor(.secondary)
                 }
                 Spacer(minLength: 6)
                 buttons(note)
@@ -218,8 +219,8 @@ struct ProjectMemorySection: View {
         .padding(.vertical, 2)
     }
 
-    private func meta(_ note: ProjectMemoryNote, all: [ProjectMemoryNote]) -> String {
-        var parts = [note.by ?? "AI", Self.day(note.createdAt), note.verified ? L("확인됨", "Checked") : L("추측", "Guess")]
+    private func meta(_ note: ProjectMemoryNote, all: [ProjectMemoryNote], use: UsageEntry?) -> String {
+        var parts = [note.by ?? "AI", Self.day(note.createdAt), note.verified ? L("확인됨", "Checked") : L("추측", "Guess"), UsageEntry.line(use)]
         if note.pinned { parts.append(L("고정", "Pinned")) }
         if note.replaces != nil { parts.append(L("이전 메모 대체", "Replaced an earlier note")) }
         if note.state == .archived {
@@ -414,6 +415,8 @@ final class ProjectMemoryWindow {
             w.center()
             w.setFrameAutosaveName("AIIlluminatiProjectMemoryWindow")
             windows[project] = w
+        } else {
+            ProjectMemoryStore.shared.objectWillChange.send()   // uses since it was last open (UsageLog publishes nothing)
         }
         NSApp.activate(ignoringOtherApps: true)
         windows[project]?.makeKeyAndOrderFront(nil)

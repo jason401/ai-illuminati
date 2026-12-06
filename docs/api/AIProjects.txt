@@ -785,7 +785,9 @@ UsageEntry.count | var count: Int
 UsageEntry.init(count:lastUsed:recentChats:) | init(count: Int = 0, lastUsed: Date, recentChats: [UUID] = [])
 UsageEntry.init(from:) | init(from decoder: any Decoder) throws
 UsageEntry.lastUsed | var lastUsed: Date
+UsageEntry.line(_:now:) | static func line(_ entry: UsageEntry?, now: Date = Date()) -> String
 UsageEntry.recentChats | var recentChats: [UUID]
+UsageEntry.tag(_:) | static func tag(_ entry: UsageEntry?) -> String
 UsageLog | final class UsageLog
 UsageLog.entries(_:) | func entries(_ file: URL) -> [String : UsageEntry]
 UsageLog.flush() | func flush()

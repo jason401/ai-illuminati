@@ -231,6 +231,7 @@ public enum KnowledgeReview {
     // Enterprise facts (MemoryItem.lock) never reach the meeting: its AIs are open-chat accounts.
     static func material(_ candidates: [Candidate]) -> String {
         let memory = MemoryStore.shared.snapshot.open.items
+        let skillUses = SkillStore.shared.usage(), factUses = MemoryStore.shared.usage()
         var out: [String] = []
         for c in candidates {
             let row = c.row, content = row.content
@@ -254,13 +255,15 @@ public enum KnowledgeReview {
                     }
                 }
                 lines.append("Similar saved skills:" + (shown.isEmpty ? " none" : ""))
+                let projectUses = c.project.map { ProjectMemoryStore.shared.usage($0) } ?? [:]
                 for s in shown {
+                    let uses = (s.scope == "global" ? skillUses : projectUses)[s.skill.record.id.uuidString]
                     let detail = s.scope == "global" ? SkillStore.shared.read(s.skill.name)
                         : c.project.flatMap { ProjectSkillStore.shared.read(s.skill.name, project: $0) }
                     // Line breaks stay: a modify copies this body, and a flattened one came back as one paragraph.
                     let body = detail.map { String($0.document.body.prefix(similarBodyShown)).replacingOccurrences(of: "\n", with: "\n  ") } ?? ""
                     lines.append("- [s:\(short(s.skill.id))] \(s.scope) · \(s.skill.name)\(s.skill.record.userLocked ? " 🔒" : "")"
-                                 + (s.skill.record.enabled ? "" : " (off)") + " — \(s.skill.description)\n  body: \(body)")
+                                 + (s.skill.record.enabled ? "" : " (off)") + " — \(s.skill.description) \(UsageEntry.tag(uses))\n  body: \(body)")
                 }
             case .memory:
                 lines.append("text: " + (content["text"] ?? ""))
@@ -271,7 +274,7 @@ public enum KnowledgeReview {
                    !shown.contains(where: { $0.id == memory[i].id }) { shown.insert(memory[i], at: 0) }
                 lines.append("Similar saved facts:" + (shown.isEmpty ? " none" : ""))
                 for item in shown {
-                    lines.append("- [m:\(item.shortID)] \(item.text) (\(item.meeting == nil ? "the user's" : "added by a review"))")
+                    lines.append("- [m:\(item.shortID)] \(item.text) (\(item.meeting == nil ? "the user's" : "added by a review")) \(UsageEntry.tag(factUses[item.id.uuidString]))")
                 }
             }
             out.append(lines.joined(separator: "\n"))
@@ -289,6 +292,8 @@ public enum KnowledgeReview {
     - Skill names are lowercase letters, digits and hyphens. A fact is one short line in the user's language, no secrets.
     - Keep a skill body's line breaks: one rule or step per line, as in the saved skill.
     - 🔒 skills and the user's own facts may be modified too: the app keeps that change for the user's approval.
+    - "used"/"never used" counts skill reads and search hits on this Mac since 2026-12-05: one sign among others,
+      never a reason on its own to drop or remove anything.
     """
 
     static var resultPrompt: String { """

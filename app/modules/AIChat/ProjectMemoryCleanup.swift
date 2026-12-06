@@ -63,7 +63,7 @@ public enum ProjectMemoryCleanupLink {
         worker.prepareMeeting(room: room, binding: WorkspaceBinding(roots: []), appCalled: true)
         let rules = discussion.model.chatRules.trimmingCharacters(in: .whitespacesAndNewlines)
         let leader = team.first { [.claude, .codex, .gemini].contains($0.provider) }?.provider ?? team[0].provider
-        let notes = ProjectMemory.cleanupLines(ProjectMemoryStore.shared.notes(group.id))
+        let notes = ProjectMemory.cleanupLines(ProjectMemoryStore.shared.notes(group.id), uses: ProjectMemoryStore.shared.usage(group.id))
         DispatchQueue.global(qos: .utility).async {
             var applied = false
             defer {
@@ -151,7 +151,8 @@ public enum ProjectMemoryCleanupLink {
             "- [\(task.state.rawValue)] \(task.title)" + (task.result.map { "\n  " + $0 } ?? "")
         }
         let text = [
-            ("Active memory", notes),
+            ("Active memory (each line ends with its use: project_memory_search hits on this Mac since 2026-12-05, one sign among"
+                + " others, never a reason on its own to archive a note)", notes),
             ("Saved summaries of chats with recent answers or deferred evidence", summaries.map { "[\($0.id.uuidString)]\n\($0.summary)" }
                 + (missing == 0 ? [] : ["\(missing) recently answered chats have no saved summary."])),
             ("Recent Git commits", commits.map(\.line)),
@@ -176,6 +177,8 @@ public enum ProjectMemoryCleanupLink {
     Keep each text to one line in \(L("Korean", "English")), or preserve the original language when revising a note.
     Include pinned notes in the review and preserve lasting
     decisions. Do not restore deleted notes or infer facts from missing material.
+    A note's "used"/"never used" counts project_memory_search hits on this Mac since 2026-12-05: one sign among others,
+    never a reason on its own to archive a note.
     """ }
 
     private static func edits(from text: String) -> [ProjectMemoryEdit]? {

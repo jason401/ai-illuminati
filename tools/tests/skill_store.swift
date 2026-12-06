@@ -1055,7 +1055,8 @@ func testKnowledgeReview() {
     let fm = FileManager.default, memory = MemoryStore.shared, previousMemory = memory.snapshot
     let aside = home.appendingPathComponent("review-aside-\(UUID().uuidString.prefix(8))")
     let moved = [SkillStore.folder, KnowledgeCandidates.file(nil), KnowledgeReview.file,
-                 KnowledgeReview.attemptFile, KnowledgeReview.logFile]
+                 KnowledgeReview.attemptFile, KnowledgeReview.logFile, MemoryStore.usageFile]
+    UsageLog.shared.forget()
     try? fm.createDirectory(at: aside, withIntermediateDirectories: true)
     for (i, url) in moved.enumerated() where fm.fileExists(atPath: url.path) {
         try! fm.moveItem(at: url, to: aside.appendingPathComponent("\(i)"))
@@ -1063,6 +1064,7 @@ func testKnowledgeReview() {
     let project = ProjectBinding(root: "", common: "", remote: "", remoteURL: "", kind: "folderless", id: ProjectBinding.newID())
     let key = project.groupKey
     defer {
+        UsageLog.shared.forget()   // the fixture's uses never reach a later test or a restored file
         memory.update { $0 = previousMemory }
         try? fm.removeItem(at: ProjectMemoryStore.folder(key))
         for (i, url) in moved.enumerated() {
@@ -1114,6 +1116,9 @@ func testKnowledgeReview() {
     }
     let reviewSkill = global.list().first { $0.name == "review-output" }!
     let locks = global.list().first { $0.name == "locked-steps" }!
+    let usedAt = Date(timeIntervalSince1970: 1_796_040_000)   // 2026-11-30 12:00 UTC: the same day in every time zone near it
+    global.recordRead(reviewSkill.id, chat: nil, now: usedAt); global.recordRead(reviewSkill.id, chat: nil, now: usedAt)
+    memory.recordUse([userFact.id], chat: nil, now: usedAt)
     let decisions = """
     The meeting agreed:
     ```json
@@ -1165,6 +1170,11 @@ func testKnowledgeReview() {
          "locked-steps 🔒", "[m:\(userFact.shortID)]", "the user's", "no data", "project-build"].allSatisfy(p.contains)
             && !p.contains("Enterprise only") && !p.contains("[User]")
     }, "both AIs see candidates, similar saved skills and facts and the rules, never an Enterprise chat's candidate")
+    expect(speeches.allSatisfy { p in
+        p.contains("Use when reviewing generated output (used 2×, last 2026-11-30)")
+            && p.contains("사용자는 표 정리를 선호한다 (the user's) (used 1×, last 2026-11-30)")
+            && p.contains("Steps the user wrote (never used)") && p.contains("one sign among others")
+    }, "similar skills and facts end with their use, or (never used), and the rules say it is only one sign")
 
     answer = decisions
     expect(KnowledgeReviewLink.run(in: discussion), "the second review starts")

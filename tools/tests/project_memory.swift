@@ -1,6 +1,7 @@
 import Foundation
 import AIAccounts
 import AIChatRecords
+import AILocalization
 @testable import AIRuntime
 @testable import AIWorkspace
 @testable import AIProjects
@@ -157,6 +158,21 @@ func testProjectMemory() {
            && (try? String(contentsOf: goneFile, encoding: .utf8))?.contains(goneID.uuidString) == false,
            "uses dropped with a deleted folder do not come back when the folder is made again")
     try? FileManager.default.removeItem(at: gone)
+    // The screens' use line: calendar days, so last night is 1 day ago; one time or more; nothing yet.
+    let language = AppLanguage.current
+    let noon = Calendar.current.date(bySettingHour: 12, minute: 0, second: 0, of: Date())!
+    let lastNight = Calendar.current.date(byAdding: .hour, value: -13, to: noon)!
+    AppLanguage.current = .korean
+    expect(UsageEntry.line(UsageEntry(count: 5, lastUsed: Calendar.current.date(byAdding: .day, value: -3, to: noon)!), now: noon) == "마지막 사용 3일 전 · 5번"
+           && UsageEntry.line(UsageEntry(count: 1, lastUsed: noon), now: noon) == "마지막 사용 오늘 · 1번"
+           && UsageEntry.line(nil) == "아직 안 쓰임" && UsageEntry.line(UsageEntry(count: 0, lastUsed: noon)) == "아직 안 쓰임",
+           "the Korean use line counts days and uses, or says not used yet")
+    AppLanguage.current = .english
+    expect(UsageEntry.line(UsageEntry(count: 1, lastUsed: lastNight), now: noon) == "Last used 1 day ago · 1 time"
+           && UsageEntry.line(UsageEntry(count: 2, lastUsed: Calendar.current.date(byAdding: .day, value: -4, to: noon)!), now: noon) == "Last used 4 days ago · 2 times"
+           && UsageEntry.line(nil) == "Not used yet" && UsageEntry.tag(nil) == "(never used)",
+           "the English use line has singular and plural, and the meetings' tag says never used")
+    AppLanguage.current = language
     expect(chat.projectMemoryRule(gemma, chat: a.id).contains("Keychain에만") && !chat.projectMemoryRule(gemma, chat: a.id).contains("project_memory_add"),
            "a model without tools reads notes but gets no tool rule")
 
@@ -695,7 +711,10 @@ func testProjectMemoryCleanup() {
         let store = ProjectMemoryStore.shared
         _ = ProjectMemoryCleanup.apply([], meeting: UUID(), attendees: [], chats: [], commits: [], project: key,
                                        now: now.addingTimeInterval(-2 * 86_400))
-        _ = store.add(ProjectMemoryNote(kind: .progress, text: "active fixture note", pinned: true), project: key)
+        if case .saved(let used) = store.add(ProjectMemoryNote(kind: .progress, text: "active fixture note", pinned: true), project: key) {
+            store.recordUse([used.id], project: key, chat: nil, now: Date(timeIntervalSince1970: 1_796_040_000))   // 2026-11-30 12:00 UTC
+        } else { expect(false, "active fixture note saved") }
+        _ = store.add(ProjectMemoryNote(kind: .decision, text: "unused fixture note"), project: key)
         if case .saved(let archived) = store.add(ProjectMemoryNote(kind: .decision, text: "archived fixture note"), project: key) {
             _ = store.archive(archived.id, project: key)
         } else { expect(false, "archive fixture note saved") }
@@ -773,6 +792,12 @@ func testProjectMemoryCleanup() {
                     .allSatisfy { !prompt.contains($0) }
                 && view.project == nil && view.origin == .consulted && view.roots.allSatisfy { $0.writable != true }
         }, "both fake AIs see only the requested material and have a read-only meeting workspace")
+        expect(speeches.allSatisfy { _, prompt, _ in
+            prompt.contains("[progress, pinned] (used 1×, last 2026-11-30)") && prompt.contains("[decision] (never used)")
+                && prompt.contains("never a reason on its own to archive")
+        }, "each note line ends with its use, or (never used), and every speaker is told it is only one sign")
+        expect(prompts.contains { $0.1.contains("[MEETING RESULT]") && $0.1.contains("never a reason on its own to archive") },
+               "the result prompt says use is only one sign")
         expect(!start(), "automatic cleanup does not immediately repeat")
 
         discussion.workspaceAnswer = { _, prompt, _, _, _ in

@@ -1,4 +1,5 @@
 import Foundation
+import AILocalization
 
 // When skills, project notes and the user's facts were really used, for the cleanup meetings and the screens' "not used
 // for a long time": a skill read with skill_read, a note or fact found by project_memory_search / memory_search. Being in
@@ -15,6 +16,24 @@ public struct UsageEntry: Codable, Equatable {
         self.count = count
         self.lastUsed = lastUsed
         self.recentChats = recentChats
+    }
+
+    // The cleanup meetings' tag after a skill, note or fact: "(used 3×, last 2026-12-01)", or "(never used)" (also
+    // anything older than the log, so it is only one sign among others).
+    public static func tag(_ entry: UsageEntry?) -> String {
+        guard let entry, entry.count > 0 else { return "(never used)" }
+        let day = DateFormatter()
+        day.locale = Locale(identifier: "en_US_POSIX"); day.calendar = Calendar(identifier: .gregorian); day.dateFormat = "yyyy-MM-dd"
+        return "(used \(entry.count)×, last \(day.string(from: entry.lastUsed)))"
+    }
+
+    // The screens' line: "마지막 사용 3일 전 · 5번", or "아직 안 쓰임". Days count calendar days, so last night is 1.
+    public static func line(_ entry: UsageEntry?, now: Date = Date()) -> String {
+        guard let entry, entry.count > 0 else { return L("아직 안 쓰임", "Not used yet") }
+        let calendar = Calendar.current
+        let days = max(0, calendar.dateComponents([.day], from: calendar.startOfDay(for: entry.lastUsed), to: calendar.startOfDay(for: now)).day ?? 0)
+        let when = days == 0 ? L("오늘", "today") : L("\(days)일 전", days == 1 ? "1 day ago" : "\(days) days ago")
+        return L("마지막 사용 \(when) · \(entry.count)번", "Last used \(when) · \(entry.count) " + (entry.count == 1 ? "time" : "times"))
     }
 }
 

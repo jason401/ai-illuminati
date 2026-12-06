@@ -52,8 +52,11 @@ enum ProjectMemory {
             .compactMap { $0 }.joined(separator: ", ") + ")"
     }
 
-    static func cleanupLines(_ notes: [ProjectMemoryNote]) -> [String] {
-        notes.filter { $0.state == .active }.map { line($0) + " [\($0.kind.rawValue)\($0.pinned ? ", pinned" : "")]" }
+    // `uses`: the project's usage.json (ProjectMemoryStore.usage), shown at each line's end.
+    static func cleanupLines(_ notes: [ProjectMemoryNote], uses: [String: UsageEntry] = [:]) -> [String] {
+        notes.filter { $0.state == .active }.map {
+            line($0) + " [\($0.kind.rawValue)\($0.pinned ? ", pinned" : "")] " + UsageEntry.tag(uses[$0.id.uuidString])
+        }
     }
 
     // The block for the AI: pinned, decisions and facts, open progress, the last 14 days of work log. Over the

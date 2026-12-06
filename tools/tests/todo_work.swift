@@ -382,16 +382,15 @@ func testTodoSplitExecution() {
     try! store.attach(finish.id, files: [attachment])
 
     let cut = DispatchSemaphore(value: 0), resume = DispatchSemaphore(value: 0)
-    var work: [String] = [], reviews: [String] = [], failReview = true, pushedAfterFailedReview = false
+    var work: [String] = [], reviews: [String] = [], failReview = true
     let gitRestricted: Set<String> = ["git_push", "git_pull", "git_branch", "git_switch", "git_publish_stable"]
     let delegation: Set<String> = ["delegate_plan", "delegate_status", "delegate_result", "delegate_message",
                                    "delegate_cancel", "delegate_resync", "git_merge_sub", "sub_report", "sub_blocked"]
     chat.workspaceAnswer = { _, prompt, binding, _, _ in
         if prompt.hasPrefix("[REVIEW]") {
             reviews.append(prompt)
-            // The finish's first review fails: its push must wait for a review that goes through (on the retry).
+            // The finish's review fails: the review is advice, so the group still pushes once, with a note on the TODO.
             if failReview { failReview = false; return .failure(.failed("reviewer crashed")) }
-            pushedAfterFailedReview = remoteHead() != initialHead
             return .success("No issues")
         }
         let item = store.current.items.first { $0.state == .running }!
@@ -496,15 +495,16 @@ func testTodoSplitExecution() {
     expect(chat.runningRooms.contains(originalRoom) && store.current.ordered(finish.listID).first?.state == .running,
            "the first step starts while the finish room is answering a later message")
     chat.runningRooms.remove(originalRoom)
-    // Both finish attempts run Git and review while the other app test shards are also running.
+    // The finish runs Git and review while the other app test shards are also running.
     spin({ store.current.item(finish.id)?.state == .review && !chat.anyRunning }, tick: true, timeout: 100)
     let pieces = store.current.ordered(finish.listID)
     let results = pieces.map { "\($0.title)/\($0.state)/\($0.result ?? "-")/\($0.lastError ?? "-")" }
-    expect(work == ["First", "Second", "Finish", "Finish"] && pieces.map(\.state) == [.done, .done, .review] && !pushedAfterFailedReview
-           && pieces.map(\.result) == ["First report", "Second report", "Finish report"] && notices == ["Finish"],
-           "checkEach executes in order, a failed group review pushes nothing and retries the finish, and only the finish asks for a check; work \(work), pieces \(results), notices \(notices), waiting \(scheduler.waiting ?? "-"), reviews \(reviews.count)")
-    expect(reviews.count == 2 && reviews[1].contains(String(initialHead.prefix(8)))
-           && ["Early.txt", "First.txt", "Second.txt", "Finish.txt", "Finish2.txt"].allSatisfy { reviews[1].contains($0) },
+    expect(work == ["First", "Second", "Finish"] && pieces.map(\.state) == [.done, .done, .review]
+           && pieces.map(\.result) == ["First report", "Second report", "Finish report"] && notices == ["Finish"]
+           && pieces.last?.lastError == nil && pieces.last?.notes.contains { $0.kind == .system && $0.text.contains(L("검토 없이", "without a review")) } == true,
+           "checkEach executes in order, a failed group review still pushes once (a note, not an error), and only the finish asks for a check; work \(work), pieces \(results), notices \(notices), waiting \(scheduler.waiting ?? "-"), reviews \(reviews.count)")
+    expect(reviews.count == 1 && reviews[0].contains(String(initialHead.prefix(8)))
+           && ["Early.txt", "First.txt", "Second.txt", "Finish.txt"].allSatisfy { reviews[0].contains($0) },
            "the finish's review covers every piece and the original turn's early commit")
     expect(TodoStore(url: store.url).current.item(finish.id)?.splitRecord?.reviewBase == initialHead,
            "the review base survives reopening the board")

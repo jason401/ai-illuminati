@@ -250,7 +250,9 @@ struct SplitProgressCard: View {
                 if stopped {
                     HStack(spacing: 8) {
                         Image(systemName: "pause.circle").foregroundColor(.orange)
-                        Text(L("하위 작업이 멈췄어요. 작업 폴더와 브랜치는 남아 있어요.", "The sub-rooms stopped. Their work trees and branches stay."))
+                        Text(split.parts.contains { $0.state == .failed && !$0.removed }
+                             ? L("하위 작업이 보고 없이 끝났어요. 작업 폴더와 브랜치는 남아 있어요.", "A sub-room ended without a report. Its work tree and branch stay.")
+                             : L("하위 작업이 멈췄어요. 작업 폴더와 브랜치는 남아 있어요.", "The sub-rooms stopped. Their work trees and branches stay."))
                             .font(.system(size: 12)).fixedSize(horizontal: false, vertical: true)
                         Spacer()
                         Button(L("버리기", "Discard")) { state.discarding = true }

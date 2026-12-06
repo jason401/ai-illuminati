@@ -237,6 +237,18 @@ func testDelegate() {
     let discarded = SplitStore.shared.splits(stopRoom).first
     expect(problems.isEmpty && discarded?.closed == true && discarded?.parts.allSatisfy { $0.removed && !FileManager.default.fileExists(atPath: $0.tree?.path ?? "/") } == true
            && git(["for-each-ref", "refs/heads/sub/"], at: stop.root).isEmpty, "Discard removes the work trees and branches: \(problems)")
+    // A part whose turn ended without sub_report (failed) also gets Continue/Discard; before, its card stayed for good.
+    if var failed = stopped {
+        failed.paused = false
+        failed.parts[0].state = .failed
+        expect(failed.stopped, "a failed part next to a cancelled one offers Continue/Discard")
+        failed.parts[1].state = .reported
+        expect(failed.stopped, "a failed part next to a reported one offers Continue/Discard")
+        failed.parts[0].state = .reported
+        expect(!failed.stopped, "all reported: nothing to continue or discard")
+        failed.parts[0].state = .failed; failed.parts[0].removed = true
+        expect(!failed.stopped, "a failed part already discarded: nothing left")
+    }
 
     // Places: sub-rooms waiting for one keep it from other chats and TODOs.
     let saved = chat.runningRooms

@@ -47,10 +47,13 @@ public struct CollabEvent: Codable, Equatable {
     var outcome: String?       // outcome: yes, partly, no or unknown (as the asking AI reports it)
     var points: Int?, taken: Int?, left: Int?   // review: findings and what the lead says it took / left
     var priorCalls: Int?       // request: cards under the previous answer when the user asked for other AIs
-    public init(at: Date = Date(), kind: Kind, chat: UUID, turn: UUID? = nil, mode: String? = nil, from: String? = nil, fromKind: String? = nil, to: [String]? = nil, toKinds: [String]? = nil, purpose: String? = nil, call: Int? = nil, failed: Int? = nil, smallTalk: Bool? = nil, outcome: String? = nil, points: Int? = nil, taken: Int? = nil, left: Int? = nil, priorCalls: Int? = nil) {
+    var seconds: Double?       // review: how long the reviewer took (sets how long request_review waits)
+    var skipped: String?       // review: request_review went on without a review, and why (late, failed, nobody)
+    public init(at: Date = Date(), kind: Kind, chat: UUID, turn: UUID? = nil, mode: String? = nil, from: String? = nil, fromKind: String? = nil, to: [String]? = nil, toKinds: [String]? = nil, purpose: String? = nil, call: Int? = nil, failed: Int? = nil, smallTalk: Bool? = nil, outcome: String? = nil, points: Int? = nil, taken: Int? = nil, left: Int? = nil, priorCalls: Int? = nil, seconds: Double? = nil, skipped: String? = nil) {
         self.at = at; self.kind = kind; self.chat = chat; self.turn = turn; self.mode = mode; self.from = from; self.fromKind = fromKind
         self.to = to; self.toKinds = toKinds; self.purpose = purpose; self.call = call; self.failed = failed; self.smallTalk = smallTalk
         self.outcome = outcome; self.points = points; self.taken = taken; self.left = left; self.priorCalls = priorCalls
+        self.seconds = seconds; self.skipped = skipped
     }
 }
 

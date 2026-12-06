@@ -590,6 +590,20 @@ extension Discussion {
             return [.claude, .codex, .gemini].contains(account.provider) && permits(account, room: id)
                 && model.latestUsage[reviewerID]?.needsLogin != true && (model.latestUsage[reviewerID]?.leftNow ?? 50) > 0
         }
+        // request_review (Peer.swift): the lead asks for the review during its answer, before its one full test. Without
+        // the call the review below runs after the answer, as before.
+        let requested = ReviewRequest()
+        if let start, let session = activePeerSession, session.review {
+            let snapshot = start
+            PeerLink.shared.offerReview(session) { [weak self] asker, summary in
+                guard let self, let asker, [.claude, .codex, .gemini].contains(asker.provider) else { return "No review runs for this AI. Go on." }
+                return self.requestedReview(requested, id: id, index: index, worker: asker, reviewers: reviewers, binding: workspace, root: reviewRoot,
+                                            start: snapshot, question: question, summary: summary, token: cancellation) { text, status in
+                    run.setAppStep(0, text, status)
+                }
+            }
+            run.reviewPending = { !requested.requested && snapshot.changes(root: reviewRoot) != nil }
+        }
         while !cancellation.isCancelled && Date() < run.deadline && !run.activeExpired {
             let eligible = model.accounts.filter { [.claude, .codex, .gemini].contains($0.provider) && !excluded.contains($0.id) && Enterprise.permits($0, lock: chatLock) && (workers?.contains($0.id) ?? true) }
             let account = pickedLocal ?? preferred.flatMap { wanted in eligible.first { $0.id == wanted } }
@@ -675,7 +689,14 @@ extension Discussion {
                 notePeerOutcome(account, reply: tagless)
                 if let newState { self.saveState(newState, room: id, index: index) }
                 deliverSpaceBuild(tagless, room: id, turn: index, cancellation: cancellation)
-                let harvest = collectPictures(reply, account: account, since: started, id: id, index: index, cancellation: cancellation, ran: ran)
+                // Findings from request_review: the reply ends with the lead's count, which goes to the review card.
+                var kept = reply
+                if let found = requested.findings {
+                    let (shown, counts) = Peer.tally(reply, points: found.points)
+                    kept = shown
+                    markReview(id: id, index: index, found, counts: counts)
+                }
+                let harvest = collectPictures(kept, account: account, since: started, id: id, index: index, cancellation: cancellation, ran: ran)
                 let text = harvest.text
                 changeTurn(id, index, save: true) {
                     $0.final = text; $0.finalBy = speaker; $0.finalModel = ran.name; $0.partial = nil; $0.activity = nil; $0.status = ""
@@ -731,17 +752,19 @@ extension Discussion {
                 }
                 // Members who review: when this answer changed the project, one of them reads the changes and the
                 // lead fixes what is right, once, in the same turn (with the same backup and project lock).
-                if let start, account.provider != .ollama, !cancellation.isCancelled {
+                // Not when the lead already asked with request_review (its fixes came in the same answer).
+                if let start, account.provider != .ollama, !requested.requested, !cancellation.isCancelled {
                     run.endAttempt()
                     run.nextAttempt()
                     var reviewer: String?, reviewOK = false
                     let findings = reviewChanges(id: id, index: index, worker: account, reviewers: reviewers, binding: workspace,
-                                                 root: reviewRoot, start: start, question: question, reply: text, token: run.attempt) { name in
-                        reviewer = name; run.setAppStep(0, L("검토: \(name)", "Review: \(name)"), .doing)
+                                                 root: reviewRoot, start: start, question: question, reply: text, token: run.attempt) { peer in
+                        reviewer = self.label(peer); run.setAppStep(0, L("검토: \(self.label(peer))", "Review: \(self.label(peer))"), .doing)
                     } reviewed: { reviewOK = $0 }
+                    // A review that could not be done is advice missed, not a failure: the work still pushes (the card says why).
                     if let reviewer {
-                        run.setAppStep(0, L("검토: \(reviewer)", "Review: \(reviewer)"), reviewOK ? .done : .blocked)
-                        if !reviewOK && !cancellation.isCancelled { problem = L("\(reviewer)가 검토하지 못했어요.", "\(reviewer) could not review the changes.") }
+                        run.setAppStep(0, reviewOK || cancellation.isCancelled ? L("검토: \(reviewer)", "Review: \(reviewer)")
+                                       : L("검토 없이 진행: \(reviewer) 실패", "Went on without a review: \(reviewer) failed"), .done)
                     }
                     if let findings, !cancellation.isCancelled {
                         run.setAppStep(1, L("검토 반영", "Apply the review"), .doing)

@@ -750,6 +750,109 @@ func testPeerReview() {
     print("PASS: review (members: lead works, the other opines and reviews read only, four asks per answer, only changes reviewed, one fix in the same turn, older review chats migrate)")
 }
 
+func testRequestReview() {
+    // request_review: the lead asks for the review during its answer (before its one full test). It waits at most
+    // Peer.reviewWait; a reviewer that fails at once gives way to the next member; the review never stops the work.
+    let claude = Account(id: "rr-claude", provider: .claude, name: "C"), codex = Account(id: "rr-codex", provider: .codex, name: "G")
+    let gemini = Account(id: "rr-gemini", provider: .gemini, name: "Gem")
+    let root = URL(fileURLWithPath: AccountStore.home).appendingPathComponent("request-review-" + UUID().uuidString)
+    try! FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    func git(_ args: [String]) -> String { try! ProjectProcess.git(args, root: root.path) }
+    _ = git(["init", "-b", "main"]); _ = git(["config", "user.name", "Fixture"]); _ = git(["config", "user.email", "fixture@example.invalid"])
+    _ = git(["remote", "add", "origin", root.path + "/unused-origin"])
+    try! "Baseline\n".write(to: root.appendingPathComponent("README.md"), atomically: true, encoding: .utf8)
+    _ = git(["add", "README.md"]); _ = git(["commit", "-m", "Initial"])
+    let model = AppModel()
+    model.accounts = [claude, codex, gemini]
+    let chat = Discussion(model: model)
+    chat.configure { $0.mode = 0; $0.leadID = claude.id }
+    chat.toggleMember(claude.id); chat.toggleMember(codex.id); chat.toggleMember(gemini.id)
+    chat.change(chat.currentID) { $0.workspace = WorkspaceBinding(roots: [WorkspaceRoot(path: root.path, directory: true)], project: try! ProjectProcess.inspect(root.path)) }
+    chat.routeJudge = { _ in (.work, "Judge") }
+    let room = chat.currentID, lock = NSLock()
+    var leadPrompts: [String] = [], reviewers: [String] = [], replies: [String] = [], again: [String] = [], offered: [String] = []
+    var verdict = "No issues", failures = 0, delay: TimeInterval = 0, step = 0, change = true, took: TimeInterval = 0
+    func text(_ result: [String: Any]) -> String { ((result["content"] as? [[String: Any]])?.first?["text"] as? String) ?? "" }
+    chat.workspaceAnswer = { account, prompt, binding, _, _ in
+        if account.id != claude.id {
+            lock.lock(); reviewers.append(account.id); let fail = failures > 0; if fail { failures -= 1 }; let wait = delay; let said = verdict; lock.unlock()
+            if wait > 0 { Thread.sleep(forTimeInterval: wait) }
+            return fail ? .failure(.failed("usage limit")) : .success(said)
+        }
+        leadPrompts.append(prompt); step += 1
+        let context = ToolContext(room: room, roots: binding.roots, asker: account)
+        offered = PeerLink.shared.tools(context: context).compactMap { $0["name"] as? String }
+        if change {
+            try! "Change \(step)\n".write(to: root.appendingPathComponent("README.md"), atomically: true, encoding: .utf8)
+            _ = try! ProjectProcess.git(["commit", "-am", "Change \(step)"], root: root.path)
+        }
+        let asked = Date()
+        let reply = text(PeerLink.shared.call("request_review", ["summary": "README now says Change \(step)."], context: context))
+        replies.append(reply); took = Date().timeIntervalSince(asked)
+        again.append(text(PeerLink.shared.call("request_review", ["summary": "again"], context: context)))
+        return .success(reply.contains("[Review of your changes") ? "Fixed README.\nReview: taken 1, left 0" : "Done \(step).")
+    }
+    var problems: [Any] = []
+    let observer = NotificationCenter.default.addObserver(forName: .projectWorkEnded, object: nil, queue: nil) { problems.append($0.userInfo?["problem"] as Any) }
+    defer { NotificationCenter.default.removeObserver(observer) }
+    func send(_ message: String) {
+        chat.draft = message; chat.send()
+        let deadline = Date().addingTimeInterval(30)
+        while Date() < deadline && (chat.anyRunning || chat.current.turns.last?.final == nil) { RunLoop.main.run(until: Date().addingTimeInterval(0.03)) }
+    }
+    func reviewCount() -> Int { lock.lock(); defer { lock.unlock() }; return reviewers.count }
+
+    // Findings: they come back to the lead in the same answer; no review and no fix pass after it.
+    verdict = "1. README.md:1 should say Third."
+    send("Change the README.")
+    let found = chat.current.turns.last
+    expect(leadPrompts.first?.contains("request_review") == true && offered.first == "request_review" && offered.contains("ask_ai"),
+           "the lead is told to ask for the review itself, before its full test")
+    expect(replies.last?.contains("[Review of your changes") == true && replies.last?.contains("README.md:1 should say Third.") == true
+           && replies.last?.contains("Review: taken N, left M") == true && replies.last?.contains("full test once") == true, "the findings come back in the tool's reply")
+    expect(again.last?.contains("already requested") == true && reviewCount() == 1 && leadPrompts.count == 1, "once per answer: no second review, no fix pass after the answer")
+    expect(found?.final == "Fixed README." && found?.peerNotes?.count == 1
+           && found?.peerNotes?.first?.headline?.contains(L("지적 1개 → 반영 1개 / 안 반영 0개", "1 point → 1 taken / 0 left")) == true,
+           "the lead's count goes to the review card and leaves the reply")
+
+    // The first reviewer fails at once (usage limit): the next member reviews, within the same wait.
+    verdict = "No issues"; failures = 1
+    let before = reviewCount()
+    send("Change the README again.")
+    lock.lock(); let pair = Array(reviewers.suffix(2)); lock.unlock()
+    expect(reviewCount() == before + 2 && Set(pair).count == 2 && !pair.contains(claude.id) && replies.last?.contains("no issues") == true
+           && chat.current.turns.last?.error == nil, "a reviewer that fails gives way to the next member once")
+
+    // Both fail: no review, and the work goes on (no problem reported, the step is not blocked).
+    failures = 2
+    send("Change it a third time.")
+    let failed = chat.current.turns.last
+    expect(replies.last?.hasPrefix("No review: the review failed") == true && failed?.error == nil && failed?.final == "Done \(step)."
+           && failed?.plan?.allSatisfy { $0.status == .done } == true, "nobody could review: go on without it")
+    let ended = Date().addingTimeInterval(3)
+    while Date() < ended && problems.count < 3 { RunLoop.main.run(until: Date().addingTimeInterval(0.03)) }
+    expect(problems.count == 3 && problems.allSatisfy { ($0 as? String) == nil }, "a review that could not be done is no problem for the turn (it pushes, a TODO is not an error)")
+
+    // Too slow: the lead goes on after the wait; the late review only updates its card.
+    let wait = Peer.reviewWait
+    Peer.reviewWait = 1; delay = 2.5
+    send("Change it a fourth time.")
+    let slow = chat.current.turns.last
+    expect(replies.last?.contains("no result within") == true && took < 2 && slow?.error == nil
+           && slow?.plan?.first?.text.contains(L("검토 없이 진행", "Went on without a review")) == true, "a late review does not hold the lead")
+    let late = Date().addingTimeInterval(5)
+    while Date() < late && chat.current.turns.last?.peerNotes?.first?.headline?.contains(L("검수 중", "reviewing")) != false { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+    expect(chat.current.turns.last?.peerNotes?.first?.headline?.contains(L("문제 없음", "no issues")) == true && leadPrompts.count == 4,
+           "the late result shows on its card; the lead is not called again")
+    Peer.reviewWait = wait; delay = 0
+
+    // Nothing changed yet: nothing to review, and the call is not used up.
+    change = false
+    send("Look at the README.")
+    expect(replies.last?.contains("Nothing changed") == true && again.last?.contains("Nothing changed") == true, "no changes: nothing to review")
+    print("PASS: request_review (findings in the same answer, next member after a failure, late or failed reviews never stop the work)")
+}
+
 func testRoute() {
     expect(Route.parse("WORK") == .work && Route.parse(" one.") == .one && Route.parse("ALL") == .all && Route.parse("Opinion") == .all
            && Route.parse("ONE, not ALL") == nil && Route.parse("NONE") == nil && Route.parse("음") == nil, "the sorter's word is read, whole words only")

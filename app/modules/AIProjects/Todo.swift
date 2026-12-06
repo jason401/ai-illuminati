@@ -1947,14 +1947,15 @@ public final class TodoScheduler: ObservableObject {
                     } else { t.state = .needsYou; t.question = question; t.unreported = true; t.standIns = 0 }   // each question its own two steps
                 }
             } else if let report, let summary = report.summary {
-                // The review could not be done: the result still waits for the check, with that said on its card.
+                // The review could not be done: advice missed, not an error (the full test was the gate); a note says so.
                 let unreviewed = turn.unreviewed
                 try? store.change(item.id) { t in
                     guard t.state == .running else { return }
                     t.state = t.piece == .step ? .done : .review
                     t.result = summary; t.assumptions = report.assumptions; t.files = report.files; t.report = nil
                     t.question = nil; t.unreported = t.state == .review; t.delegated = 0
-                    t.lastError = unreviewed ? L("검수하지 못했어요. 채팅에서 이유를 확인해 주세요.", "The review could not be done. See the chat for why.") : nil
+                    t.lastError = nil
+                    if unreviewed { t.notes.append(TodoNote(kind: .system, text: L("검토 없이 진행했어요. 이유는 채팅의 검토 카드에 있어요.", "Went on without a review. The chat's review card says why."))) }
                 }
             } else {
                 try? store.change(item.id) { t in

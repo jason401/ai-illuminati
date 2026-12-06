@@ -791,7 +791,7 @@ Public names and why (everything else stays internal: `ProjectError`, `ProjectTo
   `recover`, `maxAttempts`, `startDrafts`, `url` and TodoItem's `attempts`/`notes`/`report`/`interrupted` are public also so the
   contract can watch the state changes from outside (nothing else of the module was opened for a test).
 - `ProjectRun` (the turn's capability: `init`, `nextAttempt`, `endAttempt`, `validate`, `checkpoint`, `setPlan`, `setAppStep`,
-  `note`, `log`, the `on…` callbacks, `generation`, `attempt`, `deadline`, `committed`/`pushed`; `bigWork`: a retried, helped or hour-long split TODO, which the chat runs at a higher thinking level; `deferPush`/`pushWanted`: a project chat (plain or TODO) sets `deferPush`, git_push only asks, and the chat reads `pushWanted` at the turn's end), `ProjectProcess` (`run`,
+  `note`, `log`, the `on…` callbacks, `generation`, `attempt`, `deadline`, `committed`/`pushed`; `bigWork`: a retried, helped or hour-long split TODO, which the chat runs at a higher thinking level; `deferPush`/`pushWanted`: a project chat (plain or TODO) sets `deferPush`, git_push only asks, and the chat reads `pushWanted` at the turn's end; `reviewPending`: the chat says whether this turn's review was not requested yet, so git_push reminds the AI to call request_review first), `ProjectProcess` (`run`,
   `git`, `inspect`, `documents`, `Reply`), `ProjectCenter`, `ProjectApproval`, `ProjectRules` (`read`, `Part`),
   `ProjectInfoStore`, `ProjectCreator` (`prepare`, `create`, `createFolderless`, `folderlessBinding`, `summary`,
   `defaultLocation`, `Plan`): `runProjectSolo`, the menus, Project info, the review (`ProjectSnapshot`).
@@ -1091,7 +1091,7 @@ Depends on AIAccounts, AILocalization, AIRuntime (`NativeSessions.directory` in 
 Public names and why: the moved types were already public (C1a, C1b reasons). New in T4, each asked for by the compiler:
 `ChatPaths`/`ChatPaths.dir` (ChatStore stays above and takes its folder from here); `RoomDocuments.extensions`
 (MaterialReader checks the kinds) and `keepDropped` (ChatWindow's drop); `ChatStorage.describe` (`StorageLink` stays above);
-`CollabEvent.init(at:kind:chat:…:priorCalls:)` (Swift's memberwise init is internal; Peer builds events; the fields stay
+`CollabEvent.init(at:kind:chat:…:priorCalls:seconds:skipped:)` (Swift's memberwise init is internal; Peer builds events; the fields stay
 internal and the synthesized `Codable` is unchanged), `CollabLog.add`, `smallTalk(_:)`, `asksOthers(_:)` (Peer).
 Internal (boundary): `CollabLog.maxBytes`, `CollabLog.file`, the `Summary` counts, `RoomDocuments.read`.
 

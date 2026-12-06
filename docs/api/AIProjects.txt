@@ -335,6 +335,7 @@ ProjectRun.onWaiting | var onWaiting: ((Bool) -> Void)?
 ProjectRun.outer | let outer: DebateCancellation
 ProjectRun.pushWanted | var pushWanted: Bool { get }
 ProjectRun.pushed | var pushed: Bool
+ProjectRun.reviewPending | var reviewPending: (() -> Bool)?
 ProjectRun.room | let room: UUID
 ProjectRun.setAppStep(_:_:_:) | func setAppStep(_ i: Int, _ text: String, _ status: WorkStep.Status)
 ProjectRun.setPlan(_:note:generation:tool:) | @discardableResult func setPlan(_ steps: [WorkStep], note: String?, generation: Int, tool: Bool) -> Bool

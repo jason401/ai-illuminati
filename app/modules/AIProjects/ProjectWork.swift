@@ -420,6 +420,8 @@ public final class ProjectRun {
     // GitLink.pushDeferred when the turn ends well. Without a successful end the commits stay local (a TODO retries).
     public var deferPush = false
     public internal(set) var pushWanted = false
+    // The chat's answer to "does this turn still wait for request_review?" (Peer.swift): git_push then says to ask first.
+    public var reviewPending: (() -> Bool)?
     // Tool results for this turn's work log; the chat shows them under the reply, not above the chat.
     public var onNote: (([String]) -> Void)?
     private var notes: [String] = []
@@ -980,7 +982,9 @@ public final class GitLink: ToolProvider {
             guard branch == "main" || branch.hasPrefix("feature/") || branch.hasPrefix("codex/") || branch.hasPrefix("fix/") else { throw ProjectError.make("Push supports main or a feature/fix/codex branch. Use the publish tool for stable.") }
             if run.deferPush && !app {
                 run.pushWanted = true
-                return "Push requested. The app pushes HEAD of " + branch + " once, after the review and your fixes, when this turn ends; do not push any other way. Commit later fixes as usual; nothing else is needed for the push."
+                let first = run.reviewPending?() == true
+                    ? " Your changes are not reviewed yet: call request_review now, fix what is right, then run the full test once (the push stays requested)." : ""
+                return "Push requested. The app pushes HEAD of " + branch + " once, after the review and your fixes, when this turn ends; do not push any other way. Commit later fixes as usual; nothing else is needed for the push." + first
             }
             let sha = try git(["rev-parse", "HEAD"])
             let result = try git(["push", run.binding.remote, sha + ":refs/heads/" + branch], timeout: 180)

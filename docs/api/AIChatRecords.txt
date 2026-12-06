@@ -47,7 +47,7 @@ CollabEvent.Kind.outcome | case outcome
 CollabEvent.Kind.request | case request
 CollabEvent.Kind.review | case review
 CollabEvent.Kind.reviewed | case reviewed
-CollabEvent.init(at:kind:chat:turn:mode:from:fromKind:to:toKinds:purpose:call:failed:smallTalk:outcome:points:taken:left:priorCalls:) | init(at: Date = Date(), kind: CollabEvent.Kind, chat: UUID, turn: UUID? = nil, mode: String? = nil, from: String? = nil, fromKind: String? = nil, to: [String]? = nil, toKinds: [String]? = nil, purpose: String? = nil, call: Int? = nil, failed: Int? = nil, smallTalk: Bool? = nil, outcome: String? = nil, points: Int? = nil, taken: Int? = nil, left: Int? = nil, priorCalls: Int? = nil)
+CollabEvent.init(at:kind:chat:turn:mode:from:fromKind:to:toKinds:purpose:call:failed:smallTalk:outcome:points:taken:left:priorCalls:seconds:skipped:) | init(at: Date = Date(), kind: CollabEvent.Kind, chat: UUID, turn: UUID? = nil, mode: String? = nil, from: String? = nil, fromKind: String? = nil, to: [String]? = nil, toKinds: [String]? = nil, purpose: String? = nil, call: Int? = nil, failed: Int? = nil, smallTalk: Bool? = nil, outcome: String? = nil, points: Int? = nil, taken: Int? = nil, left: Int? = nil, priorCalls: Int? = nil, seconds: Double? = nil, skipped: String? = nil)
 CollabEvent.init(from:) | init(from decoder: any Decoder) throws
 CollabLog | enum CollabLog
 CollabLog.Summary | struct Summary

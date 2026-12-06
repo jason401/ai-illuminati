@@ -57,7 +57,7 @@ func testCollabLog() {
     let legacy = PeerLink.Session(room: room, turn: turn, review: true) { _, _ in asked += 1; return "view" }
     legacy.mode = .off
     PeerLink.shared.open(legacy)
-    expect(names(PeerLink.shared.tools(context: member)) == ["ask_peer"] && ConveneLink.shared.tools(context: member).isEmpty, "off: only ask_peer, no meetings")
+    expect(names(PeerLink.shared.tools(context: member)) == ["request_review", "ask_peer"] && ConveneLink.shared.tools(context: member).isEmpty, "off: only ask_peer (and request_review for work under review), no meetings")
     expect(PeerLink.shared.call("ask_ai", ["message": "x"], context: member)["isError"] as? Bool == true && asked == 0, "off: ask_ai is refused")
     expect(text(PeerLink.shared.call("ask_peer", ["message": "plan"], context: member)) == "view", "off: ask_peer works as before")
     _ = PeerLink.shared.call("ask_peer", ["message": "again"], context: member)

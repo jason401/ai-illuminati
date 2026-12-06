@@ -721,6 +721,16 @@ public enum ProjectWork {
             try ProjectProcess.git(args, root: root, token: token, timeout: max(1, timeout - Date().timeIntervalSince(start)))
         }
     }
+    // What project_run checks after approval: the working files, .git/config and .git/hooks. The rest of .git (objects,
+    // refs, the index, the work trees' records) changes under any git call of another work tree or the app (a sub-room's
+    // git status or commit), which refused the main room's approved command.
+    static func runStamps(_ root: String) throws -> [String: WorkspaceBackup.Stamp] {
+        try WorkspaceBackup.stamps([WorkspaceRoot(path: root, directory: true)]).filter { key, _ in
+            guard let slash = key.firstIndex(of: "/") else { return true }
+            let path = key[key.index(after: slash)...]
+            return !path.hasPrefix(".git/") || path == ".git/config" || path.hasPrefix(".git/hooks/")
+        }
+    }
     // project_run runs one at a time per repository, across its work trees and app instances: tests of sub-rooms at once
     // were slow and shared one test cache lock (test-cache.lock). The others wait in line until their deadline or a stop.
     static func oneRun<T>(_ root: String, until deadline: Date, token: DebateCancellation?, waiting: () -> Void, _ body: () throws -> T) throws -> T {
@@ -1028,14 +1038,14 @@ public final class GitLink: ToolProvider {
                   let commands = config["commands"] as? [String: [String: Any]], let command = commands[selected],
                   let exe = command["executable"] as? String, exe.hasPrefix("/"), let argv = command["args"] as? [String] else { throw ProjectError.make("Unknown or invalid named project command. Add it to .ai-illuminati.json (absolute executable, args array) and call project_run again.") }
             let status = run.binding.isDocuments ? "" : try git(["status", "--short"])
-            let tree = try WorkspaceBackup.stamps([WorkspaceRoot(path: run.binding.root, directory: true)])
+            let tree = try ProjectWork.runStamps(run.binding.root)
             if run.fullAuto { run.note("project_run (full auto): " + exe + " " + argv.joined(separator: " ")) }
             else {
                 let line = exe + " " + argv.joined(separator: " ")
                 try approve("프로젝트 실행 / Run project command", "Runs outside the AI sandbox as your user.\n" + run.binding.root + "\n" + line + "\n" + status,
                             command: selected + ": " + line, same: CommandIdentity.key(executable: exe, args: argv, tree: run.binding.root, config: data, permission: "user"))
             }
-            guard try Data(contentsOf: url) == data, try WorkspaceBackup.stamps([WorkspaceRoot(path: run.binding.root, directory: true)]) == tree else { throw ProjectError.make("Command changed after approval. Request it again.") }
+            guard try Data(contentsOf: url) == data, try ProjectWork.runStamps(run.binding.root) == tree else { throw ProjectError.make("Command changed after approval. Request it again.") }
             // "[n/m] name" lines show under the current step; their times go to project-timings for later estimates.
             let progress = RunProgress(command: selected) { text in if !run.setSub(text) { run.note(text) } }
             defer { run.setSub(nil) }

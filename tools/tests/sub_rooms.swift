@@ -344,6 +344,15 @@ func testDelegate() {
     let runs = [ProjectRun(room: UUID(), binding: queue, token: DebateCancellation(), fullAuto: true),
                 ProjectRun(room: UUID(), binding: try! ProjectProcess.inspect(qt.path), token: DebateCancellation(), fullAuto: true)]
     for run in runs { ProjectWork.register(run); run.nextAttempt() }
+    // A work tree's git (its index under the shared .git) does not count as the approved command changing; the
+    // working files, .git/config and .git/hooks do.
+    let stamped = try! ProjectWork.runStamps(queue.root)
+    _ = git(["status", "--short"], at: qt.path); _ = git(["commit", "-q", "--allow-empty", "-m", "tree"], at: qt.path)
+    let afterGit = try! ProjectWork.runStamps(queue.root)
+    try! "#!/bin/sh\n".write(toFile: queue.root + "/.git/hooks/pre-commit", atomically: true, encoding: .utf8)
+    expect(afterGit == stamped && (try! ProjectWork.runStamps(queue.root)) != stamped && !stamped.keys.contains { $0.contains(".git/objects") },
+           "another work tree's git is not a change to the command, a hook is")
+    try? FileManager.default.removeItem(atPath: queue.root + "/.git/hooks/pre-commit")
     let began = Date(), group = DispatchGroup()
     var exits: [String] = []
     for run in runs {

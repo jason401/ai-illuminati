@@ -65,8 +65,9 @@ public final class AssistantCenter: ObservableObject {
     // The user's saved facts for one turn, those that match its text first (App: MemoryStore's open facts).
     public var userMemory: (_ question: String) -> String = { _ in "" }
     // A lasting fact about the user (a preference, who they are) goes to the app's knowledge review as a candidate, never
-    // straight into the user's facts: nil when queued, else why not. turn: the turn's room; question: the user's message.
-    public var proposeUserFact: ((_ text: String, _ evidence: String, _ turn: UUID, _ question: String) -> String?)?
+    // straight into the user's facts: nil when queued, else why not. turn: the turn's room; question: the user's message;
+    // outside: the turn read someone else's writing (the candidate then goes to the user's approval only, never a meeting).
+    public var proposeUserFact: ((_ text: String, _ evidence: String, _ turn: UUID, _ question: String, _ outside: Bool) -> String?)?
     // The user's enabled global skills (name, one-line description) and one's body for skill_read; the App leaves out
     // project skills, since the assistant is not an Enterprise room.
     public var skills: () -> [(name: String, description: String)] = { [] }
@@ -549,7 +550,7 @@ public final class AssistantCenter: ObservableObject {
     public func noteToolCall(_ name: String, for room: UUID) {
         if AssistantPolicy.readsOutside(name) { noteOutsideInput(for: room) }
     }
-    func outsideInput(for room: UUID) -> Bool {
+    public func outsideInput(for room: UUID) -> Bool {
         lock.lock(); defer { lock.unlock() }
         return rooms[room]?.outside == true
     }

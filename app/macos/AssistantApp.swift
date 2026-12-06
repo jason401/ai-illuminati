@@ -47,8 +47,8 @@ enum AssistantApp {
         }
         center.userMemory = { MemoryStore.shared.assistantRule(question: $0) }
         // Lasting facts about the user go through the chat's candidate inbox and knowledge review; skills are the global ones only.
-        center.proposeUserFact = { text, evidence, turn, question in
-            let submit = { SkillLink.assistantPropose(text, evidence: evidence, turn: turn, question: question) }
+        center.proposeUserFact = { text, evidence, turn, question, outside in
+            let submit = { SkillLink.assistantPropose(text, evidence: evidence, turn: turn, question: question, outside: outside) }
             return Thread.isMainThread ? submit() : DispatchQueue.main.sync(execute: submit)
         }
         center.skills = { SkillLink.assistantSkills() }

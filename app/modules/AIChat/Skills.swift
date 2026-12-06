@@ -297,9 +297,13 @@ public final class SkillLink: ToolProvider {
     }
 
     // A lasting fact about the user from an assistant turn: a candidate for the knowledge review, like memory_propose.
-    // nil when queued, else why not. question: the user's message in that turn ("기억하지 마" stops it).
-    public static func assistantPropose(_ text: String, evidence: String, turn: UUID, question: String) -> String? {
-        KnowledgeCandidates.shared.submitAssistant(text, evidence: evidence, turn: turn, question: question, memory: MemoryLink.shared.store.snapshot)
+    // nil when queued, else why not. question: the user's message in that turn ("기억하지 마" stops it). outside: the turn
+    // read someone else's writing: the candidate goes to the user's Inbox at once and never to a review meeting.
+    public static func assistantPropose(_ text: String, evidence: String, turn: UUID, question: String, outside: Bool = false) -> String? {
+        if let why = KnowledgeCandidates.shared.submitAssistant(text, evidence: evidence, turn: turn, question: question,
+                                                                memory: MemoryLink.shared.store.snapshot, tainted: outside) { return why }
+        if outside { KnowledgeReview.holdTainted() }
+        return nil
     }
 
     func rule(_ account: Account, room: UUID, binding: WorkspaceBinding, question: String) -> String {

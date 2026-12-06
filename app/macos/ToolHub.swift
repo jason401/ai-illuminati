@@ -168,11 +168,11 @@ final class ToolHub {
         if assistant != nil { available = providers }
         // Looked up once: off the main thread it waits for the main thread, so not once per listed tool.
         let notion = assistant == .user ? AssistantApp.notionServer?.name : nil
-        func allowed(_ name: String) -> Bool {
+        func allowed(_ name: String, outside: Bool = false) -> Bool {
             guard let assistant else { return !AssistantFiles.names.contains(name) }
             guard assistant == .worker || AssistantCenter.shared.profile(for: context.room) == assistant else { return false }
             return AssistantFiles.names.contains(name)
-                || AssistantPolicy.allows(name, profile: assistant, notion: notion)
+                || AssistantPolicy.allows(name, profile: assistant, notion: notion, outside: outside)
         }
         switch message["op"] as? String {
         case "tools":
@@ -185,7 +185,9 @@ final class ToolHub {
                 return listed
             }
             let slow = Set(ExternalMCP.shared.slowTools).union(MacControl.handNames).union(face).union(Mendeley.allToolNames)
-            let exposed = tools.filter { ($0["name"] as? String).map(allowed) == true }
+            // After an outside read the assistant's list leaves out what such a turn may not do; a call still gets the reason.
+            let outside = assistant != nil && AssistantCenter.shared.outsideInput(for: context.room)
+            let exposed = tools.filter { ($0["name"] as? String).map { allowed($0, outside: outside) } == true }
             return ["tools": exposed, "slow": exposed.compactMap { $0["name"] as? String }.filter(slow.contains)]
         case "call":
             let name = message["name"] as? String ?? ""

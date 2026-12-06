@@ -5,7 +5,8 @@ import Foundation
 //               approval cards (a calendar event, a TODO draft); never the ones below.
 //   background  a time, its own wake or an event woke it and nobody watches: reads and its own tools only.
 //   tainted     background, and outside writing (a mail, a message) led to it: the same tools; its plans carry ⚠ and
-//               can never start without the user.
+//               can never start without the user. A user turn that read outside writing keeps its tools, but never
+//               proposes a fact about the user (assistant_user_fact_propose).
 // The App's tool gateway asks `allows` for every listed and called name, so a tool left out is not there at all.
 //   digest      the app's own digest of synced changes: no tools at all, its answer is checked JSON.
 public enum AssistantProfile: String, Codable { case user, background, tainted, worker, digest }
@@ -35,11 +36,15 @@ public enum AssistantPolicy {
     // turns use the app's fixed-query snapshots instead (AssistantSources), so outside writing cannot steer a query.
     static let userReads: Set<String> = ["notion-search", "notion-fetch", "notion-query-data-sources", "notion-query-meeting-notes"]
     // notion: the name of the server the app found at mcp.notion.com and is switched on (the user may have named it anything); no other server counts.
-    public static func allows(_ name: String, profile: AssistantProfile, notion: String? = nil) -> Bool {
+    // outside: this turn already read someone else's writing (readsOutside); the gateway's list passes it, so the tool is
+    // not offered then, and AssistantTools refuses a call with the reason.
+    public static func allows(_ name: String, profile: AssistantProfile, notion: String? = nil, outside: Bool = false) -> Bool {
         switch profile {
         case .worker, .digest: return false
-        // Outside writing may not change settings, nor plant a "fact" about the user in the app's memory.
+        // Outside writing may not change settings, nor plant a "fact" about the user in the app's memory (every AI reads it):
+        // not when it woke the turn, nor after a mail or message was read in the user's own turn.
         case .tainted where name == "assistant_settings_set" || name == "assistant_user_fact_propose": return false
+        case _ where outside && name == "assistant_user_fact_propose": return false
         default: break
         }
         if ownTools.contains(name) || readTools.contains(name) { return true }

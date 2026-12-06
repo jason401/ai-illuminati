@@ -435,9 +435,9 @@ expect(grant?.tainted == true && grant?.by == "assistant" && grant?.rank == 0, "
 
 // A lasting fact about the user is a proposal for the app's memory (the App's knowledge review), never saved here; the
 // user's skills are listed so skill_read can be used, within 800 characters, those that match the turn first.
-var proposed: [(text: String, evidence: String, turn: UUID, question: String)] = []
-lane.proposeUserFact = { text, evidence, turn, question in
-    proposed.append((text, evidence, turn, question)); return proposed.count > 1 ? "one per turn" : nil
+var proposed: [(text: String, evidence: String, turn: UUID, question: String, outside: Bool)] = []
+lane.proposeUserFact = { text, evidence, turn, question, outside in
+    proposed.append((text, evidence, turn, question, outside)); return proposed.count > 1 ? "one per turn" : nil
 }
 lane.skills = { [("meeting-result-slides", "Make meeting slides from results."), ("todo-authoring", "Write TODOs.")] }
 lane.readSkill = { $0 == "todo-authoring" ? "[Skill: todo-authoring] the body" : nil }
@@ -447,7 +447,7 @@ lane.runTurn = { turn in
     let room = ToolContext(room: turn.room, roots: [])
     laneTools = AssistantTools.shared.tools(context: room).compactMap { $0["name"] as? String }
     let call = { (name: String, args: [String: Any]) in text(AssistantTools.shared.call(name, args, context: room)) }
-    offered["propose"] = call("assistant_user_fact_propose", ["text": "회의는 화요일", "evidence": "lane: 회의는 화요일로 해줘"])
+    offered["propose"] = call("assistant_user_fact_propose", ["text": "회의는 화요일", "evidence": "Subject: 일정 변경 (boss@lab.org) · 회의는 화요일로 해줘"])
     offered["again"] = call("assistant_user_fact_propose", ["text": "고수 싫어함", "evidence": "lane"])
     offered["read"] = call("skill_read", ["name": "todo-authoring"])
     offered["missing"] = call("skill_read", ["name": "nope"])
@@ -456,7 +456,9 @@ lane.runTurn = { turn in
 let factsBefore = lane.store.facts.count
 expect(lane.send("회의는 화요일로 해줘") == nil, "the user writes")
 spin { offered["missing"] != nil && lane.working == nil }
-expect(proposed.first?.text == "회의는 화요일" && proposed.first?.question == "회의는 화요일로 해줘" && proposed.first?.evidence.contains("outside") == false
+expect(proposed.first?.text == "회의는 화요일" && proposed.first?.question == "회의는 화요일로 해줘" && proposed.first?.outside == false
+       && proposed.first?.evidence.hasSuffix(" 회의는 화요일로 해줘") == true && proposed.first?.evidence.contains("boss@") == false
+       && proposed.first?.evidence.contains("Subject") == false
        && offered["propose"]?.contains("not saved") == true && offered["again"]?.contains("one per turn") == true
        && lane.store.facts.count == factsBefore, "a user fact goes to the App as a candidate, and nothing is saved in the assistant's or the user's facts")
 expect(laneTools.contains("assistant_user_fact_propose") && laneTools.contains("skill_read") && !laneTools.contains("remember")
@@ -474,6 +476,24 @@ let skillBlock = "[Skills]" + (skillPrompt.components(separatedBy: "[Skills]").l
 expect(skillBlock.count <= 800 && skillBlock.contains("- hydrophone-scan") && skillBlock.contains("more not listed"),
        "a long list keeps 800 characters, the matching skill first: \(skillBlock)")
 expect(!AssistantContext.prompt(store: store, trigger: AssistantTrigger(kind: .user, reason: "test")).contains("[Skills]"), "no skills, no list")
+
+// A user turn that read a mail never proposes a user fact (review A6): the gateway's list leaves the tool out and a call
+// is refused with the reason, before anything reaches the App; the evidence holds only the user's own sentences (A7).
+expect(!AssistantPolicy.allows("assistant_user_fact_propose", profile: .user, outside: true)
+       && AssistantPolicy.allows("assistant_user_fact_propose", profile: .user)
+       && AssistantPolicy.allows("assistant_fact_add", profile: .user, outside: true), "after an outside read the user turn keeps its other tools")
+let proposedBefore = proposed.count
+offered = [:]
+lane.runTurn = { turn in
+    lane.noteToolCall("mail_read", for: turn.room)
+    let room = ToolContext(room: turn.room, roots: [])
+    offered["mail"] = text(AssistantTools.shared.call("assistant_user_fact_propose", ["text": "금요일엔 쉰다", "evidence": "금요일엔 쉬어"], context: room))
+    return .success("done")
+}
+expect(lane.send("메일 보고 금요일엔 쉬어") == nil, "the user writes")
+spin { offered["mail"] != nil && lane.working == nil }
+expect((offered["mail"]?.contains("메일·외부 글을 읽은 차례에는 사용자 사실 후보를 낼 수 없어요") == true || offered["mail"]?.contains("cannot propose a user fact") == true)
+       && proposed.count == proposedBefore, "a turn that read a mail is refused and nothing reaches the candidate inbox: \(offered["mail"] ?? "")")
 lane.proposeUserFact = nil
 
 // The digest wakes a turn only when it says so and a watch is on; synced mail lands on the board.

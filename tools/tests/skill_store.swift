@@ -1123,6 +1123,24 @@ func testKnowledgeCandidates() {
            && SkillLink.assistantPropose("드립 커피", evidence: "lane", turn: UUID(), question: "") == nil
            && SkillLink.assistantPropose("술 안 마심", evidence: "lane", turn: UUID(), question: "")?.contains("3") == true
            && lines(globalFile).count == assistantCount + 3, "three assistant candidates a day at most")
+    expect(lines(globalFile).suffix(3).allSatisfy { $0["tainted"] == nil }, "a candidate with no outside read writes no tainted key")
+
+    // Rows written before the field read as untainted; a tainted row (outside writing was read, review A6) is a field,
+    // not words in the evidence, and never joins a review's material (nor the rows shared with the other Macs).
+    let oldHome = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("old-candidates-" + UUID().uuidString, isDirectory: true)
+    try! fm.createDirectory(at: oldHome, withIntermediateDirectories: true)
+    let oldLine = #"{"accountID":"assistant","accountName":"Assistant","chatID":"A5515F00-0000-4000-8000-000000000000","content":{"text":"드립 커피"},"createdAt":"2026-12-01T10:00:00Z","evidence":"lane","id":"6F1D2C3B-0000-4000-8000-000000000001","kind":"memory","state":"pending","turnID":"6F1D2C3B-0000-4000-8000-000000000002"}"#
+    try! (oldLine + "\n").write(to: oldHome.appendingPathComponent(KnowledgeCandidates.fileName), atomically: true, encoding: .utf8)
+    let oldRows = KnowledgeCandidates(root: oldHome).globalRows()
+    expect(oldRows?.count == 1 && oldRows?.first?.isTainted == false && oldRows?.first?.tainted == nil, "an older candidate file reads, untainted")
+    try? fm.removeItem(at: oldHome)
+    var mailRow = KnowledgeCandidate(kind: .memory, content: ["text": "사용자는 금요일에 쉰다"], evidence: String(repeating: "가", count: 600),
+                                     accountID: KnowledgeCandidates.assistant, accountName: "Assistant", chatID: KnowledgeCandidates.assistantChat,
+                                     turnID: UUID(), todoID: nil)
+    mailRow.tainted = true
+    expect(KnowledgeCandidates.shared.submit(mailRow, project: nil) == nil && lines(globalFile).last?["tainted"] as? Bool == true
+           && !KnowledgeReviewLink.eligible(discussion).contains { $0.row.id == mailRow.id }, "a tainted candidate keeps the field and stays out of the review")
+    _ = KnowledgeCandidates.shared.settle([mailRow.id: .dropped])
 }
 
 
@@ -1925,6 +1943,40 @@ private func testKnowledgeApproval() {
         expect(renamed.id == synthetic.id && renamed.userLocked && global.read("outside-skill") == nil
                && global.read("outside-renamed")?.document.body == "AI", "the approved rename moves the untracked skill and keeps it locked")
     } else { expect(false, "the approved rename moves the untracked skill and keeps it locked") }
+
+    // A tainted candidate (outside writing was read in its turn, review A6) is never saved by a meeting: the app holds it
+    // as an Inbox item without a meeting, once, and only the user's Apply saves it (under that record, so its Undo works).
+    func mailed(_ text: String, _ content: [String: String] = [:]) -> KnowledgeCandidate {
+        var row = KnowledgeCandidate(kind: .memory, content: content.isEmpty ? ["text": text] : content, evidence: "12-06 10:00 " + text,
+                                     accountID: KnowledgeCandidates.assistant, accountName: "Assistant",
+                                     chatID: KnowledgeCandidates.assistantChat, turnID: UUID(), todoID: nil)
+        row.tainted = true
+        expect(inbox.submit(row, project: nil) == nil, "tainted candidate submitted")
+        return row
+    }
+    let rest = mailed("사용자는 금요일에 쉰다"), nap = mailed("사용자는 낮잠을 잔다"), tea = mailed("", ["text": "사용자는 보이차를 마신다", "replaces_id": edit.shortID])
+    let reviewsBefore = KnowledgeReview.records().filter { !$0.attendees.isEmpty }.count
+    let sneaked = review("[{\"candidate\":\"\(cid(rest))\",\"action\":\"add\",\"text\":\"사용자는 금요일에 쉰다\"}]", [rest])
+    expect(sneaked != nil && !memory.snapshot.items.contains { $0.text == "사용자는 금요일에 쉰다" }
+           && KnowledgeReview.records().first { $0.id == sneaked }?.outcomes.isEmpty == true
+           && (try? inbox.pendingRows().contains { $0.candidate.id == rest.id }) == true, "a meeting shown a tainted candidate saves nothing")
+    expect(KnowledgeReview.holdTainted() && KnowledgeReview.holdTainted(), "holding runs, and again with nothing new")
+    let held = KnowledgeInbox.shared.items.filter { [rest.id, nap.id, tea.id].contains($0.id) }
+    let heldRecord = KnowledgeReview.records().last
+    expect(held.count == 3 && held.allSatisfy(\.held) && heldRecord?.attendees.isEmpty == true && heldRecord?.candidates.isEmpty == true
+           && held.first { $0.id == rest.id }?.diff == [KnowledgeDiffLine(kind: .added, text: "사용자는 금요일에 쉰다")]
+           && held.first { $0.id == tea.id }?.outcome.fact == edit.id
+           && (try? inbox.pendingRows().contains { [rest.id, nap.id, tea.id].contains($0.candidate.id) }) == false
+           && !memory.snapshot.items.contains { $0.text == "사용자는 금요일에 쉰다" || $0.text == "사용자는 낮잠을 잔다" }
+           && KnowledgeReview.records().filter { !$0.attendees.isEmpty }.count == reviewsBefore + 1,
+           "tainted candidates wait once in the Inbox, with no meeting, and nothing is saved yet")
+    expect(KnowledgeApproval.decide(rest.id, apply: true) == .applied && KnowledgeApproval.decide(nap.id, apply: false) == .rejected
+           && memory.snapshot.items.first { $0.text == "사용자는 금요일에 쉰다" }?.meeting == heldRecord?.id
+           && !memory.snapshot.items.contains { $0.text == "사용자는 낮잠을 잔다" }
+           && inbox.globalRows()?.first { $0.id == rest.id }?.state == .applied && inbox.globalRows()?.first { $0.id == nap.id }?.state == .dropped,
+           "only the user's Apply saves a held fact; Reject drops it")
+    expect(KnowledgeApproval.decide(tea.id, apply: true) == .applied && memory.snapshot.items.first { $0.id == edit.id }?.text == "사용자는 보이차를 마신다",
+           "a held change of a saved fact applies with the user's approval")
 }
 
 // Automatic idle review scheduling (회의 2/3): busy guards, iCloud host hook, >= 2 companies vs 1 company waiting for

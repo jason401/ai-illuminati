@@ -323,7 +323,7 @@ struct SkillsView: View {
             if let note = draft.note {
                 Text(note).font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
-            if let last = KnowledgeReview.records().last, last.undoneAt == nil, last.applied + last.waiting + last.promotedCount > 0 || last.partial {
+            if let last = KnowledgeReview.records().last(where: { !$0.attendees.isEmpty }), last.undoneAt == nil, last.applied + last.waiting + last.promotedCount > 0 || last.partial {
                 HStack(spacing: 8) {
                     Text(SkillsCatalog.reviewSummary(last))
                         .font(.system(size: 11)).foregroundStyle(.secondary)

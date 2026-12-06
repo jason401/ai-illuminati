@@ -35,6 +35,7 @@ struct KnowledgeApproval: Identifiable, Equatable {
     let review: UUID
     let at: Date
     let outcome: KnowledgeReviewRecord.Outcome
+    var held = false   // no meeting saw it: a candidate from a turn that read outside writing (KnowledgeReview.holdTainted)
     var id: UUID { outcome.candidate }
     var isClassification: Bool { outcome.proposal?.scopes != nil }
     var isSkill: Bool { outcome.proposal?.text == nil && outcome.proposal?.scopes == nil }
@@ -48,6 +49,7 @@ struct KnowledgeApproval: Identifiable, Equatable {
     }
     var reason: String {
         let why = outcome.decision.reason?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if held { return L("비서 후보 · ", "Assistant candidate · ") + why }
         return L("회의 제안 · ", "Review suggests · ") + (why.isEmpty ? L("바꾸기", "a change") : why)
     }
     var diff: [KnowledgeDiffLine] {
@@ -55,7 +57,7 @@ struct KnowledgeApproval: Identifiable, Equatable {
         if let scopes = p.scopes {
             return scopes.map { KnowledgeDiffLine(kind: .added, text: "[\($0.scope.title)] \($0.text)") }
         }
-        if !isSkill { return KnowledgeApproval.diff(p.oldText ?? "", p.text ?? "") }
+        if !isSkill { return p.oldText == nil ? [.init(kind: .added, text: p.text ?? "")] : KnowledgeApproval.diff(p.oldText ?? "", p.text ?? "") }
         func page(_ name: String?, _ description: String?, _ body: String?) -> String {
             [name ?? "", description ?? "", "", body ?? ""].joined(separator: "\n")
         }
@@ -162,6 +164,20 @@ struct KnowledgeApproval: Identifiable, Equatable {
             default: return .failed(L("스킬을 저장하지 못했어요.", "The skill was not saved."))
             }
         }
+        // A new fact held for the user (holdTainted): saved only now, under the record so its Undo takes it back.
+        if outcome.fact == nil, proposal.oldText == nil, let text = proposal.text {
+            if let made = MemoryStore.shared.snapshot.items.first(where: { $0.meeting == review && $0.text == text }) {
+                outcome.fact = made.id; return close(.applied, .applied)
+            }
+            let held = L("비서 후보 · 사용자 승인", "Assistant candidate · approved by the user")
+            switch MemoryStore.shared.remember(text, room: nil, turn: nil, roomTitle: nil, by: held, meeting: review, scope: proposal.scope) {
+            case .saved(let item): outcome.fact = item.id; return close(.applied, .applied)
+            case .duplicate: return close(.refused, .changed, why: L("같은 기억이 이미 있어요.", "The same fact is already saved."))
+            case .refused(let why):
+                if why.hasPrefix("Not saved: passwords") { return .failed(L("비밀번호나 키처럼 보여서 저장하지 않았어요.", "It looks like a password or key, so it was not saved.")) }
+                return .failed(L("기억을 저장하지 못했어요.", "Memory could not be saved."))
+            }
+        }
         guard let factID = outcome.fact, let text = proposal.text else { return close(.refused, .changed, why: changedSince) }
         if MemoryStore.shared.snapshot.history.contains(where: { $0.meeting == review && $0.old.id == factID }) {
             return close(.applied, .applied)
@@ -221,7 +237,7 @@ final class KnowledgeInbox: ObservableObject {
     static func waiting(_ records: [KnowledgeReviewRecord]) -> [KnowledgeApproval] {
         records.filter { $0.undoneAt == nil }.reversed().flatMap { record in
             record.outcomes.filter(KnowledgeApproval.awaits)
-                .map { KnowledgeApproval(review: record.id, at: record.at, outcome: $0) }
+                .map { KnowledgeApproval(review: record.id, at: record.at, outcome: $0, held: record.attendees.isEmpty) }
         }
     }
 }

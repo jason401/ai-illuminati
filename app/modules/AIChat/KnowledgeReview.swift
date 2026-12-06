@@ -622,6 +622,8 @@ public enum KnowledgeReview {
                 continue
             }
             guard let c = match(decision.candidate, in: candidates, id: \.row.id), seen.insert(c.row.id).inserted else { continue }
+            // Outside writing never becomes a fact by a meeting's word: holdTainted gives it to the user (eligible keeps it out).
+            guard !c.row.isTainted else { continue }
             var outcome = KnowledgeReviewRecord.Outcome(candidate: c.row.id, decision: decision, result: .refused,
                                                         reason: decision.reason ?? "")
             // retry: not this candidate's fault (another one already changed the same skill or fact): it stays pending.
@@ -744,6 +746,47 @@ public enum KnowledgeReview {
         return .applied(record)
     }
 
+    // Candidates from a turn that read outside writing (KnowledgeCandidate.tainted, review A6) never reach a meeting, whose
+    // AIs are other companies': the app makes each one an Inbox item the user applies or rejects, in a record without
+    // attendees ("held", never a review's timing). A new fact or a change of an open one; a skill is dropped (no Inbox
+    // item adds one). Rows already waiting in a record are skipped, so a failed settle does not show them twice.
+    @discardableResult
+    static func holdTainted(now: Date = Date()) -> Bool {
+        precondition(Thread.isMainThread)
+        guard let rows = try? KnowledgeCandidates.shared.pendingRows().map(\.candidate) else { return false }
+        var records = Self.records()
+        let held = Set(records.flatMap { $0.outcomes.filter(KnowledgeApproval.awaits).map(\.candidate) })
+        let tainted = rows.filter { $0.isTainted && !held.contains($0.id) }
+        guard !tainted.isEmpty else { return true }
+        var record = KnowledgeReviewRecord(id: UUID(), at: now, attendees: [], candidates: [])
+        var states: [UUID: KnowledgeCandidate.State] = [:]
+        let why = L("메일·외부 글을 읽은 차례의 후보라 회의 없이 확인을 기다려요", "From a turn that read outside writing: no meeting saw it")
+        for row in tainted {
+            let text = (row.content["text"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let decision = KnowledgeDecision(candidate: row.id.uuidString, action: row.content["replaces_id"] == nil ? .add : .modify,
+                                             target: row.content["replaces_id"], text: text, reason: why)
+            var outcome = KnowledgeReviewRecord.Outcome(candidate: row.id, decision: decision, result: .dropped, reason: why)
+            let scope = MemoryScope.parse(row.content["scope"])
+            if row.kind == .memory, !text.isEmpty {
+                if let key = row.content["replaces_id"] {
+                    let items = MemoryStore.shared.snapshot.open.items
+                    if let fact = match(key, in: items, id: \.id), fact.text != text {
+                        outcome.result = .waiting; outcome.fact = fact.id
+                        outcome.proposal = KnowledgeProposal(text: text, oldText: fact.text, scope: fact.scopeByUser == true ? nil : scope, oldScope: fact.scope)
+                    } else { outcome.reason = "No such saved fact to change." }
+                } else {
+                    outcome.result = .waiting
+                    outcome.proposal = KnowledgeProposal(text: text, scope: scope)
+                }
+            } else { outcome.reason = "A skill from outside writing is not kept." }
+            states[row.id] = outcome.result == .waiting ? .waiting : .dropped
+            record.outcomes.append(outcome)
+        }
+        records.append(record)
+        guard write(records) else { return false }
+        return KnowledgeCandidates.shared.settle(states)
+    }
+
     // Takes back one whole review: the skills it saved in every store (each its history batch) and the facts it added
     // or changed. Checks every skill store first (later changes, edits on disk, unreadable files), so a blocked one undoes
     // nothing. A failure part way leaves the review open to try again; facts changed since only stay. nil: done.
@@ -830,11 +873,13 @@ public enum KnowledgeReviewLink {
               discussion.stoppingRooms.isEmpty,
               !TodoStore.shared.current.items.contains(where: { $0.state == .running }) else { return false }
         let current = now ?? Date()
+        KnowledgeReview.holdTainted(now: current)
         let candidates = eligible(discussion)
         let unclassified = KnowledgeReview.unclassifiedFacts(forAuto: true)
         let unused = KnowledgeReview.unusedSkills(projects: openProjects(discussion), now: current)
         guard !candidates.isEmpty || !unclassified.isEmpty || !unused.isEmpty else { return false }
-        let records = KnowledgeReview.records()
+        // Held records (holdTainted) had no meeting: they do not set the next review's time.
+        let records = KnowledgeReview.records().filter { !$0.attendees.isEmpty }
         let reviewed = Set(records.flatMap(\.candidates))
         let reviewedFacts = Set(records.flatMap { $0.classified ?? [] })
         let reviewedSkills = Set(records.filter { $0.undoneAt == nil }.flatMap { $0.unused ?? [] })
@@ -921,6 +966,7 @@ public enum KnowledgeReviewLink {
         precondition(Thread.isMainThread)
         // With sync on, only the review Mac: another one sees only its own candidates, which the review Mac reviews too.
         guard isReviewHost(), !running else { return false }
+        KnowledgeReview.holdTainted()
         let candidates = eligible(discussion)
         let unclassified = KnowledgeReview.unclassifiedFacts()
         let unused = KnowledgeReview.unusedSkills(projects: openProjects(discussion))
@@ -1030,6 +1076,8 @@ public enum KnowledgeReviewLink {
             do { return try ProjectMemoryStore.shared.accessLock(project) == nil } catch { return false }
         }
         return rows.compactMap { file, row in
+            // Never in a meeting's material, nor shared with the other Macs for theirs: the user decides it (holdTainted).
+            guard !row.isTainted else { return nil }
             let folder = file.deletingLastPathComponent().resolvingSymlinksInPath().path
             // From another Mac or a sync conflict (연동 2/3): its chat is not here; the Mac that shared it checked it.
             if row.origin != nil {

@@ -21,6 +21,11 @@ struct KnowledgeCandidate: Codable, Identifiable, Equatable {
     var createdAt = Date()
     var state: State = .pending
     var origin: String?   // nil: proposed in a chat on this Mac; else the Mac it came from or "sync" (a conflict, 연동 2/3)
+    // true: outside writing (a mail, a message) was read in the turn that proposed it. A field, not words in the evidence
+    // (a cut evidence lost them, review A6); written only when true, older rows read as false. Such a row never goes to a
+    // review meeting (its AIs are other companies'): the user approves or rejects it in the Inbox (KnowledgeReview.holdTainted).
+    var tainted: Bool?
+    var isTainted: Bool { tainted == true }
     // The assistant's lane has no chat: its chatID names no chat, and the review saves the fact without a room.
     var fromAssistant: Bool { accountID == KnowledgeCandidates.assistant }
 }
@@ -77,7 +82,8 @@ final class KnowledgeCandidates: ObservableObject {
     // chat's limits hold (one per turn, a turn being the answer), and a day's count keeps up to 60 wakes from flooding the review.
     static let assistant = "assistant", assistantDaily = 3
     static let assistantChat = UUID(uuidString: "A5515F00-0000-4000-8000-000000000000")!
-    func submitAssistant(_ text: String, evidence: String, turn: UUID, question: String, memory: MemoryData, now: Date = Date()) -> String? {
+    func submitAssistant(_ text: String, evidence: String, turn: UUID, question: String, memory: MemoryData, tainted: Bool = false,
+                         now: Date = Date()) -> String? {
         guard memory.enabled, memory.autoPropose, !MemoryStore.asksNotToSave(question) else {
             return L("사용자가 기억 후보를 꺼 두었어요.", "The user has memory proposals off.")
         }
@@ -94,7 +100,7 @@ final class KnowledgeCandidates: ObservableObject {
         }
         let candidate = KnowledgeCandidate(kind: .memory, content: ["text": String(text.prefix(MemoryStore.itemLength))],
                                            evidence: String(evidence.prefix(500)), accountID: Self.assistant, accountName: "Assistant",
-                                           chatID: Self.assistantChat, turnID: turn, todoID: nil, createdAt: now)
+                                           chatID: Self.assistantChat, turnID: turn, todoID: nil, createdAt: now, tainted: tainted ? true : nil)
         return submit(candidate, project: nil)
     }
 

@@ -43,6 +43,7 @@ AssistantCenter.notify | var notify: ((String, String) -> Void)?
 AssistantCenter.now | var now: () -> Date
 AssistantCenter.olderLane(limit:) | func olderLane(limit: Int) -> [LaneMessage]
 AssistantCenter.orderedEngines | var orderedEngines: [Account] { get }
+AssistantCenter.outsideInput(for:) | func outsideInput(for room: UUID) -> Bool
 AssistantCenter.owner | @Published var owner: AssistantOwner? { get set }
 AssistantCenter.ownerQuiet | var ownerQuiet: Bool { get }
 AssistantCenter.persona | @Published var persona: AssistantPersona { get set }
@@ -51,7 +52,7 @@ AssistantCenter.planProgress | var planProgress: ((AssistantPlan) -> (finished: 
 AssistantCenter.post(_:) | func post(_ message: LaneMessage)
 AssistantCenter.problem | @Published var problem: String? { get set }
 AssistantCenter.profile(for:) | func profile(for room: UUID) -> AssistantProfile?
-AssistantCenter.proposeUserFact | var proposeUserFact: ((String, String, UUID, String) -> String?)?
+AssistantCenter.proposeUserFact | var proposeUserFact: ((String, String, UUID, String, Bool) -> String?)?
 AssistantCenter.quotaReset | var quotaReset: (() -> Date?)?
 AssistantCenter.readSkill | var readSkill: ((String) -> String?)?
 AssistantCenter.readSource | var readSource: ((AssistantSource, AssistantSettings, Date) -> Result<[SourceItem], AssistantFailure>)?
@@ -237,7 +238,7 @@ AssistantPlan.state | var state: AssistantPlan.State
 AssistantPlan.tainted | var tainted: Bool
 AssistantPlan.why | var why: String
 AssistantPolicy | enum AssistantPolicy
-AssistantPolicy.allows(_:profile:notion:) | static func allows(_ name: String, profile: AssistantProfile, notion: String? = nil) -> Bool
+AssistantPolicy.allows(_:profile:notion:outside:) | static func allows(_ name: String, profile: AssistantProfile, notion: String? = nil, outside: Bool = false) -> Bool
 AssistantPolicy.ownTools | static let ownTools: Set<String>
 AssistantPolicy.readsOutside(_:) | static func readsOutside(_ name: String) -> Bool
 AssistantProfile | enum AssistantProfile

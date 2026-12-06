@@ -98,8 +98,7 @@ func recallData() -> MemoryData {
 }
 
 // How a way of giving facts does on the set: the share of needed (question, fact) pairs whose fact is in the given text,
-// the questions that missed one, and the average length of the given text. The next step (memory plan 2-3) runs its
-// new rule through this and needs 90% or more.
+// the questions that missed one, and the average length of the given text. The rule of memory plan 2-3 needs 90% or more.
 func memoryRecall(_ give: (MemoryData, String) -> String) -> (hit: Double, missed: [String], chars: Int) {
     let data = recallData()
     let item = Dictionary(uniqueKeysWithValues: zip(recallFacts.map(\.key), data.items))
@@ -125,14 +124,27 @@ func testMemoryRecall() {
     expect(hangul >= 10 && recallQuestions.count - hangul >= 10, "Korean and English questions")
     // Today every fact fits in the budget, so every question gets all of them: the 100% the new rule is measured against.
     let data = recallData()
-    expect(!MemoryStore.leavesOut(data), "the 40 facts fit in itemsLimit (today's rule gives them all)")
-    let now = memoryRecall { MemoryStore.rule($0, question: $1) }
-    expect(now.hit == 1 && now.missed.isEmpty, "today's rule gives every needed fact: \(now.missed)")
-    // For reference only (not checked): facts by relevance alone (score 0.25, as a model on this Mac gets them) misses many.
+    var all = data; all.items = all.items.map { var item = $0; item.scope = nil; return item }
+    expect(!MemoryStore.leavesOut(all, question: ""), "the 40 facts fit in itemsLimit (the rule before 2-3 gave them all)")
+    let now = memoryRecall { data, question in
+        var all = data; all.items = all.items.map { var item = $0; item.scope = nil; return item }
+        return MemoryStore.rule(all, question: question)
+    }
+    expect(now.hit == 1 && now.missed.isEmpty, "the rule before 2-3 (every fact) gives every needed fact: \(now.missed)")
+    // Memory plan 2-3: personal facts only where the message touches them (shared words or a personal topic).
+    let new = memoryRecall { MemoryStore.rule($0, question: $1) }
+    expect(new.hit >= 0.9 && new.chars < now.chars, "the rule with personal facts left out keeps 90% or more of the needed facts: \(new.missed)")
+    let personal = recallFacts.filter { $0.scope == "personal" }.map(\.text)
+    expect(recallQuestions.filter { $0.kind == "code" || $0.kind == "style" }.allSatisfy { q in
+               let given = MemoryStore.rule(data, question: q.text)
+               return !personal.contains(where: given.contains) && given.contains("(personal facts left out: \(personal.count), memory_search finds them)")
+           } && MemoryStore.leavesOut(data, question: "이 pytest 테스트 고쳐"),
+           "code and how-to-answer questions get no personal fact, say how many were left out, and offer memory_search")
+    // For reference only (not checked): what a model on this Mac gets (localFacts: no fact without a match, even work ones).
     let related = memoryRecall { data, question in
         let facts = MemoryStore.localFacts(data, question: question, limit: data.items.count)
         return (facts.fixed + facts.related).joined(separator: "\n")
     }
-    print(String(format: "PASS: memory recall, 30 questions × 40 facts: today's rule %.0f%%, %d characters on average; relevance alone (0.25, reference) %.0f%%, %d characters",
-                 now.hit * 100, now.chars, related.hit * 100, related.chars))
+    print(String(format: "PASS: memory recall, 30 questions × 40 facts: before (every fact) %.0f%%, %d characters on average; after (personal only when related) %.0f%%, %d characters; a model on this Mac (localFacts, reference) %.0f%%, %d characters",
+                 now.hit * 100, now.chars, new.hit * 100, new.chars, related.hit * 100, related.chars))
 }

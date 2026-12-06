@@ -542,9 +542,40 @@ func testMemory() {
     expect(undoneLarge.saved && undoneLarge.left == 0 && store.snapshot.items.allSatisfy { $0.scope == nil },
            "undoMeeting reverts all 220 batch-classified facts without truncation")
     store.update { $0 = beforeLarge }
-    // Injection behavior is still unchanged in 2/3: personal facts remain in MemoryStore.rule.
-    expect(chat.memoryRule(claude, chat: open.id).contains("고수·피클 싫어함"),
-           "2/3 does not change injection yet: scoped facts are still included")
+    // Memory plan 2-3: a personal fact only where the message touches it (its words or its topic); core, work and
+    // unclassified facts always. memory_search is offered whenever one is left out.
+    expect(chat.memoryRule(claude, chat: open.id).contains("고수·피클 싫어함"), "a fact the user made core goes everywhere")
+    store.setScope(personalFact.id, .personal)
+    chat.change(open.id) { $0.turns[$0.turns.count - 1].question = "이 pytest 테스트 고쳐 줘" }
+    let codeRule = chat.memoryRule(claude, chat: open.id)
+    expect(!codeRule.contains("고수·피클 싫어함") && codeRule.contains("빈 분류 사실")
+           && codeRule.contains("(personal facts left out: 1, memory_search finds them)") && offered(open.id, "memory_search")
+           && !store.assistantRule(question: "pytest 고쳐").contains("고수") && store.assistantRule(question: "pytest 고쳐").contains("(personal facts left out: 1)")
+           && !MemoryStore.localFacts(store.snapshot, question: "pytest 고수준 테스트", limit: 5).related.contains("고수·피클 싫어함"),
+           "a code question: no personal fact (chat, assistant, model on this Mac), the count of those left out, and memory_search")
+    chat.change(open.id) { $0.turns[$0.turns.count - 1].question = "고수 들어간 쌀국수 괜찮을까?" }
+    let foodRule = chat.memoryRule(claude, chat: open.id)
+    expect(foodRule.contains("고수·피클 싫어함") && !foodRule.contains("personal facts left out") && !offered(open.id, "memory_search")
+           && store.assistantRule(question: "고수 들어간 쌀국수").contains("고수·피클 싫어함")
+           && MemoryStore.localFacts(store.snapshot, question: "고수 들어간 쌀국수", limit: 5).related.contains("고수·피클 싫어함"),
+           "a question with its words: the personal fact is in, nothing left out, no memory_search")
+    var topicFact = MemoryItem(text: "음식: 땅콩 알레르기"); topicFact.scope = .personal
+    store.update { $0.items.append(topicFact) }
+    expect(MemoryStore.rule(store.snapshot, question: "점심 추천해 줘").contains("땅콩 알레르기")
+           && MemoryStore.rule(store.snapshot, question: "Any lunch ideas?").contains("땅콩 알레르기")
+           && !MemoryStore.rule(store.snapshot, question: "메뉴 바 아이콘 고쳐").contains("땅콩 알레르기")
+           && !MemoryStore.rule(store.snapshot, question: "책임 저자 순서").contains("땅콩 알레르기")
+           && MemoryStore.says("점심으로", "점심") && MemoryStore.says("books", "book") && MemoryStore.says("책은", "책")
+           && !MemoryStore.says("책임", "책") && !MemoryStore.says("일정한", "일정")
+           && MemoryStore.rule(store.snapshot, question: "점심/저녁 추천").contains("땅콩 알레르기")
+           && !MemoryStore.onTopic(MemoryStore.personalTopics("Any book ideas?"), MemoryItem(text: "기기: MacBook Air, iPad")),
+           "a personal topic in the message (lunch → food) brings the facts of that topic; code words and other words that start alike do not")
+    var bookFact = MemoryItem(text: "책: SF 좋아함"); bookFact.scope = .personal
+    var books = MemoryData(); books.items = [bookFact]
+    expect(MemoryStore.localFacts(books, question: "책?", limit: 2).related == ["책: SF 좋아함"],
+           "a model on this Mac gets it on a one-letter topic word too")
+    store.remove(topicFact.id)
+    chat.change(open.id) { $0.turns[$0.turns.count - 1].question = "다음을 기억해 줘" }
     store.remove(personalFact.id)
     store.remove(blankScopeFact.id)
     chat.change(open.id) { $0.turns[$0.turns.count - 1].answeredAt = Date() }
@@ -694,6 +725,10 @@ func testMemory() {
     let many = MemoryStore.rule(store.snapshot, question: "트랜스듀서 공진 주파수 얼마였지?")
     expect(many.contains("2 MHz") && many.contains("others left out") && many.count < MemoryStore.profileLimit + MemoryStore.itemsLimit + 800,
            "over the limit: the matching facts go first and the rest is cut")
+    var oldFood = MemoryItem(text: "음식: 땅콩 알레르기"); oldFood.scope = .personal
+    var crowded = store.snapshot; crowded.items.insert(oldFood, at: 0)
+    expect(MemoryStore.rule(crowded, question: "점심 추천해 줘").contains("땅콩 알레르기"),
+           "over the limit: an old personal fact on the message's topic goes first too, not cut as the oldest")
     let found = said(link.call("memory_search", ["query": "공진 주파수"], context: session(open.id)))
     expect(offered(open.id, "memory_search") && many.contains("memory_search finds them") && found.contains("2 MHz") && !found.contains("잡다한"),
            "facts left out: memory_search finds those that match")

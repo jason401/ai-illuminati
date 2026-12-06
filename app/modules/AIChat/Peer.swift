@@ -132,7 +132,7 @@ enum Peer {
         "When this answer changes the project, call request_review once the changes are done and your quick checks pass"
             + " (build and the tests of the changed files), before the full test: \(reviewer) reads the changes. It waits at most"
             + " \(Int(reviewWait / 60)) minutes and returns the findings, or says to go on without a review. Fix what is right, then run the"
-            + " full test once, commit and git_push. Without the call, \(reviewer) reviews after your answer and you fix its findings then."
+            + " full test once and finish. Without the call, \(reviewer) reviews after your answer and you fix its findings then."
     }
 
     // The reminder a message with no clear use for other AIs gets instead of `rule` (InstructionNeeds.peer), so the
@@ -207,7 +207,7 @@ enum Peer {
         \(review)
         [End of review]
         Judge each point yourself: fix what is right, leave what is wrong or not worth it. No second review runs; check your
-        fixes yourself. Then run the full test once, commit and git_push. In your reply, say briefly which points you took and
+        fixes yourself. Then run the full test once and finish. In your reply, say briefly which points you took and
         which you left and why, and end it with this line exactly, counting the review's \(points) point\(points == 1 ? "" : "s"): Review: taken N, left M
         """
     }
@@ -438,7 +438,7 @@ public final class PeerLink: ToolProvider {
         func text(_ value: String) -> [String: Any] { ["content": [["type": "text", "text": value]], "isError": false] }
         if name == "request_review", let session = session(for: context), session.review {
             lock.lock(); let handler = session.requestReview; lock.unlock()
-            guard let handler else { return text("No review runs in this answer. Go on: run the full test once, commit and git_push.") }
+            guard let handler else { return text("No review runs in this answer. Go on: run the full test once and finish.") }
             return text(handler(context.asker, String((arguments["summary"] as? String ?? "").prefix(12_000))))
         }
         guard let session = session(for: context), name == (session.legacy ? "ask_peer" : "ask_ai") else { return toolFailure("Other AIs cannot be asked here.") }
@@ -726,9 +726,9 @@ extension Discussion {
         }
         switch state.result {
         case .findings(let found, let by)?: return Peer.requestedNote(found.text, by: by, points: found.points)
-        case .clean(let by)?: return "\(by) reviewed your changes: no issues. Go on: run the full test once, commit and git_push."
-        case .skipped(let why)?: return "No review: \(why). Go on without it: run the full test once, commit and git_push."
-        case nil: return "No review. Go on: run the full test once, commit and git_push."
+        case .clean(let by)?: return "\(by) reviewed your changes: no issues. Go on: run the full test once and finish."
+        case .skipped(let why)?: return "No review: \(why). Go on without it: run the full test once and finish."
+        case nil: return "No review. Go on: run the full test once and finish."
         }
     }
 

@@ -104,6 +104,12 @@ else
       echo "test cache over 2 GB: another test run is using it, kept this time"
     fi
   fi
+  # The kept module builds (stage 2) past the newest 3, only while no other run uses them; moved into $TEST_DIR as above.
+  OLD_MODULES=("${CACHE:h}/test-modules"/*/.done(Nom[4,-1]:h))
+  if (( ${#OLD_MODULES} )) && zsystem flock -t 0 -f CACHE_FD "$CACHE_LOCK" 2>/dev/null; then
+    for M in $OLD_MODULES; do mv "$M" "$TEST_DIR/old-modules-${M:t}" && rm -f "$M.lock"; done
+    zsystem flock -u $CACHE_FD
+  fi
   zsystem flock -r -f CACHE_FD "$CACHE_LOCK"   # shared, held until this script ends
 fi
 mkdir -p "$TEST_DIR/data"
@@ -190,10 +196,30 @@ stage "[2/12] Modules on their own"
 # Each built alone (seeing only the modules it names), checked from outside with only its public API; reaching an
 # internal name must not compile. -enable-testing only lets the module tests (space_build, space_web) say @testable;
 # app files keep a plain import and see public names only.
-MODULES="$TEST_DIR/modules"
-PART_T0=$EPOCHREALTIME
-limit 300 zsh tools/build_modules.sh "$MODULES" $J -enable-testing -module-cache-path "$CACHE"
-part "build_modules.sh" $PART_T0
+# Built modules are kept between runs (not with a fresh cache), under a key of what goes into them: every file in
+# app/modules, build_modules.sh, its options, the compiler and the SDK. Built in place (the .see links and the slow
+# guard need the folder they were built in) under the key's lock; .done marks a whole build, and a failed or stopped
+# one is built again. The newest 3 stay (pruned with the cache above, only when no run holds it).
+PART_T0=$EPOCHREALTIME MODULE_OPTIONS=(-enable-testing -module-cache-path "$CACHE")
+if [[ -n ${CACHE_LOCK-} ]]; then
+  MODULE_KEY=$( { xcrun swiftc --version 2>&1; xcrun --show-sdk-path; xcrun --show-sdk-version; print -r -- "${MODULE_OPTIONS[*]}"
+    shasum -a 256 tools/build_modules.sh app/modules/**/*(.N) } | shasum -a 256 | cut -c1-16)
+  MODULES="${CACHE:h}/test-modules/$MODULE_KEY"
+  mkdir -p "${MODULES:h}"; : >> "$MODULES.lock"
+  zsystem flock -t 300 -f MODULE_FD "$MODULES.lock"
+  if [[ -f "$MODULES/.done" ]]; then
+    touch "$MODULES/.done"; MODULE_HOW="(reused $MODULE_KEY)"
+  else
+    rm -rf "$MODULES"
+    limit 300 zsh tools/build_modules.sh "$MODULES" $J "${MODULE_OPTIONS[@]}"
+    touch "$MODULES/.done"; MODULE_HOW="(built $MODULE_KEY)"
+  fi
+  zsystem flock -u $MODULE_FD
+else
+  MODULES="$TEST_DIR/modules" MODULE_HOW="(fresh)"
+  limit 300 zsh tools/build_modules.sh "$MODULES" $J "${MODULE_OPTIONS[@]}"
+fi
+part "build_modules.sh" $PART_T0 "$MODULE_HOW"
 # Every module folder's contract test (tools/tests/<name>_contract.swift, AIFoo -> foo): found here, not listed by hand.
 # They run at once (O5-B), each with its own home, source, program and limits, up to CONTRACT_JOBS at a time
 # (AI_ILLUMINATI_CONTRACT_JOBS, default the CPU count). Each is a fresh zsh under a perl leader (watched: it stops

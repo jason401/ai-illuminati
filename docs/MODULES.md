@@ -121,6 +121,12 @@ automation the user agreed to; `AssistantCenter.macs` lists Macs the chat may pr
 itself; `addFact(keepUserWord:)` lets the tool gateway keep the user's word open in background or outside-steered turns;
 `AssistantStore.disagreements` lists current facts that disagree (what a higher rank kept open) for the night turn, public so the
 contract checks that a protected user fact reaches it (2026-12-06).
+`AssistantFact.checked`, `recheckAt` and `fromOutside`, `AssistantStore.dueFacts`/`markChecked` and `AssistantContext.nightCheck` give
+progress (30 days) and status (14 days) a check date: the night turn closes stale lines from mail, digests, Notion or the calendar and
+asks one morning question about the user's own; public so the contract checks the split. `AssistantForgotten`,
+`AssistantStore.forgetFact`/`forgotten`/`restoreFact`/`eraseForgotten`/`pruneForgotten` and `AssistantCenter.forgottenFacts`/
+`undoForget`/`eraseForgotten` keep the window's 잊기 in `facts-history.jsonl` for a 30-day Undo (this Mac only, never in the
+hand-over copy) (2026-12-06).
 
 
 ### Module map and dependency graph

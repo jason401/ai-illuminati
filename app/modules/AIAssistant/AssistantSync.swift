@@ -153,15 +153,4 @@ extension AssistantCenter {
         }
         pump()
     }
-
-    // MARK: the night (sleep-time) — what the app does itself before the night turn: subjects with disagreeing current
-    // facts and progress nobody mentioned for 30 days, which the turn then settles or asks about in the morning.
-    func memoryQuestions(now at: Date = Date()) -> (conflicts: [String], stale: [String]) {
-        let current = store.currentFacts(at: at).filter { [.progress, .status, .decision].contains($0.kind) }
-        let conflicts = store.disagreements(at: at)
-            .map { group in group.map { "\($0.id) \($0.subject): \($0.text) (\($0.source), \(AssistantContext.stamp($0.saidAt)))" }.joined(separator: " / ") }
-        let stale = current.filter { $0.kind == .progress && at.timeIntervalSince($0.saidAt) > 30 * 86_400 }
-            .map { "\($0.id) \($0.subject): \($0.text) (\(AssistantContext.stamp($0.saidAt)))" }
-        return (Array(conflicts.prefix(8)), Array(stale.prefix(8)))
-    }
 }

@@ -129,6 +129,8 @@ public final class AssistantStore {
         write("ledger.json", ledger)
         var facts = read("facts.json", [AssistantFact].self) ?? []
         if facts.contains(where: { $0.message == id }) { facts.removeAll { $0.message == id }; write("facts.json", facts) }
+        let forgotten = forgottenLines(at: Date())     // a line the window forgot goes with its message too (no Undo)
+        if forgotten.contains(where: { $0.fact.message == id }) { writeForgotten(forgotten.filter { $0.fact.message != id }) }
         // Settings stay (they are state, not words); the log only loses its link to the message.
         let log = root.appendingPathComponent("settings_log.jsonl")
         let changes = text(log).split(separator: "\n").compactMap { try? Self.decoder.decode(AssistantSettingChange.self, from: Data($0.utf8)) }

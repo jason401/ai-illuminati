@@ -216,8 +216,8 @@ struct AssistantSettingsView: View {
             DatePicker(L("저녁", "Evening"), selection: time(\.eveningTime), displayedComponents: .hourAndMinute)
             Toggle(L("밤 요약과 기억 정리", "Night summary and memory tidy"), isOn: bind(\.nightOn))
             DatePicker(L("밤", "Night"), selection: time(\.nightTime), displayedComponents: .hourAndMinute)
-            note(L("밤 정리는 그날 대화에서 빠진 기억을 넣고, 안 맞는 사실은 아침에 질문 하나로 물어. 일요일에는 주간 요약을 써.",
-                   "The night pass adds what the day's talk left out, asks one morning question about facts that disagree, and writes a week summary on Sundays."))
+            note(L("밤 정리는 그날 대화에서 빠진 기억을 넣고, 안 맞는 사실이나 오래 확인 안 된 진행(\(Int(AssistantLimits.progressRecheck / 86_400))일)·상태(\(Int(AssistantLimits.statusRecheck / 86_400))일)를 정리해. 메일·Notion·캘린더에서 온 건 비서가 닫고, 네가 말한 건 아침에 질문 하나로 물어. 일요일에는 주간 요약을 써.",
+                   "The night pass adds what the day's talk left out and tidies facts that disagree or progress (\(Int(AssistantLimits.progressRecheck / 86_400)) days) and status (\(Int(AssistantLimits.statusRecheck / 86_400)) days) nobody confirmed: the assistant closes lines from mail, Notion or the calendar and asks one morning question about what you said. It writes a week summary on Sundays."))
         }.disabled(!editable)
     }
 
@@ -350,6 +350,20 @@ struct AssistantSettingsView: View {
             }
             let all = (center.isOwner ? center.store.facts : center.mirror?.facts ?? []).reversed()
             ForEach(Array(all.filter { state.showExpired || $0.current(at: Date()) }.prefix(200)), id: \.id) { fact in factRow(fact) }
+            let forgotten = center.forgottenFacts
+            if !forgotten.isEmpty {
+                Text(L("잊은 사실 (30일 동안 되돌릴 수 있어)", "Forgotten (undo within 30 days)")).font(.subheadline).foregroundStyle(.secondary)
+                ForEach(forgotten, id: \.fact.id) { line in
+                    HStack(alignment: .top) {
+                        Text(line.fact.subject).fontWeight(.semibold).frame(width: 140, alignment: .leading)
+                        Text(line.fact.text).foregroundStyle(.secondary)
+                        Spacer()
+                        Text(AssistantSettingsView.time(line.at)).font(.caption).foregroundStyle(.secondary)
+                        Button(L("되돌리기", "Undo")) { center.undoForget(line.fact.id) }.disabled(!editable)
+                        Button(L("지금 지우기", "Erase now")) { center.eraseForgotten(line.fact.id) }.disabled(!editable)
+                    }
+                }
+            }
             Divider()
             Text(L("약속 장부", "Ledger")).font(.headline)
             ForEach(center.isOwner ? center.store.openLedger : center.mirror?.ledger.filter { $0.state == .open } ?? []) { item in

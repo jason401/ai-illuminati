@@ -103,8 +103,9 @@ public enum AssistantContext {
             Night. Write today's summary with assistant_day_summary (decisions, what was done, proposals declined), tidy stale \
             ledger items, add a self note if you learned something. Go through today's lane for progress, decisions or \
             corrections the user said that are not facts yet and add them (assistant_fact_add). Settle the facts listed below: \
-            expire what is no longer true (assistant_fact_expire), and for what only the user can settle, leave one short \
-            question in your day summary under "Question:" for the morning. Usually answer \(quietWord).
+            expire what is no longer true (assistant_fact_expire); a line that still holds, add again word for word (that resets \
+            its check date); for what only the user can settle, leave one short question in your day summary under \
+            "Question:" for the morning. Usually answer \(quietWord).
             """
             if Calendar(identifier: .iso8601).component(.weekday, from: now) == 1 {
                 why += "\nIt is Sunday: write this week's summary with assistant_week_summary (what moved, what was decided, what waits)."
@@ -157,5 +158,32 @@ public enum AssistantContext {
     public static func isQuiet(_ answer: String) -> Bool {
         let t = answer.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: ".*`"))
         return t.isEmpty || t.uppercased() == quietWord
+    }
+
+    // The night (sleep-time): what the app finds itself before the night turn. Facts that disagree; progress and status past
+    // their check date (AssistantLimits.recheck), split by who can settle them: lines from mail, digests, Notion or the
+    // calendar the turn closes; one line the user said becomes the morning question, but only on a night with no disagreement
+    // (one question a morning). `asked` is that line: its date starts over once the turn succeeds.
+    public static func nightCheck(store: AssistantStore, now: Date = Date()) -> (text: String, asked: [String]) {
+        func line(_ f: AssistantFact) -> String {
+            "\(f.id) \(f.subject) [\(f.kind.rawValue)]: \(f.text) (\(f.source), \(stamp(max(f.saidAt, f.checked ?? f.saidAt))))"
+        }
+        let groups = Array(store.disagreements(at: now).prefix(8))
+        let disputed = Set(groups.flatMap { $0.map(\.id) })
+        let due = store.dueFacts(at: now).filter { !disputed.contains($0.id) }
+        let close = due.filter(\.fromOutside).prefix(8).map(line)
+        let ask = groups.isEmpty ? Array(due.filter { !$0.fromOutside }.prefix(1)) : []
+        var parts: [String] = []
+        // The question first: the payload is cut at its limit from the end.
+        if !ask.isEmpty {
+            parts.append("The user's own word, not confirmed since. Do not expire it; ask in the morning whether it still holds (your one \"Question:\"):\n"
+                         + ask.map(line).joined(separator: "\n"))
+        }
+        if !groups.isEmpty { parts.append("Facts that disagree:\n" + groups.map { $0.map(line).joined(separator: " / ") }.joined(separator: "\n")) }
+        if !close.isEmpty {
+            parts.append("Progress and status from outside sources not confirmed for \(Int(AssistantLimits.statusRecheck / 86_400))+ (status) or \(Int(AssistantLimits.progressRecheck / 86_400))+ days (progress). "
+                         + "Expire each one the board, mail or calendar no longer supports; add it again only if they still say it:\n" + close.joined(separator: "\n"))
+        }
+        return (parts.joined(separator: "\n\n"), ask.map(\.id))
     }
 }

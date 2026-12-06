@@ -98,6 +98,7 @@ public final class AssistantCenter: ObservableObject {
     var settingMessage: UUID?           // the lane message that asked for it
     var lastChange: String?             // the log id of the change just made (for its chip)
     private var lastMirror: Date?
+    private var nightAsked: [String] = []    // the user's stale line this night turn asks about (checked once it succeeds)
     private var ownerReadable = true
     var lastSync: [AssistantSource: Date] = [:]
     var digesting = false
@@ -446,11 +447,10 @@ public final class AssistantCenter: ObservableObject {
             lane = Array(messages.filter { !waiting.contains($0.id) }.suffix(20))
         }
         if trigger.kind == .night {
-            let questions = memoryQuestions(now: at)
-            var lines: [String] = []
-            if !questions.conflicts.isEmpty { lines.append("Facts that disagree:\n" + questions.conflicts.joined(separator: "\n")) }
-            if !questions.stale.isEmpty { lines.append("Progress nobody mentioned for 30 days:\n" + questions.stale.joined(separator: "\n")) }
-            if !lines.isEmpty { current.payload = lines.joined(separator: "\n\n") }
+            let check = AssistantContext.nightCheck(store: store, now: at)
+            if !check.text.isEmpty { current.payload = check.text }
+            nightAsked = check.asked
+            store.pruneForgotten(at: at)
         }
         refreshBoard(at)
         // A wake, TODO or mail says what it is about in its reason; the payload alone is often empty.
@@ -476,8 +476,11 @@ public final class AssistantCenter: ObservableObject {
         guard live, running else { working = nil; activeUser = nil; pump(); return }
         let at = now()
         if trigger.kind != .user { store.changeBudget(now: at) { $0.wakes += 1; $0.lastBackground = at } }
+        let asked = trigger.kind == .night ? nightAsked : []
+        nightAsked = []
         switch result {
         case .success(let answer):
+            store.markChecked(asked, at: at)      // asked once; again only after another check period
             let text = answer.trimmingCharacters(in: .whitespacesAndNewlines)
             if trigger.kind != .user && AssistantContext.isQuiet(text) {
                 store.dayLine(L("조용히 끝남", "Ended quietly") + " (\(trigger.kind.rawValue): \(trigger.reason.prefix(80)))")

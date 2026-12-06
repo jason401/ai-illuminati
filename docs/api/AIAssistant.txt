@@ -17,9 +17,11 @@ AssistantCenter.editFact(_:text:) | func editFact(_ id: String, text: String) ->
 AssistantCenter.enabled | @Published var enabled: Bool { get set }
 AssistantCenter.enabledKey | static let enabledKey: String
 AssistantCenter.engines | var engines: () -> [Account]
+AssistantCenter.eraseForgotten(_:) | func eraseForgotten(_ id: String)
 AssistantCenter.face | var face: ((String) -> Void)?
 AssistantCenter.forget(_:) | func forget(_ id: UUID)
 AssistantCenter.forgetFact(_:) | func forgetFact(_ id: String)
+AssistantCenter.forgottenFacts | var forgottenFacts: [AssistantForgotten] { get }
 AssistantCenter.forwarded | var forwarded: ((String, String, @escaping (String?) -> Void) -> Void)?
 AssistantCenter.hand(to:name:) | func hand(to deviceID: String, name: String)
 AssistantCenter.hasLocalModel | var hasLocalModel: () -> Bool
@@ -80,6 +82,7 @@ AssistantCenter.takeOver() | func takeOver()
 AssistantCenter.tick() | func tick()
 AssistantCenter.todoBoard | var todoBoard: ((String) -> String?)?
 AssistantCenter.undoFact(_:) | @discardableResult func undoFact(_ id: String) -> Bool
+AssistantCenter.undoForget(_:) | @discardableResult func undoForget(_ id: String) -> Bool
 AssistantCenter.undoSetting(_:force:) | func undoSetting(_ id: String, force: Bool = false) -> AssistantCenter.UndoResult
 AssistantCenter.unseen | @Published var unseen: Int { get set }
 AssistantCenter.userMemory | var userMemory: (String) -> String
@@ -87,6 +90,7 @@ AssistantCenter.wakesToday | var wakesToday: Int { get }
 AssistantCenter.working | @Published var working: AssistantTrigger.Kind? { get set }
 AssistantContext | enum AssistantContext
 AssistantContext.isQuiet(_:) | static func isQuiet(_ answer: String) -> Bool
+AssistantContext.nightCheck(store:now:) | static func nightCheck(store: AssistantStore, now: Date = Date()) -> (text: String, asked: [String])
 AssistantContext.prompt(store:trigger:now:device:userMemory:lane:) | static func prompt(store: AssistantStore, trigger: AssistantTrigger, now: Date = Date(), device: String = "", userMemory: String = "", lane: [LaneMessage]? = nil) -> String
 AssistantContext.quietWord | static let quietWord: String
 AssistantDigest | enum AssistantDigest
@@ -108,12 +112,15 @@ AssistantFact.Kind.person | case person
 AssistantFact.Kind.progress | case progress
 AssistantFact.Kind.status | case status
 AssistantFact.by | var by: String
+AssistantFact.checked | var checked: Date?
 AssistantFact.current(at:) | func current(at date: Date) -> Bool
+AssistantFact.fromOutside | var fromOutside: Bool { get }
 AssistantFact.id | var id: String
 AssistantFact.init(from:) | init(from decoder: any Decoder) throws
 AssistantFact.kind | var kind: AssistantFact.Kind
 AssistantFact.message | var message: UUID?
 AssistantFact.rank | var rank: Int { get }
+AssistantFact.recheckAt | var recheckAt: Date? { get }
 AssistantFact.saidAt | var saidAt: Date
 AssistantFact.source | var source: String
 AssistantFact.subject | var subject: String
@@ -133,6 +140,10 @@ AssistantFiles.names | static let names: Set<String>
 AssistantFiles.shared | static let shared: AssistantFiles
 AssistantFiles.tools() | func tools() -> [[String : Any]]
 AssistantFiles.tools(context:) | func tools(context: ToolContext) -> [[String : Any]]
+AssistantForgotten | struct AssistantForgotten
+AssistantForgotten.at | var at: Date
+AssistantForgotten.fact | var fact: AssistantFact
+AssistantForgotten.init(from:) | init(from decoder: any Decoder) throws
 AssistantLimits | enum AssistantLimits
 AssistantLimits.boardChars | static let boardChars: Int
 AssistantLimits.calendarMinutes | static let calendarMinutes: Int
@@ -142,6 +153,7 @@ AssistantLimits.digestCloudDaily | static let digestCloudDaily: ClosedRange<Int>
 AssistantLimits.digestItems | static let digestItems: Int
 AssistantLimits.factsKept | static let factsKept: Int
 AssistantLimits.floor | static let floor: ClosedRange<Double>
+AssistantLimits.forgetUndo | static let forgetUndo: TimeInterval
 AssistantLimits.futureDays | static let futureDays: ClosedRange<Int>
 AssistantLimits.locked | static var locked: [String] { get }
 AssistantLimits.mailMinutes | static let mailMinutes: ClosedRange<Int>
@@ -151,6 +163,9 @@ AssistantLimits.openLedger | static let openLedger: Int
 AssistantLimits.openPlans | static let openPlans: Int
 AssistantLimits.openWakes | static let openWakes: Int
 AssistantLimits.pastDays | static let pastDays: ClosedRange<Int>
+AssistantLimits.progressRecheck | static let progressRecheck: TimeInterval
+AssistantLimits.recheck(_:) | static func recheck(_ kind: AssistantFact.Kind) -> TimeInterval?
+AssistantLimits.statusRecheck | static let statusRecheck: TimeInterval
 AssistantLimits.wakeAhead | static let wakeAhead: ClosedRange<TimeInterval>
 AssistantOwner | struct AssistantOwner
 AssistantOwner.beat | var beat: Date
@@ -352,21 +367,28 @@ AssistantStore.day(_:) | func day(_ date: Date) -> String
 AssistantStore.day(_:) | static func day(_ date: Date) -> String
 AssistantStore.dayLine(_:message:at:) | func dayLine(_ line: String, message: UUID? = nil, at date: Date = Date())
 AssistantStore.disagreements(at:) | func disagreements(at date: Date = Date()) -> [[AssistantFact]]
+AssistantStore.dueFacts(at:) | func dueFacts(at date: Date = Date()) -> [AssistantFact]
+AssistantStore.eraseForgotten(_:at:) | @discardableResult func eraseForgotten(_ id: String, at date: Date = Date()) -> Bool
 AssistantStore.expireFact(_:at:unless:) | @discardableResult func expireFact(_ id: String, at date: Date = Date(), unless keep: ((AssistantFact) -> Bool)? = nil) -> Bool
 AssistantStore.facts | var facts: [AssistantFact] { get }
 AssistantStore.forget(_:) | @discardableResult func forget(_ id: UUID) -> Bool
+AssistantStore.forgetFact(_:at:) | @discardableResult func forgetFact(_ id: String, at date: Date = Date()) -> Bool
+AssistantStore.forgotten(at:) | func forgotten(at date: Date = Date()) -> [AssistantForgotten]
 AssistantStore.init(root:) | init(root: URL)
 AssistantStore.ledger | var ledger: [LedgerItem] { get }
 AssistantStore.logSetting(_:) | func logSetting(_ change: AssistantSettingChange)
 AssistantStore.lookup(_:source:limit:now:) | func lookup(_ query: String, source: String = "all", limit: Int = 20, now: Date = Date()) -> [String]
+AssistantStore.markChecked(_:at:) | @discardableResult func markChecked(_ ids: [String], at date: Date = Date()) -> Bool
 AssistantStore.mirror(device:now:) | func mirror(device: String, now: Date = Date()) -> AssistantStore.Mirror
 AssistantStore.openLedger | var openLedger: [LedgerItem] { get }
 AssistantStore.pendingChanges | var pendingChanges: [SourceChange] { get }
 AssistantStore.persona | var persona: AssistantPersona { get set }
 AssistantStore.plan(_:) | func plan(_ id: UUID) -> AssistantPlan?
 AssistantStore.plans | var plans: [AssistantPlan] { get }
+AssistantStore.pruneForgotten(at:) | func pruneForgotten(at date: Date = Date())
 AssistantStore.recent(_:) | func recent(_ count: Int) -> [LaneMessage]
 AssistantStore.removeFact(_:reopen:) | @discardableResult func removeFact(_ id: String, reopen: Bool = true) -> Bool
+AssistantStore.restoreFact(_:at:) | @discardableResult func restoreFact(_ id: String, at date: Date = Date()) -> Bool
 AssistantStore.root | let root: URL
 AssistantStore.rules | var rules: String { get set }
 AssistantStore.rulesFile | var rulesFile: URL { get }

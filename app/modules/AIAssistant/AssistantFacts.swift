@@ -17,7 +17,13 @@ public struct AssistantFact: Codable, Identifiable, Equatable {
     public var supersedes: String? = nil
     public var by: String                // user, assistant, digest, app
     public var message: UUID? = nil      // the lane message it came from (forgetting that message removes it)
+    public var checked: Date? = nil      // the same line came again, or the user was asked about it: its check date starts over
     public func current(at date: Date) -> Bool { validUntil.map { $0 > date } ?? true }
+    // When a progress or status line wants checking again (AssistantLimits.recheck); other kinds keep until replaced.
+    public var recheckAt: Date? { AssistantLimits.recheck(kind).map { max(saidAt, checked ?? saidAt).addingTimeInterval($0) } }
+    // Mail, digests, Notion and the calendar are read again on their own, so the night turn closes their stale lines;
+    // what the user said only the user can settle (one morning question).
+    public var fromOutside: Bool { tainted || ["mail", "digest", "notion", "calendar"].contains(source) }
     // One topic whatever the case or spacing ("LW " and "lw" are the same subject).
     public static func topic(_ subject: String) -> String { subject.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
     // Who wins a disagreement: the user's word, then Notion and the calendar, then mail, then the assistant's guess.
@@ -26,6 +32,12 @@ public struct AssistantFact: Codable, Identifiable, Equatable {
         if ["notion", "calendar"].contains(source) { return 2 }
         return source == "mail" ? 1 : 0
     }
+}
+
+// One forgotten line in facts-history.jsonl and when the user forgot it.
+public struct AssistantForgotten: Codable, Equatable {
+    public var fact: AssistantFact
+    public var at: Date
 }
 
 extension AssistantStore {
@@ -59,9 +71,13 @@ extension AssistantStore {
         if let old = supersedes, old != same?.id {
             guard let i = list.firstIndex(where: { $0.id == old }) else { throw AssistantFailure.failed(L("바꿀 사실이 없어: ", "No such fact: ") + old) }
             if list[i].validUntil.map({ $0 > now }) ?? true { list[i].validUntil = now }
-            if same != nil { write("facts.json", list) }
         }
-        if let same { return same }
+        // Said again: still true, so its check date starts over.
+        if let same, let i = list.firstIndex(where: { $0.id == same.id }) {
+            list[i].checked = now
+            write("facts.json", list)
+            return list[i]
+        }
         var id: String
         repeat { id = "f_" + String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(10)).lowercased() } while list.contains { $0.id == id }
         let fact = AssistantFact(id: id, subject: subject, kind: kind, text: text,
@@ -85,6 +101,19 @@ extension AssistantStore {
             .sorted { ($0.last?.saidAt ?? .distantPast) > ($1.last?.saidAt ?? .distantPast) }
     }
 
+    // Current progress and status lines past their check date, the most overdue first. The night turn closes the outside
+    // ones (or says them again) and asks the user about one of the user's.
+    public func dueFacts(at date: Date = Date()) -> [AssistantFact] {
+        currentFacts(at: date).compactMap { fact in fact.recheckAt.flatMap { $0 <= date ? (fact, $0) : nil } }.sorted { $0.1 < $1.1 }.map(\.0)
+    }
+    @discardableResult public func markChecked(_ ids: [String], at date: Date = Date()) -> Bool {
+        guard !ids.isEmpty else { return false }
+        lock.lock(); defer { lock.unlock() }
+        var list = read("facts.json", [AssistantFact].self) ?? []
+        for i in list.indices where ids.contains(list[i].id) { list[i].checked = date }
+        return write("facts.json", list)
+    }
+
     @discardableResult public func expireFact(_ id: String, at date: Date = Date(), unless keep: ((AssistantFact) -> Bool)? = nil) -> Bool {
         lock.lock(); defer { lock.unlock() }
         var list = read("facts.json", [AssistantFact].self) ?? []
@@ -92,7 +121,7 @@ extension AssistantStore {
         list[i].validUntil = date
         return write("facts.json", list)
     }
-    // Undoing a "기억함" chip: the line goes, and the line it closed is open again (잊기 in the window: only the line goes).
+    // Undoing a "기억함" chip: the line goes, and the line it closed is open again (잊기 in the window is forgetFact).
     @discardableResult public func removeFact(_ id: String, reopen: Bool = true) -> Bool {
         lock.lock(); defer { lock.unlock() }
         var list = read("facts.json", [AssistantFact].self) ?? []
@@ -100,6 +129,57 @@ extension AssistantStore {
         if reopen, let old = list[i].supersedes, let j = list.firstIndex(where: { $0.id == old }), list[j].validUntil != nil { list[j].validUntil = nil }
         list.remove(at: i)
         return write("facts.json", list)
+    }
+
+    // MARK: forgetting (잊기 in the window)
+    // The line leaves facts.json at once (no turn sees it again) but waits in facts-history.jsonl for 30 days so the user can
+    // undo; older lines leave that file too. The file stays on this Mac: the hand-over copy never carries it.
+    @discardableResult public func forgetFact(_ id: String, at date: Date = Date()) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        var list = read("facts.json", [AssistantFact].self) ?? []
+        guard let i = list.firstIndex(where: { $0.id == id }) else { return false }
+        var kept = forgottenLines(at: date).filter { $0.fact.id != id }
+        kept.append(AssistantForgotten(fact: list.remove(at: i), at: date))
+        guard writeForgotten(kept) else { return false }
+        return write("facts.json", list)
+    }
+    // Newest first, within the undo window.
+    public func forgotten(at date: Date = Date()) -> [AssistantForgotten] {
+        lock.lock(); defer { lock.unlock() }
+        return forgottenLines(at: date).reversed()
+    }
+    // Undo: the line comes back exactly as it was (a newer line on its subject meanwhile makes a disagreement the night settles).
+    @discardableResult public func restoreFact(_ id: String, at date: Date = Date()) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        var kept = forgottenLines(at: date), list = read("facts.json", [AssistantFact].self) ?? []
+        guard let line = kept.last(where: { $0.fact.id == id }) else { return false }
+        kept.removeAll { $0.fact.id == id }
+        if !list.contains(where: { $0.id == id }) { list.append(line.fact) }
+        guard write("facts.json", list) else { return false }
+        return writeForgotten(kept)
+    }
+    // Erasing for good before the 30 days: only the user, from the window.
+    @discardableResult public func eraseForgotten(_ id: String, at date: Date = Date()) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        var kept = forgottenLines(at: date)
+        guard kept.contains(where: { $0.fact.id == id }) else { return false }
+        kept.removeAll { $0.fact.id == id }
+        return writeForgotten(kept)
+    }
+    public func pruneForgotten(at date: Date = Date()) { lock.lock(); _ = forgottenLines(at: date); lock.unlock() }
+    // Reads the history and drops what is past the undo window (rewriting the file only then). Call under the lock.
+    func forgottenLines(at date: Date) -> [AssistantForgotten] {
+        let all = text(root.appendingPathComponent("facts-history.jsonl")).split(separator: "\n")
+            .compactMap { try? Self.decoder.decode(AssistantForgotten.self, from: Data($0.utf8)) }
+        let kept = all.filter { date.timeIntervalSince($0.at) < AssistantLimits.forgetUndo }
+        if kept.count != all.count { writeForgotten(kept) }
+        return kept
+    }
+    @discardableResult func writeForgotten(_ lines: [AssistantForgotten]) -> Bool {
+        let file = root.appendingPathComponent("facts-history.jsonl")
+        let body = lines.compactMap { try? Self.encoder.encode($0) }.map { String(decoding: $0, as: UTF8.self) + "\n" }.joined()
+        do { try Data(body.utf8).write(to: file, options: .atomic); try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path); return true }
+        catch { return false }
     }
 
     // MARK: the board (now.md)

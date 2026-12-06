@@ -176,9 +176,20 @@ extension AssistantCenter {
         memoryChanged()
         return nil
     }
+    // 잊기: out of every turn at once, back with Undo for 30 days (facts-history.jsonl on this Mac only).
     public func forgetFact(_ id: String) {
-        guard running, store.removeFact(id, reopen: false) else { return }
+        guard running, store.forgetFact(id, at: now()) else { return }
         memoryChanged()
+    }
+    public var forgottenFacts: [AssistantForgotten] { running ? store.forgotten(at: now()) : [] }
+    @discardableResult public func undoForget(_ id: String) -> Bool {
+        guard running, store.restoreFact(id, at: now()) else { return false }
+        memoryChanged()
+        return true
+    }
+    public func eraseForgotten(_ id: String) {
+        guard running, store.eraseForgotten(id, at: now()) else { return }
+        changed()
     }
     public func memoryChanged() { refreshBoard(now()); dirty = true; changed() }
 

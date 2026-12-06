@@ -18,6 +18,12 @@ public enum AssistantLimits {
     public static let boardChars = 12_000                         // the board (now.md), about 3k tokens
     public static let factsKept = 3_000                           // facts on file; the oldest expired ones leave first
     public static let digestItems = 60                            // changed lines one digest reads
+    public static let progressRecheck: TimeInterval = 30 * 86_400 // progress nobody confirmed this long is checked again
+    public static let statusRecheck: TimeInterval = 14 * 86_400   // a status goes stale sooner
+    public static let forgetUndo: TimeInterval = 30 * 86_400      // a forgotten fact can come back this long (facts-history.jsonl)
+    public static func recheck(_ kind: AssistantFact.Kind) -> TimeInterval? {
+        switch kind { case .progress: return progressRecheck; case .status: return statusRecheck; default: return nil }
+    }
 
     // The window's 🔒 list (the user reads it; nothing here can be changed from the window or the chat).
     public static var locked: [String] {

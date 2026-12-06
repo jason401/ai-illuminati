@@ -280,6 +280,25 @@ public final class SkillLink: ToolProvider {
             .values.sorted { $0.name < $1.name }
     }
 
+    // The assistant (AIAssistant, wired by the App; memory plan 3-5, 3-6). It has no chat, so it gets only the enabled
+    // global skills: a project's may be an Enterprise one, and the assistant is never an Enterprise room.
+    public static func assistantSkills() -> [(name: String, description: String)] {
+        available(project: nil).map { ($0.name, $0.description.split(whereSeparator: \.isNewline).joined(separator: " ")) }
+    }
+
+    public static func assistantRead(_ name: String) -> String? {
+        guard SkillDocument.isValidSlug(name), mayExpose(name, under: SkillStore.folder),
+              let skill = SkillStore.shared.read(name), skill.record.enabled else { return nil }
+        SkillStore.shared.recordRead(skill.record.id, chat: nil)
+        return "\(Self.warning)\n[Skill: \(name)]\n\(skill.document.body)\n[/Skill: \(name)]\n\(Self.warning)"
+    }
+
+    // A lasting fact about the user from an assistant turn: a candidate for the knowledge review, like memory_propose.
+    // nil when queued, else why not. question: the user's message in that turn ("기억하지 마" stops it).
+    public static func assistantPropose(_ text: String, evidence: String, turn: UUID, question: String) -> String? {
+        KnowledgeCandidates.shared.submitAssistant(text, evidence: evidence, turn: turn, question: question, memory: MemoryLink.shared.store.snapshot)
+    }
+
     func rule(_ account: Account, room: UUID, binding: WorkspaceBinding, question: String) -> String {
         let local = account.provider == .ollama
         guard local || binding.offersChatTools else { return "" }

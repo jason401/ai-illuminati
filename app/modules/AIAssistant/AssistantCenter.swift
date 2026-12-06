@@ -64,6 +64,13 @@ public final class AssistantCenter: ObservableObject {
     public var left: (Account) -> Double? = { _ in nil }        // % left now (the smaller of 5 h and week)
     // The user's saved facts for one turn, those that match its text first (App: MemoryStore's open facts).
     public var userMemory: (_ question: String) -> String = { _ in "" }
+    // A lasting fact about the user (a preference, who they are) goes to the app's knowledge review as a candidate, never
+    // straight into the user's facts: nil when queued, else why not. turn: the turn's room; question: the user's message.
+    public var proposeUserFact: ((_ text: String, _ evidence: String, _ turn: UUID, _ question: String) -> String?)?
+    // The user's enabled global skills (name, one-line description) and one's body for skill_read; the App leaves out
+    // project skills, since the assistant is not an Enterprise room.
+    public var skills: () -> [(name: String, description: String)] = { [] }
+    public var readSkill: ((String) -> String?)?
     public var device: () -> (id: String, name: String) = { ("this-mac", Host.current().localizedName ?? "Mac") }
     public var syncFolder: () -> URL? = { nil }                 // nil: one Mac, it is the owner
     public var notify: ((_ title: String, _ body: String) -> Void)?
@@ -455,7 +462,8 @@ public final class AssistantCenter: ObservableObject {
         refreshBoard(at)
         // A wake, TODO or mail says what it is about in its reason; the payload alone is often empty.
         let memory = userMemory([current.reason, current.payload ?? ""].joined(separator: "\n"))
-        let prompt = AssistantContext.prompt(store: store, trigger: current, now: at, device: me, userMemory: memory, lane: lane)
+        let prompt = AssistantContext.prompt(store: store, trigger: current, now: at, device: me, userMemory: memory, lane: lane,
+                                             skills: readSkill == nil ? [] : skills())
         let turn = AssistantTurn(room: room, account: engine, prompt: prompt, profile: trigger.profile, workFolder: store.workFolder,
                                  readFolders: settings.readFolders, trigger: trigger)
         lock.lock()

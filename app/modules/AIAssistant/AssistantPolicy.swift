@@ -16,7 +16,7 @@ public enum AssistantPolicy {
                                                "assistant_ledger_update", "assistant_ledger_list", "assistant_search_lane", "assistant_propose_plan",
                                                "assistant_propose_rule", "assistant_propose_routine", "assistant_self_note", "assistant_day_summary",
                                                "assistant_settings_get", "assistant_settings_set", "assistant_fact_add", "assistant_fact_expire",
-                                               "assistant_lookup", "assistant_week_summary"]
+                                               "assistant_lookup", "assistant_week_summary", "assistant_user_fact_propose"]
     // Local reads only. Remote connector queries can disclose user data even if the result is read-only.
     static let readTools: Set<String> = ["mail_messages", "mail_read", "calendar_events", "calendar_list",
                                          "messages_chats", "messages_read", "messages_search",
@@ -28,7 +28,8 @@ public enum AssistantPolicy {
     public static func allows(_ name: String, profile: AssistantProfile, notion: String? = nil) -> Bool {
         switch profile {
         case .worker, .digest: return false
-        case .tainted where name == "assistant_settings_set": return false
+        // Outside writing may not change settings, nor plant a "fact" about the user in the app's memory.
+        case .tainted where name == "assistant_settings_set" || name == "assistant_user_fact_propose": return false
         default: break
         }
         if ownTools.contains(name) || readTools.contains(name) { return true }

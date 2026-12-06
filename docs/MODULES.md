@@ -127,6 +127,9 @@ asks one morning question about the user's own; public so the contract checks th
 `AssistantStore.forgetFact`/`forgotten`/`restoreFact`/`eraseForgotten`/`pruneForgotten` and `AssistantCenter.forgottenFacts`/
 `undoForget`/`eraseForgotten` keep the window's 잊기 in `facts-history.jsonl` for a 30-day Undo (this Mac only, never in the
 hand-over copy) (2026-12-06).
+`AssistantCenter.proposeUserFact`, `skills` and `readSkill` (2026-12-06, memory plan 3-5, 3-6): the App queues a lasting fact about
+the user from `assistant_user_fact_propose` in AIChat's candidate inbox for the knowledge review (the assistant never writes the
+user's facts) and gives the enabled global skills for the prompt's `[Skills]` list and `skill_read`; the module imports no AIChat.
 
 
 ### Module map and dependency graph
@@ -1030,7 +1033,7 @@ everything else, Discussion's state above all, stays internal):
   the same confirmation as the sidebar's ⋯); `TodoChats` (P0's seam, all its members);
   `Discussion.meets`/`autoPicked` (Settings' team picks); `reloadPictures(_:turn:done:)` (2026-12-01: the phone page's
   "Load picture again" under an answer's missing pictures, PhoneAccess; the Mac's card calls it inside the module).
-- ToolHub lists AIChat’s eight providers (`shared`, `active`, `tools`, `call`; `MemoryLink.newestTurn` binds session tools to a turn). `SkillLink` exposes `skill_read` to active member and side answers. The app also calls it for Ollama through `RunConditions.readSkill`, which lets AIRuntime replay a read-only skill request without a CLI. `RunConditions.editSkill` lets the app route an Ollama skill write through the same live-turn gate.
+- ToolHub lists AIChat’s eight providers (`shared`, `active`, `tools`, `call`; `MemoryLink.newestTurn` binds session tools to a turn). `SkillLink` exposes `skill_read` to active member and side answers. `SkillLink.assistantSkills()`, `assistantRead(_:)` and `assistantPropose(_:evidence:turn:question:)` (2026-12-06, memory plan 3-5, 3-6) are what the App hands the assistant, which has no chat for SkillLink's own gate: global skills only (a project may be an Enterprise one), and a memory candidate from source `assistant` under the same switches as `memory_propose`, one per turn and three a day; tested by `testKnowledgeCandidates`. The app also calls it for Ollama through `RunConditions.readSkill`, which lets AIRuntime replay a read-only skill request without a CLI. `RunConditions.editSkill` lets the app route an Ollama skill write through the same live-turn gate.
   `DelegateLink.enabledKey`/`enabled`: Settings ▸ Chat's "Split into sub-rooms" switch (off by default) writes the key the module reads.
 - `Conversation.subOf` and `SubRoomLink` (`room`, `split`, `n`, one public init): a sub-room's chat record says which split it works
   for, so it is saved with the chat like `meetingOf` (the chat window and synced copies read the record type).

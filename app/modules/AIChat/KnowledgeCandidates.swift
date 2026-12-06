@@ -21,6 +21,8 @@ struct KnowledgeCandidate: Codable, Identifiable, Equatable {
     var createdAt = Date()
     var state: State = .pending
     var origin: String?   // nil: proposed in a chat on this Mac; else the Mac it came from or "sync" (a conflict, 연동 2/3)
+    // The assistant's lane has no chat: its chatID names no chat, and the review saves the fact without a room.
+    var fromAssistant: Bool { accountID == KnowledgeCandidates.assistant }
 }
 
 // The main thread serializes tool calls and chat actions. The files are the record for quotas, including after a
@@ -69,6 +71,31 @@ final class KnowledgeCandidates: ObservableObject {
         } catch {
             return L("후보함에 저장하지 못했어요.", "Could not write to the candidate inbox.")
         }
+    }
+
+    // The assistant (memory plan 3-5): a lasting fact about the user it heard goes here, never into the facts directly. The
+    // chat's limits hold (one per turn, a turn being the answer), and a day's count keeps up to 60 wakes from flooding the review.
+    static let assistant = "assistant", assistantDaily = 3
+    static let assistantChat = UUID(uuidString: "A5515F00-0000-4000-8000-000000000000")!
+    func submitAssistant(_ text: String, evidence: String, turn: UUID, question: String, memory: MemoryData, now: Date = Date()) -> String? {
+        guard memory.enabled, memory.autoPropose, !MemoryStore.asksNotToSave(question) else {
+            return L("사용자가 기억 후보를 꺼 두었어요.", "The user has memory proposals off.")
+        }
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines), evidence = evidence.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, text.count <= MemoryStore.itemLength, !text.contains(where: \.isNewline), !MemoryStore.looksSecret(text) else {
+            return L("비밀 정보 없이 기억할 사실을 한 줄로 적어 주세요.", "Enter one short fact without secrets.")
+        }
+        guard !evidence.isEmpty, !MemoryStore.looksSecret(evidence) else {
+            return L("사용자가 언제 무엇을 말했는지 근거를 적어 주세요.", "Include evidence: what the user said, and when.")
+        }
+        guard let rows = try? readAll().values.joined() else { return L("후보함을 읽지 못했어요.", "Could not read the candidate inbox.") }
+        if rows.filter({ $0.fromAssistant && now.timeIntervalSince($0.createdAt) < 86_400 }).count >= Self.assistantDaily {
+            return L("비서 후보는 하루 \(Self.assistantDaily)개까지예요.", "The assistant proposes at most \(Self.assistantDaily) facts a day.")
+        }
+        let candidate = KnowledgeCandidate(kind: .memory, content: ["text": String(text.prefix(MemoryStore.itemLength))],
+                                           evidence: String(evidence.prefix(500)), accountID: Self.assistant, accountName: "Assistant",
+                                           chatID: Self.assistantChat, turnID: turn, todoID: nil, createdAt: now)
+        return submit(candidate, project: nil)
     }
 
     func pending(chat: UUID, turn: UUID) -> UUID? {

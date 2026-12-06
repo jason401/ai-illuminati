@@ -14,9 +14,11 @@ public final class AssistantTools: ToolProvider {
     public func tools(context: ToolContext) -> [[String: Any]] {
         let center = center()
         guard let profile = center.profile(for: context.room) else { return [] }
-        return Self.definitions.filter { tool in
+        let skills = center.readSkill != nil && !center.skills().isEmpty ? [Self.skillRead] : []
+        return (Self.definitions + skills).filter { tool in
             let name = tool["name"] as? String ?? ""
             return AssistantPolicy.allows(name, profile: profile) && (name != "assistant_settings_set" || center.settings.chatCanChange)
+                && (name != "assistant_user_fact_propose" || center.proposeUserFact != nil)
         }
     }
 
@@ -55,6 +57,8 @@ public final class AssistantTools: ToolProvider {
         tool("assistant_fact_add", "Remember one fact on the board: progress, a decision, a status, a deadline, a person's latest context or an event. One line. supersedes: the id of the fact it replaces (that one is closed, not deleted); without it, a current fact with the same subject and kind is replaced (events and deadlines only at the same time). valid_until: when it stops being true (ISO 8601), optional.",
              ["subject": text, "kind": ["type": "string", "enum": AssistantFact.Kind.allCases.map(\.rawValue)], "text": text, "supersedes": text,
               "valid_from": text, "valid_until": text], required: ["subject", "kind", "text"]),
+        tool("assistant_user_fact_propose", "Propose one lasting fact about the user for the app's memory, which every AI of the app reads: a preference, a habit or who they are (\"회의는 화요일\", \"고수 싫어함\"). It is a candidate: the app's knowledge review decides, nothing is saved now. Progress, plans and schedules go to assistant_fact_add instead. One line in the user's language, no secrets. evidence: what the user said and when. At most one per turn.",
+             ["text": text, "evidence": text], required: ["text", "evidence"]),
         tool("assistant_fact_expire", "Close a fact that is no longer true (it stays on file as expired).", ["id": text, "why": text], required: ["id"]),
         tool("assistant_lookup", "Search everything on file beyond the board: facts (expired too), calendar/mail/Notion/TODO snapshots, week summaries and the lane. source: all, facts, calendar, mail, notion, todo, messages, weeks or lane.",
              ["query": text, "source": text, "limit": ["type": "integer"]], required: ["query"]),
@@ -64,6 +68,9 @@ public final class AssistantTools: ToolProvider {
              ["changes": ["type": "array", "items": ["type": "object", "properties": ["key": text, "value": [:] as [String: Any], "expect": [:] as [String: Any]],
                                                      "required": ["key", "value", "expect"]] as [String: Any]], "why": text], required: ["changes"]),
     ]
+
+    // Served here, since the assistant has no chat for SkillLink to find; listed only when there are skills.
+    static let skillRead = tool("skill_read", "Read the body of one of the user's skills (listed under [Skills]) by name.", ["name": text], required: ["name"])
 
     static func ok(_ text: String) -> [String: Any] { ["content": [["type": "text", "text": text]], "isError": false] }
     static func failure(_ text: String) -> [String: Any] { ["content": [["type": "text", "text": text]], "isError": true] }
@@ -191,6 +198,19 @@ public final class AssistantTools: ToolProvider {
                 center.addChip(LaneChip(kind: .fact, id: fact.id, text: L("기억함: ", "Remembered: ") + "\(fact.subject) — \(fact.text)"), room: context.room)
                 DispatchQueue.main.async { center.refreshBoard(center.now()) }
                 return Self.ok("Remembered \(fact.id).")
+            case "assistant_user_fact_propose":
+                guard let propose = center.proposeUserFact, AssistantPolicy.allows(name, profile: profile) else { return Self.failure("Not in this turn.") }
+                let text = (arguments["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                var evidence = (arguments["evidence"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !evidence.isEmpty else { return Self.failure("evidence is required: what the user said, and when.") }
+                if tainted { evidence += " (outside writing was read this turn)" }
+                let question = center.answering(context.room).flatMap { id in store.recent(40).first { $0.id == id }?.text } ?? ""
+                if let why = propose(text, evidence, context.room, question) { return Self.failure(why) }
+                store.dayLine(L("사용자 사실 후보 올림: ", "Proposed a user fact: ") + String(text.prefix(120)), at: now)
+                return Self.ok("Proposed for the knowledge review; not saved yet.")
+            case "skill_read":
+                guard let read = center.readSkill, let body = read(arguments["name"] as? String ?? "") else { return Self.failure("No such enabled skill.") }
+                return Self.ok(body)
             case "assistant_fact_expire":
                 let id = arguments["id"] as? String ?? ""
                 let keepUsers = profile != .user || tainted

@@ -518,6 +518,17 @@ func testSkillRead() {
     expect(global.read("foreign-alias")?.document.body == "OTHER PROJECT BODY"
            && SkillStore(folder: { catalogAlias }).list().contains { $0.name == "shared-procedure" },
            "the user store still reads a manually linked skill and lists a symlinked catalog")
+    // The assistant (memory plan 3-6) has no chat: the enabled global skills only, never a project's (it may be an Enterprise
+    // one), a disabled one, or a link into a project folder.
+    let assistantNames = SkillLink.assistantSkills().map(\.name)
+    expect(assistantNames.contains("shared-procedure") && assistantNames.contains("collision")
+           && !assistantNames.contains { ["hidden-global", "project-procedure", "hidden-project", "other-procedure", "foreign-alias"].contains($0) }
+           && SkillLink.assistantSkills().contains { $0.name == "collision" && $0.description == "Global version" },
+           "the assistant lists enabled global skills only: \(assistantNames)")
+    expect(SkillLink.assistantRead("shared-procedure")?.contains("GLOBAL BODY") == true && SkillLink.assistantRead("collision")?.contains("GLOBAL COLLISION BODY") == true
+           && SkillLink.assistantRead("hidden-global") == nil && SkillLink.assistantRead("project-procedure") == nil
+           && SkillLink.assistantRead("foreign-alias") == nil && SkillLink.assistantRead("../x") == nil,
+           "the assistant reads enabled global skills only")
 
     for account in accounts + [school] {
         let instruction = prompt(account, account.id == school.id ? schoolRoom : linked)
@@ -1054,6 +1065,31 @@ func testKnowledgeCandidates() {
     discussion.conversations[0].turns.append(turn("기억하지 마"))
     expect(names(plainToken).isEmpty && names(token(plain)) == ["skill_propose"],
            "an older session expires and the user's do-not-remember instruction is respected")
+
+    // The assistant (memory plan 3-5): a candidate from source "assistant" with no chat, one per turn and three a day, under
+    // the same switches; the review takes it from the global inbox, and nothing is saved before it.
+    let assistantTurn = UUID(), assistantCount = lines(globalFile).count
+    expect(SkillLink.assistantPropose("회의는 화요일", evidence: "lane 12-06: 회의는 화요일로 해줘", turn: assistantTurn, question: "회의는 화요일로 해줘") == nil
+           && SkillLink.assistantPropose("고수 싫어함", evidence: "lane", turn: assistantTurn, question: "") != nil
+           && lines(globalFile).count == assistantCount + 1 && memory.snapshot.items.isEmpty,
+           "the assistant queues one candidate per turn and saves no fact")
+    let assistantRow = lines(globalFile).last
+    expect(assistantRow?["accountID"] as? String == "assistant" && assistantRow?["kind"] as? String == "memory"
+           && assistantRow?["state"] as? String == "pending" && assistantRow?["turnID"] as? String == assistantTurn.uuidString
+           && (assistantRow?["content"] as? [String: String])?["text"] == "회의는 화요일"
+           && KnowledgeReviewLink.eligible(discussion).contains { $0.row.accountID == "assistant" && $0.project == nil && !$0.inProject },
+           "the global inbox keeps its source, and the review takes it without a chat")
+    expect(SkillLink.assistantPropose("고수 싫어함", evidence: "lane", turn: UUID(), question: "이건 기억하지 마") != nil
+           && SkillLink.assistantPropose("고수 싫어함", evidence: " ", turn: UUID(), question: "") != nil
+           && SkillLink.assistantPropose("line one\nline two", evidence: "lane", turn: UUID(), question: "") != nil,
+           "do-not-remember, missing evidence and a multi-line fact are refused")
+    memory.update { $0.autoPropose = false }
+    expect(SkillLink.assistantPropose("고수 싫어함", evidence: "lane", turn: UUID(), question: "") != nil, "the proposal switch holds for the assistant")
+    memory.update { $0.autoPropose = true }
+    expect(SkillLink.assistantPropose("고수 싫어함", evidence: "lane", turn: UUID(), question: "") == nil
+           && SkillLink.assistantPropose("드립 커피", evidence: "lane", turn: UUID(), question: "") == nil
+           && SkillLink.assistantPropose("술 안 마심", evidence: "lane", turn: UUID(), question: "")?.contains("3") == true
+           && lines(globalFile).count == assistantCount + 3, "three assistant candidates a day at most")
 }
 
 

@@ -538,7 +538,7 @@ public enum KnowledgeReview {
             case (.add, .memory):
                 let text = decision.text ?? c.row.content["text"] ?? ""
                 let factScope = MemoryScope.parse(decision.scope) ?? MemoryScope.parse(c.row.content["scope"])
-                switch MemoryStore.shared.remember(text, room: c.row.chatID, turn: nil, roomTitle: nil, by: by, meeting: meeting, scope: factScope) {
+                switch MemoryStore.shared.remember(text, room: c.row.fromAssistant ? nil : c.row.chatID, turn: nil, roomTitle: nil, by: by, meeting: meeting, scope: factScope) {
                 case .saved(let item): outcome.result = .applied; outcome.fact = item.id; touched.insert(item.id)
                 case .duplicate: refuse("Already in memory.")
                 case .refused(let why): refuse(why)
@@ -558,7 +558,7 @@ public enum KnowledgeReview {
                     outcome.proposal = KnowledgeProposal(text: text, oldText: fact.text, scope: factScope, oldScope: fact.scope)
                     break
                 }
-                switch MemoryStore.shared.change(fact.id.uuidString, to: text, room: c.row.chatID, turn: nil, by: by, meeting: meeting, factScope: factScope, now: now) {
+                switch MemoryStore.shared.change(fact.id.uuidString, to: text, room: c.row.fromAssistant ? nil : c.row.chatID, turn: nil, by: by, meeting: meeting, factScope: factScope, now: now) {
                 case .changed: outcome.result = .applied
                 case .refused(let why): refuse(why)
                 }
@@ -871,6 +871,11 @@ public enum KnowledgeReviewLink {
             // From another Mac or a sync conflict (연동 2/3): its chat is not here; the Mac that shared it checked it.
             if row.origin != nil {
                 guard folder == global, takesSynced(), row.kind == .skill || memoryOn else { return nil }
+                return .init(row: row, project: nil, inProject: false)
+            }
+            // The assistant's: it has no chat and is never an Enterprise room (it reads only open facts).
+            if row.fromAssistant {
+                guard folder == global, row.kind == .memory, memoryOn else { return nil }
                 return .init(row: row, project: nil, inProject: false)
             }
             guard let chat = chats[row.chatID], chat.enterpriseLock == nil, row.kind == .skill || memoryOn else { return nil }

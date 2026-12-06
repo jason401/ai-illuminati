@@ -342,6 +342,49 @@ expect(lane.settings.quietFrom == 23 * 60 && steeredCards.count == 2 && steered[
 expect(steeredCards.contains { lane.settingsCardLines($0).values.contains("Ha|ru") }, "a card shows a value with | whole")
 expect(lane.store.currentFacts().contains { $0.id == ownWord.id }, "outside writing cannot close the user's own word")
 
+// A lasting fact about the user is a proposal for the app's memory (the App's knowledge review), never saved here; the
+// user's skills are listed so skill_read can be used, within 800 characters, those that match the turn first.
+var proposed: [(text: String, evidence: String, turn: UUID, question: String)] = []
+lane.proposeUserFact = { text, evidence, turn, question in
+    proposed.append((text, evidence, turn, question)); return proposed.count > 1 ? "one per turn" : nil
+}
+lane.skills = { [("meeting-result-slides", "Make meeting slides from results."), ("todo-authoring", "Write TODOs.")] }
+lane.readSkill = { $0 == "todo-authoring" ? "[Skill: todo-authoring] the body" : nil }
+var offered: [String: String] = [:], laneTools: [String] = [], proposePrompt = ""
+lane.runTurn = { turn in
+    proposePrompt = turn.prompt
+    let room = ToolContext(room: turn.room, roots: [])
+    laneTools = AssistantTools.shared.tools(context: room).compactMap { $0["name"] as? String }
+    let call = { (name: String, args: [String: Any]) in text(AssistantTools.shared.call(name, args, context: room)) }
+    offered["propose"] = call("assistant_user_fact_propose", ["text": "회의는 화요일", "evidence": "lane: 회의는 화요일로 해줘"])
+    offered["again"] = call("assistant_user_fact_propose", ["text": "고수 싫어함", "evidence": "lane"])
+    offered["read"] = call("skill_read", ["name": "todo-authoring"])
+    offered["missing"] = call("skill_read", ["name": "nope"])
+    return .success("done")
+}
+let factsBefore = lane.store.facts.count
+expect(lane.send("회의는 화요일로 해줘") == nil, "the user writes")
+spin { offered["missing"] != nil && lane.working == nil }
+expect(proposed.first?.text == "회의는 화요일" && proposed.first?.question == "회의는 화요일로 해줘" && proposed.first?.evidence.contains("outside") == false
+       && offered["propose"]?.contains("not saved") == true && offered["again"]?.contains("one per turn") == true
+       && lane.store.facts.count == factsBefore, "a user fact goes to the App as a candidate, and nothing is saved in the assistant's or the user's facts")
+expect(laneTools.contains("assistant_user_fact_propose") && laneTools.contains("skill_read") && !laneTools.contains("remember")
+       && !laneTools.contains("memory_replace"), "the turn may propose a user fact and read skills, never write the user's facts")
+expect(proposePrompt.contains("[Skills]") && proposePrompt.contains("- todo-authoring — Write TODOs.")
+       && proposePrompt.contains("assistant_user_fact_propose") && proposePrompt.contains("progress, plans and schedules stay in assistant_fact_add"),
+       "the prompt lists the skills and says what goes where")
+expect(!AssistantPolicy.allows("assistant_user_fact_propose", profile: .tainted) && AssistantPolicy.allows("assistant_user_fact_propose", profile: .background)
+       && !AssistantPolicy.allows("assistant_user_fact_propose", profile: .digest), "outside writing cannot propose a user fact")
+expect(offered["read"]?.contains("the body") == true && offered["missing"]?.contains("No such") == true, "skill_read reads a listed skill only")
+let manySkills = (0..<30).map { (name: "skill-\($0)", description: "Generic procedure number \($0) for routine work.") }
+    + [(name: "hydrophone-scan", description: "Process hydrophone scan data into pressure maps. " + String(repeating: "Detail. ", count: 120))]
+let skillPrompt = AssistantContext.prompt(store: store, trigger: AssistantTrigger(kind: .user, reason: "test", payload: "hydrophone scan 정리해줘"), skills: manySkills)
+let skillBlock = "[Skills]" + (skillPrompt.components(separatedBy: "[Skills]").last ?? "").components(separatedBy: "\n\n")[0]
+expect(skillBlock.count <= 800 && skillBlock.contains("- hydrophone-scan") && skillBlock.contains("more not listed"),
+       "a long list keeps 800 characters, the matching skill first: \(skillBlock)")
+expect(!AssistantContext.prompt(store: store, trigger: AssistantTrigger(kind: .user, reason: "test")).contains("[Skills]"), "no skills, no list")
+lane.proposeUserFact = nil
+
 // The digest wakes a turn only when it says so and a watch is on; synced mail lands on the board.
 var woke: AssistantTrigger.Kind?
 var reads = 0

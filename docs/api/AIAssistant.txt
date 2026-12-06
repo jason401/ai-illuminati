@@ -50,7 +50,9 @@ AssistantCenter.planProgress | var planProgress: ((AssistantPlan) -> (finished: 
 AssistantCenter.post(_:) | func post(_ message: LaneMessage)
 AssistantCenter.problem | @Published var problem: String? { get set }
 AssistantCenter.profile(for:) | func profile(for room: UUID) -> AssistantProfile?
+AssistantCenter.proposeUserFact | var proposeUserFact: ((String, String, UUID, String) -> String?)?
 AssistantCenter.quotaReset | var quotaReset: (() -> Date?)?
+AssistantCenter.readSkill | var readSkill: ((String) -> String?)?
 AssistantCenter.readSource | var readSource: ((AssistantSource, AssistantSettings, Date) -> Result<[SourceItem], AssistantFailure>)?
 AssistantCenter.receiveEvent(_:) | func receiveEvent(_ reason: String)
 AssistantCenter.refreshBoard(_:) | func refreshBoard(_ at: Date)
@@ -71,6 +73,7 @@ AssistantCenter.shared | static let shared: AssistantCenter
 AssistantCenter.shownRules | var shownRules: String { get }
 AssistantCenter.shownSettings | var shownSettings: AssistantSettings { get }
 AssistantCenter.shownWakesToday | var shownWakesToday: Int { get }
+AssistantCenter.skills | var skills: () -> [(name: String, description: String)]
 AssistantCenter.start() | func start()
 AssistantCenter.startPlan | var startPlan: ((AssistantPlan) -> Result<String, AssistantFailure>)?
 AssistantCenter.stop() | func stop()
@@ -91,7 +94,7 @@ AssistantCenter.working | @Published var working: AssistantTrigger.Kind? { get s
 AssistantContext | enum AssistantContext
 AssistantContext.isQuiet(_:) | static func isQuiet(_ answer: String) -> Bool
 AssistantContext.nightCheck(store:now:) | static func nightCheck(store: AssistantStore, now: Date = Date()) -> (text: String, asked: [String])
-AssistantContext.prompt(store:trigger:now:device:userMemory:lane:) | static func prompt(store: AssistantStore, trigger: AssistantTrigger, now: Date = Date(), device: String = "", userMemory: String = "", lane: [LaneMessage]? = nil) -> String
+AssistantContext.prompt(store:trigger:now:device:userMemory:lane:skills:) | static func prompt(store: AssistantStore, trigger: AssistantTrigger, now: Date = Date(), device: String = "", userMemory: String = "", lane: [LaneMessage]? = nil, skills: [(name: String, description: String)] = []) -> String
 AssistantContext.quietWord | static let quietWord: String
 AssistantDigest | enum AssistantDigest
 AssistantDigest.Result | struct Result

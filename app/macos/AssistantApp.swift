@@ -46,6 +46,13 @@ enum AssistantApp {
             return usage.needsLogin ? 0 : usage.leftNow
         }
         center.userMemory = { MemoryStore.shared.assistantRule(question: $0) }
+        // Lasting facts about the user go through the chat's candidate inbox and knowledge review; skills are the global ones only.
+        center.proposeUserFact = { text, evidence, turn, question in
+            let submit = { SkillLink.assistantPropose(text, evidence: evidence, turn: turn, question: question) }
+            return Thread.isMainThread ? submit() : DispatchQueue.main.sync(execute: submit)
+        }
+        center.skills = { SkillLink.assistantSkills() }
+        center.readSkill = { SkillLink.assistantRead($0) }
         center.forwarded = { id, text, done in
             guard let url = devices.devices.first(where: { $0.id == id })?.assistantConnection,
                   var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else {

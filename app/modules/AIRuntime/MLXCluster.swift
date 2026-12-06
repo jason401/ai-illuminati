@@ -182,6 +182,7 @@ public enum MLXCluster {
     public static func status(deep: Bool, after previous: Status? = nil) -> Status? {
         let result = run(["status"] + (deep ? ["--deep"] : []), timeout: deep ? 30 : 10)
         guard let fresh = result.last.flatMap({ decode(Status.self, $0) }) else { return nil }
+        if deep, let memory = fresh.link.remote?.memory { peerLock.lock(); peerSeen = (memory, Date()); peerLock.unlock() }
         guard !deep, let old = previous?.link, old.remote != nil, old.ssh == true, fresh.link.stage == 2,
               old.mode == fresh.link.mode, old.paired == fresh.link.paired, fresh.link.badSig != true else { return fresh }
         var link = fresh.link
@@ -191,6 +192,27 @@ public enum MLXCluster {
                     pairing: link.pairing, code: link.code, pairedSince: link.pairedSince, listening: link.listening, seenS: link.seenS,
                     found: link.found, log: link.log, badSig: link.badSig)
         return Status(here: fresh.here, link: link)
+    }
+
+    // The other Mac's memory as a full status last read it (the models window's, or the chat's model menu asking), for
+    // the menu to say whether a two-Mac model fits there too. `refreshPeer` reads it again in the background when it is
+    // older than a minute and this Mac is paired; `done` runs on the main thread when a new one came.
+    private static let peerLock = NSLock()
+    private static var peerSeen: (memory: Memory, at: Date)?
+    private static var peerAsking = false
+    public static var peerMemorySeen: (memory: Memory, at: Date)? { peerLock.lock(); defer { peerLock.unlock() }; return peerSeen }
+    static func setPeerMemoryForTests(_ memory: Memory?) { peerLock.lock(); peerSeen = memory.map { ($0, Date()) }; peerLock.unlock() }
+    public static func refreshPeer(done: @escaping () -> Void) {
+        peerLock.lock()
+        let due = hasPair && !peerAsking && peerSeen.map { Date().timeIntervalSince($0.at) > 60 } != false
+        if due { peerAsking = true }
+        peerLock.unlock()
+        guard due else { return }
+        DispatchQueue.global(qos: .utility).async {
+            let got = status(deep: true)?.link.remote?.memory != nil
+            peerLock.lock(); peerAsking = false; peerLock.unlock()
+            if got { DispatchQueue.main.async(execute: done) }
+        }
     }
 
     // The two-Mac settings: the other Mac's ssh name (Tailscale) and both Thunderbolt IPs. Returns why not, or nil.

@@ -184,8 +184,9 @@ public enum Illuminati {
         var available: Double { min(total * 0.75, total - (used - freeable) - Room.margin) }
         // What the MLX helper lets a model take (mlx_cluster.py memory, check_memory): it unloads Ollama, then counts all
         // that is not in use (the file cache too, as `available`), within a GPU limit of two thirds up to 36 GB. The pick
-        // here keeps the margin (1 GB of it may go while pressure is normal and swap is steady); the helper pushes further
-        // for a model picked by hand, so one the app picks by itself never leans on other apps.
+        // here keeps the margin (1 GB of it may go while pressure is normal and swap is steady), so the app's own pick
+        // fits without other apps; the helper itself pushes up to 1 GB further into them for whatever model starts (one
+        // picked by hand, or the app's pick when memory shrank before it started or nothing fits and the smallest goes).
         var availableMLX: Double {
             let limit = total * (total <= 36 ? 0.67 : 0.75) - 0.5
             let free = max(ready.map { $0 + freeable } ?? 0, total - (used - freeable))
@@ -248,7 +249,7 @@ public enum Illuminati {
     private static var lastSwap: Int64 = 0
     private static var lastLoaded: LocalModel.Loaded?
     static var roomForTests: Room?   // tests: the Mac's memory as they set it
-    static func room(full: Bool = true) -> Room {
+    static func room(full: Bool = true, look: Bool = true) -> Room {
         if let roomForTests { return roomForTests }
         let loaded: LocalModel.Loaded?
         if full { loaded = LocalModel.loaded() } else if Thread.isMainThread { loaded = LocalWatch.shared.loaded }
@@ -256,12 +257,79 @@ public enum Illuminati {
         lock.lock(); lastLoaded = loaded; lock.unlock()
         let memory = LocalGauge.memory(model: loaded?.bytes ?? 0)
         let gb = 1_073_741_824.0
-        lock.lock(); let growing = lastSwap > 0 && memory.swap > lastSwap + 256 << 20; lastSwap = memory.swap; lock.unlock()
+        // `look` false (the model menu): reads without moving the mark that swap growth is measured from.
+        lock.lock(); let growing = lastSwap > 0 && memory.swap > lastSwap + 256 << 20; if look { lastSwap = memory.swap }; lock.unlock()
         // A server started by hand (`account` nil on a server) is not the app's to unload.
         let freeable = loaded.map { !$0.server || $0.account != nil } == true ? Double(memory.model) / gb : 0
         let specID = loaded.flatMap { loaded in models.first { loaded.isFor(resolved($0)) }?.id }
         return Room(total: Double(memory.total) / gb, used: Double(memory.used) / gb, freeable: freeable, pressure: memory.pressure,
                     swapGrowing: growing, loaded: specID, ready: LocalGauge.ready().map { Double($0) / gb })
+    }
+
+    // MARK: The model menu: what each model needs and whether it fits now
+
+    // As a model picked by hand is judged when it starts: the MLX helper (check_memory) wants its weights and KV_GB, with
+    // the 1.5 GB spare, of which it lets 2.5 GB go into other apps while memory pressure is normal (1 GB when swap grows);
+    // a two-Mac model wants half the weights and KV_GB on each Mac. Ollama's need is the pick's estimate (needGB), with
+    // the margin; without it while pressure is normal, close to the edge. The GPU limit never bends. A rough guide read
+    // before the answer: the start itself reads memory again.
+    public enum Fit: Equatable { case fits, tight, short(Double), overLimit, unknown }
+    public struct Check: Equatable {
+        public let need: Double      // GB; a two-Mac model's: each Mac's
+        public let fit: Fit          // the worse of the two Macs for a two-Mac model
+        public let here: Fit, peer: Fit?
+        public let loaded: Bool      // in memory now
+        public var mlx = false, pair = false
+    }
+    public struct Free: Equatable { public let free: Double; public let limit: Double }
+    static let mlxKV = 1.0       // mlx_cluster.py KV_GB
+    static let pushGB = 2.5      // mlx_cluster.py push_gb(): RESERVE_GB + OTHERS_GB
+    static let edgeGB = 1.0      // edge_gb()
+    // This Mac: what is not in use once the app's model is out, and the GPU limit (MLX's two thirds, Ollama's three quarters).
+    static func free(_ room: Room, mlx: Bool) -> Free {
+        let free = mlx ? max(room.ready.map { $0 + room.freeable } ?? 0, room.total - (room.used - room.freeable)) : room.total - (room.used - room.freeable)
+        return Free(free: max(0, free), limit: mlx ? room.total * (room.total <= 36 ? 0.67 : 0.75) - 0.5 : room.total * 0.75)
+    }
+    static func mlxFit(need: Double, free: Double, limit: Double, pressed: Bool, swapGrowing: Bool) -> Fit {
+        if need > limit { return .overLimit }
+        let short = need + Room.margin - free
+        if short <= 0 { return .fits }
+        if !pressed, short <= (swapGrowing ? edgeGB : pushGB) { return .tight }
+        return .short(short - (pressed ? 0 : swapGrowing ? edgeGB : pushGB))
+    }
+    static func check(_ spec: Spec, room: Room, peer: MLXCluster.Memory?) -> Check {
+        var check = judge(spec, room: room, peer: peer)
+        check.mlx = MLXCluster.isMLX(resolved(spec)); check.pair = spec.isPair
+        return check
+    }
+    private static func judge(_ spec: Spec, room: Room, peer: MLXCluster.Memory?) -> Check {
+        let loaded = spec.id == room.loaded
+        let pressed = room.pressure != .normal
+        guard MLXCluster.isMLX(resolved(spec)) else {
+            let need = needGB(spec, context: context(spec, need: Need())), mac = free(room, mlx: false)
+            let fit: Fit = loaded ? .fits : need > mac.limit ? .overLimit : need + Room.margin <= mac.free ? .fits
+                : !pressed && need <= mac.free ? .tight : .short(need - mac.free + (pressed ? Room.margin : 0))
+            return Check(need: need, fit: fit, here: fit, peer: nil, loaded: loaded)
+        }
+        let need = weightGB(spec) / (spec.isPair ? 2 : 1) + mlxKV, mac = free(room, mlx: true)
+        let here: Fit = loaded ? .fits : mlxFit(need: need, free: mac.free, limit: mac.limit, pressed: pressed, swapGrowing: room.swapGrowing)
+        guard spec.isPair else { return Check(need: need, fit: here, here: here, peer: nil, loaded: loaded) }
+        let there: Fit = loaded ? .fits : peer.map { mlxFit(need: need, free: $0.availableGb, limit: $0.gpuLimitGb - 0.5, pressed: false, swapGrowing: false) } ?? .unknown
+        func rank(_ fit: Fit) -> Int { switch fit { case .fits: return 0; case .tight: return 1; case .unknown: return 2; case .short: return 3; case .overLimit: return 4 } }
+        return Check(need: need, fit: rank(there) > rank(here) ? there : here, here: here, peer: there, loaded: loaded)
+    }
+    // Every model's check, and this Mac's free memory for MLX and for Ollama, read once (the menu's main thread: no waiting).
+    public static func checks() -> (checks: [String: Check], mlx: Free, ollama: Free, pressed: Bool) {
+        let now = room(full: false, look: false), peer = MLXCluster.peerMemorySeen?.memory
+        var all: [String: Check] = [:]
+        for spec in models { all[spec.id] = check(spec, room: now, peer: peer) }
+        return (all, free(now, mlx: true), free(now, mlx: false), now.pressure != .normal)
+    }
+    // A one-Mac model's two-Mac twin (the same repo, "· two Macs"), while this Mac is paired: what answers first when it
+    // does not fit here.
+    public static func twin(_ spec: Spec) -> Spec? {
+        guard !spec.isPair, MLXCluster.isMLX(resolved(spec)), MLXCluster.hasPair else { return nil }
+        return models.first { $0.isPair && $0.model == spec.model }
     }
 
     // A model that could not start (no memory for it, or its server stopped while starting) sits out for a few minutes:
@@ -290,6 +358,9 @@ public enum Illuminati {
     static func movedNote(_ from: Spec, _ to: Spec, _ why: StartFailure, reason: String = "") -> String {
         let line = reason.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
             .first { startFailure($0) == why }.map { " " + $0.replacingOccurrences(of: "MLX: ", with: "") } ?? ""
+        if why == .memory, to.isPair, to.model == from.model {
+            return L("(이 Mac 메모리가 모자라 \(from.title) 모델을 두 대로 나눠 돌렸어요.\(line))", "(\(from.title) did not fit in this Mac's memory, so it ran on two Macs.\(line))")
+        }
         return why == .memory
             ? L("(메모리가 모자라 \(from.title) 모델 대신 \(to.title) 모델이 답했어요.\(line))", "(\(from.title) did not fit in memory, so \(to.title) answered.\(line))")
             : L("(\(from.title) 모델이 켜지지 않아 \(to.title) 모델이 답했어요.)", "(\(from.title) did not start, so \(to.title) answered.)")

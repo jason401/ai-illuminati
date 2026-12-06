@@ -180,9 +180,19 @@ public enum Answerer {
             // Its model never ran (no memory for it, or its server stopped while starting) and nothing was shown yet: it sits
             // out a few minutes and the next that fits answers (the chat keeps that one); at most two others are tried. The
             // hand pick is left out of that search (resolve would give it back), not out of the chat's next answer.
-            if case .failure(.failed(let why)) = result, !began, cancellation?.isCancelled != true, let failure = Illuminati.startFailure(why) {
+            // A one-Mac MLX model refused for memory goes to its two-Mac entry first, when this Mac is paired (both Macs' memory
+            // for the same model); a two-Mac start that fails there for any reason goes on to the next that fits.
+            let twinTried = moved != nil && spec.isPair
+            if case .failure(.failed(let why)) = result, !began, cancellation?.isCancelled != true,
+               let failure = Illuminati.startFailure(why) ?? (twinTried ? .start : nil) {
                 Illuminati.bench(spec.id)
                 tried.insert(spec.id)
+                if failure == .memory, let twin = Illuminati.twin(spec), !tried.contains(twin.id), !Illuminati.isBenched(twin.id) {
+                    moved = moved ?? (spec, failure, why)
+                    if let progress { report(.activity(L("\(spec.title) 모델을 두 대로 나눠 켜는 중", "Starting \(spec.title) on two Macs")), to: progress) }
+                    picked = (Illuminati.resolved(twin), twin, false); spec = twin
+                    continue
+                }
                 let next = Illuminati.resolve(account, room: run.room, picked: nil, need: need)
                 if let other = next.spec, !tried.contains(other.id), tried.count <= 2 {
                     moved = moved ?? (spec, failure, why)

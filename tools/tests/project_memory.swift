@@ -928,3 +928,99 @@ func testProjectMemoryCleanup() {
         print("PASS: app project memory cleanup meeting (idle, materials, fake attendees, JSON application)")
     } catch { expect(false, "cleanup fixture setup failed: \(error)") }
 }
+
+// Stale progress and evidence (memory review P1 and low): only a file named with its extension, a cited commit or two rare
+// subject words count as work on a note; UUIDs and colors are no commits; a root that is not Git is left out; a restored
+// or undone note starts its age again. Repositories only under the test home.
+func testProjectMemoryStale() {
+    guard let home = ProcessInfo.processInfo.environment["AI_ILLUMINATI_TEST_HOME"], AccountStore.home == home else {
+        expect(false, "stale fixture needs the isolated test home"); return
+    }
+    let root = URL(fileURLWithPath: home).appendingPathComponent("stale-\(UUID().uuidString)")
+    let repo = root.appendingPathComponent("repo").path, plain = root.appendingPathComponent("plain").path
+    let key = SidebarProjects.key(ProjectBinding(root: repo, common: repo + "/.git", remote: "", remoteURL: ""))
+    defer {
+        try? FileManager.default.removeItem(at: root)
+        try? FileManager.default.removeItem(at: ProjectMemoryStore.folder(key))
+        ProjectMemoryStore.shared.forget()
+    }
+    let now = Date(), oldDay = now.addingTimeInterval(-20 * 86_400)
+    func commit(_ title: String, files: [String: String] = [:]) throws {
+        for (path, text) in files {
+            let url = URL(fileURLWithPath: repo).appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try text.write(to: url, atomically: true, encoding: .utf8)
+            _ = try ProjectProcess.git(["add", path], root: repo)
+        }
+        let date = ISO8601DateFormatter().string(from: now.addingTimeInterval(-86_400))
+        let reply = try ProjectProcess.run("/usr/bin/git", ["-c", "user.email=fixture@example.invalid", "-c", "user.name=Fixture",
+                                                           "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null",
+                                                           "commit", "-q", "--allow-empty", "-m", title], cwd: repo,
+                                           extra: ["GIT_COMMITTER_DATE": date, "GIT_AUTHOR_DATE": date])
+        expect(reply.status == 0, "stale fixture commit made: \(reply.output)")
+    }
+    do {
+        try FileManager.default.createDirectory(atPath: repo, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(atPath: plain, withIntermediateDirectories: true)
+        _ = try ProjectProcess.git(["init", "-q"], root: repo)
+        // An active repository: every subject says "project memory tests", so those words are everyday words here.
+        for i in 0..<24 { try commit("Project memory tests round \(i)") }
+        try commit("Project memory tests: settings tidy", files: ["app/modules/AIChat/Memory.swift": "let m = 1"])
+        try commit("Sorter quirks fixed in the ledger")
+        try commit("측정 정리 도구 추가")
+
+        let store = ProjectMemoryStore.shared
+        func progress(_ text: String) -> UUID {
+            guard case .saved(let note) = store.add(ProjectMemoryNote(kind: .progress, text: text, createdAt: oldDay), project: key) else {
+                expect(false, "stale fixture note saved: \(text)"); return UUID()
+            }
+            return note.id
+        }
+        let commonOnly = progress("project memory tests 손보는 중")
+        let byFile = progress("Memory.swift 정리 진행 중")
+        let byPath = progress("AIChat/Memory.swift 남은 부분")
+        let bySentence = progress("Fix Memory.swift.")
+        let byDotPath = progress("./app/modules/AIChat/Memory.swift 마무리")
+        let decomposed = progress("측정을 정리 중 (붙여 넣은 글)".decomposedStringWithCanonicalMapping)
+        let stemOnly = progress("Memory 정리 진행 중, Settings 쪽도")
+        let byRare = progress("ledger sorter 다시 보기")
+        let korean = progress("측정을 정리 중")
+        let koreanOne = progress("정리 계획 세우는 중")
+        let marks = progress("[44f3da1c-1b2a-4c3d-8e9f-0123456789ab] [#ffaa00ff] [0xdeadbeef1] 색 바꾸는 중")
+        let restored = progress("restored fixture: 예전 계획 다시 시작")
+        let undone = progress("undone fixture: 보류했던 일")
+        _ = store.archive(restored, project: key)
+        _ = store.restore(restored, project: key)
+        _ = store.archive(undone, project: key)
+        let history = store.history(key)
+        _ = store.undo([history.count - 1], project: key)
+
+        let notes = store.notes(key)
+        let touched = ProjectMemoryCleanupLink.touched(store.history(key))
+        let stale = ProjectMemoryEvidence.stale(notes, changed: touched, roots: [repo], now: now)
+        expect(stale.contains(commonOnly), "sharing only everyday subject words (project, memory, tests) is no work on the note")
+        expect(!stale.contains(byFile) && !stale.contains(byPath) && !stale.contains(bySentence) && !stale.contains(byDotPath),
+               "a file named with its extension that a recent commit changed is work on the note (also before a full stop or after ./)")
+        expect(!stale.contains(decomposed), "decomposed Korean (NFD) matches like composed Korean")
+        expect(stale.contains(stemOnly), "a name without extension (Memory, Settings) is no file: not matched by part of a file name")
+        expect(!stale.contains(byRare), "two rare subject words are work on the note")
+        expect(!stale.contains(korean) && stale.contains(koreanOne),
+               "a Korean note follows the same rule: two Korean words (particle off) shared, not one")
+        expect(stale.contains(marks), "a UUID, a #color and a 0x number cite no commit")
+        expect(!stale.contains(restored) && !stale.contains(undone) && touched[restored] != nil && touched[undone] != nil,
+               "a restored note and one brought back by Undo start their age again")
+        expect(ProjectMemoryEvidence.stale(notes, changed: touched, roots: [plain, repo], now: now) == stale
+               && ProjectMemoryEvidence.stale(notes, changed: touched, roots: [plain], now: now).isEmpty,
+               "a root that is not Git is left out and the rest still judged; with no readable root nothing is marked")
+
+        let marked = ProjectMemoryEvidence.check(notes, roots: [plain, repo])
+        expect(marked[marks] == nil, "a UUID, a #color and a 0x number are not missing commits")
+        expect(ProjectMemoryEvidence.commits(in: ProjectMemoryNote(kind: .log,
+                   text: "[44f3da1c-1b2a-4c3d-8e9f-0123456789ab, #ffaa00ff, 0xdeadbeef1, defaced, abc1234]"), ids: []) == ["abc1234"],
+               "of a UUID, a color, a 0x number, a hex-looking word and a hash only the hash is a commit")
+        expect(ProjectMemoryEvidence.frequentWords((0..<5).map { "word\($0) once" }) == ["once"],
+               "a word in every subject is an everyday word, a word of one subject never")
+        expect(ProjectMemoryEvidence.frequentWords((0..<30).map { "single\($0) words" } + ["ledger sorter", "ledger sorter"]) == ["words"],
+               "two commits on one topic do not make its words everyday, though most words are in one subject")
+    } catch { expect(false, "stale fixture: \(error)") }
+}

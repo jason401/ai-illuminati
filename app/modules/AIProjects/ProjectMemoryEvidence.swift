@@ -70,58 +70,109 @@ public enum ProjectMemoryEvidence {
     }
 
     // Open progress notes (memory plan 4-2) unchanged for `staleDays` with no commit in that time on what they name: a
-    // commit or path they cite, a file whose name they mention, or a subject sharing two longer words with them. Only a
-    // sign for the cleanup meeting: finished work becomes a log note, stopped or unclear work stays. `changed`: the user's
-    // last edit of a note (an AI's change replaces the note, so a new createdAt). No roots: the age alone; a repository
-    // Git cannot read marks nothing.
+    // commit they cite, a changed file they name with its extension (a path, or a bare file name), or a subject sharing two
+    // rare words with them (`rare`). Only a sign for the cleanup meeting: finished work becomes a log note, stopped or unclear
+    // work stays. `changed`: the user's last edit, restore or Undo of a note (an AI's change replaces the note, so a new
+    // createdAt). No roots: the age alone; a root Git cannot read is left out, and when none can be read nothing is marked.
     public static let staleDays = 14
     public static func stale(_ notes: [ProjectMemoryNote], changed: [UUID: Date] = [:], roots: [String], now: Date = Date(),
                              token: DebateCancellation? = nil) -> Set<UUID> {
         let since = now.addingTimeInterval(-Double(staleDays) * 86_400)
         let old = notes.filter { $0.state == .active && $0.kind == .progress && max($0.createdAt, changed[$0.id] ?? .distantPast) < since }
         guard !old.isEmpty else { return [] }
-        var log: [(hash: String, subject: String, files: [String])] = []
+        var log: [(hash: String, words: Set<String>, files: [String])] = [], read = roots.isEmpty
         let start = ISO8601DateFormatter().string(from: since)
         for root in roots {
-            guard token?.isCancelled != true,
+            guard token?.isCancelled != true else { return [] }
+            // The last 200 subjects say which words are everyday words in this repository; the commits since `since` are the evidence.
+            guard let recent = try? ProjectProcess.gitReply(["log", "--no-show-signature", "-n", "200", "--format=%s"], root: root, token: token, timeout: 10),
+                  recent.status == 0,
                   let reply = try? ProjectProcess.gitReply(["log", "--no-show-signature", "--since=\(start)", "--format=%x1e%H%x09%s", "--name-only"],
-                                                           root: root, token: token, timeout: 10), reply.status == 0 else { return [] }
+                                                           root: root, token: token, timeout: 10), reply.status == 0 else { continue }
+            read = true
+            let frequent = frequentWords(recent.output.split(separator: "\n").map(String.init))
             for entry in reply.output.split(separator: "\u{1e}") {
                 let lines = entry.split(separator: "\n").map(String.init)
                 guard let head = lines.first?.split(separator: "\t", maxSplits: 1), let hash = head.first else { continue }
-                log.append((hash.lowercased(), head.count > 1 ? String(head[1]) : "", Array(lines.dropFirst())))
+                log.append((hash.lowercased(), topicWords(head.count > 1 ? String(head[1]) : "").subtracting(frequent),
+                            lines.dropFirst().map { $0.lowercased() }))
             }
         }
+        guard read, token?.isCancelled != true else { return [] }
         let ids = Set(notes.map { String($0.id.uuidString.prefix(8)).lowercased() })
         return Set(old.filter { note in
-            let cited = commits(in: note, ids: ids), words = topicWords(note.text)
-            let paths = matches(path, note.text).map { found -> String in
-                var p = found
-                while let last = p.last, ".-/".contains(last) { p.removeLast() }
-                return p
-            }.filter { $0.contains("/") }
+            let cited = commits(in: note, ids: ids), words = topicWords(note.text), named = files(in: note.text)
             return !log.contains { c in
                 cited.contains { c.hash.hasPrefix($0) || $0.hasPrefix(c.hash) }
                     || c.files.contains { file in
-                        let stem = (file as NSString).lastPathComponent.split(separator: ".").first.map(String.init) ?? ""
-                        return paths.contains { file == $0 || file.hasPrefix($0 + "/") }
-                            || (stem.count >= 5 && note.text.range(of: stem, options: .caseInsensitive) != nil)
+                        named.paths.contains { file == $0 || file.hasSuffix("/" + $0) } || named.names.contains((file as NSString).lastPathComponent)
                     }
-                    || topicWords(c.subject).intersection(words).count >= 2
+                    || c.words.intersection(words).count >= 2
             }
         }.map(\.id))
     }
 
-    // ASCII words of four letters or more, the usual ones aside: what a commit subject and a note can share.
+    // The files a note names with their extension, lowercased: paths (app/x.swift, AIChat/Memory.swift) and bare names
+    // (Memory.swift). A folder or a name without extension is none: "Memory" or "Skills" alone names no file.
+    static func files(in text: String) -> (paths: Set<String>, names: Set<String>) {
+        var paths = Set<String>(), names = Set<String>()
+        for var p in matches(path, text) {
+            while let last = p.last, ".-/".contains(last) { p.removeLast() }
+            while p.hasPrefix("./") { p.removeFirst(2) }   // git names files from the top: "./tools/x.sh" is "tools/x.sh"
+            if p.contains("/"), hasExtension(p) { paths.insert(p.lowercased()) }
+        }
+        for n in matches(fileName, text) where hasExtension(n) { names.insert(n.lowercased()) }
+        return (paths, names)
+    }
+    private static func hasExtension(_ p: String) -> Bool {
+        let ext = (p as NSString).pathExtension, stem = ((p as NSString).lastPathComponent as NSString).deletingPathExtension
+        return !ext.isEmpty && !stem.isEmpty && ext.first?.isLetter == true && ext.count <= 10
+    }
+
+    // What a commit subject and a note can share: ASCII words of four letters or more and Korean words of two syllables
+    // or more (a trailing particle off), the usual ones aside.
     private static let common: Set<String> = ["with", "from", "that", "this", "when", "into", "only", "than", "then", "them",
                                               "also", "each", "more", "have", "make", "show", "keep", "after", "before", "where"]
-    private static func topicWords(_ text: String) -> Set<String> {
-        Set(text.lowercased().split { !($0.isASCII && ($0.isLetter || $0.isNumber)) }.map(String.init)
-            .filter { $0.count >= 4 && $0.contains(where: \.isLetter) && !common.contains($0) })
+    private static let particles = ["에서", "으로", "은", "는", "이", "가", "을", "를", "에", "의", "로", "도", "만", "와", "과"]
+    static func topicWords(_ text: String) -> Set<String> {
+        func hangul(_ c: Character) -> Bool { c.unicodeScalars.allSatisfy { (0xAC00...0xD7A3).contains($0.value) } }
+        var found = Set<String>()
+        // Composed first: Korean pasted from a file name or a path comes decomposed (NFD).
+        for word in text.precomposedStringWithCanonicalMapping.lowercased().split(whereSeparator: { !($0.isASCII && ($0.isLetter || $0.isNumber)) && !hangul($0) }) {
+            // A run of ASCII and Korean together ("Memory를") is two words.
+            var parts: [String] = [], part = "", korean = false
+            for c in word {
+                if !part.isEmpty && hangul(c) != korean { parts.append(part); part = "" }
+                part.append(c); korean = hangul(c)
+            }
+            parts.append(part)
+            for var p in parts {
+                if p.first.map(hangul) == true {
+                    if let end = particles.first(where: { p.hasSuffix($0) && p.count - $0.count >= 2 }) { p.removeLast(end.count) }
+                    if p.count >= 2 { found.insert(p) }
+                } else if p.count >= 4 && p.contains(where: \.isLetter) && !common.contains(p) { found.insert(p) }
+            }
+        }
+        return found
+    }
+
+    // The everyday words of a repository's subjects: in 20 subjects or more, or among the top tenth of its words by the
+    // number of subjects they are in (ties across the cut left out, so never more than a tenth) and in 3 or more: two
+    // commits on a note's topic do not make its words everyday.
+    static func frequentWords(_ subjects: [String]) -> Set<String> {
+        var count: [String: Int] = [:]
+        for s in subjects { for w in topicWords(s) { count[w, default: 0] += 1 } }
+        let ranked = count.values.sorted(by: >)
+        guard !ranked.isEmpty else { return [] }
+        let top = Int((Double(ranked.count) * 0.1).rounded(.up)), below = top < ranked.count ? ranked[top] : 0
+        return Set(count.filter { $0.value >= 20 || ($0.value > below && $0.value >= 3) }.keys)
     }
 
     private static let bracket = try! NSRegularExpression(pattern: #"\[([^\[\]\n]*)\]"#)
-    private static let hex = try! NSRegularExpression(pattern: #"(?<![A-Za-z0-9])[0-9A-Fa-f]{7,40}(?![A-Za-z0-9])"#)
+    // Not part of a longer word, a #color or a 0x number; UUIDs are taken out first.
+    private static let hex = try! NSRegularExpression(pattern: #"(?<![A-Za-z0-9#])[0-9A-Fa-f]{7,40}(?![A-Za-z0-9])"#)
+    private static let uuid = try! NSRegularExpression(pattern: #"[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}"#)
+    private static let fileName = try! NSRegularExpression(pattern: #"(?<![A-Za-z0-9_./~@:+-])[A-Za-z0-9_-][A-Za-z0-9_.-]*\.[A-Za-z][A-Za-z0-9]{0,9}(?![A-Za-z0-9_/-]|\.[A-Za-z0-9_/-])"#)
     // A relative path of two parts or more, ASCII-bounded so Korean around it is fine; a glob or <placeholder> is none.
     private static let path = try! NSRegularExpression(
         pattern: #"(?<![A-Za-z0-9_./~@:+-])[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.@+-]+)+/?(?![A-Za-z0-9_./*?<>{}\[@+-])"#)
@@ -130,12 +181,14 @@ public enum ProjectMemoryEvidence {
         re.matches(in: text, range: NSRange(text.startIndex..., in: text)).compactMap { Range($0.range(at: group), in: text).map { String(text[$0]) } }
     }
 
-    // The commits a note cites: an automatic log's full hashes, and hex words of 7–40 characters in [brackets] with at
-    // least one letter (not a number or a date) that are not another note's 8-character id.
+    // The commits a note cites: an automatic log's full hashes, and hex words of 7–40 characters in [brackets] with a
+    // letter and a digit (not a number, a date or a word like "defaced") that are not a UUID, a #color, a 0x number or
+    // another note's 8-character id.
     static func commits(in note: ProjectMemoryNote, ids: Set<String>) -> [String] {
         var found = (note.commits ?? []).map { $0.lowercased() }
-        for inside in matches(bracket, note.text, group: 1) {
-            for word in matches(hex, inside).map({ $0.lowercased() }) where word.contains(where: \.isLetter) {
+        for bracketed in matches(bracket, note.text, group: 1) {
+            let inside = uuid.stringByReplacingMatches(in: bracketed, range: NSRange(bracketed.startIndex..., in: bracketed), withTemplate: " ")
+            for word in matches(hex, inside).map({ $0.lowercased() }) where word.contains(where: \.isLetter) && word.contains(where: \.isNumber) {
                 guard !(word.count == 8 && ids.contains(word)), !found.contains(where: { $0.hasPrefix(word) || word.hasPrefix($0) }) else { continue }
                 found.append(word)
             }

@@ -96,16 +96,25 @@ public enum ProjectMemoryCleanupLink {
         turn.final != nil && turn.error == nil && turn.cutOff != true && (turn.answeredAt ?? turn.askedAt ?? fallback) > since
     }
 
+    // The user's last edit, restore or Undo of each note: a note brought back is as fresh as one just written, so its
+    // age for the stale progress mark starts there.
+    static func touched(_ history: [ProjectMemoryChange]) -> [UUID: Date] {
+        var at: [UUID: Date] = [:]
+        for change in history where ["edit", "restore", "undo"].contains(change.action) {
+            for note in [change.note] + (change.others ?? []) { at[note.id] = max(at[note.id] ?? .distantPast, change.at) }
+        }
+        return at
+    }
+
     private static func material(group: ProjectGroup, notes: [ProjectMemoryNote], uses: [String: UsageEntry], chats: [Conversation],
                                  tasks: [TodoItem], since: Date, now: Date,
                                  token: DebateCancellation) -> (text: String, chats: Set<UUID>, commits: [String]) {
         // A note whose commit or path is gone is only marked: a rename is the usual cause, and nothing is deleted. So is
         // long-unchanged progress: the meeting judges from the material whether it finished.
         let roots = group.bindings.filter { !$0.isDocuments }.map(\.root)
-        var edited: [UUID: Date] = [:]
-        for change in ProjectMemoryStore.shared.history(group.id) where change.action == "edit" { edited[change.note.id] = change.at }
         let lines = ProjectMemory.cleanupLines(notes, uses: uses, missing: ProjectMemoryEvidence.check(notes, roots: roots, token: token),
-                                               stale: ProjectMemoryEvidence.stale(notes, changed: edited, roots: roots, now: now, token: token))
+                                               stale: ProjectMemoryEvidence.stale(notes, changed: touched(ProjectMemoryStore.shared.history(group.id)),
+                                                                                  roots: roots, now: now, token: token))
         let pending = ProjectMemoryCleanup.pending(group.id)
         let previousEvidence = Set(pending.flatMap(\.evidence))
         let oldChats = Set(previousEvidence.compactMap(UUID.init(uuidString:)))

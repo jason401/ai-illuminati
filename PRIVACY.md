@@ -85,7 +85,9 @@ It runs only on your Mac. The developer runs no server and collects no data from
 ## Skills and memory
 
 - **Where they are kept** (all in `~/Library/Application Support/AI Illuminati`):
-  - Memory (your profile and saved facts, with their history for Undo): `memory/memory.json`. Project memory:
+  - Memory (your profile and saved facts, with their history for Undo): `memory/memory.json`. Facts saved in Enterprise
+    chats: `memory/enterprise.json`, encrypted (AES-GCM) with a key the app keeps in your login Keychain ("AI Illuminati
+    Enterprise Memory"), so a program reading the disk directly gets nothing from it. Project memory:
     `projects/<project>/memory.json`.
   - Skills (procedures the AIs follow): global ones in `skills/<name>/SKILL.md` with `skills.json` and
     `skills-history.jsonl`; project skills in `projects/<project>/skills/`.

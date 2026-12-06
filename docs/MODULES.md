@@ -667,7 +667,9 @@ Public names and why (everything else stays internal: `AutoGuard` whole, `Worksp
   Bash, a domain rule only with the AI's web. Checked in workspace_contract.
   `closedReads` (2026-12-06): paths this AI may not read, set by the app per call (AIChat's `Enterprise.closedReads`):
   Claude's `Read(...)` deny rules in every mode and its sandbox `denyRead`, the local shell's `closed`. Codex, agy and a
-  full-access shell have no read rule, so they can still read them.
+  full-access shell have no read rule, so they can still read them: enterprise.json is therefore sealed (AIChat's
+  internal `EnterpriseSeal`, 2026-12-06, AES-GCM with a login-Keychain key; tests keep the key in a 0600 file of the test
+  home), and the Enterprise chat records and CLI sessions are still plain (docs/ENTERPRISE_RECORDS_PLAN.md).
   `codexFullAccessBlocked` lets the app detect when managed policy requires a card-mode launch for full auto
   with the terminal enabled. This fallback attaches a permission handler if the auto-approval timer is active
   at launch and checks the timer again for each new request. Turning on the timer mid-answer first enables

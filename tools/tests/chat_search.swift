@@ -658,11 +658,43 @@ func testMemory() {
            "the review meeting and the other Macs read only open facts; so does the assistant, whichever account runs it")
     // Locked facts are saved apart (an older app reads only memory.json), and no AI of a chat that may not see them reads their files.
     let openFile = (try? String(contentsOf: MemoryStore.file, encoding: .utf8)) ?? ""
-    let lockedFile = (try? String(contentsOf: MemoryStore.enterpriseFile, encoding: .utf8)) ?? ""
+    let sealedFile = { (try? Data(contentsOf: MemoryStore.enterpriseFile)) ?? Data() }
+    let lockedTexts = { MemoryStore.lockedMemory(sealedFile())?.items.map(\.text) ?? [] }
     let reread = MemoryStore()
-    expect(!openFile.contains(schoolFact.text) && openFile.contains(saved.text) && lockedFile.contains(schoolFact.text) && !lockedFile.contains(saved.text)
+    expect(!openFile.contains(schoolFact.text) && openFile.contains(saved.text) && lockedTexts().contains(schoolFact.text) && !lockedTexts().contains(saved.text)
            && reread.snapshot.items.map(\.id) == store.snapshot.items.map(\.id) && reread.snapshot.items.first { $0.id == schoolFact.id }?.lock?.organization == "school",
            "an Enterprise fact is in enterprise.json only, and comes back with its lock in its place")
+    // Sealed: Codex, agy or a full-access Bash reading the file directly get no fact out of it. The key is in a 0600 file of the
+    // test home, never in the real Keychain.
+    let keyMode = (try? FileManager.default.attributesOfItem(atPath: EnterpriseSeal.keyFile.path)[.posixPermissions] as? Int) ?? 0
+    expect(EnterpriseSeal.isSealed(sealedFile()) && sealedFile().range(of: Data(schoolFact.text.utf8)) == nil
+           && sealedFile().range(of: Data("school".utf8)) == nil && !EnterpriseSeal.usesKeychain && keyMode == 0o600,
+           "enterprise.json holds no plain text: no fact, no organization; the test key is a 0600 file, not the Keychain")
+    let keyBytes = try? Data(contentsOf: EnterpriseSeal.keyFile)
+    // An enterprise.json from before sealing is sealed at its first read, with the same key.
+    try? JSONEncoder().encode(LockedMemory(items: [schoolFact], history: [])).write(to: MemoryStore.enterpriseFile)
+    let sealedNow = MemoryStore()
+    expect(EnterpriseSeal.isSealed(sealedFile()) && sealedFile().range(of: Data(schoolFact.text.utf8)) == nil
+           && sealedNow.snapshot.items.contains { $0.id == schoolFact.id && $0.lock != nil }
+           && (try? Data(contentsOf: EnterpriseSeal.keyFile)) == keyBytes,
+           "a plain enterprise.json is sealed when first read, and the existing key is used again")
+    try? FileManager.default.removeItem(at: MemoryStore.enterpriseFile)
+    expect(store.update { $0.profile = "open edit" } && lockedTexts().contains(schoolFact.text),
+           "a save that leaves the locked facts as they are writes them again when enterprise.json is gone")
+    // Without the key (deleted, a locked or refused Keychain) the sealed file is unreadable: kept, no Enterprise fact is saved
+    // and no new key is made over it; open facts work as before.
+    let beforeKeyLoss = sealedFile()
+    try? FileManager.default.removeItem(at: EnterpriseSeal.keyFile)
+    let keyless = MemoryStore()
+    expect(!keyless.snapshot.items.contains { $0.lock != nil }
+           && !keyless.update { $0.items.append(MemoryItem(text: "키 없는 잠긴 사실", lock: locked.enterpriseLock)) }
+           && keyless.update { $0.profile = "open edit without key" } && sealedFile() == beforeKeyLoss
+           && !FileManager.default.fileExists(atPath: EnterpriseSeal.keyFile.path)
+           && keyless.snapshot.items.contains { $0.id == saved.id },
+           "no key: enterprise.json is kept as it is, only Enterprise saves fail, no key is made, open facts still save")
+    keyBytes.map { FileManager.default.createFile(atPath: EnterpriseSeal.keyFile.path, contents: $0, attributes: [.posixPermissions: 0o600]) }
+    store.reload()
+    expect(store.snapshot.items.contains { $0.id == schoolFact.id }, "(with the key back the facts come back)")
     var mixed = store.snapshot
     mixed.history = []
     let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -670,7 +702,7 @@ func testMemory() {
     try? FileManager.default.removeItem(at: MemoryStore.enterpriseFile)
     let moved = MemoryStore()
     expect(!((try? String(contentsOf: MemoryStore.file, encoding: .utf8)) ?? "").contains(schoolFact.text)
-           && ((try? String(contentsOf: MemoryStore.enterpriseFile, encoding: .utf8)) ?? "").contains(schoolFact.text)
+           && lockedTexts().contains(schoolFact.text)
            && moved.snapshot.items.first { $0.id == schoolFact.id }?.lock != nil,
            "a memory.json from before the split gives its locked facts to enterprise.json at once")
     try? Data("broken".utf8).write(to: MemoryStore.enterpriseFile)

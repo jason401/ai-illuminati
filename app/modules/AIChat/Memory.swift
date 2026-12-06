@@ -14,6 +14,7 @@ import AIWorkspace
 // a knowledge review or to the other Macs. Every other fact goes to every AI, Enterprise accounts too.
 // Locked facts and their history are saved apart, in memory/enterprise.json: an older app reads only memory.json, so it can
 // neither give them to every chat nor send them to iCloud, and its next save cannot write them back without their lock.
+// That file is sealed (EnterpriseSeal.swift), so an AI that reads the disk directly gets nothing from it either.
 // Next to it: skills (Skills.swift) are procedures listed by name under [Skills] and read in full with skill_read;
 // AI proposals (memory_propose, skill_propose) wait in the candidate inbox (KnowledgeCandidates.swift) until an idle
 // hidden review meeting adds, changes or drops them (KnowledgeReview.swift; the user's facts and 🔒 skills only after
@@ -188,13 +189,14 @@ public final class MemoryStore: ObservableObject {
     private var current = MemoryData()
     private var unreadable = false    // memory.json is there but could not be read: `current` is empty, not emptied
     private var lockedUnreadable = false  // enterprise.json is there but could not be read: kept, and no locked fact is saved
+    private var lockedSaved = LockedMemory()  // what enterprise.json holds: a save that leaves it so never needs the key
     private var copied = false        // the unreadable memory.json is copied aside: saving may go over it
     private var kept: String?         // the newest copy's name
     private var recovered: Date?      // when the last one was copied aside (recoveredFile)
     var problem: String?
 
     static var file: URL { URL(fileURLWithPath: AccountStore.supportDir + "/memory/memory.json") }
-    // The locked facts and their history; no AI reads it from disk (Enterprise.closedReads).
+    // The locked facts and their history, sealed; no AI of a chat that may not see them reads it from disk (Enterprise.closedReads).
     static var enterpriseFile: URL { URL(fileURLWithPath: AccountStore.supportDir + "/memory/enterprise.json") }
     static var usageFile: URL { URL(fileURLWithPath: AccountStore.supportDir + "/memory/usage.json") }
     // When an unreadable memory.json was last copied aside, apart from the copies, so removing them never makes
@@ -210,16 +212,21 @@ public final class MemoryStore: ObservableObject {
     public func reload() {
         lock.lock()
         let decoded = (try? Data(contentsOf: Self.file)).flatMap { try? JSONDecoder().decode(MemoryData.self, from: $0) }
-        let locked = (try? Data(contentsOf: Self.enterpriseFile)).flatMap { try? JSONDecoder().decode(LockedMemory.self, from: $0) }
+        let raw = try? Data(contentsOf: Self.enterpriseFile)
+        let locked = raw.flatMap(Self.lockedMemory)
         unreadable = decoded == nil && FileManager.default.fileExists(atPath: Self.file.path)
+        // A sealed file without its key (none, a locked Keychain, refused) is unreadable like a broken one: kept as it is.
         lockedUnreadable = locked == nil && FileManager.default.fileExists(atPath: Self.enterpriseFile.path)
+        lockedSaved = locked ?? LockedMemory()
         copied = false
         kept = Self.copies().max { $0.at < $1.at }?.name
         recovered = (try? Data(contentsOf: Self.recoveredFile)).flatMap { try? JSONDecoder().decode([String: Date].self, from: $0)["at"] }
         current = Self.joined(decoded ?? MemoryData(), locked ?? LockedMemory())
+        // An enterprise.json from before sealing is sealed at once; without the key it stays as it was until the next reload.
+        if let raw, let locked, !EnterpriseSeal.isSealed(raw) { _ = Self.writeLocked(locked) }
         // A memory.json written before the split may still hold locked facts: move them out at once.
         if let decoded, !lockedUnreadable, decoded.items.contains(where: { $0.lock != nil }) || decoded.history.contains(where: { $0.old.lock != nil }) {
-            _ = Self.write(current, lockedUnreadable: false)
+            _ = write(current)
         }
         let copy = current
         lock.unlock()
@@ -258,7 +265,7 @@ public final class MemoryStore: ObservableObject {
             kept = copy.name
             if Self.mark(copy.at) { recovered = copy.at; copied = true }
         }
-        let saved = (!unreadable || copied && next != current) && Self.write(next, lockedUnreadable: lockedUnreadable)
+        let saved = (!unreadable || copied && next != current) && write(next)
         if saved { current = next; unreadable = false }
         let copy = current
         lock.unlock()
@@ -307,25 +314,44 @@ public final class MemoryStore: ObservableObject {
     }
 
     // enterprise.json first, so moving locked facts out of memory.json never loses them. An unreadable enterprise.json is
-    // left as it is: saving fails only when there are locked facts to keep.
-    private static func write(_ data: MemoryData, lockedUnreadable: Bool) -> Bool {
-        let folder = file.deletingLastPathComponent()
+    // left as it is: saving fails only when there are locked facts to keep. Called with `lock` held.
+    private func write(_ data: MemoryData) -> Bool {
+        let folder = Self.file.deletingLastPathComponent()
         var open = data
         open.items.removeAll { $0.lock != nil }
         open.history.removeAll { $0.old.lock != nil }
         let locked = LockedMemory(items: data.items.filter { $0.lock != nil }, history: data.history.filter { $0.old.lock != nil })
         if lockedUnreadable && !locked.isEmpty { return false }
-        // No file while there is no locked fact, unless one is there to empty.
-        let writesLocked = !lockedUnreadable && (!locked.isEmpty || FileManager.default.fileExists(atPath: enterpriseFile.path))
+        // Only when the locked part changed (open edits never need the key), or its file is gone. No file while there is no
+        // locked fact, unless one is there to empty.
+        let writesLocked = !lockedUnreadable
+            && (locked != lockedSaved || !locked.isEmpty && !FileManager.default.fileExists(atPath: Self.enterpriseFile.path))
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             if writesLocked {
-                try encoder.encode(locked).write(to: enterpriseFile, options: .atomic)
-                try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: enterpriseFile.path)
+                guard Self.writeLocked(locked) else { return false }
+                lockedSaved = locked
             }
-            try encoder.encode(open).write(to: file, options: .atomic)
-            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+            let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            try encoder.encode(open).write(to: Self.file, options: .atomic)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: Self.file.path)
+            return true
+        } catch { return false }
+    }
+
+    // enterprise.json as saved: sealed (read with the key, never made here), or plain from an app before sealing.
+    static func lockedMemory(_ raw: Data) -> LockedMemory? {
+        let json = EnterpriseSeal.isSealed(raw) ? EnterpriseSeal.key(create: false).flatMap { EnterpriseSeal.open(raw, key: $0) } : raw
+        return json.flatMap { try? JSONDecoder().decode(LockedMemory.self, from: $0) }
+    }
+    // Sealed or not at all: no key (a locked or refused Keychain) fails the save rather than writing the facts plain.
+    private static func writeLocked(_ locked: LockedMemory) -> Bool {
+        guard let json = try? JSONEncoder().encode(locked), let key = EnterpriseSeal.key(create: true),
+              let sealed = EnterpriseSeal.seal(json, key: key) else { return false }
+        do {
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            try sealed.write(to: enterpriseFile, options: .atomic)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: enterpriseFile.path)
             return true
         } catch { return false }
     }

@@ -83,9 +83,10 @@ public enum ProjectMemoryCleanupLink {
             }
             switch ProjectMemoryCleanup.apply(edits, meeting: room, attendees: result.attendees, chats: input.chats,
                                               commits: input.commits, project: group.id, manual: manual, now: now) {
-            case .applied:
+            case .applied(let record):
                 applied = true
                 worker.finish(room, 0)
+                if record.held?.isEmpty == false { KnowledgeInbox.shared.reload() }   // kind changes wait for the user
             case .refused(let reason):
                 worker.finish(room, 0, error: L("메모리 정리를 적용하지 못했어요. ", "Could not apply the memory cleanup. ") + reason)
             }
@@ -192,6 +193,8 @@ public enum ProjectMemoryCleanupLink {
     archive (obsolete notes or resolved progress), add (new text and noteKind), verify (one note and verified true
     or false), resolve (contradictory notes, with keep set to one of the IDs in ids).
     noteKind may be decision, progress, or log. Set verified only when the evidence supports the change.
+    The app changes a note's kind by itself only from progress to log (finished work); any other kind change (also a
+    merge of notes of other kinds) waits for the user's approval, so propose it only when the material clearly shows it.
     Keep each text to one line in \(L("Korean", "English")), or preserve the original language when revising a note.
     Include pinned notes in the review and preserve lasting
     decisions. Do not restore deleted notes or infer facts from missing material.

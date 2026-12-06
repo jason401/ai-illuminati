@@ -165,6 +165,12 @@ public enum RemoteChats {
                 var row = entry(turn, "yellow", "job", name: name, line: text, time: nil, room: room.uuidString)
                 row["actions"] = [action("dismiss", L("빼기", "Remove"))]
                 return row
+            case .memoryKind(let k):
+                var row = entry(k.id, "yellow", "knowledge", name: ProjectMemoryKindApproval.title(k, names: names), line: ProjectMemoryKindApproval.reason(k),
+                                time: nil, room: nil)
+                row["approval"] = k.id.uuidString; row["detail"] = ProjectMemoryKindApproval.diff(k).map(\.marked).joined(separator: "\n")
+                row["allowLabel"] = L("적용", "Apply"); row["denyLabel"] = L("거절", "Reject")
+                return row
             case .login(let login):
                 return entry(login.id, "yellow", "login", name: login.server,
                              line: login.oauth ? L("외부 도구 · 다시 로그인 필요 (Mac에서)", "Outside tool · sign in again (on the Mac)")
@@ -285,8 +291,9 @@ public enum RemoteChats {
     // The page's Apply / Reject on a knowledge review's change (POST /api/approval/<id>). nil: no such waiting change;
     // "": done; otherwise why nothing was applied (changed since: the item closed; a failure: it stays).
     public static func decideKnowledge(_ id: UUID, apply: Bool) -> String? {
-        guard KnowledgeInbox.shared.items.contains(where: { $0.id == id }) else { return nil }
-        switch KnowledgeApproval.decide(id, apply: apply) {
+        let kind = KnowledgeInbox.shared.kinds.first { $0.id == id }
+        guard kind != nil || KnowledgeInbox.shared.items.contains(where: { $0.id == id }) else { return nil }
+        switch kind.map({ ProjectMemoryKindApproval.decide($0, apply: apply) }) ?? KnowledgeApproval.decide(id, apply: apply) {
         case .applied, .rejected: return ""
         case .changed: return L("회의 뒤에 바뀌어서 적용하지 않고 닫았어요.", "It changed after the review, so it was closed without applying.")
         case .failed(let why): return why

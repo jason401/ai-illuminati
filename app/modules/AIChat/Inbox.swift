@@ -59,7 +59,7 @@ enum ChatInputRequest {
 enum InboxCheck: Identifiable {
     case todo(TodoItem), request(room: UUID, name: String, text: String, at: Date), knowledge(KnowledgeApproval)
     case expired(ProjectApproval), split(Split), failed(room: UUID, name: String, text: String, at: Date)
-    case job(room: UUID, turn: UUID, name: String, text: String, at: Date), login(InboxLogin)
+    case job(room: UUID, turn: UUID, name: String, text: String, at: Date), login(InboxLogin), memoryKind(ProjectMemoryKindChange)
     var id: UUID {
         switch self {
         case .todo(let t): return t.id
@@ -69,6 +69,7 @@ enum InboxCheck: Identifiable {
         case .split(let s): return Inbox.splitID(s)
         case .job(_, let turn, _, _, _): return turn
         case .login(let l): return l.id
+        case .memoryKind(let k): return k.id
         }
     }
     var at: Date {
@@ -79,6 +80,7 @@ enum InboxCheck: Identifiable {
         case .expired(let r): return r.deadline ?? r.created
         case .split(let s): return s.parts.compactMap(\.finished).max() ?? s.created
         case .login(let l): return l.at
+        case .memoryKind(let k): return k.at
         }
     }
 }
@@ -105,7 +107,7 @@ struct Inbox {
 
     static func make(requests: [ProjectApproval], todos: TodoData, conversations: [Conversation], running: Set<UUID>,
                      knowledge: [KnowledgeApproval] = [], expired: [ProjectApproval] = [], splits: [Split] = [],
-                     unread: [UUID: Date] = [:], logins: [InboxLogin] = []) -> Inbox {
+                     unread: [UUID: Date] = [:], logins: [InboxLogin] = [], kinds: [ProjectMemoryKindChange] = []) -> Inbox {
         let todoRooms = Set(todos.items.compactMap(\.room))
         var chatChecks: [InboxCheck] = []
         for chat in conversations where !running.contains(chat.id) && !todoRooms.contains(chat.id) {
@@ -121,7 +123,7 @@ struct Inbox {
         // A deleted chat leaves its splits on disk (recoverSplits skips them too): only a chat still here is shown.
         let stopped = splits.filter { split in split.stopped && conversations.contains { $0.id == split.room } }.map(InboxCheck.split)
         let check = todos.items.filter { $0.state == .review }.map(InboxCheck.todo) + chatChecks + knowledge.map(InboxCheck.knowledge)
-            + expired.map(InboxCheck.expired) + stopped + logins.map(InboxCheck.login)
+            + expired.map(InboxCheck.expired) + stopped + logins.map(InboxCheck.login) + kinds.map(InboxCheck.memoryKind)
         return Inbox(blocked: BlockedItem.all(requests: requests, todos: todos),
                      check: check.sorted { $0.at != $1.at ? $0.at > $1.at : $0.id.uuidString < $1.id.uuidString })
     }
@@ -131,7 +133,7 @@ struct Inbox {
         let center = ProjectCenter.shared
         return make(requests: center.requests, todos: TodoStore.shared.snapshot, conversations: d.conversations, running: d.runningRooms,
                     knowledge: KnowledgeInbox.shared.items, expired: center.expired, splits: d.splitRecords.values.flatMap { $0 },
-                    unread: d.unreadRooms, logins: InboxOutside.shared.logins)
+                    unread: d.unreadRooms, logins: InboxOutside.shared.logins, kinds: KnowledgeInbox.shared.kinds)
     }
 
     // A chat whose last answer failed (an error, or every reply failed) and that was not read since: here instead of
@@ -339,6 +341,15 @@ struct InboxPanel: View {
                 row(change.id, .yellow, name: change.title, line: change.reason, time: nil, help: change.reason, open: nil)
                 knowledgeBox(change)
             }
+        case .memoryKind(let change):
+            let title = ProjectMemoryKindApproval.title(change, names: projectInfo.names), reason = ProjectMemoryKindApproval.reason(change)
+            VStack(alignment: .leading, spacing: 0) {
+                row(change.id, .yellow, name: title, line: reason, time: nil, help: reason, open: nil)
+                diffBox(change.id, ProjectMemoryKindApproval.diff(change)) { apply in
+                    details.notice = nil
+                    notice(title, ProjectMemoryKindApproval.decide(change, apply: apply), id: change.id)
+                }
+            }
         case .expired(let request):
             let home = discussion.approvalHome(request.room)
             VStack(alignment: .leading, spacing: 0) {
@@ -415,7 +426,10 @@ struct InboxPanel: View {
 
     // The review's change as a diff (only the changed lines until Details), then Reject / Apply.
     private func knowledgeBox(_ change: KnowledgeApproval) -> some View {
-        let open = details.open.contains(change.id), all = change.diff
+        diffBox(change.id, change.diff) { decide(change, apply: $0) }
+    }
+    private func diffBox(_ id: UUID, _ all: [KnowledgeDiffLine], decide: @escaping (Bool) -> Void) -> some View {
+        let open = details.open.contains(id)
         let lines = open ? all : Array(KnowledgeApproval.short(all).prefix(8))
         return VStack(alignment: .leading, spacing: 6) {
             VStack(alignment: .leading, spacing: 0) {
@@ -427,19 +441,19 @@ struct InboxPanel: View {
                 }
             }
             .textSelection(.enabled).padding(6).background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 6))
-            if let note = details.failed[change.id] {
+            if let note = details.failed[id] {
                 Text(note).font(.system(size: 11)).foregroundColor(.red).fixedSize(horizontal: false, vertical: true)
             }
             HStack(spacing: 8) {
                 if lines.count < all.count || open {
                     Button(open ? L("접기", "Less") : L("자세히", "Details")) {
-                        if open { details.open.remove(change.id) } else { details.open.insert(change.id) }
+                        if open { details.open.remove(id) } else { details.open.insert(id) }
                     }
                     .buttonStyle(.plainHit).foregroundColor(.accentColor).frame(minHeight: 22)
                 }
                 Spacer()
-                Button(L("거절", "Reject")) { decide(change, apply: false) }
-                Button(L("적용", "Apply")) { decide(change, apply: true) }.buttonStyle(.borderedProminent)
+                Button(L("거절", "Reject")) { decide(false) }
+                Button(L("적용", "Apply")) { decide(true) }.buttonStyle(.borderedProminent)
             }
             .font(.system(size: 12)).controlSize(.small)
         }
@@ -460,12 +474,15 @@ struct InboxPanel: View {
 
     private func decide(_ change: KnowledgeApproval, apply: Bool) {
         details.notice = nil
-        switch KnowledgeApproval.decide(change.id, apply: apply) {
-        case .applied, .rejected: details.failed[change.id] = nil
+        notice(change.title, KnowledgeApproval.decide(change.id, apply: apply), id: change.id)
+    }
+    private func notice(_ title: String, _ decision: KnowledgeApproval.Decision, id: UUID) {
+        switch decision {
+        case .applied, .rejected: details.failed[id] = nil
         case .changed:
-            details.failed[change.id] = nil
-            details.notice = L("\(change.title): 회의 뒤에 바뀌어서 적용하지 않고 닫았어요.", "\(change.title) changed after the review, so it was closed without applying.")
-        case .failed(let why): details.failed[change.id] = why
+            details.failed[id] = nil
+            details.notice = L("\(title): 회의 뒤에 바뀌어서 적용하지 않고 닫았어요.", "\(title) changed after the review, so it was closed without applying.")
+        case .failed(let why): details.failed[id] = why
         }
     }
 

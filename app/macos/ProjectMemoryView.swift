@@ -24,12 +24,21 @@ final class ProjectMemoryDraft: ObservableObject {
 }
 
 // The screen's "근거 확인 필요" marks (AIProjects ProjectMemoryEvidence), checked off the main thread when the notes
-// change or a window shows them again. The check keeps its own cache by note and HEAD, so Git runs rarely.
+// change, a window shows them (opened or shown again), and when HEAD may have moved: a project turn ended (its work
+// released) or the app came back to the front (a commit or rebase in a terminal). The check keeps its own cache by
+// note and HEAD, so Git runs rarely.
 final class ProjectMemoryEvidenceMarks: ObservableObject {
     static let shared = ProjectMemoryEvidenceMarks()
     @Published private(set) var missing: [String: [UUID: ProjectMemoryEvidence.Missing]] = [:]
     private var checked: [String: Int] = [:]   // project → the store revision last checked
     private let queue = DispatchQueue(label: "ai-illuminati.memory-evidence", qos: .utility)
+    private var watchers: [NSObjectProtocol] = []
+
+    private init() {
+        watchers = [Notification.Name.projectReleased, NSApplication.didBecomeActiveNotification].map {
+            NotificationCenter.default.addObserver(forName: $0, object: nil, queue: .main) { [weak self] _ in self?.recheckAll() }
+        }
+    }
 
     // Cheap when nothing changed: `roots` is read only when a check starts.
     func refresh(_ project: String, revision: Int, roots: () -> [String]) {
@@ -41,7 +50,12 @@ final class ProjectMemoryEvidenceMarks: ObservableObject {
             DispatchQueue.main.async { if self.missing[project] != found { self.missing[project] = found } }
         }
     }
-    func stale(_ project: String) { checked[project] = nil }
+    // The next draw checks again; the shown sections draw now.
+    func stale(_ project: String) { checked[project] = nil; objectWillChange.send() }
+    private func recheckAll() {
+        guard !checked.isEmpty else { return }
+        checked = [:]; objectWillChange.send()
+    }
 }
 
 struct ProjectMemorySection: View {
@@ -143,7 +157,8 @@ struct ProjectMemorySection: View {
                 }
             }
         }
-        .onChange(of: project) { _ in draft.editing = nil; draft.message = nil }
+        .onChange(of: project) { _ in draft.editing = nil; draft.message = nil; marks.stale(project) }
+        .onAppear { marks.stale(project) }   // the info tab or window opened: HEAD or files may have moved since
     }
 
     // Pinned first, then the newest; words match the text or the AI's name.
@@ -456,9 +471,10 @@ final class ProjectMemoryWindow {
             w.setFrameAutosaveName("AIIlluminatiProjectMemoryWindow")
             windows[project] = w
         } else {
-            ProjectMemoryEvidenceMarks.shared.stale(project)   // files or HEAD may have changed since
             ProjectMemoryStore.shared.objectWillChange.send()   // uses since it was last open (UsageLog publishes nothing)
         }
+        // Files or HEAD may have changed since the info tab checked: the window, new or shown again, checks again.
+        ProjectMemoryEvidenceMarks.shared.stale(project)
         NSApp.activate(ignoringOtherApps: true)
         windows[project]?.makeKeyAndOrderFront(nil)
     }

@@ -188,10 +188,16 @@ ProjectMemoryChange.others | var others: [ProjectMemoryNote]?
 ProjectMemoryChange.undoes | var undoes: [Int]?
 ProjectMemoryChange.who | var who: String? { get }
 ProjectMemoryCleanup | enum ProjectMemoryCleanup
+ProjectMemoryCleanup.KindDecision | enum KindDecision
+ProjectMemoryCleanup.KindDecision.applied | case applied
+ProjectMemoryCleanup.KindDecision.changed | case changed
+ProjectMemoryCleanup.KindDecision.failed(_:) | case failed(String)
+ProjectMemoryCleanup.KindDecision.rejected | case rejected
 ProjectMemoryCleanup.Outcome | enum Outcome
 ProjectMemoryCleanup.Outcome.applied(_:) | case applied(ProjectMemoryCleanupRecord)
 ProjectMemoryCleanup.Outcome.refused(_:) | case refused(String)
 ProjectMemoryCleanup.apply(_:meeting:attendees:chats:commits:project:manual:now:) | static func apply(_ edits: [ProjectMemoryEdit], meeting: UUID, attendees: [String], chats: Set<UUID>, commits: [String], project: String, manual: Bool = false, now: Date = Date()) -> ProjectMemoryCleanup.Outcome
+ProjectMemoryCleanup.decideKind(_:project:apply:now:) | static func decideKind(_ id: UUID, project: String, apply: Bool, now: Date = Date()) -> ProjectMemoryCleanup.KindDecision
 ProjectMemoryCleanup.due(_:answers:manual:now:size:) | static func due(_ project: String, answers: Int, manual: Bool = false, now: Date = Date(), size: (ProjectMemoryNote) -> Int = { $0.text.count + 40 }) -> Bool
 ProjectMemoryCleanup.fullShare | static let fullShare: Double
 ProjectMemoryCleanup.interval | static let interval: TimeInterval
@@ -202,6 +208,7 @@ ProjectMemoryCleanup.minAnswers | static let minAnswers: Int
 ProjectMemoryCleanup.pending(_:) | static func pending(_ project: String) -> [ProjectMemoryEdit]
 ProjectMemoryCleanup.recordAttempt(_:at:) | static func recordAttempt(_ project: String, at: Date) -> Bool
 ProjectMemoryCleanup.records(_:) | static func records(_ project: String) -> [ProjectMemoryCleanupRecord]
+ProjectMemoryCleanup.waitingKinds() | static func waitingKinds() -> [ProjectMemoryKindChange]
 ProjectMemoryCleanup.weekDays | static let weekDays: Int
 ProjectMemoryCleanupRecord | struct ProjectMemoryCleanupRecord
 ProjectMemoryCleanupRecord.Dropped | struct Dropped
@@ -215,6 +222,7 @@ ProjectMemoryCleanupRecord.attendees | var attendees: [String]
 ProjectMemoryCleanupRecord.deferred | var deferred: [ProjectMemoryEdit]
 ProjectMemoryCleanupRecord.dropped | var dropped: [ProjectMemoryCleanupRecord.Dropped]
 ProjectMemoryCleanupRecord.fixed | var fixed: Int
+ProjectMemoryCleanupRecord.held | var held: [ProjectMemoryKindChange]?
 ProjectMemoryCleanupRecord.id | var id: UUID
 ProjectMemoryCleanupRecord.init(from:) | init(from decoder: any Decoder) throws
 ProjectMemoryCleanupRecord.manual | var manual: Bool
@@ -245,9 +253,24 @@ ProjectMemoryEvidence.Missing.commits | var commits: [String]
 ProjectMemoryEvidence.Missing.isEmpty | var isEmpty: Bool { get }
 ProjectMemoryEvidence.Missing.paths | var paths: [String]
 ProjectMemoryEvidence.Missing.tag | var tag: String { get }
+ProjectMemoryEvidence.SameWork | struct SameWork
+ProjectMemoryEvidence.SameWork.init(_:) | init(_ notes: [ProjectMemoryNote])
+ProjectMemoryEvidence.SameWork.matches(_:_:) | func matches(_ text: String, _ note: ProjectMemoryNote) -> Bool
 ProjectMemoryEvidence.check(_:roots:token:) | static func check(_ notes: [ProjectMemoryNote], roots: [String], token: DebateCancellation? = nil) -> [UUID : ProjectMemoryEvidence.Missing]
 ProjectMemoryEvidence.stale(_:changed:roots:now:token:) | static func stale(_ notes: [ProjectMemoryNote], changed: [UUID : Date] = [:], roots: [String], now: Date = Date(), token: DebateCancellation? = nil) -> Set<UUID>
 ProjectMemoryEvidence.staleDays | static let staleDays: Int
+ProjectMemoryKindChange | struct ProjectMemoryKindChange
+ProjectMemoryKindChange.applied | var applied: Bool?
+ProjectMemoryKindChange.at | var at: Date
+ProjectMemoryKindChange.before | var before: [ProjectMemoryNote]
+ProjectMemoryKindChange.decidedAt | var decidedAt: Date?
+ProjectMemoryKindChange.evidence | var evidence: [String]
+ProjectMemoryKindChange.id | var id: UUID { get }
+ProjectMemoryKindChange.init(from:) | init(from decoder: any Decoder) throws
+ProjectMemoryKindChange.meeting | var meeting: UUID
+ProjectMemoryKindChange.merge | var merge: Bool
+ProjectMemoryKindChange.note | var note: ProjectMemoryNote
+ProjectMemoryKindChange.project | var project: String
 ProjectMemoryNote | struct ProjectMemoryNote
 ProjectMemoryNote.Kind | enum Kind
 ProjectMemoryNote.Kind.decision | case decision

@@ -1453,6 +1453,7 @@ func testKnowledgeReview() {
            "its notes are not compared with the facts, though they would conflict")
 
     testTrialPromotion(project: key)
+    testConflictTargets()
     testKnowledgeApproval()
     testKnowledgeScopeClassification()
     testKnowledgeReviewIdleScheduling()
@@ -1934,6 +1935,32 @@ private func testKnowledgeScopeClassification() {
 
 // Approving a review's change in the Inbox (회의 3/3): a 🔒 skill and the user's own fact wait with a diff; Apply saves
 // by the meeting and keeps them the user's, Reject drops, and one changed since closes without applying.
+// Memory review P2: "going on" is read only from its own words, and a work log (always finished) pairs with an open fact
+// only when both name the same work: a commit both cite, or two rare words.
+private func testConflictTargets() {
+    expect(KnowledgeReview.progress("그 중 하나는 이미 정했음") == nil && KnowledgeReview.progress("발표 준비를 진행했다") == nil
+           && KnowledgeReview.progress("중간 점검 결과 정리") == nil && KnowledgeReview.progress("남은 일 예정") == nil,
+           "'그 중', '진행했다', '중간' are not work going on")
+    expect(KnowledgeReview.progress("LW 논문 재시뮬레이션 중") == .going && KnowledgeReview.progress("초고 작성 중입니다.") == .going
+           && KnowledgeReview.progress("논문 작성 진행 중인 상태") == .going && KnowledgeReview.progress("측정하는 중에 메모") == .going
+           && KnowledgeReview.progress("Working on the LW figures") == .going && KnowledgeReview.progress("eye paper in progress") == .going,
+           "a word ending in 중 at the end, 중입니다, 진행 중, 하는 중, in progress and working on are")
+    let fact = MemoryItem(text: "LW 논문 PZT 물성 재시뮬레이션 중"), commitFact = MemoryItem(text: "알림함 버튼 고치는 중 [abc1234f]")
+    func log(_ text: String, commit: String? = nil) -> ProjectMemoryNote {
+        var note = ProjectMemoryNote(kind: .log, text: text); note.commits = commit.map { [$0] }; return note
+    }
+    let unrelated = log("2026-12-01 · Claude · 사이드바 정렬 고침 · chat:1"), oneWord = log("2026-12-02 · Codex · 논문 목록 화면 정리 · chat:2")
+    let sameWords = log("2026-12-03 · Claude · LW 논문 PZT 재시뮬레이션 스크립트 정리 · chat:3")
+    let sameCommit = log("2026-12-04 · Codex · 패널 색 정리 · chat:4", commit: "abc1234f" + String(repeating: "0", count: 32))
+    let otherCommit = log("2026-12-05 · Codex · 패널 여백 정리 · chat:5", commit: "def5678a" + String(repeating: "0", count: 32))
+    let notes = [unrelated, oneWord, sameWords, sameCommit, otherCommit].map { (project: "/tmp/conflict-targets", note: $0) }
+    let found = KnowledgeReview.conflicts([fact, commitFact], notes: notes)
+    expect(!found.contains { [unrelated.id, oneWord.id, otherCommit.id].contains($0.note.id) },
+           "a work log on other work, or sharing one word, is no conflict")
+    expect(found.contains { $0.fact.id == fact.id && $0.note.id == sameWords.id } && found.contains { $0.fact.id == commitFact.id && $0.note.id == sameCommit.id }
+           && found.count == 2, "a work log on the same commit or sharing two rare words is")
+}
+
 private func testKnowledgeApproval() {
     let global = SkillStore.shared, memory = MemoryStore.shared, inbox = KnowledgeCandidates.shared
     let chat = UUID()

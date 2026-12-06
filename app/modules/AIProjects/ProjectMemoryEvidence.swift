@@ -112,6 +112,22 @@ public enum ProjectMemoryEvidence {
         }.map(\.id))
     }
 
+    // Whether a text (a saved fact, AIChat's knowledge review) and a project note name the same work (memory review P2):
+    // a commit both cite, or two rare words shared, as `stale` judges a commit subject; here the everyday words are those
+    // of the project's own notes. Built once per project for all its notes.
+    public struct SameWork {
+        let ids: Set<String>, everyday: Set<String>
+        public init(_ notes: [ProjectMemoryNote]) {
+            ids = Set(notes.map { String($0.id.uuidString.prefix(8)).lowercased() })
+            everyday = frequentWords(notes.filter { $0.state != .deleted }.map(\.text))
+        }
+        public func matches(_ text: String, _ note: ProjectMemoryNote) -> Bool {
+            let cited = commits(in: ProjectMemoryNote(kind: .decision, text: text), ids: ids)
+            if commits(in: note, ids: ids).contains(where: { c in cited.contains { c.hasPrefix($0) || $0.hasPrefix(c) } }) { return true }
+            return topicWords(text).subtracting(everyday).intersection(topicWords(note.text)).count >= 2
+        }
+    }
+
     // The files a note names with their extension, lowercased: paths (app/x.swift, AIChat/Memory.swift) and bare names
     // (Memory.swift). A folder or a name without extension is none: "Memory" or "Skills" alone names no file.
     static func files(in text: String) -> (paths: Set<String>, names: Set<String>) {

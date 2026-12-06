@@ -218,20 +218,58 @@ struct KnowledgeApproval: Identifiable, Equatable {
     }
 }
 
-// Every change still waiting for the user, newest review first; reloaded whenever the review file is written.
+// Memory review P3: a project memory cleanup's kind change other than progress → log (a decision becoming a log would
+// leave the instructions after 14 days) waits here for the user's Apply or Reject (AIProjects ProjectMemoryCleanup.held).
+enum ProjectMemoryKindApproval {
+    static func kindName(_ kind: ProjectMemoryNote.Kind) -> String {
+        switch kind {
+        case .decision: return L("결정", "decision")
+        case .progress: return L("진행", "progress")
+        case .log: return L("기록", "log")
+        }
+    }
+    static func title(_ change: ProjectMemoryKindChange, names: [String: String]) -> String {
+        L("프로젝트 기억 종류 · ", "Project memory kind · ") + (names[change.project] ?? (change.project as NSString).lastPathComponent)
+    }
+    static func reason(_ change: ProjectMemoryKindChange) -> String {
+        let from = Array(NSOrderedSet(array: change.before.map { kindName($0.kind) })) as? [String] ?? []
+        return L("정리 회의 제안 · ", "Cleanup suggests · ") + from.joined(separator: ", ") + " → " + kindName(change.note.kind)
+    }
+    static func diff(_ change: ProjectMemoryKindChange) -> [KnowledgeDiffLine] {
+        change.before.map { KnowledgeDiffLine(kind: .removed, text: "[\(kindName($0.kind))] " + $0.text) }
+            + [KnowledgeDiffLine(kind: .added, text: "[\(kindName(change.note.kind))] " + change.note.text)]
+    }
+    // Saved under the cleanup's batch, so the cleanup's Undo takes it back too.
+    static func decide(_ change: ProjectMemoryKindChange, apply: Bool) -> KnowledgeApproval.Decision {
+        let result = ProjectMemoryCleanup.decideKind(change.id, project: change.project, apply: apply)
+        KnowledgeInbox.shared.reload()
+        switch result {
+        case .applied: return .applied
+        case .rejected: return .rejected
+        case .changed: return .changed
+        case .failed(let why): return .failed(why)
+        }
+    }
+}
+
+// Every change still waiting for the user, newest review first; reloaded whenever the review file is written, or a
+// project memory cleanup holds a kind change.
 final class KnowledgeInbox: ObservableObject {
     static let shared = KnowledgeInbox()
     @Published private(set) var items: [KnowledgeApproval] = []
+    @Published private(set) var kinds: [ProjectMemoryKindChange] = []
 
     private init() {
         items = Self.waiting(KnowledgeReview.records())
+        kinds = ProjectMemoryCleanup.waitingKinds()
         // After init: releasing writes the review file, which reloads `shared`.
         DispatchQueue.main.async { KnowledgeApproval.releaseLegacy() }
     }
 
     func reload() {
-        let next = Self.waiting(KnowledgeReview.records())
-        if Thread.isMainThread { if next != items { items = next } } else { DispatchQueue.main.async { if next != self.items { self.items = next } } }
+        let next = Self.waiting(KnowledgeReview.records()), held = ProjectMemoryCleanup.waitingKinds()
+        func set() { if next != items { items = next }; if held != kinds { kinds = held } }
+        if Thread.isMainThread { set() } else { DispatchQueue.main.async(execute: set) }
     }
 
     static func waiting(_ records: [KnowledgeReviewRecord]) -> [KnowledgeApproval] {

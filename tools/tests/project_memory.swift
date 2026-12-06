@@ -634,6 +634,44 @@ private func checkProjectMemoryCleanupStorage() {
            "a fix may turn progress into a log note")
     expect(saved(store.undo(batch: finished, project: key)) != nil && current(c.id)?.state == .active, "and is undone like any cleanup")
 
+    // Memory review P3: no other kind change is saved by the meeting; each waits for the user's Apply or Reject (the Inbox).
+    let held = UUID()
+    let holding = applied(ProjectMemoryCleanup.apply([
+        ProjectMemoryEdit(kind: .fix, ids: [a.id.uuidString], text: "빌드는 --stage로만 했음", noteKind: .log, evidence: [hash], agreed: true),
+        ProjectMemoryEdit(kind: .merge, ids: [b.id.uuidString, c.id.uuidString], text: "설치는 사용자가, 재로그인 검증 남음", evidence: [hash], agreed: true),
+        ProjectMemoryEdit(kind: .fix, ids: [c.id.uuidString], text: "재로그인 검증 규칙", noteKind: .decision, evidence: [hash], agreed: true),
+        ProjectMemoryEdit(kind: .fix, ids: [b.id.uuidString], text: "설치는 사용자가 직접 한다", evidence: [hash], agreed: true),
+    ], meeting: held, attendees: ["Claude", "Codex"], chats: [], commits: [hash], project: key, now: now))
+    let waiting = ProjectMemoryCleanup.waitingKinds().filter { $0.project == key }
+    expect(holding?.fixed == 1 && holding?.held?.count == 3 && waiting.count == 3 && current(a.id)?.kind == .decision
+           && current(a.id)?.state == .active && current(c.id)?.state == .active && current(b.id)?.state == .archived
+           && store.history(key).filter { $0.batch == held }.count == 1,
+           "a decision → log fix, a merge of a decision and a progress note and a progress → decision fix wait; a same-kind fix applies")
+    guard let toLog = waiting.first(where: { $0.before.map(\.id) == [a.id] }), let mixed = waiting.first(where: \.merge),
+          let toDecision = waiting.first(where: { $0.before.map(\.id) == [c.id] })
+    else { expect(false, "the held changes name their notes"); return }
+    expect(ProjectMemoryCleanup.decideKind(toLog.id, project: key, apply: true) == .applied
+           && current(a.id)?.state == .archived && current(toLog.id)?.kind == .log && current(toLog.id)?.state == .active
+           && current(a.id)?.replacedBy == toLog.id && store.history(key).last?.batch == held
+           && ProjectMemoryCleanup.last(key)?.fixed == 2, "the user's Apply saves it in the cleanup's batch")
+    expect(ProjectMemoryCleanup.decideKind(toLog.id, project: key, apply: true) != .applied
+           && store.notes(key).filter { $0.id == toLog.id }.count == 1, "a second Apply saves nothing")
+    expect(ProjectMemoryCleanup.decideKind(mixed.id, project: key, apply: true) == .changed && current(c.id)?.state == .active
+           && current(mixed.id) == nil, "a note changed since the meeting closes it without saving")
+    expect(ProjectMemoryCleanup.decideKind(toDecision.id, project: key, apply: false) == .rejected && current(c.id)?.kind == .progress
+           && ProjectMemoryCleanup.waitingKinds().filter { $0.project == key }.isEmpty, "Reject leaves the note; nothing waits any more")
+    expect(saved(store.undo(batch: held, project: key)) != nil && current(a.id)?.state == .active && current(a.id)?.kind == .decision
+           && current(b.id)?.state == .active && current(toLog.id)?.state == .archived, "the cleanup's Undo takes the approved change back too")
+    let undoneCleanup = UUID()
+    _ = ProjectMemoryCleanup.apply([
+        ProjectMemoryEdit(kind: .fix, ids: [b.id.uuidString], text: "설치는 사용자가 직접 한다", evidence: [hash], agreed: true),
+        ProjectMemoryEdit(kind: .fix, ids: [a.id.uuidString], text: "빌드는 --stage로만 하는 중", noteKind: .progress, evidence: [hash], agreed: true),
+    ], meeting: undoneCleanup, attendees: ["Claude", "Codex"], chats: [], commits: [hash], project: key, now: now)
+    _ = store.undo(batch: undoneCleanup, project: key)
+    let late = ProjectMemoryCleanup.waitingKinds().first { $0.meeting == undoneCleanup }
+    expect(late.map { ProjectMemoryCleanup.decideKind($0.id, project: key, apply: true) } == .changed && current(a.id)?.kind == .decision
+           && current(a.id)?.state == .active, "after the cleanup's Undo its held change is not saved")
+
     // At most 30 edits at once; the rest wait.
     let many = (0..<35).map { ProjectMemoryEdit(kind: .add, text: "할 일 \($0)", noteKind: .progress, evidence: [hash], agreed: true) }
     let capped = applied(ProjectMemoryCleanup.apply(many, meeting: UUID(), attendees: ["Claude", "Gemini"], chats: [], commits: [hash], project: key, now: now))

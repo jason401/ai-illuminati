@@ -1,4 +1,6 @@
 import Foundation
+import AIAccounts
+import AILocalization
 
 // The meeting cleanup of project memory, the saving half (the meeting itself: AIChat). The meeting changes no file:
 // it hands back a list of edits, and the app keeps only those that rest on evidence it actually sent (a chat id or a
@@ -6,10 +8,14 @@ import Foundation
 // bring back no text the user deleted for good; at most `maxEdits` at once. Then the app's own rule folds old work
 // logs into one line per week. Everything is one batch (the meeting id) in memory-history.jsonl, undone as a whole
 // with ProjectMemoryStore.undo(batch:), and each cleanup is recorded in projects/<id>/memory-cleanups.json.
+// The meeting may change a note's kind only from progress to log (finished work): any other kind change (a decision
+// becoming a log drops out of the instructions after 14 days) is kept in the record as `held`, for the user's Apply or
+// Reject in the Inbox (ProjectMemoryKindChange; AIChat shows it), and applied then under the meeting's batch.
 public struct ProjectMemoryEdit: Codable, Equatable {
     public enum Kind: String, Codable, CaseIterable {
         case merge      // several notes into one new note (`text`), the others archived
-        case fix, shorten   // one note replaced by `text` (a fix may change its kind: finished progress becomes a log)
+        case fix, shorten   // one note replaced by `text` (a fix may change its kind: finished progress becomes a log;
+                            // other kind changes wait for the user)
         case archive    // the notes in `ids` to the archive
         case add        // a new note (`text`, `noteKind`)
         case verify     // checked (`verified` true) or a guess again
@@ -41,6 +47,23 @@ public struct ProjectMemoryCleanupRecord: Codable, Equatable, Identifiable {
     public var deferred: [ProjectMemoryEdit] = []   // not agreed, or over the limit: for the next cleanup
     public var dropped: [Dropped] = []
     public var manual = false
+    public var held: [ProjectMemoryKindChange]?     // kind changes waiting for the user (nil in records before them)
+}
+
+// A cleanup's agreed merge or fix that would change a note's kind other than progress → log: the notes as the meeting
+// saw them and the note that would take their place. Apply saves it only while those notes are still so and the
+// cleanup is not undone.
+public struct ProjectMemoryKindChange: Codable, Equatable, Identifiable {
+    public var project: String          // the project key (SidebarProjects.key)
+    public var meeting: UUID            // the cleanup, also the history batch it is saved under
+    public var at: Date
+    public var merge: Bool
+    public var before: [ProjectMemoryNote]
+    public var note: ProjectMemoryNote  // its id stays, so a second Apply finds the first
+    public var evidence: [String]
+    public var decidedAt: Date?
+    public var applied: Bool?
+    public var id: UUID { note.id }
 }
 
 public enum ProjectMemoryCleanup {
@@ -93,6 +116,12 @@ public enum ProjectMemoryCleanup {
 
     private static func read(_ project: String) -> [ProjectMemoryCleanupRecord] {
         (try? Data(contentsOf: file(project))).flatMap { try? decoder.decode([ProjectMemoryCleanupRecord].self, from: $0) } ?? []
+    }
+    private static func write(_ records: [ProjectMemoryCleanupRecord], _ project: String) throws {
+        try FileManager.default.createDirectory(at: ProjectMemoryStore.folder(project), withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        try encoder.encode(records).write(to: file(project), options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file(project).path)
     }
 
     // Time for a cleanup: asked for by hand; or a day since the last one (or never one) with at least `minAnswers`
@@ -176,22 +205,27 @@ public enum ProjectMemoryCleanup {
                     n.replaces = replaces
                     return n
                 }
+                // Not saved now when it changes a kind other than progress → log: the user decides (the Inbox).
+                func hold(_ note: ProjectMemoryNote, _ old: [ProjectMemoryNote]) -> Bool {
+                    guard old.contains(where: { !allowedKind(from: $0.kind, to: note.kind) }) else { return false }
+                    record.held = (record.held ?? []) + [ProjectMemoryKindChange(project: project, meeting: meeting, at: now, merge: edit.kind == .merge,
+                                                                                 before: old, note: note, evidence: evidence)]
+                    return true
+                }
                 switch edit.kind {
                 case .merge:
                     guard targets.count >= 2 else { drop("merge needs two notes or more"); continue }
                     let old = targets.map { notes[$0] }
                     let note = fresh(edit.noteKind ?? old[0].kind, verified: edit.verified ?? old.allSatisfy(\.verified),
                                      pinned: old.contains(where: \.pinned), replaces: old[0].id)
-                    let gone = targets.map { archive($0, by: note.id) }
-                    notes.append(note); line("merge", note, others: gone, evidence: evidence); record.merged += 1
+                    if hold(note, old) { continue }
+                    lines.append(replace(targets, by: note, merge: true, in: &notes, now: now, meeting: meeting, evidence: evidence)); record.merged += 1
                 case .fix, .shorten:
                     guard targets.count == 1, let i = targets.first else { drop("needs one note"); continue }
                     if edit.kind == .shorten, (text ?? "").count >= notes[i].text.count { drop("not shorter"); continue }
                     let note = fresh(edit.kind == .fix ? edit.noteKind ?? notes[i].kind : notes[i].kind, verified: edit.verified ?? notes[i].verified, pinned: notes[i].pinned, replaces: notes[i].id)
-                    let old = archive(i, by: note.id)
-                    notes.append(note)
-                    lines.append(ProjectMemoryChange(at: now, action: "replace", note: note, old: old.id, archived: old,
-                                                     by: ProjectMemoryChange.byMeeting, batch: meeting, evidence: evidence))
+                    if hold(note, [notes[i]]) { continue }
+                    lines.append(replace(targets, by: note, merge: false, in: &notes, now: now, meeting: meeting, evidence: evidence))
                     record.fixed += 1
                 case .archive:
                     guard !targets.isEmpty else { drop("no note"); continue }
@@ -227,13 +261,84 @@ public enum ProjectMemoryCleanup {
         if let failure { return .refused(failure) }
         if repeated { return .refused("This cleanup was already applied.") }
         records.append(record)
-        do {
-            try FileManager.default.createDirectory(at: ProjectMemoryStore.folder(project), withIntermediateDirectories: true,
-                                                    attributes: [.posixPermissions: 0o700])
-            try encoder.encode(records).write(to: file(project), options: .atomic)
-            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file(project).path)
-        } catch { return .refused("The cleanup was saved in the history, but its record could not be written.") }
+        do { try write(records, project) } catch { return .refused("The cleanup was saved in the history, but its record could not be written.") }
         return .applied(record)
+    }
+
+    // The one kind change a meeting makes by itself: finished progress becomes a log.
+    static func allowedKind(from old: ProjectMemoryNote.Kind, to new: ProjectMemoryNote.Kind) -> Bool {
+        old == new || (old == .progress && new == .log)
+    }
+
+    // A merge or a fix: `note` takes the place of the notes at `targets` (archived, linked to it).
+    private static func replace(_ targets: [Int], by note: ProjectMemoryNote, merge: Bool, in notes: inout [ProjectMemoryNote],
+                                now: Date, meeting: UUID, evidence: [String]) -> ProjectMemoryChange {
+        let gone = targets.map { i -> ProjectMemoryNote in
+            notes[i].state = .archived; notes[i].archivedAt = now; notes[i].replacedBy = note.id; return notes[i]
+        }
+        notes.append(note)
+        return merge ? ProjectMemoryChange(at: now, action: "merge", note: note, by: ProjectMemoryChange.byMeeting, batch: meeting,
+                                           others: gone, evidence: evidence)
+            : ProjectMemoryChange(at: now, action: "replace", note: note, old: gone[0].id, archived: gone[0],
+                                  by: ProjectMemoryChange.byMeeting, batch: meeting, evidence: evidence)
+    }
+
+    // Every held kind change no one decided yet, in every project, newest first (the Inbox; read on each reload).
+    public static func waitingKinds() -> [ProjectMemoryKindChange] {
+        let top = URL(fileURLWithPath: AccountStore.supportDir).appendingPathComponent("projects", isDirectory: true)
+        let folders = (try? FileManager.default.contentsOfDirectory(at: top, includingPropertiesForKeys: nil)) ?? []
+        lock.lock(); defer { lock.unlock() }
+        return folders.flatMap { folder -> [ProjectMemoryKindChange] in
+            let data = try? Data(contentsOf: folder.appendingPathComponent("memory-cleanups.json"))
+            let records = data.flatMap { try? decoder.decode([ProjectMemoryCleanupRecord].self, from: $0) } ?? []
+            // Only a record in its own project's folder: a copied folder must not answer for another project.
+            return records.flatMap { $0.held ?? [] }.filter { $0.decidedAt == nil && ProjectMemoryStore.id($0.project) == folder.lastPathComponent }
+        }.sorted { $0.at != $1.at ? $0.at > $1.at : $0.id.uuidString < $1.id.uuidString }
+    }
+
+    public enum KindDecision: Equatable { case applied, rejected, changed, failed(String) }
+    // Still active and as the meeting saw it (memory-cleanups.json keeps dates to the second, so not by ==).
+    private static func unchanged(_ now: ProjectMemoryNote, since seen: ProjectMemoryNote) -> Bool {
+        now.state == .active && now.text == seen.text && now.kind == seen.kind && now.pinned == seen.pinned
+            && now.verified == seen.verified && now.replacedBy == seen.replacedBy
+    }
+
+    // The user's Apply or Reject of a held kind change. `.changed`: a note is no longer as the meeting saw it, or the
+    // cleanup was undone, so nothing is saved and the item closes; `.failed`: nothing changed, the item stays.
+    public static func decideKind(_ id: UUID, project: String, apply: Bool, now: Date = Date()) -> KindDecision {
+        lock.lock(); defer { lock.unlock() }
+        var records = read(project)
+        guard let i = records.indices.first(where: { records[$0].held?.contains { $0.id == id && $0.decidedAt == nil } == true }),
+              let j = records[i].held?.firstIndex(where: { $0.id == id }), var change = records[i].held?[j]
+        else { return .failed(L("이미 처리된 항목이에요.", "This was already decided.")) }
+        var result = KindDecision.rejected
+        if apply {
+            var why: String?
+            result = .applied
+            why = ProjectMemoryStore.shared.batch(project) { notes, history in
+                // Saved by an Apply whose record was not written: done.
+                if history.contains(where: { $0.notes.contains { $0.id == change.note.id } }) { return [] }
+                let undone = ProjectMemoryStore.undone(history)
+                let targets = change.before.map { old in notes.firstIndex { $0.id == old.id } }
+                guard !history.indices.contains(where: { history[$0].batch == change.meeting && undone.contains($0) }),
+                      !containsDeletedText(change.note.text, marks: ProjectMemoryStore.deleted(history)),
+                      targets.allSatisfy({ $0 != nil }),
+                      zip(targets.compactMap { $0 }, change.before).allSatisfy({ unchanged(notes[$0.0], since: $0.1) })
+                else { result = .changed; return [] }
+                var note = change.note; note.createdAt = now
+                change.note = note
+                return [replace(targets.compactMap { $0 }, by: note, merge: change.merge, in: &notes, now: now, meeting: change.meeting,
+                                evidence: change.evidence)]
+            }
+            if let why { return .failed(why) }
+            if result == .applied { if change.merge { records[i].merged += 1 } else { records[i].fixed += 1 } }
+        }
+        change.decidedAt = now; change.applied = result == .applied
+        records[i].held?[j] = change
+        do { try write(records, project) } catch {
+            return .failed(L("정리 기록을 저장하지 못했어요.", "The cleanup record could not be saved."))
+        }
+        return result
     }
 
     // The app's rule: committed work logs older than `logDays` become one line per ISO week (a week's line made

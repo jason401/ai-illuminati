@@ -294,7 +294,7 @@ LocalModel.same(_:_:) | static func same(_ a: String, _ b: String) -> Bool
 LocalModel.server | static var server: URL
 LocalModel.shortName(_:) | static func shortName(_ account: Account) -> String
 LocalModel.sortOnly(_:) | static func sortOnly(_ model: String) -> Bool
-LocalModel.tier(_:probe:) | static func tier(_ account: Account, probe: Bool = true) -> LocalModel.Tier
+LocalModel.tier(_:probe:unknown:) | static func tier(_ account: Account, probe: Bool = true, unknown: LocalModel.Tier = .small) -> LocalModel.Tier
 LocalModel.title(for:) | static func title(for model: String) -> String
 LocalModel.unload(except:) | static func unload(except keep: String? = nil)
 LocalModel.unloadWhenIdle(busy:reopened:) | static func unloadWhenIdle(busy: @escaping () -> Bool, reopened: @escaping () -> Bool)

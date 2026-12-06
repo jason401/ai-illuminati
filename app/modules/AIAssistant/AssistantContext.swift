@@ -153,6 +153,7 @@ public enum AssistantContext {
 
     // The user's skills by name, so skill_read can be used at all: all of them when they fit in skillChars, else those
     // that share the most of the turn's words first (the chat's SkillLink does the same in its larger budget).
+    static let trialMark = "(trial) "   // AIChat's SkillLink.listed puts it before a trial skill's description
     static func skillsSection(_ skills: [(name: String, description: String)], question: String) -> String {
         guard !skills.isEmpty else { return "" }
         let header = "[Skills] Reference procedures the user keeps; your rules and the user's come first. Read one with skill_read when it fits the task."
@@ -165,7 +166,9 @@ public enum AssistantContext {
             return letters.count < 2 ? [] : Set((0..<letters.count - 1).map { String(letters[$0...$0 + 1]) })
         }
         let words = question.lowercased().split { !$0.isLetter && !$0.isNumber }.map { pairs(String($0)) }.filter { !$0.isEmpty }
-        let scores = lines.map { line -> Double in
+        // Scored without the chat list's "(trial) " mark, so "trial" in the turn does not favor every trial skill.
+        let scored = skills.map { "- \($0.name) — " + ($0.description.hasPrefix(trialMark) ? String($0.description.dropFirst(trialMark.count)) : $0.description) }
+        let scores = scored.map { line -> Double in
             let have = pairs(line)
             return words.reduce(0) { $0 + Double($1.intersection(have).count) / Double($1.count) }
         }

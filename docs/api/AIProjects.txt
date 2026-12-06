@@ -483,10 +483,11 @@ SkillRecord | struct SkillRecord
 SkillRecord.contentHash | var contentHash: String
 SkillRecord.createdBy | var createdBy: SkillAuthor
 SkillRecord.enabled | var enabled: Bool
+SkillRecord.enabledAt | var enabledAt: Date?
 SkillRecord.encode(to:) | func encode(to encoder: any Encoder) throws
 SkillRecord.id | var id: UUID
 SkillRecord.init(from:) | init(from decoder: any Decoder) throws
-SkillRecord.init(id:name:enabled:createdBy:userLocked:contentHash:isNew:updatedAt:trial:) | init(id: UUID = UUID(), name: String, enabled: Bool = true, createdBy: SkillAuthor, userLocked: Bool, contentHash: String, isNew: Bool = false, updatedAt: Date = Date(), trial: Bool = false)
+SkillRecord.init(id:name:enabled:createdBy:userLocked:contentHash:isNew:updatedAt:trial:enabledAt:) | init(id: UUID = UUID(), name: String, enabled: Bool = true, createdBy: SkillAuthor, userLocked: Bool, contentHash: String, isNew: Bool = false, updatedAt: Date = Date(), trial: Bool = false, enabledAt: Date? = nil)
 SkillRecord.isNew | var isNew: Bool
 SkillRecord.isTrial | var isTrial: Bool { get }
 SkillRecord.name | var name: String
@@ -497,6 +498,7 @@ SkillReview | enum SkillReview
 SkillReview.due(_:usage:history:now:) | static func due(_ skills: [SkillSummary], usage: [String : UsageEntry], history: [SkillHistoryEntry], now: Date = Date()) -> [UUID : Int]
 SkillReview.regularDays | static let regularDays: Int
 SkillReview.trialDays | static let trialDays: Int
+SkillReview.unused(_:usage:history:now:) | static func unused(_ skills: [SkillSummary], usage: [String : UsageEntry], history: [SkillHistoryEntry], now: Date = Date()) -> [UUID : (days: Int, since: Date)]
 SkillSnapshot | struct SkillSnapshot
 SkillSnapshot.init(from:) | init(from decoder: any Decoder) throws
 SkillSnapshot.init(record:markdown:) | init(record: SkillRecord, markdown: String? = nil)

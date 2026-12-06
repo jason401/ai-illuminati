@@ -51,16 +51,17 @@ public final class UsageLog {
 
     public init() {}
 
-    // Counts one use of each id (once per call even if listed twice).
+    // Counts one use of each id (once per call even if listed twice). The pieces of one split TODO count as one chat.
     public func record(_ ids: [UUID], chat: UUID?, in file: URL, now: Date = Date()) {
         guard !ids.isEmpty else { return }
+        let todos = TodoStore.shared.current
         lock.lock()
         var entries = load(file)
         for id in Set(ids) {
             var entry = entries[id.uuidString] ?? UsageEntry(lastUsed: now)
             entry.count += 1
             entry.lastUsed = max(entry.lastUsed, now)
-            if let chat { entry.recentChats = Array(([chat] + entry.recentChats.filter { $0 != chat }).prefix(Self.recentLimit)) }
+            if let chat { entry.recentChats = Array(Self.places([chat] + entry.recentChats, todos).prefix(Self.recentLimit)) }
             entries[id.uuidString] = entry
         }
         files[file.path] = entries
@@ -72,9 +73,23 @@ public final class UsageLog {
     }
 
     // Every id's use in this file, saved or still waiting to be saved; keys are UUID strings.
+    // Chats saved before a split TODO's pieces counted as one are read as one too.
     public func entries(_ file: URL) -> [String: UsageEntry] {
-        lock.lock(); defer { lock.unlock() }
-        return load(file)
+        let todos = TodoStore.shared.current
+        lock.lock()
+        let entries = load(file)
+        lock.unlock()
+        return entries.mapValues { entry in
+            var entry = entry
+            entry.recentChats = Self.places(entry.recentChats, todos)
+            return entry
+        }
+    }
+
+    // Each chat as the place it counts for (TodoData.usePlace), newest first, each place once.
+    static func places(_ chats: [UUID], _ todos: TodoData) -> [UUID] {
+        var seen = Set<UUID>()
+        return chats.map { todos.usePlace(room: $0) }.filter { seen.insert($0).inserted }
     }
 
     // Saves what is waiting (the minute's timer, and the app when it quits). A file that cannot be written stays waiting

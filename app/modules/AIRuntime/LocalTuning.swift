@@ -13,16 +13,17 @@ extension LocalModel {
 
     // The recommended list's `tier` first (Gemma 4 E4B counts about 8B with its embeddings but runs like a 4B), then
     // the size in the name ("qwen3:14b", "Qwen3.5-9B-4bit", "e4b"), then Ollama's parameter count; else small, the safe
-    // side. `probe`: false on the main thread, where only an earlier answer of Ollama is used.
-    public static func tier(_ account: Account, probe: Bool = true) -> Tier {
+    // side. `probe`: false on the main thread, where only an earlier answer of Ollama is used. `unknown`: what a size
+    // nothing tells counts as (the [Skills] list takes medium: leaving it out of a big model costs more).
+    public static func tier(_ account: Account, probe: Bool = true, unknown: Tier = .small) -> Tier {
         let model = variant(account).model
-        if account.server != nil { return tier(model: model, parameters: nil) }
-        return tier(model: model, parameters: probe ? details(model).parameters : cachedDetails(model)?.parameters)
+        if account.server != nil { return tier(model: model, parameters: nil, unknown: unknown) }
+        return tier(model: model, parameters: probe ? details(model).parameters : cachedDetails(model)?.parameters, unknown: unknown)
     }
-    static func tier(model: String, parameters: Int?) -> Tier {
+    static func tier(model: String, parameters: Int?, unknown: Tier = .small) -> Tier {
         if let named = catalog.first(where: { same($0.name, model) })?.tier.flatMap(Tier.init(rawValue:)) { return named }
         if let billions = billions(inName: model) ?? parameters.map({ Double($0) / 1e9 }) { return tier(billions: billions) }
-        return .small
+        return unknown
     }
     static func tier(billions: Double) -> Tier { billions < 5 ? .small : billions < 16 ? .medium : .large }
     // "gemma4:e4b" → 4, "Qwen3.5-9B-MLX-4bit" → 9, "16x17b" → 272, "qwen3:0.6b" → 0.6; a bit count ("4bit") is not a size.

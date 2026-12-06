@@ -1188,12 +1188,13 @@ extension Discussion {
 
     // Memory plan 5-5: a small model on this Mac (LocalModel.Tier.small, under ~5B) gets no [Skills] list even on the full
     // instruction: the more skills it sees, the likelier it reads a wrong one, and its short prompt (briefPrompt) has none.
-    // Illuminati is resolved as briefPrompt does, so the size is the model's that answers. Medium and large keep the list.
+    // Illuminati is resolved as briefPrompt does, so the size is the model's that answers. Medium and large keep the list,
+    // and so does a model whose size nothing tells (counted medium; memory review, low).
     func smallLocal(_ account: Account, chat id: UUID?) -> Bool {
         guard account.provider == .ollama else { return false }
         let account = Illuminati.resolve(account, room: id?.uuidString, picked: id.flatMap { chatPicks(account, room: $0).model },
                                          need: Illuminati.Need(tools: LocalHands.enabled(account) && id != nil)).account
-        return LocalModel.tier(account, probe: !Thread.isMainThread) == .small
+        return LocalModel.tier(account, probe: !Thread.isMainThread, unknown: .medium) == .small
     }
 
     // The project this chat is linked to, also while an opinion runs without it.

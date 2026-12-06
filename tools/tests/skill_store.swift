@@ -5,6 +5,7 @@ import AILocalization
 @testable import AIWorkspace
 @testable import AIProjects
 @testable import AIChat
+@testable import AIAssistant
 
 // Skill storage (TODO 1/4): SKILL.md frontmatter + body, global (<support>/skills) and project
 // (<support>/projects/<id>/skills) stores, userLocked + external edit detection, history, undo, tombstones,
@@ -209,9 +210,9 @@ func testSkillStore() {
            && saved(trialStore.save(name: "meeting-new", description: "A meeting's", body: "edited", by: .ai))?.trial == true
            && saved(trialStore.save(name: "ai-new", description: "An AI's", body: "taken over", by: .user))?.trial == false,
            "editing a regular skill never makes it a trial; an AI's edit keeps a trial; the user's own save makes it regular")
-    expect(saved(trialStore.setLocked("meeting-new", true)) != nil && trialStore.read("meeting-new")?.record.trial == true
+    expect(saved(trialStore.setLocked("meeting-new", true)) != nil && trialStore.read("meeting-new")?.record.trial == false
            && trialStore.read("meeting-new")?.record.isTrial == false,
-           "a locked skill is the user's: never treated as a trial")
+           "a locked skill is the user's: locking ends its trial")
     var trialJSON = try! JSONSerialization.jsonObject(with: Data(contentsOf: trialIndex)) as! [String: Any]
     trialJSON["skills"] = (trialJSON["skills"] as! [[String: Any]]).map { var r = $0; r.removeValue(forKey: "trial"); return r }
     try! JSONSerialization.data(withJSONObject: trialJSON).write(to: trialIndex)
@@ -1456,6 +1457,7 @@ func testKnowledgeReview() {
     testKnowledgeScopeClassification()
     testKnowledgeReviewIdleScheduling()
     testUnusedSkills(project: key)
+    testSkillReviewEdges(project: key)
 }
 
 // Memory plan 5-3: a skill unread and unchanged for 30 days (trial) or 60 (regular) is shown to the review as "(unused N
@@ -1538,6 +1540,185 @@ private func testUnusedSkills(project key: String) {
     print("PASS: unused skills (30/60 days, shown to the review, merge/disable/modify in its batch, Undo, nothing deleted, locked kept)")
 }
 
+// Memory review S3, S4 and the small skill findings (2026-12-06): a skill turned back on is not up again at once; the
+// review sends unseen skills first and rotates the kept ones, 8 a meeting; one split TODO is one chat; a lock ends a
+// trial; no merge into an off skill; "(trial) " scores nothing for the assistant; an unknown size keeps [Skills]; the
+// history is read again only when its file changed.
+private func testSkillReviewEdges(project key: String) {
+    let fm = FileManager.default, global = SkillStore.shared
+    try? fm.removeItem(at: SkillStore.folder)
+    try? fm.removeItem(at: ProjectSkillStore.folder(key))
+    UsageLog.shared.forget()
+    let day: TimeInterval = 86_400, start = SkillReview.logStart, made = start.addingTimeInterval(-10 * day)
+    let at70 = start.addingTimeInterval(70 * day)
+    func saved(_ outcome: SkillOutcome) -> SkillRecord? { if case .saved(let r) = outcome { return r }; return nil }
+    func s(_ id: UUID) -> String { "s:" + String(id.uuidString.prefix(8)).lowercased() }
+    func whole(_ date: Date) -> Date { Date(timeIntervalSinceReferenceDate: date.timeIntervalSinceReferenceDate.rounded(.down)) }
+
+    // S4: the review turns a skill off, its Undo turns it on again: 60 days from then, not at once. The user's own turning on too.
+    guard let reviewOff = saved(global.save(name: "edge-review-off", description: "Use when converting units", body: "Convert.", by: .user, now: made)),
+          let userOff = saved(global.save(name: "edge-user-off", description: "Use when renaming files", body: "Rename.", by: .user, now: made))
+    else { expect(false, "S4 fixtures saved"); return }
+    let first = KnowledgeReview.unusedSkills(projects: [], now: at70, records: [])
+    expect(Set(first.map(\.skill.id)) == [reviewOff.id, userOff.id] && first.allSatisfy(\.fresh), "both are due at 70 days")
+    let meeting = UUID()
+    guard case .applied = KnowledgeReview.apply([KnowledgeDecision(candidate: s(reviewOff.id), action: .disable)], meeting: meeting,
+                                                attendees: ["A", "B"], candidates: [], unused: first, now: at70)
+    else { expect(false, "the review turning a skill off applies"); return }
+    _ = global.setEnabled("edge-user-off", false, now: at70)
+    _ = global.setEnabled("edge-user-off", true, now: at70)
+    expect(KnowledgeReview.undo(meeting, now: at70) == nil && global.read("edge-review-off")?.record.enabled == true
+           && global.read("edge-review-off")?.record.enabledAt == whole(at70) && global.read("edge-user-off")?.record.enabledAt == whole(at70),
+           "the review's Undo and the user's turning on keep when the skill came back on")
+    let records = KnowledgeReview.records()
+    expect(KnowledgeReview.unusedSkills(projects: [], now: at70, records: records).isEmpty
+           && KnowledgeReview.unusedSkills(projects: [], now: at70.addingTimeInterval(59 * day), records: records).isEmpty
+           && Set(KnowledgeReview.unusedSkills(projects: [], now: at70.addingTimeInterval(60 * day), records: records).map(\.skill.id)) == [reviewOff.id, userOff.id],
+           "a skill turned back on is up for review only 60 days later")
+    expect(KnowledgeReview.unusedSkills(projects: [], now: at70.addingTimeInterval(60 * day), records: records).allSatisfy(\.fresh),
+           "and then it is a fresh one again (no meeting saw it since it came back)")
+    _ = global.setEnabled("edge-review-off", false)
+    _ = global.setEnabled("edge-user-off", false)
+
+    // S3: twelve skills unused since the log began are due the same day; 8 go to a meeting, unseen ones first, then the
+    // kept ones the longest since a meeting saw them. Never the same first 8 by name over and over.
+    var ids: [UUID] = []
+    for n in 0..<12 {
+        guard let r = saved(global.save(name: String(format: "edge-batch-%02d", n), description: "Use when batch job \(n)", body: "Run \(n).", by: .user, now: made))
+        else { expect(false, "batch skill \(n) saved"); return }
+        ids.append(r.id)
+    }
+    guard let later = saved(global.save(name: "edge-later", description: "Use when a later job", body: "Later.", by: .user, now: start.addingTimeInterval(5 * day)))
+    else { expect(false, "edge-later saved"); return }
+    let none = KnowledgeReview.unusedSkills(projects: [], now: at70, records: [])
+    expect(none.count == KnowledgeReview.unusedShown && none.map(\.skill.id) == Array(ids.prefix(8)) && none.allSatisfy { $0.days == 70 },
+           "longest unused first, 8 a meeting: \(none.map(\.skill.name))")
+    func record(_ shown: [UUID], at: Date, undone: Bool = false) -> KnowledgeReviewRecord {
+        var r = KnowledgeReviewRecord(id: UUID(), at: at, attendees: ["A", "B"], candidates: [])
+        r.unused = shown; r.undoneAt = undone ? at : nil
+        return r
+    }
+    let one = record(Array(ids.prefix(8)), at: at70)
+    let second = KnowledgeReview.unusedSkills(projects: [], now: at70.addingTimeInterval(day), records: [one])
+    expect(second.map(\.skill.id) == Array(ids[8...]) + [later.id] + Array(ids.prefix(3))
+           && second.prefix(5).allSatisfy(\.fresh) && !second[5].fresh && second[5].reviewedAt == at70,
+           "the next meeting gets the unseen ones first (longest unused first), then kept ones: \(second.map(\.skill.name))")
+    let two = record(second.map(\.skill.id), at: at70.addingTimeInterval(day))
+    let third = KnowledgeReview.unusedSkills(projects: [], now: at70.addingTimeInterval(2 * day), records: [one, two])
+    expect(third.map(\.skill.id) == Array(ids[3..<8]) + Array(ids.prefix(3)) && third.allSatisfy { !$0.fresh },
+           "then the kept ones rotate, the longest since a meeting saw them first: \(third.map(\.skill.name))")
+    expect(KnowledgeReview.unusedSkills(projects: [], now: at70.addingTimeInterval(day), records: [record(Array(ids.prefix(8)), at: at70, undone: true)])
+            .map(\.skill.id) == Array(ids.prefix(8)), "an undone review does not count as seen")
+    global.recordRead(ids[0], chat: UUID(), now: at70.addingTimeInterval(day))
+    let afterRead = KnowledgeReview.unusedSkills(projects: [], now: at70.addingTimeInterval(2 * day), records: [one, two])
+    expect(!afterRead.contains { $0.skill.id == ids[0] } && afterRead.contains { $0.skill.id == ids[1] }, "a skill read since is not due")
+    for n in 0..<12 { _ = global.setEnabled(String(format: "edge-batch-%02d", n), false) }
+    _ = global.setEnabled("edge-later", false)
+
+    // (a) The pieces of one split TODO are one chat for a trial's "read in two chats"; two TODOs are two.
+    let savedTodos = TodoStore.shared
+    let todos = TodoStore(url: URL(fileURLWithPath: AccountStore.home).appendingPathComponent("edge-todos-\(UUID().uuidString).json"))
+    TodoStore.shared = todos
+    defer { TodoStore.shared = savedTodos }
+    let list = UUID(), original = UUID(), pieceRoom = UUID(), finishRoom = UUID(), otherRoom = UUID()
+    var piece = TodoItem(listID: list, title: "piece"); piece.group = original; piece.room = pieceRoom
+    var finish = TodoItem(listID: list, title: "finish"); finish.id = original; finish.group = original; finish.room = finishRoom
+    var other = TodoItem(listID: list, title: "other"); other.room = otherRoom
+    guard let early = saved(global.save(name: "edge-trial-early", description: "Read before the pieces were known", body: "x", by: .ai))
+    else { expect(false, "early trial saved"); return }
+    global.recordRead(early.id, chat: pieceRoom)   // saved as the room itself, as before this change
+    _ = try? todos.update { $0.items += [piece, finish, other] }
+    global.recordRead(early.id, chat: finishRoom)
+    expect(global.usage()[early.id.uuidString]?.recentChats == [original], "a piece's room saved earlier reads as its TODO too")
+    expect(todos.current.usePlace(room: pieceRoom) == original && todos.current.usePlace(room: finishRoom) == original
+           && todos.current.usePlace(room: otherRoom) == otherRoom && todos.current.usePlace(room: list) == list,
+           "a split TODO's chats are its original TODO; other chats are themselves")
+    guard let split = saved(global.save(name: "edge-trial-split", description: "Read in one split TODO", body: "x", by: .ai)),
+          let apart = saved(global.save(name: "edge-trial-apart", description: "Read in two TODOs", body: "x", by: .ai))
+    else { expect(false, "trial fixtures for split TODOs saved"); return }
+    global.recordRead(split.id, chat: pieceRoom); global.recordRead(split.id, chat: finishRoom)
+    global.recordRead(apart.id, chat: pieceRoom); global.recordRead(apart.id, chat: otherRoom)
+    let ready = KnowledgeReview.readyTrials(projects: [], shared: [])
+    expect(ready == [.init(project: nil, ids: [apart.id])] && global.usage()[split.id.uuidString]?.recentChats == [original],
+           "two pieces of one TODO count as one chat: \(ready)")
+
+    // (b) Locking a trial makes it regular for good: unlocking does not bring the trial back.
+    expect(global.read("edge-trial-split")?.record.isTrial == true, "an AI's new skill is a trial")
+    _ = global.setLocked("edge-trial-split", true)
+    _ = global.setLocked("edge-trial-split", false)
+    expect(global.read("edge-trial-split").map { !$0.record.trial && !$0.record.isTrial && !$0.record.userLocked } == true,
+           "a lock ends the trial, also after unlocking")
+    _ = global.setLocked("edge-trial-apart", true)
+    _ = SkillDirectory(folder: { SkillStore.folder }).setTrial("edge-trial-apart", true, by: .user)   // as an older version left a locked trial
+    _ = global.setLocked("edge-trial-apart", false)
+    expect(global.read("edge-trial-apart")?.record.trial == false, "unlocking a skill an older version locked as a trial ends it too")
+    // An Undo of an older edit keeps what came after it outside history: the trial a lock ended, the last turning on.
+    guard saved(global.save(name: "edge-undo", description: "Undo keeps", body: "x", by: .ai, now: made)) != nil,
+          saved(global.save(name: "edge-undo", description: "Undo keeps", body: "y", by: .ai, now: made)) != nil
+    else { expect(false, "undo fixtures saved"); return }
+    _ = global.setLocked("edge-undo", true)
+    _ = global.setLocked("edge-undo", false)
+    _ = global.setEnabled("edge-undo", false, now: at70)
+    _ = global.undo(now: at70)
+    _ = global.undo(now: at70)
+    expect(global.read("edge-undo").map { $0.document.body == "x" && !$0.record.trial && $0.record.enabled && $0.record.enabledAt == whole(at70) } == true,
+           "the edit is undone, the trial stays ended and the skill keeps when it came back on")
+
+    // (c) A merge never targets a skill that is off.
+    guard let lone = saved(global.save(name: "edge-merge-from", description: "Use when plotting idle runs", body: "Plot.", by: .user, now: made)),
+          let offTarget = saved(global.save(name: "edge-merge-off", description: "Use when plotting runs", body: "Plot runs.", by: .user, now: made))
+    else { expect(false, "merge fixtures saved"); return }
+    _ = global.setEnabled("edge-merge-off", false, now: made)
+    let mergeUnused = KnowledgeReview.unusedSkills(projects: [], now: at70, records: []).filter { $0.skill.id == lone.id }
+    guard case .applied(let merged) = KnowledgeReview.apply([
+        KnowledgeDecision(candidate: s(lone.id), action: .merge, target: s(offTarget.id), body: "Plot runs.\nIdle too."),
+    ], meeting: UUID(), attendees: ["A", "B"], candidates: [], unused: mergeUnused, now: at70)
+    else { expect(false, "the merge review applies"); return }
+    expect(mergeUnused.count == 1 && merged.outcomes.map(\.result) == [.refused] && merged.outcomes[0].reason == "No saved skill to merge into."
+           && global.read("edge-merge-off")?.document.body == "Plot runs." && global.read("edge-merge-from")?.record.enabled == true,
+           "merging into an off skill is refused and both stay as they are: \(merged.outcomes.map(\.reason))")
+    let byName = KnowledgeReview.apply([KnowledgeDecision(candidate: s(lone.id), action: .merge, target: "edge-merge-off", body: "x")],
+                                       meeting: UUID(), attendees: ["A", "B"], candidates: [], unused: mergeUnused, now: at70)
+    if case .applied(let r) = byName { expect(r.outcomes.map(\.result) == [.refused], "by name too") } else { expect(false, "by name applies") }
+
+    // (d) The assistant's list: "(trial) " is not scored, so a turn with "trial" in it does not pick the trial skill first.
+    let filler = String(repeating: "keep the lab notebook tidy and ", count: 4)
+    var assistantSkills = (0..<8).map { (name: "note-\($0)", description: filler) }
+    assistantSkills.append((name: "plot-guide", description: "(trial) " + filler))
+    let section = AssistantContext.skillsSection(assistantSkills, question: "trial")
+    expect(section.count <= AssistantContext.skillChars && !section.contains("plot-guide") && section.contains("- note-0 —"),
+           "the trial mark scores nothing:\n\(section)")
+
+    // (e) A model on this Mac whose size nothing tells keeps the [Skills] list (medium); a known small one does not.
+    expect(LocalModel.tier(model: "mystery-model", parameters: nil) == .small
+           && LocalModel.tier(model: "mystery-model", parameters: nil, unknown: .medium) == .medium
+           && LocalModel.tier(model: "qwen3:0.6b", parameters: nil, unknown: .medium) == .small
+           && LocalModel.tier(model: "mystery-model", parameters: 14_000_000_000, unknown: .small) == .medium,
+           "only an unknown size takes the given tier")
+
+    // (f) The history is read again only when its file changed (modification time or size).
+    let folder = URL(fileURLWithPath: AccountStore.home).appendingPathComponent("edge-history-\(UUID().uuidString)", isDirectory: true)
+    let store = SkillDirectory(folder: { folder })
+    _ = store.save(name: "edge-history", description: "History cache", body: "x", by: .user)
+    let file = store.historyURL, stamp = Date(timeIntervalSince1970: 1_800_000_000)
+    try? fm.setAttributes([.modificationDate: stamp], ofItemAtPath: file.path)
+    let entries = store.history()
+    var broken = Data(repeating: UInt8(ascii: "x"), count: max(0, ((try? Data(contentsOf: file))?.count ?? 1) - 1))
+    broken.append(UInt8(ascii: "\n"))
+    try? broken.write(to: file)
+    try? fm.setAttributes([.modificationDate: stamp], ofItemAtPath: file.path)
+    expect(entries.count == 1 && store.history() == entries, "an unchanged file (same time and size) is not read again")
+    try? fm.setAttributes([.modificationDate: Date().addingTimeInterval(5)], ofItemAtPath: file.path)
+    expect(store.history().isEmpty, "a file with a new modification time is read again (here broken: none)")
+    try? fm.removeItem(at: folder)
+    let fresh = SkillDirectory(folder: { folder })
+    _ = fresh.save(name: "edge-history", description: "History cache", body: "x", by: .user)
+    _ = fresh.save(name: "edge-history", description: "History cache", body: "y", by: .user)
+    expect(fresh.history().count == 2, "a save is seen at once")
+    try? fm.removeItem(at: folder)
+    print("PASS: skill review edges (turned back on, unseen first and rotation, split TODO one chat, lock ends trial, no merge into off, trial mark, unknown size, history cache)")
+}
+
 // Memory plan 5-2: a trial skill read in two different chats becomes regular when the next review starts, by the app,
 // in the review's batch: its Undo takes the promotion back, and a promotion undone is not made again.
 private func testTrialPromotion(project key: String) {
@@ -1576,7 +1757,7 @@ private func testTrialPromotion(project key: String) {
            && record.projects == [key] && KnowledgeReview.records().last?.promoted == record.promoted,
            "the review records what it promoted")
     expect(global.read("trial-twice")?.record.trial == false && scoped.read("trial-project", project: key)?.record.trial == false
-           && global.read("trial-once")?.record.trial == true && global.read("trial-locked")?.record.trial == true
+           && global.read("trial-once")?.record.trial == true && global.read("trial-locked")?.record.trial == false
            && global.read("trial-locked")?.record.userLocked == true && global.read("trial-mine")?.record.trial == false
            && global.read("trial-edited")?.record.trial == false && global.read("trial-off")?.record.trial == true,
            "the ready trials become regular; the others, and the locked one, stay as they are")

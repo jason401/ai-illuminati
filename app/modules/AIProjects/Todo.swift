@@ -423,6 +423,9 @@ public struct TodoData: Codable, Equatable {
     // Who may work in a chat: the accounts a TODO running in it was given when it started; nil: not limited
     // (no TODO running there, or one whose list lets every Claude/Codex work).
     public func workers(room: UUID) -> [String]? { items.first { $0.room == room && $0.state == .running }?.workers }
+    // Where a skill or note use counts as one chat (UsageLog's recentChats): every piece of a split TODO is its original
+    // TODO, so one TODO cut in two cannot alone make a trial skill "read in two chats" (memory review, low).
+    func usePlace(room: UUID) -> UUID { items.first { $0.room == room }?.group ?? room }
     func list(_ id: UUID) -> TodoList? { lists.first { $0.id == id } }
     // A list's TODOs in the user's order (ones missing from `order` last, oldest first).
     public func ordered(_ listID: UUID) -> [TodoItem] {

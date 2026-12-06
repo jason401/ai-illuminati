@@ -474,28 +474,44 @@ public enum KnowledgeReview {
     // All valid `classify` decisions are grouped into one Inbox approval outcome (scope only, never rewriting text).
     // A fact shown in a possible conflict (`conflicts`) may be modified by "m:<id>": that waits for the user's approval
     // (Inbox), even for a fact a review added.
-    // Memory plan 5-3: skills due for review (SkillReview.due), global and those of `projects`, longest unused first.
-    struct Unused { let skill: SkillSummary; let project: String?; let days: Int }
+    // Memory plan 5-3: skills due for review (SkillReview.due), global and those of `projects`, at most `unusedShown` a
+    // meeting. `reviewedAt`: the last meeting (not undone) that was shown it; `fresh`: none was since its unused days began.
+    struct Unused {
+        let skill: SkillSummary; let project: String?; let days: Int
+        var since = Date.distantPast, reviewedAt: Date? = nil
+        var fresh: Bool { reviewedAt.map { $0 < since } ?? true }
+    }
     static let unusedShown = 8
     // With sync on, a read on another Mac counts too (`shared`): the review's "off" goes to every Mac. No other Mac's
-    // uses known yet (nil): none.
-    static func unusedSkills(projects: [String], shared: [UsageSummary]? = KnowledgeReviewLink.sharedUsage(), now: Date = Date()) -> [Unused] {
+    // uses known yet (nil): none. Order (memory review S3: skills unused since the log began all fall due together, and
+    // name order kept sending the same 8): ones no meeting saw yet in this unused stretch first, longest unused first;
+    // then ones a meeting kept, the longest since it saw them first. So every due skill gets its turn, 8 a meeting.
+    static func unusedSkills(projects: [String], shared: [UsageSummary]? = KnowledgeReviewLink.sharedUsage(), now: Date = Date(),
+                             records: [KnowledgeReviewRecord]? = nil) -> [Unused] {
         guard let shared else { return [] }
+        var reviewedAt: [UUID: Date] = [:]
+        for record in records ?? KnowledgeReview.records() where !record.attendees.isEmpty && record.undoneAt == nil {
+            for id in record.unused ?? [] { reviewedAt[id] = max(reviewedAt[id] ?? record.at, record.at) }
+        }
         func due(_ project: String?) -> [Unused] {
             let skills = project.map { ProjectSkillStore.shared.list($0) } ?? SkillStore.shared.list()
-            return unusedDays(skills, project: project, shared: shared, now: now).compactMap { id, days in
-                skills.first { $0.id == id }.map { Unused(skill: $0, project: project, days: days) }
+            return unusedDays(skills, project: project, shared: shared, now: now).compactMap { id, unused in
+                skills.first { $0.id == id }.map { Unused(skill: $0, project: project, days: unused.days, since: unused.since, reviewedAt: reviewedAt[id]) }
             }
         }
         let all = due(nil) + projects.flatMap { due($0) }
-        return Array(all.sorted { $0.days != $1.days ? $0.days > $1.days : $0.skill.name < $1.skill.name }.prefix(unusedShown))
+        return Array(all.sorted { a, b in
+            if a.fresh != b.fresh { return a.fresh }
+            if !a.fresh, a.reviewedAt != b.reviewedAt { return (a.reviewedAt ?? .distantPast) < (b.reviewedAt ?? .distantPast) }
+            return a.days != b.days ? a.days > b.days : a.skill.name < b.skill.name
+        }.prefix(unusedShown))
     }
 
-    // One store's skills due for review → the days unused, from its uses on every Mac that shares them.
-    static func unusedDays(_ skills: [SkillSummary], project: String?, shared: [UsageSummary], now: Date) -> [UUID: Int] {
+    // One store's skills due for review → the days unused and the day they count from, from its uses on every Mac that shares them.
+    static func unusedDays(_ skills: [SkillSummary], project: String?, shared: [UsageSummary], now: Date) -> [UUID: (days: Int, since: Date)] {
         let local = project.map { ProjectMemoryStore.shared.usage($0) } ?? SkillStore.shared.usage()
         let history = project.map { ProjectSkillStore.shared.history($0) } ?? SkillStore.shared.history()
-        return SkillReview.due(skills, usage: UsageShare.entries(skills, local: local, project: project, shared: shared), history: history, now: now)
+        return SkillReview.unused(skills, usage: UsageShare.entries(skills, local: local, project: project, shared: shared), history: history, now: now)
     }
 
     // Read since the review started, here or on another Mac (or another Mac's uses not known now): its off no longer holds.
@@ -571,8 +587,10 @@ public enum KnowledgeReview {
             if let why = done.refused { return refuse(why) }
             touched.insert(live.id)
         case .merge:
-            guard let key = decision.target, let target = match(key, in: saved.filter { $0.id != live.id }, id: \.id)
-                ?? saved.first(where: { $0.id != live.id && $0.name == key.trimmingCharacters(in: .whitespaces) })
+            // Only a skill that is on: merging into one the user turned off would hide both (memory review, low).
+            let targets = saved.filter { $0.id != live.id && $0.record.enabled }
+            guard let key = decision.target, let target = match(key, in: targets, id: \.id)
+                ?? targets.first(where: { $0.name == key.trimmingCharacters(in: .whitespaces) })
             else { return refuse("No saved skill to merge into.") }
             guard !touched.contains(target.id) else { return refuse("The target skill was already changed in this review.") }
             let name = (decision.name ?? target.name).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -913,15 +931,15 @@ public enum KnowledgeReviewLink {
         let records = KnowledgeReview.records().filter { !$0.attendees.isEmpty }
         let reviewed = Set(records.flatMap(\.candidates))
         let reviewedFacts = Set(records.flatMap { $0.classified ?? [] })
-        let reviewedSkills = Set(records.filter { $0.undoneAt == nil }.flatMap { $0.unused ?? [] })
         let attempt = KnowledgeReview.lastAttempt()
         let last = [records.last?.at, attempt?.at].compactMap { $0 }.max()
         // Pending candidates a review already showed come back on their own once a day; undecided facts do not re-trigger
         // automatic reviews every day (they join the next review with new work or a manual [Review now]).
         var unseen = candidates.filter { !reviewed.contains($0.row.id) }
         let unseenFacts = unclassified.filter { !reviewedFacts.contains($0.id) }
-        // An unused skill opens a review once (memory plan 5-3); one the meeting kept joins later reviews with other work.
-        let unseenSkills = unused.filter { !reviewedSkills.contains($0.skill.id) }
+        // An unused skill opens a review once in each unused stretch (memory plan 5-3); one the meeting kept joins later
+        // reviews with other work.
+        let unseenSkills = unused.filter(\.fresh)
         if unseen.isEmpty && unseenFacts.isEmpty && unseenSkills.isEmpty, !candidates.isEmpty, let last, current.timeIntervalSince(last) >= KnowledgeReview.partialAfter {
             unseen = candidates
         }

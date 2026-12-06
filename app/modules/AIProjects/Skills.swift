@@ -338,9 +338,13 @@ public struct SkillRecord: Codable, Identifiable, Equatable {
     public var trial: Bool
     // A locked skill is the user's: never shown or promoted as a trial.
     public var isTrial: Bool { trial && !userLocked }
+    // When it was last turned back on (the user, or an Undo of the review that turned it off): its unused days count
+    // from then, so a skill just turned on is not up for review again at once (memory review S4). Older files: nil.
+    public var enabledAt: Date?
 
     public init(id: UUID = UUID(), name: String, enabled: Bool = true, createdBy: SkillAuthor,
-                userLocked: Bool, contentHash: String, isNew: Bool = false, updatedAt: Date = Date(), trial: Bool = false) {
+                userLocked: Bool, contentHash: String, isNew: Bool = false, updatedAt: Date = Date(), trial: Bool = false,
+                enabledAt: Date? = nil) {
         self.id = id
         self.name = name
         self.enabled = enabled
@@ -350,9 +354,10 @@ public struct SkillRecord: Codable, Identifiable, Equatable {
         self.isNew = isNew
         self.updatedAt = updatedAt
         self.trial = trial
+        self.enabledAt = enabledAt
     }
 
-    private enum CodingKeys: String, CodingKey { case id, name, enabled, createdBy, userLocked, contentHash, isNew, updatedAt, trial }
+    private enum CodingKeys: String, CodingKey { case id, name, enabled, createdBy, userLocked, contentHash, isNew, updatedAt, trial, enabledAt }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -365,6 +370,7 @@ public struct SkillRecord: Codable, Identifiable, Equatable {
         isNew = try c.decode(Bool.self, forKey: .isNew)
         updatedAt = try c.decode(Date.self, forKey: .updatedAt)
         trial = try c.decodeIfPresent(Bool.self, forKey: .trial) ?? false
+        enabledAt = try c.decodeIfPresent(Date.self, forKey: .enabledAt)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -378,6 +384,7 @@ public struct SkillRecord: Codable, Identifiable, Equatable {
         try c.encode(isNew, forKey: .isNew)
         try c.encode(updatedAt, forKey: .updatedAt)
         if trial { try c.encode(trial, forKey: .trial) }
+        try c.encodeIfPresent(enabledAt, forKey: .enabledAt)
     }
 }
 
@@ -437,9 +444,9 @@ public struct SkillSummary: Identifiable, Equatable {
 
 // Memory plan 5-3: a skill nobody read for a while is up for the knowledge review, which may fix, merge or turn it off
 // (never delete it). A trial after 30 days, a regular one after 60, counted from its last skill_read or its last change
-// (made, edited, fixed by a review: a fresh text gets a fresh chance), whichever is later, but never from before the
-// usage log began (older reads were not counted). On ones only, and never a locked one: that is the user's, and the
-// review leaves it as it is.
+// (made, edited, fixed by a review: a fresh text gets a fresh chance) or its last turning on (enabledAt), whichever is
+// later, but never from before the usage log began (older reads were not counted). On ones only, and never a locked one:
+// that is the user's, and the review leaves it as it is.
 public enum SkillReview {
     public static let trialDays = 30, regularDays = 60
     static var logStart: Date { Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 5)) ?? .distantPast }
@@ -447,6 +454,13 @@ public enum SkillReview {
     // Each skill due for review → the calendar days it went unused.
     public static func due(_ skills: [SkillSummary], usage: [String: UsageEntry], history: [SkillHistoryEntry],
                            now: Date = Date()) -> [UUID: Int] {
+        unused(skills, usage: usage, history: history, now: now).mapValues(\.days)
+    }
+
+    // The same with the day its unused days count from (`since`): the knowledge review shows one again only when a
+    // meeting has not seen it since then.
+    public static func unused(_ skills: [SkillSummary], usage: [String: UsageEntry], history: [SkillHistoryEntry],
+                              now: Date = Date()) -> [UUID: (days: Int, since: Date)] {
         let undone = SkillDirectory.undoneIDs(history)
         var changed: [UUID: Date] = [:]
         for entry in history where [.add, .update].contains(entry.action) && !undone.contains(entry.id) {
@@ -455,11 +469,12 @@ public enum SkillReview {
             }
         }
         let calendar = Calendar.current
-        var out: [UUID: Int] = [:]
+        var out: [UUID: (days: Int, since: Date)] = [:]
         for skill in skills where skill.record.enabled && !skill.record.userLocked {
-            let since = max(usage[skill.id.uuidString]?.lastUsed ?? .distantPast, changed[skill.id] ?? skill.record.updatedAt, logStart)
+            let since = max(usage[skill.id.uuidString]?.lastUsed ?? .distantPast, changed[skill.id] ?? skill.record.updatedAt,
+                            skill.record.enabledAt ?? .distantPast, logStart)
             let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: since), to: calendar.startOfDay(for: now)).day ?? 0
-            if days >= (skill.record.isTrial ? trialDays : regularDays) { out[skill.id] = days }
+            if days >= (skill.record.isTrial ? trialDays : regularDays) { out[skill.id] = (days, since) }
         }
         return out
     }
@@ -866,6 +881,7 @@ public final class SkillDirectory {
         var afterRecord = beforeRecord
         afterRecord.enabled = enabled
         afterRecord.updatedAt = now
+        if enabled { afterRecord.enabledAt = now }
         if let i = trackedIndex { index.skills[i] = afterRecord } else { index.skills.append(afterRecord) }
         let item = SkillHistoryItem(before: SkillSnapshot(record: beforeRecord), after: SkillSnapshot(record: afterRecord))
         let entry = SkillHistoryEntry(at: now, action: enabled ? .enable : .disable, by: by, actor: actor,
@@ -912,6 +928,7 @@ public final class SkillDirectory {
             if before.enabled != enabled {
                 after.enabled = enabled
                 after.updatedAt = now
+                if enabled { after.enabledAt = now }
                 items.append(SkillHistoryItem(before: SkillSnapshot(record: before), after: SkillSnapshot(record: after)))
             }
             byName[name] = after
@@ -1073,6 +1090,9 @@ public final class SkillDirectory {
         }
         guard index.skills[i].userLocked != locked else { return .saved(index.skills[i]) }
         index.skills[i].userLocked = locked
+        // A locked skill is the user's: no longer a trial, also once it is unlocked again (memory review, low). On
+        // unlocking too, for one an older version locked with its trial mark kept.
+        index.skills[i].trial = false
         var tx = FileTransaction(root: root)
         do {
             try tx.writePrivateFile(try Self.prettyEncoder.encode(index), to: indexURL)
@@ -1353,6 +1373,10 @@ public final class SkillDirectory {
                         // user's switch, so an Undo leaves it as it is.
                         if let i, !index.skills[i].isNew { restored.isNew = false }
                         if let i { restored.userLocked = index.skills[i].userLocked }
+                        // Nor what came after the change outside history: a trial ended by a lock stays regular (an
+                        // Undo of the change that made it regular does make it a trial again), and the last turning on stays.
+                        if let i, before.record.trial, after.record.trial, !index.skills[i].trial { restored.trial = false }
+                        if let i { restored.enabledAt = [index.skills[i].enabledAt, before.record.enabledAt].compactMap { $0 }.max() }
                         if let i { index.skills[i] = restored } else { index.skills.append(restored) }
                     } else {
                         // Enable/disable undo: preserve any newer disk edits while restoring enabled state.
@@ -1362,6 +1386,8 @@ public final class SkillDirectory {
                                 rec.userLocked = true
                                 rec.contentHash = hash
                             }
+                            // Back on (a review's turning off undone): its unused days start again from now.
+                            if before.record.enabled && !rec.enabled { rec.enabledAt = now }
                             rec.enabled = before.record.enabled
                             rec.updatedAt = before.record.updatedAt
                             index.skills[i] = rec
@@ -1526,9 +1552,17 @@ public final class SkillDirectory {
         return decoded
     }
 
+    // Read again only when the file's modification time or size changed (the Skills window asks on every redraw; memory
+    // review, low). Called with `lock` held.
     private func loadHistory() -> [SkillHistoryEntry]? {
         let url = historyURL
-        guard FileManager.default.fileExists(atPath: url.path) else { return [] }
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path) else {
+            historyCache = nil
+            return FileManager.default.fileExists(atPath: url.path) ? nil : []
+        }
+        let stamp = HistoryStamp(path: url.path, modified: attributes[.modificationDate] as? Date,
+                                 size: (attributes[.size] as? NSNumber)?.intValue ?? -1)
+        if let cache = historyCache, cache.stamp == stamp, stamp.modified != nil { return cache.entries }
         guard let text = try? String(contentsOf: url, encoding: .utf8) else { return nil }
         var rows = text.components(separatedBy: "\n")
         rows.removeLast()   // drop "" after trailing newline, or an incomplete line cut off by a crash
@@ -1537,8 +1571,11 @@ public final class SkillDirectory {
             guard let entry = try? Self.decoder.decode(SkillHistoryEntry.self, from: Data(row.utf8)) else { return nil }
             out.append(entry)
         }
+        historyCache = (stamp, out)
         return out
     }
+    private struct HistoryStamp: Equatable { let path: String; let modified: Date?; let size: Int }
+    private var historyCache: (stamp: HistoryStamp, entries: [SkillHistoryEntry])?
 
     private func persist(index: SkillIndexData, append entry: SkillHistoryEntry, tx: inout FileTransaction) throws {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true,

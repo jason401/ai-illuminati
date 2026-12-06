@@ -721,14 +721,15 @@ public enum ProjectWork {
             try ProjectProcess.git(args, root: root, token: token, timeout: max(1, timeout - Date().timeIntervalSince(start)))
         }
     }
-    // What project_run checks after approval: the working files, .git/config and .git/hooks. The rest of .git (objects,
-    // refs, the index, the work trees' records) changes under any git call of another work tree or the app (a sub-room's
-    // git status or commit), which refused the main room's approved command.
+    // What project_run checks after approval: the working files, .git/config (and config.worktree) and .git/hooks. The
+    // rest of .git (objects, refs, the index, the work trees' records) changes under any git call of another work tree
+    // or the app (a sub-room's git status or commit), which refused the main room's approved command. It is not even
+    // read: a lock or temporary file git removes between listing and reading it failed the check.
     static func runStamps(_ root: String) throws -> [String: WorkspaceBackup.Stamp] {
-        try WorkspaceBackup.stamps([WorkspaceRoot(path: root, directory: true)]).filter { key, _ in
-            guard let slash = key.firstIndex(of: "/") else { return true }
+        try WorkspaceBackup.stamps([WorkspaceRoot(path: root, directory: true)]) { key in
+            guard let slash = key.firstIndex(of: "/") else { return false }
             let path = key[key.index(after: slash)...]
-            return !path.hasPrefix(".git/") || path == ".git/config" || path.hasPrefix(".git/hooks/")
+            return path.hasPrefix(".git/") && !["config", "config.worktree", "hooks"].contains(String(path.dropFirst(5))) && !path.hasPrefix(".git/hooks/")
         }
     }
     // project_run runs one at a time per repository, across its work trees and app instances: tests of sub-rooms at once

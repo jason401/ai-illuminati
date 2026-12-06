@@ -701,6 +701,8 @@ Public names and why (everything else stays internal: `AutoGuard` whole, `Worksp
   `before`, `changes`, `cloud`, `Stamp.kind`, `cleanUp`, `Policy` (`days`, `perChat`, `standard`, `current`),
   `CleanUpResult` (`removed`, `trimmed`, `bytes`), `startAutomaticCleanUp`; `after`, `restored`, `trimmed` stay inside): the answer's
   backup and Undo (Solo, ProjectChat, Collaboration, Attachments), project review (`stamps`), the Settings backup section.
+  `stamps(_:skip:)` (2026-12-05): project_run's check after approval leaves .git's insides unread, since other work trees'
+  git adds and removes lock files there while it is read.
 - `FullAutoGuard.credentialsOff`: RunConditionsApp strips inherited Git/GitHub credentials from Claude and Codex card
   shells while leaving their Git and rm commands available under the CLI's approval rules. It also puts the Keychain shim
   on PATH. `FullAutoGuard.environment` adds the Git and rm shims to that same environment for full auto and guarded app

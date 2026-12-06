@@ -97,7 +97,7 @@ WorkspaceBackup.load(_:) | static func load(_ path: String) throws -> WorkspaceB
 WorkspaceBackup.purgeRoom(_:) | static func purgeRoom(_ room: UUID) throws
 WorkspaceBackup.restore() | mutating func restore() throws
 WorkspaceBackup.roots | var roots: [WorkspaceRoot]
-WorkspaceBackup.stamps(_:) | static func stamps(_ roots: [WorkspaceRoot]) throws -> [String : WorkspaceBackup.Stamp]
+WorkspaceBackup.stamps(_:skip:) | static func stamps(_ roots: [WorkspaceRoot], skip: (String) -> Bool = { _ in false }) throws -> [String : WorkspaceBackup.Stamp]
 WorkspaceBackup.startAutomaticCleanUp() | static func startAutomaticCleanUp()
 WorkspaceBinding | struct WorkspaceBinding
 WorkspaceBinding.allowsSkillEdits | var allowsSkillEdits: Bool?

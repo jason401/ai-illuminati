@@ -353,6 +353,18 @@ func testDelegate() {
     expect(afterGit == stamped && (try! ProjectWork.runStamps(queue.root)) != stamped && !stamped.keys.contains { $0.contains(".git/objects") },
            "another work tree's git is not a change to the command, a hook is")
     try? FileManager.default.removeItem(atPath: queue.root + "/.git/hooks/pre-commit")
+    // .git/hooks itself (made a link elsewhere: its insides are not followed) and config.worktree count too.
+    let hooks = queue.root + "/.git/hooks", movedHooks = queue.root + "/.git/hooks-kept"
+    let beforeLink = try! ProjectWork.runStamps(queue.root)
+    try! FileManager.default.moveItem(atPath: hooks, toPath: movedHooks)
+    try! FileManager.default.createSymbolicLink(atPath: hooks, withDestinationPath: NSTemporaryDirectory())
+    let linked = try! ProjectWork.runStamps(queue.root)
+    try! FileManager.default.removeItem(atPath: hooks); try! FileManager.default.moveItem(atPath: movedHooks, toPath: hooks)
+    try! "[core]\n".write(toFile: queue.root + "/.git/config.worktree", atomically: true, encoding: .utf8)
+    let worktreeConfig = try! ProjectWork.runStamps(queue.root)
+    try? FileManager.default.removeItem(atPath: queue.root + "/.git/config.worktree")
+    expect(linked != beforeLink && worktreeConfig != beforeLink && (try! ProjectWork.runStamps(queue.root)) == beforeLink,
+           "a linked .git/hooks and .git/config.worktree are changes to the command")
     let began = Date(), group = DispatchGroup()
     var exits: [String] = []
     for run in runs {

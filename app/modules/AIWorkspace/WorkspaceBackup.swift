@@ -68,7 +68,8 @@ public struct WorkspaceBackup: Codable {
         default: throw WorkspaceError.make("백업할 수 없는 특수 파일: " + file.path)
         }
     }
-    public static func stamps(_ roots: [WorkspaceRoot]) throws -> [String: Stamp] { try survey(roots).stamps }
+    /// `skip`: keys left out with everything under them, never read (a folder other programs change while it is read).
+    public static func stamps(_ roots: [WorkspaceRoot], skip: (String) -> Bool = { _ in false }) throws -> [String: Stamp] { try survey(roots, skip: skip).stamps }
     // The refs/ai-illuminati/<run> markers are the app's own: making or deleting one (a new backup, pruning)
     // must not count as a change to the folder, or it would block Undo of the backups that are kept.
     static func isAppRef(_ key: String) -> Bool {
@@ -78,7 +79,7 @@ public struct WorkspaceBackup: Codable {
     }
     static func comparable(_ stamps: [String: Stamp]) -> [String: Stamp] { stamps.filter { !isAppRef($0.key) } }
     /// Every entry under the roots ("<root index>/<relative path>") and the files that are only in the cloud.
-    static func survey(_ roots: [WorkspaceRoot]) throws -> (stamps: [String: Stamp], cloud: Set<String>) {
+    static func survey(_ roots: [WorkspaceRoot], skip: (String) -> Bool = { _ in false }) throws -> (stamps: [String: Stamp], cloud: Set<String>) {
         var result: [String: Stamp] = [:], cloud: Set<String> = []
         for (index, root) in roots.enumerated() {
             let url = URL(fileURLWithPath: root.path).standardizedFileURL
@@ -93,9 +94,13 @@ public struct WorkspaceBackup: Codable {
                 for case let file as URL in e {
                     let relative = file.standardizedFileURL.path
                     let key = "\(index)/" + String(relative.dropFirst(url.path.count + 1))
-                    if isAppRef(key) { e.skipDescendants(); continue }
+                    // skipDescendants only on a folder: called on a file or link it skips the next folder's contents
+                    // instead. Links are not followed anyway.
+                    if isAppRef(key) || skip(key) {
+                        if (try? file.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true { e.skipDescendants() }
+                        continue
+                    }
                     try add(file, key)
-                    if (try? file.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == true { e.skipDescendants() }
                 }
             }
         }
@@ -121,9 +126,8 @@ public struct WorkspaceBackup: Codable {
         guard try entry(source).0.kind == "directory", let e = FileManager.default.enumerator(at: source, includingPropertiesForKeys: [.isSymbolicLinkKey]) else { return }
         for case let file as URL in e {
             let relative = String(file.standardizedFileURL.path.dropFirst(source.standardizedFileURL.path.count + 1))
-            let (stamp, _) = try entry(file)
-            if stamp.kind == "link" { e.skipDescendants() }
-            if key.hasSuffix("/"), isAppRef(key + relative) { e.skipDescendants(); continue }
+            let (stamp, _) = try entry(file)   // links are not followed; skipDescendants on one skipped the next folder
+            if key.hasSuffix("/"), isAppRef(key + relative) { if stamp.kind == "directory" { e.skipDescendants() }; continue }
             if skip.contains(key + relative) { continue }
             try copyOne(file, destination.appendingPathComponent(relative), stamp)
         }
@@ -410,7 +414,6 @@ public struct WorkspaceBackup: Codable {
                 let key = rootKey + String(file.standardizedFileURL.path.dropFirst(top.standardizedFileURL.path.count + 1))
                 let stamp = try Self.entry(file).0
                 if stamp.kind == "directory" { folders.append(file); continue }
-                if stamp.kind == "link" { e.skipDescendants() }
                 if !needed.contains(key) { files.append(file) }
             }
             for file in files { try fm.removeItem(at: file) }

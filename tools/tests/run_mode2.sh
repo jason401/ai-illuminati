@@ -104,10 +104,14 @@ else
       echo "test cache over 2 GB: another test run is using it, kept this time"
     fi
   fi
-  # The kept module builds (stage 2) past the newest 3, only while no other run uses them; moved into $TEST_DIR as above.
-  OLD_MODULES=("${CACHE:h}/test-modules"/*/.done(Nom[4,-1]:h))
-  if (( ${#OLD_MODULES} )) && zsystem flock -t 0 -f CACHE_FD "$CACHE_LOCK" 2>/dev/null; then
-    for M in $OLD_MODULES; do mv "$M" "$TEST_DIR/old-modules-${M:t}" && rm -f "$M.lock"; done
+  # The kept module builds (stage 2) past the newest 3 and the unfinished ones, only while no other run uses them;
+  # chosen under the lock (another run may have just pruned them), moved into $TEST_DIR as above.
+  ALL_MODULES=("${CACHE:h}/test-modules"/*(N/))
+  if (( ${#ALL_MODULES} > 3 )) && zsystem flock -t 0 -f CACHE_FD "$CACHE_LOCK" 2>/dev/null; then
+    KEEP_MODULES=("${CACHE:h}/test-modules"/*/.done(Nom[1,3]:h))
+    for M in "${CACHE:h}/test-modules"/*(N/); do
+      (( ${KEEP_MODULES[(Ie)$M]} )) || { mv "$M" "$TEST_DIR/old-modules-${M:t}" && rm -f "$M.lock"; }
+    done
     zsystem flock -u $CACHE_FD
   fi
   zsystem flock -r -f CACHE_FD "$CACHE_LOCK"   # shared, held until this script ends
@@ -210,6 +214,11 @@ if [[ -n ${CACHE_LOCK-} ]]; then
   if [[ -f "$MODULES/.done" ]]; then
     touch "$MODULES/.done"; MODULE_HOW="(reused $MODULE_KEY)"
   else
+    # A run killed outright (the app's Stop) leaves its build going in its own process group (limit); with the key's
+    # lock held no live run builds here, so whatever still builds this folder is stopped before it is built again.
+    BUILDING="build_modules\\.sh $MODULES( |\$)"
+    for P in $(pgrep -f -- "$BUILDING" || true); do kill -KILL -$P 2>/dev/null || kill -KILL $P 2>/dev/null || true; done
+    for _ in {1..20}; do pgrep -f -- "$BUILDING" >/dev/null || break; sleep 0.1; done
     rm -rf "$MODULES"
     limit 300 zsh tools/build_modules.sh "$MODULES" $J "${MODULE_OPTIONS[@]}"
     touch "$MODULES/.done"; MODULE_HOW="(built $MODULE_KEY)"

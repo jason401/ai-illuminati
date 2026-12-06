@@ -250,11 +250,15 @@ struct SplitProgressCard: View {
                 if stopped {
                     HStack(spacing: 8) {
                         Image(systemName: "pause.circle").foregroundColor(.orange)
-                        Text(L("하위 작업이 멈췄어요. 작업 폴더와 브랜치는 남아 있어요.", "The sub-rooms stopped. Their work trees and branches stay."))
+                        Text(split.parts.contains { $0.state == .failed && !$0.removed }
+                             ? L("하위 작업이 보고 없이 끝났어요. 작업 폴더와 브랜치는 남아 있어요.", "A sub-room ended without a report. Its work tree and branch stay.")
+                             : L("하위 작업이 멈췄어요. 작업 폴더와 브랜치는 남아 있어요.", "The sub-rooms stopped. Their work trees and branches stay."))
                             .font(.system(size: 12)).fixedSize(horizontal: false, vertical: true)
                         Spacer()
                         Button(L("버리기", "Discard")) { state.discarding = true }
                         Button(L("이어하기", "Continue")) { discussion.resumeSplit(split.room, split.id) }.buttonStyle(.borderedProminent)
+                            .disabled(!discussion.canResume(split))
+                            .help(discussion.canResume(split) ? "" : L("작업 폴더가 만들어지지 않아 이어할 수 없어요. 버리기로 정리해 주세요.", "Its work tree was never made, so it cannot go on. Discard clears it."))
                     }
                     .confirmationDialog(L("하위 작업을 버릴까요?", "Discard the sub-rooms' work?"), isPresented: $state.discarding) {
                         Button(L("작업 폴더와 브랜치 지우기", "Remove their work trees and branches"), role: .destructive) { discard() }

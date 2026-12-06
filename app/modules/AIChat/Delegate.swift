@@ -32,6 +32,10 @@ struct Split: Codable, Equatable {
         var sent: [String]?
         var outside: [String]?
         var ended: Bool { ![.creating, .ready, .running].contains(state) }
+        // Ended without a report, its work tree still there: Continue runs it again, Discard removes it.
+        var unfinished: Bool { [.cancelled, .failed].contains(state) && !removed }
+        // Continue can run it again: its work tree was made (a failed SubWork.create leaves none, and no sub-room either).
+        var restartable: Bool { unfinished && tree != nil }
     }
     var id: String
     var room: UUID
@@ -49,10 +53,11 @@ struct Split: Codable, Equatable {
     var seen: Bool?                 // closed, and the user opened the main room since: its Done mark goes (splitBadge)
     var active: Bool { !closed && parts.contains { !$0.ended || $0.live } }
     var finished: Bool { parts.allSatisfy { $0.ended && !$0.live } }
-    // Stopped with the main room or by a restart: parts cancelled with their work trees left and nothing answering. The
-    // progress card and the inbox offer Continue or Discard.
+    // Stopped with the main room or by a restart, or a part failed (its turn ended without sub_report): parts left with
+    // their work trees and nothing answering. The progress card and the inbox offer Continue or Discard; a failed part
+    // was counted only as cancelled before, so its card stayed with no way to close it (2026-12-05).
     var stopped: Bool {
-        !closed && !parts.contains(where: \.live) && parts.contains { $0.state == .cancelled && !$0.removed } && (paused || parts.allSatisfy(\.ended))
+        !closed && !parts.contains(where: \.live) && parts.contains { $0.unfinished } && (paused || parts.allSatisfy(\.ended))
     }
 
     static let most = 2   // sub-rooms per split: three AIs with the main room's
@@ -311,16 +316,24 @@ extension Discussion {
         if Thread.isMainThread { apply() } else { DispatchQueue.main.async(execute: apply) }
     }
 
-    // "Continue" on the card: the stopped parts run again in their work trees (a turn each, places as when approved).
+    // "Continue" on the card: the stopped or failed parts run again in their work trees (a turn each, places as when approved).
+    // A failed part may come after its join turn was already put in (a failure does not pause the split), so the join
+    // mark is cleared too, else the parts' new reports never get one; nothing to run again changes nothing.
     func resumeSplit(_ main: UUID, _ id: String) {
         guard let split = SplitStore.shared.split(main, id), !split.closed else { return }
-        SplitStore.shared.change(main, id) { $0.paused = false; $0.delivered = false }
-        for part in split.parts where part.state == .cancelled && !part.removed && part.tree != nil && conversations.contains(where: { $0.id == part.room }) {
+        let parts = split.parts.filter(canRestart)
+        guard !parts.isEmpty else { return }
+        SplitStore.shared.change(main, id) { $0.paused = false; $0.delivered = false; $0.joinAdded = false }
+        for part in parts {
             SplitStore.shared.changePart(SubRoomLink(room: main, split: id, n: part.n)) { $0.state = .ready }
-            queueSub(part.room, question: L("멈췄던 하위 작업을 이어서 해 주세요.", "Please continue the sub-room's work that was stopped."))
+            queueSub(part.room, question: part.state == .failed
+                ? L("끝나지 않은 하위 작업을 이어서 하고, 끝나면 sub_report로 보고해 주세요.", "Please continue the sub-room's unfinished work and end with sub_report.")
+                : L("멈췄던 하위 작업을 이어서 해 주세요.", "Please continue the sub-room's work that was stopped."))
         }
         checkJoin(main)
     }
+    func canRestart(_ part: Split.Part) -> Bool { part.restartable && conversations.contains { $0.id == part.room } }
+    func canResume(_ split: Split) -> Bool { split.parts.contains(where: canRestart) }
     // "Discard" on the card or in the inbox: off the main thread, problems as a card in the main room.
     func discardSplitLater(_ main: UUID, _ id: String) {
         DispatchQueue.global(qos: .userInitiated).async {

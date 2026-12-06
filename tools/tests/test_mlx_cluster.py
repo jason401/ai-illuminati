@@ -721,22 +721,33 @@ class ClusterTests(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("mlx_cluster_memory", HELPER)
         module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
         module.RESERVE_GB = 1.5
+        module.KO = False                             # the refusal's reason is checked in English
         mem = {"gpu_limit_gb": 10.7, "available_gb": 7.0, "pressure": 1, "swap_used_gb": 2.0}
         module.check_memory(mem, 5.0, "Here")
         with self.assertRaises(module.Refused):
             module.check_memory(mem, 10.5, "Here")    # over the GPU limit
         module.check_memory(mem, 6.0, "Here")         # 0.5 GB into the spare: pressure normal, swap steady
+        module.check_memory(mem, 8.0, "Here")         # the whole spare and 1 GB of other apps: macOS compresses them
         with self.assertRaises(module.Refused):
-            module.check_memory(mem, 6.6, "Here")     # 1.1 GB into the 1.5 GB spare: more than the edge
+            module.check_memory(mem, 8.1, "Here")     # more than that
+        with self.assertRaises(module.Refused) as refused:
+            module.check_memory(dict(mem, pressure=2), 6.0, "Here")   # pushing only while pressure is normal
+        self.assertIn("pressure", str(refused.exception))             # the refusal says why it did not push
+        module.RESERVE_GB = 0
+        module.check_memory(mem, 8.0, "Here")         # no spare: still 1 GB of other apps at most
         with self.assertRaises(module.Refused):
-            module.check_memory(dict(mem, pressure=2), 6.0, "Here")   # the edge only while pressure is normal
-        # Read again while short: memory freed meanwhile counts; swap that grew meanwhile takes the edge away.
-        later = iter([dict(mem, available_gb=7.2), dict(mem, available_gb=9.0)])
-        self.assertEqual(module.check_memory(mem, 7.0, "Here", read=lambda: next(later), wait=5)["available_gb"], 9.0)
-        with self.assertRaises(module.Refused):
-            module.check_memory(mem, 6.0, "Here", read=lambda: dict(mem, swap_used_gb=2.5), wait=1)
+            module.check_memory(mem, 8.1, "Here")
+        module.RESERVE_GB = 1.5
+        # Read again while short: memory freed meanwhile counts; swap that grew meanwhile leaves only the edge.
+        later = iter([dict(mem, available_gb=7.2), dict(mem, available_gb=10.0)])
+        self.assertEqual(module.check_memory(mem, 8.5, "Here", read=lambda: next(later), wait=5)["available_gb"], 10.0)
+        module.check_memory(mem, 6.0, "Here", read=lambda: dict(mem, swap_used_gb=2.5), wait=1)
+        with self.assertRaises(module.Refused) as refused:
+            module.check_memory(mem, 6.6, "Here", read=lambda: dict(mem, swap_used_gb=2.5), wait=1)
+        self.assertIn("Swap grew", str(refused.exception))
         here = module.memory()
         self.assertGreater(here["total_gb"], 0)
+        self.assertLessEqual(here["available_gb"], here["total_gb"])
         self.assertIn(here["pressure"], (1, 2, 4))
 
 

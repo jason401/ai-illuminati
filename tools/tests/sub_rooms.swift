@@ -229,6 +229,9 @@ func testDelegate() {
     expect(chat.conversation(stopRoom).turns.count == 1 && chat.conversation(stopRoom).turns[0].peerNotes?.contains { $0.headline == L("하위방 멈춤 · 작업 폴더는 남김", "Sub-rooms stopped · work trees kept") } == true,
            "a card says so; no join turn after a stop")
     lock.lock(); slow = false; lock.unlock()
+    // As after a failed part, whose join turn may already have been put in: Continue clears that mark, so a join comes.
+    SplitStore.shared.change(stopRoom, stopped?.id ?? "") { $0.joinAdded = true }
+    expect(chat.canResume(stopped!), "stopped parts with their work trees can go on")
     chat.resumeSplit(stopRoom, stopped?.id ?? "")
     expect(spin(120) { !chat.anyRunning && chat.conversation(stopRoom).turns.count == 2 && chat.conversation(stopRoom).turns.last?.answeredAt != nil },
            "Continue runs the parts again; then the join turn")
@@ -237,6 +240,20 @@ func testDelegate() {
     let discarded = SplitStore.shared.splits(stopRoom).first
     expect(problems.isEmpty && discarded?.closed == true && discarded?.parts.allSatisfy { $0.removed && !FileManager.default.fileExists(atPath: $0.tree?.path ?? "/") } == true
            && git(["for-each-ref", "refs/heads/sub/"], at: stop.root).isEmpty, "Discard removes the work trees and branches: \(problems)")
+    // A part whose turn ended without sub_report (failed) also gets Continue/Discard; before, its card stayed for good.
+    if var failed = stopped {
+        failed.paused = false
+        failed.parts[0].state = .failed
+        expect(failed.stopped, "a failed part next to a cancelled one offers Continue/Discard")
+        failed.parts[1].state = .reported
+        expect(failed.stopped, "a failed part next to a reported one offers Continue/Discard")
+        failed.parts[0].state = .reported
+        expect(!failed.stopped, "all reported: nothing to continue or discard")
+        failed.parts[0].state = .failed; failed.parts[0].removed = true
+        expect(!failed.stopped, "a failed part already discarded: nothing left")
+        failed.parts[0].removed = false; failed.parts[0].tree = nil
+        expect(failed.stopped && !chat.canResume(failed), "a failed part without a work tree: Discard only, Continue off")
+    }
 
     // Places: sub-rooms waiting for one keep it from other chats and TODOs.
     let saved = chat.runningRooms

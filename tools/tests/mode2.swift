@@ -3822,8 +3822,9 @@ func testIlluminatiFallback() {
     let text = (try? answer.get()) ?? "\(answer)"
     let sent = bodies.last?["messages"] as? [[String: Any]] ?? []
     expect(bodies.count == 2 && text.hasSuffix("Stanford: no rain today.") && text.contains("Big 9B") && text.contains("Small 4B")
+           && text.contains("This Mac: not enough memory (needs 6.6 GB + 1.5 GB spare, 4.4 GB available)") && !text.contains("stopped while starting")
            && Illuminati.pin("fb-room") == small.id && Illuminati.isBenched(big.id),
-           "the big MLX model is refused for memory: the small one answers at once, says so, and the chat keeps it: \(text) \(bodies.count)")
+           "the big MLX model is refused for memory: the small one answers at once, says so with the helper's numbers, and the chat keeps it: \(text) \(bodies.count)")
     expect(sent.map { $0["role"] as? String ?? "" } == ["system", "user", "assistant", "user"]
            && sent[1]["content"] as? String == "여기는 날씨 어때 stanford" && sent[2]["content"] as? String == "Stanford is 11°C."
            && (sent[3]["content"] as? String ?? "").hasPrefix("비 온데?") && !(sent[3]["content"] as? String ?? "").contains("[Earlier in this chat]")
@@ -3832,23 +3833,89 @@ func testIlluminatiFallback() {
     bodies = []
     _ = Answerer.ask(account, prompt: "hi", run: run)
     expect(bodies.map { $0["model"] as? String ?? "" } == [small.model], "while it sits out, the next answer does not try it again")
-    Illuminati.unbenchForTests()
     let picked = run.picking(model: big.id, effort: nil)
     bodies = []
     let pickedAnswer = Answerer.ask(account, prompt: "hi", run: picked)
-    expect(bodies.count == 2 && ((try? pickedAnswer.get()) ?? "").contains("Small 4B"), "a model picked by hand that cannot start: another answers and the reply says so")
+    expect(bodies.map { $0["model"] as? String ?? "" } == [big.model, small.model] && ((try? pickedAnswer.get()) ?? "").contains("Small 4B"),
+           "a model picked by hand is tried again while it sits out; when it cannot start, another answers and the reply says so")
+    Illuminati.unbenchForTests()
     Illuminati.unbenchForTests()
     LocalHands.sendForTests = { body, _, _ in bodies.append(body); return .failure(.failed(refusal)) }
     bodies = []
     let none = Answerer.ask(account, prompt: "hi", run: run.picking(model: big.id, effort: nil))
     expect(bodies.count == 2, "every model refused: each is tried once, then the failure shows: \(none) \(bodies.count)")
-    // The Mac's memory as the MLX helper reads it: an MLX model goes by free, inactive and purgeable pages, Ollama's by all
-    // that is not in use.
-    let tight = Illuminati.Room(total: 16, used: 9, freeable: 4.5, ready: 0.5)
+    // Paired: a one-Mac MLX model refused for memory goes to its two-Mac entry first; when that cannot start either, the
+    // next model that fits answers. Not paired: the two-Mac entry is left alone.
+    let pairFile = MLXCluster.home + "/pair.json"
+    try? fm.createDirectory(atPath: MLXCluster.home, withIntermediateDirectories: true)
+    let bigPair = Illuminati.Spec(id: "fb-big-pair", model: big.model, title: "Big 9B · two Macs", server: MLXCluster.address,
+                                  serverCommand: MLXCluster.command(repo: big.model, pair: true, pipeline: false), sizeGB: 5.6)
+    Illuminati.save([big, bigPair, small]); Illuminati.unbenchForTests()
+    expect(Illuminati.twin(big) == nil, "not paired: no two-Mac twin")
+    try? Data("{}".utf8).write(to: URL(fileURLWithPath: pairFile))
+    defer { try? fm.removeItem(atPath: pairFile) }
+    expect(Illuminati.twin(big)?.id == bigPair.id && Illuminati.twin(bigPair) == nil && Illuminati.twin(small) == nil, "paired: the same repo's two-Mac entry")
+    var calls = 0
+    LocalHands.sendForTests = { body, _, _ in
+        calls += 1; bodies.append(body)
+        return calls == 1 ? .failure(.failed(refusal)) : .success(["choices": [["message": ["content": "two Macs here"]]]])
+    }
+    bodies = []
+    let twinText = (try? Answerer.ask(account, prompt: "hi", run: run.picking(model: big.id, effort: nil)).get()) ?? ""
+    expect(bodies.count == 2 && twinText.hasSuffix("two Macs here") && twinText.contains("did not fit in this Mac's memory, so it ran on two Macs")
+           && twinText.contains("This Mac: not enough memory"), "refused here: the two-Mac twin answers and says so: \(twinText)")
+    Illuminati.unbenchForTests(); calls = 0
+    LocalHands.sendForTests = { body, _, _ in
+        calls += 1; bodies.append(body)
+        return calls == 1 ? .failure(.failed(refusal)) : calls == 2 ? .failure(.failed("The local server did not start in time.")) : .success(["choices": [["message": ["content": "small here"]]]])
+    }
+    bodies = []
+    let pastTwin = (try? Answerer.ask(account, prompt: "hi", run: run.picking(model: big.id, effort: nil)).get()) ?? ""
+    expect(bodies.map { $0["model"] as? String ?? "" } == [big.model, big.model, small.model] && pastTwin.contains("Small 4B") && Illuminati.isBenched(bigPair.id),
+           "the twin cannot start: the next that fits answers: \(pastTwin)")
+    Illuminati.unbenchForTests(); calls = 0
+    LocalHands.sendForTests = { body, _, _ in
+        calls += 1; bodies.append(body)
+        return calls == 1 ? .failure(.failed(refusal)) : .success(["choices": [["message": ["content": "small here"]]]])
+    }
+    bodies = []; Illuminati.setPin("fb-room", nil)
+    _ = Answerer.ask(account, prompt: "hi", run: run)
+    expect(bodies.map { $0["model"] as? String ?? "" } == [big.model, small.model], "the app's own pick never goes to two Macs: \(bodies.map { $0["model"] ?? "" })")
+    try? fm.removeItem(atPath: pairFile)
+    Illuminati.unbenchForTests(); Illuminati.save([big, small])
+    // The model menu's check, as the helper judges a model picked by hand: its weights and 1 GB, with the 1.5 GB spare, of
+    // which 2.5 GB may go into other apps while pressure is normal; a two-Mac model half the weights on each Mac.
+    func fit(_ spec: Illuminati.Spec, _ room: Illuminati.Room, peer: MLXCluster.Memory? = nil) -> Illuminati.Fit { Illuminati.check(spec, room: room, peer: peer).fit }
+    func short(_ fit: Illuminati.Fit?, _ gb: Double) -> Bool { if case .short(let by) = fit { return abs(by - gb) < 0.01 }; return false }
+    let plenty = Illuminati.Room(total: 18, used: 7.4, freeable: 0), some = Illuminati.Room(total: 18, used: 11, freeable: 0)
+    let check = Illuminati.check(big, room: plenty, peer: nil)
+    expect(abs(check.need - 6.6) < 0.01 && check.fit == .fits && fit(big, some) == .tight
+           && short(fit(big, Illuminati.Room(total: 18, used: 11, freeable: 0, pressure: .warn)), 1.1)
+           && short(fit(big, Illuminati.Room(total: 18, used: 11, freeable: 0, swapGrowing: true)), 0.1)
+           && fit(big, Illuminati.Room(total: 8, used: 0, freeable: 0)) == .overLimit
+           && fit(big, Illuminati.Room(total: 18, used: 16, freeable: 0, loaded: big.id)) == .fits,
+           "the menu's check: fits, pushes others a little, short (pressure, swap growing), over the GPU limit, already in memory: \(check)")
+    expect(short(fit(big, Illuminati.Room(total: 18, used: 13.6, freeable: 0)), 1.2), "4.4 GB free: short by what pushing cannot cover")
+    let peerOK = MLXCluster.Memory(totalGb: 16, availableGb: 8.1, gpuLimitGb: 10.7, swapUsedGb: 1.8)
+    let peerLow = MLXCluster.Memory(totalGb: 16, availableGb: 1, gpuLimitGb: 10.7, swapUsedGb: 1.8)
+    let pairCheck = Illuminati.check(bigPair, room: plenty, peer: peerOK)
+    expect(abs(pairCheck.need - 3.8) < 0.01 && pairCheck.fit == .fits && fit(bigPair, plenty) == .unknown
+           && short(Illuminati.check(bigPair, room: plenty, peer: peerLow).peer, 1.8) && short(fit(bigPair, plenty, peer: peerLow), 1.8)
+           && fit(bigPair, Illuminati.Room(total: 8, used: 0, freeable: 0), peer: peerOK) == .fits,
+           "a two-Mac model: half the weights on each Mac, the worse Mac counts, unknown until the other Mac is read: \(pairCheck)")
+    let lowHere = Illuminati.Room(total: 18, used: 15.4, freeable: 0)   // 2.6 GB free: 0.2 GB short after pushing
+    let peerPressed = MLXCluster.Memory(totalGb: 16, availableGb: 4, gpuLimitGb: 10.7, swapUsedGb: 0, pressure: 2)   // 1.3 GB short
+    expect(short(fit(bigPair, lowHere, peer: peerLow), 1.8) && short(fit(bigPair, plenty, peer: peerPressed), 1.3)
+           && Illuminati.Room(total: 18, used: 0, freeable: 0, wired: 14).mlxLimit == 13.5,
+           "both Macs short: the further short shows; the other Mac's pressure counts; a set wired limit is the GPU limit")
+    // The Mac's memory as the MLX helper reads it: all that is not in use counts, the file cache too (few free and
+    // inactive pages kept a model out that fit, 2026-12-05), within the GPU limit.
+    let tight = Illuminati.Room(total: 16, used: 9.5, freeable: 0, ready: 0.5)
     expect(Illuminati.choose([big, small], need: .init(), room: tight)?.id == small.id
-           && Illuminati.choose([big, small], need: .init(), room: Illuminati.Room(total: 16, used: 9, freeable: 4.5, ready: 4))?.id == big.id
-           && Illuminati.choose([big], need: .init(), room: Illuminati.Room(total: 16, used: 9, freeable: 4.5))?.id == big.id,
-           "an MLX model fits by what the helper counts; without that reading, as before")
+           && Illuminati.choose([big, small], need: .init(), room: Illuminati.Room(total: 16, used: 9, freeable: 4.5, ready: 0.5))?.id == big.id
+           && Illuminati.choose([big], need: .init(), room: Illuminati.Room(total: 16, used: 9, freeable: 4.5))?.id == big.id
+           && Illuminati.choose([big, small], need: .init(), room: Illuminati.Room(total: 8, used: 0, freeable: 0, ready: 8))?.id == small.id,
+           "an MLX model fits by what the helper counts: the file cache counts, the GPU limit holds")
     expect(Illuminati.startFailure(refusal) == .memory && Illuminati.startFailure("model requires more system memory (9.1 GiB) than is available (4.2 GiB)") == .memory
            && Illuminati.startFailure("로컬 서버가 시작하다 멈췄어요.\nTraceback") == .start && Illuminati.startFailure("timed out") == nil,
            "what counts as a model that never started")

@@ -81,6 +81,23 @@ GeminiLinks.toolNote | static let toolNote: String
 GeminiUsage | enum GeminiUsage
 GeminiUsage.read(_:) | static func read(_ account: Account) -> AIUsage
 Illuminati | enum Illuminati
+Illuminati.Check | struct Check
+Illuminati.Check.fit | let fit: Illuminati.Fit
+Illuminati.Check.here | let here: Illuminati.Fit
+Illuminati.Check.loaded | let loaded: Bool
+Illuminati.Check.mlx | var mlx: Bool
+Illuminati.Check.need | let need: Double
+Illuminati.Check.pair | var pair: Bool
+Illuminati.Check.peer | let peer: Illuminati.Fit?
+Illuminati.Fit | enum Fit
+Illuminati.Fit.fits | case fits
+Illuminati.Fit.overLimit | case overLimit
+Illuminati.Fit.short(_:) | case short(Double)
+Illuminati.Fit.tight | case tight
+Illuminati.Fit.unknown | case unknown
+Illuminati.Free | struct Free
+Illuminati.Free.free | let free: Double
+Illuminati.Free.limit | let limit: Double
 Illuminati.Need | struct Need
 Illuminati.Need.init(pictures:tools:quick:context:) | init(pictures: Bool = false, tools: Bool = false, quick: Bool = false, context: Int? = nil)
 Illuminati.Spec | struct Spec
@@ -94,6 +111,7 @@ Illuminati.account | static var account: Account { get }
 Illuminati.add(_:) | @discardableResult static func add(_ spec: Illuminati.Spec) -> Bool
 Illuminati.alias(_:) | static func alias(_ id: String) -> String
 Illuminati.alias(_:) | static func alias(_ ids: [String]) -> [String]
+Illuminati.checks() | static func checks() -> (checks: [String : Illuminati.Check], mlx: Illuminati.Free, ollama: Illuminati.Free, pressed: Bool)
 Illuminati.clearImportedOff() | static func clearImportedOff()
 Illuminati.defaultModel | static var defaultModel: String? { get set }
 Illuminati.id | static let id: String
@@ -112,6 +130,7 @@ Illuminati.resolve(_:room:picked:need:) | static func resolve(_ account: Account
 Illuminati.setPin(_:_:) | static func setPin(_ room: String, _ specID: String?)
 Illuminati.spec(_:) | static func spec(_ account: Account) -> Illuminati.Spec
 Illuminati.spec(id:) | static func spec(id specID: String) -> Illuminati.Spec?
+Illuminati.twin(_:) | static func twin(_ spec: Illuminati.Spec) -> Illuminati.Spec?
 LocalAgent | enum LocalAgent
 LocalAgent.Bridge | typealias Bridge = (String, [String : Any]) -> LocalAgent.Output
 LocalAgent.Event | enum Event
@@ -448,6 +467,7 @@ MLXCluster.Memory | struct Memory
 MLXCluster.Memory.availableGb | let availableGb: Double
 MLXCluster.Memory.gpuLimitGb | let gpuLimitGb: Double
 MLXCluster.Memory.init(from:) | init(from decoder: any Decoder) throws
+MLXCluster.Memory.pressure | var pressure: Int?
 MLXCluster.Memory.swapUsedGb | let swapUsedGb: Double
 MLXCluster.Memory.totalGb | let totalGb: Double
 MLXCluster.Model | struct Model
@@ -479,9 +499,11 @@ MLXCluster.configure(peer:myIP:peerIP:) | static func configure(peer: String, my
 MLXCluster.isMLX(_:) | static func isMLX(_ account: Account) -> Bool
 MLXCluster.isPair(_:) | static func isPair(_ account: Account) -> Bool
 MLXCluster.pair() | static func pair() -> String?
+MLXCluster.peerMemorySeen | static var peerMemorySeen: (memory: MLXCluster.Memory, at: Date)? { get }
 MLXCluster.peerName | static var peerName: String { get }
 MLXCluster.port | static let port: Int
 MLXCluster.pull(_:revision:pair:cancellation:progress:) | static func pull(_ repo: String, revision: String?, pair: Bool, cancellation: DebateCancellation, progress: @escaping (Bool, Double?) -> Void) -> String?
+MLXCluster.refreshPeer(done:) | static func refreshPeer(done: @escaping () -> Void)
 MLXCluster.releaseHere() | static func releaseHere()
 MLXCluster.remove(_:pair:) | static func remove(_ repo: String, pair: Bool) -> String?
 MLXCluster.settings() | static func settings() -> (peer: String, myIP: String, peerIP: String)

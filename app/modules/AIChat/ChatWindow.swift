@@ -2221,16 +2221,30 @@ struct ChatView<Model: ChatSettings>: View {
         let account = pickedAccount, picked = account == nil ? nil : discussion.configuration.model
         let choices = account.map { ChatModelChoices.shared.choices($0) } ?? []
         let title = picked.map { p in choices.first { $0.id == p }?.title ?? p } ?? L("자동", "Auto")
+        let local = account.map(Illuminati.isIt) == true ? modelChoices.memory : nil
         return Menu {
+            if let local {
+                ForEach(ModelMemoryText.header(local), id: \.self) { Text($0) }
+                Divider()
+            }
             Button((picked == nil ? "✓ " : "") + L("자동 (Settings의 AI별 설정)", "Automatic (Settings by AI)")) { discussion.pickModel(nil, room: discussion.currentID) }
             if !choices.isEmpty { Divider() }
             ForEach(choices, id: \.id) { choice in
-                Button((picked == choice.id ? "✓ " : "") + choice.title) { discussion.pickModel(choice.id, room: discussion.currentID) }
+                Button((picked == choice.id ? "✓ " : "") + (local.map { ModelMemoryText.line(choice, $0) } ?? choice.title)) { discussion.pickModel(choice.id, room: discussion.currentID) }
+            }
+            if local != nil {
+                Divider()
+                Text(ModelMemoryText.legend)
             }
         } label: { chipLabel("cpu", title, picked: picked != nil) }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .fixedSize()
+        // Read just before the menu opens (the pointer reaches the chip first), so its numbers are the Mac's now.
+        .onHover { inside in if inside, let account, Illuminati.isIt(account) { modelChoices.readMemory() } }
+        .onAppear { if let account, Illuminati.isIt(account) { modelChoices.readMemory() } }
+        // The chip stays on screen while the AI chip changes, so switching to Illuminati reads too (a click with no hover).
+        .onChange(of: account?.id) { _ in if let account, Illuminati.isIt(account) { modelChoices.readMemory() } }
         .disabled(account == nil || account.map { $0.provider == .ollama && !Illuminati.isIt($0) } == true)
         .help(account == nil ? L("모델: 계정을 하나 고르면 그 계정의 모델을 정할 수 있어요", "Model: pick one account to choose its model")
               : L("이 채팅에서 쓸 모델. 계정을 바꾸거나 자동으로 돌리면 모델도 자동이 돼요.", "The model for this chat. Changing the account, or setting it to automatic, sets the model back to automatic."))
@@ -4326,11 +4340,20 @@ struct GitBranchGlyph: View {
 }
 
 // The message box's model menu for one account: Claude's aliases, the models Codex lists in its cache, and agy's
-// list (asked once per account in the background, since it needs the network).
+// list (asked once per account in the background, since it needs the network). Illuminati's models also show what each
+// needs in memory and whether it fits now (`memory`, read when the pointer reaches the chip).
 final class ChatModelChoices: ObservableObject {
     static let shared = ChatModelChoices()
     @Published private var gemini: [String: [CloudModels.Choice]] = [:]
+    @Published private(set) var memory: ModelMemoryText.Reading?
     private var asked: Set<String> = []
+    func readMemory() {
+        let read = Illuminati.checks()
+        memory = ModelMemoryText.Reading(checks: read.checks, mlx: read.mlx, ollama: read.ollama, pressed: read.pressed,
+                                         peer: MLXCluster.peerMemorySeen, peerName: MLXCluster.peerName,
+                                         pairs: read.checks.values.contains { $0.pair }, mlxAny: read.checks.values.contains { $0.mlx })
+        if memory?.pairs == true { MLXCluster.refreshPeer { [weak self] in self?.readMemory() } }
+    }
     func choices(_ account: Account) -> [CloudModels.Choice] {
         switch account.provider {
         case .claude: return CloudModels.claudeChoices
@@ -4344,4 +4367,73 @@ final class ChatModelChoices: ObservableObject {
         case .ollama: return Illuminati.isIt(account) ? Illuminati.models.map { CloudModels.Choice(id: $0.id, title: $0.title) } : []
         }
     }
+}
+
+// The model menu's memory lines: this Mac (and the other one for two-Mac models), then each model with a colored dot,
+// what it needs and whether it starts now, so a model can be judged before asking it.
+enum ModelMemoryText {
+    struct Reading: Equatable {
+        static func == (a: Reading, b: Reading) -> Bool {
+            a.checks == b.checks && a.mlx == b.mlx && a.ollama == b.ollama && a.pressed == b.pressed && a.peer?.memory == b.peer?.memory
+                && a.peer?.at == b.peer?.at && a.peerName == b.peerName && a.pairs == b.pairs && a.mlxAny == b.mlxAny
+        }
+        let checks: [String: Illuminati.Check]
+        let mlx: Illuminati.Free, ollama: Illuminati.Free
+        let pressed: Bool
+        let peer: (memory: MLXCluster.Memory, at: Date)?
+        let peerName: String
+        let pairs: Bool, mlxAny: Bool
+    }
+    static func gb(_ value: Double) -> String { String(format: "%.1f", value) }
+    static func header(_ r: Reading, now: Date = Date()) -> [String] {
+        var lines = [r.mlxAny
+            ? L("이 Mac: 쓸 수 있는 메모리 \(gb(r.mlx.free))GB · GPU 한도 \(gb(r.mlx.limit))GB", "This Mac: \(gb(r.mlx.free)) GB free · GPU limit \(gb(r.mlx.limit)) GB")
+            : L("이 Mac: 쓸 수 있는 메모리 \(gb(r.ollama.free))GB", "This Mac: \(gb(r.ollama.free)) GB free")]
+        if r.pairs {
+            let name = r.peerName.isEmpty ? L("상대 Mac", "Other Mac") : r.peerName
+            if let peer = r.peer {
+                let minutes = Int(now.timeIntervalSince(peer.at) / 60)
+                let age = minutes < 1 ? L("방금", "just now") : L("\(minutes)분 전", "\(minutes) min ago")
+                lines.append(L("\(name): 쓸 수 있는 메모리 \(gb(peer.memory.availableGb))GB · GPU 한도 \(gb(peer.memory.gpuLimitGb - 0.5))GB · \(age)",
+                               "\(name): \(gb(peer.memory.availableGb)) GB free · GPU limit \(gb(peer.memory.gpuLimitGb - 0.5)) GB · \(age)"))
+            } else {
+                lines.append(L("\(name): 메모리를 아직 못 읽었어요 (연결돼 있으면 곧 읽어요)", "\(name): memory not read yet (soon, while paired)"))
+            }
+        }
+        if r.pressed { lines.append(L("메모리 압박 경고 중: 지금은 다른 앱을 밀어내지 않아요", "Memory pressure raised: other apps are not pushed out now")) }
+        return lines
+    }
+    static func dot(_ fit: Illuminati.Fit) -> String {
+        switch fit { case .fits: return "🟢"; case .tight: return "🟡"; case .unknown: return "⚪️"; case .short, .overLimit: return "🔴" }
+    }
+    static func verdict(_ fit: Illuminati.Fit, loaded: Bool) -> String {
+        switch fit {
+        case .fits: return loaded ? L("지금 켜져 있음", "in memory now") : L("여유 있음", "fits")
+        case .tight: return L("다른 앱을 조금 밀어내고 켜짐", "starts by pushing other apps a little")
+        case .short(let gb): return L("\(Self.gb(max(0.1, gb)))GB 모자람", "\(Self.gb(max(0.1, gb))) GB short")
+        case .overLimit: return L("GPU 한도 넘음", "over the GPU limit")
+        case .unknown: return L("상대 Mac 메모리 모름", "other Mac's memory unknown")
+        }
+    }
+    static func line(_ choice: CloudModels.Choice, _ r: Reading) -> String {
+        guard let check = r.checks[choice.id] else { return choice.title }
+        let spec = Illuminati.spec(id: choice.id)
+        let pair = check.pair
+        let need = pair ? L("대당 \(gb(check.need))GB", "\(gb(check.need)) GB per Mac") : L("\(gb(check.need))GB 필요", "needs \(gb(check.need)) GB")
+        var why = verdict(check.fit, loaded: check.loaded)
+        if pair, let peer = check.peer, peer == check.fit, peer != check.here {
+            why = (r.peerName.isEmpty ? L("상대 Mac", "Other Mac") : r.peerName) + ": " + why
+        }
+        switch check.fit {
+        case .short, .overLimit:
+            // Its two-Mac entry answers instead (Answerer) when that one may start.
+            if let twin = spec.flatMap(Illuminati.twin), let other = r.checks[twin.id], [.fits, .tight, .unknown].contains(other.fit) {
+                why += L(" → 두 대로 켜요", " → runs on two Macs")
+            }
+        default: break
+        }
+        return dot(check.fit) + " " + choice.title + "   " + need + " · " + why
+    }
+    static let legend = L("🟢 바로 켜짐 · 🟡 다른 앱을 조금 밀어내고 켜짐 · 🔴 지금은 다른 모델이 대신 답함",
+                          "🟢 starts · 🟡 starts by pushing other apps a little · 🔴 another model answers for now")
 }

@@ -67,7 +67,12 @@ HELLO_PORT = int(os.environ.get("MLX_CLUSTER_HELLO_PORT") or 52741)
 RING_PORT = int(os.environ.get("MLX_CLUSTER_RING_PORT") or 32323)   # mlx.launch's first ring port
 PROTO = 1       # the paired protocol; a Mac with another number is told to update its app
 APP = "ai-illuminati-mlx"
-EDGE_GB = 1.0   # of the spare, how much a model may still take while memory pressure is normal and swap holds still
+# How far short of the spare a model may still start while memory pressure is normal: push_gb() while swap holds still
+# (the spare and about OTHERS_GB of other apps, which macOS compresses), edge_gb() when swap grew meanwhile. Under
+# pressure: none. Both follow RESERVE_GB, so a smaller spare never lets a model reach further into other apps.
+OTHERS_GB = 1.0
+def push_gb(): return RESERVE_GB + OTHERS_GB
+def edge_gb(): return min(OTHERS_GB, RESERVE_GB)
 # A rank or server from this helper's venvs, here only: another home's (a test's, the other Mac's) is not ours.
 # Either spelling of the home (/tmp is /private/tmp), as the command line has the one it was started with.
 SERVER = re.compile("(?:%s|%s)" % (re.escape(os.path.realpath(HOME)), re.escape(os.path.abspath(HOME))) + r"/venv-[^ ]*/bin/python[0-9.]* -m mlx_lm server")
@@ -217,6 +222,12 @@ def memory():
         m = re.search(label + r":\s+(\d+)", text)
         return int(m.group(1)) if m else 0
     free = (pages("Pages free") + pages("Pages inactive") + pages("Pages speculative") + pages("Pages purgeable")) * page
+    # The rest of the file cache counts too: macOS drops it when a model loads. Free is then all that Activity Monitor
+    # does not count as used (app memory, wired, compressed), as usage() reads it. Counting only the pages above kept a
+    # 6 GB model out with 11 GB not in use, and another model answered instead (2026-12-05).
+    if pages("Anonymous pages") > 0:
+        used = (pages("Anonymous pages") - pages("Pages purgeable") + pages("Pages wired down") + pages("Pages occupied by compressor")) * page
+        free = max(free, total - used)
     swap = re.search(r"used = ([\d.]+)M", run(["/usr/sbin/sysctl", "-n", "vm.swapusage"]).stdout)
     gb = 1 << 30
     # macOS lets Metal keep about 2/3 of memory on Macs up to 36 GB and 3/4 above (estimate); iogpu.wired_limit_mb
@@ -1374,8 +1385,9 @@ def cmd_models(args):
 def check_memory(mem, need_gb, who, read=None, wait=4.0):
     """The model's share must fit the GPU limit and what is free now, with RESERVE_GB to spare. `read` reads memory
     again: memory a model just unloaded or a server just stopped frees over a second or two, so a shortfall is read
-    again for `wait` seconds before it counts. Short by at most EDGE_GB of the spare still starts while memory pressure
-    is normal and swap did not grow meanwhile (macOS compresses that much); the GPU limit never bends."""
+    again for `wait` seconds before it counts. While memory pressure is normal a model still starts short by push_gb()
+    (swap steady) or edge_gb() (swap grew meanwhile): it pushes other apps a little into compression instead of leaving
+    the model out. The GPU limit never bends. A refusal names why it did not push (the app shows that line)."""
     if need_gb > mem["gpu_limit_gb"] - 0.5:
         raise Refused(say("%s: 모델 몫 %.1fGB가 GPU 한도(약 %.1fGB)를 넘어요." % (who, need_gb, mem["gpu_limit_gb"]),
                           "%s: the model's share %.1f GB is over the GPU limit (about %.1f GB)." % (who, need_gb, mem["gpu_limit_gb"])))
@@ -1388,11 +1400,15 @@ def check_memory(mem, need_gb, who, read=None, wait=4.0):
     if short <= 0:
         return mem
     grew = mem.get("swap_used_gb", 0) - first.get("swap_used_gb", 0) > 0.1
-    if short <= min(EDGE_GB, RESERVE_GB) and mem.get("pressure", 1) == 1 and not grew:
-        log("%s: %.1f GB short of the %.1f GB spare; starting (pressure normal, swap steady)" % (who, short, RESERVE_GB))
+    pressed = mem.get("pressure", 1) != 1
+    if not pressed and short <= (edge_gb() if grew else push_gb()):
+        log("%s: %.1f GB short of the %.1f GB spare; starting (pressure normal), macOS makes room" % (who, short, RESERVE_GB))
         return mem
-    raise Refused(say("%s: 메모리가 모자라요 (필요 %.1fGB + 여유 %.1fGB, 지금 쓸 수 있는 것 %.1fGB). 다른 앱을 닫고 다시 해 주세요." % (who, need_gb, RESERVE_GB, mem["available_gb"]),
-                      "%s: not enough memory (needs %.1f GB + %.1f GB spare, %.1f GB available). Close other apps and try again." % (who, need_gb, RESERVE_GB, mem["available_gb"])))
+    why = (say(" 메모리 압박 경고 중이라 더 밀어내지 않았어요.", " Memory pressure is raised, so nothing more was pushed out.") if pressed
+           else say(" 기다리는 동안 swap이 늘어서 %.1fGB까지만 밀어내요." % edge_gb(), " Swap grew meanwhile, so at most %.1f GB is pushed out." % edge_gb()) if grew
+           else say(" 다른 앱은 %.1fGB까지만 밀어내요." % push_gb(), " Other apps are pushed out by at most %.1f GB." % push_gb()))
+    raise Refused(say("%s: 메모리가 모자라요 (필요 %.1fGB + 여유 %.1fGB, 지금 쓸 수 있는 것 %.1fGB).%s 다른 앱을 닫고 다시 해 주세요." % (who, need_gb, RESERVE_GB, mem["available_gb"], why),
+                      "%s: not enough memory (needs %.1f GB + %.1f GB spare, %.1f GB available).%s Close other apps and try again." % (who, need_gb, RESERVE_GB, mem["available_gb"], why)))
 
 
 def unload_ollama(wait=5.0):

@@ -171,7 +171,10 @@ extension AssistantCenter {
     // The window's memory edits: the user's own word (rank above everything) closes the old line and writes the new.
     public func editFact(_ id: String, text: String) -> String? {
         guard running, let old = store.facts.first(where: { $0.id == id }) else { return L("담당 Mac에서만 고칠 수 있어.", "Only on the host Mac.") }
-        do { try store.addFact(subject: old.subject, kind: old.kind, text: text, source: "user", tainted: false, by: "user", supersedes: id, now: now()) }
+        // An event or deadline keeps its own time (one without a time stays without); the edit changes the words.
+        let dated = [.event, .deadline].contains(old.kind) && old.validFrom != old.saidAt
+        do { try store.addFact(subject: old.subject, kind: old.kind, text: text, validFrom: dated ? old.validFrom : nil, validUntil: dated ? old.validUntil : nil,
+                               source: "user", tainted: false, by: "user", supersedes: id, now: now()) }
         catch AssistantFailure.failed(let why) { return why } catch { return error.localizedDescription }
         memoryChanged()
         return nil

@@ -333,10 +333,14 @@ public final class AssistantStore {
     }
 
     public func audit(_ entry: [String: Any], at date: Date = Date()) {
+        lock.lock(); defer { lock.unlock() }
+        auditLine(entry, at: date)
+    }
+    // Call under the lock.
+    func auditLine(_ entry: [String: Any], at date: Date) {
         var entry = entry
         entry["at"] = ISO8601DateFormatter().string(from: date)
         guard let data = try? JSONSerialization.data(withJSONObject: entry, options: [.sortedKeys]) else { return }
-        lock.lock(); defer { lock.unlock() }
         let file = root.appendingPathComponent("audit.jsonl")
         if !fm.fileExists(atPath: file.path) { fm.createFile(atPath: file.path, contents: nil, attributes: [.posixPermissions: 0o600]) }
         guard let handle = try? FileHandle(forWritingTo: file) else { return }

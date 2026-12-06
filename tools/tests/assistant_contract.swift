@@ -190,9 +190,10 @@ expect(otherKind.supersedes == nil && topicStore.currentFacts(at: t0.addingTimeI
 let mon = t0.addingTimeInterval(86_400), tue = t0.addingTimeInterval(2 * 86_400)
 let meetA = try topicStore.addFact(subject: "Retina meeting", kind: .event, text: "Monday 10:00", validFrom: mon, source: "calendar", tainted: true, by: "digest", now: t0)
 let meetB = try topicStore.addFact(subject: "Retina meeting", kind: .event, text: "Tuesday 10:00", validFrom: tue, source: "calendar", tainted: true, by: "digest", now: t0)
-let meetA2 = try topicStore.addFact(subject: "Retina meeting", kind: .event, text: "Monday 10:00, room 201", validFrom: mon, source: "calendar", tainted: true, by: "digest", now: t0.addingTimeInterval(5))
+let meetA2 = try topicStore.addFact(subject: "Retina meeting", kind: .event, text: "Monday 10:00, room 201", validFrom: mon, source: "calendar", tainted: true, by: "digest",
+                                    supersedes: meetA.id, now: t0.addingTimeInterval(5))
 expect(meetB.supersedes == nil && meetA2.supersedes == meetA.id && topicStore.currentFacts(at: t0.addingTimeInterval(6)).filter { $0.kind == .event }.map(\.id).sorted() == [meetB.id, meetA2.id].sorted(),
-       "events at another time stay separate; the same event at the same time is updated")
+       "events at another time stay separate; an event the AI names in supersedes is updated")
 let dueA = try topicStore.addFact(subject: "IUS abstract", kind: .deadline, text: "due 12-10", validFrom: mon, source: "user", tainted: false, by: "user", now: t0)
 let dueB = try topicStore.addFact(subject: "IUS abstract", kind: .deadline, text: "full paper due 12-11", validFrom: tue, source: "user", tainted: false, by: "user", now: t0)
 expect(dueB.supersedes == nil && topicStore.currentFacts(at: t0).contains { $0.id == dueA.id }, "deadlines on other dates stay separate")
@@ -212,6 +213,55 @@ expect(laneTrip.supersedes == mailed.first?.id && topicStore.currentFacts(at: t0
 let userTrip = try topicStore.addFact(subject: "Trip", kind: .status, text: "trip off", source: "user", tainted: false, by: "user", now: t0.addingTimeInterval(30))
 expect(userTrip.supersedes == laneTrip.id, "the user's own turn replaces the newest line on the topic")
 expect(topicStore.removeFact(userTrip.id) && topicStore.currentFacts(at: t0.addingTimeInterval(31)).contains { $0.id == laneTrip.id }, "undoing the chip opens the replaced line again")
+
+// Only progress and status close the topic's line by themselves; decisions, people, events and deadlines need supersedes.
+let kindStore = AssistantStore(root: root.appendingPathComponent("kinds"))
+let k0 = Date()
+let localTime = DateFormatter(); localTime.locale = Locale(identifier: "en_US_POSIX"); localTime.dateFormat = "yyyy-MM-dd HH:mm"
+let monday = localTime.date(from: "2026-12-07 10:00")!, wednesday = localTime.date(from: "2026-12-09 10:00")!
+let twoMeetings = AssistantDigest.apply(AssistantDigest.parse(#"{"ops":[{"op":"add","subject":"Martin","kind":"event","text":"meeting Monday 10:00","valid_from":"2026-12-07 10:00"},{"op":"add","subject":"Martin","kind":"event","text":"meeting Wednesday 10:00","valid_from":"2026-12-09 10:00"}]}"#)!,
+                                        changes: [SourceChange(source: .calendar, change: "+", text: "Martin 1:1", at: k0)], store: kindStore, now: k0)
+expect(twoMeetings.count == 2 && twoMeetings.allSatisfy { $0.supersedes == nil } && twoMeetings.map(\.validFrom) == [monday, wednesday]
+       && kindStore.currentFacts(at: k0.addingTimeInterval(1)).filter { $0.kind == .event }.count == 2,
+       "one digest with Monday's and Wednesday's meeting keeps both, each at its own time")
+let untimed = AssistantDigest.apply(AssistantDigest.parse(#"{"ops":[{"op":"add","subject":"Martin","kind":"event","text":"meeting sometime"},{"op":"add","subject":"Martin","kind":"event","text":"lunch sometime"}]}"#)!,
+                                    changes: [SourceChange(source: .calendar, change: "+", text: "Martin", at: k0)], store: kindStore, now: k0.addingTimeInterval(2))
+expect(untimed.count == 2 && untimed.allSatisfy { $0.supersedes == nil } && kindStore.currentFacts(at: k0.addingTimeInterval(3)).filter { $0.kind == .event }.count == 4
+       && kindStore.disagreements(at: k0.addingTimeInterval(3)).isEmpty,
+       "events without a time close nothing and are not asked about")
+let postgres = try kindStore.addFact(subject: "Project X", kind: .decision, text: "use Postgres", source: "user", tainted: false, by: "user", now: k0)
+let march = try kindStore.addFact(subject: "project x", kind: .decision, text: "ships in March", source: "user", tainted: false, by: "user", now: k0.addingTimeInterval(10))
+let personA = try kindStore.addFact(subject: "Butrus", kind: .person, text: "back from travel", source: "user", tainted: false, by: "user", now: k0)
+let personB = try kindStore.addFact(subject: "Butrus", kind: .person, text: "wants the LW draft", source: "user", tainted: false, by: "user", now: k0.addingTimeInterval(10))
+expect(march.supersedes == nil && personB.supersedes == nil
+       && Set(kindStore.currentFacts(at: k0.addingTimeInterval(11)).map(\.id)).isSuperset(of: [postgres.id, march.id, personA.id, personB.id])
+       && kindStore.disagreements(at: k0.addingTimeInterval(11)).isEmpty,
+       "two decisions (and two person lines) on one broad subject both stay current and are no night question")
+let sqlite = try kindStore.addFact(subject: "Project X", kind: .decision, text: "use SQLite", source: "user", tainted: false, by: "user", supersedes: postgres.id, now: k0.addingTimeInterval(20))
+expect(sqlite.supersedes == postgres.id && !kindStore.currentFacts(at: k0.addingTimeInterval(21)).contains { $0.id == postgres.id }
+       && kindStore.currentFacts(at: k0.addingTimeInterval(21)).contains { $0.id == march.id },
+       "a decision closes when its id is given")
+let busy = try kindStore.addFact(subject: "Project X", kind: .status, text: "blocked on review", source: "user", tainted: false, by: "user", now: k0)
+let free = try kindStore.addFact(subject: "Project X", kind: .status, text: "review done", source: "user", tainted: false, by: "user", now: k0.addingTimeInterval(30))
+expect(free.supersedes == busy.id && !kindStore.currentFacts(at: k0.addingTimeInterval(31)).contains { $0.id == busy.id }, "status still replaces itself")
+let sameA = try kindStore.addFact(subject: "Retina meeting", kind: .event, text: "Monday 10:00", validFrom: monday, source: "calendar", tainted: true, by: "digest", now: k0)
+let sameB = try kindStore.addFact(subject: "Retina meeting", kind: .event, text: "Monday 10:00, room 201", validFrom: monday, source: "calendar", tainted: true, by: "digest", now: k0.addingTimeInterval(40))
+expect(sameB.supersedes == nil && kindStore.disagreements(at: k0.addingTimeInterval(41)).contains { Set($0.map(\.id)) == [sameA.id, sameB.id] },
+       "two lines on one event at the same time stay current and go to the night turn")
+let orphan = try kindStore.addFact(subject: "Grant", kind: .decision, text: "apply in spring", source: "lane:x", tainted: false, by: "assistant", supersedes: "f_nothere00", now: k0)
+expect(orphan.supersedes == nil && kindStore.currentFacts(at: k0.addingTimeInterval(1)).contains { $0.id == orphan.id }
+       && ((try? String(contentsOf: root.appendingPathComponent("kinds/audit.jsonl"), encoding: .utf8)) ?? "").contains("f_nothere00"),
+       "a supersedes id not on file keeps the new fact and logs the miss")
+let orphanDigest = AssistantDigest.apply(AssistantDigest.parse(#"{"ops":[{"op":"add","subject":"Grant","kind":"deadline","text":"due 01-15","valid_from":"2027-01-15","supersedes":"f_gone000000"}]}"#)!,
+                                         changes: [SourceChange(source: .mail, change: "+", text: "Grant office", at: k0)], store: kindStore, now: k0)
+expect(orphanDigest.count == 1 && orphanDigest[0].supersedes == nil, "the digest keeps a fact whose supersedes id is gone")
+let blankA = try kindStore.addFact(subject: "Thesis", kind: .progress, text: "chapter 1", source: "user", tainted: false, by: "user", now: k0)
+let blankB = try kindStore.addFact(subject: "Thesis", kind: .progress, text: "chapter 2", source: "user", tainted: false, by: "user", supersedes: " ", now: k0.addingTimeInterval(1))
+expect(blankB.supersedes == blankA.id, "a blank supersedes is no id: progress still replaces itself")
+let oneOnOne = AssistantDigest.apply(AssistantDigest.parse(#"{"ops":[{"op":"add","subject":"Martin","kind":"event","text":"1:1","valid_from":"2026-12-07 15:00"},{"op":"add","subject":"Martin","kind":"event","text":"1:1","valid_from":"2026-12-09 15:00"}]}"#)!,
+                                     changes: [SourceChange(source: .calendar, change: "+", text: "Martin 1:1", at: k0)], store: kindStore, now: k0)
+expect(Set(oneOnOne.map(\.id)).count == 2, "the same words at another time are another event")
+
 let notes = try (0..<45).map { try topicStore.addFact(subject: "Note \($0)", kind: .status, text: "x", source: "user", tainted: false, by: "user", now: t0) }
 let digestPrompt = AssistantDigest.prompt(changes: [SourceChange(source: .mail, change: "+", text: "Butrus: Re: Eye paper draft", at: t0)],
                                           facts: [draft2] + notes, important: [], waited: [], now: t0)

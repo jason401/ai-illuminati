@@ -24,6 +24,8 @@ public struct AssistantFact: Codable, Identifiable, Equatable {
     // Mail, digests, Notion and the calendar are read again on their own, so the night turn closes their stale lines;
     // what the user said only the user can settle (one morning question).
     public var fromOutside: Bool { tainted || ["mail", "digest", "notion", "calendar"].contains(source) }
+    // Only progress and status keep one current line per topic by themselves (addFact without supersedes).
+    static func replacesItself(_ kind: Kind) -> Bool { kind == .progress || kind == .status }
     // One topic whatever the case or spacing ("LW " and "lw" are the same subject).
     public static func topic(_ subject: String) -> String { subject.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
     // Who wins a disagreement: the user's word, then Notion and the calendar, then mail, then the assistant's guess.
@@ -44,10 +46,12 @@ extension AssistantStore {
     public var facts: [AssistantFact] { lock.lock(); defer { lock.unlock() }; return read("facts.json", [AssistantFact].self) ?? [] }
     public func currentFacts(at date: Date = Date()) -> [AssistantFact] { facts.filter { $0.current(at: date) } }
 
-    // Mem0-style ADD/UPDATE: a new line on a subject that already has a current fact of the same kind closes the newest such
-    // fact by itself (supersedes), so topics do not pile up. Events and deadlines at another time are other dates and stay.
+    // Mem0-style ADD/UPDATE: a progress or status line on a subject that already has a current one of the same kind closes
+    // the newest such line by itself (supersedes), so topics do not pile up. Decisions, people, events and deadlines close only
+    // with an explicit supersedes: one topic holds many of them ("Project X: Postgres", "Project X: ships in March").
     // A line never closes one that ranks above it (mail over the user's word): both stay current and the night turn asks.
     // keepUserWord: also leave rank-3 lines open (a background or outside-steered turn may not replace the user's word).
+    // A supersedes id that is not on file closes nothing; the line is kept and the miss goes to audit.jsonl.
     @discardableResult public func addFact(subject: String, kind: AssistantFact.Kind, text: String, validFrom: Date? = nil, validUntil: Date? = nil,
                                            source: String, tainted: Bool, by: String, supersedes: String? = nil, message: UUID? = nil,
                                            keepUserWord: Bool = false, now: Date = Date()) throws -> AssistantFact {
@@ -56,21 +60,28 @@ extension AssistantStore {
         guard !subject.isEmpty, !text.isEmpty else { throw AssistantFailure.failed(L("주제와 내용이 필요해.", "A subject and text are required.")) }
         lock.lock(); defer { lock.unlock() }
         var list = read("facts.json", [AssistantFact].self) ?? []
-        // The same line again (same subject, kind and text, still current) is the same fact; replacing a line by itself changes nothing.
+        // The same line again (same subject, kind and text, still current; an event or deadline also at the same time, or
+        // both without one) is the same fact; replacing a line by itself changes nothing.
         let key = AssistantFact.topic(subject)
-        let same = list.first(where: { AssistantFact.topic($0.subject) == key && $0.kind == kind && $0.text == text && $0.current(at: now) })
-        var supersedes = supersedes
-        if supersedes == nil, same == nil {
-            let from = validFrom ?? now
-            let rank = AssistantFact(id: "", subject: "", kind: kind, text: "", validFrom: from, saidAt: now, source: source, tainted: tainted, by: by).rank
+        let dated = [.event, .deadline].contains(kind)
+        let same = list.first(where: { fact in
+            AssistantFact.topic(fact.subject) == key && fact.kind == kind && fact.text == text && fact.current(at: now)
+                && (!dated || (validFrom.map { $0 == fact.validFrom } ?? (fact.validFrom == fact.saidAt)))
+        })
+        var supersedes = supersedes.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.flatMap { $0.isEmpty ? nil : $0 }
+        if supersedes == nil, same == nil, AssistantFact.replacesItself(kind) {
+            let rank = AssistantFact(id: "", subject: "", kind: kind, text: "", validFrom: validFrom ?? now, saidAt: now, source: source, tainted: tainted, by: by).rank
             supersedes = list.filter { fact in
-                AssistantFact.topic(fact.subject) == key && fact.kind == kind && fact.current(at: now) && fact.rank <= rank
-                    && !(keepUserWord && fact.rank == 3) && (![.event, .deadline].contains(kind) || abs(fact.validFrom.timeIntervalSince(from)) < 60)
+                AssistantFact.topic(fact.subject) == key && fact.kind == kind && fact.current(at: now) && fact.rank <= rank && !(keepUserWord && fact.rank == 3)
             }.max(by: { $0.saidAt < $1.saidAt })?.id
         }
         if let old = supersedes, old != same?.id {
-            guard let i = list.firstIndex(where: { $0.id == old }) else { throw AssistantFailure.failed(L("바꿀 사실이 없어: ", "No such fact: ") + old) }
-            if list[i].validUntil.map({ $0 > now }) ?? true { list[i].validUntil = now }
+            if let i = list.firstIndex(where: { $0.id == old }) {
+                if list[i].validUntil.map({ $0 > now }) ?? true { list[i].validUntil = now }
+            } else {
+                auditLine(["fact": "supersedes not found", "supersedes": old, "kind": kind.rawValue, "by": by], at: now)
+                supersedes = nil
+            }
         }
         // Said again: still true, so its check date starts over.
         if let same, let i = list.firstIndex(where: { $0.id == same.id }) {
@@ -92,10 +103,13 @@ extension AssistantStore {
         return fact
     }
 
-    // Current facts that say different things about one topic (same subject and kind; events and deadlines also the same
-    // time): what a higher rank kept open, or two lines nobody connected. The night turn settles them or asks the user.
+    // Current facts that say different things about one topic: progress and status on one subject, or events and deadlines
+    // on one subject at the same time (only when the time was given; without it validFrom is when it was said). What a higher
+    // rank kept open, or two lines nobody connected; the night turn settles them or asks the user. Decisions and people are
+    // left out: many current lines on one subject are normal for them.
     public func disagreements(at date: Date = Date()) -> [[AssistantFact]] {
-        Dictionary(grouping: currentFacts(at: date), by: { fact in
+        let candidates = currentFacts(at: date).filter { AssistantFact.replacesItself($0.kind) || ([.event, .deadline].contains($0.kind) && $0.validFrom != $0.saidAt) }
+        return Dictionary(grouping: candidates, by: { fact in
             AssistantFact.topic(fact.subject) + "|" + fact.kind.rawValue + ([.event, .deadline].contains(fact.kind) ? "|" + AssistantStore.stamp(fact.validFrom, "yyyy-MM-dd HH:mm") : "")
         }).values.filter { $0.count > 1 && Set($0.map(\.text)).count > 1 }.map { $0.sorted { $0.saidAt < $1.saidAt } }
             .sorted { ($0.last?.saidAt ?? .distantPast) > ($1.last?.saidAt ?? .distantPast) }

@@ -51,8 +51,10 @@ public enum AssistantContext {
         on file, older too); read live (calendar_events, mail_read, Notion) only for what is not there, a mail body, or \
         something newer than the board. When you answer from the board, say how old it is ("캘린더 3분 전 기준").
         - When the user tells you progress, a decision, that something is done or changed, or corrects you, save it at once \
-        with assistant_fact_add. One line each; the user sees a chip. When the subject already has a fact on the board, \
-        pass its id as supersedes so the topic keeps one current line (an event or deadline at another time is a new fact).
+        with assistant_fact_add. One line each; the user sees a chip. When a line changes or replaces a fact on the \
+        board, pass that fact's id as supersedes; a new decision, event or deadline beside it on the same subject is its own \
+        fact. Only progress and status replace the subject's line by themselves; a changed decision, person's context, event \
+        or deadline closes only by its id in supersedes, or both stay current.
         - Your facts and self.md are yours alone; the app's other AIs never see them. A lasting fact about the user (a \
         preference, habit or who they are: "회의는 화요일", "고수 싫어함") goes to assistant_user_fact_propose as well, so the \
         app's memory can learn it after review; progress, plans and schedules stay in assistant_fact_add only.

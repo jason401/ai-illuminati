@@ -33,10 +33,11 @@ public enum AssistantDigest {
         \(lines.joined(separator: "\n"))
 
         Reply with JSON only, no prose:
-        {"ops":[{"op":"add","subject":"short topic or person","kind":"event|progress|decision|status|person|deadline","text":"one line","valid_until":"YYYY-MM-DD optional","supersedes":"fact id optional"},{"op":"expire","id":"fact id"}],"notify":false,"why":"one short line"}
+        {"ops":[{"op":"add","subject":"short topic or person","kind":"event|progress|decision|status|person|deadline","text":"one line","valid_from":"YYYY-MM-DD or YYYY-MM-DD HH:mm: when the event or deadline is, optional","valid_until":"YYYY-MM-DD optional","supersedes":"fact id optional"},{"op":"expire","id":"fact id"}],"notify":false,"why":"one short line"}
         Add a fact only for something the user would want remembered (a deadline, a reply from someone they wait for, a moved meeting, \
         a decision in meeting notes). Ignore newsletters, receipts and ads. Use expire for a known fact these lines make wrong; when a line updates a known fact on the same subject, add it with \
-        supersedes set to that fact's id (an event or deadline at another time is a new fact). \
+        supersedes set to that fact's id (an event or deadline at another time is a new fact); only progress and status replace \
+        the subject's line without it. Give every event and deadline its valid_from. \
         notify true only if the user should hear about it today (a reply they wait for, an important sender, today's or tomorrow's \
         meeting moved or cancelled). At most 10 ops.
         """
@@ -57,8 +58,9 @@ public enum AssistantDigest {
                 guard !subject.isEmpty, !text.isEmpty, AssistantFact.Kind(rawValue: op["kind"] as? String ?? "") != nil,
                       !AssistantTools.looksSecret(subject + " " + text) else { continue }
                 var add = ["subject": subject, "text": text, "kind": op["kind"] as? String ?? ""]
+                if let from = op["valid_from"] as? String { add["valid_from"] = from }
                 if let until = op["valid_until"] as? String { add["valid_until"] = until }
-                if let old = op["supersedes"] as? String { add["supersedes"] = old }
+                if let old = (op["supersedes"] as? String)?.trimmingCharacters(in: .whitespaces), !old.isEmpty { add["supersedes"] = old }
                 result.adds.append(add)
             case "expire":
                 if let id = op["id"] as? String { result.expires.append(id) }
@@ -79,9 +81,11 @@ public enum AssistantDigest {
         var added: [AssistantFact] = []
         for add in result.adds {
             var supersedes = add["supersedes"]
-            if let old = supersedes, store.facts.first(where: { $0.id == old }).map(protected) ?? true { supersedes = nil }
+            // An id above the digest's rank stays open; one not on file addFact drops (the line is kept, the miss logged).
+            if let old = supersedes, store.facts.first(where: { $0.id == old }).map(protected) == true { supersedes = nil }
             if let fact = try? store.addFact(subject: add["subject"] ?? "", kind: AssistantFact.Kind(rawValue: add["kind"] ?? "") ?? .status,
-                                             text: add["text"] ?? "", validUntil: add["valid_until"].flatMap { AssistantTools.date($0) },
+                                             text: add["text"] ?? "", validFrom: add["valid_from"].flatMap { AssistantTools.date($0) },
+                                             validUntil: add["valid_until"].flatMap { AssistantTools.date($0) },
                                              source: source, tainted: tainted, by: "digest", supersedes: supersedes, now: now) {
                 added.append(fact)
             }

@@ -446,9 +446,9 @@ public enum LocalModel {
     static var serverRecordPath: String { AccountStore.home + "/.ai-illuminati/ollama-serve.json" }
 
     private static func recordServer(_ process: Process) {
-        guard let path = processPath(process.processIdentifier) else { return }
-        var record: [String: Any] = ["pid": Int(process.processIdentifier), "path": path]
-        if let boot = LocalStorage.bootTime() { record["boot"] = boot }
+        let pid = process.processIdentifier
+        guard let path = processPath(pid), let start = processStart(pid) else { return }
+        let record: [String: Any] = ["pid": Int(pid), "path": path, "start": start]
         try? FileManager.default.createDirectory(atPath: (serverRecordPath as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
         if let data = try? JSONSerialization.data(withJSONObject: record) { try? data.write(to: URL(fileURLWithPath: serverRecordPath), options: .atomic) }
     }
@@ -458,7 +458,7 @@ public enum LocalModel {
         defer { try? FileManager.default.removeItem(atPath: serverRecordPath) }
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let pid = (json["pid"] as? Int).map(Int32.init), pid > 1, let path = json["path"] as? String,
-              (json["boot"] as? Int) == LocalStorage.bootTime(),
+              let start = json["start"] as? Int, processStart(pid) == start,
               processPath(pid) == path else { return }   // a reused pid belongs to someone else
         kill(pid, SIGTERM)
         for _ in 0..<50 where kill(pid, 0) == 0 { Thread.sleep(forTimeInterval: 0.1) }
@@ -469,6 +469,14 @@ public enum LocalModel {
         var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
         guard proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 else { return nil }
         return String(cString: buffer)
+    }
+
+    // Start time in µs: fixed for the process's life (unlike kern.boottime, which sleep and clock fixes move),
+    // so with the pid it names exactly one process.
+    static func processStart(_ pid: Int32) -> Int? {
+        var info = proc_bsdinfo(), size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else { return nil }
+        return Int(info.pbi_start_tvsec) * 1_000_000 + Int(info.pbi_start_tvusec)
     }
 
     // Downloads a model inside the app (POST /api/pull, streamed), reporting the step and how far it is

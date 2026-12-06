@@ -4144,25 +4144,31 @@ func testLocalStorage() {
     func sleeper() -> Process {
         let p = Process(); p.executableURL = URL(fileURLWithPath: "/bin/sleep"); p.arguments = ["30"]; try! p.run(); return p
     }
-    func writeRecord(_ p: Process, path: String, boot: Int? = LocalStorage.bootTime()) {
+    func writeRecord(_ p: Process, path: String, start: Int? = nil) {
         var record: [String: Any] = ["pid": Int(p.processIdentifier), "path": path]
-        if let boot { record["boot"] = boot }
+        if let start = start ?? LocalModel.processStart(p.processIdentifier) { record["start"] = start }
         try! JSONSerialization.data(withJSONObject: record).write(to: URL(fileURLWithPath: LocalModel.serverRecordPath))
     }
     expect(LocalModel.serverRecordPath.hasPrefix(home + "/"), "server record stays in the test home")
-    let orphan = sleeper(), stranger = sleeper(), oldBoot = sleeper()
-    defer { [stranger, oldBoot].forEach { if $0.isRunning { $0.terminate() } } }
+    let orphan = sleeper(), stranger = sleeper(), reused = sleeper()
+    defer { [orphan, stranger, reused].forEach { if $0.isRunning { $0.terminate() } } }
     try? fm.createDirectory(atPath: (LocalModel.serverRecordPath as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+    expect(LocalModel.processStart(orphan.processIdentifier) != nil, "a child's start time is readable")
     writeRecord(orphan, path: "/bin/sleep")
     LocalModel.stopManagedServer()
-    orphan.waitUntilExit()
-    expect(!fm.fileExists(atPath: LocalModel.serverRecordPath), "recorded server stopped and its record removed")
+    orphan.waitUntilExit()   // a missed kill shows as a normal exit 30 s later, not a signal
+    expect(orphan.terminationReason == .uncaughtSignal && !fm.fileExists(atPath: LocalModel.serverRecordPath),
+           "recorded server killed by stopManagedServer and its record removed")
     writeRecord(stranger, path: "/usr/local/bin/ollama")
     LocalModel.stopManagedServer()
     expect(stranger.isRunning && !fm.fileExists(atPath: LocalModel.serverRecordPath), "a reused pid (other program) is left running")
-    writeRecord(oldBoot, path: "/bin/sleep", boot: (LocalStorage.bootTime() ?? 0) - 100)
+    writeRecord(reused, path: "/bin/sleep", start: (LocalModel.processStart(reused.processIdentifier) ?? 0) - 1)
     LocalModel.stopManagedServer()
-    expect(oldBoot.isRunning, "a record from an earlier boot is ignored")
+    expect(reused.isRunning, "a record of an earlier process with the same pid and path is ignored")
+    try! JSONSerialization.data(withJSONObject: ["pid": Int(reused.processIdentifier), "path": "/bin/sleep"])
+        .write(to: URL(fileURLWithPath: LocalModel.serverRecordPath))
+    LocalModel.stopManagedServer()
+    expect(reused.isRunning, "a record without a start time is ignored")
     print("PASS: LocalStorage (status, custom/OLLAMA_MODELS, validation, move/ditto/verify/rollback, dangling guards, pull space, delete backups, return to internal, recorded ollama serve)")
 }
 

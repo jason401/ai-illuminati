@@ -369,6 +369,7 @@ Discussion.viewingBoard | @Published var viewingBoard: Bool { get set }
 Discussion.viewingRemote | @Published var viewingRemote: RemoteViewing? { get set }
 Discussion.workFolders(_:) | func workFolders(_ key: String) -> (active: String?, others: [String])
 Enterprise | enum Enterprise
+Enterprise.closedReads(room:account:) | static func closedReads(room: UUID, account: Account) -> [String]
 Enterprise.permits(_:lock:) | static func permits(_ account: Account, lock: EnterpriseLock?) -> Bool
 FolderSource | struct FolderSource
 FolderSource.add | var add: () -> Void

@@ -12,6 +12,8 @@ import AIWorkspace
 // version stays in history for Undo. A fact saved in an Enterprise chat keeps that chat's lock (MemoryItem.lock): it is given
 // only in chats locked to the same organization, to the accounts that chat lets in (MemoryData.visible), and never goes to
 // a knowledge review or to the other Macs. Every other fact goes to every AI, Enterprise accounts too.
+// Locked facts and their history are saved apart, in memory/enterprise.json: an older app reads only memory.json, so it can
+// neither give them to every chat nor send them to iCloud, and its next save cannot write them back without their lock.
 // Next to it: skills (Skills.swift) are procedures listed by name under [Skills] and read in full with skill_read;
 // AI proposals (memory_propose, skill_propose) wait in the candidate inbox (KnowledgeCandidates.swift) until an idle
 // hidden review meeting adds, changes or drops them (KnowledgeReview.swift; the user's facts and 🔒 skills only after
@@ -145,6 +147,13 @@ public struct MemoryData: Codable, Equatable {
     }
 }
 
+// memory/enterprise.json: the facts saved in Enterprise chats and their changes, nothing else.
+struct LockedMemory: Codable, Equatable {
+    var items: [MemoryItem] = []
+    var history: [MemoryChange] = []
+    var isEmpty: Bool { items.isEmpty && history.isEmpty }
+}
+
 // Older memory.json files have no history (and may miss other keys): every key is optional.
 extension MemoryData {
     public init(from decoder: Decoder) throws {
@@ -170,9 +179,12 @@ public final class MemoryStore: ObservableObject {
     private let lock = NSLock()       // tool calls come from several threads: one change at a time
     private var current = MemoryData()
     private var unreadable = false    // memory.json is there but could not be read: `current` is empty, not emptied
+    private var lockedUnreadable = false  // enterprise.json is there but could not be read: kept, and no locked fact is saved
     var problem: String?
 
     static var file: URL { URL(fileURLWithPath: AccountStore.supportDir + "/memory/memory.json") }
+    // The locked facts and their history; no AI reads it from disk (Enterprise.closedReads).
+    static var enterpriseFile: URL { URL(fileURLWithPath: AccountStore.supportDir + "/memory/enterprise.json") }
     static var usageFile: URL { URL(fileURLWithPath: AccountStore.supportDir + "/memory/usage.json") }
 
     // Facts memory_search found (UsageLog), kept apart from memory.json and its history; Enterprise facts by id too.
@@ -184,11 +196,31 @@ public final class MemoryStore: ObservableObject {
     public func reload() {
         lock.lock()
         let decoded = (try? Data(contentsOf: Self.file)).flatMap { try? JSONDecoder().decode(MemoryData.self, from: $0) }
-        current = decoded ?? MemoryData()
+        let locked = (try? Data(contentsOf: Self.enterpriseFile)).flatMap { try? JSONDecoder().decode(LockedMemory.self, from: $0) }
         unreadable = decoded == nil && FileManager.default.fileExists(atPath: Self.file.path)
+        lockedUnreadable = locked == nil && FileManager.default.fileExists(atPath: Self.enterpriseFile.path)
+        current = Self.joined(decoded ?? MemoryData(), locked ?? LockedMemory())
+        // A memory.json written before the split may still hold locked facts: move them out at once.
+        if let decoded, !lockedUnreadable, decoded.items.contains(where: { $0.lock != nil }) || decoded.history.contains(where: { $0.old.lock != nil }) {
+            _ = Self.write(current, lockedUnreadable: false)
+        }
         let copy = current
         lock.unlock()
         publish(copy)
+    }
+
+    // The two files as one: locked facts go back among the open ones by when they were saved, changes by when they were made.
+    static func joined(_ open: MemoryData, _ locked: LockedMemory) -> MemoryData {
+        var data = open
+        let ids = Set(data.items.map(\.id))
+        for item in locked.items where item.lock != nil && !ids.contains(item.id) {
+            data.items.insert(item, at: data.items.firstIndex { $0.createdAt > item.createdAt } ?? data.items.endIndex)
+        }
+        let changes = Set(data.history.map(\.id))
+        for change in locked.history where change.old.lock != nil && !changes.contains(change.id) {
+            data.history.insert(change, at: data.history.firstIndex { $0.at > change.at } ?? data.history.endIndex)
+        }
+        return data
     }
 
     // What is saved now (any thread).
@@ -202,7 +234,7 @@ public final class MemoryStore: ObservableObject {
         lock.lock()
         var next = current
         edit(&next)
-        let saved = Self.write(next)
+        let saved = Self.write(next, lockedUnreadable: lockedUnreadable)
         if saved { current = next; unreadable = false }
         let copy = current
         lock.unlock()
@@ -215,12 +247,25 @@ public final class MemoryStore: ObservableObject {
         if Thread.isMainThread { data = snapshot } else { DispatchQueue.main.async { self.data = self.snapshot } }
     }
 
-    private static func write(_ data: MemoryData) -> Bool {
+    // enterprise.json first, so moving locked facts out of memory.json never loses them. An unreadable enterprise.json is
+    // left as it is: saving fails only when there are locked facts to keep.
+    private static func write(_ data: MemoryData, lockedUnreadable: Bool) -> Bool {
         let folder = file.deletingLastPathComponent()
+        var open = data
+        open.items.removeAll { $0.lock != nil }
+        open.history.removeAll { $0.old.lock != nil }
+        let locked = LockedMemory(items: data.items.filter { $0.lock != nil }, history: data.history.filter { $0.old.lock != nil })
+        if lockedUnreadable && !locked.isEmpty { return false }
+        // No file while there is no locked fact, unless one is there to empty.
+        let writesLocked = !lockedUnreadable && (!locked.isEmpty || FileManager.default.fileExists(atPath: enterpriseFile.path))
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-            try encoder.encode(data).write(to: file, options: .atomic)
+            if writesLocked {
+                try encoder.encode(locked).write(to: enterpriseFile, options: .atomic)
+                try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: enterpriseFile.path)
+            }
+            try encoder.encode(open).write(to: file, options: .atomic)
             try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
             return true
         } catch { return false }

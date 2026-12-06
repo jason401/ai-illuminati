@@ -40,6 +40,7 @@ extension RunConditions {
         // The arguments know who answers (the chat tools ask for it); file requests are read as before, without it.
         var answering = workspace
         answering.account = account
+        answering.closedReads = Enterprise.closedReads(room: workspace.room, account: account)
         let knowledgeSandbox = answering.protectKnowledge(syncFolder: DeviceSync.configuredFolder)
         let project = workspace.binding.projectRunID != nil
         let terminalAllowed = AICapabilities.rule(account, .terminal) != .off

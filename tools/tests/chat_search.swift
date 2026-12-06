@@ -648,6 +648,39 @@ func testMemory() {
            && !store.assistantRule(question: "학교 과제 마감").contains("금요일") && store.assistantRule(question: "").contains("COMSOL과 MATLAB")
            && store.assistantRule(question: "").contains("Stanford"),
            "the review meeting and the other Macs read only open facts; so does the assistant, whichever account runs it")
+    // Locked facts are saved apart (an older app reads only memory.json), and no AI of a chat that may not see them reads their files.
+    let openFile = (try? String(contentsOf: MemoryStore.file, encoding: .utf8)) ?? ""
+    let lockedFile = (try? String(contentsOf: MemoryStore.enterpriseFile, encoding: .utf8)) ?? ""
+    let reread = MemoryStore()
+    expect(!openFile.contains(schoolFact.text) && openFile.contains(saved.text) && lockedFile.contains(schoolFact.text) && !lockedFile.contains(saved.text)
+           && reread.snapshot.items.map(\.id) == store.snapshot.items.map(\.id) && reread.snapshot.items.first { $0.id == schoolFact.id }?.lock?.organization == "school",
+           "an Enterprise fact is in enterprise.json only, and comes back with its lock in its place")
+    var mixed = store.snapshot
+    mixed.history = []
+    let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+    try? encoder.encode(mixed).write(to: MemoryStore.file)
+    try? FileManager.default.removeItem(at: MemoryStore.enterpriseFile)
+    let moved = MemoryStore()
+    expect(!((try? String(contentsOf: MemoryStore.file, encoding: .utf8)) ?? "").contains(schoolFact.text)
+           && ((try? String(contentsOf: MemoryStore.enterpriseFile, encoding: .utf8)) ?? "").contains(schoolFact.text)
+           && moved.snapshot.items.first { $0.id == schoolFact.id }?.lock != nil,
+           "a memory.json from before the split gives its locked facts to enterprise.json at once")
+    try? Data("broken".utf8).write(to: MemoryStore.enterpriseFile)
+    let broken = MemoryStore()
+    expect(!broken.update { $0.items.append(MemoryItem(text: "잠긴 새 사실", lock: locked.enterpriseLock)) }
+           && broken.update { $0.profile = "open edit" } && (try? String(contentsOf: MemoryStore.enterpriseFile, encoding: .utf8)) == "broken",
+           "an unreadable enterprise.json is kept: no locked fact is saved over it, open edits still are")
+    try? FileManager.default.removeItem(at: MemoryStore.enterpriseFile)
+    store.update { $0 = moved.snapshot }
+    let chatsBefore = ChatLink.shared.conversations
+    ChatLink.shared.conversations = { chat.conversations }
+    let fromOpen = Enterprise.closedReads(room: open.id, account: school), fromLocked = Enterprise.closedReads(room: locked.id, account: school)
+    let lockedRecord = ChatPaths.dir + "/\(locked.id.uuidString).json", otherRecord = ChatPaths.dir + "/\(otherOrg.id.uuidString).work"
+    expect(fromOpen.contains(MemoryStore.enterpriseFile.path) && fromOpen.contains(lockedRecord) && fromOpen.contains(otherRecord)
+           && fromOpen.contains(NativeSessions.directory(locked.id).path) && !fromOpen.contains { $0.contains(open.id.uuidString) || $0.contains(personalRoom.id.uuidString) }
+           && fromLocked.contains(MemoryStore.enterpriseFile.path) && !fromLocked.contains(lockedRecord) && fromLocked.contains(otherRecord),
+           "an open chat's AI may not read the facts' file or any Enterprise chat; an Enterprise chat's AI may read its organization's, not another's")
+    ChatLink.shared.conversations = chatsBefore
     chat.change(locked.id) { $0.turns[0].question = "그거 잊어. 기억 고쳐" }
     let openFix = link.call("memory_replace", ["id": saved.shortID, "text": "학교 일정으로 바꿈"], context: schoolSession(locked.id))
     expect(openFix["isError"] as? Bool == true && toolText(openFix).contains("changes only the facts saved in its organization's chats")

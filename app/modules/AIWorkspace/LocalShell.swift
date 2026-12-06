@@ -13,6 +13,7 @@ public enum LocalShell {
         public var folder: String                    // the working folder (relative paths start here)
         public var writable: [String]                // the only places a command may write (and the temporary folders)
         public var denied: [String]                  // never written, even inside `writable` (Git internals, knowledge)
+        public var closed: [String] = []             // never read (Enterprise records: WorkspaceInvocation.closedReads)
         public var network: Bool                     // false: no network for the command
         public var environment: [String: String]     // the app adds Full Auto's guards (no Git credentials, rm → Trash)
         public init(folder: String, writable: [String], denied: [String] = [], network: Bool, environment: [String: String]) {
@@ -127,6 +128,8 @@ public enum LocalShell {
                 rules.append("(deny file-write-create file-write-unlink \(anchors))")
             }
         }
+        let closed = Set(setup.closed.filter { $0.hasPrefix("/") }.flatMap { [$0, WorkspacePath.resolvedPrefix($0)] })
+        if !closed.isEmpty { rules.append("(deny file-read* \(closed.sorted().map { "(subpath \(quote($0)))" }.joined(separator: " ")))") }
         if !setup.network { rules.append("(deny network*)") }
         return rules.joined(separator: "\n")
     }
@@ -651,7 +654,9 @@ extension WorkspaceInvocation {
         let knowledge = ["skills", "memory", "projects", "knowledge-candidates.jsonl", "knowledge-reviews.json",
                          "knowledge-review-attempt.json", "knowledge-review.log", "knowledge-sync.json"].map { support + "/" + $0 }
         let denied = (binding.project?.protectedPaths ?? []) + writable.map { $0 + "/.git" } + knowledge
-        return LocalShell.Setup(folder: folder, writable: writable, denied: denied, network: binding.fullAccessActive,
-                                environment: ProcessInfo.processInfo.environment)
+        var setup = LocalShell.Setup(folder: folder, writable: writable, denied: denied, network: binding.fullAccessActive,
+                                     environment: ProcessInfo.processInfo.environment)
+        setup.closed = closedReadPaths
+        return setup
     }
 }

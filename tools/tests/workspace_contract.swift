@@ -406,6 +406,17 @@ SandboxDomains.user = []
 expect((files["denyWrite"] as? [String])?.starts(with: localKnowledge) == true
        && localKnowledge.allSatisfy { writeDenials(exe).contains("Edit(/\($0)/**)") },
        "execute without a project: Claude denies knowledge writes in Bash and file tools")
+// The app's closed reads (Enterprise records): Claude's Read tool and its sandboxed Bash, and an answer that only reads.
+var closedExecute = WorkspaceInvocation(binding: execute, room: room, readOnly: false, backupPath: backup.directory)
+closedExecute.closedReads = [base.path + "/closed.json"]
+let closedExe = try! closedExecute.arguments(provider: .claude, original: claudeBase, directory: session, web: false, tools: gateway)
+let closedSandbox = ((settings(closedExe)["sandbox"] as? [String: Any])?["filesystem"] as? [String: Any])?["denyRead"] as? [String] ?? []
+var closedView = WorkspaceInvocation(binding: WorkspaceBinding(roots: [root]), room: room)
+closedView.closedReads = closedExecute.closedReads
+let closedViewArgs = try! closedView.arguments(provider: .claude, original: claudeBase, directory: session, web: false, tools: gateway)
+expect(writeDenials(closedExe).contains("Read(/\(base.path)/closed.json)") && writeDenials(closedExe).contains("Read(/\(base.path)/closed.json/**)")
+       && closedSandbox.contains(base.path + "/closed.json") && writeDenials(closedViewArgs).contains("Read(/\(base.path)/closed.json)"),
+       "closed reads: Claude's Read deny rules in execute and view, and its sandbox's denyRead")
 var geminiExecute = WorkspaceInvocation(binding: execute, room: room, readOnly: false, backupPath: backup.directory)
 _ = geminiExecute.protectKnowledge(syncFolder: sync)
 let geminiExec = try! geminiExecute.arguments(provider: .gemini, original: geminiBase, directory: session, web: false, tools: gateway)
@@ -697,6 +708,12 @@ do {
     let merged = LocalShell.run("read line || printf 'stdin-closed '; printf '%s ' \"$STAGE8_TEST\"; pwd; printf 'stderr\\n' >&2; exit 7", setup: setup)
     expect(merged.failed && merged.text.contains("stdin-closed env-ok ") && merged.text.contains("local-tools")
            && merged.text.contains("stderr\n[exit status 7]"), "working directory, environment, stdin, merged output and nonzero status: \(merged.text)")
+    let secret = fixture("closed/enterprise.json", "secret")
+    setup.closed = [secret.deletingLastPathComponent().path]
+    let closedRead = LocalShell.run("cat closed/enterprise.json", setup: setup)
+    expect(closedRead.failed && !closedRead.text.contains("secret") && !LocalShell.run("cat 'protected \"quoted\"/value'", setup: setup).failed,
+           "a closed folder cannot be read; other files can: \(closedRead.text)")
+    setup.closed = []
     let write = LocalShell.run("printf ok > writable.txt", setup: setup)
     expect(!write.failed && (try? String(contentsOf: tree.appendingPathComponent("writable.txt"), encoding: .utf8)) == "ok",
            "sandboxed shell can write in the workspace: \(write.text)")

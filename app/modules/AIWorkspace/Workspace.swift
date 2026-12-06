@@ -191,6 +191,9 @@ public struct WorkspaceInvocation {
     // Rules the user allowed on Claude's own permission cards for this chat or project ("Bash(make test)",
     // "WebFetch(domain:pypi.org)"): Claude's permissions.allow, below its deny rules. Set by the app per call.
     public var allowRules: [String] = []
+    // Files and folders this AI may not read (the app's Enterprise records): Claude's Read deny rules and sandbox denyRead,
+    // the local shell's profile. Set by the app per call.
+    public var closedReads: [String] = []
     public init(binding: WorkspaceBinding, room: UUID, readOnly: Bool = true, backupPath: String? = nil, account: Account? = nil) {
         self.binding = binding; self.room = room; self.readOnly = readOnly; self.backupPath = backupPath; self.account = account
     }
@@ -338,11 +341,12 @@ public struct WorkspaceInvocation {
         return []
     }
 
-    private func claudeWritePermissions(_ paths: [String]) -> [String: [String]] {
+    private func claudeWritePermissions(_ paths: [String], closed: [String] = []) -> [String: [String]] {
         ["deny": paths.flatMap { path in
             ["Edit(/\(path))", "Edit(/\(path)/**)", "Write(/\(path))", "Write(/\(path)/**)"]
-        }]
+        } + closed.flatMap { ["Read(/\($0))", "Read(/\($0)/**)"] }]
     }
+    var closedReadPaths: [String] { knowledgePathVariants(closedReads.filter { $0.hasPrefix("/") }.map { URL(fileURLWithPath: $0) }) }
 
     public func arguments(provider: Account.Provider, original: [String], directory: URL, web: Bool,
                           tools: WorkspaceTools, screenTools: WorkspaceTools = { _ in nil }) throws -> [String] {
@@ -353,6 +357,7 @@ public struct WorkspaceInvocation {
         let web = web && webAllowed
         let shell = level == .execute && terminalAllowed
         let knowledge = protectsKnowledgeWrites ? knowledgePathVariants(knowledgeWritePaths) : []
+        let closed = closedReadPaths
         var result = original
         switch provider {
         case .claude:
@@ -387,7 +392,7 @@ public struct WorkspaceInvocation {
                 if let i = result.firstIndex(of: "--tools") { result[i + 1] = "default" }
                 if let i = result.firstIndex(of: "--allowedTools") { result.removeSubrange(i...i + 1) }
                 let denied = AutoGuard.claudeDenied + (webAllowed ? [] : ["WebSearch", "WebFetch"])
-                var permissions: [String: Any] = claudeWritePermissions(knowledge)
+                var permissions: [String: Any] = claudeWritePermissions(knowledge, closed: closed)
                 if let userSettings {
                     if !userSettings.deny.isEmpty { permissions["deny"] = ((permissions["deny"] as? [String]) ?? []) + userSettings.deny }
                     if !userSettings.allow.isEmpty { permissions["allow"] = userSettings.allow }
@@ -422,7 +427,7 @@ public struct WorkspaceInvocation {
             let allow = allowRules.filter { $0.hasPrefix("Bash(") ? bash : $0.hasPrefix("WebFetch(") && webAllowed }
             let userAllow = userSettings?.restrictedAllow ?? []
             let hasUserSettings = !(userSettings?.hooks.isEmpty ?? true) || !(userSettings?.deny.isEmpty ?? true) || !userAllow.isEmpty
-            if edit || viewShell || !allow.isEmpty || hasUserSettings {
+            if edit || viewShell || !allow.isEmpty || hasUserSettings || !closed.isEmpty {
                 let protected = (level == .execute ? binding.project?.protectedPaths ?? [] : []) + knowledge
                 let writeDenyPaths: [String]
                 if userSettings != nil {
@@ -431,7 +436,7 @@ public struct WorkspaceInvocation {
                 } else {
                     writeDenyPaths = protected
                 }
-                var permissions: [String: Any] = claudeWritePermissions(writeDenyPaths)
+                var permissions: [String: Any] = claudeWritePermissions(writeDenyPaths, closed: closed)
                 if let userSettings, !userSettings.deny.isEmpty {
                     permissions["deny"] = ((permissions["deny"] as? [String]) ?? []) + userSettings.deny
                 }
@@ -441,7 +446,8 @@ public struct WorkspaceInvocation {
                 if let userSettings, !userSettings.hooks.isEmpty { settings["hooks"] = userSettings.hooks }
                 if level == .execute || viewShell {
                     settings["sandbox"] = ["enabled": true, "autoAllowBashIfSandboxed": bash, "allowUnsandboxedCommands": false,
-                                           "filesystem": ["allowWrite": writable, "denyWrite": userSettings == nil ? protected + fence.denied : writeDenyPaths],
+                                           "filesystem": ["allowWrite": writable, "denyWrite": userSettings == nil ? protected + fence.denied : writeDenyPaths,
+                                                          "denyRead": closed],
                                            "network": ["allowedDomains": SandboxDomains.merged(allow)]]
                 }
                 result += ["--settings", json(settings)]

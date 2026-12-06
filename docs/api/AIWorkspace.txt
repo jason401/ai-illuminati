@@ -21,6 +21,7 @@ FullAutoGuard.environment(_:) | static func environment(_ base: [String : String
 FullAutoGuard.guardedLoginArguments(_:) | static func guardedLoginArguments(_ command: String) -> [String]
 LocalShell | enum LocalShell
 LocalShell.Setup | struct Setup
+LocalShell.Setup.closed | var closed: [String]
 LocalShell.Setup.denied | var denied: [String]
 LocalShell.Setup.environment | var environment: [String : String]
 LocalShell.Setup.folder | var folder: String
@@ -138,6 +139,7 @@ WorkspaceInvocation.account | var account: Account? { get set }
 WorkspaceInvocation.allowRules | var allowRules: [String]
 WorkspaceInvocation.arguments(provider:original:directory:web:tools:screenTools:) | func arguments(provider: Account.Provider, original: [String], directory: URL, web: Bool, tools: WorkspaceTools, screenTools: WorkspaceTools = { _ in nil }) throws -> [String]
 WorkspaceInvocation.binding | var binding: WorkspaceBinding
+WorkspaceInvocation.closedReads | var closedReads: [String]
 WorkspaceInvocation.codexApprovalPolicyForRequests | var codexApprovalPolicyForRequests: String? { get }
 WorkspaceInvocation.codexFullAccessBlocked | var codexFullAccessBlocked: Bool { get }
 WorkspaceInvocation.fileBridge(in:tools:cancellation:) | func fileBridge(in directory: URL, tools: WorkspaceTools, cancellation: DebateCancellation? = nil) throws -> WorkspaceFileBridge

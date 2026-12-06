@@ -4,6 +4,7 @@ import AIAccounts
 import AILocalization
 import AIRuntime
 import AIProjects
+import AIChatRecords
 
 // An Enterprise chat: one the user locked (the chat menu, or "New Enterprise chat"). Only the user locks a chat,
 // and a lock is never removed. In a locked chat only Enterprise accounts of the organization it was locked for,
@@ -60,6 +61,23 @@ public enum Enterprise {
             let key = organization(account.name)
             guard !key.isEmpty, seen.insert(key).inserted else { return nil }
             return EnterpriseLock(organization: key, name: organizationName(account.name), lockedAt: Date())
+        }
+    }
+
+    // What an AI answering in `room` may not read from disk: the locked facts (every AI gets its facts from the app), and the
+    // record, folder and CLI sessions of every Enterprise chat it may not see. The CLIs' and local shell's file rules get them
+    // (WorkspaceInvocation.closedReads); a full-access shell and Codex's and agy's commands can still read the disk.
+    public static func closedReads(room: UUID, account: Account) -> [String] {
+        let list = { ChatLink.shared.conversations() }
+        let chats = Thread.isMainThread ? list() : DispatchQueue.main.sync(execute: list)
+        let here = chats.first { $0.id == room }?.enterpriseLock
+        let closed = chats.filter { chat in
+            guard chat.isEnterprise, chat.id != room, let lock = chat.enterpriseLock else { return false }
+            return !(here?.organization == lock.organization && permits(account, lock: lock))
+        }
+        return [MemoryStore.enterpriseFile.path] + closed.flatMap { chat in
+            ["/\(chat.id.uuidString).json", "/\(chat.id.uuidString).work", "/\(chat.id.uuidString).assets"].map { ChatPaths.dir + $0 }
+                + [NativeSessions.directory(chat.id).path]
         }
     }
 

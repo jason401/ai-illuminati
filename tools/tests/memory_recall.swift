@@ -91,6 +91,7 @@ func recallData() -> MemoryData {
         var item = MemoryItem(text: fact.text)
         item.id = UUID(uuidString: String(format: "%08x-0000-4000-8000-000000000000", 0xf0000001 + i))!
         item.createdAt = Date(timeIntervalSince1970: 1_780_000_000)
+        item.scope = MemoryScope(rawValue: fact.scope)
         return item
     }
     return data

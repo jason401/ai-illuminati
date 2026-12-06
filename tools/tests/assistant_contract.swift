@@ -147,10 +147,11 @@ expect(AssistantPolicy.allows("notion__notion-fetch", profile: .user, notion: "n
        "live Notion reads only in the user's own turn, never writes")
 
 // Sources: ids ignore AI Face's per-answer numbers and the unread mark; the first read only learns.
-let calA = AssistantSources.calendarItems("x\n- 12-05 Sat 15:00–15:30 Study [Cal] #e2\n- 12-06 Sun all day Trip [Cal] #e3")
-let calB = AssistantSources.calendarItems("x\n- 12-05 Sat 15:00–15:30 Study [Cal] #e1")
+let calNow = Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 5, hour: 12))!
+let calA = AssistantSources.calendarItems("x\n- 12-05 Sat 15:00–15:30 Study [Cal] #e2\n- 12-06 Sun all day Trip [Cal] #e3", now: calNow)
+let calB = AssistantSources.calendarItems("x\n- 12-05 Sat 15:00–15:30 Study [Cal] #e1", now: calNow)
 expect(calA.count == 2 && calA[0].id == calB[0].id && calA[0].at != nil, "calendar lines keep their id across answers")
-expect(AssistantSources.mailItems("- #m1 12-05 Sat 12:35 [unread] A <a@b>: Hi [G]")[0].id == AssistantSources.mailItems("- #m4 12-05 Sat 12:35 A <a@b>: Hi [G]")[0].id,
+expect(AssistantSources.mailItems("- #m1 12-05 Sat 12:35 [unread] A <a@b>: Hi [G]", now: calNow)[0].id == AssistantSources.mailItems("- #m4 12-05 Sat 12:35 A <a@b>: Hi [G]", now: calNow)[0].id,
        "reading a mail is not a change")
 let srcStore = AssistantStore(root: root.appendingPathComponent("sources"))
 expect(srcStore.applySync(.calendar, items: calA).isEmpty, "the first read learns")
@@ -173,7 +174,7 @@ let added = AssistantDigest.apply(parsed!, changes: [SourceChange(source: .mail,
 expect(added.first?.tainted == true && srcStore.currentFacts().contains { $0.id == userFact.id }, "mail facts are marked and the user's fact stays")
 let again = try srcStore.addFact(subject: "LW", kind: .progress, text: "thick glass done", source: "user", tainted: false, by: "user", supersedes: userFact.id)
 expect(again.id == userFact.id && srcStore.currentFacts().contains { $0.id == userFact.id }, "replacing a fact by the same line changes nothing")
-let boardText = AssistantBoard.build(store: srcStore, settings: AssistantSettings())
+let boardText = AssistantBoard.build(store: srcStore, settings: AssistantSettings(), now: calNow)
 expect(boardText.contains("thick glass done") && boardText.contains("Study"), "the board carries facts and the calendar")
 
 // Settings and facts from the lane (the shared center, in this test's home).

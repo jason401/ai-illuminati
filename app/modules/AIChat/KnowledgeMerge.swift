@@ -238,9 +238,10 @@ extension KnowledgeSync {
 
     // MARK: Applying (main thread)
 
-    // Applies the other Macs' unread lines and their candidate rows; returns this Mac's inbox rows to share (nil: unreadable).
-    func merge(_ remote: KnowledgeRemote, now: Date) -> [KnowledgeCandidate]? {
-        guard !remote.myPending else { return nil }   // this Mac's own lines and state are what every decision weighs against
+    // Applies the other Macs' unread lines and their candidate rows; returns this Mac's inbox rows to share (nil: unreadable)
+    // and any fact scopes applied from other Macs so `pass` updates state.memoryScopes without echoing them back.
+    func merge(_ remote: KnowledgeRemote, now: Date) -> (shared: [KnowledgeCandidate]?, scopes: [String: String]) {
+        guard !remote.myPending else { return (nil, [:]) }   // this Mac's own lines and state are what every decision weighs against
         let cursor = loadCursor()
         var merger = Merger(sync: self, remote: remote, cursor: cursor, now: now)
         // A Mac whose changes.jsonl or device.json is not here yet: its lines wait and its cursor stays (an empty file would
@@ -282,11 +283,11 @@ extension KnowledgeSync {
             var row = row; row.origin = row.origin ?? mac.id; return row
         } }
         if !rows.isEmpty { _ = candidates.merge(rows, adding: host) }
-        guard let inbox = candidates.globalRows() else { return nil }
+        guard let inbox = candidates.globalRows() else { return (nil, merger.mergedScopes) }
         let before = Set((remote.myCandidates ?? Data()).split(separator: 10)
             .compactMap { try? Self.decoder().decode(KnowledgeCandidate.self, from: Data($0)) }.map(\.id))
         let mine = shareable()
-        return inbox.filter { $0.origin != nil || mine.contains($0.id) || before.contains($0.id) }
+        return (inbox.filter { $0.origin != nil || mine.contains($0.id) || before.contains($0.id) }, merger.mergedScopes)
     }
 
     // A conflict's candidate: the same id on both Macs, from the item and the two versions.
@@ -323,6 +324,7 @@ private struct Merger {
     var cursor: KnowledgeCursor
     let now: Date
     var conflicts: [KnowledgeCandidate] = []
+    var mergedScopes: [String: String] = [:]                     // fact id → scope token applied from another Mac (suppress echo)
     var batch: [KnowledgeChange] = []                            // the content lines of the Mac being applied
     // Saved under a free name while the skill holding theirs leaves it in the same batch (two names swapped): settle.
     private var parked: [(id: UUID, version: Version, line: KnowledgeChange)] = []
@@ -347,10 +349,12 @@ private struct Merger {
             let key = local(line.kind, line.id)
             guard line.op == .add || line.op == .modify || (line.kind == .profile && line.op == .delete) else { continue }
             let hash = line.hash ?? Self.none
+            // A scope-only memory modify carries base == hash: leave the text-version graph untouched.
+            if line.kind == .memory, line.op == .modify, line.base == hash { continue }
             made[key, default: [:]][hash] = max(made[key]?[hash] ?? line.changedAt, line.changedAt)
             if line.by == .user, line.kind != .profile { userMade[key, default: []].insert(hash) }
             // A line without a base (an add) has no parent: "nothing" as its parent would make a cleared profile look older.
-            if let base = line.base { parents[key, default: [:]][hash, default: []].insert(base) }
+            if let base = line.base, base != hash { parents[key, default: [:]][hash, default: []].insert(base) }
         }
         for line in all {
             let key = local(line.kind, line.id)
@@ -723,10 +727,13 @@ private struct Merger {
         let theirs = Version(by: line.by, at: line.changedAt, device: mac.id, mac: mac.name, hash: hash, text: text)
         guard let item = here else {
             guard let uuid = UUID(uuidString: line.id) else { return true }
+            let incoming = Self.incomingScope(line)
             return sync.updateMemory { data in
                 guard !data.items.contains(where: { $0.id == uuid }) else { return }
                 data.items.append(MemoryItem(id: uuid, text: text, createdAt: restore?.createdAt ?? line.at, meeting: meeting,
-                                             restoredAt: restore?.restoredAt))
+                                             restoredAt: restore?.restoredAt, scope: incoming?.scope,
+                                             scopeByUser: incoming?.by == .user ? true : nil, scopeAt: incoming?.at,
+                                             scopeMeeting: incoming?.by == .meeting ? KnowledgeSync.syncedMeeting : nil))
             }
         }
         let mine = SkillDocument.hash(item.text), extra = unexported(key, mine)
@@ -741,13 +748,19 @@ private struct Merger {
             }
         }
         if mine == hash, let at = restore?.restoredAt, at > (item.restoredAt ?? .distantPast) {
-            return sync.updateMemory { data in
+            guard sync.updateMemory({ data in
                 guard let i = data.items.firstIndex(where: { $0.id == item.id }) else { return }
                 if at > (data.items[i].restoredAt ?? .distantPast) { data.items[i].restoredAt = at }
-            }
+            }) else { return false }
+            return mergeScope(line, for: item.id, from: mac)
         }
-        if mine == hash || behind(hash, at: line.changedAt, mine: mine, mineAt: { factVersion(item, key, data).at }, key, extra: extra) { return true }
-        if isAncestor(mine, of: hash, key, extra: extra) { return put(theirs) }
+        if mine == hash || behind(hash, at: line.changedAt, mine: mine, mineAt: { factVersion(item, key, data).at }, key, extra: extra) {
+            return mergeScope(line, for: item.id, from: mac)
+        }
+        if isAncestor(mine, of: hash, key, extra: extra) {
+            guard put(theirs) else { return false }
+            return mergeScope(line, for: item.id, from: mac)
+        }
         let ours = factVersion(item, key, data)
         if KnowledgeSync.wins(theirs.tuple, over: ours.tuple) {
             guard put(theirs) else { return false }
@@ -755,7 +768,53 @@ private struct Merger {
         } else {
             lost(.memory, key, kept: ours, lost: theirs, by: line, from: mac)
         }
-        return true
+        return mergeScope(line, for: item.id, from: mac)
+    }
+
+    // Decodes a line's optional scope: nil (absent / old Mac) or unknown future value returns nil so local scope stays intact.
+    private static func incomingScope(_ line: KnowledgeChange) -> (scope: MemoryScope?, by: SkillAuthor, at: Date)? {
+        guard let raw = line.scope else { return nil }
+        let parsed: MemoryScope?
+        if raw.isEmpty {
+            parsed = nil
+        } else if let valid = MemoryScope(rawValue: raw) {
+            parsed = valid
+        } else {
+            return nil
+        }
+        return (parsed, line.scopeBy ?? line.by, line.scopeChangedAt)
+    }
+
+    // Merges scope independently of text: user edits beat AI/review classifications, else later timestamp wins.
+    private mutating func mergeScope(_ line: KnowledgeChange, for id: UUID, from mac: KnowledgeRemote.Mac) -> Bool {
+        guard let incoming = Self.incomingScope(line) else { return true }
+        var appliedToken: String?
+        let ok = sync.updateMemory { data in
+            guard let i = data.items.firstIndex(where: { $0.id == id }) else { return }
+            let current = data.items[i]
+            let oursByUser = current.scopeByUser == true
+            let theirsByUser = incoming.by == .user
+            if current.scope == incoming.scope && oursByUser == theirsByUser { return }
+            if current.scope == nil && !oursByUser {
+                guard incoming.scope != nil || theirsByUser else { return }
+                data.items[i].scope = incoming.scope
+                data.items[i].scopeByUser = theirsByUser ? true : nil
+                data.items[i].scopeAt = incoming.at
+                data.items[i].scopeMeeting = incoming.by == .meeting ? KnowledgeSync.syncedMeeting : nil
+                appliedToken = incoming.scope?.rawValue ?? ""
+                return
+            }
+            let oursBy: SkillAuthor = oursByUser ? .user : (current.scopeMeeting != nil || current.meeting != nil ? .meeting : .ai)
+            let oursAt = current.scopeAt ?? current.createdAt
+            guard KnowledgeSync.wins((incoming.by, incoming.at, mac.id), over: (oursBy, oursAt, sync.deviceID)) else { return }
+            data.items[i].scope = incoming.scope
+            data.items[i].scopeByUser = theirsByUser ? true : nil
+            data.items[i].scopeAt = incoming.at
+            data.items[i].scopeMeeting = incoming.by == .meeting ? KnowledgeSync.syncedMeeting : nil
+            appliedToken = incoming.scope?.rawValue ?? ""
+        }
+        if ok, let appliedToken { mergedScopes[id.uuidString] = appliedToken }
+        return ok
     }
 
     private func factVersion(_ item: MemoryItem, _ key: String, _ data: MemoryData) -> Version {
@@ -764,7 +823,7 @@ private struct Merger {
         if let line = mineLast[key], line.hash == hash { by = line.by; at = line.changedAt }
         else {
             by = item.meeting == nil ? .user : .meeting
-            at = data.history.last { $0.old.id == item.id && $0.new == item.text }?.at ?? item.createdAt
+            at = data.history.last { $0.old.id == item.id && $0.new == item.text && $0.old.text != item.text }?.at ?? item.createdAt
         }
         return Version(by: by, at: max(at, item.restoredAt ?? .distantPast), device: sync.deviceID,
                        mac: L("이 Mac", "this Mac"), hash: hash, text: item.text)

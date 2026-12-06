@@ -183,7 +183,7 @@ public final class SkillLink: ToolProvider {
             case .skill:
                 return shared + " A global skill's name, description and body must contain reusable procedures only, with no data, such as specific files, measurements, results, or people's names. Cite evidence separately without private data. Use project scope for project-specific procedures. Optional replaces is the previous skill name in the same scope."
             case .memory:
-                return shared + " Propose a short fact for the user's memory in their language. Optional replaces_id is the ID of the existing fact."
+                return shared + " Propose a short fact for the user's memory in their language. Optional replaces_id is the ID of the existing fact. Optional scope: core (identity, tone, answer style), work (research, projects, dev), or personal (food, hobbies, travel, investing, daily life); omit if unsure."
             }
         }
     }
@@ -393,7 +393,8 @@ public final class SkillLink: ToolProvider {
         if edits.contains(.delete) { tools.append(tool(Edit.delete.rawValue, Self.deleteRule, ["name"])) }
         for proposal in Proposal.allCases where mayPropose(proposal, scope: scope, context: context) {
             tools.append(tool(proposal.rawValue, proposal.description, proposal.required,
-                              scopes: proposal == .skill ? ["global", "project"] : [], optional: [proposal.replacement]))
+                              scopes: proposal == .skill ? ["global", "project"] : MemoryScope.allCases.map(\.rawValue),
+                              optional: proposal == .skill ? [proposal.replacement] : [proposal.replacement, "scope"]))
         }
         return tools
     }
@@ -430,15 +431,18 @@ public final class SkillLink: ToolProvider {
             return toolFailure(L("이 답에서는 후보를 올릴 수 없어요.", "Candidates are unavailable for this answer."))
         }
         var arguments = arguments
-        let replacement = arguments[proposal.replacement]
-        if replacement is NSNull || (replacement as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true {
-            arguments.removeValue(forKey: proposal.replacement)
+        let optionalFields = proposal == .memory ? [proposal.replacement, "scope"] : [proposal.replacement]
+        for key in optionalFields {
+            let value = arguments[key]
+            if value is NSNull || (value as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true {
+                arguments.removeValue(forKey: key)
+            }
         }
         let fields = arguments.compactMapValues { ($0 as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }
         guard let evidence = fields["evidence"], !evidence.isEmpty else {
             return toolFailure(L("무엇이 성공했는지 증거를 적어 주세요.", "Include evidence of what worked."))
         }
-        let allowed = Set(proposal.required + [proposal.replacement])
+        let allowed = Set(proposal.required + optionalFields)
         guard fields.count == arguments.count, Set(fields.keys).isSubset(of: allowed),
               proposal.required.allSatisfy({ fields[$0]?.isEmpty == false }) else {
             return toolFailure(L("후보에 필요한 항목을 확인해 주세요.", "Check the candidate's fields."))
@@ -468,6 +472,12 @@ public final class SkillLink: ToolProvider {
             guard let text = fields["text"], text.count <= MemoryStore.itemLength, !text.contains(where: \.isNewline),
                   !MemoryStore.looksSecret(text) else {
                 return toolFailure(L("비밀 정보 없이 기억할 사실을 한 줄로 적어 주세요.", "Enter one short fact without secrets."))
+            }
+            if let rawScope = fields["scope"] {
+                guard let parsed = MemoryScope.parse(rawScope) else {
+                    return toolFailure(L("분류는 core, work, personal 중 하나이거나 비워 주세요.", "Scope must be core, work, personal, or omitted."))
+                }
+                content["scope"] = parsed.rawValue
             }
         }
         let todo = context.projectRun.flatMap { _ in

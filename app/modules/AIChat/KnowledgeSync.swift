@@ -39,15 +39,21 @@ struct KnowledgeChange: Codable, Equatable {
     var device: String
     var createdAt: Date?    // a restored fact's original save date
     var lifecycleAt: Double?  // exact timestamp of a delete or a restored add (ISO dates have whole seconds)
+    // Optional memory scope (core/work/personal, or "" when cleared); ignored by older Macs, text hash stays unchanged.
+    var scope: String?
+    var scopeBy: SkillAuthor?
+    var scopeAt: Double?
 
     var changedAt: Date { lifecycleAt.map(Date.init(timeIntervalSinceReferenceDate:)) ?? at }
     var restoredAt: Date? { op == .add && lifecycleAt != nil ? changedAt : nil }
+    var scopeChangedAt: Date { scopeAt.map(Date.init(timeIntervalSinceReferenceDate:)) ?? changedAt }
 }
 
 struct KnowledgeState: Codable, Equatable {
     struct Skill: Codable, Equatable { var name: String; var hash: String; var enabled: Bool }
     var skills: [String: Skill] = [:]
     var memory: [String: String] = [:]   // fact id → text hash
+    var memoryScopes: [String: String]?  // fact id → scope raw value (or "" when user-cleared); omitted when empty
     var profile: String?                 // nil: no profile
 }
 
@@ -168,10 +174,11 @@ final class KnowledgeSync {
                 DispatchQueue.main.async {
                     // Still this folder: one left meanwhile has its host.json let go, and this read must not claim it again.
                     guard self.target?.folder == target.folder, self.isAllowed else { return }
-                    let shared = self.merge(remote, now: Date())
+                    let merged = self.merge(remote, now: Date())
                     let memory = self.memory()   // read now, while it is on
                     self.io.async {
-                        if self.pass(target, memory: memory, remote: remote, shared: shared) == nil { DispatchQueue.main.async { self.retryLater() } }
+                        if self.pass(target, memory: memory, remote: remote, shared: merged.shared,
+                                     mergedScopes: merged.scopes) == nil { DispatchQueue.main.async { self.retryLater() } }
                     }
                 }
             }
@@ -192,13 +199,14 @@ final class KnowledgeSync {
         guard let target else { return nil }
         allow(true)
         let remote = io.sync { read(target, now: now) }
-        let shared = merge(remote, now: now)
+        let merged = merge(remote, now: now)
         let memory = self.memory()
-        return io.sync { pass(target, memory: memory, remote: remote, shared: shared, now: now) }
+        return io.sync { pass(target, memory: memory, remote: remote, shared: merged.shared, mergedScopes: merged.scopes, now: now) }
     }
 
     @discardableResult
-    private func pass(_ target: Target, memory data: MemoryData?, remote: KnowledgeRemote, shared: [KnowledgeCandidate]?, now: Date = Date()) -> Int? {
+    private func pass(_ target: Target, memory data: MemoryData?, remote: KnowledgeRemote, shared: [KnowledgeCandidate]?,
+                      mergedScopes: [String: String] = [:], now: Date = Date()) -> Int? {
         guard isAllowed else { return nil }
         let fm = FileManager.default
         let mine = myFolder(target.folder)
@@ -228,10 +236,11 @@ final class KnowledgeSync {
         var lines: [KnowledgeChange] = []
         func line(_ kind: KnowledgeChange.Kind, _ op: KnowledgeChange.Op, _ id: String, at: Date, by: SkillAuthor, base: String?,
                   hash: String?, name: String? = nil, enabled: Bool? = nil, text: String? = nil, createdAt: Date? = nil,
-                  lifecycleAt: Date? = nil) {
+                  lifecycleAt: Date? = nil, scope: String? = nil, scopeBy: SkillAuthor? = nil, scopeAt: Date? = nil) {
             lines.append(KnowledgeChange(kind: kind, op: op, id: id, at: at, by: by, base: base, hash: hash, name: name,
                                          enabled: enabled, text: text, initial: initial, device: deviceID, createdAt: createdAt,
-                                         lifecycleAt: lifecycleAt?.timeIntervalSinceReferenceDate))
+                                         lifecycleAt: lifecycleAt?.timeIntervalSinceReferenceDate,
+                                         scope: scope, scopeBy: scopeBy, scopeAt: scopeAt?.timeIntervalSinceReferenceDate))
         }
         var exportedRestores: [KnowledgeChange.Kind: [String: Date]] = [:]
         for row in remote.mine {
@@ -297,29 +306,58 @@ final class KnowledgeSync {
                 line(.profile, profile == nil ? .delete : was.profile == nil ? .add : .modify, "profile", at: now, by: .user,
                      base: was.profile, hash: state.profile, text: profile)
             }
+            var scopes: [String: String] = [:]
             for item in data.items {
                 let id = item.id.uuidString, hash = SkillDocument.hash(item.text)
                 state.memory[id] = hash
                 let before = was.memory[id]
+                let beforeScope = was.memoryScopes?[id]
+                let scopeToken: String? = item.scope?.rawValue ?? (item.scopeByUser == true ? "" : nil)
+                if let scopeToken { scopes[id] = scopeToken }
+                let scopeChanged = beforeScope != scopeToken
+                let outScope: String? = scopeToken ?? (beforeScope != nil ? "" : nil)
+                let outScopeBy: SkillAuthor?
+                if outScope == nil {
+                    outScopeBy = nil
+                } else if item.scopeByUser == true {
+                    outScopeBy = .user
+                } else if scopeToken == nil || item.scopeMeeting != nil || item.meeting != nil {
+                    outScopeBy = .meeting
+                } else {
+                    outScopeBy = .ai
+                }
+                let outScopeAt: Date? = outScope == nil ? nil : (scopeToken == nil ? (item.scopeAt ?? now) : (item.scopeAt ?? item.createdAt))
                 if let restored = item.restoredAt, before == nil || newRestore(.memory, id, restored) {
                     line(.memory, .add, id, at: restored, by: item.meeting == nil ? .user : .meeting, base: nil, hash: hash, text: item.text,
-                         createdAt: item.createdAt, lifecycleAt: restored)
+                         createdAt: item.createdAt, lifecycleAt: restored, scope: outScope, scopeBy: outScopeBy, scopeAt: outScopeAt)
                     continue
                 }
                 guard let before else {
-                    line(.memory, .add, id, at: item.createdAt, by: item.meeting == nil ? .user : .meeting, base: nil, hash: hash, text: item.text)
+                    line(.memory, .add, id, at: item.createdAt, by: item.meeting == nil ? .user : .meeting, base: nil, hash: hash, text: item.text,
+                         scope: outScope, scopeBy: outScopeBy, scopeAt: outScopeAt)
                     continue
                 }
-                guard before != hash else { continue }
-                let change = data.history.last { $0.old.id == item.id && $0.new == item.text }
-                line(.memory, .modify, id, at: change?.at ?? now, by: change?.meeting == nil ? .user : .meeting, base: before, hash: hash, text: item.text)
+                // A scope-only change just received from another Mac updates state.memoryScopes without echoing another line.
+                let scopeEcho = before == hash && mergedScopes[id] == (scopeToken ?? "")
+                guard before != hash || (scopeChanged && !scopeEcho) else { continue }
+                if before != hash {
+                    let change = data.history.last { $0.old.id == item.id && $0.new == item.text && $0.old.text != item.text }
+                    line(.memory, .modify, id, at: change?.at ?? now, by: change?.meeting == nil ? .user : .meeting, base: before, hash: hash,
+                         text: item.text, scope: outScope, scopeBy: outScopeBy, scopeAt: outScopeAt)
+                } else {
+                    // Scope-only change: base == hash keeps text-hash history untouched and lets older Macs skip it cleanly.
+                    let textChange = data.history.last { $0.old.id == item.id && $0.new == item.text && $0.old.text != item.text }
+                    line(.memory, .modify, id, at: textChange?.at ?? item.createdAt, by: item.meeting == nil ? .user : .meeting,
+                         base: before, hash: hash, text: item.text, scope: outScope, scopeBy: outScopeBy, scopeAt: outScopeAt)
+                }
             }
+            state.memoryScopes = scopes.isEmpty ? nil : scopes
             for (id, before) in was.memory.sorted(by: { $0.key < $1.key }) where state.memory[id] == nil {
                 let change = data.history.last { $0.old.id.uuidString == id && $0.new == nil }
                 let at = change?.at ?? now
                 line(.memory, .delete, id, at: at, by: change?.meeting == nil ? .user : .meeting, base: before, hash: nil, lifecycleAt: at)
             }
-        } else { state.memory = was.memory; state.profile = was.profile }
+        } else { state.memory = was.memory; state.memoryScopes = was.memoryScopes; state.profile = was.profile }
 
         // The lines, then the state they add up to: a pass cut short repeats its lines rather than losing them.
         guard isAllowed else { return nil }

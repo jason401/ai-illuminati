@@ -400,7 +400,38 @@ func testKnowledgeSync() {
     let rows = { ((try? String(contentsOf: changesFile, encoding: .utf8)) ?? "").split(separator: "\n") }
     expect(a.syncNow() == 1 && rows().count == lines().count + 1 && lines().last?.kind == .profile && lines().last?.text == "Postdoc at Stanford",
            "after a line cut short, the next line still reads")
-    print("PASS: knowledge sync: own folder, first full export, modify/enable/disable/tombstones with base hashes, host kept, off writes nothing, unreadable stores and cut lines")
+    // Memory scope sync (memory plan 2-1): scope goes out on add and scope-only modify (base == hash) without breaking older Macs.
+    let scopedFact = MemoryItem(text: "Prefers dark roast", by: "Claude", scope: .personal)
+    memory.items.append(scopedFact)
+    let beforeScopeRaw = rows().count
+    expect(a.syncNow() == 1, "adding a scoped fact writes one line")
+    let addedScoped = lines().last
+    expect(addedScoped?.kind == .memory && addedScoped?.op == .add && addedScoped?.scope == "personal"
+           && addedScoped?.hash == SkillDocument.hash("Prefers dark roast"),
+           "memory add carries scope while keeping the text-only hash")
+    // Scope-only change (user edit in Settings): emits modify with base == hash so older Macs skip cleanly.
+    let scopeIndex = memory.items.firstIndex { $0.id == scopedFact.id }!
+    memory.items[scopeIndex].scope = .work
+    memory.items[scopeIndex].scopeByUser = true
+    memory.items[scopeIndex].scopeAt = Date(timeIntervalSince1970: 1_800_000_500)
+    expect(a.syncNow() == 1, "scope-only edit writes one line")
+    let scopeOnlyLine = lines().last
+    expect(scopeOnlyLine?.kind == .memory && scopeOnlyLine?.op == .modify
+           && scopeOnlyLine?.base == SkillDocument.hash("Prefers dark roast")
+           && scopeOnlyLine?.hash == SkillDocument.hash("Prefers dark roast")
+           && scopeOnlyLine?.scope == "work" && scopeOnlyLine?.scopeBy == .user,
+           "scope-only modify keeps base == hash and carries scope + user author")
+    // Simulated older Mac decoder (without scope/scopeBy/scopeAt fields) decodes every line cleanly.
+    struct LegacyKnowledgeChange: Decodable {
+        let kind: String; let op: String; let id: String; let base: String?; let hash: String?; let text: String?
+    }
+    let rawLines = rows().dropFirst(beforeScopeRaw)
+    let legacyDecoded = rawLines.compactMap { try? DeviceSync.decoder().decode(LegacyKnowledgeChange.self, from: Data($0.utf8)) }
+    expect(legacyDecoded.count == 2 && legacyDecoded[1].op == "modify" && legacyDecoded[1].base == legacyDecoded[1].hash,
+           "older Macs decode new scope lines without error and see base == hash on scope-only updates")
+    expect(a.syncNow() == 0, "unchanged scope writes no extra line")
+
+    print("PASS: knowledge sync: own folder, first full export, modify/enable/disable/tombstones with base hashes, scope sync & legacy compatibility, host kept, off writes nothing, unreadable stores and cut lines")
 }
 
 /// "Sync skills & memory" 2/3: two throwaway Mac folders and one throwaway sync folder stand in for two Macs and iCloud Drive.
@@ -696,7 +727,69 @@ func testKnowledgeSyncMerge() {
     expect(shared.merge([remoteRow, orphan], adding: true), "rows in this Mac's inbox")
     let eligible = KnowledgeReviewLink.eligible(Discussion(model: AppModel(persist: false))).map(\.row.id)
     expect(eligible.contains(remoteRow.id) && !eligible.contains(orphan.id), "another Mac's candidate is reviewed here; one whose chat is gone is not")
-    print("PASS: knowledge sync 2/3: other Macs' changes applied once, waits for SKILL.md, tombstones, user first (also over an AI delete), undone edits, held conflicts, profile clears, conflict-merge candidates, review Mac and takeover")
+
+    // Memory scope merge (memory plan 2-1): scope syncs across Macs, user choice beats AI/review, old Mac text edits
+    // preserve local scope, and unknown future scope values are ignored safely.
+    let scopedA = MemoryItem(text: "Drinks pour-over coffee", createdAt: at(700), scope: .personal)
+    mini.memory.items.append(scopedA)
+    _ = mini.sync.syncNow(now: at(701)); _ = book.sync.syncNow(now: at(702)); _ = mini.sync.syncNow(now: at(703))
+    func scopeOf(_ mac: Mac, _ id: UUID) -> MemoryScope? { mac.memory.items.first { $0.id == id }?.scope }
+    expect(scopeOf(book, scopedA.id) == .personal, "new scoped fact syncs its scope to the other Mac")
+    // Mac mini classifies via review (.work at t=710) while MacBook user sets .core (earlier at t=705): user wins on both Macs!
+    if let i = mini.memory.items.firstIndex(where: { $0.id == scopedA.id }) {
+        mini.memory.items[i].scope = .work; mini.memory.items[i].scopeByUser = nil; mini.memory.items[i].scopeAt = at(710)
+    }
+    if let i = book.memory.items.firstIndex(where: { $0.id == scopedA.id }) {
+        book.memory.items[i].scope = .core; book.memory.items[i].scopeByUser = true; book.memory.items[i].scopeAt = at(705)
+    }
+    _ = mini.sync.syncNow(now: at(711)); _ = book.sync.syncNow(now: at(712))
+    _ = mini.sync.syncNow(now: at(713)); _ = book.sync.syncNow(now: at(714))
+    expect(scopeOf(mini, scopedA.id) == .core && scopeOf(book, scopedA.id) == .core
+           && mini.memory.items.first { $0.id == scopedA.id }?.scopeByUser == true,
+           "user scope choice beats a later AI/review scope change on both Macs")
+    // User clearing scope to nil ("") syncs to the other Mac without echoing a redundant scope-only line back.
+    if let i = mini.memory.items.firstIndex(where: { $0.id == scopedA.id }) {
+        mini.memory.items[i].scope = nil; mini.memory.items[i].scopeByUser = true; mini.memory.items[i].scopeAt = at(720)
+    }
+    expect(mini.sync.syncNow(now: at(721)) == 1, "clearing scope writes one line on the editing Mac")
+    expect(book.sync.syncNow(now: at(722)) == 0, "the receiving Mac applies the scope update without echoing another line")
+    expect(scopeOf(book, scopedA.id) == nil && book.memory.items.first { $0.id == scopedA.id }?.scopeByUser == true,
+           "user clearing scope syncs to the other Mac")
+    // A review-classified scope keeps meeting authorship across Macs and does not echo back.
+    let reviewFact = MemoryItem(text: "Likes jazz standards", createdAt: at(723))
+    mini.memory.items.append(reviewFact)
+    _ = mini.sync.syncNow(now: at(724)); _ = book.sync.syncNow(now: at(725))
+    if let i = mini.memory.items.firstIndex(where: { $0.id == reviewFact.id }) {
+        mini.memory.items[i].scope = .personal; mini.memory.items[i].scopeAt = at(726); mini.memory.items[i].scopeMeeting = UUID()
+    }
+    expect(mini.sync.syncNow(now: at(727)) == 1 && book.sync.syncNow(now: at(728)) == 0,
+           "review classification writes once on the host Mac and does not echo on the receiving Mac")
+    expect(scopeOf(book, reviewFact.id) == .personal && book.memory.items.first { $0.id == reviewFact.id }?.scopeMeeting != nil,
+           "receiving Mac preserves review scope and its meeting authorship")
+    // Old Mac editing text (line without scope field) preserves the new Mac's existing scope; unknown future scope is ignored.
+    if let i = mini.memory.items.firstIndex(where: { $0.id == scopedA.id }) {
+        mini.memory.items[i].scope = .personal; mini.memory.items[i].scopeByUser = true; mini.memory.items[i].scopeAt = at(730)
+    }
+    _ = mini.sync.syncNow(now: at(731)); _ = book.sync.syncNow(now: at(732))
+    let oldTextHash = SkillDocument.hash("Drinks pour-over coffee")
+    let newTextHash = SkillDocument.hash("Drinks pour-over coffee every morning")
+    let legacyTextEdit = KnowledgeChange(kind: .memory, op: .modify, id: scopedA.id.uuidString, at: at(740), by: .user,
+                                         base: oldTextHash, hash: newTextHash, text: "Drinks pour-over coffee every morning",
+                                         device: "mac-b")
+    let futureScopeEdit = KnowledgeChange(kind: .memory, op: .modify, id: scopedA.id.uuidString, at: at(745), by: .user,
+                                          base: newTextHash, hash: newTextHash, text: "Drinks pour-over coffee every morning",
+                                          device: "mac-b", scope: "future_scope", scopeBy: .user,
+                                          scopeAt: at(745).timeIntervalSinceReferenceDate)
+    let enc = KnowledgeSync.encoder(); enc.outputFormatting = [.sortedKeys]
+    var appended = Data()
+    for row in [legacyTextEdit, futureScopeEdit] { appended.append(try! enc.encode(row)); appended.append(10) }
+    expect(KnowledgeSync.append(appended, to: bookChanges), "appended legacy text edit and future-scope edit")
+    _ = mini.sync.syncNow(now: at(750))
+    expect(text(mini, scopedA.id) == "Drinks pour-over coffee every morning"
+           && scopeOf(mini, scopedA.id) == .personal,
+           "an older Mac's text edit without scope and an unknown future scope both preserve the local scope")
+
+    print("PASS: knowledge sync 2/3: other Macs' changes applied once, waits for SKILL.md, tombstones, user first (also over an AI delete), undone edits, held conflicts, profile clears, conflict-merge candidates, scope sync & legacy compatibility, review Mac and takeover")
 }
 
 /// 연동 A③: a skill renamed on one Mac to a name another skill has here, or a line refused for good, never stops the cursor.

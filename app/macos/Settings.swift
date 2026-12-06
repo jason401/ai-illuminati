@@ -1754,6 +1754,21 @@ private struct MemoryRow: View {
                                             "Saved in a \($0.name) Enterprise chat: given to AIs only in that organization's Enterprise chats.") } ?? "")
             }
             Spacer()
+            Picker("", selection: Binding(
+                get: { item.scope },
+                set: { MemoryStore.shared.setScope(item.id, $0) }
+            )) {
+                Text(L("미분류", "Unset")).tag(MemoryScope?.none)
+                ForEach(MemoryScope.allCases, id: \.self) { scope in
+                    Text(scope.title).tag(MemoryScope?.some(scope))
+                }
+            }
+            .labelsHidden()
+            .pickerStyle(.menu)
+            .controlSize(.small)
+            .frame(width: 92)
+            .help(L("핵심: 이름·말투처럼 항상 포함 · 연구·업무: 연구·개발 · 개인: 사생활 취향 · 미분류: 항상 포함",
+                    "Core: always included (identity, tone) · Work: research and dev · Personal: personal tastes · Unset: always included"))
             Button(action: { MemoryStore.shared.remove(item.id) }) { Image(systemName: "trash") }
                 .buttonStyle(.borderless).help(L("지우기", "Remove"))
         }

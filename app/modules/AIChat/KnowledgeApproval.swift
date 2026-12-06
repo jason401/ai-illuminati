@@ -8,11 +8,20 @@ import AIProjects
 // (the skill stays 🔒, the fact stays the user's, history records it under the review's batch so its Undo takes it back
 // too); [Reject] drops it. A skill or fact changed since is not applied: the item closes.
 struct KnowledgeProposal: Codable, Equatable {
+    struct ScopeChange: Codable, Equatable {
+        var fact: UUID
+        var text: String
+        var scope: MemoryScope
+        var reason: String? = nil
+    }
     var name: String? = nil, description: String? = nil, body: String? = nil   // skill: what the meeting would save
     var text: String? = nil                                                    // memory: the fact's new text
     var oldName: String? = nil, oldDescription: String? = nil, oldBody: String? = nil
     var oldText: String? = nil
     var hash: String? = nil   // the skill's content hash when the meeting decided
+    var scope: MemoryScope? = nil          // memory modify: optional new scope
+    var oldScope: MemoryScope? = nil       // memory modify: scope when the meeting decided
+    var scopes: [ScopeChange]? = nil       // batch classification of unclassified facts (1 Inbox item)
 }
 
 struct KnowledgeDiffLine: Equatable {
@@ -27,10 +36,14 @@ struct KnowledgeApproval: Identifiable, Equatable {
     let at: Date
     let outcome: KnowledgeReviewRecord.Outcome
     var id: UUID { outcome.candidate }
-    var isSkill: Bool { outcome.proposal?.text == nil }
+    var isClassification: Bool { outcome.proposal?.scopes != nil }
+    var isSkill: Bool { outcome.proposal?.text == nil && outcome.proposal?.scopes == nil }
 
     var title: String {
-        isSkill ? L("🔒 스킬 \(outcome.skill ?? outcome.proposal?.oldName ?? "")", "🔒 Skill \(outcome.skill ?? outcome.proposal?.oldName ?? "")")
+        if let scopes = outcome.proposal?.scopes {
+            return L("기억 분류 (\(scopes.count)개)", "Memory categories (\(scopes.count))")
+        }
+        return isSkill ? L("🔒 스킬 \(outcome.skill ?? outcome.proposal?.oldName ?? "")", "🔒 Skill \(outcome.skill ?? outcome.proposal?.oldName ?? "")")
             : L("내 기억", "My memory")
     }
     var reason: String {
@@ -39,6 +52,9 @@ struct KnowledgeApproval: Identifiable, Equatable {
     }
     var diff: [KnowledgeDiffLine] {
         guard let p = outcome.proposal else { return [] }
+        if let scopes = p.scopes {
+            return scopes.map { KnowledgeDiffLine(kind: .added, text: "[\($0.scope.title)] \($0.text)") }
+        }
         if !isSkill { return KnowledgeApproval.diff(p.oldText ?? "", p.text ?? "") }
         func page(_ name: String?, _ description: String?, _ body: String?) -> String {
             [name ?? "", description ?? "", "", body ?? ""].joined(separator: "\n")
@@ -106,6 +122,16 @@ struct KnowledgeApproval: Identifiable, Equatable {
         let changedSince = L("그 사이 바뀌어서 적용하지 않았어요.", "It changed since the review, so it was not applied.")
         guard apply else { return close(.dropped, .rejected, why: L("사용자가 거절함", "Rejected by the user")) }
         let by = L("지식 검토 회의 · 사용자 승인", "Knowledge review · approved by the user")
+        if let scopes = proposal.scopes {
+            let ids = Set(scopes.map(\.fact))
+            if MemoryStore.shared.snapshot.items.contains(where: { $0.scopeMeeting == review && ids.contains($0.id) }) {
+                return close(.applied, .applied)
+            }
+            let result = MemoryStore.shared.applyScopes(scopes.map { ($0.fact, $0.scope, $0.text) }, meeting: review, now: now)
+            guard result.saved else { return .failed(L("기억을 저장하지 못했어요.", "Memory could not be saved.")) }
+            guard result.applied > 0 else { return close(.refused, .changed, why: changedSince) }
+            return close(.applied, .applied)
+        }
         if outcome.proposal?.text == nil {
             let project = outcome.project
             func finish(_ name: String) -> Decision {
@@ -143,7 +169,7 @@ struct KnowledgeApproval: Identifiable, Equatable {
         // change() keeps the fact the user's (its `meeting` stays nil); the history entry carries the review for its Undo.
         // `expected` compares the fact with what the meeting saw inside the same write.
         switch MemoryStore.shared.change(factID.uuidString, to: text, room: nil, turn: nil, by: by, meeting: review,
-                                         expected: proposal.oldText ?? "") {
+                                         expected: proposal.oldText ?? "", factScope: proposal.scope, now: now) {
         case .changed: return close(.applied, .applied)
         case .refused(let why) where why == MemoryStore.changedSince: return close(.refused, .changed, why: changedSince)
         case .refused(let why):

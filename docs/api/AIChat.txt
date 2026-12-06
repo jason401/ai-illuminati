@@ -403,6 +403,7 @@ InboxWatch.stop() | func stop()
 KnowledgeDecision | struct KnowledgeDecision
 KnowledgeDecision.Action | enum Action
 KnowledgeDecision.Action.add | case add
+KnowledgeDecision.Action.classify | case classify
 KnowledgeDecision.Action.drop | case drop
 KnowledgeDecision.Action.init(rawValue:) | init?(rawValue: String)
 KnowledgeDecision.Action.modify | case modify
@@ -477,6 +478,7 @@ MemoryItem.id | var id: UUID
 MemoryItem.init(from:) | init(from decoder: any Decoder) throws
 MemoryItem.lock | var lock: EnterpriseLock? { get }
 MemoryItem.roomTitle | var roomTitle: String?
+MemoryItem.scope | var scope: MemoryScope? { get }
 MemoryItem.text | var text: String
 MemoryLink | final class MemoryLink
 MemoryLink.active | var active: Bool { get }
@@ -485,6 +487,12 @@ MemoryLink.newestTurn(_:) | func newestTurn(_ room: UUID) -> UUID?
 MemoryLink.shared | static let shared: MemoryLink
 MemoryLink.tools() | func tools() -> [[String : Any]]
 MemoryLink.tools(context:) | func tools(context: ToolContext) -> [[String : Any]]
+MemoryScope | enum MemoryScope
+MemoryScope.core | case core
+MemoryScope.init(rawValue:) | init?(rawValue: String)
+MemoryScope.personal | case personal
+MemoryScope.title | var title: String { get }
+MemoryScope.work | case work
 MemoryStore | final class MemoryStore
 MemoryStore.assistantRule(question:) | func assistantRule(question: String) -> String
 MemoryStore.data | @Published var data: MemoryData { get set }
@@ -495,6 +503,7 @@ MemoryStore.remove(_:) | func remove(_ id: UUID)
 MemoryStore.removeAll() | func removeAll()
 MemoryStore.setItem(_:text:) | func setItem(_ id: UUID, text: String)
 MemoryStore.setProfile(_:) | func setProfile(_ text: String)
+MemoryStore.setScope(_:_:) | func setScope(_ id: UUID, _ scope: MemoryScope?)
 MemoryStore.shared | static let shared: MemoryStore
 MemoryStore.update(_:) | @discardableResult func update(_ edit: (inout MemoryData) -> Void) -> Bool
 MemoryStore.usage() | func usage() -> [String : UsageEntry]

@@ -17,6 +17,25 @@ import AIWorkspace
 // hidden review meeting adds, changes or drops them (KnowledgeReview.swift; the user's facts and 🔒 skills only after
 // Inbox approval). Profile and facts go to the other Macs through iCloud Drive only with "Sync skills & memory" on
 // (off by default, KnowledgeSync.swift); otherwise they stay on this Mac.
+// Classification for relevance filtering (memory plan 2-1): core (identity, tone, answer style — always included),
+// work (research, projects, dev), personal (daily life, food, hobbies, travel, investing). nil: unclassified (always included).
+public enum MemoryScope: String, Codable, CaseIterable, Equatable {
+    case core, work, personal
+
+    public var title: String {
+        switch self {
+        case .core: return L("핵심", "Core")
+        case .work: return L("연구·업무", "Work")
+        case .personal: return L("개인", "Personal")
+        }
+    }
+
+    static func parse(_ raw: String?) -> MemoryScope? {
+        guard let raw else { return nil }
+        return MemoryScope(rawValue: raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+    }
+}
+
 public struct MemoryItem: Codable, Identifiable, Equatable {
     public var id = UUID()
     public var text: String
@@ -30,9 +49,39 @@ public struct MemoryItem: Codable, Identifiable, Equatable {
     // Saved in an Enterprise chat: only chats with this organization's lock see it. nil: every chat and every AI.
     // A personal lock is never kept here: a personal fact may go to Enterprise accounts like any other.
     public internal(set) var lock: EnterpriseLock?
+    // Relevance category (core/work/personal). nil: unclassified, always included like before.
+    public internal(set) var scope: MemoryScope?
+    var scopeByUser: Bool? // true when the user chose or cleared `scope` in Settings: takes priority over AI/review
+    var scopeAt: Date?     // when `scope` was last changed (sync conflict resolution)
+    var scopeMeeting: UUID? // the knowledge review that classified `scope` (Undo reverts without bloating `history`)
 
     // What the AI sees and passes back: the first 8 characters of the id.
     var shortID: String { String(id.uuidString.prefix(8)).lowercased() }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, text, createdAt, room, turn, roomTitle, by, meeting, restoredAt, lock, scope, scopeByUser, scopeAt, scopeMeeting
+    }
+}
+
+// Older memory.json files have no scope fields, and future versions may add scope names: decode unknown values as nil.
+extension MemoryItem {
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        text = try c.decode(String.self, forKey: .text)
+        createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
+        room = try c.decodeIfPresent(UUID.self, forKey: .room)
+        turn = try c.decodeIfPresent(UUID.self, forKey: .turn)
+        roomTitle = try c.decodeIfPresent(String.self, forKey: .roomTitle)
+        by = try c.decodeIfPresent(String.self, forKey: .by)
+        meeting = try c.decodeIfPresent(UUID.self, forKey: .meeting)
+        restoredAt = try c.decodeIfPresent(Date.self, forKey: .restoredAt)
+        lock = try c.decodeIfPresent(EnterpriseLock.self, forKey: .lock)
+        scope = (try? c.decodeIfPresent(String.self, forKey: .scope)).flatMap(MemoryScope.init(rawValue:))
+        scopeByUser = try c.decodeIfPresent(Bool.self, forKey: .scopeByUser)
+        scopeAt = try c.decodeIfPresent(Date.self, forKey: .scopeAt)
+        scopeMeeting = try c.decodeIfPresent(UUID.self, forKey: .scopeMeeting)
+    }
 }
 
 // A fact the AI replaced or forgot: the old version, kept for Undo.
@@ -40,6 +89,7 @@ struct MemoryChange: Codable, Identifiable, Equatable {
     var id = UUID()
     var old: MemoryItem
     var new: String?       // the replacing text; nil: forgotten
+    var newScope: MemoryScope?  // set when a change or review classification changed `scope`
     var at = Date()
     var room: UUID?
     var turn: UUID?        // the message it was changed in (Undo shows there)
@@ -79,7 +129,9 @@ public struct MemoryData: Codable, Equatable {
         guard !items.contains(where: { $0.id != entry.old.id && $0.text.lowercased() == key
             && ($0.lock == nil || $0.lock?.organization == entry.old.lock?.organization) }) else { return false }
         if let new = entry.new {
-            guard let i = items.firstIndex(where: { $0.id == entry.old.id }), items[i].text == new else { return false }
+            guard let i = items.firstIndex(where: { $0.id == entry.old.id }), items[i].text == new,
+                  entry.newScope == nil || (items[i].scope == entry.newScope && items[i].scopeByUser == entry.old.scopeByUser)
+            else { return false }
             items[i] = entry.old
         } else {
             guard !items.contains(where: { $0.id == entry.old.id }), items.count < MemoryStore.maxItems else { return false }
@@ -185,6 +237,18 @@ public final class MemoryStore: ObservableObject {
             if let i = data.items.firstIndex(where: { $0.id == id }), data.items[i].text != line { data.items[i].text = line; data.items[i].meeting = nil }
         }
     }
+    // A fact the user classified in Settings: the user's choice takes priority over AI/review suggestions.
+    public func setScope(_ id: UUID, _ scope: MemoryScope?) { setScope(id, scope, now: Date()) }
+    func setScope(_ id: UUID, _ scope: MemoryScope?, now: Date) {
+        update { data in
+            guard let i = data.items.firstIndex(where: { $0.id == id }) else { return }
+            guard data.items[i].scope != scope || data.items[i].scopeByUser != true || data.items[i].scopeMeeting != nil else { return }
+            data.items[i].scope = scope
+            data.items[i].scopeByUser = true
+            data.items[i].scopeAt = now
+            data.items[i].scopeMeeting = nil
+        }
+    }
     // A fact the user removed has no Undo left: its changes go too, so an old "Undo" never brings it back.
     public func remove(_ id: UUID) { update { data in data.items.removeAll { $0.id == id }; data.history.removeAll { $0.old.id == id } } }
     public func removeAll() { update { $0.items = []; $0.history = [] } }
@@ -243,7 +307,7 @@ public final class MemoryStore: ObservableObject {
     enum Saved: Equatable { case saved(MemoryItem), duplicate(MemoryItem), refused(String) }
 
     func remember(_ text: String, room: UUID?, turn: UUID?, roomTitle: String?, by: String?, meeting: UUID? = nil,
-                  lock: EnterpriseLock? = nil) -> Saved {
+                  lock: EnterpriseLock? = nil, scope: MemoryScope? = nil) -> Saved {
         let lock = lock?.isPersonal == true ? nil : lock
         let clean = text.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty else { return .refused("Write the fact to remember in one short line.") }
@@ -257,7 +321,7 @@ public final class MemoryStore: ObservableObject {
                 result = .duplicate(same); return
             }
             guard data.items.count < Self.maxItems else { result = .refused("Memory is full (\(Self.maxItems) facts). Ask the user to remove some in Settings ▸ Memory."); return }
-            let item = MemoryItem(text: clean, room: room, turn: turn, roomTitle: roomTitle, by: by, meeting: meeting, lock: lock)
+            let item = MemoryItem(text: clean, room: room, turn: turn, roomTitle: roomTitle, by: by, meeting: meeting, lock: lock, scope: scope)
             data.items.append(item)
             result = .saved(item)
         }
@@ -283,7 +347,7 @@ public final class MemoryStore: ObservableObject {
     // `scope`: the lock of the chat asking; it changes only the facts saved where it is (an open chat the open facts, an
     // Enterprise chat its organization's), so nothing from an Enterprise chat lands in a fact every AI reads.
     func change(_ id: String, to text: String?, room: UUID?, turn: UUID?, by: String?, meeting: UUID? = nil,
-                expected: String? = nil, scope: EnterpriseLock? = nil) -> Changed {
+                expected: String? = nil, scope: EnterpriseLock? = nil, factScope: MemoryScope? = nil, now: Date = Date()) -> Changed {
         let scope = scope?.isPersonal == true ? nil : scope
         var clean: String?
         if let text {
@@ -308,14 +372,47 @@ public final class MemoryStore: ObservableObject {
                 && ($0.element.lock == nil || $0.element.lock?.organization == scope?.organization) }) {
                 result = .refused("Another saved fact already says this: forget this one with memory_forget instead."); return
             }
-            let change = MemoryChange(old: data.items[i], new: clean, room: room, turn: turn, by: by, meeting: meeting)
-            if let clean { data.items[i].text = clean } else { data.items.remove(at: i) }
+            let appliedScope: MemoryScope? = (clean != nil && data.items[i].scopeByUser != true && factScope != nil && data.items[i].scope != factScope) ? factScope : nil
+            let change = MemoryChange(old: data.items[i], new: clean, newScope: appliedScope, at: now, room: room, turn: turn, by: by, meeting: meeting)
+            if let clean {
+                data.items[i].text = clean
+                if let appliedScope {
+                    data.items[i].scope = appliedScope
+                    data.items[i].scopeAt = now
+                    data.items[i].scopeMeeting = meeting
+                }
+            } else {
+                data.items.remove(at: i)
+            }
             data.history.append(change)
             if data.history.count > Self.maxHistory { data.history.removeFirst(data.history.count - Self.maxHistory) }
             result = .changed(change)
         }
         if !ok, case .changed = result { return .refused("Memory could not be saved on this Mac.") }
         return result
+    }
+
+    // Applies an approved review classification batch: scope only (never rewrites text, never touches Enterprise facts or
+    // facts already classified / edited by the user). Stored via `scopeMeeting` rather than `history`, so a large batch
+    // never evicts or blocks prior chat Undo entries and `undoMeeting` still reverts every item in the batch.
+    func applyScopes(_ updates: [(id: UUID, scope: MemoryScope, expected: String)], meeting: UUID,
+                     now: Date = Date()) -> (applied: Int, skipped: Int, saved: Bool) {
+        var applied = 0, skipped = 0
+        let saved = update { data in
+            for entry in updates {
+                guard let i = data.items.firstIndex(where: { $0.id == entry.id }),
+                      data.items[i].lock == nil,
+                      data.items[i].scope == nil,
+                      data.items[i].scopeByUser != true,
+                      data.items[i].text == entry.expected
+                else { skipped += 1; continue }
+                data.items[i].scope = entry.scope
+                data.items[i].scopeAt = now
+                data.items[i].scopeMeeting = meeting
+                applied += 1
+            }
+        }
+        return (saved ? applied : 0, skipped, saved)
     }
 
     // Puts the old version back while the fact is still as the change left it (its latest change, so A→B→C→B is
@@ -328,8 +425,8 @@ public final class MemoryStore: ObservableObject {
     }
 
     // Takes back what one knowledge review did: its changes newest first (each as undo does), then the facts it added
-    // that are still as it left them (the user's edit clears `meeting`, an AI's change leaves history). Facts changed
-    // again since stay: `left` counts them; saved is false when memory could not be written.
+    // that are still as it left them (the user's edit clears `meeting`, an AI's change leaves history), and any batch
+    // scope classifications it applied (`scopeMeeting`, cleared if the user edited scope). Facts changed again since stay.
     func undoMeeting(_ meeting: UUID) -> (left: Int, saved: Bool) {
         var left = 0
         for change in snapshot.history.filter({ $0.meeting == meeting }).reversed() where !undo(change.id) { left += 1 }
@@ -338,6 +435,11 @@ public final class MemoryStore: ObservableObject {
                 guard item.meeting == meeting else { return false }
                 guard !data.history.contains(where: { $0.old.id == item.id }) else { left += 1; return false }
                 return true
+            }
+            for i in data.items.indices where data.items[i].scopeMeeting == meeting && data.items[i].scopeByUser != true {
+                data.items[i].scope = nil
+                data.items[i].scopeMeeting = nil
+                data.items[i].scopeAt = nil
             }
         }
         return (left, saved)
@@ -400,7 +502,7 @@ public final class MemoryStore: ObservableObject {
 
     // The remember tool's answer: the saved line with its id, similar facts already saved, and how full memory is.
     static func savedNote(_ item: MemoryItem, in data: MemoryData) -> String {
-        var lines = ["Saved to memory: [" + item.shortID + "] " + item.text]
+        var lines = ["Saved to memory: [" + item.shortID + "] " + item.text + (item.scope.map { " [\($0.rawValue)]" } ?? "")]
         // Only facts this chat may change: an Enterprise chat cannot fold its fact into an open one.
         let near = similar(item.text, in: data.items.filter { $0.lock?.organization == item.lock?.organization }, except: item.id)
         if !near.isEmpty {
@@ -598,8 +700,13 @@ public final class MemoryLink: ToolProvider {
         let writer = context.origin == .member
         if admitted, writer, let turn = context.turn, MemoryStore.mayRemember(data, chat: found, turn: turn) {
             list.append(["name": "remember",
-                         "description": "Save one short fact about the user to their long-term memory, " + readers + ". One line, no secrets. The answer lists similar saved facts and how full memory is.",
-                         "inputSchema": ["type": "object", "properties": ["text": ["type": "string"]], "required": ["text"], "additionalProperties": false]])
+                         "description": "Save one short fact about the user to their long-term memory, " + readers + ". One line, no secrets. Optional scope: core (identity, tone, answer style), work (research, projects, dev), or personal (food, hobbies, travel, investing, daily life); omit if unsure. The answer lists similar saved facts and how full memory is.",
+                         "inputSchema": ["type": "object",
+                                         "properties": [
+                                             "text": ["type": "string"],
+                                             "scope": ["type": "string", "enum": MemoryScope.allCases.map(\.rawValue)]
+                                         ],
+                                         "required": ["text"], "additionalProperties": false]])
         }
         if admitted, writer, let turn = context.turn, MemoryStore.mayChange(data, chat: found, turn: turn) {
             list.append(["name": "memory_replace",
@@ -674,8 +781,21 @@ public final class MemoryLink: ToolProvider {
             return toolFailure("Memory saving is off for this answer.")
         }
         let lock = scope(found)
+        var factScope: MemoryScope?
+        if let raw = arguments["scope"], !(raw is NSNull) {
+            guard let text = raw as? String else {
+                return toolFailure("Invalid scope: use core, work, personal, or omit it.")
+            }
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                guard let parsed = MemoryScope.parse(trimmed) else {
+                    return toolFailure("Invalid scope: use core, work, personal, or omit it.")
+                }
+                factScope = parsed
+            }
+        }
         switch store.remember(arguments["text"] as? String ?? "", room: context.room, turn: turn,
-                              roomTitle: found?.title, by: context.asker?.name, lock: lock) {
+                              roomTitle: found?.title, by: context.asker?.name, lock: lock, scope: factScope) {
         case .saved(let item):
             return ["content": [["type": "text", "text": MemoryStore.savedNote(item, in: store.snapshot.visible(chat: lock, account: context.asker))]], "isError": false]
         case .duplicate(let item):

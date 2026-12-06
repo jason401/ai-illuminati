@@ -473,12 +473,81 @@ func testMemory() {
     chat.change(open.id) { $0.turns[$0.turns.count - 1].answeredAt = Date() }
     let old = Data(#"{"profile":"옛 프로필","items":[{"id":"1A2B3C4D-0000-0000-0000-000000000000","text":"옛 사실","createdAt":0}],"autoSave":false,"enabled":true}"#.utf8)
     let decoded = try? JSONDecoder().decode(MemoryData.self, from: old)
-    expect(decoded?.items.first?.shortID == "1a2b3c4d" && decoded?.history.isEmpty == true && decoded?.profile == "옛 프로필"
-           && decoded?.autoPropose == true, "older memory files keep their contents and get the new proposal default")
+    expect(decoded?.items.first?.shortID == "1a2b3c4d" && decoded?.items.first?.scope == nil
+           && decoded?.history.isEmpty == true && decoded?.profile == "옛 프로필"
+           && decoded?.autoPropose == true, "older memory files keep their contents, decode scope as nil, and get the new proposal default")
+    let futureScope = Data(#"{"items":[{"id":"1A2B3C4D-0000-0000-0000-000000000001","text":"미래 분류","createdAt":0,"scope":"future_kind"}]}"#.utf8)
+    let futureDecoded = try? JSONDecoder().decode(MemoryData.self, from: futureScope)
+    expect(futureDecoded?.items.first?.text == "미래 분류" && futureDecoded?.items.first?.scope == nil,
+           "an unknown future scope decodes safely as nil without breaking memory.json")
     var proposalsOff = decoded!
     proposalsOff.autoPropose = false
     let reopened = try! JSONDecoder().decode(MemoryData.self, from: JSONEncoder().encode(proposalsOff))
     expect(reopened == proposalsOff, "the new proposal preference survives saving and reopening")
+
+    // MemoryScope (memory plan 2-1): remember accepts optional scope, persists it, keeps it across replace/undo,
+    // and user edits via setScope take priority over AI/review suggestions.
+    chat.change(open.id) { $0.turns.append(ChatTurn(question: "다음을 기억해 줘")) }
+    let rememberTool = link.tools(context: session(open.id)).first { $0["name"] as? String == "remember" }
+    let rememberSchema = rememberTool?["inputSchema"] as? [String: Any]
+    let rememberProps = rememberSchema?["properties"] as? [String: Any]
+    let rememberScopeEnum = (rememberProps?["scope"] as? [String: Any])?["enum"] as? [String]
+    expect(rememberScopeEnum == ["core", "work", "personal"] && (rememberSchema?["required"] as? [String]) == ["text"],
+           "remember exposes optional scope enum core/work/personal")
+    let scopedSave = link.call("remember", ["text": "고수를 싫어함", "scope": "personal"], context: session(open.id))
+    let personalFact = store.snapshot.items.last!
+    expect(scopedSave["isError"] as? Bool == false && personalFact.scope == .personal && personalFact.scopeByUser == nil,
+           "remember saves optional scope")
+    expect(link.call("remember", ["text": "잘못된 분류", "scope": "invalid"], context: session(open.id))["isError"] as? Bool == true,
+           "remember refuses an unknown scope value")
+    expect(link.call("remember", ["text": "빈 분류 사실", "scope": "  "], context: session(open.id))["isError"] as? Bool == false
+           && store.snapshot.items.last?.scope == nil, "remember treats blank scope as omitted (nil)")
+    let blankScopeFact = store.snapshot.items.last!
+    let encodedScoped = try! JSONEncoder().encode(store.snapshot)
+    let decodedScoped = try? JSONDecoder().decode(MemoryData.self, from: encodedScoped)
+    expect(decodedScoped?.items.first { $0.id == personalFact.id }?.scope == .personal, "scope survives JSON save and reload")
+    // memory_replace preserves existing scope; user setScope overrides AI/review scope changes (even when cleared to nil).
+    expect(link.call("memory_replace", ["id": personalFact.shortID, "text": "고수와 피클을 싫어함"], context: session(open.id))["isError"] as? Bool == false
+           && store.snapshot.items.first { $0.id == personalFact.id }?.scope == .personal, "memory_replace preserves scope")
+    store.setScope(personalFact.id, .core)
+    expect(store.snapshot.items.first { $0.id == personalFact.id }?.scope == .core
+           && store.snapshot.items.first { $0.id == personalFact.id }?.scopeByUser == true, "user setScope marks user priority")
+    _ = store.change(personalFact.id.uuidString, to: "고수·피클 싫어함", room: nil, turn: nil, by: "Review", meeting: UUID(), factScope: .personal)
+    expect(store.snapshot.items.first { $0.id == personalFact.id }?.scope == .core,
+           "user-chosen scope takes priority over a review scope suggestion")
+    store.setScope(blankScopeFact.id, nil)
+    let batchID = UUID()
+    let batchResult = store.applyScopes([(blankScopeFact.id, .work, blankScopeFact.text)], meeting: batchID)
+    expect(batchResult.applied == 0 && batchResult.skipped == 1
+           && store.snapshot.items.first { $0.id == blankScopeFact.id }?.scope == nil,
+           "explicitly clearing scope in Settings also takes priority over review classification")
+    // Large batch (>maxHistory = 200) must neither evict nor block prior chat Undo, and undoMeeting reverts every item.
+    let beforeLarge = store.snapshot
+    let chatEditFact = MemoryItem(text: "채팅 편집 전 사실")
+    store.update { data in
+        data.items = [chatEditFact] + (0..<219).map { MemoryItem(text: "일괄 분류 사실 \($0)") }
+        data.history = []
+    }
+    guard case .changed(let chatChange) = store.change(chatEditFact.shortID, to: "채팅 편집 후 사실", room: open.id, turn: open.turns.last?.id, by: "Claude")
+    else { expect(false, "chat edit recorded before batch classify"); return }
+    let largeMeeting = UUID()
+    let largeBatch = store.snapshot.items.map { ($0.id, MemoryScope.work, $0.text) }
+    let largeResult = store.applyScopes(largeBatch, meeting: largeMeeting)
+    expect(largeResult.saved && largeResult.applied == 220 && store.snapshot.history.count == 1
+           && store.snapshot.history.first?.id == chatChange.id,
+           "classifying 220 facts (>maxHistory) does not evict chat Undo history")
+    expect(store.undo(chatChange.id) && store.snapshot.items.first { $0.id == chatEditFact.id }?.text == "채팅 편집 전 사실",
+           "a prior chat Undo still works after the fact was batch-classified")
+    let undoneLarge = store.undoMeeting(largeMeeting)
+    expect(undoneLarge.saved && undoneLarge.left == 0 && store.snapshot.items.allSatisfy { $0.scope == nil },
+           "undoMeeting reverts all 220 batch-classified facts without truncation")
+    store.update { $0 = beforeLarge }
+    // Injection behavior is still unchanged in 2/3: personal facts remain in MemoryStore.rule.
+    expect(chat.memoryRule(claude, chat: open.id).contains("고수·피클 싫어함"),
+           "2/3 does not change injection yet: scoped facts are still included")
+    store.remove(personalFact.id)
+    store.remove(blankScopeFact.id)
+    chat.change(open.id) { $0.turns[$0.turns.count - 1].answeredAt = Date() }
 
     let earlier = session(open.id)
     store.update { $0.autoPropose = true; $0.profile = "Stanford 초음파 연구자. 수치 위주 답 선호." }

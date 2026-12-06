@@ -982,6 +982,13 @@ func testKnowledgeCandidates() {
     for definition in tools(plainToken) {
         let schema = definition["inputSchema"] as? [String: Any]
         expect((schema?["required"] as? [String])?.contains("evidence") == true, "evidence is required in both tool schemas")
+        if definition["name"] as? String == "memory_propose" {
+            let props = schema?["properties"] as? [String: Any]
+            let scopeEnum = (props?["scope"] as? [String: Any])?["enum"] as? [String]
+            let required = schema?["required"] as? [String] ?? []
+            expect(scopeEnum == ["core", "work", "personal"] && !required.contains("scope"),
+                   "memory_propose exposes optional scope enum core/work/personal")
+        }
     }
     let missing = call(plainToken, "memory_propose", ["text": fact["text"]!])
     let blank = call(projectToken, "skill_propose", skill("project").merging(["evidence": " \n "]) { _, new in new })
@@ -1036,11 +1043,14 @@ func testKnowledgeCandidates() {
     expect(!call(todoToken, "skill_propose", skill("project")).ok, "the earlier TODO session is closed")
     try! TodoStore.shared.change(todo.id) { $0.state = .done }
     discussion.conversations[3].turns.append(turn())
-    let followUp = fact.merging(["replaces_id": " \n "]) { _, new in new }
-    expect(call(token(todoRoom), "memory_propose", followUp).ok, "a follow-up can propose a memory with a blank replacement ID")
+    let followUp = fact.merging(["replaces_id": " \n ", "scope": "personal"]) { _, new in new }
+    expect(!call(token(todoRoom), "memory_propose", fact.merging(["scope": "unknown"]) { _, new in new }).ok,
+           "memory_propose refuses an unknown scope")
+    expect(call(token(todoRoom), "memory_propose", followUp).ok, "a follow-up can propose a memory with a blank replacement ID and optional scope")
     let nextRow = lines(globalFile).last
-    expect(nextRow?["todoID"] == nil && (nextRow?["content"] as? [String: String])?["replaces_id"] == nil,
-           "an ordinary follow-up has its own quota and a blank replacement ID is omitted")
+    expect(nextRow?["todoID"] == nil && (nextRow?["content"] as? [String: String])?["replaces_id"] == nil
+           && (nextRow?["content"] as? [String: String])?["scope"] == "personal",
+           "an ordinary follow-up has its own quota, omits blank replacement ID, and keeps optional scope")
     discussion.conversations[0].turns.append(turn("기억하지 마"))
     expect(names(plainToken).isEmpty && names(token(plain)) == ["skill_propose"],
            "an older session expires and the user's do-not-remember instruction is respected")
@@ -1313,7 +1323,156 @@ func testKnowledgeReview() {
            "a project with a saved Enterprise audience keeps its candidates and skills out of the review")
 
     testKnowledgeApproval()
+    testKnowledgeScopeClassification()
     testKnowledgeReviewIdleScheduling()
+}
+
+// Memory plan 2-1: KnowledgeReview classifies unclassified open facts into core/work/personal as ONE Inbox approval
+// bundle (scope only, text untouched; Enterprise facts excluded; user edits take priority; Undo reverts).
+private func testKnowledgeScopeClassification() {
+    let memory = MemoryStore.shared
+    let previous = memory.snapshot
+    defer { memory.update { $0 = previous } }
+    memory.update { $0 = MemoryData() }
+
+    let school = Account(id: "cls-school", provider: .claude, name: "Claude (School)", school: true)
+    let orgLock = Enterprise.organizations([school]).first!
+    guard case .saved(let coreFact) = memory.remember("답변은 반말 한국어", room: nil, turn: nil, roomTitle: nil, by: "Claude"),
+          case .saved(let workFact) = memory.remember("COMSOL 시뮬레이션을 씀", room: nil, turn: nil, roomTitle: nil, by: "Claude"),
+          case .saved(let personalFact) = memory.remember("드립 커피를 좋아함", room: nil, turn: nil, roomTitle: nil, by: "Claude"),
+          case .saved(let userPickedFact) = memory.remember("Caltrain을 탐", room: nil, turn: nil, roomTitle: nil, by: "Claude"),
+          case .saved(let enterpriseFact) = memory.remember("학교 랩 장비 캘리브레이션 설정", room: nil, turn: nil, roomTitle: nil, by: "Claude", lock: orgLock)
+    else { expect(false, "classification fixtures saved"); return }
+    memory.setScope(userPickedFact.id, .personal)
+
+    // Unclassified open facts exclude Enterprise facts and user-classified facts.
+    let unclassified = KnowledgeReview.unclassifiedFacts()
+    let unclassifiedIDs = Set(unclassified.map(\.id))
+    expect(unclassifiedIDs == [coreFact.id, workFact.id, personalFact.id]
+           && !unclassifiedIDs.contains(enterpriseFact.id) && !unclassifiedIDs.contains(userPickedFact.id),
+           "unclassifiedFacts includes only open facts without scope and excludes Enterprise and user-classified facts")
+
+    let model = AppModel(persist: false)
+    model.accounts = [Account(id: "cls-claude", provider: .claude, name: "Claude"), Account(id: "cls-codex", provider: .codex, name: "ChatGPT")]
+    let discussion = Discussion(model: model)
+    var seenPrompts: [String] = []
+    let lock = NSLock()
+    // Meeting tries to rewrite text in classify JSON too, and also tries to classify the Enterprise fact — both must be ignored.
+    var classifyJSON = """
+    [{"candidate":"m:\(coreFact.shortID)","action":"classify","scope":"core","text":"바꾸려는 글","reason":"말투"},
+     {"candidate":"m:\(workFact.shortID)","action":"classify","scope":"work","reason":"연구"},
+     {"candidate":"m:\(personalFact.shortID)","action":"classify","scope":"personal","reason":"취향"},
+     {"candidate":"m:\(enterpriseFact.shortID)","action":"classify","scope":"work","reason":"조직"}]
+    """
+    discussion.workspaceAnswer = { _, prompt, _, _, _ in
+        if prompt.contains("[MEETING RESULT]") { return .success(classifyJSON) }
+        if prompt.contains("[MODE3 MODERATION]") { return .success(#"{"action":"finish","reason":"enough"}"#) }
+        if prompt.contains("[MODE3 SPEECH]") { lock.lock(); seenPrompts.append(prompt); lock.unlock() }
+        return .success("Classify them.")
+    }
+    func waitForMeeting() {
+        let deadline = Date().addingTimeInterval(20)
+        while (discussion.anyRunning || KnowledgeReviewLink.running) && Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        expect(!discussion.anyRunning && !KnowledgeReviewLink.running, "classification review finished")
+    }
+
+    // Even with 0 pending candidates, manual run starts to classify unclassified open facts.
+    expect(KnowledgeReviewLink.run(in: discussion), "review runs for unclassified facts even with zero candidates")
+    waitForMeeting()
+    expect(seenPrompts.count == 2 && seenPrompts.allSatisfy { p in
+        p.contains("[Unclassified saved facts") && p.contains(coreFact.text) && p.contains(workFact.text)
+            && p.contains(personalFact.text) && !p.contains(enterpriseFact.text) && !p.contains(userPickedFact.text)
+    }, "meeting sees unclassified open facts, never Enterprise or already-classified facts")
+
+    guard let record = KnowledgeReview.records().last else { expect(false, "classification review recorded"); return }
+    let waiting = KnowledgeInbox.shared.items.filter { $0.review == record.id }
+    expect(waiting.count == 1 && waiting[0].isClassification && !waiting[0].isSkill
+           && waiting[0].outcome.proposal?.scopes?.count == 3,
+           "all classifications become ONE Inbox approval bundle excluding Enterprise facts")
+    expect(memory.snapshot.items.first { $0.id == coreFact.id }?.scope == nil
+           && memory.snapshot.items.first { $0.id == workFact.id }?.scope == nil,
+           "nothing changes until the user approves in the Inbox")
+    // Pending bundle prevents a duplicate classification proposal while waiting.
+    expect(KnowledgeReview.unclassifiedFacts().isEmpty, "facts waiting in an Inbox bundle are not proposed again")
+
+    // Mac Inbox and iPhone page Inbox both expose the bundle.
+    let phone = RemoteChats.inbox(discussion).filter { ($0["kind"] as? String) == "knowledge" && ($0["approval"] as? String) == waiting[0].id.uuidString }
+    expect(phone.count == 1 && (phone[0]["detail"] as? String)?.contains(coreFact.text) == true,
+           "iPhone Inbox exposes the classification bundle with its diff")
+
+    // User manually classifies `workFact` as `.core` before clicking Apply: user edit must win!
+    memory.setScope(workFact.id, .core)
+    expect(KnowledgeApproval.decide(waiting[0].id, apply: true) == .applied, "Approving the bundle succeeds")
+    func item(_ id: UUID) -> MemoryItem? { memory.snapshot.items.first { $0.id == id } }
+    expect(item(coreFact.id)?.scope == .core && item(coreFact.id)?.text == coreFact.text && item(coreFact.id)?.meeting == nil
+           && item(personalFact.id)?.scope == .personal && item(personalFact.id)?.text == personalFact.text
+           && item(workFact.id)?.scope == .core && item(workFact.id)?.scopeByUser == true
+           && item(enterpriseFact.id)?.scope == nil,
+           "Apply sets scopes without changing text, preserves user edits made meanwhile, and never touches Enterprise facts")
+
+    // Undoing the review reverts the applied scopes while leaving the user-edited fact alone.
+    expect(KnowledgeReview.undo(record.id) == nil
+           && item(coreFact.id)?.scope == nil && item(personalFact.id)?.scope == nil
+           && item(workFact.id)?.scope == .core,
+           "Undo reverts review-applied classifications and keeps user-edited scope")
+
+    // Rejecting a classification bundle leaves facts unclassified and suppresses automatic re-proposals.
+    classifyJSON = """
+    [{"candidate":"m:\(coreFact.shortID)","action":"classify","scope":"core","reason":"말투"},
+     {"candidate":"m:\(personalFact.shortID)","action":"classify","scope":"personal","reason":"취향"}]
+    """
+    expect(KnowledgeReviewLink.run(in: discussion), "re-running after undo proposes again")
+    waitForMeeting()
+    let rejectedBundle = KnowledgeInbox.shared.items.last { $0.isClassification }!
+    expect(KnowledgeApproval.decide(rejectedBundle.id, apply: false) == .rejected
+           && item(coreFact.id)?.scope == nil && item(personalFact.id)?.scope == nil,
+           "Reject leaves facts unclassified")
+    expect(KnowledgeReview.unclassifiedFacts(forAuto: true).isEmpty
+           && Set(KnowledgeReview.unclassifiedFacts(forAuto: false).map(\.id)) == [coreFact.id, personalFact.id],
+           "rejected classification is skipped by auto idle reviews but still available for manual review")
+
+    // Idle review guard: an old unclassified fact + only 1 cloud company must NOT trigger a partial review (even with a
+    // fresh candidate < 24h), and an undecided fact must NOT re-trigger daily automatic reviews on its own.
+    let oldNow = Date(timeIntervalSince1970: 1_850_000_000)
+    let ancientFact = MemoryItem(text: "옛날 미분류 사실", createdAt: oldNow.addingTimeInterval(-30 * 86_400))
+    memory.update { $0.items = [ancientFact] }
+    let claude = Account(id: "cls-idle-claude", provider: .claude, name: "Claude")
+    let codex = Account(id: "cls-idle-codex", provider: .codex, name: "ChatGPT")
+    model.accounts = [claude, codex]
+    var lowCodex = AIUsage(name: codex.name, account: codex)
+    lowCodex.fiveHour = UsageWindow(usedPercent: 100, resetsAt: oldNow.addingTimeInterval(3_600))
+    var okClaude = AIUsage(name: claude.name, account: claude)
+    okClaude.fiveHour = UsageWindow(usedPercent: 10, resetsAt: nil)
+    model.latestUsage = [claude.id: okClaude, codex.id: lowCodex]
+    let recordsBeforeIdle = KnowledgeReview.records().count
+    expect(!KnowledgeReviewLink.runIfIdle(in: discussion, now: oldNow),
+           "an old unclassified fact alone must not trigger a 1-company partial review")
+    // Even alongside a fresh pending candidate (<24h), the old fact must not rush the candidate into a 1-company partial review.
+    let freshChat = Conversation(turns: [ChatTurn(question: "q")])
+    discussion.conversations = [freshChat]
+    var freshRow = KnowledgeCandidate(kind: .skill,
+                                      content: ["name": "cls-fresh-skill", "description": "Fresh", "body": "Steps.", "scope": "global"],
+                                      evidence: "verified", accountID: "a", accountName: "Claude",
+                                      chatID: freshChat.id, turnID: UUID(), todoID: nil)
+    freshRow.createdAt = oldNow.addingTimeInterval(-3_600)
+    expect(KnowledgeCandidates.shared.submit(freshRow, project: nil) == nil, "fresh candidate submitted")
+    expect(!KnowledgeReviewLink.runIfIdle(in: discussion, now: oldNow),
+           "an old unclassified fact must not rush a fresh candidate into a 1-company partial review")
+    expect(KnowledgeCandidates.shared.drop(freshRow.id, chat: freshChat.id, turn: freshRow.turnID), "drop fresh candidate")
+    // With 2 companies available, auto review runs once; leaving the fact undecided must not reopen daily on its own.
+    var okCodex = AIUsage(name: codex.name, account: codex)
+    okCodex.fiveHour = UsageWindow(usedPercent: 10, resetsAt: nil)
+    model.latestUsage[codex.id] = okCodex
+    classifyJSON = "[]"
+    let tAuto = oldNow.addingTimeInterval(KnowledgeReview.partialAfter + 3_600)
+    expect(KnowledgeReviewLink.runIfIdle(in: discussion, now: tAuto), "2 companies run automatic review for an unseen unclassified fact")
+    waitForMeeting()
+    expect(KnowledgeReview.records().count == recordsBeforeIdle + 1 && KnowledgeReview.records().last?.partial == false,
+           "auto classification review runs as full review with 2 companies")
+    expect(!KnowledgeReviewLink.runIfIdle(in: discussion, now: tAuto.addingTimeInterval(KnowledgeReview.partialAfter + 3_600)),
+           "an undecided unclassified fact alone does not reopen automatic reviews every 24h")
 }
 
 // Approving a review's change in the Inbox (회의 3/3): a 🔒 skill and the user's own fact wait with a diff; Apply saves

@@ -735,6 +735,8 @@ func testMemory() {
            "an unreadable enterprise.json is kept: no locked fact is saved over it, open edits still are")
     try? FileManager.default.removeItem(at: MemoryStore.enterpriseFile)
     // An unreadable memory.json is copied aside before the first save over it (like accounts.json), and the memory window says so.
+    // Copies an earlier test left in the same test home (testKnowledgeSync's unreadable stores) go first.
+    for old in MemoryStore.copies() { try? FileManager.default.removeItem(at: MemoryStore.file.deletingLastPathComponent().appendingPathComponent(old.name)) }
     try? Data("{not memory".utf8).write(to: MemoryStore.file)
     let unread = MemoryStore()
     expect(unread.readableSnapshot == nil && unread.keptCopy == nil && unread.fileUnreadable && MemoryStore.copies().isEmpty,

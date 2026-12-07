@@ -173,7 +173,7 @@ public enum LocalWeb {
     }
     static func number(_ value: Any?) -> Int? {
         if let n = value as? Int { return n }
-        if let n = value as? Double { return Int(n) }
+        if let n = value as? Double { return n.isFinite ? Int(min(max(n, -1e15), 1e15)) : nil }   // Int(1e30) traps
         return (value as? String).flatMap { Int($0.trimmingCharacters(in: .whitespaces)) }
     }
     static func flat(_ text: String) -> String { text.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ") }

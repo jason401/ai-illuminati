@@ -125,7 +125,8 @@ public enum LocalAgent {
                 let function = call["function"] as? [String: Any] ?? [:]
                 let name = function["name"] as? String ?? ""
                 let raw = function["arguments"]
-                let rawText = (raw as? String) ?? (raw.flatMap { try? JSONSerialization.data(withJSONObject: $0) }.map { String(decoding: $0, as: UTF8.self) } ?? "{}")
+                // isValidJSONObject first: null or a number would raise an ObjC exception that try? does not catch.
+                let rawText = (raw as? String) ?? (raw.flatMap { JSONSerialization.isValidJSONObject($0) ? $0 : nil }.flatMap { try? JSONSerialization.data(withJSONObject: $0) }.map { String(decoding: $0, as: UTF8.self) } ?? "{}")
                 events?(.call(name: name, arguments: rawText))
                 let tool = resolve(name, in: tools)
                 let parsed = arguments(raw)
@@ -236,7 +237,8 @@ public enum LocalAgent {
                 arguments = values
             }
             guard let name, !name.isEmpty else { continue }
-            let text = arguments is String ? arguments as! String : (try? JSONSerialization.data(withJSONObject: arguments ?? [:])).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
+            let object = arguments.flatMap { JSONSerialization.isValidJSONObject($0) ? $0 : nil } ?? [String: Any]()   // "arguments": null or 1
+            let text = arguments is String ? arguments as! String : (try? JSONSerialization.data(withJSONObject: object)).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
             calls.insert(["id": "text_call_\(calls.count)_\(UUID().uuidString.prefix(6))", "type": "function", "function": ["name": name, "arguments": text]], at: 0)
             rest = (rest as NSString).replacingCharacters(in: match.range, with: "")
         }

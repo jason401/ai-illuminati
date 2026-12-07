@@ -30,7 +30,8 @@ public final class WorkspaceFileBridge {
         lock.lock(); defer { lock.unlock() }
         let id = next; next += 1
         let message: [String: Any] = ["jsonrpc": "2.0", "id": id, "method": method, "params": params]
-        input.fileHandleForWriting.write(try JSONSerialization.data(withJSONObject: message) + Data("\n".utf8))
+        // The throwing write: SIGPIPE is ignored, so a bridge that stopped is EPIPE, which the old write(_:) raises as an exception.
+        try input.fileHandleForWriting.write(contentsOf: try JSONSerialization.data(withJSONObject: message) + Data("\n".utf8))
         while true {
             if let end = buffer.firstIndex(of: 10) {
                 let line = buffer[..<end]; buffer.removeSubrange(...end)

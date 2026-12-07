@@ -792,7 +792,7 @@ function route() {
   if (key && key !== current) {
     chatId = id; newProject = project; opened = false; lastChat = ''; photos = []; renderThumbs();
     $('text').value = drafts[key] || ''; picked = draftPicked[key] || []; menuClose(); setPicks(null); setConfig(null, false); toastHide();
-    $('turns').innerHTML = ''; $('approvals').innerHTML = '';
+    $('turns').innerHTML = ''; $('approvals').innerHTML = ''; $('approvals')._sig = '';   // else the same cards are not drawn again
     const known = id ? titles[id] : null;
     $('chatTitle').textContent = id ? (known ? known.title : '') : S.newChat;
     $('chatSub').textContent = chatSub(id ? (known && known.detail || '') : (project && projects[project] || ''));

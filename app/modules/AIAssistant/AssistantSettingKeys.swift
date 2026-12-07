@@ -65,7 +65,7 @@ public struct AssistantSettingKey {
             guard let v = raw as? Bool else { return .failure(.failed("\(id) takes true or false.")) }
             return .success(.bool(v))
         case .int(let range):
-            guard let v = (raw as? Int) ?? (raw as? Double).map({ Int($0) }) ?? (raw as? String).flatMap({ Int($0) }) else { return .failure(.failed("\(id) takes a whole number.")) }
+            guard let v = (raw as? Int) ?? (raw as? Double).flatMap({ $0.isFinite ? Int(min(max($0, -1e15), 1e15)) : nil }) ?? (raw as? String).flatMap({ Int($0) }) else { return .failure(.failed("\(id) takes a whole number.")) }
             guard range.contains(v) else { return .failure(.failed("\(id) must be \(range.lowerBound)–\(range.upperBound) (app limit); \(v) is outside it. Offer \(min(max(v, range.lowerBound), range.upperBound)) instead.")) }
             return .success(.int(v))
         case .time:

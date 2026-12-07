@@ -82,8 +82,9 @@ public final class AssistantStore {
         if !fm.fileExists(atPath: file.path) { fm.createFile(atPath: file.path, contents: nil, attributes: [.posixPermissions: 0o600]) }
         guard let handle = try? FileHandle(forWritingTo: file) else { return }
         defer { try? handle.close() }
-        handle.seekToEndOfFile()
-        handle.write(data + Data([10]))
+        // The throwing calls: the old seekToEndOfFile/write(_:) raise an exception on a full disk.
+        guard (try? handle.seekToEnd()) != nil else { return }
+        try? handle.write(contentsOf: data + Data([10]))
     }
 
     // The newest messages, oldest first.
@@ -348,7 +349,8 @@ public final class AssistantStore {
         if !fm.fileExists(atPath: file.path) { fm.createFile(atPath: file.path, contents: nil, attributes: [.posixPermissions: 0o600]) }
         guard let handle = try? FileHandle(forWritingTo: file) else { return }
         defer { try? handle.close() }
-        handle.seekToEndOfFile(); handle.write(data + Data([10]))
+        guard (try? handle.seekToEnd()) != nil else { return }
+        try? handle.write(contentsOf: data + Data([10]))
     }
 
     // MARK: copy for the other Macs

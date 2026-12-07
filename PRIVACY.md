@@ -116,8 +116,7 @@ It runs only on your Mac. The developer runs no server and collects no data from
   `state.json`, `device.json` (this Mac's name and sync times), `candidates.jsonl` and `usage-summary.json` (when each
   skill was last read here and how often, so the review Mac does not turn off a skill used only on another Mac: skill ids,
   and skill names and chat ids only as short hashes; no facts); `knowledge/host.json` names the Mac
-  that holds the review meetings. Your other Macs read these files and apply the changes. Project skills (apart from their
-  uses in `usage-summary.json`) and project memory are never synced. Skills made in Enterprise chats are synced too; facts saved in Enterprise chats stay on their Mac.
+  that holds the review meetings. Your other Macs read these files and apply the changes. Project skills and project memory are never synced. Skills made in Enterprise chats are synced too; facts saved in Enterprise chats stay on their Mac.
 - iCloud Drive is end-to-end encrypted only when Advanced Data Protection is on for your Apple Account. With Standard
   Data Protection (the default) the files are encrypted in transit and on Apple's servers, but Apple holds the keys
   ([Apple: iCloud data security overview](https://support.apple.com/en-us/102651)). Turning sync off stops writing;
@@ -143,7 +142,7 @@ Questions: open an issue at https://github.com/jason401/ai-illuminati/issues .
 - 구글 로그인 정보는 내 Mac의 키체인에만 저장돼요.
 - AI에게 질문할 때, 그 답에 필요한 파일 내용은 내가 고른 AI 서비스(Claude, ChatGPT 등)로 보내져요.
 - 기억(프로필·저장된 내용)·스킬·후보함은 내 Mac(`~/Library/Application Support/AI Illuminati`)에 저장돼요. 기억과 켜진 스킬의 이름·설명([Skills] 목록)은 답하는 AI에게 매번 보내지고, 스킬 본문은 AI가 skill_read로 읽을 때만 보내져요. 한가할 때 열리는 검토 회의에는 후보와 근거, 비슷한 스킬(꺼진 스킬의 설명·본문 앞부분 포함)·기억이 회의에 참여하는 AI에게 보내져요(Enterprise 방 후보는 빼요).
-- "스킬 & 기억 연동"을 켜면(기본 꺼짐) 전역 스킬·기억·후보와 스킬 사용 요약(스킬별 마지막 사용·횟수, 스킬 이름과 채팅 id는 짧은 해시로만, 사실은 빼고)이 동기화 폴더의 `knowledge/<이 Mac>/`에 읽을 수 있는 파일로 올라가 다른 Mac과 같이 써요. 프로젝트 스킬·프로젝트 기억은 올리지 않아요(프로젝트 스킬은 사용 요약만). Advanced Data Protection이 꺼져 있으면 iCloud Drive는 end-to-end 암호화가 아니에요(Apple이 키를 가짐). 연동을 끄면 더 올리지 않지만 이미 올라간 파일은 지울 때까지 남아요.
+- "스킬 & 기억 연동"을 켜면(기본 꺼짐) 전역 스킬·기억·후보와 스킬 사용 요약(스킬별 마지막 사용·횟수, 스킬 이름과 채팅 id는 짧은 해시로만, 사실은 빼고)이 동기화 폴더의 `knowledge/<이 Mac>/`에 읽을 수 있는 파일로 올라가 다른 Mac과 같이 써요. 프로젝트 스킬·프로젝트 기억은 올리지 않아요. Advanced Data Protection이 꺼져 있으면 iCloud Drive는 end-to-end 암호화가 아니에요(Apple이 키를 가짐). 연동을 끄면 더 올리지 않지만 이미 올라간 파일은 지울 때까지 남아요.
 - "다른 기기의 대화"를 켜면(기본 꺼짐), 고른 대화의 사본이 동기화 폴더(기본 iCloud Drive)에 읽을 수 있는 파일로 저장돼요. 엔터프라이즈 대화는 따로 켜야 올라가요.
 - Mendeley는 로그인해야 연결돼요(키체인 저장). AI가 읽은 라이브러리 내용은 답하는 AI로 가고, 쓰기는 먼저 물어요(항상 허용을 고른 도구 제외, 영구 삭제는 늘 물음). 논문 정보·무료 PDF를 찾을 때 DOI·arXiv id·제목과 첫 저자를 Crossref, Mendeley 카탈로그, arXiv, Europe PMC, OpenAlex, doi.org, 출판사 공개 페이지에 보내요(쿠키·로그인·이메일 없음).
 - 직접 추가한 MCP 서버: 토큰은 키체인에 저장돼요. AI가 도구를 쓰면 인자는 그 서버로, 결과는 답하는 AI로 가요.

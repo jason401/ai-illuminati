@@ -672,6 +672,64 @@ private func checkProjectMemoryCleanupStorage() {
     expect(late.map { ProjectMemoryCleanup.decideKind($0.id, project: key, apply: true) } == .changed && current(a.id)?.kind == .decision
            && current(a.id)?.state == .active, "after the cleanup's Undo its held change is not saved")
 
+    // The same held proposal should appear once, including across cleanups and after rejection.
+    let proposal = ProjectMemoryEdit(kind: .fix, ids: [a.id.uuidString], text: "빌드 단계 진행 기록",
+                                     noteKind: .progress, evidence: [hash], agreed: true)
+    func cleanup(_ edits: [ProjectMemoryEdit]) -> ProjectMemoryCleanupRecord? {
+        applied(ProjectMemoryCleanup.apply(edits, meeting: UUID(), attendees: ["Claude", "Codex"], chats: [chat],
+                                           commits: [hash], project: key, now: now))
+    }
+    var repeatWithNewEvidence = proposal
+    repeatWithNewEvidence.evidence = [chat.uuidString]
+    let firstProposal = cleanup([proposal, repeatWithNewEvidence])
+    guard let waitingProposal = firstProposal?.held?.first else { expect(false, "the kind change is held"); return }
+    expect(firstProposal?.held?.count == 1 && cleanup([repeatWithNewEvidence])?.held == nil
+           && ProjectMemoryCleanup.waitingKinds().filter { $0.project == key && $0.note.text == proposal.text }.count == 1,
+           "identical proposals with different evidence have one Inbox item")
+    expect(ProjectMemoryCleanup.decideKind(waitingProposal.id, project: key, apply: false) == .rejected
+           && cleanup([proposal])?.held == nil, "an unchanged rejected proposal does not reopen")
+    repeatWithNewEvidence.text = "빌드 단계에서 검증할 진행 기록"
+    expect(cleanup([repeatWithNewEvidence])?.held?.count == 1, "a materially changed proposal can still be held")
+
+    // Same text cannot change kind through a separate archive and add, in either order.
+    let archive = ProjectMemoryEdit(kind: .archive, ids: [a.id.uuidString], evidence: [hash], agreed: true)
+    let relabel = ProjectMemoryEdit(kind: .add, text: "  빌드는   --stage로만. ", noteKind: .log, evidence: [hash], agreed: true)
+    for edits in [[archive, relabel], [relabel, archive]] {
+        let blocked = cleanup(edits)
+        expect(blocked?.added == 0 && blocked?.archived == 0 && current(a.id)?.state == .active
+               && current(a.id)?.kind == .decision, "archive plus add cannot bypass approval in either order")
+    }
+    expect(cleanup([archive])?.archived == 1 && cleanup([relabel])?.added == 0,
+           "a later meeting cannot add the protected archived text as a log")
+    _ = store.restore(a.id, project: key)
+
+    // Permanent deletion clears held snapshots and edits that quoted the deleted text.
+    guard let sensitive = saved(store.add(ProjectMemoryNote(kind: .decision, text: "Private build target is auburn"), project: key)) else {
+        expect(false, "deletion fixture saved"); return
+    }
+    let heldSecret = ProjectMemoryEdit(kind: .fix, ids: [sensitive.id.uuidString], text: "Use a separate build target",
+                                       noteKind: .log, evidence: [hash], agreed: true)
+    let quotingSecret = ProjectMemoryEdit(kind: .fix, ids: [a.id.uuidString], text: "Remember: Private build target is auburn.",
+                                          noteKind: .log, evidence: [hash], agreed: true)
+    let deferredSecret = ProjectMemoryEdit(kind: .add, text: "Private build target is auburn.", evidence: [hash], agreed: false)
+    guard let secrets = cleanup([heldSecret, quotingSecret, deferredSecret]), let heldSecrets = secrets.held, heldSecrets.count == 2 else {
+        expect(false, "both deletion fixtures are held"); return
+    }
+    let recordsFile = ProjectMemoryCleanup.file(key)
+    let oldRecords = try! Data(contentsOf: recordsFile)
+    let secretIDs = Set(heldSecrets.map(\.id))
+    func secretsPurged() -> Bool {
+        let disk = String(decoding: try! Data(contentsOf: recordsFile), as: UTF8.self)
+        return !disk.contains(sensitive.text) && !disk.contains("Use a separate build target")
+    }
+    func secretsHidden() -> Bool { ProjectMemoryCleanup.waitingKinds().allSatisfy { !secretIDs.contains($0.id) } }
+    expect(saved(store.delete(sensitive.id, project: key)) != nil && secretsPurged() && secretsHidden()
+           && ProjectMemoryCleanup.pending(key).isEmpty, "deletion immediately scrubs cleanup data on disk and removes the Inbox items")
+    try! oldRecords.write(to: recordsFile, options: .atomic)
+    expect(secretsHidden() && secretsPurged(), "opening the Inbox also repairs records left behind by an older app")
+    expect(ProjectMemoryCleanup.decideKind(heldSecrets[0].id, project: key, apply: true) != .applied,
+           "a stale Inbox item cannot apply a deleted note's kind change")
+
     // At most 30 edits at once; the rest wait.
     let many = (0..<35).map { ProjectMemoryEdit(kind: .add, text: "할 일 \($0)", noteKind: .progress, evidence: [hash], agreed: true) }
     let capped = applied(ProjectMemoryCleanup.apply(many, meeting: UUID(), attendees: ["Claude", "Gemini"], chats: [], commits: [hash], project: key, now: now))

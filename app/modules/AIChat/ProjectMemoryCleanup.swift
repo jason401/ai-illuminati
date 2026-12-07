@@ -195,6 +195,7 @@ public enum ProjectMemoryCleanupLink {
     noteKind may be decision, progress, or log. Set verified only when the evidence supports the change.
     The app changes a note's kind by itself only from progress to log (finished work); any other kind change (also a
     merge of notes of other kinds) waits for the user's approval, so propose it only when the material clearly shows it.
+    Use fix or merge for a kind change; a separate archive and add with the same text cannot change the kind.
     Keep each text to one line in \(L("Korean", "English")), or preserve the original language when revising a note.
     Include pinned notes in the review and preserve lasting
     decisions. Do not restore deleted notes or infer facts from missing material.

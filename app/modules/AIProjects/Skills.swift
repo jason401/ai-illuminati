@@ -338,6 +338,8 @@ public struct SkillRecord: Codable, Identifiable, Equatable {
     public var trial: Bool
     // A locked skill is the user's: never shown or promoted as a trial.
     public var isTrial: Bool { trial && !userLocked }
+    // The user's lock ends a trial even after unlocking or undoing an earlier promotion.
+    public internal(set) var trialLockedAt: Date?
     // When it was last turned back on (the user, or an Undo of the review that turned it off): its unused days count
     // from then, so a skill just turned on is not up for review again at once (memory review S4). Older files: nil.
     public var enabledAt: Date?
@@ -357,7 +359,7 @@ public struct SkillRecord: Codable, Identifiable, Equatable {
         self.enabledAt = enabledAt
     }
 
-    private enum CodingKeys: String, CodingKey { case id, name, enabled, createdBy, userLocked, contentHash, isNew, updatedAt, trial, enabledAt }
+    private enum CodingKeys: String, CodingKey { case id, name, enabled, createdBy, userLocked, contentHash, isNew, updatedAt, trial, trialLockedAt, enabledAt }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -370,6 +372,7 @@ public struct SkillRecord: Codable, Identifiable, Equatable {
         isNew = try c.decode(Bool.self, forKey: .isNew)
         updatedAt = try c.decode(Date.self, forKey: .updatedAt)
         trial = try c.decodeIfPresent(Bool.self, forKey: .trial) ?? false
+        trialLockedAt = try c.decodeIfPresent(Date.self, forKey: .trialLockedAt)
         enabledAt = try c.decodeIfPresent(Date.self, forKey: .enabledAt)
     }
 
@@ -384,6 +387,7 @@ public struct SkillRecord: Codable, Identifiable, Equatable {
         try c.encode(isNew, forKey: .isNew)
         try c.encode(updatedAt, forKey: .updatedAt)
         if trial { try c.encode(trial, forKey: .trial) }
+        try c.encodeIfPresent(trialLockedAt, forKey: .trialLockedAt)
         try c.encodeIfPresent(enabledAt, forKey: .enabledAt)
     }
 }
@@ -1040,7 +1044,7 @@ public final class SkillDirectory {
         }
         let effective = resolveRecord(name: name, tracked: record, diskHash: hash, tombstones: index.tombstones).record
         if effective.userLocked && by != .user { return .needsApproval(effective, approvalMessage()) }
-        guard record.trial != trial else { return .saved(record) }
+        guard record.trial != trial, !trial || record.trialLockedAt == nil else { return .saved(record) }
         var updated = record
         updated.trial = trial
         updated.updatedAt = now
@@ -1088,10 +1092,10 @@ public final class SkillDirectory {
                 : .refused(L("앱 밖에서 고치거나 넣은 파일이라 잠겨 있어요. 먼저 [저장]하면 잠금을 풀 수 있어요.",
                              "Edited or put in outside the app, so it stays locked. [Save] it first, then unlock it."))
         }
-        guard index.skills[i].userLocked != locked else { return .saved(index.skills[i]) }
+        guard index.skills[i].userLocked != locked || (locked && index.skills[i].trial) else { return .saved(index.skills[i]) }
+        // Unlocking a record from an older app also ends any trial that its lock left behind.
+        if locked || index.skills[i].trial { index.skills[i].trialLockedAt = Self.isoSecond(Date()) }
         index.skills[i].userLocked = locked
-        // A locked skill is the user's: no longer a trial, also once it is unlocked again (memory review, low). On
-        // unlocking too, for one an older version locked with its trial mark kept.
         index.skills[i].trial = false
         var tx = FileTransaction(root: root)
         do {
@@ -1371,13 +1375,17 @@ public final class SkillDirectory {
                         let i = index.skills.firstIndex(where: { $0.id == before.record.id })
                         // A skill the user has already looked at does not get its "new" badge back; the lock is the
                         // user's switch, so an Undo leaves it as it is.
-                        if let i, !index.skills[i].isNew { restored.isNew = false }
-                        if let i { restored.userLocked = index.skills[i].userLocked }
-                        // Nor what came after the change outside history: a trial ended by a lock stays regular (an
-                        // Undo of the change that made it regular does make it a trial again), and the last turning on stays.
-                        if let i, before.record.trial, after.record.trial, !index.skills[i].trial { restored.trial = false }
-                        if let i { restored.enabledAt = [index.skills[i].enabledAt, before.record.enabledAt].compactMap { $0 }.max() }
-                        if let i { index.skills[i] = restored } else { index.skills.append(restored) }
+                        if let i {
+                            let current = index.skills[i]
+                            if !current.isNew { restored.isNew = false }
+                            restored.userLocked = current.userLocked
+                            restored.trialLockedAt = current.trialLockedAt
+                            if current.userLocked || current.trialLockedAt != nil || (after.record.trial && !current.trial) {
+                                restored.trial = false
+                            }
+                            restored.enabledAt = [current.enabledAt, restored.enabledAt].compactMap { $0 }.max()
+                            index.skills[i] = restored
+                        } else { index.skills.append(restored) }
                     } else {
                         // Enable/disable undo: preserve any newer disk edits while restoring enabled state.
                         if let i = index.skills.firstIndex(where: { $0.id == before.record.id }) {

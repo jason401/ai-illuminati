@@ -657,6 +657,12 @@ func testSkillRead() {
     try! Data("{ not json".utf8).write(to: usageFile)
     UsageLog.shared.forget()
     expect(global.usage().isEmpty, "a damaged skills usage.json is read as empty")
+    let corruptCopies = unreadableUsage(SkillStore.folder)
+    let reset = try! JSONSerialization.jsonObject(with: Data(contentsOf: usageFile)) as? [String: Any]
+    UsageLog.shared.forget()
+    expect(reset?.isEmpty == true && global.usage().isEmpty && corruptCopies.count == 1
+           && unreadableUsage(SkillStore.folder) == corruptCopies,
+           "the first read replaces the damaged file with an empty log so a restart cannot copy it again")
     _ = body("shared-procedure", token: personal)
     UsageLog.shared.flush()
     let reread = (try? Data(contentsOf: usageFile)).flatMap { try? JSONDecoder().decode([String: AnyCodableUse].self, from: $0) }
@@ -1665,6 +1671,24 @@ private func testSkillReviewEdges(project key: String) {
     expect(global.read("edge-undo").map { $0.document.body == "x" && !$0.record.trial && $0.record.enabled && $0.record.enabledAt == whole(at70) } == true,
            "the edit is undone, the trial stays ended and the skill keeps when it came back on")
 
+    guard let lockedPromotion = saved(global.save(name: "locked-promotion", description: "Lock a promoted skill", body: "x", by: .ai))
+    else { expect(false, "promotion fixture saved"); return }
+    let promotion = UUID()
+    _ = global.promoteTrials([lockedPromotion.id], now: at70, batch: promotion)
+    _ = global.setLocked("locked-promotion", true)
+    if case .updated = global.undo(batch: promotion, now: at70) {
+        expect(global.read("locked-promotion")?.record.trial == false, "review Undo keeps a user's locked skill regular")
+    } else { expect(false, "review Undo still runs after the user locks the skill") }
+    let afterUnlock = UUID()
+    guard let unlockedPromotion = saved(global.save(name: "unlocked-promotion", description: "Unlock a promoted skill", body: "x", by: .ai))
+    else { expect(false, "promotion fixture saved"); return }
+    _ = global.promoteTrials([unlockedPromotion.id], now: at70, batch: afterUnlock)
+    _ = global.setLocked("unlocked-promotion", true)
+    _ = global.setLocked("unlocked-promotion", false)
+    if case .updated = global.undo(batch: afterUnlock, now: at70) {
+        expect(global.read("unlocked-promotion")?.record.trial == false, "review Undo keeps the skill regular after unlocking")
+    } else { expect(false, "review Undo still runs after the user unlocks the skill") }
+
     // (c) A merge never targets a skill that is off.
     guard let lone = saved(global.save(name: "edge-merge-from", description: "Use when plotting idle runs", body: "Plot.", by: .user, now: made)),
           let offTarget = saved(global.save(name: "edge-merge-off", description: "Use when plotting runs", body: "Plot runs.", by: .user, now: made))
@@ -1956,8 +1980,12 @@ private func testConflictTargets() {
     expect(KnowledgeReview.progress("그 중 하나는 이미 정했음") == nil && KnowledgeReview.progress("발표 준비를 진행했다") == nil
            && KnowledgeReview.progress("중간 점검 결과 정리") == nil && KnowledgeReview.progress("남은 일 예정") == nil,
            "'그 중', '진행했다', '중간' are not work going on")
+    expect(["결정하는 중요한 조건", "진행 중단됨", "이들 중, 한 가지를 선택", "이들 중.", "논문 검토 중: 우선순위"]
+        .allSatisfy { KnowledgeReview.progress($0) == nil },
+           "longer words, selection phrases, commas and colons are not progress markers")
     expect(KnowledgeReview.progress("LW 논문 재시뮬레이션 중") == .going && KnowledgeReview.progress("초고 작성 중입니다.") == .going
            && KnowledgeReview.progress("논문 작성 진행 중인 상태") == .going && KnowledgeReview.progress("측정하는 중에 메모") == .going
+           && KnowledgeReview.progress("초고 작성 중입니다.".decomposedStringWithCanonicalMapping) == .going
            && KnowledgeReview.progress("Working on the LW figures") == .going && KnowledgeReview.progress("eye paper in progress") == .going,
            "a word ending in 중 at the end, 중입니다, 진행 중, 하는 중, in progress and working on are")
     let fact = MemoryItem(text: "LW 논문 PZT 물성 재시뮬레이션 중"), commitFact = MemoryItem(text: "알림함 버튼 고치는 중 [abc1234f]")

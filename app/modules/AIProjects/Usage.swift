@@ -129,27 +129,34 @@ public final class UsageLog {
             if let decoded = try? Self.decoder.decode([String: UsageEntry].self, from: data),
                decoded.values.allSatisfy({ (0...Self.countLimit).contains($0.count) }) {
                 entries = decoded
-            } else if !Self.copyAside(file, data: data) { kept.insert(file.path) }
+            } else if !Self.recover(file, data: data) { kept.insert(file.path) }
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
             // None yet: a plain start.
         } catch {
-            if !Self.copyAside(file, data: nil) { kept.insert(file.path) }
+            if !Self.recover(file, data: nil) { kept.insert(file.path) }
         }
         files[file.path] = entries
         return entries
     }
 
-    // Next to it, never over an earlier copy, owner only like usage.json (it holds chat ids); `data` nil: the file system
-    // copies it (it could not be read here).
-    private static func copyAside(_ file: URL, data: Data?) -> Bool {
-        let fm = FileManager.default, base = "usage.unreadable-\(Int(Date().timeIntervalSince1970))"
+    // Use the damaged file's date so a failed reset can reuse the saved bytes at the next launch.
+    private static func recover(_ file: URL, data: Data?) -> Bool {
+        let fm = FileManager.default
+        guard let attributes = try? fm.attributesOfItem(atPath: file.path),
+              attributes[.type] as? FileAttributeType == .typeRegular else { return false }
+        let date = attributes[.modificationDate] as? Date ?? Date()
+        let base = "usage.unreadable-\(Int(date.timeIntervalSince1970))"
         for n in 0..<10 {
             let copy = file.deletingLastPathComponent().appendingPathComponent(base + (n == 0 ? "" : "-\(n)") + ".json")
-            guard !fm.fileExists(atPath: copy.path) else { continue }
-            if let data { return fm.createFile(atPath: copy.path, contents: data, attributes: [.posixPermissions: 0o600]) }
-            guard (try? fm.copyItem(at: file, to: copy)) != nil else { return false }
-            try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: copy.path)
-            return true
+            do {
+                try fm.copyItem(at: file, to: copy)
+            } catch {
+                let error = error as NSError
+                guard error.domain == NSCocoaErrorDomain, error.code == CocoaError.fileWriteFileExists.rawValue else { return false }
+                guard let data, (try? Data(contentsOf: copy)) == data else { continue }
+            }
+            guard (try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: copy.path)) != nil else { return false }
+            return write([:], to: file)
         }
         return false
     }

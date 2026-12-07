@@ -116,7 +116,7 @@ extension KnowledgeSync {
     static func presence(_ file: URL) -> KnowledgeFile {
         let fm = FileManager.default
         guard fm.fileExists(atPath: file.path) else {
-            let stub = file.deletingLastPathComponent().appendingPathComponent("." + file.lastPathComponent + ".icloud")
+            let stub = placeholder(file)
             guard fm.fileExists(atPath: stub.path) else { return .missing }
             DeviceSync.download(file)
             return .pending
@@ -127,6 +127,21 @@ extension KnowledgeSync {
             return .pending
         }
         return .here
+    }
+
+    private static func placeholder(_ file: URL) -> URL {
+        file.deletingLastPathComponent().appendingPathComponent("." + file.lastPathComponent + ".icloud")
+    }
+
+    // A pending usage summary pauses global unused reviews for at most three days by the file's date.
+    private static func recentSummary(_ file: URL, now: Date) -> Bool {
+        let dates = [file, placeholder(file)].lazy.compactMap {
+            try? $0.resourceValues(forKeys: [.contentModificationDateKey, .creationDateKey])
+        }.first
+        let modified = dates?.contentModificationDate
+        guard let date = modified.flatMap({ $0 <= now ? $0 : nil }) ?? dates?.creationDate else { return false }
+        let age = now.timeIntervalSince(date)
+        return age >= 0 && age < 3 * 86_400
     }
 
     // The file's data; nil with `.missing` or `.pending` (one that is there but cannot be read yet is pending too).
@@ -171,12 +186,13 @@ extension KnowledgeSync {
             }
             mac.candidates = (shared.data ?? Data()).split(separator: 10)
                 .compactMap { try? Self.decoder().decode(KnowledgeCandidate.self, from: Data($0)) }
-            let uses = Self.fetch(entry.appendingPathComponent(UsageShare.fileName))
-            if uses.presence == .pending { usagePending.insert(name) }
+            let summary = entry.appendingPathComponent(UsageShare.fileName)
+            let uses = Self.fetch(summary)
+            if uses.presence == .pending, Self.recentSummary(summary, now: now) { usagePending.insert(name) }
             usage[name] = uses.data.flatMap { try? Self.decoder().decode(UsageSummary.self, from: $0) }
             remote.others.append(mac)
         }
-        keepUsage(usage, pending: usagePending, folder: target.folder)
+        keepUsage(usage, pending: usagePending, folder: target.folder, now: now)
         var devices = Dictionary(remote.others.compactMap { mac in mac.info.map { (mac.id, $0) } }, uniquingKeysWith: { a, _ in a })
         devices[deviceID] = KnowledgeDevice(name: target.name, since: remote.myInfo?.since ?? now, at: now)
         if remote.hostKnown {

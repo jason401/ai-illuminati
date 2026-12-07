@@ -1,6 +1,7 @@
 import Foundation
 import CryptoKit
 import AIAccounts
+import AILocalization
 
 // Project memory: notes every AI of one project shares (Claude, Codex, Gemini, the local model), unlike the app's
 // memory of the user (AIChat Memory.swift). Kept per project (ProjectBinding.groupKey, so its worktrees share it) in
@@ -261,29 +262,34 @@ public final class ProjectMemoryStore: ObservableObject {
     }
 
     // Deletes a note for good, only ever by the user: every version of it and every note with the same text, in
-    // memory.json and in the history (rewritten with those texts blanked), leaving only the marks of the texts, which
+    // memory.json, cleanup records and history, leaving only the marks of the texts, which
     // refuse the same words when an AI or a meeting adds them again.
     public func delete(_ id: UUID, project: String) -> Outcome {
-        change(project) { data, history in
-            guard let target = data.notes.first(where: { $0.id == id }), target.state != .deleted else {
-                return Edit(.refused("No project memory note has that id."))
+        ProjectMemoryCleanup.deleting {
+            change(project) { data, history in
+                guard let target = data.notes.first(where: { $0.id == id }), target.state != .deleted else {
+                    return Edit(.refused("No project memory note has that id."))
+                }
+                let marks = Set(history.flatMap(\.notes).filter { $0.id == id && $0.state != .deleted }.map { Self.mark($0.text) } + [Self.mark(target.text)])
+                func gone(_ n: ProjectMemoryNote) -> Bool { n.id == id || (n.state != .deleted && marks.contains(Self.mark(n.text))) }
+                func blank(_ n: ProjectMemoryNote) -> ProjectMemoryNote {
+                    guard gone(n) else { return n }
+                    var n = n; n.text = ""; n.state = .deleted; return n
+                }
+                let earlier = history.map { line -> ProjectMemoryChange in
+                    var line = line
+                    line.note = blank(line.note); line.archived = line.archived.map(blank); line.others = line.others?.map(blank)
+                    return line
+                }
+                let removed = data.notes.filter { $0.state != .deleted && gone($0) }.map(blank)
+                for n in removed { if let i = data.notes.firstIndex(where: { $0.id == n.id }) { data.notes[i] = n } }
+                do { try ProjectMemoryCleanup.purge(project, ids: Set(removed.map(\.id)), marks: marks) }
+                catch { return Edit(.refused(L("정리 기록을 지우지 못해 노트를 삭제하지 않았어요.",
+                                               "The note could not be deleted because its cleanup records could not be cleared."))) }
+                let note = removed.first { $0.id == id } ?? blank(target)
+                return Edit(.saved(note), [ProjectMemoryChange(at: Date(), action: "delete", note: note, by: ProjectMemoryChange.byUser,
+                                                               others: removed.filter { $0.id != id }, marks: marks.sorted())], earlier: earlier)
             }
-            let marks = Set(history.flatMap(\.notes).filter { $0.id == id && $0.state != .deleted }.map { Self.mark($0.text) } + [Self.mark(target.text)])
-            func gone(_ n: ProjectMemoryNote) -> Bool { n.id == id || (n.state != .deleted && marks.contains(Self.mark(n.text))) }
-            func blank(_ n: ProjectMemoryNote) -> ProjectMemoryNote {
-                guard gone(n) else { return n }
-                var n = n; n.text = ""; n.state = .deleted; return n
-            }
-            let earlier = history.map { line -> ProjectMemoryChange in
-                var line = line
-                line.note = blank(line.note); line.archived = line.archived.map(blank); line.others = line.others?.map(blank)
-                return line
-            }
-            let removed = data.notes.filter { $0.state != .deleted && gone($0) }.map(blank)
-            for n in removed { if let i = data.notes.firstIndex(where: { $0.id == n.id }) { data.notes[i] = n } }
-            let note = removed.first { $0.id == id } ?? blank(target)
-            return Edit(.saved(note), [ProjectMemoryChange(at: Date(), action: "delete", note: note, by: ProjectMemoryChange.byUser,
-                                                           others: removed.filter { $0.id != id }, marks: marks.sorted())], earlier: earlier)
         }
     }
 

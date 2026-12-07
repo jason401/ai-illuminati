@@ -473,6 +473,35 @@ public final class Mendeley: ObservableObject {
         objectWillChange.send()
     }
 
+    /// [모두 항상 허용]: the tools that ask now always run; blocked and irreversible tools keep their rule. Returns how many changed.
+    @discardableResult public func allowAsking() -> Int {
+        let asking = Self.toolDefinitions.filter { $0.kind != .irreversible && Self.rule($0.name) == .ask }.map(\.name)
+        Self.ruleLock.locked {
+            var all = UserDefaults.app.dictionary(forKey: Self.rulesKey) ?? [:]
+            for name in asking { all[name] = MCPToolRule.allow.rawValue }
+            UserDefaults.app.set(all, forKey: Self.rulesKey)
+        }
+        objectWillChange.send()
+        return asking.count
+    }
+    /// [기본값]: every saved rule and the solo column go back to the defaults. Returns how many tools had one.
+    @discardableResult public func resetRules() -> Int {
+        let count = Self.ruleLock.locked { () -> Int in
+            let saved = Set((UserDefaults.app.dictionary(forKey: Self.rulesKey) ?? [:]).keys).union(MCPPermissions.savedSolo(Self.soloServer).keys)
+            UserDefaults.app.removeObject(forKey: Self.rulesKey)
+            return saved.count
+        }
+        _ = MCPPermissions.reset(Self.soloServer)
+        objectWillChange.send()
+        return count
+    }
+    /// The solo column's key for Mendeley's tools (no server can be named so).
+    public static let soloServer = "@mendeley"
+    public func setSolo(_ tool: String, _ rule: MCPSoloRule?) {
+        MCPPermissions.setSolo(Self.soloServer, [tool: rule])
+        objectWillChange.send()
+    }
+
     public var active: Bool { Self.isOn() && currentLogin() != nil }
 
     public func tools(for account: Account?) -> [[String: Any]] {

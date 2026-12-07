@@ -1,5 +1,6 @@
 import Foundation
 import Darwin
+import CryptoKit
 import AIAccounts
 import AILocalization
 import AIWorkspace
@@ -297,6 +298,10 @@ public final class ExternalMCP: ObservableObject {
         public var declaredReadOnly: Set<String> = []   // the ones the server itself marks read-only
         public var changed: [String] = []        // tools that changed since they were last seen
         public var signingIn = false
+        public var solo: [String: MCPSoloRule] = [:]   // the "비서 혼자일 때" column (missing: same)
+        public var assistant = true              // the assistant sees this server's tools
+        public var outside = true                // what it returns counts as outside writing for the assistant
+        public var destructive: Set<String> = [] // the server marks it destructive (an access card gives such a tool once at most)
     }
 
     public static let shared = ExternalMCP()
@@ -358,6 +363,41 @@ public final class ExternalMCP: ObservableObject {
         let list = all.removeValue(forKey: old)
         if let new, let list { all[new] = list }
         offAccounts = all
+        var assistant = Set(UserDefaults.app.stringArray(forKey: assistantOffKey) ?? [])
+        if assistant.remove(old) != nil, let new { assistant.insert(new) }
+        UserDefaults.app.set(assistant.sorted(), forKey: assistantOffKey)
+    }
+
+    // The assistant is one more line in "쓰는 AI", whatever engine runs it: its tools stay the same when the engine changes.
+    // "@mendeley" is Mendeley's line.
+    static let assistantOffKey = "mcpOffAssistant"
+    public static func usedByAssistant(_ name: String) -> Bool { !(UserDefaults.app.stringArray(forKey: assistantOffKey) ?? []).contains(name) }
+    public func setUsedByAssistant(_ name: String, _ used: Bool) {
+        var list = Set(UserDefaults.app.stringArray(forKey: Self.assistantOffKey) ?? [])
+        if used { list.remove(name) } else { list.insert(name) }
+        UserDefaults.app.set(list.sorted(), forKey: Self.assistantOffKey)
+        publish()
+    }
+
+    // "외부 글": what this server returns may be someone else's writing, so after the assistant reads it, even tools set
+    // to "always allow" ask once. Notion and Drive are the user's own pages by default; Gmail and every other server are outside.
+    static let outsideKey = "mcpServerOutside"
+    public static func marksOutside(_ name: String) -> Bool {
+        if let saved = (UserDefaults.app.dictionary(forKey: outsideKey) as? [String: Bool])?[name] { return saved }
+        guard let entry = shared.lock.locked({ shared.known.first { $0.name == name } }) ?? read().servers.first(where: { $0.name == name }) else { return true }
+        return !Self.ownPages(entry)
+    }
+    static func ownPages(_ entry: MCPServerEntry) -> Bool {
+        if GoogleMCP.builtIn(entry) === GoogleMCP.drive { return true }
+        guard let url = URL(string: entry.url) else { return false }
+        return url.scheme == "https" && url.host?.lowercased() == "mcp.notion.com"
+    }
+    public func setMarksOutside(_ name: String, _ outside: Bool) {
+        var all = UserDefaults.app.dictionary(forKey: Self.outsideKey) as? [String: Bool] ?? [:]
+        let entry = lock.locked { known.first { $0.name == name } }
+        all[name] = entry.map { outside == !Self.ownPages($0) } == true ? nil : outside
+        UserDefaults.app.set(all, forKey: Self.outsideKey)
+        publish()
     }
 
     /// The saved servers; a file that cannot be read is an error and is never rewritten.
@@ -602,6 +642,53 @@ public final class ExternalMCP: ObservableObject {
         publish()
     }
     public func acknowledgeChanges(_ server: String) { MCPPermissions.acknowledge(server); publish() }
+    /// Several rules of one server, with one rebuild of the offered list.
+    public func setRules(_ server: String, _ changes: [String: MCPToolRule?]) {
+        guard !changes.isEmpty else { return }
+        MCPPermissions.set(server, changes)
+        lock.locked { rebuild() }
+        publish()
+    }
+    /// The solo column ("@app" for the app's own tools); `.same` and nil both clear it.
+    public static func soloRule(_ server: String, _ tool: String) -> MCPSoloRule { MCPPermissions.solo(server, tool) }
+    public func setSolo(_ server: String, _ tool: String, _ rule: MCPSoloRule?) {
+        MCPPermissions.setSolo(server, [tool: rule])
+        publish()
+    }
+    /// [모두 항상 허용]: every listed tool that asks now always runs. Blocked tools and the solo column stay; a tool the
+    /// server adds later starts at its default. Returns how many changed.
+    @discardableResult public func allowAsking(_ server: String) -> Int {
+        let asking = lock.locked { () -> [String] in
+            let remote = sessions[server]?.entry.isRemote ?? false
+            return (lists[server] ?? []).filter { MCPPermissions.rule(server, $0, remote: remote) == .ask }.compactMap { $0["name"] as? String }
+        }
+        setRules(server, Dictionary(uniqueKeysWithValues: asking.map { ($0, MCPToolRule?.some(.allow)) }))
+        return asking.count
+    }
+    /// [기본값]: the saved rules and solo column go back to the defaults; the read marks stay. Returns how many tools had one.
+    @discardableResult public func resetRules(_ server: String) -> Int {
+        let count = MCPPermissions.reset(server)
+        lock.locked { rebuild() }
+        publish()
+        return count
+    }
+    /// For the assistant's gate: the server, the server's own tool name, its rule, whether it only reads, and `identity`:
+    /// the server's address or command and the tool as the model sees it, so a card approved later runs only on the same one.
+    public func route(_ name: String) -> (server: String, tool: String, rule: MCPToolRule, reads: Bool, destructive: Bool, identity: String)? {
+        lock.locked {
+            guard let route = routes[name], let tool = lists[route.server]?.first(where: { $0["name"] as? String == route.tool }) else { return nil }
+            let entry = sessions[route.server]?.entry
+            let destructive = (tool["annotations"] as? [String: Any])?["destructiveHint"] as? Bool == true
+            let place = entry.map { $0.isRemote ? $0.url : ([$0.command] + $0.args).joined(separator: " ") } ?? ""
+            let identity = SHA256.hash(data: Data((place + "\n" + MCPPermissions.hash(tool)).utf8)).map { String(format: "%02x", $0) }.joined().prefix(16).description
+            return (route.server, route.tool, MCPPermissions.rule(route.server, tool, remote: entry?.isRemote ?? false), MCPPermissions.reads(route.server, tool), destructive, identity)
+        }
+    }
+    /// The server of an offered name, also for a tool now blocked (off the list): "<server>__<tool>".
+    public static func server(of name: String) -> String? {
+        guard let cut = name.range(of: "__") else { return nil }
+        return String(name[..<cut.lowerBound])
+    }
 
     // Under `lock`. The tools as the models see them, and the map back to each server's own name.
     private var skipped: [String: [String]] = [:]
@@ -628,6 +715,10 @@ public final class ExternalMCP: ObservableObject {
         self.offered = offered; self.routes = routes; self.reads = reads
     }
 
+    // The last status, for readers off the main thread (the assistant's tool gate); `status` is the main thread's copy.
+    private var snapshot: [String: Status] = [:]
+    public var statusNow: [String: Status] { lock.locked { snapshot } }
+
     private func publish(error: String?? = nil) {
         let (servers, snapshot): ([MCPServerEntry], [String: Status]) = lock.locked {
             var all: [String: Status] = [:]
@@ -643,16 +734,22 @@ public final class ExternalMCP: ObservableObject {
                         status.rules[own] = MCPPermissions.rule(name, tool, remote: entry.isRemote)
                         if MCPPermissions.reads(name, tool) { status.readOnly.insert(own) }
                         if MCPPermissions.declaresRead(tool) { status.declaredReadOnly.insert(own) }
+                        if (tool["annotations"] as? [String: Any])?["destructiveHint"] as? Bool == true { status.destructive.insert(own) }
+                        let solo = MCPPermissions.solo(name, own)
+                        if solo != .same { status.solo[own] = solo }
                     }
                     status.changed = MCPPermissions.changed(name)
                 } else if let login = logins[name] { status = Status(state: .needsLogin, message: failures[name]?.0, oauth: login) }
                 else if let failed = failures[name] { status = Status(state: .failed, message: failed.0) }
                 else { status = Status(state: .connecting) }
                 if entry.isRemote { status.signedIn = MCPOAuth.signedIn(entry) }
+                status.assistant = Self.usedByAssistant(name)
+                status.outside = (UserDefaults.app.dictionary(forKey: Self.outsideKey) as? [String: Bool])?[name] ?? !Self.ownPages(entry)
                 status.signingIn = signingIn.contains(name)
                 if let error = signInErrors[name] { status.message = error }
                 all[name] = status
             }
+            snapshot = all
             return (known, all)
         }
         DispatchQueue.main.async {

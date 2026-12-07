@@ -188,9 +188,12 @@ extension MCPServerEntry {
 // MARK: Tool permissions (per server and tool: always allow, ask, block)
 
 public enum MCPToolRule: String, CaseIterable { case allow, ask, block }
+/// The table's "비서 혼자일 때" column: the same as the rule, or stricter (ask, off) while nobody watches the assistant.
+public enum MCPSoloRule: String, CaseIterable { case same, ask, off }
 
 enum MCPPermissions {
     private static let rulesKey = "mcpToolRules", seenKey = "mcpToolSeen", changedKey = "mcpToolChanged", readsKey = "mcpToolReads"
+    static let soloKey = "mcpToolSolo"
     private static var rules: [String: [String: String]] { UserDefaults.app.dictionary(forKey: rulesKey) as? [String: [String: String]] ?? [:] }
     private static var marks: [String: [String: Bool]] { UserDefaults.app.dictionary(forKey: readsKey) as? [String: [String: Bool]] ?? [:] }
 
@@ -216,10 +219,31 @@ enum MCPPermissions {
         all[server, default: [:]][tool] = reads
         UserDefaults.app.set(all, forKey: readsKey)
     }
-    static func set(_ server: String, _ tool: String, _ rule: MCPToolRule?) {
+    static func set(_ server: String, _ tool: String, _ rule: MCPToolRule?) { set(server, [tool: rule]) }
+    /// Several tools of one server, saved at once.
+    static func set(_ server: String, _ changes: [String: MCPToolRule?]) {
         var all = rules
-        all[server, default: [:]][tool] = rule?.rawValue
+        for (tool, rule) in changes { all[server, default: [:]][tool] = rule?.rawValue }
         UserDefaults.app.set(all, forKey: rulesKey)
+    }
+    /// The solo column, also for the app's own tools ("@app") and Mendeley ("@mendeley"): names no server can have.
+    private static var solos: [String: [String: String]] { UserDefaults.app.dictionary(forKey: soloKey) as? [String: [String: String]] ?? [:] }
+    static func solo(_ server: String, _ tool: String) -> MCPSoloRule { solos[server]?[tool].flatMap(MCPSoloRule.init) ?? .same }
+    static func savedSolo(_ server: String) -> [String: String] { solos[server] ?? [:] }
+    static func setSolo(_ server: String, _ changes: [String: MCPSoloRule?]) {
+        var all = solos
+        for (tool, rule) in changes { all[server, default: [:]][tool] = rule == .same ? nil : rule?.rawValue }
+        UserDefaults.app.set(all, forKey: soloKey)
+    }
+    /// [기본값]: the saved rules and solo column go; the read marks (Enterprise chats) stay.
+    static func reset(_ server: String) -> Int {
+        let count = Set((rules[server] ?? [:]).keys).union(savedSolo(server).keys).count
+        for key in [rulesKey, soloKey] {
+            var all = UserDefaults.app.dictionary(forKey: key) ?? [:]
+            all[server] = nil
+            UserDefaults.app.set(all, forKey: key)
+        }
+        return count
     }
     static func changed(_ server: String) -> [String] { (UserDefaults.app.dictionary(forKey: changedKey) as? [String: [String]])?[server] ?? [] }
     static func acknowledge(_ server: String) {
@@ -243,7 +267,7 @@ enum MCPPermissions {
             guard let name = tool["name"] as? String else { continue }
             now[name] = hash(tool)
             // A changed tool loses the user's read mark too: what it does now was not seen.
-            if let old = before?[name], old != now[name] { differs.append(name); set(server, name, nil); setReads(server, name, nil) }
+            if let old = before?[name], old != now[name] { differs.append(name); set(server, name, nil); setReads(server, name, nil); setSolo(server, [name: nil]) }
         }
         seen[server] = now
         UserDefaults.app.set(seen, forKey: seenKey)
@@ -254,14 +278,14 @@ enum MCPPermissions {
         }
     }
     static func forget(_ server: String) {
-        for key in [rulesKey, seenKey, changedKey, readsKey] {
+        for key in [rulesKey, seenKey, changedKey, readsKey, soloKey, ExternalMCP.outsideKey] {
             var all = UserDefaults.app.dictionary(forKey: key) ?? [:]
             all[server] = nil
             UserDefaults.app.set(all, forKey: key)
         }
     }
     static func rename(_ old: String, _ new: String) {
-        for key in [rulesKey, seenKey, changedKey, readsKey] {
+        for key in [rulesKey, seenKey, changedKey, readsKey, soloKey, ExternalMCP.outsideKey] {
             var all = UserDefaults.app.dictionary(forKey: key) ?? [:]
             all[new] = all[old]; all[old] = nil
             UserDefaults.app.set(all, forKey: key)

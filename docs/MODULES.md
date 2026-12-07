@@ -113,6 +113,15 @@ buttons and cards. `LaneChip` is the undo line under an answer. `AssistantFact`,
 the digest's parse and apply are public so the contract checks that malformed or secret-bearing output changes nothing.
 `AssistantPlan.Access`, `access`, `auto` and `routineKind` carry the approval choice (read-only answer or real work) and the
 automation the user agreed to; `AssistantCenter.macs` lists Macs the chat may propose as host; `AssistantProfile.digest` has no tools.
+Tool table (2026-12-07): `AssistantDecision`, `AssistantToolRule` and `AssistantPolicy.decide` are the one decision the App's
+gate makes for every tool that is not the assistant's own (`allows` now covers only those); `appReads`/`appWrites` name the
+app's own tools it may get, `serverOutside` lets the App say which outside servers bring someone else's writing.
+`AssistantPlan.Mode.tool` (an exact call, run by the App's `startPlan` and refused after `AssistantCenter.toolCardLife`) and
+`.access` (a request for a tool that is off) are the two new cards; `proposeToolCall` makes the first from the gate, and
+`approve(_:access:grant:automatic:)` takes the access card's choice. `AssistantGrant` (`Scope`, `title`), `AssistantStore.grants`/
+`liveGrants`, `AssistantCenter.hasGrant`/`useGrant`/`shownGrants`/`cancelGrant` keep and show what was allowed for one call or today;
+`requestable`, `accessInfo` and `grantAlways` are the App's answers from the table (what it may ask for, irreversible or blocked,
+"always" applied to the table itself).
 `AssistantCenter.shownSettings`, `shownRules` and `shownWakesToday` give another Mac's window the host's values (read only there);
 `AssistantPolicy.allows(_:profile:notion:)` takes the name of the server the App found at mcp.notion.com, whatever the user called it.
 `AssistantCenter.userMemory` takes the turn's text, so the App gives the user's saved facts that match it first
@@ -1323,6 +1332,14 @@ Public names and why (found by the compiler: a script opened what an app file as
   (the + menu, Gmail's Sign In, "Sign In Again", right-click), `signingIn`/`error`/`connectedAt`/`account` (what the rows
   show), `setWritable`/`isWritable` (Drive's pencil). The sign-in itself (`run`, `of`, the sheet, `present`/`post`/`revoke`
   for tests, the client ID, addresses, scopes and first rules) stays internal (testGoogleDrive, mode2).
+- The assistant's tool table (2026-12-07, docs/ASSISTANT.md "Tool table"): `MCPSoloRule` and `Status.solo` are the
+  "비서 혼자일 때" column, `ExternalMCP.soloRule`/`setSolo` save it (also for the app's own tools, "@app", and Mendeley's,
+  `Mendeley.soloServer`/`setSolo`); `usedByAssistant`/`setUsedByAssistant`/`Status.assistant` are the assistant's line in
+  "쓰는 AI"; `marksOutside`/`setMarksOutside`/`Status.outside` the server's "외부 글" mark; `setRules` saves several rules with
+  one rebuild; `allowAsking` and `resetRules` (and `Mendeley.allowAsking`/`resetRules`) are the sheets' [모두 항상 허용] and
+  [기본값] and return how many changed; `route(_:)`, `server(of:)` and `statusNow` (the last status, for threads other than
+  main) let the App's gate read a tool's rule, read mark, destructive hint (`Status.destructive` for a blocked one) and `identity`
+  (server and tool definition, checked before an approved exact-call card runs). (testExternalMCP, testMendeley, mode2)
 - The injection points (for the contract test, and they say what may be replaced): `MCPSecretStore`, `MCPKeychain(run:)`, `FaceLink.init(open:)`, `FacePipe`, `FaceLink.file`/
   `faceFolder`, `FaceLink.Server`.
 - Internal (stage 2 checks three): `FaceLink.server`, `fallbackMoods`, `FaceProcess`, `OAuthLoopback`/`OAuthCallback`/`SecurityTool`/

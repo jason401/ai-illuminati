@@ -34,7 +34,8 @@ the window or the lane, is in Change history with Undo; an undo after a later ch
 ## Limits
 **Limits** separates what you set (quiet hours, automatic turns a day up to 60, mail check period, memory range,
 digest engine and its cloud limit) from what the app keeps (10 minutes between background turns, sync minimums,
-own wakes 10 minutes to 7 days ahead, one turn at a time, no send/share/delete/pay tools, outside writing is data).
+own wakes 10 minutes to 7 days ahead, one turn at a time, the tool table is changed only by you, outside writing is
+data and after it even always-allowed tools ask once).
 Your own turn may use an account under its floor when no account is above it; automatic turns never do.
 
 ## Plans and approved work
@@ -43,6 +44,22 @@ in a separate chat with the plan's folders) or **work** (a normal chat with that
 by the scheduler under the project's own rules and cards). Calendar and Notion proposals are applied through their
 existing connectors only after approval. After three unchanged approvals in a row of one routine kind, the assistant
 offers once to run that kind without a card; proposals from outside writing always stay cards.
+
+## Tool table
+The assistant uses the same tool table as every chat: **Settings → MCP → ⋯ → Tools…** for each server, the Mendeley
+sheet, and **illuminati ⋯ → Assistant's Tools…** for the app's own reads and calendar/TODO writes. Each table has one more
+column, **Assistant alone** (`Same / Ask / Off`, only ever stricter than the rule), used when a time, a wake or an event
+woke the assistant and nobody watches. Every server's **Used by** menu has an **Assistant** line (the same tools whatever
+engine runs it). [Allow All] turns only the tools that ask into always allowed (blocked and irreversible ones, and the
+assistant column, stay; tools a server adds later start at their defaults); [Defaults] clears the rules and the assistant
+column but keeps the Read marks. The gate decides, in order: server off for the assistant or tool blocked → off; alone →
+the stricter of rule and column; a grant → allowed; after outside writing (mail, messages, the web, a server marked
+**Counts as Outside Writing**: Gmail and new servers yes, Notion and Drive no) anything that is not a read asks.
+Ask while you are there is the usual approval card (60 s); ask while alone leaves an **exact-call card** in the lane: the
+app runs exactly those values once you approve (Mac or iPhone), wakes the assistant with the result and refuses it after
+24 hours. A tool that is off can be asked for with an **access card**: this once, today only (both listed under
+Settings → MCP → Allowed for the assistant, cancel there or on the iPhone), or always (the table itself, every chat);
+an irreversible tool only once, a blocked one only always. Mendeley's writes stay in member chats.
 
 ## Macs and iPhone
 Open the iPhone page from the host Mac to read and reply in the lane, see the board, decide plans and settings cards,

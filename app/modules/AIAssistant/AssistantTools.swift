@@ -15,10 +15,18 @@ public final class AssistantTools: ToolProvider {
         let center = center()
         guard let profile = center.profile(for: context.room) else { return [] }
         let skills = center.readSkill != nil && !center.skills().isEmpty ? [Self.skillRead] : []
-        return (Self.definitions + skills).filter { tool in
+        // The tools it cannot use now are named in the request tool's description (it cannot see them otherwise).
+        let off = center.requestable()
+        return (Self.definitions + skills).compactMap { tool in
             let name = tool["name"] as? String ?? ""
-            return AssistantPolicy.allows(name, profile: profile) && (name != "assistant_settings_set" || center.settings.chatCanChange)
-                && (name != "assistant_user_fact_propose" || center.proposeUserFact != nil && center.answering(context.room) != nil)
+            guard AssistantPolicy.allows(name, profile: profile) && (name != "assistant_settings_set" || center.settings.chatCanChange)
+                && (name != "assistant_user_fact_propose" || center.proposeUserFact != nil && center.answering(context.room) != nil) else { return nil }
+            guard name == "assistant_request_access" else { return tool }
+            guard !off.isEmpty else { return nil }
+            var copy = tool
+            let shown = off.prefix(60).joined(separator: ", ") + (off.count > 60 ? " (+\(off.count - 60) more)" : "")
+            copy["description"] = (tool["description"] as? String ?? "") + " Off for you now: " + shown + "."
+            return copy
         }
     }
 
@@ -62,6 +70,8 @@ public final class AssistantTools: ToolProvider {
         tool("assistant_fact_expire", "Close a fact that is no longer true (it stays on file as expired).", ["id": text, "why": text], required: ["id"]),
         tool("assistant_lookup", "Search everything on file beyond the board: facts (expired too), calendar/mail/Notion/TODO snapshots, week summaries and the lane. source: all, facts, calendar, mail, notion, todo, messages, weeks or lane.",
              ["query": text, "source": text, "limit": ["type": "integer"]], required: ["query"]),
+        tool("assistant_request_access", "Ask the user to let you use a tool that is off for you now (switched off or blocked in the user's table, or off while you are alone). The user picks on a card: this once, today only, or always (the table itself, every chat). Nothing changes until then; the tool appears in a later turn. why: one line the user sees.",
+             ["tool": text, "why": text], required: ["tool", "why"]),
         tool("assistant_settings_get", "Your settings as they are now: key, value, range, grade rule (a: applied at once in the user's turn, b: a card the user applies), lock. keys: optional list.",
              ["keys": ["type": "array", "items": text]]),
         tool("assistant_settings_set", "Ask to change settings. changes: [{key, value, expect}] where expect is the value you saw with assistant_settings_get (a mismatch is refused, nothing changes). The app decides: applied with an undo chip, a card for the user, or refused with the reason. why: one line the user sees.",
@@ -159,6 +169,24 @@ public final class AssistantTools: ToolProvider {
                 plan.hash = plan.fingerprint
                 guard center.propose(plan) else { return Self.failure("The plan could not be saved.") }
                 return Self.ok("Proposed; the card is in the lane. The user decides.")
+            case "assistant_request_access":
+                let tool = (arguments["tool"] as? String ?? "").trimmingCharacters(in: .whitespaces)
+                guard let info = center.accessInfo(tool), center.requestable().contains(tool) else {
+                    return Self.failure("\(tool) is not a tool you can ask for; use a name from this tool's description.")
+                }
+                guard center.openPlans < AssistantLimits.openPlans else { return Self.failure("Wait for the pending approvals.") }
+                guard !center.store.plans.contains(where: { $0.mode == .access && $0.state == .proposed && $0.action?["Tool"] == tool }) else {
+                    return Self.failure("A card for \(tool) already waits for the user.")
+                }
+                var action = ["Tool": tool]
+                if info.irreversible { action["Irreversible"] = "yes" }
+                if info.blocked { action["Blocked"] = "yes" }
+                let why = String((arguments["why"] as? String ?? "").prefix(400))
+                var plan = AssistantPlan(id: UUID(), created: now, goal: L("도구 권한 요청: ", "Tool access: ") + tool, done: "", mode: .access, action: action,
+                                         why: tainted ? "Outside input · " + why : why, tainted: tainted)
+                plan.hash = plan.fingerprint
+                guard center.propose(plan) else { return Self.failure("The card could not be saved.") }
+                return Self.ok("Asked; the card is in the lane. The user decides; until then the tool stays off.")
             case "assistant_propose_routine":
                 guard center.openPlans < 10 else { return Self.failure("Wait for the pending approvals.") }
                 return proposeRoutine(arguments, center: center, tainted: tainted, now: now)

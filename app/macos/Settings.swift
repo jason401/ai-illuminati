@@ -10,6 +10,7 @@ import AIWorkspace
 import AIProjects
 import AIChat
 import AIIntegrations
+import AIAssistant
 
 // What the menu and the Settings window share: the account list (saved on every change) and
 // the display options. The menu listens through the two callbacks.
@@ -2002,7 +2003,9 @@ private struct MCPSettings: View {
                              "Tools the AI uses in plain chat and project work. Debate, collaboration and vote modes use no MCP tools.")) {
             // Always on: a dimmed switch that cannot be turned off.
             MCPRowLayout(name: "illuminati", status: L("늘 켜짐", "Always on"), color: .green,
-                         toggle: AnyView(Toggle("illuminati", isOn: .constant(true)).labelsHidden().toggleStyle(.switch).disabled(true))) {
+                         toggle: AnyView(Toggle("illuminati", isOn: .constant(true)).labelsHidden().toggleStyle(.switch).disabled(true)),
+                         menu: AnyView(Menu { Button(L("비서가 쓰는 도구…", "Assistant's Tools…")) { tools.server = AssistantToolTable.app } } label: { Image(systemName: "ellipsis.circle") }
+                            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize())) {
                 MCPAllAIs()
             }
             .help(L("앱 기본 도구: 연결한 폴더 읽기·쓰기, 다른 채팅 찾기, Git, 다른 AI 의견, 할 일 등.",
@@ -2072,11 +2075,13 @@ private struct MCPSettings: View {
             .disabled(external.loadError != nil)
             .padding(.horizontal, 10).padding(.vertical, 6)
         }
+        AssistantGrantsCard()
         .sheet(isPresented: $draft.showing) { MCPServerEditor(draft: draft) }
         .sheet(isPresented: $mendeleyDraft.showing) { MendeleySetup(draft: mendeleyDraft) }
         .sheet(isPresented: $mendeleyDraft.showingTools) { MendeleyToolsSheet(done: { mendeleyDraft.showingTools = false }) }
         .sheet(isPresented: Binding(get: { tools.server != nil }, set: { if !$0 { tools.server = nil } })) {
-            MCPToolsSheet(server: tools.server ?? "", external: external, done: { tools.server = nil })
+            if tools.server == AssistantToolTable.app { AppToolsSheet(external: external, done: { tools.server = nil }) }
+            else { MCPToolsSheet(server: tools.server ?? "", external: external, done: { tools.server = nil }) }
         }
         .onAppear { link.refresh(); external.refresh() }
     }
@@ -2207,6 +2212,9 @@ private struct MCPServerRow: View {
                 Button(L("편집…", "Edit…"), action: edit)
             }
             Button(L("도구…", "Tools…"), action: showTools).disabled(status?.state != .connected)
+            // After the assistant reads this server, even always-allowed tools ask once (others' writing could steer it).
+            Toggle(L("외부 글로 보기 (비서)", "Counts as Outside Writing (Assistant)"),
+                   isOn: Binding(get: { status?.outside ?? ExternalMCP.marksOutside(server.name) }, set: { ExternalMCP.shared.setMarksOutside(server.name, $0) }))
             Button(L("다시 연결", "Reconnect")) { ExternalMCP.shared.reconnect(server.name) }
                 .disabled(status?.state == .off)
             if server.isRemote {
@@ -2226,12 +2234,17 @@ private struct MCPServerRow: View {
     // Which AIs see this server's tools (all by default); the switch still turns it off for every AI.
     private var usedBy: some View {
         let used = accounts.filter { ExternalMCP.usedBy(server.name, $0) }.count
-        let title = used == accounts.count ? L("모든 AI", "All AIs") : used == 0 ? L("쓰는 AI 없음", "No AI") : L("AI \(used)개", "\(used) AIs")
+        let assistant = status?.assistant ?? ExternalMCP.usedByAssistant(server.name)
+        let title = (used == accounts.count ? L("모든 AI", "All AIs") : used == 0 ? L("쓰는 AI 없음", "No AI") : L("AI \(used)개", "\(used) AIs"))
+            + (assistant ? L(" + 비서", " + Assistant") : "")
         return Menu {
             ForEach(accounts, id: \.id) { account in
                 Toggle(account.name, isOn: Binding(get: { ExternalMCP.usedBy(server.name, account) },
                                                    set: { ExternalMCP.shared.setUsed(server.name, by: account, $0) }))
             }
+            Divider()
+            // The assistant's own line: the same tools whichever engine runs it; off hides them from the assistant only.
+            Toggle(L("비서", "Assistant"), isOn: Binding(get: { ExternalMCP.usedByAssistant(server.name) }, set: { ExternalMCP.shared.setUsedByAssistant(server.name, $0) }))
         } label: { Text(title).lineLimit(1) }
             .menuStyle(.borderlessButton).fixedSize().controlSize(.small)
             .disabled(accounts.isEmpty)
@@ -2338,6 +2351,9 @@ private struct MendeleyRow: View {
             ForEach(accounts, id: \.id) { account in
                 Toggle(account.name, isOn: Binding(get: { Mendeley.usedBy(account) }, set: { mendeley.setUsed(by: account, $0) }))
             }
+            Divider()
+            Toggle(L("비서 (읽기만)", "Assistant (reads)"), isOn: Binding(get: { ExternalMCP.usedByAssistant(Mendeley.soloServer) },
+                                                                      set: { ExternalMCP.shared.setUsedByAssistant(Mendeley.soloServer, $0); mendeley.objectWillChange.send() }))
         } label: { Text(title).lineLimit(1) }
             .menuStyle(.borderlessButton).fixedSize().controlSize(.small)
             .disabled(accounts.isEmpty || !mendeley.signedIn)
@@ -2395,9 +2411,15 @@ private struct MendeleyToolsSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(L("\(Mendeley.name) 도구", "\(Mendeley.name) tools")).font(.headline)
-            Text(L("기본값은 읽기 ‘항상 허용’, 쓰기 ‘승인 필요’예요. 승인 필요 도구는 호출마다 채팅에 카드를 띄워요. 되돌릴 수 없는 도구는 여기서 ‘항상 허용’으로 바꿀 수 있어요. 차단한 도구는 AI에게 숨겨요.",
-                   "Reads are allowed by default. Writes ask for approval on each call. For irreversible tools, Always allow is available here in Settings. Blocked tools are hidden from the AI."))
+            HStack {
+                Text(L("\(Mendeley.name) 도구", "\(Mendeley.name) tools")).font(.headline)
+                Spacer()
+                MCPBulkButtons(asking: Mendeley.toolDefinitions.filter { $0.kind != .irreversible && Mendeley.rule($0.name) == .ask }.count,
+                               kept: Mendeley.toolDefinitions.filter { $0.kind == .irreversible || Mendeley.rule($0.name) == .block }.count,
+                               allow: { mendeley.allowAsking() }, reset: { mendeley.resetRules() })
+            }
+            Text(L("기본값은 읽기 ‘항상 허용’, 쓰기 ‘승인 필요’예요. 승인 필요 도구는 호출마다 채팅에 카드를 띄워요. 되돌릴 수 없는 도구는 여기서 ‘항상 허용’으로 바꿀 수 있어요. 차단한 도구는 AI에게 숨겨요. 비서는 읽기 도구만 쓰고, ‘비서 혼자일 때’ 칸으로 더 엄격하게 할 수 있어요.",
+                   "Reads are allowed by default. Writes ask for approval on each call. For irreversible tools, Always allow is available here in Settings. Blocked tools are hidden from the AI. The assistant uses the read tools only; the “Assistant alone” column can make them stricter."))
                 .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 10) {
@@ -2418,6 +2440,11 @@ private struct MendeleyToolsSheet: View {
                                             Text(L("승인 필요", "Ask")).tag(MCPToolRule.ask)
                                             Text(L("차단", "Block")).tag(MCPToolRule.block)
                                         }.labelsHidden().frame(width: 120)
+                                        if kind == .read {
+                                            SoloPicker(rule: ExternalMCP.soloRule(Mendeley.soloServer, tool.name), general: Mendeley.rule(tool.name)) { mendeley.setSolo(tool.name, $0) }
+                                        } else {
+                                            Text(L("비서 안 씀", "Not for the assistant")).font(.system(size: 10)).foregroundStyle(.tertiary).frame(width: 140, alignment: .leading)
+                                        }
                                     }
                                 }
                             }
@@ -2428,7 +2455,7 @@ private struct MendeleyToolsSheet: View {
             HStack { Spacer(); Button(L("닫기", "Done"), action: done).keyboardShortcut(.defaultAction) }
         }
         .font(.system(size: 12)).controlSize(.small)
-        .padding(14).frame(width: 520)
+        .padding(14).frame(width: 680)
     }
 }
 
@@ -2653,14 +2680,25 @@ private struct MCPToolsSheet: View {
 
     var body: some View {
         let status = external.status[server]
+        let tools = status?.tools ?? []
         VStack(alignment: .leading, spacing: 8) {
-            Text(L("\(server) 도구", "\(server) tools")).font(.headline)
-            Text(L("‘승인 필요’ 도구는 쓸 때마다 채팅에 승인 카드가 떠요. ‘읽기’에 체크한 도구만 학교(Enterprise) 잠금 채팅에서도 쓸 수 있어요. 검색어 같은 입력값은 서버로 나가니, 쓰기·보내기 도구는 체크하지 마세요. 서버가 도구를 바꾸면 기본값으로 돌아가요.",
-                   "Tools set to Ask show an approval card in the chat each time. Only tools checked as Read also work in Enterprise-locked chats. Their inputs, such as search words, still reach the server, so do not check tools that write or send. A tool the server changes goes back to its default."))
+            HStack {
+                Text(L("\(server) 도구", "\(server) tools")).font(.headline)
+                Spacer()
+                MCPBulkButtons(asking: tools.filter { status?.rules[$0] == .ask }.count, kept: tools.filter { status?.rules[$0] == .block }.count,
+                               allow: { external.allowAsking(server) }, reset: { external.resetRules(server) })
+            }
+            Text(L("‘승인 필요’ 도구는 쓸 때마다 채팅에 승인 카드가 떠요. ‘읽기’에 체크한 도구만 학교(Enterprise) 잠금 채팅에서도 쓸 수 있어요. 검색어 같은 입력값은 서버로 나가니, 쓰기·보내기 도구는 체크하지 마세요. ‘비서 혼자일 때’는 아무도 안 볼 때 비서에게 더 엄격하게만 바꿀 수 있어요. 서버가 도구를 바꾸면 기본값으로 돌아가요.",
+                   "Tools set to Ask show an approval card in the chat each time. Only tools checked as Read also work in Enterprise-locked chats. Their inputs, such as search words, still reach the server, so do not check tools that write or send. “Assistant alone” can only be stricter, for when nobody watches the assistant. A tool the server changes goes back to its default."))
                 .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Text(L("도구", "Tool")); Spacer()
+                Text(L("일반 (내가 있을 때)", "Rule (you're there)")).frame(width: 120, alignment: .leading)
+                Text(L("비서 혼자일 때", "Assistant alone")).frame(width: 140, alignment: .leading)
+            }.font(.system(size: 10)).foregroundStyle(.secondary)
             ScrollView {
                 VStack(alignment: .leading, spacing: 4) {
-                    ForEach(status?.tools ?? [], id: \.self) { tool in
+                    ForEach(tools, id: \.self) { tool in
                         HStack {
                             Text(tool).lineLimit(1)
                             // The server's own read-only mark is the default; the user can mark a tool or take the mark off.
@@ -2676,15 +2714,149 @@ private struct MCPToolsSheet: View {
                                 Text(L("승인 필요", "Ask")).tag(MCPToolRule.ask)
                                 Text(L("차단", "Block")).tag(MCPToolRule.block)
                             }.labelsHidden().frame(width: 120)
+                            SoloPicker(rule: status?.solo[tool] ?? .same, general: status?.rules[tool] ?? .allow) { external.setSolo(server, tool, $0) }
                         }
                     }
                 }
             }.frame(height: 260)
             // Seen: the "changed" marks go once the sheet is closed.
-            HStack { Spacer(); Button(L("닫기", "Done")) { external.acknowledgeChanges(server); done() }.keyboardShortcut(.defaultAction) }
+            HStack {
+                Text(L("‘같음’ 옆 회색 글씨 = 비서 혼자일 때 실제로 적용되는 값", "Gray after “Same” = what applies when the assistant is alone"))
+                    .font(.system(size: 10)).foregroundStyle(.secondary)
+                Spacer(); Button(L("닫기", "Done")) { external.acknowledgeChanges(server); done() }.keyboardShortcut(.defaultAction)
+            }
         }
         .font(.system(size: 12)).controlSize(.small)
-        .padding(14).frame(width: 480)
+        .padding(14).frame(width: 640)
+    }
+}
+
+// The "비서 혼자일 때" column: same (with what that is now), ask or off; a blocked tool is off for the assistant too.
+private struct SoloPicker: View {
+    let rule: MCPSoloRule
+    let general: MCPToolRule
+    let set: (MCPSoloRule) -> Void
+
+    var body: some View {
+        if general == .block {
+            Text(L("끔 (일반이 차단)", "Off (blocked)")).foregroundStyle(.tertiary).frame(width: 140, alignment: .leading)
+        } else {
+            Picker("", selection: Binding(get: { rule }, set: set)) {
+                Text(L("같음 · ", "Same · ") + (general == .allow ? L("항상 허용", "Always allow") : L("묻기", "Ask"))).tag(MCPSoloRule.same)
+                Text(L("묻기", "Ask")).tag(MCPSoloRule.ask)
+                Text(L("끔", "Off")).tag(MCPSoloRule.off)
+            }.labelsHidden().frame(width: 140)
+        }
+    }
+}
+
+// [모두 항상 허용] (only the tools that ask; blocked and irreversible ones stay) and [기본값], each after a confirmation.
+private struct MCPBulkButtons: View {
+    let asking: Int
+    let kept: Int
+    var allow: (() -> Int)? = nil
+    let reset: () -> Int
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if let allow {
+                Button(L("모두 항상 허용", "Allow All")) {
+                    let ok = confirm(L("‘승인 필요’ \(asking)개를 ‘항상 허용’으로 바꿀까요?", "Change \(asking) Ask tools to Always allow?"),
+                                     L("혼자 칸이 ‘같음’인 도구는 비서 혼자일 때도 바로 실행돼요.", "Tools whose assistant column is Same also run at once when the assistant is alone.") + "\n"
+                                     + L("차단·되돌릴 수 없는 \(kept)개는 그대로예요. 나중에 생기는 도구는 처음 값으로 시작해요.", "\(kept) blocked or irreversible tools stay as they are. Tools added later start at their defaults."),
+                                     L("바꾸기", "Change"))
+                    if ok { _ = allow() }
+                }.disabled(asking == 0)
+            }
+            Button(L("기본값", "Defaults")) {
+                if confirm(L("이 서버의 도구 권한을 처음 값으로 돌릴까요?", "Reset this server's tool permissions?"),
+                           L("일반 칸과 ‘비서 혼자일 때’ 칸을 지워요. ‘읽기’ 체크는 남아요.", "The rule and the assistant column are cleared. Read marks stay."),
+                           L("되돌리기", "Reset")) { _ = reset() }
+            }
+        }
+    }
+
+    private func confirm(_ title: String, _ text: String, _ button: String) -> Bool {
+        let alert = NSAlert()
+        alert.messageText = title; alert.informativeText = text
+        alert.addButton(withTitle: button); alert.addButton(withTitle: L("취소", "Cancel"))
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+}
+
+// The app's own tools the assistant may use (AssistantToolTable): their rule is the app's, only the solo column is the user's.
+private struct AppToolsSheet: View {
+    @ObservedObject var external: ExternalMCP
+    let done: () -> Void
+
+    private func title(_ name: String) -> String {
+        switch name {
+        case "mail_messages", "mail_read": return L("메일 읽기", "Read mail")
+        case "calendar_events", "calendar_list": return L("캘린더 읽기", "Read calendar")
+        case "calendar_add_event", "calendar_update_event", "calendar_delete_event": return L("캘린더 일정 만들기·고치기·지우기", "Add, change or delete events")
+        case "messages_chats", "messages_read", "messages_search": return L("메시지 읽기", "Read messages")
+        case "search_chats", "read_chat": return L("다른 채팅 읽기", "Read other chats")
+        case "todo_list": return L("TODO 보기", "Read TODOs")
+        case "todo_add", "todo_edit": return L("TODO 만들기·고치기", "Add or edit TODOs")
+        default: return L("프로젝트 메모 찾기", "Search project notes")
+        }
+    }
+
+    var body: some View {
+        let names = AssistantPolicy.appReads.sorted() + AssistantPolicy.appWrites.sorted()
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(L("AI Illuminati 기본 도구 (비서)", "AI Illuminati's own tools (assistant)")).font(.headline)
+                Spacer()
+                MCPBulkButtons(asking: 0, kept: 0, reset: { external.resetRules(AssistantToolTable.app) })
+            }
+            Text(L("일반 칸은 앱의 동작 그대로예요(일반 채팅과 같음). 아무도 안 볼 때 비서에게만 더 엄격하게 할 수 있어요. 메일·메시지를 읽은 뒤에는 ‘항상 허용’인 쓰기도 한 번 물어봐요.",
+                   "The rule is the app's own (as in any chat). You can make each stricter for when nobody watches the assistant. After it reads mail or messages, even always-allowed writes ask once."))
+                .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(names, id: \.self) { name in
+                        HStack {
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(name).lineLimit(1)
+                                Text(title(name)).font(.system(size: 10)).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Text(AssistantPolicy.appReads.contains(name) ? L("읽기 · 항상 허용", "Read · always") : L("항상 허용", "Always allow"))
+                                .foregroundStyle(.secondary).frame(width: 120, alignment: .leading)
+                            SoloPicker(rule: ExternalMCP.soloRule(AssistantToolTable.app, name), general: .allow) { external.setSolo(AssistantToolTable.app, name, $0) }
+                        }
+                    }
+                }
+            }.frame(height: 300)
+            HStack { Spacer(); Button(L("닫기", "Done"), action: done).keyboardShortcut(.defaultAction) }
+        }
+        .font(.system(size: 12)).controlSize(.small)
+        .padding(14).frame(width: 560)
+    }
+}
+
+// What the assistant was allowed from its access cards (one call, today), each with its cancel; the iPhone lists them too.
+private struct AssistantGrantsCard: View {
+    @ObservedObject var center = AssistantCenter.shared
+
+    var body: some View {
+        let grants = center.shownGrants
+        if center.enabled && !grants.isEmpty {
+            SettingsCard(title: L("비서가 받은 허락", "Allowed for the assistant"),
+                         help: L("비서의 권한 요청 카드에서 ‘이번 1번’·‘오늘만’으로 허락한 도구예요. ‘항상’은 위 도구 표를 바꿔서 여기엔 없어요.",
+                                 "Tools allowed from the assistant's access cards for one call or today. Always changes the tool table above instead.")) {
+                ForEach(grants) { grant in
+                    HStack {
+                        Text(grant.tool).lineLimit(1)
+                        Text(grant.scope.title + " · ~" + grant.until.formatted(date: .abbreviated, time: .shortened)).foregroundStyle(.secondary)
+                        Spacer()
+                        Button(L("취소", "Cancel")) { center.cancelGrant(grant.id) }
+                    }
+                    .padding(.horizontal, 10).padding(.vertical, 4)
+                }
+            }
+        }
     }
 }
 

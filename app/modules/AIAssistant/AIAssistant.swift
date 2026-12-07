@@ -70,7 +70,9 @@ public struct AssistantWake: Codable, Identifiable, Equatable {
 
 // "이 일을 이렇게 돌릴게": the assistant proposes; only the user starts it, and exactly what was approved runs.
 public struct AssistantPlan: Codable, Identifiable, Equatable {
-    public enum Mode: String, Codable { case chat, todo, calendar, notion, settings }
+    // tool: one exact tool call the assistant could not make alone (action Tool, Arguments); access: it asks for a tool
+    // that is off (action Tool), the user picks how long on the card (AssistantGrant.Scope).
+    public enum Mode: String, Codable { case chat, todo, calendar, notion, settings, tool, access }
     // What the approved work may do; the user picks it on the card (not part of the fixed fields): opinion reads and
     // answers once, work runs as a normal chat or TODO under the app's usual rules and cards.
     public enum Access: String, Codable, CaseIterable { case opinion, work }

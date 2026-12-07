@@ -99,6 +99,13 @@ public enum RemotePage {
             "assistant_calendar": L("캘린더", "Calendar"),
             "assistant_notion": "Notion",
             "assistant_settings": L("설정 변경", "Settings"),
+            "assistant_tool": L("도구 실행 확인", "Tool call"),
+            "assistant_access": L("도구 권한 요청", "Tool access"),
+            "assistantOnce": L("이번 1번", "This once"),
+            "assistantTodayOnly": L("오늘만", "Today only"),
+            "assistantAlways": L("항상 (모든 방)", "Always (every chat)"),
+            "assistantGrants": L("비서가 받은 허락", "Allowed for the assistant"),
+            "assistantGrantCancel": L("취소", "Cancel"),
             "assistant_opinion": L("읽기 전용", "read-only"),
             "assistant_work": L("작업", "work"),
             "unreadFailed": L("작업 실패", "Failed"),
@@ -2280,7 +2287,12 @@ function assistantPlan(p, owner, action) {
   if (p.state === 'proposed') {
     let buttons = '';
     if (owner && settings) buttons = action('plan/' + p.id + '/approve', S.assistantApply, 'allow') + action('plan/' + p.id + '/reject', S.assistantCancel, 'deny');
-    else if (owner) {
+    else if (owner && p.mode === 'access') {
+      // Irreversible: once only; blocked in the table: only Always (it changes the table).
+      const a = p.action || {}, scopes = a.Irreversible ? ['once'] : a.Blocked ? ['always'] : ['once', 'today', 'always'];
+      const names = { once: S.assistantOnce, today: S.assistantTodayOnly, always: S.assistantAlways };
+      buttons = scopes.map(k => action('plan/' + p.id + '/approve/' + k, names[k], k === 'always' ? '' : 'allow')).join('') + action('plan/' + p.id + '/reject', S.assistantDecline, 'deny');
+    } else if (owner) {
       const read = action('plan/' + p.id + '/approve/opinion', S.assistantReadOnly, p.mode === 'todo' ? 'deny' : 'allow');
       const work = action('plan/' + p.id + '/approve/work', S.assistantAsWork, p.mode === 'todo' ? 'allow' : 'deny');
       buttons = (p.mode === 'chat' ? read + work : p.mode === 'todo' ? work + read : action('plan/' + p.id + '/approve', S.assistantApprove, 'allow'))
@@ -2344,7 +2356,7 @@ async function loadAssistant() {
     $('boardPanel').querySelector('b').textContent = S.assistantBoard;
     $('boardPanel').querySelector('div').textContent = state.board || '';
     // Today's date too: past midnight "Today" moves to the day before.
-    const signature = stable(state.messages) + stable(state.silent || []) + state.enabled + state.owner + state.setup + state.ownerURL + state.working + new Date().toDateString();
+    const signature = stable(state.messages) + stable(state.silent || []) + stable(state.grants || []) + state.enabled + state.owner + state.setup + state.ownerURL + state.working + new Date().toDateString();
     if (signature === lastAssistant) return;
     const scroll = $('chatScroll'), bottom = !lastAssistant || scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 100;
     lastAssistant = signature;
@@ -2357,7 +2369,10 @@ async function loadAssistant() {
       action('older', S.showMore.replace('{n}', '150')) + '</div>' : '';
     // A redraw keeps the decided cards the user opened.
     const open = new Set([...$('turns').querySelectorAll('details[open][data-open]')].map(d => d.dataset.open));
-    $('turns').innerHTML = host + welcome + more;
+    // Grants from access cards: one line each with its cancel (Settings → MCP on the Mac has the same list).
+    const grants = (state.grants || []).length ? '<div class="note">' + esc(S.assistantGrants) + (state.grants || []).map(g =>
+      '<div class="asub">' + esc(g.tool + ' · ' + g.title + ' · ~' + g.until) + ' ' + action('grant/' + g.id + '/cancel', S.assistantGrantCancel, 'deny') + '</div>').join('') + '</div>' : '';
+    $('turns').innerHTML = host + welcome + grants + more;
     let lastDay = '', silent = state.silent || [], next = 0;
     // Background work that did not speak to the user: one gray line between the messages (tap: the activity sheet there).
     const fold = before => {

@@ -91,6 +91,11 @@ public final class AssistantCenter: ObservableObject {
     public var todoBoard: ((String) -> String?)?                // a personal TODO board's id by its name, nil: none or several
     public var planProgress: ((AssistantPlan) -> (finished: Bool, ok: Bool, summary: String)?)?
     public var now: () -> Date = { Date() }
+    // The tool table lives in the App (AIIntegrations): what the assistant may ask for, and "always" applied to it.
+    public var requestable: () -> [String] = { [] }             // tools it cannot use now but the user can switch on
+    public var accessInfo: (String) -> (blocked: Bool, irreversible: Bool)? = { _ in nil }   // nil: not a tool it may ask for
+    public var grantAlways: ((String) -> String?)?             // nil or why not; main thread
+    public static let toolCardLife: TimeInterval = 86_400       // an exact-call card older than this no longer runs
 
     private let boot = Date()
     private let persist: Bool
@@ -380,6 +385,12 @@ public final class AssistantCenter: ObservableObject {
         let status = ok ? L("끝남", "done") : L("멈춤", "stopped")
         post(LaneMessage(kind: .link, text: "↳ \(plan.goal.prefix(80)) — " + status + (line.isEmpty ? "" : ": \(line.prefix(160))"),
                          trigger: "plan", plan: id))
+        // An exact call the user approved: the assistant is woken with its result (outside writing if the tool brings it).
+        if plan.mode == .tool, let tool = plan.action?["Tool"] {
+            queue.append(AssistantTrigger(kind: .wake, reason: "The user approved your card and the app ran \(tool): " + (ok ? "done" : "failed"),
+                                          payload: String(summary.prefix(4000)), tainted: plan.tainted || AssistantPolicy.readsOutside(tool)))
+            pump()
+        }
     }
 
     // One turn at a time; the user's words go first. Background turns keep the day's limit and 10 minutes apart (the
@@ -601,6 +612,32 @@ public final class AssistantCenter: ObservableObject {
         lock.lock(); defer { lock.unlock() }
         return rooms[room]?.outside == true
     }
+    // Grants from access cards (AssistantGrants.swift).
+    public func hasGrant(_ tool: String) -> Bool { store.hasGrant(tool, now: now()) }
+    @discardableResult public func useGrant(_ tool: String) -> Bool { defer { changed() }; return store.useGrant(tool, now: now()) }
+    public var shownGrants: [AssistantGrant] { store.liveGrants(now: now()) }
+    public func cancelGrant(_ id: String) { if store.cancelGrant(id, now: now()) { store.dayLine(L("허락 취소: ", "Grant cancelled: ") + id); changed() } }
+
+    /// A tool that needs the user while nobody watches: an exact-call card in the lane; the turn goes on without it.
+    /// check: what the App will compare before it runs the card (the server and the tool as the model saw them).
+    public func proposeToolCall(_ tool: String, arguments: [String: Any], room: UUID, check: String? = nil) -> (ok: Bool, text: String) {
+        guard let profile = profile(for: room), profile == .background || profile == .tainted || profile == .user else { return (false, "Only the assistant's own turns.") }
+        guard openPlans < AssistantLimits.openPlans else { return (false, "\(AssistantLimits.openPlans) cards already wait for the user; wait for answers first.") }
+        let json = (try? JSONSerialization.data(withJSONObject: arguments, options: [.sortedKeys, .prettyPrinted])).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
+        guard json.utf8.count <= 16_000 else { return (false, "The arguments are too long for a card.") }
+        let tainted = profile == .tainted || outsideInput(for: room)
+        let at = now()
+        var action = ["Tool": tool, "Arguments": json, "Made": AssistantContext.stamp(at)]
+        if let check { action["Check"] = check }
+        var plan = AssistantPlan(id: UUID(), created: at, goal: L("도구 실행: ", "Run tool: ") + tool, done: L("앱이 이 값 그대로 실행", "The app runs exactly these values"),
+                                 mode: .tool, action: action, why: tainted ? "Outside input" : "", tainted: tainted)
+        plan.hash = plan.fingerprint
+        guard propose(plan) else { return (false, "The card could not be saved.") }
+        let name = persona.shownName
+        DispatchQueue.main.async { self.notify?(name, L("승인할 도구 실행 카드: ", "A tool call waits for you: ") + tool) }
+        return (true, "\(tool) needs the user: a card with exactly these values is in the lane. Do not call it again; you are woken with the result once the user approves.")
+    }
+
     func answering(_ room: UUID) -> UUID? { lock.lock(); defer { lock.unlock() }; return rooms[room]?.message }
     func scope(_ room: UUID, requested: String? = nil) -> (engine: String, name: String, folders: [String])? {
         lock.lock(); defer { lock.unlock() }
@@ -610,7 +647,11 @@ public final class AssistantCenter: ObservableObject {
         guard matches.count == 1, let account = matches.first else { return nil }
         return (account.id, Self.label(account), scope.folders)
     }
-    var openPlans: Int { store.plans.filter { $0.state == .proposed }.count }
+    // An exact-call card past its life no longer counts: it can only be declined.
+    var openPlans: Int {
+        let at = now()
+        return store.plans.filter { $0.state == .proposed && !($0.mode == .tool && at.timeIntervalSince($0.created) > Self.toolCardLife) }.count
+    }
     func addChip(_ chip: LaneChip, room: UUID) { lock.lock(); rooms[room]?.chips.append(chip); lock.unlock() }
     func changed() { DispatchQueue.main.async { self.objectWillChange.send() } }
 
@@ -707,12 +748,18 @@ public final class AssistantCenter: ObservableObject {
     }
 
     // Approval runs exactly the plan the card showed: a plan whose fields no longer match its fingerprint is refused.
-    @discardableResult public func approve(_ id: UUID, access: AssistantPlan.Access? = nil, automatic: Bool = false) -> String? {
+    @discardableResult public func approve(_ id: UUID, access: AssistantPlan.Access? = nil, grant: AssistantGrant.Scope? = nil, automatic: Bool = false) -> String? {
         guard running else { return L("담당 Mac에서만 시작할 수 있어.", "Start the plan on the host Mac.") }
         refreshOwner()
         guard isOwner, var plan = store.plan(id), plan.state == .proposed else { return L("이미 정해진 계획이야.", "This plan was already decided.") }
         guard plan.hash == plan.fingerprint else { return L("계획이 바뀌어서 다시 제안받아야 해.", "The plan changed; it must be proposed again.") }
         if plan.mode == .settings { return applySettingsCard(plan) }
+        if plan.mode == .access { return applyAccessCard(plan, scope: grant ?? .once) }
+        if plan.mode == .tool, now().timeIntervalSince(plan.created) > Self.toolCardLife {
+            plan.state = .failed; plan.result = L("24시간이 지나 만료됨", "Expired after 24 hours"); plan.decided = now()
+            store.savePlan(plan); changed()
+            return L("만든 지 24시간이 지나서 실행하지 않았어.", "More than 24 hours old: not run.")
+        }
         guard let startPlan else { return L("이 Mac에서는 계획을 시작할 수 없어.", "Plans cannot start on this Mac.") }
         plan.state = .approved; plan.decided = now()
         if [.chat, .todo].contains(plan.mode) { plan.access = access ?? (plan.mode == .todo ? .work : .opinion) }
@@ -737,6 +784,25 @@ public final class AssistantCenter: ObservableObject {
             return plan.result ?? L("시작하지 못했어.", "Could not start.")
         }
     }
+    // An access card: one call or today is a grant here; always changes the table (every chat) in the App.
+    private func applyAccessCard(_ plan: AssistantPlan, scope: AssistantGrant.Scope) -> String? {
+        guard let tool = plan.action?["Tool"], let info = accessInfo(tool) else { return L("이제 요청할 수 없는 도구야.", "This tool can no longer be asked for.") }
+        if info.irreversible && scope != .once { return L("되돌릴 수 없는 도구는 이번 1번만 줄 수 있어.", "An irreversible tool can only be allowed once.") }
+        if info.blocked && scope != .always { return L("차단한 도구는 표를 바꿔야 쓸 수 있어 (항상).", "A blocked tool needs the table changed (Always).") }
+        var plan = plan
+        if scope == .always {
+            guard let grantAlways else { return L("이 Mac에서는 표를 바꿀 수 없어.", "The table cannot change on this Mac.") }
+            if let why = grantAlways(tool) { return why }
+        } else if store.addGrant(tool: tool, scope: scope, plan: plan.id, now: now()) == nil {
+            return L("허락을 저장하지 못했어.", "The grant could not be saved.")
+        }
+        plan.state = .done; plan.decided = now(); plan.result = scope.title
+        store.savePlan(plan)
+        store.dayLine(L("도구 허락: ", "Tool allowed: ") + tool + " · " + scope.title)
+        changed()
+        return nil
+    }
+
     public func reject(_ id: UUID) {
         guard running, var plan = store.plan(id), plan.state == .proposed else { return }
         plan.state = .rejected; plan.decided = now()
@@ -816,10 +882,13 @@ public final class AssistantCenter: ObservableObject {
         if !board.isEmpty || mirror?.board != nil { state["board"] = isOwner ? board : mirror?.board ?? "" }
         if let owner, !isOwner { state["ownerName"] = owner.name }
         if let next = nextWake { state["next"] = AssistantContext.stamp(next.at) + " " + next.reason }
+        if isOwner {
+            state["grants"] = shownGrants.map { ["id": $0.id, "tool": $0.tool, "scope": $0.scope.rawValue, "title": $0.scope.title, "until": AssistantContext.stamp($0.until)] }
+        }
         return state
     }
-    // POST /api/assistant/send {text}, /plan/<id>/<approve|reject>[/opinion|work], /forget/<id>, /rule/<id>/<add|decline>, /seen,
-    // /setting/<change id>/undo[/force], /fact/<id>/undo.
+    // POST /api/assistant/send {text}, /plan/<id>/<approve|reject>[/opinion|work|once|today|always], /forget/<id>, /rule/<id>/<add|decline>, /seen,
+    // /setting/<change id>/undo[/force], /fact/<id>/undo, /grant/<id>/cancel.
     public func remoteAction(_ parts: [String], text: String) -> String? {
         guard running else { return L("담당 Mac에 연결해 줘.", "Connect to the host Mac.") }
         switch (parts.first, parts.count) {
@@ -827,7 +896,10 @@ public final class AssistantCenter: ObservableObject {
         case ("seen", 1): markSeen(); return nil
         case ("plan", 3), ("plan", 4):
             guard isOwner, let id = UUID(uuidString: parts[1]) else { return "bad request" }
-            if parts[2] == "approve" { return approve(id, access: parts.count == 4 ? AssistantPlan.Access(rawValue: parts[3]) : nil) }
+            if parts[2] == "approve" {
+                return approve(id, access: parts.count == 4 ? AssistantPlan.Access(rawValue: parts[3]) : nil,
+                               grant: parts.count == 4 ? AssistantGrant.Scope(rawValue: parts[3]) : nil)
+            }
             if parts[2] == "reject" { reject(id); return nil }
             return "bad request"
         case ("forget", 2):
@@ -844,6 +916,9 @@ public final class AssistantCenter: ObservableObject {
             case .done: return nil
             case .changedSince(let why), .failed(let why): return why
             }
+        case ("grant", 3):
+            guard isOwner, parts[2] == "cancel" else { return "bad request" }
+            cancelGrant(parts[1]); return nil
         case ("fact", 3):
             guard isOwner, parts[2] == "undo" else { return "bad request" }
             return undoFact(parts[1]) ? nil : L("이미 지운 기억이야.", "Already undone.")

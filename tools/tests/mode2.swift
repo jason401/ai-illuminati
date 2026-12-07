@@ -4578,6 +4578,28 @@ func testRemoteMCP() {
     expect(mcp.status["modern"]?.changed == ["write"] && mcp.status["modern"]?.rules["write"] == .ask, "a changed tool is asked about again")
     mcp.acknowledgeChanges("modern"); RunLoop.main.run(until: Date().addingTimeInterval(0.1))
     expect(mcp.status["modern"]?.changed.isEmpty == true, "until seen")
+    // The assistant's table: [모두 항상 허용] turns only "ask" into "always allow" (a block and the solo column stay);
+    // [기본값] clears the rules and the solo column but keeps the read marks.
+    mcp.setRule("modern", "say", .block); mcp.setSolo("modern", "search", .ask); mcp.setReadOnly("modern", "write", true)
+    let opened = mcp.allowAsking("modern")
+    var now = mcp.statusNow["modern"]
+    expect(opened >= 1 && now?.rules["write"] == .allow && now?.rules["say"] == .block && now?.solo["search"] == .ask && mcp.allowAsking("modern") == 0,
+           "allow all: only the asking tools, once: \(String(describing: now?.rules))")
+    expect(mcp.route("modern__write")?.rule == .allow && mcp.route("modern__write")?.tool == "write" && mcp.route("modern__say") == nil, "the gate reads the same rule")
+    expect(mcp.resetRules("modern") >= 3, "defaults count what they cleared")
+    now = mcp.statusNow["modern"]
+    expect(now?.rules["write"] == .ask && now?.rules["say"] != .block && now?.solo.isEmpty == true && now?.readOnly.contains("write") == true,
+           "defaults: rules and solo go, read marks stay")
+    mcp.setReadOnly("modern", "write", false)
+    expect(ExternalMCP.usedByAssistant("modern") && now?.assistant == true, "the assistant uses a new server")
+    mcp.setUsedByAssistant("modern", false)
+    expect(!ExternalMCP.usedByAssistant("modern") && mcp.statusNow["modern"]?.assistant == false && ExternalMCP.isOn("modern", account: nil), "off for the assistant only")
+    mcp.setUsedByAssistant("modern", true)
+    expect(ExternalMCP.marksOutside("modern") && now?.outside == true, "a new server's results are outside writing")
+    mcp.setMarksOutside("modern", false)
+    expect(!ExternalMCP.marksOutside("modern"), "until the user says they are their own")
+    mcp.setMarksOutside("modern", true)
+    expect(ExternalMCP.marksOutside("modern") && (UserDefaults.app.dictionary(forKey: "mcpServerOutside") as? [String: Bool])?["modern"] == nil, "the default is not saved")
 
     // An older Streamable HTTP server: 400 to discover, then initialize and a session that expires once.
     try! mcp.save(MCPServerEntry(name: "legacy", url: base + "/legacy")); settle()
@@ -4913,6 +4935,14 @@ func testMendeley() {
     mendeley.setRule(Mendeley.saveTool, .allow)
     expect(Mendeley.rule(Mendeley.saveTool) == .allow, "stored allow overrides the write default")
     mendeley.setRule(Mendeley.saveTool, nil)
+    // [모두 항상 허용] (A): the ones that ask now always run; irreversible and blocked ones keep theirs. [기본값] clears every rule.
+    let permanent = Mendeley.toolDefinitions.first { $0.kind == .irreversible }!.name
+    mendeley.setRule("mendeley_folders", .block); mendeley.setSolo("mendeley_folders", .off)
+    let opened = mendeley.allowAsking()
+    expect(opened > 0 && Mendeley.rule(Mendeley.saveTool) == .allow && Mendeley.rule(permanent) == .ask && Mendeley.rule("mendeley_folders") == .block
+           && ExternalMCP.soloRule(Mendeley.soloServer, "mendeley_folders") == .off && mendeley.allowAsking() == 0, "allow all: only the asking ones, once")
+    expect(mendeley.resetRules() >= opened && Mendeley.rule(Mendeley.saveTool) == .ask && Mendeley.rule("mendeley_folders") == .allow
+           && ExternalMCP.soloRule(Mendeley.soloServer, "mendeley_folders") == .same, "defaults: rules and the solo column go")
     let memberTools = mendeley.tools(for: account, member: true, enterprise: false)
     let write = memberTools.first { $0["name"] as? String == Mendeley.saveTool }
     expect(memberTools.compactMap { $0["name"] as? String } == Mendeley.allToolNames

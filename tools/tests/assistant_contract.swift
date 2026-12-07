@@ -32,15 +32,39 @@ expect(!AssistantContext.prompt(store: store, trigger: AssistantTrigger(kind: .b
        "forgotten text stays out of new prompts")
 for profile: AssistantProfile in [.user, .background, .tainted] {
     expect(AssistantPolicy.allows("assistant_propose_plan", profile: profile), "assistant can propose")
-    for tool in ["git_push", "calendar_add_event", "job_start", "delegate_plan", "run_outside_sandbox", "external__unknown"] {
-        expect(!AssistantPolicy.allows(tool, profile: profile), "unapproved action is unavailable: \(tool)")
+    // Only its own tools: everything else goes through the user's table (decide, below).
+    for tool in ["git_push", "calendar_add_event", "job_start", "delegate_plan", "run_outside_sandbox", "external__unknown", "mail_read"] {
+        expect(!AssistantPolicy.allows(tool, profile: profile), "not one of its own tools: \(tool)")
     }
 }
 expect(!AssistantPolicy.allows("assistant_propose_plan", profile: .worker), "worker cannot delegate")
-expect(AssistantPolicy.allows("work__notion-search", profile: .user, notion: "work"), "the user's turn reads the Notion server the app found")
-expect(!AssistantPolicy.allows("notion__notion-search", profile: .user, notion: "work"), "another server named notion is not that server")
-expect(!AssistantPolicy.allows("notion__notion-search", profile: .user), "no live Notion read while Notion is off")
-expect(!AssistantPolicy.allows("work__notion-search", profile: .background, notion: "work"), "background turns read no live Notion")
+for tool in ["git_push", "job_start", "delegate_plan", "run_outside_sandbox"] {
+    expect(!AssistantPolicy.appReads.contains(tool) && !AssistantPolicy.appWrites.contains(tool), "never in the assistant's table: \(tool)")
+}
+
+// The table (AssistantPolicy.decide): every combination of the rule, the solo column, a read, the assistant's line,
+// someone watching, outside writing and a grant.
+func rank(_ d: AssistantDecision) -> Int { d == .allow ? 0 : d == .ask ? 1 : 2 }
+for general: AssistantDecision in [.allow, .ask, .off] {
+    for solo: AssistantDecision? in [nil, .ask, .off] {
+        for reads in [false, true] { for shown in [false, true] { for present in [false, true] { for outside in [false, true] { for granted in [false, true] {
+            let rule = AssistantToolRule(general: general, solo: solo, reads: reads, shown: shown)
+            let d = AssistantPolicy.decide(rule, present: present, outside: outside, granted: granted)
+            let label = "\(general) solo:\(String(describing: solo)) reads:\(reads) shown:\(shown) present:\(present) outside:\(outside) granted:\(granted) → \(d)"
+            if !shown { expect(d == .off, "a server off for the assistant is off: " + label); continue }
+            if !granted { expect(rank(d) >= rank(general), "never looser than the rule: " + label) }
+            if !granted && !present, let solo { expect(rank(d) >= rank(solo), "alone, never looser than the solo column: " + label) }
+            if present && !outside && !granted { expect(d == general, "while the user is there the solo column does nothing: " + label) }
+            if outside && !reads { expect(d != .allow, "after outside writing a write never runs alone: " + label) }
+            if granted && !(outside && !reads) { expect(d == .allow, "a grant opens off and ask: " + label) }
+            if reads && !outside && !granted && !present { expect(d == AssistantPolicy.decide(rule, present: false, outside: true, granted: false), "outside writing leaves reads alone: " + label) }
+        } } } } }
+    }
+}
+var looser = AssistantToolRule(general: .ask, solo: .allow, reads: false)
+expect(AssistantPolicy.decide(looser, present: false, outside: false, granted: false) == .ask, "a solo value looser than the rule is ignored")
+looser.general = .off
+expect(AssistantPolicy.decide(looser, present: false, outside: false, granted: false) == .off, "blocked stays off alone")
 let folder = root.appendingPathComponent("files")
 try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
 let inside = folder.appendingPathComponent("readme.txt"), outside = root.appendingPathComponent("outside.txt")
@@ -66,6 +90,58 @@ modified.goal = "Changed goal"
 expect(store.savePlan(modified) && center.approve(modified.id) != nil && starts == 0, "changed plan cannot run")
 expect(store.savePlan(plan) && center.approve(plan.id) == nil && starts == 1, "the exact approved plan can run")
 expect(center.approve(plan.id) != nil && starts == 1, "an approval cannot be replayed")
+
+// ① Access cards: one call, today, or always (the App changes the table); irreversible only once, blocked only always.
+var alwaysAsked: [String] = []
+center.accessInfo = { name in ["work__notion-move-pages": (false, false), "work__danger": (false, true), "work__blocked": (true, false)][name] }
+center.grantAlways = { alwaysAsked.append($0); return nil }
+func makeCard(_ mode: String, _ action: [String: String], created: Date = Date()) -> AssistantPlan {
+    let json: [String: Any] = ["id": UUID().uuidString, "created": created.timeIntervalSinceReferenceDate, "goal": mode + " card", "done": "",
+                               "mode": mode, "action": action, "why": "meeting notes", "tainted": false, "state": "proposed", "hash": ""]
+    var made = try! JSONDecoder().decode(AssistantPlan.self, from: JSONSerialization.data(withJSONObject: json))
+    made.hash = made.fingerprint
+    return made
+}
+func accessCard(_ tool: String) -> AssistantPlan {
+    let card = makeCard("access", ["Tool": tool])
+    expect(store.savePlan(card), "access card saved")
+    return card
+}
+expect(!center.hasGrant("work__notion-move-pages"), "nothing granted yet")
+expect(center.approve(accessCard("work__notion-move-pages").id, grant: .once) == nil && center.hasGrant("work__notion-move-pages"), "this once")
+center.useGrant("work__notion-move-pages")
+expect(!center.hasGrant("work__notion-move-pages"), "a one-call grant is used up by the call")
+expect(center.approve(accessCard("work__notion-move-pages").id, grant: .today) == nil, "today only")
+center.useGrant("work__notion-move-pages")
+let todayGrant = center.shownGrants.first { $0.tool == "work__notion-move-pages" }
+expect(center.hasGrant("work__notion-move-pages") && todayGrant?.scope == .today && todayGrant!.until <= Calendar.current.startOfDay(for: Date()).addingTimeInterval(86_400),
+       "today's grant stays until midnight")
+center.cancelGrant(todayGrant!.id)
+expect(!center.hasGrant("work__notion-move-pages") && center.shownGrants.isEmpty, "the user cancels a grant")
+let danger = accessCard("work__danger")
+expect(center.approve(danger.id, grant: .today) != nil && center.approve(danger.id, grant: .once) == nil, "an irreversible tool only once")
+let blockedCard = accessCard("work__blocked")
+expect(center.approve(blockedCard.id, grant: .once) != nil && alwaysAsked.isEmpty, "a blocked tool needs the table changed")
+expect(center.approve(blockedCard.id, grant: .always) == nil && alwaysAsked == ["work__blocked"] && !center.hasGrant("work__blocked"), "always changes the table, no grant kept")
+expect(center.approve(accessCard("other__x").id, grant: .once) != nil, "a tool it cannot ask for is refused")
+
+// ② Exact-call cards: the values as shown, refused when changed or older than a day.
+var toolStarts: [AssistantPlan] = []
+center.startPlan = { toolStarts.append($0); return .success("routine:" + $0.id.uuidString) }
+func toolCard(_ arguments: String, age: TimeInterval = 0) -> AssistantPlan {
+    let card = makeCard("tool", ["Tool": "work__notion-update-page", "Arguments": arguments], created: Date().addingTimeInterval(-age))
+    expect(store.savePlan(card), "tool card saved")
+    return card
+}
+var changedCard = toolCard(#"{"page_id":"p-1"}"#)
+changedCard.action?["Arguments"] = #"{"page_id":"p-2"}"#
+expect(store.savePlan(changedCard) && center.approve(changedCard.id) != nil && toolStarts.isEmpty, "changed values never run")
+let old = toolCard(#"{"page_id":"p-1"}"#, age: AssistantCenter.toolCardLife + 60)
+expect(center.approve(old.id) != nil && store.plan(old.id)?.state == .failed && toolStarts.isEmpty, "a card older than a day expires")
+let fresh = toolCard(#"{"page_id":"p-1"}"#)
+expect(center.approve(fresh.id) == nil && toolStarts.first?.action?["Arguments"] == #"{"page_id":"p-1"}"#, "the approved values run as they are")
+center.completePlan(fresh.id, ok: true, summary: "updated")
+expect(store.plan(fresh.id)?.state == .done, "its result is kept")
 center.enabled = false
 
 // A forgotten routine card keeps no content (a Notion page body), on this Mac or the iPhone page.
@@ -142,9 +218,8 @@ for profile: AssistantProfile in [.worker, .digest] {
     expect(!AssistantPolicy.allows("assistant_settings_get", profile: profile) && !AssistantPolicy.allows("mail_messages", profile: profile),
            "a worker or the digest has no assistant tools")
 }
-expect(AssistantPolicy.allows("notion__notion-fetch", profile: .user, notion: "notion") && !AssistantPolicy.allows("notion__notion-fetch", profile: .background, notion: "notion")
-       && !AssistantPolicy.allows("notion__notion-create-pages", profile: .user, notion: "notion") && !AssistantPolicy.allows("other__notion-fetch", profile: .user, notion: "notion"),
-       "live Notion reads only in the user's own turn, never writes")
+expect(AssistantPolicy.allows("assistant_request_access", profile: .tainted) && !AssistantPolicy.allows("assistant_request_access", profile: .worker),
+       "asking for a tool is its own tool")
 
 // Sources: ids ignore AI Face's per-answer numbers and the unread mark; the first read only learns.
 let calNow = Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 5, hour: 12))!
@@ -481,6 +556,12 @@ for name in ["mail_messages", "mail_read", "messages_read", "messages_search", "
              "work__notion-fetch", "gdrive__read_file_content", "some_new_read", "assistant_search_lane"] {
     expect(AssistantPolicy.readsOutside(name), "\(name) brings outside writing")
 }
+// A server the user marks as their own pages (Notion, Drive by default) is not outside writing; writing the calendar brings nothing in.
+let serverOutside = AssistantPolicy.serverOutside
+AssistantPolicy.serverOutside = { $0 != "work" }
+expect(!AssistantPolicy.readsOutside("work__notion-fetch") && AssistantPolicy.readsOutside("gmail__search_threads")
+       && !AssistantPolicy.readsOutside("calendar_add_event") && !AssistantPolicy.readsOutside("todo_add"), "outside by the server's mark")
+AssistantPolicy.serverOutside = serverOutside
 var said: [String: String] = [:]
 var turnReads: [String] = []
 lane.runTurn = { turn in

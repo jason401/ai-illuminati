@@ -8,19 +8,24 @@ ExternalMCP.State.failed | case failed
 ExternalMCP.State.needsLogin | case needsLogin
 ExternalMCP.State.off | case off
 ExternalMCP.Status | struct Status
+ExternalMCP.Status.assistant | var assistant: Bool
 ExternalMCP.Status.changed | var changed: [String]
 ExternalMCP.Status.declaredReadOnly | var declaredReadOnly: Set<String>
+ExternalMCP.Status.destructive | var destructive: Set<String>
 ExternalMCP.Status.message | var message: String?
 ExternalMCP.Status.oauth | var oauth: Bool
+ExternalMCP.Status.outside | var outside: Bool
 ExternalMCP.Status.readOnly | var readOnly: Set<String>
 ExternalMCP.Status.rules | var rules: [String : MCPToolRule]
 ExternalMCP.Status.signedIn | var signedIn: Bool
 ExternalMCP.Status.signingIn | var signingIn: Bool
 ExternalMCP.Status.skipped | var skipped: [String]
+ExternalMCP.Status.solo | var solo: [String : MCPSoloRule]
 ExternalMCP.Status.state | var state: ExternalMCP.State
 ExternalMCP.Status.tools | var tools: [String]
 ExternalMCP.acknowledgeChanges(_:) | func acknowledgeChanges(_ server: String)
 ExternalMCP.active | var active: Bool { get }
+ExternalMCP.allowAsking(_:) | @discardableResult func allowAsking(_ server: String) -> Int
 ExternalMCP.approvalWait | static var approvalWait: TimeInterval
 ExternalMCP.call(_:_:account:readOnly:approve:) | func call(_ name: String, _ arguments: [String : Any], account: Account? = nil, readOnly: Bool = false, approve: (String, String) -> Bool) -> [String : Any]
 ExternalMCP.claudeDesktopServers(existing:) | static func claudeDesktopServers(existing: [MCPServerEntry]) -> [MCPServerEntry]
@@ -28,25 +33,36 @@ ExternalMCP.importClaudeDesktop() | func importClaudeDesktop() -> Int
 ExternalMCP.isOn(_:) | static func isOn(_ name: String) -> Bool
 ExternalMCP.isOn(_:account:) | static func isOn(_ name: String, account: Account?) -> Bool
 ExternalMCP.loadError | @Published var loadError: String? { get set }
+ExternalMCP.marksOutside(_:) | static func marksOutside(_ name: String) -> Bool
 ExternalMCP.reconnect(_:) | func reconnect(_ name: String)
 ExternalMCP.refresh(force:) | func refresh(force: Set<String> = [])
 ExternalMCP.remove(_:) | func remove(_ name: String) throws
+ExternalMCP.resetRules(_:) | @discardableResult func resetRules(_ server: String) -> Int
+ExternalMCP.route(_:) | func route(_ name: String) -> (server: String, tool: String, rule: MCPToolRule, reads: Bool, destructive: Bool, identity: String)?
 ExternalMCP.save(_:replacing:on:clientSecret:signIn:) | func save(_ entry: MCPServerEntry, replacing old: String? = nil, on: Bool = true, clientSecret: String? = nil, signIn: Bool = false) throws
+ExternalMCP.server(of:) | static func server(of name: String) -> String?
 ExternalMCP.servers | @Published var servers: [MCPServerEntry] { get set }
+ExternalMCP.setMarksOutside(_:_:) | func setMarksOutside(_ name: String, _ outside: Bool)
 ExternalMCP.setOn(_:_:) | func setOn(_ name: String, _ on: Bool)
 ExternalMCP.setReadOnly(_:_:_:) | func setReadOnly(_ server: String, _ tool: String, _ reads: Bool)
 ExternalMCP.setRule(_:_:_:) | func setRule(_ server: String, _ tool: String, _ rule: MCPToolRule?)
+ExternalMCP.setRules(_:_:) | func setRules(_ server: String, _ changes: [String : MCPToolRule?])
+ExternalMCP.setSolo(_:_:_:) | func setSolo(_ server: String, _ tool: String, _ rule: MCPSoloRule?)
 ExternalMCP.setUsed(_:by:_:) | func setUsed(_ name: String, by account: Account, _ used: Bool)
+ExternalMCP.setUsedByAssistant(_:_:) | func setUsedByAssistant(_ name: String, _ used: Bool)
 ExternalMCP.shared | static let shared: ExternalMCP
 ExternalMCP.signIn(_:) | func signIn(_ name: String)
 ExternalMCP.signOut(_:) | func signOut(_ name: String)
 ExternalMCP.slowTools | var slowTools: [String] { get }
+ExternalMCP.soloRule(_:_:) | static func soloRule(_ server: String, _ tool: String) -> MCPSoloRule
 ExternalMCP.start() | func start()
 ExternalMCP.status | @Published var status: [String : ExternalMCP.Status] { get set }
+ExternalMCP.statusNow | var statusNow: [String : ExternalMCP.Status] { get }
 ExternalMCP.stopAll() | func stopAll()
 ExternalMCP.tools() | func tools() -> [[String : Any]]
 ExternalMCP.tools(for:readOnly:) | func tools(for account: Account?, readOnly: Bool = false) -> [[String : Any]]
 ExternalMCP.usedBy(_:_:) | static func usedBy(_ name: String, _ account: Account) -> Bool
+ExternalMCP.usedByAssistant(_:) | static func usedByAssistant(_ name: String) -> Bool
 FaceLink | final class FaceLink
 FaceLink.Server | struct Server
 FaceLink.Server.args | var args: [String]
@@ -144,6 +160,11 @@ MCPSession | final class MCPSession
 MCPSession.Failure | struct Failure
 MCPSession.Failure.init(message:) | init(message: String)
 MCPSession.Failure.message | let message: String
+MCPSoloRule | enum MCPSoloRule
+MCPSoloRule.ask | case ask
+MCPSoloRule.init(rawValue:) | init?(rawValue: String)
+MCPSoloRule.off | case off
+MCPSoloRule.same | case same
 MCPToolRule | enum MCPToolRule
 MCPToolRule.allow | case allow
 MCPToolRule.ask | case ask
@@ -176,6 +197,7 @@ Mendeley.ToolKind.read | case read
 Mendeley.ToolKind.write | case write
 Mendeley.active | var active: Bool { get }
 Mendeley.allToolNames | static var allToolNames: [String] { get }
+Mendeley.allowAsking() | @discardableResult func allowAsking() -> Int
 Mendeley.annotationApply(_:still:) | func annotationApply(_ plan: MendeleyAnnotationPlan, still: @escaping () -> String? = { nil }) -> [String : Any]
 Mendeley.annotationPlan(_:_:) | func annotationPlan(_ tool: String, _ arguments: [String : Any]) -> MendeleyAnnotationPlan
 Mendeley.annotationTools | static let annotationTools: Set<String>
@@ -208,17 +230,20 @@ Mendeley.referenceCheckTool | static let referenceCheckTool: String
 Mendeley.referencePlan(_:_:folder:) | func referencePlan(_ input: String, _ ask: MendeleyAsk = MendeleyAsk(), folder: URL? = nil) -> MendeleyReferencePlan
 Mendeley.register(_:still:) | func register(_ save: MendeleySave, still: @escaping () -> String? = { nil }) -> MendeleySaved
 Mendeley.report(_:) | static func report(_ saved: MendeleySaved) -> String
+Mendeley.resetRules() | @discardableResult func resetRules() -> Int
 Mendeley.rule(_:) | static func rule(_ tool: String) -> MCPToolRule
 Mendeley.saveTool | static let saveTool: String
 Mendeley.savesPDFs() | static func savesPDFs() -> Bool
 Mendeley.setClient(id:secret:redirect:) | func setClient(id: String, secret: String, redirect: String) throws
 Mendeley.setOn(_:) | func setOn(_ on: Bool)
 Mendeley.setRule(_:_:) | func setRule(_ tool: String, _ rule: MCPToolRule?)
+Mendeley.setSolo(_:_:) | func setSolo(_ tool: String, _ rule: MCPSoloRule?)
 Mendeley.setUsed(by:_:) | func setUsed(by account: Account, _ used: Bool)
 Mendeley.shared | static let shared: Mendeley
 Mendeley.signIn() | func signIn()
 Mendeley.signedIn | @Published var signedIn: Bool { get set }
 Mendeley.signingIn | @Published var signingIn: Bool { get set }
+Mendeley.soloServer | static let soloServer: String
 Mendeley.toolDefinitions | static let toolDefinitions: [Mendeley.Tool]
 Mendeley.toolNames | static var toolNames: [String] { get }
 Mendeley.tools(for:) | func tools(for account: Account?) -> [[String : Any]]

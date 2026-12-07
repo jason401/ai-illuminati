@@ -45,6 +45,11 @@ struct ProjectApprovalView: View {
                         ApprovalScopeButtons(request: request)
                         Button(request.allowLabel ?? L("허용", "Allow")) { center.decide(request.id, allow: true) }.buttonStyle(.borderedProminent)
                     }
+                    // "Always allow" changes the tool table, which the assistant also follows when nobody watches it.
+                    if request.alwaysAllow != nil {
+                        Text(L("‘항상 허용’은 비서 혼자일 때도 적용돼요 (혼자 칸이 ‘같음’일 때).", "Always Allow also applies to the assistant alone (when its column is Same)."))
+                            .font(.system(size: 10)).foregroundStyle(.secondary)
+                    }
                 }.padding(12).background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
             }
             // Unanswered for 15 minutes counts as no; the note stays so the user can pick it up again.

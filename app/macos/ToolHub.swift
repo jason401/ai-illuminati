@@ -166,13 +166,24 @@ final class ToolHub {
         var available = screenOnly ? [] : available(context: context, legacy: legacy)
         if scope != nil && context.origin == .member { available.append(ScreenTools.shared) }
         if assistant != nil { available = providers }
-        // Looked up once: off the main thread it waits for the main thread, so not once per listed tool.
-        let notion = assistant == .user ? AssistantApp.notionServer?.name : nil
+        // The assistant: its own tools by AssistantPolicy.allows, every other tool by the user's table (AssistantToolTable).
+        let center = AssistantCenter.shared, present = assistant == .user
+        func tableRule(_ name: String) -> AssistantToolRule? {
+            [.user, .background, .tainted].contains(assistant) ? AssistantToolTable.rule(name) : nil
+        }
+        func decision(_ name: String, rule: AssistantToolRule, outside: Bool, granted: Bool) -> AssistantDecision {
+            AssistantPolicy.decide(rule, present: present, outside: outside || assistant == .tainted, granted: granted)
+        }
         func allowed(_ name: String, outside: Bool = false) -> Bool {
             guard let assistant else { return !AssistantFiles.names.contains(name) }
-            guard assistant == .worker || AssistantCenter.shared.profile(for: context.room) == assistant else { return false }
-            return AssistantFiles.names.contains(name)
-                || AssistantPolicy.allows(name, profile: assistant, notion: notion, outside: outside)
+            guard assistant == .worker || center.profile(for: context.room) == assistant else { return false }
+            if AssistantFiles.names.contains(name) || AssistantPolicy.allows(name, profile: assistant, outside: outside) { return true }
+            guard let rule = tableRule(name) else { return false }
+            return decision(name, rule: rule, outside: outside, granted: center.hasGrant(name)) != .off
+        }
+        // The assistant sees an outside server by its own line in "쓰는 AI", not by the engine that runs it this turn.
+        func listed(_ provider: ToolProvider) -> [[String: Any]] {
+            assistant != nil && provider === ExternalMCP.shared ? ExternalMCP.shared.tools(for: nil) : provider.tools(context: context)
         }
         switch message["op"] as? String {
         case "tools":
@@ -180,25 +191,60 @@ final class ToolHub {
             // the bridge waits longer for exactly these names. AI Face's come from the same list it gave here.
             var face: [String] = []
             let tools = available.filter { $0.active }.flatMap { provider -> [[String: Any]] in
-                let listed = provider.tools(context: context)
+                let listed = listed(provider)
                 if provider is FaceLink { face += FaceLink.slowTools(listed) }
                 return listed
             }
             let slow = Set(ExternalMCP.shared.slowTools).union(MacControl.handNames).union(face).union(Mendeley.allToolNames)
             // After an outside read the assistant's list leaves out what such a turn may not do; a call still gets the reason.
-            let outside = assistant != nil && AssistantCenter.shared.outsideInput(for: context.room)
+            let outside = assistant != nil && center.outsideInput(for: context.room)
             let exposed = tools.filter { ($0["name"] as? String).map { allowed($0, outside: outside) } == true }
             return ["tools": exposed, "slow": exposed.compactMap { $0["name"] as? String }.filter(slow.contains)]
         case "call":
             let name = message["name"] as? String ?? ""
-            guard allowed(name), let provider = available.first(where: { $0.active && $0.tools(context: context).contains { $0["name"] as? String == name } }) else {
+            let arguments = message["arguments"] as? [String: Any] ?? [:]
+            // A table tool the assistant has off: it may ask the user for it (assistant_request_access).
+            if assistant != nil, let rule = tableRule(name), !allowed(name), rule.shown, center.requestable().contains(name) {
+                return Self.failure("\(name) is off for you now. If you need it, ask the user with assistant_request_access.")
+            }
+            guard allowed(name), let provider = available.first(where: { $0.active && listed($0).contains { $0["name"] as? String == name } }) else {
                 return Self.failure("Tool is disconnected, switched off or unavailable: " + name)
             }
-            if assistant != nil { AssistantCenter.shared.noteToolCall(name, for: context.room) }
-            let arguments = message["arguments"] as? [String: Any] ?? [:]
+            // The table decides once, before the call: ask while nobody watches leaves an exact-call card, ask while the user
+            // is here shows the approval card (an outside tool set to ask shows it from inside the call), allow runs.
+            var askInside = false
+            if assistant != nil, !AssistantPolicy.ownTools.contains(name), let rule = tableRule(name) {
+                let outside = center.outsideInput(for: context.room), granted = center.hasGrant(name)
+                let decided = decision(name, rule: rule, outside: outside, granted: granted)
+                switch decided {
+                case .off: return Self.failure("\(name) is off for you now.")
+                case .ask where !present:
+                    let card = center.proposeToolCall(name, arguments: arguments, room: context.room, check: ExternalMCP.shared.route(name)?.identity)
+                    center.store.audit(["tool": name, "decision": "card", "ok": card.ok])
+                    return card.ok ? ["content": [["type": "text", "text": card.text]], "isError": false] : Self.failure(card.text)
+                case .ask:
+                    // A tool whose own rule asks shows its card from inside the call; the rest get it here.
+                    if rule.general == .ask { askInside = true }
+                    else if !Self.askAssistant(name, arguments, context) {
+                        return Self.failure("The user did not allow \(name) this time (refused or no answer in \(Int(ExternalMCP.approvalWait)) seconds). Do not retry it unless the user asks.")
+                    }
+                case .allow:
+                    // Allowed by a grant: it is taken before the call, so two calls cannot share one "this once".
+                    if decision(name, rule: rule, outside: outside, granted: false) != .allow {
+                        guard center.useGrant(name) else { return Self.failure("\(name): the grant for it was already used. Ask again with assistant_request_access if you need it.") }
+                        center.store.audit(["tool": name, "decision": "grant"])
+                    }
+                }
+            }
+            if assistant != nil { center.noteToolCall(name, for: context.room) }
             let started = Date()
-            let result = provider === ScreenTools.shared ? ScreenTools.shared.call(name, arguments, context: context, scope: scope)
-                : provider.call(name, arguments, context: context)
+            let result: [String: Any]
+            if assistant != nil && provider === ExternalMCP.shared {
+                result = ExternalMCP.shared.call(name, arguments, account: nil) { _, _ in askInside ? Self.askAssistant(name, arguments, context) : true }
+            } else {
+                result = provider === ScreenTools.shared ? ScreenTools.shared.call(name, arguments, context: context, scope: scope)
+                    : provider.call(name, arguments, context: context)
+            }
             // 활동: the assistant's record keeps each call with what went in and what came back.
             if assistant != nil { AssistantCenter.shared.recordTool(name, arguments: arguments, result: result, seconds: Date().timeIntervalSince(started), for: context.room) }
             if provider === ScreenTools.shared {
@@ -212,6 +258,34 @@ final class ToolHub {
             return result
         default: return Self.failure("Unknown tool request")
         }
+    }
+
+    /// The approval card for an assistant call while the user is there (60 seconds). Tests replace it.
+    static var askAssistant: (String, [String: Any], ToolContext) -> Bool = { name, arguments, context in
+        let detail = (try? JSONSerialization.data(withJSONObject: arguments, options: [.prettyPrinted, .sortedKeys])).map { String(decoding: $0, as: UTF8.self) } ?? ""
+        guard detail.count <= 4000 else { return false }   // the card shows every value it approves, or it is not asked
+        var request = ProjectApproval(room: context.room, run: UUID(), title: L("비서 도구 사용: \(name)", "Assistant tool: \(name)"), detail: detail)
+        if let route = ExternalMCP.shared.route(name) { request.alwaysAllow = { ExternalMCP.shared.setRule(route.server, route.tool, .allow) } }
+        return ProjectCenter.shared.approve(request, token: DebateCancellation(), deadline: Date().addingTimeInterval(ExternalMCP.approvalWait))
+    }
+
+    /// An exact-call card the user approved (AssistantApp): the same table, checked again now, without its "ask"; an outside
+    /// tool only on the same server and the same tool definition as when the card was made (`check`).
+    func runApproved(_ name: String, _ arguments: [String: Any], check: String? = nil) -> [String: Any] {
+        guard let rule = AssistantToolTable.rule(name), rule.shown, rule.general != .off else {
+            return Self.failure(L("이 도구는 이제 꺼져 있거나 없어요: ", "This tool is now off or gone: ") + name)
+        }
+        if let route = ExternalMCP.shared.route(name) {
+            guard route.identity == check else {
+                return Self.failure(L("카드를 만든 뒤 서버나 도구가 바뀌어서 실행하지 않았어요: ", "The server or tool changed since the card was made; not run: ") + name)
+            }
+            return ExternalMCP.shared.call(name, arguments, account: nil) { _, _ in true }
+        }
+        let context = ToolContext(room: UUID(), roots: [], origin: .consulted)
+        guard let provider = providers.first(where: { $0.active && $0.tools(context: context).contains { $0["name"] as? String == name } }) else {
+            return Self.failure(L("이 도구에 지금 연결할 수 없어요: ", "This tool is unavailable now: ") + name)
+        }
+        return provider.call(name, arguments, context: context)
     }
 
     // Keep origin filtering distinct from each provider's own context gate.
@@ -271,5 +345,80 @@ final class ToolHub {
                 sent += n
             }
         }
+    }
+}
+
+// The user's tool table as the assistant's gate reads it (AssistantPolicy.decide): outside servers' rules and solo column
+// (Settings → MCP → Tools…), Mendeley's library reads, and the app's own reads and calendar/TODO writes, whose rule is the
+// app's (always allow, with their own cards) and whose solo column is "@app". Anything else is never offered to the assistant.
+enum AssistantToolTable {
+    static let app = "@app"
+    static func decision(_ rule: MCPToolRule) -> AssistantDecision { rule == .allow ? .allow : rule == .ask ? .ask : .off }
+    static func solo(_ rule: MCPSoloRule) -> AssistantDecision? { rule == .same ? nil : rule == .ask ? .ask : .off }
+
+    static func rule(_ name: String) -> AssistantToolRule? {
+        if AssistantPolicy.appReads.contains(name) || AssistantPolicy.appWrites.contains(name) {
+            return AssistantToolRule(general: .allow, solo: solo(ExternalMCP.soloRule(app, name)), reads: AssistantPolicy.appReads.contains(name))
+        }
+        if let tool = Mendeley.toolDefinitions.first(where: { $0.name == name }) {
+            // Mendeley's writes keep to member chats (their cards hold the pending change); the assistant gets the reads.
+            guard tool.kind == .read else { return nil }
+            return AssistantToolRule(general: decision(Mendeley.rule(name)), solo: solo(ExternalMCP.soloRule(Mendeley.soloServer, name)), reads: true,
+                                     shown: ExternalMCP.usedByAssistant(Mendeley.soloServer))
+        }
+        if let route = ExternalMCP.shared.route(name) {
+            return AssistantToolRule(general: decision(route.rule), solo: solo(ExternalMCP.soloRule(route.server, route.tool)), reads: route.reads,
+                                     shown: ExternalMCP.usedByAssistant(route.server), irreversible: route.destructive)
+        }
+        // A blocked outside tool is off the offered list; it still has its place in the table.
+        if let found = blocked(name) {
+            let destructive = ExternalMCP.shared.statusNow[found.server]?.destructive.contains(found.tool) == true
+            return AssistantToolRule(general: .off, reads: false, shown: ExternalMCP.usedByAssistant(found.server), irreversible: destructive)
+        }
+        return nil
+    }
+
+    /// The offered name of a server's tool, as ExternalMCP builds it.
+    static func offered(_ server: String, _ tool: String) -> String {
+        server + "__" + String(tool.map { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-") ? $0 : "_" })
+    }
+    private static func blocked(_ name: String) -> (server: String, tool: String)? {
+        guard let server = ExternalMCP.server(of: name), let status = ExternalMCP.shared.statusNow[server] else { return nil }
+        return status.tools.first { status.rules[$0] == .block && offered(server, $0) == name }.map { (server, $0) }
+    }
+
+    /// What the assistant cannot use now but may ask for: blocked or solo-off tools of the servers it sees.
+    static func requestable() -> [String] {
+        var names: [String] = []
+        for (server, status) in ExternalMCP.shared.statusNow.sorted(by: { $0.key < $1.key }) where status.state == .connected && status.assistant {
+            // A blocked destructive tool could only be opened for every chat at once: that stays in Settings.
+            names += status.tools.filter { (status.rules[$0] == .block && !status.destructive.contains($0)) || (status.rules[$0] != .block && status.solo[$0] == .off) }
+                .map { offered(server, $0) }
+        }
+        if Mendeley.shared.active && ExternalMCP.usedByAssistant(Mendeley.soloServer) {
+            names += Mendeley.toolDefinitions.filter { $0.kind == .read && (Mendeley.rule($0.name) == .block || ExternalMCP.soloRule(Mendeley.soloServer, $0.name) == .off) }.map(\.name)
+        }
+        names += (AssistantPolicy.appReads.union(AssistantPolicy.appWrites)).sorted().filter { ExternalMCP.soloRule(app, $0) == .off }
+        return names
+    }
+
+    static func accessInfo(_ name: String) -> (blocked: Bool, irreversible: Bool)? {
+        guard requestable().contains(name), let rule = rule(name) else { return nil }
+        return (rule.general == .off, rule.irreversible)
+    }
+
+    /// "Always" on an access card: the table itself changes (every chat): always allow, and the solo column back to same.
+    static func allowAlways(_ name: String) -> String? {
+        if AssistantPolicy.appReads.contains(name) || AssistantPolicy.appWrites.contains(name) { ExternalMCP.shared.setSolo(app, name, nil); return nil }
+        if Mendeley.toolDefinitions.contains(where: { $0.name == name }) {
+            Mendeley.shared.setRule(name, .allow); Mendeley.shared.setSolo(name, nil); return nil
+        }
+        guard let server = ExternalMCP.server(of: name), let status = ExternalMCP.shared.statusNow[server],
+              let tool = status.tools.first(where: { offered(server, $0) == name }) else {
+            return L("이 도구를 찾지 못했어.", "This tool was not found.")
+        }
+        ExternalMCP.shared.setRules(server, [tool: .allow])
+        ExternalMCP.shared.setSolo(server, tool, nil)
+        return nil
     }
 }

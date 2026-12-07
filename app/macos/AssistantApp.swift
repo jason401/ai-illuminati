@@ -96,6 +96,11 @@ enum AssistantApp {
         }
         center.face = { FaceLink.shared.show($0) }
         center.notify = { title, body in PhoneServer.shared.notifyAssistant(title: title, body: body) }
+        // The tool table (Settings → MCP) is the assistant's: what it may ask for, "always" from its card, which servers bring outside writing.
+        center.requestable = { AssistantToolTable.requestable() }
+        center.accessInfo = { AssistantToolTable.accessInfo($0) }
+        center.grantAlways = { AssistantToolTable.allowAlways($0) }
+        AssistantPolicy.serverOutside = { ExternalMCP.marksOutside($0) }
         center.startPlan = { [weak discussion] plan in
             guard let discussion else { return .failure(.noEngine) }
             return start(plan, center: center, discussion: discussion)
@@ -438,7 +443,14 @@ enum AssistantApp {
                     ["parent": ["data_source_id": target], "pages": [["properties": [titleKey: plan.goal], "content": body]]],
                     approve: { name, tool in name == server.name && tool == "notion-create-pages" })
             }
-        case .chat, .todo, .settings:
+        case .tool:
+            // Exactly the values the card showed (the fingerprint was checked); the table is checked again when it runs.
+            guard let tool = action["Tool"], let data = action["Arguments"]?.data(using: .utf8),
+                  let arguments = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+                return .failure(.failed(L("카드의 값을 읽지 못했어.", "The card's values could not be read.")))
+            }
+            apply = { ToolHub.shared.runApproved(tool, arguments, check: action["Check"]) }
+        case .chat, .todo, .settings, .access:
             return .failure(.noEngine)
         }
         DispatchQueue.global(qos: .userInitiated).async {
@@ -491,6 +503,7 @@ private final class AssistantLaneState: ObservableObject {
     @Published var error = ""
     @Published var toForget: LaneMessage?
     @Published var access: [UUID: AssistantPlan.Access] = [:]
+    @Published var grant: [UUID: AssistantGrant.Scope] = [:]
     @Published var undoAgain: (id: String, why: String)?
     @Published var historyLimit = 0
     @Published var sending = false
@@ -782,10 +795,49 @@ private struct AssistantLane: View {
                         Button(L("취소", "Cancel")) { center.reject(plan.id) }
                     }
                 } else { Text([plan.state.rawValue, plan.result].compactMap { $0 }.joined(separator: " · ")).foregroundStyle(.secondary) }
-            } else { workCard(plan) }
+            } else if plan.mode == .access { accessCard(plan) }
+            else if plan.mode == .tool { toolCard(plan) }
+            else { workCard(plan) }
         }
         .padding(12).frame(maxWidth: .infinity, alignment: .leading)
         .background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    // ② One exact call: the app runs these values as they are once approved, then wakes the assistant with the result.
+    @ViewBuilder private func toolCard(_ plan: AssistantPlan) -> some View {
+        let action = plan.action ?? [:]
+        Text(L("만든 시각 ", "Made ") + (action["Made"] ?? "") + L(" · 24시간 뒤 만료", " · expires after 24 hours")).foregroundStyle(.secondary)
+        ScrollView { Text(action["Arguments"] ?? "").font(.system(size: 11, design: .monospaced)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
+            .frame(maxHeight: 160)
+        if plan.tainted { Text(L("⚠ 외부 글을 읽은 뒤 만든 카드", "⚠ Made after reading outside writing")).foregroundStyle(.orange) }
+        if plan.state == .proposed && center.running {
+            HStack {
+                Button(L("승인하고 실행", "Approve and run")) { state.error = center.approve(plan.id) ?? "" }.buttonStyle(.borderedProminent)
+                Button(L("거절", "Decline")) { center.reject(plan.id) }
+            }
+        } else { Text([plan.state.rawValue, plan.result.map { String($0.prefix(300)) }].compactMap { $0 }.joined(separator: " · ")).foregroundStyle(.secondary).lineLimit(4) }
+    }
+
+    // ① The assistant asks for a tool that is off: the user picks how long. "Always" changes the table (every chat).
+    @ViewBuilder private func accessCard(_ plan: AssistantPlan) -> some View {
+        let action = plan.action ?? [:]
+        let irreversible = action["Irreversible"] == "yes", blocked = action["Blocked"] == "yes"
+        let scopes: [AssistantGrant.Scope] = irreversible ? [.once] : blocked ? [.always] : AssistantGrant.Scope.allCases
+        Text((plan.tainted ? "⚠ " + L("외부 입력 · ", "Outside input · ") : "") + plan.why)
+        if irreversible { Text(L("되돌릴 수 없는 도구라 이번 1번만 줄 수 있어요.", "Irreversible: only this once.")).foregroundStyle(.secondary) }
+        if blocked { Text(L("표에서 차단한 도구예요. 허용하면 표가 바뀌어요.", "Blocked in your table; allowing it changes the table.")).foregroundStyle(.secondary) }
+        if plan.state == .proposed && center.running {
+            Picker(L("범위", "Scope"), selection: Binding(get: { state.grant[plan.id] ?? scopes[0] }, set: { state.grant[plan.id] = $0 })) {
+                ForEach(scopes, id: \.self) { Text($0.title).tag($0) }
+            }.pickerStyle(.radioGroup)
+            if (state.grant[plan.id] ?? scopes[0]) == .always {
+                Text(L("‘항상’은 MCP 도구 표를 바꿔서 모든 방에 적용돼요.", "Always changes the MCP tool table: every chat.")).font(.caption).foregroundStyle(.orange)
+            }
+            HStack {
+                Button(L("허락", "Allow")) { state.error = center.approve(plan.id, grant: state.grant[plan.id] ?? scopes[0]) ?? "" }.buttonStyle(.borderedProminent)
+                Button(L("거절", "Decline")) { center.reject(plan.id) }
+            }
+        } else { Text([plan.state.rawValue, plan.result].compactMap { $0 }.joined(separator: " · ")).foregroundStyle(.secondary) }
     }
 
     @ViewBuilder private func workCard(_ plan: AssistantPlan) -> some View {

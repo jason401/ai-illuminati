@@ -453,6 +453,11 @@ final class PhoneServer: ObservableObject {
                 result["ownerURL"] = components?.url?.absoluteString
             }
             return .json(result)
+        case ("GET", "assistant", 3) where parts[2] == "activity":
+            return .json(AssistantCenter.shared.remoteActivity(day: request.query["day"]))
+        case ("GET", "assistant", 4) where parts[2] == "run":
+            guard let run = AssistantCenter.shared.remoteRunDetail(parts[3], day: request.query["day"] ?? "") else { return .error(404, "not found") }
+            return .json(run)
         case ("POST", "assistant", _):
             let action = Array(parts.dropFirst(2))
             // An undo whose setting changed again since is the one conflict the page asks about again (409); other failures are 400.

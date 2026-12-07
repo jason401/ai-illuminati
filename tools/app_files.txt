@@ -31,4 +31,5 @@ ProjectMemoryView.swift screen: Project info's project memory section, a few not
 TodoBoard.swift screen: the TODO board and its report cards
 PhoneAccess.swift screen + connects modules: the Connect iPhone window (Tailscale address QR, iPhones on the tailnet, the phone page switch) and PhoneServer, which hands AIRemote's /api/ calls to AIChat and ProjectCenter
 AssistantApp.swift screen for the assistant lane, and its app connections (engines, readers, approved work)
+AssistantActivity.swift screen: the assistant lane's activity panel and a record's course (the records are AIAssistant's runs)
 AssistantSettingsWindow.swift screen: the assistant settings window and its Accounts card (the values and checks are AIAssistant's)

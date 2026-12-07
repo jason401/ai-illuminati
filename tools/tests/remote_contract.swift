@@ -47,6 +47,9 @@ expect(page.contains("id=\"chatView\"") && page.contains("id=\"compose\"") && pa
 // The assistant reads like a chat: Forget sits in each message's ⋯ menu and the board behind the header's button.
 expect(page.contains("function assistantTurn(") && page.contains("class=\"amenu\"") && page.contains("id=\"boardTool\"")
        && !page.contains("<div class=\"approval\">' + meta"), "the assistant page is a chat with cards only for decisions")
+// 활동: the clock button opens the record sheet; an answer's ⋯ opens its record; quiet work folds into one line.
+expect(page.contains("id=\"activityTool\"") && page.contains("/api/assistant/activity") && page.contains("/api/assistant/run/")
+       && page.contains("data-fold-ids") && page.contains("data-run="), "the assistant page shows what it did")
 
 // A real server on 127.0.0.1: the page and icon without a key, /api/ only with it, answers from the handler on the main queue.
 var port: UInt16 = 0

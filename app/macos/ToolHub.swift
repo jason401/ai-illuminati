@@ -196,8 +196,11 @@ final class ToolHub {
             }
             if assistant != nil { AssistantCenter.shared.noteToolCall(name, for: context.room) }
             let arguments = message["arguments"] as? [String: Any] ?? [:]
+            let started = Date()
             let result = provider === ScreenTools.shared ? ScreenTools.shared.call(name, arguments, context: context, scope: scope)
                 : provider.call(name, arguments, context: context)
+            // 활동: the assistant's record keeps each call with what went in and what came back.
+            if assistant != nil { AssistantCenter.shared.recordTool(name, arguments: arguments, result: result, seconds: Date().timeIntervalSince(started), for: context.room) }
             if provider === ScreenTools.shared {
                 lock.lock()
                 let current = sessions[key]?.screenScope

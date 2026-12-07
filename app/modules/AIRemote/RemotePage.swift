@@ -59,6 +59,35 @@ public enum RemotePage {
             "assistantToday": L("오늘", "Today"),
             "assistantYesterday": L("어제", "Yesterday"),
             "assistantRuleTag": L("규칙 제안", "Suggested rule"),
+            "assistantActivity": L("활동", "Activity"),
+            "assistantHow": L("어떻게 했는지", "How it did this"),
+            "act_user": L("내가 물어봄", "You asked"), "act_brief": L("아침 정기", "Morning"), "act_evening": L("저녁 정기", "Evening"),
+            "act_night": L("밤 정기", "Night"), "act_wake": L("스스로 깨움", "Own wake"), "act_mail": L("새 메일", "New mail"),
+            "act_todo": L("작업 끝남", "Job finished"), "act_calendar": L("일정 변경", "Calendar change"), "act_change": L("변화 감지", "Change found"),
+            "act_quota": L("쿼터 리셋 전", "Before quota reset"), "act_digest": L("메일·캘린더 확인", "Mail and calendar check"),
+            "act_o_answered": L("대답", "Answered"), "act_o_brief": L("브리핑", "Brief"), "act_o_quiet": L("조용히 끝남", "Ended quietly"),
+            "act_o_failed": L("실패", "Failed"), "act_o_digest": L("확인", "Checked"), "act_running": L("진행 중", "Running"),
+            "act_stopped": L("중단됨", "Interrupted"),
+            "act_all": L("전체", "All"), "act_lane": L("말 건 것", "Spoke"), "act_quiet": L("조용히 끝남", "Quiet"), "act_failed": L("실패", "Failed"),
+            "act_hide": L("메일·캘린더 확인 숨기기 ({n}개)", "Hide mail and calendar checks ({n})"),
+            "act_flips": L("⚠ 판단 바뀜 {n}번: 같은 주제를 다르게 저장함", "⚠ Changed its mind {n} times on one subject"),
+            "act_empty": L("이 날 기록이 없어.", "Nothing recorded this day."),
+            "act_notOwner": L("기록은 담당 Mac에 있어. 그 Mac에 연결해서 봐 줘.", "The record is on the host Mac. Connect to it to see it."),
+            "act_off": L("활동 기록이 꺼져 있어 (Mac 비서 설정).", "The activity log is off (Mac assistant settings)."),
+            "act_woke": L("깨어난 이유", "Why it woke"), "act_read": L("읽은 것", "What it read"), "act_tools": L("쓴 도구", "Tools used"),
+            "act_result": L("결과", "Result"), "act_input": L("넣은 값", "Input"), "act_output": L("결과", "Result"), "act_none": L("없음", "None"),
+            "act_judge": L("도구 없이 판단만 함", "No tools: judgment only"),
+            "act_silent": L("나한테 말 안 함", "Did not message you"), "act_unsent": L("비서가 쓴 답 (안 보냄)", "What it wrote (not sent)"),
+            "act_quietWord": L("할 말 없음(QUIET)으로 끝냄", "Ended with nothing to say (QUIET)"),
+            "act_interrupted": L("앱이나 비서가 멈춰 끝을 기록하지 못했어.", "The app or the assistant stopped before the end was recorded."),
+            "act_noFacts": L("저장한 사실 없음", "No facts saved"),
+            "act_left": L("남긴 것", "Left behind"), "act_seeAnswer": L("대화에서 이 답 보기 ›", "See this answer in the lane ›"),
+            "act_fold": L("백그라운드 작업 {n}개", "{n} background tasks"), "act_checks": L("확인 {n}", "{n} checks"),
+            "act_outside": L("⚠ 외부 입력", "⚠ Outside input"), "act_attempt": L("먼저 실패: ", "Failed first: "),
+            "act_toolN": L("도구 {n}", "{n} tools"), "act_refused": L("거절 {n}", "{n} refused"),
+            "act_sec": L("초", " s"), "act_min": L("분", " min"), "act_more": L("펼치기 ({n})", "More ({n})"),
+            "act_where": L("기록은 비서가 돈 Mac에 있어 · 읽기 전용", "Kept on the Mac that ran it · read only"),
+            "act_came": L("받은 내용", "What came in"), "act_wrote": L("내가 쓴 말", "What you wrote"),
             "assistant_proposed": L("승인 대기", "Needs approval"),
             "assistant_approved": L("승인됨", "Approved"),
             "assistant_rejected": L("거절됨", "Declined"),
@@ -477,6 +506,42 @@ mark { background:rgba(255,214,10,.45); color:inherit; border-radius:3px; paddin
 .achips button { background:none; color:var(--accent); font-size:13px; padding:2px 4px; }
 .alink { display:inline-block; color:var(--accent); font-size:14px; text-decoration:none; margin-top:6px; }
 .amenu { display:none; }
+/* 활동: the folded gray line for background work in the lane, and the sheet's rows and steps. */
+.afold { align-self:center; border:0; background:var(--fill); color:var(--dim); font:500 12px -apple-system, system-ui; border-radius:12px; padding:5px 12px; margin:0 0 22px; }
+#activityTool { position:relative; }
+#activityTool.live::after { content:''; position:absolute; top:10px; right:10px; width:7px; height:7px; border-radius:50%; background:#30d158; }
+.actbar { display:flex; align-items:center; gap:8px; margin:2px 0 8px; }
+.actbar h3 { flex:1; }
+.actbar select { font:15px -apple-system, system-ui; color:var(--accent); background:none; border:0; }
+.actfilters { display:flex; gap:6px; flex-wrap:wrap; margin-bottom:8px; }
+.actfilters button { border:0; border-radius:14px; padding:5px 11px; font:500 13px -apple-system, system-ui; background:var(--fill); color:var(--text); }
+.actfilters button.on { background:var(--accent); color:#fff; }
+.actfilters button.red:not(.on) { color:#ff453a; }
+.actnote { color:var(--dim); font-size:12px; margin:0 0 6px; display:flex; align-items:center; gap:6px; }
+.actnote.warn { color:var(--warn); }
+.arow { display:flex; align-items:flex-start; gap:10px; width:100%; border:0; background:none; color:inherit; text-align:left; padding:9px 4px; border-bottom:1px solid var(--line); font:15px -apple-system, system-ui; }
+.arow.mark { background:var(--press); border-radius:8px; }
+.arow .adot { flex:none; width:9px; height:9px; border-radius:50%; margin-top:5px; }
+.arow .atime { flex:none; color:var(--dim); font-variant-numeric:tabular-nums; }
+.arow .amain { flex:1; min-width:0; }
+.arow .amain b { display:block; font-weight:500; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.arow .amain small { display:block; color:var(--dim); font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.arow .amain small i { font-style:normal; color:var(--warn); }
+.actback { border:0; background:none; color:var(--accent); font-size:15px; padding:4px 0; }
+.asteps { margin:10px 0 0; }
+.astep { position:relative; padding:0 0 14px 22px; }
+.astep::before { content:''; position:absolute; left:4px; top:4px; width:10px; height:10px; border-radius:50%; background:var(--c); }
+.astep:not(:last-child)::after { content:''; position:absolute; left:8px; top:16px; bottom:0; width:2px; background:var(--line); }
+.astep > b { display:block; font-size:15px; margin-bottom:4px; }
+.astep .abox { background:var(--fill); border-radius:10px; padding:8px 10px; margin-top:4px; font-size:13px; line-height:1.45; white-space:pre-wrap; overflow-wrap:anywhere; }
+.astep details { background:var(--fill); border-radius:10px; padding:8px 10px; margin-top:6px; font-size:13px; }
+.astep details summary { font-weight:600; overflow-wrap:anywhere; }
+.astep details summary small { font-weight:400; color:var(--dim); }
+.astep .kv { color:var(--dim); font-size:12px; margin-top:6px; }
+.astep pre { margin:2px 0 0; white-space:pre-wrap; overflow-wrap:anywhere; font:12px ui-monospace, Menlo, monospace; color:var(--text); }
+.astep pre.bad { color:#ff453a; }
+.astep .red { color:#ff453a; }
+.actfoot { color:var(--dim); font-size:12px; border-top:1px solid var(--line); padding-top:8px; margin-top:4px; }
 .meta.open .amenu { display:flex; }
 .amenu button { background:var(--fill); color:var(--red); font-size:13px; padding:4px 10px; }
 #pick[hidden] { display:none; }
@@ -678,6 +743,7 @@ body.ndrag #notes, body.ndrag #notesShade, body.ninstant #notes, body.ninstant #
     <div class="mid"><b id="chatTitle"></b><small id="chatSub"></small></div>
     <div class="spacer"></div>
     <button class="tool hidden" id="boardTool" aria-expanded="false"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4" width="17" height="16" rx="2.5"/><path d="M3.5 9h17M9 9v11"/></svg></button>
+    <button class="tool hidden" id="activityTool" aria-haspopup="dialog"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg></button>
     <button class="tool hidden" id="notesTool" aria-haspopup="dialog"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4.5" y="3" width="15" height="18" rx="2.5"/><path d="M8.5 8h7M8.5 12h7M8.5 16h4"/></svg></button>
   </div>
   <div id="boardPanel" class="hidden"><b></b><div></div></div>
@@ -907,7 +973,7 @@ function route() {
     if (id && cache[id]) renderChat(cache[id], true);
     else if (!id) $('turns').innerHTML = '<div class="note">' + esc(S.askAnything) + '</div>';
     $('pick').hidden = isAssistant;
-    $('boardTool').classList.add('hidden'); boardShow(false);
+    $('boardTool').classList.add('hidden'); boardShow(false); $('activityTool').classList.add('hidden');
     if (isAssistant) { lastAssistant = ''; $('turns').innerHTML = ''; $('chatTitle').textContent = S.assistant; }
     if (isNew) loadComposer(key);
     $('chatScroll').scrollTop = 1e9;
@@ -2234,9 +2300,12 @@ function assistantTurn(m, state, action, day) {
   el._text = m.forgotten ? '' : m.text || '';
   const at = m.at ? new Date(m.at) : null, time = at && !isNaN(at) ? String(at.getHours()).padStart(2, '0') + ':' + String(at.getMinutes()).padStart(2, '0') : '';
   const copy = el._text ? '<button class="copy">' + ICON_COPY + '<span>' + esc(S.copy) + '</span></button>' : '';
-  // Forget is in the ⋯ menu, as it is in the Mac's right-click menu; not while the assistant answers.
-  const more = state.owner && !m.forgotten && !state.working ? '<button class="amore" aria-label="' + esc(S.assistantMore) + '">⋯</button><span class="amenu">' +
-    action('forget/' + m.id, S.assistantForget) + '</span>' : '';
+  // Forget is in the ⋯ menu, as it is in the Mac's right-click menu; not while the assistant answers. "어떻게 했는지"
+  // opens the turn's record.
+  el.dataset.mid = m.id;
+  const items = (m.run ? '<button data-run="' + esc(m.run) + '" data-day="' + esc(m.runDay || '') + '">' + esc(S.assistantHow) + '</button>' : '') +
+    (!state.working ? action('forget/' + m.id, S.assistantForget) : '');
+  const more = state.owner && !m.forgotten && items ? '<button class="amore" aria-label="' + esc(S.assistantMore) + '">⋯</button><span class="amenu">' + items + '</span>' : '';
   const stamp = time ? '<span>' + esc(time) + '</span>' : '';
   let h = day ? '<div class="day">' + esc(day) + '</div>' : '';
   if (m.forgotten) h += '<div class="aforgot">' + esc(S.assistantForgotten) + (time ? ' · ' + esc(time) : '') + '</div>';
@@ -2269,10 +2338,13 @@ async function loadAssistant() {
     // The board is behind the header's button, not on top of the messages.
     $('boardTool').classList.toggle('hidden', !state.enabled || !state.board);
     if (!state.enabled || !state.board) { $('boardPanel').classList.add('hidden'); $('boardTool').setAttribute('aria-expanded', 'false'); }
+    $('activityTool').classList.toggle('hidden', !state.enabled || !state.owner);
+    $('activityTool').classList.toggle('live', !!state.live);
+    lastLive = state.live ? state.live.id : '';
     $('boardPanel').querySelector('b').textContent = S.assistantBoard;
     $('boardPanel').querySelector('div').textContent = state.board || '';
     // Today's date too: past midnight "Today" moves to the day before.
-    const signature = stable(state.messages) + state.enabled + state.owner + state.setup + state.ownerURL + state.working + new Date().toDateString();
+    const signature = stable(state.messages) + stable(state.silent || []) + state.enabled + state.owner + state.setup + state.ownerURL + state.working + new Date().toDateString();
     if (signature === lastAssistant) return;
     const scroll = $('chatScroll'), bottom = !lastAssistant || scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 100;
     lastAssistant = signature;
@@ -2286,12 +2358,30 @@ async function loadAssistant() {
     // A redraw keeps the decided cards the user opened.
     const open = new Set([...$('turns').querySelectorAll('details[open][data-open]')].map(d => d.dataset.open));
     $('turns').innerHTML = host + welcome + more;
-    let lastDay = '';
+    let lastDay = '', silent = state.silent || [], next = 0;
+    // Background work that did not speak to the user: one gray line between the messages (tap: the activity sheet there).
+    const fold = before => {
+      const all = [];
+      while (next < silent.length && (!before || new Date(silent[next].at) < before)) all.push(silent[next++]);
+      // One line per day, the day as the Mac counts it (its records are filed by the Mac's date).
+      for (const day of [...new Set(all.map(r => r.day))]) {
+        const group = all.filter(r => r.day === day), turns = group.filter(r => r.kind === 'turn');
+        if (!turns.length) continue;
+        const times = [actTime(group[0].at), actTime(group[group.length - 1].at)], checks = group.length - turns.length;
+        const b = document.createElement('button');
+        b.className = 'afold'; b.dataset.foldIds = group.map(r => r.id).join(','); b.dataset.foldDay = day;
+        b.textContent = [times[0] === times[1] ? times[0] : times.join('–'), S.act_fold.replace('{n}', turns.length),
+          checks ? S.act_checks.replace('{n}', checks) : ''].filter(Boolean).join(' · ') + ' ›';
+        $('turns').appendChild(b);
+      }
+    };
     for (const m of state.messages) {
       const at = m.at ? new Date(m.at) : null, day = at && !isNaN(at) ? assistantDay(at) : '';
+      if (at && !isNaN(at)) fold(at);
       $('turns').appendChild(assistantTurn(m, state, action, day && day !== lastDay ? day : ''));
       if (day) lastDay = day;
     }
+    fold(null);
     $('turns').querySelectorAll('details[data-open]').forEach(d => { if (open.has(d.dataset.open)) d.open = true; });
     if (bottom) scroll.scrollTop = 1e9;
     if (state.owner && state.messages.length) api('/api/assistant/seen', {}).catch(() => {});
@@ -2302,6 +2392,121 @@ async function loadAssistant() {
 function boardShow(on) { $('boardPanel').classList.toggle('hidden', !on); $('boardTool').setAttribute('aria-expanded', on ? 'true' : 'false'); }
 $('boardTool').setAttribute('aria-label', S.assistantBoard);
 $('boardTool').addEventListener('click', e => { e.stopPropagation(); boardShow($('boardPanel').classList.contains('hidden')); });
+// 활동: the assistant's record in the bottom sheet, read only. One row per task; a row opens its course (why it woke,
+// what it read, each tool's input and result, the result, a quiet one's unsent answer too). Kept on the host Mac.
+const ACT_COLOR = { answered:'#0a84ff', brief:'#ffd60a', quiet:'#8e8e93', failed:'#ff453a', digest:'#bf5af2', running:'#30d158' };
+let actData = null, actFilter = 'all', actHide = true, actMarked = new Set(), lastLive = '';
+function actTime(iso) { const d = new Date(iso); return isNaN(d) ? '' : String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); }
+function actDay(iso) { const d = new Date(iso); return isNaN(d) ? '' : d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
+function actDur(s) {
+  if (!s) return '';
+  if (s < 1) return s.toFixed(1) + S.act_sec;
+  s = Math.round(s);
+  return s < 60 ? s + S.act_sec : Math.floor(s / 60) + S.act_min + ' ' + (s % 60) + S.act_sec;
+}
+function actOutcome(r, live) { return r.outcome === 'running' ? (live ? S.act_running : S.act_stopped) : S['act_o_' + r.outcome] || r.outcome; }
+function actDayName(day) {
+  const today = actDay(new Date().toISOString()), y = new Date(); y.setDate(y.getDate() - 1);
+  const short = day.slice(5).split('-').map(Number).join('/');
+  return day === today ? S.assistantToday + ' (' + short + ')' : day === actDay(y.toISOString()) ? S.assistantYesterday + ' (' + short + ')' : day;
+}
+function actShown(r) {
+  if (actHide && r.kind === 'digest' && !actMarked.has(r.id)) return false;
+  return actFilter === 'all' || (actFilter === 'lane' && r.lane) || (actFilter === 'quiet' && r.outcome === 'quiet') || (actFilter === 'failed' && r.outcome === 'failed');
+}
+async function activityOpen(day, run, marked) {
+  actMarked = new Set(marked || []);
+  if (marked) actFilter = 'all';
+  if (run) return activityRun(run, day);
+  try {
+    actData = await api('/api/assistant/activity' + (day ? '?day=' + encodeURIComponent(day) : ''));
+    activityList();
+  } catch (error) { alert(error.message); }
+}
+function activityList() {
+  const d = actData || { runs: [] }, runs = d.runs || [];
+  const base = runs.filter(r => !(actHide && r.kind === 'digest')), checks = runs.filter(r => r.kind === 'digest').length;
+  const count = f => f === 'all' ? base.length : base.filter(r => f === 'lane' ? r.lane : r.outcome === f).length;
+  let h = '<div class="actbar"><h3>' + esc(S.assistantActivity) + '</h3>' + (d.days && d.days.length ? '<select data-act-day aria-label="day">' +
+    d.days.map(x => '<option value="' + esc(x) + '"' + (x === d.day ? ' selected' : '') + '>' + esc(actDayName(x)) + '</option>').join('') + '</select>' : '') + '</div>';
+  if (!d.enabled) h += '<div class="note">' + esc(S.assistantOff) + '</div>';
+  else if (!d.owner) h += '<div class="note">' + esc(S.act_notOwner) + '</div>';
+  else {
+    h += '<div class="actfilters">' + ['all', 'lane', 'quiet', 'failed'].map(f => '<button data-act-filter="' + f + '" class="' + (actFilter === f ? 'on' : '') +
+      (f === 'failed' ? ' red' : '') + '">' + esc(S['act_' + f]) + ' ' + count(f) + '</button>').join('') + '</div>';
+    if (checks) h += '<label class="actnote"><input type="checkbox" data-act-hide' + (actHide ? ' checked' : '') + '> ' + esc(S.act_hide.replace('{n}', checks)) + '</label>';
+    if (d.flips) h += '<div class="actnote warn">' + esc(S.act_flips.replace('{n}', d.flips)) + '</div>';
+    if (d.logging === false) h += '<div class="actnote">' + esc(S.act_off) + '</div>';
+    const shown = runs.filter(actShown);
+    h += shown.length ? shown.map(r => {
+      const live = r.outcome === 'running' && lastLive === r.id;
+      const title = [actOutcome(r, live), r.kind === 'digest' ? (r.why || '') : String(r.answer || r.why || '').split('\n')[0]].filter(Boolean).join(' · ');
+      const sub = [S['act_' + r.trigger] || r.trigger, r.engine, r.tools ? S.act_toolN.replace('{n}', r.tools) : '', live ? '' : actDur(r.seconds)].filter(Boolean).join(' · ');
+      return '<button class="arow' + (actMarked.has(r.id) ? ' mark' : '') + '" data-act-run="' + esc(r.id) + '"><span class="adot" style="background:' +
+        (live || r.outcome !== 'running' ? ACT_COLOR[r.outcome] || '#8e8e93' : '#8e8e93') + '"></span><span class="atime">' + esc(actTime(r.at)) + '</span><span class="amain"><b' +
+        (r.outcome === 'failed' ? ' style="color:#ff453a"' : '') + '>' + esc(title) + '</b><small>' + esc(sub) +
+        (r.outside ? ' <i>' + esc(S.act_outside) + '</i>' : '') + (r.refused ? ' <i>' + esc(S.act_refused.replace('{n}', r.refused)) + '</i>' : '') + '</small></span></button>';
+    }).join('') : '<div class="note">' + esc(S.act_empty) + '</div>';
+  }
+  sheetMenu = null; sheetItem = null;
+  $('sheetBody').innerHTML = h;
+  if (!sheetOpen) $('sheet').scrollTop = 0;
+  sheetShow(true);
+  const mark = $('sheetBody').querySelector('.arow.mark');
+  if (mark) mark.scrollIntoView({ block: 'center' });
+}
+async function activityRun(id, day) {
+  let r;
+  try { r = await api('/api/assistant/run/' + encodeURIComponent(id) + '?day=' + encodeURIComponent(day || '')); } catch (error) { alert(error.message); return; }
+  const live = r.outcome === 'running' && lastLive === r.id, label = actOutcome(r, live);
+  const box = t => '<div class="abox">' + esc(t) + '</div>';
+  const step = (c, title, body) => '<div class="astep" style="--c:' + c + '"><b>' + esc(title) + '</b>' + body + '</div>';
+  const reads = r.kind === 'digest' ? (r.changes || []) : (r.reads || []);
+  let woke = '<div>' + esc(r.reason) + '</div>' + (r.attempts || []).map(a => '<div class="red">' + esc(S.act_attempt + a) + '</div>').join('');
+  if (r.payload && r.payload !== r.reason) woke += '<details><summary>' + esc(r.trigger === 'user' ? S.act_wrote : S.act_came) + '</summary><pre>' + esc(r.payload) + '</pre></details>';
+  const read = reads.length ? (reads.length > 5 ? '<details><summary>' + esc(reads.slice(0, 3).join(' · ')) + ' <small>' + esc(S.act_more.replace('{n}', reads.length)) + '</small></summary><pre>' +
+    esc(reads.join('\n')) + '</pre></details>' : box(reads.join('\n'))) : '<div class="asub">' + esc(S.act_none) + '</div>';
+  const tools = (r.calls || []).length ? r.calls.map(t => '<details><summary>' + esc(t.name) + ' <small>' + esc(actTime(t.at) + ' · ' + actDur(t.seconds)) + '</small></summary>' +
+    '<div class="kv">' + esc(S.act_input) + '</div><pre>' + esc(t.input) + '</pre><div class="kv">' + esc(S.act_output) + '</div><pre' + (t.failed ? ' class="bad"' : '') + '>' +
+    esc(t.output || '—') + '</pre></details>').join('') : '<div class="asub">' + esc(r.kind === 'digest' ? S.act_judge : S.act_none) + '</div>';
+  let result = '';
+  if (r.outcome === 'running') result = '<div class="asub">' + esc(live ? S.act_running : S.act_interrupted) + '</div>';
+  else if (r.outcome === 'quiet') result = '<div>' + esc(S.act_silent) + '</div>' + (r.answer && !/^\W*QUIET\W*$/i.test(r.answer) ? '<div class="kv">' + esc(S.act_unsent) + '</div>' + box(r.answer)
+    : '<div class="asub">' + esc(S.act_quietWord) + '</div>');
+  else if (r.outcome === 'failed') result = '<div class="red">' + esc(r.why || '') + '</div>' + (r.answer ? box(r.answer) : '');
+  else if (r.outcome === 'digest') result = (r.why ? '<div>' + esc(r.why) + '</div>' : '') + ((r.facts || []).length ? box(r.facts.map(f => '• ' + f).join('\n')) : '<div class="asub">' + esc(S.act_noFacts) + '</div>');
+  else result = (r.answer ? box(r.answer) : '') + (r.message ? '<button class="actback" data-act-msg="' + esc(r.message) + '">' + esc(S.act_seeAnswer) + '</button>' : '');
+  const left = (r.left || []).map(x => x.label + ' ' + x.count).join(' · ');
+  $('sheetBody').innerHTML = '<button class="actback" data-act-back="' + esc(day || '') + '">‹ ' + esc(S.assistantActivity) + '</button>' +
+    '<h3>' + esc(actTime(r.at) + ' ' + (S['act_' + r.trigger] || r.trigger) + ' → ' + label) + '</h3><div class="ssub">' +
+    esc([r.engine, actDur(r.seconds)].filter(Boolean).join(' · ')) + (r.outside ? ' · <span style="color:var(--warn)">' + esc(S.act_outside) + '</span>' : '') + '</div>' +
+    '<div class="asteps">' + step('#bf5af2', '1 ' + S.act_woke, woke) + step('#64d2ff', '2 ' + S.act_read, read) +
+    step('#30d158', '3 ' + S.act_tools + ' (' + (r.calls || []).length + ')', tools) + step(ACT_COLOR[r.outcome] || '#8e8e93', '4 ' + S.act_result + ' · ' + label, result) + '</div>' +
+    '<div class="actfoot">' + (left ? esc(S.act_left + ': ' + left) + '<br>' : '') + esc(S.act_where) + '</div>';
+  sheetMenu = null; sheetItem = null;
+  $('sheet').scrollTop = 0;
+  sheetShow(true);
+}
+$('activityTool').setAttribute('aria-label', S.assistantActivity);
+$('activityTool').addEventListener('click', e => { e.stopPropagation(); boardShow(false); activityOpen('', null); });
+$('sheetBody').addEventListener('click', e => {
+  const row = e.target.closest('[data-act-run]');
+  if (row) { activityRun(row.dataset.actRun, actData && actData.day); return; }
+  const filter = e.target.closest('[data-act-filter]');
+  if (filter) { actFilter = filter.dataset.actFilter; activityList(); return; }
+  const back = e.target.closest('[data-act-back]');
+  if (back) { if (actData) activityList(); else activityOpen(back.dataset.actBack, null); return; }
+  const msg = e.target.closest('[data-act-msg]');
+  if (msg) {
+    sheetShow(false);
+    const el = $('turns').querySelector('[data-mid="' + CSS.escape(msg.dataset.actMsg) + '"]');
+    if (el) el.scrollIntoView({ block: 'center' });
+  }
+});
+$('sheetBody').addEventListener('change', e => {
+  if (e.target.matches('[data-act-hide]')) { actHide = e.target.checked; activityList(); }
+  if (e.target.matches('[data-act-day]')) { actMarked = new Set(); activityOpen(e.target.value, null); }
+});
 $('chatScroll').addEventListener('click', () => boardShow(false));
 $('turns').addEventListener('click', async e => {
   const dots = e.target.closest('.amore');
@@ -2311,6 +2516,10 @@ $('turns').addEventListener('click', async e => {
     meta.classList.toggle('open', opening);
     return;
   }
+  const how = e.target.closest('[data-run]');
+  if (how && current === 'assistant') { how.closest('.meta').classList.remove('open'); activityOpen(how.dataset.day, how.dataset.run); return; }
+  const folded = e.target.closest('[data-fold-ids]');
+  if (folded && current === 'assistant') { activityOpen(folded.dataset.foldDay, null, folded.dataset.foldIds.split(',')); return; }
   const button = e.target.closest('[data-assistant]');
   if (!button || current !== 'assistant') return;
   const path = button.dataset.assistant;

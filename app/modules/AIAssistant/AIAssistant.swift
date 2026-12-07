@@ -175,6 +175,7 @@ public struct AssistantSettings: Codable, Equatable {
     public var notionMinutes: Int? = nil
     public var chatSettings: Bool? = nil       // the assistant may change these from the lane (only the window turns it off/on)
     public var autoRoutines: [String]? = nil   // routine kinds the user let run without a card (calendar, meetingNotes, notionTodo)
+    public var activityLog: Bool? = nil        // 활동: keep a record of each turn (runs/); only the window switches it
     public init() {}
 
     public var past: Int { pastDays ?? 14 }
@@ -185,6 +186,7 @@ public struct AssistantSettings: Codable, Equatable {
     public var notionEvery: Int { notionMinutes ?? 30 }
     public var chatCanChange: Bool { chatSettings ?? true }
     public var automatic: [String] { autoRoutines ?? [] }
+    public var logsActivity: Bool { activityLog ?? true }
 }
 
 // What the app reads on its own (no AI, no quota) and keeps as snapshots for the board.

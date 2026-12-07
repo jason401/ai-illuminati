@@ -65,6 +65,7 @@ enum AssistantSettingsSection: String, CaseIterable, Identifiable {
 }
 
 private final class AssistantWindowState: ObservableObject {
+    @Published var clearActivity = false
     @Published var rules = ""
     var rulesShown = ""     // what the editor last took from the lane, to tell an unsaved edit from a stale copy
     @Published var important = ""
@@ -317,6 +318,15 @@ struct AssistantSettingsView: View {
                     value: Binding(get: { shown.cloudDigests }, set: { center.settings.digestCloud = $0 }), in: AssistantLimits.digestCloudDaily, step: 5)
             Toggle(L("채팅으로 설정 바꾸기 (줄이는 쪽은 바로, 늘리는 쪽은 카드)", "Change settings by chatting (less at once, more by card)"),
                    isOn: Binding(get: { shown.chatCanChange }, set: { center.settings.chatSettings = $0 }))
+            HStack {
+                Toggle(L("활동 기록 남기기 (작업마다 과정, \(AssistantRun.keepDays)일 보관)", "Keep an activity record (each task's course, \(AssistantRun.keepDays) days)"),
+                       isOn: Binding(get: { shown.logsActivity }, set: { center.settings.activityLog = $0 }))
+                Spacer()
+                Button(L("활동 기록 지우기…", "Erase activity…")) { state.clearActivity = true }
+            }
+            .confirmationDialog(L("이 Mac의 활동 기록을 모두 지울까?", "Erase all activity records on this Mac?"), isPresented: $state.clearActivity) {
+                Button(L("지우기", "Erase"), role: .destructive) { center.clearActivity() }
+            } message: { Text(L("메일 본문이 들어 있을 수 있어 휴지통을 거치지 않고 바로 지워.", "They may hold mail text, so they are removed at once, not moved to the Trash.")) }
             if !shown.automatic.isEmpty {
                 HStack {
                     Text(L("카드 없이 하는 루틴: ", "Routines without a card: ") + shown.automatic.joined(separator: ", "))

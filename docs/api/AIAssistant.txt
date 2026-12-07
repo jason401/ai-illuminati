@@ -5,10 +5,12 @@ AssistantCenter.UndoResult | enum UndoResult
 AssistantCenter.UndoResult.changedSince(_:) | case changedSince(String)
 AssistantCenter.UndoResult.done | case done
 AssistantCenter.UndoResult.failed(_:) | case failed(String)
+AssistantCenter.activityVersion | @Published var activityVersion: Int { get set }
 AssistantCenter.addRule(from:) | func addRule(from message: LaneMessage)
 AssistantCenter.approve(_:access:automatic:) | @discardableResult func approve(_ id: UUID, access: AssistantPlan.Access? = nil, automatic: Bool = false) -> String?
 AssistantCenter.board | @Published var board: String { get set }
 AssistantCenter.chipUndone(_:) | func chipUndone(_ chip: LaneChip) -> Bool
+AssistantCenter.clearActivity() | func clearActivity()
 AssistantCenter.completePlan(_:ok:summary:) | func completePlan(_ id: UUID, ok: Bool, summary: String)
 AssistantCenter.declineRule(_:) | func declineRule(_ message: LaneMessage)
 AssistantCenter.device | var device: () -> (id: String, name: String)
@@ -19,6 +21,7 @@ AssistantCenter.enabledKey | static let enabledKey: String
 AssistantCenter.engines | var engines: () -> [Account]
 AssistantCenter.eraseForgotten(_:) | func eraseForgotten(_ id: String)
 AssistantCenter.face | var face: ((String) -> Void)?
+AssistantCenter.flips(_:) | static func flips(_ runs: [AssistantRun]) -> Int
 AssistantCenter.forget(_:) | func forget(_ id: UUID)
 AssistantCenter.forgetFact(_:) | func forgetFact(_ id: String)
 AssistantCenter.forgottenFacts | var forgottenFacts: [AssistantForgotten] { get }
@@ -31,6 +34,8 @@ AssistantCenter.isQuiet(_:) | func isQuiet(_ at: Date) -> Bool
 AssistantCenter.label(_:) | static func label(_ account: Account) -> String
 AssistantCenter.laneMessages | var laneMessages: [LaneMessage] { get }
 AssistantCenter.left | var left: (Account) -> Double?
+AssistantCenter.liveRun | @Published var liveRun: AssistantRun? { get set }
+AssistantCenter.loadRecentRuns() | func loadRecentRuns()
 AssistantCenter.macs | var macs: () -> [(id: String, name: String)]
 AssistantCenter.markSeen() | func markSeen()
 AssistantCenter.memoryChanged() | func memoryChanged()
@@ -57,16 +62,26 @@ AssistantCenter.quotaReset | var quotaReset: (() -> Date?)?
 AssistantCenter.readSkill | var readSkill: ((String) -> String?)?
 AssistantCenter.readSource | var readSource: ((AssistantSource, AssistantSettings, Date) -> Result<[SourceItem], AssistantFailure>)?
 AssistantCenter.receiveEvent(_:) | func receiveEvent(_ reason: String)
+AssistantCenter.recentRuns | @Published var recentRuns: [AssistantRun] { get set }
+AssistantCenter.recordTool(_:arguments:result:seconds:for:) | func recordTool(_ name: String, arguments: [String : Any], result: [String : Any], seconds: Double, for room: UUID)
 AssistantCenter.refreshBoard(_:) | func refreshBoard(_ at: Date)
 AssistantCenter.reject(_:) | func reject(_ id: UUID)
 AssistantCenter.reload() | func reload()
 AssistantCenter.remote(limit:) | func remote(limit: Int = 150) -> [String : Any]
 AssistantCenter.remoteAction(_:text:) | func remoteAction(_ parts: [String], text: String) -> String?
+AssistantCenter.remoteActivity(day:) | func remoteActivity(day: String?) -> [String : Any]
+AssistantCenter.remoteRun(_:detail:) | static func remoteRun(_ run: AssistantRun, detail: Bool) -> [String : Any]
+AssistantCenter.remoteRunDetail(_:day:) | func remoteRunDetail(_ id: String, day: String) -> [String : Any]?
 AssistantCenter.reportProblem(_:) | func reportProblem(_ reason: String)
 AssistantCenter.rulesDecided() | func rulesDecided() -> Set<String>
+AssistantCenter.run(_:day:) | func run(_ id: String, day: String) -> AssistantRun?
+AssistantCenter.runDays() | func runDays() -> [String]
 AssistantCenter.runDigest | var runDigest: ((String, Account?) -> String?)?
+AssistantCenter.runFor(message:) | func runFor(message id: UUID) -> AssistantRun?
+AssistantCenter.runPrompt(_:day:) | func runPrompt(_ id: String, day: String) -> String?
 AssistantCenter.runTurn | var runTurn: ((AssistantTurn) -> Result<String, AssistantFailure>)?
 AssistantCenter.running | var running: Bool { get }
+AssistantCenter.runs(day:) | func runs(day: String) -> [AssistantRun]
 AssistantCenter.send(_:device:delivered:) | @discardableResult func send(_ text: String, device: String? = nil, delivered: ((String?) -> Void)? = nil) -> String?
 AssistantCenter.settingHistory(limit:) | func settingHistory(limit: Int = 200) -> [AssistantSettingChange]
 AssistantCenter.settings | @Published var settings: AssistantSettings { get set }
@@ -249,6 +264,54 @@ AssistantProfile.init(rawValue:) | init?(rawValue: String)
 AssistantProfile.tainted | case tainted
 AssistantProfile.user | case user
 AssistantProfile.worker | case worker
+AssistantRun | struct AssistantRun
+AssistantRun.Kind | enum Kind
+AssistantRun.Kind.digest | case digest
+AssistantRun.Kind.init(rawValue:) | init?(rawValue: String)
+AssistantRun.Kind.turn | case turn
+AssistantRun.Outcome | enum Outcome
+AssistantRun.Outcome.answered | case answered
+AssistantRun.Outcome.brief | case brief
+AssistantRun.Outcome.digest | case digest
+AssistantRun.Outcome.failed | case failed
+AssistantRun.Outcome.init(rawValue:) | init?(rawValue: String)
+AssistantRun.Outcome.quiet | case quiet
+AssistantRun.Outcome.running | case running
+AssistantRun.Tool | struct Tool
+AssistantRun.Tool.at | var at: Date
+AssistantRun.Tool.failed | var failed: Bool
+AssistantRun.Tool.init(from:) | init(from decoder: any Decoder) throws
+AssistantRun.Tool.input | var input: String
+AssistantRun.Tool.name | var name: String
+AssistantRun.Tool.output | var output: String
+AssistantRun.Tool.seconds | var seconds: Double
+AssistantRun.answer | var answer: String?
+AssistantRun.asked | var asked: UUID?
+AssistantRun.attempts | var attempts: [String]?
+AssistantRun.changes | var changes: [String]?
+AssistantRun.ended | var ended: Date?
+AssistantRun.engine | var engine: String?
+AssistantRun.facts | var facts: [String]?
+AssistantRun.id | var id: String
+AssistantRun.init(from:) | init(from decoder: any Decoder) throws
+AssistantRun.keepDays | static let keepDays: Int
+AssistantRun.kind | var kind: AssistantRun.Kind
+AssistantRun.lane | var lane: Bool { get }
+AssistantRun.left | var left: [(label: String, count: Int)] { get }
+AssistantRun.message | var message: UUID?
+AssistantRun.outcome | var outcome: AssistantRun.Outcome
+AssistantRun.outside | var outside: Bool { get }
+AssistantRun.payload | var payload: String?
+AssistantRun.promptBytes | var promptBytes: Int?
+AssistantRun.reads | var reads: [String]
+AssistantRun.reason | var reason: String
+AssistantRun.refused | var refused: Int { get }
+AssistantRun.seconds | var seconds: Double? { get }
+AssistantRun.started | var started: Date
+AssistantRun.tainted | var tainted: Bool
+AssistantRun.tools | var tools: [AssistantRun.Tool]
+AssistantRun.trigger | var trigger: String
+AssistantRun.why | var why: String?
 AssistantSettingChange | struct AssistantSettingChange
 AssistantSettingChange.at | var at: Date
 AssistantSettingChange.by | var by: String
@@ -277,6 +340,7 @@ AssistantSettingValue.list(_:) | case list([String])
 AssistantSettingValue.shown | var shown: String { get }
 AssistantSettingValue.text(_:) | case text(String)
 AssistantSettings | struct AssistantSettings
+AssistantSettings.activityLog | var activityLog: Bool?
 AssistantSettings.autoRoutines | var autoRoutines: [String]?
 AssistantSettings.automatic | var automatic: [String] { get }
 AssistantSettings.briefOn | var briefOn: Bool
@@ -300,6 +364,7 @@ AssistantSettings.important | var important: [String]
 AssistantSettings.init() | init()
 AssistantSettings.init(from:) | init(from decoder: any Decoder) throws
 AssistantSettings.jobWatch | var jobWatch: Bool?
+AssistantSettings.logsActivity | var logsActivity: Bool { get }
 AssistantSettings.mailMinutes | var mailMinutes: Int
 AssistantSettings.mailWatch | var mailWatch: Bool
 AssistantSettings.meetingNotesSource | var meetingNotesSource: String?

@@ -142,6 +142,12 @@ user's facts) and gives the enabled global skills for the prompt's `[Skills]` li
 the tool gateway's list leaves out `assistant_user_fact_propose` once the turn read outside writing, and the tool refuses a call
 with the reason; `proposeUserFact` passes `outside`, and AIChat keeps such a candidate (`KnowledgeCandidate.tainted`) out of the
 review meeting and gives it to the user's Inbox only (`KnowledgeReview.holdTainted`).
+`AssistantRun` and `AssistantCenter.liveRun`/`recentRuns`/`activityVersion`/`runs(day:)`/`run(_:day:)`/`runPrompt`/`runDays`/
+`runFor(message:)`/`loadRecentRuns`/`clearActivity`/`flips`/`recordTool`/`remoteActivity`/`remoteRunDetail`/`remoteRun`, and
+`AssistantSettings.activityLog`/`logsActivity` (2026-12-06, 활동): one record per turn and digest in `runs/<day>/<id>.json` (0600,
+30 days, the prompt beside it), so the Mac's activity panel and the iPhone's sheet show why it woke, what it read, each tool
+call's input and result and the final text, quiet ones too; the tool gateway reports calls through `recordTool`; only the
+window switches the log off (it is not a chat setting key). Kept on the Mac that ran it, like the audit.
 
 
 ### Module map and dependency graph

@@ -501,15 +501,35 @@ private struct AssistantLane: View {
     @ObservedObject var model: AppModel
     @ObservedObject private var center = AssistantCenter.shared
     @StateObject private var state = AssistantLaneState()
+    @StateObject private var activity = AssistantActivityState()
 
     var body: some View {
+        HStack(spacing: 0) {
+            lane
+            if activity.open && center.enabled {
+                Divider()
+                AssistantActivityPanel(center: center, state: activity)
+            }
+        }
+    }
+
+    private var lane: some View {
         VStack(spacing: 0) {
             HStack {
                 Button { discussion.viewingAssistant = false } label: { Image(systemName: "chevron.left") }
                     .help(L("채팅으로 돌아가기", "Back to chats"))
                 Text(center.displayName).font(.headline)
                 Spacer()
-                if center.working != nil { ProgressView().controlSize(.small) }
+                if let live = center.liveRun { AssistantLiveChip(run: live) { activity.show(live) } }
+                else if center.working != nil { ProgressView().controlSize(.small) }
+                if center.enabled {
+                    Button { activity.open.toggle(); activity.selected = nil; activity.marked = [] } label: {
+                        Label(L("활동", "Activity"), systemImage: "clock").padding(.horizontal, 6).frame(height: 24)
+                            .background(activity.open ? Color.accentColor.opacity(0.18) : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+                    }
+                    .buttonStyle(.plainHit)
+                    .help(L("비서가 한 일 보기 (백그라운드 작업 포함)", "What the assistant did, background work included"))
+                }
                 Button { AssistantSettingsWindow.shared.show(model: model) } label: { Image(systemName: "slider.horizontal.3") }
                     .help(L("비서 설정과 기억", "Assistant settings and memory"))
             }
@@ -528,6 +548,7 @@ private struct AssistantLane: View {
                     HStack {
                         TextField(L("비서에게 말 걸기", "Message your assistant"), text: $state.text, axis: .vertical)
                             .textFieldStyle(.plain).lineLimit(1...6)
+                            .onSubmit { if !state.sending && !state.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { send() } }
                         Button(action: send) { Image(systemName: "arrow.up.circle.fill").font(.title2) }
                             .buttonStyle(.plain).disabled(state.sending || state.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
@@ -556,7 +577,13 @@ private struct AssistantLane: View {
                     if center.laneMessages.count >= 400 || state.historyLimit > 0 {
                         Button(L("이전 대화 더 보기", "Show earlier messages")) { state.historyLimit = max(400, state.historyLimit) + 200 }
                     }
-                    ForEach(state.historyLimit > 0 ? center.olderLane(limit: state.historyLimit) : center.laneMessages) { message in row(message) }
+                    ForEach(items) { item in
+                        switch item {
+                        case .day(_, let title): dayLine(title)
+                        case .message(let message): row(message)
+                        case .fold(_, let runs): fold(runs)
+                        }
+                    }
                     Color.clear.frame(height: 1).id("latest")
                 }
                 .padding(20).frame(maxWidth: 780)
@@ -567,18 +594,136 @@ private struct AssistantLane: View {
         }
     }
 
-    private func row(_ message: LaneMessage) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack {
-                Text(message.kind == .user ? L("나", "You") : center.displayName).fontWeight(.semibold)
-                Text(message.at, style: .time).foregroundStyle(.secondary)
-                if let engine = message.engine { Text(engine).foregroundStyle(.secondary) }
+    // The lane as a chat: date lines, the messages, and between them one gray line for the background work that did not
+    // speak to the user (quiet turns, failures; the mail and calendar checks only counted beside them).
+    private enum LaneItem: Identifiable {
+        case day(String, String), message(LaneMessage), fold(String, [AssistantRun])
+        var id: String {
+            switch self { case .day(let key, _): return "d" + key; case .message(let m): return m.id.uuidString; case .fold(let key, _): return "f" + key }
+        }
+    }
+    private var items: [LaneItem] {
+        let messages = state.historyLimit > 0 ? center.olderLane(limit: state.historyLimit) : center.laneMessages
+        let silent = center.recentRuns.filter { !$0.lane && $0.outcome != .running }.sorted { $0.started < $1.started }
+        var result: [LaneItem] = [], lastDay = "", next = 0
+        func flush(before date: Date?) {
+            var group: [AssistantRun] = []
+            while next < silent.count, date.map({ silent[next].started < $0 }) ?? true { group.append(silent[next]); next += 1 }
+            let whole = state.historyLimit == 0 && messages.count < 400   // the whole lane shown: background work before it too
+            // One line per day: a line opens its day in the panel.
+            for (_, part) in Dictionary(grouping: group, by: { AssistantStore.day($0.started) }).sorted(by: { $0.key < $1.key }) {
+                guard let first = part.first, part.contains(where: { $0.kind == .turn }), whole || first.started >= (messages.first?.at ?? .distantPast) else { continue }
+                result.append(.fold(first.id, part))
             }
-            .font(.caption)
+        }
+        for message in messages {
+            flush(before: message.at)
+            let day = AssistantStore.day(message.at)
+            if day != lastDay { lastDay = day; result.append(.day(day, Self.dayTitle(message.at))) }
+            result.append(.message(message))
+        }
+        flush(before: nil)
+        return result
+    }
+    private static func dayTitle(_ date: Date) -> String {
+        if Calendar.current.isDateInToday(date) { return L("오늘", "Today") }
+        if Calendar.current.isDateInYesterday(date) { return L("어제", "Yesterday") }
+        return date.formatted(.dateTime.month().day().weekday())
+    }
+    private func dayLine(_ title: String) -> some View {
+        Text(title).font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity)
+    }
+    private func fold(_ runs: [AssistantRun]) -> some View {
+        let turns = runs.filter { $0.kind == .turn }, checks = runs.count - turns.count
+        let quiet = turns.filter { $0.outcome == .quiet }.count, failed = turns.filter { $0.outcome == .failed }.count
+        let times = [runs.first, runs.last].compactMap { $0 }.map { AssistantActivityText.time.string(from: $0.started) }
+        let span = times.first == times.last ? times.first ?? "" : times.joined(separator: "–")
+        let parts = [span, L("백그라운드 작업 \(turns.count)개", "\(turns.count) background tasks"),
+                     quiet > 0 ? L("조용히 끝남 \(quiet)", "\(quiet) quiet") : nil, failed > 0 ? L("실패 \(failed)", "\(failed) failed") : nil,
+                     checks > 0 ? L("확인 \(checks)", "\(checks) checks") : nil].compactMap { $0 }
+        return HStack {
+            Rectangle().fill(Color.secondary.opacity(0.25)).frame(height: 1)
+            Button { activity.show(group: runs) } label: {
+                Text(parts.joined(separator: " · ") + " ›").font(.caption).foregroundStyle(.secondary)
+                    .padding(.horizontal, 12).frame(height: 24)
+                    .background(Color.secondary.opacity(0.12), in: Capsule())
+            }
+            .buttonStyle(.plainHit)
+            .help(L("나한테 말을 안 건 작업이야. 누르면 활동 패널에서 그 시간이 열려.", "Work that did not message you. Click to open it in the activity panel."))
+            Rectangle().fill(Color.secondary.opacity(0.25)).frame(height: 1)
+        }
+    }
+
+    // Inline Markdown (bold, italics, code, links) with the line breaks kept.
+    private static func markdown(_ text: String) -> AttributedString {
+        (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)
+    }
+
+    @ViewBuilder private func row(_ message: LaneMessage) -> some View {
+        if message.kind == .user { mine(message) } else { theirs(message) }
+    }
+
+    // My words: a bubble on the right, like the other chats.
+    private func mine(_ message: LaneMessage) -> some View {
+        HStack {
+            Spacer(minLength: 80)
+            VStack(alignment: .trailing, spacing: 4) {
+                if message.isForgotten {
+                    Text(L("잊은 메시지", "Forgotten message")).foregroundStyle(.secondary)
+                } else {
+                    Text(message.text).textSelection(.enabled).foregroundStyle(.white)
+                        .padding(.horizontal, 12).padding(.vertical, 8)
+                        .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 16))
+                }
+                Text([message.at.formatted(date: .omitted, time: .shortened), message.device].compactMap { $0 }.joined(separator: " · "))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .contextMenu { forgetItem(message) }
+    }
+
+    @ViewBuilder private func forgetItem(_ message: LaneMessage) -> some View {
+        if center.running && center.working == nil && !message.isForgotten { Button(L("이 메시지 잊기…", "Forget this message…")) { state.toForget = message } }
+    }
+
+    // The assistant's words: text on the left, its time, engine, copy and "어떻게 했는지" below.
+    private func theirs(_ message: LaneMessage) -> some View {
+        let run = center.runFor(message: message.id)
+        return VStack(alignment: .leading, spacing: 5) {
+            if message.kind == .brief {
+                Text(L("브리핑 · ", "Brief · ") + message.at.formatted(date: .omitted, time: .shortened)).font(.caption)
+                    .padding(.horizontal, 8).frame(height: 20).background(Color.yellow.opacity(0.18), in: Capsule())
+            }
+            content(message)
+            chips(message)
+            if !message.isForgotten && message.kind != .plan {
+                HStack(spacing: 6) {
+                    Text(message.at, style: .time)
+                    if let engine = message.engine { Text("· " + engine) }
+                    if [.assistant, .brief].contains(message.kind) && !message.text.isEmpty {
+                        Button(L("복사", "Copy")) {
+                            NSPasteboard.general.clearContents(); NSPasteboard.general.setString(message.text, forType: .string)
+                        }.buttonStyle(.link)
+                    }
+                    if let run { Button(L("어떻게 했는지 ›", "How it did this ›")) { activity.show(run) }.buttonStyle(.link) }
+                }
+                .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contextMenu {
+            if let run { Button(L("어떻게 했는지 보기", "How it did this")) { activity.show(run) } }
+            forgetItem(message)
+        }
+    }
+
+    @ViewBuilder private func content(_ message: LaneMessage) -> some View {
             if message.isForgotten { Text(L("잊은 메시지", "Forgotten message")).foregroundStyle(.secondary) }
             else if let id = message.plan, let plan = center.plan(id), message.kind == .plan { planCard(plan) }
             else {
-                Text(message.text).textSelection(.enabled)
+                Text(Self.markdown(message.text)).textSelection(.enabled)
+                    .foregroundStyle([.note, .link].contains(message.kind) ? Color.secondary : Color.primary)
                 if let room = message.plan.flatMap(center.plan).flatMap(\.link).flatMap(UUID.init(uuidString:)),
                    discussion.conversations.contains(where: { $0.id == room }) {
                     Button(L("작업 채팅 열기", "Open work chat")) { discussion.open(room) }
@@ -594,12 +739,6 @@ private struct AssistantLane: View {
                     }
                 }
             }
-            chips(message)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .contextMenu {
-            if center.running && center.working == nil && !message.isForgotten { Button(L("이 메시지 잊기…", "Forget this message…")) { state.toForget = message } }
-        }
     }
 
     // "설정 바꿈 …" / "기억함 …" under an answer, each with its undo.

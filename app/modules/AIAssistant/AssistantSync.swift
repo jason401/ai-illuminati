@@ -81,22 +81,44 @@ extension AssistantCenter {
         }
         digesting = true
         lastDigest = at
+        let room = UUID()
         if engine != nil { store.changeBudget(now: at) { $0.digests = ($0.digests ?? 0) + 1 } }
         let waited = store.openLedger.filter { $0.kind == .waitingOn }.map(\.who)
         let prompt = AssistantDigest.prompt(changes: batch, facts: store.currentFacts(at: at), important: settings.important, waited: waited, now: at)
+        var record: AssistantRun?
+        if settings.logsActivity {
+            var run = AssistantRun(id: room.uuidString, kind: .digest, started: at, trigger: "digest",
+                                   reason: L("바뀐 줄 \(batch.count)개", "\(batch.count) changed lines"))
+            run.engine = engine.map(Self.label) ?? L("로컬 모델", "Local model")
+            run.tainted = batch.contains { $0.source != .todo }
+            run.changes = batch.prefix(60).map { String("\($0.change) [\($0.source.rawValue)] \($0.text)".prefix(300)) }
+            run.reads = Dictionary(grouping: batch, by: \.source).sorted { $0.key.rawValue < $1.key.rawValue }
+                .map { "\($0.key.title) · " + L("\($0.value.count)줄", "\($0.value.count) lines") }
+            run.promptBytes = prompt.utf8.count
+            store.saveRun(run, prompt: prompt)
+            record = run
+        }
+        let saved = record
         DispatchQueue.global(qos: .utility).async { [weak self] in
             let answer = runDigest(prompt, engine)
-            DispatchQueue.main.async { self?.digested(batch, answer: answer, engine: engine) }
+            DispatchQueue.main.async { self?.digested(batch, answer: answer, engine: engine, record: saved) }
         }
     }
 
-    func digested(_ batch: [SourceChange], answer: String?, engine: Account?) {
+    func digested(_ batch: [SourceChange], answer: String?, engine: Account?, record: AssistantRun? = nil) {
         digesting = false
-        guard running else { return }
         let at = now()
+        guard running else {
+            endRun(record, at: at) { $0.outcome = .failed; $0.why = L("비서가 멈춰 결과를 받지 않았어.", "The assistant stopped before the result.") }
+            return
+        }
         let who = engine.map(Self.label) ?? L("로컬 모델", "Local model")
         guard let answer, let result = AssistantDigest.parse(answer) else {
             // A failed or malformed digest decides nothing: the user's watch rules sort this batch.
+            endRun(record, at: at) { run in
+                run.outcome = .failed; run.answer = answer.map { AssistantRun.capped($0) }
+                run.why = answer == nil ? L("답이 없어.", "No answer.") : L("답을 읽지 못해 단어 규칙으로 정리함.", "Unreadable answer; sorted by word rules.")
+            }
             store.audit(["digest": "failed", "engine": who, "lines": batch.count])
             sortByRules(batch)
             store.takeChanges(batch)
@@ -105,6 +127,11 @@ extension AssistantCenter {
         let added = AssistantDigest.apply(result, changes: batch, store: store, now: at)
         store.takeChanges(batch)
         store.audit(["digest": "ok", "engine": who, "lines": batch.count, "facts": added.count, "notify": result.notify])
+        endRun(record, at: at) { run in
+            run.outcome = .digest; run.answer = AssistantRun.capped(answer); run.why = result.why.isEmpty ? nil : result.why
+            run.facts = added.map { "\($0.subject): \($0.text)" }
+            if result.notify { run.why = (run.why.map { $0 + " · " } ?? "") + L("알릴 만하다고 봄", "judged worth telling") }
+        }
         store.dayLine(L("소화(\(who)): 바뀐 줄 \(batch.count)개, 기억 \(added.count)개", "Digest (\(who)): \(batch.count) changed lines, \(added.count) facts")
                       + (result.why.isEmpty ? "" : " — " + result.why))
         refreshBoard(at)

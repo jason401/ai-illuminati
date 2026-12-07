@@ -748,4 +748,101 @@ runTimed(.brief)
 expect(!taggedAsked(posterMine.id, nightNow().text) && Set(nightNow().disputes) == [posterMine.id, posterMail.id],
        "an unrelated brief question marks nothing even when only one open dispute remains")
 lane.enabled = false
+
+// 활동: every turn leaves a record (why it woke, what it read, each tool's input and result, the final text, a quiet
+// one's too) in runs/<day>/<id>.json (0600); the iPhone reads it through the host; the window can switch it off.
+let runStore = AssistantStore(root: root.appendingPathComponent("runs"))
+runStore.persona = AssistantPersona(name: "Haru", setupDone: true)
+runStore.settings = quietDay
+let recorder = AssistantCenter(store: runStore)
+var runClock = Date()
+recorder.now = { runClock }
+recorder.engines = { [Account(id: "run-claude", provider: .claude, name: "Run Claude")] }
+recorder.left = { _ in 100 }
+var runAnswer = "QUIET"
+recorder.runTurn = { turn in
+    recorder.recordTool("assistant_self_note", arguments: ["note": "Min moved to 10:00"],
+                        result: ["content": [["type": "text", "text": "Saved."]], "isError": false], seconds: 0.2, for: turn.room)
+    recorder.recordTool("assistant_propose_plan", arguments: ["goal": "x"], result: ["content": [["type": "text", "text": "Refused."]], "isError": true],
+                        seconds: 0.1, for: turn.room)
+    return .success(runAnswer)
+}
+let runWake = try runStore.scheduleWake(at: runClock.addingTimeInterval(700), reason: "Check the calendar again", now: runClock)
+runClock = runWake.at.addingTimeInterval(1)
+recorder.enabled = true
+expect(recorder.liveRun?.reason == "Check the calendar again", "the running turn is shown live")
+spin { recorder.working == nil }
+let today = AssistantStore.day(runClock)
+let quietRuns = recorder.runs(day: today)
+expect(quietRuns.count == 1 && quietRuns[0].outcome == .quiet && quietRuns[0].answer == "QUIET" && quietRuns[0].message == nil,
+       "a quiet wake is recorded with its answer, though nothing reached the lane: \(quietRuns)")
+expect(quietRuns.first?.tools.count == 2 && quietRuns.first?.tools[0].input.contains("Min moved") == true && quietRuns.first?.tools[0].output == "Saved."
+       && quietRuns.first?.tools[1].failed == true && quietRuns.first?.refused == 1,
+       "each tool call keeps its input and result, a refused card marked")
+expect(quietRuns.first?.left.first(where: { $0.count > 0 })?.count == 1 && quietRuns.first?.reads.contains(where: { $0.hasPrefix("Why you woke") }) == true
+       && runStore.root.appendingPathComponent("runs/\(today)/\(quietRuns[0].id).prompt.txt").path.isEmpty == false,
+       "what it left and what the prompt held are listed")
+let runFile = runStore.root.appendingPathComponent("runs/\(today)/\(quietRuns[0].id).json")
+let runMode = (try? FileManager.default.attributesOfItem(atPath: runFile.path)[.posixPermissions] as? Int) ?? 0
+expect(runMode == 0o600 && recorder.runPrompt(quietRuns[0].id, day: today)?.contains("[Why you woke]") == true,
+       "the record and its prompt are the user's alone (0600)")
+expect((recorder.remoteActivity(day: nil)["runs"] as? [[String: Any]])?.count == 1
+       && (recorder.remoteRunDetail(quietRuns[0].id, day: today)?["calls"] as? [[String: Any]])?.count == 2
+       && recorder.remoteRunDetail("../../facts", day: today) == nil && recorder.remoteRunDetail(quietRuns[0].id, day: "../x") == nil,
+       "the iPhone reads the day and one record by id, nothing outside runs/")
+runAnswer = "**Min** moved to 10:00."
+runClock = runClock.addingTimeInterval(60)
+expect(recorder.send("When is Min?") == nil, "the user writes")
+spin { recorder.working == nil }
+let answered = recorder.runs(day: today).first
+let reply = recorder.laneMessages.last
+expect(answered?.outcome == .answered && answered?.message == reply?.id && reply.map { recorder.runFor(message: $0.id)?.id == answered?.id } == true
+       && answered?.asked != nil, "an answer links to its record (어떻게 했는지)")
+let laneRows = recorder.remote()["messages"] as? [[String: Any]] ?? []
+expect(laneRows.last?["run"] as? String == answered?.id && (recorder.remote()["silent"] as? [[String: Any]])?.count == 1,
+       "the iPhone gets the answer's record and the quiet work for the folded line")
+// 잊기 takes the records of that message, and the prompt of a later turn that quoted it.
+let asked = recorder.laneMessages.first { $0.kind == .user }!
+recorder.forget(asked.id)
+expect(recorder.runs(day: today).count == 1 && recorder.runFor(message: reply!.id) == nil
+       && recorder.runPrompt(recorder.runs(day: today)[0].id, day: today)?.contains("When is Min?") != true,
+       "forgetting a message takes its records and every prompt that quoted it")
+// A failed answer to the user is linked to its note, not a background task.
+recorder.runTurn = { _ in .failure(.failed("boom")) }
+runClock = runClock.addingTimeInterval(60)
+_ = recorder.send("Fail please")
+spin { recorder.working == nil }
+let failedRun = recorder.runs(day: today).first
+expect(failedRun?.outcome == .failed && failedRun?.message == recorder.laneMessages.last?.id && failedRun?.lane == true,
+       "a failed answer to the user links to its note")
+// An erase while a turn runs: the turn's record does not come back.
+let gate = DispatchSemaphore(value: 0)
+recorder.runTurn = { _ in gate.wait(); return .success("late") }
+runClock = runClock.addingTimeInterval(60)
+_ = recorder.send("Slow one")
+recorder.clearActivity()
+gate.signal()
+spin { recorder.working == nil }
+expect(recorder.runs(day: today).isEmpty, "a record erased while its turn ran is not written again")
+recorder.runTurn = { _ in .success("ok") }
+var noLog = runStore.settings; noLog.activityLog = false; recorder.settings = noLog
+runClock = runClock.addingTimeInterval(60)
+_ = recorder.send("Again")
+spin { recorder.working == nil }
+expect(recorder.runs(day: today).isEmpty, "with the activity log off no record is written")
+let oldDay = runStore.root.appendingPathComponent("runs/2020-01-01")
+try FileManager.default.createDirectory(at: oldDay, withIntermediateDirectories: true)
+recorder.loadRecentRuns()
+spin { !FileManager.default.fileExists(atPath: oldDay.path) }
+expect(!FileManager.default.fileExists(atPath: oldDay.path), "records older than \(AssistantRun.keepDays) days go")
+recorder.clearActivity()
+expect(recorder.runs(day: today).isEmpty && recorder.recentRuns.isEmpty, "the window erases the records")
+recorder.enabled = false
+func digestRun(_ facts: [String], at: Double) -> AssistantRun {
+    let json: [String: Any] = ["id": UUID().uuidString, "kind": "digest", "started": at, "trigger": "digest", "reason": "", "tainted": true,
+                               "reads": [], "tools": [], "outcome": "digest", "facts": facts]
+    return try! JSONDecoder().decode(AssistantRun.self, from: JSONSerialization.data(withJSONObject: json))
+}
+expect(AssistantCenter.flips([digestRun(["Today: day off"], at: 1), digestRun(["today : not a day off"], at: 2), digestRun(["Today: day off"], at: 3),
+                              digestRun(["Lunch: 12:00"], at: 4)]) == 2, "the same subject saved differently is counted (판단 바뀜)")
 print("PASS: AIAssistant contract")

@@ -50,6 +50,9 @@ public final class AssistantCenter: ObservableObject {
     }
     @Published public internal(set) var board = ""             // now.md as last built
     @Published public internal(set) var syncing: Set<AssistantSource> = []
+    @Published public internal(set) var liveRun: AssistantRun?            // the turn running now, as recorded so far
+    @Published public internal(set) var recentRuns: [AssistantRun] = []   // the last week's records, newest first
+    @Published public internal(set) var activityVersion = 0               // bumps when a record is written (screens reload)
     @Published public var enabled: Bool {
         didSet {
             guard enabled != oldValue else { return }
@@ -91,10 +94,11 @@ public final class AssistantCenter: ObservableObject {
 
     private let boot = Date()
     private let persist: Bool
-    private let lock = NSLock()
+    let lock = NSLock()
     struct Room {
         var profile: AssistantProfile, message: UUID?, engine: String, name: String, folders: [String], accounts: [Account], outside: Bool
         var chips: [LaneChip] = []
+        var run: AssistantRun?
     }
     var rooms: [UUID: Room] = [:]
     var queue: [AssistantTrigger] = []
@@ -112,6 +116,8 @@ public final class AssistantCenter: ObservableObject {
     var digesting = false
     var lastDigest: Date?
     private var awaitingCopy = false
+    private var runsDay: String?
+    var runsCleared: Date?
 
     public init(store: AssistantStore, persist: Bool = false) {
         self.store = store
@@ -319,6 +325,7 @@ public final class AssistantCenter: ObservableObject {
             guard isOwner else { return }
             writeMirror()
         }
+        if runsDay != AssistantStore.day(at) { runsDay = AssistantStore.day(at); loadRecentRuns() }
         guard persona.setupDone, runTurn != nil else { return }
         enqueueTimes(at)
         recoverUserMessages()
@@ -412,7 +419,7 @@ public final class AssistantCenter: ObservableObject {
         if [.brief, .evening, .night].contains(trigger.kind) {
             store.changeBudget(now: at) { $0.ran[trigger.kind.rawValue] = AssistantStore.day(at) }
         }
-        run(trigger, engine: engine, tried: [engine.id])
+        run(trigger, engine: engine, tried: [engine.id], earlier: nil)
     }
 
     // The user's order (Settings), then personal Claude before the rest when none is set; local models only sort mail.
@@ -441,7 +448,7 @@ public final class AssistantCenter: ObservableObject {
         account.name.hasPrefix(account.provider.title) ? account.name : "\(account.provider.title) (\(account.name))"
     }
 
-    private func run(_ trigger: AssistantTrigger, engine: Account, tried: Set<String>) {
+    private func run(_ trigger: AssistantTrigger, engine: Account, tried: Set<String>, earlier: AssistantRun?) {
         guard let runTurn else { return }
         working = trigger.kind
         refreshHeartbeat(now())
@@ -467,10 +474,12 @@ public final class AssistantCenter: ObservableObject {
                                              skills: readSkill == nil ? [] : skills())
         let turn = AssistantTurn(room: room, account: engine, prompt: prompt, profile: trigger.profile, workFolder: store.workFolder,
                                  readFolders: settings.readFolders, trigger: trigger)
+        let record = beginRun(current, room: room, engine: engine, prompt: prompt, at: at, earlier: earlier)
         lock.lock()
         rooms[room] = Room(profile: trigger.profile, message: trigger.message, engine: engine.id, name: Self.label(engine), folders: settings.readFolders,
-                           accounts: orderedEngines, outside: trigger.tainted)
+                           accounts: orderedEngines, outside: trigger.tainted, run: record)
         lock.unlock()
+        liveRun = record
         store.audit(["turn": room.uuidString, "trigger": trigger.kind.rawValue, "profile": trigger.profile.rawValue, "engine": Self.label(engine)])
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let result = runTurn(turn)
@@ -481,9 +490,12 @@ public final class AssistantCenter: ObservableObject {
     private func finish(_ trigger: AssistantTrigger, engine: Account, room: UUID, result: Result<String, AssistantFailure>, tried: Set<String>) {
         lock.lock(); let ended = rooms.removeValue(forKey: room); lock.unlock()
         let live = ended != nil, chips = ended?.chips ?? []
+        let record = ended?.run, at = now()
         refreshOwner()
-        guard live, running else { working = nil; activeUser = nil; pump(); return }
-        let at = now()
+        guard live, running else {
+            endRun(record, at: at) { $0.outcome = .failed; $0.why = L("비서가 멈춰 결과를 받지 않았어.", "The assistant stopped before the result.") }
+            liveRun = nil; working = nil; activeUser = nil; pump(); return
+        }
         if trigger.kind != .user { store.changeBudget(now: at) { $0.wakes += 1; $0.lastBackground = at } }
         let asked = trigger.kind == .night ? nightAsked : (checks: [], disputes: [])
         nightAsked = ([], [])
@@ -497,12 +509,15 @@ public final class AssistantCenter: ObservableObject {
             let text = answer.trimmingCharacters(in: .whitespacesAndNewlines)
             if trigger.kind != .user && AssistantContext.isQuiet(text) {
                 store.dayLine(L("조용히 끝남", "Ended quietly") + " (\(trigger.kind.rawValue): \(trigger.reason.prefix(80)))")
-                if !chips.isEmpty { var note = LaneMessage(at: at, kind: .note, text: "…", engine: Self.label(engine)); note.chips = chips; post(note) }
+                var posted: UUID?
+                if !chips.isEmpty { var note = LaneMessage(at: at, kind: .note, text: "…", engine: Self.label(engine)); note.chips = chips; post(note); posted = note.id }
+                endRun(record, at: at) { $0.outcome = .quiet; $0.answer = AssistantRun.capped(text); $0.message = posted }
             } else {
                 let kind: LaneMessage.Kind = [.brief, .evening].contains(trigger.kind) ? .brief : .assistant
                 var message = LaneMessage(at: at, kind: kind, text: AssistantContext.isQuiet(text) ? "…" : text, engine: Self.label(engine), trigger: trigger.kind.rawValue)
                 if !chips.isEmpty { message.chips = chips }
                 post(message)
+                endRun(record, at: at) { $0.outcome = kind == .brief ? .brief : .answered; $0.answer = AssistantRun.capped(text); $0.message = message.id }
                 store.dayLine("\(persona.shownName) (\(trigger.kind.rawValue)): " + String(text.replacingOccurrences(of: "\n", with: " ").prefix(100)), message: message.id, at: at)
                 if trigger.kind != .user { tell(String(text.split(separator: "\n").first ?? "").prefix(180).description, at: at) }
                 if trigger.kind == .brief { questionWentOut(at, brief: text) }
@@ -515,7 +530,12 @@ public final class AssistantCenter: ObservableObject {
             let lower = why.lowercased()
             let quotaFailed = ["quota", "rate limit", "usage limit", "capacity limit", "out of credits", "hit your limit"].contains(where: lower.contains)
             if trigger.kind == .user, (failure == .noEngine || quotaFailed), let next = pick(.user, excluding: tried) {
-                run(trigger, engine: next, tried: tried.union([next.id]))   // the same turn on the next engine: stateless, nothing is lost
+                // The same turn on the next engine: stateless, nothing is lost. One record: this try's failure and the tools
+                // it already called go into the next try's record.
+                var earlier = record
+                earlier?.attempts = (record?.attempts ?? []) + [Self.label(engine) + ": " + String(why.prefix(200))]
+                if let record { store.removeRun(record) }
+                run(trigger, engine: next, tried: tried.union([next.id]), earlier: earlier)
                 return
             }
             working = nil
@@ -523,7 +543,9 @@ public final class AssistantCenter: ObservableObject {
                 var note = LaneMessage(kind: .note, text: L("답을 받지 못했어: ", "No answer: ") + String(why.prefix(300)), engine: Self.label(engine))
                 if !chips.isEmpty { note.chips = chips }
                 post(note)
+                endRun(record, at: at) { $0.outcome = .failed; $0.why = String(why.prefix(1000)); $0.message = note.id }
             } else {
+                endRun(record, at: at) { $0.outcome = .failed; $0.why = String(why.prefix(1000)) }
                 store.dayLine(L("깨움 실패", "Wake failed") + " (\(trigger.kind.rawValue)): " + String(why.prefix(120)))
             }
         }
@@ -643,7 +665,9 @@ public final class AssistantCenter: ObservableObject {
     }
 
     public func forget(_ id: UUID) {
+        let words = messages.first { $0.id == id }?.text ?? store.recent(Int.max).first { $0.id == id }?.text ?? ""
         guard running, working == nil, store.forget(id) else { return }
+        forgetRuns(id, words: words)
         finishPending(id)
         queue.removeAll { $0.message == id }
         reload()
@@ -776,10 +800,19 @@ public final class AssistantCenter: ObservableObject {
                                "action": plan.mode == .settings ? settingsCardLines(plan) : plan.action ?? [:], "access": plan.access?.rawValue ?? "", "result": plan.result ?? ""] as [String: Any]
             }
             if m.kind == .rule { row["decided"] = decided.contains(m.id.uuidString) }
+            if let run = runFor(message: m.id) { row["run"] = run.id; row["runDay"] = AssistantStore.day(run.started) }
             if let chips = m.chips, !m.isForgotten { row["chips"] = chips.map { ["kind": $0.kind.rawValue, "id": $0.id, "text": $0.text, "undone": chipUndone($0)] } }
             return row
         }
         var state: [String: Any] = ["name": displayName, "enabled": enabled, "owner": isOwner, "working": working != nil, "setup": persona.setupDone, "messages": rows]
+        // The lane's folded lines: background work since the oldest message shown that did not speak to the user.
+        if isOwner {
+            let shown = list.suffix(limit), iso = ISO8601DateFormatter()
+            let first = shown.count < limit ? Date.distantPast : shown.first?.at ?? .distantPast   // the whole lane shown: no lower bound
+            state["silent"] = recentRuns.filter { !$0.lane && $0.outcome != .running && $0.started >= first }.sorted { $0.started < $1.started }
+                .map { ["id": $0.id, "at": iso.string(from: $0.started), "day": AssistantStore.day($0.started), "kind": $0.kind.rawValue, "outcome": $0.outcome.rawValue] }
+        }
+        if let live = liveRun { state["live"] = ["id": live.id, "trigger": live.trigger, "at": ISO8601DateFormatter().string(from: live.started)] }
         if !board.isEmpty || mirror?.board != nil { state["board"] = isOwner ? board : mirror?.board ?? "" }
         if let owner, !isOwner { state["ownerName"] = owner.name }
         if let next = nextWake { state["next"] = AssistantContext.stamp(next.at) + " " + next.reason }

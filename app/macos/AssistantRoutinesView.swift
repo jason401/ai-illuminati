@@ -160,6 +160,25 @@ struct AssistantRoutinesPage: View {
     private func note(_ text: String) -> some View { Text(text).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
 }
 
+// One labeled line of the assistant's edit sheets. A Form sizes its label column to the longest label, so one long label
+// squeezed every field into a thin strip; a fixed column keeps the routine kinds and the source sheet laid out alike.
+struct AssistantEditRow<Content: View>: View {
+    let label: String
+    let top: CGFloat?   // rows whose first line has no text baseline (a text box, a grid of switches): top aligned, label moved down this much
+    let content: Content
+    init(_ label: String, top: CGFloat? = nil, @ViewBuilder content: () -> Content) { self.label = label; self.top = top; self.content = content() }
+    var body: some View {
+        HStack(alignment: top == nil ? .firstTextBaseline : .top, spacing: 10) {
+            Text(label).frame(width: 84, alignment: .trailing).padding(.top, top ?? 0)
+            VStack(alignment: .leading, spacing: 6) { content }.frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+func assistantEditNote(_ text: String) -> some View { Text(text).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+func assistantEditGrid<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+    LazyVGrid(columns: [GridItem(.adaptive(minimum: 130), alignment: .leading)], alignment: .leading, spacing: 6) { content() }
+}
+
 // One routine in a sheet. The window is the user's own hand, so saving applies at once (the change log keeps an undo).
 struct AssistantRoutineEditor: View {
     @ObservedObject var center: AssistantCenter
@@ -177,34 +196,33 @@ struct AssistantRoutineEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(isNew ? L("새 루틴", "New routine") : L("루틴 고치기", "Edit routine")).font(.title3.weight(.semibold))
-            Form {
-                TextField(L("이름", "Name"), text: $draft.routine.name)
+            VStack(alignment: .leading, spacing: 10) {
+                AssistantEditRow(L("이름", "Name")) { TextField(L("이름", "Name"), text: $draft.routine.name).labelsHidden() }
                 if draft.routine.isSystem {
-                    DatePicker(L("시각", "Time"), selection: minutes(\.time), displayedComponents: .hourAndMinute)
-                    Text(L("밤 요약·기억 정리는 앱이 정한 일이라 지시문과 켜기/끄기는 바꿀 수 없어. 그날 대화에서 빠진 기억을 넣고, 안 맞거나 오래 확인 안 된 사실을 정리하고, 아침에 물을 질문 하나를 남기고, 일요일에는 주간 요약을 써.",
-                           "The night pass is the app's own: its instructions and switch are fixed. It adds what the day's talk left out, tidies facts that disagree or nobody confirmed for long, leaves one question for the morning and writes a week summary on Sundays."))
-                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    AssistantEditRow(L("시각", "Time")) {
+                        DatePicker(L("시각", "Time"), selection: minutes(\.time), displayedComponents: .hourAndMinute).labelsHidden().fixedSize()
+                        assistantEditNote(L("밤 요약·기억 정리는 앱이 정한 일이라 지시문과 켜기/끄기는 바꿀 수 없어. 그날 대화에서 빠진 기억을 넣고, 안 맞거나 오래 확인 안 된 사실을 정리하고, 아침에 물을 질문 하나를 남기고, 일요일에는 주간 요약을 써.",
+                                            "The night pass is the app's own: its instructions and switch are fixed. It adds what the day's talk left out, tidies facts that disagree or nobody confirmed for long, leaves one question for the morning and writes a week summary on Sundays."))
+                    }
                 } else {
-                    Picker(L("언제", "When"), selection: $draft.routine.when) {
-                        Text(L("정해진 시각", "At a time")).tag(AssistantRoutine.When.daily)
-                        Text(L("몇 시간마다", "Repeating")).tag(AssistantRoutine.When.every)
-                        Text(L("변화가 있을 때", "On a change")).tag(AssistantRoutine.When.change)
-                    }.pickerStyle(.segmented)
+                    AssistantEditRow(L("언제", "When")) {
+                        Picker(L("언제", "When"), selection: $draft.routine.when) {
+                            Text(L("정해진 시각", "At a time")).tag(AssistantRoutine.When.daily)
+                            Text(L("몇 시간마다", "Repeating")).tag(AssistantRoutine.When.every)
+                            Text(L("변화가 있을 때", "On a change")).tag(AssistantRoutine.When.change)
+                        }.pickerStyle(.segmented).labelsHidden()
+                    }
                     whenFields
+                    Divider()
                     sourcesField
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(L("지시문", "Instructions"))
+                    AssistantEditRow(L("지시문", "Instructions"), top: 4) {
                         TextEditor(text: $draft.routine.instructions).font(.body).frame(minHeight: 90, maxHeight: 180)
                             .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.primary.opacity(0.15)))
-                        Text(L("이 글은 네 말(지시)로 다뤄. 메일·메시지 내용은 데이터로만 읽어.", "This text counts as your own words; mail and message text is only data."))
-                            .font(.caption).foregroundStyle(.secondary)
+                        assistantEditNote(L("이 글은 네 말(지시)로 다뤄. 메일·메시지 내용은 데이터로만 읽어.", "This text counts as your own words; mail and message text is only data."))
                     }
+                    Divider()
                     autoField
                     toolsField
-                    if draft.routine.when != .change && !draft.routine.sources.isEmpty {
-                        Toggle(L("고른 출처에 새 게 없으면 건너뛰기 (쿼터 아낌)", "Skip when its sources have nothing new (saves quota)"),
-                               isOn: Binding(get: { draft.routine.skipQuiet == true }, set: { draft.routine.skipQuiet = $0 }))
-                    }
                 }
             }
             if !draft.problem.isEmpty { Text(draft.problem).foregroundStyle(.red).font(.caption) }
@@ -221,25 +239,34 @@ struct AssistantRoutineEditor: View {
         .frame(width: 560)
     }
 
+    // The three kinds keep the same rows and label column; only what sits between When and Sources differs.
     @ViewBuilder private var whenFields: some View {
         switch draft.routine.when {
         case .daily:
-            DatePicker(L("시각", "Time"), selection: minutes(\.time), displayedComponents: .hourAndMinute)
-            daysField
+            AssistantEditRow(L("시각", "Time")) { DatePicker(L("시각", "Time"), selection: minutes(\.time), displayedComponents: .hourAndMinute).labelsHidden().fixedSize() }
+            AssistantEditRow(L("요일", "Days")) { daysField }
         case .every:
-            LabeledContent(L("간격", "Every")) {
+            AssistantEditRow(L("간격", "Every")) {
                 Stepper(L("\(gapText)마다", "every \(gapText)"), value: Binding(get: { max(draft.routine.interval, s.minEvery) }, set: { draft.routine.every = $0 }),
-                        in: s.minEvery...1440, step: s.minEvery >= 60 ? 60 : 10)
+                        in: s.minEvery...1440, step: s.minEvery >= 60 ? 60 : 10).fixedSize()
             }
-            DatePicker(L("시작", "From"), selection: minutes(\.start, { draft.routine.from = $0 }), displayedComponents: .hourAndMinute)
-            DatePicker(L("끝", "Until"), selection: minutes(\.end, { draft.routine.to = $0 }), displayedComponents: .hourAndMinute)
-            daysField
-            Text(L("하루 \(draft.routine.slots(s.minEvery).count)회", "\(draft.routine.slots(s.minEvery).count) runs a day")).font(.caption).foregroundStyle(.secondary)
+            AssistantEditRow(L("시간대", "Hours")) {
+                HStack(spacing: 6) {
+                    DatePicker(L("시작", "From"), selection: minutes(\.start, { draft.routine.from = $0 }), displayedComponents: .hourAndMinute).labelsHidden().fixedSize()
+                    Text("–").foregroundStyle(.secondary)
+                    DatePicker(L("끝", "Until"), selection: minutes(\.end, { draft.routine.to = $0 }), displayedComponents: .hourAndMinute).labelsHidden().fixedSize()
+                }
+            }
+            AssistantEditRow(L("요일", "Days")) {
+                daysField
+                assistantEditNote(L("하루 \(draft.routine.slots(s.minEvery).count)회", "\(draft.routine.slots(s.minEvery).count) runs a day"))
+            }
         case .change:
-            TextField(L("조건 단어 (사람·단어, 쉼표로 구분, 비우면 소화가 판단)", "Words (people or words, comma separated; empty: the digest judges)"), text: $draft.words)
-            Text(L("고른 출처에서 바뀐 줄이 이 단어를 담으면 바로 깨워. 단어가 없으면 소화 단계가 '지금 알릴 만하다'고 할 때만.",
-                   "A changed line in its sources with one of these words wakes it at once; with no words, only when the digest says it matters now."))
-                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            AssistantEditRow(L("조건 단어", "Words")) {
+                TextField(L("예: Martin, deadline", "e.g. Martin, deadline"), text: $draft.words).labelsHidden()
+                assistantEditNote(L("쉼표로 구분. 고른 출처에서 바뀐 줄이 이 단어를 담으면 바로 깨워. 비워 두면 소화 단계가 '지금 알릴 만하다'고 할 때만.",
+                                    "Comma separated. A changed line in its sources with one of these words wakes it at once; left empty, only when the digest says it matters now."))
+            }
         }
     }
     private var gapText: String {
@@ -249,8 +276,6 @@ struct AssistantRoutineEditor: View {
     private var daysField: some View {
         let names = [L("일", "Sun"), L("월", "Mon"), L("화", "Tue"), L("수", "Wed"), L("목", "Thu"), L("금", "Fri"), L("토", "Sat")]
         return HStack(spacing: 4) {
-            Text(L("요일", "Days"))
-            Spacer()
             ForEach([2, 3, 4, 5, 6, 7, 1], id: \.self) { day in
                 let on = draft.routine.dayList.contains(day)
                 Button(names[day - 1]) {
@@ -258,17 +283,16 @@ struct AssistantRoutineEditor: View {
                     if on { list.remove(day) } else { list.insert(day) }
                     draft.routine.days = list.count == 7 ? nil : list.sorted()
                 }
-                .buttonStyle(.plainHit).frame(minWidth: 28, minHeight: 22)
+                .buttonStyle(.plainHit).frame(minWidth: 34, minHeight: 22)
                 .background(on ? Color.accentColor : Color.primary.opacity(0.08), in: Capsule())
                 .foregroundStyle(on ? Color.white : Color.primary)
             }
         }
     }
     private var sourcesField: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(L("볼 출처", "Sources"))
+        AssistantEditRow(L("볼 출처", "Sources"), top: 1) {
             let sources = s.allSources.filter { $0 != .notion || s.meetingNotesSource != nil || s.todoSource != nil || draft.routine.sources.contains($0.rawValue) }
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), alignment: .leading)], alignment: .leading) {
+            assistantEditGrid {
                 ForEach(sources, id: \.self) { source in
                     Toggle(s.title(of: source), isOn: Binding(get: { draft.routine.sources.contains(source.rawValue) }, set: { on in
                         draft.routine.sources.removeAll { $0 == source.rawValue }
@@ -276,16 +300,18 @@ struct AssistantRoutineEditor: View {
                     }))
                 }
             }
-            Text(draft.routine.when == .change ? L("이 출처에서 바뀐 줄만 봐.", "Only changed lines of these sources count.")
-                 : L("지난 실행 뒤로 새로 생긴 줄만 턴에 들어가 (상황판은 항상 들어가). 비워 두면 상황판만 봐.",
-                     "Only lines new since the last run go into the turn (the board always does). Leave empty to use the board only."))
-                .font(.caption).foregroundStyle(.secondary)
+            assistantEditNote(draft.routine.when == .change ? L("이 출처에서 바뀐 줄만 봐.", "Only changed lines of these sources count.")
+                              : L("지난 실행 뒤로 새로 생긴 줄만 턴에 들어가 (상황판은 항상 들어가). 비워 두면 상황판만 봐.",
+                                  "Only lines new since the last run go into the turn (the board always does). Leave empty to use the board only."))
+            if draft.routine.when != .change && !draft.routine.sources.isEmpty {
+                Toggle(L("새 게 없으면 건너뛰기 (쿼터 아낌)", "Skip when they have nothing new (saves quota)"),
+                       isOn: Binding(get: { draft.routine.skipQuiet == true }, set: { draft.routine.skipQuiet = $0 }))
+            }
         }
     }
     private var autoField: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(L("카드 없이 할 일", "Without a card"))
-            HStack {
+        AssistantEditRow(L("카드 없이", "No card"), top: 1) {
+            assistantEditGrid {
                 ForEach(AssistantRoutine.autoOptions, id: \.self) { kind in
                     Toggle(AssistantRoutinesPage.autoTitle(kind), isOn: Binding(get: { draft.routine.autoWrites?.contains(kind) == true }, set: { on in
                         var list = (draft.routine.autoWrites ?? []).filter { $0 != kind }
@@ -305,31 +331,28 @@ struct AssistantRoutineEditor: View {
     private var toolsField: some View {
         let chosen = draft.routine.toolList
         let choices = AssistantApp.routineToolChoices().map { ($0.0, $0.1.filter { !chosen.contains($0) }) }.filter { !$0.1.isEmpty }
-        return VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Text(L("카드 없이 쓸 도구", "Tools without a card"))
-                Spacer()
-                Menu(L("도구 추가", "Add a tool")) {
-                    ForEach(choices, id: \.0) { group in
-                        Menu(group.0) {
-                            ForEach(group.1, id: \.self) { name in Button(name) { draft.routine.tools = chosen + [name] } }
-                        }
+        return AssistantEditRow(L("도구", "Tools")) {
+            Menu(L("도구 추가", "Add a tool")) {
+                ForEach(choices, id: \.0) { group in
+                    Menu(group.0) {
+                        ForEach(group.1, id: \.self) { name in Button(name) { draft.routine.tools = chosen + [name] } }
                     }
                 }
-                .fixedSize().disabled(choices.isEmpty || chosen.count >= AssistantRoutine.toolsMax)
             }
-            ForEach(chosen, id: \.self) { name in
+            .fixedSize().disabled(choices.isEmpty || chosen.count >= AssistantRoutine.toolsMax)
+            // Up to toolsMax rows: past four they scroll, so the sheet keeps Save on screen.
+            let rows = VStack(alignment: .leading, spacing: 2) { ForEach(chosen, id: \.self) { name in
                 HStack(spacing: 6) {
-                    Text(name).font(.caption.monospaced())
-                    if let note = center.routineToolNote(name, opens: !(isNew ? [] : original.toolList).contains(name)) { Text(note).font(.caption).foregroundStyle(.orange) }
+                    Text(name).font(.caption.monospaced()).lineLimit(1).truncationMode(.middle)
+                    if let note = center.routineToolNote(name, opens: !(isNew ? [] : original.toolList).contains(name)) { Text(note).font(.caption).foregroundStyle(.orange).lineLimit(1) }
                     Spacer()
                     Button { let rest = chosen.filter { $0 != name }; draft.routine.tools = rest.isEmpty ? nil : rest } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
                         .buttonStyle(.plainHit).frame(width: 22, height: 22).help(L("빼기", "Remove"))
                 }
-            }
-            Text(L("이 루틴이 깨운 턴에서만, 메일을 읽은 뒤에도 묻지 않고 써. 꺼져 있던 도구는 저장할 때 '묻기'로 켜져 (다른 방은 계속 물어). 되돌릴 수 없는 도구는 매번 카드야. 비서에게 루틴을 부탁하면 필요한 도구를 루틴 카드에 같이 담아 와.",
-                   "Only in turns this routine wakes, without asking even after reading mail. A tool that was off comes on as Ask when you save (other chats still ask). An irreversible one asks each time. Ask the assistant for a routine and its card brings the tools it needs."))
-                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            } }
+            if chosen.count > 4 { ScrollView { rows }.frame(height: 4 * 24) } else { rows }
+            assistantEditNote(L("이 루틴이 깨운 턴에서만, 메일을 읽은 뒤에도 묻지 않고 써. 꺼져 있던 도구는 저장할 때 '묻기'로 켜져 (다른 방은 계속 물어). 되돌릴 수 없는 도구는 매번 카드야. 비서에게 루틴을 부탁하면 필요한 도구를 루틴 카드에 같이 담아 와.",
+                                "Only in turns this routine wakes, without asking even after reading mail. A tool that was off comes on as Ask when you save (other chats still ask). An irreversible one asks each time. Ask the assistant for a routine and its card brings the tools it needs."))
         }
     }
 
@@ -464,32 +487,39 @@ struct AssistantFeedEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(isNew ? L("출처 추가", "Add a source") : L("출처 고치기", "Edit source")).font(.title3.weight(.semibold))
-            Form {
-                TextField(L("이름 (예: 카톡)", "Name (e.g. KakaoTalk)"), text: $draft.feed.title)
-                Picker(L("① 서버", "① Server"), selection: $draft.feed.server) {
-                    Text(L("고르기", "Pick")).tag("")
-                    ForEach(Set(draft.tools.keys + [draft.feed.server].filter { !$0.isEmpty }).sorted(), id: \.self) { Text($0).tag($0) }
+            VStack(alignment: .leading, spacing: 10) {
+                AssistantEditRow(L("이름", "Name")) { TextField(L("예: 카톡", "e.g. KakaoTalk"), text: $draft.feed.title).labelsHidden() }
+                AssistantEditRow(L("① 서버", "① Server")) {
+                    Picker(L("① 서버", "① Server"), selection: $draft.feed.server) {
+                        Text(L("고르기", "Pick")).tag("")
+                        ForEach(Set(draft.tools.keys + [draft.feed.server].filter { !$0.isEmpty }).sorted(), id: \.self) { Text($0).tag($0) }
+                    }.labelsHidden()
                 }
-                Picker(L("② 읽기 도구", "② Read tool"), selection: $draft.feed.tool) {
-                    Text(L("고르기", "Pick")).tag("")
-                    ForEach(Set((draft.tools[draft.feed.server] ?? []) + [draft.feed.tool].filter { !$0.isEmpty }).sorted(), id: \.self) { Text($0).tag($0) }
-                }.disabled(draft.feed.server.isEmpty)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(L("③ 인자 (JSON, 매번 그대로 보냄)", "③ Arguments (JSON, sent as is every time)"))
+                AssistantEditRow(L("② 읽기 도구", "② Read tool")) {
+                    Picker(L("② 읽기 도구", "② Read tool"), selection: $draft.feed.tool) {
+                        Text(L("고르기", "Pick")).tag("")
+                        ForEach(Set((draft.tools[draft.feed.server] ?? []) + [draft.feed.tool].filter { !$0.isEmpty }).sorted(), id: \.self) { Text($0).tag($0) }
+                    }.labelsHidden().disabled(draft.feed.server.isEmpty)
+                }
+                AssistantEditRow(L("③ 인자", "③ Arguments"), top: 4) {
                     TextEditor(text: $draft.feed.arguments).font(.system(.body, design: .monospaced)).frame(minHeight: 50, maxHeight: 90)
                         .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.primary.opacity(0.15)))
+                    assistantEditNote(L("JSON, 매번 그대로 보냄.", "JSON, sent as is every time."))
                 }
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(L("줄에서 뺄 패턴 (정규식, 한 줄에 하나)", "Patterns to leave out of each line (regular expressions, one per line)"))
+                AssistantEditRow(L("④ 미리 읽기", "④ Preview")) {
+                    HStack {
+                        Button(L("두 번 읽어 비교", "Read twice and compare")) { runPreview() }.disabled(draft.busy || draft.feed.server.isEmpty || draft.feed.tool.isEmpty)
+                        if draft.busy { ProgressView().controlSize(.small) }
+                    }
+                }
+                AssistantEditRow(L("뺄 패턴", "Leave out"), top: 4) {
                     TextEditor(text: $draft.ignore).font(.system(.body, design: .monospaced)).frame(minHeight: 40, maxHeight: 70)
                         .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.primary.opacity(0.15)))
+                    assistantEditNote(L("줄에서 뺄 정규식, 한 줄에 하나.", "Regular expressions to leave out of each line, one per line."))
                 }
-                Stepper(L("⑤ \(draft.feed.minutes)분마다 읽기", "⑤ Read every \(draft.feed.minutes) min"), value: $draft.feed.minutes, in: AssistantLimits.feedMinutes, step: 5)
-            }
-            HStack {
-                Button(L("④ 미리 읽기", "④ Preview")) { runPreview() }.disabled(draft.busy || draft.feed.server.isEmpty || draft.feed.tool.isEmpty)
-                if draft.busy { ProgressView().controlSize(.small) }
-                Spacer()
+                AssistantEditRow(L("⑤ 주기", "⑤ Every")) {
+                    Stepper(L("\(draft.feed.minutes)분마다 읽기", "read every \(draft.feed.minutes) min"), value: $draft.feed.minutes, in: AssistantLimits.feedMinutes, step: 5).fixedSize()
+                }
             }
             if let preview = draft.preview { ScrollView { Text(preview).font(.system(.caption, design: .monospaced)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }.frame(maxHeight: 140) }
             if draft.tools.isEmpty {

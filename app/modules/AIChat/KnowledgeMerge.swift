@@ -52,6 +52,9 @@ struct KnowledgeCursor: Codable, Equatable {
     // A skill here (id) → the other Mac's version it was saved from under another name: its next line goes out on that
     // hash, so the other Mac takes the new name as a change on its own version, not one made beside it.
     var renamed: [String: String]?
+    // When this Mac first saw a future lastUsed in another Mac's usage-summary.json ("<mac>|<skill>|<raw unix>"):
+    // clamping to the first-seen time instead of each pass's `now` stops a future clock from advancing lastUsed forever.
+    var usageClamped: [String: Date]?
 }
 
 // <folder>/knowledge/<deviceID>/device.json: the Mac and when it last passed (at most hourly).

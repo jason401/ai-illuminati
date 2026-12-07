@@ -83,10 +83,12 @@ public enum AssistantDigest {
             var supersedes = add["supersedes"]
             // An id above the digest's rank stays open; one not on file addFact drops (the line is kept, the miss logged).
             if let old = supersedes, store.facts.first(where: { $0.id == old }).map(protected) == true { supersedes = nil }
-            if let fact = try? store.addFact(subject: add["subject"] ?? "", kind: AssistantFact.Kind(rawValue: add["kind"] ?? "") ?? .status,
-                                             text: add["text"] ?? "", validFrom: add["valid_from"].flatMap { AssistantTools.date($0) },
-                                             validUntil: add["valid_until"].flatMap { AssistantTools.date($0) },
-                                             source: source, tainted: tainted, by: "digest", supersedes: supersedes, now: now) {
+            let from = add["valid_from"].flatMap { AssistantTools.parseDate($0) }
+            if let fact = try? store.addFactRecord(subject: add["subject"] ?? "", kind: AssistantFact.Kind(rawValue: add["kind"] ?? "") ?? .status,
+                                                   text: add["text"] ?? "", validFrom: from?.date,
+                                                   validUntil: add["valid_until"].flatMap { AssistantTools.date($0) },
+                                                   dateOnly: from?.dateOnly,
+                                                   source: source, tainted: tainted, by: "digest", supersedes: supersedes, now: now) {
                 added.append(fact)
             }
         }

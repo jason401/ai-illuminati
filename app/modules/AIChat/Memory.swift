@@ -195,6 +195,7 @@ public final class MemoryStore: ObservableObject {
     private var lockedUnreadable = false  // enterprise.json is there but could not be read: kept, and no locked fact is saved
     private var lockedSaved = LockedMemory()  // what enterprise.json holds: a save that leaves it so never needs the key
     private var lockedWaiting = false // enterprise.json is sealed and its key is not known yet (lockedUnreadable too)
+    private var lockedNeedsSeal = false  // plain locked facts (before sealing/split) could not be sealed yet (no key)
     private var copied = false        // the unreadable memory.json is copied aside: saving may go over it
     private var kept: String?         // the newest copy's name
     private var recovered: Date?      // when the last one was copied aside (recoveredFile)
@@ -238,12 +239,14 @@ public final class MemoryStore: ObservableObject {
         kept = Self.copies().max { $0.at < $1.at }?.name
         recovered = (try? Data(contentsOf: Self.recoveredFile)).flatMap { try? JSONDecoder().decode([String: Date].self, from: $0)["at"] }
         current = Self.joined(decoded ?? MemoryData(), locked ?? LockedMemory())
-        // An enterprise.json from before sealing is sealed at once; without the key it stays as it was until the next reload.
-        if let raw, let locked, !EnterpriseSeal.isSealed(raw) { _ = Self.writeLocked(locked) }
+        // An enterprise.json from before sealing is sealed at once; without the key it stays as it was until the user allows it.
+        var needsSeal = false
+        if let raw, let locked, !EnterpriseSeal.isSealed(raw) { needsSeal = !Self.writeLocked(locked) }
         // A memory.json written before the split may still hold locked facts: move them out at once.
         if let decoded, !lockedUnreadable, decoded.items.contains(where: { $0.lock != nil }) || decoded.history.contains(where: { $0.old.lock != nil }) {
-            _ = write(current)
+            if !write(current) { needsSeal = true }
         }
+        lockedNeedsSeal = needsSeal
         let copy = current
         lock.unlock()
         publish(copy)
@@ -271,11 +274,11 @@ public final class MemoryStore: ObservableObject {
         if let chat, !chat.isPersonal, let account, Enterprise.permits(account, lock: chat) { unseal() }
         return snapshot
     }
-    // Asks for the key when enterprise.json waits for it, and reads the facts again once it is there.
+    // Asks for the key when enterprise.json waits to be opened or plain locked facts wait to be sealed, then reloads.
     func unseal() {
-        let waiting = { lock.lock(); defer { lock.unlock() }; return lockedWaiting }()
-        guard waiting, !EnterpriseSeal.refused else { return }
-        _ = EnterpriseSeal.key(create: false)
+        let (waiting, needsSeal) = { lock.lock(); defer { lock.unlock() }; return (lockedWaiting, lockedNeedsSeal) }()
+        guard waiting || needsSeal, !EnterpriseSeal.refused else { return }
+        _ = EnterpriseSeal.key(create: needsSeal && !waiting)
         reload()
     }
     // Settings ▸ Memory "Try again": asks the Keychain once more (off the main thread: the prompt waits for the user).
@@ -321,11 +324,11 @@ public final class MemoryStore: ObservableObject {
     private func publish(_ copy: MemoryData) {
         let show = {
             self.data = self.snapshot
-            let (name, unread, waiting) = { self.lock.lock(); defer { self.lock.unlock() }; return (self.kept, self.unreadable, self.lockedWaiting) }()
+            let (name, unread, waiting, needsSeal) = { self.lock.lock(); defer { self.lock.unlock() }; return (self.kept, self.unreadable, self.lockedWaiting, self.lockedNeedsSeal) }()
             let copy = name.map { Self.file.deletingLastPathComponent().appendingPathComponent($0) }
             if self.keptCopy != copy { self.keptCopy = copy }
             if self.fileUnreadable != unread { self.fileUnreadable = unread }
-            let key: EnterpriseKey? = waiting ? (EnterpriseSeal.refused ? .refused : .waiting) : nil
+            let key: EnterpriseKey? = waiting || needsSeal ? (EnterpriseSeal.refused ? .refused : .waiting) : nil
             if self.enterpriseKey != key { self.enterpriseKey = key }
         }
         if Thread.isMainThread { show() } else { DispatchQueue.main.async(execute: show) }

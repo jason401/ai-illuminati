@@ -77,14 +77,15 @@ public final class AssistantTools: ToolProvider {
     static func json(_ value: Any) -> String {
         (try? JSONSerialization.data(withJSONObject: value, options: [.sortedKeys])).map { String(decoding: $0, as: UTF8.self) } ?? "[]"
     }
-    static func date(_ value: Any?) -> Date? {
+    static func date(_ value: Any?) -> Date? { parseDate(value)?.date }
+    static func parseDate(_ value: Any?) -> (date: Date, dateOnly: Bool)? {
         guard let s = (value as? String)?.trimmingCharacters(in: .whitespaces), !s.isEmpty else { return nil }
         let full = ISO8601DateFormatter()
-        if let d = full.date(from: s) { return d }
+        if let d = full.date(from: s) { return (d, false) }
         let local = DateFormatter(); local.locale = Locale(identifier: "en_US_POSIX")
         for format in ["yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd'T'HH:mm", "yyyy-MM-dd HH:mm", "yyyy-MM-dd"] {
             local.dateFormat = format
-            if let d = local.date(from: s) { return d }
+            if let d = local.date(from: s) { return (d, format == "yyyy-MM-dd") }
         }
         return nil
     }
@@ -188,10 +189,12 @@ public final class AssistantTools: ToolProvider {
                 let known = Set(store.facts.map(\.id))
                 // The user's word only from the user's own message, in a turn that read no one else's writing; the rest is a guess.
                 let fromUser = arguments["from_user"] as? Bool == true && profile == .user && message != nil && !tainted
-                let fact = try store.addFact(subject: subject, kind: kind, text: text, validFrom: Self.date(arguments["valid_from"]), validUntil: Self.date(arguments["valid_until"]),
-                                             source: message.map { "lane:" + $0.uuidString } ?? "assistant", tainted: tainted, by: fromUser ? "user" : "assistant",
-                                             supersedes: (arguments["supersedes"] as? String).flatMap { $0.isEmpty ? nil : $0 }, message: message,
-                                             keepUserWord: profile != .user || tainted, now: now)
+                let from = Self.parseDate(arguments["valid_from"])
+                let fact = try store.addFactRecord(subject: subject, kind: kind, text: text, validFrom: from?.date, validUntil: Self.date(arguments["valid_until"]),
+                                                   dateOnly: from?.dateOnly,
+                                                   source: message.map { "lane:" + $0.uuidString } ?? "assistant", tainted: tainted, by: fromUser ? "user" : "assistant",
+                                                   supersedes: (arguments["supersedes"] as? String).flatMap { $0.isEmpty ? nil : $0 }, message: message,
+                                                   keepUserWord: profile != .user || tainted, now: now)
                 // The same current line came back: no chip, since undoing it would delete that older fact.
                 if known.contains(fact.id) {
                     DispatchQueue.main.async { center.refreshBoard(center.now()) }
@@ -325,7 +328,13 @@ public final class AssistantTools: ToolProvider {
         }.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         let q = plain(quote)
         guard q.count >= quoteMinimum else { return "" }
-        return String(sentences.filter { let p = plain($0); return q.contains(p) || p.contains(q) }.joined(separator: " ").prefix(limit))
+        let verbatim = plain(message).contains(q)
+        let matched = sentences.filter {
+            let p = plain($0)
+            return p.contains(q) || (q.contains(p) && (verbatim || p.count >= quoteMinimum))
+        }
+        let out = String(matched.joined(separator: " ").prefix(limit))
+        return plain(out).count >= quoteMinimum ? out : ""
     }
 
     // Keys and passwords stay out of the assistant's files (the user's memory has the same check, Memory.looksSecret).

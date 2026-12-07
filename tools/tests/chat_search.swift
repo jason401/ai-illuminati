@@ -718,6 +718,22 @@ func testMemory() {
     for _ in 0..<50 where !keyBack { Thread.sleep(forTimeInterval: 0.05); keyBack = store.snapshot.items.contains { $0.id == schoolFact.id } }
     expect(refused && notAskedAgain && keyBack && !EnterpriseSeal.refused,
            "a refused key is not asked again by itself; Settings ▸ Memory's Try Again asks once more and the facts come back")
+    // Plain legacy enterprise.json when Keychain refuses: Settings shows refused + Try Again, and retrying seals it.
+    let plainLegacy = try! JSONEncoder().encode(MemoryStore.lockedPart(store.snapshot))
+    try? plainLegacy.write(to: MemoryStore.enterpriseFile)
+    EnterpriseSeal.forget()
+    try? Data("bad".utf8).write(to: EnterpriseSeal.keyFile)
+    let plainStore = MemoryStore()
+    let plainShownRefused = plainStore.enterpriseKey == .refused && !EnterpriseSeal.isSealed(sealedFile())
+    keyBytes.map { try? $0.write(to: EnterpriseSeal.keyFile) }
+    plainStore.openEnterprise()
+    var plainSealed = false
+    for _ in 0..<50 where !plainSealed {
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        plainSealed = EnterpriseSeal.isSealed(sealedFile()) && plainStore.enterpriseKey == nil
+    }
+    expect(plainShownRefused && plainSealed,
+           "a refused key while sealing legacy plain enterprise.json shows refused in Settings, and Try Again seals it")
     var mixed = store.snapshot
     mixed.history = []
     let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]

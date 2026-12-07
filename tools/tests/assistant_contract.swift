@@ -219,23 +219,32 @@ expect(userTrip.supersedes == laneTrip.id, "the user's own turn replaces the new
 expect(topicStore.removeFact(userTrip.id) && topicStore.currentFacts(at: t0.addingTimeInterval(31)).contains { $0.id == laneTrip.id }, "undoing the chip opens the replaced line again")
 
 // Facts from before 2a1c042 (review A1): a line saved in the user's own turn was by "assistant" with a lane source and ranked 3.
-// It is moved once to by "user", so a mail status cannot close it; tainted lines and lines after the change stay guesses.
+// A pure older store (no lane line by "user") moves all non-tainted lane lines even if saved after the commit date (e.g. a Mac
+// still on stable); a store that already wrote a new-format lane+user line keeps post-cutoff guesses as "assistant".
 let migrateStore = AssistantStore(root: root.appendingPathComponent("migrate"))
 let preCut = ISO8601DateFormatter().date(from: "2026-12-05T09:00:00Z")!, postCut = ISO8601DateFormatter().date(from: "2026-12-06T19:00:00Z")!
 let oldWord = try migrateStore.addFact(subject: "Eye paper", kind: .status, text: "figures done", source: "lane:old", tainted: false, by: "assistant", now: preCut)
+let oldPostCommit = try migrateStore.addFact(subject: "Lab", kind: .status, text: "calibrated", source: "lane:old-late", tainted: false, by: "assistant", now: postCut)
 let oldMailRead = try migrateStore.addFact(subject: "Grant", kind: .status, text: "approved", source: "lane:old", tainted: true, by: "assistant", now: preCut)
-let newGuess = try migrateStore.addFact(subject: "Poster", kind: .status, text: "probably printed", source: "lane:new", tainted: false, by: "assistant", now: postCut)
 expect(oldWord.rank == 0, "an old line written as it was on disk reads as a guess")
-migrateStore.setCursor("facts-version", "")   // as on a Mac whose facts.json is from before the move
+migrateStore.setCursor("facts-version", "")   // as on a Mac upgrading from stable
 let moved = migrateStore.facts
 expect(moved.first { $0.id == oldWord.id }?.by == "user" && moved.first { $0.id == oldWord.id }?.rank == 3
-       && moved.first { $0.id == oldMailRead.id }?.by == "assistant" && moved.first { $0.id == newGuess.id }?.by == "assistant"
-       && migrateStore.cursor("facts-version") == "2", "old lane lines become the user's word once; tainted and newer lines stay")
+       && moved.first { $0.id == oldPostCommit.id }?.by == "user" && moved.first { $0.id == oldMailRead.id }?.by == "assistant"
+       && migrateStore.cursor("facts-version") == "2", "a pure old store moves all non-tainted lane lines (including post-commit); tainted stays")
 let mailClose = try migrateStore.addFact(subject: "eye paper", kind: .status, text: "figures pending", source: "mail", tainted: true, by: "digest", now: postCut.addingTimeInterval(60))
 expect(mailClose.supersedes == nil && migrateStore.currentFacts(at: postCut.addingTimeInterval(61)).contains { $0.id == oldWord.id },
        "a mail status no longer closes what the user said before the change")
 let lateOld = try migrateStore.addFact(subject: "Visa", kind: .status, text: "filed", source: "lane:old2", tainted: false, by: "assistant", now: preCut)
 expect(migrateStore.facts.first { $0.id == lateOld.id }?.by == "assistant", "the move runs once per store")
+let mixedStore = AssistantStore(root: root.appendingPathComponent("migrate-mixed"))
+let mixedOld = try mixedStore.addFact(subject: "Eye paper", kind: .status, text: "drafting", source: "lane:old", tainted: false, by: "assistant", now: preCut)
+_ = try mixedStore.addFact(subject: "LW", kind: .status, text: "running", source: "lane:new-user", tainted: false, by: "user", now: postCut)
+let mixedGuess = try mixedStore.addFact(subject: "Poster", kind: .status, text: "probably printed", source: "lane:new", tainted: false, by: "assistant", now: postCut.addingTimeInterval(10))
+mixedStore.setCursor("facts-version", "")
+let mixedMoved = mixedStore.facts
+expect(mixedMoved.first { $0.id == mixedOld.id }?.by == "user" && mixedMoved.first { $0.id == mixedGuess.id }?.by == "assistant",
+       "a store that already has a new-format lane+user line keeps post-cutoff guesses as assistant")
 
 // Only progress and status close the topic's line by themselves; decisions, people, events and deadlines need supersedes.
 let kindStore = AssistantStore(root: root.appendingPathComponent("kinds"))
@@ -279,6 +288,11 @@ let userDue = try kindStore.addFact(subject: "ius", kind: .deadline, text: "post
 expect(sameDay.count == 2 && sameDay.allSatisfy { $0.supersedes == nil && Calendar.current.startOfDay(for: $0.validFrom) == $0.validFrom } && userDue.supersedes == nil
        && !kindStore.disagreements(at: k0.addingTimeInterval(1)).contains { $0.contains { AssistantFact.topic($0.subject) == "ius" } },
        "date-only deadlines on one day stay current and are no morning question")
+// Explicit midnight ("2027-02-11 00:00") is NOT date-only, so conflicting deadlines at explicit 00:00 still disagree.
+let explicitMidnight = AssistantDigest.apply(AssistantDigest.parse(#"{"ops":[{"op":"add","subject":"MidnightSync","kind":"deadline","text":"submit v1","valid_from":"2027-02-11 00:00"},{"op":"add","subject":"MidnightSync","kind":"deadline","text":"submit v2","valid_from":"2027-02-11 00:00"}]}"#)!,
+                                             changes: [SourceChange(source: .mail, change: "+", text: "Midnight", at: k0)], store: kindStore, now: k0)
+expect(explicitMidnight.count == 2 && kindStore.disagreements(at: k0.addingTimeInterval(1)).contains { Set($0.map(\.id)) == Set(explicitMidnight.map(\.id)) },
+       "explicit midnight deadlines still count as a disagreement")
 let orphan = try kindStore.addFact(subject: "Grant", kind: .decision, text: "apply in spring", source: "lane:x", tainted: false, by: "assistant", supersedes: "f_nothere00", now: k0)
 expect(orphan.supersedes == nil && kindStore.currentFacts(at: k0.addingTimeInterval(1)).contains { $0.id == orphan.id }
        && ((try? String(contentsOf: root.appendingPathComponent("kinds/audit.jsonl"), encoding: .utf8)) ?? "").contains("f_nothere00"),
@@ -573,6 +587,16 @@ spin { offered["none"] != nil && lane.working == nil }
 expect((offered["short"]?.contains("8") == true) && (offered["unmatched"]?.contains("matches no sentence") == true || offered["unmatched"]?.contains("맞지 않아") == true)
        && offered["none"]?.contains("8") == true && proposed.count == proposedBefore,
        "short or unmatched evidence is refused and nothing reaches the candidate inbox: \(offered)")
+offered = [:]
+lane.runTurn = { turn in
+    let room = ToolContext(room: turn.room, roots: [])
+    offered["padded"] = text(AssistantTools.shared.call("assistant_user_fact_propose", ["text": "고수 싫어함", "evidence": "네. 저는 고수를 싫어합니다"], context: room))
+    return .success("done")
+}
+expect(lane.send("네.") == nil, "the user writes a short reply")
+spin { offered["padded"] != nil && lane.working == nil }
+expect((offered["padded"]?.contains("matches no sentence") == true || offered["padded"]?.contains("맞지 않아") == true) && proposed.count == proposedBefore,
+       "a model-written long quote wrapping a tiny user sentence ('네.') is refused: \(offered)")
 
 // assistant_lookup brings outside writing only when a line it returns is outside (review A3): the user's own facts leave the turn
 // clean; a lane or mail line marks it, and then no user fact is proposed. assistant_search_lane always marks it.
@@ -714,5 +738,14 @@ let afterNamed = nightNow()
 expect(taggedAsked(budgetMine.id, afterNamed.text) && afterNamed.text.contains(budgetMail.id) && !taggedAsked(posterMine.id, afterNamed.text)
        && Set(afterNamed.disputes) == [posterMine.id, posterMail.id],
        "the brief asked about Budget, not the night's first line: only Budget waits, still listed to settle: \(afterNamed.text)")
+// Even with only one open dispute left (Poster), an unrelated brief question must NOT mark it as asked.
+laneClock = laneClock.addingTimeInterval(86_400)
+nightSummary = "Question: Poster 인쇄 일정 확인"; nightAnswer = "QUIET"
+runTimed(.night)
+laneClock = laneClock.addingTimeInterval(60)
+briefText = "좋은 아침.\n질문: 오늘 점심 뭐 먹을까?"
+runTimed(.brief)
+expect(!taggedAsked(posterMine.id, nightNow().text) && Set(nightNow().disputes) == [posterMine.id, posterMail.id],
+       "an unrelated brief question marks nothing even when only one open dispute remains")
 lane.enabled = false
 print("PASS: AIAssistant contract")

@@ -534,9 +534,8 @@ public final class AssistantCenter: ObservableObject {
     }
 
     // The morning brief reached the lane with last night's question (the night summary has one, the brief a "질문:" line):
-    // the lines that line names (by id or subject) are checked (a new check period) or their disagreement waits
-    // AssistantLimits.disputeAgain. Naming none, the night's one line counts only when it is the only one left open; a
-    // question that never went out, or went out about another line, marks nothing (asked again beats never asked).
+    // only the lines that line names (by id or subject) are checked (a new check period) or wait AssistantLimits.disputeAgain.
+    // A question that never went out, or asks about something else, marks nothing (asked again beats never asked).
     private func questionWentOut(_ at: Date, brief: String) {
         guard let question = store.pendingQuestion else { return }
         store.pendingQuestion = nil
@@ -549,10 +548,7 @@ public final class AssistantCenter: ObservableObject {
             return asked.contains(id) || (subject.count >= 2 && asked.contains(subject))
         }
         let open = store.disagreements(at: at).filter { !AssistantContext.askedLately($0, at: at) }.map { $0.map(\.id) }
-        var disputes = open.filter { $0.contains(where: named) }, checks = question.checks.filter(named)
-        if disputes.isEmpty && checks.isEmpty {
-            if !question.disputes.isEmpty && open.count == 1 { disputes = open } else if open.isEmpty && question.checks.count == 1 { checks = question.checks }
-        }
+        let disputes = open.filter { $0.contains(where: named) }, checks = question.checks.filter(named)
         store.markChecked(checks, at: at)
         store.markAsked(disputes.flatMap { $0 }, at: at)
     }

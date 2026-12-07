@@ -19,9 +19,10 @@ public struct AssistantFact: Codable, Identifiable, Equatable {
     public var message: UUID? = nil      // the lane message it came from (forgetting that message removes it)
     public var checked: Date? = nil      // the same line came again, or the user was asked about it: its check date starts over
     var asked: Date? = nil               // the morning question asked the user about a disagreement this line is in
+    var dateOnly: Bool? = nil            // true: "yyyy-MM-dd" without a time of day; false: explicit time; nil: legacy fact
     public func current(at date: Date) -> Bool { validUntil.map { $0 > date } ?? true }
-    // A date without a time ("2026-12-10") is saved at local midnight: it names a day, not a moment.
-    var dateOnly: Bool { Calendar.current.startOfDay(for: validFrom) == validFrom }
+    // Explicit when parsed; legacy facts without the flag fall back to local midnight.
+    var isDateOnly: Bool { dateOnly ?? (Calendar.current.startOfDay(for: validFrom) == validFrom) }
     // When a progress or status line wants checking again (AssistantLimits.recheck); other kinds keep until replaced. A line
     // with an end date ends by itself: nothing to check.
     public var recheckAt: Date? {
@@ -57,7 +58,9 @@ extension AssistantStore {
 
     // Before 2a1c042 a fact saved in the user's own turn was by "assistant" with a lane source and ranked 3; the rank since
     // reads that as a guess (0), so a mail status could close what the user said. Older lines are the user's word again,
-    // moved once per store (cursors.json "facts-version"; a hand-over copy brings its own). Later lines are real guesses.
+    // moved once per store (cursors.json "facts-version"; a hand-over copy brings its own). A store with no lane line by
+    // "user" came wholly from an older build, so every non-tainted lane line moves even if saved after the commit date;
+    // a store that already wrote the new format moves only lines before the earlier of that line and the commit date.
     static let userWordCutoff = ISO8601DateFormatter().date(from: "2026-12-06T18:04:42Z")!
     static let factsVersion = "facts-version"
     // Call under the lock.
@@ -66,7 +69,11 @@ extension AssistantStore {
         guard (cursors[Self.factsVersion] ?? "").isEmpty else { return read("facts.json", [AssistantFact].self) ?? [] }
         let file = root.appendingPathComponent("facts.json")
         guard var list = read("facts.json", [AssistantFact].self) ?? (fm.fileExists(atPath: file.path) ? nil : []) else { return [] }   // unreadable: never written over
-        let old = list.indices.filter { list[$0].source.hasPrefix("lane:") && list[$0].by == "assistant" && !list[$0].tainted && list[$0].saidAt < Self.userWordCutoff }
+        let cutoff = list.filter { $0.source.hasPrefix("lane:") && $0.by == "user" }.map(\.saidAt).min().map { min($0, Self.userWordCutoff) }
+        let old = list.indices.filter { i in
+            list[i].source.hasPrefix("lane:") && list[i].by == "assistant" && !list[i].tainted
+                && (cutoff.map { list[i].saidAt < $0 } ?? true)
+        }
         for i in old { list[i].by = "user" }
         if !old.isEmpty { guard write("facts.json", list) else { return list } }
         cursors[Self.factsVersion] = "2"
@@ -83,6 +90,12 @@ extension AssistantStore {
     @discardableResult public func addFact(subject: String, kind: AssistantFact.Kind, text: String, validFrom: Date? = nil, validUntil: Date? = nil,
                                            source: String, tainted: Bool, by: String, supersedes: String? = nil, message: UUID? = nil,
                                            keepUserWord: Bool = false, now: Date = Date()) throws -> AssistantFact {
+        try addFactRecord(subject: subject, kind: kind, text: text, validFrom: validFrom, validUntil: validUntil, dateOnly: nil,
+                          source: source, tainted: tainted, by: by, supersedes: supersedes, message: message, keepUserWord: keepUserWord, now: now)
+    }
+    @discardableResult func addFactRecord(subject: String, kind: AssistantFact.Kind, text: String, validFrom: Date? = nil, validUntil: Date? = nil,
+                                          dateOnly: Bool? = nil, source: String, tainted: Bool, by: String, supersedes: String? = nil, message: UUID? = nil,
+                                          keepUserWord: Bool = false, now: Date = Date()) throws -> AssistantFact {
         let subject = String(subject.trimmingCharacters(in: .whitespacesAndNewlines).prefix(120))
         let text = String(text.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "\n", with: " ").prefix(300))
         guard !subject.isEmpty, !text.isEmpty else { throw AssistantFailure.failed(L("주제와 내용이 필요해.", "A subject and text are required.")) }
@@ -121,7 +134,7 @@ extension AssistantStore {
         repeat { id = "f_" + String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(10)).lowercased() } while list.contains { $0.id == id }
         let fact = AssistantFact(id: id, subject: subject, kind: kind, text: text,
                                  validFrom: validFrom ?? now, validUntil: validUntil, saidAt: now, source: source, tainted: tainted,
-                                 supersedes: supersedes, by: by, message: message)
+                                 supersedes: supersedes, by: by, message: message, dateOnly: validFrom == nil ? nil : dateOnly)
         list.append(fact)
         // Past the cap, the oldest closed lines leave first; current ones stay.
         while list.count > AssistantLimits.factsKept, let i = list.indices.filter({ !list[$0].current(at: now) }).min(by: { list[$0].saidAt < list[$1].saidAt }) {
@@ -137,7 +150,7 @@ extension AssistantStore {
     // connected; the night turn settles them or asks the user. Decisions and people are left out: many current lines on one
     // subject are normal for them.
     public func disagreements(at date: Date = Date()) -> [[AssistantFact]] {
-        let candidates = currentFacts(at: date).filter { AssistantFact.replacesItself($0.kind) || ([.event, .deadline].contains($0.kind) && $0.validFrom != $0.saidAt && !$0.dateOnly) }
+        let candidates = currentFacts(at: date).filter { AssistantFact.replacesItself($0.kind) || ([.event, .deadline].contains($0.kind) && $0.validFrom != $0.saidAt && !$0.isDateOnly) }
         return Dictionary(grouping: candidates, by: { fact in
             AssistantFact.topic(fact.subject) + "|" + fact.kind.rawValue + ([.event, .deadline].contains(fact.kind) ? "|" + AssistantStore.stamp(fact.validFrom, "yyyy-MM-dd HH:mm") : "")
         }).values.filter { $0.count > 1 && Set($0.map(\.text)).count > 1 }.map { $0.sorted { $0.saidAt < $1.saidAt } }

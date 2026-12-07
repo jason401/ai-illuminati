@@ -1353,8 +1353,15 @@ func testKnowledgeSyncUsage() {
     let future = UsageSummary(at: at(90 * day), skills: [daily.id.uuidString: .init(name: "", lastUsed: at(90 * day), count: 1, chats: [])])
     try! KnowledgeSync.encoder().encode(future).write(to: summaryFile)
     _ = mini.sync.syncNow(now: at(70 * day + 30))
-    expect(mini.sync.sharedUsage()?.first?.skills[daily.id.uuidString]?.lastUsed == at(70 * day + 30),
-           "a future date sent by another Mac is clamped at receipt")
+    let firstClamped = mini.sync.sharedUsage()?.first?.skills[daily.id.uuidString]?.lastUsed
+    _ = mini.sync.syncNow(now: at(75 * day))
+    let laterClamped = mini.sync.sharedUsage()?.first?.skills[daily.id.uuidString]?.lastUsed
+    let miniRestarted = KnowledgeSync(sync: mini.device, skills: mini.skills, memory: { mini.memory.open },
+                                      updateMemory: { _ in true }, candidates: mini.candidates, local: mini.local)
+    _ = miniRestarted.syncNow(now: at(76 * day))
+    let afterRestartClamped = miniRestarted.sharedUsage()?.first?.skills[daily.id.uuidString]?.lastUsed
+    expect(firstClamped == at(70 * day + 30) && laterClamped == at(70 * day + 30) && afterRestartClamped == at(70 * day + 30),
+           "a future date sent by another Mac is clamped once at first sight and never advances on later passes or restarts")
     try! Data(text.utf8).write(to: summaryFile)
 
     // Written at most hourly when the uses changed, else once a day.

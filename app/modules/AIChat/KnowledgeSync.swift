@@ -177,14 +177,29 @@ final class KnowledgeSync {
     // What a read of `folder` found (io queue): a Mac's summary not downloaded yet stays as the last read there found it.
     // Global skills under this Mac's id: one made on both Macs before they synced is one skill here (the cursor's alias).
     func keepUsage(_ found: [String: UsageSummary], pending: Set<String>, folder: URL, now: Date) {
-        let alias = loadCursor().alias
-        var kept = found.mapValues { summary -> UsageSummary in
-            var summary = summary
+        var cursor = loadCursor()
+        let alias = cursor.alias
+        let oldClamped = cursor.usageClamped ?? [:]
+        var nextClamped: [String: Date] = [:]
+        for (k, v) in oldClamped where pending.contains(where: { k.hasPrefix($0 + "|") }) { nextClamped[k] = v }
+        var kept: [String: UsageSummary] = [:]
+        for (mac, rawSummary) in found {
+            var summary = rawSummary
             summary.skills = Dictionary(summary.skills.map { key, use in
-                var use = use; use.lastUsed = min(use.lastUsed, now)
+                var use = use
+                if use.lastUsed > now {
+                    let stampKey = "\(mac)|\(key)|\(Int(use.lastUsed.timeIntervalSince1970))"
+                    let seen = oldClamped[stampKey].map { min($0, now) } ?? now
+                    nextClamped[stampKey] = seen
+                    use.lastUsed = seen
+                }
                 return (alias["skill:" + key].map { String($0.dropFirst("skill:".count)) } ?? key, use)
             }, uniquingKeysWith: { a, b in a.lastUsed >= b.lastUsed ? a : b })
-            return summary
+            kept[mac] = summary
+        }
+        if nextClamped != oldClamped {
+            cursor.usageClamped = nextClamped.isEmpty ? nil : nextClamped
+            saveCursor(cursor)
         }
         lock.lock(); defer { lock.unlock() }
         let before = usageFolder == folder ? othersUsage : [:]

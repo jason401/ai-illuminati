@@ -44,6 +44,9 @@ let page = String(data: RemotePage.html(), encoding: .utf8) ?? ""
 expect(page.hasPrefix("<!doctype html>") && page.contains("id=\"listView\"") && page.contains("id=\"send\"") && !page.contains("__STRINGS__"), "the page")
 expect(page.contains("id=\"chatView\"") && page.contains("id=\"compose\"") && page.contains("id=\"q\"") && page.contains("/api/chat/new")
        && page.contains("/api/search"), "the page has the chat, new chat and search")
+// The assistant reads like a chat: Forget sits in each message's ⋯ menu and the board behind the header's button.
+expect(page.contains("function assistantTurn(") && page.contains("class=\"amenu\"") && page.contains("id=\"boardTool\"")
+       && !page.contains("<div class=\"approval\">' + meta"), "the assistant page is a chat with cards only for decisions")
 
 // A real server on 127.0.0.1: the page and icon without a key, /api/ only with it, answers from the handler on the main queue.
 var port: UInt16 = 0

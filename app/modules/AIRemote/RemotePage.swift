@@ -30,7 +30,6 @@ public enum RemotePage {
             "assistantApprove": L("승인하고 시작", "Approve and start"),
             "assistantDecline": L("거절", "Decline"),
             "assistantOutside": L("외부 입력", "Outside input"),
-            "assistantScope": L("읽기 전용 · 작업 채팅 1개", "Read-only · 1 work chat"),
             "assistantForget": L("잊기", "Forget"),
             "assistantForgotten": L("잊은 메시지", "Forgotten message"),
             "assistantRule": L("규칙에 추가", "Add rule"),
@@ -43,6 +42,25 @@ public enum RemotePage {
             "assistantAsWork": L("작업으로 승인", "Approve as work"),
             "assistantBoard": L("상황판", "Board"),
             "assistantAgain": L("그래도 되돌릴까?", "Undo anyway?"),
+            "assistantNext": L("다음", "Next"),
+            "assistantBrief": L("브리핑", "Briefing"),
+            "assistantMore": L("더 보기", "More"),
+            "assistantToday": L("오늘", "Today"),
+            "assistantYesterday": L("어제", "Yesterday"),
+            "assistantRuleTag": L("규칙 제안", "Suggested rule"),
+            "assistant_proposed": L("승인 대기", "Needs approval"),
+            "assistant_approved": L("승인됨", "Approved"),
+            "assistant_rejected": L("거절됨", "Declined"),
+            "assistant_started": L("진행 중", "Running"),
+            "assistant_done": L("완료", "Done"),
+            "assistant_failed": L("실패", "Failed"),
+            "assistant_chat": L("채팅", "Chat"),
+            "assistant_todo": "TODO",
+            "assistant_calendar": L("캘린더", "Calendar"),
+            "assistant_notion": "Notion",
+            "assistant_settings": L("설정 변경", "Settings"),
+            "assistant_opinion": L("읽기 전용", "read-only"),
+            "assistant_work": L("작업", "work"),
             "unreadFailed": L("작업 실패", "Failed"),
             "newChat": L("새 대화", "New chat"),
             "newIn": L("이 프로젝트에 새 대화", "New chat in this project"),
@@ -383,6 +401,40 @@ mark { background:rgba(255,214,10,.45); color:inherit; border-radius:3px; paddin
 .allow { background:var(--accent); color:#fff !important; } .deny { background:var(--fill); }
 .approval button.scope { background:var(--fill); color:var(--accent); }
 .approval button:disabled { opacity:.5; }
+/* The assistant: a chat like any other (mine on the right, its answers in markdown); only a decision gets a card. */
+.apill { align-self:center; color:var(--dim); font-size:12px; font-weight:500; background:var(--fill); border-radius:11px; padding:3px 10px; margin:0 0 10px; }
+.aforgot { color:var(--dim); font-size:13px; font-style:italic; }
+.acard { align-self:stretch; background:var(--box); border:1px solid var(--line); border-radius:14px; padding:11px 13px; margin:10px 0 2px; }
+.acard.taint { border-color:var(--warn); }
+.acard .atag { display:flex; align-items:center; gap:6px; color:var(--warn); font-size:12px; font-weight:600; margin-bottom:3px; }
+.acard .atag::before { content:''; width:7px; height:7px; border-radius:50%; background:currentColor; }
+.acard b { display:block; font-size:16px; font-weight:600; line-height:1.35; overflow-wrap:anywhere; }
+.asub { color:var(--dim); font-size:13px; line-height:1.45; white-space:pre-wrap; overflow-wrap:anywhere; margin-top:3px; }
+.asub.warn { color:var(--warn); }
+.acard .buttons { display:flex; flex-wrap:wrap; gap:8px; margin-top:10px; }
+.acard button, .achips button, .amenu button { border:0; border-radius:10px; font-size:15px; font-weight:500; padding:7px 14px; }
+.acard button.deny { color:var(--text); }
+.acard button:disabled, .achips button:disabled, .amenu button:disabled { opacity:.5; }
+.adone { align-self:stretch; color:var(--dim); font-size:13px; margin:8px 0 2px; }
+.adone summary { list-style:none; cursor:pointer; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; padding:3px 0; }
+.adone summary::-webkit-details-marker { display:none; }
+.adone summary::after { content:' ›'; }
+.adone[open] summary::after { content:' ⌄'; }
+.who + .adone { margin-top:0; }
+.meta .amore { font-size:17px; line-height:1; padding:2px 8px 6px; }
+.adone .asub { padding:2px 0 0 14px; border-left:2px solid var(--line); margin:4px 0 0 2px; }
+.achips { display:flex; flex-direction:column; gap:2px; margin-top:6px; color:var(--dim); font-size:13px; }
+.achips > div { display:flex; align-items:center; gap:6px; }
+.achips button { background:none; color:var(--accent); font-size:13px; padding:2px 4px; }
+.alink { display:inline-block; color:var(--accent); font-size:14px; text-decoration:none; margin-top:6px; }
+.amenu { display:none; }
+.meta.open .amenu { display:flex; }
+.amenu button { background:var(--fill); color:var(--red); font-size:13px; padding:4px 10px; }
+#pick[hidden] { display:none; }
+#boardPanel { position:absolute; z-index:3; left:10px; right:10px; top:calc(env(safe-area-inset-top) + 52px); max-height:55vh; overflow:auto;
+  background:var(--box); border:1px solid var(--line); border-radius:14px; box-shadow:0 6px 24px rgba(0,0,0,.2); padding:12px 14px; }
+#boardPanel b { display:block; font-size:15px; margin-bottom:6px; }
+#boardPanel div { white-space:pre-wrap; overflow-wrap:anywhere; font-size:13px; line-height:1.5; }
 /* The update screen (#update) and the list's update row. */
 .upd { padding:8px 0 24px; line-height:1.5; }
 .upd .kv { display:flex; justify-content:space-between; gap:12px; padding:10px 0; border-bottom:1px solid var(--line); }
@@ -576,8 +628,10 @@ body.ndrag #notes, body.ndrag #notesShade, body.ninstant #notes, body.ninstant #
     <button class="back" id="back"><svg width="13" height="21" viewBox="0 0 13 21" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M11 2 2.5 10.5 11 19"/></svg><span id="backText"></span></button>
     <div class="mid"><b id="chatTitle"></b><small id="chatSub"></small></div>
     <div class="spacer"></div>
+    <button class="tool hidden" id="boardTool" aria-expanded="false"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4" width="17" height="16" rx="2.5"/><path d="M3.5 9h17M9 9v11"/></svg></button>
     <button class="tool hidden" id="notesTool" aria-haspopup="dialog"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4.5" y="3" width="15" height="18" rx="2.5"/><path d="M8.5 8h7M8.5 12h7M8.5 16h4"/></svg></button>
   </div>
+  <div id="boardPanel" class="hidden"><b></b><div></div></div>
   <div class="scroll" id="chatScroll"><div id="turns"></div><div id="approvals"></div></div>
   <footer id="footer">
     <button id="toBottom" class="gone" aria-label="bottom"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v16M5 13l7 7 7-7"/></svg></button>
@@ -802,6 +856,7 @@ function route() {
     if (id && cache[id]) renderChat(cache[id], true);
     else if (!id) $('turns').innerHTML = '<div class="note">' + esc(S.askAnything) + '</div>';
     $('pick').hidden = isAssistant;
+    $('boardTool').classList.add('hidden'); boardShow(false);
     if (isAssistant) { lastAssistant = ''; $('turns').innerHTML = ''; $('chatTitle').textContent = S.assistant; }
     if (isNew) loadComposer(key);
     $('chatScroll').scrollTop = 1e9;
@@ -1879,61 +1934,127 @@ function renderThumbs() {
 }
 $('thumbs').addEventListener('click', e => { const b = e.target.closest('button'); if (b) { photos.splice(+b.dataset.i, 1); renderThumbs(); } });
 let lastAssistant = '', assistantLimit = 150;
+// The Mac's "12-07 23:30 Night summary": today's date is left out.
+function assistantNext(next) {
+  const m = String(next || '').match(/^(\d\d)-(\d\d) (\d\d:\d\d) (.*)$/);
+  if (!m) return next ? S.assistantNext + ' ' + next : '';
+  const now = new Date(), today = +m[1] === now.getMonth() + 1 && +m[2] === now.getDate();
+  return S.assistantNext + ' ' + (today ? '' : m[1] + '-' + m[2] + ' ') + m[3] + ' · ' + m[4];
+}
+function assistantDay(d) {
+  const start = x => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const days = Math.round((start(new Date()) - start(d)) / 86400000);
+  return days === 0 ? S.assistantToday : days === 1 ? S.assistantYesterday
+    : d.toLocaleDateString(document.documentElement.lang, { month: 'short', day: 'numeric', weekday: 'short' });
+}
+// A plan waiting for the user is a card with its buttons; a decided one folds into one gray line (tap for the details).
+function assistantPlan(p, owner, action) {
+  const label = k => S['assistant_' + k] || k, settings = p.mode === 'settings';
+  const what = settings ? Object.keys(p.action || {}).sort().map(k => k + ': ' + p.action[k])
+    : [p.done, ...Object.values(p.action || {}), ...(p.folders || [])];
+  const kind = [label(p.mode), p.engine, p.project].filter(Boolean).join(' · ');
+  const lines = what.filter(Boolean).map(l => '<div class="asub">' + esc(l) + '</div>').join('') + (p.why || p.tainted ? '<div class="asub' + (p.tainted ? ' warn' : '') + '">' +
+    (p.tainted ? '⚠ ' + esc(S.assistantOutside) + (p.why ? ' · ' : '') : '') + esc(p.why || '') + '</div>' : '');
+  if (p.state === 'proposed') {
+    let buttons = '';
+    if (owner && settings) buttons = action('plan/' + p.id + '/approve', S.assistantApply, 'allow') + action('plan/' + p.id + '/reject', S.assistantCancel, 'deny');
+    else if (owner) {
+      const read = action('plan/' + p.id + '/approve/opinion', S.assistantReadOnly, p.mode === 'todo' ? 'deny' : 'allow');
+      const work = action('plan/' + p.id + '/approve/work', S.assistantAsWork, p.mode === 'todo' ? 'allow' : 'deny');
+      buttons = (p.mode === 'chat' ? read + work : p.mode === 'todo' ? work + read : action('plan/' + p.id + '/approve', S.assistantApprove, 'allow'))
+        + action('plan/' + p.id + '/reject', S.assistantDecline, 'deny');
+    }
+    return '<div class="acard' + (p.tainted ? ' taint' : '') + '"><div class="atag">' + esc(label('proposed')) + '</div><b>' + esc(p.goal || kind) + '</b>' +
+      '<div class="asub">' + esc(kind) + '</div>' + lines + (buttons ? '<div class="buttons">' + buttons + '</div>' : '') + '</div>';
+  }
+  const mark = p.state === 'rejected' ? '✕' : p.state === 'failed' ? '⚠' : p.state === 'started' ? '◷' : '✓';
+  const head = [mark + ' ' + label(p.state), p.goal, p.access && label(p.access)].filter(Boolean).join(' · ');
+  return '<details class="adone" data-open="' + esc(p.id) + '"><summary>' + esc(head) + '</summary><div class="asub">' + esc([kind, p.access && label(p.access)].filter(Boolean).join(' · ')) + '</div>' + lines +
+    (p.result ? '<div class="asub">' + esc(p.result) + '</div>' : '') + '</details>';
+}
+function assistantTurn(m, state, action, day) {
+  const el = document.createElement('div'), mine = m.kind === 'user';
+  el.className = 'turn' + (mine ? ' mine' : '');
+  el._text = m.forgotten ? '' : m.text || '';
+  const at = m.at ? new Date(m.at) : null, time = at && !isNaN(at) ? String(at.getHours()).padStart(2, '0') + ':' + String(at.getMinutes()).padStart(2, '0') : '';
+  const copy = el._text ? '<button class="copy">' + ICON_COPY + '<span>' + esc(S.copy) + '</span></button>' : '';
+  // Forget is in the ⋯ menu, as it is in the Mac's right-click menu; not while the assistant answers.
+  const more = state.owner && !m.forgotten && !state.working ? '<button class="amore" aria-label="' + esc(S.assistantMore) + '">⋯</button><span class="amenu">' +
+    action('forget/' + m.id, S.assistantForget) + '</span>' : '';
+  const stamp = time ? '<span>' + esc(time) + '</span>' : '';
+  let h = day ? '<div class="day">' + esc(day) + '</div>' : '';
+  if (m.forgotten) h += '<div class="aforgot">' + esc(S.assistantForgotten) + (time ? ' · ' + esc(time) : '') + '</div>';
+  else if (mine) h += '<div class="bubble">' + esc(m.text).replace(/\n/g, '<br>') + '</div><div class="meta">' + stamp + copy + more + '</div>';
+  else {
+    if (m.kind === 'brief') h += '<div class="apill">' + esc([S.assistantBrief, time].filter(Boolean).join(' · ')) + '</div>';
+    h += '<div class="who"><span class="aidot" style="--cl:var(--accent);--cd:var(--accent)"></span>' + esc(state.name || S.assistant) +
+      (m.engine ? ' <span class="model">' + esc(m.engine) + '</span>' : '') + '</div>';
+    if (m.text) h += '<div class="md">' + markdown(m.text) + '</div>';
+    if (m.kind === 'plan' && m.plan) h += assistantPlan(m.plan, state.owner, action);
+    if (m.kind === 'rule' && !m.decided) h += '<div class="acard"><div class="atag">' + esc(S.assistantRuleTag) + '</div>' + (state.owner ? '<div class="buttons">' +
+      action('rule/' + m.id + '/add', S.assistantRule, 'allow') + action('rule/' + m.id + '/decline', S.assistantDecline, 'deny') + '</div>' : '') + '</div>';
+    const chips = (m.chips || []).map(c => '<div>' + (c.kind === 'setting' ? '⚙︎' : ICON_BRAIN) + '<span>' + esc(c.text) + (c.undone ? ' · ' + esc(S.assistantUndone) : '') + '</span>' +
+      (state.owner && !c.undone ? action((c.kind === 'setting' ? 'setting/' : 'fact/') + c.id + '/undo', S.assistantUndo) : '') + '</div>').join('');
+    if (chips) h += '<div class="achips">' + chips + '</div>';
+    if (state.owner && m.plan && m.plan.link && !/^(routine|todo):/.test(m.plan.link)) h += '<a class="alink" href="#c=' + encodeURIComponent(m.plan.link) + '">' + esc(S.assistantWork) + ' ›</a>';
+    if (copy || stamp || more) h += '<div class="meta">' + copy + stamp + more + '</div>';
+  }
+  el.innerHTML = h;
+  return el;
+}
 async function loadAssistant() {
   try {
     const state = await api('/api/assistant?limit=' + assistantLimit);
     if (current !== 'assistant') return;
     $('chatTitle').textContent = state.name || S.assistant;
-    $('chatSub').textContent = [state.ownerName, state.working ? S.answering : state.next].filter(Boolean).join(' · ');
+    $('chatSub').textContent = [state.ownerName, state.working ? S.answering : assistantNext(state.next)].filter(Boolean).join(' · ');
     $('footer').classList.toggle('hidden', !state.enabled || !state.owner || !state.setup);
     $('pick').hidden = true;
-    const signature = stable(state.messages) + state.enabled + state.owner + state.setup + state.ownerURL + state.working + (state.board || '');
+    // The board is behind the header's button, not on top of the messages.
+    $('boardTool').classList.toggle('hidden', !state.enabled || !state.board);
+    if (!state.enabled || !state.board) { $('boardPanel').classList.add('hidden'); $('boardTool').setAttribute('aria-expanded', 'false'); }
+    $('boardPanel').querySelector('b').textContent = S.assistantBoard;
+    $('boardPanel').querySelector('div').textContent = state.board || '';
+    // Today's date too: past midnight "Today" moves to the day before.
+    const signature = stable(state.messages) + state.enabled + state.owner + state.setup + state.ownerURL + state.working + new Date().toDateString();
     if (signature === lastAssistant) return;
     const scroll = $('chatScroll'), bottom = !lastAssistant || scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 100;
     lastAssistant = signature;
     if (!state.enabled) { $('turns').innerHTML = '<div class="note">' + esc(S.assistantOff) + '</div>'; return; }
     const host = state.ownerURL && /^https:\/\/[^/]+\.ts\.net\//i.test(state.ownerURL)
       ? '<p><a href="' + esc(state.ownerURL) + '">' + esc(S.assistantHost) + '</a></p>' : '';
-    const action = (path, label) => '<button data-assistant="' + esc(path) + '">' + esc(label) + '</button>';
+    const action = (path, label, kind) => '<button' + (kind ? ' class="' + kind + '"' : '') + ' data-assistant="' + esc(path) + '">' + esc(label) + '</button>';
     const welcome = state.owner && !state.setup ? '<div class="note">' + esc(S.assistantSetup) + '</div>' : '';
     const more = state.messages.length === assistantLimit && assistantLimit < 2000 ? '<div class="note">' +
       action('older', S.showMore.replace('{n}', '150')) + '</div>' : '';
-    const board = state.board ? '<details class="note"><summary>' + esc(S.assistantBoard) + '</summary><div style="white-space:pre-wrap;font-size:12px">' + esc(state.board) + '</div></details>' : '';
-    $('turns').innerHTML = host + welcome + board + more + state.messages.map(m => {
-      const who = m.kind === 'user' ? S.assistantYou : state.name;
-      const p = m.kind === 'plan' ? m.plan : null;
-      const meta = '<small>' + esc([who, m.engine].filter(Boolean).join(' · ')) + '</small>';
-      let body = '<div style="white-space:pre-wrap;overflow-wrap:anywhere">' + esc(m.forgotten ? S.assistantForgotten : m.text) + '</div>';
-      let buttons = '';
-      if (p && !m.forgotten && p.mode === 'settings') {
-        body += '<div style="white-space:pre-wrap">' + esc([...Object.keys(p.action || {}).sort().map(k => k + ': ' + p.action[k]), p.why, p.state !== 'proposed' ? [p.state, p.result].filter(Boolean).join(' · ') : ''].filter(Boolean).join('\n')) + '</div>';
-        if (state.owner && p.state === 'proposed') buttons += action('plan/' + p.id + '/approve', S.assistantApply) + action('plan/' + p.id + '/reject', S.assistantCancel);
-      } else if (p && !m.forgotten) {
-        body += '<div style="white-space:pre-wrap">' + esc([p.done, p.engine, p.project, p.action && Object.keys(p.action).length ? Object.values(p.action).join('\n') : S.assistantScope, ...(p.folders || []),
-          (p.tainted ? S.assistantOutside + ' · ' : '') + p.why, p.state !== 'proposed' ? [p.state, p.access].filter(Boolean).join(' · ') : ''].filter(Boolean).join('\n')) + '</div>';
-        if (state.owner && p.state === 'proposed') {
-          const work = p.mode === 'chat' || p.mode === 'todo';
-          buttons += work ? action('plan/' + p.id + '/approve/opinion', S.assistantReadOnly) + action('plan/' + p.id + '/approve/work', S.assistantAsWork)
-            : action('plan/' + p.id + '/approve', S.assistantApprove);
-          buttons += action('plan/' + p.id + '/reject', S.assistantDecline);
-        }
-      }
-      for (const c of (m.chips || [])) {
-        body += '<p style="font-size:13px;opacity:.8">' + esc(c.text) + (c.undone ? ' · ' + esc(S.assistantUndone) : '') + '</p>';
-        if (state.owner && !c.undone) buttons += action((c.kind === 'setting' ? 'setting/' : 'fact/') + c.id + '/undo', S.assistantUndo);
-      }
-      if (state.owner && m.plan && m.plan.link && !/^(routine|todo):/.test(m.plan.link)) body += '<p><a href="#c=' + encodeURIComponent(m.plan.link) + '">' + esc(S.assistantWork) + '</a></p>';
-      if (state.owner && m.kind === 'rule' && !m.decided) buttons += action('rule/' + m.id + '/add', S.assistantRule) + action('rule/' + m.id + '/decline', S.assistantDecline);
-      if (state.owner && !m.forgotten && !state.working) buttons += action('forget/' + m.id, S.assistantForget);
-      return '<div class="approval">' + meta + body + (buttons ? '<div class="buttons">' + buttons + '</div>' : '') + '</div>';
-    }).join('');
+    // A redraw keeps the decided cards the user opened.
+    const open = new Set([...$('turns').querySelectorAll('details[open][data-open]')].map(d => d.dataset.open));
+    $('turns').innerHTML = host + welcome + more;
+    let lastDay = '';
+    for (const m of state.messages) {
+      const at = m.at ? new Date(m.at) : null, day = at && !isNaN(at) ? assistantDay(at) : '';
+      $('turns').appendChild(assistantTurn(m, state, action, day && day !== lastDay ? day : ''));
+      if (day) lastDay = day;
+    }
+    $('turns').querySelectorAll('details[data-open]').forEach(d => { if (open.has(d.dataset.open)) d.open = true; });
     if (bottom) scroll.scrollTop = 1e9;
     if (state.owner && state.messages.length) api('/api/assistant/seen', {}).catch(() => {});
   } catch (error) {
     if (current === 'assistant') $('hint').textContent = error.message;
   }
 }
+function boardShow(on) { $('boardPanel').classList.toggle('hidden', !on); $('boardTool').setAttribute('aria-expanded', on ? 'true' : 'false'); }
+$('boardTool').setAttribute('aria-label', S.assistantBoard);
+$('boardTool').addEventListener('click', e => { e.stopPropagation(); boardShow($('boardPanel').classList.contains('hidden')); });
+$('chatScroll').addEventListener('click', () => boardShow(false));
 $('turns').addEventListener('click', async e => {
+  const dots = e.target.closest('.amore');
+  if (dots && current === 'assistant') {
+    const meta = dots.parentElement, opening = !meta.classList.contains('open');
+    $('turns').querySelectorAll('.meta.open').forEach(x => x.classList.remove('open'));
+    meta.classList.toggle('open', opening);
+    return;
+  }
   const button = e.target.closest('[data-assistant]');
   if (!button || current !== 'assistant') return;
   const path = button.dataset.assistant;

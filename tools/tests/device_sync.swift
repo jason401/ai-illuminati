@@ -1356,10 +1356,9 @@ func testKnowledgeSyncUsage() {
     let firstClamped = mini.sync.sharedUsage()?.first?.skills[daily.id.uuidString]?.lastUsed
     _ = mini.sync.syncNow(now: at(75 * day))
     let laterClamped = mini.sync.sharedUsage()?.first?.skills[daily.id.uuidString]?.lastUsed
-    let miniRestarted = KnowledgeSync(sync: mini.device, skills: mini.skills, memory: { mini.memory.open },
-                                      updateMemory: { _ in true }, candidates: mini.candidates, local: mini.local)
-    _ = miniRestarted.syncNow(now: at(76 * day))
-    let afterRestartClamped = miniRestarted.sharedUsage()?.first?.skills[daily.id.uuidString]?.lastUsed
+    let miniRestarted = Mac("mac-a", "Mac mini", root: root, folder: folder)
+    _ = miniRestarted.sync.syncNow(now: at(76 * day))
+    let afterRestartClamped = miniRestarted.sync.sharedUsage()?.first?.skills[daily.id.uuidString]?.lastUsed
     expect(firstClamped == at(70 * day + 30) && laterClamped == at(70 * day + 30) && afterRestartClamped == at(70 * day + 30),
            "a future date sent by another Mac is clamped once at first sight and never advances on later passes or restarts")
     try! Data(text.utf8).write(to: summaryFile)

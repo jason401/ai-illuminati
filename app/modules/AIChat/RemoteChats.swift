@@ -71,6 +71,16 @@ public enum RemoteChats {
         return sections
     }
 
+    // A chat row's swipe on the phone (the Mac's right-click menu): rename, pin or unpin, delete. nil when done, otherwise
+    // why not. Delete has asked on the phone already, so no window opens on this Mac.
+    public static func rename(_ d: Discussion, room: UUID, title: String) -> String? {
+        d.rename(room, to: title) ? nil : L("이름을 바꾸지 못했어요.", "Could not rename the chat.")
+    }
+    public static func pin(_ d: Discussion, room: UUID, pinned: Bool) -> String? {
+        d.setPinned(room, pinned) ? nil : L("고정하지 못했어요.", "Could not pin the chat.")
+    }
+    public static func delete(_ d: Discussion, room: UUID) -> String? { d.deleteAsked(room) }
+
     // Folds or unfolds a section or project folder from the phone, in the Mac's sidebar too. Only the keys `list` gives.
     public static func fold(_ key: String, folded: Bool) -> Bool {
         guard ["working", "unread", "pinned", "projects", "recents"].contains(key) || key.hasPrefix("project.") else { return false }

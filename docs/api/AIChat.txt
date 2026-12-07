@@ -561,13 +561,16 @@ RemoteChats.configure(_:room:_:) | static func configure(_ d: Discussion, room: 
 RemoteChats.create(_:project:text:photos:mentions:config:) | static func create(_ d: Discussion, project: String?, text: String, photos: [Data], mentions: [String] = [], config: [String : String] = [:]) -> (id: UUID?, reason: String?)
 RemoteChats.decide(_:id:allow:scope:always:split:) | static func decide(_ d: Discussion, id: UUID, allow: Bool, scope: String? = nil, always: Bool = false, split: Bool = false) -> String?
 RemoteChats.decideKnowledge(_:apply:) | static func decideKnowledge(_ id: UUID, apply: Bool) -> String?
+RemoteChats.delete(_:room:) | static func delete(_ d: Discussion, room: UUID) -> String?
 RemoteChats.dismissRequest(_:room:) | static func dismissRequest(_ d: Discussion, room: UUID) -> Bool
 RemoteChats.fold(_:folded:) | static func fold(_ key: String, folded: Bool) -> Bool
 RemoteChats.image(_:_:id:) | static func image(_ d: Discussion, _ room: UUID, id: UUID) -> URL?
 RemoteChats.inbox(_:now:) | static func inbox(_ d: Discussion, now: Date = Date()) -> [[String : Any]]
 RemoteChats.inboxAction(_:id:do:text:) | static func inboxAction(_ d: Discussion, id: UUID, do name: String, text: String = "") -> String?
 RemoteChats.list(_:limits:) | static func list(_ d: Discussion, limits: [String : Int] = [:]) -> [[String : Any]]
+RemoteChats.pin(_:room:pinned:) | static func pin(_ d: Discussion, room: UUID, pinned: Bool) -> String?
 RemoteChats.projectInfo(_:project:) | static func projectInfo(_ d: Discussion, project: String) -> [String : Any]?
+RemoteChats.rename(_:room:title:) | static func rename(_ d: Discussion, room: UUID, title: String) -> String?
 RemoteChats.restoreRequest(_:room:) | static func restoreRequest(_ d: Discussion, room: UUID) -> Bool
 RemoteChats.saveNotes(_:room:text:) | static func saveNotes(_ d: Discussion, room: UUID, text: String) -> String?
 RemoteChats.search(_:_:) | static func search(_ d: Discussion, _ query: String) -> [[String : Any]]

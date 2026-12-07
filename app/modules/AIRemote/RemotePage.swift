@@ -22,6 +22,17 @@ public enum RemotePage {
             "failed": L("보내지 못했어요", "Could not send"),
             "details": L("자세히", "Details"),
             "inbox": L("알림함", "Inbox"),
+            "review": L("검토", "Review"),
+            "answerIt": L("답하기", "Answer"),
+            "openChat": L("채팅 열기 ›", "Open chat ›"),
+            "moreActions": L("더 보기", "More"),
+            "rename": L("이름", "Rename"),
+            "renameFull": L("이름 바꾸기", "Rename"),
+            "pin": L("고정", "Pin"),
+            "unpin": L("고정 해제", "Unpin"),
+            "delete": L("삭제", "Delete"),
+            "deleteAsk": L("‘{t}’를 영구 삭제할까요?\n질문·답·대화 요약과 이 방이 만든 세션 기록·작업 파일이 함께 지워져요. 되돌릴 수 없어요.",
+                           "Permanently delete “{t}”?\nIts messages, answers and summary, and the sessions and work files it made, are deleted too. This cannot be undone."),
             "assistant": L("비서", "Assistant"),
             "assistantYou": L("나", "You"),
             "assistantOff": L("Mac 설정에서 비서를 켜 줘.", "Turn on the assistant in Mac Settings."),
@@ -315,9 +326,40 @@ h1 { font-size:30px; font-weight:700; margin:4px 12px 10px; letter-spacing:-.3px
 .approval ol.plan li { margin:4px 0; }
 .approval .result pre { white-space:pre-wrap; overflow-wrap:anywhere; max-height:50vh; overflow:auto; font:13px -apple-system, system-ui; color:var(--text); }
 .dot.red { background:var(--red); } .dot.yellow { background:#f2c200; }
-.row .left { color:var(--dim); font-size:12px; flex:none; max-width:40%; text-align:right; }
-.approval.inboxcard { margin:0 12px 10px 34px; padding:10px 12px; border-radius:12px; box-shadow:none; }
-.approval.inboxcard .buttons { margin-top:6px; }
+/* An inbox item is one line as tall as a chat's, with its most used button (or Review/Answer, which open the sheet) and ⋯. */
+.inboxhead .counts { margin-left:auto; display:flex; gap:10px; font-weight:500; }
+.inboxhead .counts span { display:flex; align-items:center; gap:4px; }
+.inrow { cursor:pointer; -webkit-tap-highlight-color:transparent; }
+.inrow .inlink { flex:1; min-width:0; display:flex; align-items:center; gap:10px; color:inherit; text-decoration:none; }
+.inrow:active { background:var(--press); }
+.inrow .ibtn, .inrow .imore { position:relative; flex:none; height:28px; border:0; border-radius:14px; font:600 13px -apple-system, system-ui; }
+.inrow .ibtn { padding:0 12px; background:var(--accent); color:#fff; }
+.inrow .imore { width:28px; padding:0; background:var(--fill); color:var(--dim); font-size:15px; letter-spacing:1px; }
+.inrow .ibtn::after, .inrow .imore::after { content:''; position:absolute; inset:-8px -3px; }   /* a 44pt target around the small button */
+.inrow button:disabled { opacity:.5; }
+/* The sheet from the bottom: an inbox item's whole card (long text scrolls only here), or a chat row's menu on a long press. */
+#sheetShade { position:fixed; inset:0; z-index:7; background:#000; opacity:0; pointer-events:none; transition:opacity .3s; }
+#sheet { position:fixed; left:0; right:0; bottom:0; z-index:8; max-height:82vh; overflow:auto; box-sizing:border-box; background:var(--box);
+  border-radius:14px 14px 0 0; padding:6px 16px calc(14px + env(safe-area-inset-bottom)); box-shadow:0 -6px 24px rgba(0,0,0,.18);
+  transform:translateY(calc(100% + 30px)); transition:transform .32s cubic-bezier(.32,.72,0,1); }
+body.sheet #sheet { transform:none; }
+body.sheet #sheetShade { opacity:var(--shade); pointer-events:auto; }
+@media (prefers-reduced-motion: reduce) { #sheet, #sheetShade { transition-duration:.01s; } }
+#sheet .grab { width:36px; height:5px; border-radius:3px; background:var(--line); margin:0 auto 10px; }
+#sheet h3 { margin:0; font-size:17px; overflow-wrap:anywhere; }
+#sheet .ssub { color:var(--dim); font-size:13px; margin:2px 0 10px; overflow-wrap:anywhere; }
+#sheet .ssub.red { color:var(--red); }
+#sheet .openchat { display:inline-block; color:var(--accent); font-size:14px; margin-top:12px; text-decoration:none; }
+.approval.sheetcard { border:0; background:none; padding:0; margin:0; box-shadow:none; }
+.approval.sheetcard button { font-size:15px; padding:11px; }
+.approval.sheetcard .links { display:flex; justify-content:flex-end; gap:18px; margin-top:6px; }
+.approval.sheetcard button.link { flex:none; background:none; color:var(--accent); font-size:14px; font-weight:400; padding:6px 2px; }
+.approval.sheetcard button.link.danger, .sheetmenu .danger { color:var(--red); }
+.sheetmenu { display:flex; flex-direction:column; margin-top:10px; border-radius:12px; overflow:hidden; background:var(--fill); }
+.sheetmenu button { border:0; background:none; color:var(--accent); font:17px -apple-system, system-ui; padding:14px; }
+.sheetmenu button + button { border-top:1px solid var(--line); }
+.sheetmenu button:disabled { opacity:.4; }
+#sheet h3.mtitle { text-align:center; font-size:14px; font-weight:500; color:var(--dim); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .badge { background:var(--warn); color:#fff; font-size:12px; font-weight:600; border-radius:9px; padding:1px 7px; flex:none; }
 .result .snippet { color:var(--dim); font-size:13px; white-space:normal !important; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; }
 mark { background:rgba(255,214,10,.45); color:inherit; border-radius:3px; padding:0 1px; }
@@ -331,6 +373,13 @@ mark { background:rgba(255,214,10,.45); color:inherit; border-radius:3px; paddin
 .swipe > .row { position:relative; background:var(--side); transition:transform .25s cubic-bezier(.32,.72,0,1); }
 .swipe > .row:active, .swipe > .row.pressed { background:linear-gradient(var(--press), var(--press)), var(--side); }
 .swipe.gone { transition:height .25s, opacity .25s; opacity:0; }
+/* A chat row swiped to the left: Rename, Pin, Delete (the Mac's right-click menu); held, the same in the sheet. */
+.swipe.chat .act { background:none; }
+.swipe .actbtn.ren { background:#8e8e93; } .swipe .actbtn.pin { background:#ff9500; } .swipe .actbtn.del { background:#ff3b30; }
+.swipe .actbtn:disabled { opacity:.45; }
+.swipe.chat > .row { -webkit-touch-callout:none; -webkit-user-select:none; user-select:none; }
+.row.editing input { flex:1; min-width:0; font:16px -apple-system, system-ui; color:var(--text); background:var(--box); border:2px solid var(--accent);
+  border-radius:8px; padding:5px 8px; outline:0; }
 #toast { position:fixed; left:12px; right:12px; bottom:calc(env(safe-area-inset-bottom) + 14px); z-index:4; display:flex; align-items:center; gap:12px;
   padding:12px 16px; border-radius:16px; border:1px solid var(--line); background:var(--box); box-shadow:0 4px 18px rgba(0,0,0,.18); font-size:15px;
   transition:opacity .2s, transform .2s; }
@@ -656,6 +705,8 @@ body.ndrag #notes, body.ndrag #notesShade, body.ninstant #notes, body.ninstant #
     <b id="dropTitle"></b><small id="dropSub"></small>
   </div></div>
 </div>
+<div id="sheetShade"></div>
+<div id="sheet" role="dialog" aria-modal="true" aria-hidden="true"><div class="grab"></div><div id="sheetBody"></div></div>
 <div id="notesShade"></div>
 <aside id="notes" aria-hidden="true">
   <div class="nbar"><b id="notesTitle"></b><span class="nstate" id="notesState"></span><div class="spacer"></div><button id="notesDone"></button></div>
@@ -886,9 +937,14 @@ function chatRow(c, child) {
   const mark = c.working ? '<span class="ring"' + colorStyle(c.color) + '></span>'
     : c.failed ? '<span class="unread-warning" role="img" aria-label="' + esc(S.unreadFailed) + '">⚠︎</span>'
     : c.unread ? '<span class="dot"></span>' : '';
-  return '<a class="row' + (child ? ' child' : '') + '" href="#c=' + encodeURIComponent(c.id) + '" data-id="' + esc(c.id) + '"><span class="mark">' + mark + '</span>' +
+  const row = '<a class="row' + (child ? ' child' : '') + '" href="#c=' + encodeURIComponent(c.id) + '" data-id="' + esc(c.id) + '"><span class="mark">' + mark + '</span>' +
     '<span class="name"><div>' + esc(c.title) + '</div>' + (c.detail ? '<div class="sub">' + esc(c.detail) + '</div>' : '') + '</span>' +
     (c.approvals ? '<span class="badge">' + c.approvals + '</span>' : '') + '</a>';
+  // Swiped to the left: Rename, Pin, Delete, as the Mac's right-click menu (Delete waits while the chat answers, as there).
+  return '<div class="swipe chat" data-chat="' + esc(c.id) + '"' + (c.pinned ? ' data-pinned="1"' : '') + (c.working ? ' data-working="1"' : '') + '><div class="act">' +
+    '<button class="actbtn ren" type="button" data-do="rename">' + esc(S.rename) + '</button>' +
+    '<button class="actbtn pin" type="button" data-do="pin">' + esc(c.pinned ? S.unpin : S.pin) + '</button>' +
+    '<button class="actbtn del" type="button" data-do="delete"' + (c.working ? ' disabled' : '') + '>' + esc(S.delete) + '</button></div>' + row + '</div>';
 }
 // The inbox's 🔴/🟡 (GET /api/chats "inbox"): a row opens its chat (the AI's request or TODO is answered there);
 // A card's Allow buttons that also remember the answer ("For this chat", "Always in this project"), in their own row.
@@ -933,39 +989,125 @@ function todoBody(i) {
 // An item's buttons (POST /api/inbox/<id>/<do>), with an answer box when one of them sends text; what was typed is kept
 // while the list redraws.
 const inboxDrafts = {};
+// In the sheet the rarer buttons that ask first (Stop, Done without answering, Discard) are small links under the two big ones.
+function actionButton(i, a, cls) {
+  return '<button class="' + cls + '" data-act="' + esc(a.do) + '" data-item="' + esc(i.id) + '"' + (a.text === 'required' ? ' data-need="1"' : '') +
+    (a.confirm ? ' data-confirm="' + esc(a.confirm) + '"' : '') + '>' + esc(a.label) + '</button>';
+}
 function actionsBody(i) {
   const box = i.actions.some(a => a.text) ? '<textarea rows="2" data-text="' + esc(i.id) + '" placeholder="' + esc(i.placeholder || '') + '">' + esc(inboxDrafts[i.id] || '') + '</textarea>' : '';
-  return box + '<div class="buttons acts">' + i.actions.map(a => '<button class="' + (a.primary ? 'allow' : 'scope') + '" data-act="' + esc(a.do) + '" data-item="' + esc(i.id) + '"' +
-    (a.text === 'required' ? ' data-need="1"' : '') + (a.confirm ? ' data-confirm="' + esc(a.confirm) + '"' : '') + '>' + esc(a.label) + '</button>').join('') + '</div>';
+  const big = i.actions.filter(a => !a.confirm), small = i.actions.filter(a => a.confirm);
+  return box + (big.length ? '<div class="buttons acts">' + big.filter(a => !a.primary).concat(big.filter(a => a.primary)).map(a => actionButton(i, a, a.primary ? 'allow' : 'scope')).join('') + '</div>' : '') +
+    (small.length ? '<div class="links">' + small.map(a => actionButton(i, a, 'link' + (a.do === 'cancel' || a.do === 'discard' ? ' danger' : ''))).join('') + '</div>' : '');
 }
+// An item's button, in the sheet or the list's one-tap button; the sheet closes once it went through.
 async function inboxDo(b) {
-  const id = b.dataset.item, box = $('list').querySelector('textarea[data-text="' + CSS.escape(id) + '"]'), text = box ? box.value.trim() : '';
+  if ($('sheet').contains(b) && !sheetFresh()) return;
+  const card = b.closest('.approval, .inrow'), id = b.dataset.item, box = card.querySelector('textarea[data-text]'), text = box ? box.value.trim() : '';
   if (b.dataset.need && !text) { if (box) box.focus(); return; }
   if (b.dataset.confirm && !confirm(b.dataset.confirm)) return;
-  b.closest('.approval').querySelectorAll('button').forEach(x => x.disabled = true);
+  card.querySelectorAll('button').forEach(x => x.disabled = true);
   if (box) box.blur();   // a tapped button leaves the focus in the answer box (iOS, WebKit), and loadList skips a list being typed in
-  try { await api('/api/inbox/' + encodeURIComponent(id) + '/' + encodeURIComponent(b.dataset.act), { text }); delete inboxDrafts[id]; } catch (err) { alert(err.message); }
+  try { await api('/api/inbox/' + encodeURIComponent(id) + '/' + encodeURIComponent(b.dataset.act), { text }); delete inboxDrafts[id]; sheetShow(false); }
+  catch (err) { alert(err.message); card.querySelectorAll('button').forEach(x => x.disabled = false); }
   lastList = ''; loadList();
 }
 // a chat's approval has Deny / Allow under it, like its card. Open details stay open while the list redraws.
 const inboxOpen = new Set();
-function inboxRows(items) {
-  if (!items || !items.length) return '';
-  return '<div class="section">' + esc(S.inbox) + '</div>' + items.map(i => {
-    const inner = '<span class="mark"><span class="dot ' + (i.level === 'red' ? 'red' : 'yellow') + '"></span></span>' +
-      '<span class="name"><div>' + esc(i.name) + '</div><div class="sub">' + esc(i.line) + '</div></span>' +
-      (i.time ? '<span class="left">' + esc(i.time) + '</span>' : '');
-    if (i.room) titles[i.room] = titles[i.room] || { title: i.name, detail: '' };
-    const row = i.room ? '<a class="row" href="#c=' + encodeURIComponent(i.room) + '" data-id="' + esc(i.room) + '">' + inner + '</a>'
-      : '<div class="row">' + inner + '</div>';
-    if (i.dismiss && i.room) return '<div class="swipe" data-dismiss="' + esc(i.room) + '"><div class="act"><button class="actbtn" type="button">' + ICON_CHECK +
-      esc(S.dismiss) + '</button></div>' + row + '</div>';
-    let body = '';
-    if (i.approval) body = approvalBody(i, 'data-approve="' + esc(i.approval) + '"', i.approval);
-    else { if (i.todo) body += todoBody(i); if (i.actions && i.actions.length) body += actionsBody(i); }
-    return body ? row + '<div class="approval inboxcard">' + body + '</div>' : row;
-  }).join('');
+// Each item is one line: its chat opens on a tap; on the right the one button used most. An approval and a TODO question
+// open the sheet (Review, Answer: an approval is never allowed from the list, unseen); Done, Try again, Ask again and
+// Continue go at once, the rest of the card in the sheet behind ⋯. Three items, red first, then "Show more". The title folds
+// the inbox on this phone only (the Mac's panel stays); a new red item opens it once.
+const INBOX_PAGE = 3;
+let inboxItems = {}, inboxAll = false, inboxFolded = localStorage.getItem('inboxFolded') === '1';
+function inboxMain(i) {
+  if (i.approval) return { sheet: S.review };
+  if (i.todo && i.todo.state !== 'review') return { sheet: S.answerIt };
+  const acts = i.actions || [], a = acts.find(x => x.primary) || (acts.length === 1 ? acts[0] : null);
+  if (!a) return null;
+  return a.text === 'required' ? { sheet: a.label } : { act: a };
 }
+function inboxHasCard(i) { return !!(i.approval || i.todo || (i.actions && i.actions.length)); }
+function inboxNewRed(items) {
+  const reds = items.filter(i => i.level === 'red').map(i => i.id);
+  let seen = null;
+  try { seen = JSON.parse(localStorage.getItem('inboxRed') || 'null'); } catch (e) {}
+  if (inboxFolded && Array.isArray(seen) && reds.some(id => !seen.includes(id))) { inboxFolded = false; localStorage.setItem('inboxFolded', '0'); }
+  localStorage.setItem('inboxRed', JSON.stringify(reds));
+}
+function inboxRows(items) {
+  items = items || [];
+  inboxNewRed(items);
+  inboxItems = {};
+  if (!items.length) return '';
+  const reds = items.filter(i => i.level === 'red').length, yellows = items.length - reds, f = inboxFolded ? ' folded' : '';
+  const counts = '<span class="counts">' + (reds ? '<span><span class="dot red"></span>' + reds + '</span>' : '') +
+    (yellows ? '<span><span class="dot yellow"></span>' + yellows + '</span>' : '') + '</span>';
+  const shown = inboxAll ? items : items.slice(0, INBOX_PAGE), hidden = items.length - shown.length;
+  return '<div class="section fold inboxhead' + f + '" data-inbox-fold="1" role="button" aria-expanded="' + !inboxFolded + '">' + esc(S.inbox) + ICON_CHEV + counts + '</div>' +
+    '<div class="sbody' + f + '">' + shown.map(i => {
+    inboxItems[i.id] = i;
+    if (i.room) titles[i.room] = titles[i.room] || { title: i.name, detail: '' };
+    const name = '<span class="mark"><span class="dot ' + (i.level === 'red' ? 'red' : 'yellow') + '"></span></span>' +
+      '<span class="name"><div>' + esc(i.name) + '</div><div class="sub">' + esc([i.time, i.line].filter(Boolean).join(' · ')) + '</div></span>';
+    if (i.dismiss && i.room) return '<div class="swipe" data-dismiss="' + esc(i.room) + '"><div class="act"><button class="actbtn" type="button">' + ICON_CHECK +
+      esc(S.dismiss) + '</button></div><a class="row" href="#c=' + encodeURIComponent(i.room) + '" data-id="' + esc(i.room) + '">' + name + '</a></div>';
+    const main = inboxMain(i), more = main && main.act && (i.todo || i.actions.length > 1);
+    const button = !main ? '' : main.sheet ? '<button class="ibtn" type="button" data-sheet="' + esc(i.id) + '">' + esc(main.sheet) + '</button>'
+      : actionButton(i, main.act, 'ibtn');
+    // The name is a link (VoiceOver and the keyboard open the chat, or the sheet when there is no chat), the buttons beside it.
+    const link = i.room ? '<a class="inlink" href="#c=' + encodeURIComponent(i.room) + '">' + name + '</a>'
+      : inboxHasCard(i) ? '<a class="inlink" href="#" role="button" data-sheet="' + esc(i.id) + '">' + name + '</a>' : '<span class="inlink">' + name + '</span>';
+    return '<div class="row inrow" data-item-row="' + esc(i.id) + '"' + (i.room ? ' data-id="' + esc(i.room) + '"' : '') + '>' + link + button +
+      (more ? '<button class="imore" type="button" data-sheet="' + esc(i.id) + '" aria-label="' + esc(S.moreActions) + '">⋯</button>' : '') + '</div>';
+  }).join('') + (hidden ? '<div class="more"><button data-inbox-more="1">' + esc(S.showMore.replace('{n}', hidden)) + '</button></div>'
+    : inboxAll && items.length > INBOX_PAGE ? '<div class="more"><button data-inbox-less="1">' + esc(S.showLess) + '</button></div>' : '') + '</div>';
+}
+// The sheet: an inbox item's whole card as it was in the list (its question, result, details and every button), or a
+// chat row's menu. It follows the list while open (an item answered on the Mac closes it), not while being typed in.
+let sheetOpen = false, sheetItem = null, sheetText = '', sheetMenu = null, renaming = null, sheetStale = false, lastInbox = [];
+// What the card shows, without the time left (it changes every minute and is no reason to redraw under the finger).
+function sheetKey(i) { return stable(Object.assign({}, i, { time: null })); }
+function sheetShow(on) {
+  sheetOpen = on; document.body.classList.toggle('sheet', on);
+  $('sheet').setAttribute('aria-hidden', on ? 'false' : 'true');
+  if (on) return;
+  sheetItem = null; sheetMenu = null;
+  if (document.activeElement && $('sheet').contains(document.activeElement)) document.activeElement.blur();
+}
+function inboxSheet(i) {
+  if (sheetItem !== i.id && i.todo && i.todo.result) inboxOpen.add('r.' + i.id);   // ⋯ on a result is there to read it
+  let body = '';
+  if (i.approval) body = approvalBody(i, 'data-approve="' + esc(i.approval) + '"', i.approval);
+  else { if (i.todo) body += todoBody(i); if (i.actions && i.actions.length) body += actionsBody(i); }
+  sheetMenu = null; sheetItem = i.id; sheetText = sheetKey(i); sheetStale = false;
+  $('sheetBody').innerHTML = '<h3>' + esc(i.name) + '</h3><div class="ssub' + (i.level === 'red' ? ' red' : '') + '">' + esc([i.line, i.time].filter(Boolean).join(' · ')) + '</div>' +
+    '<div class="approval sheetcard">' + body + '</div>' +
+    (i.room ? '<a class="openchat" href="#c=' + encodeURIComponent(i.room) + '" data-open-chat="' + esc(i.room) + '">' + esc(S.openChat) + '</a>' : '');
+  if (!sheetOpen) $('sheet').scrollTop = 0;
+  sheetShow(true);
+}
+function sheetFollow(items) {
+  lastInbox = items || [];
+  if (!sheetOpen || !sheetItem) return false;
+  const i = lastInbox.find(x => x.id === sheetItem);
+  if (!i) { sheetShow(false); return true; }
+  if (sheetKey(i) === sheetText) return false;
+  if (document.activeElement && $('sheet').contains(document.activeElement) && document.activeElement.matches('textarea')) { sheetStale = true; return false; }
+  inboxSheet(i);
+  return true;
+}
+// The card changed on the Mac while an answer was typed: redrawn once the box is left (after a tap on a button has gone
+// through), and a button of the old card only redraws it, so nothing is sent to a TODO that moved on.
+function sheetFresh() {
+  if (!sheetStale) return true;
+  const i = lastInbox.find(x => x.id === sheetItem);
+  if (i && sheetKey(i) === sheetText) { sheetStale = false; return true; }
+  if (document.activeElement && document.activeElement.blur) document.activeElement.blur();   // a tap leaves the focus in the box (iOS)
+  if (i) inboxSheet(i); else sheetShow(false);
+  return false;
+}
+$('sheet').addEventListener('focusout', () => { setTimeout(() => { if (sheetStale && !$('sheet').contains(document.activeElement)) sheetFollow(lastInbox); }, 400); });
 $('list').addEventListener('toggle', e => {
   const d = e.target; if (!d.dataset || !d.dataset.open) return;
   d.open ? inboxOpen.add(d.dataset.open) : inboxOpen.delete(d.dataset.open);
@@ -988,6 +1130,7 @@ function renderList(data) {
   const assistant = data.assistant ? '<a class="row" href="#assistant"><span class="mark"></span><span class="name">' +
     esc(data.assistant) + '</span>' + (data.assistantUnread ? '<span class="badge">' + data.assistantUnread + '</span>' : '') + '</a>' : '';
   const top = assistant + inboxRows(data.inbox);
+  sheetFollow(data.inbox);
   if (!data.sections.length && !top) { $('list').innerHTML = '<div class="note">' + esc(S.empty) + '</div>'; return; }
   $('list').innerHTML = top + data.sections.map(s => {
     const sf = s.fold && isFolded(s.fold, s.folded) ? ' folded' : '';
@@ -1022,32 +1165,45 @@ async function loadList() {
     if (searching) return;
     const text = stable(data);
     // A row being swiped or held open is not redrawn under the finger, nor an answer box being typed in.
-    if (text === lastList || swBusy() || (document.activeElement && document.activeElement.matches('#list textarea'))) return;
+    if (text === lastList || swBusy() || renaming || (document.activeElement && document.activeElement.matches('#list textarea, #list input'))) return;
     lastList = text;
     renderList(data);
-  } catch (e) { $('list').innerHTML = '<div class="note">' + esc(String(e.message) === '401' ? S.noKey : (e.message || S.offline)) + '</div>'; lastList = ''; }
+  } catch (e) {
+    if (renaming) return;
+    swOpen = null; sw = null;   // the rows go with the error, so polling must not wait for a swiped row that is gone
+    $('list').innerHTML = '<div class="note">' + esc(String(e.message) === '401' ? S.noKey : (e.message || S.offline)) + '</div>'; lastList = ''; }
 }
 $('list').addEventListener('click', async e => {
   if (e.target.closest('a[href="#assistant"]')) { e.preventDefault(); go('#assistant'); return; }
   if (Date.now() - swAt < 400) { e.preventDefault(); return; }   // the end of a swipe is no tap
   const act = e.target.closest('.actbtn');
-  if (act) { e.preventDefault(); dismissRow(act.closest('.swipe')); return; }
-  if (swOpen) { e.preventDefault(); swClose(); return; }
-  const button = e.target.closest('button[data-act]');
-  if (button) { e.preventDefault(); inboxDo(button); return; }
-  const opt = e.target.closest('button[data-opt]');
-  if (opt) {
+  if (act) {
     e.preventDefault();
-    const box = $('list').querySelector('textarea[data-text="' + CSS.escape(opt.dataset.opt) + '"]');
-    if (box) { box.value = (box.value ? box.value + '\n' : '') + opt.dataset.q + ' → ' + opt.dataset.o; inboxDrafts[opt.dataset.opt] = box.value; }
+    const box = act.closest('.swipe');
+    if (act.dataset.do) chatAction(box.dataset.chat, act.dataset.do, box); else dismissRow(box);
     return;
   }
-  const decide = e.target.closest('button[data-approve]');
-  if (decide) {
+  if (swOpen) { e.preventDefault(); swClose(); return; }
+  if (e.target.closest('input')) return;
+  const button = e.target.closest('button[data-act]');
+  if (button) { e.preventDefault(); inboxDo(button); return; }
+  const sheet = e.target.closest('[data-sheet]');
+  if (sheet) { e.preventDefault(); if (inboxItems[sheet.dataset.sheet]) inboxSheet(inboxItems[sheet.dataset.sheet]); return; }
+  const inboxFold = e.target.closest('[data-inbox-fold]');
+  if (inboxFold) {
+    inboxFolded = !inboxFolded; localStorage.setItem('inboxFolded', inboxFolded ? '1' : '0');
+    inboxFold.classList.toggle('folded', inboxFolded); inboxFold.nextElementSibling.classList.toggle('folded', inboxFolded);
+    inboxFold.setAttribute('aria-expanded', String(!inboxFolded));
+    return;
+  }
+  const inboxMore = e.target.closest('[data-inbox-more], [data-inbox-less]');
+  if (inboxMore) { e.preventDefault(); inboxAll = !!inboxMore.dataset.inboxMore; lastList = ''; loadList(); return; }
+  const irow = e.target.closest('.inrow');
+  if (irow) {
     e.preventDefault();
-    decide.closest('.approval').querySelectorAll('button').forEach(x => x.disabled = true);
-    try { await api('/api/approval/' + encodeURIComponent(decide.dataset.approve), decision(decide)); } catch (err) { alert(err.message); }
-    lastList = ''; loadList();
+    const i = inboxItems[irow.dataset.itemRow];
+    if (irow.dataset.id) { irow.classList.add('pressed'); setTimeout(() => irow.classList.remove('pressed'), 400); jump = null; go('#c=' + encodeURIComponent(irow.dataset.id)); }
+    else if (i && inboxHasCard(i)) inboxSheet(i);
     return;
   }
   const more = e.target.closest('.more button');
@@ -1077,33 +1233,128 @@ $('list').addEventListener('click', async e => {
   go('#c=' + encodeURIComponent(row.dataset.id));
 });
 $('list').addEventListener('input', e => { const t = e.target.closest('textarea[data-text]'); if (t) inboxDrafts[t.dataset.text] = t.value; });
+$('sheet').addEventListener('input', e => { const t = e.target.closest('textarea[data-text]'); if (t) inboxDrafts[t.dataset.text] = t.value; });
+$('sheet').addEventListener('toggle', e => {
+  const d = e.target; if (!d.dataset || !d.dataset.open) return;
+  d.open ? inboxOpen.add(d.dataset.open) : inboxOpen.delete(d.dataset.open);
+}, true);
+$('sheetShade').addEventListener('click', () => sheetShow(false));
+$('sheet').addEventListener('click', async e => {
+  const open = e.target.closest('[data-open-chat]');
+  if (open) { e.preventDefault(); sheetShow(false); jump = null; go('#c=' + encodeURIComponent(open.dataset.openChat)); return; }
+  const item = e.target.closest('[data-menu]');
+  if (item) { e.preventDefault(); const m = sheetMenu; sheetShow(false); if (m && item.dataset.menu) chatAction(m.id, item.dataset.menu, m.box); return; }
+  const button = e.target.closest('button[data-act]');
+  if (button) { e.preventDefault(); inboxDo(button); return; }
+  const opt = e.target.closest('button[data-opt]');
+  if (opt) {
+    e.preventDefault();
+    const box = $('sheet').querySelector('textarea[data-text="' + CSS.escape(opt.dataset.opt) + '"]');
+    if (box) { box.value = (box.value ? box.value + '\n' : '') + opt.dataset.q + ' → ' + opt.dataset.o; inboxDrafts[opt.dataset.opt] = box.value; }
+    return;
+  }
+  const decide = e.target.closest('button[data-approve]');
+  if (decide) {
+    e.preventDefault();
+    if (!sheetFresh()) return;
+    const card = decide.closest('.approval');
+    card.querySelectorAll('button').forEach(x => x.disabled = true);
+    try { await api('/api/approval/' + encodeURIComponent(decide.dataset.approve), decision(decide)); sheetShow(false); }
+    catch (err) { alert(err.message); card.querySelectorAll('button').forEach(x => x.disabled = false); }
+    lastList = ''; loadList();
+  }
+});
+
+// A chat row's Rename (its name becomes a field in place, all of it selected; Return or leaving the field saves, Esc keeps
+// the old name), Pin or Unpin, and Delete after the Mac's question (POST /api/chat/<id>/rename, /pin, /delete).
+async function chatAction(id, what, box) {
+  if (!box || !box.isConnected) box = $('list').querySelector('.swipe.chat[data-chat="' + CSS.escape(id) + '"]');
+  if (!box) return;
+  if (what === 'rename') { if (swOpen === box) swOpen = null; swSet(box, 0, false); startRename(box); return; }
+  swClose();
+  if (what === 'delete' && (box.dataset.working || !confirm(S.deleteAsk.replace('{t}', (titles[id] || {}).title || '')))) return;
+  try { await api('/api/chat/' + encodeURIComponent(id) + '/' + what, what === 'pin' ? { pinned: !box.dataset.pinned } : {}); } catch (err) { alert(err.message); }
+  lastList = ''; loadList();
+}
+function startRename(box) {
+  const id = box.dataset.chat, row = box.querySelector('.row'), old = (titles[id] || {}).title || '';
+  if (!row || renaming) return;
+  const edit = document.createElement('div');
+  edit.className = 'row editing' + (row.classList.contains('child') ? ' child' : '');
+  edit.innerHTML = '<span class="mark"></span><input type="text" enterkeyhint="done" autocomplete="off" maxlength="80" aria-label="' + esc(S.renameFull) + '">';
+  const input = edit.querySelector('input');
+  input.value = old;
+  row.replaceWith(edit);
+  renaming = id;
+  input.focus(); input.setSelectionRange(0, input.value.length);
+  let done = false;
+  const finish = async save => {
+    if (done) return;
+    done = true;
+    const name = input.value.trim();
+    if (save && name && name !== old) { try { await api('/api/chat/' + encodeURIComponent(id) + '/rename', { title: name }); } catch (err) { alert(err.message); } }
+    renaming = null; lastList = ''; loadList();
+  };
+  input.addEventListener('keydown', e => {
+    if (e.isComposing) return;
+    if (e.key === 'Enter') { e.preventDefault(); input.blur(); }
+    else if (e.key === 'Escape') { e.preventDefault(); finish(false); }
+  });
+  input.addEventListener('blur', () => finish(true));
+}
+// Held (or right-clicked on a Mac): the same three in the sheet.
+function chatMenu(box) {
+  const id = box.dataset.chat;
+  sheetItem = null; sheetMenu = { id, box };
+  $('sheetBody').innerHTML = '<h3 class="mtitle">' + esc((titles[id] || {}).title || '') + '</h3><div class="sheetmenu">' +
+    '<button type="button" data-menu="rename">' + esc(S.renameFull) + '</button>' +
+    '<button type="button" data-menu="pin">' + esc(box.dataset.pinned ? S.unpin : S.pin) + '</button>' +
+    '<button type="button" data-menu="delete" class="danger"' + (box.dataset.working ? ' disabled' : '') + '>' + esc(S.delete) + '</button></div>' +
+    '<div class="sheetmenu"><button type="button" data-menu="">' + esc(S.cancel) + '</button></div>';
+  $('sheet').scrollTop = 0;
+  sheetShow(true);
+}
+$('list').addEventListener('contextmenu', e => {
+  const box = e.target.closest('.swipe.chat');
+  if (!box || e.target.closest('input')) return;
+  e.preventDefault();
+  if (!sheetOpen) chatMenu(box);
+});
 $('compose').addEventListener('click', () => go('#new'));
 
 // An AI's request in the inbox (a row with data-dismiss; approvals and TODO items have none) leaves it with a swipe to the
 // left, as in Mail: past a short way the button stays out (tap it), past 60% of the row or with a flick the request goes at
 // once (POST /api/inbox/<room>/dismiss: the Mac panel's ✓; the answer stays in the chat). Undo is in the toast for a few
 // seconds. Swipes to the right do nothing here (they are Back in a chat); in Safari not from the edges, Safari's own swipes.
-const SW_BUTTON = 88;
-let sw = null, swOpen = null, swAt = 0, toastRoom = null, toastTimer = null;
+// A chat row swipes the same way to its three buttons, but a long swipe only opens them (Delete asks first), and a
+// row held still for half a second opens its menu in the sheet.
+const SW_BUTTON = 88, SW_CHAT = 74;
+let sw = null, swOpen = null, swAt = 0, toastRoom = null, toastTimer = null, hold = null;
 function swBusy() { return !!swOpen || !!(sw && sw.on); }
+function swWidth(box) { return box.dataset.chat ? SW_CHAT * box.querySelectorAll('.actbtn').length : SW_BUTTON; }
 function swSet(box, x, animate) {
-  const row = box.querySelector('.row');
+  const row = box.querySelector('.row'), buttons = box.querySelectorAll('.actbtn'), w = Math.max(swWidth(box), -x) / buttons.length;
   row.style.transition = animate ? '' : 'none';
   row.style.transform = x ? 'translateX(' + x + 'px)' : '';
-  box.querySelector('.actbtn').style.width = Math.max(SW_BUTTON, -x) + 'px';
+  buttons.forEach(b => { b.style.width = w + 'px'; });
   if (x) box.classList.add('moving'); else setTimeout(() => { if (!row.style.transform) box.classList.remove('moving'); }, 260);
 }
 function swClose() { if (swOpen) { swSet(swOpen, 0, true); swOpen = null; } }
+function holdStop() { if (hold) { clearTimeout(hold.timer); hold = null; } }
 $('list').addEventListener('touchstart', e => {
-  sw = null;
+  sw = null; holdStop();
   const box = e.target.closest('.swipe');
   if (swOpen && box !== swOpen) { swClose(); swAt = Date.now(); return; }   // a touch elsewhere puts the open one back
-  if (!box || e.touches.length !== 1 || e.target.closest('.actbtn')) return;
+  if (!box || e.touches.length !== 1 || e.target.closest('.actbtn, input')) return;
   const t = e.touches[0];
+  if (box.dataset.chat && box !== swOpen) {
+    hold = { x: t.clientX, y: t.clientY, timer: setTimeout(() => { hold = null; sw = null; swAt = Date.now() + 600; chatMenu(box); }, 500) };
+  }
   if (!standalone && (t.clientX < 24 || t.clientX > innerWidth - 24)) return;
-  sw = { box, x: t.clientX, y: t.clientY, on: false, dx: 0, base: box === swOpen ? -SW_BUTTON : 0, lastX: t.clientX, lastT: e.timeStamp, v: 0 };
+  sw = { box, x: t.clientX, y: t.clientY, on: false, dx: 0, base: box === swOpen ? -swWidth(box) : 0, lastX: t.clientX, lastT: e.timeStamp, v: 0 };
 }, { passive: true });
 $('list').addEventListener('touchmove', e => {
+  if (hold && Math.hypot(e.touches[0].clientX - hold.x, e.touches[0].clientY - hold.y) > 10) holdStop();
   if (!sw) return;
   const t = e.touches[0], dx = t.clientX - sw.x, dy = t.clientY - sw.y;
   if (!sw.on) {
@@ -1112,15 +1363,20 @@ $('list').addEventListener('touchmove', e => {
   }
   e.preventDefault();
   sw.v = (t.clientX - sw.lastX) / Math.max(1, e.timeStamp - sw.lastT); sw.lastX = t.clientX; sw.lastT = e.timeStamp;
-  sw.dx = Math.min(0, sw.base + dx);
+  let x = Math.min(0, sw.base + dx);
+  const full = swWidth(sw.box);
+  if (sw.box.dataset.chat && x < -full) x = -full + (x + full) * 0.3;   // past its buttons the row follows less
+  sw.dx = x;
   swSet(sw.box, sw.dx, false);
 }, { passive: false });
 function swEnd() {
+  holdStop();
   const d = sw; sw = null;
   if (!d || !d.on) return;
   swAt = Date.now();
-  if (-d.dx > d.box.offsetWidth * 0.6 || (d.v < -0.9 && -d.dx > SW_BUTTON)) { dismissRow(d.box); return; }
-  if (-d.dx > SW_BUTTON * 0.6 && d.v < 0.45) { swSet(d.box, -SW_BUTTON, true); swOpen = d.box; }
+  const full = swWidth(d.box);
+  if (!d.box.dataset.chat && (-d.dx > d.box.offsetWidth * 0.6 || (d.v < -0.9 && -d.dx > full))) { dismissRow(d.box); return; }
+  if (-d.dx > Math.min(full, SW_BUTTON) * 0.6 && d.v < 0.45) { swSet(d.box, -full, true); swOpen = d.box; }
   else { swSet(d.box, 0, true); if (swOpen === d.box) swOpen = null; }
 }
 $('list').addEventListener('touchend', swEnd, { passive: true });
@@ -2242,6 +2498,7 @@ for (const el of ['notes', 'notesShade']) {
 // that scroll sideways.
 document.addEventListener('keydown', e => {
   if (e.key !== 'Escape' || e.isComposing || usagePanel.open) return;
+  if (sheetOpen) { sheetShow(false); return; }
   if (!$('viewer').classList.contains('hidden')) { $('viewer').classList.add('hidden'); return; }
   if (notesOpen) { notesShow(false); return; }
   if (current) { if (document.activeElement && document.activeElement.blur) document.activeElement.blur(); setOpen(false, true); back(); }

@@ -430,6 +430,7 @@ final class PhoneServer: ObservableObject {
     // POST /api/chat/<id>/pictures {turn} (load again), POST /api/chat/<id>/configure {account|model|effort} ("" = Auto),
     // POST /api/approval/<id> {allow, scope?, always?, split?}, POST /api/inbox/<id>/<do> {text?} (an inbox item's button:
     // dismiss and restore for an AI's request, again, retry, resume, discard, a TODO's answer, delegate, accept, changes, cancel, done),
+    // POST /api/chat/<id>/rename {title}, /pin {pinned}, /delete (a chat row's swipe; delete without a window on this Mac),
     // GET /api/project?id=<project> (its Project info, only to read), POST /api/fold {key, folded} (a list section or project folder, shared with the Mac's sidebar),
     // GET /api/usage, POST /api/usage/refresh (returns the cached reading immediately),
     // GET /api/update, POST /api/update/check, POST /api/update/install (409 while an update step runs).
@@ -514,6 +515,20 @@ final class PhoneServer: ObservableObject {
             guard let room = UUID(uuidString: parts[2]), let body = request.json else { return .error(400, "bad request") }
             if let reason = RemoteChats.configure(discussion, room: room, body) { return .error(409, reason) }
             return .json(["ok": true])
+        case ("POST", "chat", 4) where ["rename", "pin", "delete"].contains(parts[3]):
+            guard let room = UUID(uuidString: parts[2]) else { return .error(400, "bad request") }
+            let body = request.json ?? [:]
+            let why: String?
+            switch parts[3] {
+            case "rename":
+                guard let title = body["title"] as? String else { return .error(400, "bad request") }
+                why = RemoteChats.rename(discussion, room: room, title: title)
+            case "pin":
+                guard let pinned = body["pinned"] as? Bool else { return .error(400, "bad request") }
+                why = RemoteChats.pin(discussion, room: room, pinned: pinned)
+            default: why = RemoteChats.delete(discussion, room: room)
+            }
+            return why.map { .error(409, $0) } ?? .json(["ok": true])
         case ("POST", "inbox", 4):
             guard let id = UUID(uuidString: parts[2]) else { return .error(400, "bad request") }
             if let why = RemoteChats.inboxAction(discussion, id: id, do: parts[3], text: (request.json?["text"] as? String) ?? "") { return .error(409, why) }

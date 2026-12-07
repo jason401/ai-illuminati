@@ -1370,7 +1370,9 @@ again: an account the chat may call, a model of the one account answering alone,
 calls: Dismiss and Undo of a request, Ask again for a timed-out approval, Continue/Discard for a stopped split, Try again for a failed
 answer, a TODO's answer, Your call, Done, Request changes, Stop and Done without answering; `inbox` lists each item's "actions") and
 `decide(_:id:allow:scope:always:split:)` (2026-12-05: `POST /api/approval/<id>`, a card's Allow buttons from the page including Always
-Allow for an outside tool and Allow during this split for a sub-room's command). `InboxLogin` and `InboxOutside` (`shared`, `logins`,
+Allow for an outside tool and Allow during this split for a sub-room's command) and `rename(_:room:title:)`, `pin(_:room:pinned:)`,
+`delete(_:room:)` (2026-12-06: `POST /api/chat/<id>/rename`, `/pin`, `/delete`, a chat row's swipe on the page, the Mac's right-click
+Rename, Pin and Delete without a window on the Mac: the page asks before deleting; a chat answering, or with a job running, is refused). `InboxLogin` and `InboxOutside` (`shared`, `logins`,
 `signIn`; 2026-12-05): an outside MCP server that stopped for its sign-in lives in AIIntegrations, which AIChat may not import, so the
 App hands the servers to the inbox and its Sign In button back. `InboxWatch` (`shared`, `Item` and its fields, `appeared`, `start`, `stop`, `ids`; 2026-12-05):
 the iPhone notifications follow new inbox items, which only AIChat can work out, and are sent by AIRemote, which only the App may

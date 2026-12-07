@@ -773,16 +773,28 @@ public final class Discussion: ObservableObject {
         alert.addButton(withTitle: L("취소", "Cancel"))
         alert.window.initialFirstResponder = field
         guard alert.runModal() == .alertFirstButtonReturn else { return }
-        let name = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty, let index = conversations.firstIndex(where: { $0.id == id }) else { return }
+        _ = rename(id, to: field.stringValue)
+    }
+
+    // The new name itself (the phone's rename, and the window above): false for an empty name or a chat that is gone.
+    func rename(_ id: UUID, to text: String) -> Bool {
+        let name = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, let index = conversations.firstIndex(where: { $0.id == id }) else { return false }
         conversations[index].title = String(name.prefix(80))
         ChatStore.save(conversations[index])
+        return true
     }
 
     func togglePin(_ id: UUID) {
-        guard let i = conversations.firstIndex(where: { $0.id == id }), conversations[i].hasContent else { return }
-        conversations[i].pinned = conversations[i].pinned == true ? nil : true
+        _ = setPinned(id, conversations.first { $0.id == id }?.pinned != true)
+    }
+
+    // Pinned or not as asked (the phone sends the state it shows, so a second tap from a stale list does not undo the first).
+    func setPinned(_ id: UUID, _ on: Bool) -> Bool {
+        guard let i = conversations.firstIndex(where: { $0.id == id }), conversations[i].hasContent, conversations[i].meetingOf == nil else { return false }
+        conversations[i].pinned = on ? true : nil
         ChatStore.save(conversations[i])
+        return true
     }
 
     // Deletes every saved chat (or all but the pinned ones), each the same way as deleting one.
@@ -1083,17 +1095,38 @@ public final class Discussion: ObservableObject {
         }
     }
 
+    // The phone's delete, after its own confirm: the same checks as delete, but why not instead of a window on this Mac.
+    // A chat with jobs still running is left to the Mac, whose window asks whether to stop them.
+    func deleteAsked(_ id: UUID) -> String? {
+        guard let conversation = conversations.first(where: { $0.id == id }), conversation.meetingOf == nil else {
+            return L("대화를 찾지 못했어요.", "Chat not found.")
+        }
+        guard !stoppingJobsForDeletion, runningRooms.isDisjoint(with: deletionRooms([conversation])) else {
+            return L("이 채팅이나 하위 채팅에서 답변 중이에요. 끝난 뒤 다시 시도해 주세요.", "This chat or one of its sub-chats is answering. Try again when it finishes.")
+        }
+        guard deletionRooms([conversation]).allSatisfy({ JobLink.shared.running(room: $0).isEmpty }) else {
+            return L("이 채팅에서 작업이 실행 중이에요. Mac에서 지워 주세요.", "A job is running in this chat. Delete it on the Mac.")
+        }
+        do { try remove(conversation) } catch {
+            return L("저장된 파일을 지우지 못해 대화를 그대로 유지했어요. ", "The saved file could not be deleted. The chat was kept. ") + error.localizedDescription
+        }
+        return nil
+    }
+
     private func deleteConfirmed(_ conversation: Conversation) {
-        let id = conversation.id
         do {
-            try ChatStore.delete(conversation)
+            try remove(conversation)
         } catch {
             let failure = NSAlert()
             failure.messageText = L("대화를 삭제하지 못했어요", "Could not delete chat")
             failure.informativeText = L("저장된 파일을 지우지 못해 대화를 그대로 유지했습니다.\n", "The saved file could not be deleted. Your chat has been kept.\n") + error.localizedDescription
             failure.runModal()
-            return
         }
+    }
+
+    private func remove(_ conversation: Conversation) throws {
+        let id = conversation.id
+        try ChatStore.delete(conversation)
         conversations.removeAll { $0.id == id }
         roomDrafts[id] = nil
         removeMeetings(of: id)

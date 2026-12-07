@@ -429,6 +429,30 @@ func testPhoneServer() {
            "phone page: an AI's request swipes out of the inbox, with Undo")
     expect(swipePage.contains("data-act=") && swipePage.contains("data-always=") && swipePage.contains("data-split=") && swipePage.contains("function todoBody")
            && swipePage.contains("'#inbox'"), "phone page: inbox items carry their buttons, TODO questions and the other Allow buttons")
+    // The inbox is one line per item (the card in the sheet, three items before "Show more", folding on this phone only).
+    expect(swipePage.contains("class=\"row inrow\"") && swipePage.contains("function inboxSheet(") && swipePage.contains("INBOX_PAGE = 3")
+           && swipePage.contains("data-inbox-fold") && swipePage.contains("localStorage.setItem('inboxFolded'") && !swipePage.contains("inboxcard"),
+           "phone page: inbox items are short rows whose cards open in a sheet, folding on the phone")
+    // A chat row's swipe: Rename, Pin, Delete without a window on the Mac.
+    var named = Conversation(); named.title = "Swipe me"; named.turns = [ChatTurn(question: "Hi")]
+    chat.conversations.append(named); ChatStore.save(named)
+    expect(call("POST", "/api/chat/\(named.id.uuidString)/rename", ["title": "  Renamed  "]).0 == 200 && chat.conversation(named.id).title == "Renamed",
+           "phone server: rename from a chat row's swipe")
+    expect(call("POST", "/api/chat/\(named.id.uuidString)/rename", ["title": "  "]).0 == 409 && chat.conversation(named.id).title == "Renamed"
+           && call("POST", "/api/chat/\(named.id.uuidString)/rename").0 == 400, "phone server: an empty name keeps the old one")
+    expect(call("POST", "/api/chat/\(named.id.uuidString)/pin", ["pinned": true]).0 == 200 && chat.conversation(named.id).pinned == true
+           && call("POST", "/api/chat/\(named.id.uuidString)/pin", ["pinned": true]).0 == 200 && chat.conversation(named.id).pinned == true
+           && call("POST", "/api/chat/\(named.id.uuidString)/pin", ["pinned": false]).0 == 200 && chat.conversation(named.id).pinned == nil,
+           "phone server: pin sets the state the phone shows, so a second tap does not undo the first")
+    chat.runningRooms.insert(named.id)
+    expect(call("POST", "/api/chat/\(named.id.uuidString)/delete").0 == 409 && chat.conversations.contains { $0.id == named.id },
+           "phone server: a chat answering is not deleted")
+    chat.runningRooms.remove(named.id)
+    expect(call("POST", "/api/chat/\(named.id.uuidString)/delete").0 == 200 && !chat.conversations.contains { $0.id == named.id }
+           && call("POST", "/api/chat/\(named.id.uuidString)/delete").0 == 409 && call("POST", "/api/chat/nope/delete").0 == 400,
+           "phone server: delete from the phone, once")
+    expect(swipePage.contains("class=\"swipe chat\"") && swipePage.contains("data-do=\"delete\"") && swipePage.contains("'/rename', { title: name }")
+           && swipePage.contains("function chatMenu(") && swipePage.contains("confirm(S.deleteAsk"), "phone page: chat rows swipe to Rename, Pin and Delete")
     // Dismiss and Undo saved these chats: gone from the test home too, so a later Discussion (testProjectHandoff's
     // Inbox) does not load them.
     for leftover in [waiting.id, failed.id] { try? ChatStore.delete(chat.conversation(leftover)) }

@@ -63,7 +63,8 @@ enum AssistantActivityText {
     }
     static func bytes(_ count: Int) -> String { count < 1024 ? "\(count) B" : String(format: "%.1f KB", Double(count) / 1024) }
     static func firstLine(_ text: String?) -> String? {
-        text?.split(separator: "\n").first.map { String($0.prefix(80)) }
+        guard let text, !AssistantContext.isQuiet(text) else { return nil }
+        return text.replacingOccurrences(of: "**", with: "").split(separator: "\n").first.map { String($0.prefix(80)) }
     }
     static func dayTitle(_ day: String) -> String {
         let today = AssistantStore.day(Date()), yesterday = AssistantStore.day(Date().addingTimeInterval(-86_400))
@@ -204,7 +205,8 @@ struct AssistantActivityPanel: View {
     private func row(_ run: AssistantRun) -> some View {
         let live = center.liveRun?.id == run.id
         let (label, color) = AssistantActivityText.outcome(run, live: live)
-        let title = [label, run.kind == .digest ? run.why.map { String($0.prefix(60)) } : AssistantActivityText.firstLine(run.answer) ?? AssistantActivityText.firstLine(run.why)]
+        let title = [label, run.kind == .digest ? run.why.map { String($0.prefix(60)) }
+                     : AssistantActivityText.firstLine(run.answer) ?? AssistantActivityText.firstLine(run.why) ?? (run.outcome == .quiet ? L("할 말 없음", "nothing to say") : nil)]
             .compactMap { $0 }.joined(separator: " · ")
         let sub = [AssistantActivityText.trigger(run.trigger), run.engine, run.tools.isEmpty ? nil : L("도구 \(run.tools.count)", "\(run.tools.count) tools"),
                    live ? nil : AssistantActivityText.duration(run.seconds)].compactMap { $0 }.joined(separator: " · ")

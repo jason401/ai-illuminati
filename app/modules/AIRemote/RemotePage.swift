@@ -87,7 +87,7 @@ public enum RemotePage {
             "act_toolN": L("도구 {n}", "{n} tools"), "act_refused": L("거절 {n}", "{n} refused"),
             "act_sec": L("초", " s"), "act_min": L("분", " min"), "act_more": L("펼치기 ({n})", "More ({n})"),
             "act_where": L("기록은 비서가 돈 Mac에 있어 · 읽기 전용", "Kept on the Mac that ran it · read only"),
-            "act_came": L("받은 내용", "What came in"), "act_wrote": L("내가 쓴 말", "What you wrote"),
+            "act_came": L("받은 내용", "What came in"), "act_nothing": L("할 말 없음", "nothing to say"), "act_wrote": L("내가 쓴 말", "What you wrote"),
             "assistant_proposed": L("승인 대기", "Needs approval"),
             "assistant_approved": L("승인됨", "Approved"),
             "assistant_rejected": L("거절됨", "Declined"),
@@ -507,7 +507,7 @@ mark { background:rgba(255,214,10,.45); color:inherit; border-radius:3px; paddin
 .alink { display:inline-block; color:var(--accent); font-size:14px; text-decoration:none; margin-top:6px; }
 .amenu { display:none; }
 /* 활동: the folded gray line for background work in the lane, and the sheet's rows and steps. */
-.afold { align-self:center; border:0; background:var(--fill); color:var(--dim); font:500 12px -apple-system, system-ui; border-radius:12px; padding:5px 12px; margin:0 0 22px; }
+.afold { display:block; border:0; background:var(--fill); color:var(--dim); font:500 12px -apple-system, system-ui; border-radius:12px; padding:5px 12px; margin:0 auto 22px; }
 #activityTool { position:relative; }
 #activityTool.live::after { content:''; position:absolute; top:10px; right:10px; width:7px; height:7px; border-radius:50%; background:#30d158; }
 .actbar { display:flex; align-items:center; gap:8px; margin:2px 0 8px; }
@@ -2440,7 +2440,8 @@ function activityList() {
     const shown = runs.filter(actShown);
     h += shown.length ? shown.map(r => {
       const live = r.outcome === 'running' && lastLive === r.id;
-      const title = [actOutcome(r, live), r.kind === 'digest' ? (r.why || '') : String(r.answer || r.why || '').split('\n')[0]].filter(Boolean).join(' · ');
+      const said = /^\W*QUIET\W*$/i.test(r.answer || '') ? '' : String(r.answer || r.why || '').replace(/\*\*/g, '').split('\n')[0];
+      const title = [actOutcome(r, live), r.kind === 'digest' ? (r.why || '') : said || (r.outcome === 'quiet' ? S.act_nothing : '')].filter(Boolean).join(' · ');
       const sub = [S['act_' + r.trigger] || r.trigger, r.engine, r.tools ? S.act_toolN.replace('{n}', r.tools) : '', live ? '' : actDur(r.seconds)].filter(Boolean).join(' · ');
       return '<button class="arow' + (actMarked.has(r.id) ? ' mark' : '') + '" data-act-run="' + esc(r.id) + '"><span class="adot" style="background:' +
         (live || r.outcome !== 'running' ? ACT_COLOR[r.outcome] || '#8e8e93' : '#8e8e93') + '"></span><span class="atime">' + esc(actTime(r.at)) + '</span><span class="amain"><b' +

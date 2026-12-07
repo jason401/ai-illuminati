@@ -611,8 +611,9 @@ private struct AssistantLane: View {
             while next < silent.count, date.map({ silent[next].started < $0 }) ?? true { group.append(silent[next]); next += 1 }
             let whole = state.historyLimit == 0 && messages.count < 400   // the whole lane shown: background work before it too
             // One line per day: a line opens its day in the panel.
-            for (_, part) in Dictionary(grouping: group, by: { AssistantStore.day($0.started) }).sorted(by: { $0.key < $1.key }) {
+            for (day, part) in Dictionary(grouping: group, by: { AssistantStore.day($0.started) }).sorted(by: { $0.key < $1.key }) {
                 guard let first = part.first, part.contains(where: { $0.kind == .turn }), whole || first.started >= (messages.first?.at ?? .distantPast) else { continue }
+                if day != lastDay { lastDay = day; result.append(.day(day, Self.dayTitle(first.started))) }
                 result.append(.fold(first.id, part))
             }
         }
@@ -644,7 +645,7 @@ private struct AssistantLane: View {
         return HStack {
             Rectangle().fill(Color.secondary.opacity(0.25)).frame(height: 1)
             Button { activity.show(group: runs) } label: {
-                Text(parts.joined(separator: " · ") + " ›").font(.caption).foregroundStyle(.secondary)
+                Text(parts.joined(separator: " · ") + " ›").font(.caption).foregroundStyle(.secondary).fixedSize()
                     .padding(.horizontal, 12).frame(height: 24)
                     .background(Color.secondary.opacity(0.12), in: Capsule())
             }

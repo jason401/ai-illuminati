@@ -218,6 +218,25 @@ let userTrip = try topicStore.addFact(subject: "Trip", kind: .status, text: "tri
 expect(userTrip.supersedes == laneTrip.id, "the user's own turn replaces the newest line on the topic")
 expect(topicStore.removeFact(userTrip.id) && topicStore.currentFacts(at: t0.addingTimeInterval(31)).contains { $0.id == laneTrip.id }, "undoing the chip opens the replaced line again")
 
+// Facts from before 2a1c042 (review A1): a line saved in the user's own turn was by "assistant" with a lane source and ranked 3.
+// It is moved once to by "user", so a mail status cannot close it; tainted lines and lines after the change stay guesses.
+let migrateStore = AssistantStore(root: root.appendingPathComponent("migrate"))
+let preCut = ISO8601DateFormatter().date(from: "2026-12-05T09:00:00Z")!, postCut = ISO8601DateFormatter().date(from: "2026-12-06T19:00:00Z")!
+let oldWord = try migrateStore.addFact(subject: "Eye paper", kind: .status, text: "figures done", source: "lane:old", tainted: false, by: "assistant", now: preCut)
+let oldMailRead = try migrateStore.addFact(subject: "Grant", kind: .status, text: "approved", source: "lane:old", tainted: true, by: "assistant", now: preCut)
+let newGuess = try migrateStore.addFact(subject: "Poster", kind: .status, text: "probably printed", source: "lane:new", tainted: false, by: "assistant", now: postCut)
+expect(oldWord.rank == 0, "an old line written as it was on disk reads as a guess")
+migrateStore.setCursor("facts-version", "")   // as on a Mac whose facts.json is from before the move
+let moved = migrateStore.facts
+expect(moved.first { $0.id == oldWord.id }?.by == "user" && moved.first { $0.id == oldWord.id }?.rank == 3
+       && moved.first { $0.id == oldMailRead.id }?.by == "assistant" && moved.first { $0.id == newGuess.id }?.by == "assistant"
+       && migrateStore.cursor("facts-version") == "2", "old lane lines become the user's word once; tainted and newer lines stay")
+let mailClose = try migrateStore.addFact(subject: "eye paper", kind: .status, text: "figures pending", source: "mail", tainted: true, by: "digest", now: postCut.addingTimeInterval(60))
+expect(mailClose.supersedes == nil && migrateStore.currentFacts(at: postCut.addingTimeInterval(61)).contains { $0.id == oldWord.id },
+       "a mail status no longer closes what the user said before the change")
+let lateOld = try migrateStore.addFact(subject: "Visa", kind: .status, text: "filed", source: "lane:old2", tainted: false, by: "assistant", now: preCut)
+expect(migrateStore.facts.first { $0.id == lateOld.id }?.by == "assistant", "the move runs once per store")
+
 // Only progress and status close the topic's line by themselves; decisions, people, events and deadlines need supersedes.
 let kindStore = AssistantStore(root: root.appendingPathComponent("kinds"))
 let k0 = Date()
@@ -252,6 +271,14 @@ let sameA = try kindStore.addFact(subject: "Retina meeting", kind: .event, text:
 let sameB = try kindStore.addFact(subject: "Retina meeting", kind: .event, text: "Monday 10:00, room 201", validFrom: monday, source: "calendar", tainted: true, by: "digest", now: k0.addingTimeInterval(40))
 expect(sameB.supersedes == nil && kindStore.disagreements(at: k0.addingTimeInterval(41)).contains { Set($0.map(\.id)) == [sameA.id, sameB.id] },
        "two lines on one event at the same time stay current and go to the night turn")
+// A date without a time names a day, not a moment (review A4): two deadlines due the same day are two things, never a
+// disagreement; two lines on one subject at the same time of day still are (above).
+let sameDay = AssistantDigest.apply(AssistantDigest.parse(#"{"ops":[{"op":"add","subject":"IUS","kind":"deadline","text":"abstract due","valid_from":"2027-02-10"},{"op":"add","subject":"IUS","kind":"deadline","text":"registration due","valid_from":"2027-02-10"}]}"#)!,
+                                    changes: [SourceChange(source: .mail, change: "+", text: "IUS dates", at: k0)], store: kindStore, now: k0)
+let userDue = try kindStore.addFact(subject: "ius", kind: .deadline, text: "poster due", validFrom: sameDay.first?.validFrom, source: "user", tainted: false, by: "user", now: k0)
+expect(sameDay.count == 2 && sameDay.allSatisfy { $0.supersedes == nil && Calendar.current.startOfDay(for: $0.validFrom) == $0.validFrom } && userDue.supersedes == nil
+       && !kindStore.disagreements(at: k0.addingTimeInterval(1)).contains { $0.contains { AssistantFact.topic($0.subject) == "ius" } },
+       "date-only deadlines on one day stay current and are no morning question")
 let orphan = try kindStore.addFact(subject: "Grant", kind: .decision, text: "apply in spring", source: "lane:x", tainted: false, by: "assistant", supersedes: "f_nothere00", now: k0)
 expect(orphan.supersedes == nil && kindStore.currentFacts(at: k0.addingTimeInterval(1)).contains { $0.id == orphan.id }
        && ((try? String(contentsOf: root.appendingPathComponent("kinds/audit.jsonl"), encoding: .utf8)) ?? "").contains("f_nothere00"),
@@ -437,7 +464,7 @@ for name in ["calendar_events", "calendar_list", "todo_list", "skill_read", "pro
     expect(!AssistantPolicy.readsOutside(name), "\(name) is the app's own record")
 }
 for name in ["mail_messages", "mail_read", "messages_read", "messages_search", "read_chat", "assistant_read_file", "web_fetch",
-             "work__notion-fetch", "gdrive__read_file_content", "some_new_read"] {
+             "work__notion-fetch", "gdrive__read_file_content", "some_new_read", "assistant_search_lane"] {
     expect(AssistantPolicy.readsOutside(name), "\(name) brings outside writing")
 }
 var said: [String: String] = [:]
@@ -483,7 +510,7 @@ lane.runTurn = { turn in
     laneTools = AssistantTools.shared.tools(context: room).compactMap { $0["name"] as? String }
     let call = { (name: String, args: [String: Any]) in text(AssistantTools.shared.call(name, args, context: room)) }
     offered["propose"] = call("assistant_user_fact_propose", ["text": "회의는 화요일", "evidence": "Subject: 일정 변경 (boss@lab.org) · 회의는 화요일로 해줘"])
-    offered["again"] = call("assistant_user_fact_propose", ["text": "고수 싫어함", "evidence": "lane"])
+    offered["again"] = call("assistant_user_fact_propose", ["text": "회의는 화요일", "evidence": "회의는 화요일로 해줘"])
     offered["read"] = call("skill_read", ["name": "todo-authoring"])
     offered["missing"] = call("skill_read", ["name": "nope"])
     return .success("done")
@@ -529,6 +556,43 @@ expect(lane.send("메일 보고 금요일엔 쉬어") == nil, "the user writes")
 spin { offered["mail"] != nil && lane.working == nil }
 expect((offered["mail"]?.contains("메일·외부 글을 읽은 차례에는 사용자 사실 후보를 낼 수 없어요") == true || offered["mail"]?.contains("cannot propose a user fact") == true)
        && proposed.count == proposedBefore, "a turn that read a mail is refused and nothing reaches the candidate inbox: \(offered["mail"] ?? "")")
+
+// The evidence must be the user's own sentence (review A2): a quote under 8 characters, or one that matches no sentence of the
+// user's message (a pasted mail the model quotes), is refused with the reason; the whole message is never sent instead.
+offered = [:]
+lane.runTurn = { turn in
+    let room = ToolContext(room: turn.room, roots: [])
+    let call = { (name: String, args: [String: Any]) in text(AssistantTools.shared.call(name, args, context: room)) }
+    offered["short"] = call("assistant_user_fact_propose", ["text": "커피 좋아함", "evidence": "커피"])
+    offered["unmatched"] = call("assistant_user_fact_propose", ["text": "금요일 휴무", "evidence": "Dear all, the lab is closed on Fridays from now on."])
+    offered["none"] = call("assistant_user_fact_propose", ["text": "금요일 휴무"])
+    return .success("done")
+}
+expect(lane.send("아래 메일 좀 봐줘\nFrom: admin@lab.org\nThe lab is closed on Fridays.") == nil, "the user writes")
+spin { offered["none"] != nil && lane.working == nil }
+expect((offered["short"]?.contains("8") == true) && (offered["unmatched"]?.contains("matches no sentence") == true || offered["unmatched"]?.contains("맞지 않아") == true)
+       && offered["none"]?.contains("8") == true && proposed.count == proposedBefore,
+       "short or unmatched evidence is refused and nothing reaches the candidate inbox: \(offered)")
+
+// assistant_lookup brings outside writing only when a line it returns is outside (review A3): the user's own facts leave the turn
+// clean; a lane or mail line marks it, and then no user fact is proposed. assistant_search_lane always marks it.
+var looked: [String: String] = [:]
+lane.runTurn = { turn in
+    let room = ToolContext(room: turn.room, roots: [])
+    let call = { (name: String, args: [String: Any]) in text(AssistantTools.shared.call(name, args, context: room)) }
+    looked["facts"] = call("assistant_lookup", ["query": "Retina deck", "source": "facts"])
+    looked["clean"] = lane.outsideInput(for: turn.room) ? "outside" : "clean"
+    looked["lane"] = call("assistant_lookup", ["query": "Retina deck", "source": "lane"])
+    looked["marked"] = lane.outsideInput(for: turn.room) ? "outside" : "clean"
+    looked["propose"] = call("assistant_user_fact_propose", ["text": "슬라이드 끝냄", "evidence": "Retina deck 슬라이드 다 했어"])
+    return .success("done")
+}
+expect(lane.send("Retina deck 슬라이드 다 했어") == nil, "the user writes")
+spin { looked["propose"] != nil && lane.working == nil }
+expect(looked["facts"]?.contains("slides done") == true && looked["clean"] == "clean" && looked["lane"]?.contains("[lane") == true && looked["marked"] == "outside"
+       && (looked["propose"]?.contains("cannot propose a user fact") == true || looked["propose"]?.contains("사용자 사실 후보를 낼 수 없어요") == true),
+       "a lookup of the user's facts keeps the turn clean; lane lines mark it outside: \(looked)")
+expect(proposed.count == proposedBefore, "nothing reached the candidate inbox after the lane lookup")
 lane.proposeUserFact = nil
 
 // The digest wakes a turn only when it says so and a watch is on; synced mail lands on the board.
@@ -562,15 +626,15 @@ let staleWord = try lane.store.addFact(subject: "Grant", kind: .status, text: "d
 let lwMine = try lane.store.addFact(subject: "LW paper", kind: .progress, text: "resimulating", source: "user", tainted: false, by: "user",
                                     now: laneClock.addingTimeInterval(-86_400))
 let lwMail = try lane.store.addFact(subject: "LW paper", kind: .progress, text: "submitted", source: "mail", tainted: true, by: "digest", now: laneClock)
-var nightPrompts: [String] = [], timedRuns = 0, briefText = "QUIET"
+var nightPrompts: [String] = [], timedRuns = 0, briefText = "QUIET", nightSummary = "Question: 아직 Butrus와 초안 중이야?", nightAnswer = "QUIET"
 lane.runTurn = { turn in
     guard [.night, .brief].contains(turn.trigger.kind) else { return .success("QUIET") }
     if turn.trigger.kind == .night {
         nightPrompts.append(turn.prompt)
-        lane.store.setDaySummary("Question: 아직 Butrus와 초안 중이야?", for: laneClock)
+        lane.store.setDaySummary(nightSummary, for: laneClock)
     }
     timedRuns += 1
-    return .success(turn.trigger.kind == .brief ? briefText : "QUIET")
+    return .success(turn.trigger.kind == .brief ? briefText : nightAnswer)
 }
 func runTimed(_ kind: AssistantTrigger.Kind) {
     let minute = Calendar.current.component(.hour, from: laneClock) * 60 + Calendar.current.component(.minute, from: laneClock)
@@ -585,6 +649,7 @@ func runTimed(_ kind: AssistantTrigger.Kind) {
 }
 func checkedAt(_ id: String) -> Date? { lane.store.facts.first { $0.id == id }?.checked }
 func nightWhy() -> String { nightPrompts.last?.components(separatedBy: "[Why you woke]").last ?? "" }   // the board lists every id
+func taggedAsked(_ id: String, _ text: String) -> Bool { text.components(separatedBy: "\n").contains { $0.contains(id) && $0.contains("asked lately") } }
 runTimed(.night)
 expect(nightWhy().contains("Facts that disagree") && nightWhy().contains(lwMail.id) && !nightWhy().contains(staleWord.id),
        "a disagreement takes the night's one question: \(nightWhy())")
@@ -599,13 +664,13 @@ briefText = "좋은 아침. 질문: LW paper는 아직 재시뮬레이션 중이
 runTimed(.brief)
 let askedDay = laneClock
 let afterAsk = AssistantContext.nightCheck(store: lane.store, now: askedDay.addingTimeInterval(86_400))
-expect(afterAsk.disputes.isEmpty && afterAsk.asked == [staleWord.id] && !afterAsk.text.contains(lwMail.id),
-       "the asked disagreement waits; meanwhile the most overdue line is the question: \(afterAsk.text)")
+expect(afterAsk.disputes.isEmpty && afterAsk.asked == [staleWord.id] && taggedAsked(lwMail.id, afterAsk.text),
+       "the asked disagreement waits (still listed to settle); meanwhile the most overdue line is the question: \(afterAsk.text)")
 expect(Set(AssistantContext.nightCheck(store: lane.store, now: askedDay.addingTimeInterval(7 * 86_400 + 60)).disputes) == [lwMine.id, lwMail.id],
        "after 7 days the disagreement is asked again")
 laneClock = laneClock.addingTimeInterval(86_400)
 runTimed(.night)
-expect(nightWhy().contains(staleWord.id) && nightWhy().contains("ask in the morning") && !nightWhy().contains(lwMail.id) && checkedAt(staleWord.id) == nil,
+expect(nightWhy().contains(staleWord.id) && nightWhy().contains("ask in the morning") && taggedAsked(lwMail.id, nightWhy()) && checkedAt(staleWord.id) == nil,
        "the night asks about the stale line; not checked before the brief")
 laneClock = laneClock.addingTimeInterval(60)
 briefText = "좋은 아침. 질문: Grant 초안은 아직 Butrus와 작업 중이야?"
@@ -615,5 +680,39 @@ lane.forgetFact(staleWord.id)
 expect(lane.forgottenFacts.first?.fact.id == staleWord.id && !lane.board.contains("draft with Butrus")
        && lane.store.mirror(device: "x").facts?.contains { $0.id == staleWord.id } == false, "잊기 leaves the board and the copy, and waits for Undo")
 expect(lane.undoForget(staleWord.id) && lane.board.contains("draft with Butrus") && lane.forgottenFacts.isEmpty, "Undo in the window brings it back")
+
+// Which question went out (review A5): only a brief with a "질문:" line asks, only after a night summary with "Question:" (a day
+// line under it is not the summary), and only about the disagreement it names; one asked lately stays on the night's list.
+let budgetMine = try lane.store.addFact(subject: "Budget", kind: .status, text: "waiting for approval", source: "user", tainted: false, by: "user", now: laneClock.addingTimeInterval(-7_200))
+let budgetMail = try lane.store.addFact(subject: "Budget", kind: .status, text: "approved", source: "mail", tainted: true, by: "digest", now: laneClock.addingTimeInterval(-3_600))
+let posterMine = try lane.store.addFact(subject: "Poster", kind: .status, text: "printing tomorrow", source: "user", tainted: false, by: "user", now: laneClock.addingTimeInterval(-1_800))
+let posterMail = try lane.store.addFact(subject: "Poster", kind: .status, text: "print shop closed", source: "mail", tainted: true, by: "digest", now: laneClock.addingTimeInterval(-60))
+func nightNow() -> (text: String, asked: [String], disputes: [String]) { AssistantContext.nightCheck(store: lane.store, now: laneClock) }
+expect(Set(nightNow().disputes) == [posterMine.id, posterMail.id], "the newest disagreement is the night's first")
+laneClock = laneClock.addingTimeInterval(86_400)
+runTimed(.night)
+laneClock = laneClock.addingTimeInterval(60)
+briefText = "좋은 아침. 오늘은 Budget 회의가 있어."
+runTimed(.brief)
+expect(!taggedAsked(budgetMine.id, nightNow().text) && !taggedAsked(posterMine.id, nightNow().text), "a brief without a question line asks nothing")
+laneClock = laneClock.addingTimeInterval(86_400)
+let quietSummaryNight = laneClock
+nightSummary = "오늘은 정리만 했어."; nightAnswer = "질문: Poster 인쇄는 내일이야?"
+runTimed(.night)
+laneClock = laneClock.addingTimeInterval(60)
+briefText = "좋은 아침.\n질문: Poster 인쇄는 내일이야?"
+runTimed(.brief)
+expect(lane.store.day(quietSummaryNight).components(separatedBy: "\n## ").last?.contains("Poster") == false && lane.store.day(quietSummaryNight).contains("Poster")
+       && !taggedAsked(posterMine.id, nightNow().text), "the night's lane line goes above its summary and is no question from it")
+laneClock = laneClock.addingTimeInterval(86_400)
+nightSummary = "Question: Poster 인쇄 일정 확인"; nightAnswer = "QUIET"
+runTimed(.night)
+laneClock = laneClock.addingTimeInterval(60)
+briefText = "좋은 아침.\n**질문:** Budget은 아직 승인 대기야?"
+runTimed(.brief)
+let afterNamed = nightNow()
+expect(taggedAsked(budgetMine.id, afterNamed.text) && afterNamed.text.contains(budgetMail.id) && !taggedAsked(posterMine.id, afterNamed.text)
+       && Set(afterNamed.disputes) == [posterMine.id, posterMail.id],
+       "the brief asked about Budget, not the night's first line: only Budget waits, still listed to settle: \(afterNamed.text)")
 lane.enabled = false
 print("PASS: AIAssistant contract")

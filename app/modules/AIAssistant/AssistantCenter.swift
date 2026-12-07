@@ -505,7 +505,7 @@ public final class AssistantCenter: ObservableObject {
                 post(message)
                 store.dayLine("\(persona.shownName) (\(trigger.kind.rawValue)): " + String(text.replacingOccurrences(of: "\n", with: " ").prefix(100)), message: message.id, at: at)
                 if trigger.kind != .user { tell(String(text.split(separator: "\n").first ?? "").prefix(180).description, at: at) }
-                if trigger.kind == .brief { questionWentOut(at) }
+                if trigger.kind == .brief { questionWentOut(at, brief: text) }
             }
             working = nil
         case .failure(let failure):
@@ -533,15 +533,28 @@ public final class AssistantCenter: ObservableObject {
         pump()
     }
 
-    // The morning brief reached the lane with last night's question (the night summary has one): its lines are checked
-    // (a new check period) and its disagreement waits AssistantLimits.disputeAgain before it is asked again.
-    private func questionWentOut(_ at: Date) {
+    // The morning brief reached the lane with last night's question (the night summary has one, the brief a "질문:" line):
+    // the lines that line names (by id or subject) are checked (a new check period) or their disagreement waits
+    // AssistantLimits.disputeAgain. Naming none, the night's one line counts only when it is the only one left open; a
+    // question that never went out, or went out about another line, marks nothing (asked again beats never asked).
+    private func questionWentOut(_ at: Date, brief: String) {
         guard let question = store.pendingQuestion else { return }
         store.pendingQuestion = nil
         let summary = store.day(question.night).components(separatedBy: "\n## ").dropFirst().joined(separator: "\n")
-        guard at.timeIntervalSince(question.night) < 86_400, summary.contains("Question:") || summary.contains("질문:") else { return }
-        store.markChecked(question.checks, at: at)
-        store.markAsked(question.disputes, at: at)
+        guard at.timeIntervalSince(question.night) < 86_400, AssistantContext.question(in: summary) != nil,
+              let asked = AssistantContext.question(in: brief)?.lowercased() else { return }
+        let facts = store.currentFacts(at: at)
+        func named(_ id: String) -> Bool {
+            let subject = facts.first { $0.id == id }.map { AssistantFact.topic($0.subject) } ?? ""
+            return asked.contains(id) || (subject.count >= 2 && asked.contains(subject))
+        }
+        let open = store.disagreements(at: at).filter { !AssistantContext.askedLately($0, at: at) }.map { $0.map(\.id) }
+        var disputes = open.filter { $0.contains(where: named) }, checks = question.checks.filter(named)
+        if disputes.isEmpty && checks.isEmpty {
+            if !question.disputes.isEmpty && open.count == 1 { disputes = open } else if open.isEmpty && question.checks.count == 1 { checks = question.checks }
+        }
+        store.markChecked(checks, at: at)
+        store.markAsked(disputes.flatMap { $0 }, at: at)
     }
 
     // A background word reaches the user: the face shows it at once; a push only outside quiet hours.

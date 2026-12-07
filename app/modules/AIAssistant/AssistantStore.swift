@@ -128,7 +128,7 @@ public final class AssistantStore {
         var ledger = read("ledger.json", [LedgerItem].self) ?? []
         ledger.removeAll { $0.fromMessage == id }
         write("ledger.json", ledger)
-        var facts = read("facts.json", [AssistantFact].self) ?? []
+        var facts = factList()
         if facts.contains(where: { $0.message == id }) { facts.removeAll { $0.message == id }; write("facts.json", facts) }
         let forgotten = forgottenLines(at: Date())     // a line the window forgot goes with its message too (no Undo)
         if forgotten.contains(where: { $0.fact.message == id }) { writeForgotten(forgotten.filter { $0.fact.message != id }) }
@@ -300,7 +300,9 @@ public final class AssistantStore {
         var body = text(file)
         if body.isEmpty { body = "# \(Self.day(date))\n" }
         let marker = message.map { " <!-- \($0.uuidString) -->" } ?? ""
-        body += "- \(Self.stamp(date, "HH:mm")) \(line.replacingOccurrences(of: "\n", with: " "))\(marker)\n"
+        let entry = "- \(Self.stamp(date, "HH:mm")) \(line.replacingOccurrences(of: "\n", with: " "))\(marker)\n"
+        // Lines go above the summary (setDaySummary), so the summary section holds only what the night wrote (its "Question:").
+        if let cut = body.range(of: "\n\n## ") { body.insert(contentsOf: entry, at: body.index(after: cut.lowerBound)) } else { body += entry }
         try? body.write(to: file, atomically: true, encoding: .utf8)
     }
     public func day(_ date: Date) -> String { lock.lock(); defer { lock.unlock() }; return text(root.appendingPathComponent("days/\(Self.day(date)).md")) }

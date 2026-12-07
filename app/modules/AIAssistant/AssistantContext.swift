@@ -99,7 +99,7 @@ public enum AssistantContext {
         case .brief: why += """
             Morning brief time. Read today's calendar, your open loops and recent mail (headers), then write the brief: today's \
             meetings and what is ready for them, who the user waits for and who waits for the user, and a plan for the day following \
-            the user's rules. If last night's summary has a "Question:", ask it (one only). If the assistant has a personal calendar configured, use assistant_propose_routine for at most one \
+            the user's rules. If last night's summary has a "Question:", ask it (one only) on its own line starting "질문:" ("Question:" in English), naming its subject. If the assistant has a personal calendar configured, use assistant_propose_routine for at most one \
             30–60 minute morning block and one afternoon block. Start after 10 and leave an hour between 11 and 14 for lunch. Short, scannable.
             """
         case .evening: why += """
@@ -113,7 +113,7 @@ public enum AssistantContext {
             corrections the user said that are not facts yet and add them (assistant_fact_add). Settle the facts listed below: \
             expire what is no longer true (assistant_fact_expire); a line that still holds, add again word for word (that resets \
             its check date); for what only the user can settle, leave one short question in your day summary under \
-            "Question:" for the morning. Usually answer \(quietWord).
+            "Question:" for the morning, naming its subject. Usually answer \(quietWord).
             """
             if Calendar(identifier: .iso8601).component(.weekday, from: now) == 1 {
                 why += "\nIt is Sunday: write this week's summary with assistant_week_summary (what moved, what was decided, what waits)."
@@ -202,20 +202,19 @@ public enum AssistantContext {
     // their check date (AssistantLimits.recheck), split by who can settle them: lines from mail, digests, Notion or the
     // calendar the turn closes. One morning question: the first disagreement not asked about in the last 7 days
     // (AssistantLimits.disputeAgain), else the most overdue line the user said. `asked` and `disputes` are those lines; they
-    // count as asked only once the morning brief has put the question in the lane.
+    // count as asked only once the morning brief has put the question in the lane. A disagreement asked lately is still
+    // listed to settle from the board, mail or calendar; only the question skips it.
     public static func nightCheck(store: AssistantStore, now: Date = Date()) -> (text: String, asked: [String], disputes: [String]) {
         func line(_ f: AssistantFact) -> String {
             "\(f.id) \(f.subject) [\(f.kind.rawValue)]: \(f.text) (\(f.source), \(stamp(max(f.saidAt, f.checked ?? f.saidAt))))"
         }
         let all = store.disagreements(at: now)
         let disputed = Set(all.flatMap { $0.map(\.id) })
-        // Asked lately: every line of it was in that question (a new line joining it makes it a new disagreement).
-        let groups = Array(all.filter { group in
-            !group.allSatisfy { fact in fact.asked.map { now.timeIntervalSince($0) < AssistantLimits.disputeAgain } ?? false }
-        }.prefix(8))
+        let fresh = all.filter { !askedLately($0, at: now) }, waiting = all.filter { askedLately($0, at: now) }
+        let groups = Array((fresh + waiting).prefix(8))
         let due = store.dueFacts(at: now).filter { !disputed.contains($0.id) }
         let close = due.filter(\.fromOutside).prefix(8).map(line)
-        let ask = groups.isEmpty ? Array(due.filter { !$0.fromOutside }.prefix(1)) : []
+        let ask = fresh.isEmpty ? Array(due.filter { !$0.fromOutside }.prefix(1)) : []
         var parts: [String] = []
         // The question first: the payload is cut at its limit from the end.
         if !ask.isEmpty {
@@ -223,13 +222,31 @@ public enum AssistantContext {
                          + ask.map(line).joined(separator: "\n"))
         }
         if !groups.isEmpty {
-            parts.append("Facts that disagree (settle what the board, mail or calendar settles; if only the user can, your one \"Question:\" is about the first line):\n"
-                         + groups.map { $0.map(line).joined(separator: " / ") }.joined(separator: "\n"))
+            parts.append("Facts that disagree (settle what the board, mail or calendar settles; "
+                         + (fresh.isEmpty ? "the user was asked about these lately, do not ask again yet):\n" : "if only the user can, your one \"Question:\" is about the first line):\n")
+                         + groups.map { group in
+                             group.map(line).joined(separator: " / ") + (askedLately(group, at: now) ? " (asked lately; do not ask again yet)" : "")
+                         }.joined(separator: "\n"))
         }
         if !close.isEmpty {
             parts.append("Progress and status from outside sources not confirmed for \(Int(AssistantLimits.statusRecheck / 86_400))+ (status) or \(Int(AssistantLimits.progressRecheck / 86_400))+ days (progress). "
                          + "Expire each one the board, mail or calendar no longer supports; add it again only if they still say it:\n" + close.joined(separator: "\n"))
         }
-        return (parts.joined(separator: "\n\n"), ask.map(\.id), groups.first?.map(\.id) ?? [])
+        return (parts.joined(separator: "\n\n"), ask.map(\.id), fresh.first?.map(\.id) ?? [])
+    }
+    // Asked lately: every line of it was in that question (a new line joining it makes it a new disagreement).
+    static func askedLately(_ group: [AssistantFact], at date: Date) -> Bool {
+        group.allSatisfy { fact in fact.asked.map { date.timeIntervalSince($0) < AssistantLimits.disputeAgain } ?? false }
+    }
+    // The text after the first "Question:" or "질문:" (also "**질문**:"; on the next line when the marker stands alone).
+    static func question(in text: String) -> String? {
+        let lines = text.components(separatedBy: .newlines)
+        for (i, line) in lines.enumerated() {
+            guard let mark = line.range(of: #"(?i)(question|질문)\**\s*[:：]"#, options: .regularExpression) else { continue }
+            let rest = line[mark.upperBound...].trimmingCharacters(in: CharacterSet.whitespaces.union(CharacterSet(charactersIn: "*")))
+            let found = rest.isEmpty && i + 1 < lines.count ? lines[i + 1].trimmingCharacters(in: .whitespaces) : rest
+            if !found.isEmpty { return found }
+        }
+        return nil
     }
 }

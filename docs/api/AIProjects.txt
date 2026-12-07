@@ -515,6 +515,7 @@ SkillRecord.isNew | var isNew: Bool
 SkillRecord.isTrial | var isTrial: Bool { get }
 SkillRecord.name | var name: String
 SkillRecord.trial | var trial: Bool
+SkillRecord.trialLockedAt | var trialLockedAt: Date? { get }
 SkillRecord.updatedAt | var updatedAt: Date
 SkillRecord.userLocked | var userLocked: Bool
 SkillReview | enum SkillReview

@@ -115,7 +115,55 @@ public enum ProjectMemoryCleanup {
     }
 
     private static func read(_ project: String) -> [ProjectMemoryCleanupRecord] {
-        (try? Data(contentsOf: file(project))).flatMap { try? decoder.decode([ProjectMemoryCleanupRecord].self, from: $0) } ?? []
+        guard let records = (try? Data(contentsOf: file(project))).flatMap({ try? decoder.decode([ProjectMemoryCleanupRecord].self, from: $0) }),
+              !records.isEmpty else { return [] }
+        return removingDeleted(from: records, project: project)
+    }
+
+    // Repair records left behind by older versions, even when the file cannot yet be rewritten.
+    private static func removingDeleted(from records: [ProjectMemoryCleanupRecord], project: String) -> [ProjectMemoryCleanupRecord] {
+        let history = ProjectMemoryStore.shared.history(project)
+        let marks = ProjectMemoryStore.deleted(history)
+        let ids = Set(history.flatMap(\.notes).filter { $0.state == .deleted }.map(\.id))
+        let clean = redacted(records, ids: ids, marks: marks)
+        if clean != records { try? write(clean, project) }
+        return clean
+    }
+
+    // Match the lock order of apply and decideKind so a deletion cannot race a cleanup record write.
+    static func deleting(_ body: () -> ProjectMemoryStore.Outcome) -> ProjectMemoryStore.Outcome {
+        lock.lock(); defer { lock.unlock() }
+        return body()
+    }
+
+    static func purge(_ project: String, ids: Set<UUID>, marks: Set<String>) throws {
+        let data: Data
+        do { data = try Data(contentsOf: file(project)) }
+        catch let error as CocoaError where error.code == .fileReadNoSuchFile { return }
+        let records = try decoder.decode([ProjectMemoryCleanupRecord].self, from: data)
+        let clean = redacted(records, ids: ids, marks: marks)
+        if clean != records { try write(clean, project) }
+    }
+
+    private static func redacted(_ records: [ProjectMemoryCleanupRecord], ids: Set<UUID>,
+                                 marks: Set<String>) -> [ProjectMemoryCleanupRecord] {
+        guard !ids.isEmpty || !marks.isEmpty else { return records }
+        func deleted(_ note: ProjectMemoryNote) -> Bool {
+            ids.contains(note.id) || containsDeletedText(note.text, marks: marks)
+        }
+        func mentionsDeleted(_ edit: ProjectMemoryEdit) -> Bool {
+            (edit.ids + [edit.keep].compactMap { $0 }).contains { id in
+                let key = id.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+                return key.count >= 8 && ids.contains { $0.uuidString.hasPrefix(key) }
+            } || edit.text.map { containsDeletedText($0, marks: marks) } == true
+        }
+        return records.map { record in
+            var clean = record
+            clean.held?.removeAll { deleted($0.note) || $0.before.contains(where: deleted) }
+            clean.deferred.removeAll(where: mentionsDeleted)
+            for i in clean.dropped.indices where mentionsDeleted(clean.dropped[i].edit) { clean.dropped[i].edit.text = nil }
+            return clean
+        }
     }
     private static func write(_ records: [ProjectMemoryCleanupRecord], _ project: String) throws {
         try FileManager.default.createDirectory(at: ProjectMemoryStore.folder(project), withIntermediateDirectories: true,
@@ -155,6 +203,7 @@ public enum ProjectMemoryCleanup {
             guard e.count >= 7, e.allSatisfy(\.isHexDigit) else { return nil }
             return hashes.first { $0.hasPrefix(e) }
         }
+        let prior = records.flatMap { $0.held ?? [] }.filter { $0.decidedAt == nil || $0.applied == false }
         var repeated = false
         let failure = ProjectMemoryStore.shared.batch(project) { notes, history in
             if history.contains(where: { $0.batch == meeting }) { repeated = true; return [] }
@@ -175,6 +224,13 @@ public enum ProjectMemoryCleanup {
                 notes[i].state = .archived; notes[i].archivedAt = now; notes[i].replacedBy = replacement
                 return notes[i]
             }
+            let addedKinds = Dictionary(grouping: edits.filter {
+                $0.kind == .add && $0.ids.isEmpty && $0.agreed && $0.evidence.contains { found($0) != nil }
+            }.compactMap { edit -> (String, ProjectMemoryNote.Kind)? in
+                guard let text = edit.text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty,
+                      text.count <= ProjectMemoryStore.textLimit, !containsDeletedText(text, marks: marks) else { return nil }
+                return (ProjectMemoryStore.mark(text), edit.noteKind ?? .decision)
+            }, by: { $0.0 })
             for edit in edits {
                 func drop(_ reason: String) { record.dropped.append(.init(edit: edit, reason: reason)) }
                 let evidence = Array(Set(edit.evidence.compactMap(found))).sorted()
@@ -208,8 +264,12 @@ public enum ProjectMemoryCleanup {
                 // Not saved now when it changes a kind other than progress → log: the user decides (the Inbox).
                 func hold(_ note: ProjectMemoryNote, _ old: [ProjectMemoryNote]) -> Bool {
                     guard old.contains(where: { !allowedKind(from: $0.kind, to: note.kind) }) else { return false }
-                    record.held = (record.held ?? []) + [ProjectMemoryKindChange(project: project, meeting: meeting, at: now, merge: edit.kind == .merge,
-                                                                                 before: old, note: note, evidence: evidence)]
+                    let change = ProjectMemoryKindChange(project: project, meeting: meeting, at: now, merge: edit.kind == .merge,
+                                                         before: old, note: note, evidence: evidence)
+                    if !prior.contains(where: { sameProposal($0, change) }),
+                       record.held?.contains(where: { sameProposal($0, change) }) != true {
+                        record.held = (record.held ?? []) + [change]
+                    }
                     return true
                 }
                 switch edit.kind {
@@ -229,11 +289,22 @@ public enum ProjectMemoryCleanup {
                     record.fixed += 1
                 case .archive:
                     guard !targets.isEmpty else { drop("no note"); continue }
-                    let gone = targets.map { archive($0, by: nil) }
-                    line("archive", gone.last!, others: Array(gone.dropLast()), evidence: evidence); record.archived += gone.count
+                    let safe = targets.filter { i in
+                        let n = notes[i]
+                        return addedKinds[ProjectMemoryStore.mark(n.text)]?.contains { !allowedKind(from: n.kind, to: $0.1) } != true
+                    }
+                    if safe.count != targets.count { drop(L("종류 변경은 수정이나 병합으로 제안해야 해요.", "Propose kind changes as a fix or merge.")) }
+                    let gone = safe.map { archive($0, by: nil) }
+                    guard let last = gone.last else { continue }
+                    line("archive", last, others: Array(gone.dropLast()), evidence: evidence); record.archived += gone.count
                 case .add:
                     guard targets.isEmpty else { drop("an add names no note"); continue }
                     let kind = edit.noteKind ?? .decision
+                    let mark = ProjectMemoryStore.mark(text!)
+                    if notes.contains(where: { $0.state != .deleted && !allowedKind(from: $0.kind, to: kind)
+                        && ProjectMemoryStore.mark($0.text) == mark }) {
+                        drop(L("종류 변경은 수정이나 병합으로 제안해야 해요.", "Propose kind changes as a fix or merge.")); continue
+                    }
                     if notes.contains(where: { $0.state == .active && $0.kind == kind && $0.text.lowercased() == text!.lowercased() }) {
                         drop("already in memory"); continue
                     }
@@ -292,7 +363,11 @@ public enum ProjectMemoryCleanup {
             let data = try? Data(contentsOf: folder.appendingPathComponent("memory-cleanups.json"))
             let records = data.flatMap { try? decoder.decode([ProjectMemoryCleanupRecord].self, from: $0) } ?? []
             // Only a record in its own project's folder: a copied folder must not answer for another project.
-            return records.flatMap { $0.held ?? [] }.filter { $0.decidedAt == nil && ProjectMemoryStore.id($0.project) == folder.lastPathComponent }
+            guard let project = records.lazy.compactMap({ $0.held }).joined().first(where: {
+                ProjectMemoryStore.id($0.project) == folder.lastPathComponent
+            })?.project else { return [] }
+            return removingDeleted(from: records, project: project).flatMap { $0.held ?? [] }
+                .filter { $0.decidedAt == nil && $0.project == project }
         }.sorted { $0.at != $1.at ? $0.at > $1.at : $0.id.uuidString < $1.id.uuidString }
     }
 
@@ -301,6 +376,12 @@ public enum ProjectMemoryCleanup {
     private static func unchanged(_ now: ProjectMemoryNote, since seen: ProjectMemoryNote) -> Bool {
         now.state == .active && now.text == seen.text && now.kind == seen.kind && now.pinned == seen.pinned
             && now.verified == seen.verified && now.replacedBy == seen.replacedBy
+    }
+
+    private static func sameProposal(_ a: ProjectMemoryKindChange, _ b: ProjectMemoryKindChange) -> Bool {
+        a.merge == b.merge && a.note.kind == b.note.kind && a.note.pinned == b.note.pinned && a.note.verified == b.note.verified
+            && ProjectMemoryStore.mark(a.note.text) == ProjectMemoryStore.mark(b.note.text) && a.before.count == b.before.count
+            && a.before.allSatisfy { old in b.before.contains { $0.id == old.id && unchanged($0, since: old) } }
     }
 
     // The user's Apply or Reject of a held kind change. `.changed`: a note is no longer as the meeting saw it, or the
@@ -333,7 +414,7 @@ public enum ProjectMemoryCleanup {
             if let why { return .failed(why) }
             if result == .applied { if change.merge { records[i].merged += 1 } else { records[i].fixed += 1 } }
         }
-        change.decidedAt = now; change.applied = result == .applied
+        change.decidedAt = now; change.applied = result == .changed ? nil : result == .applied
         records[i].held?[j] = change
         do { try write(records, project) } catch {
             return .failed(L("정리 기록을 저장하지 못했어요.", "The cleanup record could not be saved."))

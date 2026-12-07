@@ -6,8 +6,7 @@ import AIProjects
 // memory" on, each Mac also writes a summary of its skill reads to <sync folder>/knowledge/<deviceID>/usage-summary.json,
 // and the review Mac adds the other Macs' to its own before it decides which skills went unused and which trials are
 // ready: a skill read every day only on the MacBook is not turned off (on every Mac, through sync) because the Mac mini
-// never read it. Skills only, global ones by id and project ones under their project's folder name; never facts or notes
-// (the user's or Enterprise ones), and names and chats only as short hashes. With sync off, this Mac's uses alone.
+// never read it. Only global skills go by id, with names and chats as short hashes. Project skill uses stay on their Mac.
 struct UsageSummary: Codable, Equatable {
     struct Use: Codable, Equatable {
         var name: String      // sha256 of the skill's name, 12 hex: one made on two Macs before they synced has two ids
@@ -16,8 +15,8 @@ struct UsageSummary: Codable, Equatable {
         var chats: [String]   // the chats it was read in (usage.json's recentChats), sha256 of the chat id, 12 hex
     }
     var at: Date
-    var skills: [String: Use] = [:]                 // global skill id → its uses on that Mac
-    var projects: [String: [String: Use]] = [:]     // project folder name (ProjectMemoryStore's) → project skill id → uses
+    var skills: [String: Use] = [:]                // global skill id → its uses on that Mac
+    private(set) var projects: [String: [String: Use]] = [:]   // compatibility: older Macs require this key
 }
 
 // A skill's uses on every Mac that shares them.
@@ -38,7 +37,6 @@ enum UsageShare {
         SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined().prefix(length).description
     }
     static func chat(_ id: UUID) -> String { short(id.uuidString) }
-    static func project(_ key: String) -> String { short(key, 16) }
 
     // This Mac's uses of `skills`, in whole seconds as the file keeps them (so an unchanged summary reads back equal).
     static func uses(_ skills: [SkillSummary], _ usage: [String: UsageEntry]) -> [String: UsageSummary.Use] {
@@ -51,28 +49,17 @@ enum UsageShare {
         return out
     }
 
-    // `projects`: the projects whose skills may go (not those with an Enterprise audience).
-    static func summary(skills: [SkillSummary], usage: [String: UsageEntry], projects: [String], now: Date) -> UsageSummary {
-        var summary = UsageSummary(at: now, skills: uses(skills, usage))
-        for key in projects {
-            let found = uses(ProjectSkillStore.shared.list(key), ProjectMemoryStore.shared.usage(key))
-            if !found.isEmpty { summary.projects[project(key)] = found }
-        }
-        return summary
-    }
-
     // Whether `new` goes out now over the one written before (nil: none yet).
     static func due(_ new: UsageSummary, over old: UsageSummary?, now: Date) -> Bool {
         guard let old else { return true }
         let age = now.timeIntervalSince(old.at)
-        if age >= refresh || age < 0 { return true }
-        return age >= soon && (old.skills != new.skills || old.projects != new.projects)
+        if age >= refresh || age < 0 || !old.projects.isEmpty { return true }
+        return age >= soon && old.skills != new.skills
     }
 
     // One store's skills (project nil: the global ones) with their uses here and on the other Macs: the latest use,
     // the counts added, the chats together. Another Mac's global skill is this one by id (KnowledgeSync.keepUsage maps
-    // the sync's aliases), never by name: a skill deleted there and made again here under its name is a new one. Project
-    // skills never sync, so theirs are matched by name within the same project.
+    // the sync's aliases), never by name. Project skills only use their local entries.
     static func combined(_ skills: [SkillSummary], local: [String: UsageEntry], project: String?,
                          shared: [UsageSummary]) -> [UUID: SharedUse] {
         var out: [UUID: SharedUse] = [:]
@@ -86,12 +73,11 @@ enum UsageShare {
         for skill in skills {
             if let entry = local[skill.id.uuidString], entry.count > 0 { add(skill.id, entry.lastUsed, entry.count, entry.recentChats.map(chat)) }
         }
+        guard project == nil else { return out }
         let byID = Dictionary(skills.map { ($0.id.uuidString, $0.id) }, uniquingKeysWith: { first, _ in first })
-        let byName = Dictionary(skills.map { (short($0.name), $0.id) }, uniquingKeysWith: { first, _ in first })
         for summary in shared {
-            let uses = project.map { summary.projects[Self.project($0)] ?? [:] } ?? summary.skills
-            for (key, use) in uses where use.count > 0 {
-                if let id = project == nil ? byID[key] : byID[key] ?? byName[use.name] { add(id, use.lastUsed, use.count, use.chats) }
+            for (key, use) in summary.skills where use.count > 0 {
+                if let id = byID[key] { add(id, use.lastUsed, use.count, use.chats) }
             }
         }
         return out

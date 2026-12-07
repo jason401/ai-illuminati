@@ -56,7 +56,10 @@ struct KnowledgeChange: Codable, Equatable {
 }
 
 struct KnowledgeState: Codable, Equatable {
-    struct Skill: Codable, Equatable { var name: String; var hash: String; var enabled: Bool; var trial: Bool? = nil }   // nil: an older state.json
+    struct Skill: Codable, Equatable {
+        var name: String; var hash: String; var enabled: Bool; var trial: Bool?
+        var trialLockedAt: Date?   // what lock has already been sent
+    }
     var skills: [String: Skill] = [:]
     var memory: [String: String] = [:]   // fact id → text hash
     var memoryScopes: [String: String]?  // fact id → scope raw value (or "" when user-cleared); omitted when empty
@@ -86,8 +89,6 @@ final class KnowledgeSync {
     let local: URL                  // this Mac's own record of what it read (KnowledgeMerge.swift)
     // The global inbox candidates proposed here that may go to the other Macs (set by the app: chat there, not Enterprise).
     var shareable: () -> Set<UUID> = { [] }
-    // The projects whose skill uses go in this Mac's usage summary (set by the app, main thread: no Enterprise audience).
-    var usageProjects: () -> [String] = { [] }
     let io = DispatchQueue(label: "knowledge-sync")
     private var subscriptions: [AnyCancellable] = []
     private var timer: Timer?
@@ -140,7 +141,6 @@ final class KnowledgeSync {
             guard let self else { return [] }
             return self.sharedUsage()
         }
-        usageProjects = { [weak discussion] in discussion.map(KnowledgeReviewLink.openProjects) ?? [] }
         let ticker = Timer(timeInterval: DeviceSync.interval, repeats: true) { [weak self] _ in self?.wake() }
         ticker.tolerance = 30
         RunLoop.main.add(ticker, forMode: .common)
@@ -176,12 +176,13 @@ final class KnowledgeSync {
 
     // What a read of `folder` found (io queue): a Mac's summary not downloaded yet stays as the last read there found it.
     // Global skills under this Mac's id: one made on both Macs before they synced is one skill here (the cursor's alias).
-    func keepUsage(_ found: [String: UsageSummary], pending: Set<String>, folder: URL) {
+    func keepUsage(_ found: [String: UsageSummary], pending: Set<String>, folder: URL, now: Date) {
         let alias = loadCursor().alias
         var kept = found.mapValues { summary -> UsageSummary in
             var summary = summary
             summary.skills = Dictionary(summary.skills.map { key, use in
-                (alias["skill:" + key].map { String($0.dropFirst("skill:".count)) } ?? key, use)
+                var use = use; use.lastUsed = min(use.lastUsed, now)
+                return (alias["skill:" + key].map { String($0.dropFirst("skill:".count)) } ?? key, use)
             }, uniquingKeysWith: { a, b in a.lastUsed >= b.lastUsed ? a : b })
             return summary
         }
@@ -253,9 +254,8 @@ final class KnowledgeSync {
         return io.sync { pass(target, memory: memory, recovered: recovered, remote: remote, shared: merged.shared, mergedScopes: merged.scopes, usage: usage, now: now) }
     }
 
-    // Main thread (the project list lives there).
     func usageSummary(now: Date) -> UsageSummary {
-        UsageShare.summary(skills: skills.list(), usage: skills.usage(), projects: usageProjects(), now: now)
+        UsageSummary(at: now, skills: UsageShare.uses(skills.list(), skills.usage()))
     }
 
     // This Mac's skill uses for the review Mac: when UsageShare says it is due, never over one not downloaded yet.
@@ -332,9 +332,11 @@ final class KnowledgeSync {
             guard let detail = skills.read(summary.name) else { state.skills[id] = was.skills[id]; continue }
             let text = detail.document.render()
             let current = KnowledgeState.Skill(name: summary.name, hash: SkillDocument.hash(text), enabled: detail.record.enabled,
-                                               trial: detail.record.trial)
+                                               trial: detail.record.isTrial, trialLockedAt: detail.record.trialLockedAt)
             let mark = Self.trialChange(detail.record, history)
-            let trial = (value: detail.record.trial, at: mark.at)
+            // Older locks did not record when the user ended the trial.
+            let legacyLock = detail.record.userLocked && detail.record.trialLockedAt == nil
+            let trial = (value: detail.record.isTrial, at: legacyLock ? now : mark.at)
             let before = was.skills[id]
             let file = skillFolder(id).appendingPathComponent("SKILL.md")
             if before?.hash != current.hash || Self.presence(file) == .missing {
@@ -352,7 +354,8 @@ final class KnowledgeSync {
                 let (by, at) = Self.author(summary, detail.record, history, toggle: false)
                 line(.skill, before == nil ? .add : .modify, id, at: at, by: by, base: renamed[id] ?? before?.hash, hash: current.hash,
                      name: current.name, enabled: current.enabled, trial: trial)
-            } else if let before, before.trial.map({ $0 != current.trial }) ?? (mark.changed || !detail.record.trial) {
+            } else if let before, before.trialLockedAt != current.trialLockedAt
+                || (before.trial.map { $0 != current.trial } ?? (mark.changed || !detail.record.isTrial)) {
                 // Only the trial mark changed (promoted, or its Undo). A state.json from before the mark: once, when the
                 // history says it changed or it is regular (a regular skill another Mac took in as a trial before this
                 // line existed becomes regular there: a tie goes to regular). The text's author and time as usual, so the
@@ -494,6 +497,7 @@ final class KnowledgeSync {
     // it by; `changed`: by more than its add; `user`: regular since the user's own add or save (never an Undo), also one
     // that found it regular already: the user's skill now.
     static func trialChange(_ record: SkillRecord, _ history: [SkillHistoryEntry]) -> (at: Date, changed: Bool, user: Bool) {
+        if let locked = record.trialLockedAt { return (locked, true, true) }
         for entry in history.reversed() {
             for item in entry.items {
                 guard let after = item.after?.record, after.id == record.id else { continue }

@@ -387,12 +387,18 @@ func testKnowledgeSync() {
     memoryBroken = false
     expect(a.syncNow() == 0, "readable again: nothing to write")
     let memoryFile = MemoryStore.file, keptMemory = try? Data(contentsOf: memoryFile)
+    let keptRecovery = try? Data(contentsOf: MemoryStore.recoveredFile)
+    let keptCopies = Set(MemoryStore.copies().map(\.name))
     try? fm.createDirectory(at: memoryFile.deletingLastPathComponent(), withIntermediateDirectories: true)
     try! Data("{broken".utf8).write(to: memoryFile)
     let brokenStore = MemoryStore()
     expect(brokenStore.readableSnapshot == nil && brokenStore.snapshot.items.isEmpty, "MemoryStore tells an unreadable file from an empty one")
     expect(brokenStore.update { $0.profile = "New" } && brokenStore.readableSnapshot?.profile == "New", "saved again: readable")
     if let keptMemory { try! keptMemory.write(to: memoryFile) } else { try? fm.removeItem(at: memoryFile) }
+    if let keptRecovery { try! keptRecovery.write(to: MemoryStore.recoveredFile) } else { try? fm.removeItem(at: MemoryStore.recoveredFile) }
+    for copy in MemoryStore.copies() where !keptCopies.contains(copy.name) {
+        try! fm.removeItem(at: memoryFile.deletingLastPathComponent().appendingPathComponent(copy.name))
+    }
 
     // A last line cut short by an earlier write: the next line starts on its own line.
     let handle = try! FileHandle(forWritingTo: changesFile)
@@ -1323,22 +1329,33 @@ func testKnowledgeSyncUsage() {
     var cursor = mini.sync.loadCursor(); cursor.alias["skill:" + otherID] = "skill:" + daily.id.uuidString
     expect(mini.sync.saveCursor(cursor), "the cursor is saved")
     mini.sync.keepUsage(["mac-x": UsageSummary(at: at(0), skills: [otherID: .init(name: "", lastUsed: at(69 * day), count: 1, chats: [])])],
-                        pending: [], folder: folder)
+                        pending: [], folder: folder, now: at(70 * day))
     expect(dueHere(mini.sync.sharedUsage() ?? [])[daily.id] == nil, "another Mac's id for a skill made on both counts through the sync's alias")
-    mini.sync.keepUsage([:], pending: [], folder: root.appendingPathComponent("other-sync"))
-    mini.sync.keepUsage([:], pending: ["mac-x"], folder: folder)
+    mini.sync.keepUsage([:], pending: [], folder: root.appendingPathComponent("other-sync"), now: at(70 * day))
+    mini.sync.keepUsage([:], pending: ["mac-x"], folder: folder, now: at(70 * day))
     expect(mini.sync.sharedUsage() == nil, "another folder's summaries are not kept for this one")
 
     // A summary there but not downloaded yet: no skill is up for the unused review until it is read.
     let macC = KnowledgeSync.folder(folder).appendingPathComponent("mac-c")
     try! fm.createDirectory(at: macC, withIntermediateDirectories: true)
-    try! Data().write(to: macC.appendingPathComponent("." + UsageShare.fileName + ".icloud"))
+    let stub = macC.appendingPathComponent("." + UsageShare.fileName + ".icloud")
+    try! Data().write(to: stub)
+    try! fm.setAttributes([.modificationDate: at(69 * day)], ofItemAtPath: stub.path)
     _ = mini.sync.syncNow(now: at(70 * day + 10))
     expect(mini.sync.sharedUsage() == nil && KnowledgeReview.unusedSkills(projects: [], shared: nil).isEmpty,
            "a summary not downloaded yet holds the unused review back")
-    try! fm.removeItem(at: macC)
+    try! fm.setAttributes([.modificationDate: at(67 * day)], ofItemAtPath: stub.path)
     _ = mini.sync.syncNow(now: at(70 * day + 20))
-    expect(mini.sync.sharedUsage()?.count == 1, "once it is gone or read, the review goes on")
+    expect(mini.sync.sharedUsage()?.count == 1 && fm.fileExists(atPath: stub.path),
+           "a placeholder older than three days no longer holds the review back")
+    try! fm.removeItem(at: macC)
+
+    let future = UsageSummary(at: at(90 * day), skills: [daily.id.uuidString: .init(name: "", lastUsed: at(90 * day), count: 1, chats: [])])
+    try! KnowledgeSync.encoder().encode(future).write(to: summaryFile)
+    _ = mini.sync.syncNow(now: at(70 * day + 30))
+    expect(mini.sync.sharedUsage()?.first?.skills[daily.id.uuidString]?.lastUsed == at(70 * day + 30),
+           "a future date sent by another Mac is clamped at receipt")
+    try! Data(text.utf8).write(to: summaryFile)
 
     // Written at most hourly when the uses changed, else once a day.
     let first = try? Data(contentsOf: summaryFile)
@@ -1354,16 +1371,24 @@ func testKnowledgeSyncUsage() {
     let refreshed = (try? Data(contentsOf: summaryFile)).flatMap { try? DeviceSync.decoder().decode(UsageSummary.self, from: $0) }
     expect(refreshed?.at == at(51 * day + hour + 2) && refreshed?.skills == changed?.skills, "unchanged, it is written again once a day")
 
-    // Project skills under their project's folder name (projects with an Enterprise audience are left out by the app).
+    // A legacy summary's project entry must not count for a different Mac's same-name skill.
     let project = root.appendingPathComponent("project").path
     defer { try? fm.removeItem(at: ProjectSkillStore.folder(project).deletingLastPathComponent()) }
     if case .saved(let skill) = ProjectSkillStore.shared.save(name: "project-step", description: "Project", body: "1. Step", by: .user, project: project) {
         ProjectMemoryStore.shared.recordUse([skill.id], project: project, chat: chatA, now: at(52 * day))
-        book.sync.usageProjects = { [project] }
         let summary = book.sync.usageSummary(now: at(52 * day))
-        expect(summary.projects[UsageShare.project(project)]?[skill.id.uuidString]?.count == 1 && !summary.projects.keys.contains(project)
-               && UsageShare.combined(ProjectSkillStore.shared.list(project), local: [:], project: project, shared: [summary])[skill.id]?.count == 1,
-               "a project skill's uses go under the project's hashed folder name and count for the same project")
+        let data = try! KnowledgeSync.encoder().encode(summary)
+        var legacy = try! JSONSerialization.jsonObject(with: data) as! [String: Any]
+        expect((legacy["projects"] as? [String: Any])?.isEmpty == true && summary.skills[skill.id.uuidString] == nil,
+               "older Macs can decode the format, with no project usage sent")
+        let oldHash = UsageShare.short(project, 16)
+        legacy["projects"] = [oldHash: [UUID().uuidString: ["name": UsageShare.short("project-step"), "lastUsed": "2027-03-01T00:00:00Z",
+                                                            "count": 10, "chats": [UsageShare.chat(chatB)]]]]
+        let previous = try! KnowledgeSync.decoder().decode(UsageSummary.self, from: JSONSerialization.data(withJSONObject: legacy))
+        let combined = UsageShare.combined(ProjectSkillStore.shared.list(project), local: ProjectMemoryStore.shared.usage(project),
+                                           project: project, shared: [previous])
+        expect(combined[skill.id]?.count == 1 && combined[skill.id]?.chats == [UsageShare.chat(chatA)],
+               "older summaries decode and only this Mac's project reads count")
     } else { expect(false, "the project skill was saved") }
 
     // usage.json there but unreadable is never written over; a damaged one is copied aside first.
@@ -1378,13 +1403,16 @@ func testKnowledgeSyncUsage() {
     expect((try? Data(contentsOf: file)) == original, "an unreadable usage.json is kept as it was, not written over")
     let fresh = UUID(), again = UsageLog()
     try! Data("{ not json".utf8).write(to: file)
+    try! fm.setAttributes([.modificationDate: at(0)], ofItemAtPath: file.path)
+    let collision = store.appendingPathComponent("usage.unreadable-1800000000.json")
+    try! original.write(to: collision)
     again.record([fresh], chat: nil, in: file)
     again.flush()
-    let copies = ((try? fm.contentsOfDirectory(atPath: store.path)) ?? []).filter { $0.hasPrefix("usage.unreadable-") && $0.hasSuffix(".json") }
-    let mode = copies.first.flatMap { (try? fm.attributesOfItem(atPath: store.appendingPathComponent($0).path))?[.posixPermissions] as? Int }
-    expect(copies.count == 1 && (try? String(contentsOf: store.appendingPathComponent(copies[0]), encoding: .utf8)) == "{ not json" && mode == 0o600
+    let backup = store.appendingPathComponent("usage.unreadable-1800000000-1.json")
+    let mode = (try? fm.attributesOfItem(atPath: backup.path))?[.posixPermissions] as? Int
+    expect((try? Data(contentsOf: collision)) == original && (try? Data(contentsOf: backup)) == Data("{ not json".utf8) && mode == 0o600
            && ((try? String(contentsOf: file, encoding: .utf8)) ?? "").contains(fresh.uuidString),
-           "a damaged usage.json is copied to usage.unreadable-<time>.json before the log starts again")
+           "a damaged usage.json is copied to a new file without overwriting an earlier backup")
     print("PASS: knowledge sync usage: another Mac's skill reads keep a skill off the unused review and join trial chats, sync off goes by this Mac alone, the summary is hashed and written hourly at most, an unreadable usage.json is kept")
 }
 
@@ -1476,6 +1504,23 @@ func testKnowledgeSyncTrial() {
            "saved by the user, it stays regular whatever comes")
     expect(mini.trial("user-tool") == false && mini.skills.read("user-tool")?.document.body == "1. Mine, fixed",
            "and the user's save makes it regular on A too")
+
+    // An older store could retain trial=true under the user's lock.
+    let lockedID = mini.skills.read("trial-tool")!.record.id
+    let index = mini.skills.root.appendingPathComponent("skills.json")
+    var raw = try! JSONSerialization.jsonObject(with: Data(contentsOf: index)) as! [String: Any]
+    raw["skills"] = (raw["skills"] as! [[String: Any]]).map {
+        var record = $0
+        if record["id"] as? String == lockedID.uuidString { record["userLocked"] = true; record["trial"] = true }
+        return record
+    }
+    try! JSONSerialization.data(withJSONObject: raw).write(to: index, options: .atomic)
+    expect(mini.skills.read("trial-tool")?.record.trial == true && mini.skills.read("trial-tool")?.record.isTrial == false,
+           "an older store can still contain the raw trial bit under the lock")
+    _ = mini.sync.syncNow(now: at(700))
+    _ = book.sync.syncNow(now: at(701))
+    expect(mini.lines().last { $0.id == lockedID.uuidString }?.trial == false && book.trial("trial-tool") == false,
+           "a legacy locked trial is sent as regular, even after the receiving Mac has seen an Undo")
 
     // Made before the trial mark on C, taken in as a trial on D by an app before these lines: once both update, regular on both.
     let folder2 = root.appendingPathComponent("sync2")

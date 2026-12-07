@@ -404,9 +404,9 @@ public enum KnowledgeReview {
     }
     static let conflictsShown = 10
     // Going on: "진행 중", "하는 중", "중이다/중임/중입니다", or a word of two syllables or more ending in "중" at a
-    // sentence's end ("재시뮬레이션 중."); never "그 중", "중간" or a past tense ("진행했다"). English: in progress, ongoing, working on.
+    // sentence's end ("재시뮬레이션 중.", including trailing commit citations). English: in progress, ongoing, working on.
     private static let going = try! NSRegularExpression(
-        pattern: #"(?:진행|하는)\s?중(?!간)|중(?:이다|임|입니다)(?![가-힣])|(?<=[가-힣]{2})\s?중(?=\s*(?:$|[.!?。…,;:·()\[\]\n]))|\bin progress\b|\bongoing\b|\bworking on\b"#,
+        pattern: #"(?:진행|하는)\s?중(?:이다|임|입니다|인|에)?(?![가-힣])|(?<=[가-힣]{2})(?<!이들|그들|저들|이것|그것|저것)\s?중(?:(?:이다|임|입니다)(?![가-힣])|(?=(?:[ \t]*\[[0-9A-F]{7,64}\])*[ \t]*(?:$|[\n.!?。…！？])))|\bin progress\b|\bongoing\b|\bworking on\b"#,
         options: .caseInsensitive)
     private static let over = try! NSRegularExpression(pattern: #"완료|끝남|끝났|끝냈|마침|마쳤|마무리됨|제출함|제출했|\bdone\b|\bfinished\b|\bcompleted\b|\bmerged\b|\bsubmitted\b"#, options: .caseInsensitive)
     private static func found(_ re: NSRegularExpression, _ text: String) -> Bool {
@@ -414,6 +414,7 @@ public enum KnowledgeReview {
     }
     // nil: no sign, or signs both ways ("1단계 완료, 2단계 진행 중").
     static func progress(_ text: String) -> Progress? {
+        let text = text.precomposedStringWithCanonicalMapping
         switch (found(going, text), found(over, text)) {
         case (true, false): return .going
         case (false, true): return .over
@@ -510,23 +511,22 @@ public enum KnowledgeReview {
     }
     static let unusedShown = 8
     // With sync on, a read on another Mac counts too (`shared`): the review's "off" goes to every Mac. No other Mac's
-    // uses known yet (nil): none. Order (memory review S3: skills unused since the log began all fall due together, and
+    // uses known yet (nil): only local project skills can be reviewed. Order (memory review S3: skills unused since the log began all fall due together, and
     // name order kept sending the same 8): ones no meeting saw yet in this unused stretch first, longest unused first;
     // then ones a meeting kept, the longest since it saw them first. So every due skill gets its turn, 8 a meeting.
     static func unusedSkills(projects: [String], shared: [UsageSummary]? = KnowledgeReviewLink.sharedUsage(), now: Date = Date(),
                              records: [KnowledgeReviewRecord]? = nil) -> [Unused] {
-        guard let shared else { return [] }
         var reviewedAt: [UUID: Date] = [:]
         for record in records ?? KnowledgeReview.records() where !record.attendees.isEmpty && record.undoneAt == nil {
             for id in record.unused ?? [] { reviewedAt[id] = max(reviewedAt[id] ?? record.at, record.at) }
         }
         func due(_ project: String?) -> [Unused] {
             let skills = project.map { ProjectSkillStore.shared.list($0) } ?? SkillStore.shared.list()
-            return unusedDays(skills, project: project, shared: shared, now: now).compactMap { id, unused in
+            return unusedDays(skills, project: project, shared: shared ?? [], now: now).compactMap { id, unused in
                 skills.first { $0.id == id }.map { Unused(skill: $0, project: project, days: unused.days, since: unused.since, reviewedAt: reviewedAt[id]) }
             }
         }
-        let all = due(nil) + projects.flatMap { due($0) }
+        let all = (shared == nil ? [] : due(nil)) + projects.flatMap { due($0) }
         return Array(all.sorted { a, b in
             if a.fresh != b.fresh { return a.fresh }
             if !a.fresh, a.reviewedAt != b.reviewedAt { return (a.reviewedAt ?? .distantPast) < (b.reviewedAt ?? .distantPast) }
@@ -543,9 +543,10 @@ public enum KnowledgeReview {
 
     // Read since the review started, here or on another Mac (or another Mac's uses not known now): its off no longer holds.
     static func stillUnused(_ u: Unused, now: Date) -> Bool {
-        guard let shared = KnowledgeReviewLink.sharedUsage() else { return false }
+        let shared = KnowledgeReviewLink.sharedUsage()
+        guard u.project != nil || shared != nil else { return false }
         let skills = u.project.map { ProjectSkillStore.shared.list($0) } ?? SkillStore.shared.list()
-        return unusedDays(skills, project: u.project, shared: shared, now: now)[u.skill.id] != nil
+        return unusedDays(skills, project: u.project, shared: shared ?? [], now: now)[u.skill.id] != nil
     }
 
     // Saves one skill as the meeting's into `outcome`: applied, or waiting for the user with its before and after (a
@@ -900,7 +901,7 @@ public enum KnowledgeReviewLink {
     // own again, and the new review Mac takes those rows.
     static var takesSynced: () -> Bool = { true }
     // The other Macs' skill uses (KnowledgeSync.sharedUsage): none with sync off, so this Mac's alone decide; nil while one
-    // is not downloaded yet, so no skill is up for the unused review then (UsageShare.swift).
+    // is not downloaded yet, so global skills are held back from the unused review (UsageShare.swift).
     static var sharedUsage: () -> [UsageSummary]? = { [] }
 
     // Who may meet for a review: the cloud AIs `meetingTeam` picks, but only those with enough left for a chat

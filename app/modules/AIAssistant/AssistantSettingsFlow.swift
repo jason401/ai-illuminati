@@ -23,7 +23,7 @@ extension AssistantCenter {
     func logChanges(_ oldSettings: AssistantSettings, _ oldPersona: AssistantPersona, _ newSettings: AssistantSettings, _ newPersona: AssistantPersona) {
         guard settingSource != "quiet" else { return }
         let at = now()
-        for key in AssistantSettingKey.all {
+        for key in AssistantSettingKey.all + AssistantSettingKey.rows(oldSettings, newSettings) {
             let before = key.read(oldSettings, oldPersona), after = key.read(newSettings, newPersona)
             guard before != after else { continue }
             let change = AssistantSettingChange(id: "s_" + String(UUID().uuidString.prefix(8)).lowercased(), at: at, by: settingSource ?? "window",
@@ -57,7 +57,6 @@ extension AssistantCenter {
             return ["Settings cannot change in this turn."]
         }
         guard settings.chatCanChange else { return [L("대화로 설정 바꾸기가 꺼져 있어. 설정 창에서만 바꿀 수 있어.", "Chat settings are off; only the settings window can change them.")] }
-        let message = answering(room)
         // A turn that read outside writing (a mail, a message) may have been steered by it: every change is a ⚠ card.
         let outside = outsideInput(for: room)
         let why = String(why.trimmingCharacters(in: .whitespacesAndNewlines).prefix(300))
@@ -74,17 +73,39 @@ extension AssistantCenter {
             guard case .success(let expected) = key.parse(change["expect"]), expected == current else {
                 return "\(id): the value is now \(current.shown) (changed since you looked). Nothing changed; ask again with expect=\(AssistantSettingValue.json(current))."
             }
-            if value == current { return "\(id): already \(current.shown)." }
-            if profile == .user && !outside && key.grade(current, value) == .a {
-                apply(key, value, by: "chat", message: message)
-                if let change = lastChange {
-                    addChip(LaneChip(kind: .setting, id: change, text: L("설정 바꿈: ", "Setting changed: ") + "\(key.title) \(current.shown) → \(value.shown)"), room: room)
-                }
-                return "\(id): applied (\(current.shown) → \(value.shown)). The user sees an undo chip."
-            }
-            return settingsCard(key: key.id, title: key.title, from: current, to: value, why: why, tainted: outside) ? "\(id): card posted; the user applies it."
-                : "\(id): too many cards wait already; nothing changed."
+            return request(key, from: current, to: value, room: room, why: why)
         }
+    }
+
+    // assistant_routine_* / assistant_feed_*: one whole row (nil: remove it), through the same grades, log and cards.
+    func requestRow(room: UUID, key id: String, to value: AssistantSettingValue, why: String) -> String {
+        guard let profile = profile(for: room), profile == .user || profile == .background else { return "Routines and sources cannot change in this turn." }
+        guard settings.chatCanChange else { return L("대화로 설정 바꾸기가 꺼져 있어. 설정 창에서만 바꿀 수 있어.", "Chat settings are off; only the settings window can change them.") }
+        guard let key = AssistantSettingKey.find(id) else { return "\(id): no such row." }
+        let current = key.read(settings, persona)
+        if case .feed = value, current == .text(""), settings.feedList.count >= AssistantLimits.feeds { return L("출처는 \(AssistantLimits.feeds)개까지야.", "\(AssistantLimits.feeds) sources at most.") }
+        if let problem = rowProblem(value, replacing: current) { return "\(id): " + problem }
+        return request(key, from: current, to: value, room: room, why: String(why.trimmingCharacters(in: .whitespacesAndNewlines).prefix(300)))
+    }
+
+    // One checked change: applied at once in the user's own turn when it is the easy way (a), else a card. Never after
+    // outside writing was read in the turn (a ⚠ card then), never from a tainted turn (refused before this).
+    func request(_ key: AssistantSettingKey, from current: AssistantSettingValue, to value: AssistantSettingValue, room: UUID, why: String) -> String {
+        let id = key.id
+        guard let profile = profile(for: room) else { return "Settings cannot change in this turn." }
+        if value == current { return "\(id): already \(current.shown)." }
+        let grade = key.grade(current, value)
+        if grade == .locked { return "\(id): " + L("앱이 막아 둔 변경이야 (밤 요약·기억 정리는 시각과 이름만 바뀌어).", "the app does not allow this change (the night pass changes only its time and name).") }
+        let outside = outsideInput(for: room)
+        if profile == .user && !outside && grade == .a {
+            apply(key, value, by: "chat", message: answering(room))
+            if let change = lastChange {
+                addChip(LaneChip(kind: .setting, id: change, text: L("설정 바꿈: ", "Setting changed: ") + "\(key.title) \(current.shown) → \(value.shown)"), room: room)
+            }
+            return "\(id): applied (\(current.shown) → \(value.shown)). The user sees an undo chip."
+        }
+        return settingsCard(key: key.id, title: key.title, from: current, to: value, why: why, tainted: outside) ? "\(id): card posted; the user applies it."
+            : "\(id): too many cards wait already; nothing changed."
     }
 
     private func special(_ id: String, _ change: [String: Any], why: String, tainted: Bool) -> String {
@@ -124,9 +145,17 @@ extension AssistantCenter {
         guard let action = plan.action else { return [:] }
         func shown(_ text: String?) -> String { text.flatMap(AssistantSettingValue.decoded)?.shown ?? "" }
         let after = shown(action["To"])
-        return [L("설정", "Setting"): AssistantSettingKey.find(action["Key"] ?? "")?.title ?? action["Key"] ?? "",
-                L("전", "Before"): shown(action["From"]),
-                L("후", "After"): action["Key"] == "host" ? after.split(separator: "|").last.map(String.init) ?? "" : after]
+        var lines = [L("설정", "Setting"): AssistantSettingKey.find(action["Key"] ?? "")?.title ?? action["Key"] ?? "",
+                     L("전", "Before"): shown(action["From"]),
+                     L("후", "After"): action["Key"] == "host" ? after.split(separator: "|").last.map(String.init) ?? "" : after]
+        // A routine's summary cuts its instructions: the card shows them whole, since approving applies them whole.
+        if case .routine(let r)? = action["To"].flatMap(AssistantSettingValue.decoded), !r.instructions.isEmpty {
+            lines[L("지시문", "Instructions")] = r.instructions
+        }
+        if case .feed(let f)? = action["To"].flatMap(AssistantSettingValue.decoded) {
+            lines[L("인자", "Arguments")] = f.arguments
+        }
+        return lines
     }
 
     func applySettingsCard(_ plan: AssistantPlan) -> String? {
@@ -157,6 +186,7 @@ extension AssistantCenter {
         default:
             guard let key = AssistantSettingKey.find(id) else { return fail(L("없는 설정이야.", "No such setting.")) }
             guard key.read(settings, persona) == from else { return fail(L("그 사이 값이 바뀌어서 적용하지 않았어.", "The value changed meanwhile, so nothing was applied.")) }
+            if let why = rowProblem(to, replacing: from) { return fail(why) }
             apply(key, to, by: "card", message: nil)
             if let change = lastChange { chips.append(LaneChip(kind: .setting, id: change, text: "\(key.title) \(from.shown) → \(to.shown)")) }
         }
@@ -166,6 +196,18 @@ extension AssistantCenter {
         line.chips = chips
         post(line)
         return nil
+    }
+
+    // A routine or source row checked again when its card is applied (another row may have gone meanwhile).
+    func rowProblem(_ value: AssistantSettingValue, replacing old: AssistantSettingValue) -> String? {
+        let s = settings
+        switch value {
+        case .routine(let r):
+            if old == .text(""), s.routineList.count >= AssistantLimits.routines { return L("루틴은 \(AssistantLimits.routines)개까지야.", "\(AssistantLimits.routines) routines at most.") }
+            return r.problem(minEvery: s.minEvery, feeds: s.feedList)
+        case .feed(let f): return f.problem(existing: s.feedList)
+        default: return nil
+        }
     }
 
     // The window's memory edits: the user's own word (rank above everything) closes the old line and writes the new.

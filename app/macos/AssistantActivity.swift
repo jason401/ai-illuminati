@@ -35,6 +35,7 @@ enum AssistantActivityText {
         case "brief": return L("아침 정기", "Morning")
         case "evening": return L("저녁 정기", "Evening")
         case "night": return L("밤 정기", "Night")
+        case "routine": return L("루틴", "Routine")
         case "wake": return L("스스로 깨움", "Own wake")
         case "mail": return L("새 메일", "New mail")
         case "todo": return L("작업 끝남", "Job finished")

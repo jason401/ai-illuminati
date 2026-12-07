@@ -41,6 +41,7 @@ enum AssistantApp {
             return nil
         }
         center.readSource = { source, settings, at in read(source, settings: settings, at: at) }
+        center.readTools = { feedTools() }
         center.left = { [weak model] in
             guard let usage = model?.latestUsage[$0.id] else { return nil }
             return usage.needsLogin ? 0 : usage.leftNow
@@ -326,6 +327,55 @@ enum AssistantApp {
             return .success(AssistantSources.lineItems(lines, prefix: "t"))
         case .notion:
             return readNotion(settings)
+        default:
+            guard let feed = source.feedID.flatMap(settings.feed) else { return .failure(.failed(L("없는 출처", "no such source"))) }
+            return readFeed(feed)
+        }
+    }
+
+    // Servers the assistant sees (Settings → MCP, "All AIs + Assistant") that are connected, with their read tools: what an
+    // added source may call. Read on the main thread.
+    static func feedTools() -> [String: [String]] {
+        let find = { () -> [String: [String]] in
+            var out: [String: [String]] = [:]
+            for (server, status) in ExternalMCP.shared.statusNow where status.state == .connected && status.assistant && ExternalMCP.isOn(server) {
+                let reads = status.tools.filter { status.readOnly.contains($0) && status.rules[$0] != .block }.sorted()
+                if !reads.isEmpty { out[server] = reads }
+            }
+            return out
+        }
+        return Thread.isMainThread ? find() : DispatchQueue.main.sync(execute: find)
+    }
+
+    // An added source: its one read tool with the arguments fixed when the user added it. The call itself refuses a tool
+    // that is not a read tool (readOnly) or that the table blocks; asking is answered for exactly this tool, since the user
+    // chose it as a source. On a worker.
+    static func readFeed(_ feed: AssistantFeed) -> Result<[SourceItem], AssistantFailure> {
+        callFeed(feed).map { AssistantSources.feedItems($0, feed: feed.id, ignore: feed.ignore ?? []) }
+    }
+    static func callFeed(_ feed: AssistantFeed) -> Result<String, AssistantFailure> {
+        guard feedTools()[feed.server]?.contains(feed.tool) == true else {
+            return .failure(.failed(L("서버가 꺼졌거나, 읽기 도구가 아니거나, 비서가 못 보는 서버야.", "The server is off, the tool is not a read tool, or the assistant cannot see the server.")))
+        }
+        guard let arguments = feed.argumentObject else { return .failure(.failed(L("인자를 읽지 못했어.", "Could not read the arguments."))) }
+        // The name the gateway offers it by (ExternalMCP keeps letters, digits, _ and - of the server's own name).
+        let offered = feed.server + "__" + String(feed.tool.map { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-") ? $0 : "_" })
+        let reply = ExternalMCP.shared.call(offered, arguments, readOnly: true, approve: { server, tool in server == feed.server && tool == feed.tool })
+        let text = (reply["content"] as? [[String: Any]] ?? []).compactMap { $0["text"] as? String }.joined(separator: "\n")
+        return reply["isError"] as? Bool == true ? .failure(.failed(String(text.prefix(200)))) : .success(text)
+    }
+    // The window's "미리 읽기": two reads a few seconds apart. Lines that differ between them would show as changes on every
+    // read (a time, an unread count), so the window warns and the user can add patterns to leave out.
+    static func previewFeed(_ feed: AssistantFeed) -> Result<(items: [SourceItem], unstable: [String]), AssistantFailure> {
+        let first: [SourceItem]
+        switch readFeed(feed) { case .success(let items): first = items; case .failure(let why): return .failure(why) }
+        Thread.sleep(forTimeInterval: 3)
+        switch readFeed(feed) {
+        case .success(let second):
+            let a = Set(first.map(\.id)), b = Set(second.map(\.id))
+            let unstable = second.filter { !a.contains($0.id) }.map(\.text) + first.filter { !b.contains($0.id) }.map(\.text)
+            return .success((second, Array(unstable.prefix(10))))
+        case .failure(let why): return .failure(why)
         }
     }
 

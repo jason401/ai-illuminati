@@ -1,27 +1,40 @@
 import Foundation
 import AILocalization
 
-// A setting's value as the chat tools and the change log see it: JSON's bool, integer, string or list of strings.
+// A setting's value as the chat tools and the change log see it: JSON's bool, integer, string or list of strings, or one
+// routine or added source (a whole row; "" when the row does not exist, before it was added or after it was removed).
 public enum AssistantSettingValue: Codable, Equatable {
-    case bool(Bool), int(Int), text(String), list([String])
+    case bool(Bool), int(Int), text(String), list([String]), routine(AssistantRoutine), feed(AssistantFeed)
     public init(from decoder: Decoder) throws {
         let c = try decoder.singleValueContainer()
         if let v = try? c.decode(Bool.self) { self = .bool(v) }
         else if let v = try? c.decode(Int.self) { self = .int(v) }
         else if let v = try? c.decode(String.self) { self = .text(v) }
+        else if let v = try? c.decode(AssistantRoutine.self) { self = .routine(v) }
+        else if let v = try? c.decode(AssistantFeed.self) { self = .feed(v) }
         else { self = .list(try c.decode([String].self)) }
     }
     public func encode(to encoder: Encoder) throws {
         var c = encoder.singleValueContainer()
-        switch self { case .bool(let v): try c.encode(v); case .int(let v): try c.encode(v); case .text(let v): try c.encode(v); case .list(let v): try c.encode(v) }
+        switch self {
+        case .bool(let v): try c.encode(v); case .int(let v): try c.encode(v); case .text(let v): try c.encode(v); case .list(let v): try c.encode(v)
+        case .routine(let v): try c.encode(v); case .feed(let v): try c.encode(v)
+        }
     }
-    var json: Any { switch self { case .bool(let v): return v; case .int(let v): return v; case .text(let v): return v; case .list(let v): return v } }
+    var json: Any {
+        switch self {
+        case .bool(let v): return v; case .int(let v): return v; case .text(let v): return v; case .list(let v): return v
+        case .routine, .feed: return (try? JSONSerialization.jsonObject(with: AssistantStore.encoder.encode(self))) ?? [:]
+        }
+    }
     public var shown: String {
         switch self {
         case .bool(let v): return v ? L("켬", "on") : L("끔", "off")
         case .int(let v): return String(v)
         case .text(let v): return v.isEmpty ? L("(없음)", "(none)") : v
         case .list(let v): return v.isEmpty ? L("(없음)", "(none)") : v.joined(separator: ", ")
+        case .routine(let r): return r.summary
+        case .feed(let f): return f.summary
         }
     }
     // The one string form a card keeps (its fixed fields are strings).
@@ -45,7 +58,7 @@ public struct AssistantSettingChange: Codable, Identifiable, Equatable {
 // user applies), locked (never from the chat). Background turns turn every a into a card.
 public struct AssistantSettingKey {
     public enum Grade: String { case a, b, locked }
-    enum Kind { case bool, int(ClosedRange<Int>), time, text, uuid, list, folders, choice([String]), options([String]) }
+    enum Kind { case bool, int(ClosedRange<Int>), time, text, uuid, list, folders, choice([String]), options([String]), row }
     public let id: String
     let titles: (String, String)
     let kind: Kind
@@ -56,7 +69,51 @@ public struct AssistantSettingKey {
     let rule: String     // the grade rule in words, for the assistant
     public var title: String { L(titles.0, titles.1) }
 
-    public static func find(_ id: String) -> AssistantSettingKey? { all.first { $0.id == id } }
+    public static func find(_ id: String) -> AssistantSettingKey? {
+        if id.hasPrefix("routine:") { return routine(String(id.dropFirst(8))) }
+        if id.hasPrefix("feed:") { return feed(String(id.dropFirst(5))) }
+        return all.first { $0.id == id }
+    }
+
+    // One routine or added source is one key ("routine:<id>", "feed:<id>"), so the change log, its undo and the cards work
+    // for them as for any value. Not in `all`: the chat reads and asks for them with assistant_routine_* / assistant_feed_*.
+    static func routine(_ id: String) -> AssistantSettingKey? {
+        guard AssistantRoutine.validID(id) else { return nil }
+        return Self(id: "routine:" + id, titles: ("루틴", "Routine"), kind: .row, persona: false,
+                    read: { s, _ in s.routineList.first { $0.id == id }.map(AssistantSettingValue.routine) ?? .text("") },
+                    write: { s, _, v in
+                        var list = s.routineList
+                        if case .routine(let r) = v {
+                            if let i = list.firstIndex(where: { $0.id == id }) { list[i] = r } else { list.append(r) }
+                        } else { list.removeAll { $0.id == id && !$0.isSystem } }
+                        s.routines = list
+                    },
+                    grade: { old, new in
+                        func row(_ v: AssistantSettingValue) -> AssistantRoutine? { if case .routine(let r) = v { return r }; return nil }
+                        return AssistantRoutine.grade(row(old), row(new))
+                    }, rule: "fewer turns, sources or card-free writes, off, removed: a; added, on, more often, new instructions: b; the night pass: time and name only")
+    }
+    static func feed(_ id: String) -> AssistantSettingKey? {
+        guard AssistantFeed.validID(id) else { return nil }
+        return Self(id: "feed:" + id, titles: ("추가 출처", "Added source"), kind: .row, persona: false,
+                    read: { s, _ in s.feedList.first { $0.id == id }.map(AssistantSettingValue.feed) ?? .text("") },
+                    write: { s, _, v in
+                        var list = s.feedList
+                        guard case .feed(let f) = v else { return s.removeFeed(id) }   // a routine never keeps a source that is gone
+                        if let i = list.firstIndex(where: { $0.id == id }) { list[i] = f } else { list.append(f) }
+                        s.feeds = list
+                    },
+                    grade: { old, new in
+                        func row(_ v: AssistantSettingValue) -> AssistantFeed? { if case .feed(let f) = v { return f }; return nil }
+                        return AssistantFeed.grade(row(old), row(new))
+                    }, rule: "removed, off, less often: a; added, on, more often, another tool or arguments: b")
+    }
+    // The rows two settings differ in (the change log goes through each).
+    static func rows(_ a: AssistantSettings, _ b: AssistantSettings) -> [AssistantSettingKey] {
+        let routines = Set(a.routineList.map(\.id) + b.routineList.map(\.id)).sorted().compactMap(routine)
+        let feeds = Set(a.feedList.map(\.id) + b.feedList.map(\.id)).sorted().compactMap(feed)
+        return routines + feeds
+    }
 
     // A value from the tool's JSON, checked against the range; the error says what is allowed (never clipped silently).
     func parse(_ raw: Any?) -> Result<AssistantSettingValue, AssistantFailure> {
@@ -94,6 +151,8 @@ public struct AssistantSettingKey {
         case .choice(let choices):
             guard let s = raw as? String, choices.contains(s) else { return .failure(.failed("\(id) takes one of: " + choices.joined(separator: ", "))) }
             return .success(.text(s))
+        case .row:
+            return .failure(.failed("\(id): change routines and sources with assistant_routine_* and assistant_feed_*."))
         }
     }
 
@@ -108,6 +167,7 @@ public struct AssistantSettingKey {
         case .folders: return "list of absolute folder paths"
         case .choice(let c): return c.joined(separator: "|")
         case .options(let c): return "list of: " + c.joined(separator: ", ")
+        case .row: return "assistant_routine_* / assistant_feed_*"
         }
     }
 
@@ -155,19 +215,14 @@ public struct AssistantSettingKey {
     public static let all: [AssistantSettingKey] = [
         time("quiet_from", "푸시 금지 시작", "Mute push from", \.quietFrom),
         time("quiet_to", "푸시 다시 켜기", "Resume push at", \.quietTo),
-        flag("brief_on", "아침 브리프", "Morning brief", \.briefOn, grade: always(.a), rule: "a"),
-        time("brief_time", "아침 브리프 시각", "Morning brief time", \.briefTime),
-        flag("evening_on", "저녁 정리", "Evening check", \.eveningOn, grade: always(.a), rule: "a"),
-        time("evening_time", "저녁 정리 시각", "Evening check time", \.eveningTime),
-        flag("night_on", "밤 요약", "Night summary", \.nightOn, grade: always(.a), rule: "a"),
-        time("night_time", "밤 요약 시각", "Night summary time", \.nightTime),
         Self(id: "daily_wakes", titles: ("하루 자동 실행 수", "Automatic turns a day"), kind: .int(AssistantLimits.dailyWakes), persona: false,
              read: { s, _ in .int(s.dailyWakes) }, write: { s, _, v in if case .int(let n) = v { s.dailyWakes = n } },
              grade: lessIsEasy, rule: "fewer: a, more: b"),
-        flag("mail_watch", "중요 메일 감시", "Watch important mail", \.mailWatch, grade: offIsEasy, rule: "off: a, on: b"),
-        optionalFlag("calendar_watch", "일정 변경 감시", "Watch calendar changes", \.calendarWatch),
         optionalFlag("job_watch", "작업 완료 알림", "Watch finished jobs", \.jobWatch),
         optionalFlag("quota_watch", "쿼터 리셋 전 제안", "Suggest work before quota resets", \.quotaWatch),
+        Self(id: "every_minimum", titles: ("반복 루틴 최소 간격(분)", "Shortest routine repeat (min)"), kind: .int(AssistantLimits.everyMinutes), persona: false,
+             read: { s, _ in .int(s.minEvery) }, write: { s, _, v in if case .int(let n) = v { s.everyMinimum = n } },
+             grade: moreIsEasy, rule: "longer: a, shorter: b"),
         Self(id: "mail_minutes", titles: ("메일 확인 주기(분)", "Mail check every (min)"), kind: .int(AssistantLimits.mailMinutes), persona: false,
              read: { s, _ in .int(s.mailMinutes) }, write: { s, _, v in if case .int(let n) = v { s.mailMinutes = n } },
              grade: moreIsEasy, rule: "less often: a, more often: b"),

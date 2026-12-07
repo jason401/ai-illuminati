@@ -106,6 +106,10 @@ public enum RemotePage {
             "assistantAlways": L("항상 (모든 방)", "Always (every chat)"),
             "assistantGrants": L("비서가 받은 허락", "Allowed for the assistant"),
             "assistantGrantCancel": L("취소", "Cancel"),
+            "assistantRoutines": L("루틴", "Routines"),
+            "assistantAlwaysOn": L("항상 켜짐", "Always on"),
+            "assistantTurnOn": L("켜기", "Turn on"),
+            "assistantTurnOff": L("끄기", "Turn off"),
             "assistant_opinion": L("읽기 전용", "read-only"),
             "assistant_work": L("작업", "work"),
             "unreadFailed": L("작업 실패", "Failed"),
@@ -556,6 +560,11 @@ mark { background:rgba(255,214,10,.45); color:inherit; border-radius:3px; paddin
   background:var(--box); border:1px solid var(--line); border-radius:14px; box-shadow:0 6px 24px rgba(0,0,0,.2); padding:12px 14px; }
 #boardPanel b { display:block; font-size:15px; margin-bottom:6px; }
 #boardPanel div { white-space:pre-wrap; overflow-wrap:anywhere; font-size:13px; line-height:1.5; }
+#boardRoutines b { margin-top:12px; }
+#boardRoutines .aroutine { display:flex; align-items:center; gap:8px; white-space:normal; padding:4px 0; border-top:1px solid var(--line); }
+#boardRoutines .aroutine span { flex:1; }
+#boardRoutines .aroutine i { font-style:normal; color:var(--sub); font-size:12px; }
+#boardRoutines button { background:var(--fill); font-size:13px; padding:4px 10px; border-radius:8px; min-height:30px; }
 /* The update screen (#update) and the list's update row. */
 .upd { padding:8px 0 24px; line-height:1.5; }
 .upd .kv { display:flex; justify-content:space-between; gap:12px; padding:10px 0; border-bottom:1px solid var(--line); }
@@ -753,7 +762,7 @@ body.ndrag #notes, body.ndrag #notesShade, body.ninstant #notes, body.ninstant #
     <button class="tool hidden" id="activityTool" aria-haspopup="dialog"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg></button>
     <button class="tool hidden" id="notesTool" aria-haspopup="dialog"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4.5" y="3" width="15" height="18" rx="2.5"/><path d="M8.5 8h7M8.5 12h7M8.5 16h4"/></svg></button>
   </div>
-  <div id="boardPanel" class="hidden"><b></b><div></div></div>
+  <div id="boardPanel" class="hidden"><b></b><div></div><section id="boardRoutines"></section></div>
   <div class="scroll" id="chatScroll"><div id="turns"></div><div id="approvals"></div></div>
   <footer id="footer">
     <button id="toBottom" class="gone" aria-label="bottom"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v16M5 13l7 7 7-7"/></svg></button>
@@ -2355,6 +2364,10 @@ async function loadAssistant() {
     lastLive = state.live ? state.live.id : '';
     $('boardPanel').querySelector('b').textContent = S.assistantBoard;
     $('boardPanel').querySelector('div').textContent = state.board || '';
+    // The routines below the board: on and off from here (the Mac's window edits them).
+    $('boardRoutines').innerHTML = (state.routines || []).length ? '<b>' + esc(S.assistantRoutines) + '</b>' + state.routines.map(r =>
+      '<div class="aroutine"><span>' + esc(r.name) + '<br><i>' + esc(r.when) + '</i></span>' + (r.fixed ? '<i>' + esc(S.assistantAlwaysOn) + '</i>'
+        : '<button data-routine="routine/' + esc(r.id) + '/' + (r.on ? 'off' : 'on') + '">' + esc(r.on ? S.assistantTurnOff : S.assistantTurnOn) + '</button>') + '</div>').join('') : '';
     // Today's date too: past midnight "Today" moves to the day before.
     const signature = stable(state.messages) + stable(state.silent || []) + stable(state.grants || []) + state.enabled + state.owner + state.setup + state.ownerURL + state.working + new Date().toDateString();
     if (signature === lastAssistant) return;
@@ -2524,6 +2537,14 @@ $('sheetBody').addEventListener('change', e => {
   if (e.target.matches('[data-act-day]')) { actMarked = new Set(); activityOpen(e.target.value, null); }
 });
 $('chatScroll').addEventListener('click', () => boardShow(false));
+$('boardRoutines').addEventListener('click', async e => {
+  const b = e.target.closest('[data-routine]');
+  if (!b || current !== 'assistant') return;
+  e.stopPropagation();
+  b.disabled = true;
+  try { await api('/api/assistant/' + b.dataset.routine, {}); lastAssistant = ''; await loadAssistant(); }
+  catch (error) { alert(error.message); b.disabled = false; }
+});
 $('turns').addEventListener('click', async e => {
   const dots = e.target.closest('.amore');
   if (dots && current === 'assistant') {

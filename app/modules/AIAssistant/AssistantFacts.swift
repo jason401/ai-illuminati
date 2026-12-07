@@ -306,9 +306,10 @@ extension AssistantStore {
                               fact.fromOutside && fact.source != "calendar"))
             }
         }
-        for kind in AssistantSource.allCases where source == "all" || source == kind.rawValue {
+        let s = settings
+        for kind in s.allSources where source == "all" || source == kind.rawValue || source == s.title(of: kind) {
             guard let snapshot = snapshot(kind) else { continue }
-            for item in snapshot.items where hit(item.text) { found.append(("[\(kind.rawValue) · \(AssistantContext.stamp(snapshot.synced ?? now))] " + item.text, ![.calendar, .todo].contains(kind))) }
+            for item in snapshot.items where hit(item.text) { found.append(("[\(s.title(of: kind)) · \(AssistantContext.stamp(snapshot.synced ?? now))] " + item.text, kind.outside)) }
         }
         if source == "all" || source == "weeks" {
             for file in weekFiles.sorted(by: { $0.lastPathComponent > $1.lastPathComponent }) {
@@ -326,24 +327,25 @@ extension AssistantStore {
 // questions need no tool. Each part has a line limit; what does not fit says how many more are in lookup, never cut silently.
 public enum AssistantBoard {
     public static func build(store: AssistantStore, settings: AssistantSettings, now: Date = Date()) -> String {
-        let synced = settings.synced
+        let synced = settings.synced + settings.feedList.filter(\.on).map(\.source)
         let calendar = Calendar.current
         let today = calendar.startOfDay(for: now)
         func age(_ source: AssistantSource) -> String? {
             guard synced.contains(source), let snap = store.snapshot(source) else { return nil }
-            guard let at = snap.synced else { return source.title + " " + L("아직 못 읽음", "not read yet") }
+            guard let at = snap.synced else { return settings.title(of: source) + " " + L("아직 못 읽음", "not read yet") }
             let minutes = max(0, Int(now.timeIntervalSince(at) / 60))
-            return source.title + " " + (minutes < 1 ? L("방금", "just now") : L("\(minutes)분 전", "\(minutes) min ago"))
+            return settings.title(of: source) + " " + (minutes < 1 ? L("방금", "just now") : L("\(minutes)분 전", "\(minutes) min ago"))
         }
         var head = "[" + L("상황판", "Board") + " · " + AssistantStore.stamp(now, "yyyy-MM-dd HH:mm")
-        let ages = AssistantSource.allCases.compactMap(age)
+        let ages = settings.allSources.compactMap(age)
         if !ages.isEmpty { head += " · " + ages.joined(separator: " · ") }
         head += "]"
         var parts = [head]
         for source in synced {
             guard let snap = store.snapshot(source), let since = snap.failedSince, snap.synced != nil || snap.ever == true,
                   now.timeIntervalSince(since) > 900 else { continue }
-            parts.append("⚠ " + L("\(source.title) 동기화 \(Int(now.timeIntervalSince(since) / 60))분째 실패", "\(source.title) sync failing for \(Int(now.timeIntervalSince(since) / 60)) min")
+            let title = settings.title(of: source)
+            parts.append("⚠ " + L("\(title) 동기화 \(Int(now.timeIntervalSince(since) / 60))분째 실패", "\(title) sync failing for \(Int(now.timeIntervalSince(since) / 60)) min")
                          + (snap.error.map { ": " + $0.prefix(80) } ?? ""))
         }
         func section(_ title: String, _ lines: [String], limit: Int) {
@@ -384,6 +386,12 @@ public enum AssistantBoard {
         }
         if synced.contains(.messages), let snap = store.snapshot(.messages) {
             section(L("최근 iMessage 대화", "Recent iMessage chats"), snap.items.map { "- " + $0.text }, limit: 8)
+        }
+        // Added sources (outside writing): their newest lines.
+        for feed in settings.feedList where feed.on {
+            guard let snap = store.snapshot(feed.source) else { continue }
+            let items = snap.items.sorted { ($0.seen ?? .distantPast) > ($1.seen ?? .distantPast) }
+            section(feed.title + L(" (추가 출처, 외부 글)", " (added source, outside writing)"), items.map { "- " + $0.text }, limit: 8)
         }
         var body = parts.joined(separator: "\n\n")
         if body.count > AssistantLimits.boardChars {

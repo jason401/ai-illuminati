@@ -8,6 +8,7 @@ public struct SourceItem: Codable, Equatable, Identifiable {
     public var id: String
     public var text: String
     public var at: Date? = nil
+    public var seen: Date? = nil         // when a read first had it (nil: it was there at the first read); a routine's new lines
     public init(id: String, text: String, at: Date? = nil) { self.id = id; self.text = text; self.at = at }
 }
 
@@ -104,6 +105,9 @@ extension AssistantStore {
             return []
         }
         let learning = snap.synced == nil
+        for i in unique.indices {
+            if learning { unique[i].seen = nil } else if let old = before[unique[i].id] { unique[i].seen = old.seen } else { unique[i].seen = now }
+        }
         snap.items = unique; snap.synced = now; snap.failedSince = nil; snap.error = nil; snap.ever = true
         write("snapshots/\(source.rawValue).json", snap)
         guard !learning else { return [] }
@@ -116,6 +120,15 @@ extension AssistantStore {
         queue += changes
         write("digest.json", Array(queue.suffix(300)))
         return changes
+    }
+    // Lines a routine has not seen: new in its sources since `since`, newest last, as "[title] text".
+    func newLines(_ sources: [AssistantSource], since: Date, titles: (AssistantSource) -> String, limit: Int = 40) -> [(source: AssistantSource, line: String)] {
+        var found: [(Date, AssistantSource, String)] = []
+        for source in sources {
+            guard let snap = snapshot(source) else { continue }
+            for item in snap.items { if let seen = item.seen, seen > since { found.append((seen, source, "[\(titles(source))] " + item.text)) } }
+        }
+        return found.sorted { $0.0 < $1.0 }.suffix(limit).map { ($0.1, $0.2) }
     }
     public var pendingChanges: [SourceChange] { lock.lock(); defer { lock.unlock() }; return read("digest.json", [SourceChange].self) ?? [] }
     // The digest took these; the rest (also lines that came while it ran) stay for the next. By value, not by count:

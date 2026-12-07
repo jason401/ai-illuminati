@@ -32,7 +32,11 @@ public enum AssistantPolicy {
                                                "assistant_propose_rule", "assistant_propose_routine", "assistant_self_note", "assistant_day_summary",
                                                "assistant_settings_get", "assistant_settings_set", "assistant_fact_add", "assistant_fact_expire",
                                                "assistant_lookup", "assistant_week_summary", "assistant_user_fact_propose", "assistant_request_access",
-                                               "skill_read"]
+                                               "assistant_routine_list", "assistant_routine_add", "assistant_routine_edit", "assistant_routine_remove",
+                                               "assistant_feed_list", "assistant_feed_add", "assistant_feed_remove", "skill_read"]
+    // What changes the user's settings, routines or sources: never from a turn outside writing woke.
+    static let changesSettings: Set<String> = ["assistant_settings_set", "assistant_routine_add", "assistant_routine_edit", "assistant_routine_remove",
+                                               "assistant_feed_add", "assistant_feed_remove"]
     // The app's own tools the assistant may get through the table (Settings → MCP → AI Illuminati's own tools): reads, and
     // writes that change only the user's calendar, TODO board or this Mac's screen. Their rule is the app's own (always
     // allow, with the cards the tools themselves show); only the solo column is the user's ("@app").
@@ -68,7 +72,7 @@ public enum AssistantPolicy {
         case .worker, .digest: return false
         // Outside writing may not change settings, nor plant a "fact" about the user in the app's memory (every AI reads it):
         // not when it woke the turn, nor after a mail or message was read in the user's own turn.
-        case .tainted where name == "assistant_settings_set" || name == "assistant_user_fact_propose": return false
+        case .tainted where changesSettings.contains(name) || name == "assistant_user_fact_propose": return false
         case _ where outside && name == "assistant_user_fact_propose": return false
         default: return ownTools.contains(name)
         }

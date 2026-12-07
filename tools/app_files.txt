@@ -33,3 +33,4 @@ PhoneAccess.swift screen + connects modules: the Connect iPhone window (Tailscal
 AssistantApp.swift screen for the assistant lane, and its app connections (engines, readers, approved work)
 AssistantActivity.swift screen: the assistant lane's activity panel and a record's course (the records are AIAssistant's runs)
 AssistantSettingsWindow.swift screen: the assistant settings window and its Accounts card (the values and checks are AIAssistant's)
+AssistantRoutinesView.swift screen: the assistant window's Routines and Sources lists and their editors (rows, checks and schedules are AIAssistant's)

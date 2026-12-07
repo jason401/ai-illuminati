@@ -1,0 +1,513 @@
+import AppKit
+import SwiftUI
+import AIAssistant
+import AILocalization
+
+// SwiftUI's @State macro does not build with this Mac's Command Line Tools (see TokenStats.swift): small models instead.
+final class AssistantRoutinesUI: ObservableObject {
+    @Published var editing: AssistantRoutine?
+    @Published var adding = false
+    @Published var important = ""
+    @Published var confirmRemove: AssistantRoutine?
+}
+final class AssistantRoutineDraft: ObservableObject {
+    @Published var routine: AssistantRoutine
+    @Published var words = ""
+    @Published var problem = ""
+    init(_ routine: AssistantRoutine) { self.routine = routine; words = (routine.match ?? []).joined(separator: ", ") }
+}
+final class AssistantFeedDraft: ObservableObject {
+    @Published var feed: AssistantFeed
+    @Published var tools: [String: [String]] = [:]
+    @Published var ignore = ""
+    @Published var problem = ""
+    @Published var preview: String?
+    @Published var busy = false
+    init(_ feed: AssistantFeed) { self.feed = feed; ignore = (feed.ignore ?? []).joined(separator: "\n") }
+}
+final class AssistantSourcesUI: ObservableObject { @Published var adding: AssistantFeed? }
+
+// The assistant settings window's two lists: Routines (when the assistant wakes by itself and what it does) and Sources
+// (what the app reads by itself). The rows, their checks and how often they run are AIAssistant's (AssistantRoutines.swift);
+// here they are shown and edited. Another Mac shows the host's copy read only.
+struct AssistantRoutinesPage: View {
+    @ObservedObject var center: AssistantCenter
+    @StateObject private var ui = AssistantRoutinesUI()
+
+    private var shown: AssistantSettings { center.shownSettings }
+    private var editable: Bool { center.running }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text(L("비서가 혼자 깨어나 하는 일들이야. 행을 눌러 고치고, 직접 만들거나 템플릿에서 골라.",
+                       "What the assistant wakes up for by itself. Click a row to edit; make your own or start from a template."))
+                    .font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Menu(L("템플릿에서…", "From a template…")) {
+                    ForEach(AssistantRoutine.templates, id: \.template) { template in
+                        Button(template.name + " · " + template.whenText(minEvery: shown.minEvery)) { var copy = template; copy.id = AssistantRoutine.newID(); ui.editing = copy; ui.adding = true }
+                    }
+                }.fixedSize().disabled(!editable || shown.routineList.count >= AssistantLimits.routines)
+                Button(L("+ 루틴 추가", "+ Add routine")) {
+                    ui.editing = AssistantRoutine(name: "", instructions: ""); ui.adding = true
+                }.disabled(!editable || shown.routineList.count >= AssistantLimits.routines)
+            }
+            ForEach(shown.routineList) { routine in row(routine) }
+            Divider()
+            let perDay = shown.routineList.reduce(0) { $0 + $1.perDay(minEvery: shown.minEvery) }
+            Text(L("예상 자동 실행: 하루 약 \(Int(perDay.rounded()))회 (변화 루틴 제외) · 하루 상한 \(shown.dailyWakes)회 · 새 게 없으면 건너뛰는 루틴은 실제로 더 적어",
+                   "Expected: about \(Int(perDay.rounded())) automatic turns a day (change routines not counted) · limit \(shown.dailyWakes) · routines that skip when nothing is new run fewer"))
+                .font(.caption).foregroundStyle(perDay > Double(shown.dailyWakes) ? .orange : .secondary)
+            Divider()
+            Text(L("변화 루틴 공통", "For change routines")).font(.headline)
+            HStack {
+                TextField(L("항상 중요한 발신자와 단어, 쉼표로 구분", "Senders and words that always matter, separated by commas"), text: $ui.important)
+                Button(L("저장", "Save")) {
+                    center.settings.important = ui.important.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+                }
+            }
+            note(L("소화 단계와 단어 규칙이 이 목록을 써. 루틴마다 따로 조건 단어를 줄 수도 있어 (그 단어가 들어간 줄은 소화 판단과 상관없이 깨움).",
+                   "The digest and the word rules use this list. Each change routine can also have its own words (a line with one of them always wakes it)."))
+            Divider()
+            Text(L("앱 알림", "App alerts")).font(.headline)
+            Toggle(L("작업 완료 알림", "Watch for finished jobs"), isOn: flag(\.jobWatch))
+            Toggle(L("쿼터 리셋 전 작업 제안", "Suggest work before quota resets"), isOn: flag(\.quotaWatch))
+        }
+        .disabled(!editable)
+        .onAppear { ui.important = shown.important.joined(separator: ", ") }
+        .onChange(of: shown.important) { ui.important = $0.joined(separator: ", ") }
+        .sheet(item: $ui.editing) { routine in
+            AssistantRoutineEditor(center: center, routine: routine, isNew: ui.adding) { ui.editing = nil }
+        }
+        .confirmationDialog(L("이 루틴을 지울까?", "Remove this routine?"), isPresented: Binding(get: { ui.confirmRemove != nil }, set: { if !$0 { ui.confirmRemove = nil } }),
+                            presenting: ui.confirmRemove) { routine in
+            Button(L("지우기", "Remove"), role: .destructive) { remove(routine) }
+        } message: { _ in Text(L("변경 기록에서 되돌릴 수 있어.", "You can undo it in Change history.")) }
+    }
+
+    private func row(_ routine: AssistantRoutine) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            if routine.isSystem {
+                Image(systemName: "lock.fill").foregroundStyle(.secondary).frame(width: 22, height: 22)
+                    .help(L("기억이 이 작업에 기대고 있어서 끌 수 없어. 시각은 바꿀 수 있어.", "Memory depends on it, so it cannot be turned off. Its time can change."))
+            } else {
+                Toggle("", isOn: Binding(get: { routine.on }, set: { on in update(routine.id) { $0.on = on } })).labelsHidden()
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                HStack {
+                    Text(routine.name).fontWeight(.semibold).foregroundStyle(routine.on ? .primary : .secondary)
+                    if routine.isSystem { Text(L("항상 켜짐", "Always on")).font(.caption).foregroundStyle(.secondary) }
+                    if routine.autoWrites?.isEmpty == false { Text(L("카드 없이: ", "No card: ") + (routine.autoWrites ?? []).map(Self.autoTitle).joined(separator: ", ")).font(.caption).foregroundStyle(.orange) }
+                }
+                Text(routine.whenText(minEvery: shown.minEvery) + " · " + sourcesText(routine)).font(.caption).foregroundStyle(.secondary)
+                if routine.isSystem {
+                    Text(L("빠진 기억 넣기, 오래된 진행(\(Int(AssistantLimits.progressRecheck / 86_400))일)·상태(\(Int(AssistantLimits.statusRecheck / 86_400))일) 확인, 아침 질문 하나, 일요일 주간 요약",
+                           "Adds what the day left out, checks progress (\(Int(AssistantLimits.progressRecheck / 86_400)) days) and status (\(Int(AssistantLimits.statusRecheck / 86_400)) days), one morning question, a week summary on Sundays"))
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Spacer()
+            Text(lastText(routine)).font(.caption).foregroundStyle(.secondary)
+            Menu {
+                Button(L("고치기", "Edit")) { ui.adding = false; ui.editing = routine }
+                if !routine.isSystem {
+                    Button(L("지금 한 번 실행", "Run once now")) { center.runNow(routine.id) }
+                    Button(L("복제", "Duplicate")) { var copy = routine; copy.id = AssistantRoutine.newID(); copy.name += L(" 사본", " copy"); copy.on = false; ui.adding = true; ui.editing = copy }
+                    Divider()
+                    Button(L("지우기", "Remove"), role: .destructive) { ui.confirmRemove = routine }
+                }
+            } label: { Image(systemName: "ellipsis.circle") }
+                .menuStyle(.borderlessButton).fixedSize().frame(minWidth: 22, minHeight: 22)
+        }
+        .padding(.vertical, 4)
+        .contentShape(Rectangle())
+        .onTapGesture { ui.adding = false; ui.editing = routine }
+    }
+
+    private func sourcesText(_ routine: AssistantRoutine) -> String {
+        let titles = routine.sources.compactMap(AssistantSource.init(rawValue:)).map(shown.title(of:))
+        return titles.isEmpty ? L("상황판", "board") : titles.joined(separator: "·")
+    }
+    private func lastText(_ routine: AssistantRoutine) -> String {
+        guard center.isOwner else { return "" }
+        let ran = center.lastRun(routine.id), skipped = center.lastSkipped(routine.id)
+        if let skipped, skipped > (ran ?? .distantPast) { return AssistantSettingsView.time(skipped) + L(" 건너뜀", " skipped") }
+        return ran.map(AssistantSettingsView.time) ?? (routine.on ? "" : L("꺼짐", "off"))
+    }
+    static func autoTitle(_ kind: String) -> String {
+        switch kind {
+        case "calendar": return L("캘린더 블록", "calendar block")
+        case "meetingNotes": return "Meeting Notes"
+        case "notionTodo": return "Notion To Do"
+        default: return kind
+        }
+    }
+    private func update(_ id: String, _ change: (inout AssistantRoutine) -> Void) {
+        var list = center.settings.routineList
+        guard let i = list.firstIndex(where: { $0.id == id }) else { return }
+        change(&list[i])
+        center.settings.routines = list
+    }
+    private func remove(_ routine: AssistantRoutine) {
+        guard !routine.isSystem else { return }
+        center.settings.routines = center.settings.routineList.filter { $0.id != routine.id }
+    }
+    private func flag(_ key: WritableKeyPath<AssistantSettings, Bool?>) -> Binding<Bool> {
+        Binding(get: { shown[keyPath: key] == true }, set: { center.settings[keyPath: key] = $0 })
+    }
+    private func note(_ text: String) -> some View { Text(text).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+}
+
+// One routine in a sheet. The window is the user's own hand, so saving applies at once (the change log keeps an undo).
+struct AssistantRoutineEditor: View {
+    @ObservedObject var center: AssistantCenter
+    @StateObject private var draft: AssistantRoutineDraft
+    let isNew: Bool
+    let close: () -> Void
+    init(center: AssistantCenter, routine: AssistantRoutine, isNew: Bool, close: @escaping () -> Void) {
+        self.center = center; self.isNew = isNew; self.close = close
+        _draft = StateObject(wrappedValue: AssistantRoutineDraft(routine))
+    }
+
+    private var s: AssistantSettings { center.settings }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(isNew ? L("새 루틴", "New routine") : L("루틴 고치기", "Edit routine")).font(.title3.weight(.semibold))
+            Form {
+                TextField(L("이름", "Name"), text: $draft.routine.name)
+                if draft.routine.isSystem {
+                    DatePicker(L("시각", "Time"), selection: minutes(\.time), displayedComponents: .hourAndMinute)
+                    Text(L("밤 요약·기억 정리는 앱이 정한 일이라 지시문과 켜기/끄기는 바꿀 수 없어. 그날 대화에서 빠진 기억을 넣고, 안 맞거나 오래 확인 안 된 사실을 정리하고, 아침에 물을 질문 하나를 남기고, 일요일에는 주간 요약을 써.",
+                           "The night pass is the app's own: its instructions and switch are fixed. It adds what the day's talk left out, tidies facts that disagree or nobody confirmed for long, leaves one question for the morning and writes a week summary on Sundays."))
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                } else {
+                    Picker(L("언제", "When"), selection: $draft.routine.when) {
+                        Text(L("정해진 시각", "At a time")).tag(AssistantRoutine.When.daily)
+                        Text(L("몇 시간마다", "Repeating")).tag(AssistantRoutine.When.every)
+                        Text(L("변화가 있을 때", "On a change")).tag(AssistantRoutine.When.change)
+                    }.pickerStyle(.segmented)
+                    whenFields
+                    sourcesField
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(L("지시문", "Instructions"))
+                        TextEditor(text: $draft.routine.instructions).font(.body).frame(minHeight: 90, maxHeight: 180)
+                            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.primary.opacity(0.15)))
+                        Text(L("이 글은 네 말(지시)로 다뤄. 메일·메시지 내용은 데이터로만 읽어.", "This text counts as your own words; mail and message text is only data."))
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    autoField
+                    if draft.routine.when != .change && !draft.routine.sources.isEmpty {
+                        Toggle(L("고른 출처에 새 게 없으면 건너뛰기 (쿼터 아낌)", "Skip when its sources have nothing new (saves quota)"),
+                               isOn: Binding(get: { draft.routine.skipQuiet == true }, set: { draft.routine.skipQuiet = $0 }))
+                    }
+                }
+            }
+            if !draft.problem.isEmpty { Text(draft.problem).foregroundStyle(.red).font(.caption) }
+            HStack {
+                if !isNew && !draft.routine.isSystem {
+                    Button(L("지금 한 번 실행", "Run once now")) { center.runNow(draft.routine.id) }
+                }
+                Spacer()
+                Button(L("취소", "Cancel"), action: close).keyboardShortcut(.cancelAction)
+                Button(L("저장", "Save"), action: save).keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(20)
+        .frame(width: 560)
+    }
+
+    @ViewBuilder private var whenFields: some View {
+        switch draft.routine.when {
+        case .daily:
+            DatePicker(L("시각", "Time"), selection: minutes(\.time), displayedComponents: .hourAndMinute)
+            daysField
+        case .every:
+            LabeledContent(L("간격", "Every")) {
+                Stepper(L("\(gapText)마다", "every \(gapText)"), value: Binding(get: { max(draft.routine.interval, s.minEvery) }, set: { draft.routine.every = $0 }),
+                        in: s.minEvery...1440, step: s.minEvery >= 60 ? 60 : 10)
+            }
+            DatePicker(L("시작", "From"), selection: minutes(\.start, { draft.routine.from = $0 }), displayedComponents: .hourAndMinute)
+            DatePicker(L("끝", "Until"), selection: minutes(\.end, { draft.routine.to = $0 }), displayedComponents: .hourAndMinute)
+            daysField
+            Text(L("하루 \(draft.routine.slots(s.minEvery).count)회", "\(draft.routine.slots(s.minEvery).count) runs a day")).font(.caption).foregroundStyle(.secondary)
+        case .change:
+            TextField(L("조건 단어 (사람·단어, 쉼표로 구분, 비우면 소화가 판단)", "Words (people or words, comma separated; empty: the digest judges)"), text: $draft.words)
+            Text(L("고른 출처에서 바뀐 줄이 이 단어를 담으면 바로 깨워. 단어가 없으면 소화 단계가 '지금 알릴 만하다'고 할 때만.",
+                   "A changed line in its sources with one of these words wakes it at once; with no words, only when the digest says it matters now."))
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+    private var gapText: String {
+        let step = max(draft.routine.interval, s.minEvery)
+        return step % 60 == 0 ? L("\(step / 60)시간", "\(step / 60) h") : L("\(step)분", "\(step) min")
+    }
+    private var daysField: some View {
+        let names = [L("일", "Sun"), L("월", "Mon"), L("화", "Tue"), L("수", "Wed"), L("목", "Thu"), L("금", "Fri"), L("토", "Sat")]
+        return HStack(spacing: 4) {
+            Text(L("요일", "Days"))
+            Spacer()
+            ForEach([2, 3, 4, 5, 6, 7, 1], id: \.self) { day in
+                let on = draft.routine.dayList.contains(day)
+                Button(names[day - 1]) {
+                    var list = Set(draft.routine.dayList)
+                    if on { list.remove(day) } else { list.insert(day) }
+                    draft.routine.days = list.count == 7 ? nil : list.sorted()
+                }
+                .buttonStyle(.plainHit).frame(minWidth: 28, minHeight: 22)
+                .background(on ? Color.accentColor : Color.primary.opacity(0.08), in: Capsule())
+                .foregroundStyle(on ? Color.white : Color.primary)
+            }
+        }
+    }
+    private var sourcesField: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(L("볼 출처", "Sources"))
+            let sources = s.allSources.filter { $0 != .notion || s.meetingNotesSource != nil || s.todoSource != nil || draft.routine.sources.contains($0.rawValue) }
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), alignment: .leading)], alignment: .leading) {
+                ForEach(sources, id: \.self) { source in
+                    Toggle(s.title(of: source), isOn: Binding(get: { draft.routine.sources.contains(source.rawValue) }, set: { on in
+                        draft.routine.sources.removeAll { $0 == source.rawValue }
+                        if on { draft.routine.sources.append(source.rawValue) }
+                    }))
+                }
+            }
+            Text(draft.routine.when == .change ? L("이 출처에서 바뀐 줄만 봐.", "Only changed lines of these sources count.")
+                 : L("지난 실행 뒤로 새로 생긴 줄만 턴에 들어가 (상황판은 항상 들어가). 비워 두면 상황판만 봐.",
+                     "Only lines new since the last run go into the turn (the board always does). Leave empty to use the board only."))
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+    private var autoField: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(L("카드 없이 할 일", "Without a card"))
+            HStack {
+                ForEach(AssistantRoutine.autoOptions, id: \.self) { kind in
+                    Toggle(AssistantRoutinesPage.autoTitle(kind), isOn: Binding(get: { draft.routine.autoWrites?.contains(kind) == true }, set: { on in
+                        var list = (draft.routine.autoWrites ?? []).filter { $0 != kind }
+                        if on { list.append(kind) }
+                        draft.routine.autoWrites = list.isEmpty ? nil : list
+                    }))
+                }
+            }
+            Label(L("고르지 않은 쓰기는 카드로 와. 메시지 보내기·삭제는 항상 카드야. 고른 것은 메일·메시지를 읽은 턴에서도 바로 해.",
+                    "Writes not chosen here come as cards; sending and deleting always do. The chosen ones run at once even in a turn that read mail or messages."),
+                  systemImage: "lock.fill").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func minutes(_ key: KeyPath<AssistantRoutine, Int>, _ set: ((Int) -> Void)? = nil) -> Binding<Date> {
+        Binding(get: {
+            let m = draft.routine[keyPath: key]
+            return Calendar.current.date(bySettingHour: m / 60, minute: m % 60, second: 0, of: Date()) ?? Date()
+        }, set: { date in
+            let parts = Calendar.current.dateComponents([.hour, .minute], from: date)
+            let m = (parts.hour ?? 0) * 60 + (parts.minute ?? 0)
+            if let set { set(m) } else if let writable = key as? WritableKeyPath<AssistantRoutine, Int> { draft.routine[keyPath: writable] = m }
+        })
+    }
+
+    private func save() {
+        var r = draft.routine
+        r.name = r.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        r.instructions = r.instructions.trimmingCharacters(in: .whitespacesAndNewlines)
+        if r.when == .change { r.match = draft.words.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty } }
+        if r.when == .every && r.every == nil { r.every = max(120, s.minEvery) }
+        if r.when == .every { r.every = max(r.interval, s.minEvery) }
+        if r.skipQuiet == true && (r.sources.isEmpty || r.when == .change) { r.skipQuiet = nil }
+        if let why = r.problem(minEvery: s.minEvery, feeds: s.feedList) { draft.problem = why; return }
+        var list = center.settings.routineList
+        if let i = list.firstIndex(where: { $0.id == r.id }) { list[i] = r } else { list.append(r) }
+        center.settings.routines = list
+        close()
+    }
+}
+
+// Sources: the five the app reads itself, and the ones the user added (an MCP server's read tool).
+struct AssistantSourcesPage: View {
+    @ObservedObject var center: AssistantCenter
+    let syncLine: (AssistantSource) -> String
+    @StateObject private var ui = AssistantSourcesUI()
+
+    private var shown: AssistantSettings { center.shownSettings }
+    private var editable: Bool { center.running }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text(L("앱이 직접 읽어 (쿼터 0). 읽은 건 상황판과 루틴이 써.", "The app reads these itself (no quota). The board and routines use them.")).font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Button(L("지금 읽기", "Read now")) { center.syncNow() }
+                Button(L("+ 출처 추가", "+ Add source")) { ui.adding = AssistantFeed(title: "", server: "", tool: "") }
+                    .disabled(shown.feedList.count >= AssistantLimits.feeds)
+            }
+            Text(L("기본 출처", "Built in")).font(.headline)
+            ForEach(AssistantSource.builtIn, id: \.self) { source in
+                HStack {
+                    Toggle(source.title + (source == .messages ? L(" (사적 대화라 기본 끔)", " (private: off by default)") : ""), isOn: Binding(
+                        get: { shown.synced.contains(source) },
+                        set: { on in
+                            var list = center.settings.synced.map(\.rawValue).filter { $0 != source.rawValue }
+                            if on { list.append(source.rawValue) }
+                            center.settings.sources = list
+                        }))
+                    Spacer()
+                    Text(period(source)).font(.caption).foregroundStyle(.secondary)
+                    Text(syncLine(source)).font(.caption).foregroundStyle(.secondary).lineLimit(1).frame(width: 200, alignment: .trailing)
+                }
+            }
+            Stepper(L("메일 \(shown.mailMinutes)분마다", "Mail every \(shown.mailMinutes) min"),
+                    value: Binding(get: { shown.mailMinutes }, set: { center.settings.mailMinutes = $0 }), in: AssistantLimits.mailMinutes, step: 5)
+            Stepper(L("Notion \(shown.notionEvery)분마다", "Notion every \(shown.notionEvery) min"),
+                    value: Binding(get: { shown.notionEvery }, set: { center.settings.notionMinutes = $0 }), in: AssistantLimits.notionMinutes, step: 15)
+            Text(L("상황판에서 끈 출처라도 켜진 루틴이 고르면 읽어. Notion은 연결 화면에서 Meeting Notes·To Do를 고른 뒤에 읽어.",
+                   "A source off for the board is still read when a routine that is on uses it. Notion is read once Meeting Notes or To Do is picked in Connections."))
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Divider()
+            Text(L("추가한 출처", "Added")).font(.headline)
+            if shown.feedList.isEmpty {
+                Text(L("아직 없어. 카톡·WhatsApp·Slack 같은 앱은 그 앱을 읽는 MCP 서버를 설정 → MCP에 먼저 연결하고, 그 서버를 'All AIs + Assistant'로 두면 여기서 읽기 도구를 고를 수 있어.",
+                       "None yet. For apps like KakaoTalk, WhatsApp or Slack, connect an MCP server that reads them in Settings → MCP and set it to 'All AIs + Assistant'; its read tools then show here."))
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            ForEach(shown.feedList) { feed in
+                HStack {
+                    Toggle("", isOn: Binding(get: { feed.on }, set: { on in change(feed.id) { $0.on = on } })).labelsHidden()
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(feed.title).fontWeight(.semibold)
+                        Text(feed.server + " · " + feed.tool + (feed.arguments == "{}" ? "" : " · " + feed.arguments)).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                    }
+                    Spacer()
+                    Stepper(L("\(feed.minutes)분", "\(feed.minutes) min"), value: Binding(get: { feed.minutes }, set: { m in change(feed.id) { $0.minutes = m } }),
+                            in: AssistantLimits.feedMinutes, step: 5).fixedSize()
+                    Text(syncLine(feed.source)).font(.caption).foregroundStyle(.secondary).lineLimit(1).frame(width: 170, alignment: .trailing)
+                    Button { ui.adding = feed } label: { Image(systemName: "pencil") }.buttonStyle(.plainHit).frame(minWidth: 22, minHeight: 22)
+                    Button { remove(feed) } label: { Image(systemName: "minus.circle") }.buttonStyle(.plainHit).frame(minWidth: 22, minHeight: 22)
+                }
+            }
+        }
+        .disabled(!editable)
+        .sheet(item: $ui.adding) { feed in AssistantFeedEditor(center: center, feed: feed, isNew: !shown.feedList.contains { $0.id == feed.id }) { ui.adding = nil } }
+    }
+
+    private func period(_ source: AssistantSource) -> String {
+        switch source {
+        case .calendar: return L("\(AssistantLimits.calendarMinutes)분", "\(AssistantLimits.calendarMinutes) min")
+        case .mail: return L("\(shown.mailMinutes)분", "\(shown.mailMinutes) min")
+        case .notion: return L("\(shown.notionEvery)분", "\(shown.notionEvery) min")
+        case .todo: return L("5분", "5 min")
+        default: return L("30분", "30 min")
+        }
+    }
+    private func change(_ id: String, _ edit: (inout AssistantFeed) -> Void) {
+        var list = center.settings.feedList
+        guard let i = list.firstIndex(where: { $0.id == id }) else { return }
+        edit(&list[i])
+        center.settings.feeds = list
+    }
+    // Through the registry's write, so routines lose the source with it and one change history line undoes both.
+    private func remove(_ feed: AssistantFeed) {
+        var s = center.settings
+        s.removeFeed(feed.id)
+        center.settings = s
+    }
+}
+
+struct AssistantFeedEditor: View {
+    @ObservedObject var center: AssistantCenter
+    @StateObject private var draft: AssistantFeedDraft
+    let isNew: Bool
+    let close: () -> Void
+    init(center: AssistantCenter, feed: AssistantFeed, isNew: Bool, close: @escaping () -> Void) {
+        self.center = center; self.isNew = isNew; self.close = close
+        _draft = StateObject(wrappedValue: AssistantFeedDraft(feed))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(isNew ? L("출처 추가", "Add a source") : L("출처 고치기", "Edit source")).font(.title3.weight(.semibold))
+            Form {
+                TextField(L("이름 (예: 카톡)", "Name (e.g. KakaoTalk)"), text: $draft.feed.title)
+                Picker(L("① 서버", "① Server"), selection: $draft.feed.server) {
+                    Text(L("고르기", "Pick")).tag("")
+                    ForEach(Set(draft.tools.keys + [draft.feed.server].filter { !$0.isEmpty }).sorted(), id: \.self) { Text($0).tag($0) }
+                }
+                Picker(L("② 읽기 도구", "② Read tool"), selection: $draft.feed.tool) {
+                    Text(L("고르기", "Pick")).tag("")
+                    ForEach(Set((draft.tools[draft.feed.server] ?? []) + [draft.feed.tool].filter { !$0.isEmpty }).sorted(), id: \.self) { Text($0).tag($0) }
+                }.disabled(draft.feed.server.isEmpty)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(L("③ 인자 (JSON, 매번 그대로 보냄)", "③ Arguments (JSON, sent as is every time)"))
+                    TextEditor(text: $draft.feed.arguments).font(.system(.body, design: .monospaced)).frame(minHeight: 50, maxHeight: 90)
+                        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.primary.opacity(0.15)))
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(L("줄에서 뺄 패턴 (정규식, 한 줄에 하나)", "Patterns to leave out of each line (regular expressions, one per line)"))
+                    TextEditor(text: $draft.ignore).font(.system(.body, design: .monospaced)).frame(minHeight: 40, maxHeight: 70)
+                        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.primary.opacity(0.15)))
+                }
+                Stepper(L("⑤ \(draft.feed.minutes)분마다 읽기", "⑤ Read every \(draft.feed.minutes) min"), value: $draft.feed.minutes, in: AssistantLimits.feedMinutes, step: 5)
+            }
+            HStack {
+                Button(L("④ 미리 읽기", "④ Preview")) { runPreview() }.disabled(draft.busy || draft.feed.server.isEmpty || draft.feed.tool.isEmpty)
+                if draft.busy { ProgressView().controlSize(.small) }
+                Spacer()
+            }
+            if let preview = draft.preview { ScrollView { Text(preview).font(.system(.caption, design: .monospaced)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }.frame(maxHeight: 140) }
+            if draft.tools.isEmpty {
+                Text(L("비서가 볼 수 있는 연결된 서버의 읽기 도구가 없어. 설정 → MCP에서 서버를 연결하고 'All AIs + Assistant'로 둬.",
+                       "No read tools of a connected server the assistant can see. Connect one in Settings → MCP and set it to 'All AIs + Assistant'."))
+                    .font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            }
+            if !draft.problem.isEmpty { Text(draft.problem).foregroundStyle(.red).font(.caption) }
+            HStack {
+                Spacer()
+                Button(L("취소", "Cancel"), action: close).keyboardShortcut(.cancelAction)
+                Button(L("저장", "Save"), action: save).keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(20).frame(width: 560)
+        .onAppear { draft.tools = AssistantApp.feedTools() }
+    }
+
+    private var edited: AssistantFeed {
+        var f = draft.feed
+        f.title = f.title.trimmingCharacters(in: .whitespaces)
+        f.arguments = f.arguments.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "{}" : f.arguments.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let object = f.argumentObject, let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]) { f.arguments = String(decoding: data, as: UTF8.self) }
+        let patterns = draft.ignore.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        f.ignore = patterns.isEmpty ? nil : patterns
+        return f
+    }
+    private func runPreview() {
+        let f = edited
+        if let why = f.problem(existing: []) { draft.problem = why; return }
+        draft.busy = true; draft.problem = ""; draft.preview = nil
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = AssistantApp.previewFeed(f)
+            DispatchQueue.main.async {
+                draft.busy = false
+                switch result {
+                case .failure(.failed(let why)): draft.problem = why
+                case .failure: draft.problem = L("읽지 못했어.", "Could not read.")
+                case .success(let read):
+                    var text = L("\(read.items.count)줄 읽음.", "\(read.items.count) lines read.")
+                    if read.unstable.isEmpty { text += L(" 두 번 읽어 바뀐 줄 0개: 좋아.", " Two reads, 0 lines differ: good.") }
+                    else { text += L(" ⚠ 두 번 읽는 사이 바뀐 줄 \(read.unstable.count)개: 매번 바뀌는 값(시각, 안 읽은 수)이 섞였으면 패턴으로 빼 줘.", " ⚠ \(read.unstable.count) lines differ between two reads: leave out values that change every read (times, unread counts) with a pattern.") }
+                    text += "\n\n" + read.items.prefix(8).map { "- " + $0.text }.joined(separator: "\n")
+                    if !read.unstable.isEmpty { text += "\n\n" + L("바뀐 줄:", "Differing lines:") + "\n" + read.unstable.prefix(5).map { "~ " + $0 }.joined(separator: "\n") }
+                    draft.preview = text
+                }
+            }
+        }
+    }
+    private func save() {
+        let f = edited
+        var list = center.settings.feedList
+        if let why = f.problem(existing: list) { draft.problem = why; return }
+        if let i = list.firstIndex(where: { $0.id == f.id }) { list[i] = f } else { list.append(f) }
+        center.settings.feeds = list
+        close()
+    }
+}

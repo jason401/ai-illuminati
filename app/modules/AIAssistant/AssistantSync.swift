@@ -9,20 +9,15 @@ extension AssistantCenter {
     func syncSources(_ at: Date) {
         guard let readSource else { return }
         let s = settings
+        // The board's sources, the sources of routines that are on, and every added source that is on.
         var wanted = Set(s.synced)
-        if s.mailWatch { wanted.insert(.mail) }
-        if s.calendarWatch == true { wanted.insert(.calendar) }
-        for source in AssistantSource.allCases where wanted.contains(source) && !syncing.contains(source) {
-            let minutes: Int
-            switch source {
-            case .calendar: minutes = AssistantLimits.calendarMinutes
-            case .mail: minutes = min(max(s.mailMinutes, AssistantLimits.mailMinutes.lowerBound), AssistantLimits.mailMinutes.upperBound)
-            case .notion:
-                guard s.meetingNotesSource != nil || s.todoSource != nil else { continue }
-                minutes = min(max(s.notionEvery, AssistantLimits.notionMinutes.lowerBound), AssistantLimits.notionMinutes.upperBound)
-            case .todo: minutes = 5
-            case .messages: minutes = 30
-            }
+        for routine in s.routineList where routine.on { wanted.formUnion(routine.sources.compactMap(AssistantSource.init(rawValue:))) }
+        let feeds = Dictionary(s.feedList.map { ($0.source, $0) }, uniquingKeysWith: { a, _ in a })
+        wanted.formUnion(feeds.values.filter(\.on).map(\.source))
+        for source in s.allSources where wanted.contains(source) && !syncing.contains(source) {
+            if source == .notion && s.meetingNotesSource == nil && s.todoSource == nil { continue }
+            if source.feedID != nil && feeds[source]?.on != true { continue }
+            let minutes = syncMinutes(source, s)
             if let last = lastSync[source], at.timeIntervalSince(last) < Double(minutes) * 60 { continue }
             lastSync[source] = at
             syncing.insert(source)
@@ -30,6 +25,18 @@ extension AssistantCenter {
                 let result = readSource(source, s, at)
                 DispatchQueue.main.async { self?.synced(source, result) }
             }
+        }
+    }
+
+    // How often a source is read (the user's periods inside the app's limits).
+    func syncMinutes(_ source: AssistantSource, _ s: AssistantSettings) -> Int {
+        switch source {
+        case .calendar: return AssistantLimits.calendarMinutes
+        case .mail: return min(max(s.mailMinutes, AssistantLimits.mailMinutes.lowerBound), AssistantLimits.mailMinutes.upperBound)
+        case .notion: return min(max(s.notionEvery, AssistantLimits.notionMinutes.lowerBound), AssistantLimits.notionMinutes.upperBound)
+        case .todo: return 5
+        case .messages: return 30
+        default: return source.feedID.flatMap(s.feed)?.every ?? 30
         }
     }
 
@@ -135,49 +142,53 @@ extension AssistantCenter {
         store.dayLine(L("소화(\(who)): 바뀐 줄 \(batch.count)개, 기억 \(added.count)개", "Digest (\(who)): \(batch.count) changed lines, \(added.count) facts")
                       + (result.why.isEmpty ? "" : " — " + result.why))
         refreshBoard(at)
-        // Only the lines of watched sources go to the turn (new and gone: a cancelled or moved event is both).
-        let watched = batch.filter(isWatched)
-        if result.notify, !watched.isEmpty, !queue.contains(where: { $0.kind == .change }) {
-            let lines = watched.prefix(12).map { "\($0.change) [\($0.source.rawValue)] \($0.text)" }
-            queue.append(AssistantTrigger(kind: .change, reason: result.why.isEmpty ? L("중요한 변화", "A change that matters") : result.why,
-                                          payload: lines.joined(separator: "\n"), tainted: true))
-            pump()
-        }
-    }
-
-    // Whether the user asked to hear about this kind of change (the watch switches); TODOs have their own event.
-    // Mail watching covers the other writing from people too (Notion pages, messages).
-    func isWatched(_ change: SourceChange) -> Bool {
-        switch change.source {
-        case .mail, .notion, .messages: return settings.mailWatch
-        case .calendar: return settings.calendarWatch == true
-        case .todo: return false
-        }
-    }
-
-    // Without a digest: new mail from an important sender or someone the ledger waits on wakes the assistant (as
-    // outside writing); a change to today's or tomorrow's calendar does when calendar watching is on; the rest is a line.
-    func sortByRules(_ batch: [SourceChange]) {
-        let newMail = batch.filter { $0.source == .mail && $0.change == "+" }.map(\.text)
-        if !newMail.isEmpty {
-            let important = settings.important.map { $0.lowercased() }.filter { $0.count >= 2 }
-            let waited = store.openLedger.filter { $0.kind == .waitingOn }.map { $0.who.lowercased() }.filter { $0.count >= 3 }
-            let matters = newMail.filter { line in let lower = line.lowercased(); return important.contains(where: lower.contains) || waited.contains(where: lower.contains) }
-            if settings.mailWatch, !matters.isEmpty, !queue.contains(where: { $0.kind == .mail }) {
-                queue.append(AssistantTrigger(kind: .mail, reason: L("중요한 새 메일 \(matters.count)통", "\(matters.count) new mail that matter"),
-                                              payload: matters.prefix(10).joined(separator: "\n"), tainted: true))
-            } else {
-                store.dayLine(L("새 메일 \(newMail.count)통, 알릴 것 없음", "\(newMail.count) new mail, nothing to tell"))
-            }
-        }
-        let at = now(), start = Calendar.current.startOfDay(for: at), end = start.addingTimeInterval(2 * 86_400)
-        let soon = batch.filter { $0.source == .calendar }.filter { change in
-            AssistantSources.date(in: change.text, now: at).map { $0 >= start && $0 < end } ?? false
-        }
-        if settings.calendarWatch == true, !soon.isEmpty, !queue.contains(where: { $0.kind == .calendar }) {
-            queue.append(AssistantTrigger(kind: .calendar, reason: "Calendar change",
-                                          payload: String(soon.map { "\($0.change) \($0.text)" }.joined(separator: "\n").prefix(2000)), tainted: true))
+        // The "on a change" routines whose sources these lines are from: one whose words a line has always wakes; one without
+        // words wakes when the digest says the change matters. Only its own lines go to its turn (new and gone: a cancelled
+        // or moved event is both).
+        for routine in changeRoutines {
+            let mine = batch.filter { routine.watches($0.source) }
+            let hits = mine.filter { routine.matches($0.text) }
+            let wake = !hits.isEmpty ? hits : result.notify ? mine : []
+            fire(routine, wake, reason: !hits.isEmpty ? L("조건에 맞음", "Matches its words") : result.why.isEmpty ? L("중요한 변화", "A change that matters") : result.why)
         }
         pump()
     }
+
+    var changeRoutines: [AssistantRoutine] { settings.routineList.filter { $0.on && $0.when == .change } }
+
+    private func fire(_ routine: AssistantRoutine, _ lines: [SourceChange], reason: String) {
+        guard !lines.isEmpty, !queue.contains(where: { $0.routine == routine.id }) else { return }
+        let s = settings
+        var trigger = AssistantTrigger(kind: .change, reason: routine.name + " · " + reason,
+                                       payload: lines.prefix(12).map { "\($0.change) [\(s.title(of: $0.source))] \($0.text)" }.joined(separator: "\n"), tainted: true)
+        trigger.routine = routine.id; trigger.instructions = routine.instructions; trigger.made = now()
+        queue.append(trigger)
+    }
+
+    // Without a digest: a change routine's words, a new line naming an important sender or word or someone the ledger
+    // waits on, and a change to today's or tomorrow's calendar wake the routines that watch those sources; the rest is a line.
+    func sortByRules(_ batch: [SourceChange]) {
+        let important = settings.important.map { $0.lowercased() }.filter { $0.count >= 2 }
+        let waited = store.openLedger.filter { $0.kind == .waitingOn }.map { $0.who.lowercased() }.filter { $0.count >= 3 }
+        let at = now(), start = Calendar.current.startOfDay(for: at), end = start.addingTimeInterval(2 * 86_400)
+        func matters(_ change: SourceChange) -> Bool {
+            if change.source == .calendar { return AssistantSources.date(in: change.text, now: at).map { $0 >= start && $0 < end } ?? false }
+            let lower = change.text.lowercased()
+            return change.change == "+" && change.source.outside && (important.contains(where: lower.contains) || waited.contains(where: lower.contains))
+        }
+        var woke = false
+        for routine in changeRoutines {
+            let hits = batch.filter { routine.watches($0.source) && (routine.matches($0.text) || matters($0)) }
+            if !hits.isEmpty { woke = true }
+            fire(routine, hits, reason: L("규칙에 맞음", "Matches the rules"))
+        }
+        let newMail = batch.filter { $0.source == .mail && $0.change == "+" }.count
+        if newMail > 0 && !woke { store.dayLine(L("새 메일 \(newMail)통, 알릴 것 없음", "\(newMail) new mail, nothing to tell")) }
+        pump()
+    }
+}
+
+extension AssistantRoutine {
+    func watches(_ source: AssistantSource) -> Bool { sources.contains(source.rawValue) }
+    func matches(_ text: String) -> Bool { let lower = text.lowercased(); return words.contains(where: lower.contains) }
 }

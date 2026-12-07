@@ -178,7 +178,12 @@ public struct AssistantSettings: Codable, Equatable {
     public var chatSettings: Bool? = nil       // the assistant may change these from the lane (only the window turns it off/on)
     public var autoRoutines: [String]? = nil   // routine kinds the user let run without a card (calendar, meetingNotes, notionTodo)
     public var activityLog: Bool? = nil        // 활동: keep a record of each turn (runs/); only the window switches it
-    public init() {}
+    // The user's routines and added sources (AssistantRoutines.swift). nil in a settings.json from before them: the old
+    // fixed switches above (brief, evening, night, the watches) are read once into the same rows (AssistantRoutine.legacy).
+    public var routines: [AssistantRoutine]? = nil
+    public var feeds: [AssistantFeed]? = nil
+    public var everyMinimum: Int? = nil        // the shortest "every N" a routine may have (minutes)
+    public init() { routines = AssistantRoutine.starter }
 
     public var past: Int { pastDays ?? 14 }
     public var future: Int { futureDays ?? 60 }
@@ -189,19 +194,46 @@ public struct AssistantSettings: Codable, Equatable {
     public var chatCanChange: Bool { chatSettings ?? true }
     public var automatic: [String] { autoRoutines ?? [] }
     public var logsActivity: Bool { activityLog ?? true }
+    public var routineList: [AssistantRoutine] { AssistantRoutine.withNight(routines ?? AssistantRoutine.legacy(self)) }
+    public var feedList: [AssistantFeed] { feeds ?? [] }
+    public var minEvery: Int { min(max(everyMinimum ?? 60, AssistantLimits.everyMinutes.lowerBound), AssistantLimits.everyMinutes.upperBound) }
+    public func routine(_ id: String) -> AssistantRoutine? { routineList.first { $0.id == id } }
+    public func feed(_ id: String) -> AssistantFeed? { feedList.first { $0.id == id } }
+    // A source by the name the user gave it (a feed), else its own.
+    public func title(of source: AssistantSource) -> String {
+        source.feedID.flatMap { id in feed(id)?.title } ?? source.title
+    }
+    // Every source that can be read: the built-in ones, then the user's feeds.
+    public var allSources: [AssistantSource] { AssistantSource.builtIn + feedList.map(\.source) }
 }
 
-// What the app reads on its own (no AI, no quota) and keeps as snapshots for the board.
-public enum AssistantSource: String, Codable, CaseIterable {
-    case calendar, mail, notion, todo, messages
+// What the app reads on its own (no AI, no quota) and keeps as snapshots for the board: the five built-in sources, and
+// "feed-<id>" for a read the user added (AssistantFeed, an outside MCP server's read tool with fixed arguments).
+// A string underneath, so snapshots, digest lines and settings written before feeds existed read the same.
+public struct AssistantSource: RawRepresentable, Codable, Hashable {
+    public let rawValue: String
+    public init?(rawValue: String) {
+        let feed = rawValue.hasPrefix("feed-") && AssistantFeed.validID(String(rawValue.dropFirst(5)))
+        guard feed || Self.builtIn.contains(where: { $0.rawValue == rawValue }) else { return nil }
+        self.rawValue = rawValue
+    }
+    private init(_ raw: String) { rawValue = raw }
+    public static let calendar = Self("calendar"), mail = Self("mail"), notion = Self("notion"), todo = Self("todo"), messages = Self("messages")
+    public static let builtIn: [AssistantSource] = [.calendar, .mail, .notion, .todo, .messages]
+    public static var allCases: [AssistantSource] { builtIn }
     public static let defaults: [AssistantSource] = [.calendar, .mail, .notion, .todo]   // iMessage is private: off until the user adds it
+    public static func feed(_ id: String) -> AssistantSource { Self("feed-" + id) }
+    public var feedID: String? { rawValue.hasPrefix("feed-") ? String(rawValue.dropFirst(5)) : nil }
+    // Someone else's writing (mail, messages, pages, a chat app): the calendar and the TODO board are the app's records.
+    public var outside: Bool { self != .calendar && self != .todo }
     public var title: String {
-        switch self {
-        case .calendar: return L("캘린더", "Calendar")
-        case .mail: return L("메일", "Mail")
-        case .notion: return "Notion"
-        case .todo: return "TODO"
-        case .messages: return "iMessage"
+        switch rawValue {
+        case "calendar": return L("캘린더", "Calendar")
+        case "mail": return L("메일", "Mail")
+        case "notion": return "Notion"
+        case "todo": return "TODO"
+        case "messages": return "iMessage"
+        default: return rawValue
         }
     }
 }

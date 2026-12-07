@@ -2,7 +2,7 @@
 
 Turn it on in **Settings → Accounts → Assistant** (the card under the accounts), then choose a name and style. The
 assistant appears at the top of the chat sidebar. **Details…** (or the slider button in the lane) opens the assistant's
-settings window: Overview, Self, Engines, Routines, Watching, Connections, Limits, Memory and Change history. Its name,
+settings window: Overview, Self, Engines, Routines, Sources, Connections, Limits, Memory and Change history. Its name,
 style, rules, memory and conversation belong to the assistant; each reply names the Claude, Codex or Gemini account
 that produced it. The engine order starts with personal Claude. Gemini is listed only for an account whose terminal
 and web are turned off in Settings by AI, because its own tools cannot otherwise be confined.
@@ -22,6 +22,31 @@ file (expired facts, all snapshots, week summaries, the lane); live reads (mail 
 come last. The night turn adds what the day's talk left out, asks one morning question about facts that disagree,
 and writes a week summary on Sundays. The Memory section shows the board and every fact, with Edit and Forget.
 
+## Routines: your own list
+**Routines** is a list you own: add one yourself, start from a template (morning brief, evening Notion review, check
+every 2 hours, weekly plan, important contact) or ask in the lane ("매주 월요일 9시에 주간 계획 짜 줘"). Each routine
+has a name, when it runs, the sources whose new lines go into its turn, instructions in your own words, what it may
+write without a card, and whether it skips when nothing is new.
+- **When**: at a time (days of the week), repeating (every N minutes between two times, days of the week; never more
+  often than **Limits → Repeating routines at least N min apart**, 60 by default), or **on a change** (it wakes when
+  its sources change and the digest says it matters, or at once when a changed line has one of its words, e.g. Martin,
+  deadline). The old Watching switches are change routines now; finished jobs and quota resets stay app alerts.
+- **Sources**: only the lines new since its last run go in, as outside data (the board always goes in). With
+  **Skip when nothing is new** a repeating routine takes no turn at all and the day note says so.
+- **Without a card**: calendar blocks, Meeting Notes or Notion To Do pages proposed in that routine's own turns start
+  at once, even after reading mail or messages (you chose it for that routine); everything else stays a card, and
+  sending or deleting always is.
+- **Night summary and memory tidy** is always listed and always on: memory depends on it. Only its time and name change.
+- From the lane, adding a routine, turning one on, more days or runs, new instructions and card-free writes come as a
+  card; pausing, removing, fewer runs or sources apply at once with an Undo chip. The iPhone board panel turns routines
+  on and off. A new install starts with the morning brief and the night pass only.
+
+**Sources** lists the five the app reads itself (calendar, mail, Notion, TODO, iMessage, each with its period) and the
+sources you add: one **read tool** of an MCP server you connected in Settings → MCP and set to *All AIs + Assistant*
+(a KakaoTalk, WhatsApp or Slack reader, another Notion database), called by the app with the arguments you fixed, every
+N minutes. **Preview** reads twice: lines that differ between the two reads (a time, an unread count) would look new
+on every read, so leave them out with a pattern. The assistant can only ask for a new source by card.
+
 ## Settings from the lane
 You can change settings by talking ("mute push from midnight to 7", "check mail every 30 minutes"). The assistant
 asks with `assistant_settings_set` and the app decides by its registry: changes that do less (fewer wakes, a watch
@@ -32,7 +57,7 @@ and background turns can only post cards. Turning chat settings on or off is onl
 the window or the lane, is in Change history with Undo; an undo after a later change asks first.
 
 ## Limits
-**Limits** separates what you set (quiet hours, automatic turns a day up to 60, mail check period, memory range,
+**Limits** separates what you set (quiet hours, automatic turns a day up to 200, the shortest repeat of a routine, mail check period, memory range,
 digest engine and its cloud limit) from what the app keeps (10 minutes between background turns, sync minimums,
 own wakes 10 minutes to 7 days ahead, one turn at a time, the tool table is changed only by you, outside writing is
 data and after it even always-allowed tools ask once).
@@ -43,7 +68,8 @@ A plan displays its action, account, folders and immediate source. On approval c
 in a separate chat with the plan's folders) or **work** (a normal chat with that account, or a TODO on its board run
 by the scheduler under the project's own rules and cards). Calendar and Notion proposals are applied through their
 existing connectors only after approval. After three unchanged approvals in a row of one routine kind, the assistant
-offers once to run that kind without a card; proposals from outside writing always stay cards.
+offers once to run that kind without a card in every turn; proposals from outside writing stay cards unless the routine
+whose turn made them lists that kind under **Without a card**.
 
 ## Tool table
 The assistant uses the same tool table as every chat: **Settings → MCP → ⋯ → Tools…** for each server, the Mendeley

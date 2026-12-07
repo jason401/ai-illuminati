@@ -95,6 +95,8 @@ public final class AssistantCenter: ObservableObject {
     public var requestable: () -> [String] = { [] }             // tools it cannot use now but the user can switch on
     public var accessInfo: (String) -> (blocked: Bool, irreversible: Bool)? = { _ in nil }   // nil: not a tool it may ask for
     public var grantAlways: ((String) -> String?)?             // nil or why not; main thread
+    // Outside MCP servers the assistant sees, with their read tools (Settings → MCP): what an added source may call.
+    public var readTools: () -> [String: [String]] = { [:] }
     public static let toolCardLife: TimeInterval = 86_400       // an exact-call card older than this no longer runs
 
     private let boot = Date()
@@ -102,6 +104,7 @@ public final class AssistantCenter: ObservableObject {
     let lock = NSLock()
     struct Room {
         var profile: AssistantProfile, message: UUID?, engine: String, name: String, folders: [String], accounts: [Account], outside: Bool
+        var routine: String? = nil
         var chips: [LaneChip] = []
         var run: AssistantRun?
     }
@@ -347,16 +350,71 @@ public final class AssistantCenter: ObservableObject {
         pump()
     }
 
-    // The brief, evening and night times: once a day each, within 4 hours of the time (a Mac asleep at 8 still briefs at 9,
-    // not at 15).
+    // The user's timed routines (AssistantRoutine.slot): each run once. One that skips when nothing is new and finds nothing
+    // new in its sources since its last run takes no turn at all (no quota), only a line in the day note.
     func enqueueTimes(_ at: Date) {
-        let s = settings, today = AssistantStore.day(at)
-        let minute = Calendar.current.component(.hour, from: at) * 60 + Calendar.current.component(.minute, from: at)
-        let ran = store.budget(now: at).ran
-        for (kind, on, time) in [(AssistantTrigger.Kind.brief, s.briefOn, s.briefTime), (.evening, s.eveningOn, s.eveningTime), (.night, s.nightOn, s.nightTime)]
-        where on && minute >= time && minute < time + 240 && ran[kind.rawValue] != today && !queue.contains(where: { $0.kind == kind }) {
-            queue.append(AssistantTrigger(kind: kind, reason: kind.rawValue))
+        let s = settings, ran = store.budget(now: at).ran
+        for routine in s.routineList {
+            guard let slot = routine.slot(at: at, minEvery: s.minEvery), ran[routine.id] != slot,
+                  !queue.contains(where: { $0.routine == routine.id }) else { continue }
+            if routine.isSystem {
+                var night = AssistantTrigger(kind: .night, reason: AssistantTrigger.Kind.night.rawValue)
+                night.routine = routine.id; night.slot = slot
+                queue.append(night)
+                continue
+            }
+            // A late run just before the next time (the Mac slept): that next one waits for the one after.
+            if routine.when == .every, let last = lastRun(routine.id), at.timeIntervalSince(last) < Double(max(routine.interval, s.minEvery)) * 30 {
+                store.changeBudget(now: at) { $0.ran[routine.id] = slot }
+                continue
+            }
+            let lines = newLines(for: routine, at: at)
+            if routine.skipQuiet == true, !routine.sources.isEmpty, lines.isEmpty {
+                // "Nothing new" only after its sources were read for this run (a Mac waking from sleep reads them first).
+                guard sourcesRead(routine, at: at) else { continue }
+                store.changeBudget(now: at) { $0.ran[routine.id] = slot }
+                store.setCursor("routine-skipped-" + routine.id, String(at.timeIntervalSince1970))
+                store.dayLine(L("루틴 건너뜀 (새로 바뀐 게 없음): ", "Routine skipped (nothing new): ") + routine.name, at: at)
+                continue
+            }
+            queue.append(trigger(for: routine, lines: lines, slot: slot, at: at))
         }
+    }
+
+    func trigger(for routine: AssistantRoutine, lines: [(source: AssistantSource, line: String)], slot: String?, at: Date) -> AssistantTrigger {
+        var trigger = AssistantTrigger(kind: .routine, reason: routine.name, payload: lines.map(\.line).joined(separator: "\n"),
+                                       tainted: lines.contains { $0.source.outside })
+        trigger.routine = routine.id; trigger.slot = slot; trigger.instructions = routine.instructions; trigger.made = at
+        return trigger
+    }
+
+    // What the routine's sources brought since it last ran (the first run: since one period ago); a source switched off is not read.
+    func newLines(for routine: AssistantRoutine, at: Date) -> [(source: AssistantSource, line: String)] {
+        let s = settings
+        let sources = routine.sources.compactMap(AssistantSource.init(rawValue:)).filter { source in source.feedID.map { s.feed($0)?.on == true } ?? true }
+        guard !sources.isEmpty else { return [] }
+        let period = routine.when == .every ? Double(max(routine.interval, s.minEvery)) * 60 : 86_400
+        return store.newLines(sources, since: lastRun(routine.id) ?? at.addingTimeInterval(-period), titles: s.title(of:))
+    }
+    // Every source of the routine that is read at all was read (or tried) within its period and none is being read now.
+    func sourcesRead(_ routine: AssistantRoutine, at: Date) -> Bool {
+        let s = settings
+        return routine.sources.compactMap(AssistantSource.init(rawValue:)).allSatisfy { source in
+            if source.feedID.map({ s.feed($0)?.on != true }) ?? false { return true }
+            if source == .notion && s.meetingNotesSource == nil && s.todoSource == nil { return true }
+            let period = Double(syncMinutes(source, s)) * 60 + 90
+            return !syncing.contains(source) && (store.snapshot(source)?.tried ?? .distantPast) >= at.addingTimeInterval(-period)
+        }
+    }
+    public func lastRun(_ id: String) -> Date? { store.cursor("routine-at-" + id).flatMap(Double.init).map(Date.init(timeIntervalSince1970:)) }
+    public func lastSkipped(_ id: String) -> Date? { store.cursor("routine-skipped-" + id).flatMap(Double.init).map(Date.init(timeIntervalSince1970:)) }
+    /// Run a routine now (the window's "지금 한 번 실행"): one background turn like its own time, inside the day's limit.
+    public func runNow(_ id: String) {
+        guard running, let routine = settings.routine(id), !routine.isSystem, !queue.contains(where: { $0.routine == id }) else { return }
+        var once = trigger(for: routine, lines: newLines(for: routine, at: now()), slot: nil, at: now())
+        once.manual = true
+        queue.append(once)
+        pump()
     }
 
     private func checkQuota(_ at: Date) {
@@ -398,16 +456,29 @@ public final class AssistantCenter: ObservableObject {
     func pump() {
         guard working == nil, running, persona.setupDone, runTurn != nil, !queue.isEmpty else { return }
         let at = now()
-        let index = queue.firstIndex { $0.kind == .user } ?? queue.firstIndex { [.brief, .evening, .night].contains($0.kind) } ?? 0
-        let trigger = queue[index]
+        let index = queue.firstIndex { $0.kind == .user } ?? queue.firstIndex { $0.timed } ?? 0
+        var trigger = queue[index]
+        // A routine queued before the user turned it off, removed or changed it: dropped, or run as it is now.
+        if let id = trigger.routine, trigger.kind != .night {
+            guard let routine = settings.routine(id), routine.on || trigger.manual else {
+                queue.remove(at: index)
+                if let slot = trigger.slot { store.changeBudget(now: at) { $0.ran[id] = slot } }
+                return pump()
+            }
+            trigger.instructions = routine.instructions
+            if trigger.kind == .routine { trigger.reason = routine.name }
+            queue[index] = trigger
+        }
         if trigger.kind != .user {
             if let until = deferredUntil, until > at { return }
             let budget = store.budget(now: at)
-            let timed = [.brief, .evening, .night].contains(trigger.kind)
+            let timed = trigger.timed
             let limit = min(settings.dailyWakes, AssistantLimits.dailyWakes.upperBound)
-            if budget.wakes >= limit {
+            // The night pass is always on (memory depends on it): the day's limit never skips it, though it counts.
+            if budget.wakes >= limit && trigger.kind != .night {
                 if trigger.scheduledID != nil { deferredUntil = Calendar.current.startOfDay(for: at).addingTimeInterval(86_400); return }
                 queue.remove(at: index)
+                if let id = trigger.routine, let slot = trigger.slot { store.changeBudget(now: at) { $0.ran[id] = slot } }   // not again every tick
                 store.dayLine(L("오늘 깨움 상한(\(limit)회)이라 넘김: ", "Daily wake limit (\(limit)) reached, skipped: ") + trigger.reason)
                 return pump()
             }
@@ -427,8 +498,9 @@ public final class AssistantCenter: ObservableObject {
         queue.remove(at: index)
         // A wake cancelled after it was queued (assistant_cancel_wake while another turn ran) is gone from the file: drop it.
         if let id = trigger.scheduledID, !store.cancelWake(id) { return pump() }
-        if [.brief, .evening, .night].contains(trigger.kind) {
-            store.changeBudget(now: at) { $0.ran[trigger.kind.rawValue] = AssistantStore.day(at) }
+        if let id = trigger.routine {
+            if let slot = trigger.slot { store.changeBudget(now: at) { $0.ran[id] = slot } }
+            store.setCursor("routine-at-" + id, String((trigger.made ?? at).timeIntervalSince1970))
         }
         run(trigger, engine: engine, tried: [engine.id], earlier: nil)
     }
@@ -488,7 +560,7 @@ public final class AssistantCenter: ObservableObject {
         let record = beginRun(current, room: room, engine: engine, prompt: prompt, at: at, earlier: earlier)
         lock.lock()
         rooms[room] = Room(profile: trigger.profile, message: trigger.message, engine: engine.id, name: Self.label(engine), folders: settings.readFolders,
-                           accounts: orderedEngines, outside: trigger.tainted, run: record)
+                           accounts: orderedEngines, outside: trigger.tainted, routine: trigger.routine, run: record)
         lock.unlock()
         liveRun = record
         store.audit(["turn": room.uuidString, "trigger": trigger.kind.rawValue, "profile": trigger.profile.rawValue, "engine": Self.label(engine)])
@@ -524,14 +596,14 @@ public final class AssistantCenter: ObservableObject {
                 if !chips.isEmpty { var note = LaneMessage(at: at, kind: .note, text: "…", engine: Self.label(engine)); note.chips = chips; post(note); posted = note.id }
                 endRun(record, at: at) { $0.outcome = .quiet; $0.answer = AssistantRun.capped(text); $0.message = posted }
             } else {
-                let kind: LaneMessage.Kind = [.brief, .evening].contains(trigger.kind) ? .brief : .assistant
+                let kind: LaneMessage.Kind = [.brief, .evening, .routine].contains(trigger.kind) ? .brief : .assistant
                 var message = LaneMessage(at: at, kind: kind, text: AssistantContext.isQuiet(text) ? "…" : text, engine: Self.label(engine), trigger: trigger.kind.rawValue)
                 if !chips.isEmpty { message.chips = chips }
                 post(message)
                 endRun(record, at: at) { $0.outcome = kind == .brief ? .brief : .answered; $0.answer = AssistantRun.capped(text); $0.message = message.id }
                 store.dayLine("\(persona.shownName) (\(trigger.kind.rawValue)): " + String(text.replacingOccurrences(of: "\n", with: " ").prefix(100)), message: message.id, at: at)
                 if trigger.kind != .user { tell(String(text.split(separator: "\n").first ?? "").prefix(180).description, at: at) }
-                if trigger.kind == .brief { questionWentOut(at, brief: text) }
+                if [.brief, .routine].contains(trigger.kind) { questionWentOut(at, brief: text) }
             }
             working = nil
         case .failure(let failure):
@@ -736,11 +808,16 @@ public final class AssistantCenter: ObservableObject {
     }
 
     // MARK: plans and rules
-    func propose(_ plan: AssistantPlan) -> Bool {
+    func propose(_ plan: AssistantPlan, room: UUID? = nil) -> Bool {
         guard store.savePlan(plan) else { return false }
         post(LaneMessage(at: plan.created, kind: .plan, text: plan.goal, trigger: plan.tainted ? "outside" : "plan", plan: plan.id))
-        // A routine the user let run without a card (S8) starts at once, still shown as a card; outside writing never does.
-        if let kind = plan.routineKind, !plan.tainted, settings.automatic.contains(kind) {
+        // A routine the user let run without a card (S8) starts at once, still shown as a card; outside writing never does,
+        // except in the turn of a routine whose own list names that kind (the user chose it for that routine, knowing it reads outside writing).
+        let routine: AssistantRoutine? = room.flatMap { room in
+            lock.lock(); defer { lock.unlock() }
+            return rooms[room]?.routine
+        }.flatMap { settings.routine($0) }
+        if let kind = plan.routineKind, (!plan.tainted && settings.automatic.contains(kind)) || routine?.autoWrites?.contains(kind) == true {
             let auto = plan.id
             DispatchQueue.main.async { [weak self] in _ = self?.approve(auto, automatic: true) }
         }
@@ -831,12 +908,8 @@ public final class AssistantCenter: ObservableObject {
     public var nextWake: (at: Date, reason: String)? {
         let at = now(), s = settings
         var candidates = store.wakes.map { ($0.at, $0.reason) }
-        let names: [AssistantTrigger.Kind: String] = [.brief: L("아침 브리프", "Morning brief"), .evening: L("저녁 정리", "Evening check"), .night: L("밤 요약", "Night summary")]
-        for (kind, on, time) in [(AssistantTrigger.Kind.brief, s.briefOn, s.briefTime), (.evening, s.eveningOn, s.eveningTime), (.night, s.nightOn, s.nightTime)] where on {
-            let start = Calendar.current.startOfDay(for: at)
-            var when = start.addingTimeInterval(Double(time) * 60)
-            if when <= at { when = when.addingTimeInterval(86400) }
-            candidates.append((when, names[kind] ?? kind.rawValue))
+        for routine in s.routineList {
+            if let when = routine.next(after: at, minEvery: s.minEvery) { candidates.append((when, routine.name)) }
         }
         return candidates.min { $0.0 < $1.0 }.map { (at: $0.0, reason: $0.1) }
     }
@@ -883,12 +956,14 @@ public final class AssistantCenter: ObservableObject {
         if let owner, !isOwner { state["ownerName"] = owner.name }
         if let next = nextWake { state["next"] = AssistantContext.stamp(next.at) + " " + next.reason }
         if isOwner {
+            let s = settings
+            state["routines"] = s.routineList.map { ["id": $0.id, "name": $0.name, "on": $0.on, "when": $0.whenText(minEvery: s.minEvery), "fixed": $0.isSystem] as [String: Any] }
             state["grants"] = shownGrants.map { ["id": $0.id, "tool": $0.tool, "scope": $0.scope.rawValue, "title": $0.scope.title, "until": AssistantContext.stamp($0.until)] }
         }
         return state
     }
     // POST /api/assistant/send {text}, /plan/<id>/<approve|reject>[/opinion|work|once|today|always], /forget/<id>, /rule/<id>/<add|decline>, /seen,
-    // /setting/<change id>/undo[/force], /fact/<id>/undo, /grant/<id>/cancel.
+    // /setting/<change id>/undo[/force], /fact/<id>/undo, /grant/<id>/cancel, /routine/<id>/<on|off>.
     public func remoteAction(_ parts: [String], text: String) -> String? {
         guard running else { return L("담당 Mac에 연결해 줘.", "Connect to the host Mac.") }
         switch (parts.first, parts.count) {
@@ -916,6 +991,14 @@ public final class AssistantCenter: ObservableObject {
             case .done: return nil
             case .changedSince(let why), .failed(let why): return why
             }
+        case ("routine", 3):
+            // The user's own hand, like the Mac's window: applied at once, logged with an undo.
+            guard isOwner, ["on", "off"].contains(parts[2]), let key = AssistantSettingKey.find("routine:" + parts[1]),
+                  case .routine(var routine) = key.read(settings, persona) else { return "bad request" }
+            guard !routine.isSystem else { return L("밤 요약·기억 정리는 끌 수 없어.", "The night pass cannot be turned off.") }
+            routine.on = parts[2] == "on"
+            apply(key, .routine(routine), by: "iPhone", message: nil)
+            return nil
         case ("grant", 3):
             guard isOwner, parts[2] == "cancel" else { return "bad request" }
             cancelGrant(parts[1]); return nil

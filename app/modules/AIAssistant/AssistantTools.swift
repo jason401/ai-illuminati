@@ -19,7 +19,7 @@ public final class AssistantTools: ToolProvider {
         let off = center.requestable()
         return (Self.definitions + skills).compactMap { tool in
             let name = tool["name"] as? String ?? ""
-            guard AssistantPolicy.allows(name, profile: profile) && (name != "assistant_settings_set" || center.settings.chatCanChange)
+            guard AssistantPolicy.allows(name, profile: profile) && (!AssistantPolicy.changesSettings.contains(name) || center.settings.chatCanChange)
                 && (name != "assistant_user_fact_propose" || center.proposeUserFact != nil && center.answering(context.room) != nil) else { return nil }
             guard name == "assistant_request_access" else { return tool }
             guard !off.isEmpty else { return nil }
@@ -77,7 +77,24 @@ public final class AssistantTools: ToolProvider {
         tool("assistant_settings_set", "Ask to change settings. changes: [{key, value, expect}] where expect is the value you saw with assistant_settings_get (a mismatch is refused, nothing changes). The app decides: applied with an undo chip, a card for the user, or refused with the reason. why: one line the user sees.",
              ["changes": ["type": "array", "items": ["type": "object", "properties": ["key": text, "value": [:] as [String: Any], "expect": [:] as [String: Any]],
                                                      "required": ["key", "value", "expect"]] as [String: Any]], "why": text], required: ["changes"]),
+        tool("assistant_routine_list", "Your routines (when each runs, the sources whose new lines go into its turn, its instructions, what it may write without a card) and the sources there are (built-in and added). Read it before changing one."),
+        tool("assistant_routine_add", "Ask to add a routine for the user (always a card the user approves). when: daily (time, days), every (every_minutes, from, to, days: repeats within the day) or change (wakes when its sources change and the digest says it matters, or a line has one of its match words). sources: source names from assistant_routine_list. instructions: what to do each time, in the user's words. auto_writes: calendar, meetingNotes or notionTodo the routine may do without a card (only if the user asked). skip_if_quiet: no turn when nothing is new in its sources. days: mon…sun. Times HH:mm.",
+             routineFields, required: ["name", "when", "instructions"]),
+        tool("assistant_routine_edit", "Ask to change a routine by id: give only the fields that change (on: false to pause it). Fewer runs, sources or card-free writes and turning it off apply at once in the user's own turn (undo chip); anything that does more is a card. The night summary changes only its time and name.",
+             routineFields.merging(["id": text, "on": ["type": "boolean"]]) { a, _ in a }, required: ["id"]),
+        tool("assistant_routine_remove", "Ask to remove a routine by id (at once in the user's own turn, with an undo chip). The night summary cannot be removed.", ["id": text, "why": text], required: ["id"]),
+        tool("assistant_feed_list", "The added sources (an outside MCP server's read tool the app reads by itself) and the read tools the user could add as sources."),
+        tool("assistant_feed_add", "Ask to add a source: one read tool of a connected MCP server, called by the app with exactly these arguments every few minutes (always a card). Its lines then go on the board and routines can use it. ignore: regular expressions taken out of each line (a time or count that changes every read).",
+             ["title": text, "server": text, "tool": text, "arguments": ["type": "object"], "minutes": ["type": "integer"], "ignore": ["type": "array", "items": text], "why": text],
+             required: ["title", "server", "tool"]),
+        tool("assistant_feed_remove", "Ask to remove an added source by id (at once in the user's own turn, with an undo chip).", ["id": text, "why": text], required: ["id"]),
     ]
+    static let routineFields: [String: [String: Any]] = [
+        "name": text, "when": ["type": "string", "enum": AssistantRoutine.When.allCases.map(\.rawValue)], "time": text,
+        "days": ["type": "array", "items": ["type": "string", "enum": dayNames]], "every_minutes": ["type": "integer"], "from": text, "to": text,
+        "match": ["type": "array", "items": text], "sources": ["type": "array", "items": text], "instructions": text,
+        "auto_writes": ["type": "array", "items": ["type": "string", "enum": AssistantRoutine.autoOptions]], "skip_if_quiet": ["type": "boolean"], "why": text]
+    static let dayNames = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"]
 
     // Served here, since the assistant has no chat for SkillLink to find; listed only when there are skills.
     static let skillRead = tool("skill_read", "Read the body of one of the user's skills (listed under [Skills]) by name.", ["name": text], required: ["name"])
@@ -189,7 +206,7 @@ public final class AssistantTools: ToolProvider {
                 return Self.ok("Asked; the card is in the lane. The user decides; until then the tool stays off.")
             case "assistant_propose_routine":
                 guard center.openPlans < 10 else { return Self.failure("Wait for the pending approvals.") }
-                return proposeRoutine(arguments, center: center, tainted: tainted, now: now)
+                return proposeRoutine(arguments, center: center, tainted: tainted, now: now, room: context.room)
             case "assistant_propose_rule":
                 let rule = (arguments["rule"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !rule.isEmpty else { return Self.failure("rule is required.") }
@@ -289,6 +306,20 @@ public final class AssistantTools: ToolProvider {
                 let lines = Thread.isMainThread ? center.requestSettings(room: context.room, changes: changes, why: why)
                     : DispatchQueue.main.sync { center.requestSettings(room: context.room, changes: changes, why: why) }
                 return Self.ok(lines.joined(separator: "\n"))
+            case "assistant_routine_list":
+                return Self.ok(Self.json(onMain { Self.routineList(center) }))
+            case "assistant_feed_list":
+                return Self.ok(Self.json(onMain { Self.feedList(center) }))
+            case "assistant_routine_add", "assistant_routine_edit", "assistant_routine_remove", "assistant_feed_add", "assistant_feed_remove":
+                guard AssistantPolicy.allows(name, profile: profile) else { return Self.failure("Routines and sources cannot change in this turn.") }
+                let result: Result<(String, AssistantSettingValue), AssistantFailure> = onMain { Self.row(name, arguments, center: center) }
+                switch result {
+                case .failure(.failed(let why)): return Self.failure(why)
+                case .failure: return Self.failure("Not now.")
+                case .success(let (key, value)):
+                    let why = arguments["why"] as? String ?? ""
+                    return Self.ok(onMain { center.requestRow(room: context.room, key: key, to: value, why: why) })
+                }
             case "assistant_day_summary":
                 let summary = (arguments["summary"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !summary.isEmpty else { return Self.failure("summary is required.") }
@@ -304,7 +335,97 @@ public final class AssistantTools: ToolProvider {
         }
     }
 
-    private func proposeRoutine(_ arguments: [String: Any], center: AssistantCenter, tainted: Bool, now: Date) -> [String: Any] {
+    private func onMain<T>(_ work: () -> T) -> T { Thread.isMainThread ? work() : DispatchQueue.main.sync(execute: work) }
+
+    static func routineList(_ center: AssistantCenter) -> [String: Any] {
+        let s = center.settings
+        let routines: [[String: Any]] = s.routineList.map { r in
+            var row: [String: Any] = ["id": r.id, "name": r.name, "on": r.on, "when": r.when.rawValue, "shown": r.whenText(minEvery: s.minEvery),
+                                      "days": r.dayList.map { dayNames[$0 - 1] }, "sources": r.sources, "instructions": r.isSystem ? "(the app's fixed night pass)" : r.instructions]
+            if r.when == .daily { row["time"] = AssistantSettingKey.clock(r.time) }
+            if r.when == .every { row["every_minutes"] = r.interval; row["from"] = AssistantSettingKey.clock(r.start); row["to"] = AssistantSettingKey.clock(r.end) }
+            if r.when == .change { row["match"] = r.match ?? [] }
+            if let auto = r.autoWrites, !auto.isEmpty { row["auto_writes"] = auto }
+            if r.skipQuiet == true { row["skip_if_quiet"] = true }
+            if r.isSystem { row["fixed"] = "always on, cannot be removed; time and name change" }
+            if let last = center.lastRun(r.id) { row["last_run"] = AssistantContext.stamp(last) }
+            return row
+        }
+        let sources = s.allSources.map { ["name": $0.rawValue, "title": s.title(of: $0), "outside": $0.outside] as [String: Any] }
+        return ["routines": routines, "sources": sources, "every_minimum_minutes": s.minEvery, "routines_max": AssistantLimits.routines]
+    }
+    static func feedList(_ center: AssistantCenter) -> [String: Any] {
+        let feeds = center.settings.feedList.map { f in
+            ["id": f.id, "source": f.source.rawValue, "title": f.title, "server": f.server, "tool": f.tool, "arguments": f.arguments, "minutes": f.minutes, "on": f.on, "ignore": f.ignore ?? []] as [String: Any]
+        }
+        return ["feeds": feeds, "read_tools": center.readTools(), "feeds_max": AssistantLimits.feeds]
+    }
+
+    // The row a routine or source tool asks for: its key and new value (.text("") removes it).
+    static func row(_ name: String, _ a: [String: Any], center: AssistantCenter) -> Result<(String, AssistantSettingValue), AssistantFailure> {
+        let s = center.settings
+        func fail(_ why: String) -> Result<(String, AssistantSettingValue), AssistantFailure> { .failure(.failed(why)) }
+        func string(_ key: String) -> String? { (a[key] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }
+        func strings(_ key: String) -> [String]? { (a[key] as? [Any])?.compactMap { ($0 as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty } }
+        func clock(_ key: String) -> Result<Int?, AssistantFailure> {
+            guard let text = string(key) else { return .success(nil) }
+            guard let m = AssistantSettingKey.minutes(text) else { return .failure(.failed("\(key) takes HH:mm.")) }
+            return .success(m)
+        }
+        switch name {
+        case "assistant_routine_remove", "assistant_feed_remove":
+            let id = string("id") ?? ""
+            let routine = name == "assistant_routine_remove"
+            guard routine ? s.routine(id) != nil : s.feed(id) != nil else { return fail("No such id; see the list tool.") }
+            return .success(((routine ? "routine:" : "feed:") + id, .text("")))
+        case "assistant_feed_add":
+            let server = string("server") ?? "", tool = string("tool") ?? ""
+            guard center.readTools()[server]?.contains(tool) == true else {
+                return fail("\(server) · \(tool) is not a read tool the assistant sees; pick one from assistant_feed_list read_tools.")
+            }
+            let args = a["arguments"] as? [String: Any] ?? [:]
+            guard let data = try? JSONSerialization.data(withJSONObject: args, options: [.sortedKeys]) else { return fail("arguments: a JSON object.") }
+            let minutes = (a["minutes"] as? Int) ?? 30
+            let feed = AssistantFeed(title: String((string("title") ?? "").prefix(60)), server: server, tool: tool, arguments: String(decoding: data, as: UTF8.self),
+                                     minutes: min(max(minutes, AssistantLimits.feedMinutes.lowerBound), AssistantLimits.feedMinutes.upperBound), ignore: strings("ignore"))
+            return .success(("feed:" + feed.id, .feed(feed)))
+        default: break
+        }
+        var r: AssistantRoutine
+        if name == "assistant_routine_edit" {
+            guard let found = s.routine(string("id") ?? "") else { return fail("No such routine id; see assistant_routine_list.") }
+            r = found
+            if let on = a["on"] as? Bool { r.on = on }
+        } else {
+            guard s.routineList.count < AssistantLimits.routines else { return fail("\(AssistantLimits.routines) routines at most.") }
+            r = AssistantRoutine(name: "", instructions: "")
+        }
+        if let v = string("name") { r.name = String(v.prefix(80)) }
+        if let v = string("when") {
+            guard let when = AssistantRoutine.When(rawValue: v) else { return fail("when: daily, every or change.") }
+            r.when = when
+        }
+        switch clock("time") { case .success(let m): if let m { r.time = m }; case .failure(let e): return .failure(e) }
+        switch clock("from") { case .success(let m): if let m { r.from = m }; case .failure(let e): return .failure(e) }
+        switch clock("to") { case .success(let m): if let m { r.to = m }; case .failure(let e): return .failure(e) }
+        if let days = strings("days") {
+            let list = days.compactMap { dayNames.firstIndex(of: $0.lowercased().prefix(3).description).map { $0 + 1 } }
+            guard list.count == days.count, !list.isEmpty else { return fail("days: some of " + dayNames.joined(separator: ", ") + ".") }
+            r.days = Set(list).count == 7 ? nil : Array(Set(list)).sorted()
+        }
+        if let every = a["every_minutes"] as? Int { r.every = every }
+        if let match = strings("match") { r.match = match }
+        if let sources = strings("sources") { r.sources = sources }
+        if let text = a["instructions"] as? String { r.instructions = String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(2000)) }
+        if let auto = strings("auto_writes") { r.autoWrites = auto }
+        if let skip = a["skip_if_quiet"] as? Bool { r.skipQuiet = skip }
+        if r.when == .every && r.every == nil { r.every = max(120, s.minEvery) }
+        if r.when == .change && r.match == nil { r.match = [] }
+        if let problem = r.problem(minEvery: s.minEvery, feeds: s.feedList) { return fail(problem) }
+        return .success(("routine:" + r.id, .routine(r)))
+    }
+
+    private func proposeRoutine(_ arguments: [String: Any], center: AssistantCenter, tainted: Bool, now: Date, room: UUID) -> [String: Any] {
         func field(_ name: String, limit: Int) -> String {
             String((arguments[name] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines).prefix(limit))
         }
@@ -341,7 +462,7 @@ public final class AssistantTools: ToolProvider {
         var plan = AssistantPlan(id: UUID(), created: now, goal: goal, done: result,
                                  mode: mode, action: action, why: "Assistant routine", tainted: tainted)
         plan.hash = plan.fingerprint
-        guard center.propose(plan) else { return Self.failure("The plan could not be saved.") }
+        guard center.propose(plan, room: room) else { return Self.failure("The plan could not be saved.") }
         return Self.ok("Proposed. The user must approve the exact change before it is applied.")
     }
 

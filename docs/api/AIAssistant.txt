@@ -37,6 +37,8 @@ AssistantCenter.isOwner | var isOwner: Bool { get }
 AssistantCenter.isQuiet(_:) | func isQuiet(_ at: Date) -> Bool
 AssistantCenter.label(_:) | static func label(_ account: Account) -> String
 AssistantCenter.laneMessages | var laneMessages: [LaneMessage] { get }
+AssistantCenter.lastRun(_:) | func lastRun(_ id: String) -> Date?
+AssistantCenter.lastSkipped(_:) | func lastSkipped(_ id: String) -> Date?
 AssistantCenter.left | var left: (Account) -> Double?
 AssistantCenter.liveRun | @Published var liveRun: AssistantRun? { get set }
 AssistantCenter.loadRecentRuns() | func loadRecentRuns()
@@ -66,6 +68,7 @@ AssistantCenter.proposeUserFact | var proposeUserFact: ((String, String, UUID, S
 AssistantCenter.quotaReset | var quotaReset: (() -> Date?)?
 AssistantCenter.readSkill | var readSkill: ((String) -> String?)?
 AssistantCenter.readSource | var readSource: ((AssistantSource, AssistantSettings, Date) -> Result<[SourceItem], AssistantFailure>)?
+AssistantCenter.readTools | var readTools: () -> [String : [String]]
 AssistantCenter.receiveEvent(_:) | func receiveEvent(_ reason: String)
 AssistantCenter.recentRuns | @Published var recentRuns: [AssistantRun] { get set }
 AssistantCenter.recordTool(_:arguments:result:seconds:for:) | func recordTool(_ name: String, arguments: [String : Any], result: [String : Any], seconds: Double, for room: UUID)
@@ -84,6 +87,7 @@ AssistantCenter.run(_:day:) | func run(_ id: String, day: String) -> AssistantRu
 AssistantCenter.runDays() | func runDays() -> [String]
 AssistantCenter.runDigest | var runDigest: ((String, Account?) -> String?)?
 AssistantCenter.runFor(message:) | func runFor(message id: UUID) -> AssistantRun?
+AssistantCenter.runNow(_:) | func runNow(_ id: String)
 AssistantCenter.runPrompt(_:day:) | func runPrompt(_ id: String, day: String) -> String?
 AssistantCenter.runTurn | var runTurn: ((AssistantTurn) -> Result<String, AssistantFailure>)?
 AssistantCenter.running | var running: Bool { get }
@@ -167,6 +171,24 @@ AssistantFact.validUntil | var validUntil: Date?
 AssistantFailure | enum AssistantFailure
 AssistantFailure.failed(_:) | case failed(String)
 AssistantFailure.noEngine | case noEngine
+AssistantFeed | struct AssistantFeed
+AssistantFeed.argumentObject | var argumentObject: [String : Any]? { get }
+AssistantFeed.arguments | var arguments: String
+AssistantFeed.every | var every: Int { get }
+AssistantFeed.id | var id: String
+AssistantFeed.ignore | var ignore: [String]?
+AssistantFeed.init(from:) | init(from decoder: any Decoder) throws
+AssistantFeed.init(id:title:server:tool:arguments:minutes:on:ignore:) | init(id: String = AssistantFeed.newID(), title: String, server: String, tool: String, arguments: String = "{}", minutes: Int = 30, on: Bool = true, ignore: [String]? = nil)
+AssistantFeed.minutes | var minutes: Int
+AssistantFeed.newID() | static func newID() -> String
+AssistantFeed.on | var on: Bool
+AssistantFeed.problem(existing:) | func problem(existing: [AssistantFeed]) -> String?
+AssistantFeed.server | var server: String
+AssistantFeed.source | var source: AssistantSource { get }
+AssistantFeed.summary | var summary: String { get }
+AssistantFeed.title | var title: String
+AssistantFeed.tool | var tool: String
+AssistantFeed.validID(_:) | static func validID(_ id: String) -> Bool
 AssistantFiles | final class AssistantFiles
 AssistantFiles.active | var active: Bool { get }
 AssistantFiles.call(_:_:context:) | func call(_ name: String, _ arguments: [String : Any], context: ToolContext) -> [String : Any]
@@ -200,7 +222,10 @@ AssistantLimits.dailyWakes | static let dailyWakes: ClosedRange<Int>
 AssistantLimits.digestCloudDaily | static let digestCloudDaily: ClosedRange<Int>
 AssistantLimits.digestItems | static let digestItems: Int
 AssistantLimits.disputeAgain | static let disputeAgain: TimeInterval
+AssistantLimits.everyMinutes | static let everyMinutes: ClosedRange<Int>
 AssistantLimits.factsKept | static let factsKept: Int
+AssistantLimits.feedMinutes | static let feedMinutes: ClosedRange<Int>
+AssistantLimits.feeds | static let feeds: Int
 AssistantLimits.floor | static let floor: ClosedRange<Double>
 AssistantLimits.forgetUndo | static let forgetUndo: TimeInterval
 AssistantLimits.futureDays | static let futureDays: ClosedRange<Int>
@@ -214,6 +239,7 @@ AssistantLimits.openWakes | static let openWakes: Int
 AssistantLimits.pastDays | static let pastDays: ClosedRange<Int>
 AssistantLimits.progressRecheck | static let progressRecheck: TimeInterval
 AssistantLimits.recheck(_:) | static func recheck(_ kind: AssistantFact.Kind) -> TimeInterval?
+AssistantLimits.routines | static let routines: Int
 AssistantLimits.statusRecheck | static let statusRecheck: TimeInterval
 AssistantLimits.wakeAhead | static let wakeAhead: ClosedRange<TimeInterval>
 AssistantOwner | struct AssistantOwner
@@ -298,6 +324,50 @@ AssistantProfile.init(rawValue:) | init?(rawValue: String)
 AssistantProfile.tainted | case tainted
 AssistantProfile.user | case user
 AssistantProfile.worker | case worker
+AssistantRoutine | struct AssistantRoutine
+AssistantRoutine.When | enum When
+AssistantRoutine.When.change | case change
+AssistantRoutine.When.daily | case daily
+AssistantRoutine.When.every | case every
+AssistantRoutine.When.init(rawValue:) | init?(rawValue: String)
+AssistantRoutine.autoOptions | static let autoOptions: [String]
+AssistantRoutine.autoWrites | var autoWrites: [String]?
+AssistantRoutine.dayList | var dayList: [Int] { get }
+AssistantRoutine.dayText | var dayText: String { get }
+AssistantRoutine.days | var days: [Int]?
+AssistantRoutine.end | var end: Int { get }
+AssistantRoutine.every | var every: Int?
+AssistantRoutine.from | var from: Int?
+AssistantRoutine.id | var id: String
+AssistantRoutine.init(from:) | init(from decoder: any Decoder) throws
+AssistantRoutine.init(id:name:on:when:time:days:every:from:to:match:sources:instructions:autoWrites:skipQuiet:template:) | init(id: String = AssistantRoutine.newID(), name: String, on: Bool = true, when: AssistantRoutine.When = .daily, time: Int = 8 * 60, days: [Int]? = nil, every: Int? = nil, from: Int? = nil, to: Int? = nil, match: [String]? = nil, sources: [String] = [], instructions: String, autoWrites: [String]? = nil, skipQuiet: Bool? = nil, template: String? = nil)
+AssistantRoutine.instructions | var instructions: String
+AssistantRoutine.interval | var interval: Int { get }
+AssistantRoutine.isSystem | var isSystem: Bool { get }
+AssistantRoutine.match | var match: [String]?
+AssistantRoutine.name | var name: String
+AssistantRoutine.newID() | static func newID() -> String
+AssistantRoutine.next(after:minEvery:) | func next(after date: Date, minEvery: Int) -> Date?
+AssistantRoutine.nightID | static let nightID: String
+AssistantRoutine.nightName | static var nightName: String { get }
+AssistantRoutine.on | var on: Bool
+AssistantRoutine.perDay(minEvery:) | func perDay(minEvery: Int) -> Double
+AssistantRoutine.problem(minEvery:feeds:) | func problem(minEvery: Int, feeds: [AssistantFeed]) -> String?
+AssistantRoutine.skipQuiet | var skipQuiet: Bool?
+AssistantRoutine.slot(at:minEvery:) | func slot(at date: Date, minEvery: Int) -> String?
+AssistantRoutine.slots(_:) | func slots(_ minEvery: Int) -> [Int]
+AssistantRoutine.sources | var sources: [String]
+AssistantRoutine.start | var start: Int { get }
+AssistantRoutine.summary | var summary: String { get }
+AssistantRoutine.system | var system: Bool?
+AssistantRoutine.template | var template: String?
+AssistantRoutine.templates | static var templates: [AssistantRoutine] { get }
+AssistantRoutine.time | var time: Int
+AssistantRoutine.to | var to: Int?
+AssistantRoutine.validID(_:) | static func validID(_ id: String) -> Bool
+AssistantRoutine.when | var when: AssistantRoutine.When
+AssistantRoutine.whenText(minEvery:) | func whenText(minEvery: Int) -> String
+AssistantRoutine.words | var words: [String] { get }
 AssistantRun | struct AssistantRun
 AssistantRun.Kind | enum Kind
 AssistantRun.Kind.digest | case digest
@@ -368,13 +438,16 @@ AssistantSettingKey.title | var title: String { get }
 AssistantSettingValue | enum AssistantSettingValue
 AssistantSettingValue.bool(_:) | case bool(Bool)
 AssistantSettingValue.encode(to:) | func encode(to encoder: any Encoder) throws
+AssistantSettingValue.feed(_:) | case feed(AssistantFeed)
 AssistantSettingValue.init(from:) | init(from decoder: any Decoder) throws
 AssistantSettingValue.int(_:) | case int(Int)
 AssistantSettingValue.list(_:) | case list([String])
+AssistantSettingValue.routine(_:) | case routine(AssistantRoutine)
 AssistantSettingValue.shown | var shown: String { get }
 AssistantSettingValue.text(_:) | case text(String)
 AssistantSettings | struct AssistantSettings
 AssistantSettings.activityLog | var activityLog: Bool?
+AssistantSettings.allSources | var allSources: [AssistantSource] { get }
 AssistantSettings.autoRoutines | var autoRoutines: [String]?
 AssistantSettings.automatic | var automatic: [String] { get }
 AssistantSettings.briefOn | var briefOn: Bool
@@ -391,6 +464,10 @@ AssistantSettings.digestMode | var digestMode: String { get }
 AssistantSettings.engines | var engines: [String]
 AssistantSettings.eveningOn | var eveningOn: Bool
 AssistantSettings.eveningTime | var eveningTime: Int
+AssistantSettings.everyMinimum | var everyMinimum: Int?
+AssistantSettings.feed(_:) | func feed(_ id: String) -> AssistantFeed?
+AssistantSettings.feedList | var feedList: [AssistantFeed] { get }
+AssistantSettings.feeds | var feeds: [AssistantFeed]?
 AssistantSettings.floor | var floor: Double
 AssistantSettings.future | var future: Int { get }
 AssistantSettings.futureDays | var futureDays: Int?
@@ -403,6 +480,7 @@ AssistantSettings.mailMinutes | var mailMinutes: Int
 AssistantSettings.mailWatch | var mailWatch: Bool
 AssistantSettings.meetingNotesSource | var meetingNotesSource: String?
 AssistantSettings.meetingNotesTitle | var meetingNotesTitle: String?
+AssistantSettings.minEvery | var minEvery: Int { get }
 AssistantSettings.nightOn | var nightOn: Bool
 AssistantSettings.nightTime | var nightTime: Int
 AssistantSettings.notionEvery | var notionEvery: Int { get }
@@ -413,21 +491,33 @@ AssistantSettings.quietFrom | var quietFrom: Int
 AssistantSettings.quietTo | var quietTo: Int
 AssistantSettings.quotaWatch | var quotaWatch: Bool?
 AssistantSettings.readFolders | var readFolders: [String]
+AssistantSettings.removeFeed(_:) | mutating func removeFeed(_ id: String)
+AssistantSettings.routine(_:) | func routine(_ id: String) -> AssistantRoutine?
+AssistantSettings.routineList | var routineList: [AssistantRoutine] { get }
+AssistantSettings.routines | var routines: [AssistantRoutine]?
 AssistantSettings.sources | var sources: [String]?
 AssistantSettings.synced | var synced: [AssistantSource] { get }
+AssistantSettings.title(of:) | func title(of source: AssistantSource) -> String
 AssistantSettings.todoSource | var todoSource: String?
 AssistantSettings.todoTitle | var todoTitle: String?
-AssistantSource | enum AssistantSource
-AssistantSource.calendar | case calendar
+AssistantSource | struct AssistantSource
+AssistantSource.allCases | static var allCases: [AssistantSource] { get }
+AssistantSource.builtIn | static let builtIn: [AssistantSource]
+AssistantSource.calendar | static let calendar: AssistantSource
 AssistantSource.defaults | static let defaults: [AssistantSource]
+AssistantSource.feed(_:) | static func feed(_ id: String) -> AssistantSource
+AssistantSource.feedID | var feedID: String? { get }
 AssistantSource.init(rawValue:) | init?(rawValue: String)
-AssistantSource.mail | case mail
-AssistantSource.messages | case messages
-AssistantSource.notion | case notion
+AssistantSource.mail | static let mail: AssistantSource
+AssistantSource.messages | static let messages: AssistantSource
+AssistantSource.notion | static let notion: AssistantSource
+AssistantSource.outside | var outside: Bool { get }
+AssistantSource.rawValue | let rawValue: String
 AssistantSource.title | var title: String { get }
-AssistantSource.todo | case todo
+AssistantSource.todo | static let todo: AssistantSource
 AssistantSources | enum AssistantSources
 AssistantSources.calendarItems(_:now:) | static func calendarItems(_ text: String, now: Date = Date()) -> [SourceItem]
+AssistantSources.feedItems(_:feed:ignore:) | static func feedItems(_ text: String, feed: String, ignore: [String] = []) -> [SourceItem]
 AssistantSources.lineItems(_:prefix:) | static func lineItems(_ lines: [String], prefix: String) -> [SourceItem]
 AssistantSources.mailItems(_:now:) | static func mailItems(_ text: String, now: Date = Date()) -> [SourceItem]
 AssistantStore | final class AssistantStore
@@ -544,15 +634,18 @@ AssistantTrigger.Kind.init(rawValue:) | init?(rawValue: String)
 AssistantTrigger.Kind.mail | case mail
 AssistantTrigger.Kind.night | case night
 AssistantTrigger.Kind.quota | case quota
+AssistantTrigger.Kind.routine | case routine
 AssistantTrigger.Kind.todo | case todo
 AssistantTrigger.Kind.user | case user
 AssistantTrigger.Kind.wake | case wake
 AssistantTrigger.init(kind:reason:payload:tainted:message:) | init(kind: AssistantTrigger.Kind, reason: String, payload: String? = nil, tainted: Bool = false, message: UUID? = nil)
+AssistantTrigger.instructions | var instructions: String?
 AssistantTrigger.kind | var kind: AssistantTrigger.Kind
 AssistantTrigger.message | var message: UUID?
 AssistantTrigger.payload | var payload: String?
 AssistantTrigger.profile | var profile: AssistantProfile { get }
 AssistantTrigger.reason | var reason: String
+AssistantTrigger.routine | var routine: String?
 AssistantTrigger.tainted | var tainted: Bool
 AssistantTurn | struct AssistantTurn
 AssistantTurn.account | let account: Account
@@ -646,6 +739,7 @@ SourceItem.at | var at: Date?
 SourceItem.id | var id: String
 SourceItem.init(from:) | init(from decoder: any Decoder) throws
 SourceItem.init(id:text:at:) | init(id: String, text: String, at: Date? = nil)
+SourceItem.seen | var seen: Date?
 SourceItem.text | var text: String
 SourceSnapshot | struct SourceSnapshot
 SourceSnapshot.error | var error: String?

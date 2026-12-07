@@ -2075,7 +2075,6 @@ private struct MCPSettings: View {
             .disabled(external.loadError != nil)
             .padding(.horizontal, 10).padding(.vertical, 6)
         }
-        AssistantGrantsCard()
         .sheet(isPresented: $draft.showing) { MCPServerEditor(draft: draft) }
         .sheet(isPresented: $mendeleyDraft.showing) { MendeleySetup(draft: mendeleyDraft) }
         .sheet(isPresented: $mendeleyDraft.showingTools) { MendeleyToolsSheet(done: { mendeleyDraft.showingTools = false }) }
@@ -2084,6 +2083,8 @@ private struct MCPSettings: View {
             else { MCPToolsSheet(server: tools.server ?? "", external: external, done: { tools.server = nil }) }
         }
         .onAppear { link.refresh(); external.refresh() }
+        // Not above the sheets: it draws nothing without grants, and sheets on an empty view never open.
+        AssistantGrantsCard()
     }
 
     private func row(_ server: MCPServerEntry) -> some View {
@@ -2212,9 +2213,11 @@ private struct MCPServerRow: View {
                 Button(L("편집…", "Edit…"), action: edit)
             }
             Button(L("도구…", "Tools…"), action: showTools).disabled(status?.state != .connected)
-            // After the assistant reads this server, even always-allowed tools ask once (others' writing could steer it).
-            Toggle(L("외부 글로 보기 (비서)", "Counts as Outside Writing (Assistant)"),
+            // After the assistant reads this server, every write call of that turn asks, even always-allowed ones (others' writing could steer it).
+            Toggle(L("비서: 남이 쓴 글로 취급", "Assistant: Treat as Others' Writing"),
                    isOn: Binding(get: { status?.outside ?? ExternalMCP.marksOutside(server.name) }, set: { ExternalMCP.shared.setMarksOutside(server.name, $0) }))
+                .help(L("켜면 비서가 이 서버에서 읽은 뒤 그 턴에서는 '항상 허용'인 쓰기 도구도 쓸 때마다 물어봐요. 남이 쓴 글이 비서를 움직일 수 있어서예요.",
+                        "When on, once the assistant reads from this server, every write call in that turn asks, even always-allowed ones, since others' writing could steer it."))
             Button(L("다시 연결", "Reconnect")) { ExternalMCP.shared.reconnect(server.name) }
                 .disabled(status?.state == .off)
             if server.isRemote {

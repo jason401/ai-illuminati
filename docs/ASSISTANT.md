@@ -54,7 +54,7 @@ engine runs it). [Allow All] turns only the tools that ask into always allowed (
 assistant column, stay; tools a server adds later start at their defaults); [Defaults] clears the rules and the assistant
 column but keeps the Read marks. The gate decides, in order: server off for the assistant or tool blocked → off; alone →
 the stricter of rule and column; a grant → allowed; after outside writing (mail, messages, the web, a server marked
-**Counts as Outside Writing**: Gmail and new servers yes, Notion and Drive no) anything that is not a read asks.
+**Assistant: Treat as Others' Writing**: Gmail and new servers yes, Notion and Drive no) anything that is not a read asks.
 Ask while you are there is the usual approval card (60 s); ask while alone leaves an **exact-call card** in the lane: the
 app runs exactly those values once you approve (Mac or iPhone), wakes the assistant with the result and refuses it after
 24 hours. A tool that is off can be asked for with an **access card**: this once, today only (both listed under

@@ -690,7 +690,7 @@ enum MCPOAuth {
         var access: String?
         var refresh: String?
         var expires: Double?
-        var account: String?   // Google Drive: the signed-in account, shown in the sidebar
+        var account: String?   // Google (Drive, Gmail): the signed-in account, shown in the sidebar and settings
     }
     static var openBrowser: (URL) -> Void = { url in DispatchQueue.main.async { NSWorkspace.shared.open(url) } }
     static var preferredPort: UInt16 = 33421
@@ -715,7 +715,7 @@ enum MCPOAuth {
         if fresh && !force { return access }
         guard let refresh = saved.refresh, let endpoint = URL(string: saved.tokenEndpoint) else { return force ? nil : access }
         var fields = ["grant_type": "refresh_token", "refresh_token": refresh]
-        if !saved.resource.isEmpty { fields["resource"] = saved.resource }   // Google Drive's login has none
+        if !saved.resource.isEmpty { fields["resource"] = saved.resource }   // Google's logins have none
         if let scope = saved.scope { fields["scope"] = scope }
         let (status, json) = try tokenRequest(endpoint, fields, saved, server: entry.name)
         if status == 400 || status == 401 {   // refresh token gone: sign in again
@@ -817,7 +817,7 @@ enum MCPOAuth {
     /// loopback, trade the code. `completion` runs once, on any thread.
     static func signIn(_ entry: MCPServerEntry, completion: @escaping (Result<Void, Error>) -> Void) {
         DispatchQueue.global(qos: .userInitiated).async {
-            do { try GoogleDrive.isGoogle(entry) ? GoogleDrive.run(entry) : run(entry); completion(.success(())) } catch { completion(.failure(error)) }
+            do { try GoogleMCP.isGoogle(entry) ? GoogleMCP.run(entry) : run(entry); completion(.success(())) } catch { completion(.failure(error)) }
         }
     }
 

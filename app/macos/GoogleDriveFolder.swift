@@ -4,25 +4,25 @@ import AILocalization
 import AIChat
 import AIIntegrations
 
-// Shared folders' Google Drive: Google's official Drive MCP server (AIIntegrations' GoogleDrive), added from the
+// Shared folders' Google Drive: Google's official Drive MCP server (AIIntegrations' GoogleMCP.drive), added from the
 // section's + menu with the Mac's sign-in sheet. Its tools reach the AIs as an outside MCP server
 // (ExternalMCPTools.swift). Like a local shared folder: the pencil lets the AIs change Drive, the eye pauses it,
 // right-click signs in again or disconnects (the login is also revoked at Google).
 enum GoogleDriveFolder {
     static func register() {
-        FolderSources.shared.list.append(FolderSource(id: GoogleDrive.server, addTitle: L("Google Drive…", "Google Drive…"),
-                                                      add: { GoogleDrive.shared.connect() }, rows: { AnyView(GoogleDriveRow()) }))
+        FolderSources.shared.list.append(FolderSource(id: GoogleMCP.drive.server, addTitle: L("Google Drive…", "Google Drive…"),
+                                                      add: { GoogleMCP.drive.connect() }, rows: { AnyView(GoogleDriveRow()) }))
     }
 }
 
 struct GoogleDriveRow: View {
-    @ObservedObject private var drive = GoogleDrive.shared
+    @ObservedObject private var drive = GoogleMCP.drive
     @ObservedObject private var external = ExternalMCP.shared
     @ObservedObject private var folds = SidebarFold.shared
     @StateObject private var flash = ConnectedFlash()   // @State needs a macro plugin the command line build lacks
 
-    private var added: Bool { external.servers.contains { $0.name == GoogleDrive.server } }
-    private var status: ExternalMCP.Status? { external.status[GoogleDrive.server] }
+    private var added: Bool { external.servers.contains { $0.name == GoogleMCP.drive.server } }
+    private var status: ExternalMCP.Status? { external.status[GoogleMCP.drive.server] }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -48,11 +48,11 @@ struct GoogleDriveRow: View {
     }
 
     // The section shows its empty hint only while nothing is listed.
-    private func count() { FolderSources.shared.counts[GoogleDrive.server] = added ? 1 : 0 }
+    private func count() { FolderSources.shared.counts[GoogleMCP.drive.server] = added ? 1 : 0 }
 
     private var row: some View {
-        let paused = !ExternalMCP.isOn(GoogleDrive.server)
-        let writable = GoogleDrive.isWritable(status)
+        let paused = !ExternalMCP.isOn(GoogleMCP.drive.server)
+        let writable = GoogleMCP.drive.isWritable(status)
         let needsLogin = status?.signedIn == false || status?.state == .needsLogin
         return HStack(spacing: 8) {
             Image(systemName: "externaldrive.badge.icloud").foregroundColor(paused ? .secondary : .accentColor).frame(width: 18)
@@ -77,7 +77,7 @@ struct GoogleDriveRow: View {
                                : L("읽기만: AI가 Drive를 찾고 읽기만 해요. 눌러서 쓰기 허용", "Read only: the AIs only search and read Drive. Click to allow changes"))
                 .accessibilityLabel(writable ? L("읽기만으로", "Make read only") : L("쓰기 허용", "Allow changes"))
             }
-            Button(action: { ExternalMCP.shared.setOn(GoogleDrive.server, paused) }) {
+            Button(action: { ExternalMCP.shared.setOn(GoogleMCP.drive.server, paused) }) {
                 Image(systemName: paused ? "eye.slash" : "eye").font(.system(size: 12))
                     .foregroundColor(.secondary.opacity(paused ? 0.6 : 0.9)).frame(width: 24, height: 24)
             }
@@ -93,7 +93,7 @@ struct GoogleDriveRow: View {
         .help(L("Google 공식 Drive MCP로 연결됨. 두 번 눌러 브라우저에서 Drive 열기", "Connected through Google's official Drive MCP. Double-click to open Drive in the browser"))
         .contextMenu {
             Button(L("브라우저에서 Drive 열기", "Open Drive in Browser")) { NSWorkspace.shared.open(URL(string: "https://drive.google.com")!) }
-            Button(paused ? L("공유 켜기", "Share") : L("공유 끄기", "Stop sharing")) { ExternalMCP.shared.setOn(GoogleDrive.server, paused) }
+            Button(paused ? L("공유 켜기", "Share") : L("공유 끄기", "Stop sharing")) { ExternalMCP.shared.setOn(GoogleMCP.drive.server, paused) }
             Button(writable ? L("읽기만으로", "Make read only") : L("쓰기 허용", "Allow changes")) { drive.setWritable(!writable) }
             Button(L("다시 로그인", "Sign In Again")) { drive.connect() }.disabled(drive.signingIn)
             Divider()

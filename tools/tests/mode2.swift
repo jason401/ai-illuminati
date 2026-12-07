@@ -4602,27 +4602,27 @@ func testRemoteMCP() {
 }
 runTest("testRemoteMCP", testRemoteMCP)
 
-// Google Drive: only Google's official Drive MCP server, signed in with the public iOS-type client (no secret).
+// Google Drive and Gmail: only Google's official MCP servers, signed in with the public iOS-type client (no secret).
 func testGoogleDrive() {
-    let entry = GoogleDrive.entry
-    expect(entry.name == GoogleDrive.server && entry.url == "https://drivemcp.googleapis.com/mcp/v1" && GoogleDrive.isGoogle(entry)
+    let entry = GoogleMCP.drive.entry
+    expect(entry.name == GoogleMCP.drive.server && entry.url == "https://drivemcp.googleapis.com/mcp/v1" && GoogleMCP.isGoogle(entry)
            && entry.oauthClientID.hasSuffix(".apps.googleusercontent.com") && MCPServerEntry.validName(entry.name), "the official Drive MCP server and the app's client")
     func query(_ url: URL) -> [String: String] {
         Dictionary((URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []).map { ($0.name, $0.value ?? "") }) { a, _ in a }
     }
-    let present = GoogleDrive.present, post = GoogleDrive.post, revoke = GoogleDrive.revoke
-    defer { GoogleDrive.present = present; GoogleDrive.post = post; GoogleDrive.revoke = revoke }
+    let present = GoogleMCP.present, post = GoogleMCP.post, revoke = GoogleMCP.revoke
+    defer { GoogleMCP.present = present; GoogleMCP.post = post; GoogleMCP.revoke = revoke }
     var shown: [String: String] = [:], sent: [String: String] = [:], to: URL?
-    GoogleDrive.present = { link, scheme, done in
+    GoogleMCP.present = { link, scheme, done in
         shown = query(link)
         done(.success(URL(string: "\(scheme):/oauth2redirect?state=\(shown["state"] ?? "")&code=c-1")!))
     }
     let payload = Data(#"{"email":"me@example.com"}"#.utf8).base64EncodedString().replacingOccurrences(of: "=", with: "")
-    GoogleDrive.post = { url, fields in
+    GoogleMCP.post = { url, fields in
         to = url; sent = fields
         return (200, ["access_token": "a-1", "refresh_token": "r-1", "expires_in": 3600, "id_token": "h.\(payload).s"])
     }
-    func signIn() -> Result<Void, Error> {
+    func signIn(_ entry: MCPServerEntry = entry) -> Result<Void, Error> {
         let done = DispatchSemaphore(value: 0)
         var result: Result<Void, Error> = .failure(MCPSession.Failure(message: "no answer"))
         MCPOAuth.signIn(entry) { result = $0; done.signal() }
@@ -4638,27 +4638,64 @@ func testGoogleDrive() {
            && sent["code_verifier"]?.isEmpty == false && sent["code"] == "c-1" && sent["redirect_uri"] == redirect, "the code is traded without a secret: \(sent)")
     let saved = MCPOAuth.saved(entry)
     expect(saved?.access == "a-1" && saved?.refresh == "r-1" && saved?.account == "me@example.com" && saved?.resource == "" && saved?.authMethod == "none"
-           && GoogleDrive.shared.account == "me@example.com", "the login is kept with its account")
+           && GoogleMCP.drive.account == "me@example.com", "the login is kept with its account")
     expect(!(MCPSecrets.store is MCPKeychain), "tests never touch the real Keychain")
-    GoogleDrive.present = { _, scheme, done in done(.success(URL(string: "\(scheme):/oauth2redirect?state=other&code=c-2")!)) }
+    GoogleMCP.present = { _, scheme, done in done(.success(URL(string: "\(scheme):/oauth2redirect?state=other&code=c-2")!)) }
     expect((try? signIn().get()) == nil && MCPOAuth.saved(entry)?.access == "a-1", "an answer for another request is refused")
-    GoogleDrive.present = { link, scheme, done in done(.success(URL(string: "\(scheme):/oauth2redirect?state=\(query(link)["state"] ?? "")&error=access_denied")!)) }
-    if case .failure(let error) = signIn() { expect(error is GoogleDrive.Cancelled, "a refusal is a quiet cancel") } else { expect(false, "a refusal is no sign-in") }
+    GoogleMCP.present = { link, scheme, done in done(.success(URL(string: "\(scheme):/oauth2redirect?state=\(query(link)["state"] ?? "")&error=access_denied")!)) }
+    if case .failure(let error) = signIn() { expect(error is GoogleMCP.Cancelled, "a refusal is a quiet cancel") } else { expect(false, "a refusal is no sign-in") }
 
     // The pencil: write tools blocked (not offered) or allowed; read tools keep Google's read-only default.
-    GoogleDrive.shared.setWritable(false)
-    expect(GoogleDrive.writeTools.allSatisfy { MCPPermissions.saved(GoogleDrive.server, $0) == .block } && !GoogleDrive.isWritable(nil), "read only")
-    GoogleDrive.shared.setWritable(true)
-    expect(GoogleDrive.writeTools.allSatisfy { MCPPermissions.saved(GoogleDrive.server, $0) == .allow } && GoogleDrive.isWritable(nil), "writable")
+    GoogleMCP.drive.setWritable(false)
+    expect(GoogleMCP.drive.writeTools.allSatisfy { MCPPermissions.saved(GoogleMCP.drive.server, $0) == .block } && !GoogleMCP.drive.isWritable(nil), "read only")
+    GoogleMCP.drive.setWritable(true)
+    expect(GoogleMCP.drive.writeTools.allSatisfy { MCPPermissions.saved(GoogleMCP.drive.server, $0) == .allow } && GoogleMCP.drive.isWritable(nil), "writable")
+
+    // Gmail: its own server, scopes and login next to Drive's (a Keychain key per server name).
+    let mail = GoogleMCP.gmail.entry
+    expect(mail.name == "gmail" && mail.url == "https://gmailmcp.googleapis.com/mcp/v1self" && GoogleMCP.of(mail) === GoogleMCP.gmail
+           && GoogleMCP.builtIn(mail) === GoogleMCP.gmail && GoogleMCP.builtIn(MCPServerEntry(name: "gmail", url: "https://example.com/mcp")) == nil
+           && GoogleMCP.builtIn(entry) === GoogleMCP.drive && MCPServerEntry.validName(mail.name) && GoogleMCP.gmail.writeTools.isEmpty,
+           "the official Gmail MCP server, nothing blocked")
+    GoogleMCP.present = { link, scheme, done in
+        shown = query(link)
+        done(.success(URL(string: "\(scheme):/oauth2redirect?state=\(shown["state"] ?? "")&code=c-3")!))
+    }
+    GoogleMCP.post = { _, fields in sent = fields; return (200, ["access_token": "a-3", "refresh_token": "r-3", "expires_in": 3600, "id_token": "h.\(payload).s"]) }
+    expect((try? signIn(mail).get()) != nil, "Gmail signed in through the sheet")
+    let scopes = Set((shown["scope"] ?? "").split(separator: " ").map(String.init))
+    expect(scopes == ["https://www.googleapis.com/auth/gmail.readonly", "https://www.googleapis.com/auth/gmail.compose", "https://www.googleapis.com/auth/gmail.modify",
+                      "https://www.googleapis.com/auth/gmail.settings.basic", "openid", "email"] && shown["client_id"] == entry.oauthClientID && sent["code"] == "c-3",
+           "Gmail asks for the four Gmail scopes only, with the same client: \(scopes)")
+    expect(MCPOAuth.saved(mail)?.access == "a-3" && MCPOAuth.saved(mail)?.serverURL == mail.url && MCPOAuth.saved(entry)?.access == "a-1"
+           && GoogleMCP.gmail.account == "me@example.com", "Gmail's login is its own; Drive's stays")
+    // A server the user added as "gmail" elsewhere keeps its login: the built-in sign-in refuses before the sheet.
+    let theirs = MCPServerEntry(name: "gmail", url: "https://example.com/mcp")
+    try! ExternalMCP.shared.save(theirs, on: false)
+    var opened = false
+    GoogleMCP.present = { _, _, done in opened = true; done(.failure(GoogleMCP.Cancelled())) }
+    GoogleMCP.gmail.connect()
+    expect(!opened && GoogleMCP.gmail.error != nil && !GoogleMCP.gmail.signingIn && MCPOAuth.saved(mail)?.access == "a-3", "a taken name is refused before signing in")
+    try! ExternalMCP.shared.remove("gmail")
+    GoogleMCP.present = { link, scheme, done in done(.success(URL(string: "\(scheme):/oauth2redirect?state=\(query(link)["state"] ?? "")&code=c-3")!)) }
+    expect((try? signIn(mail).get()) != nil && MCPOAuth.saved(mail)?.access == "a-3", "Gmail signed in again")
+    // A disconnect while Drive of the same account is signed in deletes only here: Google drops the app's whole grant on a revoke.
+    try! ExternalMCP.shared.save(mail, on: false)
+    var mailRevoked: [String] = []
+    GoogleMCP.revoke = { mailRevoked.append($0) }
+    GoogleMCP.gmail.disconnect()
+    Thread.sleep(forTimeInterval: 0.2)
+    expect(mailRevoked.isEmpty && MCPOAuth.saved(mail) == nil && MCPOAuth.saved(entry)?.access == "a-1"
+           && !ExternalMCP.read().servers.contains { $0.name == "gmail" }, "Gmail removed here, not revoked while Drive uses the grant")
 
     // Disconnect: the server and its login go, and the login is revoked at Google.
     try! ExternalMCP.shared.save(entry, on: false)
     var revoked: [String] = []
-    GoogleDrive.revoke = { revoked.append($0) }
-    GoogleDrive.shared.disconnect()
+    GoogleMCP.revoke = { revoked.append($0) }
+    GoogleMCP.drive.disconnect()
     for _ in 0..<100 where revoked.isEmpty { Thread.sleep(forTimeInterval: 0.02) }
-    expect(revoked == ["r-1"] && MCPOAuth.saved(entry) == nil && !ExternalMCP.read().servers.contains { $0.name == GoogleDrive.server }
-           && MCPPermissions.saved(GoogleDrive.server, "create_file") == nil, "disconnected: removed here, revoked at Google")
+    expect(revoked == ["r-1"] && MCPOAuth.saved(entry) == nil && !ExternalMCP.read().servers.contains { $0.name == GoogleMCP.drive.server }
+           && MCPPermissions.saved(GoogleMCP.drive.server, "create_file") == nil, "disconnected: removed here, revoked at Google")
     try? FileManager.default.removeItem(at: ExternalMCP.file)
 
     // Only the official MCP servers: no Drive, Docs, Sheets or Slides REST address in the app, and no client secret.
@@ -4674,7 +4711,7 @@ func testGoogleDrive() {
         }
     }
     expect(found.isEmpty, "no Google REST address or client secret in the sources: \(found)")
-    print("PASS: Google Drive (official Drive MCP, sheet sign-in without a secret, pencil, disconnect, no REST)")
+    print("PASS: Google Drive and Gmail (official MCP servers, sheet sign-in without a secret, own logins, pencil, disconnect, no REST)")
 }
 runTest("testGoogleDrive", testGoogleDrive)
 

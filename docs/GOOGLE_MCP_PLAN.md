@@ -79,6 +79,18 @@
 다른 사람이 앱을 받아 공동 폴더를 추가하듯 "Google Drive 연결" → Google 로그인 → AI(Claude·ChatGPT·Gemini)가
 공동 폴더처럼 Drive에서 작업한다.
 
+## Gmail (2026-12-06 추가)
+- 사용자가 Console에서 Gmail API·Gmail MCP API를 켜고 Data Access에 gmail.readonly·compose·modify·settings.basic을 넣음.
+  로그인 ID는 Drive와 같은 iOS agent ID.
+- 코드: `GoogleDrive.swift` → `GoogleMCP.swift`(`GoogleMCP.drive`·`GoogleMCP.gmail`). Gmail은 서버 이름 `gmail`, 주소
+  `gmailmcp.googleapis.com/mcp/v1self`(elicitation 없는 끝점: send_message·reply·forward·apply_sensitive_*_label 5개 없음, 25개).
+  로그인은 따로(키체인 `oauth.gmail`). 설정 → MCP Built in의 gdrive 아래 줄에서 [로그인].
+- 권한(사용자 결정 "모든 도구 쓸 수 있게, read only만 always"): 막는 도구 없음. 읽기 7개(search_threads, get_thread,
+  get_message, get_draft, list_drafts, list_labels, list_filters)는 첫 연결 때 항상 허용, 나머지는 기본값(승인 필요).
+- 연결 끊기: Google revoke는 앱의 계정 grant 전체를 끊으므로, 같은 계정의 다른 Google 서버(Drive)가 로그인돼 있으면
+  이 Mac에서만 지우고 마지막 서버를 끊을 때 revoke.
+- 남은 일: 실제 계정 로그인·도구 호출 확인(사용자), 보내기·답장·전달은 elicitation → 채팅 승인 카드 후 `/mcp/v1`로.
+
 ## 쓰는 공식 MCP 서버
 | 서버 | 주소 | 도구 |
 |---|---|---|
@@ -87,6 +99,7 @@
 | Sheets | sheetsmcp.googleapis.com/mcp/v1 | get_values, get_spreadsheet, update_spreadsheet, update_values, update_formulas, insert_dimension |
 | Slides | slidesmcp.googleapis.com/mcp/v1 | read_presentation, read_slide_page, read_slide_page_thumbnail, update_presentation |
 | 통합 검색(선택) | workspacemcp.googleapis.com/mcp/v1 | search_corpus |
+| Gmail | gmailmcp.googleapis.com/mcp/v1self | 25개(위 Gmail 절). v1은 30개(보내기 포함, elicitation 필요) |
 
 ## 앱이 Google로 보내는 요청
 - Drive 작업: 위 MCP 서버 주소로만.

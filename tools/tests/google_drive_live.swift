@@ -9,7 +9,7 @@ let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 460, height: 120), 
 window.title = "AI Illuminati 시험 — 앱 코드로 Google Drive 연결"
 window.center(); window.makeKeyAndOrderFront(nil)
 DispatchQueue.global().async {
-    let entry = GoogleDrive.entry
+    let entry = GoogleMCP.drive.entry
     print("store is file (not Keychain):", !(MCPSecrets.store is MCPKeychain))
     let done = DispatchSemaphore(value: 0)
     var result: Result<Void, Error> = .failure(MCPSession.Failure(message: "no answer"))

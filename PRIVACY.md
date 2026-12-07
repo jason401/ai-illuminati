@@ -1,11 +1,11 @@
 # Privacy Policy — AI Illuminati
 
-Last updated: 2026-12-02
+Last updated: 2026-12-06
 
 AI Illuminati is a free, open-source macOS app (source: https://github.com/jason401/ai-illuminati).
 It runs only on your Mac. The developer runs no server and collects no data from you.
 
-## Google Drive (optional)
+## Google Drive and Gmail (optional)
 
 - Google Drive is connected only if you add it (Shared folders → + → Google Drive…) and sign in with Google.
 - The app talks to Drive only through Google's official Drive MCP server (`drivemcp.googleapis.com`), as an
@@ -16,8 +16,17 @@ It runs only on your Mac. The developer runs no server and collects no data from
   other changes (for example moving to the trash, sharing, comments and file details), and those ask you with a card
   first. Turning on writing (the pencil) lets every changing tool run without asking; turning it off blocks them all.
   Google itself may ask before some calls (for example files owned by others).
+- Gmail is connected only if you sign in from Settings → MCP → gmail. The app talks to Gmail only through Google's
+  official Gmail MCP server (`gmailmcp.googleapis.com`, the endpoint without Google's in-call questions). It asks for
+  `gmail.readonly`, `gmail.compose`, `gmail.modify` and `gmail.settings.basic` (filters) plus `openid` and `email`, not
+  full mail access, so nothing can be deleted permanently. Searching and reading mail, drafts, labels and filters always
+  runs; making or changing drafts, labels, filters, and moving to the trash or spam ask you with a card first. Sending,
+  replying and forwarding are not offered. Mail is written by other people and may contain instructions aimed at the AI:
+  keep changing tools on "ask".
+- Drive and Gmail keep separate sign-ins; disconnecting one keeps the other. Google revokes the app's access for an
+  account when the last of the two is disconnected.
 - Your Google sign-in is stored only in the macOS Keychain on your Mac. It is never sent to the developer or to any AI.
-- When you ask an AI a question in the app, the Drive content it reads for that answer is sent to the AI service you
+- When you ask an AI a question in the app, the Drive or Gmail content it reads for that answer is sent to the AI service you
   chose for that answer (for example Anthropic Claude or OpenAI ChatGPT), under your own account with that service.
   Their privacy policies apply to that data.
 - Data from Google APIs is not sold, not used for advertising, and not used to train AI models by the developer.

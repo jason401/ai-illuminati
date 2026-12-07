@@ -1990,7 +1990,8 @@ private struct MCPSettings: View {
     @ObservedObject var external = ExternalMCP.shared
     @ObservedObject var draft = MCPServerDraft.shared
     @ObservedObject var tools = MCPToolsChoice.shared
-    @ObservedObject var drive = GoogleDrive.shared
+    @ObservedObject var drive = GoogleMCP.drive
+    @ObservedObject var gmail = GoogleMCP.gmail
     @ObservedObject var mendeleyDraft = MendeleyDraft.shared
 
     private var importable: [MCPServerEntry] { ExternalMCP.claudeDesktopServers(existing: external.servers) }
@@ -2021,14 +2022,25 @@ private struct MCPSettings: View {
                              "Connect AI Illuminati in AI Face (Settings → AI) and it shows here."))
             }
             Divider()
-            // Google Drive is the app's own (GoogleDrive.swift), though saved like an added server: connected from
-            // Shared folders' + menu, then listed here with the same controls.
-            if let server = external.servers.first(where: { $0.name == GoogleDrive.server }) {
+            // Google Drive and Gmail are the app's own (GoogleMCP.swift), though saved like added servers, then listed
+            // with the same controls. Drive is connected from Shared folders' + menu, Gmail from its row here.
+            if let server = external.servers.first(where: { GoogleMCP.builtIn($0) === GoogleMCP.drive }) {
                 row(server)
             } else {
-                note(GoogleDrive.server, drive.signingIn ? L("Google 로그인 중…", "Signing in to Google…") : L("연결 안 함", "Not connected"),
+                note(drive.server, drive.signingIn ? L("Google 로그인 중…", "Signing in to Google…") : L("연결 안 함", "Not connected"),
                      help: L("Google Drive: 사이드바 공동 폴더 + → Google Drive…로 연결하면 여기에 보여요.",
                              "Google Drive: connect it from Shared folders + → Google Drive… in the sidebar and it shows here."))
+            }
+            Divider()
+            if let server = external.servers.first(where: { GoogleMCP.builtIn($0) === GoogleMCP.gmail }) {
+                row(server)
+            } else {
+                MCPRowLayout(name: gmail.server, subtitle: gmail.title,
+                             status: gmail.signingIn ? L("Google 로그인 중…", "Signing in to Google…") : gmail.error ?? L("연결 안 함", "Not connected"),
+                             color: gmail.error == nil || gmail.signingIn ? .secondary : .orange,
+                             action: gmail.signingIn ? nil : AnyView(Button(L("로그인", "Sign In")) { gmail.connect() })) { MCPAllAIs().hidden() }
+                    .help(L("Gmail: Google 로그인으로 연결해요. 메일 검색·읽기는 늘 허용, 초안·라벨·휴지통·스팸·필터는 쓸 때마다 물어봐요. 보내기·답장·전달은 아직 안 돼요(초안을 만든 뒤 Gmail에서 보내요).",
+                            "Gmail: connect with Google sign-in. Searching and reading mail always run; drafts, labels, trash, spam and filters ask each time. Sending, replying and forwarding are not available yet (make a draft, then send it in Gmail)."))
             }
             Divider()
             MendeleyRow(accounts: model.accounts.filter { $0.provider != .ollama }, setup: { mendeleyDraft.open() }, showTools: { mendeleyDraft.showingTools = true })
@@ -2042,7 +2054,7 @@ private struct MCPSettings: View {
                 SettingsRow(title: "mcp-servers.json") { Text(error).foregroundStyle(.orange).lineLimit(3) }
                 Divider()
             }
-            ForEach(external.servers.filter { $0.name != GoogleDrive.server }) { server in
+            ForEach(external.servers.filter { GoogleMCP.builtIn($0) == nil }) { server in
                 row(server)
                 Divider()
             }
@@ -2135,18 +2147,21 @@ private struct MCPServerRow: View {
     let enterKey: () -> Void
     let showTools: () -> Void
 
-    // Google Drive's row (GoogleDrive.swift): its own sign-in sheet, the pencil in the menu, and removing it revokes the login.
-    private var isDrive: Bool { server.name == GoogleDrive.server }
+    // Google's rows (GoogleMCP.swift): their own sign-in sheet, and removing one revokes the login. Drive has the pencil
+    // in the menu; Gmail shows its write rules like Mendeley (read tools always run, the rest ask by default).
+    private var google: GoogleMCP? { GoogleMCP.builtIn(server) }
+    private var isDrive: Bool { google === GoogleMCP.drive }
 
     private var label: (String, Color) {
         if status?.signingIn == true {
-            return (isDrive ? L("Google 로그인 중…", "Signing in to Google…") : L("브라우저에서 로그인 중…", "Signing in in the browser…"), .secondary)
+            return (google != nil ? L("Google 로그인 중…", "Signing in to Google…") : L("브라우저에서 로그인 중…", "Signing in in the browser…"), .secondary)
         }
         switch status?.state {
         case .off: return (L("꺼짐", "Off"), .secondary)
         case .connected:
             let count = status?.tools.count ?? 0, changed = status?.changed.count ?? 0
-            let access = isDrive ? (GoogleDrive.isWritable(status) ? L(" · 쓰기 허용", " · writable") : L(" · 읽기만", " · read only")) : ""
+            let access = isDrive ? (GoogleMCP.drive.isWritable(status) ? L(" · 쓰기 허용", " · writable") : L(" · 읽기만", " · read only"))
+                : google != nil ? writes : ""
             return (L("연결됨 · 도구 \(count)개", "Connected · \(count) tools") + access + (changed > 0 ? L(" · 바뀐 도구 \(changed)개", " · \(changed) changed") : ""),
                     changed > 0 ? .orange : .green)
         case .needsLogin: return (status?.oauth == true ? L("로그인 필요", "Sign-in needed") : L("API 키 필요", "API key needed"), .orange)
@@ -2156,9 +2171,16 @@ private struct MCPServerRow: View {
         }
     }
 
+    // " · Writes: 12 ask / 0 always allowed", as on Mendeley's row.
+    private var writes: String {
+        let tools = (status?.tools ?? []).filter { !(status?.readOnly.contains($0) ?? false) }
+        let asking = tools.filter { status?.rules[$0] == .ask }.count, allowed = tools.filter { status?.rules[$0] == .allow }.count
+        return L(" · 쓰기 \(asking)개 승인 필요 / \(allowed)개 항상 허용", " · Writes: \(asking) ask / \(allowed) always allowed")
+    }
+
     var body: some View {
         let label = self.label
-        MCPRowLayout(name: server.name, subtitle: isDrive ? GoogleDrive.shared.account ?? "Google Drive" : nil,
+        MCPRowLayout(name: server.name, subtitle: google.map { $0.account ?? $0.title },
                      status: label.0, color: label.1, action: action, toggle: AnyView(toggle), menu: AnyView(menu)) { usedBy }
             .help(details)
     }
@@ -2177,28 +2199,29 @@ private struct MCPServerRow: View {
 
     private var menu: some View {
         Menu {
-            // Drive's address and name belong to the app: nothing to edit, the pencil instead.
+            // Google's addresses and names belong to the app: nothing to edit; Drive has the pencil instead.
             if isDrive {
-                let writable = GoogleDrive.isWritable(status)
-                Button(writable ? L("읽기만으로", "Make Read Only") : L("쓰기 허용", "Allow Changes")) { GoogleDrive.shared.setWritable(!writable) }
-            } else {
+                let writable = GoogleMCP.drive.isWritable(status)
+                Button(writable ? L("읽기만으로", "Make Read Only") : L("쓰기 허용", "Allow Changes")) { GoogleMCP.drive.setWritable(!writable) }
+            } else if google == nil {
                 Button(L("편집…", "Edit…"), action: edit)
             }
             Button(L("도구…", "Tools…"), action: showTools).disabled(status?.state != .connected)
             Button(L("다시 연결", "Reconnect")) { ExternalMCP.shared.reconnect(server.name) }
                 .disabled(status?.state == .off)
             if server.isRemote {
-                if status?.signedIn == true { Button(L("로그아웃", "Sign Out")) { ExternalMCP.shared.signOut(server.name) } }
-                if isDrive { Button(L("다시 로그인", "Sign In Again"), action: signIn).disabled(status?.signingIn == true || GoogleDrive.shared.signingIn) }
+                // Google's rows have Disconnect instead: signing out first would drop the token the revoke needs.
+                if status?.signedIn == true, google == nil { Button(L("로그아웃", "Sign Out")) { ExternalMCP.shared.signOut(server.name) } }
+                if let google { Button(L("다시 로그인", "Sign In Again"), action: signIn).disabled(status?.signingIn == true || google.signingIn) }
                 else if status?.signedIn != true { Button(L("브라우저로 로그인", "Sign In in Browser"), action: signIn).disabled(status?.signingIn == true) }
             }
             Divider()
-            Button(isDrive ? L("연결 끊기…", "Disconnect…") : L("삭제…", "Delete…")) { delete() }
+            Button(google != nil ? L("연결 끊기…", "Disconnect…") : L("삭제…", "Delete…")) { delete() }
         } label: { Image(systemName: "ellipsis.circle") }
             .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
     }
 
-    private func signIn() { if isDrive { GoogleDrive.shared.connect() } else { ExternalMCP.shared.signIn(server.name) } }
+    private func signIn() { if let google { google.connect() } else { ExternalMCP.shared.signIn(server.name) } }
 
     // Which AIs see this server's tools (all by default); the switch still turns it off for every AI.
     private var usedBy: some View {
@@ -2232,9 +2255,17 @@ private struct MCPServerRow: View {
             alert.messageText = L("Google Drive 연결을 끊을까요?", "Disconnect Google Drive?")
             alert.informativeText = L("AI가 더는 Drive를 못 써요. 이 Mac의 로그인을 지우고 Google에서도 연결을 취소해요. Drive의 파일은 그대로예요.",
                                       "The AIs can no longer use Drive. The login is deleted from this Mac and revoked at Google. Your Drive files stay as they are.")
+                + (GoogleMCP.gmail.account != nil ? L(" Gmail이 같은 계정으로 연결돼 있으면 Google 취소는 Gmail을 끊을 때 해요.", " If Gmail uses the same account, Google revokes when Gmail is disconnected.") : "")
+        } else if google != nil {
+            alert.messageText = L("Gmail 연결을 끊을까요?", "Disconnect Gmail?")
+            alert.informativeText = L("AI가 더는 Gmail을 못 써요. 이 Mac의 로그인을 지우고 Google에서도 연결을 취소해요. 메일은 그대로예요.",
+                                      "The AIs can no longer use Gmail. The login is deleted from this Mac and revoked at Google. Your mail stays as it is.")
+                + (GoogleMCP.drive.account != nil ? L(" Drive가 같은 계정으로 연결돼 있으면 Google 취소는 Drive를 끊을 때 해요.", " If Drive uses the same account, Google revokes when Drive is disconnected.") : "")
+        }
+        if let google {
             alert.addButton(withTitle: L("연결 끊기", "Disconnect"))
             alert.addButton(withTitle: L("취소", "Cancel"))
-            if alert.runModal() == .alertFirstButtonReturn { GoogleDrive.shared.disconnect() }
+            if alert.runModal() == .alertFirstButtonReturn { google.disconnect() }
             return
         }
         alert.messageText = L("‘\(server.name)’ 서버를 삭제할까요?", "Delete the server “\(server.name)”?")

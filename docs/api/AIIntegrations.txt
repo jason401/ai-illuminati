@@ -87,17 +87,21 @@ FetchFailure.saveFailed(_:) | case saveFailed(String)
 FetchFailure.timeout | case timeout
 FetchFailure.tooLarge | case tooLarge
 FetchFailure.tooManyRedirects | case tooManyRedirects
-GoogleDrive | final class GoogleDrive
-GoogleDrive.account | var account: String? { get }
-GoogleDrive.connect() | func connect()
-GoogleDrive.connectedAt | @Published var connectedAt: Date? { get set }
-GoogleDrive.disconnect() | func disconnect()
-GoogleDrive.error | @Published var error: String? { get set }
-GoogleDrive.isWritable(_:) | static func isWritable(_ status: ExternalMCP.Status?) -> Bool
-GoogleDrive.server | static let server: String
-GoogleDrive.setWritable(_:) | func setWritable(_ on: Bool)
-GoogleDrive.shared | static let shared: GoogleDrive
-GoogleDrive.signingIn | @Published var signingIn: Bool { get set }
+GoogleMCP | final class GoogleMCP
+GoogleMCP.account | var account: String? { get }
+GoogleMCP.all | static let all: [GoogleMCP]
+GoogleMCP.builtIn(_:) | static func builtIn(_ entry: MCPServerEntry) -> GoogleMCP?
+GoogleMCP.connect() | func connect()
+GoogleMCP.connectedAt | @Published var connectedAt: Date? { get set }
+GoogleMCP.disconnect() | func disconnect()
+GoogleMCP.drive | static let drive: GoogleMCP
+GoogleMCP.error | @Published var error: String? { get set }
+GoogleMCP.gmail | static let gmail: GoogleMCP
+GoogleMCP.isWritable(_:) | func isWritable(_ status: ExternalMCP.Status?) -> Bool
+GoogleMCP.server | let server: String
+GoogleMCP.setWritable(_:) | func setWritable(_ on: Bool)
+GoogleMCP.signingIn | @Published var signingIn: Bool { get set }
+GoogleMCP.title | let title: String
 LandingMeta | struct LandingMeta
 LandingMeta.authors | var authors: [String]
 LandingMeta.doi | var doi: String?

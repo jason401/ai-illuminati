@@ -1723,6 +1723,19 @@ struct MemoryView: View {
                     Button(L("Finder에서 보기", "Show in Finder")) { NSWorkspace.shared.activateFileViewerSelecting([kept]) }
                 }
             }
+            if let key = memory.enterpriseKey {
+                // Enterprise facts stay sealed until the Keychain gives the key: none is lost, they are only not shown or given.
+                HStack(spacing: 6) {
+                    Image(systemName: "lock").foregroundStyle(key == .refused ? .orange : .secondary)
+                    Text(key == .refused
+                         ? L("Enterprise 기억 잠김: Keychain이 키를 주지 않았어요. 창에 AI Illuminati라고 적혀 있을 때만 허용하세요.",
+                             "Enterprise memory locked: the Keychain did not give the key. Allow only when the prompt names AI Illuminati.")
+                         : L("Enterprise 기억은 Enterprise 채팅에서 처음 쓸 때 열려요.", "Enterprise memory opens the first time an Enterprise chat needs it."))
+                        .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    Button(key == .refused ? L("다시 시도", "Try Again") : L("지금 열기", "Open Now")) { memory.openEnterprise() }
+                }
+            }
             if memory.data.items.isEmpty {
                 Text(L("아직 없어요. 채팅에서 \"기억해\"라고 말하면 여기에 쌓여요.", "Nothing yet. Say \"remember …\" in a chat and it lands here."))
                     .font(.system(size: 11)).foregroundStyle(.secondary)

@@ -185,11 +185,16 @@ public final class MemoryStore: ObservableObject {
     @Published public private(set) var keptCopy: URL?
     // memory.json is there but could not be read, and nothing is saved over it yet (Settings ▸ Memory says so).
     @Published public private(set) var fileUnreadable = false
+    // enterprise.json waits for its key: not asked yet (the first Enterprise chat that needs it asks), or the Keychain said no
+    // this run. Its facts are kept as they are; Settings ▸ Memory says so and can ask again.
+    public enum EnterpriseKey: Equatable { case waiting, refused }
+    @Published public private(set) var enterpriseKey: EnterpriseKey?
     private let lock = NSLock()       // tool calls come from several threads: one change at a time
     private var current = MemoryData()
     private var unreadable = false    // memory.json is there but could not be read: `current` is empty, not emptied
     private var lockedUnreadable = false  // enterprise.json is there but could not be read: kept, and no locked fact is saved
     private var lockedSaved = LockedMemory()  // what enterprise.json holds: a save that leaves it so never needs the key
+    private var lockedWaiting = false // enterprise.json is sealed and its key is not known yet (lockedUnreadable too)
     private var copied = false        // the unreadable memory.json is copied aside: saving may go over it
     private var kept: String?         // the newest copy's name
     private var recovered: Date?      // when the last one was copied aside (recoveredFile)
@@ -209,14 +214,25 @@ public final class MemoryStore: ObservableObject {
 
     init() { reload() }
 
-    public func reload() {
+    // Reading never asks the Keychain: a sealed enterprise.json whose key is not known yet waits (lockedWaiting) until an
+    // Enterprise chat needs it (snapshot(for:)). Only moving plain locked facts into it asks at once, outside `lock`.
+    public func reload() { reload(asked: false) }
+    private func reload(asked: Bool) {
         lock.lock()
         let decoded = (try? Data(contentsOf: Self.file)).flatMap { try? JSONDecoder().decode(MemoryData.self, from: $0) }
         let raw = try? Data(contentsOf: Self.enterpriseFile)
+        let plainLocked = raw.map { !EnterpriseSeal.isSealed($0) } == true
+            || decoded.map { $0.items.contains { $0.lock != nil } || $0.history.contains { $0.old.lock != nil } } == true
+        if plainLocked && !asked && EnterpriseSeal.knownKey() == nil && !EnterpriseSeal.refused {
+            lock.unlock()
+            _ = EnterpriseSeal.key(create: raw.map(EnterpriseSeal.isSealed) != true)
+            return reload(asked: true)
+        }
         let locked = raw.flatMap(Self.lockedMemory)
         unreadable = decoded == nil && FileManager.default.fileExists(atPath: Self.file.path)
         // A sealed file without its key (none, a locked Keychain, refused) is unreadable like a broken one: kept as it is.
         lockedUnreadable = locked == nil && FileManager.default.fileExists(atPath: Self.enterpriseFile.path)
+        lockedWaiting = lockedUnreadable && raw.map(EnterpriseSeal.isSealed) == true && EnterpriseSeal.knownKey() == nil
         lockedSaved = locked ?? LockedMemory()
         copied = false
         kept = Self.copies().max { $0.at < $1.at }?.name
@@ -249,6 +265,24 @@ public final class MemoryStore: ObservableObject {
 
     // What is saved now (any thread).
     var snapshot: MemoryData { lock.lock(); defer { lock.unlock() }; return current }
+    // The same for an AI answering a chat with `chat` lock: in an Enterprise chat whose facts this account may see, a sealed
+    // enterprise.json still waiting for its key is opened first (the run's first such chat asks the Keychain, outside `lock`).
+    func snapshot(for chat: EnterpriseLock?, account: Account?) -> MemoryData {
+        if let chat, !chat.isPersonal, let account, Enterprise.permits(account, lock: chat) { unseal() }
+        return snapshot
+    }
+    // Asks for the key when enterprise.json waits for it, and reads the facts again once it is there.
+    func unseal() {
+        let waiting = { lock.lock(); defer { lock.unlock() }; return lockedWaiting }()
+        guard waiting, !EnterpriseSeal.refused else { return }
+        _ = EnterpriseSeal.key(create: false)
+        reload()
+    }
+    // Settings ▸ Memory "Try again": asks the Keychain once more (off the main thread: the prompt waits for the user).
+    public func openEnterprise() {
+        EnterpriseSeal.retry()
+        DispatchQueue.global(qos: .userInitiated).async { self.unseal() }
+    }
     // The same, nil while memory.json cannot be read (KnowledgeSync must not take that for everything deleted).
     var readableSnapshot: MemoryData? { lock.lock(); defer { lock.unlock() }; return unreadable ? nil : current }
     // When the newest unreadable memory.json was kept aside: KnowledgeSync takes the facts gone with it for unread, not deleted.
@@ -257,10 +291,20 @@ public final class MemoryStore: ObservableObject {
     // Changes and saves; true only when it is on disk. A memory.json that could not be read is left as it is by a call that
     // changes nothing, and copied aside first by one that does, like accounts.json (left as it is when that fails too).
     @discardableResult
-    public func update(_ edit: (inout MemoryData) -> Void) -> Bool {
+    public func update(_ edit: (inout MemoryData) -> Void) -> Bool { update(edit, asked: false) }
+    private func update(_ edit: (inout MemoryData) -> Void, asked: Bool) -> Bool {
         lock.lock()
         var next = current
         edit(&next)
+        // A change to the locked facts needs the key: asked outside `lock` (a prompt may wait), then the files are read again
+        // (a waiting enterprise.json opens) and the edit is made once more on what is saved then.
+        if !asked && Self.lockedPart(next) != Self.lockedPart(current) && EnterpriseSeal.knownKey() == nil && !EnterpriseSeal.refused {
+            let sealedThere = (try? Data(contentsOf: Self.enterpriseFile)).map(EnterpriseSeal.isSealed) == true
+            lock.unlock()
+            _ = EnterpriseSeal.key(create: !sealedThere)
+            reload(asked: true)
+            return update(edit, asked: true)
+        }
         if unreadable && !copied && next != current, let copy = Self.copyAside() {
             kept = copy.name
             if Self.mark(copy.at) { recovered = copy.at; copied = true }
@@ -277,10 +321,12 @@ public final class MemoryStore: ObservableObject {
     private func publish(_ copy: MemoryData) {
         let show = {
             self.data = self.snapshot
-            let (name, unread) = { self.lock.lock(); defer { self.lock.unlock() }; return (self.kept, self.unreadable) }()
+            let (name, unread, waiting) = { self.lock.lock(); defer { self.lock.unlock() }; return (self.kept, self.unreadable, self.lockedWaiting) }()
             let copy = name.map { Self.file.deletingLastPathComponent().appendingPathComponent($0) }
             if self.keptCopy != copy { self.keptCopy = copy }
             if self.fileUnreadable != unread { self.fileUnreadable = unread }
+            let key: EnterpriseKey? = waiting ? (EnterpriseSeal.refused ? .refused : .waiting) : nil
+            if self.enterpriseKey != key { self.enterpriseKey = key }
         }
         if Thread.isMainThread { show() } else { DispatchQueue.main.async(execute: show) }
     }
@@ -320,7 +366,7 @@ public final class MemoryStore: ObservableObject {
         var open = data
         open.items.removeAll { $0.lock != nil }
         open.history.removeAll { $0.old.lock != nil }
-        let locked = LockedMemory(items: data.items.filter { $0.lock != nil }, history: data.history.filter { $0.old.lock != nil })
+        let locked = Self.lockedPart(data)
         if lockedUnreadable && !locked.isEmpty { return false }
         // Only when the locked part changed (open edits never need the key), or its file is gone. No file while there is no
         // locked fact, unless one is there to empty.
@@ -339,14 +385,17 @@ public final class MemoryStore: ObservableObject {
         } catch { return false }
     }
 
-    // enterprise.json as saved: sealed (read with the key, never made here), or plain from an app before sealing.
+    static func lockedPart(_ data: MemoryData) -> LockedMemory {
+        LockedMemory(items: data.items.filter { $0.lock != nil }, history: data.history.filter { $0.old.lock != nil })
+    }
+    // enterprise.json as saved: sealed (read with the key already known, never asking), or plain from an app before sealing.
     static func lockedMemory(_ raw: Data) -> LockedMemory? {
-        let json = EnterpriseSeal.isSealed(raw) ? EnterpriseSeal.key(create: false).flatMap { EnterpriseSeal.open(raw, key: $0) } : raw
+        let json = EnterpriseSeal.isSealed(raw) ? EnterpriseSeal.knownKey().flatMap { EnterpriseSeal.open(raw, key: $0) } : raw
         return json.flatMap { try? JSONDecoder().decode(LockedMemory.self, from: $0) }
     }
-    // Sealed or not at all: no key (a locked or refused Keychain) fails the save rather than writing the facts plain.
+    // Sealed or not at all: no key known (a locked or refused Keychain) fails the save rather than writing the facts plain.
     private static func writeLocked(_ locked: LockedMemory) -> Bool {
-        guard let json = try? JSONEncoder().encode(locked), let key = EnterpriseSeal.key(create: true),
+        guard let json = try? JSONEncoder().encode(locked), let key = EnterpriseSeal.knownKey(),
               let sealed = EnterpriseSeal.seal(json, key: key) else { return false }
         do {
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
@@ -619,8 +668,8 @@ public final class MemoryStore: ObservableObject {
         return topics.contains { topic in (topic.words + topic.facts).contains { mentions(words, $0) } }
     }
 
-    // The user's own words of a message, which personal facts are picked by: no ``` block, `code`, or pasted log line (over
-    // 200 letters, a stack frame, a timestamped, leveled or compiler line). A pasted log said "일정 시간마다", "in-flight" or
+    // The user's own words of a message, which personal facts are picked by: no ``` block, `code`, or pasted log line (a stack
+    // frame, a timestamped, leveled or compiler line, or over 200 letters that do not read as sentences: isProse). A pasted log said "일정 시간마다", "in-flight" or
     // "schedule" and brought the personal facts into nearly every code chat.
     // A log level only as one ("WARN ", "[info]", "error:"), so "Info about flights" stays.
     static let logLine = #"^\s*((?i:at\s+\S+\s*\(.*:\d+|at\s+\S+:\d+|#\d+\s|frame\s+#\d+|\*?\s*thread\s+#?\d+|\d+\s+\S+\s+0x[0-9a-f]+|file\s+".*",\s+line\s+\d|traceback\s|caused by:|exception in thread|fatal error:|\S+\.\w+:\d+(:\d+)?:\s|\[?\d{4}-\d{2}-\d{2}[ t]\d{2}:\d{2}|\[?\d{2}:\d{2}:\d{2}|\[(trace|debug|info|warn|warning|error|fatal)\]|(trace|debug|info|warn|warning|error|fatal):)|(TRACE|DEBUG|INFO|WARN|WARNING|ERROR|FATAL)\b|[A-Z]\w*(Error|Exception)\b)"#
@@ -633,7 +682,7 @@ public final class MemoryStore: ObservableObject {
                 if fence == nil, !trimmed.dropFirst(3).contains(marker) { fence = marker; continue }
                 if marker == fence { fence = nil; continue }
             }
-            if fence != nil || line.count > 200 { continue }
+            if fence != nil || line.count > 200 && !isProse(line) { continue }
             if line.range(of: logLine, options: .regularExpression) != nil { logged = true; continue }
             // The indented lines under a log line are its own (a traceback's source lines, more frames).
             if logged, line.first?.isWhitespace == true, !trimmed.isEmpty { continue }
@@ -643,11 +692,21 @@ public final class MemoryStore: ObservableObject {
         return kept.joined(separator: "\n").replacingOccurrences(of: "`[^`\n]*`", with: " ", options: .regularExpression)
     }
 
+    // A long line is the user's own when it reads as sentences: a space every dozen letters or so, no long run without one
+    // (a minified blob, a path or a URL) and few code symbols (a log line's key=value pairs, brackets and slashes). A long
+    // message typed without line breaks keeps its words; "… route=/api/v1/…, upstream=…:8443, pid=…" does not.
+    static func isProse(_ line: Substring) -> Bool {
+        let spaces = line.filter(\.isWhitespace).count
+        let symbols = line.filter { "{}[]<>=;|\\/$#@^~_&*:\"".contains($0) }.count
+        let run = line.split(whereSeparator: \.isWhitespace).map(\.count).max() ?? 0
+        return spaces * 12 >= line.count && symbols * 25 <= line.count && run <= 40
+    }
+
     // Personal topics (the scope's own list). "점심 추천해 줘" shares no word with "음식: 땅콩 알레르기", nor "Plan my
     // Tuesday schedule" with "하루 일정: 9시 시작": by shared words alone the recall set got 70%. A message word of a topic
     // brings the personal facts that name it or one of its `facts` words. A word that is often code or work means only in
-    // a phrase ("my schedule", "video game", "stock market"; words in a row, "*" ends a Korean word's start) and stays
-    // among `facts`; words common in code chats are left out (menu, run, train, sleep, device, photo, 메뉴, 사진, 디스크).
+    // a phrase ("my schedule", "video game", "stock market", "내일 일정", "주식 투자"; words in a row, "*" ends a Korean word's
+    // start) and stays among `facts` ("일정 목록 화면", "게임 루프", "주식 시세 API" are code); words common in code chats are left out (menu, run, train, sleep, device, photo, 메뉴, 사진, 디스크).
     struct Topic { let words: [String]; var facts: [String] = [] }
     static let weekdays = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
     static let topics: [Topic] = [
@@ -672,20 +731,24 @@ public final class MemoryStore: ObservableObject {
                       "laptop", "macbook", "tablet", "ipad", "earbuds", "headphones", "airpods", "smartphone"],
               facts: ["기기", "device", "devices"]),
         // A weekday alone is often work ("목요일 group meeting", "Monday to Friday" in a cron job).
-        Topic(words: ["일정", "스케줄", "my schedule", "schedule my", "daily schedule", "my day", "my week", "my calendar",
+        Topic(words: ["내 일정", "제 일정", "오늘 일정", "내일 일정", "모레 일정", "이번 주 일정", "다음 주 일정", "다음주 일정", "주말 일정",
+                      "하루 일정", "일정 짜*", "일정 잡*", "일정 정리", "내 스케줄", "오늘 스케줄", "내일 스케줄", "스케줄 짜*", "스케줄 잡*",
+                      "my schedule", "schedule my", "daily schedule", "my day", "my week", "my calendar",
                       "today s schedule", "tomorrow s schedule"] + weekdays.flatMap { ["next " + $0, "this " + $0, "my " + $0, $0 + " schedule"] },
-              facts: ["schedule"]),
+              facts: ["schedule", "일정", "스케줄"]),
         Topic(words: ["수면", "취침", "기상", "잠이", "잠을", "잠들*", "카페인", "caffeine", "bedtime", "insomnia", "asleep"]),
         Topic(words: ["운동", "헬스", "수영", "자전거", "러닝", "스트레칭", "허리", "건강", "workout", "gym", "fitness", "swim", "swimming",
                       "cycling", "stretching", "back pain", "in shape", "exercise routine", "exercise plan"],
               facts: ["exercise"]),
         Topic(words: ["책", "독서", "소설", "도서", "오디오북", "들을만한*", "들을 만한", "들을 거", "book", "books", "novels", "audiobook", "audiobooks", "to listen to"], facts: ["novel"]),
         Topic(words: ["음악", "노래", "작곡", "작사", "앨범", "플레이리스트", "들을만한*", "들을 만한", "들을 거", "music", "song", "songs", "playlist", "album", "to listen to"]),
-        Topic(words: ["게임", "video game", "board game", "new game", "game to play", "games to play", "gaming"], facts: ["game"]),
+        Topic(words: ["게임 추천", "할 게임", "할만한 게임", "할 만한 게임", "새 게임", "게임 뭐", "게임 할*", "게임하*", "보드게임", "보드 게임",
+                      "비디오 게임", "스팀 게임", "video game", "board game", "new game", "game to play", "games to play", "gaming"], facts: ["game", "게임"]),
         Topic(words: ["고양이", "강아지", "반려동물", "사료", "간식", "pet", "pets", "puppy", "kitten", "my cat", "my dog", "cat food"], facts: ["cat", "dog"]),
-        Topic(words: ["투자", "포트폴리오", "주식", "채권", "배당", "펀드", "연금", "invest", "investment", "investing", "portfolio",
+        Topic(words: ["투자", "포트폴리오", "배당", "펀드", "연금", "주식 투자", "주식 사*", "주식 팔*", "주식 비중", "주식 계좌", "내 주식",
+                      "채권 투자", "채권 비중", "채권 사*", "채권 etf", "미국채", "국채", "invest", "investment", "investing", "portfolio",
                       "stock market", "the market", "stocks", "bonds", "etf", "etfs", "dividend", "index fund"],
-              facts: ["stock", "bond", "fund"]),
+              facts: ["stock", "bond", "fund", "주식", "채권"]),
         Topic(words: ["취미", "수채화", "필름 카메라", "hobby", "hobbies", "paint", "painting", "watercolor", "film camera", "photography"],
               facts: ["카메라", "필름", "camera"]),
         Topic(words: ["독일어", "일본어", "중국어", "외국어", "어학", "duolingo", "language learning", "learn german", "learning german"]),
@@ -989,7 +1052,7 @@ public final class MemoryLink: ToolProvider {
     private func sessionTools(_ context: ToolContext, account: Account) -> [[String: Any]] {
         let found = chat(context.room)
         var list: [[String: Any]] = []
-        let data = store.snapshot
+        let data = store.snapshot(for: scope(found), account: account)
         let admitted = admits(found, account)
         if admitted, data.enabled, MemoryStore.leavesOut(data.visible(chat: scope(found), account: account), question: found?.turns.last?.question ?? "") {
             list.append(["name": "memory_search",
@@ -1057,9 +1120,10 @@ public final class MemoryLink: ToolProvider {
         }
         let found = chat(context.room)
         guard admits(found, context.asker) else { return toolFailure("Memory is only for an AI that may answer this chat.") }
+        _ = store.snapshot(for: scope(found), account: context.asker)   // an Enterprise chat's sealed facts open before any change
         if name == "memory_search" {
             guard let account = context.asker, let found else { return toolFailure("Memory search is only for an AI answering a chat.") }
-            let data = store.snapshot
+            let data = store.snapshot(for: scope(found), account: account)
             guard data.enabled else { return toolFailure("Memory is off.") }
             let query = arguments["query"] as? String ?? "", visible = data.visible(chat: scope(found), account: account)
             store.recordUse(MemoryStore.matches(query, in: visible).map(\.id), chat: context.room)
@@ -1099,9 +1163,9 @@ public final class MemoryLink: ToolProvider {
         switch store.remember(arguments["text"] as? String ?? "", room: context.room, turn: turn,
                               roomTitle: found?.title, by: context.asker?.name, lock: lock, scope: factScope) {
         case .saved(let item):
-            return ["content": [["type": "text", "text": MemoryStore.savedNote(item, in: store.snapshot.visible(chat: lock, account: context.asker))]], "isError": false]
+            return ["content": [["type": "text", "text": MemoryStore.savedNote(item, in: store.snapshot(for: lock, account: context.asker).visible(chat: lock, account: context.asker))]], "isError": false]
         case .duplicate(let item):
-            let note = "Already in memory: [" + item.shortID + "] " + item.text + "\n" + MemoryStore.usage(store.snapshot.visible(chat: lock, account: context.asker), organization: item.lock?.organization)
+            let note = "Already in memory: [" + item.shortID + "] " + item.text + "\n" + MemoryStore.usage(store.snapshot(for: lock, account: context.asker).visible(chat: lock, account: context.asker), organization: item.lock?.organization)
             return ["content": [["type": "text", "text": note]], "isError": false]
         case .refused(let why): return toolFailure(why)
         }

@@ -685,6 +685,7 @@ func testMemory() {
     // and no new key is made over it; open facts work as before.
     let beforeKeyLoss = sealedFile()
     try? FileManager.default.removeItem(at: EnterpriseSeal.keyFile)
+    EnterpriseSeal.forget()   // the next run: the key is no longer in memory
     let keyless = MemoryStore()
     expect(!keyless.snapshot.items.contains { $0.lock != nil }
            && !keyless.update { $0.items.append(MemoryItem(text: "키 없는 잠긴 사실", lock: locked.enterpriseLock)) }
@@ -693,8 +694,30 @@ func testMemory() {
            && keyless.snapshot.items.contains { $0.id == saved.id },
            "no key: enterprise.json is kept as it is, only Enterprise saves fail, no key is made, open facts still save")
     keyBytes.map { FileManager.default.createFile(atPath: EnterpriseSeal.keyFile.path, contents: $0, attributes: [.posixPermissions: 0o600]) }
+    // Reading never asks for the key (no Keychain prompt at start, none while MemoryStore holds its lock): a sealed file waits
+    // until an Enterprise chat whose facts this account may see needs it; an open chat or a kept-out account never asks.
+    EnterpriseSeal.forget()
     store.reload()
-    expect(store.snapshot.items.contains { $0.id == schoolFact.id }, "(with the key back the facts come back)")
+    let waited = !store.snapshot.items.contains { $0.id == schoolFact.id } && EnterpriseSeal.knownKey() == nil
+    _ = chat.memoryRule(claude, chat: locked.id); _ = chat.memoryRule(school, chat: open.id)
+    let stillWaiting = EnterpriseSeal.knownKey() == nil && !store.snapshot.items.contains { $0.id == schoolFact.id }
+    let opened = chat.memoryRule(school, chat: locked.id).contains("금요일") && EnterpriseSeal.knownKey() != nil
+    expect(waited && stillWaiting && opened && store.snapshot.items.contains { $0.id == schoolFact.id },
+           "a sealed enterprise.json waits for its key until its organization's chat needs it, then opens")
+    // A key the Keychain does not give (here: an unreadable key file) is asked once this run, until the user tries again.
+    EnterpriseSeal.forget()
+    try? Data("bad".utf8).write(to: EnterpriseSeal.keyFile)
+    store.reload()
+    _ = chat.memoryRule(school, chat: locked.id)
+    let refused = EnterpriseSeal.refused && !store.snapshot.items.contains { $0.id == schoolFact.id } && sealedFile() == beforeKeyLoss
+    keyBytes.map { try? $0.write(to: EnterpriseSeal.keyFile) }
+    _ = chat.memoryRule(school, chat: locked.id)
+    let notAskedAgain = EnterpriseSeal.knownKey() == nil
+    store.openEnterprise()
+    var keyBack = false
+    for _ in 0..<50 where !keyBack { Thread.sleep(forTimeInterval: 0.05); keyBack = store.snapshot.items.contains { $0.id == schoolFact.id } }
+    expect(refused && notAskedAgain && keyBack && !EnterpriseSeal.refused,
+           "a refused key is not asked again by itself; Settings ▸ Memory's Try Again asks once more and the facts come back")
     var mixed = store.snapshot
     mixed.history = []
     let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]

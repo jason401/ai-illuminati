@@ -88,7 +88,8 @@ let recallQuestions: [RecallQuestion] = [
 // AI that saw only the facts, never the table (10 Korean, 10 English), and messages of a code or log chat (pasted code,
 // long log lines, stack traces, everyday words in their technical sense) that must get no personal fact. The table first
 // got 45% of the fresh set and was widened with general words after (so it is no longer unseen): `holdoutQuestions`,
-// written later by another AI and never used to change the table, is the unseen measure (printed, not checked).
+// written later by another AI and never used to change the table, is the unseen measure: never tune the table to it; it is
+// checked only against falling below what it got when it was written (62%, review U3).
 let freshQuestions: [RecallQuestion] = [
     RecallQuestion(kind: "fresh", text: "배고픈데 저녁 뭐 해먹지? 냉장고에 두부랑 연어 조금 있음", needs: ["f24", "f25"]),
     RecallQuestion(kind: "fresh", text: "이번 주말에 보스턴 근교로 당일치기 갈만한 데 있을까요", needs: ["f23", "f31"]),
@@ -303,6 +304,8 @@ func testMemoryRecall() {
     // Memory plan 2-3: personal facts only where the message touches them (shared words or a personal topic).
     let new = memoryRecall { MemoryStore.rule($0, question: $1) }
     expect(new.hit >= 0.9 && new.chars < now.chars, "the rule with personal facts left out keeps 90% or more of the needed facts: \(new.missed)")
+    // Review U3: and no less than the rule before it on this set (every fact, 100%): a later table change may not trade it away.
+    expect(new.hit >= now.hit, "the rule with personal facts left out loses no needed fact of the 30 questions: \(new.missed)")
     let personal = recallFacts.filter { $0.scope == "personal" }.map(\.text)
     expect(recallQuestions.filter { $0.kind == "code" || $0.kind == "style" }.allSatisfy { q in
                let given = MemoryStore.rule(data, question: q.text)
@@ -326,6 +329,7 @@ func testMemoryRecall() {
                personal.contains(where: MemoryStore.localFacts(data, question: message, limit: data.items.count).related.contains)
            }.count <= wrong.count, "a model on this Mac gets no more personal facts on code and log messages than a chat")
     expect(fresh.hit >= 0.9, "questions written without the topic table keep 90% or more: \(fresh.missed)")
+    expect(holdout.hit >= 0.6, "the unseen 20 questions (the table never tuned to them) do not fall below 60%: \(holdout.missed)")
     expect(wrongShare <= 0.1, "10% or fewer code and log messages get a personal fact: \(wrong.map { String($0.prefix(60)) })")
     expect(MemoryStore.personalTopics("14 in-flight requests, game_state, gamepad, scheduler, stock.price").isEmpty
            && MemoryStore.personalTopics("일정 시간마다 저장, 일정한 간격, 머신 러닝, 헬스 체크가 실패").isEmpty
@@ -343,12 +347,22 @@ func testMemoryRecall() {
            && !MemoryStore.personalTopics("Plan my Tuesday schedule").isEmpty && !MemoryStore.personalTopics("내일 일정 짜 줘").isEmpty
            && !MemoryStore.personalTopics("video games for the weekend").isEmpty && !MemoryStore.personalTopics("flights to Seoul").isEmpty,
            "topic words only in the user's own words, as whole words; broad ones only in a phrase; other meanings left out")
+    // Review U2 (Korean): broad Korean words only in a phrase too; as code words they bring nothing.
+    expect(MemoryStore.personalTopics("일정 목록 화면 열 때 크래시, 게임 루프 고쳐, 주식 시세 API 래퍼, 채권 가격 데이터 파싱").isEmpty
+           && !MemoryStore.personalTopics("주식 팔까 고민이야").isEmpty && !MemoryStore.personalTopics("주말 일정 어때?").isEmpty
+           && !MemoryStore.personalTopics("할만한 게임 추천해줘").isEmpty && !MemoryStore.personalTopics("일정을 짜 줘").isEmpty,
+           "Korean broad words (일정, 게임, 주식, 채권) only in a phrase")
+    // Review U1: a long message typed without line breaks is the user's own words; a long log line is not.
+    let longProse = String(repeating: "오늘은 연구실에서 하루 종일 측정을 했고 내일도 비슷할 것 같은데 ", count: 6) + "점심 뭐 먹을지 추천해 줘"
+    expect(longProse.count > 200 && !longProse.contains("\n") && MemoryStore.personalTopics(longProse).count == 1
+           && MemoryStore.personalTopics("lunch job failed: route=/api/v1/lunch/confirm, upstream=lunch-api.internal:8443, pid=48211, worker=3, drain_policy=hard, oldest_request_age_ms=28412, retries=3/3, last_error=\"upstream connect error\" node=lab-gpu-02 job=nightly cron=\"0 3 * * *\"").isEmpty,
+           "a long line that reads as sentences keeps its topic words; a long key=value log line does not")
     // For reference only (not checked): what a model on this Mac gets (localFacts: no fact without a match, even work ones).
     let related = memoryRecall { data, question in
         let facts = MemoryStore.localFacts(data, question: question, limit: data.items.count)
         return (facts.fixed + facts.related).joined(separator: "\n")
     }
-    print(String(format: "PASS: memory recall, 30 questions × 40 facts: before (every fact) %.0f%%, %d characters on average; after (personal only when related) %.0f%%, %d characters; a model on this Mac (localFacts, reference) %.0f%%, %d characters; fresh 20 questions recall %.0f%%, 15 code/log messages wrongly given personal facts %.0f%%; unseen 20 (reference) %.0f%%",
+    print(String(format: "PASS: memory recall, 30 questions × 40 facts: before (every fact) %.0f%%, %d characters on average; after (personal only when related) %.0f%%, %d characters; a model on this Mac (localFacts, reference) %.0f%%, %d characters; fresh 20 questions recall %.0f%%, 15 code/log messages wrongly given personal facts %.0f%%; unseen 20 (floor 60%%) %.0f%%",
                  now.hit * 100, now.chars, new.hit * 100, new.chars, related.hit * 100, related.chars, fresh.hit * 100, wrongShare * 100, holdout.hit * 100))
     print("  fresh missed: \(fresh.missed); code wrongly given: \(wrong.map { String($0.prefix(40)) }); unseen missed: \(holdout.missed)")
 }

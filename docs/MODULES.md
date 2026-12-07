@@ -606,6 +606,10 @@ streams `LocalStream`/`PullStream`, `LocalModel.ask` and the Ollama requests):
   `refreshPeer(done:)`: the other Mac's memory from the last full status, tried again at most once a minute while paired
   (or set up over ssh), forgotten when the other Mac no longer answers. `Memory.pressure`: the other Mac's memory pressure,
   so the menu judges it as the helper does.
+  2026-12-07: `Fit.tight(_:)` carries how many GB of other apps a model picked by hand pushes out, and `checks()` gives the
+  memory pressure itself (critical refuses, warn no longer does for a hand-picked MLX model): the menu says both.
+  `Memory.wiredGb`: the other Mac's wired memory, so the menu judges a pushed start there as its helper does (nil: an
+  older helper, the old rule).
 - The local model gauge (2026-12-01, `LocalGauge.swift`): `LocalGauge` (`Pressure`, `Memory` with `total`/`used`/`model`/
   `swap`/`pressure`/`others`/`free`, `memory(model:)`, `gpu()`, `gb`, `wholeGB`, `minutesLeft`) and `LocalWatch` (`shared`,
   `Sample`, the published `loaded`/`memory`/`peer`/`peerFailed`/`answering`/`gpu`, `enabled`, `start`, `refresh`, `refreshPeer`,

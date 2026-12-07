@@ -3881,15 +3881,33 @@ func testIlluminatiFallback() {
     bodies = []; Illuminati.setPin("fb-room", nil)
     _ = Answerer.ask(account, prompt: "hi", run: run)
     expect(bodies.map { $0["model"] as? String ?? "" } == [big.model, small.model], "the app's own pick never goes to two Macs: \(bodies.map { $0["model"] ?? "" })")
+    // A hand pick (the chat's or Settings') starts pushed: --push rides on that answer's own start command, so another
+    // answer's pick of the same model never changes it; the command still finds its entry. Settings' pick goes to two Macs too.
+    let hand = Illuminati.resolve(account, picked: big.id), auto = Illuminati.resolve(account)
+    let handTwin = MLXCluster.pushed(Illuminati.resolved(bigPair))
+    expect(MLXCluster.isPushed(hand.account) && hand.account.serverCommand?.hasSuffix(" --push") == true && !MLXCluster.isPushed(auto.account)
+           && Illuminati.spec(of: hand.account)?.id == big.id && Illuminati.spec(of: handTwin)?.id == bigPair.id && MLXCluster.isPair(handTwin)
+           && LocalServer.entryID(hand.account) == big.id && MLXCluster.pushed(hand.account) == hand.account,
+           "a hand pick's command carries --push; its entry is still found (not the twin on the same port)")
+    Illuminati.unbenchForTests(); calls = 0
+    LocalHands.sendForTests = { body, _, _ in
+        calls += 1; bodies.append(body)
+        return calls == 1 ? .failure(.failed(refusal)) : .success(["choices": [["message": ["content": "two Macs here"]]]])
+    }
+    bodies = []; Illuminati.setPin("fb-room", nil); Illuminati.defaultModel = big.id
+    let settingsTwin = (try? Answerer.ask(account, prompt: "hi", run: run).get()) ?? ""
+    Illuminati.defaultModel = nil
+    expect(settingsTwin.contains("ran on two Macs"), "Settings' pick refused here: its two-Mac twin answers too: \(settingsTwin)")
     try? fm.removeItem(atPath: pairFile)
     Illuminati.unbenchForTests(); Illuminati.save([big, small])
     // The model menu's check, as the helper judges a model picked by hand: its weights and 1 GB, with the 1.5 GB spare, of
     // which 2.5 GB may go into other apps while pressure is normal; a two-Mac model half the weights on each Mac.
     func fit(_ spec: Illuminati.Spec, _ room: Illuminati.Room, peer: MLXCluster.Memory? = nil) -> Illuminati.Fit { Illuminati.check(spec, room: room, peer: peer).fit }
     func short(_ fit: Illuminati.Fit?, _ gb: Double) -> Bool { if case .short(let by) = fit { return abs(by - gb) < 0.01 }; return false }
+    func tight(_ fit: Illuminati.Fit?, _ gb: Double) -> Bool { if case .tight(let by) = fit { return abs(by - gb) < 0.01 }; return false }
     let plenty = Illuminati.Room(total: 18, used: 7.4, freeable: 0), some = Illuminati.Room(total: 18, used: 11, freeable: 0)
     let check = Illuminati.check(big, room: plenty, peer: nil)
-    expect(abs(check.need - 6.6) < 0.01 && check.fit == .fits && fit(big, some) == .tight
+    expect(abs(check.need - 6.6) < 0.01 && check.fit == .fits && tight(fit(big, some), 1.1)
            && short(fit(big, Illuminati.Room(total: 18, used: 11, freeable: 0, pressure: .warn)), 1.1)
            && short(fit(big, Illuminati.Room(total: 18, used: 11, freeable: 0, swapGrowing: true)), 0.1)
            && fit(big, Illuminati.Room(total: 8, used: 0, freeable: 0)) == .overLimit
@@ -3908,6 +3926,22 @@ func testIlluminatiFallback() {
     expect(short(fit(bigPair, lowHere, peer: peerLow), 1.8) && short(fit(bigPair, plenty, peer: peerPressed), 1.3)
            && Illuminati.Room(total: 18, used: 0, freeable: 0, wired: 14).mlxLimit == 13.5,
            "both Macs short: the further short shows; the other Mac's pressure counts; a set wired limit is the GPU limit")
+    // With wired memory read (this Mac, a helper that reports it): a model picked by hand pushes other apps out as far as
+    // it fits physically (all but wired memory and 2 GB for macOS; the other Mac 3 GB), whatever the pressure but critical.
+    func held(_ used: Double, _ wired: Double = 2.6, pressure: LocalGauge.Pressure = .normal) -> Illuminati.Room {
+        Illuminati.Room(total: 18, used: used, freeable: 0, pressure: pressure, held: wired)
+    }
+    expect(tight(fit(big, held(11)), 1.1) && tight(fit(big, held(13.6)), 3.7) && tight(fit(big, held(13.6, pressure: .warn)), 3.7)
+           && short(fit(big, held(13.6, pressure: .critical)), 3.7) && short(fit(big, held(16, 10)), 0.6) && fit(big, held(7.4)) == .fits,
+           "picked by hand: pushes other apps out (how far shows), also under warn; critical pressure or no physical room: short")
+    expect(abs(Illuminati.Room(total: 18, used: 0, freeable: 0, metal: 13.3).mlxLimit - 12.8) < 0.001
+           && Illuminati.Room(total: 18, used: 0, freeable: 0, wired: 14, metal: 13.3).mlxLimit == 13.5
+           && fit(big, Illuminati.Room(total: 10, used: 0, freeable: 0, metal: 7.5)) == .fits,
+           "Metal's recommended working set is the GPU limit (a set wired limit still wins); a model under it fits")
+    var peerWired = MLXCluster.Memory(totalGb: 16, availableGb: 2, gpuLimitGb: 10.7, swapUsedGb: 0, pressure: 2); peerWired.wiredGb = 2.5
+    var peerFull = peerWired; peerFull.wiredGb = 9.5
+    expect(tight(fit(bigPair, plenty, peer: peerWired), 3.3) && short(fit(bigPair, plenty, peer: peerFull), 0.3),
+           "the other Mac pushes too when its helper reports wired memory, keeping 3 GB for its own work")
     // The Mac's memory as the MLX helper reads it: all that is not in use counts, the file cache too (few free and
     // inactive pages kept a model out that fit, 2026-12-05), within the GPU limit.
     let tight = Illuminati.Room(total: 16, used: 9.5, freeable: 0, ready: 0.5)

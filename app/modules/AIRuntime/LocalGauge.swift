@@ -59,6 +59,16 @@ public enum LocalGauge {
         return (Int64(stats.free_count) + Int64(stats.inactive_count) + Int64(stats.purgeable_count)) * Int64(vm_kernel_page_size)
     }
 
+    // Wired pages: what no app can push out (the MLX helper's physical_gb leaves them); nil when unreadable.
+    static func wired() -> Int64? {
+        var stats = vm_statistics64()
+        var count = mach_msg_type_number_t(MemoryLayout<vm_statistics64_data_t>.stride / MemoryLayout<integer_t>.stride)
+        let ok = withUnsafeMutablePointer(to: &stats) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { host_statistics64(mach_host_self(), HOST_VM_INFO64, $0, &count) }
+        }
+        return ok == KERN_SUCCESS ? Int64(stats.wire_count) * Int64(vm_kernel_page_size) : nil
+    }
+
     static func pressure() -> Pressure {
         var level: Int32 = 0, size = MemoryLayout<Int32>.size
         guard sysctlbyname("kern.memorystatus_vm_pressure_level", &level, &size, nil, 0) == 0 else { return .normal }

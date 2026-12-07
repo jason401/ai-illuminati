@@ -23,7 +23,7 @@ Commands (JSON on stdout with --json; progress as one JSON object per line):
   models                   models in the Hugging Face cache of this Mac
   pull REPO [--revision SHA] [--pair]   official `hf download`; --pair: on both Macs
   rm REPO [--pair]
-  serve --model REPO [--port 8080] [--pair [--pipeline]] [--local-ranks N]
+  serve --model REPO [--port 8080] [--pair [--pipeline]] [--local-ranks N] [--push]   --push: picked by hand (check_memory)
   stop [--wait S] | cleanup   ends what serve started on both Macs (also orphans of a crash)
   facts | prep | rank | release | usage   asked by the other Mac (usage: memory used, the model's part, pressure)
   peer-usage               the other Mac's usage, for the app's menu during a two-Mac run
@@ -74,6 +74,11 @@ APP = "ai-illuminati-mlx"
 OTHERS_GB = 1.0
 def push_gb(): return RESERVE_GB + OTHERS_GB
 def edge_gb(): return min(OTHERS_GB, RESERVE_GB)
+# A model picked by hand (serve --push) starts as Ollama starts one: whenever it fits physically, i.e. within the GPU
+# limit and the memory not wired, less FLOOR_GB for macOS (the other Mac, which runs its own work, keeps one more);
+# other apps go into compression and swap. Only critical memory pressure refuses it, also while it loads.
+FLOOR_GB = float(os.environ.get("MLX_CLUSTER_FLOOR_GB") or 2.0)
+PUSH_CACHE = ["--prompt-cache-size", "2", "--prompt-cache-bytes", "%dM" % int(KV_GB * 1024)]   # pushed: KV kept for 2 chats, KV_GB
 # A rank or server from this helper's venvs, here only: another home's (a test's, the other Mac's) is not ours.
 # Either spelling of the home (/tmp is /private/tmp), as the command line has the one it was started with.
 SERVER = re.compile("(?:%s|%s)" % (re.escape(os.path.realpath(HOME)), re.escape(os.path.abspath(HOME))) + r"/venv-[^ ]*/bin/python[0-9.]* -m mlx_lm server")
@@ -231,13 +236,38 @@ def memory():
         free = max(free, total - used)
     swap = re.search(r"used = ([\d.]+)M", run(["/usr/sbin/sysctl", "-n", "vm.swapusage"]).stdout)
     gb = 1 << 30
-    # macOS lets Metal keep about 2/3 of memory on Macs up to 36 GB and 3/4 above (estimate); iogpu.wired_limit_mb
-    # overrides it when someone set it.
-    limit = wired * (1 << 20) if wired > 0 else total * (0.67 if total <= 36 * gb else 0.75)
-    level = run(["/usr/sbin/sysctl", "-n", "kern.memorystatus_vm_pressure_level"]).stdout.strip()
+    # iogpu.wired_limit_mb when someone set it, else what Metal recommends, else about 2/3 of memory on Macs up to 36 GB
+    # and 3/4 above (estimate).
+    limit = wired * (1 << 20) if wired > 0 else metal_limit() or total * (0.67 if total <= 36 * gb else 0.75)
     return {"total_gb": round(total / gb, 1), "available_gb": round(free / gb, 1), "gpu_limit_gb": round(limit / gb, 1),
             "gpu_limit_set": wired > 0, "swap_used_gb": round(float(swap.group(1)) / 1024, 2) if swap else 0,
-            "pressure": int(level) if level.isdigit() else 1}
+            "wired_gb": round(pages("Pages wired down") * page / gb, 1), "pressure": pressure()}
+
+
+def pressure():
+    """kern.memorystatus_vm_pressure_level: 1 normal, 2 warn, 4 critical."""
+    level = run(["/usr/sbin/sysctl", "-n", "kern.memorystatus_vm_pressure_level"]).stdout.strip()
+    return int(level) if level.isdigit() else 1
+
+
+_metal = {}
+def metal_limit():
+    """Metal's recommendedMaxWorkingSetSize in bytes (what mlx_lm wires up to; it follows iogpu.wired_limit_mb), or 0
+    when unreadable. The estimate it replaces (two thirds) was 1.7 GB under it on an 18 GB Mac (13.3 GB read)."""
+    if "bytes" not in _metal:
+        try:
+            import ctypes
+            device = ctypes.CDLL("/System/Library/Frameworks/Metal.framework/Metal")
+            objc = ctypes.CDLL("/usr/lib/libobjc.A.dylib")
+            device.MTLCreateSystemDefaultDevice.restype = ctypes.c_void_p
+            objc.sel_registerName.restype = ctypes.c_void_p
+            objc.sel_registerName.argtypes = [ctypes.c_char_p]
+            send = ctypes.CFUNCTYPE(ctypes.c_uint64, ctypes.c_void_p, ctypes.c_void_p)(("objc_msgSend", objc))
+            mtl = device.MTLCreateSystemDefaultDevice()
+            _metal["bytes"] = int(send(mtl, objc.sel_registerName(b"recommendedMaxWorkingSetSize"))) if mtl else 0
+        except (OSError, AttributeError, ValueError):
+            _metal["bytes"] = 0
+    return _metal["bytes"]
 
 
 def footprint(pid):
@@ -1386,23 +1416,46 @@ def cmd_models(args):
 
 # MARK: Serving -----------------------------------------------------------------------------------------------------
 
-def check_memory(mem, need_gb, who, read=None, wait=4.0):
+def physical_gb(mem, floor):
+    """What a pushed model may take: all but wired memory and `floor` for macOS. A Mac whose helper does not report
+    wired memory (an older one) gives nothing more than the spare rule."""
+    return mem["total_gb"] - mem["wired_gb"] - floor if "wired_gb" in mem and "total_gb" in mem else 0
+
+
+def check_memory(mem, need_gb, who, read=None, wait=4.0, push=False, floor=FLOOR_GB):
     """The model's share must fit the GPU limit and what is free now, with RESERVE_GB to spare. `read` reads memory
     again: memory a model just unloaded or a server just stopped frees over a second or two, so a shortfall is read
     again for `wait` seconds before it counts. While memory pressure is normal a model still starts short by push_gb()
     (swap steady) or edge_gb() (swap grew meanwhile): it pushes other apps a little into compression instead of leaving
-    the model out. The GPU limit never bends. A refusal names why it did not push (the app shows that line)."""
+    the model out. `push` (a model picked by hand): it starts whenever it fits physically (physical_gb) and pressure is
+    not critical, however far other apps go into compression. The GPU limit never bends. A refusal names why it did
+    not push (the app shows that line)."""
+    if push and mem.get("pressure", 1) == 4:
+        raise Refused(say("%s: 메모리가 모자라요. 메모리 압박이 위험 단계라 켜지 않았어요." % who,
+                          "%s: not enough memory. Memory pressure is critical, so it did not start." % who))
     if need_gb > mem["gpu_limit_gb"] - 0.5:
         raise Refused(say("%s: 모델 몫 %.1fGB가 GPU 한도(약 %.1fGB)를 넘어요." % (who, need_gb, mem["gpu_limit_gb"]),
                           "%s: the model's share %.1f GB is over the GPU limit (about %.1f GB)." % (who, need_gb, mem["gpu_limit_gb"])))
     first = mem
     deadline = time.time() + (wait if read else 0)
-    while need_gb + RESERVE_GB > mem["available_gb"] and time.time() < deadline:
+    while need_gb + RESERVE_GB > mem["available_gb"] and not (push and need_gb <= physical_gb(mem, floor)) and time.time() < deadline:
         time.sleep(0.5)
         mem = read()
     short = need_gb + RESERVE_GB - mem["available_gb"]
     if short <= 0:
         return mem
+    if push:
+        room = physical_gb(mem, floor)
+        critical = mem.get("pressure", 1) == 4
+        if need_gb <= room and not critical:
+            log("%s: pushing other apps out by about %.1f GB (picked by hand; %.1f GB fits physically)" % (who, short, room))
+            return mem
+        why = (say(" 메모리 압박이 위험 단계라 켜지 않았어요.", " Memory pressure is critical, so it did not start.") if critical
+               else say(" 다른 앱을 다 밀어내도 %.1fGB까지만 들어가요 (전체 %.1f − 고정 %.1f − macOS 몫 %.1f)." % (room, mem["total_gb"], mem.get("wired_gb", 0), floor),
+                        " Even with other apps pushed out only %.1f GB fits (total %.1f − wired %.1f − %.1f for macOS)." % (room, mem["total_gb"], mem.get("wired_gb", 0), floor))
+               if "wired_gb" in mem else "")
+        raise Refused(say("%s: 메모리가 모자라요 (필요 %.1fGB, 지금 쓸 수 있는 것 %.1fGB).%s" % (who, need_gb, mem["available_gb"], why),
+                          "%s: not enough memory (needs %.1f GB, %.1f GB available).%s" % (who, need_gb, mem["available_gb"], why)))
     grew = mem.get("swap_used_gb", 0) - first.get("swap_used_gb", 0) > 0.1
     pressed = mem.get("pressure", 1) != 1
     if not pressed and short <= (edge_gb() if grew else push_gb()):
@@ -1452,7 +1505,8 @@ def cmd_prep(args):
         raise Refused(say("상대 Mac에 모델 %s가 없어요. 두 대 모델은 양쪽에 설치해야 해요." % args.model,
                           "The other Mac does not have %s. Two-Mac models must be on both Macs." % args.model))
     unload_ollama()
-    check_memory(memory(), have[0]["gb"] * 1e9 / (1 << 30) / args.ranks + KV_GB, say("상대 Mac", "Other Mac"), read=memory)
+    check_memory(memory(), have[0]["gb"] * 1e9 / (1 << 30) / args.ranks + KV_GB, say("상대 Mac", "Other Mac"), read=memory,
+                 push=args.push, floor=FLOOR_GB + 1)
     release_here()
     awake = subprocess.Popen(["/usr/bin/caffeinate", "-i", "-t", "43200"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                              stderr=subprocess.DEVNULL, start_new_session=True)
@@ -1597,6 +1651,40 @@ class Stopped(BaseException):
     """serve was asked to end (SIGTERM, SIGINT, SIGHUP) while it was still starting."""
 
 
+def prep_peer(host, argv, push):
+    """prep on the other Mac; a pushed start asks it to push too. A paired Mac with an older helper (no --push) runs
+    its own memory rule instead."""
+    ok, value, err = remote(host, argv + (["--push"] if push else []), timeout=60)
+    if not ok and push and "unrecognized arguments" in ((value or {}).get("error") or "") + (err or ""):
+        ok, value, err = remote(host, argv, timeout=60)
+    return ok, value, err
+
+
+def loading_guard(port, started, peer=None):
+    """While a pushed model loads (until its port answers): critical memory pressure on this Mac, or on the other Mac
+    of a two-Mac run (`peer`: its usage, asked every CHECK_S seconds), stops the start, so neither Mac stalls and
+    another model answers at once. The refusal reads as a memory one (Illuminati.startFailure). None while all is
+    well, else the refusal line."""
+    if started["up"]:
+        return None
+    try:
+        socket.create_connection(("127.0.0.1", port), timeout=0.3).close()
+        started["up"] = True
+        return None
+    except OSError:
+        pass
+    if pressure() == 4:
+        return say("이 Mac: 메모리가 모자라요. 켜는 동안 메모리 압박이 위험 단계가 되어 멈췄어요.",
+                   "This Mac: not enough memory. Memory pressure turned critical while the model loaded, so it stopped.")
+    if peer and time.time() - started.get("peer_at", 0) >= CHECK_S:
+        started["peer_at"] = time.time()
+        ok, value, _ = peer()
+        if ok and isinstance(value, dict) and value.get("pressure") == 4:
+            return say("상대 Mac: 메모리가 모자라요. 켜는 동안 메모리 압박이 위험 단계가 되어 두 Mac 모두 멈췄어요.",
+                       "Other Mac: not enough memory. Its memory pressure turned critical while the model loaded, so both Macs stopped.")
+    return None
+
+
 def cmd_serve(args):
     # First of all: a stop at any moment from here on ends what is started so far, on both Macs.
     stopping = {"why": None, "raise": True}
@@ -1658,10 +1746,12 @@ def cmd_serve(args):
             ips = (cfg["my_ip"], cfg["peer_ip"]) if via_ssh else (state["my_ip"], state["peer_ip"])
         unload_ollama()
         share = have[0]["gb"] * 1e9 / (1 << 30) / (ranks if args.pair else 1)   # ranks on this Mac alone share its memory
-        check_memory(memory(), share + KV_GB, say("이 Mac", "This Mac"), read=memory)
+        check_memory(memory(), share + KV_GB, say("이 Mac", "This Mac"), read=memory, push=args.push)
         server = ["-m", "mlx_lm", "server", "--model", args.model, "--host", "127.0.0.1", "--port", str(args.port)]
         if pair and args.pipeline:
             server.append("--pipeline")
+        if args.push:
+            server += PUSH_CACHE
         server += args.extra or []
         env = dict(os.environ, HF_HUB_CACHE=HUB, HF_HUB_OFFLINE="1", HF_HUB_DISABLE_TELEMETRY="1")
         if not pair:
@@ -1673,8 +1763,8 @@ def cmd_serve(args):
             write_json(hostfile, ring)
             info["peer"] = target
             write_json(RUN, info)
-            ok, value, err = remote(target, ["prep", "--json", "--venv", venv["name"], "--model", args.model,
-                                             "--ranks", str(ranks), "--run", run_id, "--by", computer_name()], timeout=60)
+            ok, value, err = prep_peer(target, ["prep", "--json", "--venv", venv["name"], "--model", args.model,
+                                                "--ranks", str(ranks), "--run", run_id, "--by", computer_name()], args.push)
             if not ok:
                 raise Refused((value or {}).get("error") or err or say("상대 Mac을 준비하지 못했어요.", "Could not prepare the other Mac."))
             ok, value, err = remote(target, ["rank", "--json", "--venv", venv["name"], "--run", run_id, "--ring", json.dumps(ring),
@@ -1696,8 +1786,8 @@ def cmd_serve(args):
             if args.pair:
                 info["peer"] = cfg["peer"]
                 write_json(RUN, info)
-                ok, value, err = remote(cfg["peer"], ["prep", "--json", "--venv", venv["name"], "--model", args.model,
-                                                      "--ranks", str(ranks), "--run", run_id, "--by", os.uname()[1]], timeout=60)
+                ok, value, err = prep_peer(cfg["peer"], ["prep", "--json", "--venv", venv["name"], "--model", args.model,
+                                                         "--ranks", str(ranks), "--run", run_id, "--by", os.uname()[1]], args.push)
                 if not ok:
                     raise Refused((value or {}).get("error") or err or say("상대 Mac을 준비하지 못했어요.", "Could not prepare the other Mac."))
             script = "exec %s %s" % (python, " ".join(shlex.quote(a) for a in server))
@@ -1713,8 +1803,15 @@ def cmd_serve(args):
         info["pgid"] = child.pid
         write_json(RUN, info)
         misses, last_ping = 0, 0.0
+        started = {"up": not args.push}   # only a pushed start is watched while it loads
         while True:
             if stopping["why"]:
+                break
+            refused = loading_guard(args.port, started, (lambda: remote(cfg["peer"] if via_ssh else target, ["usage", "--json"], timeout=3))
+                                    if args.pair else None)
+            if refused:
+                log(refused)
+                code = 4
                 break
             if child.poll() is not None:
                 code = child.returncode or 1   # mlx.launch says 0 even when a rank died
@@ -1805,13 +1902,15 @@ def main():
     p = sub.add_parser("serve")
     p.add_argument("--model", required=True); p.add_argument("--port", type=int, default=8080)
     p.add_argument("--pair", action="store_true"); p.add_argument("--pipeline", action="store_true")
+    p.add_argument("--push", action="store_true", help="picked by hand: start whenever it fits physically (check_memory)")
     p.add_argument("--local-ranks", type=int, default=1); p.add_argument("extra", nargs=argparse.REMAINDER)
     p.set_defaults(go=cmd_serve)
     p = sub.add_parser("stop"); p.add_argument("--wait", type=float); p.set_defaults(go=cmd_stop)
     p = sub.add_parser("cleanup"); p.set_defaults(go=cmd_cleanup)
     p = sub.add_parser("prep")
     p.add_argument("--venv", required=True); p.add_argument("--model", required=True); p.add_argument("--ranks", type=int, default=2)
-    p.add_argument("--run", default=""); p.add_argument("--by", default=""); p.set_defaults(go=cmd_prep)
+    p.add_argument("--run", default=""); p.add_argument("--by", default=""); p.add_argument("--push", action="store_true")
+    p.set_defaults(go=cmd_prep)
     p = sub.add_parser("release"); p.add_argument("--force", action="store_true"); p.set_defaults(go=cmd_release)
     p = sub.add_parser("rank")
     p.add_argument("--venv", required=True); p.add_argument("--run", required=True); p.add_argument("--ring", required=True)

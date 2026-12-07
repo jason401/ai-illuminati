@@ -1,4 +1,5 @@
 import Foundation
+import Metal
 import AIAccounts
 import AILocalization
 
@@ -44,7 +45,8 @@ public enum Illuminati {
         return Spec(id: account.id, model: variant.model, title: title, server: account.server, serverCommand: account.serverCommand,
                     sizeGB: entry?.sizeGB, vision: entry?.vision)
     }
-    // One answer's account: Illuminati's id and name (so its settings apply), the model's name, server and command.
+    // One answer's account: Illuminati's id and name (so its settings apply), the model's name, server and command; a
+    // model picked by hand (the chat's or Settings' pick) with an MLX command gets --push (MLXCluster.pushed).
     static func resolved(_ spec: Spec) -> Account {
         Account(id: id, provider: .ollama, name: name, model: spec.model, server: spec.server, serverCommand: spec.serverCommand)
     }
@@ -53,7 +55,8 @@ public enum Illuminati {
     // The model a resolved account runs.
     static func spec(of account: Account) -> Spec? {
         guard isIt(account), let model = account.model else { return nil }
-        return models.first { $0.model == model && $0.server == account.server && $0.serverCommand == account.serverCommand }
+        let command = account.serverCommand.map(MLXCluster.unpushed)   // a hand pick's start command carries --push
+        return models.first { $0.model == model && $0.server == account.server && $0.serverCommand == command }
             ?? models.first { $0.model == model && $0.server == account.server }
     }
 
@@ -175,14 +178,19 @@ public enum Illuminati {
         var loaded: String? = nil   // the model in memory (spec id)
         var ready: Double? = nil    // free, inactive and purgeable pages: what the MLX helper counts (nil: not read)
         var wired: Double? = nil    // iogpu.wired_limit_mb in GB, when someone set it (nil: macOS's own limit)
+        var metal: Double? = nil    // Metal's recommendedMaxWorkingSetSize in GB (nil: not read)
+        var held: Double? = nil     // wired pages in GB: what no app can push out (nil: not read)
         init(total: Double, used: Double, freeable: Double, pressure: LocalGauge.Pressure = .normal, swapGrowing: Bool = false, loaded: String? = nil,
-             ready: Double? = nil, wired: Double? = nil) {
+             ready: Double? = nil, wired: Double? = nil, metal: Double? = nil, held: Double? = nil) {
             self.total = total; self.used = used; self.freeable = freeable; self.pressure = pressure; self.swapGrowing = swapGrowing; self.loaded = loaded
-            self.ready = ready; self.wired = wired
+            self.ready = ready; self.wired = wired; self.metal = metal; self.held = held
         }
-        // The MLX helper's GPU limit (mlx_cluster.py memory): iogpu.wired_limit_mb when set, else two thirds up to 36 GB
-        // and three quarters above; less 0.5 GB as check_memory takes it.
-        var mlxLimit: Double { (wired ?? total * (total <= 36 ? 0.67 : 0.75)) - 0.5 }
+        // The MLX helper's GPU limit (mlx_cluster.py memory): iogpu.wired_limit_mb when set, else what Metal recommends,
+        // else two thirds up to 36 GB and three quarters above; less 0.5 GB as check_memory takes it.
+        var mlxLimit: Double { (wired ?? metal ?? total * (total <= 36 ? 0.67 : 0.75)) - 0.5 }
+        // What a model picked by hand may take with other apps pushed out (mlx_cluster.py physical_gb): all but wired
+        // memory (the app's own model's goes when it unloads) and the floor for macOS.
+        var physical: Double? { held.map { total - max(0, $0 - freeable) - Illuminati.floorGB } }
         // What a model may take: what is free once the app's model is out, less a margin for the Mac, and no more than
         // the GPU may use (macOS gives it about two thirds to three quarters, LocalModel.fit).
         var available: Double { min(total * 0.75, total - (used - freeable) - Room.margin) }
@@ -267,8 +275,11 @@ public enum Illuminati {
         let freeable = loaded.map { !$0.server || $0.account != nil } == true ? Double(memory.model) / gb : 0
         let specID = loaded.flatMap { loaded in models.first { loaded.isFor(resolved($0)) }?.id }
         return Room(total: Double(memory.total) / gb, used: Double(memory.used) / gb, freeable: freeable, pressure: memory.pressure,
-                    swapGrowing: growing, loaded: specID, ready: LocalGauge.ready().map { Double($0) / gb }, wired: wiredLimit())
+                    swapGrowing: growing, loaded: specID, ready: LocalGauge.ready().map { Double($0) / gb }, wired: wiredLimit(),
+                    metal: metalLimit, held: LocalGauge.wired().map { Double($0) / gb })
     }
+    // What Metal lets the GPU keep (the 2/3 estimate was 1.7 GB under it on an 18 GB Mac); read once.
+    private static let metalLimit: Double? = MTLCreateSystemDefaultDevice().map { Double($0.recommendedMaxWorkingSetSize) / 1_073_741_824 }
     private static func wiredLimit() -> Double? {
         var mb: Int64 = 0, size = MemoryLayout<Int64>.size   // an int32 fills the low half
         guard sysctlbyname("iogpu.wired_limit_mb", &mb, &size, nil, 0) == 0, mb > 0 else { return nil }
@@ -277,12 +288,14 @@ public enum Illuminati {
 
     // MARK: The model menu: what each model needs and whether it fits now
 
-    // As a model picked by hand is judged when it starts: the MLX helper (check_memory) wants its weights and KV_GB, with
-    // the 1.5 GB spare, of which it lets 2.5 GB go into other apps while memory pressure is normal (1 GB when swap grows);
-    // a two-Mac model wants half the weights and KV_GB on each Mac. Ollama's need is the pick's estimate (needGB), with
-    // the margin; without it while pressure is normal, close to the edge. The GPU limit never bends. A rough guide read
-    // before the answer: the start itself reads memory again.
-    public enum Fit: Equatable { case fits, tight, short(Double), overLimit, unknown }
+    // As a model picked by hand is judged when it starts: the MLX helper (check_memory --push) wants its weights and
+    // KV_GB; with the 1.5 GB spare it just fits, else it pushes other apps out as far as it fits physically (all but
+    // wired memory and the floor for macOS), unless memory pressure is critical. A two-Mac model wants half the weights
+    // and KV_GB on each Mac. A Mac whose helper does not report wired memory (older) is judged as before: 2.5 GB into
+    // other apps while pressure is normal (1 GB when swap grows). Ollama's need is the pick's estimate (needGB), with the
+    // margin; without it while pressure is normal, close to the edge. The GPU limit never bends. A rough guide read
+    // before the answer: the start itself reads memory again. `tight`: how many GB of other apps go (0: unknown).
+    public enum Fit: Equatable { case fits, tight(Double), short(Double), overLimit, unknown }
     public struct Check: Equatable {
         public let need: Double      // GB; a two-Mac model's: each Mac's
         public let fit: Fit          // the worse of the two Macs for a two-Mac model
@@ -294,16 +307,22 @@ public enum Illuminati {
     static let mlxKV = 1.0       // mlx_cluster.py KV_GB
     static let pushGB = 2.5      // mlx_cluster.py push_gb(): RESERVE_GB + OTHERS_GB
     static let edgeGB = 1.0      // edge_gb()
+    static let floorGB = 2.0     // mlx_cluster.py FLOOR_GB (the other Mac keeps one more)
     // This Mac: what is not in use once the app's model is out, and the GPU limit (MLX's two thirds, Ollama's three quarters).
     static func free(_ room: Room, mlx: Bool) -> Free {
         let free = mlx ? max(room.ready.map { $0 + room.freeable } ?? 0, room.total - (room.used - room.freeable)) : room.total - (room.used - room.freeable)
         return Free(free: max(0, free), limit: mlx ? room.mlxLimit : room.total * 0.75)
     }
-    static func mlxFit(need: Double, free: Double, limit: Double, pressed: Bool, swapGrowing: Bool) -> Fit {
+    static func mlxFit(need: Double, free: Double, limit: Double, pressure: LocalGauge.Pressure, swapGrowing: Bool, physical: Double?) -> Fit {
         if need > limit { return .overLimit }
         let short = need + Room.margin - free
         if short <= 0 { return .fits }
-        if !pressed, short <= (swapGrowing ? edgeGB : pushGB) { return .tight }
+        if let physical {
+            if pressure == .critical { return .short(short) }
+            return need <= physical ? .tight(short) : .short(need - physical)
+        }
+        let pressed = pressure != .normal
+        if !pressed, short <= (swapGrowing ? edgeGB : pushGB) { return .tight(short) }
         return .short(short - (pressed ? 0 : swapGrowing ? edgeGB : pushGB))
     }
     static func check(_ spec: Spec, room: Room, peer: MLXCluster.Memory?) -> Check {
@@ -317,26 +336,34 @@ public enum Illuminati {
         guard MLXCluster.isMLX(resolved(spec)) else {
             let need = needGB(spec, context: context(spec, need: Need())), mac = free(room, mlx: false)
             let fit: Fit = loaded ? .fits : need > mac.limit ? .overLimit : need + Room.margin <= mac.free ? .fits
-                : !pressed && need <= mac.free ? .tight : .short(need - mac.free + (pressed ? Room.margin : 0))
+                : !pressed && need <= mac.free ? .tight(need + Room.margin - mac.free) : .short(need - mac.free + (pressed ? Room.margin : 0))
             return Check(need: need, fit: fit, here: fit, peer: nil, loaded: loaded)
         }
         let need = weightGB(spec) / (spec.isPair ? 2 : 1) + mlxKV, mac = free(room, mlx: true)
-        let here: Fit = loaded ? .fits : mlxFit(need: need, free: mac.free, limit: mac.limit, pressed: pressed, swapGrowing: room.swapGrowing)
+        let here: Fit = loaded ? .fits : mlxFit(need: need, free: mac.free, limit: mac.limit, pressure: room.pressure, swapGrowing: room.swapGrowing,
+                                                physical: room.physical)
         guard spec.isPair else { return Check(need: need, fit: here, here: here, peer: nil, loaded: loaded) }
-        let there: Fit = loaded ? .fits : peer.map { mlxFit(need: need, free: $0.availableGb, limit: $0.gpuLimitGb - 0.5, pressed: ($0.pressure ?? 1) != 1,
-                                                            swapGrowing: false) } ?? .unknown
-        // The worse Mac counts; of two short ones, the one further short.
+        // The other Mac keeps 1 GB more for its own work (prep's floor).
+        let there: Fit = loaded ? .fits : peer.map { mac in
+            let level = mac.pressure ?? 1
+            return mlxFit(need: need, free: mac.availableGb, limit: mac.gpuLimitGb - 0.5, pressure: level >= 4 ? .critical : level >= 2 ? .warn : .normal,
+                          swapGrowing: false, physical: mac.wiredGb.map { mac.totalGb - $0 - floorGB - 1 })
+        } ?? .unknown
+        // The worse Mac counts; of two short ones, the one further short; of two that push, the one pushing more.
         func rank(_ fit: Fit) -> Double {
-            switch fit { case .fits: return 0; case .tight: return 1; case .unknown: return 2; case .short(let by): return 3 + by; case .overLimit: return .infinity }
+            switch fit {
+            case .fits: return 0; case .tight(let by): return 1 + min(by, 50) / 100; case .unknown: return 2
+            case .short(let by): return 3 + by; case .overLimit: return .infinity
+            }
         }
         return Check(need: need, fit: rank(there) > rank(here) ? there : here, here: here, peer: there, loaded: loaded)
     }
     // Every model's check, and this Mac's free memory for MLX and for Ollama, read once (the menu's main thread: no waiting).
-    public static func checks() -> (checks: [String: Check], mlx: Free, ollama: Free, pressed: Bool) {
+    public static func checks() -> (checks: [String: Check], mlx: Free, ollama: Free, pressure: LocalGauge.Pressure) {
         let now = room(full: false, look: false), peer = MLXCluster.peerMemorySeen?.memory
         var all: [String: Check] = [:]
         for spec in models { all[spec.id] = check(spec, room: now, peer: peer) }
-        return (all, free(now, mlx: true), free(now, mlx: false), now.pressure != .normal)
+        return (all, free(now, mlx: true), free(now, mlx: false), now.pressure)
     }
     // A one-Mac model's two-Mac twin (the same repo, "· two Macs"), while this Mac is paired: what answers first when it
     // does not fit here.
@@ -407,7 +434,7 @@ public enum Illuminati {
         let hand = picked.flatMap(spec(named:)).flatMap { pick in all.contains { $0.id == pick.id } ? pick : nil }
         if let picked = hand ?? defaultModel.flatMap(spec(id:)).flatMap({ pick in list.contains { $0.id == pick.id } ? pick : nil }) {
             if let key { setPin(key, picked.id) }
-            return (resolved(picked), picked, false)
+            return (MLXCluster.pushed(resolved(picked)), picked, false)
         }
         let now = room()
         if let key, let kept = pin(key).flatMap(spec(id:)), !isBenched(kept.id), !(need.pictures && kept.vision != true && list.contains { $0.vision == true }),

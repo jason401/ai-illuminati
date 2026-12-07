@@ -4349,7 +4349,7 @@ final class ChatModelChoices: ObservableObject {
     private var asked: Set<String> = []
     func readMemory() {
         let read = Illuminati.checks()
-        memory = ModelMemoryText.Reading(checks: read.checks, mlx: read.mlx, ollama: read.ollama, pressed: read.pressed,
+        memory = ModelMemoryText.Reading(checks: read.checks, mlx: read.mlx, ollama: read.ollama, pressure: read.pressure,
                                          peer: MLXCluster.peerMemorySeen, peerName: MLXCluster.peerName,
                                          pairs: read.checks.values.contains { $0.pair }, mlxAny: read.checks.values.contains { $0.mlx })
         if memory?.pairs == true { MLXCluster.refreshPeer { [weak self] in self?.readMemory() } }
@@ -4374,12 +4374,12 @@ final class ChatModelChoices: ObservableObject {
 enum ModelMemoryText {
     struct Reading: Equatable {
         static func == (a: Reading, b: Reading) -> Bool {
-            a.checks == b.checks && a.mlx == b.mlx && a.ollama == b.ollama && a.pressed == b.pressed && a.peer?.memory == b.peer?.memory
+            a.checks == b.checks && a.mlx == b.mlx && a.ollama == b.ollama && a.pressure == b.pressure && a.peer?.memory == b.peer?.memory
                 && a.peer?.at == b.peer?.at && a.peerName == b.peerName && a.pairs == b.pairs && a.mlxAny == b.mlxAny
         }
         let checks: [String: Illuminati.Check]
         let mlx: Illuminati.Free, ollama: Illuminati.Free
-        let pressed: Bool
+        let pressure: LocalGauge.Pressure
         let peer: (memory: MLXCluster.Memory, at: Date)?
         let peerName: String
         let pairs: Bool, mlxAny: Bool
@@ -4400,7 +4400,12 @@ enum ModelMemoryText {
                 lines.append(L("\(name): 메모리를 아직 못 읽었어요 (연결돼 있으면 곧 읽어요)", "\(name): memory not read yet (soon, while paired)"))
             }
         }
-        if r.pressed { lines.append(L("메모리 압박 경고 중: 지금은 다른 앱을 밀어내지 않아요", "Memory pressure raised: other apps are not pushed out now")) }
+        switch r.pressure {
+        case .critical: lines.append(L("메모리 압박 위험 단계: 지금은 새 모델을 켜지 않아요", "Memory pressure critical: no new model starts now"))
+        case .warn: lines.append(r.mlxAny ? L("메모리 압박 경고 중: 직접 고른 MLX 모델만 다른 앱을 밀어내요", "Memory pressure raised: only an MLX model picked here pushes other apps out")
+                                        : L("메모리 압박 경고 중: 지금은 다른 앱을 밀어내지 않아요", "Memory pressure raised: other apps are not pushed out now"))
+        case .normal: break
+        }
         return lines
     }
     static func dot(_ fit: Illuminati.Fit) -> String {
@@ -4409,7 +4414,8 @@ enum ModelMemoryText {
     static func verdict(_ fit: Illuminati.Fit, loaded: Bool) -> String {
         switch fit {
         case .fits: return loaded ? L("지금 켜져 있음", "in memory now") : L("여유 있음", "fits")
-        case .tight: return L("다른 앱을 조금 밀어내고 켜짐", "starts by pushing other apps a little")
+        case .tight(let gb): return gb >= 0.1 ? L("다른 앱 약 \(Self.gb(gb))GB 밀어내고 켜짐", "starts by pushing about \(Self.gb(gb)) GB of other apps out")
+                                              : L("다른 앱을 조금 밀어내고 켜짐", "starts by pushing other apps a little")
         case .short(let gb): return L("\(Self.gb(max(0.1, gb)))GB 모자람", "\(Self.gb(max(0.1, gb))) GB short")
         case .overLimit: return L("GPU 한도 넘음", "over the GPU limit")
         case .unknown: return L("상대 Mac 메모리 모름", "other Mac's memory unknown")
@@ -4427,13 +4433,16 @@ enum ModelMemoryText {
         switch check.fit {
         case .short, .overLimit:
             // Its two-Mac entry answers instead (Answerer) when that one may start.
-            if let twin = spec.flatMap(Illuminati.twin), let other = r.checks[twin.id], [.fits, .tight, .unknown].contains(other.fit) {
+            if let twin = spec.flatMap(Illuminati.twin), let other = r.checks[twin.id], Self.starts(other.fit) {
                 why += L(" → 두 대로 켜요", " → runs on two Macs")
             }
         default: break
         }
         return dot(check.fit) + " " + choice.title + "   " + need + " · " + why
     }
-    static let legend = L("🟢 바로 켜짐 · 🟡 다른 앱을 조금 밀어내고 켜짐 · 🔴 지금은 다른 모델이 대신 답함",
-                          "🟢 starts · 🟡 starts by pushing other apps a little · 🔴 another model answers for now")
+    static func starts(_ fit: Illuminati.Fit) -> Bool {
+        switch fit { case .fits, .tight, .unknown: return true; case .short, .overLimit: return false }
+    }
+    static let legend = L("🟢 바로 켜짐 · 🟡 다른 앱을 밀어내고 켜짐 · 🔴 지금은 다른 모델이 대신 답함",
+                          "🟢 starts · 🟡 starts by pushing other apps out · 🔴 another model answers for now")
 }

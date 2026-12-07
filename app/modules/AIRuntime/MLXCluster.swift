@@ -61,6 +61,16 @@ public enum MLXCluster {
 
     public static func isMLX(_ account: Account) -> Bool { account.serverCommand?.contains("$AI_ILLUMINATI_MLX") == true }
     public static func isPair(_ account: Account) -> Bool { isMLX(account) && account.serverCommand?.contains(" --pair") == true }
+    // A model picked by hand starts with --push: as far as it fits physically, pushing other apps out (mlx_cluster.py
+    // check_memory). Carried by that answer's own account, so no other answer's pick changes how it starts.
+    static let pushFlag = " --push"
+    static func pushed(_ account: Account) -> Account {
+        guard isMLX(account), let command = account.serverCommand, !command.hasSuffix(pushFlag) else { return account }
+        var account = account; account.serverCommand = command + pushFlag
+        return account
+    }
+    static func isPushed(_ account: Account) -> Bool { isMLX(account) && account.serverCommand?.hasSuffix(pushFlag) == true }
+    static func unpushed(_ command: String) -> String { command.hasSuffix(pushFlag) ? String(command.dropLast(pushFlag.count)) : command }
 
     // The start command of an MLX entry: the helper serves the model here, or on both Macs.
     public static func command(repo: String, pair: Bool, pipeline: Bool) -> String {
@@ -80,6 +90,7 @@ public enum MLXCluster {
     public struct Memory: Codable, Equatable {
         public let totalGb: Double; public let availableGb: Double; public let gpuLimitGb: Double; public let swapUsedGb: Double
         public var pressure: Int? = nil   // kern.memorystatus_vm_pressure_level: 1 normal, 2 warn, 4 critical
+        public var wiredGb: Double? = nil   // wired pages (nil: an older helper, judged by the old rule)
     }
     public struct Model: Codable, Equatable { public let repo: String; public let gb: Double; public let complete: Bool }
     public struct Running: Codable, Equatable { public let model: String; public let pair: Bool; public let since: Double }

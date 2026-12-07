@@ -93,7 +93,7 @@ Illuminati.Fit | enum Fit
 Illuminati.Fit.fits | case fits
 Illuminati.Fit.overLimit | case overLimit
 Illuminati.Fit.short(_:) | case short(Double)
-Illuminati.Fit.tight | case tight
+Illuminati.Fit.tight(_:) | case tight(Double)
 Illuminati.Fit.unknown | case unknown
 Illuminati.Free | struct Free
 Illuminati.Free.free | let free: Double
@@ -111,7 +111,7 @@ Illuminati.account | static var account: Account { get }
 Illuminati.add(_:) | @discardableResult static func add(_ spec: Illuminati.Spec) -> Bool
 Illuminati.alias(_:) | static func alias(_ id: String) -> String
 Illuminati.alias(_:) | static func alias(_ ids: [String]) -> [String]
-Illuminati.checks() | static func checks() -> (checks: [String : Illuminati.Check], mlx: Illuminati.Free, ollama: Illuminati.Free, pressed: Bool)
+Illuminati.checks() | static func checks() -> (checks: [String : Illuminati.Check], mlx: Illuminati.Free, ollama: Illuminati.Free, pressure: LocalGauge.Pressure)
 Illuminati.clearImportedOff() | static func clearImportedOff()
 Illuminati.defaultModel | static var defaultModel: String? { get set }
 Illuminati.id | static let id: String
@@ -470,6 +470,7 @@ MLXCluster.Memory.init(from:) | init(from decoder: any Decoder) throws
 MLXCluster.Memory.pressure | var pressure: Int?
 MLXCluster.Memory.swapUsedGb | let swapUsedGb: Double
 MLXCluster.Memory.totalGb | let totalGb: Double
+MLXCluster.Memory.wiredGb | var wiredGb: Double?
 MLXCluster.Model | struct Model
 MLXCluster.Model.complete | let complete: Bool
 MLXCluster.Model.gb | let gb: Double

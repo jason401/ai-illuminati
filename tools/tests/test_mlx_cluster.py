@@ -339,13 +339,14 @@ class ClusterTests(unittest.TestCase):
     def test_two_macs_serve_and_stop(self):
         self.connect()
         self.pull("fake/model", "--pair")
-        p, port = self.serve("--model", "fake/model", "--pair", "--pipeline")
+        p, port = self.serve("--model", "fake/model", "--pair", "--pipeline", "--push")
         self.assertEqual(len(self.ranks("here")), 1)
         for _ in range(50):
             if self.ranks("peer"): break
             time.sleep(0.1)
         self.assertEqual(len(self.ranks("peer")), 1)
         self.assertIn("--pipeline", self.ranks("peer")[0])
+        self.assertIn("--prompt-cache-size 2", self.ranks("peer")[0])   # picked by hand: the KV cache is capped on both Macs
         busy = json.loads(self.peer_file("busy.json").read_text())
         self.assertEqual(busy["model"], "fake/model")
         hostfile = json.loads((self.root / "here/.ai-illuminati/mlx/hostfile.json").read_text())
@@ -745,10 +746,67 @@ class ClusterTests(unittest.TestCase):
         with self.assertRaises(module.Refused) as refused:
             module.check_memory(mem, 6.6, "Here", read=lambda: dict(mem, swap_used_gb=2.5), wait=1)
         self.assertIn("Swap grew", str(refused.exception))
+        # Picked by hand (--push): starts whenever it fits physically (all but wired memory and the floor), whatever the
+        # spare and the pressure but critical; the GPU limit still holds. A Mac without wired memory read: the spare rule.
+        mem = dict(mem, total_gb=18.0, wired_gb=2.6, available_gb=4.4)
+        module.check_memory(mem, 9.3, "Here", push=True)                       # 6.4 GB into other apps: 13.4 GB fits
+        module.check_memory(dict(mem, pressure=2), 9.3, "Here", push=True)     # also under warn
+        with self.assertRaises(module.Refused) as refused:
+            module.check_memory(dict(mem, pressure=4), 9.3, "Here", push=True)
+        self.assertIn("critical", str(refused.exception))
+        self.assertIn("not enough memory", str(refused.exception))             # the app reads it as a memory refusal
+        with self.assertRaises(module.Refused):
+            module.check_memory(dict(mem, pressure=4, available_gb=15.0), 9.3, "Here", push=True)   # critical: not even when it fits
+        module.check_memory(dict(mem, pressure=4, available_gb=15.0), 9.3, "Here")   # the app's own pick keeps its old rule
+        with self.assertRaises(module.Refused):
+            module.check_memory(dict(mem, gpu_limit_gb=9.0), 9.3, "Here", push=True)   # over the GPU limit
+        with self.assertRaises(module.Refused) as refused:
+            module.check_memory(dict(mem, wired_gb=10.0, gpu_limit_gb=13.3), 9.3, "Here", push=True)
+        self.assertIn("wired", str(refused.exception))                         # 18 - 10 - 2 = 6 GB at most
+        with self.assertRaises(module.Refused):
+            module.check_memory(dict(mem, gpu_limit_gb=13.3), 9.3, "Other", push=True, floor=7.0)   # the other Mac's bigger floor
+        old = {k: v for k, v in mem.items() if k != "wired_gb"}
+        with self.assertRaises(module.Refused):
+            module.check_memory(old, 9.3, "Here", push=True)
+        with self.assertRaises(module.Refused):
+            module.check_memory(mem, 9.3, "Here")                              # not picked by hand: the spare rule
         here = module.memory()
         self.assertGreater(here["total_gb"], 0)
         self.assertLessEqual(here["available_gb"], here["total_gb"])
         self.assertIn(here["pressure"], (1, 2, 4))
+        self.assertGreater(here["gpu_limit_gb"], 0)
+        self.assertLess(here["wired_gb"], here["total_gb"])
+
+    def test_loading_guard(self):
+        spec = importlib.util.spec_from_file_location("mlx_cluster_guard", HELPER)
+        module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
+        module.KO = False
+        level = [1]
+        module.pressure = lambda: level[0]
+        sock = socket.socket(); sock.bind(("127.0.0.1", 0)); port = sock.getsockname()[1]; sock.close()   # nothing listens
+        started = {"up": False}
+        self.assertIsNone(module.loading_guard(port, started))
+        level[0] = 4
+        self.assertIn("not enough memory", module.loading_guard(port, started))   # critical while loading: stops, a memory refusal
+        server = socket.socket(); server.bind(("127.0.0.1", 0)); server.listen(1)
+        try:
+            self.assertIsNone(module.loading_guard(server.getsockname()[1], started))   # loaded: no longer watched
+            self.assertTrue(started["up"])
+            self.assertIsNone(module.loading_guard(port, started))
+        finally:
+            server.close()
+        # Two Macs: the other Mac's critical pressure while loading stops both; asked at most every CHECK_S seconds.
+        level[0] = 1
+        asked = []
+        def peer():
+            asked.append(1)
+            return True, {"pressure": 4 if len(asked) > 1 else 1}, ""
+        started = {"up": False}
+        self.assertIsNone(module.loading_guard(port, started, peer))
+        self.assertIsNone(module.loading_guard(port, started, peer))           # not asked again so soon
+        self.assertEqual(len(asked), 1)
+        started["peer_at"] = 0
+        self.assertIn("Other Mac: not enough memory", module.loading_guard(port, started, peer))
 
 
 if __name__ == "__main__":

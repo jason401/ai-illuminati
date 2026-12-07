@@ -23,10 +23,13 @@ public enum AssistantPolicy {
                                          "messages_chats", "messages_read", "messages_search",
                                          "search_chats", "read_chat", "todo_list", "project_memory_search", "skill_read"]
     // Reads that hand back writing from someone else: after one, the turn's facts are tainted (data, never the user's word).
-    // Mail and messages, other chats (they hold pasted mail and web pages), the selected folders' files, the web, and every
-    // outside MCP server (Notion, Drive: names with "__"). Unlisted names count too, so a new read is outside until listed below.
+    // Mail and messages, other chats (they hold pasted mail and web pages), the selected folders' files, the web, every
+    // outside MCP server (Notion, Drive: names with "__") and the lane's older messages (pasted mail, answers that quote it).
+    // Unlisted names count too, so a new read is outside until listed below. assistant_lookup marks the turn itself when a
+    // line it returns is outside writing (AssistantStore.lookupHits): the facts, calendar and TODOs on file are not.
     static let outsideReads: Set<String> = ["mail_messages", "mail_read", "messages_chats", "messages_read", "messages_search",
-                                            "search_chats", "read_chat", "web_fetch", "web_search", "assistant_list_files", "assistant_read_file"]
+                                            "search_chats", "read_chat", "web_fetch", "web_search", "assistant_list_files", "assistant_read_file",
+                                            "assistant_search_lane"]
     // The app's own records: reading the calendar, the TODO board, a skill or the project's notes leaves the user's word theirs.
     static let insideReads: Set<String> = ["calendar_events", "calendar_list", "todo_list", "skill_read", "project_memory_search"]
     public static func readsOutside(_ name: String) -> Bool {

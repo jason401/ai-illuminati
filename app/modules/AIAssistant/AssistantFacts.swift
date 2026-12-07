@@ -20,6 +20,8 @@ public struct AssistantFact: Codable, Identifiable, Equatable {
     public var checked: Date? = nil      // the same line came again, or the user was asked about it: its check date starts over
     var asked: Date? = nil               // the morning question asked the user about a disagreement this line is in
     public func current(at date: Date) -> Bool { validUntil.map { $0 > date } ?? true }
+    // A date without a time ("2026-12-10") is saved at local midnight: it names a day, not a moment.
+    var dateOnly: Bool { Calendar.current.startOfDay(for: validFrom) == validFrom }
     // When a progress or status line wants checking again (AssistantLimits.recheck); other kinds keep until replaced. A line
     // with an end date ends by itself: nothing to check.
     public var recheckAt: Date? {
@@ -50,8 +52,27 @@ public struct AssistantForgotten: Codable, Equatable {
 }
 
 extension AssistantStore {
-    public var facts: [AssistantFact] { lock.lock(); defer { lock.unlock() }; return read("facts.json", [AssistantFact].self) ?? [] }
+    public var facts: [AssistantFact] { lock.lock(); defer { lock.unlock() }; return factList() }
     public func currentFacts(at date: Date = Date()) -> [AssistantFact] { facts.filter { $0.current(at: date) } }
+
+    // Before 2a1c042 a fact saved in the user's own turn was by "assistant" with a lane source and ranked 3; the rank since
+    // reads that as a guess (0), so a mail status could close what the user said. Older lines are the user's word again,
+    // moved once per store (cursors.json "facts-version"; a hand-over copy brings its own). Later lines are real guesses.
+    static let userWordCutoff = ISO8601DateFormatter().date(from: "2026-12-06T18:04:42Z")!
+    static let factsVersion = "facts-version"
+    // Call under the lock.
+    func factList() -> [AssistantFact] {
+        var cursors = read("cursors.json", [String: String].self) ?? [:]
+        guard (cursors[Self.factsVersion] ?? "").isEmpty else { return read("facts.json", [AssistantFact].self) ?? [] }
+        let file = root.appendingPathComponent("facts.json")
+        guard var list = read("facts.json", [AssistantFact].self) ?? (fm.fileExists(atPath: file.path) ? nil : []) else { return [] }   // unreadable: never written over
+        let old = list.indices.filter { list[$0].source.hasPrefix("lane:") && list[$0].by == "assistant" && !list[$0].tainted && list[$0].saidAt < Self.userWordCutoff }
+        for i in old { list[i].by = "user" }
+        if !old.isEmpty { guard write("facts.json", list) else { return list } }
+        cursors[Self.factsVersion] = "2"
+        write("cursors.json", cursors)
+        return list
+    }
 
     // Mem0-style ADD/UPDATE: a progress or status line on a subject that already has a current one of the same kind closes
     // the newest such line by itself (supersedes), so topics do not pile up. Decisions, people, events and deadlines close only
@@ -66,7 +87,7 @@ extension AssistantStore {
         let text = String(text.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "\n", with: " ").prefix(300))
         guard !subject.isEmpty, !text.isEmpty else { throw AssistantFailure.failed(L("주제와 내용이 필요해.", "A subject and text are required.")) }
         lock.lock(); defer { lock.unlock() }
-        var list = read("facts.json", [AssistantFact].self) ?? []
+        var list = factList()
         // The same line again (same subject, kind and text, still current; an event or deadline also at the same time, or
         // both without one) is the same fact; replacing a line by itself changes nothing.
         let key = AssistantFact.topic(subject)
@@ -111,11 +132,12 @@ extension AssistantStore {
     }
 
     // Current facts that say different things about one topic: progress and status on one subject, or events and deadlines
-    // on one subject at the same time (only when the time was given; without it validFrom is when it was said). What a higher
-    // rank kept open, or two lines nobody connected; the night turn settles them or asks the user. Decisions and people are
-    // left out: many current lines on one subject are normal for them.
+    // on one subject at the same time (only when a time of day was given: without one validFrom is when it was said, and a
+    // date alone holds many things, as two deadlines due the same day). What a higher rank kept open, or two lines nobody
+    // connected; the night turn settles them or asks the user. Decisions and people are left out: many current lines on one
+    // subject are normal for them.
     public func disagreements(at date: Date = Date()) -> [[AssistantFact]] {
-        let candidates = currentFacts(at: date).filter { AssistantFact.replacesItself($0.kind) || ([.event, .deadline].contains($0.kind) && $0.validFrom != $0.saidAt) }
+        let candidates = currentFacts(at: date).filter { AssistantFact.replacesItself($0.kind) || ([.event, .deadline].contains($0.kind) && $0.validFrom != $0.saidAt && !$0.dateOnly) }
         return Dictionary(grouping: candidates, by: { fact in
             AssistantFact.topic(fact.subject) + "|" + fact.kind.rawValue + ([.event, .deadline].contains(fact.kind) ? "|" + AssistantStore.stamp(fact.validFrom, "yyyy-MM-dd HH:mm") : "")
         }).values.filter { $0.count > 1 && Set($0.map(\.text)).count > 1 }.map { $0.sorted { $0.saidAt < $1.saidAt } }
@@ -130,7 +152,7 @@ extension AssistantStore {
     @discardableResult public func markChecked(_ ids: [String], at date: Date = Date()) -> Bool {
         guard !ids.isEmpty else { return false }
         lock.lock(); defer { lock.unlock() }
-        var list = read("facts.json", [AssistantFact].self) ?? []
+        var list = factList()
         for i in list.indices where ids.contains(list[i].id) { list[i].checked = date }
         return write("facts.json", list)
     }
@@ -138,7 +160,7 @@ extension AssistantStore {
     @discardableResult func markAsked(_ ids: [String], at date: Date) -> Bool {
         guard !ids.isEmpty else { return false }
         lock.lock(); defer { lock.unlock() }
-        var list = read("facts.json", [AssistantFact].self) ?? []
+        var list = factList()
         for i in list.indices where ids.contains(list[i].id) { list[i].asked = date }
         return write("facts.json", list)
     }
@@ -157,7 +179,7 @@ extension AssistantStore {
 
     @discardableResult public func expireFact(_ id: String, at date: Date = Date(), unless keep: ((AssistantFact) -> Bool)? = nil) -> Bool {
         lock.lock(); defer { lock.unlock() }
-        var list = read("facts.json", [AssistantFact].self) ?? []
+        var list = factList()
         guard let i = list.firstIndex(where: { $0.id == id }), list[i].validUntil.map({ $0 > date }) ?? true, keep?(list[i]) != true else { return false }
         list[i].validUntil = date
         return write("facts.json", list)
@@ -165,7 +187,7 @@ extension AssistantStore {
     // Undoing a "기억함" chip: the line goes, and the line it closed is open again (잊기 in the window is forgetFact).
     @discardableResult public func removeFact(_ id: String, reopen: Bool = true) -> Bool {
         lock.lock(); defer { lock.unlock() }
-        var list = read("facts.json", [AssistantFact].self) ?? []
+        var list = factList()
         guard let i = list.firstIndex(where: { $0.id == id }) else { return false }
         if reopen, let old = list[i].supersedes, let j = list.firstIndex(where: { $0.id == old }), list[j].validUntil != nil { list[j].validUntil = nil }
         list.remove(at: i)
@@ -177,7 +199,7 @@ extension AssistantStore {
     // undo; older lines leave that file too. The hand-over copy carries it whole (Mirror.forgotten), like facts.json.
     @discardableResult public func forgetFact(_ id: String, at date: Date = Date()) -> Bool {
         lock.lock(); defer { lock.unlock() }
-        var list = read("facts.json", [AssistantFact].self) ?? []
+        var list = factList()
         guard let i = list.firstIndex(where: { $0.id == id }) else { return false }
         var kept = forgottenLines(at: date).filter { $0.fact.id != id }
         kept.append(AssistantForgotten(fact: list.remove(at: i), at: date))
@@ -192,7 +214,7 @@ extension AssistantStore {
     // Undo: the line comes back exactly as it was (a newer line on its subject meanwhile makes a disagreement the night settles).
     @discardableResult public func restoreFact(_ id: String, at date: Date = Date()) -> Bool {
         lock.lock(); defer { lock.unlock() }
-        var kept = forgottenLines(at: date), list = read("facts.json", [AssistantFact].self) ?? []
+        var kept = forgottenLines(at: date), list = factList()
         guard let line = kept.last(where: { $0.fact.id == id }) else { return false }
         kept.removeAll { $0.fact.id == id }
         if !list.contains(where: { $0.id == id }) { list.append(line.fact) }
@@ -256,26 +278,32 @@ extension AssistantStore {
 
     // MARK: lookup (the second layer: everything on file, not only what fits on the board)
     public func lookup(_ query: String, source: String = "all", limit: Int = 20, now: Date = Date()) -> [String] {
+        lookupHits(query, source: source, limit: limit, now: now).map(\.line)
+    }
+    // outside: the line is someone else's writing (mail, Notion, iMessage, a fact from outside) or may quote it (the lane,
+    // week summaries); the calendar, TODOs and the user's own facts are the app's records (AssistantPolicy.insideReads).
+    func lookupHits(_ query: String, source: String = "all", limit: Int = 20, now: Date = Date()) -> [(line: String, outside: Bool)] {
         let words = query.lowercased().split(separator: " ").map(String.init).filter { !$0.isEmpty }
         guard !words.isEmpty else { return [] }
         func hit(_ text: String) -> Bool { let lower = text.lowercased(); return words.allSatisfy(lower.contains) }
-        var found: [String] = []
+        var found: [(line: String, outside: Bool)] = []
         if source == "all" || source == "facts" {
             for fact in facts.reversed() where hit(fact.subject + " " + fact.text) {
-                found.append("[fact \(fact.id)\(fact.current(at: now) ? "" : ", expired \(AssistantContext.stamp(fact.validUntil ?? now))")] \(fact.subject): \(fact.text) · \(fact.source)\(fact.tainted ? " (outside)" : "")")
+                found.append(("[fact \(fact.id)\(fact.current(at: now) ? "" : ", expired \(AssistantContext.stamp(fact.validUntil ?? now))")] \(fact.subject): \(fact.text) · \(fact.source)\(fact.tainted ? " (outside)" : "")",
+                              fact.fromOutside && fact.source != "calendar"))
             }
         }
         for kind in AssistantSource.allCases where source == "all" || source == kind.rawValue {
             guard let snapshot = snapshot(kind) else { continue }
-            for item in snapshot.items where hit(item.text) { found.append("[\(kind.rawValue) · \(AssistantContext.stamp(snapshot.synced ?? now))] " + item.text) }
+            for item in snapshot.items where hit(item.text) { found.append(("[\(kind.rawValue) · \(AssistantContext.stamp(snapshot.synced ?? now))] " + item.text, ![.calendar, .todo].contains(kind))) }
         }
         if source == "all" || source == "weeks" {
             for file in weekFiles.sorted(by: { $0.lastPathComponent > $1.lastPathComponent }) {
-                for line in text(file).split(separator: "\n") where hit(String(line)) { found.append("[week \(file.deletingPathExtension().lastPathComponent)] " + line) }
+                for line in text(file).split(separator: "\n") where hit(String(line)) { found.append(("[week \(file.deletingPathExtension().lastPathComponent)] " + line, true)) }
             }
         }
         if source == "all" || source == "lane" {
-            found += search(query, limit: limit).map { "[lane \(AssistantContext.stamp($0.at))] " + String($0.text.prefix(300)) }
+            found += search(query, limit: limit).map { ("[lane \(AssistantContext.stamp($0.at))] " + String($0.text.prefix(300)), true) }
         }
         return Array(found.prefix(limit))
     }

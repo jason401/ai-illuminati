@@ -78,9 +78,9 @@ public final class AssistantTools: ToolProvider {
              ["changes": ["type": "array", "items": ["type": "object", "properties": ["key": text, "value": [:] as [String: Any], "expect": [:] as [String: Any]],
                                                      "required": ["key", "value", "expect"]] as [String: Any]], "why": text], required: ["changes"]),
         tool("assistant_routine_list", "Your routines (when each runs, the sources whose new lines go into its turn, its instructions, what it may write without a card) and the sources there are (built-in and added). Read it before changing one."),
-        tool("assistant_routine_add", "Ask to add a routine for the user (always a card the user approves). when: daily (time, days), every (every_minutes, from, to, days: repeats within the day) or change (wakes when its sources change and the digest says it matters, or a line has one of its match words). sources: source names from assistant_routine_list. instructions: what to do each time, in the user's words. auto_writes: calendar, meetingNotes or notionTodo the routine may do without a card (only if the user asked). skip_if_quiet: no turn when nothing is new in its sources. days: mon…sun. Times HH:mm.",
+        tool("assistant_routine_add", "Ask to add a routine for the user (always a card the user approves). when: daily (time, days), every (every_minutes, from, to, days: repeats within the day) or change (wakes when its sources change and the digest says it matters, or a line has one of its match words). sources: source names from assistant_routine_list. instructions: what to do each time, in the user's words. auto_writes: calendar, meetingNotes or notionTodo the routine may do without a card (only if the user asked). tools: the exact names (as you call them, e.g. gmail__label_thread) of every tool its instructions need that would otherwise ask or leave a card; the card shows them and approving lets them run in this routine's turns only, even after reading mail; one the table has off comes on as ask for other turns (an irreversible tool still asks each time and stays off until the user switches it on). skip_if_quiet: no turn when nothing is new in its sources. days: mon…sun. Times HH:mm.",
              routineFields, required: ["name", "when", "instructions"]),
-        tool("assistant_routine_edit", "Ask to change a routine by id: give only the fields that change (on: false to pause it). Fewer runs, sources or card-free writes and turning it off apply at once in the user's own turn (undo chip); anything that does more is a card. The night summary changes only its time and name.",
+        tool("assistant_routine_edit", "Ask to change a routine by id: give only the fields that change (on: false to pause it). Fewer runs, sources or card-free writes and turning it off apply at once in the user's own turn (undo chip); anything that does more (more tools too) is a card. To make an existing routine stop waiting on cards, add the tools it needs here. The night summary changes only its time and name.",
              routineFields.merging(["id": text, "on": ["type": "boolean"]]) { a, _ in a }, required: ["id"]),
         tool("assistant_routine_remove", "Ask to remove a routine by id (at once in the user's own turn, with an undo chip). The night summary cannot be removed.", ["id": text, "why": text], required: ["id"]),
         tool("assistant_feed_list", "The added sources (an outside MCP server's read tool the app reads by itself) and the read tools the user could add as sources."),
@@ -93,7 +93,8 @@ public final class AssistantTools: ToolProvider {
         "name": text, "when": ["type": "string", "enum": AssistantRoutine.When.allCases.map(\.rawValue)], "time": text,
         "days": ["type": "array", "items": ["type": "string", "enum": dayNames]], "every_minutes": ["type": "integer"], "from": text, "to": text,
         "match": ["type": "array", "items": text], "sources": ["type": "array", "items": text], "instructions": text,
-        "auto_writes": ["type": "array", "items": ["type": "string", "enum": AssistantRoutine.autoOptions]], "skip_if_quiet": ["type": "boolean"], "why": text]
+        "auto_writes": ["type": "array", "items": ["type": "string", "enum": AssistantRoutine.autoOptions]],
+        "tools": ["type": "array", "items": text], "skip_if_quiet": ["type": "boolean"], "why": text]
     static let dayNames = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"]
 
     // Served here, since the assistant has no chat for SkillLink to find; listed only when there are skills.
@@ -346,6 +347,11 @@ public final class AssistantTools: ToolProvider {
             if r.when == .every { row["every_minutes"] = r.interval; row["from"] = AssistantSettingKey.clock(r.start); row["to"] = AssistantSettingKey.clock(r.end) }
             if r.when == .change { row["match"] = r.match ?? [] }
             if let auto = r.autoWrites, !auto.isEmpty { row["auto_writes"] = auto }
+            if !r.toolList.isEmpty {
+                row["tools"] = r.toolList
+                let notes = r.toolList.reduce(into: [String: String]()) { out, name in out[name] = center.routineToolNote(name, opens: false) }
+                if !notes.isEmpty { row["tool_notes"] = notes }
+            }
             if r.skipQuiet == true { row["skip_if_quiet"] = true }
             if r.isSystem { row["fixed"] = "always on, cannot be removed; time and name change" }
             if let last = center.lastRun(r.id) { row["last_run"] = AssistantContext.stamp(last) }
@@ -418,6 +424,15 @@ public final class AssistantTools: ToolProvider {
         if let sources = strings("sources") { r.sources = sources }
         if let text = a["instructions"] as? String { r.instructions = String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(2000)) }
         if let auto = strings("auto_writes") { r.autoWrites = auto }
+        if let tools = strings("tools") {
+            var seen = Set<String>()
+            let list = tools.filter { seen.insert($0).inserted }
+            // A new name must be one of the table's tools (as the assistant calls it); one already there may have gone offline.
+            if let bad = list.first(where: { !r.toolList.contains($0) && center.toolRule($0) == nil }) {
+                return fail("\(bad) is not a tool you can have; give the exact name as you call it (server__tool).")
+            }
+            r.tools = list.isEmpty ? nil : list
+        }
         if let skip = a["skip_if_quiet"] as? Bool { r.skipQuiet = skip }
         if r.when == .every && r.every == nil { r.every = max(120, s.minEvery) }
         if r.when == .change && r.match == nil { r.match = [] }

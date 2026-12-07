@@ -101,6 +101,8 @@ enum AssistantApp {
         center.requestable = { AssistantToolTable.requestable() }
         center.accessInfo = { AssistantToolTable.accessInfo($0) }
         center.grantAlways = { AssistantToolTable.allowAlways($0) }
+        center.toolRule = { AssistantToolTable.rule($0) }
+        center.openTool = { AssistantToolTable.openForRoutine($0) }
         AssistantPolicy.serverOutside = { ExternalMCP.marksOutside($0) }
         center.startPlan = { [weak discussion] plan in
             guard let discussion else { return .failure(.noEngine) }
@@ -335,6 +337,19 @@ enum AssistantApp {
 
     // Servers the assistant sees (Settings → MCP, "All AIs + Assistant") that are connected, with their read tools: what an
     // added source may call. Read on the main thread.
+    /// What a routine may list to use without a card, by server: the outside tools the assistant sees and the app's
+    /// calendar and TODO writes (Mendeley's reads already run, its writes are never the assistant's).
+    static func routineToolChoices() -> [(String, [String])] {
+        var groups: [String: [String]] = [:]
+        for tool in ExternalMCP.shared.tools(for: nil) {
+            guard let name = tool["name"] as? String, let server = ExternalMCP.server(of: name), AssistantToolTable.rule(name)?.shown == true else { continue }
+            groups[server, default: []].append(name)
+        }
+        var out = groups.sorted { $0.key < $1.key }.map { ($0.key, $0.value.sorted()) }
+        out.append(("AI Illuminati", AssistantPolicy.appWrites.sorted()))
+        return out
+    }
+
     static func feedTools() -> [String: [String]] {
         let find = { () -> [String: [String]] in
             var out: [String: [String]] = [:]

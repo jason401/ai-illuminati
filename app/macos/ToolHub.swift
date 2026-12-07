@@ -171,8 +171,10 @@ final class ToolHub {
         func tableRule(_ name: String) -> AssistantToolRule? {
             [.user, .background, .tainted].contains(assistant) ? AssistantToolTable.rule(name) : nil
         }
+        // The routine that woke the turn lets the tools it lists run without a card (the user approved it with them).
+        let routineTools = assistant != nil ? center.routineTools(for: context.room) : []
         func decision(_ name: String, rule: AssistantToolRule, outside: Bool, granted: Bool) -> AssistantDecision {
-            AssistantPolicy.decide(rule, present: present, outside: outside || assistant == .tainted, granted: granted)
+            AssistantPolicy.decide(rule, present: present, outside: outside || assistant == .tainted, granted: granted, routine: routineTools.contains(name))
         }
         func allowed(_ name: String, outside: Bool = false) -> Bool {
             guard let assistant else { return !AssistantFiles.names.contains(name) }
@@ -400,6 +402,25 @@ enum AssistantToolTable {
         }
         names += (AssistantPolicy.appReads.union(AssistantPolicy.appWrites)).sorted().filter { ExternalMCP.soloRule(app, $0) == .off }
         return names
+    }
+
+    /// A tool a routine lists, approved with it (AssistantCenter.openRoutineTools picks which): blocked → ask, off while the
+    /// assistant is alone → same. Other turns still ask; the routine's own run it.
+    static func openForRoutine(_ name: String) {
+        guard let rule = rule(name), rule.shown, !rule.irreversible else { return }
+        if AssistantPolicy.appReads.contains(name) || AssistantPolicy.appWrites.contains(name) {
+            if rule.solo == .off { ExternalMCP.shared.setSolo(app, name, nil) }
+            return
+        }
+        if Mendeley.toolDefinitions.contains(where: { $0.name == name }) {
+            if rule.general == .off { Mendeley.shared.setRule(name, .ask) }
+            if rule.solo == .off { Mendeley.shared.setSolo(name, nil) }
+            return
+        }
+        guard let server = ExternalMCP.server(of: name), let status = ExternalMCP.shared.statusNow[server],
+              let tool = status.tools.first(where: { offered(server, $0) == name }) else { return }
+        if rule.general == .off { ExternalMCP.shared.setRules(server, [tool: .ask]) }
+        if rule.solo == .off { ExternalMCP.shared.setSolo(server, tool, nil) }
     }
 
     static func accessInfo(_ name: String) -> (blocked: Bool, irreversible: Bool)? {

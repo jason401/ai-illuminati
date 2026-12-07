@@ -152,6 +152,13 @@ extension AssistantCenter {
         if case .routine(let r)? = action["To"].flatMap(AssistantSettingValue.decoded), !r.instructions.isEmpty {
             lines[L("지시문", "Instructions")] = r.instructions
         }
+        // The tools it would use without a card, each with why it still would not (off, irreversible).
+        if case .routine(let r)? = action["To"].flatMap(AssistantSettingValue.decoded), !r.toolList.isEmpty {
+            let old: [String] = { if case .routine(let o)? = action["From"].flatMap(AssistantSettingValue.decoded) { return o.toolList }; return [] }()
+            lines[L("카드 없이 쓸 도구", "Tools without a card")] = r.toolList.map { name in
+                routineToolNote(name, opens: !old.contains(name)).map { name + " (" + $0 + ")" } ?? name
+            }.joined(separator: "\n")
+        }
         if case .feed(let f)? = action["To"].flatMap(AssistantSettingValue.decoded) {
             lines[L("인자", "Arguments")] = f.arguments
         }
@@ -188,6 +195,7 @@ extension AssistantCenter {
             guard key.read(settings, persona) == from else { return fail(L("그 사이 값이 바뀌어서 적용하지 않았어.", "The value changed meanwhile, so nothing was applied.")) }
             if let why = rowProblem(to, replacing: from) { return fail(why) }
             apply(key, to, by: "card", message: nil)
+            if case .routine(let r) = to { openRoutineTools(r, old: { if case .routine(let o) = from { return o }; return nil }()) }
             if let change = lastChange { chips.append(LaneChip(kind: .setting, id: change, text: "\(key.title) \(from.shown) → \(to.shown)")) }
         }
         plan.state = .done; plan.result = L("적용함", "Applied")

@@ -73,6 +73,16 @@ var looser = AssistantToolRule(general: .ask, solo: .allow, reads: false)
 expect(AssistantPolicy.decide(looser, present: false, outside: false, granted: false) == .ask, "a solo value looser than the rule is ignored")
 looser.general = .off
 expect(AssistantPolicy.decide(looser, present: false, outside: false, granted: false) == .off, "blocked stays off alone")
+// A tool the turn's routine lists runs alone and after outside writing; the user's off stays off, an irreversible one asks.
+expect(AssistantPolicy.decide(AssistantToolRule(general: .ask, reads: false), present: false, outside: true, granted: false, routine: true) == .allow
+       && AssistantPolicy.decide(AssistantToolRule(general: .allow, solo: .ask, reads: false), present: false, outside: true, granted: false, routine: true) == .allow,
+       "a routine's listed tool runs without a card, even after outside writing")
+expect(AssistantPolicy.decide(AssistantToolRule(general: .off, reads: false), present: false, outside: false, granted: false, routine: true) == .off
+       && AssistantPolicy.decide(AssistantToolRule(general: .ask, solo: .off, reads: false), present: false, outside: false, granted: false, routine: true) == .off
+       && AssistantPolicy.decide(AssistantToolRule(general: .ask, reads: false, shown: false), present: false, outside: false, granted: false, routine: true) == .off
+       && AssistantPolicy.decide(AssistantToolRule(general: .ask, reads: false, irreversible: true), present: false, outside: false, granted: false, routine: true) == .ask
+       && AssistantPolicy.decide(AssistantToolRule(general: .allow, reads: false, irreversible: true), present: false, outside: true, granted: false, routine: true) == .ask,
+       "a routine never opens what the user switched off, nor an irreversible tool")
 let folder = root.appendingPathComponent("files")
 try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
 let inside = folder.appendingPathComponent("readme.txt"), outside = root.appendingPathComponent("outside.txt")
@@ -885,6 +895,38 @@ expect(rr["pause"]?.contains("applied") == true && weekly?.on == false && rr["mo
        "pausing applies at once; turning on with more days is a card")
 let pauseChip = lane.messages.last?.chips?.first { $0.kind == .setting }
 expect(pauseChip.map { lane.undoSetting($0.id) == .done } == true && lane.settings.routineList.first { $0.name == "주간 계획" }?.on == true, "the chip undoes the pause")
+// The tools a routine lists: only names of the table, added by a card that shows each one and why it would still ask.
+for plan in lane.store.plans where plan.state == .proposed { lane.reject(plan.id) }
+lane.toolRule = { name in
+    name == "gmail__label_thread" ? AssistantToolRule(general: .ask, reads: false)
+        : name == "gmail__trash_thread" ? AssistantToolRule(general: .ask, reads: false, irreversible: true)
+        : name == "gmail__unlabel_thread" ? AssistantToolRule(general: .off, reads: false)
+        : name == "gmail__delete_label" ? AssistantToolRule(general: .off, reads: false, irreversible: true) : nil
+}
+var openedTools: [String] = []
+lane.openTool = { openedTools.append($0) }
+let weeklyID = lane.settings.routineList.first { $0.name == "주간 계획" }?.id ?? ""
+var toolReplies: [String: String] = [:]
+lane.runTurn = { turn in
+    guard turn.trigger.kind == .user else { return .success("QUIET") }
+    let room = ToolContext(room: turn.room, roots: [])
+    toolReplies["bad"] = text(AssistantTools.shared.call("assistant_routine_edit", ["id": weeklyID, "tools": ["nope__x"]], context: room))
+    toolReplies["add"] = text(AssistantTools.shared.call("assistant_routine_edit", ["id": weeklyID, "tools": ["gmail__label_thread", "gmail__trash_thread", "gmail__label_thread", "gmail__unlabel_thread", "gmail__delete_label"]], context: room))
+    return .success("done")
+}
+laneClock = laneClock.addingTimeInterval(60)
+expect(lane.send("주간 계획이 Gmail 라벨을 카드 없이 달게 해 줘") == nil, "the user asks for a routine's tools")
+spin { toolReplies["add"] != nil && lane.working == nil }
+let toolCard = lane.store.plans.first { $0.state == .proposed && $0.action?["Key"] == "routine:" + weeklyID }
+let toolLine = toolCard.map { lane.settingsCardLines($0).values.first { $0.hasPrefix("gmail__label_thread") } ?? "" } ?? ""
+expect(toolReplies["bad"]?.contains("not a tool") == true && toolReplies["add"]?.contains("card") == true && lane.settings.routine(weeklyID)?.toolList.isEmpty == true,
+       "an unknown tool is refused; adding tools waits for a card: \(toolReplies)")
+expect(toolLine.contains("gmail__trash_thread (") && toolLine.contains("gmail__unlabel_thread (") && toolLine.contains("gmail__delete_label (")
+       && !toolLine.contains("gmail__label_thread ("), "the card shows each tool and why one would not simply run: \(toolLine)")
+expect(toolCard.map { lane.approve($0.id) == nil } == true
+       && lane.settings.routine(weeklyID)?.toolList == ["gmail__label_thread", "gmail__trash_thread", "gmail__unlabel_thread", "gmail__delete_label"],
+       "the card adds exactly the tools it showed, once each")
+expect(openedTools == ["gmail__unlabel_thread"], "approving switches on the newly listed tool that was off, never an irreversible one: \(openedTools)")
 // A routine's own card-free writes run even in a turn that read outside writing; another routine's proposal stays a card.
 for plan in lane.store.plans where plan.state == .proposed { lane.reject(plan.id) }
 var autoSettings = lane.settings
@@ -892,7 +934,9 @@ autoSettings.calendarName = "Mine"
 autoSettings.routines = autoSettings.routineList + [
     AssistantRoutine(id: "autocal", name: "Auto", sources: ["mail"], instructions: "Block time", autoWrites: ["calendar"]),
     AssistantRoutine(id: "cardcal", name: "Card", sources: ["mail"], instructions: "Block time")]
+if let i = autoSettings.routines?.firstIndex(where: { $0.id == "autocal" }) { autoSettings.routines?[i].tools = ["gmail__label_thread"] }
 lane.settings = autoSettings
+var autoTools: [String: Set<String>] = [:]
 lane.store.applySync(.mail, items: [SourceItem(id: "m-a", text: "A <a@x>: hi")], now: laneClock.addingTimeInterval(-7_200))
 lane.store.applySync(.mail, items: [SourceItem(id: "m-a", text: "A <a@x>: hi"), SourceItem(id: "m-b", text: "B <b@x>: meet Friday 2pm")], now: laneClock.addingTimeInterval(-60))
 lane.startPlan = { _ in .success("routine:test") }
@@ -901,6 +945,7 @@ lane.runTurn = { turn in
     let start = DateFormatter(); start.locale = Locale(identifier: "en_US_POSIX"); start.dateFormat = "yyyy-MM-dd'T'HH:mm"
     let from = laneClock.addingTimeInterval(86_400)
     autoTainted[turn.trigger.routine ?? ""] = turn.trigger.tainted
+    autoTools[turn.trigger.routine ?? ""] = lane.routineTools(for: turn.room)
     _ = AssistantTools.shared.call("assistant_propose_routine", ["kind": "calendar", "title": turn.trigger.routine ?? "", "start": start.string(from: from),
                                                                   "end": start.string(from: from.addingTimeInterval(1800))], context: ToolContext(room: turn.room, roots: []))
     return .success("QUIET")
@@ -916,6 +961,7 @@ let autoPlan = lane.store.plans.first { $0.goal.hasSuffix("autocal") }, cardPlan
 expect(autoTainted["autocal"] == true && autoPlan?.tainted == true && autoPlan?.auto == true && autoPlan?.state == .started
        && cardPlan?.state == .proposed && cardPlan?.auto != true,
        "the routine's chosen write starts without a card; the other routine's stays a card: \(String(describing: autoPlan?.state)) \(String(describing: cardPlan?.state))")
+expect(autoTools["autocal"] == ["gmail__label_thread"] && autoTools["cardcal"] == [], "a turn gets the tools of the routine that woke it only: \(autoTools)")
 for plan in lane.store.plans where plan.state == .proposed { lane.reject(plan.id) }
 lane.startPlan = nil
 

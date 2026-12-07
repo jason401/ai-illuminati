@@ -20,6 +20,7 @@ public struct AssistantRoutine: Codable, Equatable, Identifiable {
     public var sources: [String]             // AssistantSource raw values whose new lines go into its turn
     public var instructions: String
     public var autoWrites: [String]? = nil   // calendar, meetingNotes, notionTodo: its turn's proposals of these start without a card
+    public var tools: [String]? = nil        // tools (as the assistant calls them) its turns use without a card (AssistantPolicy.decide)
     public var skipQuiet: Bool? = nil        // nothing new in its sources since the last run: no turn at all (no quota)
     public var system: Bool? = nil           // the night pass
     public var template: String? = nil       // which template it came from
@@ -33,6 +34,8 @@ public struct AssistantRoutine: Codable, Equatable, Identifiable {
     }
 
     public static let autoOptions = ["calendar", "meetingNotes", "notionTodo"]
+    public static let toolsMax = 20
+    public var toolList: [String] { tools ?? [] }
     public static let nightID = "night"
     public static func newID() -> String { "r" + String(UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "").prefix(9)) }
     public static func validID(_ id: String) -> Bool { AssistantFeed.validID(id) }
@@ -118,6 +121,7 @@ public struct AssistantRoutine: Codable, Equatable, Identifiable {
         var parts = [name, whenText(minEvery: 0), on ? L("켬", "on") : L("끔", "off")]
         if !sources.isEmpty { parts.append(L("출처 ", "sources ") + sources.joined(separator: ", ")) }
         if let auto = autoWrites, !auto.isEmpty { parts.append(L("카드 없이 ", "no card ") + auto.joined(separator: ", ")) }
+        if !toolList.isEmpty { parts.append(L("도구 ", "tools ") + toolList.joined(separator: ", ")) }
         if skipQuiet == true { parts.append(L("새 게 없으면 건너뜀", "skips when nothing is new")) }
         if !instructions.isEmpty { parts.append("“" + String(instructions.prefix(120)) + (instructions.count > 120 ? "…" : "") + "”") }
         return parts.joined(separator: " · ")
@@ -217,6 +221,7 @@ public struct AssistantRoutine: Codable, Equatable, Identifiable {
         if new.when != old.when || new.instructions != old.instructions { more = true }
         if !Set(new.sources).isSubset(of: Set(old.sources)) { more = true }
         if !Set(new.autoWrites ?? []).isSubset(of: Set(old.autoWrites ?? [])) { more = true }
+        if !Set(new.toolList).isSubset(of: Set(old.toolList)) { more = true }
         if old.skipQuiet == true && new.skipQuiet != true { more = true }
         if !Set(new.dayList).isSubset(of: Set(old.dayList)) { more = true }
         if new.when == .every && (new.interval < old.interval || new.start < old.start || new.end > old.end) { more = true }
@@ -242,6 +247,8 @@ public struct AssistantRoutine: Codable, Equatable, Identifiable {
         if when == .change && sources.isEmpty { return L("변화를 볼 출처를 하나 이상 골라 줘.", "Pick at least one source to watch.") }
         if let bad = (autoWrites ?? []).first(where: { !Self.autoOptions.contains($0) }) { return L("카드 없이 할 수 없는 일이야: ", "Not allowed without a card: ") + bad }
         if (match ?? []).count > 30 { return L("조건 단어는 30개까지야.", "30 words at most.") }
+        if toolList.count > Self.toolsMax { return L("도구는 \(Self.toolsMax)개까지야.", "\(Self.toolsMax) tools at most.") }
+        if let bad = toolList.first(where: { $0.isEmpty || $0.count > 120 || AssistantPolicy.ownTools.contains($0) }) { return L("이 도구는 넣을 수 없어: ", "This tool cannot be listed: ") + bad }
         return nil
     }
 }

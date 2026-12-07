@@ -95,6 +95,8 @@ public final class AssistantCenter: ObservableObject {
     public var requestable: () -> [String] = { [] }             // tools it cannot use now but the user can switch on
     public var accessInfo: (String) -> (blocked: Bool, irreversible: Bool)? = { _ in nil }   // nil: not a tool it may ask for
     public var grantAlways: ((String) -> String?)?             // nil or why not; main thread
+    public var toolRule: (String) -> AssistantToolRule? = { _ in nil }   // the table's rule for a tool; nil: not one it can have
+    public var openTool: ((String) -> Void)?                   // a routine's tool the table has off: on as "ask" (block → ask, solo off → same)
     // Outside MCP servers the assistant sees, with their read tools (Settings → MCP): what an added source may call.
     public var readTools: () -> [String: [String]] = { [:] }
     public static let toolCardLife: TimeInterval = 86_400       // an exact-call card older than this no longer runs
@@ -683,6 +685,37 @@ public final class AssistantCenter: ObservableObject {
     public func outsideInput(for room: UUID) -> Bool {
         lock.lock(); defer { lock.unlock() }
         return rooms[room]?.outside == true
+    }
+    /// The tools the routine that woke this turn lists (read from the settings now, so a tool taken off stops at once).
+    public func routineTools(for room: UUID) -> Set<String> {
+        lock.lock()
+        let id = rooms[room]?.routine
+        lock.unlock()
+        return Set(id.flatMap { settings.routine($0) }?.toolList ?? [])
+    }
+    /// Why a tool a routine lists would not simply run without a card (nil: it will). opens: approving the routine now
+    /// switches it on (a newly listed tool the table has off; `openRoutineTools`). An irreversible tool asks each time and
+    /// stays off until the user switches it on in Settings, as does a server the assistant does not use.
+    public func routineToolNote(_ name: String, opens: Bool = true) -> String? {
+        guard let rule = toolRule(name) else { return L("지금 없는 도구", "not available now") }
+        if !rule.shown { return L("비서가 이 서버를 안 써: 설정 → MCP에서 켜야 써", "the assistant does not use this server: switch it on in Settings → MCP") }
+        let off = rule.general == .off || rule.solo == .off
+        if rule.irreversible {
+            return off ? L("꺼져 있음: 되돌릴 수 없는 도구라 설정 → MCP에서만 켤 수 있어", "off: an irreversible tool is switched on only in Settings → MCP")
+                : L("되돌릴 수 없어서 매번 카드", "irreversible: a card each time")
+        }
+        if off { return opens ? L("지금 꺼져 있음 → 이 루틴과 함께 켜짐 (다른 방에서는 묻기)", "off now → switched on with this routine (asks elsewhere)")
+                              : L("꺼져 있음: 설정 → MCP에서 켜야 써", "off: switch it on in Settings → MCP") }
+        return nil
+    }
+    /// The tools a routine newly lists that the table has off come on as "ask" (other turns still ask; this routine's run
+    /// them): the user approved them with the routine, on its card or in the editor. Irreversible ones stay as they are.
+    public func openRoutineTools(_ new: AssistantRoutine, old: AssistantRoutine?) {
+        for name in new.toolList where !(old?.toolList ?? []).contains(name) {
+            guard let rule = toolRule(name), rule.shown, !rule.irreversible, rule.general == .off || rule.solo == .off else { continue }
+            openTool?(name)
+            store.dayLine(L("루틴 도구 켬 (묻기): ", "Routine tool on (ask): ") + name)
+        }
     }
     // Grants from access cards (AssistantGrants.swift).
     public func hasGrant(_ tool: String) -> Bool { store.hasGrant(tool, now: now()) }

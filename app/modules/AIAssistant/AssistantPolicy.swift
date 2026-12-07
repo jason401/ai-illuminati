@@ -79,12 +79,14 @@ public enum AssistantPolicy {
     }
 
     /// The table, in order: the server off for the assistant, or the rule blocks → off; nobody watching → the stricter of
-    /// the rule and the solo column; a grant the user gave (one call, today) → allow; outside writing read this turn (or
-    /// woke it) → a tool that is not a read asks, even when granted.
-    public static func decide(_ rule: AssistantToolRule, present: Bool, outside: Bool, granted: Bool) -> AssistantDecision {
+    /// the rule and the solo column; the turn's routine lists the tool → allow, outside writing or not (the user approved
+    /// that routine with its tools; an off stays off and an irreversible tool still asks); a grant the user gave (one call,
+    /// today) → allow; outside writing read this turn (or woke it) → a tool that is not a read asks, even when granted.
+    public static func decide(_ rule: AssistantToolRule, present: Bool, outside: Bool, granted: Bool, routine: Bool = false) -> AssistantDecision {
         guard rule.shown else { return .off }
         var decision = rule.general
         if !present, let solo = rule.solo { decision = stricter(decision, solo) }
+        if routine && decision != .off && !rule.irreversible { return .allow }
         if granted { decision = .allow }
         if outside && !rule.reads && decision == .allow { decision = .ask }
         return decision
@@ -99,7 +101,7 @@ public enum AssistantPolicy {
         switch profile {
         case .user:
             return """
-            This turn: the user wrote to you and is here. Your tools follow the user's table (Settings → MCP): a tool set to ask shows the user an approval card. A tool you need but do not have: ask with assistant_request_access. Use a plan card for chats and TODOs.
+            This turn: the user wrote to you and is here. Your tools follow the user's table (Settings → MCP): a tool set to ask shows the user an approval card. A tool you need but do not have: ask with assistant_request_access. Use a plan card for chats and TODOs. A routine you add or change lists in its tools field every tool its turns will call that would otherwise ask: the one routine card asks the user for them, so do not send the user to Settings for that.
             """
         case .background:
             return """

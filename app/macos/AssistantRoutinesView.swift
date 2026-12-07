@@ -99,6 +99,7 @@ struct AssistantRoutinesPage: View {
                     Text(routine.name).fontWeight(.semibold).foregroundStyle(routine.on ? .primary : .secondary)
                     if routine.isSystem { Text(L("항상 켜짐", "Always on")).font(.caption).foregroundStyle(.secondary) }
                     if routine.autoWrites?.isEmpty == false { Text(L("카드 없이: ", "No card: ") + (routine.autoWrites ?? []).map(Self.autoTitle).joined(separator: ", ")).font(.caption).foregroundStyle(.orange) }
+                    if !routine.toolList.isEmpty { Text(L("도구 \(routine.toolList.count)개", "\(routine.toolList.count) tools")).font(.caption).foregroundStyle(.orange).help(routine.toolList.joined(separator: "\n")) }
                 }
                 Text(routine.whenText(minEvery: shown.minEvery) + " · " + sourcesText(routine)).font(.caption).foregroundStyle(.secondary)
                 if routine.isSystem {
@@ -165,8 +166,9 @@ struct AssistantRoutineEditor: View {
     @StateObject private var draft: AssistantRoutineDraft
     let isNew: Bool
     let close: () -> Void
+    private let original: AssistantRoutine
     init(center: AssistantCenter, routine: AssistantRoutine, isNew: Bool, close: @escaping () -> Void) {
-        self.center = center; self.isNew = isNew; self.close = close
+        self.center = center; self.isNew = isNew; self.close = close; original = routine
         _draft = StateObject(wrappedValue: AssistantRoutineDraft(routine))
     }
 
@@ -198,6 +200,7 @@ struct AssistantRoutineEditor: View {
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     autoField
+                    toolsField
                     if draft.routine.when != .change && !draft.routine.sources.isEmpty {
                         Toggle(L("고른 출처에 새 게 없으면 건너뛰기 (쿼터 아낌)", "Skip when its sources have nothing new (saves quota)"),
                                isOn: Binding(get: { draft.routine.skipQuiet == true }, set: { draft.routine.skipQuiet = $0 }))
@@ -297,6 +300,39 @@ struct AssistantRoutineEditor: View {
         }
     }
 
+    // The tools its turns use without a card: any tool of the table the assistant sees (outside servers, the app's calendar
+    // and TODO writes), with why one would still ask (off, irreversible).
+    private var toolsField: some View {
+        let chosen = draft.routine.toolList
+        let choices = AssistantApp.routineToolChoices().map { ($0.0, $0.1.filter { !chosen.contains($0) }) }.filter { !$0.1.isEmpty }
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(L("카드 없이 쓸 도구", "Tools without a card"))
+                Spacer()
+                Menu(L("도구 추가", "Add a tool")) {
+                    ForEach(choices, id: \.0) { group in
+                        Menu(group.0) {
+                            ForEach(group.1, id: \.self) { name in Button(name) { draft.routine.tools = chosen + [name] } }
+                        }
+                    }
+                }
+                .fixedSize().disabled(choices.isEmpty || chosen.count >= AssistantRoutine.toolsMax)
+            }
+            ForEach(chosen, id: \.self) { name in
+                HStack(spacing: 6) {
+                    Text(name).font(.caption.monospaced())
+                    if let note = center.routineToolNote(name, opens: !(isNew ? [] : original.toolList).contains(name)) { Text(note).font(.caption).foregroundStyle(.orange) }
+                    Spacer()
+                    Button { let rest = chosen.filter { $0 != name }; draft.routine.tools = rest.isEmpty ? nil : rest } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
+                        .buttonStyle(.plainHit).frame(width: 22, height: 22).help(L("빼기", "Remove"))
+                }
+            }
+            Text(L("이 루틴이 깨운 턴에서만, 메일을 읽은 뒤에도 묻지 않고 써. 꺼져 있던 도구는 저장할 때 '묻기'로 켜져 (다른 방은 계속 물어). 되돌릴 수 없는 도구는 매번 카드야. 비서에게 루틴을 부탁하면 필요한 도구를 루틴 카드에 같이 담아 와.",
+                   "Only in turns this routine wakes, without asking even after reading mail. A tool that was off comes on as Ask when you save (other chats still ask). An irreversible one asks each time. Ask the assistant for a routine and its card brings the tools it needs."))
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
     private func minutes(_ key: KeyPath<AssistantRoutine, Int>, _ set: ((Int) -> Void)? = nil) -> Binding<Date> {
         Binding(get: {
             let m = draft.routine[keyPath: key]
@@ -320,6 +356,7 @@ struct AssistantRoutineEditor: View {
         var list = center.settings.routineList
         if let i = list.firstIndex(where: { $0.id == r.id }) { list[i] = r } else { list.append(r) }
         center.settings.routines = list
+        center.openRoutineTools(r, old: isNew ? nil : original)
         close()
     }
 }

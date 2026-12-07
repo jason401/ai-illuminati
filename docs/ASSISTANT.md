@@ -36,8 +36,13 @@ write without a card, and whether it skips when nothing is new.
 - **Without a card**: calendar blocks, Meeting Notes or Notion To Do pages proposed in that routine's own turns start
   at once, even after reading mail or messages (you chose it for that routine); everything else stays a card, and
   sending or deleting always is.
+- **Tools without a card**: the tools (Gmail labels, a Notion page update…) that routine's own turns call without
+  asking, even after reading mail. Pick them in the editor, or ask the assistant for a routine: its one routine card lists
+  the tools it needs, so nothing has to be found in Settings → MCP. A listed tool that was off comes on as *Ask* when
+  you approve or save (other chats still ask); an irreversible one (trash, delete) still asks each time and stays off
+  until you switch it on there.
 - **Night summary and memory tidy** is always listed and always on: memory depends on it. Only its time and name change.
-- From the lane, adding a routine, turning one on, more days or runs, new instructions and card-free writes come as a
+- From the lane, adding a routine, turning one on, more days or runs, new instructions, card-free writes and tools come as a
   card; pausing, removing, fewer runs or sources apply at once with an Undo chip. The iPhone board panel turns routines
   on and off. A new install starts with the morning brief and the night pass only.
 

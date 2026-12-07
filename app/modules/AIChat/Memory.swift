@@ -1,4 +1,6 @@
 import Foundation
+import CryptoKit
+import Security
 import AIAccounts
 import AILocalization
 import AIProjects
@@ -14,7 +16,6 @@ import AIWorkspace
 // a knowledge review or to the other Macs. Every other fact goes to every AI, Enterprise accounts too.
 // Locked facts and their history are saved apart, in memory/enterprise.json: an older app reads only memory.json, so it can
 // neither give them to every chat nor send them to iCloud, and its next save cannot write them back without their lock.
-// That file is sealed (EnterpriseSeal.swift), so an AI that reads the disk directly gets nothing from it either.
 // Next to it: skills (Skills.swift) are procedures listed by name under [Skills] and read in full with skill_read;
 // AI proposals (memory_propose, skill_propose) wait in the candidate inbox (KnowledgeCandidates.swift) until an idle
 // hidden review meeting adds, changes or drops them (KnowledgeReview.swift; the user's facts and 🔒 skills only after
@@ -185,24 +186,19 @@ public final class MemoryStore: ObservableObject {
     @Published public private(set) var keptCopy: URL?
     // memory.json is there but could not be read, and nothing is saved over it yet (Settings ▸ Memory says so).
     @Published public private(set) var fileUnreadable = false
-    // enterprise.json waits for its key: not asked yet (the first Enterprise chat that needs it asks), or the Keychain said no
-    // this run. Its facts are kept as they are; Settings ▸ Memory says so and can ask again.
-    public enum EnterpriseKey: Equatable { case waiting, refused }
-    @Published public private(set) var enterpriseKey: EnterpriseKey?
+    // memory/enterprise.json is there but could not be read: kept as it is, and Enterprise facts cannot be saved until fixed.
+    @Published public private(set) var enterpriseUnreadable = false
     private let lock = NSLock()       // tool calls come from several threads: one change at a time
     private var current = MemoryData()
     private var unreadable = false    // memory.json is there but could not be read: `current` is empty, not emptied
     private var lockedUnreadable = false  // enterprise.json is there but could not be read: kept, and no locked fact is saved
-    private var lockedSaved = LockedMemory()  // what enterprise.json holds: a save that leaves it so never needs the key
-    private var lockedWaiting = false // enterprise.json is sealed and its key is not known yet (lockedUnreadable too)
-    private var lockedNeedsSeal = false  // plain locked facts (before sealing/split) could not be sealed yet (no key)
     private var copied = false        // the unreadable memory.json is copied aside: saving may go over it
     private var kept: String?         // the newest copy's name
     private var recovered: Date?      // when the last one was copied aside (recoveredFile)
     var problem: String?
 
     static var file: URL { URL(fileURLWithPath: AccountStore.supportDir + "/memory/memory.json") }
-    // The locked facts and their history, sealed; no AI of a chat that may not see them reads it from disk (Enterprise.closedReads).
+    // The locked facts and their history; no AI reads it from disk (Enterprise.closedReads).
     static var enterpriseFile: URL { URL(fileURLWithPath: AccountStore.supportDir + "/memory/enterprise.json") }
     static var usageFile: URL { URL(fileURLWithPath: AccountStore.supportDir + "/memory/usage.json") }
     // When an unreadable memory.json was last copied aside, apart from the copies, so removing them never makes
@@ -215,41 +211,75 @@ public final class MemoryStore: ObservableObject {
 
     init() { reload() }
 
-    // Reading never asks the Keychain: a sealed enterprise.json whose key is not known yet waits (lockedWaiting) until an
-    // Enterprise chat needs it (snapshot(for:)). Only moving plain locked facts into it asks at once, outside `lock`.
-    public func reload() { reload(asked: false) }
-    private func reload(asked: Bool) {
+    public func reload() {
+        Self.unsealLegacyIfNeeded()
         lock.lock()
         let decoded = (try? Data(contentsOf: Self.file)).flatMap { try? JSONDecoder().decode(MemoryData.self, from: $0) }
-        let raw = try? Data(contentsOf: Self.enterpriseFile)
-        let plainLocked = raw.map { !EnterpriseSeal.isSealed($0) } == true
-            || decoded.map { $0.items.contains { $0.lock != nil } || $0.history.contains { $0.old.lock != nil } } == true
-        if plainLocked && !asked && EnterpriseSeal.knownKey() == nil && !EnterpriseSeal.refused {
-            lock.unlock()
-            _ = EnterpriseSeal.key(create: raw.map(EnterpriseSeal.isSealed) != true)
-            return reload(asked: true)
-        }
-        let locked = raw.flatMap(Self.lockedMemory)
+        let locked = (try? Data(contentsOf: Self.enterpriseFile)).flatMap { try? JSONDecoder().decode(LockedMemory.self, from: $0) }
         unreadable = decoded == nil && FileManager.default.fileExists(atPath: Self.file.path)
-        // A sealed file without its key (none, a locked Keychain, refused) is unreadable like a broken one: kept as it is.
         lockedUnreadable = locked == nil && FileManager.default.fileExists(atPath: Self.enterpriseFile.path)
-        lockedWaiting = lockedUnreadable && raw.map(EnterpriseSeal.isSealed) == true && EnterpriseSeal.knownKey() == nil
-        lockedSaved = locked ?? LockedMemory()
         copied = false
         kept = Self.copies().max { $0.at < $1.at }?.name
         recovered = (try? Data(contentsOf: Self.recoveredFile)).flatMap { try? JSONDecoder().decode([String: Date].self, from: $0)["at"] }
         current = Self.joined(decoded ?? MemoryData(), locked ?? LockedMemory())
-        // An enterprise.json from before sealing is sealed at once; without the key it stays as it was until the user allows it.
-        var needsSeal = false
-        if let raw, let locked, !EnterpriseSeal.isSealed(raw) { needsSeal = !Self.writeLocked(locked) }
         // A memory.json written before the split may still hold locked facts: move them out at once.
         if let decoded, !lockedUnreadable, decoded.items.contains(where: { $0.lock != nil }) || decoded.history.contains(where: { $0.old.lock != nil }) {
-            if !write(current) { needsSeal = true }
+            _ = Self.write(current, lockedUnreadable: false)
         }
-        lockedNeedsSeal = needsSeal
         let copy = current
         lock.unlock()
         publish(copy)
+    }
+
+    // One-time migration for an enterprise.json sealed by an earlier main build (AIIE1\n + AES-GCM):
+    // runs outside `lock` (reading the Keychain may wait), writes plain 0600 JSON back, then removes the old key.
+    // Never touches the Keychain when enterprise.json is already plain JSON or absent.
+    private static let legacySealMagic = Data("AIIE1\n".utf8)
+    private static let legacyKeyService = "AI Illuminati Enterprise Memory"
+    private static let legacyKeyAccount = "enterprise.json"
+    private static let legacyUnsealLock = NSLock()
+    static var legacyKeyFile: URL { URL(fileURLWithPath: AccountStore.supportDir + "/memory/enterprise.key") }
+
+    private static var usesRealKeychain: Bool {
+        URL(fileURLWithPath: AccountStore.home).standardizedFileURL.path
+            == FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL.path
+    }
+
+    private static func unsealLegacyIfNeeded() {
+        guard let raw = try? Data(contentsOf: enterpriseFile), raw.starts(with: legacySealMagic) else { return }
+        legacyUnsealLock.lock(); defer { legacyUnsealLock.unlock() }
+        guard let fresh = try? Data(contentsOf: enterpriseFile), fresh.starts(with: legacySealMagic) else { return }
+        guard let keyData = readLegacyKey(),
+              let box = try? AES.GCM.SealedBox(combined: fresh.dropFirst(legacySealMagic.count)),
+              let plain = try? AES.GCM.open(box, using: SymmetricKey(data: keyData)),
+              let locked = try? JSONDecoder().decode(LockedMemory.self, from: plain) else { return }
+        let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        guard let encoded = try? encoder.encode(locked),
+              (try? encoded.write(to: enterpriseFile, options: .atomic)) != nil else { return }
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: enterpriseFile.path)
+        deleteLegacyKey()
+    }
+
+    private static func readLegacyKey() -> Data? {
+        guard usesRealKeychain else {
+            guard let data = try? Data(contentsOf: legacyKeyFile), data.count == 32 else { return nil }
+            return data
+        }
+        var out: CFTypeRef?
+        let status = SecItemCopyMatching([kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: legacyKeyService,
+                                          kSecAttrAccount as String: legacyKeyAccount, kSecReturnData as String: true,
+                                          kSecMatchLimit as String: kSecMatchLimitOne] as CFDictionary, &out)
+        guard status == errSecSuccess, let data = out as? Data, data.count == 32 else { return nil }
+        return data
+    }
+
+    private static func deleteLegacyKey() {
+        guard usesRealKeychain else {
+            try? FileManager.default.removeItem(at: legacyKeyFile)
+            return
+        }
+        SecItemDelete([kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: legacyKeyService,
+                       kSecAttrAccount as String: legacyKeyAccount] as CFDictionary)
     }
 
     // The two files as one: locked facts go back among the open ones by when they were saved, changes by when they were made.
@@ -268,24 +298,6 @@ public final class MemoryStore: ObservableObject {
 
     // What is saved now (any thread).
     var snapshot: MemoryData { lock.lock(); defer { lock.unlock() }; return current }
-    // The same for an AI answering a chat with `chat` lock: in an Enterprise chat whose facts this account may see, a sealed
-    // enterprise.json still waiting for its key is opened first (the run's first such chat asks the Keychain, outside `lock`).
-    func snapshot(for chat: EnterpriseLock?, account: Account?) -> MemoryData {
-        if let chat, !chat.isPersonal, let account, Enterprise.permits(account, lock: chat) { unseal() }
-        return snapshot
-    }
-    // Asks for the key when enterprise.json waits to be opened or plain locked facts wait to be sealed, then reloads.
-    func unseal() {
-        let (waiting, needsSeal) = { lock.lock(); defer { lock.unlock() }; return (lockedWaiting, lockedNeedsSeal) }()
-        guard waiting || needsSeal, !EnterpriseSeal.refused else { return }
-        _ = EnterpriseSeal.key(create: needsSeal && !waiting)
-        reload()
-    }
-    // Settings ▸ Memory "Try again": asks the Keychain once more (off the main thread: the prompt waits for the user).
-    public func openEnterprise() {
-        EnterpriseSeal.retry()
-        DispatchQueue.global(qos: .userInitiated).async { self.unseal() }
-    }
     // The same, nil while memory.json cannot be read (KnowledgeSync must not take that for everything deleted).
     var readableSnapshot: MemoryData? { lock.lock(); defer { lock.unlock() }; return unreadable ? nil : current }
     // When the newest unreadable memory.json was kept aside: KnowledgeSync takes the facts gone with it for unread, not deleted.
@@ -294,25 +306,15 @@ public final class MemoryStore: ObservableObject {
     // Changes and saves; true only when it is on disk. A memory.json that could not be read is left as it is by a call that
     // changes nothing, and copied aside first by one that does, like accounts.json (left as it is when that fails too).
     @discardableResult
-    public func update(_ edit: (inout MemoryData) -> Void) -> Bool { update(edit, asked: false) }
-    private func update(_ edit: (inout MemoryData) -> Void, asked: Bool) -> Bool {
+    public func update(_ edit: (inout MemoryData) -> Void) -> Bool {
         lock.lock()
         var next = current
         edit(&next)
-        // A change to the locked facts needs the key: asked outside `lock` (a prompt may wait), then the files are read again
-        // (a waiting enterprise.json opens) and the edit is made once more on what is saved then.
-        if !asked && Self.lockedPart(next) != Self.lockedPart(current) && EnterpriseSeal.knownKey() == nil && !EnterpriseSeal.refused {
-            let sealedThere = (try? Data(contentsOf: Self.enterpriseFile)).map(EnterpriseSeal.isSealed) == true
-            lock.unlock()
-            _ = EnterpriseSeal.key(create: !sealedThere)
-            reload(asked: true)
-            return update(edit, asked: true)
-        }
         if unreadable && !copied && next != current, let copy = Self.copyAside() {
             kept = copy.name
             if Self.mark(copy.at) { recovered = copy.at; copied = true }
         }
-        let saved = (!unreadable || copied && next != current) && write(next)
+        let saved = (!unreadable || copied && next != current) && Self.write(next, lockedUnreadable: lockedUnreadable)
         if saved { current = next; unreadable = false }
         let copy = current
         lock.unlock()
@@ -324,12 +326,11 @@ public final class MemoryStore: ObservableObject {
     private func publish(_ copy: MemoryData) {
         let show = {
             self.data = self.snapshot
-            let (name, unread, waiting, needsSeal) = { self.lock.lock(); defer { self.lock.unlock() }; return (self.kept, self.unreadable, self.lockedWaiting, self.lockedNeedsSeal) }()
+            let (name, unread, lockedUnread) = { self.lock.lock(); defer { self.lock.unlock() }; return (self.kept, self.unreadable, self.lockedUnreadable) }()
             let copy = name.map { Self.file.deletingLastPathComponent().appendingPathComponent($0) }
             if self.keptCopy != copy { self.keptCopy = copy }
             if self.fileUnreadable != unread { self.fileUnreadable = unread }
-            let key: EnterpriseKey? = waiting || needsSeal ? (EnterpriseSeal.refused ? .refused : .waiting) : nil
-            if self.enterpriseKey != key { self.enterpriseKey = key }
+            if self.enterpriseUnreadable != lockedUnread { self.enterpriseUnreadable = lockedUnread }
         }
         if Thread.isMainThread { show() } else { DispatchQueue.main.async(execute: show) }
     }
@@ -363,47 +364,25 @@ public final class MemoryStore: ObservableObject {
     }
 
     // enterprise.json first, so moving locked facts out of memory.json never loses them. An unreadable enterprise.json is
-    // left as it is: saving fails only when there are locked facts to keep. Called with `lock` held.
-    private func write(_ data: MemoryData) -> Bool {
-        let folder = Self.file.deletingLastPathComponent()
+    // left as it is: saving fails only when there are locked facts to keep.
+    private static func write(_ data: MemoryData, lockedUnreadable: Bool) -> Bool {
+        let folder = file.deletingLastPathComponent()
         var open = data
         open.items.removeAll { $0.lock != nil }
         open.history.removeAll { $0.old.lock != nil }
-        let locked = Self.lockedPart(data)
+        let locked = LockedMemory(items: data.items.filter { $0.lock != nil }, history: data.history.filter { $0.old.lock != nil })
         if lockedUnreadable && !locked.isEmpty { return false }
-        // Only when the locked part changed (open edits never need the key), or its file is gone. No file while there is no
-        // locked fact, unless one is there to empty.
-        let writesLocked = !lockedUnreadable
-            && (locked != lockedSaved || !locked.isEmpty && !FileManager.default.fileExists(atPath: Self.enterpriseFile.path))
+        // No file while there is no locked fact, unless one is there to empty.
+        let writesLocked = !lockedUnreadable && (!locked.isEmpty || FileManager.default.fileExists(atPath: enterpriseFile.path))
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            if writesLocked {
-                guard Self.writeLocked(locked) else { return false }
-                lockedSaved = locked
-            }
             let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-            try encoder.encode(open).write(to: Self.file, options: .atomic)
-            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: Self.file.path)
-            return true
-        } catch { return false }
-    }
-
-    static func lockedPart(_ data: MemoryData) -> LockedMemory {
-        LockedMemory(items: data.items.filter { $0.lock != nil }, history: data.history.filter { $0.old.lock != nil })
-    }
-    // enterprise.json as saved: sealed (read with the key already known, never asking), or plain from an app before sealing.
-    static func lockedMemory(_ raw: Data) -> LockedMemory? {
-        let json = EnterpriseSeal.isSealed(raw) ? EnterpriseSeal.knownKey().flatMap { EnterpriseSeal.open(raw, key: $0) } : raw
-        return json.flatMap { try? JSONDecoder().decode(LockedMemory.self, from: $0) }
-    }
-    // Sealed or not at all: no key known (a locked or refused Keychain) fails the save rather than writing the facts plain.
-    private static func writeLocked(_ locked: LockedMemory) -> Bool {
-        guard let json = try? JSONEncoder().encode(locked), let key = EnterpriseSeal.knownKey(),
-              let sealed = EnterpriseSeal.seal(json, key: key) else { return false }
-        do {
-            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            try sealed.write(to: enterpriseFile, options: .atomic)
-            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: enterpriseFile.path)
+            if writesLocked {
+                try encoder.encode(locked).write(to: enterpriseFile, options: .atomic)
+                try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: enterpriseFile.path)
+            }
+            try encoder.encode(open).write(to: file, options: .atomic)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
             return true
         } catch { return false }
     }
@@ -1055,7 +1034,7 @@ public final class MemoryLink: ToolProvider {
     private func sessionTools(_ context: ToolContext, account: Account) -> [[String: Any]] {
         let found = chat(context.room)
         var list: [[String: Any]] = []
-        let data = store.snapshot(for: scope(found), account: account)
+        let data = store.snapshot
         let admitted = admits(found, account)
         if admitted, data.enabled, MemoryStore.leavesOut(data.visible(chat: scope(found), account: account), question: found?.turns.last?.question ?? "") {
             list.append(["name": "memory_search",
@@ -1123,10 +1102,9 @@ public final class MemoryLink: ToolProvider {
         }
         let found = chat(context.room)
         guard admits(found, context.asker) else { return toolFailure("Memory is only for an AI that may answer this chat.") }
-        _ = store.snapshot(for: scope(found), account: context.asker)   // an Enterprise chat's sealed facts open before any change
         if name == "memory_search" {
             guard let account = context.asker, let found else { return toolFailure("Memory search is only for an AI answering a chat.") }
-            let data = store.snapshot(for: scope(found), account: account)
+            let data = store.snapshot
             guard data.enabled else { return toolFailure("Memory is off.") }
             let query = arguments["query"] as? String ?? "", visible = data.visible(chat: scope(found), account: account)
             store.recordUse(MemoryStore.matches(query, in: visible).map(\.id), chat: context.room)
@@ -1166,9 +1144,9 @@ public final class MemoryLink: ToolProvider {
         switch store.remember(arguments["text"] as? String ?? "", room: context.room, turn: turn,
                               roomTitle: found?.title, by: context.asker?.name, lock: lock, scope: factScope) {
         case .saved(let item):
-            return ["content": [["type": "text", "text": MemoryStore.savedNote(item, in: store.snapshot(for: lock, account: context.asker).visible(chat: lock, account: context.asker))]], "isError": false]
+            return ["content": [["type": "text", "text": MemoryStore.savedNote(item, in: store.snapshot.visible(chat: lock, account: context.asker))]], "isError": false]
         case .duplicate(let item):
-            let note = "Already in memory: [" + item.shortID + "] " + item.text + "\n" + MemoryStore.usage(store.snapshot(for: lock, account: context.asker).visible(chat: lock, account: context.asker), organization: item.lock?.organization)
+            let note = "Already in memory: [" + item.shortID + "] " + item.text + "\n" + MemoryStore.usage(store.snapshot.visible(chat: lock, account: context.asker), organization: item.lock?.organization)
             return ["content": [["type": "text", "text": note]], "isError": false]
         case .refused(let why): return toolFailure(why)
         }

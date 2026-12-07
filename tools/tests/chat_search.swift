@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 import AIAccounts
 import AIChatRecords
 @testable import AIRuntime
@@ -658,82 +659,37 @@ func testMemory() {
            "the review meeting and the other Macs read only open facts; so does the assistant, whichever account runs it")
     // Locked facts are saved apart (an older app reads only memory.json), and no AI of a chat that may not see them reads their files.
     let openFile = (try? String(contentsOf: MemoryStore.file, encoding: .utf8)) ?? ""
-    let sealedFile = { (try? Data(contentsOf: MemoryStore.enterpriseFile)) ?? Data() }
-    let lockedTexts = { MemoryStore.lockedMemory(sealedFile())?.items.map(\.text) ?? [] }
+    let lockedFile = { (try? String(contentsOf: MemoryStore.enterpriseFile, encoding: .utf8)) ?? "" }
+    let lockedMode = (try? FileManager.default.attributesOfItem(atPath: MemoryStore.enterpriseFile.path)[.posixPermissions] as? Int) ?? 0
     let reread = MemoryStore()
-    expect(!openFile.contains(schoolFact.text) && openFile.contains(saved.text) && lockedTexts().contains(schoolFact.text) && !lockedTexts().contains(saved.text)
+    expect(!openFile.contains(schoolFact.text) && openFile.contains(saved.text) && lockedFile().contains(schoolFact.text) && !lockedFile().contains(saved.text)
+           && lockedMode == 0o600
            && reread.snapshot.items.map(\.id) == store.snapshot.items.map(\.id) && reread.snapshot.items.first { $0.id == schoolFact.id }?.lock?.organization == "school",
-           "an Enterprise fact is in enterprise.json only, and comes back with its lock in its place")
-    // Sealed: Codex, agy or a full-access Bash reading the file directly get no fact out of it. The key is in a 0600 file of the
-    // test home, never in the real Keychain.
-    let keyMode = (try? FileManager.default.attributesOfItem(atPath: EnterpriseSeal.keyFile.path)[.posixPermissions] as? Int) ?? 0
-    expect(EnterpriseSeal.isSealed(sealedFile()) && sealedFile().range(of: Data(schoolFact.text.utf8)) == nil
-           && sealedFile().range(of: Data("school".utf8)) == nil && !EnterpriseSeal.usesKeychain && keyMode == 0o600,
-           "enterprise.json holds no plain text: no fact, no organization; the test key is a 0600 file, not the Keychain")
-    let keyBytes = try? Data(contentsOf: EnterpriseSeal.keyFile)
-    // An enterprise.json from before sealing is sealed at its first read, with the same key.
-    try? JSONEncoder().encode(LockedMemory(items: [schoolFact], history: [])).write(to: MemoryStore.enterpriseFile)
-    let sealedNow = MemoryStore()
-    expect(EnterpriseSeal.isSealed(sealedFile()) && sealedFile().range(of: Data(schoolFact.text.utf8)) == nil
-           && sealedNow.snapshot.items.contains { $0.id == schoolFact.id && $0.lock != nil }
-           && (try? Data(contentsOf: EnterpriseSeal.keyFile)) == keyBytes,
-           "a plain enterprise.json is sealed when first read, and the existing key is used again")
+           "an Enterprise fact is in a 0600 enterprise.json only, and comes back with its lock in its place")
     try? FileManager.default.removeItem(at: MemoryStore.enterpriseFile)
-    expect(store.update { $0.profile = "open edit" } && lockedTexts().contains(schoolFact.text),
+    expect(store.update { $0.profile = "open edit" } && lockedFile().contains(schoolFact.text),
            "a save that leaves the locked facts as they are writes them again when enterprise.json is gone")
-    // Without the key (deleted, a locked or refused Keychain) the sealed file is unreadable: kept, no Enterprise fact is saved
-    // and no new key is made over it; open facts work as before.
-    let beforeKeyLoss = sealedFile()
-    try? FileManager.default.removeItem(at: EnterpriseSeal.keyFile)
-    EnterpriseSeal.forget()   // the next run: the key is no longer in memory
-    let keyless = MemoryStore()
-    expect(!keyless.snapshot.items.contains { $0.lock != nil }
-           && !keyless.update { $0.items.append(MemoryItem(text: "키 없는 잠긴 사실", lock: locked.enterpriseLock)) }
-           && keyless.update { $0.profile = "open edit without key" } && sealedFile() == beforeKeyLoss
-           && !FileManager.default.fileExists(atPath: EnterpriseSeal.keyFile.path)
-           && keyless.snapshot.items.contains { $0.id == saved.id },
-           "no key: enterprise.json is kept as it is, only Enterprise saves fail, no key is made, open facts still save")
-    keyBytes.map { FileManager.default.createFile(atPath: EnterpriseSeal.keyFile.path, contents: $0, attributes: [.posixPermissions: 0o600]) }
-    // Reading never asks for the key (no Keychain prompt at start, none while MemoryStore holds its lock): a sealed file waits
-    // until an Enterprise chat whose facts this account may see needs it; an open chat or a kept-out account never asks.
-    EnterpriseSeal.forget()
-    store.reload()
-    let waited = !store.snapshot.items.contains { $0.id == schoolFact.id } && EnterpriseSeal.knownKey() == nil
-    _ = chat.memoryRule(claude, chat: locked.id); _ = chat.memoryRule(school, chat: open.id)
-    let stillWaiting = EnterpriseSeal.knownKey() == nil && !store.snapshot.items.contains { $0.id == schoolFact.id }
-    let opened = chat.memoryRule(school, chat: locked.id).contains("금요일") && EnterpriseSeal.knownKey() != nil
-    expect(waited && stillWaiting && opened && store.snapshot.items.contains { $0.id == schoolFact.id },
-           "a sealed enterprise.json waits for its key until its organization's chat needs it, then opens")
-    // A key the Keychain does not give (here: an unreadable key file) is asked once this run, until the user tries again.
-    EnterpriseSeal.forget()
-    try? Data("bad".utf8).write(to: EnterpriseSeal.keyFile)
-    store.reload()
-    _ = chat.memoryRule(school, chat: locked.id)
-    let refused = EnterpriseSeal.refused && !store.snapshot.items.contains { $0.id == schoolFact.id } && sealedFile() == beforeKeyLoss
-    keyBytes.map { try? $0.write(to: EnterpriseSeal.keyFile) }
-    _ = chat.memoryRule(school, chat: locked.id)
-    let notAskedAgain = EnterpriseSeal.knownKey() == nil
-    store.openEnterprise()
-    var keyBack = false
-    for _ in 0..<50 where !keyBack { Thread.sleep(forTimeInterval: 0.05); keyBack = store.snapshot.items.contains { $0.id == schoolFact.id } }
-    expect(refused && notAskedAgain && keyBack && !EnterpriseSeal.refused,
-           "a refused key is not asked again by itself; Settings ▸ Memory's Try Again asks once more and the facts come back")
-    // Plain legacy enterprise.json when Keychain refuses: Settings shows refused + Try Again, and retrying seals it.
-    let plainLegacy = try! JSONEncoder().encode(MemoryStore.lockedPart(store.snapshot))
-    try? plainLegacy.write(to: MemoryStore.enterpriseFile)
-    EnterpriseSeal.forget()
-    try? Data("bad".utf8).write(to: EnterpriseSeal.keyFile)
-    let plainStore = MemoryStore()
-    let plainShownRefused = plainStore.enterpriseKey == .refused && !EnterpriseSeal.isSealed(sealedFile())
-    keyBytes.map { try? $0.write(to: EnterpriseSeal.keyFile) }
-    plainStore.openEnterprise()
-    var plainSealed = false
-    for _ in 0..<50 where !plainSealed {
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
-        plainSealed = EnterpriseSeal.isSealed(sealedFile()) && plainStore.enterpriseKey == nil
-    }
-    expect(plainShownRefused && plainSealed,
-           "a refused key while sealing legacy plain enterprise.json shows refused in Settings, and Try Again seals it")
+    // One-time migration: an enterprise.json sealed by an earlier main build (AIIE1\n + AES-GCM) is unsealed back to
+    // plain 0600 JSON and its legacy key file is removed; without the key, it stays untouched and enterpriseUnreadable is set.
+    let legacyKey = SymmetricKey(size: .bits256)
+    let legacyKeyBytes = legacyKey.withUnsafeBytes { Data($0) }
+    let legacyPlain = try! JSONEncoder().encode(LockedMemory(items: [schoolFact], history: []))
+    let legacySealed = Data("AIIE1\n".utf8) + (try! AES.GCM.seal(legacyPlain, using: legacyKey)).combined!
+    try? legacySealed.write(to: MemoryStore.enterpriseFile)
+    try? FileManager.default.removeItem(at: MemoryStore.legacyKeyFile)
+    let sealedNoKey = MemoryStore()
+    expect(sealedNoKey.enterpriseUnreadable && !sealedNoKey.snapshot.items.contains { $0.lock != nil }
+           && !sealedNoKey.update { $0.items.append(MemoryItem(text: "키 없는 잠긴 사실", lock: locked.enterpriseLock)) }
+           && sealedNoKey.update { $0.profile = "open edit with legacy sealed" }
+           && (try? Data(contentsOf: MemoryStore.enterpriseFile)) == legacySealed,
+           "a legacy sealed enterprise.json without its key stays untouched and marks enterpriseUnreadable")
+    FileManager.default.createFile(atPath: MemoryStore.legacyKeyFile.path, contents: legacyKeyBytes, attributes: [.posixPermissions: 0o600])
+    let migrated = MemoryStore()
+    let migratedMode = (try? FileManager.default.attributesOfItem(atPath: MemoryStore.enterpriseFile.path)[.posixPermissions] as? Int) ?? 0
+    expect(!migrated.enterpriseUnreadable && migrated.snapshot.items.contains { $0.id == schoolFact.id && $0.lock?.organization == "school" }
+           && lockedFile().contains(schoolFact.text) && migratedMode == 0o600
+           && !FileManager.default.fileExists(atPath: MemoryStore.legacyKeyFile.path),
+           "a legacy sealed enterprise.json with its key migrates once to plain 0600 JSON and removes the legacy key")
     var mixed = store.snapshot
     mixed.history = []
     let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -741,14 +697,15 @@ func testMemory() {
     try? FileManager.default.removeItem(at: MemoryStore.enterpriseFile)
     let moved = MemoryStore()
     expect(!((try? String(contentsOf: MemoryStore.file, encoding: .utf8)) ?? "").contains(schoolFact.text)
-           && lockedTexts().contains(schoolFact.text)
+           && lockedFile().contains(schoolFact.text)
            && moved.snapshot.items.first { $0.id == schoolFact.id }?.lock != nil,
            "a memory.json from before the split gives its locked facts to enterprise.json at once")
     try? Data("broken".utf8).write(to: MemoryStore.enterpriseFile)
     let broken = MemoryStore()
-    expect(!broken.update { $0.items.append(MemoryItem(text: "잠긴 새 사실", lock: locked.enterpriseLock)) }
+    expect(broken.enterpriseUnreadable && !broken.fileUnreadable
+           && !broken.update { $0.items.append(MemoryItem(text: "잠긴 새 사실", lock: locked.enterpriseLock)) }
            && broken.update { $0.profile = "open edit" } && (try? String(contentsOf: MemoryStore.enterpriseFile, encoding: .utf8)) == "broken",
-           "an unreadable enterprise.json is kept: no locked fact is saved over it, open edits still are")
+           "an unreadable enterprise.json is kept: marks enterpriseUnreadable, no locked fact is saved over it, open edits still are")
     try? FileManager.default.removeItem(at: MemoryStore.enterpriseFile)
     // An unreadable memory.json is copied aside before the first save over it (like accounts.json), and the memory window says so.
     // Copies an earlier test left in the same test home (testKnowledgeSync's unreadable stores) go first.

@@ -742,7 +742,7 @@ extension Discussion {
         let choice = LocalModel.prompt(account)
         func prompt(_ size: LocalModel.Tier) -> String {
             let facts = choice == .brief ? nil
-                : MemoryStore.localFacts(MemoryStore.shared.snapshot(for: id.flatMap(lock(of:)), account: account).visible(chat: id.flatMap(lock(of:)), account: account), question: question,
+                : MemoryStore.localFacts(MemoryStore.shared.snapshot.visible(chat: id.flatMap(lock(of:)), account: account), question: question,
                                          limit: LocalModel.budget(size).facts, short: size == .small)
             return Self.briefPrompt(account, history: history, question: question, facts: facts, tier: size, hands: hands, web: web)
         }
@@ -1228,11 +1228,11 @@ extension Discussion {
 
     // Long-term memory (Memory.swift) for every AI, and when it may save to it (Ollama has no memory tools).
     func memoryRule(_ account: Account, chat id: UUID?) -> String {
-        guard MemoryStore.shared.snapshot.enabled else { return "" }
+        let data = MemoryStore.shared.snapshot
+        guard data.enabled else { return "" }
         let read = { id.flatMap { room in (self.host ?? self).conversations.first { $0.id == room } ?? self.conversations.first { $0.id == room } } }
         let chat = Thread.isMainThread ? read() : DispatchQueue.main.sync(execute: read)
         let lock = chat?.isEnterprise == true ? chat?.enterpriseLock : nil
-        let data = MemoryStore.shared.snapshot(for: lock, account: account)
         let known = MemoryStore.rule(data.visible(chat: lock, account: account), question: chat?.turns.last?.question ?? "")
         let save = account.provider == .ollama ? "" : MemoryStore.saveRule(data, chat: chat)
         return [known, save].filter { !$0.isEmpty }.joined(separator: "\n")

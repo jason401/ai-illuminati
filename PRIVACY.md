@@ -86,12 +86,9 @@ It runs only on your Mac. The developer runs no server and collects no data from
 
 - **Where they are kept** (all in `~/Library/Application Support/AI Illuminati`):
   - Memory (your profile and saved facts, with their history for Undo): `memory/memory.json`. Facts saved in Enterprise
-    chats: `memory/enterprise.json`, encrypted (AES-GCM) with a key the app keeps in your login Keychain ("AI Illuminati
-    Enterprise Memory"), so a program reading the file gets no fact from it. macOS asks before another program reads that
-    key: allow it only when the prompt names AI Illuminati. This does not stop a program that runs as you and starts the
-    app itself, and the Enterprise chats' own records (`chats/`) are not encrypted. The app asks the Keychain for the key
-    only when an Enterprise chat first needs it, at most once per run. Project memory:
-    `projects/<project>/memory.json`.
+    chats are kept apart in `memory/enterprise.json` (plain `0600` file, never synced to iCloud). Claude and the app's
+    local shell are not allowed to read it; Codex, agy, a full-access terminal, or another program running as you can
+    still read it, same as `chats/`. Project memory: `projects/<project>/memory.json`.
   - Skills (procedures the AIs follow): global ones in `skills/<name>/SKILL.md` with `skills.json` and
     `skills-history.jsonl`; project skills in `projects/<project>/skills/`.
   - Candidates (skills and facts an AI proposed, with the evidence it gave): `knowledge-candidates.jsonl` (global) and

@@ -47,8 +47,12 @@
    특히 볼 것: `RemoteMCPSession`이 Google에 modern(2026-07-28, `server/discover`)으로 붙는지, 아니면 older(initialize 2025-11-25)로
    붙는지, 그리고 tools/call이 되는지. 앱 밖 시험(파이썬)은 initialize 2025-06-18로만 확인했다.
 2. **설치된 앱에서 손 확인 안 함**: 사이드바 줄 모양, 로그인 창이 채팅 창 위에 뜨는지, AI가 실제로 Drive 도구를 쓰는지.
-3. **Google "허용?"(elicitation) 미지원**: `RemoteMCPSession`이 `input_required`를 받으면 "아직 지원 안 함" 오류. 내 파일 만들기는
-   질문이 없었지만, 남의 파일·조직 밖 공유 파일은 Google 기본 정책상 질문이 오므로 지금은 실패한다. 승인 카드로 보여 주는 작업이 다음 큰일.
+3. **(2026-12-08 처리) Google "허용?"(elicitation)**: modern 요청 `_meta`에 `clientCapabilities.elicitation.form`을 밝히고,
+   `tools/call`이 `input_required`로 오면 `RemoteMCPSession.confirm`이 답한다(사용자 결정: 앱 규칙이 Always allow면 카드 없이,
+   아니면 그 호출의 승인 카드로 사용자가 허락한 뒤). 답은 늘 enum의 `ALLOW_ONCE`(없으면 답하지 않고 멈춤)이고 Google의
+   "항상 허용" 선택지는 고르지 않는다(앱 규칙만 상시 권한). 같은 arguments + `inputResponses` + `requestState`로 다시 부르고(최대 3번),
+   결과 맨 앞에(다시 부르다 끊기면 오류 글에) "[The server asked to confirm … answered ALLOW_ONCE …]" 줄이 남아 로그에서 보인다. 확인이 아닌 질문(글자 입력, URL, sampling)은
+   호출을 멈추고 오류. 옛(2025-11-25) 세션의 `elicitation/create` 서버 요청은 여전히 거절(Google은 modern만 씀). 실제 Gmail로는 아직 안 돌려 봄.
 4. **Docs·Sheets·Slides MCP는 안 붙임**: 11-25 시험에서 도구 호출이 "Workspace Developer Preview Program 가입 필요"로 거절됨. 사용자 결정: 신청 안 함.
    **정정(2026-11-26)**: Google 릴리스 노트(2026-11-24)는 Drive·Docs·Sheets·Slides MCP 모두 "generally available"이고
    "It might take up to 10 days to become available for your account"라고 함 → 거절은 계정 반영 지연으로 보임(늦어도 12월 4일쯤).
@@ -65,8 +69,8 @@
    실패하면 그 줄을 보고 `RemoteMCP.swift`(연결 방식) 또는 `GoogleDrive.swift`(로그인)를 고친다.
 3. 전체 테스트 → 사용자가 "stable 배포해" 하면 배포 → 설치 앱에서 공동 폴더 + → Google Drive… → 로그인 → 줄 확인 →
    채팅에서 "Drive 최근 파일 3개 이름 알려줘", 연필 켜고 "Drive에 빈 문서 하나 만들어줘" 시험.
-4. 다음 큰일: elicitation(Google "허용?") → 채팅 승인 카드(`ProjectCenter.approve`, `ExternalMCPTools.approve`와 같은 방식),
-   응답은 `inputResponses` + `requestState`로 다시 보내기(docs: developers.google.com/workspace/guides/mcp-elicitation).
+4. elicitation은 위 3번에서 처리(docs: developers.google.com/workspace/guides/mcp-elicitation). 남은 것: 설치 앱에서 실제 Gmail 호출 확인,
+   보내기·답장·전달이 필요하면 Gmail 주소를 `/mcp/v1`로 바꾸기(토큰이 주소에 묶여 있어 다시 로그인 필요).
 
 ### 사용자 결정 (2026-11-25)
 - Google 공식 MCP만. Drive REST 직접 호출·지운 예전 Drive 코드는 다시 쓰지 않는다. 빈 곳을 다른 방법으로 채우지 않는다.
@@ -89,7 +93,7 @@
   get_message, get_draft, list_drafts, list_labels, list_filters)는 첫 연결 때 항상 허용, 나머지는 기본값(승인 필요).
 - 연결 끊기: Google revoke는 앱의 계정 grant 전체를 끊으므로, 같은 계정의 다른 Google 서버(Drive)가 로그인돼 있으면
   이 Mac에서만 지우고 마지막 서버를 끊을 때 revoke.
-- 남은 일: 실제 계정 로그인·도구 호출 확인(사용자), 보내기·답장·전달은 elicitation → 채팅 승인 카드 후 `/mcp/v1`로.
+- 남은 일: 실제 계정 로그인·도구 호출 확인(사용자). elicitation은 처리됨(위 3번); 보내기·답장·전달은 `/mcp/v1`로 바꿀 때(다시 로그인).
 
 ## 쓰는 공식 MCP 서버
 | 서버 | 주소 | 도구 |

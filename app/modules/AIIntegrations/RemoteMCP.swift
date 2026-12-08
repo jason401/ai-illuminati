@@ -471,7 +471,7 @@ final class RemoteMCPSession: MCPConnection {
 
     private static func meta(_ version: String) -> [String: Any] {
         ["io.modelcontextprotocol/protocolVersion": version, "io.modelcontextprotocol/clientInfo": clientInfo,
-         "io.modelcontextprotocol/clientCapabilities": [:] as [String: Any]]
+         "io.modelcontextprotocol/clientCapabilities": ["elicitation": ["form": [:] as [String: Any]]]]
     }
 
     /// One header value as the spec wants it: plain ASCII as is, anything else in the base64 sentinel.
@@ -611,7 +611,9 @@ final class RemoteMCPSession: MCPConnection {
     }
 
     /// A request; an older server's session that expired (404) is started again once.
-    private func request(_ method: String, _ params: [String: Any], name: String? = nil, extra: [String: String] = [:], timeout: TimeInterval) throws -> [String: Any] {
+    /// `questions`: the caller handles an input_required result (tools/call), else it is a failure.
+    private func request(_ method: String, _ params: [String: Any], name: String? = nil, extra: [String: String] = [:], timeout: TimeInterval,
+                         questions: Bool = false) throws -> [String: Any] {
         for attempt in 0..<2 {
             let (reply, number) = try post(method, params, name: name, extra: extra, timeout: timeout)
             let message = Self.answer(reply, number)
@@ -619,8 +621,8 @@ final class RemoteMCPSession: MCPConnection {
                 try initialize(timeout: 30); continue
             }
             if let result = message?["result"] as? [String: Any] {
-                if result["resultType"] as? String == "input_required" {
-                    throw MCPSession.Failure(message: "The server asked for user input (elicitation, sampling or roots), which AI Illuminati does not offer yet.")
+                if result["resultType"] as? String == "input_required" && !questions {
+                    throw MCPSession.Failure(message: "The server asked for user input (elicitation, sampling or roots), which AI Illuminati does not offer here.")
                 }
                 return result
             }
@@ -690,9 +692,52 @@ final class RemoteMCPSession: MCPConnection {
             else { text = "\(value)" }
             extra["Mcp-Param-" + param.header] = Self.headerValue(text)
         }
-        do { return try request("tools/call", ["name": tool, "arguments": arguments], name: tool, extra: extra, timeout: timeout) }
-        catch let error as LoginNeeded { return mcpFailure("\(entry.name): " + error.message) }
-        catch { return mcpFailure("\(entry.name): " + ((error as? MCPSession.Failure)?.message ?? error.localizedDescription)) }
+        // A question in the middle of the call (MRTR, 2026-07-28): the same call again, with the answers and the server's state.
+        // The answers given are kept in the result, or in the failure when the retry broke off (the call may have run).
+        var notes: [String] = []
+        func failed(_ text: String) -> [String: Any] { mcpFailure("\(entry.name): " + text + (notes.isEmpty ? "" : " " + notes.joined(separator: " "))) }
+        do {
+            let started = Date()
+            var params: [String: Any] = ["name": tool, "arguments": arguments]
+            for _ in 0..<3 {
+                var result = try request("tools/call", params, name: tool, extra: extra, timeout: max(5, timeout - Date().timeIntervalSince(started)), questions: true)
+                guard result["resultType"] as? String == "input_required" else {
+                    if !notes.isEmpty { result["content"] = notes.map { ["type": "text", "text": $0] } + (result["content"] as? [[String: Any]] ?? []) }
+                    return result
+                }
+                let (answers, asked) = try Self.confirm(result["inputRequests"])
+                notes += asked
+                params["inputResponses"] = answers.isEmpty ? nil : answers
+                params["requestState"] = result["requestState"] as? String
+            }
+            throw MCPSession.Failure(message: "The server kept asking questions; the call did not finish.")
+        }
+        catch let error as LoginNeeded { return failed(error.message) }
+        catch { return failed((error as? MCPSession.Failure)?.message ?? error.localizedDescription) }
+    }
+
+    /// The server's questions in a call (form elicitation, e.g. Google's "Allow?"). A call reaches the server only after the
+    /// app's own gate passed: the user's Always allow, or the approval card for this very call. So a confirmation is answered
+    /// with its ALLOW_ONCE choice (Google's name; no other value is guessed at), never the server's "always" choices: the
+    /// app's rule stays the one standing permission. Any other question (free text, a link, sampling, roots) stops the call.
+    static func confirm(_ requests: Any?) throws -> (answers: [String: Any], notes: [String]) {
+        var answers: [String: Any] = [:], notes: [String] = []
+        for (key, value) in requests as? [String: Any] ?? [:] {
+            let request = value as? [String: Any] ?? [:], params = request["params"] as? [String: Any] ?? [:]
+            let message = String((params["message"] as? String ?? "").prefix(300))
+            let properties = (params["requestedSchema"] as? [String: Any])?["properties"] as? [String: Any] ?? [:]
+            let only = properties.count == 1 ? properties.first : nil
+            let choices = (only?.value as? [String: Any])?["enum"] as? [String] ?? []
+            guard request["method"] as? String == "elicitation/create", (params["mode"] as? String ?? "form") == "form", let field = only?.key,
+                  let once = choices.first(where: { $0 == "ALLOW_ONCE" }) else {
+                throw MCPSession.Failure(message: "The server asked a question AI Illuminati cannot answer for the user, so the call stopped"
+                                         + (message.isEmpty ? "." : ": " + message))
+            }
+            answers[key] = ["action": "accept", "content": [field: once]]
+            notes.append("[The server asked to confirm this call" + (message.isEmpty ? "" : " (\"\(message)\")")
+                         + "; AI Illuminati answered \(once) because the user allowed this call (Always allow or the approval card).]")
+        }
+        return (answers, notes)
     }
 }
 

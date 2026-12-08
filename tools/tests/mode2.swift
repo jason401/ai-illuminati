@@ -4636,7 +4636,7 @@ func testRemoteMCP() {
     RemoteMCPSession.modern = modern
     expect(mcp.status["modern"]?.state == .connected, "modern server connects: \(String(describing: mcp.status["modern"]))")
     let names = Set(mcp.tools().compactMap { $0["name"] as? String })
-    expect(names == ["modern__search", "modern__write", "modern__region", "modern__say"], "a tool with a misplaced x-mcp-header is left out: \(names)")
+    expect(names == ["modern__search", "modern__write", "modern__region", "modern__say", "modern__confirm"], "a tool with a misplaced x-mcp-header is left out: \(names)")
     let file = String(decoding: try! Data(contentsOf: ExternalMCP.file), as: UTF8.self)
     expect(!file.contains("t-1") && file.contains("X-Team") && MCPSecrets.store.get(MCPSecrets.header("modern", "X-Team")) == "t-1", "header values are kept out of mcp-servers.json")
     expect(!(MCPSecrets.store is MCPKeychain), "tests never touch the real Keychain")
@@ -4652,6 +4652,22 @@ func testRemoteMCP() {
     mcp.setRule("modern", "write", .allow); asked = []
     _ = mcp.call("modern__write", [:], context: context)
     expect(asked.isEmpty, "always allow is kept")
+    // The server asks "Allow?" in the call (Google's elicitation): after the app's gate it is answered allow once, never "always".
+    asked = []; answer = false
+    expect(mcp.call("modern__confirm", [:], context: context)["isError"] as? Bool == true && asked == ["modern/confirm"], "a confirm tool asks the card first; no answer is no")
+    answer = true
+    let confirmed = text(mcp.call("modern__confirm", [:], context: context))
+    expect(confirmed.contains("confirmed:ALLOW_ONCE") && confirmed.contains("answered ALLOW_ONCE") && confirmed.contains("Trash 1 thread"),
+           "the card's yes answers the server's question once, and the result says so: \(confirmed)")
+    mcp.setRule("modern", "confirm", .allow); asked = []; answer = false
+    expect(text(mcp.call("modern__confirm", [:], context: context)).contains("confirmed:ALLOW_ONCE") && asked.isEmpty, "Always allow answers it with no card")
+    let freeText = mcp.call("modern__confirm", ["ask": "name"], context: context)
+    expect(freeText["isError"] as? Bool == true && text(freeText).contains("cannot answer") && text(freeText).contains("Trash 1 thread"),
+           "a question that is not a confirmation stops the call: \(text(freeText))")
+    let retries = records().filter { $0["path"] as? String == "/modern" && $0["method"] as? String == "tools/call"
+        && ($0["headers"] as? [String: String])?["mcp-name"] == "confirm" }.count
+    expect(retries == 5, "each confirmation is one retry, the free-text question none: \(retries)")
+    mcp.setRule("modern", "confirm", nil); answer = true
     mcp.setRule("modern", "search", .block)
     expect(!mcp.tools().contains { $0["name"] as? String == "modern__search" } && mcp.call("modern__search", [:], context: context)["isError"] as? Bool == true, "a blocked tool is not offered")
     mcp.setRule("modern", "search", nil)

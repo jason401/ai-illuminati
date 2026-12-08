@@ -13,8 +13,8 @@ import AILocalization
 public final class GoogleMCP: ObservableObject {
     public static let drive = GoogleMCP(server: "gdrive", title: "Google Drive", url: "https://drivemcp.googleapis.com/mcp/v1",
                                         scopes: ["https://www.googleapis.com/auth/drive"], blockedAtFirst: ["create_file", "copy_file", "upload_file_revision"])
-    // v1self: the tools and results that need no question from Google (elicitation, not handled yet), so sending,
-    // replying, forwarding and the sensitive labels are not offered there. Every other tool is offered: the read tools
+    // v1self: Google's endpoint with the fewest questions (sending, replying, forwarding and the sensitive labels are not
+    // offered there); a question it still asks is answered by RemoteMCPSession.confirm once the app's own gate passed. Every other tool is offered: the read tools
     // always run, the rest ask each time (ExternalMCP's default for a URL server; ⋯ → Tools… changes it).
     public static let gmail = GoogleMCP(server: "gmail", title: "Gmail", url: "https://gmailmcp.googleapis.com/mcp/v1self",
                                         scopes: ["https://www.googleapis.com/auth/gmail.readonly", "https://www.googleapis.com/auth/gmail.compose",

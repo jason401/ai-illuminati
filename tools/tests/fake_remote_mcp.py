@@ -22,7 +22,18 @@ def tools():
         {'name': 'bad', 'description': 'Header in an array', 'inputSchema': {'type': 'object', 'properties': {
             'list': {'type': 'array', 'items': {'type': 'string', 'x-mcp-header': 'Item'}}}}},
         {'name': 'say', 'description': 'Answers on SSE', 'inputSchema': {'type': 'object'}, 'annotations': {'readOnlyHint': True}},
+        {'name': 'confirm', 'description': 'Asks "Allow?" like Google', 'inputSchema': {'type': 'object'}},
     ]
+
+def question(ask):
+    """Google's confirmation (approval_choice), or with ask == 'name' a free-text question."""
+    if ask == 'name':
+        schema = {'type': 'object', 'required': ['name'], 'properties': {'name': {'type': 'string', 'title': 'Your name?'}}}
+    else:
+        schema = {'type': 'object', 'required': ['approval_choice'], 'properties': {'approval_choice': {'type': 'string', 'title': 'Allow?',
+                  'enum': ['ALLOW_TOOL_ALWAYS', 'ALLOW_ONCE', 'DENY_ONCE'], 'enumNames': ['Always allow this tool', 'Allow once', "Don't allow"]}}}
+    return {'resultType': 'input_required', 'requestState': 'rs-1',
+            'inputRequests': {'approval_choice': {'method': 'elicitation/create', 'params': {'mode': 'form', 'message': 'Trash 1 thread', 'requestedSchema': schema}}}}
 
 def decode(value):
     if value and value.startswith('=?base64?') and value.endswith('?='): return base64.b64decode(value[9:-2]).decode()
@@ -129,6 +140,16 @@ class H(BaseHTTPRequestHandler):
             region = (params.get('arguments') or {}).get('region')
             if region is not None and decode(h.get('mcp-param-region')) != region:
                 return self.send(400, {'jsonrpc': '2.0', 'id': mid, 'error': {'code': -32020, 'message': 'Mcp-Param-Region mismatch'}})
+            if name == 'confirm':
+                if 'form' not in ((meta.get('io.modelcontextprotocol/clientCapabilities') or {}).get('elicitation') or {}):
+                    return self.send(200, {'jsonrpc': '2.0', 'id': mid, 'error': {'code': -32021, 'message': 'This action requires user confirmation, which this client does not support.'}})
+                answer = (params.get('inputResponses') or {}).get('approval_choice')
+                if answer is None: return self.send(200, {'jsonrpc': '2.0', 'id': mid, 'result': question((params.get('arguments') or {}).get('ask'))})
+                choice = (answer.get('content') or {}).get('approval_choice')
+                if params.get('requestState') != 'rs-1' or answer.get('action') != 'accept' or choice not in ('ALLOW_ONCE',):
+                    return self.send(200, {'jsonrpc': '2.0', 'id': mid, 'result': {'resultType': 'complete', 'isError': True,
+                                           'content': [{'type': 'text', 'text': 'Action canceled. %s' % json.dumps(answer)}]}})
+                return self.send(200, {'jsonrpc': '2.0', 'id': mid, 'result': {'resultType': 'complete', 'content': [{'type': 'text', 'text': 'confirmed:' + choice}]}})
             text = '%s:%s team=%s auth=%s' % (name, json.dumps(params.get('arguments'), sort_keys=True), h.get('x-team'), h.get('authorization'))
             if region is not None: text = 'region header=' + h.get('mcp-param-region', '')
             result = {'jsonrpc': '2.0', 'id': mid, 'result': {'content': [{'type': 'text', 'text': text}], 'isError': False}}

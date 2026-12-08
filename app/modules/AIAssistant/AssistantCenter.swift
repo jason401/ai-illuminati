@@ -1024,7 +1024,13 @@ public final class AssistantCenter: ObservableObject {
         if let next = nextWake { state["next"] = AssistantContext.stamp(next.at) + " " + next.reason }
         if isOwner {
             let s = settings
-            state["routines"] = s.routineList.map { ["id": $0.id, "name": $0.name, "on": $0.on, "when": $0.whenText(minEvery: s.minEvery), "fixed": $0.isSystem] as [String: Any] }
+            // The iPhone lists them by their next run: timed ones by time, then the change routines, then those off.
+            let now = Date(), rank = { (r: AssistantRoutine) in r.next(after: now, minEvery: s.minEvery).map { (0, $0) } ?? (r.on ? 1 : 2, .distantFuture) }
+            let byNext = s.routineList.enumerated().sorted { a, b in
+                let x = rank(a.element), y = rank(b.element)
+                return x.0 != y.0 ? x.0 < y.0 : x.1 != y.1 ? x.1 < y.1 : a.offset < b.offset
+            }.map(\.element)
+            state["routines"] = byNext.map { ["id": $0.id, "name": $0.name, "on": $0.on, "when": $0.whenText(minEvery: s.minEvery), "fixed": $0.isSystem] as [String: Any] }
             state["grants"] = shownGrants.map { ["id": $0.id, "tool": $0.tool, "scope": $0.scope.rawValue, "title": $0.scope.title, "until": AssistantContext.stamp($0.until)] }
         }
         return state

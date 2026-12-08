@@ -108,8 +108,6 @@ public enum RemotePage {
             "assistantGrantCancel": L("취소", "Cancel"),
             "assistantRoutines": L("루틴", "Routines"),
             "assistantAlwaysOn": L("항상 켜짐", "Always on"),
-            "assistantTurnOn": L("켜기", "Turn on"),
-            "assistantTurnOff": L("끄기", "Turn off"),
             "assistant_opinion": L("읽기 전용", "read-only"),
             "assistant_work": L("작업", "work"),
             "unreadFailed": L("작업 실패", "Failed"),
@@ -558,13 +556,25 @@ mark { background:rgba(255,214,10,.45); color:inherit; border-radius:3px; paddin
 #pick[hidden] { display:none; }
 #boardPanel { position:absolute; z-index:3; left:10px; right:10px; top:calc(env(safe-area-inset-top) + 52px); max-height:55vh; overflow:auto;
   background:var(--box); border:1px solid var(--line); border-radius:14px; box-shadow:0 6px 24px rgba(0,0,0,.2); padding:12px 14px; }
-#boardPanel b { display:block; font-size:15px; margin-bottom:6px; }
-#boardPanel div { white-space:pre-wrap; overflow-wrap:anywhere; font-size:13px; line-height:1.5; }
-#boardRoutines b { margin-top:12px; }
-#boardRoutines .aroutine { display:flex; align-items:center; gap:8px; white-space:normal; padding:4px 0; border-top:1px solid var(--line); }
-#boardRoutines .aroutine span { flex:1; }
-#boardRoutines .aroutine i { font-style:normal; color:var(--sub); font-size:12px; }
-#boardRoutines button { background:var(--fill); font-size:13px; padding:4px 10px; border-radius:8px; min-height:30px; }
+#boardPanel > b { display:block; font-size:15px; margin-bottom:6px; }
+#boardTabs { display:flex; background:var(--fill); border-radius:9px; padding:2px; margin-bottom:8px; }
+#boardPanel [hidden] { display:none; }
+#boardTabs button { flex:1; border:0; background:none; color:var(--dim); font-size:13px; font-weight:600; padding:6px 0; border-radius:7px; }
+#boardTabs button[aria-selected="true"] { background:var(--box); color:var(--text); box-shadow:0 1px 3px rgba(0,0,0,.15); }
+#boardText { white-space:pre-wrap; overflow-wrap:anywhere; font-size:13px; line-height:1.5; }
+#boardRoutines .aroutine { display:flex; align-items:center; gap:8px; padding:6px 0; border-top:1px solid var(--line); }
+#boardRoutines .aroutine:first-child { border-top:0; }
+#boardRoutines .aroutine span { flex:1; font-size:15px; }
+#boardRoutines .aroutine i { font-style:normal; color:var(--dim); font-size:12px; }
+/* On and off: an iOS switch, the whole row's height. */
+#boardRoutines .sw { position:relative; flex:none; width:51px; height:31px; border:0; padding:0; border-radius:16px; background:var(--fill); transition:background .2s; }
+#boardRoutines .sw::after { content:''; position:absolute; left:2px; top:2px; width:27px; height:27px; border-radius:50%; background:#fff; box-shadow:0 2px 4px rgba(0,0,0,.25); transition:transform .2s; }
+#boardRoutines .sw[aria-checked="true"] { background:#34c759; }
+#boardRoutines .sw[aria-checked="true"]::after { transform:translateX(20px); }
+#boardRoutines .sw:disabled { opacity:.6; }
+/* The assistant's "Next 22:00 · …" opens the same panel as the board button. */
+#chatSub.tap { pointer-events:auto; cursor:pointer; }
+#chatSub.tap::after { content:' ›'; }
 /* The update screen (#update) and the list's update row. */
 .upd { padding:8px 0 24px; line-height:1.5; }
 .upd .kv { display:flex; justify-content:space-between; gap:12px; padding:10px 0; border-bottom:1px solid var(--line); }
@@ -762,7 +772,8 @@ body.ndrag #notes, body.ndrag #notesShade, body.ninstant #notes, body.ninstant #
     <button class="tool hidden" id="activityTool" aria-haspopup="dialog"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg></button>
     <button class="tool hidden" id="notesTool" aria-haspopup="dialog"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4.5" y="3" width="15" height="18" rx="2.5"/><path d="M8.5 8h7M8.5 12h7M8.5 16h4"/></svg></button>
   </div>
-  <div id="boardPanel" class="hidden"><b></b><div></div><section id="boardRoutines"></section></div>
+  <div id="boardPanel" class="hidden"><div id="boardTabs" role="tablist" hidden><button role="tab" data-tab="routines" id="boardTabR" aria-controls="boardRoutines"></button><button role="tab" data-tab="board" id="boardTabB" aria-controls="boardText"></button></div>
+    <b id="boardTitle"></b><section id="boardRoutines" role="tabpanel" aria-labelledby="boardTabR"></section><div id="boardText" role="tabpanel" aria-labelledby="boardTabB"></div></div>
   <div class="scroll" id="chatScroll"><div id="turns"></div><div id="approvals"></div></div>
   <footer id="footer">
     <button id="toBottom" class="gone" aria-label="bottom"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v16M5 13l7 7 7-7"/></svg></button>
@@ -989,7 +1000,7 @@ function route() {
     if (id && cache[id]) renderChat(cache[id], true);
     else if (!id) $('turns').innerHTML = '<div class="note">' + esc(S.askAnything) + '</div>';
     $('pick').hidden = isAssistant;
-    $('boardTool').classList.add('hidden'); boardShow(false); $('activityTool').classList.add('hidden');
+    $('boardTool').classList.add('hidden'); boardShow(false); $('activityTool').classList.add('hidden'); subTap(false);
     if (isAssistant) { lastAssistant = ''; $('turns').innerHTML = ''; $('chatTitle').textContent = S.assistant; }
     if (isNew) loadComposer(key);
     $('chatScroll').scrollTop = 1e9;
@@ -2356,18 +2367,23 @@ async function loadAssistant() {
     $('chatSub').textContent = [state.ownerName, state.working ? S.answering : assistantNext(state.next)].filter(Boolean).join(' · ');
     $('footer').classList.toggle('hidden', !state.enabled || !state.owner || !state.setup);
     $('pick').hidden = true;
-    // The board is behind the header's button, not on top of the messages.
-    $('boardTool').classList.toggle('hidden', !state.enabled || !state.board);
-    if (!state.enabled || !state.board) { $('boardPanel').classList.add('hidden'); $('boardTool').setAttribute('aria-expanded', 'false'); }
+    // The board and the routines are behind the header's button (and the subtitle), not on top of the messages.
+    // Routines alone keep it: an empty board must not hide the switches.
+    const routines = state.routines || [], panel = state.enabled && (!!state.board || routines.length > 0);
+    $('boardTool').classList.toggle('hidden', !panel); subTap(panel);
+    if (!panel) boardShow(false);
     $('activityTool').classList.toggle('hidden', !state.enabled || !state.owner);
     $('activityTool').classList.toggle('live', !!state.live);
     lastLive = state.live ? state.live.id : '';
-    $('boardPanel').querySelector('b').textContent = S.assistantBoard;
-    $('boardPanel').querySelector('div').textContent = state.board || '';
-    // The routines below the board: on and off from here (the Mac's window edits them).
-    $('boardRoutines').innerHTML = (state.routines || []).length ? '<b>' + esc(S.assistantRoutines) + '</b>' + state.routines.map(r =>
+    $('boardText').textContent = state.board || '';
+    // Routines, the next to run first (the Mac sorts them): on and off from here, the Mac's window edits them.
+    // Drawn again only when they change and no switch waits for the Mac: the poll keeps the focus and the moved switch.
+    const routineSig = stable(routines);
+    if (routineSig !== lastRoutines && !$('boardRoutines').querySelector('.sw:disabled')) $('boardRoutines').innerHTML = routines.map(r =>
       '<div class="aroutine"><span>' + esc(r.name) + '<br><i>' + esc(r.when) + '</i></span>' + (r.fixed ? '<i>' + esc(S.assistantAlwaysOn) + '</i>'
-        : '<button data-routine="routine/' + esc(r.id) + '/' + (r.on ? 'off' : 'on') + '">' + esc(r.on ? S.assistantTurnOff : S.assistantTurnOn) + '</button>') + '</div>').join('') : '';
+        : '<button class="sw" role="switch" aria-checked="' + !!r.on + '" aria-label="' + esc(r.name) + '" data-routine="routine/' + esc(r.id) + '/' + (r.on ? 'off' : 'on') + '"></button>') + '</div>').join('');
+    if (!$('boardRoutines').querySelector('.sw:disabled')) lastRoutines = routineSig;
+    boardTabs(!!state.board, routines.length > 0);
     // Today's date too: past midnight "Today" moves to the day before.
     const signature = stable(state.messages) + stable(state.silent || []) + stable(state.grants || []) + state.enabled + state.owner + state.setup + state.ownerURL + state.working + new Date().toDateString();
     if (signature === lastAssistant) return;
@@ -2417,9 +2433,42 @@ async function loadAssistant() {
     if (current === 'assistant') $('hint').textContent = error.message;
   }
 }
-function boardShow(on) { $('boardPanel').classList.toggle('hidden', !on); $('boardTool').setAttribute('aria-expanded', on ? 'true' : 'false'); }
+// One panel, two tabs [Routines | Board]; it opens on Routines. With only one of them the tabs hide and its title shows.
+let boardTab = 'routines', lastRoutines = '';
+function boardTabs(board, routines) {
+  const tab = !routines ? 'board' : !board ? 'routines' : boardTab;
+  $('boardTabs').hidden = !(board && routines);
+  $('boardTabs').querySelectorAll('[data-tab]').forEach(b => { b.setAttribute('aria-selected', b.dataset.tab === tab ? 'true' : 'false'); b.tabIndex = b.dataset.tab === tab ? 0 : -1; });
+  $('boardTitle').textContent = board && routines ? '' : tab === 'board' ? S.assistantBoard : S.assistantRoutines;
+  $('boardTitle').hidden = board && routines;
+  $('boardRoutines').hidden = tab !== 'routines'; $('boardText').hidden = tab !== 'board';
+}
+function boardShow(on) {
+  if (on && $('boardPanel').classList.contains('hidden')) { boardTab = 'routines'; boardTabs(!!$('boardText').textContent, !!$('boardRoutines').children.length); }
+  $('boardPanel').classList.toggle('hidden', !on); $('boardTool').setAttribute('aria-expanded', on ? 'true' : 'false');
+  $('chatSub').setAttribute('aria-expanded', on ? 'true' : 'false');
+}
+function boardToggle(e) { e.stopPropagation(); boardShow($('boardPanel').classList.contains('hidden')); }
+function subTap(on) {
+  const sub = $('chatSub');
+  sub.classList.toggle('tap', on);
+  if (on) { sub.setAttribute('role', 'button'); sub.tabIndex = 0; } else { sub.removeAttribute('role'); sub.removeAttribute('tabindex'); sub.removeAttribute('aria-expanded'); }
+}
 $('boardTool').setAttribute('aria-label', S.assistantBoard);
-$('boardTool').addEventListener('click', e => { e.stopPropagation(); boardShow($('boardPanel').classList.contains('hidden')); });
+$('boardTool').addEventListener('click', boardToggle);
+$('chatSub').addEventListener('click', e => { if ($('chatSub').classList.contains('tap')) boardToggle(e); });
+$('chatSub').addEventListener('keydown', e => { if ($('chatSub').classList.contains('tap') && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); boardToggle(e); } });
+$('boardTabs').querySelectorAll('[data-tab]').forEach(b => { b.textContent = b.dataset.tab === 'board' ? S.assistantBoard : S.assistantRoutines; });
+$('boardTabs').addEventListener('click', e => {
+  const b = e.target.closest('[data-tab]');
+  if (!b) return;
+  e.stopPropagation(); boardTab = b.dataset.tab; boardTabs(true, true);
+});
+$('boardTabs').addEventListener('keydown', e => {
+  if (!['ArrowLeft', 'ArrowRight'].includes(e.key)) return;
+  e.preventDefault(); boardTab = boardTab === 'routines' ? 'board' : 'routines'; boardTabs(true, true);
+  $('boardTabs').querySelector('[data-tab="' + boardTab + '"]').focus();
+});
 // 활동: the assistant's record in the bottom sheet, read only. One row per task; a row opens its course (why it woke,
 // what it read, each tool's input and result, the result, a quiet one's unsent answer too). Kept on the host Mac.
 const ACT_COLOR = { answered:'#0a84ff', brief:'#ffd60a', quiet:'#8e8e93', failed:'#ff453a', digest:'#bf5af2', running:'#30d158' };
@@ -2541,9 +2590,11 @@ $('boardRoutines').addEventListener('click', async e => {
   const b = e.target.closest('[data-routine]');
   if (!b || current !== 'assistant') return;
   e.stopPropagation();
-  b.disabled = true;
-  try { await api('/api/assistant/' + b.dataset.routine, {}); lastAssistant = ''; await loadAssistant(); }
-  catch (error) { alert(error.message); b.disabled = false; }
+  // The switch moves at once; a refusal puts it back.
+  const was = b.getAttribute('aria-checked');
+  b.disabled = true; b.setAttribute('aria-checked', was === 'true' ? 'false' : 'true');
+  try { await api('/api/assistant/' + b.dataset.routine, {}); b.disabled = false; lastAssistant = ''; lastRoutines = ''; await loadAssistant(); }
+  catch (error) { alert(error.message); b.disabled = false; b.setAttribute('aria-checked', was); lastRoutines = ''; }
 });
 $('turns').addEventListener('click', async e => {
   const dots = e.target.closest('.amore');

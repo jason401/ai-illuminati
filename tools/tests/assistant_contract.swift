@@ -283,6 +283,7 @@ expect(rTurns.count == 2 && rCenter.working == nil, "its slot counts as handled"
 expect(rCenter.remote()["routines"].map { ($0 as? [[String: Any]])?.count == 3 } == true && rCenter.remoteAction(["routine", "check", "off"], text: "") == nil
        && rCenter.settings.routine("check")?.on == false && rCenter.remoteAction(["routine", "night", "off"], text: "") != nil
        && rCenter.settingHistory().first?.by == "iPhone", "the iPhone turns a routine off (logged), never the night pass")
+expect((rCenter.remote()["routines"] as? [[String: Any]])?.last?["id"] as? String == "check", "the iPhone lists routines by next run, those off last")
 rCenter.enabled = false
 
 // Hand-over: the new host waits for the old host's copy (iCloud may bring owner.json first), then starts from it.

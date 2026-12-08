@@ -227,9 +227,10 @@ struct ChatView<Model: ChatSettings>: View {
             $0.hasContent && (!discussion.sidebarSearching || ChatSearch.passes($0, side: discussion.searchSide, kind: discussion.searchKind))
         }
         let query = discussion.sidebarSearching ? discussion.sidebarSearch.trimmingCharacters(in: .whitespacesAndNewlines) : ""
-        let grouped = query.isEmpty
-            ? SidebarProjects.group(chats, todo: todos.snapshot, pinned: folds.pinnedProjects, withLists: !discussion.sidebarSearching, names: projectInfo.names)
-            : (projects: [], loose: [])
+        // Searching lists chats on their own, newest first: no projects, folders or pins.
+        let grouped = discussion.sidebarSearching
+            ? (projects: [], loose: [])
+            : SidebarProjects.group(chats, todo: todos.snapshot, pinned: folds.pinnedProjects, names: projectInfo.names)
         return VStack(alignment: .leading, spacing: 0) {
             // The title bar above is macOS's own; it moves the window (no drag view of ours there).
             Color.clear.frame(height: 16)
@@ -270,23 +271,8 @@ struct ChatView<Model: ChatSettings>: View {
             Divider().padding(.top, 6)
             ScrollView {
                 VStack(alignment: .leading, spacing: 1) {
-                    // Searching keeps the folders above the results, as before; otherwise they sit between Spaces and Recents.
-                    if discussion.sidebarSearching { sharedFolders }
-                    if !query.isEmpty {
-                        let results = ChatSearch.search(query, in: chats)
-                        SidebarHeader(title: L("검색 결과", "Results"))
-                        if results.isEmpty {
-                            Text(L("찾은 대화가 없어요", "No chats found")).font(.system(size: 12)).foregroundColor(.secondary).padding(.horizontal, 10)
-                        }
-                        ForEach(results) { result in
-                            ChatSearchRow(result: result, conversation: chats.first { $0.id == result.id },
-                                          selected: result.id == discussion.currentID && discussion.viewingRemote == nil,
-                                          hovered: discussion.hoverKey == "search." + result.id.uuidString)
-                                .onTapGesture { discussion.openResult(result) }
-                                .onHover { inside in discussion.hover("search." + result.id.uuidString, inside) }
-                                .help(dateText(result.updatedAt))
-                                .disabled(discussion.importingMaterials)
-                        }
+                    if discussion.sidebarSearching {
+                        searchResults(query, in: chats)
                     } else {
                         SidebarHeader(title: L("프로젝트", "Projects"), fold: "projects", badge: todos.waitingForUser) { addProjectMenu }
                         if !folds.isFolded("projects") { ChatApp.screens.boardRow(discussion) }
@@ -301,18 +287,18 @@ struct ChatView<Model: ChatSettings>: View {
                         } else {
                             ForEach(grouped.projects) { projectGroup($0) }
                         }
-                        if !discussion.sidebarSearching { SpaceSidebarSection(discussion: discussion); sharedFolders }
+                        SpaceSidebarSection(discussion: discussion); sharedFolders
                         // Loose pinned chats stay at the top of Recents too.
                         let recents = grouped.loose
                         if !recents.isEmpty {
                             SidebarHeader(title: L("최근", "Recents"), fold: "recents")
                             if !folds.isFolded("recents") {
-                                // The newest page (and the open chat, or the chat of the open meeting); every match while searching or filtering.
+                                // The newest page (and the open chat, or the chat of the open meeting).
                                 let page = SidebarFold.recentsPage
                                 let open = discussion.viewingRemote == nil && !discussion.viewingBoard ? discussion.current.meetingOf?.room ?? discussion.currentID : nil
-                                let listed = discussion.sidebarSearching ? recents : SidebarFold.listed(recents, limit: folds.limit("recents", page: page), open: open)
+                                let listed = SidebarFold.listed(recents, limit: folds.limit("recents", page: page), open: open)
                                 ForEach(listed) { chatGroup($0) }
-                                if !discussion.sidebarSearching { moreRow("recents", page: page, total: recents.count, listed: listed.count) }
+                                moreRow("recents", page: page, total: recents.count, listed: listed.count)
                             }
                         }
                     }
@@ -337,6 +323,39 @@ struct ChatView<Model: ChatSettings>: View {
         }
         .frame(width: ChatViewSize.sidebarWidth)
         .background(Color.primary.opacity(0.035))
+        // Other words or filters start the list again at its first page.
+        .onChange(of: discussion.sidebarSearch) { _ in folds.showLess(Self.searchFold) }
+        .onChange(of: discussion.sidebarSearching) { _ in folds.showLess(Self.searchFold) }
+        .onChange(of: discussion.searchSide) { _ in folds.showLess(Self.searchFold) }
+        .onChange(of: discussion.searchKind) { _ in folds.showLess(Self.searchFold) }
+    }
+
+    // While searching: the newest chats before a word is typed, then the newest that have every word; a page at a time.
+    private static var searchFold: String { "search" }
+    @ViewBuilder private func searchResults(_ query: String, in chats: [Conversation]) -> some View {
+        let page = SidebarFold.recentsPage
+        let found = ChatSearch.newest(query, in: chats, limit: folds.limit(Self.searchFold, page: page))
+        if query.isEmpty {
+            SidebarHeader(title: L("최근", "Recent")) { EmptyView() }
+        } else {
+            SidebarHeader(title: L("검색 결과", "Results")) {
+                Text("\(found.total)").font(.system(size: 10)).monospacedDigit().foregroundColor(.secondary)
+            }
+        }
+        if found.results.isEmpty {
+            Text(query.isEmpty ? L("대화가 없어요", "No chats") : L("찾은 대화가 없어요", "No chats found"))
+                .font(.system(size: 12)).foregroundColor(.secondary).padding(.horizontal, 10)
+        }
+        ForEach(found.results) { result in
+            ChatSearchRow(result: result, conversation: chats.first { $0.id == result.id },
+                          selected: result.id == discussion.currentID && discussion.viewingRemote == nil,
+                          hovered: discussion.hoverKey == "search." + result.id.uuidString)
+                .onTapGesture { discussion.openResult(result) }
+                .onHover { inside in discussion.hover("search." + result.id.uuidString, inside) }
+                .help(dateText(result.updatedAt))
+                .disabled(discussion.importingMaterials)
+        }
+        moreRow(Self.searchFold, page: page, total: found.total, listed: found.results.count)
     }
 
     @ViewBuilder private func pinnedChats(_ chats: [Conversation]) -> some View {
@@ -617,22 +636,22 @@ struct ChatView<Model: ChatSettings>: View {
             let todoIDs = Set(group.todoRooms.map(\.id))
             let running = discussion.runningRooms.union(discussion.runningTodoRooms.intersection(todoIDs))
             let rooms = SidebarProjects.runningFirst(group, todo: todos.snapshot, running: running,
-                                                     groupPieces: !discussion.sidebarSearching)
+                                                     groupPieces: true)
             if open {
                 // Chats answering now come first, then ongoing TODO chats.
                 ForEach(rooms.running) { room in
                     if todoIDs.contains(room.id) { todoRoom(room, pieces: rooms.pieces[room.id]) } else { chatGroup(room, depth: 1) }
                 }
                 ForEach(rooms.going) { todoRoom($0, pieces: rooms.pieces[$0.id]) }
-                // Its own chats: the newest page and the open chat, or every match while searching.
+                // Its own chats: the newest page and the open chat.
                 let key = SidebarFold.projectChatsPrefix + group.id, page = folds.projectPage
                 let current = discussion.viewingRemote == nil && !discussion.viewingBoard ? discussion.current.meetingOf?.room ?? discussion.currentID : nil
-                let chats = SidebarFold.listedChats(rooms.chats, limit: discussion.sidebarSearching ? .max : folds.limit(key, page: page), open: current)
+                let chats = SidebarFold.listedChats(rooms.chats, limit: folds.limit(key, page: page), open: current)
                 ForEach(chats.rows) { chatGroup($0, depth: 1) }
-                if !discussion.sidebarSearching { moreRow(key, page: page, total: chats.total, listed: chats.listed, depth: 1) }
+                moreRow(key, page: page, total: chats.total, listed: chats.listed, depth: 1)
             }
             ForEach(SidebarProjects.visibleFinished(rooms.finished, pieces: rooms.pieces, open: openTodo,
-                                                     searching: open && discussion.sidebarSearching)) {
+                                                     searching: false)) {
                 todoRoom($0, pieces: rooms.pieces[$0.id], contextOnly: true)
             }
         }
@@ -918,7 +937,7 @@ struct ChatView<Model: ChatSettings>: View {
     // Your other Macs: one row per Mac with whether it can be opened now; clicking opens its phone page in the notes'
     // place (MacConnect.swift). Its read-only chat copies (for when it is off) unfold under the row.
     @ViewBuilder private var otherMacs: some View {
-        let search = discussion.sidebarSearch
+        let search = discussion.sidebarSearch.trimmingCharacters(in: .whitespacesAndNewlines)
         SidebarHeader(title: L("다른 기기", "Other Macs"), fold: "devices") {
             Button(action: { sync.scan() }) { Image(systemName: "arrow.clockwise").font(.system(size: 10)) }
                 .buttonStyle(.plainHit).foregroundColor(.secondary)
@@ -937,8 +956,8 @@ struct ChatView<Model: ChatSettings>: View {
             if !chats.isEmpty || search.isEmpty {
                 macRow(device)
                 if connect.copiesOpen.contains(device.id) || !search.isEmpty {
-                    // Each Mac shows its newest page (and the open chat); every match while searching.
-                    let all = discussion.sidebarSearching || !search.isEmpty
+                    // Each Mac shows its newest page (and the open chat); every match once words are typed.
+                    let all = !search.isEmpty
                     let key = "device." + device.id, page = SidebarFold.devicePage
                     let listed = all ? chats : SidebarFold.listed(chats, limit: folds.limit(key, page: page), open: discussion.viewingRemote?.chat.id)
                     VStack(alignment: .leading, spacing: 1) {

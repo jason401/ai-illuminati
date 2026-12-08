@@ -3,7 +3,8 @@ import AILocalization
 
 // Search across chats: titles, messages and final answers. Words are compared two letters at a time
 // (bigrams), so "청룡영화제" finds "청룡영화제는" and "청룡영화제에서" and a word with a different ending
-// still counts in part. A title match weighs more. The sidebar search and the AIs' search_chats both use it.
+// still counts in part. The AIs' search_chats ranks by score (a title match weighs more); the sidebar lists the
+// newest chats that have every word.
 enum ChatSearch {
     struct Result: Identifiable, Equatable {
         var id: UUID
@@ -77,40 +78,58 @@ enum ChatSearch {
         return (title, body)
     }
 
-    // Chats that match at least half of the words, best first (newer first when equal).
+    // Chats that match at least half of the words, best first (newer first when equal). The AIs' search_chats uses it.
     // The list redraws often (hover, typing elsewhere): the same search over unchanged chats is kept.
-    private static var last: (key: String, results: [Result])?
+    private static var last: (key: String, found: (results: [Result], total: Int))?
     static func search(_ query: String, in conversations: [Conversation], limit: Int = 50) -> [Result] {
-        let key = query + "|\(limit)|" + conversations.map { "\($0.id)\($0.updatedAt.timeIntervalSince1970)\($0.turns.count)\($0.title)" }.joined(separator: ",")
-        lock.lock(); let kept = last; lock.unlock()
-        if let kept, kept.key == key { return kept.results }
-        let results = find(query, in: conversations, limit: limit)
-        lock.lock(); last = (key, results); lock.unlock()
-        return results
+        kept(query, conversations, limit: limit, newest: false).results
     }
 
-    private static func find(_ query: String, in conversations: [Conversation], limit: Int) -> [Result] {
+    // The sidebar: the newest `limit` chats that have every word (newest first, not best first, so a loose match
+    // must not push out an exact one), and how many there are. A blank query lists the newest chats.
+    static func newest(_ query: String, in conversations: [Conversation], limit: Int) -> (results: [Result], total: Int) {
+        kept(query, conversations, limit: limit, newest: true)
+    }
+
+    private static func kept(_ query: String, _ conversations: [Conversation], limit: Int, newest: Bool) -> (results: [Result], total: Int) {
+        let key = query + "|\(limit)|\(newest)|" + conversations.map { "\($0.id)\($0.updatedAt.timeIntervalSince1970)\($0.turns.count)\($0.title)" }.joined(separator: ",")
+        lock.lock(); let hit = last; lock.unlock()
+        if let hit, hit.key == key { return hit.found }
+        let found = find(query, in: conversations, limit: limit, newest: newest)
+        lock.lock(); last = (key, found); lock.unlock()
+        return found
+    }
+
+    private static func find(_ query: String, in conversations: [Conversation], limit: Int, newest: Bool) -> (results: [Result], total: Int) {
         let list = words(query)
-        guard !list.isEmpty else { return [] }
+        let chats = conversations.filter { !$0.turns.isEmpty }
+        if list.isEmpty {
+            // Only a blank query lists them; "!!!" has no word to look for and finds nothing.
+            guard newest, query.allSatisfy(\.isWhitespace) else { return ([], 0) }
+            let recent = chats.sorted { $0.updatedAt > $1.updatedAt }.prefix(limit)
+            return (recent.map { Result(id: $0.id, title: $0.title, score: 0, turn: nil, snippet: "", words: "", updatedAt: $0.updatedAt) }, chats.count)
+        }
         let wordGrams = list.map { Array(bigrams($0)) }
         let phrase = normalized(query)
         var results: [Result] = []
-        for conversation in conversations where !conversation.turns.isEmpty {
+        for conversation in chats {
             let (title, body) = grams(conversation)
             let inTitle = coverage(wordGrams, in: title)
             let inBody = coverage(wordGrams, in: body)
             let found = zip(inTitle, inBody).map { max($0, $1) }
+            if newest { guard !found.contains(0) else { continue } }
             let share = found.reduce(0, +) / Double(list.count)
             guard share >= 0.5 else { continue }
             var score = share + inTitle.reduce(0, +) / Double(list.count) * 0.75
             if String(normalized(conversation.title)).contains(String(phrase)) { score += 0.5 }
             results.append(Result(id: conversation.id, title: conversation.title, score: score, turn: nil, snippet: "", words: "", updatedAt: conversation.updatedAt))
         }
-        results.sort { $0.score != $1.score ? $0.score > $1.score : $0.updatedAt > $1.updatedAt }
+        results.sort { newest || $0.score == $1.score ? $0.updatedAt > $1.updatedAt : $0.score > $1.score }
+        let total = results.count
         results = Array(results.prefix(limit))
         // Only the results shown: the best turn and a line from it.
         for i in results.indices {
-            guard let conversation = conversations.first(where: { $0.id == results[i].id }) else { continue }
+            guard let conversation = chats.first(where: { $0.id == results[i].id }) else { continue }
             if let best = bestTurn(conversation, wordGrams) {
                 results[i].turn = best.id
                 let text = texts(best).joined(separator: "\n")
@@ -118,7 +137,21 @@ enum ChatSearch {
                 results[i].snippet = line; results[i].words = word
             }
         }
-        return results
+        return (results, total)
+    }
+
+    // How long ago, as short as fits beside a sidebar title: "방금", "12분", "3시간", "어제", "4일", "2주", "3달".
+    static func age(_ date: Date, now: Date = Date()) -> String {
+        let minutes = Int(now.timeIntervalSince(date) / 60)
+        let days = Calendar.current.dateComponents([.day], from: Calendar.current.startOfDay(for: date), to: Calendar.current.startOfDay(for: now)).day ?? 0
+        if minutes < 1 { return L("방금", "now") }
+        if minutes < 60 { return L("\(minutes)분", "\(minutes)m") }
+        if days < 1 { return L("\(minutes / 60)시간", "\(minutes / 60)h") }
+        if days == 1 { return L("어제", "1d") }
+        if days < 7 { return L("\(days)일", "\(days)d") }
+        if days < 30 { return L("\(days / 7)주", "\(days / 7)w") }
+        if days < 365 { return L("\(days / 30)달", "\(days / 30)mo") }
+        return L("\(days / 365)년", "\(days / 365)y")
     }
 
     static func bestTurn(_ conversation: Conversation, _ wordGrams: [[String]]) -> ChatTurn? {
@@ -184,7 +217,7 @@ struct ChatSearchFilters: View {
     }
 }
 
-// One search result: the title, then the matching line.
+// One search result: the title and how long ago, then the matching line.
 struct ChatSearchRow: View {
     let result: ChatSearch.Result
     let conversation: Conversation?
@@ -198,6 +231,11 @@ struct ChatSearchRow: View {
                 }
                 Text(result.title).font(.system(size: 13)).lineLimit(1).truncationMode(.tail)
                 LockBadge(lock: conversation?.enterpriseLock)
+                Spacer(minLength: 4)
+                // Counted again every minute, so "now" does not stay while the list sits still.
+                TimelineView(.everyMinute) { context in
+                    Text(ChatSearch.age(result.updatedAt, now: context.date)).font(.system(size: 10).monospacedDigit()).foregroundColor(.secondary).fixedSize()
+                }
             }
             if !result.snippet.isEmpty {
                 Text(FindHighlight(words: result.words).apply(AttributedString(result.snippet)))

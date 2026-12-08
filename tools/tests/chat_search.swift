@@ -1,5 +1,6 @@
 import Foundation
 import CryptoKit
+import AILocalization
 import AIAccounts
 import AIChatRecords
 @testable import AIRuntime
@@ -254,6 +255,21 @@ func testChatSearch() {
     expect(ChatSearch.search("앱", in: chats).first?.title == "앱 아이콘", "a one-letter word")
     expect(ChatSearch.search("  ", in: chats).isEmpty, "blank finds nothing")
     expect(ChatSearch.search("MHZ", in: chats).first?.title == "연구 노트", "case does not matter")
+
+    // The sidebar: the newest chats that have every word, a page at a time, with the count of all.
+    var dated = chats
+    for i in dated.indices { dated[i].updatedAt = Date(timeIntervalSince1970: 1_000_000 - Double(i) * 3600) }   // the first is newest
+    let newest = ChatSearch.newest("청룡영화제", in: dated, limit: 2)
+    expect(newest.total == 4 && newest.results.map(\.title) == ["영화 이야기", "청룡영화제 후보"], "newest first, not best first, and how many in all")
+    expect(newest.results[0].snippet.contains("청룡영화제"), "a shown result has its line")
+    expect(ChatSearch.newest("청룡영화제 얘기했던거", in: dated, limit: 10).total == 0, "the sidebar needs every word")
+    let blank = ChatSearch.newest(" ", in: dated, limit: 3)
+    expect(blank.total == 6 && blank.results.map(\.title) == ["영화 이야기", "청룡영화제 후보", "앱 아이콘"], "no words: the newest chats")
+    expect(ChatSearch.newest("!!!", in: dated, limit: 10).total == 0, "marks alone are not a blank search")
+    let noon = Calendar.current.date(bySettingHour: 12, minute: 0, second: 0, of: Date())!
+    func age(_ seconds: Double) -> String { ChatSearch.age(noon.addingTimeInterval(-seconds), now: noon) }
+    expect(age(20) == L("방금", "now") && age(300) == L("5분", "5m") && age(3 * 3600) == L("3시간", "3h")
+           && age(86_400) == L("어제", "1d") && age(15 * 86_400) == L("2주", "2w"), "how long ago, short")
 
     func titles(_ side: ChatSearch.SideFilter, _ kind: ChatSearch.KindFilter) -> Set<String> {
         Set(chats.filter { ChatSearch.passes($0, side: side, kind: kind) }.map(\.title))

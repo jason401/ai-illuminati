@@ -16,6 +16,7 @@ The `stable` branch has everything below except the items marked **(Beta)**, whi
 - Sidebar: projects as folders, Pinned, Working, Unread, Inbox and Other Macs; a chat's meetings fold under it.
 - Approval requests reach you outside their chat (menu bar count, banner, optional notification).
 - **(Beta)** Inbox: take an AI's request out without replying, with Undo.
+- **(Beta)** Sidebar search lists the 10 newest chats before you type, then the 10 newest that have every word (with how long ago and how many in all); Show more adds 10.
 - Long chats keep a short chat state so another account can continue without the whole history.
 - Team modes (discussion, debate, collaboration, vote) and the poker game were removed; old chats still open.
 

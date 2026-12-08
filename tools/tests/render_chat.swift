@@ -165,7 +165,7 @@ import AIWorkspace
             // Sidebar search: Korean words with endings, a filter menu and results with their lines.
             AppLanguage.current = .korean
             chat.conversations += searchFixtures()
-            chat.sidebarSearching = true; chat.sidebarSearch = "청룡영화제"
+            chat.sidebarSearching = true; chat.sidebarSearch = CommandLine.arguments.contains("--search-blank") ? "" : "청룡영화제"
         }
         if CommandLine.arguments.contains("--list") {
             // List marks: a work chat (Git project), an Enterprise chat and open chats.

@@ -84,6 +84,63 @@ public enum MLXCluster {
         return account
     }
 
+    // MARK: Finding models on Hugging Face (the models window's search)
+
+    // An mlx-community model that writes text (some read pictures too), most downloaded first. Speech, picture-making
+    // and embedding models are left out: mlx_lm cannot chat with them. `gb` is a guess from the parameter counts.
+    public struct Found: Equatable {
+        public let repo: String
+        public let gb: Double?
+        public let downloads: Int
+        public let vision: Bool
+    }
+    static let writes = ["text-generation", "image-text-to-text"]
+    static func parseSearch(_ data: Data) -> [Found] {
+        guard let list = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return [] }
+        return list.compactMap { item in
+            guard let repo = item["id"] as? String, repo.contains("/"), let tag = item["pipeline_tag"] as? String, writes.contains(tag) else { return nil }
+            let counts = ((item["safetensors"] as? [String: Any])?["parameters"] as? [String: Any])?.compactMapValues { ($0 as? NSNumber)?.doubleValue } ?? [:]
+            return Found(repo: repo, gb: estimatedGB(repo: repo, parameters: counts), downloads: (item["downloads"] as? NSNumber)?.intValue ?? 0,
+                         vision: tag == "image-text-to-text")
+        }
+    }
+    // Hugging Face counts packed weights (U32) as the parameters they hold: the bits come from the name ("4bit",
+    // "8bit", "mxfp4"; 4 when it says none) plus a 16-bit scale and bias per 64; the rest at their own width.
+    static func estimatedGB(repo: String, parameters: [String: Double]) -> Double? {
+        guard !parameters.isEmpty else { return nil }
+        let name = repo.lowercased()
+        let bits = name.range(of: #"\d+-?bit"#, options: .regularExpression).flatMap { Double(name[$0].filter(\.isNumber)) } ?? 4
+        let width: [String: Double] = ["F32": 4, "BF16": 2, "F16": 2, "U8": 1, "I8": 1, "F8_E4M3": 1]
+        let bytes = parameters.reduce(0.0) { sum, p in sum + p.value * (p.key == "U32" ? bits / 8 + 4.0 / 64 : width[p.key] ?? 2) }
+        return (bytes / 1e8).rounded() / 10
+    }
+    // "owner/name" as Hugging Face allows it; no part starts with a dot, so the name cannot climb out of the API path.
+    public static func validRepo(_ repo: String) -> Bool {
+        repo.range(of: #"^[A-Za-z0-9_-][A-Za-z0-9._-]*/[A-Za-z0-9_-][A-Za-z0-9._-]*$"#, options: .regularExpression) != nil
+    }
+
+    // Up to 12 models matching the words, or nil when Hugging Face does not answer.
+    public static func search(_ text: String, timeout: TimeInterval = 8) -> [Found]? {
+        let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !words.isEmpty, var parts = URLComponents(string: "https://huggingface.co/api/models") else { return [] }
+        parts.queryItems = [("author", "mlx-community"), ("search", words), ("sort", "downloads"), ("limit", "40"),
+                            ("expand[]", "pipeline_tag"), ("expand[]", "safetensors"), ("expand[]", "downloads")].map(URLQueryItem.init)
+        guard let url = parts.url, let data = LocalModel.fetch(URLRequest(url: url), timeout: timeout) else { return nil }
+        return Array(parseSearch(data).prefix(12))
+    }
+
+    // The download: every .safetensors file of the repo. nil when the name does not exist (or nothing answers).
+    public static func downloadGB(_ repo: String, timeout: TimeInterval = 8) -> Double? {
+        guard validRepo(repo), let url = URL(string: "https://huggingface.co/api/models/\(repo)/tree/main"),
+              let data = LocalModel.fetch(URLRequest(url: url), timeout: timeout) else { return nil }
+        return parseFiles(data)
+    }
+    static func parseFiles(_ data: Data) -> Double? {
+        guard let files = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return nil }
+        let bytes = files.filter { ($0["path"] as? String)?.hasSuffix(".safetensors") == true }.compactMap { ($0["size"] as? NSNumber)?.doubleValue }.reduce(0, +)
+        return bytes > 0 ? bytes / 1e9 : nil
+    }
+
     // MARK: State (the helper's JSON)
 
     public struct Venv: Codable, Equatable { public let name: String; public let mlx: String; public let mlxLm: String }

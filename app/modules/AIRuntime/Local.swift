@@ -210,7 +210,7 @@ public enum LocalModel {
     }
 
     // The body of a 200 reply, or nil.
-    private static func fetch(_ request: URLRequest, timeout: TimeInterval) -> Data? {
+    static func fetch(_ request: URLRequest, timeout: TimeInterval) -> Data? {
         var request = request
         request.timeoutInterval = timeout
         let done = DispatchSemaphore(value: 0)

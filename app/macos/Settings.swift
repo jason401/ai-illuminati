@@ -1106,18 +1106,97 @@ struct AccountsSettingsTab: View {
                    "Adding opens Terminal for browser sign-in. Add each ChatGPT account only once."))
                 .font(.system(size: 11)).foregroundStyle(.secondary)
             AssistantSummaryCard(model: model)
-            if model.hasLocal {
-                // Models on this Mac (Ollama, MLX, local servers): the window that picks, downloads and deletes them.
-                SettingsCard(title: L("로컬 모델 (내 Mac)", "Local Models (this Mac)")) {
-                    SettingsRow(title: L("모델", "Models")) {
-                        SettingsAction(title: L("고르기·받기·지우기…", "Pick, download, delete…")) { LocalModelsWindow.shared.show(model: model) }
-                    }
-                    Divider()
-                    SettingsRow(title: L("저장 위치", "Storage")) {
-                        SettingsAction(title: L("위치 보기·옮기기…", "View or move…")) { LocalModelsWindow.shared.show(model: model) }
-                    }
+            LocalModelsSettings(model: model, store: .shared, mlx: .shared)
+    }
+}
+
+// Models on this Mac: every installed model in one list (any engine), the MLX card (MLX itself and the link to the
+// other Mac) and where the files live. The models window picks, downloads and deletes them. Shown once a local model
+// is in the list or MLX is installed.
+private struct LocalModelsSettings: View {
+    @ObservedObject var model: AppModel
+    @ObservedObject var store: LocalModelStore
+    @ObservedObject var mlx: MLXStore
+    @ObservedObject private var watch = LocalWatch.shared
+
+    private var mlxInstalled: Bool { mlx.status?.here.venvs.isEmpty == false }
+    private var rows: [LocalInstalledRow] {
+        LocalInstalledRow.rows(ollama: store.installed, mlx: mlx.installed, peer: mlx.status?.link.remote?.models, entries: model.localEntries,
+                               loaded: watch.loaded, running: mlx.status?.here.running?.model)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if model.hasLocal || mlxInstalled {
+                SettingsCard(title: L("로컬 모델 (내 Mac)", "Local Models (this Mac)")) { installed }
+                SettingsCard(title: L("MLX · 두 대", "MLX · two Macs"),
+                             help: L("MLX로 한 대, 또는 Thunderbolt 케이블로 두 대에 나눠 모델을 돌려요. 두 Mac에서 [연결]을 한 번 누르면 짝을 맺어요.",
+                                     "MLX runs a model on one Mac, or shared by two over a Thunderbolt cable. Press Connect once on both Macs to pair them.")) {
+                    MLXLinkPanel(store: mlx)
+                }
+                SettingsCard(title: L("저장 위치", "Storage"), help: L("Ollama와 MLX 모델 파일이 있는 곳. 외장 SSD로 옮길 수 있어요.", "Where the Ollama and MLX model files are. They can move to an external SSD.")) {
+                    LocalStorageCard(store: store)
                 }
             }
+        }
+        // The installed list and the link card stay fresh while this tab is open (MLXStore stops when it is not).
+        .onAppear {
+            store.refresh()
+            if model.hasLocal || mlxInstalled { mlx.start() } else if mlx.status == nil { mlx.refresh(deep: false) }
+        }
+        .onChange(of: mlxInstalled) { if $0 { mlx.start() } }
+    }
+
+    @ViewBuilder private var installed: some View {
+        let list = rows
+        let total = list.compactMap(\.gb).reduce(0, +)
+        HStack(spacing: 6) {
+            Text(L("설치된 모델", "Installed models")).font(.system(size: 12, weight: .medium))
+            Text(list.isEmpty ? "" : L("\(list.count)개", "\(list.count)") + (total > 0 ? String(format: " · %.1fGB", total) : "")).font(.system(size: 11)).foregroundStyle(.secondary)
+            Spacer()
+        }
+        .padding(.horizontal, 10).padding(.top, 8).padding(.bottom, 2)
+        if LocalModel.binary != nil && store.checked && store.installed == nil {
+            HStack(spacing: 6) {
+                Text(L("Ollama 꺼짐 · 설치된 Ollama 모델을 읽지 못해요", "Ollama off · its models cannot be read")).font(.system(size: 11)).foregroundStyle(.orange)
+                Spacer()
+                if store.starting { ProgressView().controlSize(.small) }
+                Button(L("켜기", "Start")) { store.start() }.disabled(store.starting)
+            }
+            .padding(.horizontal, 10).padding(.vertical, 4)
+        }
+        if list.isEmpty && store.checked {
+            Text(L("아직 받은 모델이 없어요.", "No models downloaded yet.")).font(.system(size: 11)).foregroundStyle(.secondary)
+                .padding(.horizontal, 10).padding(.vertical, 4)
+        }
+        ForEach(list) { row in
+            Button { LocalModelsWindow.shared.show(model: model, tab: row.tab) } label: {
+                HStack(spacing: 6) {
+                    Circle().fill(row.loaded ? Color.green : Color.clear).frame(width: 6, height: 6)
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(row.title).font(.system(size: 12)).lineLimit(1)
+                        if let note = row.note { Text(note).font(.system(size: 10)).foregroundStyle(row.warn ? Color.orange : Color.secondary).lineLimit(1) }
+                    }
+                    Spacer(minLength: 4)
+                    LocalTag(text: row.engine)
+                    Text(row.gb.map { String(format: "%.1fGB", $0) } ?? "").font(.system(size: 11)).foregroundStyle(.secondary).frame(width: 46, alignment: .trailing)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plainHit)
+            .padding(.horizontal, 10).padding(.vertical, 3)
+            .help(L("눌러서 모델 창의 이 엔진 탭 열기", "Opens this engine's tab of the models window"))
+        }
+        Divider().padding(.top, 4)
+        HStack(spacing: 6) {
+            if list.contains(where: \.loaded) {
+                Circle().fill(Color.green).frame(width: 6, height: 6)
+                Text(L("메모리에 올라감", "In memory")).font(.system(size: 10)).foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button(L("모델 관리…", "Manage Models…")) { LocalModelsWindow.shared.show(model: model) }
+        }
+        .padding(.horizontal, 10).padding(.vertical, 6)
     }
 }
 
@@ -3261,7 +3340,10 @@ struct StorageListView: View {
 
 // One Settings window with toolbar tabs, reused.
 final class SettingsWindow {
-    static var wantedTab: Int?   // the next show opens this tab (4: MCP)
+    static var wantedTab: Int?   // the next show opens this tab (2: Accounts, 4: MCP)
+    private static weak var shown: SettingsWindow?
+    // Settings is open on Accounts (MLXStore keeps the link card fresh only then, or while the models window is open).
+    static var accountsShown: Bool { shown.map { $0.window?.isVisible == true && $0.tabs?.selectedTabViewItemIndex == 2 } ?? false }
     private var window: NSWindow?
     private var tabs: NSTabViewController?
     static let size = NSSize(width: 334, height: 420)
@@ -3306,6 +3388,7 @@ final class SettingsWindow {
         }
         if let wanted = Self.wantedTab, wanted < tabs?.tabViewItems.count ?? 0 { tabs?.selectedTabViewItemIndex = wanted }
         Self.wantedTab = nil
+        Self.shown = self
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
     }

@@ -3150,6 +3150,78 @@ do {
 // the helper's state in the test home, the two-Mac settings, and an MLX entry answering through a pretend venv: the
 // token count comes from the server, and Unload has the helper end its run (it would clean the other Mac) before the
 // app ends the process tree.
+// The models window's lists: Hugging Face search results (text models only, sizes guessed from the counts, the
+// exact size from the file list), the "to get" list saved per Mac, and Settings → Accounts' installed list.
+func testLocalModelLists() {
+    let search = #"""
+    [{"id":"mlx-community/Qwen3.5-9B-4bit","downloads":900,"pipeline_tag":"image-text-to-text","safetensors":{"parameters":{"U32":8952741888,"BF16":457071088,"F32":768}}},
+     {"id":"mlx-community/whisper-large-v3-turbo","downloads":5000,"pipeline_tag":"automatic-speech-recognition"},
+     {"id":"mlx-community/Qwen3-8B-8bit","downloads":50,"pipeline_tag":"text-generation","safetensors":{"parameters":{"U32":8000000000}}},
+     {"id":"mlx-community/no-tag"},
+     {"id":"mlx-community/Llama-3-bf16","downloads":1,"pipeline_tag":"text-generation","safetensors":{"parameters":{"BF16":1000000000}}},
+     {"id":"mlx-community/Unknown-4bit","pipeline_tag":"text-generation"},
+     {"id":"mlx-community/Flux-4bit","pipeline_tag":"text-to-image"}]
+    """#
+    let found = MLXCluster.parseSearch(Data(search.utf8))
+    expect(found.map(\.repo) == ["mlx-community/Qwen3.5-9B-4bit", "mlx-community/Qwen3-8B-8bit", "mlx-community/Llama-3-bf16", "mlx-community/Unknown-4bit"],
+           "search keeps models that write text (pictures too) in Hugging Face's order; speech, pictures and untagged ones are left out")
+    expect(abs((found[0].gb ?? 0) - 5.95) < 0.1 && found[0].vision && found[0].downloads == 900,
+           "a 4-bit model's size from its counts is close to its files (Qwen3.5 9B 4-bit: 5.95 GB)")
+    expect(found[1].gb == 8.5 && !found[1].vision && found[2].gb == 2.0 && found[3].gb == nil, "8-bit, 16-bit, and no counts: no guess")
+    expect(MLXCluster.parseSearch(Data("{\"error\":\"x\"}".utf8)).isEmpty && MLXCluster.parseSearch(Data("nope".utf8)).isEmpty, "an error or a broken reply finds nothing")
+    let files = #"[{"path":"model-00001-of-00002.safetensors","size":3000000000},{"path":"model-00002-of-00002.safetensors","size":2950221072},{"path":"config.json","size":900}]"#
+    expect(MLXCluster.parseFiles(Data(files.utf8)) == 5.950221072 && MLXCluster.parseFiles(Data(#"[{"path":"README.md","size":10}]"#.utf8)) == nil,
+           "the exact size counts the .safetensors files; a repo without them is not a model")
+    expect(MLXCluster.validRepo("mlx-community/Qwen3-8B-4bit") && !MLXCluster.validRepo("qwen3") && !MLXCluster.validRepo("a/b/c")
+           && !MLXCluster.validRepo("../x") && !MLXCluster.validRepo("a/..") && !MLXCluster.validRepo("a b/c") && MLXCluster.downloadGB("../x") == nil,
+           "a typed name is owner/name; nothing that climbs out of the API path is fetched")
+
+    // The "to get" list: one line per model and Macs, saved in the app's settings (the test home's here).
+    let home = AccountStore.home
+    let defaults = UserDefaults(suiteName: home + "/wanted-defaults")!
+    var list = LocalWanted.adding(LocalWanted(engine: .ollama, name: "qwen3:8b", title: "Qwen3 8B", gb: 5.2), to: [])
+    list = LocalWanted.adding(LocalWanted(engine: .ollama, name: "Qwen3:8B ", title: "Qwen3 8B", gb: 5.3), to: list)
+    list = LocalWanted.adding(LocalWanted(engine: .mlx, name: "org/Big-4bit", title: "Big", gb: 17, pair: true), to: list)
+    list = LocalWanted.adding(LocalWanted(engine: .mlx, name: "org/Big-4bit", title: "Big", gb: 17), to: list)
+    list = LocalWanted.adding(LocalWanted(engine: .ollama, name: "gemma4", title: "Gemma 4", gb: 9), to: list)
+    expect(list.count == 4 && list[0].gb == 5.3 && list.map(\.id) == ["ollama/qwen3:8b", "mlx/org/Big-4bit/pair", "mlx/org/Big-4bit", "ollama/gemma4:latest"],
+           "the same model again takes its old place; one Mac and two Macs are two lines; Ollama names are normalized")
+    LocalWanted.save(list, defaults)
+    expect(LocalWanted.load(defaults) == list && LocalWanted.load(UserDefaults(suiteName: home + "/wanted-empty")!).isEmpty,
+           "the list survives a restart; a Mac without one starts empty")
+    let store = LocalModelStore()
+    store.wanted = []
+    store.want(list[0]); store.want(list[1]); store.want(list[2])
+    store.got(.ollama, "QWEN3:8b"); store.got(.mlx, "org/Big-4bit")
+    expect(store.wanted.map(\.id) == ["mlx/org/Big-4bit/pair"], "a downloaded model leaves the list; got on one Mac, its two-Mac line stays")
+    store.want(list[2]); store.got(.mlx, "org/Big-4bit", pair: true)
+    expect(store.wanted.isEmpty, "got on both Macs covers both of its lines")
+    store.want(list[3]); store.unwant(list[3].id)
+    expect(store.wanted.isEmpty, "x takes a model off the list")
+
+    // Settings → Accounts: every model on this Mac in one list, with its engine, size, memory and the other Mac.
+    let ollama = [LocalModel.Installed(name: "gemma4:e4b", bytes: 9_500_000_000, capabilities: ["vision"]),
+                  LocalModel.Installed(name: "strands-decider:latest", bytes: 2_000_000_000, capabilities: nil)]
+    let mlx = [MLXCluster.Model(repo: "org/Small-4bit", gb: 6, complete: true), MLXCluster.Model(repo: "org/Big-4bit", gb: 16.1, complete: true),
+               MLXCluster.Model(repo: "org/Half-4bit", gb: 2, complete: false)]
+    let entries = [MLXCluster.account(repo: "org/Big-4bit", title: "Big", pair: true, pipeline: true),
+                   MLXCluster.account(repo: "org/Small-4bit", title: "Small", pair: false, pipeline: false),
+                   LocalServer.account(title: "LM Studio", address: "http://127.0.0.1:1234", model: "qwen3-8b", command: nil)]
+    let loaded = LocalModel.Loaded(name: "gemma4:e4b", title: "Gemma 4 E4B", bytes: 1, until: nil)
+    var rows = LocalInstalledRow.rows(ollama: ollama, mlx: mlx, peer: nil, entries: entries, loaded: loaded, running: nil)
+    expect(rows.map(\.engine) == ["Ollama", "Ollama", "MLX", "MLX ×2", L("서버", "Server")] && rows.map(\.tab) == [.ollama, .ollama, .mlx, .mlx, .servers],
+           "Ollama, MLX (one Mac and two) and the servers in one list; a half download is not installed; each opens its tab")
+    expect(rows[0].loaded && !rows[1].loaded && rows[1].note == L("메시지 판정용", "Sorts messages") && rows[0].gb == 9.5 && rows[4].gb == nil,
+           "the model in memory is marked; the sorting model says what it is for")
+    expect(rows[3].note == nil && !rows[3].warn, "a two-Mac model says nothing of the other Mac before it was asked")
+    rows = LocalInstalledRow.rows(ollama: nil, mlx: mlx, peer: [MLXCluster.Model(repo: "org/Big-4bit", gb: 16.1, complete: false)], entries: entries,
+                                  loaded: nil, running: "org/Big-4bit")
+    expect(rows.count == 3 && rows[1].warn && rows[1].note == L("상대 Mac에 없음", "Not on the other Mac") && rows[1].loaded,
+           "Ollama off lists the rest; a two-Mac model missing on the other Mac is flagged; the running one is marked")
+    rows = LocalInstalledRow.rows(ollama: nil, mlx: mlx, peer: [MLXCluster.Model(repo: "org/Big-4bit", gb: 16.1, complete: true)], entries: entries, loaded: nil, running: nil)
+    expect(rows[1].note == L("두 Mac 모두 있음", "On both Macs") && !rows[1].warn, "a two-Mac model on both Macs says so")
+}
+
 func testMLXCluster() {
     // No Ollama here: the Mac's own (127.0.0.1:11434) is neither unloaded nor taken for the model in memory.
     let ollama = LocalModel.server
@@ -4252,6 +4324,7 @@ runTest("testKnowledgeSyncTrial", testKnowledgeSyncTrial)
 
 runTest("testClaudeAgentStream", testClaudeAgentStream)
 runTest("testMLXCluster", testMLXCluster)
+runTest("testLocalModelLists", testLocalModelLists)
 runTest("testLocalStorage", testLocalStorage)
 runTest("testAgentRooms", testAgentRooms)
 runTest("testProjectHandoff", testProjectHandoff)

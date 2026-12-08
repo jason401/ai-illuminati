@@ -440,6 +440,11 @@ MLXCluster.Facts.models | let models: [MLXCluster.Model]
 MLXCluster.Facts.python | let python: String?
 MLXCluster.Facts.running | let running: MLXCluster.Running?
 MLXCluster.Facts.venvs | let venvs: [MLXCluster.Venv]
+MLXCluster.Found | struct Found
+MLXCluster.Found.downloads | let downloads: Int
+MLXCluster.Found.gb | let gb: Double?
+MLXCluster.Found.repo | let repo: String
+MLXCluster.Found.vision | let vision: Bool
 MLXCluster.Link | struct Link
 MLXCluster.Link.badSig | var badSig: Bool?
 MLXCluster.Link.cable | let cable: Bool
@@ -497,6 +502,7 @@ MLXCluster.catalog | static var catalog: [MLXCluster.Entry] { get }
 MLXCluster.cleanup() | static func cleanup()
 MLXCluster.command(repo:pair:pipeline:) | static func command(repo: String, pair: Bool, pipeline: Bool) -> String
 MLXCluster.configure(peer:myIP:peerIP:) | static func configure(peer: String, myIP: String, peerIP: String) -> String?
+MLXCluster.downloadGB(_:timeout:) | static func downloadGB(_ repo: String, timeout: TimeInterval = 8) -> Double?
 MLXCluster.isMLX(_:) | static func isMLX(_ account: Account) -> Bool
 MLXCluster.isPair(_:) | static func isPair(_ account: Account) -> Bool
 MLXCluster.pair() | static func pair() -> String?
@@ -507,11 +513,13 @@ MLXCluster.pull(_:revision:pair:cancellation:progress:) | static func pull(_ rep
 MLXCluster.refreshPeer(done:) | static func refreshPeer(done: @escaping () -> Void)
 MLXCluster.releaseHere() | static func releaseHere()
 MLXCluster.remove(_:pair:) | static func remove(_ repo: String, pair: Bool) -> String?
+MLXCluster.search(_:timeout:) | static func search(_ text: String, timeout: TimeInterval = 8) -> [MLXCluster.Found]?
 MLXCluster.settings() | static func settings() -> (peer: String, myIP: String, peerIP: String)
 MLXCluster.status(deep:after:) | static func status(deep: Bool, after previous: MLXCluster.Status? = nil) -> MLXCluster.Status?
 MLXCluster.stop(wait:) | static func stop(wait: TimeInterval? = nil)
 MLXCluster.unpair() | static func unpair()
 MLXCluster.update(progress:) | static func update(progress: @escaping (String) -> Void) -> (done: Bool, summary: String)
+MLXCluster.validRepo(_:) | static func validRepo(_ repo: String) -> Bool
 MLXCluster.versionName(_:) | static func versionName(_ venv: String) -> String
 NativePermission | struct NativePermission
 NativePermission.blockedPath | let blockedPath: String?

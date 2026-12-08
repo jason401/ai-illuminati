@@ -1,19 +1,87 @@
 import Cocoa
 import SwiftUI
 import AIAccounts
+import AIChat
 import AILocalization
 import AIRuntime
 
-// The Ollama models window (Settings → Accounts → Add account → Ollama models): the recommended list grouped by how
-// well each model fits this Mac's memory, every model on ollama.com on request, a name typed in, and the models
-// already on this Mac. Downloads run inside the app with a progress bar and can be cancelled; deleting frees disk.
-// Below them, MLX (MLXModels.swift: one Mac or two over Thunderbolt), then local servers for models Ollama cannot run
-// yet (LocalServer.swift): examples from the list, or any server typed in, with its address on this Mac, model name and
-// an optional start command.
+// The models window (Settings → Accounts → Local Models → Manage Models): one tab per engine — Ollama, MLX
+// (MLXModels.swift: one Mac or two over Thunderbolt) and local servers for models Ollama cannot run yet
+// (LocalServer.swift). Each tab lists what is on this Mac first, then the models one means to get: found with the
+// search (the recommended list first, then ollama.com or Hugging Face) and kept per Mac, so the window no longer
+// lists every recommendation. Downloads run inside the app with a progress bar and can be cancelled; deleting frees
+// disk. The MLX link card and the storage card live in Settings → Accounts.
+
+// A model put on the "to get" list. Nothing downloads until [Get]; it leaves the list once it is on disk.
+struct LocalWanted: Codable, Equatable, Identifiable {
+    enum Engine: String, Codable { case ollama, mlx }
+    var engine: Engine
+    var name: String          // "qwen3:8b", or a Hugging Face repo
+    var title: String
+    var gb: Double?           // download
+    var pair = false          // MLX on two Macs
+    var pipeline = true       // two Macs by layers (else by tensors)
+    var revision: String?
+    var id: String { engine.rawValue + "/" + (engine == .ollama ? LocalModel.normalized(name) : name) + (pair ? "/pair" : "") }
+
+    static let key = "localModels.wanted"
+    static func load(_ defaults: UserDefaults = .app) -> [LocalWanted] {
+        defaults.data(forKey: key).flatMap { try? JSONDecoder().decode([LocalWanted].self, from: $0) } ?? []
+    }
+    static func save(_ list: [LocalWanted], _ defaults: UserDefaults = .app) {
+        if let data = try? JSONEncoder().encode(list) { defaults.set(data, forKey: key) }
+    }
+    // The same model again (same engine, name and Macs) takes its old place with the new facts.
+    static func adding(_ item: LocalWanted, to list: [LocalWanted]) -> [LocalWanted] {
+        var list = list
+        if let at = list.firstIndex(where: { $0.id == item.id }) { list[at] = item } else { list.append(item) }
+        return list
+    }
+}
+
+// One line of Settings → Accounts' "installed" list: every model on this Mac, whichever engine has it.
+struct LocalInstalledRow: Equatable, Identifiable {
+    let id: String
+    let title: String
+    let engine: String
+    let gb: Double?
+    var note: String? = nil
+    var warn = false          // a two-Mac model the other Mac does not have
+    var loaded = false
+    let tab: LocalModelStore.Tab
+
+    // `peer`: the other Mac's MLX models, nil while it has not been asked.
+    static func rows(ollama: [LocalModel.Installed]?, mlx: [MLXCluster.Model], peer: [MLXCluster.Model]?, entries: [Account],
+                     loaded: LocalModel.Loaded?, running: String?) -> [LocalInstalledRow] {
+        var rows = (ollama ?? []).map { item in
+            LocalInstalledRow(id: "ollama/" + item.name, title: LocalModel.title(for: item.name), engine: "Ollama", gb: Double(item.bytes) / 1e9,
+                              note: LocalModel.sortOnly(item.name) ? L("메시지 판정용", "Sorts messages") : nil,
+                              loaded: loaded.map { !$0.server && LocalModel.matches(item.name, $0.name) } ?? false, tab: .ollama)
+        }
+        let catalog = MLXCluster.catalog
+        for item in mlx where item.complete {
+            let entry = catalog.first { $0.repo == item.repo }
+            let pair = entries.contains { MLXCluster.isPair($0) && $0.model == item.repo } || entry?.pair == true
+            let there = peer.map { $0.contains { $0.repo == item.repo && $0.complete } }
+            rows.append(LocalInstalledRow(id: "mlx/" + item.repo, title: entry?.title ?? LocalServer.title(for: item.repo), engine: pair ? "MLX ×2" : "MLX",
+                                          gb: item.gb, note: pair ? there.map { $0 ? L("두 Mac 모두 있음", "On both Macs") : L("상대 Mac에 없음", "Not on the other Mac") } : nil,
+                                          warn: pair && there == false, loaded: running == item.repo, tab: .mlx))
+        }
+        for entry in entries where LocalServer.isServer(entry) && !MLXCluster.isMLX(entry) {
+            rows.append(LocalInstalledRow(id: "server/" + entry.id, title: LocalModel.shortName(entry), engine: L("서버", "Server"), gb: nil,
+                                          note: entry.model, loaded: loaded?.isFor(entry) ?? false, tab: .servers))
+        }
+        return rows
+    }
+}
+
 final class LocalModelStore: ObservableObject {
     static let shared = LocalModelStore()
 
     struct Pull { var status: String; var fraction: Double?; let cancellation: DebateCancellation }
+    enum Tab: String { case ollama, mlx, servers }
+
+    @Published var tab = Tab.ollama
 
     @Published var catalog = LocalModel.catalog
     @Published var library: [LocalModel.LibraryModel] = []
@@ -24,9 +92,11 @@ final class LocalModelStore: ObservableObject {
     @Published var failures: [String: String] = [:]      // why the last download failed, by normalized model name
     @Published var pulls: [String: Pull] = [:]           // by normalized model name
     @Published var message: String?                      // the last failure, shown at the top
-    @Published var query = ""
-    @Published var showAll = false {
-        didSet { if showAll { loadLibrary() } }
+    @Published var query = "" {
+        didSet { if !query.trimmingCharacters(in: .whitespaces).isEmpty { loadLibrary() } }
+    }
+    @Published var wanted = LocalWanted.load() {
+        didSet { if wanted != oldValue { LocalWanted.save(wanted) } }
     }
     @Published var checking = false                      // looking up a typed name's size
     @Published var storage: LocalStorage.Status?
@@ -35,7 +105,8 @@ final class LocalModelStore: ObservableObject {
     @Published var storageMessage: String?
     @Published var storageError = false
     private var storageCancellation: DebateCancellation?
-    // Server examples the user hid (by model name); "Show all" lists them again with a button to bring them back.
+    @Published var showHidden = false
+    // Server examples the user hid (by model name); "Show hidden" lists them again with a button to bring them back.
     @Published var hiddenPresets = UserDefaults.app.stringArray(forKey: "localModels.hiddenServerPresets") ?? [] {
         didSet { UserDefaults.app.set(hiddenPresets, forKey: "localModels.hiddenServerPresets") }
     }
@@ -181,14 +252,48 @@ final class LocalModelStore: ObservableObject {
         }
     }
 
+    func want(_ item: LocalWanted) { wanted = LocalWanted.adding(item, to: wanted) }
+    func unwant(_ id: String) { wanted.removeAll { $0.id == id } }
+    // Downloaded: its line leaves the list. An MLX model got on both Macs also covers its one-Mac line, not the other way.
+    func got(_ engine: LocalWanted.Engine, _ name: String, pair: Bool = false) {
+        wanted.removeAll { $0.engine == engine && (engine == .ollama ? LocalModel.same($0.name, name) : $0.name == name && (pair || !$0.pair)) }
+    }
+
+    // An Ollama model joins the "to get" list: the recommended one as listed, any other after the registry says
+    // its size (which also says the name exists).
+    func wantOllama(_ name: String) {
+        let model = LocalModel.normalized(name)
+        guard !model.isEmpty, model != ":latest", !checking else { return }
+        if let entry = catalog.first(where: { LocalModel.same($0.name, model) }) {
+            want(LocalWanted(engine: .ollama, name: entry.name, title: entry.title, gb: entry.sizeGB))
+            query = ""
+            return
+        }
+        checking = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            let size = LocalModel.downloadGB(model)
+            DispatchQueue.main.async {
+                self.checking = false
+                guard let size else {
+                    self.message = L("'\(model)' 모델을 찾지 못했어요. 이름과 크기(예: qwen3:8b)를 확인해 주세요.", "Could not find “\(model)”. Check the name and size (for example qwen3:8b).")
+                    return
+                }
+                self.want(LocalWanted(engine: .ollama, name: model, title: LocalModel.title(for: model), gb: size))
+                self.query = ""
+            }
+        }
+    }
+
     func isInstalled(_ model: String) -> Bool { installed?.contains { LocalModel.matches($0.name, model) } ?? false }
     func pulling(_ model: String) -> Pull? { pulls[LocalModel.normalized(model)] }
 
     // Asks for the exact size first (the registry also says whether the name exists), then the usual install.
-    func install(_ name: String, app: AppModel) {
+    // A size already checked (the "to get" list keeps it) is not asked again.
+    func install(_ name: String, app: AppModel, downloadGB known: Double? = nil) {
         let model = LocalModel.normalized(name)
         guard !model.isEmpty, model != ":latest", pulling(model) == nil else { return }
         if let entry = catalog.first(where: { LocalModel.same($0.name, model) }) { return app.addLocal(model, downloadGB: entry.sizeGB) }
+        if let known { return app.addLocal(model, downloadGB: known) }
         checking = true
         DispatchQueue.global(qos: .userInitiated).async {
             let size = LocalModel.downloadGB(model)
@@ -218,6 +323,7 @@ final class LocalModelStore: ObservableObject {
             DispatchQueue.main.async {
                 self.pulls[model] = nil
                 self.installed = list
+                if failure == nil { self.got(.ollama, model) }
                 if let failure, !cancellation.isCancelled {
                     self.message = "\(LocalModel.title(for: model)): \(failure)"
                     self.failures[model] = failure
@@ -318,44 +424,136 @@ final class LocalModelsWindow {
 
     var isVisible: Bool { window?.isVisible == true }
 
-    func show(model: AppModel) {
+    func show(model: AppModel, tab: LocalModelStore.Tab? = nil) {
         if window == nil {
-            let host = NSHostingController(rootView: LocalModelsView(store: .shared, model: model).frame(width: 480, height: 640))
+            let host = NSHostingController(rootView: LocalModelsView(store: .shared, mlx: .shared, model: model).frame(width: 480, height: 640))
             let w = NSWindow(contentViewController: host)
             w.styleMask = [.titled, .closable, .miniaturizable]
-            w.title = L("내 Mac 모델 (Ollama · MLX · 로컬 서버)", "Models on This Mac (Ollama · MLX · Local Servers)")
+            w.title = L("내 Mac 모델", "Models on This Mac")
             w.isReleasedWhenClosed = false
             w.center()
             window = w
         }
+        if let tab { LocalModelStore.shared.tab = tab }
         LocalModelStore.shared.refresh()
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
         MLXStore.shared.start()
     }
+
+    // Settings → Accounts, where the MLX link card and the storage card are.
+    static func openAccounts() {
+        SettingsWindow.wantedTab = 2
+        ChatApp.screens.openSettings()
+    }
+}
+
+// A block of a tab: its title and a short note, then its rows.
+struct LocalBox<Content: View>: View {
+    let title: String
+    var detail = ""
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 6) {
+                Text(title).font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
+                if !detail.isEmpty { Text(detail).font(.system(size: 10)).foregroundStyle(.tertiary).lineLimit(1) }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 10).padding(.top, 8).padding(.bottom, 2)
+            content
+        }
+        .padding(.bottom, 4)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor)))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.primary.opacity(0.07)))
+    }
+}
+
+// The small label beside a name: the engine (the menu's colors), or where a search result comes from.
+struct LocalTag: View {
+    let text: String
+    var body: some View {
+        Text(text).font(.system(size: 9, weight: .semibold)).foregroundStyle(Self.color(text))
+            .padding(.horizontal, 4).padding(.vertical, 1)
+            .background(RoundedRectangle(cornerRadius: 3).fill(Self.color(text).opacity(0.15)))
+            .fixedSize()
+    }
+    static func color(_ text: String) -> Color {
+        switch text {
+        case "Ollama": return .orange
+        case "MLX": return .blue
+        case "MLX ×2": return .purple
+        case L("추천", "Pick"): return .green
+        default: return .secondary
+        }
+    }
+}
+
+// One model line: name with its tag, a detail line, an optional note, and the buttons.
+struct LocalRow<Trailing: View>: View {
+    let title: String
+    var tag: String? = nil
+    let detail: String
+    var note = ""
+    var warn = false
+    var vision: Bool? = nil
+    var dimmed = false
+    @ViewBuilder var trailing: Trailing
+
+    var body: some View {
+        HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(spacing: 4) {
+                    if let tag { LocalTag(text: tag) }
+                    Text(title).font(.system(size: 12, weight: .medium)).lineLimit(1)
+                    if vision == true {
+                        Image(systemName: "photo").font(.system(size: 9)).foregroundStyle(.secondary).help(L("그림을 읽어요", "Reads pictures"))
+                    }
+                }
+                if !detail.isEmpty { Text(detail).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(2) }
+                if !note.isEmpty { Text(note).font(.system(size: 10)).foregroundStyle(warn ? Color.orange : Color.secondary).lineLimit(3) }
+            }
+            .opacity(dimmed ? 0.6 : 1)
+            Spacer(minLength: 6)
+            trailing
+        }
+        .controlSize(.small)
+        .padding(.horizontal, 10).padding(.vertical, 5)
+    }
+}
+
+// A line inside a block when it has no rows, or says why not.
+struct LocalNote: View {
+    let text: String
+    var warn = false
+    var body: some View {
+        Text(text).font(.system(size: 10)).foregroundStyle(warn ? Color.orange : Color.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 10).padding(.vertical, 5)
+    }
 }
 
 struct LocalModelsView: View {
     @ObservedObject var store: LocalModelStore
+    @ObservedObject var mlx: MLXStore
     @ObservedObject var model: AppModel
+    @ObservedObject private var watch = LocalWatch.shared
 
     private var memory: Double { LocalModel.memoryGB }
     private var filter: String { store.query.trimmingCharacters(in: .whitespaces).lowercased() }
     private func shown(_ text: String...) -> Bool { filter.isEmpty || text.contains { $0.lowercased().contains(filter) } }
+    private var servers: [Account] { model.localEntries.filter { LocalServer.isServer($0) && !MLXCluster.isMLX($0) } }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(L("이 Mac: 메모리 \(Int(memory.rounded()))GB · ", "This Mac: \(Int(memory.rounded())) GB memory · ") + ollamaState)
-                .font(.system(size: 11)).foregroundStyle(.secondary)
-            HStack(spacing: 6) {
-                TextField(L("찾기, 또는 이름으로 받기 (예: qwen3:8b)", "Search, or download by name (e.g. qwen3:8b)"), text: $store.query)
-                    .textFieldStyle(.roundedBorder)
-                    .onSubmit { store.install(store.query, app: model) }
-                Button(L("이름으로 받기", "Download")) { store.install(store.query, app: model) }
-                    .disabled(filter.isEmpty || store.checking)
+            Picker("", selection: $store.tab) {
+                Text("Ollama" + (store.installed.map { " \($0.count)" } ?? "")).tag(LocalModelStore.Tab.ollama)
+                Text("MLX \(mlx.installed.filter(\.complete).count)").tag(LocalModelStore.Tab.mlx)
+                Text(L("로컬 서버", "Local Servers") + " \(servers.count)").tag(LocalModelStore.Tab.servers)
             }
-            Toggle(L("모두 보기 (ollama.com 전체, 이 Mac에 너무 큰 모델 포함)", "Show all (everything on ollama.com, including models too big for this Mac)"), isOn: $store.showAll)
-                .toggleStyle(.checkbox).font(.system(size: 11))
+            .pickerStyle(.segmented).labelsHidden().frame(maxWidth: .infinity)
             if let message = store.message {
                 HStack(alignment: .top) {
                     Text(message).font(.system(size: 11)).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
@@ -363,45 +561,298 @@ struct LocalModelsView: View {
                     Button { store.message = nil } label: { Image(systemName: "xmark") }.buttonStyle(.plainHit).foregroundStyle(.secondary)
                 }
             }
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    storageSection
-                    installedSection
-                    ForEach([LocalModel.Fit.good, .tight, .tooBig], id: \.rawValue) { fit in
-                        if fit != .tooBig || store.showAll { recommended(fit) }
-                    }
-                    MLXSection(store: .shared, model: model, filter: filter)
-                    serverSection
-                    if store.showAll { librarySection }
-                }
+            switch store.tab {
+            case .ollama: ollamaTab
+            case .mlx: MLXTab(store: mlx, local: store, model: model)
+            case .servers: serversTab
             }
-            .background(Color(nsColor: .controlBackgroundColor))
-            .clipShape(RoundedRectangle(cornerRadius: 8))
-            Text(L("크기와 메모리는 대략이에요. 메모리에는 한 번에 한 모델만 올라가요.", "Sizes and memory are approximate. Only one model is in memory at a time."))
-                .font(.system(size: 10)).foregroundStyle(.secondary)
+            storageLine
         }
         .padding(14)
         .sheet(item: $store.serverDraft) { draft in LocalServerEditor(store: store, model: model, draft: draft) }
     }
 
+    // MARK: Ollama
+
     private var ollamaState: String {
         if LocalModel.binary == nil { return L("Ollama 없음 (처음 받을 때 설치)", "Ollama not installed (installed with the first model)") }
-        return store.installed == nil ? L("Ollama 꺼짐 (받을 때 켜요)", "Ollama off (starts when downloading)") : L("Ollama 켜짐", "Ollama running")
+        return store.installed == nil ? L("Ollama 꺼짐", "Ollama off") : L("Ollama 켜짐", "Ollama running")
     }
 
-    private func header(_ title: String) -> some View {
-        Text(title).font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
-            .padding(.horizontal, 10).padding(.top, 10).padding(.bottom, 4)
+    @ViewBuilder private var ollamaTab: some View {
+        HStack(spacing: 6) {
+            Text(L("이 Mac 메모리 \(Int(memory.rounded()))GB · ", "This Mac: \(Int(memory.rounded())) GB memory · ") + ollamaState)
+                .font(.system(size: 11)).foregroundStyle(.secondary)
+            Spacer()
+            if store.starting { ProgressView().controlSize(.small) }
+            if LocalModel.binary != nil && store.checked && store.installed == nil {
+                Button(L("켜기", "Start")) { store.start() }.controlSize(.small).disabled(store.starting)
+            }
+        }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 8) {
+                LocalBox(title: L("설치됨", "Installed"), detail: installedDetail) { installedRows }
+                LocalBox(title: L("받을 목록", "To get"), detail: L("찾아서 넣은 모델", "Models you found and put here")) {
+                    wantedRows
+                    suggestions
+                    ollamaSearch
+                }
+            }
+        }
     }
 
-    // Where Ollama and MLX models live: internal SSD, external symlink, missing disk, or custom Ollama setting.
-    @ViewBuilder private var storageSection: some View {
-        if let status = store.storage {
-            let detail = LocalStorage.formatBytes(status.totalBytes)
-                + (status.freeBytes.map { L(" · 남은 공간 ", " · ") + LocalStorage.formatBytes($0) + L("", " free") } ?? "")
-            let color: Color = status.missingVolume != nil ? .red : status.customReason != nil ? .orange : .primary
-            header(L("모델 저장 위치", "Model storage"))
-            VStack(alignment: .leading, spacing: 5) {
+    private var installedDetail: String {
+        guard let list = store.installed, !list.isEmpty else { return "" }
+        return L("\(list.count)개 · ", "\(list.count) · ") + String(format: "%.1fGB", Double(list.map(\.bytes).reduce(0, +)) / 1e9)
+    }
+
+    // What Ollama already has: in the account list or not, with Delete. Ollama off: why the list is empty.
+    @ViewBuilder private var installedRows: some View {
+        if let list = store.installed {
+            if list.isEmpty { LocalNote(text: L("아직 없어요. 아래에서 찾아서 넣고 받아요.", "Nothing yet. Find a model below, put it here and get it.")) }
+            ForEach(list, id: \.name) { item in
+                LocalRow(title: LocalModel.title(for: item.name), detail: item.name + " · " + String(format: "%.1fGB", Double(item.bytes) / 1e9),
+                         vision: item.capabilities?.contains("vision")) {
+                    if let loaded = watch.loaded, !loaded.server, LocalModel.matches(item.name, loaded.name) {
+                        Image(systemName: "circle.fill").font(.system(size: 7)).foregroundStyle(.green).help(L("지금 메모리에 있어요", "In memory now"))
+                    }
+                    if LocalModel.sortOnly(item.name) {
+                        Text(L("메시지 판정용", "Sorts messages")).font(.system(size: 11)).foregroundStyle(.secondary)
+                            .help(L("설정 → 채팅 → AI별 설정의 메시지 판정에서 써요", "Used in Message sorting, Settings → Chat → Settings by AI"))
+                    } else if model.hasLocal(item.name) {
+                        Image(systemName: "checkmark").foregroundStyle(.green).help(L("계정 목록에 있어요", "In the account list"))
+                    } else {
+                        Button(L("목록에 추가", "Add to List")) { model.addInstalled(item.name) }
+                    }
+                    Button { confirmDelete(item) } label: { Image(systemName: "trash") }
+                        .buttonStyle(.plainHit).foregroundStyle(.secondary).help(L("모델 파일 지우기", "Delete model files"))
+                }
+            }
+        } else if LocalModel.binary == nil {
+            LocalNote(text: L("Ollama가 아직 없어요. 처음 받을 때 설치해요.", "Ollama is not installed yet. It is installed with the first model."))
+        } else if store.checked {
+            LocalNote(text: L("Ollama가 꺼져 있어서 설치된 모델을 읽지 못해요. 위의 [켜기]로 켜요.", "Ollama is off, so its models cannot be read. Turn it on with Start above."), warn: true)
+        } else {
+            ProgressView().controlSize(.small).padding(10)
+        }
+        if let failure = store.startFailure { LocalNote(text: failure, warn: true) }
+    }
+
+    // The "to get" list, and downloads under way that started elsewhere (the account row, message sorting).
+    private var ollamaWanted: [LocalWanted] {
+        var list = store.wanted.filter { $0.engine == .ollama && !store.isInstalled($0.name) }
+        for name in store.pulls.keys.sorted() where !list.contains(where: { LocalModel.same($0.name, name) }) {
+            list.append(LocalWanted(engine: .ollama, name: name, title: LocalModel.title(for: name), gb: store.catalog.first { LocalModel.same($0.name, name) }?.sizeGB))
+        }
+        return list
+    }
+
+    private func sizeLine(_ name: String, _ gb: Double?) -> String {
+        name + (gb.map { String(format: L(" · 약 %.1fGB · 메모리 약 %.0fGB", " · about %.1f GB · about %.0f GB memory"), $0, LocalModel.memoryNeed(downloadGB: $0).rounded(.up)) } ?? "")
+    }
+    private func isPick(_ name: String) -> Bool { store.catalog.contains { LocalModel.same($0.name, name) } }
+
+    @ViewBuilder private var wantedRows: some View {
+        ForEach(ollamaWanted) { item in
+            let entry = store.catalog.first { LocalModel.same($0.name, item.name) }
+            let fit = item.gb.map { LocalModel.fit(downloadGB: $0, memoryGB: memory).title } ?? ""
+            let failure = store.failures[LocalModel.normalized(item.name)]
+            LocalRow(title: item.title, tag: entry == nil ? nil : L("추천", "Pick"), detail: sizeLine(item.name, item.gb),
+                     note: failure ?? [fit, entry?.summary ?? ""].filter { !$0.isEmpty }.joined(separator: " · "), warn: failure != nil, vision: entry?.vision) {
+                action(item.name, gb: item.gb)
+                if store.wanted.contains(where: { $0.id == item.id }) {
+                    Button { store.unwant(item.id) } label: { Image(systemName: "xmark") }.buttonStyle(.plainHit).foregroundStyle(.secondary)
+                        .help(L("목록에서 빼기 (받은 파일은 그대로)", "Take off the list (files stay)"))
+                }
+            }
+        }
+    }
+
+    // Nothing here yet: three of the recommended list, greyed, to start with.
+    @ViewBuilder private var suggestions: some View {
+        if store.installed?.isEmpty != false && ollamaWanted.isEmpty && filter.isEmpty {
+            LocalNote(text: L("처음이면 이런 모델부터 넣어 보세요.", "New here? Start with one of these."))
+            ForEach(store.catalog.filter { LocalModel.fit(downloadGB: $0.sizeGB, memoryGB: memory) == .good }.prefix(3), id: \.name) { entry in
+                LocalRow(title: entry.title, tag: L("제안", "Suggested"), detail: sizeLine(entry.name, entry.sizeGB), note: entry.summary, vision: entry.vision, dimmed: true) {
+                    Button(L("넣기", "Add")) { store.wantOllama(entry.name) }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var ollamaSearch: some View {
+        Divider().padding(.horizontal, 10).padding(.top, 4)
+        HStack(spacing: 6) {
+            TextField(L("찾아서 목록에 넣기 (예: qwen3, gemma4:e4b)", "Find and put here (e.g. qwen3, gemma4:e4b)"), text: $store.query)
+                .textFieldStyle(.roundedBorder)
+                .onSubmit { store.wantOllama(store.query) }
+            if store.checking { ProgressView().controlSize(.small) }
+        }
+        .padding(.horizontal, 10).padding(.vertical, 6)
+        .help(L("추천 목록과 ollama.com에서 찾아요. 이름 그대로(예: qwen3:8b) Enter를 누르면 크기를 확인한 뒤 넣어요.",
+                "Searches the recommended list and ollama.com. A full name (e.g. qwen3:8b) and Enter checks its size and puts it here."))
+        if !filter.isEmpty { ollamaResults }
+    }
+
+    // The recommended list first, then ollama.com (pick a size from the menu), then the name as typed.
+    @ViewBuilder private var ollamaResults: some View {
+        let listed = Set(store.wanted.filter { $0.engine == .ollama }.map { LocalModel.normalized($0.name) })
+        let picks = store.catalog.filter { shown($0.name, $0.title) && !store.isInstalled($0.name) && !listed.contains(LocalModel.normalized($0.name)) }.prefix(5)
+        let families = store.library.filter { shown($0.name, $0.summary) }.prefix(6)
+        let typed = LocalModel.normalized(store.query)
+        ForEach(Array(picks), id: \.name) { entry in
+            LocalRow(title: entry.title, tag: L("추천", "Pick"),
+                     detail: sizeLine(entry.name, entry.sizeGB) + " · " + LocalModel.fit(downloadGB: entry.sizeGB, memoryGB: memory).title, vision: entry.vision) {
+                Button(L("넣기", "Add")) { store.wantOllama(entry.name) }
+            }
+        }
+        ForEach(Array(families), id: \.name) { family in
+            LocalRow(title: family.name, tag: "ollama.com", detail: family.sizes.joined(separator: " · "), note: family.summary,
+                     vision: family.capabilities.contains("vision")) {
+                Menu {
+                    ForEach(family.sizes, id: \.self) { size in sizeButton(family.name + ":" + size, tag: size) }
+                } label: { Text(L("넣기", "Add")) }
+                .fixedSize()
+            }
+        }
+        if store.query.contains(":") && !isPick(typed) {
+            LocalRow(title: typed, detail: L("이 이름 그대로 (크기를 확인하고 넣어요)", "This name as typed (its size is checked first)")) {
+                Button(L("넣기", "Add")) { store.wantOllama(typed) }.disabled(store.checking)
+            }
+        }
+        if store.loadingLibrary { ProgressView().controlSize(.small).padding(.horizontal, 10).padding(.vertical, 4) }
+        if picks.isEmpty && families.isEmpty && !store.loadingLibrary && !store.query.contains(":") {
+            LocalNote(text: L("찾은 게 없어요. 이름과 크기(예: qwen3:8b)를 그대로 쓰고 Enter를 누르면 넣어요.", "Nothing found. Type a name with its size (e.g. qwen3:8b) and press Enter to put it here."))
+        }
+    }
+
+    private func sizeButton(_ name: String, tag: String) -> some View {
+        let gb = LocalModel.estimatedGB(tag) ?? 0
+        return Button(String(format: "%@ · ~%.1fGB · %@", tag, gb, LocalModel.fit(downloadGB: gb, memoryGB: memory).title)) { store.wantOllama(name) }
+            .disabled(store.isInstalled(name) || store.checking)
+    }
+
+    // Download, the progress of one under way, or Add to List when the files are here but the entry is not.
+    @ViewBuilder private func action(_ name: String, gb: Double?) -> some View {
+        if let pull = store.pulling(name) {
+            VStack(alignment: .trailing, spacing: 2) {
+                if let fraction = pull.fraction { ProgressView(value: fraction).frame(width: 90) } else { ProgressView().controlSize(.small) }
+                Text(pull.fraction.map { "\(Int($0 * 100))%" } ?? pull.status).font(.system(size: 9)).foregroundStyle(.secondary).lineLimit(1).frame(maxWidth: 90)
+            }
+            Button { store.cancel(name) } label: { Image(systemName: "xmark.circle") }.buttonStyle(.plainHit).foregroundStyle(.secondary)
+                .help(L("받기 취소", "Cancel download"))
+        } else if model.hasLocal(name) && store.isInstalled(name) {
+            Image(systemName: "checkmark").foregroundStyle(.green).help(L("받아서 계정 목록에 있어요", "Downloaded and in the account list"))
+        } else if store.isInstalled(name) {
+            Button(L("목록에 추가", "Add to List")) { model.addInstalled(name) }
+        } else {
+            Button(L("받기", "Get")) { store.install(name, app: model, downloadGB: gb) }
+        }
+    }
+
+    private func confirmDelete(_ item: LocalModel.Installed) {
+        let alert = NSAlert()
+        alert.messageText = L("\(item.name) 파일을 지울까요?", "Delete \(item.name)?")
+        alert.informativeText = L("디스크 \(String(format: "%.1f", Double(item.bytes) / 1e9))GB가 비워지고, 이 모델을 쓰는 계정 줄도 목록에서 빠져요. 나중에 다시 받을 수 있어요.",
+                                  "Frees \(String(format: "%.1f", Double(item.bytes) / 1e9)) GB of disk and removes its entries from the account list. You can download it again later.")
+        alert.addButton(withTitle: L("지우기", "Delete"))
+        alert.addButton(withTitle: L("취소", "Cancel"))
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        model.removeLocalEntries { $0.server == nil && LocalModel.matches(item.name, LocalModel.variant($0).model) }
+        store.delete(item.name)
+    }
+
+    // MARK: Local servers
+
+    // The servers in the list (MLX models have their own tab), the examples (the editor opens filled in, so the start
+    // command is seen before it is saved), and one typed in.
+    @ViewBuilder private var serversTab: some View {
+        Text(L("OpenAI 호환 서버 (llama.cpp, LM Studio 등) · 이 Mac 주소만", "OpenAI-compatible servers (llama.cpp, LM Studio…) · this Mac's addresses only"))
+            .font(.system(size: 11)).foregroundStyle(.secondary)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 8) {
+                LocalBox(title: L("연결된 서버", "Connected servers"), detail: servers.isEmpty ? "" : "\(servers.count)") {
+                    if servers.isEmpty { LocalNote(text: L("아직 없어요. 예시를 고르거나 직접 추가해요.", "None yet. Pick an example or add your own.")) }
+                    ForEach(servers, id: \.id) { account in
+                        LocalRow(title: account.name, detail: (account.model ?? "") + " · " + (account.server ?? ""),
+                                 note: account.serverCommand == nil ? L("직접 켜는 서버", "Started by hand") : L("부르면 앱이 켜고, 유지 시간이 지나면 꺼요", "The app starts it when called and stops it after the keep time")) {
+                            if watch.loaded?.isFor(account) == true {
+                                Image(systemName: "circle.fill").font(.system(size: 7)).foregroundStyle(.green).help(L("지금 메모리에 있어요", "In memory now"))
+                            }
+                            Image(systemName: "checkmark").foregroundStyle(.green).help(L("계정 목록에 있어요", "In the account list"))
+                            Button(L("설정", "Settings")) { store.editServer(account) }
+                        }
+                    }
+                }
+                presetsBox
+                LocalBox(title: L("직접 추가", "Your own")) {
+                    HStack {
+                        Text(L("내 서버를 주소·모델·시작 명령으로 연결해요.", "Connect your server by its address, model and start command."))
+                            .font(.system(size: 10)).foregroundStyle(.secondary)
+                        Spacer()
+                        Button(L("직접 추가…", "Add Your Own…")) { store.newServer() }
+                    }
+                    .controlSize(.small)
+                    .padding(.horizontal, 10).padding(.vertical, 5)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var presetsBox: some View {
+        let open = LocalServer.presets.filter { !model.hasServer($0.model) }
+        let hidden = open.filter { store.hiddenPresets.contains($0.model) }
+        let list = open.filter { store.showHidden || !store.hiddenPresets.contains($0.model) }
+        if !open.isEmpty {
+            LocalBox(title: L("예시", "Examples"), detail: L("GitHub 목록", "GitHub list")) {
+                ForEach(list, id: \.model) { preset in
+                    LocalRow(title: preset.title, detail: preset.model + (preset.sizeGB.map { String(format: L(" · 약 %.1fGB", " · about %.1f GB"), $0) } ?? ""),
+                             note: preset.summary) {
+                        Button(L("추가…", "Add…")) { store.newServer(preset) }
+                        if store.hiddenPresets.contains(preset.model) {
+                            Button(L("다시 보이기", "Show Again")) { store.hiddenPresets.removeAll { $0 == preset.model } }
+                        } else {
+                            Button { store.hiddenPresets.append(preset.model) } label: { Image(systemName: "xmark") }
+                                .buttonStyle(.plainHit).foregroundStyle(.secondary).help(L("목록에서 숨기기", "Hide from the list"))
+                        }
+                    }
+                }
+                if !hidden.isEmpty {
+                    Button(store.showHidden ? L("숨긴 예시 가리기", "Hide hidden examples") : L("숨긴 예시 \(hidden.count)개 보기", "Show \(hidden.count) hidden")) { store.showHidden.toggle() }
+                        .buttonStyle(.link).font(.system(size: 10)).padding(.horizontal, 10).padding(.vertical, 4)
+                }
+            }
+        }
+    }
+
+    // MARK: Storage (moved in Settings → Accounts)
+
+    @ViewBuilder private var storageLine: some View {
+        HStack(spacing: 4) {
+            if let status = store.storage {
+                Text(L("저장 위치: ", "Storage: ") + status.displayLocation
+                     + (status.missingVolume == nil ? (status.freeBytes.map { " · " + LocalStorage.formatBytes($0) + L(" 남음", " free") } ?? "") : L(" · 연결 안 됨", " · not connected")))
+                    .foregroundStyle(status.missingVolume != nil ? Color.red : Color.secondary).lineLimit(1)
+                if store.storageMoving { ProgressView().controlSize(.mini); Text(L("옮기는 중", "Moving")).foregroundStyle(.secondary) }
+            }
+            Spacer(minLength: 4)
+            Button(L("옮기기는 설정 → 계정", "Move in Settings → Accounts")) { LocalModelsWindow.openAccounts() }.buttonStyle(.link)
+        }
+        .font(.system(size: 10))
+    }
+}
+
+// Where Ollama and MLX models live (Settings → Accounts): internal SSD, external symlink, missing disk, or a custom
+// Ollama setting; move it, return it, delete the previous copy.
+struct LocalStorageCard: View {
+    @ObservedObject var store: LocalModelStore
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            if let status = store.storage {
+                let detail = LocalStorage.formatBytes(status.totalBytes)
+                    + (status.freeBytes.map { L(" · 남은 공간 ", " · ") + LocalStorage.formatBytes($0) + L("", " free") } ?? "")
+                let color: Color = status.missingVolume != nil ? .red : status.customReason != nil ? .orange : .primary
                 HStack(spacing: 6) {
                     Text(status.displayLocation).font(.system(size: 12, weight: .medium)).foregroundStyle(color).lineLimit(1)
                     if status.missingVolume == nil {
@@ -433,12 +884,12 @@ struct LocalModelsView: View {
                         if status.isExternal && status.missingVolume == nil && status.customReason == nil {
                             Button(L("내장으로 되돌리기", "Return to Internal")) { store.returnStorageToInternal() }
                         }
-                        if !status.backups.isEmpty {
-                            Button(L("이전 사본 지우기 (\(LocalStorage.formatBytes(status.backupBytes)))", "Delete Previous Copy (\(LocalStorage.formatBytes(status.backupBytes)))")) {
-                                store.confirmDeleteBackups()
-                            }
-                        }
                         Spacer(minLength: 0)
+                    }
+                    if !status.backups.isEmpty {
+                        Button(L("이전 사본 지우기 (\(LocalStorage.formatBytes(status.backupBytes)))", "Delete Previous Copy (\(LocalStorage.formatBytes(status.backupBytes)))")) {
+                            store.confirmDeleteBackups()
+                        }
                     }
                 }
                 if let note = store.storageMessage {
@@ -449,154 +900,13 @@ struct LocalModelsView: View {
                         Button { store.storageMessage = nil } label: { Image(systemName: "xmark") }.buttonStyle(.plainHit).foregroundStyle(.secondary)
                     }
                 }
+            } else {
+                ProgressView().controlSize(.small)
             }
-            .controlSize(.small)
-            .padding(8)
-            .background(RoundedRectangle(cornerRadius: 6).fill(Color.secondary.opacity(0.08)))
-            .padding(.horizontal, 10).padding(.vertical, 4)
-        }
-    }
-
-    // What Ollama already has: in the list or not, with Delete.
-    @ViewBuilder private var installedSection: some View {
-        let list = (store.installed ?? []).filter { shown($0.name, LocalModel.title(for: $0.name)) }
-        if !list.isEmpty {
-            header(L("이 Mac에 있음", "On this Mac"))
-            // Own ids: the same name also shows under Recommended, and a shared id in one LazyVStack makes SwiftUI draw the wrong row.
-            ForEach(list.map { (id: "installed/" + $0.name, item: $0) }, id: \.id) { pair in
-                let item = pair.item
-                row(title: LocalModel.title(for: item.name), detail: item.name + " · " + String(format: "%.1fGB", Double(item.bytes) / 1e9),
-                    vision: item.capabilities?.contains("vision")) {
-                    if LocalModel.sortOnly(item.name) {
-                        Text(L("메시지 판정용", "Sorts messages")).font(.system(size: 11)).foregroundStyle(.secondary)
-                            .help(L("설정 → 채팅 → AI별 설정의 메시지 판정에서 써요", "Used in Message sorting, Settings → Chat → Settings by AI"))
-                    } else if model.hasLocal(item.name) {
-                        Image(systemName: "checkmark").foregroundStyle(.green).help(L("계정 목록에 있어요", "In the account list"))
-                    } else {
-                        Button(L("목록에 추가", "Add to List")) { model.addInstalled(item.name) }
-                    }
-                    Button { confirmDelete(item) } label: { Image(systemName: "trash") }
-                        .buttonStyle(.plainHit).foregroundStyle(.secondary).help(L("모델 파일 지우기", "Delete model files"))
-                }
-            }
-        }
-    }
-
-    @ViewBuilder private func recommended(_ fit: LocalModel.Fit) -> some View {
-        let list = store.catalog.filter { LocalModel.fit(downloadGB: $0.sizeGB, memoryGB: memory) == fit && shown($0.name, $0.title) }
-        if !list.isEmpty {
-            header(L("추천 · ", "Recommended · ") + fit.title)
-            ForEach(list, id: \.name) { entry in
-                row(title: entry.title,
-                    detail: entry.name + String(format: L(" · 약 %.1fGB · 메모리 약 %.0fGB", " · about %.1f GB · about %.0f GB memory"), entry.sizeGB, LocalModel.memoryNeed(downloadGB: entry.sizeGB).rounded(.up)),
-                    note: entry.summary, vision: entry.vision) { action(entry.name) }
-            }
-        }
-    }
-
-    // Local servers: the entries in the list (their settings), the examples (the editor opens filled in, so the start
-    // command is seen before it is saved), and one typed in.
-    @ViewBuilder private var serverSection: some View {
-        header(L("로컬 서버 · Ollama에 아직 없는 모델 (OpenAI 호환)", "Local servers · models Ollama cannot run yet (OpenAI-compatible)"))
-        ForEach(model.localEntries.filter { LocalServer.isServer($0) && shown($0.name, $0.model ?? "") }, id: \.id) { account in
-            row(title: account.name, detail: (account.model ?? "") + " · " + (account.server ?? ""),
-                note: account.serverCommand == nil ? L("직접 켜는 서버", "Started by hand") : L("부르면 앱이 켜고, 유지 시간이 지나면 꺼요", "The app starts it when called and stops it after the keep time"), vision: nil) {
-                Image(systemName: "checkmark").foregroundStyle(.green).help(L("계정 목록에 있어요", "In the account list"))
-                Button(L("설정", "Settings")) { store.editServer(account) }
-            }
-        }
-        ForEach(LocalServer.presets.filter { !model.hasServer($0.model) && shown($0.title, $0.model) && (store.showAll || !store.hiddenPresets.contains($0.model)) }, id: \.model) { preset in
-            row(title: preset.title, detail: preset.model + (preset.sizeGB.map { String(format: L(" · 약 %.1fGB", " · about %.1f GB"), $0) } ?? ""),
-                note: preset.summary, vision: nil) {
-                Button(L("추가…", "Add…")) { store.newServer(preset) }
-                if store.hiddenPresets.contains(preset.model) {
-                    Button(L("다시 보이기", "Show Again")) { store.hiddenPresets.removeAll { $0 == preset.model } }
-                } else {
-                    Button { store.hiddenPresets.append(preset.model) } label: { Image(systemName: "xmark") }
-                        .buttonStyle(.plainHit).foregroundStyle(.secondary)
-                        .help(L("목록에서 숨기기 (모두 보기를 켜면 다시 보여요)", "Hide from the list (Show all brings it back)"))
-                }
-            }
-        }
-        HStack {
-            Text(L("MLX, llama.cpp, LM Studio 같은 서버를 이 Mac에서 띄워 연결해요.", "Connect a server on this Mac such as MLX, llama.cpp or LM Studio."))
-                .font(.system(size: 10)).foregroundStyle(.secondary)
-            Spacer()
-            Button(L("직접 추가…", "Add Your Own…")) { store.newServer() }
         }
         .controlSize(.small)
-        .padding(.horizontal, 10).padding(.vertical, 5)
-    }
-
-    // Every model family on ollama.com: pick a size from the menu (the exact size is checked before downloading).
-    @ViewBuilder private var librarySection: some View {
-        header(L("ollama.com 전체", "Everything on ollama.com"))
-        if store.loadingLibrary {
-            ProgressView().controlSize(.small).padding(10)
-        }
-        ForEach(store.library.filter { shown($0.name, $0.summary) }, id: \.name) { family in
-            row(title: family.name, detail: family.capabilities.joined(separator: " · "), note: family.summary, vision: family.capabilities.contains("vision")) {
-                Menu {
-                    ForEach(family.sizes, id: \.self) { size in sizeButton(family.name + ":" + size, tag: size) }
-                } label: { Text(L("받기", "Get")) }
-                .fixedSize()
-            }
-        }
-    }
-
-    private func sizeButton(_ name: String, tag: String) -> some View {
-        let gb = LocalModel.estimatedGB(tag) ?? 0
-        return Button(String(format: "%@ · ~%.1fGB · %@", tag, gb, LocalModel.fit(downloadGB: gb, memoryGB: memory).title)) { store.install(name, app: model) }
-            .disabled(model.hasLocal(name) || store.pulling(name) != nil)
-    }
-
-    // Download, the progress of one under way, or a check when it is already in the list.
-    @ViewBuilder private func action(_ name: String) -> some View {
-        if let pull = store.pulling(name) {
-            VStack(alignment: .trailing, spacing: 2) {
-                if let fraction = pull.fraction { ProgressView(value: fraction).frame(width: 90) } else { ProgressView().controlSize(.small) }
-                Text(pull.fraction.map { "\(Int($0 * 100))%" } ?? pull.status).font(.system(size: 9)).foregroundStyle(.secondary).lineLimit(1).frame(maxWidth: 90)
-            }
-            Button { store.cancel(name) } label: { Image(systemName: "xmark.circle") }.buttonStyle(.plainHit).foregroundStyle(.secondary)
-                .help(L("받기 취소", "Cancel download"))
-        } else if model.hasLocal(name) && store.isInstalled(name) {
-            Image(systemName: "checkmark").foregroundStyle(.green).help(L("받아서 계정 목록에 있어요", "Downloaded and in the account list"))
-        } else if store.isInstalled(name) {
-            Button(L("목록에 추가", "Add to List")) { model.addInstalled(name) }
-        } else {
-            Button(L("받기", "Get")) { store.install(name, app: model) }
-        }
-    }
-
-    private func row<Trailing: View>(title: String, detail: String, note: String = "", vision: Bool?, @ViewBuilder trailing: () -> Trailing) -> some View {
-        HStack(spacing: 8) {
-            VStack(alignment: .leading, spacing: 1) {
-                HStack(spacing: 4) {
-                    Text(title).font(.system(size: 12, weight: .medium)).lineLimit(1)
-                    if vision == true {
-                        Image(systemName: "photo").font(.system(size: 9)).foregroundStyle(.secondary).help(L("그림을 읽어요", "Reads pictures"))
-                    }
-                }
-                Text(detail).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
-                if !note.isEmpty { Text(note).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(2) }
-            }
-            Spacer(minLength: 6)
-            trailing()
-        }
-        .controlSize(.small)
-        .padding(.horizontal, 10).padding(.vertical, 5)
-    }
-
-    private func confirmDelete(_ item: LocalModel.Installed) {
-        let alert = NSAlert()
-        alert.messageText = L("\(item.name) 파일을 지울까요?", "Delete \(item.name)?")
-        alert.informativeText = L("디스크 \(String(format: "%.1f", Double(item.bytes) / 1e9))GB가 비워지고, 이 모델을 쓰는 계정 줄도 목록에서 빠져요. 나중에 다시 받을 수 있어요.",
-                                  "Frees \(String(format: "%.1f", Double(item.bytes) / 1e9)) GB of disk and removes its entries from the account list. You can download it again later.")
-        alert.addButton(withTitle: L("지우기", "Delete"))
-        alert.addButton(withTitle: L("취소", "Cancel"))
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-        model.removeLocalEntries { $0.server == nil && LocalModel.matches(item.name, LocalModel.variant($0).model) }
-        store.delete(item.name)
+        .padding(.horizontal, 10).padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

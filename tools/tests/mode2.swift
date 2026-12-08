@@ -3953,6 +3953,17 @@ func testIlluminatiFallback() {
     expect(Illuminati.startFailure(refusal) == .memory && Illuminati.startFailure("model requires more system memory (9.1 GiB) than is available (4.2 GiB)") == .memory
            && Illuminati.startFailure("로컬 서버가 시작하다 멈췄어요.\nTraceback") == .start && Illuminati.startFailure("timed out") == nil,
            "what counts as a model that never started")
+    // mlx_lm's generation died (macOS ended GPU work waiting on the other Mac, 2026-12-07): the empty reply becomes why,
+    // which counts as a model that did not run, so the model sits out and another answers.
+    let gpuLog = "RuntimeError: [METAL] Command buffer execution failed: Caused GPU Timeout Error (00000002:kIOGPUCommandBufferCallbackErrorTimeout).\n"
+        + "RuntimeError: generation thread died"
+    let stalls = [LocalServer.stallReason(gpuLog, pair: true), LocalServer.stallReason(gpuLog, pair: false),
+                  LocalServer.stallReason("MLX: The other Mac's rank stopped. Cleaning up both Macs.", pair: true),
+                  LocalServer.stallReason("RuntimeError: generation thread died", pair: false)]
+    expect(stalls.allSatisfy { $0.map { Illuminati.startFailure($0) == .stall } == true } && Set(stalls).count == 4
+           && LocalServer.stallReason("INFO: 127.0.0.1 POST /v1/chat/completions 200", pair: true) == nil
+           && Illuminati.movedNote(big, small, .stall, reason: stalls[0]!).contains("GPU Timeout"),
+           "a generation that died on its first answer counts as not started, and the note says why: \(stalls)")
     // A model whose first loop request is refused over tools (Ollama's Gemma 3) answers with the one reply and is tool-less
     // from then on: later answers skip the loop and its short prompt does not promise tools or the web.
     Illuminati.unbenchForTests(); Illuminati.save([small])

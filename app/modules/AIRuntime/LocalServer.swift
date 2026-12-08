@@ -161,6 +161,32 @@ public enum LocalServer {
         return L("로컬 서버가 제때 켜지지 않았어요.", "The local server did not start in time.")
     }
 
+    // A failed MLX reply whose server log says its generation died (mostly macOS ending GPU work that waited over ~5 s,
+    // kIOGPUCommandBufferCallbackErrorTimeout): the server stays up but answers nothing more, and the reply came back
+    // empty, cut or never (the time ran out). Why it failed instead, which Illuminati.startFailure counts as a model that
+    // did not run (it sits out, another answers). The helper logs the other Mac's rank stopping with its last error line.
+    static func stalled<T>(_ account: Account, _ result: Result<T, Answerer.Failure>) -> String? {
+        guard case .failure(let failure) = result, MLXCluster.isMLX(account) else { return nil }
+        switch failure {
+        case .failed(let why) where why == "Cancelled": return nil
+        case .missingTool: return nil
+        default: break
+        }
+        guard let text = try? String(contentsOf: logFile(account), encoding: .utf8) else { return nil }
+        return stallReason(String(text.suffix(20_000)), pair: MLXCluster.isPair(account))
+    }
+    static func stallReason(_ log: String, pair: Bool) -> String? {
+        let gpu = log.contains("kIOGPUCommandBufferCallbackErrorTimeout") || log.contains("GPU Timeout")
+        let peer = log.contains("The other Mac's rank stopped") || log.contains("상대 Mac의 rank가 멈췄어요")
+        guard gpu || peer || log.contains("generation thread died") else { return nil }
+        if gpu {
+            return pair ? L("두 Mac이 서로를 기다리는 동안 macOS가 GPU 작업을 끊었어요 (GPU Timeout).", "macOS ended the GPU work while the two Macs waited for each other (GPU Timeout).")
+                        : L("macOS가 너무 오래 걸린 GPU 작업을 끊었어요 (GPU Timeout).", "macOS ended GPU work that ran too long (GPU Timeout).")
+        }
+        return peer ? L("상대 Mac의 MLX가 답을 만들다 멈췄어요.", "The other Mac's MLX stopped while answering.")
+                    : L("MLX 서버가 답을 만들다 멈췄어요.", "The MLX server stopped while answering.")
+    }
+
     private static func forget(_ address: String) {
         lock.lock(); started[address]?.stop?.cancel(); started[address] = nil; lock.unlock()
     }
@@ -279,13 +305,17 @@ public enum LocalServer {
                         sampling: usage ? LocalModel.serverSampling(model, thinking: LocalThinking.thinks(thinking)) : nil, begun: begun)
         let chat = LocalChat.messages(prompt)
         var result = send(address, call, messages: chat.messages, pictures: pictures, deadline: deadline, cancellation: cancellation, progress: progress)
+        var stall = stalled(account, result)
         // A template that refuses the turns (a system role, say) gets everything as one message; then one without pictures.
-        if case .failure(.failed(let why)) = result, chat.structured, why != "Cancelled" {
+        if stall == nil, case .failure(.failed(let why)) = result, chat.structured, why != "Cancelled" {
             result = send(address, call, messages: LocalChat.flattened(chat.messages), pictures: pictures, deadline: deadline, cancellation: cancellation, progress: progress)
+            stall = stalled(account, result)
         }
-        if case .failure(.failed(let why)) = result, !pictures.isEmpty, why != "Cancelled" {
+        if stall == nil, case .failure(.failed(let why)) = result, !pictures.isEmpty, why != "Cancelled" {
             result = send(address, call, messages: chat.structured ? LocalChat.flattened(chat.messages) : chat.messages, pictures: [], deadline: deadline, cancellation: cancellation, progress: progress)
+            stall = stalled(account, result)
         }
+        if let stall { stop(address); result = .failure(.failed(stall)) }
         // Two Macs: a reply that failed, timed out or was cancelled may leave the ranks out of step (a rank waiting on
         // the other), so the run ends; the next question starts it again.
         if case .failure = result, MLXCluster.isPair(account) { stop(address) }
@@ -316,7 +346,8 @@ public enum LocalServer {
                 body.merge(LocalModel.serverSampling(body["model"] as? String ?? "", thinking: thinks).fields) { $1 }
                 if let thinking { body["chat_template_kwargs"] = LocalThinking.steps.contains(thinking) ? ["reasoning_effort": thinking] : ["enable_thinking": thinking == "on"] }
             }
-            let result = LocalAgent.http(address: address)(body, max(1, deadline.timeIntervalSinceNow), cancellation)
+            var result = LocalAgent.http(address: address)(body, max(1, deadline.timeIntervalSinceNow), cancellation)
+            if let stall = stalled(account, result) { stop(address); result = .failure(.failed(stall)) }
             // Two Macs: a failed or stopped request may leave the ranks out of step (as for a reply).
             if case .failure = result, MLXCluster.isPair(account) { stop(address) }
             return result

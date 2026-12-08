@@ -35,6 +35,11 @@ if [ "$1" = "-a" ]; then [ -e "$ROOT/cable" ] && echo "	inet 10.77.0.1 netmask 0
 '''
 # The venv's python: stays a shell process whose command line looks like a real server's, so release finds it.
 FAKE_PYTHON = '''#!/bin/bash
+echo "${MLX_RANK:-0} ${PYTHONPATH:-}" >> "$ROOT/pythonpath.log"
+# rank1-dies: the other Mac's rank ends as mlx_lm's does when macOS ends its GPU work.
+if [ "${MLX_RANK:-0}" = "1" ] && [ -e "$ROOT/rank1-dies" ]; then
+  sleep 2; echo "RuntimeError: [METAL] Command buffer execution failed: Caused GPU Timeout Error (00000002:kIOGPUCommandBufferCallbackErrorTimeout)." >&2; exit 1
+fi
 port=8080; while [ $# -gt 0 ]; do [ "$1" = "--port" ] && port="$2"; shift; done
 if [ "${MLX_RANK:-0}" = "0" ]; then
   "$FAKE_PY" "$ROOT/fake_server.py" "$port" &
@@ -347,6 +352,8 @@ class ClusterTests(unittest.TestCase):
         self.assertEqual(len(self.ranks("peer")), 1)
         self.assertIn("--pipeline", self.ranks("peer")[0])
         self.assertIn("--prompt-cache-size 2", self.ranks("peer")[0])   # picked by hand: the KV cache is capped on both Macs
+        self.assertIn("--prefill-step-size 256", self.ranks("peer")[0])   # pieces the slower Mac does in well under 5 s
+        self.assert_hooked()
         busy = json.loads(self.peer_file("busy.json").read_text())
         self.assertEqual(busy["model"], "fake/model")
         hostfile = json.loads((self.root / "here/.ai-illuminati/mlx/hostfile.json").read_text())
@@ -370,6 +377,49 @@ class ClusterTests(unittest.TestCase):
         self.assertEqual((self.ranks("here"), self.ranks("peer")), ([], []))
         self.assertFalse(self.peer_file("busy.json").exists())
         self.assertFalse(self.answers(port))
+
+    def assert_hooked(self):
+        """Both ranks start with the wait hook (on its own Mac) first on PYTHONPATH."""
+        seen = {}
+        for line in (self.root / "pythonpath.log").read_text().splitlines():
+            rank, _, path = line.partition(" ")
+            seen[rank] = path.split(os.pathsep)[0]
+        self.assertEqual(sorted(seen), ["0", "1"])
+        for rank, side in (("0", "here"), ("1", "peer")):
+            self.assertEqual(os.path.realpath(seen[rank]), os.path.realpath(self.side_file(side, "site")))
+            self.assertIn("recv_like", self.side_file(side, "site/sitecustomize.py").read_text())
+
+    def test_wait_hook_evaluates_each_transfer(self):
+        # A pretend mlx.core: the hook wraps its transfers so each result is evaluated (waited for) at once.
+        fake = self.root / "fakemlx" / "mlx"; fake.mkdir(parents=True)
+        (fake / "__init__.py").write_text("")
+        (fake / "core.py").write_text(textwrap.dedent('''
+            import types
+            evaluated = []
+            def eval(*a): evaluated.append(a[0])
+            distributed = types.SimpleNamespace(send=lambda x, d: ("sent", x), recv_like=lambda x, s: ("got", x),
+                                                all_gather=lambda x: ("all", x), all_sum=lambda x: ("sum", x))
+        '''))
+        spec = importlib.util.spec_from_file_location("mlx_cluster_hook", HELPER)
+        module = importlib.util.module_from_spec(spec)
+        os.environ["MLX_CLUSTER_HOME"] = str(self.root / "here/.ai-illuminati/mlx")
+        try:
+            spec.loader.exec_module(module)
+        finally:
+            os.environ.pop("MLX_CLUSTER_HOME")
+        env = module.hooked({"PYTHONPATH": str(self.root / "fakemlx")})
+        self.assertEqual(env["PYTHONPATH"].split(os.pathsep), [str(self.root / "here/.ai-illuminati/mlx/site"), str(self.root / "fakemlx")])
+        code = ("import mlx.core as mx; d = mx.distributed; d.send(1, 1); d.recv_like(2, 0); d.all_gather(3); d.all_sum(4); "
+                "print(mx.evaluated)")
+        out = subprocess.run([PY, "-c", code], env=dict(os.environ, **env), capture_output=True, text=True)
+        self.assertEqual(out.stdout.strip(), "[('sent', 1), ('got', 2), ('all', 3)]", out.stderr)   # all_sum (tensor parallel) is left lazy
+        # The reason a rank ended is read from its own run's lines: rank.log keeps earlier runs.
+        log = self.root / "rank.log"
+        log.write_text("RuntimeError: an earlier run's GPU Timeout\n")
+        since = log.stat().st_size
+        with open(log, "a") as f:
+            f.write("MLX: Ending rank 1: the rank stopped\n")
+        self.assertEqual((module.last_error(str(log)), module.last_error(str(log), since)), ("RuntimeError: an earlier run's GPU Timeout", None))
 
     def test_two_macs_need_the_model_on_both(self):
         self.connect()
@@ -634,6 +684,8 @@ class ClusterTests(unittest.TestCase):
         p, port = self.serve("--model", "fake/model", "--pair", "--pipeline")
         self.assertTrue(self.wait_for(lambda: self.ranks("peer")))
         self.assertIn("--pipeline", self.ranks("peer")[0])
+        self.assertIn("--prefill-step-size 256", self.ranks("peer")[0])
+        self.assert_hooked()
         self.assertEqual(json.loads(self.side_file("peer", "busy.json").read_text())["by"], "here")
         ring = json.loads(self.side_file("here", "hostfile.json").read_text())
         self.assertEqual(ring, [["127.0.0.1:32323"], ["127.0.0.1:32324"]])
@@ -685,6 +737,19 @@ class ClusterTests(unittest.TestCase):
         p.kill(); p.wait()   # rank 0's helper gone without a word (the app force quit)
         subprocess.run(["/usr/bin/pkill", "-KILL", "-f", str(self.root / "here" / ".ai-illuminati")], capture_output=True)
         self.assertTrue(self.wait_for(lambda: not self.ranks("peer") and not self.side_file("peer", "busy.json").exists(), 15))
+
+    def test_other_rank_dies_ends_the_run_with_its_reason(self):
+        # Waiting on the CPU, rank 0 would wait for a dead rank 1 until the answer's time ran out: the beat hears it ended.
+        self.pair_up()
+        self.pull("fake/model", "--pair")
+        self.mark("rank1-dies")
+        p, port = self.serve("--model", "fake/model", "--pair", "--pipeline")
+        self.assertEqual(p.wait(timeout=20), 5)
+        err = p.stderr.read()
+        self.assertIn("The other Mac's rank stopped: RuntimeError: [METAL]", err)
+        self.assertIn("kIOGPUCommandBufferCallbackErrorTimeout", err)
+        self.assertEqual(self.ranks("here"), [])
+        self.assertFalse(self.side_file("peer", "busy.json").exists())
 
     def test_other_app_gone_cleans_both_macs(self):
         self.pair_up()

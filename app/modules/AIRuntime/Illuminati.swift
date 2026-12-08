@@ -383,15 +383,18 @@ public enum Illuminati {
     }
     static func unbenchForTests() { lock.lock(); benched = [:]; lock.unlock() }
     // Why a failed answer never got its model running: .memory (the MLX helper or Ollama refused it), .start (its
-    // server stopped or never answered while starting, or its command did not run); nil for any other failure (an answer
-    // that timed out, a broken reply).
-    enum StartFailure { case memory, start }
+    // server stopped or never answered while starting, or its command did not run), .stall (it started but its
+    // generation died on the first answer, LocalServer.stallReason); nil for any other failure (an answer that timed
+    // out, a broken reply).
+    enum StartFailure { case memory, start, stall }
     static func startFailure(_ why: String) -> StartFailure? {
         let lower = why.lowercased()
         if ["not enough memory", "메모리가 모자라요", "over the gpu limit", "gpu 한도", "requires more system memory", "out of memory",
             "insufficient memory"].contains(where: lower.contains) { return .memory }
         if ["the local server stopped while starting", "로컬 서버가 시작하다 멈췄어요", "could not run the start command",
             "시작 명령을 실행하지 못했어요", "the local server did not start in time", "로컬 서버가 제때 켜지지 않았어요"].contains(where: lower.contains) { return .start }
+        if ["(gpu timeout)", "mlx stopped while answering", "mlx가 답을 만들다 멈췄어요", "the mlx server stopped while answering",
+            "mlx 서버가 답을 만들다 멈췄어요"].contains(where: lower.contains) { return .stall }
         return nil
     }
     // The line over an answer another model gave instead, with the refusal's own line (the MLX helper's numbers), so a
@@ -401,6 +404,9 @@ public enum Illuminati {
             .first { startFailure($0) == why }.map { " " + $0.replacingOccurrences(of: "MLX: ", with: "") } ?? ""
         if why == .memory, to.isPair, to.model == from.model {
             return L("(이 Mac 메모리가 모자라 \(from.title) 모델을 두 대로 나눠 돌렸어요.\(line))", "(\(from.title) did not fit in this Mac's memory, so it ran on two Macs.\(line))")
+        }
+        if why == .stall {
+            return L("(\(from.title) 모델이 답을 만들다 멈춰 \(to.title) 모델이 답했어요.\(line))", "(\(from.title) stopped while answering, so \(to.title) answered.\(line))")
         }
         return why == .memory
             ? L("(메모리가 모자라 \(from.title) 모델 대신 \(to.title) 모델이 답했어요.\(line))", "(\(from.title) did not fit in memory, so \(to.title) answered.\(line))")

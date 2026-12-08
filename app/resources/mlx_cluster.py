@@ -81,6 +81,9 @@ FLOOR_GB = float(os.environ.get("MLX_CLUSTER_FLOOR_GB") or 2.0)
 PUSH_CACHE = ["--prompt-cache-size", "2", "--prompt-cache-bytes", "%dM" % int(KV_GB * 1024)]   # pushed: KV kept for 2 chats, KV_GB
 # A rank or server from this helper's venvs, here only: another home's (a test's, the other Mac's) is not ours.
 # Either spelling of the home (/tmp is /private/tmp), as the command line has the one it was started with.
+# Ranks of a run over two Macs (or several here) prefill in pieces of this many tokens, not mlx_lm's 2048: the slower
+# Mac's part of one piece stays well under macOS's ~5 s GPU limit (the hook below is the fix; this keeps a margin).
+PAIR_PREFILL = ["--prefill-step-size", "256"]
 SERVER = re.compile("(?:%s|%s)" % (re.escape(os.path.realpath(HOME)), re.escape(os.path.abspath(HOME))) + r"/venv-[^ ]*/bin/python[0-9.]* -m mlx_lm server")
 
 
@@ -158,6 +161,55 @@ PAIR = os.path.join(HOME, "pair.json")    # the other Mac: id, name, shared key,
 PAIRING = os.path.join(HOME, "pairing.json")   # [Connect] is pressed: until when
 LINK = os.path.join(HOME, "link.json")    # what listen sees now: addresses, the other Mac's last hello, a short log
 BEAT = os.path.join(HOME, "beat.json")    # the last beat from the Mac this one is rank 1 for
+ENDED = os.path.join(HOME, "rank-ended.json")   # why this Mac's rank 1 ended on its own (rank 0's beat reads it)
+HOOK = os.path.join(HOME, "site")         # sitecustomize.py of the ranks (PYTHONPATH), written by wait_hook()
+
+# A rank's GPU must never wait for the other rank: macOS ends a Metal command buffer that runs over about 5 s
+# (kIOGPUCommandBufferCallbackErrorTimeout), and with mlx's lazy send/recv the GPU work queued after a receive waits
+# for the other Mac inside the buffer (a 27B prefill piece on the Mac mini takes longer, 2026-12-07). Evaluating each
+# transfer at once moves the wait to the CPU; the GPU starts when the data is there. The same fix as exo (PR 2510)
+# and oMLX (PR 4553); tried on a real `mlx_lm server --pipeline` with either rank 8-20 s late: no timeout, no slowdown.
+HOOK_SOURCE = """# Written by AI Illuminati's mlx_cluster.py for the ranks of a run over two Macs; rewritten at each start.
+try:
+    import mlx.core as _mx
+
+    def _waited(f):
+        def call(*a, **k):
+            y = f(*a, **k)
+            _mx.eval(y)   # wait here, on the CPU, not in the GPU's command buffer
+            return y
+        call.__wrapped__ = f
+        return call
+    for _name in ("send", "recv", "recv_like", "all_gather"):
+        _f = getattr(_mx.distributed, _name, None)
+        if _f is not None and not hasattr(_f, "__wrapped__"):
+            setattr(_mx.distributed, _name, _waited(_f))
+except Exception:
+    pass
+"""
+
+
+def wait_hook():
+    """The folder for PYTHONPATH that makes a rank wait for the other on the CPU (HOOK_SOURCE)."""
+    path = os.path.join(HOOK, "sitecustomize.py")
+    try:
+        with open(path) as f:
+            if f.read() == HOOK_SOURCE:
+                return HOOK
+    except OSError:
+        pass
+    os.makedirs(HOOK, exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        f.write(HOOK_SOURCE)
+    os.replace(tmp, path)
+    return HOOK
+
+
+def hooked(env, folder=None):
+    """env with the wait hook first on PYTHONPATH."""
+    folder = folder or wait_hook()
+    return dict(env, PYTHONPATH=os.pathsep.join([folder] + ([env["PYTHONPATH"]] if env.get("PYTHONPATH") else [])))
 
 
 def config():
@@ -933,7 +985,11 @@ class Handler(socketserver.StreamRequestHandler):
                 listener.state["seen"] = time.time()
             op = request.get("op")
             if op == "beat":
-                write_json(BEAT, {"run": str(request.get("run") or ""), "at": time.time()})
+                run = str(request.get("run") or "")
+                write_json(BEAT, {"run": run, "at": time.time()})
+                ended = read_json(ENDED) or {}
+                if ended.get("run") == run and (read_json(BUSY) or {}).get("run") != run:
+                    self.reply({"ended": ended.get("why") or "", "line": ended.get("line")})   # rank 0 ends its run now
                 return self.reply({"_exit": 0})
             if op == "unpair":
                 remove(PAIR)
@@ -1504,6 +1560,7 @@ def cmd_prep(args):
     if not have:
         raise Refused(say("상대 Mac에 모델 %s가 없어요. 두 대 모델은 양쪽에 설치해야 해요." % args.model,
                           "The other Mac does not have %s. Two-Mac models must be on both Macs." % args.model))
+    wait_hook()
     unload_ollama()
     check_memory(memory(), have[0]["gb"] * 1e9 / (1 << 30) / args.ranks + KV_GB, say("상대 Mac", "Other Mac"), read=memory,
                  push=args.push, floor=FLOOR_GB + 1)
@@ -1573,8 +1630,10 @@ def cmd_rank(args):
 
 def cmd_rank_watch(args):
     venv = [v for v in venvs() if v["name"] == args.venv][0]
-    env = dict(os.environ, MLX_RANK="1", MLX_HOSTFILE=os.path.join(HOME, "rank-hostfile.json"), HF_HUB_CACHE=HUB,
-               HF_HUB_OFFLINE="1", HF_HUB_DISABLE_TELEMETRY="1")
+    rank_log = os.path.join(HOME, "rank.log")
+    since = os.path.getsize(rank_log) if os.path.exists(rank_log) else 0   # this run's lines only (the log is appended)
+    env = hooked(dict(os.environ, MLX_RANK="1", MLX_HOSTFILE=os.path.join(HOME, "rank-hostfile.json"), HF_HUB_CACHE=HUB,
+                      HF_HUB_OFFLINE="1", HF_HUB_DISABLE_TELEMETRY="1"))
     child = subprocess.Popen([os.path.join(venv["path"], "bin", "python")] + json.loads(args.server), stdin=subprocess.PIPE, env=env)
     why = None
     try:
@@ -1589,11 +1648,25 @@ def cmd_rank_watch(args):
                 why = say("상대 Mac의 신호가 %d초 끊겼어요" % BEAT_LIMIT, "no beat from the other Mac for %d s" % BEAT_LIMIT)
     finally:
         log(say("rank 1을 끝내요: ", "Ending rank 1: ") + (why or ""))
+        if child.poll() is not None:   # it ended on its own: rank 0's next beat hears why, and ends the run at once
+            write_json(ENDED, {"run": args.run, "why": why, "line": last_error(rank_log, since)})
         if (read_json(BUSY) or {}).get("run") == args.run:
             release_here()
         elif child.poll() is None:
             child.terminate()
     return {"ended": why}
+
+
+def last_error(path, since=0):
+    """The last line of a rank's log after offset `since` that says what went wrong (a Metal or Python error), or None."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(max(since, os.path.getsize(path) - 16384))
+            lines = f.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return None
+    found = [l.strip() for l in lines if re.search(r"Error|died|Traceback", l) and not l.startswith(("Traceback", "  "))]
+    return found[-1][:300] if found else None
 
 
 def kill_group(pgid, wait=5.0):
@@ -1750,10 +1823,14 @@ def cmd_serve(args):
         server = ["-m", "mlx_lm", "server", "--model", args.model, "--host", "127.0.0.1", "--port", str(args.port)]
         if pair and args.pipeline:
             server.append("--pipeline")
+        if pair and "--prefill-step-size" not in (args.extra or []):
+            server += PAIR_PREFILL
         if args.push:
             server += PUSH_CACHE
         server += args.extra or []
         env = dict(os.environ, HF_HUB_CACHE=HUB, HF_HUB_OFFLINE="1", HF_HUB_DISABLE_TELEMETRY="1")
+        if pair:
+            env = hooked(env)
         if not pair:
             cmd = [os.path.join(venv["path"], "bin", "python")] + server
         elif args.pair and not via_ssh:
@@ -1778,9 +1855,11 @@ def cmd_serve(args):
             if args.pair:
                 hosts = [{"ssh": "127.0.0.1", "ips": [cfg["my_ip"]]}, {"ssh": cfg["peer"], "ips": [cfg["peer_ip"]]}]
                 python = '"$HOME"/%s/%s/bin/python' % (REMOTE_HOME, venv["name"])   # the same path on both Macs
+                hook = '"$HOME"/%s/site' % REMOTE_HOME   # prep wrote it there
             else:   # several ranks on this Mac: tries the distributed code without a second Mac
                 hosts = [{"ssh": "127.0.0.1", "ips": ["127.0.0.1"]} for _ in range(ranks)]
                 python = shlex.quote(os.path.join(venv["path"], "bin", "python"))
+                hook = shlex.quote(wait_hook())
             hostfile = os.path.join(HOME, "hostfile.json")
             write_json(hostfile, {"backend": "ring", "hosts": hosts})
             if args.pair:
@@ -1790,7 +1869,7 @@ def cmd_serve(args):
                                                          "--ranks", str(ranks), "--run", run_id, "--by", os.uname()[1]], args.push)
                 if not ok:
                     raise Refused((value or {}).get("error") or err or say("상대 Mac을 준비하지 못했어요.", "Could not prepare the other Mac."))
-            script = "exec %s %s" % (python, " ".join(shlex.quote(a) for a in server))
+            script = "PYTHONPATH=%s exec %s %s" % (hook, python, " ".join(shlex.quote(a) for a in server))
             cmd = [os.path.join(venv["path"], "bin", "mlx.launch"), "--hostfile", hostfile, "--backend", "ring",
                    "--env", "HF_HUB_OFFLINE=1", "--env", "HF_HUB_DISABLE_TELEMETRY=1", "--", "/bin/bash", "-c", script]
         log(say("켜는 중: ", "Starting: ") + " ".join(shlex.quote(c) for c in cmd))
@@ -1819,7 +1898,16 @@ def cmd_serve(args):
                 break
             if args.pair and time.time() - last_ping >= CHECK_S:
                 last_ping = time.time()
-                answers = ping(cfg["peer_ip"]) is not None if via_ssh else channel(["beat", run_id], timeout=2.5)[0]
+                if via_ssh:
+                    answers, said = ping(cfg["peer_ip"]) is not None, None
+                else:
+                    answers, said, _ = channel(["beat", run_id], timeout=2.5)
+                if isinstance(said, dict) and "ended" in said:
+                    # Its rank stopped (a GPU timeout, a crash): this rank would wait for it until the answer's time is up.
+                    log(say("상대 Mac의 rank가 멈췄어요", "The other Mac's rank stopped") + (": " + said["line"] if said.get("line") else "")
+                        + say(". 두 Mac 모두 정리해요.", ". Cleaning up both Macs."))
+                    code = 5
+                    break
                 misses = 0 if answers else misses + 1
                 if misses >= 3:
                     log(say("Thunderbolt로 상대 Mac이 응답하지 않아요 (케이블이 빠졌거나 잠자기). 두 Mac 모두 정리해요.",

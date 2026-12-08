@@ -9,6 +9,7 @@ import AILocalization
 //   ledger.json  wakes.json  plans/<id>.json  budget.json  cursors.json
 //   days/YYYY-MM-DD.md  one line per turn, and the night's summary;  audit.jsonl  tool calls and decisions
 //   facts.json  snapshots/<source>.json  digest.json  now.md (the board)  settings_log.jsonl  weeks/YYYY-Www.md
+//   pictures/<id>.png   the user's pictures (AssistantPictures.swift)
 //   work/               the only folder a turn may write
 // Thread safe: turns run on workers, the screens on the main thread.
 public final class AssistantStore {
@@ -27,7 +28,7 @@ public final class AssistantStore {
     }
     public init(root: URL) {
         self.root = root
-        for dir in ["lane", "days", "plans", "work", "snapshots", "weeks"] {
+        for dir in ["lane", "days", "plans", "work", "snapshots", "weeks", "pictures"] {
             try? fm.createDirectory(at: root.appendingPathComponent(dir), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         }
     }
@@ -127,12 +128,13 @@ public final class AssistantStore {
             var list = messages(in: file)
             guard let i = list.firstIndex(where: { $0.id == id }) else { continue }
             gone = list[i]
-            list[i].text = ""; list[i].chips = nil; list[i].forgotten = true
+            list[i].text = ""; list[i].chips = nil; list[i].pictures = nil; list[i].forgotten = true
             let body = list.compactMap { try? Self.encoder.encode($0) }.map { String(decoding: $0, as: UTF8.self) }.joined(separator: "\n") + "\n"
             do { try body.write(to: file, atomically: true, encoding: .utf8) } catch { return false }
             break
         }
         guard let gone else { return false }
+        removePictures(gone.pictures ?? [])
         var ledger = read("ledger.json", [LedgerItem].self) ?? []
         ledger.removeAll { $0.fromMessage == id }
         write("ledger.json", ledger)

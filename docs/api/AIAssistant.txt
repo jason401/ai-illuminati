@@ -27,7 +27,7 @@ AssistantCenter.flips(_:) | static func flips(_ runs: [AssistantRun]) -> Int
 AssistantCenter.forget(_:) | func forget(_ id: UUID)
 AssistantCenter.forgetFact(_:) | func forgetFact(_ id: String)
 AssistantCenter.forgottenFacts | var forgottenFacts: [AssistantForgotten] { get }
-AssistantCenter.forwarded | var forwarded: ((String, String, @escaping (String?) -> Void) -> Void)?
+AssistantCenter.forwarded | var forwarded: ((String, String, [Data], @escaping (String?) -> Void) -> Void)?
 AssistantCenter.grantAlways | var grantAlways: ((String) -> String?)?
 AssistantCenter.hand(to:name:) | func hand(to deviceID: String, name: String)
 AssistantCenter.hasGrant(_:) | func hasGrant(_ tool: String) -> Bool
@@ -60,6 +60,7 @@ AssistantCenter.outsideInput(for:) | func outsideInput(for room: UUID) -> Bool
 AssistantCenter.owner | @Published var owner: AssistantOwner? { get set }
 AssistantCenter.ownerQuiet | var ownerQuiet: Bool { get }
 AssistantCenter.persona | @Published var persona: AssistantPersona { get set }
+AssistantCenter.pictureURL(_:) | func pictureURL(_ id: UUID) -> URL?
 AssistantCenter.plan(_:) | func plan(_ id: UUID) -> AssistantPlan?
 AssistantCenter.planProgress | var planProgress: ((AssistantPlan) -> (finished: Bool, ok: Bool, summary: String)?)?
 AssistantCenter.post(_:) | func post(_ message: LaneMessage)
@@ -78,7 +79,7 @@ AssistantCenter.refreshBoard(_:) | func refreshBoard(_ at: Date)
 AssistantCenter.reject(_:) | func reject(_ id: UUID)
 AssistantCenter.reload() | func reload()
 AssistantCenter.remote(limit:) | func remote(limit: Int = 150) -> [String : Any]
-AssistantCenter.remoteAction(_:text:) | func remoteAction(_ parts: [String], text: String) -> String?
+AssistantCenter.remoteAction(_:text:pictures:device:) | func remoteAction(_ parts: [String], text: String, pictures: [Data] = [], device: String? = nil) -> String?
 AssistantCenter.remoteActivity(day:) | func remoteActivity(day: String?) -> [String : Any]
 AssistantCenter.remoteRun(_:detail:) | static func remoteRun(_ run: AssistantRun, detail: Bool) -> [String : Any]
 AssistantCenter.remoteRunDetail(_:day:) | func remoteRunDetail(_ id: String, day: String) -> [String : Any]?
@@ -100,7 +101,7 @@ AssistantCenter.runPrompt(_:day:) | func runPrompt(_ id: String, day: String) ->
 AssistantCenter.runTurn | var runTurn: ((AssistantTurn) -> Result<String, AssistantFailure>)?
 AssistantCenter.running | var running: Bool { get }
 AssistantCenter.runs(day:) | func runs(day: String) -> [AssistantRun]
-AssistantCenter.send(_:device:delivered:) | @discardableResult func send(_ text: String, device: String? = nil, delivered: ((String?) -> Void)? = nil) -> String?
+AssistantCenter.send(_:pictures:device:delivered:) | @discardableResult func send(_ text: String, pictures: [Data] = [], device: String? = nil, delivered: ((String?) -> Void)? = nil) -> String?
 AssistantCenter.settingHistory(limit:) | func settingHistory(limit: Int = 200) -> [AssistantSettingChange]
 AssistantCenter.settings | @Published var settings: AssistantSettings { get set }
 AssistantCenter.settingsCardLines(_:) | func settingsCardLines(_ plan: AssistantPlan) -> [String : String]
@@ -247,6 +248,8 @@ AssistantLimits.openLedger | static let openLedger: Int
 AssistantLimits.openPlans | static let openPlans: Int
 AssistantLimits.openWakes | static let openWakes: Int
 AssistantLimits.pastDays | static let pastDays: ClosedRange<Int>
+AssistantLimits.pictureEdge | static let pictureEdge: Int
+AssistantLimits.pictures | static let pictures: Int
 AssistantLimits.progressRecheck | static let progressRecheck: TimeInterval
 AssistantLimits.recheck(_:) | static func recheck(_ kind: AssistantFact.Kind) -> TimeInterval?
 AssistantLimits.routines | static let routines: Int
@@ -577,6 +580,7 @@ AssistantStore.Mirror.wakes | var wakes: [AssistantWake]?
 AssistantStore.Mirror.written | var written: Date
 AssistantStore.addFact(subject:kind:text:validFrom:validUntil:source:tainted:by:supersedes:message:keepUserWord:now:) | @discardableResult func addFact(subject: String, kind: AssistantFact.Kind, text: String, validFrom: Date? = nil, validUntil: Date? = nil, source: String, tainted: Bool, by: String, supersedes: String? = nil, message: UUID? = nil, keepUserWord: Bool = false, now: Date = Date()) throws -> AssistantFact
 AssistantStore.addLedger(kind:who:what:due:source:tainted:note:fromMessage:now:) | func addLedger(kind: LedgerItem.Kind, who: String, what: String, due: Date?, source: String?, tainted: Bool, note: String? = nil, fromMessage: UUID? = nil, now: Date = Date()) throws -> LedgerItem
+AssistantStore.addPicture(_:maxEdge:) | func addPicture(_ data: Data, maxEdge: Int = AssistantLimits.pictureEdge) -> UUID?
 AssistantStore.addSelfNote(_:at:) | func addSelfNote(_ note: String, at date: Date = Date())
 AssistantStore.adopt(_:) | func adopt(_ mirror: AssistantStore.Mirror)
 AssistantStore.append(_:) | func append(_ message: LaneMessage)
@@ -612,11 +616,13 @@ AssistantStore.notReady(_:) | func notReady(_ s: AssistantSettings) -> [Assistan
 AssistantStore.openLedger | var openLedger: [LedgerItem] { get }
 AssistantStore.pendingChanges | var pendingChanges: [SourceChange] { get }
 AssistantStore.persona | var persona: AssistantPersona { get set }
+AssistantStore.pictureURL(_:) | func pictureURL(_ id: UUID) -> URL?
 AssistantStore.plan(_:) | func plan(_ id: UUID) -> AssistantPlan?
 AssistantStore.plans | var plans: [AssistantPlan] { get }
 AssistantStore.pruneForgotten(at:) | func pruneForgotten(at date: Date = Date())
 AssistantStore.recent(_:) | func recent(_ count: Int) -> [LaneMessage]
 AssistantStore.removeFact(_:reopen:) | @discardableResult func removeFact(_ id: String, reopen: Bool = true) -> Bool
+AssistantStore.removePictures(_:) | func removePictures(_ ids: [UUID])
 AssistantStore.restoreFact(_:at:) | @discardableResult func restoreFact(_ id: String, at date: Date = Date()) -> Bool
 AssistantStore.root | let root: URL
 AssistantStore.rules | var rules: String { get set }
@@ -689,6 +695,7 @@ AssistantTrigger.routine | var routine: String?
 AssistantTrigger.tainted | var tainted: Bool
 AssistantTurn | struct AssistantTurn
 AssistantTurn.account | let account: Account
+AssistantTurn.images | var images: [URL]
 AssistantTurn.profile | let profile: AssistantProfile
 AssistantTurn.prompt | let prompt: String
 AssistantTurn.readFolders | let readFolders: [String]
@@ -738,6 +745,8 @@ LaneMessage.init(from:) | init(from decoder: any Decoder) throws
 LaneMessage.init(id:at:kind:text:engine:trigger:device:plan:) | init(id: UUID = UUID(), at: Date = Date(), kind: LaneMessage.Kind, text: String, engine: String? = nil, trigger: String? = nil, device: String? = nil, plan: UUID? = nil)
 LaneMessage.isForgotten | var isForgotten: Bool { get }
 LaneMessage.kind | var kind: LaneMessage.Kind
+LaneMessage.pictureIDs | var pictureIDs: [UUID] { get }
+LaneMessage.pictures | var pictures: [UUID]?
 LaneMessage.plan | var plan: UUID?
 LaneMessage.text | var text: String
 LaneMessage.trigger | var trigger: String?

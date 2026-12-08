@@ -453,6 +453,10 @@ final class PhoneServer: ObservableObject {
                 result["ownerURL"] = components?.url?.absoluteString
             }
             return .json(result)
+        case ("GET", "assistant", 4) where parts[2] == "picture":
+            guard let id = UUID(uuidString: parts[3]), let url = AssistantCenter.shared.pictureURL(id),
+                  let data = try? Data(contentsOf: url) else { return .error(404, "no picture") }
+            return RemoteResponse(type: "image/png", body: data)
         case ("GET", "assistant", 3) where parts[2] == "activity":
             return .json(AssistantCenter.shared.remoteActivity(day: request.query["day"]))
         case ("GET", "assistant", 4) where parts[2] == "run":
@@ -469,7 +473,9 @@ final class PhoneServer: ObservableObject {
                 case .failed(let why): return .error(400, why)
                 }
             }
-            if let reason = AssistantCenter.shared.remoteAction(action, text: request.json?["text"] as? String ?? "") {
+            let photos = ((request.json?["images"] as? [String]) ?? []).compactMap { Data(base64Encoded: $0) }
+            if let reason = AssistantCenter.shared.remoteAction(action, text: request.json?["text"] as? String ?? "", pictures: photos,
+                                                                device: request.json?["device"] as? String) {
                 return .error(409, reason)
             }
             return .json(["ok": true])

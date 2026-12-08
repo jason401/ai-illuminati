@@ -132,6 +132,7 @@ public enum RemotePage {
             "toBottom": L("맨 아래로", "Scroll to bottom"),
             "photo": L("사진", "Photo"),
             "dropPhoto": L("놓으면 사진 추가", "Drop to add photos"),
+            "assistantPhotos": L("비서에게는 사진을 한 번에 4장까지 보낼 수 있어요", "Up to 4 photos at a time to the assistant"),
             "dropAnywhere": L("어디에 놓아도 돼요 · 보내기 전에 볼 수 있어요", "Anywhere · you check them before sending"),
             "dropReadOnly": L("읽기 전용 대화라 사진을 넣을 수 없어요", "This chat is read only: no photos"),
             "send": L("보내기", "Send"),
@@ -999,7 +1000,7 @@ function route() {
     $('hint').textContent = '';
     if (id && cache[id]) renderChat(cache[id], true);
     else if (!id) $('turns').innerHTML = '<div class="note">' + esc(S.askAnything) + '</div>';
-    $('pick').hidden = isAssistant;
+    $('pick').hidden = false;
     $('boardTool').classList.add('hidden'); boardShow(false); $('activityTool').classList.add('hidden'); subTap(false);
     if (isAssistant) { lastAssistant = ''; $('turns').innerHTML = ''; $('chatTitle').textContent = S.assistant; }
     if (isNew) loadComposer(key);
@@ -2227,11 +2228,14 @@ $('file').addEventListener('change', e => { const files = [...e.target.files]; e
 // Picked, dropped anywhere on the chat screen or pasted: the same way in, as thumbnails that go only with Send. Images
 // only; a read-only chat takes none, and photos still shrinking when the chat changes are dropped.
 function canAttach() { return !!current && document.body.classList.contains('open') && !$('box').classList.contains('hidden') && !$('footer').classList.contains('hidden'); }
+let shrinking = 0;   // photos still being shrunk: they count toward the assistant's limit too (a pick and a paste at once)
 async function addPhotos(files) {
   const key = current;
   for (const f of files) {
     if (!f || !/^image\//.test(f.type)) continue;
-    try { const p = await shrink(f); if (current === key) photos.push(p); } catch (_) {}
+    if (key === 'assistant' && photos.length + shrinking >= 4) { alert(S.assistantPhotos); break; }   // AssistantLimits.pictures
+    shrinking++;
+    try { const p = await shrink(f); if (current === key) photos.push(p); } catch (_) {} finally { shrinking--; }
   }
   if (current === key) renderThumbs();
 }
@@ -2341,7 +2345,12 @@ function assistantTurn(m, state, action, day) {
   const stamp = time ? '<span>' + esc(time) + '</span>' : '';
   let h = day ? '<div class="day">' + esc(day) + '</div>' : '';
   if (m.forgotten) h += '<div class="aforgot">' + esc(S.assistantForgotten) + (time ? ' · ' + esc(time) : '') + '</div>';
-  else if (mine) h += '<div class="bubble">' + esc(m.text).replace(/\n/g, '<br>') + '</div><div class="meta">' + stamp + copy + more + '</div>';
+  else if (mine) {
+    const pics = (m.pictures || []).map(id => '<img src="' + esc(withKey('/api/assistant/picture/' + encodeURIComponent(id))) + '" loading="lazy" alt="">').join('');
+    if (pics) h += '<div class="pics">' + pics + '</div>';
+    if (m.text) h += '<div class="bubble">' + esc(m.text).replace(/\n/g, '<br>') + '</div>';
+    h += '<div class="meta">' + stamp + copy + more + '</div>';
+  }
   else {
     if (m.kind === 'brief') h += '<div class="apill">' + esc([S.assistantBrief, time].filter(Boolean).join(' · ')) + '</div>';
     h += '<div class="who"><span class="aidot" style="--cl:var(--accent);--cd:var(--accent)"></span>' + esc(state.name || S.assistant) +
@@ -2366,7 +2375,6 @@ async function loadAssistant() {
     $('chatTitle').textContent = state.name || S.assistant;
     $('chatSub').textContent = [state.ownerName, state.working ? S.answering : assistantNext(state.next)].filter(Boolean).join(' · ');
     $('footer').classList.toggle('hidden', !state.enabled || !state.owner || !state.setup);
-    $('pick').hidden = true;
     // The board and the routines are behind the header's button (and the subtitle), not on top of the messages.
     // Routines alone keep it: an empty board must not hide the switches.
     const routines = state.routines || [], panel = state.enabled && (!!state.board || routines.length > 0);
@@ -2628,10 +2636,10 @@ $('send').addEventListener('click', async () => {
   const key = current, text = $('text').value.trim();
   if (!key || sending || (!text && !photos.length)) return;
   sending = true; canSend();
-  const images = photos.map(p => p.split(',')[1]);
+  const sent = photos.slice(), images = sent.map(p => p.split(',')[1]);
   const mentions = picked.filter(id => { const m = picks.mentions.find(x => x.id === id); return m && text.includes('@' + m.label); });
   try {
-    if (key === 'assistant') await api('/api/assistant/send', { text });
+    if (key === 'assistant') await api('/api/assistant/send', { text, images });
     else if (chatId) await api('/api/chat/' + encodeURIComponent(chatId) + '/send', { text, images, mentions });
     else {
       const made = await api('/api/chat/new', { text, images, project: newProject || undefined, mentions, config: newPicks[key] || undefined });
@@ -2642,7 +2650,8 @@ $('send').addEventListener('click', async () => {
       }
     }
     if (current === key || current === chatId) {
-      $('text').value = ''; drafts[current] = ''; photos = []; picked = []; draftPicked[current] = []; menuClose(); renderThumbs(); grow();
+      // Photos added while it was sending stay for the next message.
+      $('text').value = ''; drafts[current] = ''; photos = photos.filter(p => !sent.includes(p)); picked = []; draftPicked[current] = []; menuClose(); renderThumbs(); grow();
       lastChat = ''; setTimeout(() => { $('chatScroll').scrollTop = 1e9; }, 60);
     }
   } catch (e) { alert(S.failed + ': ' + e.message); }

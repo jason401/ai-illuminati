@@ -17,6 +17,8 @@ public enum AssistantLimits {
     public static let digestCloudDaily = 0...50                   // cloud digests a day (separate from wakes)
     public static let floor = 0.0...95.0                          // % an engine keeps for the user
     public static let contextChars = 56_000                       // one turn's prompt
+    public static let pictures = 4                                // a user message's pictures
+    public static let pictureEdge = 1600                          // their longest side once saved (1024 when the PNG is still too big)
     public static let boardChars = 12_000                         // the board (now.md), about 3k tokens
     public static let factsKept = 3_000                           // facts on file; the oldest expired ones leave first
     public static let digestItems = 60                            // changed lines one digest reads

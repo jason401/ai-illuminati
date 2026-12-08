@@ -14,6 +14,7 @@ public struct AssistantTurn {
     public let workFolder: URL
     public let readFolders: [String]
     public let trigger: AssistantTrigger
+    public var images: [URL] = []        // the user's pictures on this turn's message (every assistant engine reads them)
 }
 
 // Which Mac the assistant lives on (iCloud folder of DeviceSync, assistant/owner.json). The user picks it in Settings;
@@ -78,7 +79,7 @@ public final class AssistantCenter: ObservableObject {
     public var device: () -> (id: String, name: String) = { ("this-mac", Host.current().localizedName ?? "Mac") }
     public var syncFolder: () -> URL? = { nil }                 // nil: one Mac, it is the owner
     public var notify: ((_ title: String, _ body: String) -> Void)?
-    public var forwarded: ((_ device: String, _ text: String, _ done: @escaping (String?) -> Void) -> Void)?   // done: nil or why it failed, main thread
+    public var forwarded: ((_ device: String, _ text: String, _ pictures: [Data], _ done: @escaping (String?) -> Void) -> Void)?   // done: nil or why it failed, main thread
     public var face: ((String) -> Void)?
     public var quotaReset: (() -> Date?)?
     // One fixed read of a source (AI Face, Notion, the TODO board) on a worker: its items, or why it failed.
@@ -191,6 +192,16 @@ public final class AssistantCenter: ObservableObject {
 
     private var ownerFile: URL? { syncFolder()?.appendingPathComponent("assistant/owner.json") }
     private var mirrorFile: URL? { syncFolder()?.appendingPathComponent("assistant/mirror.json") }
+    private var mirrorPictures: URL? { syncFolder()?.appendingPathComponent("assistant/pictures") }
+
+    // A lane picture: this Mac's file, else (another Mac's lane, or one not taken over yet) the synced copy. Not the host:
+    // only a picture the host's lane still has (a file left here from before a hand-over is not shown once forgotten there).
+    public func pictureURL(_ id: UUID) -> URL? {
+        guard isOwner || laneMessages.contains(where: { $0.pictureIDs.contains(id) }) else { return nil }
+        if let local = store.pictureURL(id) { return local }
+        guard let file = mirrorPictures?.appendingPathComponent(id.uuidString + ".png"), FileManager.default.fileExists(atPath: file.path) else { return nil }
+        return file
+    }
 
     func refreshOwner() {
         guard let file = ownerFile else { return }
@@ -245,7 +256,7 @@ public final class AssistantCenter: ObservableObject {
         refreshMirror()
         claim(replacing: previous)
         guard isOwner else { return }
-        if let mirror, mirror.device != device().id { store.adopt(mirror); reload() }
+        if let mirror, mirror.device != device().id { store.adopt(mirror); store.takePictures(from: mirrorPictures); reload() }
         mirror = nil
         awaitingCopy = false
         dirty = true
@@ -274,11 +285,14 @@ public final class AssistantCenter: ObservableObject {
         if read.written != mirror?.written { mirror = read }
     }
     @discardableResult private func writeMirror() -> Bool {
-        guard let file = mirrorFile,
-              let data = try? AssistantStore.encoder.encode(store.mirror(device: device().id, now: now())) else { return false }
+        guard let file = mirrorFile else { return false }
+        let copy = store.mirror(device: device().id, now: now())
+        guard let data = try? AssistantStore.encoder.encode(copy) else { return false }
         do {
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true,
                                                     attributes: [.posixPermissions: 0o700])
+            // The pictures first: a Mac that reads the new lane finds them there.
+            if let pictures = mirrorPictures { store.copyPictures(to: pictures, keep: copy.messages) }
             try data.write(to: file, options: .atomic)
             lastMirror = now()
             dirty = false
@@ -299,6 +313,7 @@ public final class AssistantCenter: ObservableObject {
             refreshMirror()
             guard let source = mirror, source.device != holder.device else { mirror = nil; return true }
             store.adopt(source)
+            store.takePictures(from: mirrorPictures)
             reload(); mirror = nil; dirty = true
             return true
         }
@@ -311,6 +326,7 @@ public final class AssistantCenter: ObservableObject {
             return false
         }
         store.adopt(source)
+        store.takePictures(from: mirrorPictures)
         store.setCursor("adopted", key)   // after adopt: it replaces cursors.json
         reload(); mirror = nil; dirty = true; problem = nil
         return true
@@ -542,8 +558,17 @@ public final class AssistantCenter: ObservableObject {
         activeUser = trigger.message
         var current = trigger
         var lane: [LaneMessage]?
+        var images: [URL] = []
         if let id = trigger.message, let message = messages.first(where: { $0.id == id && !$0.isForgotten }) {
             current.payload = message.text
+            if !message.pictureIDs.isEmpty {
+                // One iCloud had not brought when this Mac took over comes from the synced copy now.
+                images = message.pictureIDs.compactMap { id in store.pictureURL(id) ?? mirrorPictures.flatMap { store.takePicture(id, from: $0) } }
+                let lost = message.pictureIDs.count - images.count
+                current.payload = message.text + "\n\n[The user attached \(message.pictureIDs.count) picture(s) to this message"
+                    + (images.isEmpty ? "" : "; they come with it as images, in order")
+                    + (lost > 0 ? "; \(lost) could not be loaded on this Mac, say so" : "") + ".]"
+            }
             let waiting = Set(pendingUserIDs)
             lane = Array(messages.filter { !waiting.contains($0.id) }.suffix(20))
         }
@@ -559,7 +584,7 @@ public final class AssistantCenter: ObservableObject {
         let prompt = AssistantContext.prompt(store: store, trigger: current, now: at, device: me, userMemory: memory, lane: lane,
                                              skills: readSkill == nil ? [] : skills())
         let turn = AssistantTurn(room: room, account: engine, prompt: prompt, profile: trigger.profile, workFolder: store.workFolder,
-                                 readFolders: settings.readFolders, trigger: trigger)
+                                 readFolders: settings.readFolders, trigger: trigger, images: images)
         let record = beginRun(current, room: room, engine: engine, prompt: prompt, at: at, earlier: earlier)
         lock.lock()
         rooms[room] = Room(profile: trigger.profile, message: trigger.message, engine: engine.id, name: Self.label(engine), folders: settings.readFolders,
@@ -822,12 +847,16 @@ public final class AssistantCenter: ObservableObject {
     }
 
     // From another Mac the words go to the host; `delivered` says when the host took them (nil) or why not.
-    @discardableResult public func send(_ text: String, device: String? = nil, delivered: ((String?) -> Void)? = nil) -> String? {
+    // pictures: the files as written (PNG, JPEG, HEIC…); the host saves them shrunk.
+    @discardableResult public func send(_ text: String, pictures: [Data] = [], device: String? = nil, delivered: ((String?) -> Void)? = nil) -> String? {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return L("빈 메시지", "Empty message") }
+        guard !text.isEmpty || !pictures.isEmpty else { return L("빈 메시지", "Empty message") }
+        guard pictures.count <= AssistantLimits.pictures else {
+            return L("사진은 한 번에 \(AssistantLimits.pictures)장까지 보낼 수 있어.", "Up to \(AssistantLimits.pictures) pictures at a time.")
+        }
         guard enabled else { return L("비서가 꺼져 있어.", "The assistant is off.") }
         if !isOwner, let owner, let forwarded {
-            forwarded(owner.device, text) { [weak self] failure in
+            forwarded(owner.device, text, pictures) { [weak self] failure in
                 if let failure { self?.problem = failure }
                 delivered?(failure)
             }
@@ -835,7 +864,18 @@ public final class AssistantCenter: ObservableObject {
         }
         guard isOwner else { return L("비서는 \(owner?.name ?? "다른 Mac")에 있어. 그 Mac에서 말하거나 설정에서 옮겨 줘.", "The assistant lives on \(owner?.name ?? "another Mac"). Talk there or move it in Settings.") }
         guard persona.setupDone else { return L("담당 Mac에서 비서 이름과 말투를 먼저 설정해 줘.", "Set up the assistant on the host Mac first.") }
-        let message = LaneMessage(at: now(), kind: .user, text: String(text.prefix(20_000)), device: device ?? self.device().name)
+        var message = LaneMessage(at: now(), kind: .user, text: String(text.prefix(20_000)), device: device ?? self.device().name)
+        if !pictures.isEmpty {
+            var saved: [UUID] = []
+            for data in pictures {
+                guard let id = store.addPicture(data) else {
+                    store.removePictures(saved)
+                    return L("사진을 읽지 못했어. 다른 형식(PNG, JPEG)으로 다시 보내 줘.", "Could not read a picture. Try again as PNG or JPEG.")
+                }
+                saved.append(id)
+            }
+            message.pictures = saved
+        }
         post(message)
         store.setCursor("pending-user", (pendingUserIDs + [message.id]).map(\.uuidString).joined(separator: ","))
         markSeen()
@@ -1000,6 +1040,7 @@ public final class AssistantCenter: ObservableObject {
                                       "at": ISO8601DateFormatter().string(from: m.at), "forgotten": m.isForgotten]
             if let engine = m.engine { row["engine"] = engine }
             if let device = m.device { row["device"] = device }
+            if !m.pictureIDs.isEmpty { row["pictures"] = m.pictureIDs.map(\.uuidString) }
             if let id = m.plan, !m.isForgotten, let plan = plan(id) {
                 row["plan"] = ["id": id.uuidString, "goal": plan.goal, "done": plan.done, "mode": plan.mode.rawValue, "project": plan.project ?? "",
                                "why": plan.why, "tainted": plan.tainted, "state": plan.state.rawValue, "engine": plan.engineName ?? "", "folders": plan.readFolders, "link": plan.link ?? "",
@@ -1035,12 +1076,12 @@ public final class AssistantCenter: ObservableObject {
         }
         return state
     }
-    // POST /api/assistant/send {text}, /plan/<id>/<approve|reject>[/opinion|work|once|today|always], /forget/<id>, /rule/<id>/<add|decline>, /seen,
+    // POST /api/assistant/send {text, images: [base64]}, /plan/<id>/<approve|reject>[/opinion|work|once|today|always], /forget/<id>, /rule/<id>/<add|decline>, /seen,
     // /setting/<change id>/undo[/force], /fact/<id>/undo, /grant/<id>/cancel, /routine/<id>/<on|off>.
-    public func remoteAction(_ parts: [String], text: String) -> String? {
+    public func remoteAction(_ parts: [String], text: String, pictures: [Data] = [], device: String? = nil) -> String? {
         guard running else { return L("담당 Mac에 연결해 줘.", "Connect to the host Mac.") }
         switch (parts.first, parts.count) {
-        case ("send", 1): return send(text, device: "iPhone")
+        case ("send", 1): return send(text, pictures: pictures, device: device.map { String($0.prefix(60)) } ?? "iPhone")
         case ("seen", 1): markSeen(); return nil
         case ("plan", 3), ("plan", 4):
             guard isOwner, let id = UUID(uuidString: parts[1]) else { return "bad request" }

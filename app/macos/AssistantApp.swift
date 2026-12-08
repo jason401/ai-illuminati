@@ -1,6 +1,8 @@
 import AppKit
 import SwiftUI
 import Combine
+import ImageIO
+import UniformTypeIdentifiers
 import AIAccounts
 import AIChat
 import AIIntegrations
@@ -54,7 +56,7 @@ enum AssistantApp {
         }
         center.skills = { SkillLink.assistantSkills() }
         center.readSkill = { SkillLink.assistantRead($0) }
-        center.forwarded = { id, text, done in
+        center.forwarded = { id, text, pictures, done in
             guard let url = devices.devices.first(where: { $0.id == id })?.assistantConnection,
                   var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
                 return done(L("담당 Mac의 iPhone 연결 주소가 필요해.", "The host Mac needs to share its iPhone connection."))
@@ -64,7 +66,8 @@ enum AssistantApp {
             var request = URLRequest(url: endpoint)
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.httpBody = try? JSONSerialization.data(withJSONObject: ["text": text])
+            request.httpBody = try? JSONSerialization.data(withJSONObject: ["text": text, "device": devices.deviceName,
+                                                                            "images": pictures.map { $0.base64EncodedString() }])
             URLSession.shared.dataTask(with: request) { _, response, _ in
                 let ok = (response as? HTTPURLResponse)?.statusCode == 200
                 DispatchQueue.main.async { done(ok ? nil : L("담당 Mac으로 메시지를 보내지 못했어.", "Could not send the message to the host Mac.")) }
@@ -76,7 +79,7 @@ enum AssistantApp {
                 let projects = TodoStore.shared.snapshot.lists.filter { $0.lock == nil }.map(\.title).joined(separator: ", ")
                 return "\n\nAvailable work engines: \(engines). Personal TODO boards: \(projects)."
             }
-            return run(turn.account, room: turn.room, prompt: turn.prompt + choices, profile: turn.profile, roots: turn.readFolders)
+            return run(turn.account, room: turn.room, prompt: turn.prompt + choices, profile: turn.profile, roots: turn.readFolders, images: turn.images)
         }
         center.todoBoard = { name in
             let find = { () -> String? in
@@ -161,7 +164,7 @@ enum AssistantApp {
     }
 
     private static func run(_ account: Account, room: UUID, prompt: String, profile: AssistantProfile,
-                            roots: [String]) -> Result<String, AssistantFailure> {
+                            roots: [String], images: [URL] = []) -> Result<String, AssistantFailure> {
         guard account.provider == .claude || account.provider == .codex || geminiConfined(account) else { return .failure(.noEngine) }
         let allowed = roots.map { WorkspaceRoot(path: $0, directory: true, writable: false) }
         let key = ToolHub.shared.register(room: room, roots: allowed, asker: account, origin: .consulted, assistant: profile)
@@ -181,7 +184,7 @@ enum AssistantApp {
                 "-c", "features.shell_snapshot=false",
                 "-c", "allow_login_shell=false"]
         }
-        switch Answerer.ask(account, prompt: prompt, timeout: 180, run: conditions) {
+        switch Answerer.ask(account, prompt: prompt, timeout: 180, images: images, run: conditions) {
         case .success(let answer): return .success(answer)
         case .failure(.missingTool): return .failure(.noEngine)
         case .failure(.timedOut): return .failure(.failed(L("응답 시간이 지났어.", "The response timed out.")))
@@ -527,6 +530,56 @@ private final class AssistantLaneState: ObservableObject {
     @Published var undoAgain: (id: String, why: String)?
     @Published var historyLimit = 0
     @Published var sending = false
+    @Published var pictures: [AssistantDraftPicture] = []   // the next message's pictures, as the user picked them
+    var canSend: Bool { !sending && (!text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !pictures.isEmpty) }
+
+    // A file from the panel or a drop: read whole (the host Mac shrinks it), at most AssistantLimits.pictures.
+    func addPicture(_ url: URL) {
+        guard pictures.count < AssistantLimits.pictures else {
+            error = L("사진은 한 번에 \(AssistantLimits.pictures)장까지야.", "Up to \(AssistantLimits.pictures) pictures at a time."); return
+        }
+        let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        guard size <= 25 * 1024 * 1024, let data = try? Data(contentsOf: url), let thumb = AssistantPictureThumb.make(data) else {
+            error = L("사진을 열 수 없어. 25MB 이하의 사진을 골라 줘.", "Could not open the picture. Choose one under 25 MB."); return
+        }
+        pictures.append(AssistantDraftPicture(data: data, thumb: thumb))
+        error = ""
+    }
+    func choosePictures() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.image]
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = false
+        guard panel.runModal() == .OK else { return }
+        for url in panel.urls { addPicture(url) }
+    }
+}
+
+struct AssistantDraftPicture: Identifiable {
+    let id = UUID()
+    let data: Data
+    let thumb: NSImage
+}
+
+// Small copies for the lane and the draft, made once per picture (the lane redraws often).
+enum AssistantPictureThumb {
+    private static let cache = NSCache<NSString, NSImage>()
+    static func make(_ data: Data, side: Int = 320) -> NSImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        return shrink(source, side: side)
+    }
+    static func image(_ url: URL, side: Int = 320) -> NSImage? {
+        if let hit = cache.object(forKey: url.path as NSString) { return hit }
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil), let image = shrink(source, side: side) else { return nil }
+        cache.setObject(image, forKey: url.path as NSString)
+        return image
+    }
+    private static func shrink(_ source: CGImageSource, side: Int) -> NSImage? {
+        guard let small = CGImageSourceCreateThumbnailAtIndex(source, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                                                                          kCGImageSourceCreateThumbnailWithTransform: true,
+                                                                          kCGImageSourceThumbnailMaxPixelSize: side] as CFDictionary) else { return nil }
+        return NSImage(cgImage: small, size: NSSize(width: small.width / 2, height: small.height / 2))
+    }
 }
 
 private struct AssistantLane: View {
@@ -578,16 +631,30 @@ private struct AssistantLane: View {
                 if let problem = center.problem { Text(problem).foregroundStyle(.secondary).font(.caption).padding(.horizontal) }
                 if !state.error.isEmpty { Text(state.error).foregroundStyle(.red).font(.caption).padding(.horizontal) }
                 if center.enabled {
-                    HStack {
-                        TextField(L("비서에게 말 걸기", "Message your assistant"), text: $state.text, axis: .vertical)
-                            .textFieldStyle(.plain).lineLimit(1...6)
-                            .onSubmit { if !state.sending && !state.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { send() } }
-                        Button(action: send) { Image(systemName: "arrow.up.circle.fill").font(.title2) }
-                            .buttonStyle(.plain).disabled(state.sending || state.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    VStack(alignment: .leading, spacing: 8) {
+                        if !state.pictures.isEmpty { draftPictures }
+                        HStack {
+                            Button { state.choosePictures() } label: { Image(systemName: "plus").frame(width: 24, height: 24) }
+                                .buttonStyle(.plainHit).disabled(state.sending || state.pictures.count >= AssistantLimits.pictures)
+                                .help(L("사진 붙이기 (끌어 놓아도 돼)", "Attach pictures (or drop them here)"))
+                            TextField(L("비서에게 말 걸기", "Message your assistant"), text: $state.text, axis: .vertical)
+                                .textFieldStyle(.plain).lineLimit(1...6)
+                                .onSubmit { if state.canSend { send() } }
+                            Button(action: send) { Image(systemName: "arrow.up.circle.fill").font(.title2) }
+                                .buttonStyle(.plain).disabled(!state.canSend)
+                        }
                     }
                     .padding(10).background(.quaternary, in: RoundedRectangle(cornerRadius: 10)).padding(12)
                 }
             }
+        }
+        .onDrop(of: [UTType.fileURL, UTType.image], isTargeted: nil) { providers in
+            guard center.enabled else { return false }
+            PictureDrop.receive(providers) { [state] urls, folder in
+                for url in urls { state.addPicture(url) }
+                if let folder { try? FileManager.default.removeItem(at: folder) }
+            }
+            return true
         }
         .alert(L("다시 바뀐 설정", "Changed again"), isPresented: Binding(get: { state.undoAgain != nil }, set: { if !$0 { state.undoAgain = nil } }),
                presenting: state.undoAgain) { again in
@@ -600,6 +667,41 @@ private struct AssistantLane: View {
             Button(L("잊기", "Forget"), role: .destructive) { center.forget(message.id) }
         } message: { _ in
             Text(L("이미 AI에 전달된 내용은 회수할 수 없어.", "Content already sent to an AI cannot be recalled."))
+        }
+    }
+
+    private var draftPictures: some View {
+        HStack(spacing: 8) {
+            ForEach(state.pictures) { picture in
+                Image(nsImage: picture.thumb).resizable().scaledToFill().frame(width: 56, height: 56)
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .overlay(alignment: .topTrailing) {
+                        Button { state.pictures.removeAll { $0.id == picture.id } } label: {
+                            Image(systemName: "xmark.circle.fill").symbolRenderingMode(.palette).foregroundStyle(.white, .black.opacity(0.6))
+                                .frame(width: 22, height: 22)
+                        }
+                        .buttonStyle(.plainHit).help(L("이 사진 빼기", "Remove this picture"))
+                    }
+            }
+        }
+    }
+
+    // The pictures of my message: small, a click opens the saved copy (Preview). One not synced yet says so.
+    @ViewBuilder private func lanePictures(_ message: LaneMessage) -> some View {
+        HStack(spacing: 6) {
+            ForEach(message.pictureIDs, id: \.self) { id in
+                if let url = center.pictureURL(id), let image = AssistantPictureThumb.image(url) {
+                    Button { NSWorkspace.shared.open(url) } label: {
+                        Image(nsImage: image).resizable().scaledToFill().frame(width: 120, height: 120)
+                            .clipShape(RoundedRectangle(cornerRadius: 12))
+                    }
+                    .buttonStyle(.plainHit).help(L("크게 보기", "Open"))
+                } else {
+                    Label(L("사진 (아직 이 Mac에 없음)", "Picture (not on this Mac yet)"), systemImage: "photo")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .frame(width: 120, height: 120).background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
+                }
+            }
         }
     }
 
@@ -705,9 +807,12 @@ private struct AssistantLane: View {
                 if message.isForgotten {
                     Text(L("잊은 메시지", "Forgotten message")).foregroundStyle(.secondary)
                 } else {
-                    Text(message.text).textSelection(.enabled).foregroundStyle(.white)
-                        .padding(.horizontal, 12).padding(.vertical, 8)
-                        .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 16))
+                    if !message.pictureIDs.isEmpty { lanePictures(message) }
+                    if !message.text.isEmpty {
+                        Text(message.text).textSelection(.enabled).foregroundStyle(.white)
+                            .padding(.horizontal, 12).padding(.vertical, 8)
+                            .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 16))
+                    }
                 }
                 Text([message.at.formatted(date: .omitted, time: .shortened), message.device].compactMap { $0 }.joined(separator: " · "))
                     .font(.caption).foregroundStyle(.secondary)
@@ -894,15 +999,20 @@ private struct AssistantLane: View {
 
     // Another Mac keeps the words in the field until the host Mac has them.
     private func send() {
-        let words = state.text, lane = state
+        let words = state.text, lane = state, pictures = state.pictures
         if center.isOwner {
-            if let reason = center.send(words) { state.error = reason } else { state.text = ""; state.error = "" }
+            if let reason = center.send(words, pictures: pictures.map(\.data)) { state.error = reason }
+            else { state.text = ""; state.pictures = []; state.error = "" }
             return
         }
         lane.sending = true
-        let reason = center.send(words) { failure in
+        let reason = center.send(words, pictures: pictures.map(\.data)) { failure in
             lane.sending = false
-            if let failure { lane.error = failure } else { if lane.text == words { lane.text = "" }; lane.error = "" }
+            if let failure { lane.error = failure } else {
+                if lane.text == words { lane.text = "" }
+                lane.pictures.removeAll { sent in pictures.contains { $0.id == sent.id } }
+                lane.error = ""
+            }
         }
         if let reason { lane.sending = false; lane.error = reason }
     }

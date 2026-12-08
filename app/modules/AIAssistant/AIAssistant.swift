@@ -21,12 +21,14 @@ public struct LaneMessage: Codable, Identifiable, Equatable {
     public var plan: UUID? = nil          // the plan card this message shows
     public var forgotten: Bool? = nil     // "잊기": the text is gone, the place stays
     public var chips: [LaneChip]? = nil   // what this turn changed (a setting, a fact): shown under it with an undo
+    public var pictures: [UUID]? = nil    // the user's pictures (AssistantStore pictures/<id>.png); forgetting deletes them
     public init(id: UUID = UUID(), at: Date = Date(), kind: Kind, text: String, engine: String? = nil, trigger: String? = nil,
                 device: String? = nil, plan: UUID? = nil) {
         self.id = id; self.at = at; self.kind = kind; self.text = text; self.engine = engine; self.trigger = trigger
         self.device = device; self.plan = plan
     }
     public var isForgotten: Bool { forgotten == true }
+    public var pictureIDs: [UUID] { isForgotten ? [] : pictures ?? [] }
 }
 
 // A line under an answer: "설정 바꿈 …" or "기억함 …", with its undo (the setting's log entry or the fact's id).

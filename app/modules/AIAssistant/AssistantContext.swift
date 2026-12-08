@@ -165,7 +165,8 @@ public enum AssistantContext {
             "[The lane, newest last]\n" + (recent.isEmpty ? "(empty: this is your first conversation; introduce yourself in one line)" :
                 recent.map { message in
                     let who = message.kind == .user ? "User" + (message.device.map { " (\($0))" } ?? "") : name
-                    return "\(stamp(message.at)) \(who) [\(message.kind.rawValue)]: " + String(message.text.prefix(laneChars))
+                    let pictures = message.pictureIDs.isEmpty ? "" : " [\(message.pictureIDs.count) picture(s), seen in that turn]"
+                    return "\(stamp(message.at)) \(who) [\(message.kind.rawValue)]: " + String(message.text.prefix(laneChars)) + pictures
                 }.joined(separator: "\n"))
         }
         var body = ([head] + sections + [laneText(), why]).joined(separator: "\n\n")

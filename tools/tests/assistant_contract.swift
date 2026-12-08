@@ -1,4 +1,6 @@
 import Foundation
+import ImageIO
+import UniformTypeIdentifiers
 import AIAssistant
 import AIWorkspace
 import AIAccounts
@@ -1277,4 +1279,63 @@ func digestRun(_ facts: [String], at: Double) -> AssistantRun {
 }
 expect(AssistantCenter.flips([digestRun(["Today: day off"], at: 1), digestRun(["today : not a day off"], at: 2), digestRun(["Today: day off"], at: 3),
                               digestRun(["Lunch: 12:00"], at: 4)]) == 2, "the same subject saved differently is counted (판단 바뀜)")
+
+// Pictures: the user's message keeps them shrunk beside the lane, the turn gets them as images, the prompt says so (and
+// the lane later only marks them), the iPhone lists them, other Macs get them with the copy, forgetting deletes them.
+func picture(_ width: Int, _ height: Int) -> Data {
+    let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+    context.setFillColor(red: 0.2, green: 0.5, blue: 0.9, alpha: 1); context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+    let data = NSMutableData(), target = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil)!
+    CGImageDestinationAddImage(target, context.makeImage()!, nil); _ = CGImageDestinationFinalize(target)
+    return data as Data
+}
+let picSync = root.appendingPathComponent("pic-sync")
+let picStore = AssistantStore(root: root.appendingPathComponent("pictures"))
+picStore.persona = AssistantPersona(name: "Haru", setupDone: true)
+picStore.settings = quiet(Date())
+let pics = AssistantCenter(store: picStore)
+pics.device = { ("pic-a", "A") }
+pics.syncFolder = { picSync }
+pics.engines = { [Account(id: "p-claude", provider: .claude, name: "P Claude")] }
+pics.left = { _ in 100 }
+var picTurns: [AssistantTurn] = []
+pics.runTurn = { turn in picTurns.append(turn); return .success("A blue square") }
+pics.enabled = true
+expect(pics.send("", pictures: Array(repeating: picture(10, 10), count: AssistantLimits.pictures + 1)) != nil
+       && pics.send("", pictures: [Data("not a picture".utf8)]) != nil && pics.messages.isEmpty, "too many pictures or not a picture: nothing sent")
+expect(pics.send("", pictures: [picture(3000, 1000)]) == nil, "a picture alone is a message")
+spin { pics.working == nil && pics.messages.last?.kind == .assistant }
+let picMessage = pics.messages.first { $0.kind == .user }!, picID = picMessage.pictureIDs.first!
+let saved = picStore.pictureURL(picID).flatMap { CGImageSourceCreateWithURL($0 as CFURL, nil) }
+    .flatMap { CGImageSourceCopyPropertiesAtIndex($0, 0, nil) as? [CFString: Any] }
+expect(saved?[kCGImagePropertyPixelWidth] as? Int == AssistantLimits.pictureEdge && saved?[kCGImagePropertyPixelHeight] as? Int == 533,
+       "saved shrunk to the longest side \(AssistantLimits.pictureEdge): \(String(describing: saved?[kCGImagePropertyPixelWidth]))")
+expect(picTurns.first?.images == [picStore.pictureURL(picID)!] && picTurns.first?.prompt.contains("attached 1 picture(s)") == true,
+       "the turn gets the picture and the prompt says so")
+_ = pics.send("And now?")
+spin { pics.working == nil && picTurns.count == 2 }
+expect(picTurns.last?.images.isEmpty == true && picTurns.last?.prompt.contains("[1 picture(s), seen in that turn]") == true,
+       "a later turn only sees the mark in the lane")
+let picRow = (pics.remote()["messages"] as? [[String: Any]])?.first { $0["id"] as? String == picMessage.id.uuidString }
+expect(picRow?["pictures"] as? [String] == [picID.uuidString] && pics.remoteAction(["send"], text: "from the phone", pictures: [picture(20, 20)]) == nil,
+       "the iPhone lists the picture and sends its own")
+spin { pics.working == nil && picTurns.count == 3 }
+expect(picTurns.last?.images.count == 1 && pics.messages.contains { $0.device == "iPhone" && $0.pictureIDs.count == 1 }, "the phone's picture reaches the turn")
+pics.tick()
+let synced = picSync.appendingPathComponent("assistant/pictures/\(picID.uuidString).png")
+expect(FileManager.default.fileExists(atPath: synced.path), "the copy for other Macs carries the pictures")
+let picOther = AssistantCenter(store: AssistantStore(root: root.appendingPathComponent("pictures-b")))
+picOther.device = { ("pic-b", "B") }; picOther.syncFolder = { picSync }
+picOther.enabled = true; picOther.tick()
+var forwardedPictures: [Data] = []
+picOther.forwarded = { _, _, pictures, done in forwardedPictures = pictures; done(nil) }
+expect(picOther.pictureURL(picID) == synced && picOther.send("from B", pictures: [picture(8, 8)]) == nil && forwardedPictures.count == 1,
+       "another Mac shows the synced picture and forwards its own to the host")
+pics.forget(picMessage.id)
+expect(picStore.pictureURL(picID) == nil && !FileManager.default.fileExists(atPath: synced.path)
+       && pics.messages.first { $0.id == picMessage.id }?.pictureIDs.isEmpty == true, "forgetting deletes the picture here and in the copy")
+expect(picOther.pictureURL(picID) == nil, "another Mac no longer shows a picture the host forgot")
+pics.enabled = false
+picOther.enabled = false
 print("PASS: AIAssistant contract")

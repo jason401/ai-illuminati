@@ -121,6 +121,12 @@ public enum RemotePage {
             "noResults": L("찾은 대화가 없어요", "No chats found"),
             "copy": L("복사", "Copy"),
             "copied": L("복사됨", "Copied"),
+            "copyFailed": L("복사 안 됨", "Not copied"),
+            "share": L("공유", "Share"),
+            "expand": L("펼치기 · {n}줄", "Show all · {n} lines"),
+            "fold": L("접기", "Fold"),
+            "textBlock": L("텍스트", "Text"),
+            "codeBlock": L("코드", "Code"),
             "noPicture": L("그림을 못 띄웠어요: ", "Could not show the picture: "),
             "reloadPicture": L("그림 다시 불러오기", "Load picture again"),
             "reloading": L("불러오는 중…", "Loading…"),
@@ -463,10 +469,19 @@ mark { background:rgba(255,214,10,.45); color:inherit; border-radius:3px; paddin
 .md > :first-child { margin-top:0; }
 .md a { color:var(--accent); text-decoration:none; }
 .md code { font:14px ui-monospace, Menlo, monospace; background:var(--fill); padding:1px 5px; border-radius:5px; }
-.md .code { position:relative; margin:0 0 10px; }
-.md pre { margin:0; padding:12px; padding-top:30px; background:var(--fill); border-radius:10px; overflow-x:auto; line-height:1.45; }
+/* Fenced blocks as cards (the Mac's CodeCard): label and buttons on a head that stays under the bar while the card is on screen.
+   Prose (```text) wraps in the normal font; code keeps its lines and scrolls sideways. */
+.md .code { margin:0 0 10px; border:0.5px solid var(--line); border-radius:10px; background:var(--fill); }
+.md .chead { position:sticky; top:calc(env(safe-area-inset-top) + 48px); z-index:1; display:flex; align-items:center; gap:6px;
+  padding:4px 4px 4px 12px; border-radius:10px 10px 0 0; background:color-mix(in srgb, var(--text) 8%, var(--bg)); color:var(--dim); font-size:13px; }
+.md .chead span { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.md .chead button { flex:none; min-height:36px; min-width:44px; padding:0 12px; border:0; border-radius:8px; background:var(--fill); color:var(--text); font-size:14px; }
+.md .chead button:disabled { opacity:.4; }
+.md pre { margin:0; padding:12px; overflow-x:auto; line-height:1.45; }
 .md pre code { background:none; padding:0; font-size:13px; white-space:pre; }
-.md .ccopy { position:absolute; top:4px; right:6px; border:0; background:none; color:var(--dim); font-size:12px; padding:4px 6px; border-radius:6px; }
+.md .code.text pre code { font:16px/1.55 -apple-system, system-ui, sans-serif; white-space:pre-wrap; overflow-wrap:anywhere; }
+.md .code.long:not(.open) pre { max-height:16em; overflow-y:hidden; -webkit-mask-image:linear-gradient(#000 70%, transparent); mask-image:linear-gradient(#000 70%, transparent); }
+.md .cmore { display:block; width:100%; min-height:40px; border:0; background:none; color:var(--accent); font-size:15px; }
 .md blockquote { margin:0 0 10px; padding:0 0 0 12px; border-left:3px solid var(--line); color:var(--dim); }
 .md hr { border:0; border-top:1px solid var(--line); margin:14px 0; }
 .md .list { margin:0 0 10px; }
@@ -885,7 +900,7 @@ function inline(s) {
     .replace(/(^|[^*\w])\*([^*\s][^*\n]*?)\*(?!\*)/g, '$1<i>$2</i>').replace(/~~([^~\n]+)~~/g, '<s>$1</s>');
   return out.replace(/\u0000(\d+)\u0000/g, (_, i) => '<code>' + codes[+i] + '</code>');
 }
-const FENCE = /^\s*```/, HEAD = /^(#{1,6})\s+(.*)$/, RULE = /^\s*([-*_])(\s*\1){2,}\s*$/, ITEM = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/,
+const FENCE = /^\s*(`{3,}(?=[^`]*$)|~{3,})(.*)$/, PROSE = ['text', 'txt', 'plain', 'plaintext'], HEAD = /^(#{1,6})\s+(.*)$/, RULE = /^\s*([-*_])(\s*\1){2,}\s*$/, ITEM = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/,
   QUOTE = /^\s*>/, TROW = /^\s*\|.*\|\s*$/, TSEP = /^\s*\|?\s*:?-{2,}/,
   PICS = /^[ \t]*(?:\[(?:그림|Picture) \d+\][ \t]*)+$/, PIC = /\[(?:그림|Picture) (\d+)\]/g;
 function startsBlock(l, next) { return FENCE.test(l) || HEAD.test(l) || RULE.test(l) || ITEM.test(l) || QUOTE.test(l) || PICS.test(l) || missingLine(l) || (TROW.test(l) && TSEP.test(next || '')); }
@@ -913,7 +928,19 @@ function pictureLine(l, places) {
   return '<div class="pics inline' + (found.length > 1 ? ' pair' : '') + '">' + found.map(f => f.link
     ? '<img src="' + esc(withKey(f.link)) + '" loading="lazy" alt="' + esc(f.marker) + '">' : '<span>' + esc(f.marker) + '</span>').join('') + '</div>';
 }
-function markdown(text, places) {
+// A fenced block's card: the inside, as written, is what Copy and Share take. `ready` false: still being written.
+// A block over 30 lines folds; one opened stays open when the chat redraws.
+const openCodes = new Set();
+function codeHtml(kind, label, body, ready) {
+  const prose = PROSE.includes(kind), count = body.split('\n').length, long = count > 30, key = kind + '\u0001' + label + '\u0001' + body.slice(0, 120);
+  const off = ready ? '' : ' disabled';
+  return '<div class="code' + (prose ? ' text' : '') + (long ? ' long' : '') + (long && openCodes.has(key) ? ' open' : '') + '" data-copy="' + esc(body) + '" data-key="' + esc(key) + '">' +
+    '<div class="chead"><span>' + esc(label || (prose ? S.textBlock : kind || S.codeBlock)) + '</span>' +
+    (prose && navigator.share ? '<button class="cshare"' + off + '>' + esc(S.share) + '</button>' : '') +
+    '<button class="ccopy"' + off + '>' + esc(S.copy) + '</button></div><pre><code>' + esc(body) + '</code></pre>' +
+    (long ? '<button class="cmore" data-n="' + count + '">' + esc(openCodes.has(key) ? S.fold : S.expand.replace('{n}', count)) + '</button>' : '') + '</div>';
+}
+function markdown(text, places, writing) {
   places = places || {};
   const lines = String(text).replace(/\r/g, '').split('\n');
   let html = '', i = 0, m;
@@ -921,11 +948,16 @@ function markdown(text, places) {
   while (i < lines.length) {
     const l = lines[i];
     if (!l.trim()) { i++; continue; }
-    if (FENCE.test(l)) {
-      const code = []; i++;
-      while (i < lines.length && !/^\s*```\s*$/.test(lines[i])) code.push(lines[i++]);
-      i++;
-      html += '<div class="code"><button class="ccopy">' + esc(S.copy) + '</button><pre><code>' + esc(code.join('\n')) + '</code></pre></div>';
+    if ((m = l.match(FENCE))) {
+      // Closed only by a line of the same mark, at least as long (as the Mac's ChatMarkdown.blocks).
+      const mark = m[1], info = m[2].trim(), kind = info.split(/\s/)[0], code = [];
+      let closed = false; i++;
+      while (i < lines.length) {
+        const t = lines[i].trim(); i++;
+        if (t.startsWith(mark) && [...t].every(c => c === mark[0])) { closed = true; break; }
+        code.push(lines[i - 1]);
+      }
+      html += codeHtml(kind.toLowerCase(), info.slice(kind.length).trim(), code.join('\n'), closed || !writing);
     } else if ((m = l.match(HEAD))) {
       const n = Math.min(4, m[1].length); html += '<h' + n + '>' + inline(m[2]) + '</h' + n + '>'; i++;
     } else if (RULE.test(l)) { html += '<hr>'; i++;
@@ -937,13 +969,13 @@ function markdown(text, places) {
         rows.slice(2).map(r => '<tr>' + cells(r).map(c => '<td>' + inline(c) + '</td>').join('') + '</tr>').join('') + '</tbody></table></div>';
     } else if (QUOTE.test(l)) {
       const q = []; while (i < lines.length && QUOTE.test(lines[i])) q.push(lines[i++].replace(/^\s*>\s?/, ''));
-      html += '<blockquote>' + markdown(q.join('\n'), places) + '</blockquote>';
+      html += '<blockquote>' + markdown(q.join('\n'), places, writing) + '</blockquote>';
     } else if (ITEM.test(l)) {
       const items = [];
       while (i < lines.length) {
         const mm = lines[i].match(ITEM);
         if (mm) { items.push({ lvl: Math.min(3, Math.floor(mm[1].length / 2)), mark: /\d/.test(mm[2]) ? mm[2].replace(')', '.') : '•', text: mm[3] }); i++; }
-        else if (items.length && /^\s{2,}\S/.test(lines[i])) { items[items.length - 1].text += '\n' + lines[i++].trim(); }
+        else if (items.length && /^\s{2,}\S/.test(lines[i]) && !FENCE.test(lines[i])) { items[items.length - 1].text += '\n' + lines[i++].trim(); }
         else break;
       }
       html += '<div class="list">' + items.map(it => '<div class="li" style="--lvl:' + it.lvl + '"><span class="mk">' + esc(it.mark) + '</span><div>' +
@@ -1797,7 +1829,7 @@ function renderTurn(t) {
     h += '<div class="meta">' + (t.waiting ? '<span>' + esc(S.queued) + '</span>' : '') + (t.time ? '<span>' + esc(t.time) + '</span>' : '') + (t.text ? copy : '') + '</div>';
   } else {
     h += '<div class="who"><span class="aidot"' + colorStyle(t.color) + '></span>' + esc(t.name || 'AI') + (t.model ? ' <span class="model">' + esc(t.model) + '</span>' : '') + '</div>';
-    if (t.text) h += '<div class="md">' + markdown(t.text, t.places) + '</div>';
+    if (t.text) h += '<div class="md">' + markdown(t.text, t.places, !!t.waiting) + '</div>';
     if (pics) h += '<div class="pics">' + pics + '</div>';
     if (t.status || (t.waiting && !t.text)) h += '<div class="status' + (t.approval ? ' warn' : '') + '"><span class="spin"></span><span>' + esc(t.status || S.working) +
       (t.since ? ' <span class="elapsed" data-since="' + t.since + '"></span>' : '') + '</span></div>';
@@ -1997,13 +2029,24 @@ $('approvals').addEventListener('click', async e => {
   lastChat = ''; poll();
 });
 function copyText(text, button) {
-  const done = () => { const s = button.querySelector('span') || button; const was = s.textContent; s.textContent = S.copied; setTimeout(() => { s.textContent = was; }, 1200); };
-  if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(text).then(done, () => {});
-  else { const t = document.createElement('textarea'); t.value = text; document.body.appendChild(t); t.select(); document.execCommand('copy'); t.remove(); done(); }
+  const say = word => () => { const s = button.querySelector('span') || button; const was = s.dataset.was || s.textContent; s.dataset.was = was; s.textContent = word; setTimeout(() => { s.textContent = was; delete s.dataset.was; }, 1200); };
+  const done = say(S.copied), failed = say(S.copyFailed);
+  if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(text).then(done, failed);
+  else { const t = document.createElement('textarea'); t.value = text; document.body.appendChild(t); t.select(); const ok = document.execCommand('copy'); t.remove(); (ok ? done : failed)(); }
 }
 $('turns').addEventListener('click', e => {
   const code = e.target.closest('.ccopy');
-  if (code) { copyText(code.nextElementSibling.innerText, code); return; }
+  if (code) { copyText(code.closest('.code').dataset.copy, code); return; }
+  // Share (prose blocks): the iOS share sheet, to Mail or Messages. Closing the sheet is not an error.
+  const share = e.target.closest('.cshare');
+  if (share) { navigator.share({ text: share.closest('.code').dataset.copy }).catch(err => { if (err && err.name !== 'AbortError') alert(err.message || err); }); return; }
+  const more = e.target.closest('.cmore');
+  if (more) {
+    const card = more.closest('.code'), open = card.classList.toggle('open');
+    if (open) openCodes.add(card.dataset.key); else openCodes.delete(card.dataset.key);
+    more.textContent = open ? S.fold : S.expand.replace('{n}', more.dataset.n);
+    return;
+  }
   const copy = e.target.closest('.copy');
   if (copy) { copyText(copy.closest('.turn')._text, copy); return; }
   // "Load again": the Mac looks for the answer's missing pictures again and saves what it finds; the chat redraws on the next poll.

@@ -2934,7 +2934,7 @@ private struct TurnView: View, Equatable {
                         }
                         .aiColorMenu(Account.Provider.of(speaker: by))
                     }
-                    MarkdownText(text: partial, size: 15)
+                    MarkdownText(text: partial, size: 15, writing: true)
                         .font(.system(size: 15))
                         .lineSpacing(5)
                         .textSelection(.enabled)
@@ -3320,8 +3320,8 @@ final class ChatLayout: ObservableObject {
     }
 }
 
-// Which Copy button was pressed last, so it shows a check mark for a moment (no @State, as above).
-private final class CopyFeedback: ObservableObject {
+// Which Copy button was pressed last, so it shows a check mark for a moment (no @State, as above). Code cards use it too.
+final class CopyFeedback: ObservableObject {
     static let shared = CopyFeedback()
     @Published var copied: String?
 }
@@ -3908,7 +3908,7 @@ private struct ParallelAnswers: View {
             if let text = column.text {
                 let pictures = column.final ? TurnView.finalPictures(turn, final: text) : column.images
                 Group {
-                    if column.failed { Text(text) } else { MarkdownText(text: text, size: 15, highlight: column.writing ? FindHighlight() : highlight, pictures: pictures, reload: column.writing ? nil : reload) }
+                    if column.failed { Text(text) } else { MarkdownText(text: text, size: 15, highlight: column.writing ? FindHighlight() : highlight, pictures: pictures, reload: column.writing ? nil : reload, writing: column.writing) }
                 }
                 .font(.system(size: 15)).lineSpacing(5)
                 .foregroundColor(column.failed ? .red : .primary)

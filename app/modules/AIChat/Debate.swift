@@ -389,6 +389,7 @@ extension Discussion {
                 If the user asked for a picture and the team made some, they are already shown: name the best one by its marker
                 (e.g. [그림 2] / [Picture 2]) and say why in one line; make a new one only if the team made none.
                 \(pictureRule(moderator))
+                \(ChatMarkdown.copyRule)
                 Do not change files or execute commands.
                 """, 180, cancellation, hard: true, progress: ran.watch())
             if !cancellation.isCancelled {

@@ -2,8 +2,8 @@ import SwiftUI
 import AIChatRecords
 import AILocalization
 
-// Chat replies in Markdown: headings, tables and rules become their own pieces, the rest stays
-// inline text (bold, italics, code, links) with its line breaks. Code fences are left as written.
+// Chat replies in Markdown: headings, tables, rules and code fences become their own pieces, the rest stays
+// inline text (bold, italics, code, links) with its line breaks.
 enum ChatMarkdown {
     enum Block: Equatable {
         case text(String)
@@ -14,7 +14,22 @@ enum ChatMarkdown {
         case pictures([Int], markers: [String])
         // A line of only local image links the chat could not show (Pictures.keptLink): a card with "Load again".
         case missingPictures([MissingPicture])
+        // A fenced block, drawn as a card with a Copy button. `kind`: the info string's first word, lowercased;
+        // `label`: the rest (```text Email body). `closed` false: the reply ends inside it (still being written).
+        case code(kind: String, label: String, body: String, closed: Bool)
     }
+
+    // Kinds drawn as prose (normal font, wrapped) rather than code: what the user pastes into a mail or a message.
+    static let proseKinds: Set<String> = ["text", "txt", "plain", "plaintext"]
+
+    // How AIs are asked to use the cards (Solo, the discussion's final answer). Not for small local models
+    // (decision 48e82542): a fence they write is still drawn as a card.
+    static let copyRule = """
+        Copy blocks: put only the parts the user will likely paste elsewhere (an email or message draft, a translation, a prompt, \
+        a command, code) in a fenced block: ```text <short label> for prose, the language name for code. Inside it only what gets \
+        pasted: no explanation and no Markdown such as ** (it would be pasted as is). Split blocks by where they go (e.g. an email's \
+        subject and body). Do not put ordinary explanation in blocks.
+        """
 
     // A local image an answer names but the chat could not show: its file name and why (nil: an older answer, not said).
     struct MissingPicture: Equatable {
@@ -45,7 +60,7 @@ enum ChatMarkdown {
         let lines = source.components(separatedBy: "\n")
         var blocks: [Block] = []
         var text: [String] = []
-        var fence: String?
+        var fence: (mark: String, kind: String, label: String, body: [String])?
         func flush() {
             while text.first?.trimmingCharacters(in: .whitespaces).isEmpty == true { text.removeFirst() }
             while text.last?.trimmingCharacters(in: .whitespaces).isEmpty == true { text.removeLast() }
@@ -57,13 +72,21 @@ enum ChatMarkdown {
             let line = lines[i]
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             if let open = fence {
-                text.append(line)
-                if trimmed.hasPrefix(open) && trimmed.allSatisfy({ $0 == open.first }) { fence = nil }
+                if trimmed.hasPrefix(open.mark) && trimmed.allSatisfy({ $0 == open.mark.first }) {
+                    blocks.append(.code(kind: open.kind, label: open.label, body: open.body.joined(separator: "\n"), closed: true))
+                    fence = nil
+                } else {
+                    fence?.body.append(line)
+                }
                 i += 1; continue
             }
-            if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
-                fence = String(trimmed.prefix(while: { $0 == trimmed.first }))
-                text.append(line); i += 1; continue
+            if isFence(trimmed) {
+                let mark = String(trimmed.prefix(while: { $0 == trimmed.first }))
+                let info = trimmed.dropFirst(mark.count).trimmingCharacters(in: .whitespaces)
+                let kind = info.prefix(while: { !$0.isWhitespace })
+                flush()
+                fence = (mark, kind.lowercased(), info.dropFirst(kind.count).trimmingCharacters(in: .whitespaces), [])
+                i += 1; continue
             }
             if let found = pictureMarkers(line) {
                 flush(); blocks.append(.pictures(found.map(\.0), markers: found.map(\.1))); i += 1; continue
@@ -82,7 +105,7 @@ enum ChatMarkdown {
                 if header.count == width {
                     var rows: [[String]] = []
                     var j = i + 2
-                    while j < lines.count, lines[j].contains("|"), !lines[j].trimmingCharacters(in: .whitespaces).isEmpty {
+                    while j < lines.count, lines[j].contains("|"), case let row = lines[j].trimmingCharacters(in: .whitespaces), !row.isEmpty, !isFence(row) {
                         var row = cells(lines[j])
                         if row.count < width { row += Array(repeating: "", count: width - row.count) }
                         rows.append(Array(row.prefix(width)))
@@ -94,7 +117,15 @@ enum ChatMarkdown {
             text.append(line); i += 1
         }
         flush()
+        if let open = fence { blocks.append(.code(kind: open.kind, label: open.label, body: open.body.joined(separator: "\n"), closed: false)) }
         return blocks
+    }
+
+    // A line that opens a fence. A backtick fence's info string has no backtick, so ```inline``` on one line stays text.
+    private static func isFence(_ trimmed: String) -> Bool {
+        if trimmed.hasPrefix("~~~") { return true }
+        guard trimmed.hasPrefix("```") else { return false }
+        return !trimmed.drop(while: { $0 == "`" }).contains("`")
     }
 
     private static func heading(_ line: String) -> Block? {
@@ -279,6 +310,7 @@ struct MarkdownText: View {
     var highlight = FindHighlight()   // ⌘F words
     var pictures: [ChatImage] = []    // the reply's pictures, drawn where their markers are
     var reload: ChatMarkdown.Reload?  // "Load again" on missing pictures (nil: no button)
+    var writing = false               // still being written: an unclosed code card cannot be copied yet
 
     var body: some View {
         let blocks = ChatMarkdown.cachedBlocks(text)
@@ -300,6 +332,8 @@ struct MarkdownText: View {
                     pictureRow(numbers, markers)
                 case .missingPictures(let missing):
                     MissingPictures(missing: missing, reload: reload)
+                case .code(let kind, let label, let body, let closed):
+                    CodeCard(kind: kind, label: label, code: body, ready: closed || !writing, size: size, highlight: highlight)
                 }
             }
         }
@@ -342,6 +376,68 @@ struct MarkdownText: View {
         .background(Color(nsColor: .controlBackgroundColor).opacity(0.6))
         .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.secondary.opacity(0.25)))
         .cornerRadius(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+// A fenced block as a card: its label and a Copy button on top, the text below. Copies only the inside, as written.
+// Prose (```text) keeps the chat's font; code is monospaced. Long blocks fold, but Copy still takes all of it.
+struct CodeCard: View {
+    let kind: String
+    let label: String
+    let code: String
+    let ready: Bool      // false while the reply is still writing it: half a block is not copied
+    var size: CGFloat = 13
+    var highlight = FindHighlight()
+    @ObservedObject var feedback = CopyFeedback.shared
+    @StateObject private var state = Folding()   // (no @State: see MissingPictures)
+    final class Folding: ObservableObject { @Published var open = false }
+
+    static let foldLines = 30, shownLines = 12
+
+    var body: some View {
+        let prose = ChatMarkdown.proseKinds.contains(kind)
+        let lines = code.components(separatedBy: "\n")
+        let folded = lines.count > Self.foldLines && !state.open && highlight.words.isEmpty
+        let key = "code-\(kind)-\(label)-\(code.hashValue)", done = feedback.copied == key
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 6) {
+                Text(label.isEmpty ? (prose ? L("텍스트", "Text") : kind.isEmpty ? L("코드", "Code") : kind) : label)
+                    .font(.system(size: 12)).foregroundColor(.secondary).lineLimit(1)
+                Spacer(minLength: 8)
+                Button(action: {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(code, forType: .string)
+                    feedback.copied = key
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { if feedback.copied == key { feedback.copied = nil } }
+                }) {
+                    Label(done ? L("복사됨", "Copied") : L("복사", "Copy"), systemImage: done ? "checkmark" : "doc.on.doc")
+                        .font(.system(size: 12))
+                        .padding(.horizontal, 8).frame(height: 22)
+                        .background((done ? Color.green.opacity(0.25) : Color.primary.opacity(0.07)), in: RoundedRectangle(cornerRadius: 6))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plainHit)
+                .foregroundColor(done ? .green : .secondary)
+                .disabled(!ready)
+                .help(ready ? L("이 블록만 복사", "Copy this block") : L("다 쓴 뒤에 복사할 수 있어요", "Can be copied once it is written"))
+            }
+            .padding(.leading, 12).padding(.trailing, 6).padding(.vertical, 5)
+            .background(Color.primary.opacity(0.05))
+            Text(highlight.apply(AttributedString(folded ? lines.prefix(Self.shownLines).joined(separator: "\n") : code)))
+                .font(prose ? .system(size: size) : .system(size: max(11, size - 2), design: .monospaced))
+                .lineSpacing(prose ? 4 : 2)
+                .padding(.horizontal, 12).padding(.vertical, 10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if lines.count > Self.foldLines && highlight.words.isEmpty {
+                Button(state.open ? L("접기", "Fold") : L("펼치기 · \(lines.count)줄", "Show all · \(lines.count) lines")) { state.open.toggle() }
+                    .buttonStyle(.plainHit).font(.system(size: 12)).foregroundColor(.accentColor)
+                    .frame(maxWidth: .infinity, minHeight: 24).padding(.bottom, 6)
+            }
+        }
+        .background(Color.primary.opacity(0.03))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.secondary.opacity(0.25)))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

@@ -8009,6 +8009,18 @@ func testPaperFetch() {
 }
 runTest("testPaperFetch", testPaperFetch)
 
+// Fenced blocks the Mac (ChatMarkdown.blocks) and the phone page (markdown()) must read alike. A static, not a top-level
+// let: this file runs as main, and the phone test may read it before the line is reached.
+enum ChatCodeCards { static let cases: [(String, [ChatMarkdown.Block])] = [
+    ("Draft:\n\n```text Email body\nHi Wendy,\n\n**not bold** | # kept\n```\nAfter",
+     [.text("Draft:"), .code(kind: "text", label: "Email body", body: "Hi Wendy,\n\n**not bold** | # kept", closed: true), .text("After")]),
+    ("~~~ZSH\nzsh run.sh\n```\n~~~", [.code(kind: "zsh", label: "", body: "zsh run.sh\n```", closed: true)]),
+    ("````markdown README part\n```\ninner\n```\n````", [.code(kind: "markdown", label: "README part", body: "```\ninner\n```", closed: true)]),
+    ("```text\n\n  indented\n```", [.code(kind: "text", label: "", body: "\n  indented", closed: true)]),
+    ("Writing:\n```python\nprint(1)", [.text("Writing:"), .code(kind: "python", label: "", body: "print(1)", closed: false)]),
+    ("```ls``` first\n\n```text Note\nok\n```", [.text("```ls``` first"), .code(kind: "text", label: "Note", body: "ok", closed: true)]),
+] }
+
 // Chat Markdown: one ~ is a range, not strikethrough; headings and tables are drawn.
 func testChatMarkdown() {
     func struck(_ text: String) -> Bool { ChatMarkdown.inline(text).runs.contains { $0.inlinePresentationIntent?.contains(.strikethrough) == true } }
@@ -8025,13 +8037,21 @@ func testChatMarkdown() {
         .text("After"), .rule, .text("End"),
     ], "headings, tables and rules become their own blocks")
     let fenced = "```\n## not a heading\n| a | b |\n|---|---|\n```\n# Title #"
-    expect(ChatMarkdown.blocks(fenced) == [.text("```\n## not a heading\n| a | b |\n|---|---|\n```"), .heading(level: 1, text: "Title")], "code fences are left as written")
+    expect(ChatMarkdown.blocks(fenced) == [.code(kind: "", label: "", body: "## not a heading\n| a | b |\n|---|---|", closed: true), .heading(level: 1, text: "Title")],
+           "a code fence is its own block; no headings or tables inside it")
+    // Copy cards: the info string's first word is the kind, the rest the label; only the same mark, at least as long, closes;
+    // a reply that ends inside a fence has an unclosed block. The phone page reads the same inputs (testRemoteCodeCards).
+    for (input, want) in ChatCodeCards.cases { expect(ChatMarkdown.blocks(input) == want, "copy card: \(input.debugDescription) → \(ChatMarkdown.blocks(input))") }
+    expect(ChatMarkdown.blocks("| a | b |\n|---|---|\n| 1 | 2 |\n```text A | B\nx\n```") == [.table(header: ["a", "b"], rows: [["1", "2"]]), .code(kind: "text", label: "A | B", body: "x", closed: true)],
+           "a fence right under a table is not one of its rows")
+    expect(ChatMarkdown.copyRule.contains("```text <short label>") && ChatMarkdown.proseKinds.contains("text") && !ChatMarkdown.proseKinds.contains(""),
+           "copy cards: the AI rule names ```text; a bare fence is code")
     expect(ChatMarkdown.blocks("#hashtag\na | b\nno separator") == [.text("#hashtag\na | b\nno separator")], "lookalikes stay text")
     // AI pictures: a line of only markers is drawn as pictures; a marker in a sentence or a code fence stays text.
     expect(ChatMarkdown.blocks("Here it is:\n\n[그림 3]\n\nDone") == [.text("Here it is:"), .pictures([3], markers: ["[그림 3]"]), .text("Done")], "a marker line becomes a pictures block")
     expect(ChatMarkdown.blocks("  [Picture 1] [그림 2]  [Picture 10]") == [.pictures([1, 2, 10], markers: ["[Picture 1]", "[그림 2]", "[Picture 10]"])], "several markers on one line, kept as written")
     expect(ChatMarkdown.blocks("See [그림 1] above.") == [.text("See [그림 1] above.")], "a marker in a sentence stays text")
-    expect(ChatMarkdown.blocks("```\n[그림 1]\n```") == [.text("```\n[그림 1]\n```")], "a marker in a code fence stays text")
+    expect(ChatMarkdown.blocks("```\n[그림 1]\n```") == [.code(kind: "", label: "", body: "[그림 1]", closed: true)], "a marker in a code fence stays text")
     expect(ChatMarkdown.blocks("[그림 x]\n[Picture]") == [.text("[그림 x]\n[Picture]")], "lookalike markers stay text")
     expect(ChatMarkdown.placedPictures("a\n[그림 2] [그림 4]\nb [그림 5]") == ["picture-2.png", "picture-4.png"], "only marker lines place pictures")
     expect(Pictures.saveName(chat: "Plan: A/B?", picture: "picture-3.png") == "Plan- A-B-" + L("-그림3", "-Picture3") + ".png", "saved name: chat title and number, unsafe characters replaced")

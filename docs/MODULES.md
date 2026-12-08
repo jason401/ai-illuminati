@@ -1124,6 +1124,9 @@ everything else, Discussion's state above all, stays internal):
 - `LocalMemoryBar` (2026-12-01, `LocalChip.swift`: `init(memory:height:)`, `modelColor`/`othersColor`/`freeColor`,
   `color(_:)`, `pressureTitle(_:)`): the usage panel's local model block (App, LocalHUD.swift) draws the same bar, colors
   and pressure words as the chat chip's popover, so the two never disagree.
+- `MarkdownText` (`init(text:size:)`, `body`) and `CopyButton` (`init(text:key:)`, `body`), 2026-12-08: the assistant's lane
+  (App, AssistantApp.swift) draws its replies with the chat's Markdown blocks (tables, lists, headings, code cards) and the
+  same copy button, so the two screens read alike; the parser and `CopyFeedback` stay internal.
 - `ChatSettings`, `ChatApp` (and `Face`, `Screens`), `FolderSources`/`FolderSource`: the seams above.
 - `ProjectMemoryCleanupLink.runIfIdle(in:project:manual:)` lets the app's timer and Project info start a cleanup on the
   main thread. It returns whether a hidden meeting started. Manual requests bypass the automatic due condition and

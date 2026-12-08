@@ -531,6 +531,7 @@ private final class AssistantLaneState: ObservableObject {
     @Published var historyLimit = 0
     @Published var sending = false
     @Published var pictures: [AssistantDraftPicture] = []   // the next message's pictures, as the user picked them
+    @Published var details: Set<String> = []   // "<card>-<state>" the user flipped: open while proposed, folded once decided
     var canSend: Bool { !sending && (!text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !pictures.isEmpty) }
 
     // A file from the panel or a drop: read whole (the host Mac shrinks it), at most AssistantLimits.pictures.
@@ -601,26 +602,33 @@ private struct AssistantLane: View {
 
     private var lane: some View {
         VStack(spacing: 0) {
-            HStack {
-                Button { discussion.viewingAssistant = false } label: { Image(systemName: "chevron.left") }
+            // The chat's header: 40 pt, the title in 13 pt medium, outlined buttons on the right.
+            HStack(spacing: 8) {
+                Button { discussion.viewingAssistant = false } label: { Image(systemName: "chevron.left").frame(width: 24, height: 24) }
+                    .buttonStyle(.plainHit).foregroundColor(.secondary)
                     .help(L("채팅으로 돌아가기", "Back to chats"))
-                Text(center.displayName).font(.headline)
+                Text(center.displayName).font(.system(size: 13, weight: .medium)).lineLimit(1)
                 Spacer()
                 if let live = center.liveRun { AssistantLiveChip(run: live) { activity.show(live) } }
                 else if center.working != nil { ProgressView().controlSize(.small) }
                 if center.enabled {
                     Button { activity.open.toggle(); activity.selected = nil; activity.marked = [] } label: {
-                        Label(L("활동", "Activity"), systemImage: "clock").padding(.horizontal, 6).frame(height: 24)
-                            .background(activity.open ? Color.accentColor.opacity(0.18) : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+                        Label(L("활동", "Activity"), systemImage: "clock").font(.system(size: 12))
+                            .padding(.horizontal, 10).frame(height: 26)
+                            .background(activity.open ? Color.accentColor.opacity(0.18) : Color.clear, in: Capsule())
+                            .overlay(Capsule().strokeBorder(Color.primary.opacity(0.15)))
                     }
-                    .buttonStyle(.plainHit)
+                    .buttonStyle(.plainHit).foregroundColor(.secondary)
                     .help(L("비서가 한 일 보기 (백그라운드 작업 포함)", "What the assistant did, background work included"))
                 }
-                Button { AssistantSettingsWindow.shared.show(model: model) } label: { Image(systemName: "slider.horizontal.3") }
-                    .help(L("비서 설정과 기억", "Assistant settings and memory"))
+                Button { AssistantSettingsWindow.shared.show(model: model) } label: {
+                    Image(systemName: "slider.horizontal.3").font(.system(size: 12)).frame(width: 26, height: 26)
+                        .overlay(Circle().strokeBorder(Color.primary.opacity(0.15)))
+                }
+                .buttonStyle(.plainHit).foregroundColor(.secondary)
+                .help(L("비서 설정과 기억", "Assistant settings and memory"))
             }
-            .buttonStyle(.borderless).padding(12)
-            Divider()
+            .padding(.leading, 12).padding(.trailing, 18).frame(height: 40)
             if !center.enabled {
                 Text(L("설정에서 비서를 켤 수 있어.", "Turn on the assistant in Settings.")).frame(maxHeight: .infinity)
             } else if center.running && !center.persona.setupDone {
@@ -628,24 +636,9 @@ private struct AssistantLane: View {
                     .padding(24).frame(maxWidth: 520).frame(maxHeight: .infinity, alignment: .topLeading)
             } else {
                 timeline
-                if let problem = center.problem { Text(problem).foregroundStyle(.secondary).font(.caption).padding(.horizontal) }
-                if !state.error.isEmpty { Text(state.error).foregroundStyle(.red).font(.caption).padding(.horizontal) }
-                if center.enabled {
-                    VStack(alignment: .leading, spacing: 8) {
-                        if !state.pictures.isEmpty { draftPictures }
-                        HStack {
-                            Button { state.choosePictures() } label: { Image(systemName: "plus").frame(width: 24, height: 24) }
-                                .buttonStyle(.plainHit).disabled(state.sending || state.pictures.count >= AssistantLimits.pictures)
-                                .help(L("사진 붙이기 (끌어 놓아도 돼)", "Attach pictures (or drop them here)"))
-                            TextField(L("비서에게 말 걸기", "Message your assistant"), text: $state.text, axis: .vertical)
-                                .textFieldStyle(.plain).lineLimit(1...6)
-                                .onSubmit { if state.canSend { send() } }
-                            Button(action: send) { Image(systemName: "arrow.up.circle.fill").font(.title2) }
-                                .buttonStyle(.plain).disabled(!state.canSend)
-                        }
-                    }
-                    .padding(10).background(.quaternary, in: RoundedRectangle(cornerRadius: 10)).padding(12)
-                }
+                if let problem = center.problem { Text(problem).foregroundStyle(.secondary).font(.caption).frame(maxWidth: 760, alignment: .leading).padding(.horizontal, 28) }
+                if !state.error.isEmpty { Text(state.error).foregroundStyle(.red).font(.caption).frame(maxWidth: 760, alignment: .leading).padding(.horizontal, 28) }
+                if center.enabled { composer }
             }
         }
         .onDrop(of: [UTType.fileURL, UTType.image], isTargeted: nil) { providers in
@@ -668,6 +661,50 @@ private struct AssistantLane: View {
         } message: { _ in
             Text(L("이미 AI에 전달된 내용은 회수할 수 없어.", "Content already sent to an AI cannot be recalled."))
         }
+    }
+
+    // The chat's message box: the words on top, + on the left and send on the right below them. No account, model or
+    // effort chips: the assistant picks its engine.
+    private var composer: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if !state.pictures.isEmpty { draftPictures }
+            TextField(L("비서에게 말 걸기", "Message your assistant"), text: $state.text, axis: .vertical)
+                .textFieldStyle(.plain).font(.system(size: 14)).lineLimit(1...8)
+                .padding(.horizontal, 2).padding(.vertical, 4)
+                .onSubmit { if state.canSend { send() } }
+                .accessibilityLabel(L("비서에게 말 걸기", "Message your assistant"))
+            HStack(spacing: 10) {
+                Button { state.choosePictures() } label: {
+                    Image(systemName: "plus").font(.system(size: 15, weight: .medium)).frame(width: 28, height: 28)
+                        .background(Circle().strokeBorder(Color.primary.opacity(0.15)))
+                }
+                .buttonStyle(.plainHit).foregroundColor(.secondary)
+                .disabled(state.sending || state.pictures.count >= AssistantLimits.pictures)
+                .accessibilityLabel(L("첨부", "Attach"))
+                .help(L("사진 붙이기 (끌어 놓아도 돼)", "Attach pictures (or drop them here)"))
+                if state.sending || center.working != nil {
+                    Text(L("답변 중…", "Responding…")).font(.system(size: 12)).foregroundColor(.secondary)
+                }
+                Spacer()
+                Button(action: send) {
+                    Image(systemName: "arrow.up").font(.system(size: 14, weight: .semibold))
+                        .foregroundColor(.white).frame(width: 30, height: 30)
+                }
+                .buttonStyle(.plainHit)
+                .background(state.canSend ? Color.accentColor : Color.secondary.opacity(0.3), in: Circle())
+                .accessibilityLabel(L("보내기", "Send"))
+                .help(L("전송 (Enter)", "Send (Enter)"))
+                .disabled(!state.canSend)
+            }
+        }
+        .padding(.horizontal, 14).padding(.top, 12).padding(.bottom, 10)
+        .background(RoundedRectangle(cornerRadius: 20).fill(Color.primary.opacity(0.045)))
+        .background(RoundedRectangle(cornerRadius: 20).fill(Color(nsColor: .controlBackgroundColor)))
+        .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(Color.primary.opacity(0.10)))
+        .shadow(color: .black.opacity(0.07), radius: 10, y: 3)
+        .frame(maxWidth: 760)
+        .padding(.horizontal, 28).padding(.top, 4).padding(.bottom, 18)
+        .frame(maxWidth: .infinity)
     }
 
     private var draftPictures: some View {
@@ -708,7 +745,7 @@ private struct AssistantLane: View {
     private var timeline: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 18) {
+                LazyVStack(alignment: .leading, spacing: 28) {
                     if center.laneMessages.count >= 400 || state.historyLimit > 0 {
                         Button(L("이전 대화 더 보기", "Show earlier messages")) { state.historyLimit = max(400, state.historyLimit) + 200 }
                     }
@@ -721,7 +758,8 @@ private struct AssistantLane: View {
                     }
                     Color.clear.frame(height: 1).id("latest")
                 }
-                .padding(20).frame(maxWidth: 780)
+                .frame(maxWidth: 760).padding(.horizontal, 28).padding(.vertical, 20)
+                .frame(maxWidth: .infinity)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .onAppear { proxy.scrollTo("latest"); center.markSeen() }
@@ -767,7 +805,7 @@ private struct AssistantLane: View {
         return date.formatted(.dateTime.month().day().weekday())
     }
     private func dayLine(_ title: String) -> some View {
-        Text(title).font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity)
+        Text(title).font(.system(size: 12)).foregroundStyle(.secondary).frame(maxWidth: .infinity)
     }
     private func fold(_ runs: [AssistantRun]) -> some View {
         let turns = runs.filter { $0.kind == .turn }, checks = runs.count - turns.count
@@ -780,7 +818,7 @@ private struct AssistantLane: View {
         return HStack {
             Rectangle().fill(Color.secondary.opacity(0.25)).frame(height: 1)
             Button { activity.show(group: runs) } label: {
-                Text(parts.joined(separator: " · ") + " ›").font(.caption).foregroundStyle(.secondary).fixedSize()
+                Text(parts.joined(separator: " · ") + " ›").font(.system(size: 12)).foregroundStyle(.secondary).fixedSize()
                     .padding(.horizontal, 12).frame(height: 24)
                     .background(Color.secondary.opacity(0.12), in: Capsule())
             }
@@ -790,11 +828,6 @@ private struct AssistantLane: View {
         }
     }
 
-    // Inline Markdown (bold, italics, code, links) with the line breaks kept.
-    private static func markdown(_ text: String) -> AttributedString {
-        (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)
-    }
-
     @ViewBuilder private func row(_ message: LaneMessage) -> some View {
         if message.kind == .user { mine(message) } else { theirs(message) }
     }
@@ -802,20 +835,23 @@ private struct AssistantLane: View {
     // My words: a bubble on the right, like the other chats.
     private func mine(_ message: LaneMessage) -> some View {
         HStack {
-            Spacer(minLength: 80)
-            VStack(alignment: .trailing, spacing: 4) {
+            Spacer(minLength: 120)
+            VStack(alignment: .trailing, spacing: 6) {
                 if message.isForgotten {
                     Text(L("잊은 메시지", "Forgotten message")).foregroundStyle(.secondary)
                 } else {
                     if !message.pictureIDs.isEmpty { lanePictures(message) }
                     if !message.text.isEmpty {
-                        Text(message.text).textSelection(.enabled).foregroundStyle(.white)
-                            .padding(.horizontal, 12).padding(.vertical, 8)
-                            .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 16))
+                        Text(message.text).font(.system(size: 14)).lineSpacing(3).textSelection(.enabled)
+                            .padding(.horizontal, 14).padding(.vertical, 10)
+                            .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 18))
                     }
                 }
-                Text([message.at.formatted(date: .omitted, time: .shortened), message.device].compactMap { $0 }.joined(separator: " · "))
-                    .font(.caption).foregroundStyle(.secondary)
+                HStack(spacing: 6) {
+                    Text([message.at.formatted(date: .omitted, time: .shortened), message.device].compactMap { $0 }.joined(separator: " · "))
+                        .font(.system(size: 11)).foregroundStyle(.secondary)
+                    if !message.isForgotten && !message.text.isEmpty { CopyButton(text: message.text, key: "lane-\(message.id)") }
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
@@ -826,28 +862,30 @@ private struct AssistantLane: View {
         if center.running && center.working == nil && !message.isForgotten { Button(L("이 메시지 잊기…", "Forget this message…")) { state.toForget = message } }
     }
 
-    // The assistant's words: text on the left, its time, engine, copy and "어떻게 했는지" below.
+    // The assistant's words, like a plain chat's answer: who wrote it above, then copy, time and "어떻게 했는지" below.
     private func theirs(_ message: LaneMessage) -> some View {
         let run = center.runFor(message: message.id)
-        return VStack(alignment: .leading, spacing: 5) {
-            if message.kind == .brief {
-                Text(L("브리핑 · ", "Brief · ") + message.at.formatted(date: .omitted, time: .shortened)).font(.caption)
-                    .padding(.horizontal, 8).frame(height: 20).background(Color.yellow.opacity(0.18), in: Capsule())
-            }
+        let spoken = [.assistant, .brief, .rule].contains(message.kind) || (message.kind == .note && message.text != "…")
+        return VStack(alignment: .leading, spacing: 8) {
+            if spoken { nameLine(message) }
             content(message)
             chips(message)
-            if !message.isForgotten && message.kind != .plan {
+            if !message.isForgotten && [.assistant, .brief, .rule, .note].contains(message.kind) {
                 HStack(spacing: 6) {
-                    Text(message.at, style: .time)
-                    if let engine = message.engine { Text("· " + engine) }
                     if [.assistant, .brief].contains(message.kind) && !message.text.isEmpty {
-                        Button(L("복사", "Copy")) {
-                            NSPasteboard.general.clearContents(); NSPasteboard.general.setString(message.text, forType: .string)
-                        }.buttonStyle(.link)
+                        CopyButton(text: message.text, key: "lane-\(message.id)")
                     }
-                    if let run { Button(L("어떻게 했는지 ›", "How it did this ›")) { activity.show(run) }.buttonStyle(.link) }
+                    Text(message.at, style: .time).font(.system(size: 11)).foregroundStyle(.secondary)
+                    if let run {
+                        Button { activity.show(run) } label: {
+                            Text(L("어떻게 했는지 ›", "How it did this ›")).font(.system(size: 11)).frame(minHeight: 22)
+                        }
+                        .buttonStyle(.plainHit).foregroundColor(.secondary)
+                        .help(L("이 답을 만든 단계를 활동 패널에서 보기", "See the steps behind this answer in the activity panel"))
+                    }
                 }
-                .font(.caption).foregroundStyle(.secondary)
+            } else if message.kind == .link && !message.isForgotten {
+                Text(message.at, style: .time).font(.system(size: 11)).foregroundStyle(.secondary)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -857,20 +895,45 @@ private struct AssistantLane: View {
         }
     }
 
+    // "● 나티 · Claude (개인)": the engine's color dot, the assistant's name, the engine smaller; a brief says so.
+    private func nameLine(_ message: LaneMessage) -> some View {
+        let provider = message.engine.flatMap { engine in Account.Provider.allCases.first { engine.hasPrefix($0.title) } }
+        return HStack(spacing: 6) {
+            Circle().fill(provider?.color ?? .secondary).frame(width: 7, height: 7)
+            Text(center.displayName).font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
+            if let engine = message.engine { Text("· " + engine).font(.system(size: 10.5)).foregroundStyle(.secondary) }
+            if message.kind == .brief {
+                Text(L("브리핑", "Brief")).font(.system(size: 11))
+                    .padding(.horizontal, 8).frame(height: 18).background(Color.yellow.opacity(0.18), in: Capsule())
+            }
+        }
+    }
+
+    // A line about a change ("↳ 설정 바꿈 …", a chip): one pill line, the whole text on hover.
+    private func pill(_ icon: String, _ text: String) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: icon).font(.system(size: 11)).foregroundStyle(.secondary)
+            Text(text).lineLimit(1).truncationMode(.tail).foregroundStyle(.secondary)
+        }
+        .font(.system(size: 12)).help(text)
+    }
+
     @ViewBuilder private func content(_ message: LaneMessage) -> some View {
             if message.isForgotten { Text(L("잊은 메시지", "Forgotten message")).foregroundStyle(.secondary) }
             else if let id = message.plan, let plan = center.plan(id), message.kind == .plan { planCard(plan) }
-            else {
-                Text(Self.markdown(message.text)).textSelection(.enabled)
-                    .foregroundStyle([.note, .link].contains(message.kind) ? Color.secondary : Color.primary)
-                if let room = message.plan.flatMap(center.plan).flatMap(\.link).flatMap(UUID.init(uuidString:)),
-                   discussion.conversations.contains(where: { $0.id == room }) {
-                    Button(L("작업 채팅 열기", "Open work chat")) { discussion.open(room) }
-                }
-                if let room = message.plan.flatMap(center.plan).flatMap(\.link), room.hasPrefix("todo:"),
-                   let chat = TodoStore.shared.snapshot.items.first(where: { $0.id.uuidString == room.dropFirst(5) })?.room {
-                    Button(L("TODO 채팅 열기", "Open TODO chat")) { discussion.open(chat) }
-                }
+            else if message.kind == .link {
+                pill("arrow.turn.down.right", message.text.hasPrefix("↳ ") ? String(message.text.dropFirst(2)) : message.text)
+                    .padding(.horizontal, 12).frame(height: 28).frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.primary.opacity(0.05), in: Capsule())
+                linkButtons(message)
+            } else if message.kind == .note && message.text == "…" {
+                EmptyView()   // only the chips of a turn that said nothing
+            } else {
+                MarkdownText(text: message.text, size: 15)
+                    .font(.system(size: 15)).lineSpacing(5).textSelection(.enabled)
+                    .foregroundStyle(message.kind == .note ? Color.secondary : Color.primary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                linkButtons(message)
                 if message.kind == .rule && center.running && !center.rulesDecided().contains(message.id.uuidString) {
                     HStack {
                         Button(L("규칙에 추가", "Add rule")) { center.addRule(from: message) }
@@ -880,14 +943,25 @@ private struct AssistantLane: View {
             }
     }
 
-    // "설정 바꿈 …" / "기억함 …" under an answer, each with its undo.
+    @ViewBuilder private func linkButtons(_ message: LaneMessage) -> some View {
+        if let room = message.plan.flatMap(center.plan).flatMap(\.link).flatMap(UUID.init(uuidString:)),
+           discussion.conversations.contains(where: { $0.id == room }) {
+            Button(L("작업 채팅 열기", "Open work chat")) { discussion.open(room) }
+        }
+        if let room = message.plan.flatMap(center.plan).flatMap(\.link), room.hasPrefix("todo:"),
+           let chat = TodoStore.shared.snapshot.items.first(where: { $0.id.uuidString == room.dropFirst(5) })?.room {
+            Button(L("TODO 채팅 열기", "Open TODO chat")) { discussion.open(chat) }
+        }
+    }
+
+    // "설정 바꿈 …" / "기억함 …" under an answer, each a pill with its undo.
     @ViewBuilder private func chips(_ message: LaneMessage) -> some View {
         if let chips = message.chips, !chips.isEmpty, !message.isForgotten {
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 4) {
                 ForEach(chips) { chip in
-                    HStack(spacing: 6) {
-                        Image(systemName: chip.kind == .setting ? "gearshape" : "brain").foregroundStyle(.secondary)
-                        Text(chip.text).lineLimit(2)
+                    HStack(spacing: 8) {
+                        pill(chip.kind == .setting ? "gearshape" : "brain", chip.text)
+                        Spacer(minLength: 0)
                         if center.chipUndone(chip) { Text(L("되돌림", "undone")).foregroundStyle(.secondary) }
                         else if center.running {
                             Button(L("되돌리기", "Undo")) {
@@ -900,7 +974,9 @@ private struct AssistantLane: View {
                             }.buttonStyle(.link)
                         }
                     }
-                    .font(.caption)
+                    .font(.system(size: 12))
+                    .padding(.horizontal, 12).frame(height: 28)
+                    .background(Color.primary.opacity(0.05), in: Capsule())
                 }
             }
         }
@@ -908,10 +984,18 @@ private struct AssistantLane: View {
 
     private func planCard(_ plan: AssistantPlan) -> some View {
         VStack(alignment: .leading, spacing: 7) {
-            Text(plan.goal).font(.headline)
+            Text(plan.goal).font(.system(size: 13, weight: .semibold))
             if plan.mode == .settings {
-                ForEach(center.settingsCardLines(plan).sorted(by: { $0.key < $1.key }), id: \.key) { line in
-                    Text(line.key + ": " + line.value).textSelection(.enabled)
+                let lines = center.settingsCardLines(plan)
+                let summary = [L("설정", "Setting"), L("전", "Before"), L("후", "After")]
+                ForEach(summary.filter { !(lines[$0] ?? "").isEmpty }, id: \.self) { key in
+                    Text(key + ": " + (lines[key] ?? "")).lineLimit(2).truncationMode(.tail)
+                }
+                details(plan) {
+                    ForEach(lines.sorted(by: { $0.key < $1.key }), id: \.key) { line in
+                        Text(line.key + ": " + line.value).font(.system(size: 11, design: .monospaced)).textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                 }
                 Text(plan.why).foregroundStyle(.secondary)
                 if plan.state == .proposed && center.running {
@@ -924,16 +1008,31 @@ private struct AssistantLane: View {
             else if plan.mode == .tool { toolCard(plan) }
             else { workCard(plan) }
         }
+        .font(.system(size: 13))
         .padding(12).frame(maxWidth: .infinity, alignment: .leading)
-        .background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
+        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.primary.opacity(0.10)))
+    }
+
+    // The exact values a card runs: open while it waits for the user (they approve what they read), folded once decided.
+    private func details<Content: View>(_ plan: AssistantPlan, @ViewBuilder _ content: () -> Content) -> some View {
+        // Keyed by the card's state too, so a flip while it waited does not carry over once it is decided.
+        let values = content(), key = "\(plan.id)-\(plan.state.rawValue)", proposed = plan.state == .proposed
+        return DisclosureGroup(isExpanded: Binding(get: { proposed != state.details.contains(key) },
+                                                   set: { open in if open != (proposed != state.details.contains(key)) { state.details.formSymmetricDifference([key]) } })) {
+            ScrollView { VStack(alignment: .leading, spacing: 4) { values } }.frame(maxHeight: 160)
+        } label: {
+            Text(L("실제 인수 보기", "Exact values")).font(.system(size: 12)).foregroundStyle(.secondary)
+        }
     }
 
     // ② One exact call: the app runs these values as they are once approved, then wakes the assistant with the result.
     @ViewBuilder private func toolCard(_ plan: AssistantPlan) -> some View {
         let action = plan.action ?? [:]
         Text(L("만든 시각 ", "Made ") + (action["Made"] ?? "") + L(" · 24시간 뒤 만료", " · expires after 24 hours")).foregroundStyle(.secondary)
-        ScrollView { Text(action["Arguments"] ?? "").font(.system(size: 11, design: .monospaced)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
-            .frame(maxHeight: 160)
+        details(plan) {
+            Text(action["Arguments"] ?? "").font(.system(size: 11, design: .monospaced)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+        }
         if plan.tainted { Text(L("⚠ 외부 글을 읽은 뒤 만든 카드", "⚠ Made after reading outside writing")).foregroundStyle(.orange) }
         if plan.state == .proposed && center.running {
             HStack {

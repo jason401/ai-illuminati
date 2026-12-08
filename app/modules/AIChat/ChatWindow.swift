@@ -3346,12 +3346,14 @@ final class CopyFeedback: ObservableObject {
 }
 
 // A small Copy button under a message or an answer, like the desktop apps. Copies the text as written (Markdown).
-private struct CopyButton: View {
+public struct CopyButton: View {
     let text: String
     let key: String
     @ObservedObject var feedback = CopyFeedback.shared
 
-    var body: some View {
+    public init(text: String, key: String) { self.text = text; self.key = key }
+
+    public var body: some View {
         let done = feedback.copied == key
         Button(action: {
             NSPasteboard.general.clearContents()

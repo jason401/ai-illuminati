@@ -304,7 +304,7 @@ enum ChatMarkdown {
 }
 
 // A reply drawn from its Markdown blocks. Font, line spacing and selection come from the caller.
-struct MarkdownText: View {
+public struct MarkdownText: View {
     let text: String
     var size: CGFloat = 13
     var highlight = FindHighlight()   // ⌘F words
@@ -312,7 +312,7 @@ struct MarkdownText: View {
     var reload: ChatMarkdown.Reload?  // "Load again" on missing pictures (nil: no button)
     var writing = false               // still being written: an unclosed code card cannot be copied yet
 
-    var body: some View {
+    public var body: some View {
         let blocks = ChatMarkdown.cachedBlocks(text)
         VStack(alignment: .leading, spacing: 8) {
             ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
@@ -378,6 +378,11 @@ struct MarkdownText: View {
         .cornerRadius(8)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
+}
+
+// The assistant's lane (App) draws its replies with the same blocks: text and size only, so the memberwise init above stays.
+extension MarkdownText {
+    public init(text: String, size: CGFloat) { self.text = text; self.size = size }
 }
 
 // A fenced block as a card: its label and a Copy button on top, the text below. Copies only the inside, as written.

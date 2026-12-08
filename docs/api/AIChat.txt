@@ -261,6 +261,9 @@ Conversation.title | var title: String
 Conversation.turns | var turns: [ChatTurn]
 Conversation.updatedAt | var updatedAt: Date
 Conversation.workspace | var workspace: WorkspaceBinding?
+CopyButton | @MainActor struct CopyButton
+CopyButton.body | @MainActor var body: some View { get }
+CopyButton.init(text:key:) | @MainActor init(text: String, key: String)
 DelegateLink | final class DelegateLink
 DelegateLink.active | var active: Bool { get }
 DelegateLink.call(_:_:context:) | func call(_ name: String, _ arguments: [String : Any], context: ToolContext) -> [String : Any]
@@ -467,6 +470,9 @@ LocalMemoryBar.init(memory:height:) | @MainActor init(memory: LocalGauge.Memory,
 LocalMemoryBar.modelColor | @MainActor static let modelColor: Color
 LocalMemoryBar.othersColor | @MainActor static let othersColor: Color
 LocalMemoryBar.pressureTitle(_:) | @MainActor static func pressureTitle(_ pressure: LocalGauge.Pressure) -> String
+MarkdownText | @MainActor struct MarkdownText
+MarkdownText.body | @MainActor var body: some View { get }
+MarkdownText.init(text:size:) | @MainActor init(text: String, size: CGFloat)
 MaterialReader | enum MaterialReader
 MaterialReader.read(_:room:) | static func read(_ source: URL, room: UUID) throws -> RoomDocument
 MemoryData | struct MemoryData

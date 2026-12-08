@@ -51,9 +51,9 @@ public final class AssistantTools: ToolProvider {
         tool("assistant_propose_plan", "Propose work for a chat or a TODO; the user approves or declines a card in the lane. mode: chat (a new chat answers it) or todo (project work; give project by name). done: how to know it is finished. engine: an AI's account name, optional. why: what led to it.",
              ["goal": text, "done": text, "mode": ["type": "string", "enum": ["chat", "todo"]], "project": text, "engine": text, "why": text],
              required: ["goal", "done", "mode", "why"]),
-        tool("assistant_propose_routine", "Propose one personal calendar work block or one new Notion page. Nothing is written until the user approves. Calendar start and end are local YYYY-MM-DDTHH:mm. Notion kind is meetingNotes or notionTodo; content will go to the configured data source.", [
-            "kind": ["type": "string", "enum": ["calendar", "meetingNotes", "notionTodo"]], "title": text,
-            "start": text, "end": text, "content": text
+        tool("assistant_propose_routine", "Propose one personal calendar work block. Nothing is written until the user approves. Start and end are local YYYY-MM-DDTHH:mm. To write a page in a notes app (Notion, …), call that server's tool: it asks the user unless your routine lists it.", [
+            "kind": ["type": "string", "enum": ["calendar"]], "title": text,
+            "start": text, "end": text
         ], required: ["kind", "title"]),
         tool("assistant_propose_rule", "Suggest a rule for the user's rules (only the user adds it, with a button in the lane).", ["rule": text, "why": text], required: ["rule"]),
         tool("assistant_self_note", "Add one line to your own notes (self.md): what you proposed and how it went, what you learned about working with the user.",
@@ -68,7 +68,7 @@ public final class AssistantTools: ToolProvider {
         tool("assistant_user_fact_propose", "Propose one lasting fact about the user for the app's memory, which every AI of the app reads: a preference, a habit or who they are (\"회의는 화요일\", \"고수 싫어함\"). It is a candidate: the app's knowledge review decides, nothing is saved now. Progress, plans and schedules go to assistant_fact_add instead. One line in the user's language, no secrets. evidence: the user's own sentence in their message this turn, quoted word for word (8+ characters; a quote that matches no sentence of that message is refused). Not in a turn that read a mail, a message or other outside writing. At most one per turn.",
              ["text": text, "evidence": text], required: ["text"]),
         tool("assistant_fact_expire", "Close a fact that is no longer true (it stays on file as expired).", ["id": text, "why": text], required: ["id"]),
-        tool("assistant_lookup", "Search everything on file beyond the board: facts (expired too), calendar/mail/Notion/TODO snapshots, week summaries and the lane. source: all, facts, calendar, mail, notion, todo, messages, weeks or lane.",
+        tool("assistant_lookup", "Search everything on file beyond the board: facts (expired too), calendar/mail/TODO/added-source snapshots, week summaries and the lane. source: all, facts, calendar, mail, notion, todo, messages, weeks or lane.",
              ["query": text, "source": text, "limit": ["type": "integer"]], required: ["query"]),
         tool("assistant_request_access", "Ask the user to let you use a tool that is off for you now (switched off or blocked in the user's table, or off while you are alone). The user picks on a card: this once, today only, or always (the table itself, every chat). Nothing changes until then; the tool appears in a later turn. why: one line the user sees.",
              ["tool": text, "why": text], required: ["tool", "why"]),
@@ -78,7 +78,7 @@ public final class AssistantTools: ToolProvider {
              ["changes": ["type": "array", "items": ["type": "object", "properties": ["key": text, "value": [:] as [String: Any], "expect": [:] as [String: Any]],
                                                      "required": ["key", "value", "expect"]] as [String: Any]], "why": text], required: ["changes"]),
         tool("assistant_routine_list", "Your routines (when each runs, the sources whose new lines go into its turn, its instructions, what it may write without a card) and the sources there are (built-in and added). Read it before changing one."),
-        tool("assistant_routine_add", "Ask to add a routine for the user (always a card the user approves). when: daily (time, days), every (every_minutes, from, to, days: repeats within the day) or change (wakes when its sources change and the digest says it matters, or a line has one of its match words). sources: source names from assistant_routine_list. instructions: what to do each time, in the user's words. auto_writes: calendar, meetingNotes or notionTodo the routine may do without a card (only if the user asked). tools: the exact names (as you call them, e.g. gmail__label_thread) of every tool its instructions need that would otherwise ask or leave a card; the card shows them and approving lets them run in this routine's turns only, even after reading mail; one the table has off comes on as ask for other turns (an irreversible tool still asks each time and stays off until the user switches it on). skip_if_quiet: no turn when nothing is new in its sources. days: mon…sun. Times HH:mm.",
+        tool("assistant_routine_add", "Ask to add a routine for the user (always a card the user approves). when: daily (time, days), every (every_minutes, from, to, days: repeats within the day) or change (wakes when its sources change and the digest says it matters, or a line has one of its match words). sources: source names from assistant_routine_list. instructions: what to do each time, in the user's words. auto_writes: [calendar] if the routine may add its proposed calendar blocks without a card (only if the user asked). tools: the exact names (as you call them, e.g. gmail__label_thread) of every tool its instructions need that would otherwise ask or leave a card; the card shows them and approving lets them run in this routine's turns only, even after reading mail; one the table has off comes on as ask for other turns (a tool the server marks destructive still asks each time unless the user ticks Always allow for the routine in Settings, and stays off until the user switches it on; you cannot tick it). A tool the user gave fixed arguments in the routine runs without a card only with those arguments. skip_if_quiet: no turn when nothing is new in its sources. days: mon…sun. Times HH:mm.",
              routineFields, required: ["name", "when", "instructions"]),
         tool("assistant_routine_edit", "Ask to change a routine by id: give only the fields that change (on: false to pause it). Fewer runs, sources or card-free writes and turning it off apply at once in the user's own turn (undo chip); anything that does more (more tools too) is a card. To make an existing routine stop waiting on cards, add the tools it needs here. The night summary changes only its time and name.",
              routineFields.merging(["id": text, "on": ["type": "boolean"]]) { a, _ in a }, required: ["id"]),
@@ -349,7 +349,7 @@ public final class AssistantTools: ToolProvider {
             if let auto = r.autoWrites, !auto.isEmpty { row["auto_writes"] = auto }
             if !r.toolList.isEmpty {
                 row["tools"] = r.toolList
-                let notes = r.toolList.reduce(into: [String: String]()) { out, name in out[name] = center.routineToolNote(name, opens: false) }
+                let notes = r.toolList.reduce(into: [String: String]()) { out, name in out[name] = center.routineToolNote(name, opens: false, option: r.option(name)) }
                 if !notes.isEmpty { row["tool_notes"] = notes }
             }
             if r.skipQuiet == true { row["skip_if_quiet"] = true }
@@ -357,7 +357,7 @@ public final class AssistantTools: ToolProvider {
             if let last = center.lastRun(r.id) { row["last_run"] = AssistantContext.stamp(last) }
             return row
         }
-        let sources = s.allSources.map { ["name": $0.rawValue, "title": s.title(of: $0), "outside": $0.outside] as [String: Any] }
+        let sources = s.allSources.map { ["name": $0.rawValue, "title": s.title(of: $0), "outside": $0.outside(in: s)] as [String: Any] }
         return ["routines": routines, "sources": sources, "every_minimum_minutes": s.minEvery, "routines_max": AssistantLimits.routines]
     }
     static func feedList(_ center: AssistantCenter) -> [String: Any] {
@@ -432,6 +432,8 @@ public final class AssistantTools: ToolProvider {
                 return fail("\(bad) is not a tool you can have; give the exact name as you call it (server__tool).")
             }
             r.tools = list.isEmpty ? nil : list
+            // The user's ticks and fixed arguments go with the tools they were for: one dropped and listed again asks again.
+            r.pruneOptions()
         }
         if let skip = a["skip_if_quiet"] as? Bool { r.skipQuiet = skip }
         if r.when == .every && r.every == nil { r.every = max(120, s.minEvery) }
@@ -460,20 +462,9 @@ public final class AssistantTools: ToolProvider {
             }
             action = ["Calendar": calendar, "Start": start, "End": end]
             mode = .calendar
-        } else if kind == "meetingNotes" || kind == "notionTodo" {
-            let meeting = kind == "meetingNotes"
-            let source = meeting ? settings.meetingNotesSource : settings.todoSource
-            let key = meeting ? settings.meetingNotesTitle : settings.todoTitle
-            guard let source, let id = UUID(uuidString: source), let key, !key.isEmpty else {
-                return Self.failure("Set the target Notion data source ID and title property in Settings first.")
-            }
-            let body = field("content", limit: 4000)
-            guard !body.isEmpty, !Self.looksSecret(body) else { return Self.failure("Supply content without passwords or keys.") }
-            action = ["Data source": id.uuidString, "Title property": key, "Content": body, "Target": meeting ? "Meeting Notes" : "To Do"]
-            mode = .notion
-        } else { return Self.failure("Choose calendar, meetingNotes or notionTodo.") }
-        let goal = mode == .calendar ? "[AI Illuminati] " + title : title
-        let result = mode == .calendar ? L("개인 일정 블록 하나 추가", "Add one personal work block") : L("Notion 페이지 하나 추가", "Create one Notion page")
+        } else { return Self.failure("Only calendar. For a page in a notes app, call that server's tool (e.g. notion__notion-create-pages).") }
+        let goal = "[AI Illuminati] " + title
+        let result = L("개인 일정 블록 하나 추가", "Add one personal work block")
         var plan = AssistantPlan(id: UUID(), created: now, goal: goal, done: result,
                                  mode: mode, action: action, why: "Assistant routine", tainted: tainted)
         plan.hash = plan.fingerprint

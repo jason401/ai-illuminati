@@ -157,6 +157,7 @@ public struct AssistantSettings: Codable, Equatable {
     public var quietTo = 8 * 60
     public var dailyWakes = 30                 // background turns a day at most
     public var calendarName: String? = nil
+    // The Notion targets before 2026-12: read once into two added sources and a routine's tools (movingNotion), then nil.
     public var meetingNotesSource: String? = nil
     public var meetingNotesTitle: String? = nil
     public var todoSource: String? = nil
@@ -174,23 +175,23 @@ public struct AssistantSettings: Codable, Equatable {
     public var sources: [String]? = nil        // what is synced into the board (AssistantSource raw values)
     public var digest: String? = nil           // who digests changes: auto (local first), local, cloud, off
     public var digestCloud: Int? = nil         // cloud digests a day at most
-    public var notionMinutes: Int? = nil
+    public var notionMinutes: Int? = nil       // before 2026-12 (movingNotion)
     public var chatSettings: Bool? = nil       // the assistant may change these from the lane (only the window turns it off/on)
-    public var autoRoutines: [String]? = nil   // routine kinds the user let run without a card (calendar, meetingNotes, notionTodo)
+    public var autoRoutines: [String]? = nil   // routine kinds the user let run without a card (calendar; meetingNotes, notionTodo before 2026-12)
     public var activityLog: Bool? = nil        // 활동: keep a record of each turn (runs/); only the window switches it
     // The user's routines and added sources (AssistantRoutines.swift). nil in a settings.json from before them: the old
     // fixed switches above (brief, evening, night, the watches) are read once into the same rows (AssistantRoutine.legacy).
     public var routines: [AssistantRoutine]? = nil
     public var feeds: [AssistantFeed]? = nil
     public var everyMinimum: Int? = nil        // the shortest "every N" a routine may have (minutes)
-    public init() { routines = AssistantRoutine.starter }
+    // A new install reads only the TODO board: the calendar, mail and iMessage need AI Face, added sources an outside server.
+    public init() { routines = AssistantRoutine.starter; sources = [AssistantSource.todo.rawValue] }
 
     public var past: Int { pastDays ?? 14 }
     public var future: Int { futureDays ?? 60 }
     public var synced: [AssistantSource] { (sources ?? AssistantSource.defaults.map(\.rawValue)).compactMap(AssistantSource.init(rawValue:)) }
     public var digestMode: String { digest ?? "auto" }
     public var cloudDigests: Int { digestCloud ?? 20 }
-    public var notionEvery: Int { notionMinutes ?? 30 }
     public var chatCanChange: Bool { chatSettings ?? true }
     public var automatic: [String] { autoRoutines ?? [] }
     public var logsActivity: Bool { activityLog ?? true }
@@ -207,25 +208,34 @@ public struct AssistantSettings: Codable, Equatable {
     public var allSources: [AssistantSource] { AssistantSource.builtIn + feedList.map(\.source) }
 }
 
-// What the app reads on its own (no AI, no quota) and keeps as snapshots for the board: the five built-in sources, and
+// What the app reads on its own (no AI, no quota) and keeps as snapshots for the board: the four built-in sources, and
 // "feed-<id>" for a read the user added (AssistantFeed, an outside MCP server's read tool with fixed arguments).
-// A string underneath, so snapshots, digest lines and settings written before feeds existed read the same.
+// A string underneath, so snapshots, digest lines and settings written before feeds existed read the same. "notion" was
+// built in before 2026-12 (two fixed databases); it still reads, so older files decode, but nothing reads it any more.
 public struct AssistantSource: RawRepresentable, Codable, Hashable {
     public let rawValue: String
     public init?(rawValue: String) {
         let feed = rawValue.hasPrefix("feed-") && AssistantFeed.validID(String(rawValue.dropFirst(5)))
-        guard feed || Self.builtIn.contains(where: { $0.rawValue == rawValue }) else { return nil }
+        guard feed || rawValue == "notion" || Self.builtIn.contains(where: { $0.rawValue == rawValue }) else { return nil }
         self.rawValue = rawValue
     }
     private init(_ raw: String) { rawValue = raw }
     public static let calendar = Self("calendar"), mail = Self("mail"), notion = Self("notion"), todo = Self("todo"), messages = Self("messages")
-    public static let builtIn: [AssistantSource] = [.calendar, .mail, .notion, .todo, .messages]
+    public static let builtIn: [AssistantSource] = [.calendar, .mail, .todo, .messages]
     public static var allCases: [AssistantSource] { builtIn }
-    public static let defaults: [AssistantSource] = [.calendar, .mail, .notion, .todo]   // iMessage is private: off until the user adds it
+    // A settings.json without the list (before it was saved); a new install starts with the TODO board only (init).
+    public static let defaults: [AssistantSource] = [.calendar, .mail, .todo]   // iMessage is private: off until the user adds it
+    // Through AI Face (its calendar, Mail and Messages reads).
+    public var viaFace: Bool { self == .calendar || self == .mail || self == .messages }
     public static func feed(_ id: String) -> AssistantSource { Self("feed-" + id) }
     public var feedID: String? { rawValue.hasPrefix("feed-") ? String(rawValue.dropFirst(5)) : nil }
     // Someone else's writing (mail, messages, pages, a chat app): the calendar and the TODO board are the app's records.
+    // An added source follows its server's mark (Settings → MCP ⋯ "Assistant: Treat as Others' Writing", AssistantPolicy.serverOutside).
     public var outside: Bool { self != .calendar && self != .todo }
+    public func outside(in settings: AssistantSettings) -> Bool {
+        guard let id = feedID else { return outside }
+        return settings.feed(id).map { AssistantPolicy.serverOutside($0.server) } ?? true
+    }
     public var title: String {
         switch rawValue {
         case "calendar": return L("캘린더", "Calendar")
@@ -234,6 +244,23 @@ public struct AssistantSource: RawRepresentable, Codable, Hashable {
         case "todo": return "TODO"
         case "messages": return "iMessage"
         default: return rawValue
+        }
+    }
+}
+
+// Whether the app can read a source now, as the App sees it (AI Face for the calendar, mail and iMessage; the outside
+// server for an added source). A source that is not ready is not read at all (no failure piles up on the board), its
+// ticks stay, its old lines stay marked with when they were last read, and reading starts again once it is ready.
+public enum AssistantSourceState: String, Codable {
+    case ready, needsFace, faceOff, serverMissing, serverOff
+    public var isReady: Bool { self == .ready }
+    public var why: String {
+        switch self {
+        case .ready: return ""
+        case .needsFace: return L("AI Face 연결 필요", "needs AI Face")
+        case .faceOff: return L("AI Face 스위치 꺼짐", "AI Face is switched off")
+        case .serverMissing: return L("서버 없음", "no such server")
+        case .serverOff: return L("서버가 꺼졌거나 비서가 안 씀", "server off or not used by the assistant")
         }
     }
 }

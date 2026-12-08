@@ -97,6 +97,7 @@ public final class AssistantCenter: ObservableObject {
     public var grantAlways: ((String) -> String?)?             // nil or why not; main thread
     public var toolRule: (String) -> AssistantToolRule? = { _ in nil }   // the table's rule for a tool; nil: not one it can have
     public var openTool: ((String) -> Void)?                   // a routine's tool the table has off: on as "ask" (block → ask, solo off → same)
+    public var toolIdentity: (String) -> String? = { _ in nil } // an outside tool's identity now (server, place, definition); nil: none
     // Outside MCP servers the assistant sees, with their read tools (Settings → MCP): what an added source may call.
     public var readTools: () -> [String: [String]] = { [:] }
     public static let toolCardLife: TimeInterval = 86_400       // an exact-call card older than this no longer runs
@@ -385,7 +386,7 @@ public final class AssistantCenter: ObservableObject {
 
     func trigger(for routine: AssistantRoutine, lines: [(source: AssistantSource, line: String)], slot: String?, at: Date) -> AssistantTrigger {
         var trigger = AssistantTrigger(kind: .routine, reason: routine.name, payload: lines.map(\.line).joined(separator: "\n"),
-                                       tainted: lines.contains { $0.source.outside })
+                                       tainted: lines.contains { $0.source.outside(in: settings) })
         trigger.routine = routine.id; trigger.slot = slot; trigger.instructions = routine.instructions; trigger.made = at
         return trigger
     }
@@ -403,7 +404,7 @@ public final class AssistantCenter: ObservableObject {
         let s = settings
         return routine.sources.compactMap(AssistantSource.init(rawValue:)).allSatisfy { source in
             if source.feedID.map({ s.feed($0)?.on != true }) ?? false { return true }
-            if source == .notion && s.meetingNotesSource == nil && s.todoSource == nil { return true }
+            if !store.sourceState(source, s).isReady { return true }
             let period = Double(syncMinutes(source, s)) * 60 + 90
             return !syncing.contains(source) && (store.snapshot(source)?.tried ?? .distantPast) >= at.addingTimeInterval(-period)
         }
@@ -688,25 +689,58 @@ public final class AssistantCenter: ObservableObject {
     }
     /// The tools the routine that woke this turn lists (read from the settings now, so a tool taken off stops at once).
     public func routineTools(for room: UUID) -> Set<String> {
+        Set(routine(for: room)?.toolList ?? [])
+    }
+    /// What the user set for one of them in the editor (Always allow, fixed arguments).
+    public func routineOption(_ name: String, for room: UUID) -> AssistantToolOption? { routine(for: room)?.option(name) }
+    /// The routine that woke this turn as the settings have it now: the gate reads its tools and their options from this
+    /// one copy, so an edit in between never leaves a tool listed without its fixed arguments.
+    public func routine(for room: UUID) -> AssistantRoutine? {
         lock.lock()
         let id = rooms[room]?.routine
         lock.unlock()
-        return Set(id.flatMap { settings.routine($0) }?.toolList ?? [])
+        return id.flatMap { settings.routine($0) }
+    }
+    /// The user's tick holds only while the server's tool is the one the user ticked.
+    public func routineTrusts(_ name: String, option: AssistantToolOption?) -> Bool {
+        guard let tick = option?.trusted else { return false }
+        return toolIdentity(name) == tick
     }
     /// Why a tool a routine lists would not simply run without a card (nil: it will). opens: approving the routine now
-    /// switches it on (a newly listed tool the table has off; `openRoutineTools`). An irreversible tool asks each time and
-    /// stays off until the user switches it on in Settings, as does a server the assistant does not use.
-    public func routineToolNote(_ name: String, opens: Bool = true) -> String? {
+    /// switches it on (a newly listed tool the table has off; `openRoutineTools`). A tool the server marks destructive
+    /// (removes or overwrites; `irreversible`) is switched on only in Settings and asks each time unless the user ticked
+    /// it for this routine, as long as the server keeps the tool as it was; one the table always allows asks only after
+    /// outside writing was read. A server the assistant does not use stays off.
+    public func routineToolNote(_ name: String, opens: Bool = true, option: AssistantToolOption? = nil) -> String? {
+        let base = baseToolNote(name, opens: opens, option: option)
+        guard option?.fixedText != nil else { return base }
+        let fixed = L("고정 인자와 다르면 카드", "a card when the arguments differ from the fixed ones")
+        return base.map { $0 + " · " + fixed } ?? fixed
+    }
+    private func baseToolNote(_ name: String, opens: Bool, option: AssistantToolOption?) -> String? {
         guard let rule = toolRule(name) else { return L("지금 없는 도구", "not available now") }
         if !rule.shown { return L("비서가 이 서버를 안 써: 설정 → MCP에서 켜야 써", "the assistant does not use this server: switch it on in Settings → MCP") }
         let off = rule.general == .off || rule.solo == .off
         if rule.irreversible {
-            return off ? L("꺼져 있음: 되돌릴 수 없는 도구라 설정 → MCP에서만 켤 수 있어", "off: an irreversible tool is switched on only in Settings → MCP")
-                : L("되돌릴 수 없어서 매번 카드", "irreversible: a card each time")
+            if off { return L("꺼져 있음: 지우거나 덮어쓰는 도구라 먼저 설정 → MCP에서 켜야 해", "off: it removes or overwrites, so switch it on first in Settings → MCP") }
+            if option?.trusted != nil {
+                return routineTrusts(name, option: option) ? L("이 루틴에서 항상 허용", "always allowed in this routine")
+                    : L("서버에서 도구가 바뀌어서 다시 체크 필요 (그때까지 카드)", "the server changed this tool: tick it again (a card until then)")
+            }
+            if rule.general == .allow && rule.solo == nil {
+                return L("지우거나 덮어쓰는 도구: 메일·메시지를 읽은 턴에서는 카드 (MCP에서 항상 허용이라 그 밖에는 바로)",
+                         "removes or overwrites: a card after mail or messages were read (always allowed in MCP, so at once otherwise)")
+            }
+            return L("지우거나 덮어쓰는 도구라 매번 카드", "removes or overwrites: a card each time")
         }
         if off { return opens ? L("지금 꺼져 있음 → 이 루틴과 함께 켜짐 (다른 방에서는 묻기)", "off now → switched on with this routine (asks elsewhere)")
                               : L("꺼져 있음: 설정 → MCP에서 켜야 써", "off: switch it on in Settings → MCP") }
         return nil
+    }
+    /// A destructive tool the table has on, with an identity to keep: the editor offers to trust it for one routine.
+    public func routineToolTrustable(_ name: String) -> Bool {
+        guard let rule = toolRule(name), toolIdentity(name) != nil else { return false }
+        return rule.shown && rule.irreversible && rule.general != .off && rule.solo != .off
     }
     /// The tools a routine newly lists that the table has off come on as "ask" (other turns still ask; this routine's run
     /// them): the user approved them with the routine, on its card or in the editor. Irreversible ones stay as they are.

@@ -380,22 +380,38 @@ public final class ExternalMCP: ObservableObject {
     }
 
     // "외부 글": what this server returns may be someone else's writing, so after the assistant reads it, even tools set
-    // to "always allow" ask once. Notion and Drive are the user's own pages by default; Gmail and every other server are outside.
+    // to "always allow" ask once. Every server is until the user says its pages are their own (Notion and Drive were by
+    // default before 2026-12; keepOwnPageMarks saved that as the user's mark).
     static let outsideKey = "mcpServerOutside"
     public static func marksOutside(_ name: String) -> Bool {
-        if let saved = (UserDefaults.app.dictionary(forKey: outsideKey) as? [String: Bool])?[name] { return saved }
-        guard let entry = shared.lock.locked({ shared.known.first { $0.name == name } }) ?? read().servers.first(where: { $0.name == name }) else { return true }
-        return !Self.ownPages(entry)
+        (UserDefaults.app.dictionary(forKey: outsideKey) as? [String: Bool])?[name] ?? true
     }
     static func ownPages(_ entry: MCPServerEntry) -> Bool {
         if GoogleMCP.builtIn(entry) === GoogleMCP.drive { return true }
         guard let url = URL(string: entry.url) else { return false }
         return url.scheme == "https" && url.host?.lowercased() == "mcp.notion.com"
     }
+    /// Once: the saved Notion and Drive servers keep "the user's own pages" as the user's mark, so the new default
+    /// (others' writing for every server) changes nothing already set up.
+    public static func keepOwnPageMarks() {
+        let done = "mcpServerOutsideKept"
+        guard !UserDefaults.app.bool(forKey: done) else { return }
+        var all = UserDefaults.app.dictionary(forKey: outsideKey) as? [String: Bool] ?? [:]
+        for entry in read().servers where all[entry.name] == nil && ownPages(entry) { all[entry.name] = false }
+        UserDefaults.app.set(all, forKey: outsideKey)
+        UserDefaults.app.set(true, forKey: done)
+    }
+    /// Whether a server of this name is saved (on or off).
+    public static func knows(_ name: String) -> Bool {
+        shared.lock.locked({ shared.known.contains { $0.name == name } }) || read().servers.contains { $0.name == name }
+    }
+    /// The first saved server at https://host (on or off), by name.
+    public static func savedServer(host: String) -> String? {
+        read().servers.first { entry in URL(string: entry.url).map { $0.scheme == "https" && $0.host?.lowercased() == host } ?? false }?.name
+    }
     public func setMarksOutside(_ name: String, _ outside: Bool) {
         var all = UserDefaults.app.dictionary(forKey: Self.outsideKey) as? [String: Bool] ?? [:]
-        let entry = lock.locked { known.first { $0.name == name } }
-        all[name] = entry.map { outside == !Self.ownPages($0) } == true ? nil : outside
+        all[name] = outside ? nil : false
         UserDefaults.app.set(all, forKey: Self.outsideKey)
         publish()
     }
@@ -744,7 +760,7 @@ public final class ExternalMCP: ObservableObject {
                 else { status = Status(state: .connecting) }
                 if entry.isRemote { status.signedIn = MCPOAuth.signedIn(entry) }
                 status.assistant = Self.usedByAssistant(name)
-                status.outside = (UserDefaults.app.dictionary(forKey: Self.outsideKey) as? [String: Bool])?[name] ?? !Self.ownPages(entry)
+                status.outside = Self.marksOutside(name)
                 status.signingIn = signingIn.contains(name)
                 if let error = signInErrors[name] { status.message = error }
                 all[name] = status

@@ -32,6 +32,8 @@ ExternalMCP.claudeDesktopServers(existing:) | static func claudeDesktopServers(e
 ExternalMCP.importClaudeDesktop() | func importClaudeDesktop() -> Int
 ExternalMCP.isOn(_:) | static func isOn(_ name: String) -> Bool
 ExternalMCP.isOn(_:account:) | static func isOn(_ name: String, account: Account?) -> Bool
+ExternalMCP.keepOwnPageMarks() | static func keepOwnPageMarks()
+ExternalMCP.knows(_:) | static func knows(_ name: String) -> Bool
 ExternalMCP.loadError | @Published var loadError: String? { get set }
 ExternalMCP.marksOutside(_:) | static func marksOutside(_ name: String) -> Bool
 ExternalMCP.reconnect(_:) | func reconnect(_ name: String)
@@ -40,6 +42,7 @@ ExternalMCP.remove(_:) | func remove(_ name: String) throws
 ExternalMCP.resetRules(_:) | @discardableResult func resetRules(_ server: String) -> Int
 ExternalMCP.route(_:) | func route(_ name: String) -> (server: String, tool: String, rule: MCPToolRule, reads: Bool, destructive: Bool, identity: String)?
 ExternalMCP.save(_:replacing:on:clientSecret:signIn:) | func save(_ entry: MCPServerEntry, replacing old: String? = nil, on: Bool = true, clientSecret: String? = nil, signIn: Bool = false) throws
+ExternalMCP.savedServer(host:) | static func savedServer(host: String) -> String?
 ExternalMCP.server(of:) | static func server(of name: String) -> String?
 ExternalMCP.servers | @Published var servers: [MCPServerEntry] { get set }
 ExternalMCP.setMarksOutside(_:_:) | func setMarksOutside(_ name: String, _ outside: Bool)

@@ -83,6 +83,26 @@ expect(AssistantPolicy.decide(AssistantToolRule(general: .off, reads: false), pr
        && AssistantPolicy.decide(AssistantToolRule(general: .ask, reads: false, irreversible: true), present: false, outside: false, granted: false, routine: true) == .ask
        && AssistantPolicy.decide(AssistantToolRule(general: .allow, reads: false, irreversible: true), present: false, outside: true, granted: false, routine: true) == .ask,
        "a routine never opens what the user switched off, nor an irreversible tool")
+expect(AssistantPolicy.decide(AssistantToolRule(general: .ask, reads: false, irreversible: true), present: false, outside: true, granted: false, routine: true, trusted: true) == .allow
+       && AssistantPolicy.decide(AssistantToolRule(general: .off, reads: false, irreversible: true), present: false, outside: true, granted: false, routine: true, trusted: true) == .off
+       && AssistantPolicy.decide(AssistantToolRule(general: .ask, reads: false, irreversible: true), present: false, outside: true, granted: false, routine: false, trusted: true) == .ask,
+       "a destructive tool the user ticked runs in its routine's turns only, and never one switched off")
+var ticked = AssistantRoutine(name: "T", instructions: "x")
+ticked.tools = ["a__x"]
+ticked.setOption("a__x") { $0.trusted = "id1" }
+ticked.toolOptions?["a__gone"] = AssistantToolOption(trusted: "id2")
+expect(ticked.option("a__x")?.trusted == "id1" && ticked.option("a__gone") == nil, "a tick counts only for a tool the routine lists")
+ticked.pruneOptions()
+expect(ticked.toolOptions?.keys.sorted() == ["a__x"], "a tool taken off loses its tick")
+// Fixed arguments: a call must match one of them key by key (extra keys are free); text that does not parse allows nothing.
+let pinned = AssistantToolOption(fixed: #"[{"parent": {"data_source_id": "a"}}, {"parent": {"data_source_id": "b"}}]"#)
+expect(pinned.allows(["parent": ["data_source_id": "b"], "pages": [["x": 1]]]) && !pinned.allows(["parent": ["data_source_id": "c"]]) && !pinned.allows([:])
+       && AssistantToolOption().allows(["any": 1]) && !AssistantToolOption(fixed: "{oops").allows([:]),
+       "a call keeps to the fixed arguments or it is not the routine's")
+var withFixed = ticked
+withFixed.setOption("a__x") { $0.fixed = #"{"to": "me@example.com"}"# }
+var badFixed = ticked; badFixed.setOption("a__x") { $0.fixed = "[1, 2]" }
+expect(badFixed.problem(minEvery: 60, feeds: []) != nil && withFixed.problem(minEvery: 60, feeds: []) == nil, "fixed arguments must be JSON objects")
 let folder = root.appendingPathComponent("files")
 try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
 let inside = folder.appendingPathComponent("readme.txt"), outside = root.appendingPathComponent("outside.txt")
@@ -304,6 +324,29 @@ expect(migrated.map(\.id) == ["brief", "evening", "night", "watch-mail", "watch-
        "old switches become rows (mail watching does not start reading iMessage); the night pass stays on even if it was off: \(migrated.map(\.id))")
 expect(AssistantSettings().routineList.map(\.id) == ["brief", "night"] && !AssistantSettings().routineList.contains { $0.template == "evening" },
        "a new install has no personal routine (the evening Notion review is a template)")
+// Notion before 2026-12 (two databases, page cards, card-free pages) moves once to what anyone can add.
+let notionJSON: [String: Any] = ["engines": [], "floor": 10, "briefOn": true, "briefTime": 480, "eveningOn": true, "eveningTime": 1080, "nightOn": true,
+                                 "nightTime": 1410, "quietFrom": 1380, "quietTo": 480, "dailyWakes": 30, "mailWatch": true, "mailMinutes": 10,
+                                 "important": [], "readFolders": [], "notionMinutes": 45, "autoRoutines": ["calendar", "meetingNotes"],
+                                 "meetingNotesSource": "11111111-2222-3333-4444-555555555555", "meetingNotesTitle": "Name",
+                                 "todoSource": "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE", "todoTitle": "Task"]
+let notionOld = try JSONDecoder().decode(AssistantSettings.self, from: JSONSerialization.data(withJSONObject: notionJSON))
+let movedNotion = notionOld.movingNotion(server: "notion")!
+let movedFeeds = movedNotion.feedList
+let evening = movedNotion.routine("evening")!, watch = movedNotion.routine("watch-mail")!
+expect(movedFeeds.count == 2 && movedFeeds.allSatisfy { $0.server == "notion" && $0.tool == "notion-query-data-sources" && $0.minutes == 45 && $0.on }
+       && movedFeeds[0].arguments.contains("collection://11111111-2222-3333-4444-555555555555") && movedFeeds[0].fields == ["Name", "createdTime"]
+       && movedFeeds[1].fields == ["Task", "createdTime"],
+       "each database becomes an added source with the same query and period: \(movedFeeds.map(\.summary))")
+expect(watch.sources == ["mail"] + movedFeeds.map(\.source.rawValue) && !movedNotion.synced.contains(.notion),
+       "a routine that read Notion reads the two sources: \(watch.sources)")
+expect(evening.toolList == ["notion__notion-create-pages"] && evening.option("notion__notion-create-pages")?.fixedText == #"{"parent":{"data_source_id":"11111111-2222-3333-4444-555555555555"}}"#
+       && evening.instructions.contains("notion__notion-create-pages") && evening.instructions.contains("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")
+       && movedNotion.automatic == ["calendar"] && movedNotion.meetingNotesSource == nil && movedNotion.todoSource == nil && movedNotion.notionMinutes == nil,
+       "card-free Meeting Notes become the evening routine's page tool fixed to that database; To Do pages still ask: \(evening.toolOptions ?? [:])")
+expect(movedNotion.movingNotion(server: "notion") == nil && AssistantSettings().movingNotion(server: "notion") == nil, "it moves once; a new install has nothing to move")
+var proposedOnly = notionOld; proposedOnly.autoRoutines = nil
+expect(proposedOnly.movingNotion(server: "work")?.routine("evening")?.toolList.isEmpty == true, "a routine that only proposed pages gets no tool: they ask as before")
 var noNight = AssistantSettings(); noNight.routines = []
 expect(noNight.routineList.map(\.id) == ["night"], "the night pass cannot be left out")
 let cal = Calendar.current
@@ -331,6 +374,27 @@ let feedC = AssistantSources.feedItems("Mom 10:05 hi\nLab 10:07 meeting", feed: 
 expect(feedB.count == 2 && feedB.map(\.id) == feedC.map(\.id), "a time left out keeps the same lines the same")
 expect(AssistantSource(rawValue: "feed-f1") == .feed("f1") && AssistantSource(rawValue: "feed-../x") == nil && AssistantSource(rawValue: "mail") == .mail
        && !AssistantSource.calendar.outside && AssistantSource.feed("f1").outside, "an added source's name is checked, and it is outside writing")
+let feedD = AssistantSources.feedItems(#"{"results":[{"url":"u1","Name":"Lab sync","createdTime":"2026-12-01","zz":"x"},{"url":"u2","other":"y"}]}"#, feed: "f2", fields: ["Name", "createdTime"])
+let feedE = AssistantSources.feedItems(#"[{"url":"u1","Name":"Lab sync"}]"#, feed: "f2", fields: ["Title"])
+expect(feedD.map(\.text) == ["Name: Lab sync · createdTime: 2026-12-01"] && feedE.map(\.text) == ["Name: Lab sync · url: u1"],
+       "only the picked fields, in their order (a row without them is left out); a misnamed field shows the short ones: \(feedD.map(\.text))")
+// Notion is not built in any more: an old "notion" still reads (older files), and an added source follows its server's mark.
+var ownFeed = AssistantSettings(); ownFeed.feeds = [AssistantFeed(id: "fown", title: "Notes", server: "work", tool: "q"), AssistantFeed(id: "fmail", title: "Mail", server: "gmail", tool: "q")]
+let markBefore = AssistantPolicy.serverOutside
+AssistantPolicy.serverOutside = { $0 != "work" }
+expect(AssistantSource(rawValue: "notion") == .notion && !AssistantSource.builtIn.contains(.notion) && !ownFeed.allSources.contains(.notion)
+       && !AssistantSource.feed("fown").outside(in: ownFeed) && AssistantSource.feed("fmail").outside(in: ownFeed) && AssistantSource.mail.outside(in: ownFeed),
+       "Notion is one added source like any other; the user's own pages are not outside writing")
+let ownStore = AssistantStore(root: root.appendingPathComponent("own-feed"))
+ownStore.settings = ownFeed
+let ownFacts = AssistantDigest.apply(AssistantDigest.parse(#"{"ops":[{"op":"add","subject":"LW","kind":"status","text":"draft due Friday"}],"notify":false,"why":""}"#)!,
+                                     changes: [SourceChange(source: .feed("fown"), change: "+", text: "LW draft", at: Date())], store: ownStore)
+let mailFacts = AssistantDigest.apply(AssistantDigest.parse(#"{"ops":[{"op":"add","subject":"LW2","kind":"status","text":"x"}],"notify":false,"why":""}"#)!,
+                                      changes: [SourceChange(source: .feed("fmail"), change: "+", text: "LW mail", at: Date())], store: ownStore)
+expect(ownFacts.first.map { !$0.tainted && $0.rank == 2 && $0.fromOutside } == true && mailFacts.first.map { $0.tainted && $0.rank == 0 } == true,
+       "a fact from the user's own pages ranks with the calendar (and is checked again at night); from others' writing it is marked")
+AssistantPolicy.serverOutside = markBefore
+expect(AssistantSettings().synced == [.todo] && !AssistantSettings().allSources.contains(.notion), "a new install reads the TODO board only")
 func text(_ reply: [String: Any]) -> String { ((reply["content"] as? [[String: Any]])?.first?["text"] as? String) ?? "" }
 expect(AssistantSettingKey.find("daily_wakes") != nil && AssistantLimits.dailyWakes.upperBound == 200 && !AssistantLimits.locked.isEmpty,
        "the registry and the fixed limits are one source")
@@ -371,8 +435,15 @@ let added = AssistantDigest.apply(parsed!, changes: [SourceChange(source: .mail,
 expect(added.first?.tainted == true && srcStore.currentFacts().contains { $0.id == userFact.id }, "mail facts are marked and the user's fact stays")
 let again = try srcStore.addFact(subject: "LW", kind: .progress, text: "thick glass done", source: "user", tainted: false, by: "user", supersedes: userFact.id)
 expect(again.id == userFact.id && srcStore.currentFacts().contains { $0.id == userFact.id }, "replacing a fact by the same line changes nothing")
-let boardText = AssistantBoard.build(store: srcStore, settings: AssistantSettings(), now: calNow)
+var boardSettings = AssistantSettings(); boardSettings.sources = ["calendar", "mail", "todo"]
+let boardText = AssistantBoard.build(store: srcStore, settings: boardSettings, now: calNow)
 expect(boardText.contains("thick glass done") && boardText.contains("Study"), "the board carries facts and the calendar")
+// Without AI Face the calendar is not read: its old lines stay, marked with when they were read, and no failure shows.
+srcStore.sourceState = { source, _ in source.viaFace ? .needsFace : .ready }
+let faceless = AssistantBoard.build(store: srcStore, settings: boardSettings, now: calNow)
+expect(faceless.contains("Study") && faceless.contains(AssistantSourceState.needsFace.why) && !faceless.contains("⚠"),
+       "old calendar lines stay, marked as not readable now: \(faceless.prefix(300))")
+srcStore.sourceState = { _, _ in .ready }
 
 // One current line per topic (Mem0-style update): same subject and kind replaces, other dates stay, the user's word is kept.
 let topicStore = AssistantStore(root: root.appendingPathComponent("topics"))
@@ -843,6 +914,18 @@ lane.syncNow()
 spin { woke != nil }
 expect(woke == .change && lane.store.currentFacts().contains { $0.subject == "Martin" && $0.tainted } && lane.board.contains("Martin"),
        "a digested reply becomes a marked fact and wakes one turn")
+// Without AI Face the mail is not read at all: no try, no failure; once AI Face is back, reading starts again.
+let readsBefore = reads
+lane.store.sourceState = { source, _ in source.viaFace ? .needsFace : .ready }
+laneClock = laneClock.addingTimeInterval(700)
+lane.syncNow()
+spin { lane.syncing.isEmpty }
+expect(reads == readsBefore && lane.store.snapshot(.mail)?.failedSince == nil, "no AI Face: the mail is not tried and no failure piles up")
+lane.store.sourceState = { _, _ in .ready }
+laneClock = laneClock.addingTimeInterval(700)
+lane.syncNow()
+spin { reads > readsBefore && lane.syncing.isEmpty }
+expect(reads > readsBefore, "AI Face back: reading starts again")
 let laneMirror = lane.store.mirror(device: "x")
 expect(laneMirror.facts?.contains { $0.subject == "Martin" } == true, "the hand-over copy carries the facts")
 
@@ -900,7 +983,7 @@ for plan in lane.store.plans where plan.state == .proposed { lane.reject(plan.id
 lane.toolRule = { name in
     name == "gmail__label_thread" ? AssistantToolRule(general: .ask, reads: false)
         : name == "gmail__trash_thread" ? AssistantToolRule(general: .ask, reads: false, irreversible: true)
-        : name == "gmail__unlabel_thread" ? AssistantToolRule(general: .off, reads: false)
+        : name == "gmail__create_label" ? AssistantToolRule(general: .off, reads: false)
         : name == "gmail__delete_label" ? AssistantToolRule(general: .off, reads: false, irreversible: true) : nil
 }
 var openedTools: [String] = []
@@ -911,7 +994,7 @@ lane.runTurn = { turn in
     guard turn.trigger.kind == .user else { return .success("QUIET") }
     let room = ToolContext(room: turn.room, roots: [])
     toolReplies["bad"] = text(AssistantTools.shared.call("assistant_routine_edit", ["id": weeklyID, "tools": ["nope__x"]], context: room))
-    toolReplies["add"] = text(AssistantTools.shared.call("assistant_routine_edit", ["id": weeklyID, "tools": ["gmail__label_thread", "gmail__trash_thread", "gmail__label_thread", "gmail__unlabel_thread", "gmail__delete_label"]], context: room))
+    toolReplies["add"] = text(AssistantTools.shared.call("assistant_routine_edit", ["id": weeklyID, "tools": ["gmail__label_thread", "gmail__trash_thread", "gmail__label_thread", "gmail__create_label", "gmail__delete_label"]], context: room))
     return .success("done")
 }
 laneClock = laneClock.addingTimeInterval(60)
@@ -921,12 +1004,40 @@ let toolCard = lane.store.plans.first { $0.state == .proposed && $0.action?["Key
 let toolLine = toolCard.map { lane.settingsCardLines($0).values.first { $0.hasPrefix("gmail__label_thread") } ?? "" } ?? ""
 expect(toolReplies["bad"]?.contains("not a tool") == true && toolReplies["add"]?.contains("card") == true && lane.settings.routine(weeklyID)?.toolList.isEmpty == true,
        "an unknown tool is refused; adding tools waits for a card: \(toolReplies)")
-expect(toolLine.contains("gmail__trash_thread (") && toolLine.contains("gmail__unlabel_thread (") && toolLine.contains("gmail__delete_label (")
+expect(toolLine.contains("gmail__trash_thread (") && toolLine.contains("gmail__create_label (") && toolLine.contains("gmail__delete_label (")
        && !toolLine.contains("gmail__label_thread ("), "the card shows each tool and why one would not simply run: \(toolLine)")
 expect(toolCard.map { lane.approve($0.id) == nil } == true
-       && lane.settings.routine(weeklyID)?.toolList == ["gmail__label_thread", "gmail__trash_thread", "gmail__unlabel_thread", "gmail__delete_label"],
+       && lane.settings.routine(weeklyID)?.toolList == ["gmail__label_thread", "gmail__trash_thread", "gmail__create_label", "gmail__delete_label"],
        "the card adds exactly the tools it showed, once each")
-expect(openedTools == ["gmail__unlabel_thread"], "approving switches on the newly listed tool that was off, never an irreversible one: \(openedTools)")
+expect(openedTools == ["gmail__create_label"], "approving switches on the newly listed tool that was off, never an irreversible one: \(openedTools)")
+// Gmail marks trash_thread destructive: a card each time until the user ticks it, and the tick holds while the tool is the same.
+lane.toolIdentity = { name in name == "gmail__trash_thread" ? "trash-v1" : nil }
+expect(lane.routineToolTrustable("gmail__trash_thread") && !lane.routineToolTrustable("gmail__delete_label") && !lane.routineToolTrustable("gmail__label_thread"),
+       "only a destructive tool that is on can be ticked (one that is off is switched on in Settings first)")
+expect(lane.routineToolNote("gmail__delete_label")?.contains("MCP") == true, "an off destructive tool says to switch it on first")
+if var tickRow = lane.settings.routine(weeklyID) {
+    tickRow.setOption("gmail__trash_thread") { $0.trusted = "trash-v1" }
+    var list = lane.settings.routineList; list[list.firstIndex { $0.id == weeklyID }!] = tickRow
+    var withTick = lane.settings; withTick.routines = list; lane.settings = withTick
+}
+let tick = lane.settings.routine(weeklyID)?.option("gmail__trash_thread")
+expect(lane.routineTrusts("gmail__trash_thread", option: tick) && lane.routineToolNote("gmail__trash_thread", option: tick).map { $0.contains("항상 허용") || $0.contains("always allowed") } == true,
+       "the tick holds while the server's tool is the one ticked")
+lane.toolIdentity = { name in name == "gmail__trash_thread" ? "trash-v2" : nil }
+expect(!lane.routineTrusts("gmail__trash_thread", option: tick) && lane.routineToolNote("gmail__trash_thread", option: tick).map { $0.contains("다시") || $0.contains("again") } == true,
+       "a changed tool asks again until ticked again")
+// The assistant can neither tick nor keep a tick on a tool it drops and lists again.
+var dropReply = ""
+lane.runTurn = { turn in
+    guard turn.trigger.kind == .user else { return .success("QUIET") }
+    dropReply = text(AssistantTools.shared.call("assistant_routine_edit", ["id": weeklyID, "tools": ["gmail__label_thread", "gmail__create_label", "gmail__delete_label"]], context: ToolContext(room: turn.room, roots: [])))
+    return .success("done")
+}
+laneClock = laneClock.addingTimeInterval(60)
+expect(lane.send("주간 계획에서 휴지통 도구는 빼 줘") == nil, "the user asks to drop a tool")
+spin { !dropReply.isEmpty && lane.working == nil }
+expect(lane.settings.routine(weeklyID)?.toolList == ["gmail__label_thread", "gmail__create_label", "gmail__delete_label"] && lane.settings.routine(weeklyID)?.toolOptions == nil,
+       "dropping a tool applies at once and takes the user's tick with it: \(dropReply)")
 // A routine's own card-free writes run even in a turn that read outside writing; another routine's proposal stays a card.
 for plan in lane.store.plans where plan.state == .proposed { lane.reject(plan.id) }
 var autoSettings = lane.settings

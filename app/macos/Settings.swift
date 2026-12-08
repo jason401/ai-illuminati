@@ -2203,6 +2203,16 @@ private struct MCPServerRow: View {
             .labelsHidden().toggleStyle(.switch)
     }
 
+    static func confirmOwnPages(_ name: String) -> Bool {
+        let alert = NSAlert()
+        alert.messageText = L("\(name)를 내 글로 취급할까?", "Treat \(name) as your own writing?")
+        alert.informativeText = L("비서가 이 서버에서 읽은 글을 네 기록처럼 믿어: 추가 출처의 줄이 메일보다 앞서고, 읽은 뒤에도 '항상 허용'인 쓰기 도구가 카드 없이 돌아. 공유 페이지나 남이 쓴 글이 섞여 있으면 그것도 믿게 돼.",
+                                  "The assistant trusts what it reads from this server like your own records: its added sources rank above mail, and always-allowed write tools keep running without a card after a read. Shared pages or others' writing in it are trusted too.")
+        alert.addButton(withTitle: L("내 글로 취급", "Treat as Mine"))
+        alert.addButton(withTitle: L("취소", "Cancel"))
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+
     private var menu: some View {
         Menu {
             // Google's addresses and names belong to the app: nothing to edit; Drive has the pencil instead.
@@ -2215,7 +2225,12 @@ private struct MCPServerRow: View {
             Button(L("도구…", "Tools…"), action: showTools).disabled(status?.state != .connected)
             // After the assistant reads this server, every write call of that turn asks, even always-allowed ones (others' writing could steer it).
             Toggle(L("비서: 남이 쓴 글로 취급", "Assistant: Treat as Others' Writing"),
-                   isOn: Binding(get: { status?.outside ?? ExternalMCP.marksOutside(server.name) }, set: { ExternalMCP.shared.setMarksOutside(server.name, $0) }))
+                   isOn: Binding(get: { status?.outside ?? ExternalMCP.marksOutside(server.name) }, set: { outside in
+                       // "My own pages" lets its lines rank as the user's records and its reads leave writes as they are:
+                       // only after the user confirms, here (the assistant cannot ask for it).
+                       guard outside || Self.confirmOwnPages(server.name) else { return }
+                       ExternalMCP.shared.setMarksOutside(server.name, outside)
+                   }))
                 .help(L("켜면 비서가 이 서버에서 읽은 뒤 그 턴에서는 '항상 허용'인 쓰기 도구도 쓸 때마다 물어봐요. 남이 쓴 글이 비서를 움직일 수 있어서예요.",
                         "When on, once the assistant reads from this server, every write call in that turn asks, even always-allowed ones, since others' writing could steer it."))
             Button(L("다시 연결", "Reconnect")) { ExternalMCP.shared.reconnect(server.name) }
@@ -3246,6 +3261,7 @@ struct StorageListView: View {
 
 // One Settings window with toolbar tabs, reused.
 final class SettingsWindow {
+    static var wantedTab: Int?   // the next show opens this tab (4: MCP)
     private var window: NSWindow?
     private var tabs: NSTabViewController?
     static let size = NSSize(width: 334, height: 420)
@@ -3288,6 +3304,8 @@ final class SettingsWindow {
             window = w
             updateLanguage()
         }
+        if let wanted = Self.wantedTab, wanted < tabs?.tabViewItems.count ?? 0 { tabs?.selectedTabViewItemIndex = wanted }
+        Self.wantedTab = nil
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
     }

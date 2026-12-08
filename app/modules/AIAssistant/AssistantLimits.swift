@@ -10,7 +10,6 @@ public enum AssistantLimits {
     public static let openWakes = 20, openLedger = 50, openPlans = 10
     public static let mailMinutes = 5...60                        // how often Mail headers are read
     public static let calendarMinutes = 15                        // the calendar's sync period (5 at least)
-    public static let notionMinutes = 15...240
     public static let feedMinutes = 5...1440                      // how often an added source is read
     public static let everyMinutes = 10...1440                    // the shortest "every N" the user may allow (AssistantSettings.everyMinimum)
     public static let routines = 40, feeds = 20                   // rows in each list
@@ -33,8 +32,8 @@ public enum AssistantLimits {
     public static var locked: [String] {
         [L("백그라운드 turn 사이 최소 \(Int(minGap / 60))분", "At least \(Int(minGap / 60)) minutes between background turns"),
          L("하루 자동 실행은 최대 \(dailyWakes.upperBound)회", "At most \(dailyWakes.upperBound) automatic turns a day"),
-         L("동기화 최소 간격: 메일 \(mailMinutes.lowerBound)분, 캘린더 \(calendarMinutes)분, Notion \(notionMinutes.lowerBound)분",
-           "Shortest sync: mail \(mailMinutes.lowerBound) min, calendar \(calendarMinutes) min, Notion \(notionMinutes.lowerBound) min"),
+         L("동기화 최소 간격: 메일 \(mailMinutes.lowerBound)분, 캘린더 \(calendarMinutes)분, 추가 출처 \(feedMinutes.lowerBound)분",
+           "Shortest sync: mail \(mailMinutes.lowerBound) min, calendar \(calendarMinutes) min, added sources \(feedMinutes.lowerBound) min"),
          L("반복 루틴은 \(everyMinutes.lowerBound)분보다 자주 못 돎, 루틴 \(routines)개·추가 출처 \(feeds)개까지", "Repeating routines \(everyMinutes.lowerBound) minutes apart at least; \(routines) routines and \(feeds) added sources at most"),
          L("밤 요약·기억 정리는 끌 수 없음 (기억이 여기에 기대서, 시각만 바꿈)", "The night summary and memory tidy cannot be turned off (memory depends on it; only its time changes)"),
          L("추가 출처는 읽기 도구만, 정한 인자 그대로", "Added sources use read tools only, with the fixed arguments"),

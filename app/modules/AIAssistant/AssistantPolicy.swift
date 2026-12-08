@@ -19,7 +19,7 @@ public struct AssistantToolRule: Equatable {
     public var solo: AssistantDecision?       // "비서 혼자일 때": nil is "same"; only ever stricter than the rule
     public var reads: Bool                    // only reads: the outside-writing rule leaves it alone
     public var shown: Bool                    // the server's "쓰는 AI" has the assistant on
-    public var irreversible: Bool = false     // a grant for it is for one call only
+    public var irreversible: Bool = false     // the server marks it destructive (removes or overwrites): a grant for it is for one call only
     public init(general: AssistantDecision, solo: AssistantDecision? = nil, reads: Bool, shown: Bool = true, irreversible: Bool = false) {
         self.general = general; self.solo = solo; self.reads = reads; self.shown = shown; self.irreversible = irreversible
     }
@@ -80,18 +80,19 @@ public enum AssistantPolicy {
 
     /// The table, in order: the server off for the assistant, or the rule blocks → off; nobody watching → the stricter of
     /// the rule and the solo column; the turn's routine lists the tool → allow, outside writing or not (the user approved
-    /// that routine with its tools; an off stays off and an irreversible tool still asks); a grant the user gave (one call,
-    /// today) → allow; outside writing read this turn (or woke it) → a tool that is not a read asks, even when granted.
-    public static func decide(_ rule: AssistantToolRule, present: Bool, outside: Bool, granted: Bool, routine: Bool = false) -> AssistantDecision {
+    /// that routine with its tools; an off stays off and a destructive tool still asks unless the user ticked it for that
+    /// routine: trusted); a grant the user gave (one call, today) → allow; outside writing read this turn (or woke it) → a
+    /// tool that is not a read asks, even when granted.
+    public static func decide(_ rule: AssistantToolRule, present: Bool, outside: Bool, granted: Bool, routine: Bool = false, trusted: Bool = false) -> AssistantDecision {
         guard rule.shown else { return .off }
         var decision = rule.general
         if !present, let solo = rule.solo { decision = stricter(decision, solo) }
-        if routine && decision != .off && !rule.irreversible { return .allow }
+        if routine && decision != .off && (!rule.irreversible || trusted) { return .allow }
         if granted { decision = .allow }
         if outside && !rule.reads && decision == .allow { decision = .ask }
         return decision
     }
-    static func stricter(_ a: AssistantDecision, _ b: AssistantDecision) -> AssistantDecision {
+    public static func stricter(_ a: AssistantDecision, _ b: AssistantDecision) -> AssistantDecision {
         let order: [AssistantDecision] = [.allow, .ask, .off]
         return order[max(order.firstIndex(of: a) ?? 2, order.firstIndex(of: b) ?? 2)]
     }

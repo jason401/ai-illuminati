@@ -19,8 +19,9 @@ public struct AssistantRoutine: Codable, Equatable, Identifiable {
     public var match: [String]? = nil        // change: senders or words that wake it whatever the digest says
     public var sources: [String]             // AssistantSource raw values whose new lines go into its turn
     public var instructions: String
-    public var autoWrites: [String]? = nil   // calendar, meetingNotes, notionTodo: its turn's proposals of these start without a card
+    public var autoWrites: [String]? = nil   // calendar: its turn's block proposals start without a card (meetingNotes, notionTodo before 2026-12)
     public var tools: [String]? = nil        // tools (as the assistant calls them) its turns use without a card (AssistantPolicy.decide)
+    public var toolOptions: [String: AssistantToolOption]? = nil   // per listed tool, what the user set in the editor (never the assistant)
     public var skipQuiet: Bool? = nil        // nothing new in its sources since the last run: no turn at all (no quota)
     public var system: Bool? = nil           // the night pass
     public var template: String? = nil       // which template it came from
@@ -33,9 +34,22 @@ public struct AssistantRoutine: Codable, Equatable, Identifiable {
         self.autoWrites = autoWrites; self.skipQuiet = skipQuiet; self.template = template
     }
 
-    public static let autoOptions = ["calendar", "meetingNotes", "notionTodo"]
+    public static let autoOptions = ["calendar"]
     public static let toolsMax = 20
     public var toolList: [String] { tools ?? [] }
+    public func option(_ name: String) -> AssistantToolOption? { toolList.contains(name) ? toolOptions?[name] : nil }
+    public mutating func setOption(_ name: String, _ edit: (inout AssistantToolOption) -> Void) {
+        var all = toolOptions ?? [:], one = all[name] ?? AssistantToolOption()
+        edit(&one)
+        all[name] = one.isEmpty ? nil : one
+        toolOptions = all.isEmpty ? nil : all
+    }
+    /// The options go with the tools they were for: a tool taken off (by the user or the assistant) loses the user's tick,
+    /// so listing it again asks again.
+    public mutating func pruneOptions() {
+        let kept = (toolOptions ?? [:]).filter { toolList.contains($0.key) && !$0.value.isEmpty }
+        toolOptions = kept.isEmpty ? nil : kept
+    }
     public static let nightID = "night"
     public static func newID() -> String { "r" + String(UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "").prefix(9)) }
     public static func validID(_ id: String) -> Bool { AssistantFeed.validID(id) }
@@ -122,6 +136,9 @@ public struct AssistantRoutine: Codable, Equatable, Identifiable {
         if !sources.isEmpty { parts.append(L("출처 ", "sources ") + sources.joined(separator: ", ")) }
         if let auto = autoWrites, !auto.isEmpty { parts.append(L("카드 없이 ", "no card ") + auto.joined(separator: ", ")) }
         if !toolList.isEmpty { parts.append(L("도구 ", "tools ") + toolList.joined(separator: ", ")) }
+        let trusted = toolList.filter { option($0)?.trusted != nil }, fixed = toolList.compactMap { name in option(name)?.fixedText.map { name + " " + $0 } }
+        if !trusted.isEmpty { parts.append(L("항상 허용 ", "always allowed ") + trusted.joined(separator: ", ")) }
+        if !fixed.isEmpty { parts.append(L("고정 인자 ", "fixed arguments ") + fixed.joined(separator: ", ")) }
         if skipQuiet == true { parts.append(L("새 게 없으면 건너뜀", "skips when nothing is new")) }
         if !instructions.isEmpty { parts.append("“" + String(instructions.prefix(120)) + (instructions.count > 120 ? "…" : "") + "”") }
         return parts.joined(separator: " · ")
@@ -149,9 +166,14 @@ public struct AssistantRoutine: Codable, Equatable, Identifiable {
         L("아침 브리프를 써 줘. 오늘 캘린더, 열린 약속(장부), 최근 메일 제목을 보고 오늘 미팅과 준비된 것, 내가 기다리는 사람과 나를 기다리는 사람, 내 규칙에 맞춘 하루 계획을 짧고 훑어보기 쉽게. 개인 캘린더가 설정돼 있으면 assistant_propose_routine으로 오전 30–60분 블록 하나, 오후 블록 하나까지만 제안해.",
           "Write the morning brief. From today's calendar, the open loops (ledger) and recent mail headers: today's meetings and what is ready for them, who I wait for and who waits for me, and a plan for the day following my rules. Short and scannable. If a personal calendar is configured, propose at most one 30–60 minute morning block and one afternoon block with assistant_propose_routine.")
     }
-    static var eveningText: String {
-        L("저녁 정리. 오늘 미팅과 있었던 일을 보고 정리할 것(미팅 노트, 확인할 것)을 짧은 목록으로 제안해. Notion 대상이 설정돼 있으면 assistant_propose_routine으로 Meeting Notes 페이지 하나와 구체적인 후속 일을 To Do 페이지로 제안해. 정리할 게 없으면 QUIET로 답해.",
-          "Evening check. Look at today's meetings and what happened; propose what to file (meeting notes, things to check) as a short list. If the Notion targets are configured, propose a Meeting Notes page and concrete follow-ups as To Do pages with assistant_propose_routine. Answer QUIET if the day had nothing to file.")
+    // The evening review before 2026-12 (its Notion pages came as cards), in both languages: movingNotion rewrites a routine
+    // that still has it.
+    static let eveningTexts = ["저녁 정리. 오늘 미팅과 있었던 일을 보고 정리할 것(미팅 노트, 확인할 것)을 짧은 목록으로 제안해. Notion 대상이 설정돼 있으면 assistant_propose_routine으로 Meeting Notes 페이지 하나와 구체적인 후속 일을 To Do 페이지로 제안해. 정리할 게 없으면 QUIET로 답해.",
+                               "Evening check. Look at today's meetings and what happened; propose what to file (meeting notes, things to check) as a short list. If the Notion targets are configured, propose a Meeting Notes page and concrete follow-ups as To Do pages with assistant_propose_routine. Answer QUIET if the day had nothing to file."]
+    static var eveningText: String { AppLanguage.current == .korean ? eveningTexts[0] : eveningTexts[1] }
+    static var reviewText: String {
+        L("저녁 정리. 오늘 미팅과 있었던 일을 보고 정리할 것(미팅 노트, 확인할 것)을 짧은 목록으로 써 줘. 이 루틴에 노트 앱에 쓰는 도구가 있으면 그 도구로 미팅 노트 페이지 하나와 구체적인 후속 일을 만들어. 정리할 게 없으면 QUIET로 답해.",
+          "Evening review. Look at today's meetings and what happened; write what to file (meeting notes, things to check) as a short list. If this routine lists a tool that writes to a notes app, use it for one meeting notes page and the concrete follow-ups. Answer QUIET if the day had nothing to file.")
     }
     static var watchText: String {
         L("바뀐 줄 중 지금 내가 알 만한 것만 짧게 알려 줘. 알릴 게 없으면 QUIET.", "Tell me briefly only the changes worth my attention now. Answer QUIET if none.")
@@ -160,7 +182,7 @@ public struct AssistantRoutine: Codable, Equatable, Identifiable {
     /// The template gallery: a copy is added (a new id), the user edits it from there.
     public static var templates: [AssistantRoutine] {
         [AssistantRoutine(name: L("아침 브리프", "Morning brief"), when: .daily, time: 8 * 60, instructions: briefText, template: "brief"),
-         AssistantRoutine(name: L("저녁 Notion 정리", "Evening Notion review"), when: .daily, time: 18 * 60, instructions: eveningText, template: "evening"),
+         AssistantRoutine(name: L("저녁 정리", "Evening review"), when: .daily, time: 18 * 60, instructions: reviewText, template: "evening"),
          AssistantRoutine(name: L("2시간 점검", "Check every 2 hours"), when: .every, days: [2, 3, 4, 5, 6], every: 120, from: 8 * 60, to: 22 * 60,
                           sources: ["mail", "messages"],
                           instructions: L("새 연락에서 약속·마감을 찾아 내 캘린더 블록 후보로 만들어. 내가 답해야 할 것만 3줄 안으로 알려 줘. 광고·단체방 공지는 무시. 별일 없으면 QUIET.",
@@ -194,7 +216,8 @@ public struct AssistantRoutine: Codable, Equatable, Identifiable {
                     night(time: s.nightTime)]
         if s.mailWatch {
             // Mail watching covered Notion and iMessage changes too, but only those already read (iMessage is private).
-            let others = [AssistantSource.notion, .messages].filter(s.synced.contains).map(\.rawValue)
+            // (Without the board's list, the defaults then had Notion and not iMessage.)
+            let others = [AssistantSource.notion, .messages].filter { s.sources?.contains($0.rawValue) ?? ($0 == .notion) }.map(\.rawValue)
             list.append(AssistantRoutine(id: "watch-mail", name: L("중요 메일·메시지", "Important mail and messages"), when: .change, match: [],
                                          sources: ["mail"] + others, instructions: watchText, template: "contact"))
         }
@@ -222,6 +245,12 @@ public struct AssistantRoutine: Codable, Equatable, Identifiable {
         if !Set(new.sources).isSubset(of: Set(old.sources)) { more = true }
         if !Set(new.autoWrites ?? []).isSubset(of: Set(old.autoWrites ?? [])) { more = true }
         if !Set(new.toolList).isSubset(of: Set(old.toolList)) { more = true }
+        // A new tick, or fixed arguments loosened or changed: more. Fixing arguments where there were none is less.
+        for name in new.toolList {
+            let was = old.option(name), now = new.option(name)
+            if let tick = now?.trusted, tick != was?.trusted { more = true }
+            if let fixed = was?.fixedText, fixed != now?.fixedText { more = true }
+        }
         if old.skipQuiet == true && new.skipQuiet != true { more = true }
         if !Set(new.dayList).isSubset(of: Set(old.dayList)) { more = true }
         if new.when == .every && (new.interval < old.interval || new.start < old.start || new.end > old.end) { more = true }
@@ -249,13 +278,49 @@ public struct AssistantRoutine: Codable, Equatable, Identifiable {
         if (match ?? []).count > 30 { return L("조건 단어는 30개까지야.", "30 words at most.") }
         if toolList.count > Self.toolsMax { return L("도구는 \(Self.toolsMax)개까지야.", "\(Self.toolsMax) tools at most.") }
         if let bad = toolList.first(where: { $0.isEmpty || $0.count > 120 || AssistantPolicy.ownTools.contains($0) }) { return L("이 도구는 넣을 수 없어: ", "This tool cannot be listed: ") + bad }
+        if let bad = toolList.first(where: { option($0).map { $0.fixedText != nil && ($0.choices == nil || $0.fixedText!.utf8.count > 4000) } == true }) {
+            return L("고정 인자는 JSON 객체(또는 객체 목록)여야 해: ", "Fixed arguments must be a JSON object (or a list of them): ") + bad
+        }
         return nil
+    }
+}
+
+// What the user set on one tool a routine lists, in the editor; the assistant's routine tools never set it.
+//   trusted  the tool's identity (its server's place, description, input schema and marks) when the user ticked Always
+//            allow for a tool the server marks destructive: such a tool then runs without a card in this routine's turns,
+//            until the server changes the tool (the identity differs and it asks again).
+//   fixed    a JSON object, or a list of them, that a card-free call must match key by key (one of the list); a call that
+//            does not match is not the routine's and gets a card (a Notion parent, a mail recipient).
+public struct AssistantToolOption: Codable, Equatable {
+    public var trusted: String? = nil
+    public var fixed: String? = nil
+    public init(trusted: String? = nil, fixed: String? = nil) { self.trusted = trusted; self.fixed = fixed }
+    public var isEmpty: Bool { trusted == nil && fixedText == nil }
+    public var fixedText: String? {
+        let text = (fixed ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? nil : text
+    }
+    public var choices: [[String: Any]]? {
+        guard let text = fixedText, let json = try? JSONSerialization.jsonObject(with: Data(text.utf8)) else { return nil }
+        if let one = json as? [String: Any], !one.isEmpty { return [one] }
+        if let list = json as? [Any], !list.isEmpty, list.allSatisfy({ ($0 as? [String: Any])?.isEmpty == false }) { return list.compactMap { $0 as? [String: Any] } }
+        return nil
+    }
+    /// Whether a call keeps to the fixed arguments (none fixed: any call does; fixed text that does not parse: none does).
+    public func allows(_ arguments: [String: Any]) -> Bool {
+        guard fixedText != nil else { return true }
+        return (choices ?? []).contains { choice in choice.allSatisfy { key, value in arguments[key].map { Self.same($0, value) } ?? false } }
+    }
+    static func same(_ a: Any, _ b: Any) -> Bool {
+        func text(_ v: Any) -> Data? { try? JSONSerialization.data(withJSONObject: [v], options: [.sortedKeys]) }
+        guard let x = text(a), let y = text(b) else { return false }
+        return x == y
     }
 }
 
 // A source the user added: one read tool of an outside MCP server (Settings → MCP), called with fixed arguments on the
 // app's own clock. Only read tools qualify (the App checks the table's read mark); the assistant can only ask for one by
-// card. Its lines are outside writing.
+// card. Its lines are outside writing unless the user marks the server's pages as their own (AssistantSource.outside(in:)).
 public struct AssistantFeed: Codable, Equatable, Identifiable {
     public var id: String
     public var title: String
@@ -265,8 +330,11 @@ public struct AssistantFeed: Codable, Equatable, Identifiable {
     public var minutes: Int
     public var on: Bool
     public var ignore: [String]? = nil       // regular expressions taken out of each line first (a time, an unread count)
-    public init(id: String = AssistantFeed.newID(), title: String, server: String, tool: String, arguments: String = "{}", minutes: Int = 30, on: Bool = true, ignore: [String]? = nil) {
-        self.id = id; self.title = title; self.server = server; self.tool = tool; self.arguments = arguments; self.minutes = minutes; self.on = on; self.ignore = ignore
+    public var fields: [String]? = nil       // a JSON answer's fields each line shows, in this order (nil: the short ones by name)
+    public init(id: String = AssistantFeed.newID(), title: String, server: String, tool: String, arguments: String = "{}", minutes: Int = 30, on: Bool = true,
+                ignore: [String]? = nil, fields: [String]? = nil) {
+        self.id = id; self.title = title; self.server = server; self.tool = tool; self.arguments = arguments; self.minutes = minutes; self.on = on
+        self.ignore = ignore; self.fields = fields
     }
     public var source: AssistantSource { .feed(id) }
     public static func newID() -> String { "f" + String(UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "").prefix(9)) }
@@ -300,6 +368,7 @@ public struct AssistantFeed: Codable, Equatable, Identifiable {
         if arguments.utf8.count > 4000 { return L("인자가 너무 길어.", "The arguments are too long.") }
         if !AssistantLimits.feedMinutes.contains(minutes) { return L("주기는 \(AssistantLimits.feedMinutes.lowerBound)–\(AssistantLimits.feedMinutes.upperBound)분이야.", "Every \(AssistantLimits.feedMinutes.lowerBound)–\(AssistantLimits.feedMinutes.upperBound) minutes.") }
         for pattern in ignore ?? [] where (try? NSRegularExpression(pattern: pattern)) == nil { return L("뺄 패턴이 잘못됐어: ", "Bad pattern: ") + pattern }
+        if let fields, fields.count > 12 || fields.contains(where: { $0.isEmpty || $0.count > 80 }) { return L("보일 칸은 12개까지, 칸 이름은 80자까지야.", "12 fields at most, 80 characters each.") }
         if existing.contains(where: { $0.id != id && $0.server == server && $0.tool == tool && $0.arguments == arguments }) { return L("같은 출처가 이미 있어.", "The same source is already there.") }
         if existing.count >= AssistantLimits.feeds && !existing.contains(where: { $0.id == id }) { return L("출처는 \(AssistantLimits.feeds)개까지야.", "\(AssistantLimits.feeds) sources at most.") }
         return nil
@@ -324,7 +393,7 @@ extension AssistantSources {
     /// An added source's answer, one item per line: a JSON list of objects becomes one line each (its short fields), plain
     /// text its non-empty lines. `ignore` comes out of each line first, so a value that changes on every read (a time, an
     /// unread count) does not make every line new.
-    public static func feedItems(_ text: String, feed: String, ignore: [String] = []) -> [SourceItem] {
+    public static func feedItems(_ text: String, feed: String, ignore: [String] = [], fields: [String]? = nil) -> [SourceItem] {
         let body = text.components(separatedBy: "\n").filter { !$0.hasPrefix("[Result from") }.joined(separator: "\n")
         let patterns = ignore.compactMap { try? NSRegularExpression(pattern: $0) }
         func clean(_ line: String) -> String {
@@ -334,15 +403,17 @@ extension AssistantSources {
         }
         var lines: [String]
         if let rows = jsonRows(body) {
-            lines = rows.map { row in
-                row.keys.sorted().compactMap { key -> String? in
-                    switch row[key] {
-                    case let s as String where !s.isEmpty: return "\(key): \(s.prefix(160))"
-                    case let n as NSNumber: return "\(key): \(n)"
-                    default: return nil
-                    }
-                }.prefix(8).joined(separator: " · ")
+            func part(_ key: String, _ value: Any?) -> String? {
+                switch value {
+                case let s as String where !s.isEmpty: return "\(key): \(s.prefix(160))"
+                case let n as NSNumber: return "\(key): \(n)"
+                default: return nil
+                }
             }
+            // The fields the user picked, in their order (a row with none of them is left out); only when no row has any of
+            // them (a field misnamed) every row shows its short fields, so a source never looks emptied by a typo.
+            let picked = rows.map { row in (fields ?? []).compactMap { part($0, row[$0]) }.joined(separator: " · ") }
+            lines = picked.contains { !$0.isEmpty } ? picked : rows.map { row in row.keys.sorted().compactMap { part($0, row[$0]) }.prefix(8).joined(separator: " · ") }
         } else {
             lines = body.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
                 .filter { line in line.contains(where: { $0.isLetter || $0.isNumber }) && !line.hasPrefix("```") }
@@ -364,5 +435,79 @@ extension AssistantSources {
             return nil
         }
         return json.flatMap(find)
+    }
+}
+
+extension AssistantSettings {
+    static let notionKinds: Set<String> = ["meetingNotes", "notionTodo"]
+    /// Notion was built in before 2026-12: two databases read with a fixed query, and pages for Meeting Notes and To Do
+    /// proposed as cards (or started without one where the user allowed it). The same with what anyone can add, once: each
+    /// database becomes an added source with the same query; a routine that read "notion" reads those; card-free pages
+    /// become the routine's tool notion-create-pages with the parent fixed to those databases (the global switch goes to
+    /// the routines with the old evening review); that review asks for the tool by name. Nothing gains a right it lacked:
+    /// a routine that only proposed pages gets no tool, its pages ask through the table as before. nil: nothing to move.
+    /// server: the name of the saved server at mcp.notion.com ("notion" when none is: the sources then show no server).
+    public func movingNotion(server: String) -> AssistantSettings? {
+        var list = routineList
+        let kinds = Self.notionKinds
+        let old = meetingNotesSource != nil || todoSource != nil || meetingNotesTitle != nil || todoTitle != nil || notionMinutes != nil
+            || (sources ?? []).contains("notion") || !Set(automatic).isDisjoint(with: kinds)
+            || list.contains { $0.sources.contains("notion") || !Set($0.autoWrites ?? []).isDisjoint(with: kinds) || AssistantRoutine.eveningTexts.contains($0.instructions) }
+        guard old else { return nil }
+        var s = self
+        var feeds = feedList, targets: [(kind: String, id: String, title: String?, name: String)] = [], made: [String] = []
+        // Before 2026-12 a settings.json without the board's list read Notion too.
+        let read = (sources.map { $0.contains("notion") } ?? true) || list.contains { $0.on && $0.sources.contains("notion") }
+        for (kind, raw, title, name) in [("meetingNotes", meetingNotesSource, meetingNotesTitle, "Meeting Notes"), ("notionTodo", todoSource, todoTitle, "To Do")] {
+            guard let raw, let uuid = UUID(uuidString: raw) else { continue }
+            let id = uuid.uuidString.lowercased(), url = "collection://" + id
+            targets.append((kind, id, title, name))
+            let query: [String: Any] = ["data": ["mode": "sql", "data_source_urls": [url], "query": "SELECT * FROM \"\(url)\" ORDER BY createdTime DESC LIMIT 40"]]
+            guard let data = try? JSONSerialization.data(withJSONObject: query, options: [.sortedKeys, .withoutEscapingSlashes]) else { continue }
+            let arguments = String(decoding: data, as: UTF8.self)
+            if let same = feeds.first(where: { $0.server == server && $0.tool == "notion-query-data-sources" && $0.arguments == arguments }) { made.append(same.source.rawValue); continue }
+            guard feeds.count < AssistantLimits.feeds else { continue }
+            let fields = [title ?? "Name", "createdTime"].reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
+            let feed = AssistantFeed(title: "Notion " + name, server: server, tool: "notion-query-data-sources", arguments: arguments,
+                                     minutes: min(max(notionMinutes ?? 30, AssistantLimits.feedMinutes.lowerBound), AssistantLimits.feedMinutes.upperBound),
+                                     on: read, fields: fields)
+            feeds.append(feed)
+            made.append(feed.source.rawValue)
+        }
+        let tool = server + "__notion-create-pages"
+        func fixed(_ which: Set<String>) -> String? {
+            let parents = targets.filter { which.contains($0.kind) }.map { ["parent": ["data_source_id": $0.id]] }
+            guard !parents.isEmpty, let data = try? JSONSerialization.data(withJSONObject: parents.count == 1 ? parents[0] as Any : parents, options: [.sortedKeys, .withoutEscapingSlashes]) else { return nil }
+            return String(decoding: data, as: UTF8.self)
+        }
+        let review: String = {
+            guard !targets.isEmpty else { return AssistantRoutine.reviewText }
+            let ko = targets.map { "\($0.name)(data_source_id \($0.id)" + ($0.title.map { ", 제목 칸 '\($0)'" } ?? "") + ")" }.joined(separator: ", ")
+            let en = targets.map { "\($0.name) (data_source_id \($0.id)" + ($0.title.map { ", title property '\($0)'" } ?? "") + ")" }.joined(separator: ", ")
+            return L("저녁 정리. 오늘 미팅과 있었던 일을 보고 정리할 것(미팅 노트, 확인할 것)을 짧은 목록으로 써 줘. 정리할 게 있으면 Notion 도구 \(tool)로 \(ko)에 페이지를 만들어: 미팅 노트는 Meeting Notes에 하나, 구체적인 후속 일은 To Do에. 정리할 게 없으면 QUIET로 답해.",
+                     "Evening review. Look at today's meetings and what happened; write what to file (meeting notes, things to check) as a short list. If there is something to file, create pages with the Notion tool \(tool) in \(en): one meeting notes page in Meeting Notes, the concrete follow-ups in To Do. Answer QUIET if the day had nothing to file.")
+        }()
+        let global = Set(automatic).intersection(kinds)
+        for i in list.indices {
+            var r = list[i]
+            if r.sources.contains("notion") { r.sources = r.sources.filter { $0 != "notion" } + made.filter { !r.sources.contains($0) } }
+            let evening = AssistantRoutine.eveningTexts.contains(r.instructions)
+            if evening { r.instructions = review }
+            let free = Set(r.autoWrites ?? []).intersection(kinds).union(evening ? global : [])
+            let rest = (r.autoWrites ?? []).filter { !kinds.contains($0) }
+            r.autoWrites = rest.isEmpty ? nil : rest
+            if let pinned = fixed(free), r.toolList.count < AssistantRoutine.toolsMax || r.toolList.contains(tool) {
+                if !r.toolList.contains(tool) { r.tools = r.toolList + [tool] }
+                r.setOption(tool) { $0.fixed = pinned }
+            }
+            list[i] = r
+        }
+        s.routines = list
+        s.feeds = feeds.isEmpty ? nil : feeds
+        s.sources = sources.map { $0.filter { $0 != "notion" } }
+        let auto = automatic.filter { !kinds.contains($0) }
+        s.autoRoutines = autoRoutines == nil ? nil : auto
+        s.meetingNotesSource = nil; s.meetingNotesTitle = nil; s.todoSource = nil; s.todoTitle = nil; s.notionMinutes = nil
+        return s
     }
 }

@@ -123,6 +123,20 @@ Routine tools (2026-12-07): `AssistantRoutine.tools`/`toolList`/`toolsMax` and `
 the routine that woke a turn lists run without a card; the App's gate reads them with `AssistantCenter.routineTools(for:)`,
 gives the table's rule through `AssistantCenter.toolRule`, the editor shows `routineToolNote` (why a listed tool would still ask), and
 `openRoutineTools` with `AssistantCenter.openTool` switch a newly approved tool that was off on as ask.
+Routine tool options (2026-12-07, assistant update A): `AssistantToolOption` (`trusted`, `fixed`, `fixedText`, `choices`,
+`allows`, `isEmpty`) and `AssistantRoutine.toolOptions`/`option`/`setOption`/`pruneOptions` keep what the user set on one listed
+tool in the editor (never the assistant's tools): an Always allow tick on a destructive tool, kept with the tool's identity
+(`AssistantCenter.toolIdentity`, the App's `ExternalMCP.route(_:).identity`) so a changed server tool asks again
+(`routineTrusts`), and fixed arguments a card-free call must match; `routine(for:)` gives the gate the turn's routine as one copy (its tools and their options; `routineOption(_:for:)` for one),
+`decide(...:trusted:)` lets a ticked one run in its routine's turns, `stricter` makes an off-the-fixed call ask at least, and
+`routineToolTrustable`/`routineToolNote(_:opens:option:)` drive the editor's checkbox and notes.
+Source states and Notion (2026-12-07, assistant update B, C): `AssistantSourceState` (`isReady`, `why`) and
+`AssistantStore.sourceState`/`notReady` let the App say a source cannot be read now (no AI Face, its switch off, an added
+source's server gone or off): the sync skips it without a failure, the board and the turn mark its old lines. `AssistantSource.viaFace`
+names the three AI Face reads; `outside(in:)` makes an added source follow its server's "others' writing" mark (`serverOutside`),
+which also sets its facts' rank and taint. `AssistantFeed.fields` and `feedItems(_:feed:ignore:fields:)` pick the fields a line
+shows. `AssistantSettings.movingNotion(server:)` reads the Notion targets from before (built in, now gone) once into added sources
+and routine tools, public so the App runs it at start with the saved server's name and the contract checks it.
 `AssistantPlan.Mode.tool` (an exact call, run by the App's `startPlan` and refused after `AssistantCenter.toolCardLife`) and
 `.access` (a request for a tool that is off) are the two new cards; `proposeToolCall` makes the first from the gate, and
 `approve(_:access:grant:automatic:)` takes the access card's choice. `AssistantGrant` (`Scope`, `title`), `AssistantStore.grants`/
@@ -130,7 +144,6 @@ gives the table's rule through `AssistantCenter.toolRule`, the editor shows `rou
 `requestable`, `accessInfo` and `grantAlways` are the App's answers from the table (what it may ask for, irreversible or blocked,
 "always" applied to the table itself).
 `AssistantCenter.shownSettings`, `shownRules` and `shownWakesToday` give another Mac's window the host's values (read only there);
-`AssistantPolicy.allows(_:profile:notion:)` takes the name of the server the App found at mcp.notion.com, whatever the user called it.
 `AssistantCenter.userMemory` takes the turn's text, so the App gives the user's saved facts that match it first
 (`MemoryStore.assistantRule`, 2026-12-05) instead of the oldest ones.
 `AssistantFact.topic` is the one subject key (case and spacing ignored) that `addFact` uses to replace a topic's current line by
@@ -1342,7 +1355,9 @@ Public names and why (found by the compiler: a script opened what an app file as
 - The assistant's tool table (2026-12-07, docs/ASSISTANT.md "Tool table"): `MCPSoloRule` and `Status.solo` are the
   "비서 혼자일 때" column, `ExternalMCP.soloRule`/`setSolo` save it (also for the app's own tools, "@app", and Mendeley's,
   `Mendeley.soloServer`/`setSolo`); `usedByAssistant`/`setUsedByAssistant`/`Status.assistant` are the assistant's line in
-  "쓰는 AI"; `marksOutside`/`setMarksOutside`/`Status.outside` the server's "외부 글" mark; `setRules` saves several rules with
+  "쓰는 AI"; `marksOutside`/`setMarksOutside`/`Status.outside` the server's "외부 글" mark (every server by default since
+  2026-12-07; `keepOwnPageMarks` saved Notion's and Drive's old default once; `knows` and `savedServer(host:)` let the App tell an
+  added source's server is gone and find the Notion server to move the old settings to); `setRules` saves several rules with
   one rebuild; `allowAsking` and `resetRules` (and `Mendeley.allowAsking`/`resetRules`) are the sheets' [모두 항상 허용] and
   [기본값] and return how many changed; `route(_:)`, `server(of:)` and `statusNow` (the last status, for threads other than
   main) let the App's gate read a tool's rule, read mark, destructive hint (`Status.destructive` for a blocked one) and `identity`

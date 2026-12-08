@@ -18,6 +18,13 @@ public final class AssistantStore {
     var historyCache: (stamp: String, lines: [AssistantForgotten])?   // facts-history.jsonl as last read (under the lock)
     static let maxLedger = AssistantLimits.openLedger, maxWakes = AssistantLimits.openWakes, maxSelf = 6000, maxRules = 8000
 
+    /// Whether a source can be read now (the App's AI Face and server checks); the sync, the board and the turns ask it.
+    public var sourceState: (AssistantSource, AssistantSettings) -> AssistantSourceState = { _, _ in .ready }
+    public func notReady(_ s: AssistantSettings) -> [AssistantSource: AssistantSourceState] {
+        var out: [AssistantSource: AssistantSourceState] = [:]
+        for source in s.allSources { let state = sourceState(source, s); if !state.isReady { out[source] = state } }
+        return out
+    }
     public init(root: URL) {
         self.root = root
         for dir in ["lane", "days", "plans", "work", "snapshots", "weeks"] {

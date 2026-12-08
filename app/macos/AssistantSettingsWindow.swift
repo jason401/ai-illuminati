@@ -71,10 +71,6 @@ private final class AssistantWindowState: ObservableObject {
     @Published var editing: String?
     @Published var editText = ""
     @Published var showExpired = false
-    @Published var notionQuery = ""
-    @Published var notionResults: [(title: String, id: String, kind: String)] = []
-    @Published var notionTarget = "meeting"
-    @Published var notionBusy = false
     @Published var message = ""
     @Published var undoAgain: (id: String, why: String)?
 }
@@ -207,33 +203,13 @@ struct AssistantSettingsView: View {
     private var connect: some View {
         group {
             TextField(L("블록을 넣을 내 캘린더 이름 (AI Face에서 쓰기 허용)", "Personal calendar for blocks (write enabled in AI Face)"), text: text(\.calendarName))
-            Divider()
-            Text("Notion").font(.headline)
-            row("Meeting Notes", [shown.meetingNotesSource, shown.meetingNotesTitle].compactMap { $0 }.joined(separator: " · "))
-            row("To Do", [shown.todoSource, shown.todoTitle].compactMap { $0 }.joined(separator: " · "))
-            HStack {
-                Picker("", selection: $state.notionTarget) {
-                    Text("Meeting Notes").tag("meeting")
-                    Text("To Do").tag("todo")
-                }.labelsHidden().fixedSize()
-                TextField(L("Notion에서 찾기 (데이터베이스 이름)", "Search Notion (database name)"), text: $state.notionQuery).onSubmit(searchNotion)
-                Button(L("Notion에서 고르기", "Pick from Notion"), action: searchNotion).disabled(state.notionBusy || state.notionQuery.isEmpty)
-                if state.notionBusy { ProgressView().controlSize(.small) }
+            // The calendar is written through AI Face: without it, blocks cannot be added (the name stays for when it is back).
+            let face = AssistantApp.sourceState(.calendar, shown)
+            if !face.isReady || (shown.calendarName ?? "").isEmpty {
+                note(face.isReady ? L("연결 안 됨: 캘린더 이름을 적으면 아침 브리프가 블록을 제안해.", "Not connected: name a calendar and the morning brief proposes blocks.")
+                                  : L("연결 안 됨: ", "Not connected: ") + face.why + L(". 블록을 넣으려면 AI Face가 필요해.", ". Blocks need AI Face."))
             }
-            ForEach(state.notionResults, id: \.id) { result in
-                HStack {
-                    Text(result.title).lineLimit(1)
-                    Text(result.kind).foregroundStyle(.secondary).font(.caption)
-                    Spacer()
-                    Button(L("이걸로", "Use this")) { pickNotion(result.id) }
-                }
-            }
-            DisclosureGroup(L("ID 직접 입력", "Enter IDs directly")) {
-                TextField(L("Meeting Notes 데이터 소스 ID", "Meeting Notes data source ID"), text: text(\.meetingNotesSource))
-                TextField(L("Meeting Notes 제목 필드", "Meeting Notes title property"), text: text(\.meetingNotesTitle))
-                TextField(L("To Do 데이터 소스 ID", "To Do data source ID"), text: text(\.todoSource))
-                TextField(L("To Do 제목 필드", "To Do title property"), text: text(\.todoTitle))
-            }
+            note(L("Notion 같은 노트 앱은 출처 화면에서 추가 출처로 넣고, 쓰기는 루틴의 도구로 줘.", "Notes apps such as Notion: add them as sources on Sources, and give a routine their write tool."))
             note(L("상황판에 넣을 출처와 읽는 주기는 출처 화면에 있어.", "Which sources go on the board and how often they are read: Sources."))
             Divider()
             HStack {
@@ -428,6 +404,11 @@ struct AssistantSettingsView: View {
         let used = shown.routineList.contains { $0.on && $0.sources.contains(source.rawValue) }
         let feedOn = source.feedID.flatMap(shown.feed)?.on
         guard feedOn ?? (shown.synced.contains(source) || used) else { return L("끔", "Off") }
+        // Not readable now: not tried, so no failure; the old lines say when they were read.
+        let state = AssistantApp.sourceState(source, shown)
+        if !state.isReady {
+            return state.why + (center.store.snapshot(source)?.synced.map { L(" · 마지막 ", " · last ") + AssistantSettingsView.time($0) } ?? "")
+        }
         if center.syncing.contains(source) { return L("읽는 중…", "Reading…") }
         guard center.isOwner else { return L("담당 Mac이 읽어", "Read by the host Mac") }
         guard let snap = center.store.snapshot(source) else { return L("아직 안 읽음", "Not read yet") }
@@ -462,62 +443,6 @@ struct AssistantSettingsView: View {
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         if panel.runModal() == .OK, let path = panel.url?.path, !center.settings.readFolders.contains(path) { center.settings.readFolders.append(path) }
-    }
-
-    // "Notion에서 고르기": the user's own search (not an assistant turn), then the picked database's data source and title field.
-    private func searchNotion() {
-        let query = state.notionQuery, window = state
-        window.notionBusy = true; window.message = ""
-        DispatchQueue.global(qos: .userInitiated).async {
-            let result = AssistantApp.notion("notion-search", ["query": query, "page_size": 10, "max_highlight_length": 0])
-            DispatchQueue.main.async {
-                window.notionBusy = false
-                switch result {
-                case .failure: window.message = L("Notion 연결(설정 → MCP)을 확인해 줘.", "Check the Notion connection (Settings → MCP).")
-                case .success(let text):
-                    let object = AssistantApp.jsonPart(text) as? [String: Any]
-                    window.notionResults = (object?["results"] as? [[String: Any]] ?? []).compactMap { row in
-                        let title = row["title"] as? String ?? ""
-                        if row["type"] as? String == "database", let id = row["id"] as? String { return (title, id, L("데이터베이스", "database")) }
-                        if let parent = row["parent_data_source_url"] as? String { return ((row["path"] as? String) ?? title, parent, L("이 페이지의 DB", "this page's database")) }
-                        return nil
-                    }
-                    if window.notionResults.isEmpty { window.message = L("데이터베이스를 찾지 못했어.", "No database found.") }
-                }
-            }
-        }
-    }
-    private func pickNotion(_ id: String) {
-        let window = state, target = state.notionTarget
-        window.notionBusy = true
-        DispatchQueue.global(qos: .userInitiated).async {
-            var text = ""
-            if case .success(let fetched) = AssistantApp.notion("notion-fetch", ["id": id]) { text = fetched }
-            // A database answers with its data sources; the schema (title field) is on the data source itself.
-            var source = text.range(of: #"collection://[0-9a-fA-F-]{36}"#, options: .regularExpression).map { String(text[$0].dropFirst(13)) }
-            if let found = source, !text.replacingOccurrences(of: "\\\"", with: "\"").contains(#""type":"title""#), case .success(let schema) = AssistantApp.notion("notion-fetch", ["id": "collection://" + found]) {
-                text = schema
-            }
-            if source == nil, id.hasPrefix("collection://") { source = String(id.dropFirst(13)) }
-            let unescaped = text.replacingOccurrences(of: "\\\"", with: "\"")
-            let title = unescaped.range(of: #""name":"[^"]+","type":"title""#, options: .regularExpression).map { match -> String in
-                let piece = String(unescaped[match]).dropFirst(8)
-                return String(piece.prefix { $0 != "\"" })
-            }
-            DispatchQueue.main.async {
-                window.notionBusy = false
-                guard let source, UUID(uuidString: source) != nil else { window.message = L("데이터 소스를 읽지 못했어.", "Could not read the data source."); return }
-                if target == "meeting" {
-                    AssistantCenter.shared.settings.meetingNotesSource = source
-                    if let title { AssistantCenter.shared.settings.meetingNotesTitle = title }
-                } else {
-                    AssistantCenter.shared.settings.todoSource = source
-                    if let title { AssistantCenter.shared.settings.todoTitle = title }
-                }
-                window.notionResults = []
-                window.message = title == nil ? L("제목 필드는 직접 입력해 줘.", "Enter the title property yourself.") : ""
-            }
-        }
     }
 }
 

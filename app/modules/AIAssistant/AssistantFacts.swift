@@ -29,19 +29,20 @@ public struct AssistantFact: Codable, Identifiable, Equatable {
         guard validUntil == nil else { return nil }
         return AssistantLimits.recheck(kind).map { max(saidAt, checked ?? saidAt).addingTimeInterval($0) }
     }
-    // Mail, digests, Notion and the calendar are read again on their own, so the night turn closes their stale lines;
-    // what the user said only the user can settle (one morning question).
-    public var fromOutside: Bool { tainted || ["mail", "digest", "notion", "calendar"].contains(source) }
+    // Mail, digests, the calendar and added sources (Notion before 2026-12) are read again on their own, so the night turn
+    // closes their stale lines; what the user said only the user can settle (one morning question).
+    public var fromOutside: Bool { tainted || ["mail", "digest", "notion", "calendar"].contains(source) || source.hasPrefix("feed-") }
     // Only progress and status keep one current line per topic by themselves (addFact without supersedes).
     static func replacesItself(_ kind: Kind) -> Bool { kind == .progress || kind == .status }
     // One topic whatever the case or spacing ("LW " and "lw" are the same subject).
     public static func topic(_ subject: String) -> String { subject.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
-    // Who wins a disagreement: the user's word, then Notion and the calendar, then mail, then the assistant's guess.
+    // Who wins a disagreement: the user's word, then the calendar and the user's own pages (an added source whose server
+    // is not marked as others' writing, so its facts are not tainted; Notion before 2026-12), then mail, then the guess.
     // A lane line is the user's word only when nobody says the assistant inferred it (by "assistant": a guess, a TODO's line).
     public var rank: Int {
         if by == "user" || (source.hasPrefix("lane:") && by != "assistant" && !tainted) { return 3 }
         if by == "assistant" { return 0 }
-        if ["notion", "calendar"].contains(source) { return 2 }
+        if ["notion", "calendar"].contains(source) || (source.hasPrefix("feed-") && !tainted) { return 2 }
         return source == "mail" ? 1 : 0
     }
 }
@@ -309,7 +310,7 @@ extension AssistantStore {
         let s = settings
         for kind in s.allSources where source == "all" || source == kind.rawValue || source == s.title(of: kind) {
             guard let snapshot = snapshot(kind) else { continue }
-            for item in snapshot.items where hit(item.text) { found.append(("[\(s.title(of: kind)) · \(AssistantContext.stamp(snapshot.synced ?? now))] " + item.text, kind.outside)) }
+            for item in snapshot.items where hit(item.text) { found.append(("[\(s.title(of: kind)) · \(AssistantContext.stamp(snapshot.synced ?? now))] " + item.text, kind.outside(in: s))) }
         }
         if source == "all" || source == "weeks" {
             for file in weekFiles.sorted(by: { $0.lastPathComponent > $1.lastPathComponent }) {
@@ -330,7 +331,15 @@ public enum AssistantBoard {
         let synced = settings.synced + settings.feedList.filter(\.on).map(\.source)
         let calendar = Calendar.current
         let today = calendar.startOfDay(for: now)
+        let waiting = store.notReady(settings)
+        // A source the app cannot read now keeps its old lines, marked with when they were last read.
+        func old(_ source: AssistantSource) -> String {
+            guard let state = waiting[source] else { return "" }
+            let last = store.snapshot(source)?.synced.map { L(", 마지막 읽음 ", ", last read ") + AssistantStore.stamp($0, "MM-dd HH:mm") } ?? ""
+            return " — " + L("지금 못 읽음 (\(state.why)\(last)): 예전 내용", "not readable now (\(state.why)\(last)): old lines")
+        }
         func age(_ source: AssistantSource) -> String? {
+            if synced.contains(source), let state = waiting[source] { return settings.title(of: source) + " " + L("못 읽음: ", "not read: ") + state.why }
             guard synced.contains(source), let snap = store.snapshot(source) else { return nil }
             guard let at = snap.synced else { return settings.title(of: source) + " " + L("아직 못 읽음", "not read yet") }
             let minutes = max(0, Int(now.timeIntervalSince(at) / 60))
@@ -341,7 +350,7 @@ public enum AssistantBoard {
         if !ages.isEmpty { head += " · " + ages.joined(separator: " · ") }
         head += "]"
         var parts = [head]
-        for source in synced {
+        for source in synced where waiting[source] == nil {
             guard let snap = store.snapshot(source), let since = snap.failedSince, snap.synced != nil || snap.ever == true,
                   now.timeIntervalSince(since) > 900 else { continue }
             let title = settings.title(of: source)
@@ -357,8 +366,8 @@ public enum AssistantBoard {
         if synced.contains(.calendar), let snap = store.snapshot(.calendar) {
             let dated = snap.items.compactMap { item in item.at.map { ($0, item) } }.sorted { $0.0 < $1.0 }
             let tomorrowEnd = today.addingTimeInterval(2 * 86_400), twoWeeks = today.addingTimeInterval(15 * 86_400)
-            section(L("오늘·내일", "Today and tomorrow"), dated.filter { $0.0 >= today && $0.0 < tomorrowEnd }.map { "- " + $0.1.text }, limit: 20)
-            section(L("앞으로 14일", "Next 14 days"), dated.filter { $0.0 >= tomorrowEnd && $0.0 < twoWeeks }.map { "- " + $0.1.text }, limit: 25)
+            section(L("오늘·내일", "Today and tomorrow") + old(.calendar), dated.filter { $0.0 >= today && $0.0 < tomorrowEnd }.map { "- " + $0.1.text }, limit: 20)
+            section(L("앞으로 14일", "Next 14 days") + old(.calendar), dated.filter { $0.0 >= tomorrowEnd && $0.0 < twoWeeks }.map { "- " + $0.1.text }, limit: 25)
             let later = dated.filter { $0.0 >= twoWeeks && $0.0 < today.addingTimeInterval(Double(settings.future + 1) * 86_400) }
             if !later.isEmpty { parts.append(L("(그 뒤 \(settings.future)일 안에 일정 \(later.count)개: assistant_lookup source=calendar)", "(\(later.count) more events within \(settings.future) days: assistant_lookup source=calendar)")) }
         }
@@ -375,23 +384,21 @@ public enum AssistantBoard {
                 current.filter { $0.kind == .decision && $0.saidAt >= pastLimit }.sorted { $0.saidAt > $1.saidAt }.map(factLine), limit: 15)
         if synced.contains(.mail), let snap = store.snapshot(.mail) {
             let week = now.addingTimeInterval(-7 * 86_400)
-            section(L("최근 7일 메일 (제목만, 외부 글)", "Mail of the last 7 days (headers, outside writing)"),
+            section(L("최근 7일 메일 (제목만, 외부 글)", "Mail of the last 7 days (headers, outside writing)") + old(.mail),
                     snap.items.filter { ($0.at ?? now) >= week }.map { "- " + $0.text }, limit: 15)
-        }
-        if synced.contains(.notion), let snap = store.snapshot(.notion) {
-            section(L("Notion 최근", "Notion recent"), snap.items.map { "- " + $0.text }, limit: 12)
         }
         if synced.contains(.todo), let snap = store.snapshot(.todo) {
             section(L("열린 TODO", "Open TODOs"), snap.items.map { "- " + $0.text }, limit: 15)
         }
         if synced.contains(.messages), let snap = store.snapshot(.messages) {
-            section(L("최근 iMessage 대화", "Recent iMessage chats"), snap.items.map { "- " + $0.text }, limit: 8)
+            section(L("최근 iMessage 대화", "Recent iMessage chats") + old(.messages), snap.items.map { "- " + $0.text }, limit: 8)
         }
-        // Added sources (outside writing): their newest lines.
+        // Added sources: their newest lines (outside writing unless the user marks the server's pages as their own).
         for feed in settings.feedList where feed.on {
             guard let snap = store.snapshot(feed.source) else { continue }
             let items = snap.items.sorted { ($0.seen ?? .distantPast) > ($1.seen ?? .distantPast) }
-            section(feed.title + L(" (추가 출처, 외부 글)", " (added source, outside writing)"), items.map { "- " + $0.text }, limit: 8)
+            let kind = feed.source.outside(in: settings) ? L(" (추가 출처, 외부 글)", " (added source, outside writing)") : L(" (추가 출처, 내 글)", " (added source, the user's own pages)")
+            section(feed.title + kind + old(feed.source), items.map { "- " + $0.text }, limit: 8)
         }
         var body = parts.joined(separator: "\n\n")
         if body.count > AssistantLimits.boardChars {

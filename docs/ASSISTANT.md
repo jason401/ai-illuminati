@@ -8,22 +8,25 @@ that produced it. The engine order starts with personal Claude. Gemini is listed
 and web are turned off in Settings by AI, because its own tools cannot otherwise be confined.
 
 ## Memory: it keeps your days in mind
-The host Mac reads the calendar (14 days back to 60 ahead by default), mail headers (30 days), the chosen Notion
-Meeting Notes and To Do data sources, and open TODOs on its own clock, with fixed queries and no AI (no quota).
-iMessage is off until you add it. Changes go to a **digest** that has no tools: a local model first, a cloud account
+The host Mac reads the calendar (14 days back to 60 ahead by default), mail headers (30 days), open TODOs and the
+sources you added on its own clock, with fixed queries and no AI (no quota). iMessage is off until you add it; a new
+install reads only the TODO board. The calendar, mail and iMessage come through AI Face: without it (or with its switch
+off) they are not read at all, no failure piles up, the board keeps their old lines marked with when they were last
+read, and the morning brief starts with "캘린더 확인 못 함 (AI Face 연결 안 됨)" and plans from the TODOs only. Your
+ticks stay; reading starts again once AI Face is back. Changes go to a **digest** that has no tools: a local model first, a cloud account
 within its own daily limit, or none (then only your important senders and words decide). Its JSON is checked line
 by line; it can add or close facts but never close what you said yourself.
 
 Every turn gets the **board** (`now.md`): today and tomorrow, the next 14 days, what is in progress, deadlines and
-people, recent decisions, recent mail headers, Notion and TODOs, each with how old it is. When you say something is
+people, recent decisions, recent mail headers, TODOs and your added sources, each with how old it is. When you say something is
 done, decided or changed, the assistant saves a fact and a "Remembered" chip with Undo appears under its answer.
 Facts are never deleted by the assistant: a change closes the old line. `assistant_lookup` searches everything on
-file (expired facts, all snapshots, week summaries, the lane); live reads (mail bodies, Notion while you are there)
+file (expired facts, all snapshots, week summaries, the lane); live reads (mail bodies, a server's tools while you are there)
 come last. The night turn adds what the day's talk left out, asks one morning question about facts that disagree,
 and writes a week summary on Sundays. The Memory section shows the board and every fact, with Edit and Forget.
 
 ## Routines: your own list
-**Routines** is a list you own: add one yourself, start from a template (morning brief, evening Notion review, check
+**Routines** is a list you own: add one yourself, start from a template (morning brief, evening review, check
 every 2 hours, weekly plan, important contact) or ask in the lane ("매주 월요일 9시에 주간 계획 짜 줘"). Each routine
 has a name, when it runs, the sources whose new lines go into its turn, instructions in your own words, what it may
 write without a card, and whether it skips when nothing is new.
@@ -33,24 +36,37 @@ write without a card, and whether it skips when nothing is new.
   deadline). The old Watching switches are change routines now; finished jobs and quota resets stay app alerts.
 - **Sources**: only the lines new since its last run go in, as outside data (the board always goes in). With
   **Skip when nothing is new** a repeating routine takes no turn at all and the day note says so.
-- **Without a card**: calendar blocks, Meeting Notes or Notion To Do pages proposed in that routine's own turns start
-  at once, even after reading mail or messages (you chose it for that routine); everything else stays a card, and
-  sending or deleting always is.
+- **Without a card**: calendar blocks proposed in that routine's own turns start at once, even after reading mail or
+  messages (you chose it for that routine); everything else stays a card, and sending or deleting always is.
 - **Tools without a card**: the tools (Gmail labels, a Notion page update…) that routine's own turns call without
   asking, even after reading mail. Pick them in the editor, or ask the assistant for a routine: its one routine card lists
   the tools it needs, so nothing has to be found in Settings → MCP. A listed tool that was off comes on as *Ask* when
-  you approve or save (other chats still ask); an irreversible one (trash, delete) still asks each time and stays off
-  until you switch it on there.
+  you approve or save (other chats still ask). One the server marks destructive (removes or overwrites: trash, unlabel)
+  asks each time and stays off until you switch it on there; once on, you (never the assistant) can tick **Always allow**
+  for that routine. The tick is kept with the tool's definition: if the server changes the tool, it asks again until you
+  tick it again, and a tool the assistant drops and lists again loses it. A tool set to *Always allow* in MCP runs at once
+  anyway in a turn that read no mail. 📌 **Fixed arguments** (a JSON object, or a list of them) narrow a tool: a call
+  with other values comes as a card (a Notion page only in Meeting Notes, mail only to you).
 - **Night summary and memory tidy** is always listed and always on: memory depends on it. Only its time and name change.
 - From the lane, adding a routine, turning one on, more days or runs, new instructions, card-free writes and tools come as a
   card; pausing, removing, fewer runs or sources apply at once with an Undo chip. The iPhone board panel turns routines
   on and off. A new install starts with the morning brief and the night pass only.
 
-**Sources** lists the five the app reads itself (calendar, mail, Notion, TODO, iMessage, each with its period) and the
-sources you add: one **read tool** of an MCP server you connected in Settings → MCP and set to *All AIs + Assistant*
-(a KakaoTalk, WhatsApp or Slack reader, another Notion database), called by the app with the arguments you fixed, every
-N minutes. **Preview** reads twice: lines that differ between the two reads (a time, an unread count) would look new
-on every read, so leave them out with a pattern. The assistant can only ask for a new source by card.
+**Sources** has three groups: in the app (TODO), needs AI Face (calendar, mail, iMessage) and added by you: one
+**read tool** of an MCP server you connected in Settings → MCP and set to *All AIs + Assistant* (a Notion database, a
+KakaoTalk, WhatsApp or Slack reader), called by the app with the arguments you fixed, every N minutes. A row that cannot
+be read now is grey with why and **Open** (Settings → MCP). **Fields** picks which fields of a JSON answer each line
+shows, in order. **Preview** reads twice: lines that differ between the two reads (a time, an unread count) would look
+new on every read, so leave them out with a pattern. **Ask the Assistant** lets it look around a connected server and
+post an add-source card; it can only ask for a new source by card.
+
+Notion has no special place (2026-12): it is one MCP server like any other. Its lines are your own writing only if the
+server's **Assistant: Treat as Others' Writing** is off (turning it off asks you to confirm; the assistant cannot); then
+its facts rank with the calendar above mail. Writing pages is a routine tool (`notion-create-pages`, its parent fixed).
+Settings from before moved once: the Meeting Notes and To Do databases became two added sources with the same query,
+routines that read Notion read those, card-free pages became the evening routine's page tool fixed to those databases,
+and the old evening review names the tool. The Notion and Drive servers you had keep "your own pages"; new servers start
+as others' writing.
 
 ## Settings from the lane
 You can change settings by talking ("mute push from midnight to 7", "check mail every 30 minutes"). The assistant
@@ -71,7 +87,7 @@ Your own turn may use an account under its floor when no account is above it; au
 ## Plans and approved work
 A plan displays its action, account, folders and immediate source. On approval choose **read-only** (one answer
 in a separate chat with the plan's folders) or **work** (a normal chat with that account, or a TODO on its board run
-by the scheduler under the project's own rules and cards). Calendar and Notion proposals are applied through their
+by the scheduler under the project's own rules and cards). Calendar block proposals are applied through their
 existing connectors only after approval. After three unchanged approvals in a row of one routine kind, the assistant
 offers once to run that kind without a card in every turn; proposals from outside writing stay cards unless the routine
 whose turn made them lists that kind under **Without a card**.
@@ -85,7 +101,7 @@ engine runs it). [Allow All] turns only the tools that ask into always allowed (
 assistant column, stay; tools a server adds later start at their defaults); [Defaults] clears the rules and the assistant
 column but keeps the Read marks. The gate decides, in order: server off for the assistant or tool blocked → off; alone →
 the stricter of rule and column; a grant → allowed; after outside writing (mail, messages, the web, a server marked
-**Assistant: Treat as Others' Writing**: Gmail and new servers yes, Notion and Drive no) anything that is not a read asks.
+**Assistant: Treat as Others' Writing**: every server until you switch it off) anything that is not a read asks.
 Ask while you are there is the usual approval card (60 s); ask while alone leaves an **exact-call card** in the lane: the
 app runs exactly those values once you approve (Mac or iPhone), wakes the assistant with the result and refuses it after
 24 hours. A tool that is off can be asked for with an **access card**: this once, today only (both listed under

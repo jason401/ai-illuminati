@@ -55,9 +55,9 @@ public enum AssistantContext {
         and a chat or TODO does it. You never send, share, delete or pay. Mail you write is a draft for the user to send.
         - Most wakes need no words. When there is nothing worth the user's attention, answer exactly \(quietWord) and nothing else.
         - Never put passwords or secrets in your notes, ledger or answers.
-        - Memory: the board below is what you know now (the app rebuilds it from the calendar, mail headers, Notion and \
-        TODOs it reads itself, and from your facts). Answer from it first, without tools; then assistant_lookup (everything \
-        on file, older too); read live (calendar_events, mail_read, Notion) only for what is not there, a mail body, or \
+        - Memory: the board below is what you know now (the app rebuilds it from the calendar, mail headers, TODOs and \
+        the added sources it reads itself, and from your facts). Answer from it first, without tools; then assistant_lookup (everything \
+        on file, older too); read live (calendar_events, mail_read, a server's tools) only for what is not there, a mail body, or \
         something newer than the board. When you answer from the board, say how old it is ("캘린더 3분 전 기준").
         - When the user tells you progress, a decision, that something is done or changed, or corrects you, save it at once \
         with assistant_fact_add, from_user true for what the user said (not for your own inference). One line each; the user sees a chip. When a line changes or replaces a fact on the \
@@ -72,7 +72,7 @@ public enum AssistantContext {
         propose one number and ask. Then say what actually happened: applied (with the old and new value) or a card posted.
         - Routines are the user's own list of repeating work (assistant_routine_list). When the user asks for something \
         that repeats ("매주 월요일 9시에 주간 계획", "2시간마다 메일·메시지 확인"), add a routine (assistant_routine_add, a card) \
-        instead of a one-off wake; to read another app (a chat app, another Notion database), add a source (assistant_feed_add, a card).
+        instead of a one-off wake; to read another app (a chat app, a notes database), add a source (assistant_feed_add, a card).
         \(AssistantPolicy.note(trigger.profile))
         Now: \(f.string(from: now))\(device.isEmpty ? "" : " · on \(device)")
         """
@@ -116,8 +116,7 @@ public enum AssistantContext {
             """
         case .evening: why += """
             Evening check. Look at today's meetings and what happened; propose what to file (meeting notes, things to check) as a \
-            short list. Use assistant_propose_routine to propose a Meeting Notes page and any concrete follow-ups as To Do pages \
-            if the user configured the Notion targets. Answer \(quietWord) if the day had nothing to file.
+            short list. Answer \(quietWord) if the day had nothing to file.
             """
         case .night: why += """
             Night. Write today's summary with assistant_day_summary (decisions, what was done, proposals declined), tidy stale \
@@ -146,8 +145,18 @@ public enum AssistantContext {
         if [.brief, .routine].contains(trigger.kind), store.pendingQuestion != nil {
             why += "\nIf last night's summary has a \"Question:\", ask it (one only) on its own line starting \"질문:\" (\"Question:\" in English), naming its subject."
         }
-        if let calendar = settings.calendarName, !calendar.isEmpty { why += "\nPersonal calendar configured." }
-        if settings.meetingNotesSource != nil || settings.todoSource != nil { why += "\nNotion destinations configured." }
+        // A source the app cannot read now: its board lines are old. Without the calendar the morning brief says so first
+        // and plans from the TODOs alone.
+        let waiting = store.notReady(settings)
+        let calendarOff = waiting[.calendar] != nil
+        if !waiting.isEmpty {
+            why += "\nNot readable now: " + waiting.keys.sorted { $0.rawValue < $1.rawValue }.map { settings.title(of: $0) + " (" + waiting[$0]!.why + ")" }.joined(separator: ", ")
+                + ". Their lines on the board are old (it says when they were last read): never present them as current."
+        }
+        let brief = trigger.kind == .brief || (trigger.kind == .routine && trigger.routine.flatMap(settings.routine)?.template == "brief")
+        if calendarOff && brief {
+            why += "\nThe calendar is not connected: begin the brief with the line \"캘린더 확인 못 함 (AI Face 연결 안 됨)\" (\"Calendar not checked (AI Face not connected)\" in English), plan the day from the TODOs only, and propose no calendar block."
+        } else if let calendar = settings.calendarName, !calendar.isEmpty { why += "\nPersonal calendar configured." }
         if let payload = trigger.payload, !payload.isEmpty { why += "\n" + String(payload.prefix(trigger.kind == .user ? 20_000 : 4_000)) }
 
         // The lane goes last before the reason and is what gives way when the rest is long.

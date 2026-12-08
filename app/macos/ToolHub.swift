@@ -172,9 +172,17 @@ final class ToolHub {
             [.user, .background, .tainted].contains(assistant) ? AssistantToolTable.rule(name) : nil
         }
         // The routine that woke the turn lets the tools it lists run without a card (the user approved it with them).
-        let routineTools = assistant != nil ? center.routineTools(for: context.room) : []
-        func decision(_ name: String, rule: AssistantToolRule, outside: Bool, granted: Bool) -> AssistantDecision {
-            AssistantPolicy.decide(rule, present: present, outside: outside || assistant == .tainted, granted: granted, routine: routineTools.contains(name))
+        // A call off the arguments the user fixed for it is not the routine's: the table decides, and it asks at least.
+        let routine = assistant != nil ? center.routine(for: context.room) : nil
+        let routineTools = Set(routine?.toolList ?? [])
+        func decision(_ name: String, rule: AssistantToolRule, outside: Bool, granted: Bool, arguments: [String: Any]? = nil) -> AssistantDecision {
+            let option = routine?.option(name)
+            let outside = outside || assistant == .tainted
+            if let option, let arguments, !option.allows(arguments) {
+                return AssistantPolicy.stricter(AssistantPolicy.decide(rule, present: present, outside: outside, granted: granted), .ask)
+            }
+            return AssistantPolicy.decide(rule, present: present, outside: outside, granted: granted, routine: routineTools.contains(name),
+                                          trusted: center.routineTrusts(name, option: option))
         }
         func allowed(_ name: String, outside: Bool = false) -> Bool {
             guard let assistant else { return !AssistantFiles.names.contains(name) }
@@ -217,7 +225,7 @@ final class ToolHub {
             var askInside = false
             if assistant != nil, !AssistantPolicy.ownTools.contains(name), let rule = tableRule(name) {
                 let outside = center.outsideInput(for: context.room), granted = center.hasGrant(name)
-                let decided = decision(name, rule: rule, outside: outside, granted: granted)
+                let decided = decision(name, rule: rule, outside: outside, granted: granted, arguments: arguments)
                 switch decided {
                 case .off: return Self.failure("\(name) is off for you now.")
                 case .ask where !present:
@@ -232,7 +240,7 @@ final class ToolHub {
                     }
                 case .allow:
                     // Allowed by a grant: it is taken before the call, so two calls cannot share one "this once".
-                    if decision(name, rule: rule, outside: outside, granted: false) != .allow {
+                    if decision(name, rule: rule, outside: outside, granted: false, arguments: arguments) != .allow {
                         guard center.useGrant(name) else { return Self.failure("\(name): the grant for it was already used. Ask again with assistant_request_access if you need it.") }
                         center.store.audit(["tool": name, "decision": "grant"])
                     }

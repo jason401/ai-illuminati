@@ -2,14 +2,8 @@ import Foundation
 import AILocalization
 
 extension AssistantPlan {
-    // A calendar block or Notion page proposal, by the name the automation setting uses.
-    public var routineKind: String? {
-        switch mode {
-        case .calendar: return "calendar"
-        case .notion: return action?["Target"] == "Meeting Notes" ? "meetingNotes" : "notionTodo"
-        default: return nil
-        }
-    }
+    // A calendar block proposal, by the name the automation setting uses (a Notion page card from before 2026-12 always waits for the user).
+    public var routineKind: String? { mode == .calendar ? "calendar" : nil }
 }
 
 // Settings from the lane: the assistant only asks (assistant_settings_get/set); the app checks the registry, the turn's
@@ -156,7 +150,7 @@ extension AssistantCenter {
         if case .routine(let r)? = action["To"].flatMap(AssistantSettingValue.decoded), !r.toolList.isEmpty {
             let old: [String] = { if case .routine(let o)? = action["From"].flatMap(AssistantSettingValue.decoded) { return o.toolList }; return [] }()
             lines[L("카드 없이 쓸 도구", "Tools without a card")] = r.toolList.map { name in
-                routineToolNote(name, opens: !old.contains(name)).map { name + " (" + $0 + ")" } ?? name
+                routineToolNote(name, opens: !old.contains(name), option: r.option(name)).map { name + " (" + $0 + ")" } ?? name
             }.joined(separator: "\n")
         }
         if case .feed(let f)? = action["To"].flatMap(AssistantSettingValue.decoded) {

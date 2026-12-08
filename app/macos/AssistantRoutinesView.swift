@@ -14,6 +14,7 @@ final class AssistantRoutineDraft: ObservableObject {
     @Published var routine: AssistantRoutine
     @Published var words = ""
     @Published var problem = ""
+    @Published var fixedOpen: Set<String> = []   // tools whose fixed-arguments field is shown
     init(_ routine: AssistantRoutine) { self.routine = routine; words = (routine.match ?? []).joined(separator: ", ") }
 }
 final class AssistantFeedDraft: ObservableObject {
@@ -23,7 +24,8 @@ final class AssistantFeedDraft: ObservableObject {
     @Published var problem = ""
     @Published var preview: String?
     @Published var busy = false
-    init(_ feed: AssistantFeed) { self.feed = feed; ignore = (feed.ignore ?? []).joined(separator: "\n") }
+    @Published var fields = ""
+    init(_ feed: AssistantFeed) { self.feed = feed; ignore = (feed.ignore ?? []).joined(separator: "\n"); fields = (feed.fields ?? []).joined(separator: ", ") }
 }
 final class AssistantSourcesUI: ObservableObject { @Published var adding: AssistantFeed? }
 
@@ -139,8 +141,6 @@ struct AssistantRoutinesPage: View {
     static func autoTitle(_ kind: String) -> String {
         switch kind {
         case "calendar": return L("캘린더 블록", "calendar block")
-        case "meetingNotes": return "Meeting Notes"
-        case "notionTodo": return "Notion To Do"
         default: return kind
         }
     }
@@ -291,14 +291,22 @@ struct AssistantRoutineEditor: View {
     }
     private var sourcesField: some View {
         AssistantEditRow(L("볼 출처", "Sources"), top: 1) {
-            let sources = s.allSources.filter { $0 != .notion || s.meetingNotesSource != nil || s.todoSource != nil || draft.routine.sources.contains($0.rawValue) }
+            // Every source, ready or not: one the app cannot read now is grey with why, and a tick on it waits for it.
             assistantEditGrid {
-                ForEach(sources, id: \.self) { source in
+                ForEach(s.allSources, id: \.self) { source in
+                    let state = AssistantApp.sourceState(source, s)
                     Toggle(s.title(of: source), isOn: Binding(get: { draft.routine.sources.contains(source.rawValue) }, set: { on in
                         draft.routine.sources.removeAll { $0 == source.rawValue }
                         if on { draft.routine.sources.append(source.rawValue) }
                     }))
+                    .opacity(state.isReady ? 1 : 0.55)
+                    .help(state.isReady ? "" : L("지금은 읽지 않음: ", "Not read now: ") + state.why)
                 }
+            }
+            let waiting = draft.routine.sources.compactMap(AssistantSource.init(rawValue:)).filter { !AssistantApp.sourceState($0, s).isReady }
+            if !waiting.isEmpty {
+                Text(L("지금은 읽지 않음: ", "Not read now: ") + waiting.map { s.title(of: $0) + " (" + AssistantApp.sourceState($0, s).why + ")" }.joined(separator: ", "))
+                    .font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             }
             assistantEditNote(draft.routine.when == .change ? L("이 출처에서 바뀐 줄만 봐.", "Only changed lines of these sources count.")
                               : L("지난 실행 뒤로 새로 생긴 줄만 턴에 들어가 (상황판은 항상 들어가). 비워 두면 상황판만 봐.",
@@ -327,7 +335,8 @@ struct AssistantRoutineEditor: View {
     }
 
     // The tools its turns use without a card: any tool of the table the assistant sees (outside servers, the app's calendar
-    // and TODO writes), with why one would still ask (off, irreversible).
+    // and TODO writes), with why one would still ask (off, destructive and not ticked, changed since the tick), the user's
+    // Always allow tick for a destructive one and its fixed arguments.
     private var toolsField: some View {
         let chosen = draft.routine.toolList
         let choices = AssistantApp.routineToolChoices().map { ($0.0, $0.1.filter { !chosen.contains($0) }) }.filter { !$0.1.isEmpty }
@@ -341,18 +350,45 @@ struct AssistantRoutineEditor: View {
             }
             .fixedSize().disabled(choices.isEmpty || chosen.count >= AssistantRoutine.toolsMax)
             // Up to toolsMax rows: past four they scroll, so the sheet keeps Save on screen.
-            let rows = VStack(alignment: .leading, spacing: 2) { ForEach(chosen, id: \.self) { name in
-                HStack(spacing: 6) {
-                    Text(name).font(.caption.monospaced()).lineLimit(1).truncationMode(.middle)
-                    if let note = center.routineToolNote(name, opens: !(isNew ? [] : original.toolList).contains(name)) { Text(note).font(.caption).foregroundStyle(.orange).lineLimit(1) }
-                    Spacer()
-                    Button { let rest = chosen.filter { $0 != name }; draft.routine.tools = rest.isEmpty ? nil : rest } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
-                        .buttonStyle(.plainHit).frame(width: 22, height: 22).help(L("빼기", "Remove"))
+            let rows = VStack(alignment: .leading, spacing: 2) { ForEach(chosen, id: \.self) { name in toolRow(name, chosen: chosen) } }
+            if chosen.count > 4 { ScrollView { rows }.frame(height: 4 * 26) } else { rows }
+            assistantEditNote(L("이 루틴이 깨운 턴에서만, 메일을 읽은 뒤에도 묻지 않고 써. 꺼져 있던 도구는 저장할 때 '묻기'로 켜져 (다른 방은 계속 물어). 지우거나 덮어쓰는 도구는 매번 카드인데, '항상 허용'을 체크하면 이 루틴에서만 카드 없이 써 (서버가 도구를 바꾸면 다시 물어). MCP에서 '항상 허용'인 도구는 체크하지 않아도 메일을 안 읽은 턴에서는 바로 돌아. 📌 고정 인자를 적으면 그 값과 다른 호출은 카드로 와.",
+                                "Only in turns this routine wakes, without asking even after reading mail. A tool that was off comes on as Ask when you save (other chats still ask). One that removes or overwrites asks each time unless you tick Always allow for this routine (it asks again if the server changes the tool). One set to Always allow in MCP runs at once anyway in a turn that read no mail. 📌 Fixed arguments: a call with other values comes as a card."))
+        }
+    }
+    @ViewBuilder private func toolRow(_ name: String, chosen: [String]) -> some View {
+        let option = draft.routine.option(name)
+        let ticked = center.routineTrusts(name, option: option)
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 6) {
+                Text(name).font(.caption.monospaced()).lineLimit(1).truncationMode(.middle)
+                if let note = center.routineToolNote(name, opens: !(isNew ? [] : original.toolList).contains(name), option: option) {
+                    Text(note).font(.caption).foregroundStyle(ticked ? Color.secondary : Color.orange).lineLimit(1).help(note)
                 }
-            } }
-            if chosen.count > 4 { ScrollView { rows }.frame(height: 4 * 24) } else { rows }
-            assistantEditNote(L("이 루틴이 깨운 턴에서만, 메일을 읽은 뒤에도 묻지 않고 써. 꺼져 있던 도구는 저장할 때 '묻기'로 켜져 (다른 방은 계속 물어). 되돌릴 수 없는 도구는 매번 카드야. 비서에게 루틴을 부탁하면 필요한 도구를 루틴 카드에 같이 담아 와.",
-                                "Only in turns this routine wakes, without asking even after reading mail. A tool that was off comes on as Ask when you save (other chats still ask). An irreversible one asks each time. Ask the assistant for a routine and its card brings the tools it needs."))
+                Spacer()
+                // A tool the server marks destructive asks each time; only the user (never the assistant) trusts it here.
+                if center.routineToolTrustable(name) {
+                    Toggle(L("항상 허용", "Always allow"), isOn: Binding(get: { ticked }, set: { on in
+                        draft.routine.setOption(name) { $0.trusted = on ? center.toolIdentity(name) : nil }
+                    })).toggleStyle(.checkbox).controlSize(.small).font(.caption)
+                        .help(L("이 루틴이 깨운 턴에서는 메일을 읽은 뒤에도 카드 없이 실행해. 다른 방과 다른 루틴은 계속 물어.",
+                                "Runs without a card in turns this routine wakes, even after reading mail. Other chats and routines still ask."))
+                }
+                Button { if draft.fixedOpen.contains(name) { draft.fixedOpen.remove(name) } else { draft.fixedOpen.insert(name) } } label: {
+                    Image(systemName: option?.fixedText == nil ? "pin" : "pin.fill").foregroundStyle(.secondary)
+                }.buttonStyle(.plainHit).frame(width: 22, height: 22).help(L("고정 인자", "Fixed arguments"))
+                Button {
+                    let rest = chosen.filter { $0 != name }
+                    draft.routine.tools = rest.isEmpty ? nil : rest
+                    draft.routine.pruneOptions()
+                } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
+                    .buttonStyle(.plainHit).frame(width: 22, height: 22).help(L("빼기", "Remove"))
+            }
+            if draft.fixedOpen.contains(name) || option?.fixedText != nil {
+                TextField(L("고정 인자 JSON, 예: {\"parent\": {\"data_source_id\": \"…\"}}", "Fixed arguments JSON, e.g. {\"parent\": {\"data_source_id\": \"…\"}}"),
+                          text: Binding(get: { option?.fixed ?? "" }, set: { text in draft.routine.setOption(name) { $0.fixed = text } }))
+                    .font(.caption.monospaced()).textFieldStyle(.roundedBorder)
+            }
         }
     }
 
@@ -402,46 +438,48 @@ struct AssistantSourcesPage: View {
                 Button(L("+ 출처 추가", "+ Add source")) { ui.adding = AssistantFeed(title: "", server: "", tool: "") }
                     .disabled(shown.feedList.count >= AssistantLimits.feeds)
             }
-            Text(L("기본 출처", "Built in")).font(.headline)
-            ForEach(AssistantSource.builtIn, id: \.self) { source in
-                HStack {
-                    Toggle(source.title + (source == .messages ? L(" (사적 대화라 기본 끔)", " (private: off by default)") : ""), isOn: Binding(
-                        get: { shown.synced.contains(source) },
-                        set: { on in
-                            var list = center.settings.synced.map(\.rawValue).filter { $0 != source.rawValue }
-                            if on { list.append(source.rawValue) }
-                            center.settings.sources = list
-                        }))
-                    Spacer()
-                    Text(period(source)).font(.caption).foregroundStyle(.secondary)
-                    Text(syncLine(source)).font(.caption).foregroundStyle(.secondary).lineLimit(1).frame(width: 200, alignment: .trailing)
-                }
-            }
+            // Three groups by what each needs: the app alone, AI Face, an outside server the user added. A source that cannot
+            // be read now is grey with why and a way there; its tick stays and reading starts once it is ready.
+            Text(L("앱 안", "In the app")).font(.headline)
+            builtInRow(.todo)
+            Text(L("AI Face 필요", "Needs AI Face")).font(.headline)
+            ForEach(AssistantSource.builtIn.filter(\.viaFace), id: \.self) { builtInRow($0) }
             Stepper(L("메일 \(shown.mailMinutes)분마다", "Mail every \(shown.mailMinutes) min"),
                     value: Binding(get: { shown.mailMinutes }, set: { center.settings.mailMinutes = $0 }), in: AssistantLimits.mailMinutes, step: 5)
-            Stepper(L("Notion \(shown.notionEvery)분마다", "Notion every \(shown.notionEvery) min"),
-                    value: Binding(get: { shown.notionEvery }, set: { center.settings.notionMinutes = $0 }), in: AssistantLimits.notionMinutes, step: 15)
-            Text(L("상황판에서 끈 출처라도 켜진 루틴이 고르면 읽어. Notion은 연결 화면에서 Meeting Notes·To Do를 고른 뒤에 읽어.",
-                   "A source off for the board is still read when a routine that is on uses it. Notion is read once Meeting Notes or To Do is picked in Connections."))
+            Text(L("상황판에서 끈 출처라도 켜진 루틴이 고르면 읽어. 회색 줄은 체크해 둔 그대로 두고, 연결되면 그때부터 읽어.",
+                   "A source off for the board is still read when a routine that is on uses it. A grey row keeps its tick and is read once it is connected."))
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Divider()
-            Text(L("추가한 출처", "Added")).font(.headline)
+            HStack {
+                Text(L("직접 추가", "Added by you")).font(.headline)
+                Spacer()
+                Button(L("비서에게 부탁", "Ask the Assistant")) { askAssistant() }
+                    .disabled(!center.enabled || !center.isOwner)
+                    .help(L("비서가 연결된 서버에서 읽을 목록(Notion DB 등)을 찾아 출처 추가 카드로 올려.", "The assistant finds what to read on a connected server (a Notion database, …) and posts an add-source card."))
+            }
             if shown.feedList.isEmpty {
-                Text(L("아직 없어. 카톡·WhatsApp·Slack 같은 앱은 그 앱을 읽는 MCP 서버를 설정 → MCP에 먼저 연결하고, 그 서버를 'All AIs + Assistant'로 두면 여기서 읽기 도구를 고를 수 있어.",
-                       "None yet. For apps like KakaoTalk, WhatsApp or Slack, connect an MCP server that reads them in Settings → MCP and set it to 'All AIs + Assistant'; its read tools then show here."))
+                Text(L("아직 없어. Notion·카톡·Slack 같은 앱은 그 앱의 MCP 서버를 설정 → MCP에 먼저 연결하고 'All AIs + Assistant'로 둬. 그다음 '+ 출처 추가'로 읽기 도구를 고르거나 '비서에게 부탁'을 눌러.",
+                       "None yet. For apps like Notion, KakaoTalk or Slack, connect their MCP server in Settings → MCP and set it to 'All AIs + Assistant'. Then pick its read tool with '+ Add source', or press 'Ask the Assistant'."))
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             ForEach(shown.feedList) { feed in
+                let state = AssistantApp.sourceState(feed.source, shown)
                 HStack {
                     Toggle("", isOn: Binding(get: { feed.on }, set: { on in change(feed.id) { $0.on = on } })).labelsHidden()
                     VStack(alignment: .leading, spacing: 2) {
                         Text(feed.title).fontWeight(.semibold)
-                        Text(feed.server + " · " + feed.tool + (feed.arguments == "{}" ? "" : " · " + feed.arguments)).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                        Text(feed.server + " · " + feed.tool + (feed.source.outside(in: shown) ? "" : L(" · 내 글", " · my own pages")) + (feed.arguments == "{}" ? "" : " · " + feed.arguments))
+                            .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                     }
+                    .opacity(state.isReady ? 1 : 0.55)
                     Spacer()
-                    Stepper(L("\(feed.minutes)분", "\(feed.minutes) min"), value: Binding(get: { feed.minutes }, set: { m in change(feed.id) { $0.minutes = m } }),
-                            in: AssistantLimits.feedMinutes, step: 5).fixedSize()
-                    Text(syncLine(feed.source)).font(.caption).foregroundStyle(.secondary).lineLimit(1).frame(width: 170, alignment: .trailing)
+                    if state.isReady {
+                        Stepper(L("\(feed.minutes)분", "\(feed.minutes) min"), value: Binding(get: { feed.minutes }, set: { m in change(feed.id) { $0.minutes = m } }),
+                                in: AssistantLimits.feedMinutes, step: 5).fixedSize()
+                        Text(syncLine(feed.source)).font(.caption).foregroundStyle(.secondary).lineLimit(1).frame(width: 170, alignment: .trailing)
+                    } else {
+                        waitingNote(state)
+                    }
                     Button { ui.adding = feed } label: { Image(systemName: "pencil") }.buttonStyle(.plainHit).frame(minWidth: 22, minHeight: 22)
                     Button { remove(feed) } label: { Image(systemName: "minus.circle") }.buttonStyle(.plainHit).frame(minWidth: 22, minHeight: 22)
                 }
@@ -451,11 +489,43 @@ struct AssistantSourcesPage: View {
         .sheet(item: $ui.adding) { feed in AssistantFeedEditor(center: center, feed: feed, isNew: !shown.feedList.contains { $0.id == feed.id }) { ui.adding = nil } }
     }
 
+    @ViewBuilder private func builtInRow(_ source: AssistantSource) -> some View {
+        let state = AssistantApp.sourceState(source, shown)
+        HStack {
+            Toggle(source.title + (source == .messages ? L(" (사적 대화라 기본 끔)", " (private: off by default)") : ""), isOn: Binding(
+                get: { shown.synced.contains(source) },
+                set: { on in
+                    var list = center.settings.synced.map(\.rawValue).filter { $0 != source.rawValue }
+                    if on { list.append(source.rawValue) }
+                    center.settings.sources = list
+                }))
+                .opacity(state.isReady ? 1 : 0.55)
+            Spacer()
+            if state.isReady {
+                Text(period(source)).font(.caption).foregroundStyle(.secondary)
+                Text(syncLine(source)).font(.caption).foregroundStyle(.secondary).lineLimit(1).frame(width: 200, alignment: .trailing)
+            } else {
+                waitingNote(state)
+            }
+        }
+    }
+    private func waitingNote(_ state: AssistantSourceState) -> some View {
+        HStack(spacing: 6) {
+            Text(state.why).font(.caption).foregroundStyle(.orange).lineLimit(1)
+            Button(L("열기", "Open")) { AssistantApp.openMCPSettings() }.controlSize(.small)
+                .help(L("설정 → MCP", "Settings → MCP"))
+        }
+    }
+    // The user's own turn: the assistant may look around a connected server and post an add-source card (never adds one itself).
+    private func askAssistant() {
+        center.send(L("연결된 MCP 서버(Notion 같은 노트 앱이나 채팅 앱)에서 내가 상황판에 넣을 만한 목록(데이터베이스·폴더·대화방)을 찾아서, 고를 후보를 짧게 보여 줘. 내가 고르면 assistant_feed_add 카드로 올려 줘.",
+                      "Look at my connected MCP servers (a notes app such as Notion, a chat app) for lists worth putting on the board (databases, folders, chats) and show me the candidates briefly. When I pick one, post it as an assistant_feed_add card."))
+    }
+
     private func period(_ source: AssistantSource) -> String {
         switch source {
         case .calendar: return L("\(AssistantLimits.calendarMinutes)분", "\(AssistantLimits.calendarMinutes) min")
         case .mail: return L("\(shown.mailMinutes)분", "\(shown.mailMinutes) min")
-        case .notion: return L("\(shown.notionEvery)분", "\(shown.notionEvery) min")
         case .todo: return L("5분", "5 min")
         default: return L("30분", "30 min")
         }
@@ -517,6 +587,10 @@ struct AssistantFeedEditor: View {
                         .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.primary.opacity(0.15)))
                     assistantEditNote(L("줄에서 뺄 정규식, 한 줄에 하나.", "Regular expressions to leave out of each line, one per line."))
                 }
+                AssistantEditRow(L("보일 칸", "Fields")) {
+                    TextField(L("예: Name, createdTime (비우면 짧은 칸 전부)", "e.g. Name, createdTime (empty: all short fields)"), text: $draft.fields).labelsHidden()
+                    assistantEditNote(L("JSON 답에서 한 줄에 넣을 칸, 이 순서대로. 쉼표로 나눠.", "The fields of a JSON answer each line shows, in this order, comma separated."))
+                }
                 AssistantEditRow(L("⑤ 주기", "⑤ Every")) {
                     Stepper(L("\(draft.feed.minutes)분마다 읽기", "read every \(draft.feed.minutes) min"), value: $draft.feed.minutes, in: AssistantLimits.feedMinutes, step: 5).fixedSize()
                 }
@@ -545,6 +619,8 @@ struct AssistantFeedEditor: View {
         if let object = f.argumentObject, let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]) { f.arguments = String(decoding: data, as: UTF8.self) }
         let patterns = draft.ignore.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         f.ignore = patterns.isEmpty ? nil : patterns
+        let fields = draft.fields.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        f.fields = fields.isEmpty ? nil : fields
         return f
     }
     private func runPreview() {

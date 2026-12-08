@@ -103,6 +103,9 @@ enum AssistantApp {
         center.grantAlways = { AssistantToolTable.allowAlways($0) }
         center.toolRule = { AssistantToolTable.rule($0) }
         center.openTool = { AssistantToolTable.openForRoutine($0) }
+        center.toolIdentity = { ExternalMCP.shared.route($0)?.identity }
+        center.store.sourceState = { sourceState($0, $1) }
+        moveNotion(center)
         AssistantPolicy.serverOutside = { ExternalMCP.marksOutside($0) }
         center.startPlan = { [weak discussion] plan in
             guard let discussion else { return .failure(.noEngine) }
@@ -327,12 +330,34 @@ enum AssistantApp {
                     .map { "\($0.id.uuidString)|\($0.title) · \(boards[$0.listID] ?? "") · \($0.state.rawValue)" }
             }
             return .success(AssistantSources.lineItems(lines, prefix: "t"))
-        case .notion:
-            return readNotion(settings)
         default:
             guard let feed = source.feedID.flatMap(settings.feed) else { return .failure(.failed(L("없는 출처", "no such source"))) }
             return readFeed(feed)
         }
+    }
+
+    // Whether a source can be read now (AssistantStore.sourceState): the calendar, mail and iMessage through AI Face, an
+    // added source through its server (saved, switched on, used by the assistant). Any thread.
+    static func sourceState(_ source: AssistantSource, _ settings: AssistantSettings) -> AssistantSourceState {
+        if source.viaFace { return !FaceLink.isOn ? .faceOff : FaceLink.active() == nil ? .needsFace : .ready }
+        guard let feed = source.feedID.flatMap(settings.feed) else { return source == .todo ? .ready : .serverMissing }
+        guard ExternalMCP.knows(feed.server) else { return .serverMissing }
+        return ExternalMCP.isOn(feed.server) && ExternalMCP.usedByAssistant(feed.server) ? .ready : .serverOff
+    }
+
+    // Settings → MCP, where AI Face's switch and the outside servers are.
+    static func openMCPSettings() {
+        SettingsWindow.wantedTab = 4
+        ChatApp.screens.openSettings()
+    }
+
+    // Once (2026-12): every server's pages count as others' writing unless the user says otherwise, so Notion's and
+    // Drive's old default is saved as the user's mark first; the Notion targets become added sources and routine tools.
+    static func moveNotion(_ center: AssistantCenter) {
+        ExternalMCP.keepOwnPageMarks()
+        guard center.isOwner, let moved = center.settings.movingNotion(server: ExternalMCP.savedServer(host: "mcp.notion.com") ?? "notion") else { return }
+        center.settings = moved
+        center.store.dayLine(L("Notion 설정을 추가 출처와 루틴 도구로 옮김", "Moved the Notion settings to added sources and routine tools"))
     }
 
     // Servers the assistant sees (Settings → MCP, "All AIs + Assistant") that are connected, with their read tools: what an
@@ -366,7 +391,7 @@ enum AssistantApp {
     // that is not a read tool (readOnly) or that the table blocks; asking is answered for exactly this tool, since the user
     // chose it as a source. On a worker.
     static func readFeed(_ feed: AssistantFeed) -> Result<[SourceItem], AssistantFailure> {
-        callFeed(feed).map { AssistantSources.feedItems($0, feed: feed.id, ignore: feed.ignore ?? []) }
+        callFeed(feed).map { AssistantSources.feedItems($0, feed: feed.id, ignore: feed.ignore ?? [], fields: feed.fields) }
     }
     static func callFeed(_ feed: AssistantFeed) -> Result<String, AssistantFailure> {
         guard feedTools()[feed.server]?.contains(feed.tool) == true else {
@@ -394,16 +419,6 @@ enum AssistantApp {
         }
     }
 
-    // The connected Notion server, found by its address (any name), only while it is switched on. Read on the main thread.
-    static var notionServer: MCPServerEntry? {
-        let find = {
-            ExternalMCP.shared.servers.first { entry in
-                guard ExternalMCP.isOn(entry.name), let url = URL(string: entry.url) else { return false }
-                return url.scheme == "https" && url.host?.lowercased() == "mcp.notion.com"
-            }
-        }
-        return Thread.isMainThread ? find() : DispatchQueue.main.sync(execute: find)
-    }
     // The JSON in a tool's text (a code fence, a "[Note]" or a markdown link may wrap it): the first bracket whose matching
     // close, counted outside strings, parses as JSON.
     static func jsonPart(_ text: String) -> Any? {
@@ -432,55 +447,6 @@ enum AssistantApp {
         }
         return nil
     }
-    // A read the app makes itself (the fixed sync query, the window's picker): allowed without a card, reads only.
-    static func notion(_ tool: String, _ arguments: [String: Any]) -> Result<String, AssistantFailure> {
-        guard let server = notionServer else { return .failure(.noEngine) }
-        let reads: Set<String> = ["notion-query-data-sources", "notion-search", "notion-fetch"]
-        guard reads.contains(tool) else { return .failure(.noEngine) }
-        let reply = ExternalMCP.shared.call(server.name + "__" + tool, arguments, approve: { name, asked in name == server.name && asked == tool })
-        let text = (reply["content"] as? [[String: Any]] ?? []).compactMap { $0["text"] as? String }.filter { !$0.hasPrefix("[Result from") }.joined(separator: "\n")
-        return reply["isError"] as? Bool == true ? .failure(.failed(String(text.prefix(200)))) : .success(text)
-    }
-
-    // The newest pages of the two configured data sources (Meeting Notes, To Do): title, date, kind, by page URL.
-    private static func readNotion(_ settings: AssistantSettings) -> Result<[SourceItem], AssistantFailure> {
-        var items: [SourceItem] = []
-        for (source, titleKey, label) in [(settings.meetingNotesSource, settings.meetingNotesTitle, "Meeting Notes"), (settings.todoSource, settings.todoTitle, "To Do")] {
-            guard let source, let id = UUID(uuidString: source) else { continue }
-            let url = "collection://" + id.uuidString.lowercased()
-            var result = notion("notion-query-data-sources", ["data": ["mode": "sql", "data_source_urls": [url],
-                                                                    "query": "SELECT * FROM \"\(url)\" ORDER BY createdTime DESC LIMIT 40"]])
-            if case .failure = result { result = notion("notion-query-data-sources", ["data": ["mode": "rows", "data_source_url": url, "limit": 40]]) }
-            switch result {
-            case .success(let text):
-                // An answer that cannot be read is a failed read, not an empty database (which would read as all gone).
-                guard let rows = notionRows(text, title: titleKey, label: label) else { return .failure(.failed(L("Notion 응답을 읽지 못했어.", "Could not read Notion's answer."))) }
-                items += rows
-            case .failure(let why): return .failure(why)
-            }
-        }
-        return .success(items)
-    }
-
-    static func notionRows(_ text: String, title: String?, label: String) -> [SourceItem]? {
-        guard let json = jsonPart(text) else { return nil }
-        func rows(_ value: Any) -> [[String: Any]] {
-            if let list = value as? [[String: Any]], list.contains(where: { $0["url"] != nil }) { return list }
-            if let object = value as? [String: Any] { return object.values.flatMap(rows) }
-            if let list = value as? [Any] { return list.flatMap(rows) }
-            return []
-        }
-        return rows(json).prefix(40).compactMap { row in
-            guard let url = row["url"] as? String else { return nil }
-            let properties = row["properties"] as? [String: Any] ?? row
-            let name = (title.flatMap { properties[$0] as? String } ?? properties["Name"] as? String ?? properties["title"] as? String ?? "").prefix(120)
-            let date = properties.first { $0.key.hasPrefix("date:") && $0.key.hasSuffix(":start") }?.value as? String ?? (row["createdTime"] as? String).map { String($0.prefix(10)) }
-            let status = ["Status", "State", "Done", "Type"].compactMap { properties[$0].map { "\($0)" } }.first
-            let line = [String(name), date.map { String($0.prefix(16)) }, status, label].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
-            return SourceItem(id: "n" + url, text: line)
-        }
-    }
-
     private static func startRoutine(_ plan: AssistantPlan, center: AssistantCenter) -> Result<String, AssistantFailure> {
         guard let action = plan.action else { return .failure(.noEngine) }
         let apply: () -> [String: Any]
@@ -495,19 +461,8 @@ enum AssistantApp {
                 FaceLink.shared.call("calendar_add_event", ["title": plan.goal, "start": start, "end": end, "calendar": calendar])
             }
         case .notion:
-            let meeting = action["Target"] == "Meeting Notes"
-            let source = meeting ? center.settings.meetingNotesSource : center.settings.todoSource
-            let field = meeting ? center.settings.meetingNotesTitle : center.settings.todoTitle
-            guard let target = action["Data source"], let source, UUID(uuidString: source) == UUID(uuidString: target),
-                  let titleKey = action["Title property"], titleKey == field, let body = action["Content"],
-                  let server = notionServer else {
-                return .failure(.failed(L("Notion 연결과 데이터 소스 설정을 확인해 줘.", "Check the Notion connection and data source settings.")))
-            }
-            apply = {
-                ExternalMCP.shared.call(server.name + "__notion-create-pages",
-                    ["parent": ["data_source_id": target], "pages": [["properties": [titleKey: plan.goal], "content": body]]],
-                    approve: { name, tool in name == server.name && tool == "notion-create-pages" })
-            }
+            // A Notion page card from before 2026-12: Notion is an outside server like any other now.
+            return .failure(.failed(L("예전 Notion 카드야. 비서에게 다시 부탁하면 Notion 도구로 써.", "An old Notion card. Ask the assistant again: it writes with the Notion tool now.")))
         case .tool:
             // Exactly the values the card showed (the fingerprint was checked); the table is checked again when it runs.
             guard let tool = action["Tool"], let data = action["Arguments"]?.data(using: .utf8),

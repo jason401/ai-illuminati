@@ -458,8 +458,8 @@ struct AssistantSourcesPage: View {
                     .help(L("비서가 연결된 서버에서 읽을 목록(Notion DB 등)을 찾아 출처 추가 카드로 올려.", "The assistant finds what to read on a connected server (a Notion database, …) and posts an add-source card."))
             }
             if shown.feedList.isEmpty {
-                Text(L("아직 없어. Notion·카톡·Slack 같은 앱은 그 앱의 MCP 서버를 설정 → MCP에 먼저 연결하고 'All AIs + Assistant'로 둬. 그다음 '+ 출처 추가'로 읽기 도구를 고르거나 '비서에게 부탁'을 눌러.",
-                       "None yet. For apps like Notion, KakaoTalk or Slack, connect their MCP server in Settings → MCP and set it to 'All AIs + Assistant'. Then pick its read tool with '+ Add source', or press 'Ask the Assistant'."))
+                Text(L("아직 없어. Notion·Slack 같은 앱은 그 앱의 MCP 서버를 설정 → MCP에 먼저 연결하고 'All AIs + Assistant'로 둬. 그다음 '+ 출처 추가'로 읽기 도구를 고르거나 '비서에게 부탁'을 눌러.",
+                       "None yet. For apps like Notion or Slack, connect their MCP server in Settings → MCP and set it to 'All AIs + Assistant'. Then pick its read tool with '+ Add source', or press 'Ask the Assistant'."))
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             ForEach(shown.feedList) { feed in
@@ -492,7 +492,7 @@ struct AssistantSourcesPage: View {
     @ViewBuilder private func builtInRow(_ source: AssistantSource) -> some View {
         let state = AssistantApp.sourceState(source, shown)
         HStack {
-            Toggle(source.title + (source == .messages ? L(" (사적 대화라 기본 끔)", " (private: off by default)") : ""), isOn: Binding(
+            Toggle(source.title + ([.messages, .kakao].contains(source) ? L(" (사적 대화라 기본 끔)", " (private: off by default)") : ""), isOn: Binding(
                 get: { shown.synced.contains(source) },
                 set: { on in
                     var list = center.settings.synced.map(\.rawValue).filter { $0 != source.rawValue }
@@ -512,8 +512,10 @@ struct AssistantSourcesPage: View {
     private func waitingNote(_ state: AssistantSourceState) -> some View {
         HStack(spacing: 6) {
             Text(state.why).font(.caption).foregroundStyle(.orange).lineLimit(1)
-            Button(L("열기", "Open")) { AssistantApp.openMCPSettings() }.controlSize(.small)
-                .help(L("설정 → MCP", "Settings → MCP"))
+            if state != .kakaoOff {   // that switch is in AI Face's own settings
+                Button(L("열기", "Open")) { AssistantApp.openMCPSettings() }.controlSize(.small)
+                    .help(L("설정 → MCP", "Settings → MCP"))
+            }
         }
     }
     // The user's own turn: the assistant may look around a connected server and post an add-source card (never adds one itself).

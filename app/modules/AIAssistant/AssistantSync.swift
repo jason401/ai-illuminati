@@ -35,7 +35,7 @@ extension AssistantCenter {
         case .calendar: return AssistantLimits.calendarMinutes
         case .mail: return min(max(s.mailMinutes, AssistantLimits.mailMinutes.lowerBound), AssistantLimits.mailMinutes.upperBound)
         case .todo: return 5
-        case .messages: return 30
+        case .messages, .kakao: return 30
         default: return source.feedID.flatMap(s.feed)?.every ?? 30
         }
     }

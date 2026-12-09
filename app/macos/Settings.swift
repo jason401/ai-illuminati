@@ -2892,6 +2892,7 @@ private struct AppToolsSheet: View {
         case "calendar_events", "calendar_list": return L("캘린더 읽기", "Read calendar")
         case "calendar_add_event", "calendar_update_event", "calendar_delete_event": return L("캘린더 일정 만들기·고치기·지우기", "Add, change or delete events")
         case "messages_chats", "messages_read", "messages_search": return L("메시지 읽기", "Read messages")
+        case "kakao_status", "kakao_chats", "kakao_read", "kakao_search": return L("카카오톡 읽기", "Read KakaoTalk")
         case "search_chats", "read_chat": return L("다른 채팅 읽기", "Read other chats")
         case "todo_list": return L("TODO 보기", "Read TODOs")
         case "todo_add", "todo_edit": return L("TODO 만들기·고치기", "Add or edit TODOs")

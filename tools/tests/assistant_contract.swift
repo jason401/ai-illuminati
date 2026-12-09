@@ -398,6 +398,18 @@ expect(ownFacts.first.map { !$0.tainted && $0.rank == 2 && $0.fromOutside } == t
        "a fact from the user's own pages ranks with the calendar (and is checked again at night); from others' writing it is marked")
 AssistantPolicy.serverOutside = markBefore
 expect(AssistantSettings().synced == [.todo] && !AssistantSettings().allSources.contains(.notion), "a new install reads the TODO board only")
+// KakaoTalk through AI Face: off at first like iMessage, outside writing; reading a room on the phone (unread, open window) is no new line.
+let kakaoText = "KakaoTalk rooms: 2 shown\n<<<DATA\n- Mom · 1:1 · 오후 3:12 [unread 2] (open) : 밥 먹었어?\n- Lab · group of 5 · 오후 2:00 : meeting 3pm\n>>>\n(Reading a room: kakao_read with its name.)"
+let kakaoA = AssistantSources.kakaoItems(kakaoText), kakaoB = AssistantSources.kakaoItems(kakaoText.replacingOccurrences(of: "[unread 2] (open) ", with: ""))
+expect(kakaoA.count == 2 && kakaoA[0].text.hasPrefix("Mom · 1:1") && kakaoA.map(\.id) == kakaoB.map(\.id)
+       && kakaoA[0].id != AssistantSources.kakaoItems(kakaoText.replacingOccurrences(of: "밥 먹었어?", with: "자?"))[0].id,
+       "KakaoTalk rooms: one line each, a new message is a change, reading one is not")
+let kakaoMarks = AssistantSources.kakaoItems("- Lab · 1:1 · 3:00 : 회의 상태\n- Lab · 1:1 · 3:00 : 회의 (open) 상태\n- Lab (open) · 1:1 · 3:00 : hi\n- Lab · 1:1 · 3:00 : hi")
+expect(Set(kakaoMarks.map(\.id)).count == 4, "only the marks before the preview leave the id, not the same words in a name or message")
+expect(AssistantSource(rawValue: "kakao") == .kakao && AssistantSource.kakao.viaFace && AssistantSource.kakao.outside
+       && !AssistantSource.defaults.contains(.kakao) && AssistantSettings().allSources.contains(.kakao)
+       && AssistantPolicy.appReads.isSuperset(of: ["kakao_chats", "kakao_read", "kakao_search"])
+       && AssistantPolicy.readsOutside("kakao_read") && !AssistantPolicy.readsOutside("kakao_status"), "KakaoTalk is a private AI Face source")
 func text(_ reply: [String: Any]) -> String { ((reply["content"] as? [[String: Any]])?.first?["text"] as? String) ?? "" }
 expect(AssistantSettingKey.find("daily_wakes") != nil && AssistantLimits.dailyWakes.upperBound == 200 && !AssistantLimits.locked.isEmpty,
        "the registry and the fixed limits are one source")

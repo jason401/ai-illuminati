@@ -9,8 +9,8 @@ and web are turned off in Settings by AI, because its own tools cannot otherwise
 
 ## Memory: it keeps your days in mind
 The host Mac reads the calendar (14 days back to 60 ahead by default), mail headers (30 days), open TODOs and the
-sources you added on its own clock, with fixed queries and no AI (no quota). iMessage is off until you add it; a new
-install reads only the TODO board. The calendar, mail and iMessage come through AI Face: without it (or with its switch
+sources you added on its own clock, with fixed queries and no AI (no quota). iMessage and KakaoTalk are off until you add them; a new
+install reads only the TODO board. The calendar, mail, iMessage and KakaoTalk come through AI Face: without it (or with its switch
 off) they are not read at all, no failure piles up, the board keeps their old lines marked with when they were last
 read, and the morning brief starts with "캘린더 확인 못 함 (AI Face 연결 안 됨)" and plans from the TODOs only. Your
 ticks stay; reading starts again once AI Face is back. Changes go to a **digest** that has no tools: a local model first, a cloud account
@@ -52,13 +52,16 @@ write without a card, and whether it skips when nothing is new.
   card; pausing, removing, fewer runs or sources apply at once with an Undo chip. The iPhone board panel turns routines
   on and off. A new install starts with the morning brief and the night pass only.
 
-**Sources** has three groups: in the app (TODO), needs AI Face (calendar, mail, iMessage) and added by you: one
+**Sources** has three groups: in the app (TODO), needs AI Face (calendar, mail, iMessage, KakaoTalk) and added by you: one
 **read tool** of an MCP server you connected in Settings → MCP and set to *All AIs + Assistant* (a Notion database, a
-KakaoTalk, WhatsApp or Slack reader), called by the app with the arguments you fixed, every N minutes. A row that cannot
+WhatsApp or Slack reader), called by the app with the arguments you fixed, every N minutes. A row that cannot
 be read now is grey with why and **Open** (Settings → MCP). **Fields** picks which fields of a JSON answer each line
 shows, in order. **Preview** reads twice: lines that differ between the two reads (a time, an unread count) would look
 new on every read, so leave them out with a pattern. **Ask the Assistant** lets it look around a connected server and
 post an add-source card; it can only ask for a new source by card.
+KakaoTalk reads the room list (`kakao_chats`, 30 rooms, every 30 min; the unread count alone is no new line) and
+needs AI Illuminati switched on in AI Face Settings → KakaoTalk, else its row says so. The lane may also call
+`kakao_chats`/`kakao_read`/`kakao_search` like the iMessage reads (outside writing).
 
 Notion has no special place (2026-12): it is one MCP server like any other. Its lines are your own writing only if the
 server's **Assistant: Treat as Others' Writing** is off (turning it off asks you to confirm; the assistant cannot); then

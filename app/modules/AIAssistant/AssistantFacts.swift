@@ -393,6 +393,9 @@ public enum AssistantBoard {
         if synced.contains(.messages), let snap = store.snapshot(.messages) {
             section(L("최근 iMessage 대화", "Recent iMessage chats") + old(.messages), snap.items.map { "- " + $0.text }, limit: 8)
         }
+        if synced.contains(.kakao), let snap = store.snapshot(.kakao) {
+            section(L("최근 카카오톡 대화방", "Recent KakaoTalk rooms") + old(.kakao), snap.items.map { "- " + $0.text }, limit: 8)
+        }
         // Added sources: their newest lines (outside writing unless the user marks the server's pages as their own).
         for feed in settings.feedList where feed.on {
             guard let snap = store.snapshot(feed.source) else { continue }

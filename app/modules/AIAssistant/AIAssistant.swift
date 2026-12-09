@@ -223,12 +223,13 @@ public struct AssistantSource: RawRepresentable, Codable, Hashable {
     }
     private init(_ raw: String) { rawValue = raw }
     public static let calendar = Self("calendar"), mail = Self("mail"), notion = Self("notion"), todo = Self("todo"), messages = Self("messages")
-    public static let builtIn: [AssistantSource] = [.calendar, .mail, .todo, .messages]
+    public static let kakao = Self("kakao")
+    public static let builtIn: [AssistantSource] = [.calendar, .mail, .todo, .messages, .kakao]
     public static var allCases: [AssistantSource] { builtIn }
     // A settings.json without the list (before it was saved); a new install starts with the TODO board only (init).
-    public static let defaults: [AssistantSource] = [.calendar, .mail, .todo]   // iMessage is private: off until the user adds it
-    // Through AI Face (its calendar, Mail and Messages reads).
-    public var viaFace: Bool { self == .calendar || self == .mail || self == .messages }
+    public static let defaults: [AssistantSource] = [.calendar, .mail, .todo]   // iMessage and KakaoTalk are private: off until the user adds them
+    // Through AI Face (its calendar, Mail, Messages and KakaoTalk reads).
+    public var viaFace: Bool { [.calendar, .mail, .messages, .kakao].contains(self) }
     public static func feed(_ id: String) -> AssistantSource { Self("feed-" + id) }
     public var feedID: String? { rawValue.hasPrefix("feed-") ? String(rawValue.dropFirst(5)) : nil }
     // Someone else's writing (mail, messages, pages, a chat app): the calendar and the TODO board are the app's records.
@@ -245,22 +246,24 @@ public struct AssistantSource: RawRepresentable, Codable, Hashable {
         case "notion": return "Notion"
         case "todo": return "TODO"
         case "messages": return "iMessage"
+        case "kakao": return L("카카오톡", "KakaoTalk")
         default: return rawValue
         }
     }
 }
 
-// Whether the app can read a source now, as the App sees it (AI Face for the calendar, mail and iMessage; the outside
+// Whether the app can read a source now, as the App sees it (AI Face for the calendar, mail, iMessage and KakaoTalk; the outside
 // server for an added source). A source that is not ready is not read at all (no failure piles up on the board), its
 // ticks stay, its old lines stay marked with when they were last read, and reading starts again once it is ready.
 public enum AssistantSourceState: String, Codable {
-    case ready, needsFace, faceOff, serverMissing, serverOff
+    case ready, needsFace, faceOff, kakaoOff, serverMissing, serverOff
     public var isReady: Bool { self == .ready }
     public var why: String {
         switch self {
         case .ready: return ""
         case .needsFace: return L("AI Face 연결 필요", "needs AI Face")
         case .faceOff: return L("AI Face 스위치 꺼짐", "AI Face is switched off")
+        case .kakaoOff: return L("AI Face 설정 → 카카오톡에서 AI Illuminati를 켜줘", "turn on AI Illuminati in AI Face → KakaoTalk")
         case .serverMissing: return L("서버 없음", "no such server")
         case .serverOff: return L("서버가 꺼졌거나 비서가 안 씀", "server off or not used by the assistant")
         }

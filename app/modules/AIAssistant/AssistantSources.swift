@@ -65,6 +65,16 @@ public enum AssistantSources {
             return SourceItem(id: hash("m" + line), text: line, at: date(in: line, now: now))
         }
     }
+    // kakao_chats: "- Mom · 1:1 · 오후 3:12 [unread 2] (open) : 밥 먹었어?" between AI Face's data marks. The unread count
+    // and the open window are left out of the id: reading the room on the phone is not a new message.
+    public static func kakaoItems(_ text: String) -> [SourceItem] {
+        text.components(separatedBy: "\n").filter { $0.hasPrefix("- ") }.map { raw in
+            let line = String(raw.dropFirst(2))
+            var key = line   // the marks sit just before the preview's ": "; the name and the message keep theirs
+            if let marks = key.range(of: #"(\[unread \d+\] (\(open\) )?|\(open\) ): "#, options: .regularExpression) { key.replaceSubrange(marks, with: ": ") }
+            return SourceItem(id: hash("k" + key), text: line)
+        }
+    }
     // Lines the App already made ("- …"): TODOs, Notion pages, iMessage chats. `id|text` keeps a stable id.
     public static func lineItems(_ lines: [String], prefix: String) -> [SourceItem] {
         lines.map { line in

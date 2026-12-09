@@ -325,6 +325,11 @@ enum AssistantApp {
             return face("messages_chats", [:]).map { text in
                 AssistantSources.lineItems(text.components(separatedBy: "\n").filter { $0.hasPrefix("- ") }.map { String($0.dropFirst(2)) }, prefix: "i")
             }
+        case .kakao:
+            // AI Face lists the KakaoTalk tools only to the apps its KakaoTalk settings allow (AI Illuminati is off at first).
+            return face("kakao_chats", ["limit": 30]).map(AssistantSources.kakaoItems).mapError { why in
+                why == .failed("Unknown AI Face tool: kakao_chats") ? .failed(AssistantSourceState.kakaoOff.why) : why
+            }
         case .todo:
             let lines = DispatchQueue.main.sync { () -> [String] in
                 let data = TodoStore.shared.snapshot
@@ -339,10 +344,17 @@ enum AssistantApp {
         }
     }
 
-    // Whether a source can be read now (AssistantStore.sourceState): the calendar, mail and iMessage through AI Face, an
+    // Whether a source can be read now (AssistantStore.sourceState): the calendar, mail, iMessage and KakaoTalk through AI Face, an
     // added source through its server (saved, switched on, used by the assistant). Any thread.
     static func sourceState(_ source: AssistantSource, _ settings: AssistantSettings) -> AssistantSourceState {
-        if source.viaFace { return !FaceLink.isOn ? .faceOff : FaceLink.active() == nil ? .needsFace : .ready }
+        if source.viaFace {
+            guard FaceLink.isOn else { return .faceOff }
+            guard FaceLink.active() != nil else { return .needsFace }
+            // AI Face lists KakaoTalk only to the apps its KakaoTalk settings allow (AI Illuminati is off at first). An empty
+            // list is a link still starting: the read itself then says so.
+            let tools = source == .kakao ? FaceLink.shared.tools() : []
+            return tools.isEmpty || tools.contains { $0["name"] as? String == "kakao_chats" } ? .ready : .kakaoOff
+        }
         guard let feed = source.feedID.flatMap(settings.feed) else { return source == .todo ? .ready : .serverMissing }
         guard ExternalMCP.knows(feed.server) else { return .serverMissing }
         return ExternalMCP.isOn(feed.server) && ExternalMCP.usedByAssistant(feed.server) ? .ready : .serverOff

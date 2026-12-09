@@ -529,6 +529,7 @@ AssistantSource.defaults | static let defaults: [AssistantSource]
 AssistantSource.feed(_:) | static func feed(_ id: String) -> AssistantSource
 AssistantSource.feedID | var feedID: String? { get }
 AssistantSource.init(rawValue:) | init?(rawValue: String)
+AssistantSource.kakao | static let kakao: AssistantSource
 AssistantSource.mail | static let mail: AssistantSource
 AssistantSource.messages | static let messages: AssistantSource
 AssistantSource.notion | static let notion: AssistantSource
@@ -542,6 +543,7 @@ AssistantSourceState | enum AssistantSourceState
 AssistantSourceState.faceOff | case faceOff
 AssistantSourceState.init(rawValue:) | init?(rawValue: String)
 AssistantSourceState.isReady | var isReady: Bool { get }
+AssistantSourceState.kakaoOff | case kakaoOff
 AssistantSourceState.needsFace | case needsFace
 AssistantSourceState.ready | case ready
 AssistantSourceState.serverMissing | case serverMissing
@@ -550,6 +552,7 @@ AssistantSourceState.why | var why: String { get }
 AssistantSources | enum AssistantSources
 AssistantSources.calendarItems(_:now:) | static func calendarItems(_ text: String, now: Date = Date()) -> [SourceItem]
 AssistantSources.feedItems(_:feed:ignore:fields:) | static func feedItems(_ text: String, feed: String, ignore: [String] = [], fields: [String]? = nil) -> [SourceItem]
+AssistantSources.kakaoItems(_:) | static func kakaoItems(_ text: String) -> [SourceItem]
 AssistantSources.lineItems(_:prefix:) | static func lineItems(_ lines: [String], prefix: String) -> [SourceItem]
 AssistantSources.mailItems(_:now:) | static func mailItems(_ text: String, now: Date = Date()) -> [SourceItem]
 AssistantStore | final class AssistantStore

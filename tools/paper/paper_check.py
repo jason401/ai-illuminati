@@ -34,7 +34,7 @@ CAPTION = re.compile(r"^\s*(?:!\[)?[*_]*\s*Fig(?:ure)?\.?\s*(\d+)\.")
 IMAGE = re.compile(r"!\[[^\]]*\]\(([^)\s]+)")
 INTERP_OPEN = re.compile(r"\[(?:해석|interp)\]")
 INTERP_DONE = re.compile(r"[ \t]*\[(?:해석|interp)✓\]")
-PLACEHOLDER = re.compile(r"\[(?:TBD|ref\??|확인[^\]]*|x)\]|\bTODO\b", re.IGNORECASE)
+PLACEHOLDER = re.compile(r"\[(?:(?:TBD|ref\??)(?:\s*:[^\]]*)?|확인[^\]]*|x)\]|\bTODO\b", re.IGNORECASE)   # [TBD: what is missing] too
 SKIP_LINE = "<!-- untraced-ok -->"
 THRESHOLDS = re.compile(r"^[-−]\s?(?:3|6|10|20)\s?dB$")   # "−3 dB width" names a threshold, not a result
 

@@ -44,7 +44,7 @@ class PaperCheckTests(unittest.TestCase):
         self.write("manuscript/main.md",
                    "Width [[0.80 mm|theory.T250.d3db_mm]], wavelength [[2.07 µm|theory.T250.lam_mm]], [[3|theory.nope]].\n"
                    "An old slide value of 38 kPa slipped in [@missing2020] and [@auld1973], see Fig. 2.\n"
-                   "This is due to the bond [해석]. Width is [x] mm.\n")
+                   "This is due to the bond [해석]. Width is [x] mm. Depth [TBD: K 200 kHz hydrophone].\n")
         report = pc.check(self.root)
         errors = "\n".join(self.levels(report, "ERROR"))
         warns = "\n".join(self.levels(report, "WARN"))
@@ -57,8 +57,13 @@ class PaperCheckTests(unittest.TestCase):
         self.assertIn("@auld1973: no supporting quote", warns)            # citation without evidence
         self.assertIn("not yet approved", warns)
         self.assertIn("open placeholder [x]", warns)
+        self.assertIn("open placeholder [TBD: K 200 kHz hydrophone]", warns)
         strict = pc.check(self.root, strict=True)
         self.assertIn("'38 kPa'", "\n".join(self.levels(strict, "ERROR")))
+        self.write("manuscript/main.md", "Depth [TBD: K 200 kHz hydrophone]. Prior work [ref?: plate focusing].\n")
+        strict_marks = "\n".join(self.levels(pc.check(self.root, strict=True), "ERROR"))
+        self.assertIn("open placeholder [TBD: K 200 kHz hydrophone]", strict_marks)  # annotated marks block a strict build
+        self.assertIn("open placeholder [ref?: plate focusing]", strict_marks)
         self.write("manuscript/main.md", "Tiny [[1e-3|small.tiny]] and [[1.0e-1|small.tiny]].\n")
         sci = "\n".join(self.levels(pc.check(self.root), "ERROR"))
         self.assertIn("text says 1e-3", sci)                              # exponent counts in the rounding

@@ -74,7 +74,7 @@ public enum AssistantDigest {
     @discardableResult public static func apply(_ result: Result, changes: [SourceChange], store: AssistantStore, now: Date = Date()) -> [AssistantFact] {
         let sources = Set(changes.map(\.source)), settings = store.settings
         // The TODO board and an added source of the user's own pages bring no outside writing (the calendar still does: invitations).
-        let tainted = sources.contains { $0 != .todo && ($0.feedID == nil || $0.outside(in: settings)) }
+        let tainted = sources.contains { $0 != .todo && (($0.feedID == nil && $0.faceID == nil) || $0.outside(in: settings)) }
         let source = sources.count == 1 ? sources.first!.rawValue : "digest"
         let rank = AssistantFact(id: "", subject: "", kind: .status, text: "", validFrom: now, saidAt: now, source: source, by: "digest").rank
         let protected = { (fact: AssistantFact) in fact.rank > rank }

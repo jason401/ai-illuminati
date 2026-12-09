@@ -59,7 +59,20 @@ public enum AssistantPolicy {
     static let insideReads: Set<String> = ["calendar_events", "calendar_list", "todo_list", "skill_read", "project_memory_search", "kakao_status"]
     /// Whether an outside server's results are someone else's writing (the App reads its "외부 글" mark); every server is until told.
     public static var serverOutside: (String) -> Bool = { _ in true }
+    /// AI Face's marked reads and sources (AssistantFaceMarks, docs/AI_FACE.md): the App hands them in from AI Face's listed
+    /// tools, so a new AI Face read reaches the assistant without an app update. Its "writing" mark wins over the lists above.
+    public static var faceMarks: () -> AssistantFaceMarks = { AssistantFaceMarks() }
+    // Names the app answers itself (and outside servers' "server__tool"): an AI Face mark never changes them.
+    static func appOwned(_ name: String) -> Bool {
+        ownTools.contains(name) || appWrites.contains(name) || name.hasPrefix("assistant_") || name.contains("__")
+            || ["search_chats", "read_chat", "todo_list", "project_memory_search", "web_fetch", "web_search"].contains(name)
+    }
+    /// The app's own reads the assistant may get: the fixed list and AI Face's marked reads.
+    public static func appRead(_ name: String) -> Bool { appReads.contains(name) || faceMarks().reads[name] != nil }
+    public static func appTool(_ name: String) -> Bool { appRead(name) || appWrites.contains(name) }
+    public static var appReadNames: [String] { appReads.union(faceMarks().reads.keys).sorted() }
     public static func readsOutside(_ name: String) -> Bool {
+        if !appOwned(name), let marked = faceMarks().reads[name] { return marked }
         if outsideReads.contains(name) { return true }
         if ownTools.contains(name) || insideReads.contains(name) || appWrites.contains(name) { return false }
         if let cut = name.range(of: "__") { return serverOutside(String(name[..<cut.lowerBound])) }

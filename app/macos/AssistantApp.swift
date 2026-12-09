@@ -110,6 +110,8 @@ enum AssistantApp {
         center.store.sourceState = { sourceState($0, $1) }
         moveNotion(center)
         AssistantPolicy.serverOutside = { ExternalMCP.marksOutside($0) }
+        AssistantPolicy.faceMarks = { FaceMarks.current().marks }
+        AssistantSource.faceList = { FaceMarks.current().sources }
         center.startPlan = { [weak discussion] plan in
             guard let discussion else { return .failure(.noEngine) }
             return start(plan, center: center, discussion: discussion)
@@ -339,6 +341,16 @@ enum AssistantApp {
             }
             return .success(AssistantSources.lineItems(lines, prefix: "t"))
         default:
+            if source.faceID != nil {
+                // Only what AI Face marks as a read now (a remembered source keeps its row, never its call): a source it stopped
+                // listing, or whose tool is no longer a read, says where to turn it on.
+                guard let marked = FaceMarks.current().marks.sources.first(where: { $0.id == source.faceID }) else {
+                    return .failure(.failed((FaceLink.shared.tools().isEmpty ? AssistantSourceState.needsFace : .faceToolOff).why))
+                }
+                return face(marked.tool, marked.argumentObject).map { AssistantSources.faceItems($0, source: marked) }.mapError { why in
+                    why == .failed("Unknown AI Face tool: \(marked.tool)") ? .failed(AssistantSourceState.faceToolOff.why) : why
+                }
+            }
             guard let feed = source.feedID.flatMap(settings.feed) else { return .failure(.failed(L("없는 출처", "no such source"))) }
             return readFeed(feed)
         }
@@ -352,6 +364,10 @@ enum AssistantApp {
             guard FaceLink.active() != nil else { return .needsFace }
             // AI Face lists KakaoTalk only to the apps its KakaoTalk settings allow (AI Illuminati is off at first). An empty
             // list is a link still starting: the read itself then says so.
+            if let id = source.faceID {
+                let tools = FaceLink.shared.tools()
+                return tools.isEmpty || FaceMarks.current().marks.sources.contains { $0.id == id } ? .ready : .faceToolOff
+            }
             let tools = source == .kakao ? FaceLink.shared.tools() : []
             return tools.isEmpty || tools.contains { $0["name"] as? String == "kakao_chats" } ? .ready : .kakaoOff
         }
@@ -1165,5 +1181,31 @@ struct AssistantPersonaEditor: View {
             draft.persona.setupDone = saved.setupDone
             draft.base = saved
         }
+    }
+}
+
+// AI Face's tool marks (docs/AI_FACE.md "Tool marks for the assistant"), read from its listed tools at most every 5 seconds
+// (the tool gate asks for each name). A source AI Face stops listing is remembered (UserDefaults "assistantFaceSources"),
+// so the user's tick, its routines and old lines keep their row, greyed until AI Face lists it again (listed ones first, so a
+// long list drops the oldest remembered). Any thread.
+enum FaceMarks {
+    static let key = "assistantFaceSources"
+    private static let lock = NSLock()
+    private static var memo: (at: Date, marks: AssistantFaceMarks, sources: [AssistantFaceSource])?
+
+    static func current(now: Date = Date()) -> (marks: AssistantFaceMarks, sources: [AssistantFaceSource]) {
+        lock.lock(); defer { lock.unlock() }
+        if let memo, abs(now.timeIntervalSince(memo.at)) < 5 { return (memo.marks, memo.sources) }
+        let tools = FaceLink.shared.tools()
+        // A name another of the app's providers answers (Mendeley's) keeps that provider's rules.
+        let taken = Set(Mendeley.toolDefinitions.map(\.name))
+        var marks = AssistantFaceMarks.parse(tools.filter { !taken.contains($0["name"] as? String ?? "") })
+        marks.sources = Array(marks.sources.prefix(50))
+        let saved = UserDefaults.app.data(forKey: key).flatMap { try? JSONDecoder().decode([AssistantFaceSource].self, from: $0) } ?? []
+        let sources = marks.sources + saved.filter { old in !marks.sources.contains { $0.id == old.id } }
+        // Only a connected AI Face changes what is remembered (an empty list is no AI Face, not "everything gone").
+        if !tools.isEmpty && sources != saved, let data = try? JSONEncoder().encode(Array(sources.prefix(200))) { UserDefaults.app.set(data, forKey: key) }
+        memo = (now, marks, sources)
+        return (marks, sources)
     }
 }

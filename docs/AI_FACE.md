@@ -105,6 +105,40 @@ Places that assume two AIs (from a search for `'gpt'`):
 7. **Docs and tests**: README, `docs/USER_GUIDE.md`, `docs/사용방법.md`, `docs/감정표현-설계.md`, tests that list
    owners (`tests/test_face_modes.py` …), `render_settings.sh` previews.
 
+## Tool marks for the assistant (2026-12-08)
+
+Plain chat gets every tool AI Face lists, so a new AI Face tool works there without an AI Illuminati update. The
+assistant does not: it gets only tools whose kind is known, because a read of someone else's writing (a mail, a chat
+message) must taint its turn, and the board reads sources on its own clock. So that a new AI Face read needs no AI
+Illuminati update, AI Face marks the tool in its `tools/list` entry, under `_meta` (MCP allows `_meta` on a tool):
+
+```json
+{"name": "kakao_chats", "annotations": {"readOnlyHint": true, "destructiveHint": false},
+ "_meta": {"ai-illuminati/assistant": {
+   "writing": "others",
+   "source": {"id": "kakao", "title": {"ko": "카카오톡", "en": "KakaoTalk"}, "arguments": {"limit": 30},
+              "minutes": 30, "private": true, "volatile": ["\\[unread \\d+\\] ", "\\(open\\) "]}}}}
+```
+
+- **Who gets it.** A marked tool is offered to the assistant only when `annotations.readOnlyHint` is `true` and
+  `destructiveHint` is not `true`. Writes are never offered by a mark: the assistant's writes (calendar) stay a fixed
+  list in the app, each with its own card. An unmarked tool stays as before (the app's fixed list, else not offered).
+  A mark on a name the app itself owns (`search_chats`, `todo_list`, `assistant_*` …) is ignored.
+- **`writing`.** `"others"`: the result holds someone else's writing (mail, messages, chats, web pages); a turn that
+  reads it is treated as tainted and never saves a fact about the user. `"own"`: the user's own records (their calendar,
+  a status). Missing or anything else counts as `"others"`. The mark wins over the app's fixed lists for AI Face tools.
+- **`source`** (optional): the app also reads this tool itself, with these fixed arguments, and shows a row under
+  Assistant Settings → Sources → "Needs AI Face", off until the user ticks it.
+  - `id`: `^[a-z][a-z0-9_]{0,23}$`; ids of the app's built-in sources (`calendar`, `mail`, `messages`, `kakao`,
+    `todo`, `notion`) are ignored, those stay read by the app's own code. Saved as `face-<id>`: keep it stable.
+  - `title`: `{"ko", "en"}` or one string. `arguments`: a JSON object, at most 1000 bytes. `minutes`: how often,
+    5–1440 (default 30). `private`: personal conversations (shown as "off by default").
+  - The answer: one item per line starting with `- `; other lines are ignored. AI Face's per-answer numbers
+    (`#e2`, `#m1`) are removed. `volatile`: up to 5 regular expressions (120 characters each) for parts that change
+    without being news (an unread count); they stay in the shown line but not in what decides "new".
+  - A source AI Face stops listing keeps the user's tick and its old lines, greyed with "turn it on in AI Face".
+- AI Illuminati reads the marks on each connection (`tools/list`), so AI Face changes take effect within 30 seconds.
+
 ## Check after both sides are done
 
 - Connect in AI Face → `mcp.json` appears with the entry above. Disconnect → the entry is gone.

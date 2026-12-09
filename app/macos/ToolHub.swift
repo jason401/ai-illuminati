@@ -359,7 +359,7 @@ final class ToolHub {
 }
 
 // The user's tool table as the assistant's gate reads it (AssistantPolicy.decide): outside servers' rules and solo column
-// (Settings → MCP → Tools…), Mendeley's library reads, and the app's own reads and calendar/TODO writes, whose rule is the
+// (Settings → MCP → Tools…), Mendeley's library reads, and the app's own reads (with AI Face's marked ones) and calendar/TODO writes, whose rule is the
 // app's (always allow, with their own cards) and whose solo column is "@app". Anything else is never offered to the assistant.
 enum AssistantToolTable {
     static let app = "@app"
@@ -367,8 +367,8 @@ enum AssistantToolTable {
     static func solo(_ rule: MCPSoloRule) -> AssistantDecision? { rule == .same ? nil : rule == .ask ? .ask : .off }
 
     static func rule(_ name: String) -> AssistantToolRule? {
-        if AssistantPolicy.appReads.contains(name) || AssistantPolicy.appWrites.contains(name) {
-            return AssistantToolRule(general: .allow, solo: solo(ExternalMCP.soloRule(app, name)), reads: AssistantPolicy.appReads.contains(name))
+        if AssistantPolicy.appTool(name) {
+            return AssistantToolRule(general: .allow, solo: solo(ExternalMCP.soloRule(app, name)), reads: AssistantPolicy.appRead(name))
         }
         if let tool = Mendeley.toolDefinitions.first(where: { $0.name == name }) {
             // Mendeley's writes keep to member chats (their cards hold the pending change); the assistant gets the reads.
@@ -408,7 +408,7 @@ enum AssistantToolTable {
         if Mendeley.shared.active && ExternalMCP.usedByAssistant(Mendeley.soloServer) {
             names += Mendeley.toolDefinitions.filter { $0.kind == .read && (Mendeley.rule($0.name) == .block || ExternalMCP.soloRule(Mendeley.soloServer, $0.name) == .off) }.map(\.name)
         }
-        names += (AssistantPolicy.appReads.union(AssistantPolicy.appWrites)).sorted().filter { ExternalMCP.soloRule(app, $0) == .off }
+        names += (AssistantPolicy.appReadNames + AssistantPolicy.appWrites.sorted()).filter { ExternalMCP.soloRule(app, $0) == .off }
         return names
     }
 
@@ -416,7 +416,7 @@ enum AssistantToolTable {
     /// assistant is alone → same. Other turns still ask; the routine's own run it.
     static func openForRoutine(_ name: String) {
         guard let rule = rule(name), rule.shown, !rule.irreversible else { return }
-        if AssistantPolicy.appReads.contains(name) || AssistantPolicy.appWrites.contains(name) {
+        if AssistantPolicy.appTool(name) {
             if rule.solo == .off { ExternalMCP.shared.setSolo(app, name, nil) }
             return
         }
@@ -438,7 +438,7 @@ enum AssistantToolTable {
 
     /// "Always" on an access card: the table itself changes (every chat): always allow, and the solo column back to same.
     static func allowAlways(_ name: String) -> String? {
-        if AssistantPolicy.appReads.contains(name) || AssistantPolicy.appWrites.contains(name) { ExternalMCP.shared.setSolo(app, name, nil); return nil }
+        if AssistantPolicy.appTool(name) { ExternalMCP.shared.setSolo(app, name, nil); return nil }
         if Mendeley.toolDefinitions.contains(where: { $0.name == name }) {
             Mendeley.shared.setRule(name, .allow); Mendeley.shared.setSolo(name, nil); return nil
         }

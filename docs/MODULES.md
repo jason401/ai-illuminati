@@ -100,7 +100,12 @@ state, `AssistantTools` and `AssistantPolicy` connect to the tool gateway. `Assi
 `AssistantProfile`, `AssistantFailure`, `AssistantOwner`, `AssistantSettings`, `AssistantPersona`, `LaneMessage`,
 `LedgerItem`, `AssistantWake` and `AssistantPlan` carry values across those boundaries; `AssistantRoutine`, `AssistantFeed` and
 `AssistantSource` (built-in names or `feed-<id>`) are the rows the settings window and the iPhone edit, and `AssistantSources.feedItems`
-(an added source) and `kakaoItems` (AI Face's KakaoTalk room list, 2026-12-08) turn an answer into lines for the App's reader. `AssistantFiles` exposes only approved file reads.
+(an added source) and `kakaoItems` (AI Face's KakaoTalk room list, 2026-12-08) turn an answer into lines for the App's reader. AI Face's tool marks
+(2026-12-08, docs/AI_FACE.md): `AssistantFaceMarks.parse` reads a `tools/list` answer the App hands in (`AssistantPolicy.faceMarks`),
+`AssistantFaceSource` is one marked source (`AssistantSource.face(_:)`/`faceID`/`faceSource`, `face-<id>`; the App remembers past ones in
+`AssistantSource.faceList`), `AssistantSources.faceItems` turns its answer into lines and `AssistantSourceState.faceToolOff` says it is
+off in AI Face; `AssistantPolicy.appRead`/`appTool`/`appReadNames` are the fixed lists plus marked reads, so the App's tool table and
+gate need no new names for a new AI Face read. `AssistantFiles` exposes only approved file reads.
 `AssistantContext` assembles stateless prompts and exposes the quiet response convention for tests.
 `AssistantCenter.todoBoard` lets the app resolve a TODO board's id when a plan is proposed (a renamed board never takes approved work);
 `AssistantCenter.forwarded` and `send(_:pictures:device:delivered:)` report when the host Mac received words (and pictures) written on another Mac;

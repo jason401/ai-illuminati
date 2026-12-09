@@ -1350,4 +1350,53 @@ expect(picStore.pictureURL(picID) == nil && !FileManager.default.fileExists(atPa
 expect(picOther.pictureURL(picID) == nil, "another Mac no longer shows a picture the host forgot")
 pics.enabled = false
 picOther.enabled = false
+// AI Face's tool marks (docs/AI_FACE.md): a marked read reaches the assistant and the Sources list without an app update.
+let markRead: [String: Any] = ["readOnlyHint": true, "destructiveHint": false]
+func marked(_ name: String, _ mark: [String: Any], hints: [String: Any]? = nil) -> [String: Any] {
+    ["name": name, "annotations": hints ?? markRead, "_meta": ["ai-illuminati/assistant": mark]]
+}
+let faceTools: [[String: Any]] = [
+    marked("notes_recent", ["writing": "others", "source": ["id": "notes", "title": ["ko": "메모", "en": "Notes"], "arguments": ["limit": 20],
+                                                           "minutes": 1, "private": true, "volatile": ["\\[unread \\d+\\] ", "(", String(repeating: "a", count: 121)]]]),
+    marked("health_today", ["writing": "own", "source": ["id": "kakao", "title": "Health"]]),
+    marked("notes_delete", ["writing": "own"], hints: ["readOnlyHint": false, "destructiveHint": true]),
+    marked("notes_peek", ["writing": "own"], hints: ["readOnlyHint": true, "destructiveHint": true]),
+    marked("search_chats", ["writing": "own"]), marked("work__notion-fetch", ["writing": "others"]), marked("assistant_wakes", ["writing": "own"]),
+    marked("odd_writing", ["writing": "mine?"]),
+    marked("big_args", ["source": ["id": "big", "arguments": ["q": String(repeating: "x", count: 1200)]]]),
+    marked("bad_args", ["source": ["id": "bad", "arguments": "limit=3"]]),
+    marked("bad_id", ["source": ["id": "Notes!"]]),
+    ["name": "plain_read", "annotations": markRead],
+]
+let faceParsed = AssistantFaceMarks.parse(faceTools)
+expect(faceParsed.reads == ["notes_recent": true, "health_today": false, "odd_writing": true, "big_args": true, "bad_args": true, "bad_id": true],
+       "only marked reads count: no writes, nothing destructive, never the app's own names or an outside server's; an unknown writing is others'")
+let notesSource = faceParsed.sources.first
+expect(faceParsed.sources.count == 1 && notesSource?.id == "notes" && notesSource?.tool == "notes_recent" && notesSource?.minutes == 5
+       && notesSource?.arguments == "{\"limit\":20}" && notesSource?.personal == true && notesSource?.outside == true
+       && notesSource?.volatile == ["\\[unread \\d+\\] "] && ["메모", "Notes"].contains(notesSource?.title ?? ""),
+       "a marked source: built-in ids, bad ids and oversized or non-object arguments are refused; period clamped; bad patterns dropped")
+let markBefore2 = AssistantPolicy.faceMarks, listBefore = AssistantSource.faceList
+AssistantPolicy.faceMarks = { faceParsed }
+AssistantSource.faceList = { faceParsed.sources }
+expect(AssistantPolicy.appRead("notes_recent") && AssistantPolicy.appTool("health_today") && !AssistantPolicy.appTool("notes_delete")
+       && !AssistantPolicy.appTool("plain_read") && AssistantPolicy.appReadNames.contains("notes_recent") && AssistantPolicy.appRead("kakao_read"),
+       "marked reads join the app's own reads; the fixed list stays")
+expect(AssistantPolicy.readsOutside("notes_recent") && !AssistantPolicy.readsOutside("health_today") && AssistantPolicy.readsOutside("plain_read")
+       && AssistantPolicy.readsOutside("search_chats") && AssistantPolicy.readsOutside("mail_read"), "the writing mark decides for AI Face reads, never for the app's own")
+let notesKey = AssistantSource.face("notes")
+let faceSettings = AssistantSettings()
+expect(AssistantSource(rawValue: "face-notes") == notesKey && AssistantSource(rawValue: "face-Bad!") == nil && notesKey.viaFace && notesKey.outside
+       && faceSettings.allSources.contains(notesKey) && !faceSettings.synced.contains(notesKey) && ["메모", "Notes"].contains(notesKey.title)
+       && AssistantSource(rawValue: "face-gone")?.title == "gone" && AssistantSource(rawValue: "face-gone")?.outside == true,
+       "a marked source is face-<id>, through AI Face, off until ticked; an unknown one keeps its id and counts as others' writing")
+let notesRoutine = AssistantRoutine(name: "notes", when: .change, sources: [notesKey.rawValue], instructions: "watch")
+expect(notesRoutine.problem(minEvery: 60, feeds: []) == nil, "a routine may watch a marked source")
+let notesText = "Notes: 2\n- #n1 Groceries [unread 2] milk\n- Plan trip #n2\nnot a line"
+let notesA = AssistantSources.faceItems(notesText, source: notesSource!), notesB = AssistantSources.faceItems(notesText.replacingOccurrences(of: "[unread 2] ", with: ""), source: notesSource!)
+expect(notesA.map(\.text) == ["Groceries [unread 2] milk", "Plan trip"] && notesA.map(\.id) == notesB.map(\.id)
+       && notesA[0].id != AssistantSources.faceItems("- Groceries eggs", source: notesSource!)[0].id,
+       "a marked source: one item per line, per-answer numbers gone, volatile parts out of the id only")
+AssistantPolicy.faceMarks = markBefore2
+AssistantSource.faceList = listBefore
 print("PASS: AIAssistant contract")

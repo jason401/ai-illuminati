@@ -151,6 +151,26 @@ AssistantDigest.Result.why | var why: String
 AssistantDigest.apply(_:changes:store:now:) | @discardableResult static func apply(_ result: AssistantDigest.Result, changes: [SourceChange], store: AssistantStore, now: Date = Date()) -> [AssistantFact]
 AssistantDigest.parse(_:) | static func parse(_ answer: String) -> AssistantDigest.Result?
 AssistantDigest.prompt(changes:facts:important:waited:now:) | static func prompt(changes: [SourceChange], facts: [AssistantFact], important: [String], waited: [String], now: Date = Date()) -> String
+AssistantFaceMarks | struct AssistantFaceMarks
+AssistantFaceMarks.init() | init()
+AssistantFaceMarks.parse(_:) | static func parse(_ tools: [[String : Any]]) -> AssistantFaceMarks
+AssistantFaceMarks.reads | var reads: [String : Bool]
+AssistantFaceMarks.sources | var sources: [AssistantFaceSource]
+AssistantFaceSource | struct AssistantFaceSource
+AssistantFaceSource.argumentObject | var argumentObject: [String : Any] { get }
+AssistantFaceSource.arguments | var arguments: String
+AssistantFaceSource.en | var en: String
+AssistantFaceSource.id | var id: String
+AssistantFaceSource.init(from:) | init(from decoder: any Decoder) throws
+AssistantFaceSource.ko | var ko: String
+AssistantFaceSource.minutes | var minutes: Int
+AssistantFaceSource.outside | var outside: Bool
+AssistantFaceSource.personal | var personal: Bool
+AssistantFaceSource.source | var source: AssistantSource { get }
+AssistantFaceSource.title | var title: String { get }
+AssistantFaceSource.tool | var tool: String
+AssistantFaceSource.validID(_:) | static func validID(_ id: String) -> Bool
+AssistantFaceSource.volatile | var volatile: [String]
 AssistantFact | struct AssistantFact
 AssistantFact.Kind | enum Kind
 AssistantFact.Kind.deadline | case deadline
@@ -324,9 +344,13 @@ AssistantPlan.tainted | var tainted: Bool
 AssistantPlan.why | var why: String
 AssistantPolicy | enum AssistantPolicy
 AssistantPolicy.allows(_:profile:outside:) | static func allows(_ name: String, profile: AssistantProfile, outside: Bool = false) -> Bool
+AssistantPolicy.appRead(_:) | static func appRead(_ name: String) -> Bool
+AssistantPolicy.appReadNames | static var appReadNames: [String] { get }
 AssistantPolicy.appReads | static let appReads: Set<String>
+AssistantPolicy.appTool(_:) | static func appTool(_ name: String) -> Bool
 AssistantPolicy.appWrites | static let appWrites: Set<String>
 AssistantPolicy.decide(_:present:outside:granted:routine:trusted:) | static func decide(_ rule: AssistantToolRule, present: Bool, outside: Bool, granted: Bool, routine: Bool = false, trusted: Bool = false) -> AssistantDecision
+AssistantPolicy.faceMarks | static var faceMarks: () -> AssistantFaceMarks
 AssistantPolicy.ownTools | static let ownTools: Set<String>
 AssistantPolicy.readsOutside(_:) | static func readsOutside(_ name: String) -> Bool
 AssistantPolicy.serverOutside | static var serverOutside: (String) -> Bool
@@ -526,6 +550,10 @@ AssistantSource.allCases | static var allCases: [AssistantSource] { get }
 AssistantSource.builtIn | static let builtIn: [AssistantSource]
 AssistantSource.calendar | static let calendar: AssistantSource
 AssistantSource.defaults | static let defaults: [AssistantSource]
+AssistantSource.face(_:) | static func face(_ id: String) -> AssistantSource
+AssistantSource.faceID | var faceID: String? { get }
+AssistantSource.faceList | static var faceList: () -> [AssistantFaceSource]
+AssistantSource.faceSource | var faceSource: AssistantFaceSource? { get }
 AssistantSource.feed(_:) | static func feed(_ id: String) -> AssistantSource
 AssistantSource.feedID | var feedID: String? { get }
 AssistantSource.init(rawValue:) | init?(rawValue: String)
@@ -541,6 +569,7 @@ AssistantSource.todo | static let todo: AssistantSource
 AssistantSource.viaFace | var viaFace: Bool { get }
 AssistantSourceState | enum AssistantSourceState
 AssistantSourceState.faceOff | case faceOff
+AssistantSourceState.faceToolOff | case faceToolOff
 AssistantSourceState.init(rawValue:) | init?(rawValue: String)
 AssistantSourceState.isReady | var isReady: Bool { get }
 AssistantSourceState.kakaoOff | case kakaoOff
@@ -551,6 +580,7 @@ AssistantSourceState.serverOff | case serverOff
 AssistantSourceState.why | var why: String { get }
 AssistantSources | enum AssistantSources
 AssistantSources.calendarItems(_:now:) | static func calendarItems(_ text: String, now: Date = Date()) -> [SourceItem]
+AssistantSources.faceItems(_:source:) | static func faceItems(_ text: String, source: AssistantFaceSource) -> [SourceItem]
 AssistantSources.feedItems(_:feed:ignore:fields:) | static func feedItems(_ text: String, feed: String, ignore: [String] = [], fields: [String]? = nil) -> [SourceItem]
 AssistantSources.kakaoItems(_:) | static func kakaoItems(_ text: String) -> [SourceItem]
 AssistantSources.lineItems(_:prefix:) | static func lineItems(_ lines: [String], prefix: String) -> [SourceItem]

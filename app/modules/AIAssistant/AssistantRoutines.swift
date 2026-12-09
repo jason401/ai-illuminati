@@ -271,7 +271,7 @@ public struct AssistantRoutine: Codable, Equatable, Identifiable {
             if interval > 1440 { return L("주기는 하루(1440분)까지야.", "Every 1440 minutes at most.") }
             if !(0..<1440).contains(start) || !(0..<1440).contains(end) || start > end { return L("시작·끝 시각이 잘못됐어.", "The start and end times are invalid.") }
         }
-        let known = Set(AssistantSource.builtIn.map(\.rawValue) + feeds.map(\.source.rawValue))
+        let known = Set(AssistantSource.builtIn.map(\.rawValue) + AssistantSource.faceList().map(\.source.rawValue) + feeds.map(\.source.rawValue))
         if let bad = sources.first(where: { !known.contains($0) }) { return L("없는 출처야: ", "No such source: ") + bad }
         if when == .change && sources.isEmpty { return L("변화를 볼 출처를 하나 이상 골라 줘.", "Pick at least one source to watch.") }
         if let bad = (autoWrites ?? []).first(where: { !Self.autoOptions.contains($0) }) { return L("카드 없이 할 수 없는 일이야: ", "Not allowed without a card: ") + bad }

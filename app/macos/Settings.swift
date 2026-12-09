@@ -2896,12 +2896,14 @@ private struct AppToolsSheet: View {
         case "search_chats", "read_chat": return L("다른 채팅 읽기", "Read other chats")
         case "todo_list": return L("TODO 보기", "Read TODOs")
         case "todo_add", "todo_edit": return L("TODO 만들기·고치기", "Add or edit TODOs")
-        default: return L("프로젝트 메모 찾기", "Search project notes")
+        case "project_memory_search": return L("프로젝트 메모 찾기", "Search project notes")
+        // A read AI Face marked for the assistant (docs/AI_FACE.md): its own title.
+        default: return (FaceLink.shared.tools().first { $0["name"] as? String == name }?["title"] as? String).map { "AI Face · " + $0 } ?? "AI Face"
         }
     }
 
     var body: some View {
-        let names = AssistantPolicy.appReads.sorted() + AssistantPolicy.appWrites.sorted()
+        let names = AssistantPolicy.appReadNames + AssistantPolicy.appWrites.sorted()
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text(L("AI Illuminati 기본 도구 (비서)", "AI Illuminati's own tools (assistant)")).font(.headline)
@@ -2920,7 +2922,7 @@ private struct AppToolsSheet: View {
                                 Text(title(name)).font(.system(size: 10)).foregroundStyle(.secondary)
                             }
                             Spacer()
-                            Text(AssistantPolicy.appReads.contains(name) ? L("읽기 · 항상 허용", "Read · always") : L("항상 허용", "Always allow"))
+                            Text(AssistantPolicy.appRead(name) ? L("읽기 · 항상 허용", "Read · always") : L("항상 허용", "Always allow"))
                                 .foregroundStyle(.secondary).frame(width: 120, alignment: .leading)
                             SoloPicker(rule: ExternalMCP.soloRule(AssistantToolTable.app, name), general: .allow) { external.setSolo(AssistantToolTable.app, name, $0) }
                         }

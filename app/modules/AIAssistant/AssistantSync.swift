@@ -36,7 +36,7 @@ extension AssistantCenter {
         case .mail: return min(max(s.mailMinutes, AssistantLimits.mailMinutes.lowerBound), AssistantLimits.mailMinutes.upperBound)
         case .todo: return 5
         case .messages, .kakao: return 30
-        default: return source.feedID.flatMap(s.feed)?.every ?? 30
+        default: return source.faceSource?.minutes ?? source.feedID.flatMap(s.feed)?.every ?? 30
         }
     }
 
@@ -97,7 +97,7 @@ extension AssistantCenter {
             var run = AssistantRun(id: room.uuidString, kind: .digest, started: at, trigger: "digest",
                                    reason: L("바뀐 줄 \(batch.count)개", "\(batch.count) changed lines"))
             run.engine = engine.map(Self.label) ?? L("로컬 모델", "Local model")
-            run.tainted = batch.contains { $0.source != .todo && ($0.source.feedID == nil || $0.source.outside(in: settings)) }
+            run.tainted = batch.contains { $0.source != .todo && (($0.source.feedID == nil && $0.source.faceID == nil) || $0.source.outside(in: settings)) }
             run.changes = batch.prefix(60).map { String("\($0.change) [\($0.source.rawValue)] \($0.text)".prefix(300)) }
             run.reads = Dictionary(grouping: batch, by: \.source).sorted { $0.key.rawValue < $1.key.rawValue }
                 .map { "\($0.key.title) · " + L("\($0.value.count)줄", "\($0.value.count) lines") }
@@ -159,10 +159,11 @@ extension AssistantCenter {
     private func fire(_ routine: AssistantRoutine, _ lines: [SourceChange], reason: String) {
         guard !lines.isEmpty, !queue.contains(where: { $0.routine == routine.id }) else { return }
         let s = settings
-        // Changed lines are outside writing, the calendar's too (invitations), unless all come from the user's own pages.
+        // Changed lines are outside writing, the calendar's too (invitations), unless all come from the user's own pages (an added
+        // source the user marked, or an AI Face source AI Face marks "own").
         var trigger = AssistantTrigger(kind: .change, reason: routine.name + " · " + reason,
                                        payload: lines.prefix(12).map { "\($0.change) [\(s.title(of: $0.source))] \($0.text)" }.joined(separator: "\n"),
-                                       tainted: lines.contains { $0.source.feedID == nil || $0.source.outside(in: s) })
+                                       tainted: lines.contains { ($0.source.feedID == nil && $0.source.faceID == nil) || $0.source.outside(in: s) })
         trigger.routine = routine.id; trigger.instructions = routine.instructions; trigger.made = now()
         queue.append(trigger)
     }

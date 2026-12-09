@@ -206,18 +206,20 @@ public struct AssistantSettings: Codable, Equatable {
     public func title(of source: AssistantSource) -> String {
         source.feedID.flatMap { id in feed(id)?.title } ?? source.title
     }
-    // Every source that can be read: the built-in ones, then the user's feeds.
-    public var allSources: [AssistantSource] { AssistantSource.builtIn + feedList.map(\.source) }
+    // Every source that can be read: the built-in ones, AI Face's marked ones, then the user's feeds.
+    public var allSources: [AssistantSource] { AssistantSource.builtIn + AssistantSource.faceList().map(\.source) + feedList.map(\.source) }
 }
 
 // What the app reads on its own (no AI, no quota) and keeps as snapshots for the board: the four built-in sources, and
-// "feed-<id>" for a read the user added (AssistantFeed, an outside MCP server's read tool with fixed arguments).
+// "feed-<id>" for a read the user added (AssistantFeed, an outside MCP server's read tool with fixed arguments), and
+// "face-<id>" for a read AI Face marks as a source (AssistantFaceSource; its tool, arguments and period are AI Face's).
 // A string underneath, so snapshots, digest lines and settings written before feeds existed read the same. "notion" was
 // built in before 2026-12 (two fixed databases); it still reads, so older files decode, but nothing reads it any more.
 public struct AssistantSource: RawRepresentable, Codable, Hashable {
     public let rawValue: String
     public init?(rawValue: String) {
         let feed = rawValue.hasPrefix("feed-") && AssistantFeed.validID(String(rawValue.dropFirst(5)))
+            || rawValue.hasPrefix("face-") && AssistantFaceSource.validID(String(rawValue.dropFirst(5)))
         guard feed || rawValue == "notion" || Self.builtIn.contains(where: { $0.rawValue == rawValue }) else { return nil }
         self.rawValue = rawValue
     }
@@ -228,13 +230,19 @@ public struct AssistantSource: RawRepresentable, Codable, Hashable {
     public static var allCases: [AssistantSource] { builtIn }
     // A settings.json without the list (before it was saved); a new install starts with the TODO board only (init).
     public static let defaults: [AssistantSource] = [.calendar, .mail, .todo]   // iMessage and KakaoTalk are private: off until the user adds them
-    // Through AI Face (its calendar, Mail, Messages and KakaoTalk reads).
-    public var viaFace: Bool { [.calendar, .mail, .messages, .kakao].contains(self) }
+    // Through AI Face (its calendar, Mail, Messages and KakaoTalk reads, and the reads it marks as sources).
+    public var viaFace: Bool { faceID != nil || [.calendar, .mail, .messages, .kakao].contains(self) }
     public static func feed(_ id: String) -> AssistantSource { Self("feed-" + id) }
     public var feedID: String? { rawValue.hasPrefix("feed-") ? String(rawValue.dropFirst(5)) : nil }
+    public static func face(_ id: String) -> AssistantSource { Self("face-" + id) }
+    public var faceID: String? { rawValue.hasPrefix("face-") ? String(rawValue.dropFirst(5)) : nil }
+    /// AI Face's marked sources as the App knows them: those it lists now, then those it listed before (kept so a tick and old
+    /// lines keep their row; the App remembers them).
+    public static var faceList: () -> [AssistantFaceSource] = { [] }
+    public var faceSource: AssistantFaceSource? { faceID.flatMap { id in Self.faceList().first { $0.id == id } } }
     // Someone else's writing (mail, messages, pages, a chat app): the calendar and the TODO board are the app's records.
     // An added source follows its server's mark (Settings → MCP ⋯ "Assistant: Treat as Others' Writing", AssistantPolicy.serverOutside).
-    public var outside: Bool { self != .calendar && self != .todo }
+    public var outside: Bool { faceID != nil ? faceSource?.outside ?? true : self != .calendar && self != .todo }
     public func outside(in settings: AssistantSettings) -> Bool {
         guard let id = feedID else { return outside }
         return settings.feed(id).map { AssistantPolicy.serverOutside($0.server) } ?? true
@@ -247,7 +255,7 @@ public struct AssistantSource: RawRepresentable, Codable, Hashable {
         case "todo": return "TODO"
         case "messages": return "iMessage"
         case "kakao": return L("카카오톡", "KakaoTalk")
-        default: return rawValue
+        default: return faceSource?.title ?? faceID ?? rawValue
         }
     }
 }
@@ -256,7 +264,7 @@ public struct AssistantSource: RawRepresentable, Codable, Hashable {
 // server for an added source). A source that is not ready is not read at all (no failure piles up on the board), its
 // ticks stay, its old lines stay marked with when they were last read, and reading starts again once it is ready.
 public enum AssistantSourceState: String, Codable {
-    case ready, needsFace, faceOff, kakaoOff, serverMissing, serverOff
+    case ready, needsFace, faceOff, kakaoOff, faceToolOff, serverMissing, serverOff
     public var isReady: Bool { self == .ready }
     public var why: String {
         switch self {
@@ -264,6 +272,7 @@ public enum AssistantSourceState: String, Codable {
         case .needsFace: return L("AI Face 연결 필요", "needs AI Face")
         case .faceOff: return L("AI Face 스위치 꺼짐", "AI Face is switched off")
         case .kakaoOff: return L("AI Face 설정 → 카카오톡에서 AI Illuminati를 켜줘", "turn on AI Illuminati in AI Face → KakaoTalk")
+        case .faceToolOff: return L("AI Face 설정에서 AI Illuminati를 켜줘", "turn on AI Illuminati in AI Face's settings")
         case .serverMissing: return L("서버 없음", "no such server")
         case .serverOff: return L("서버가 꺼졌거나 비서가 안 씀", "server off or not used by the assistant")
         }

@@ -444,6 +444,9 @@ struct AssistantSourcesPage: View {
             builtInRow(.todo)
             Text(L("AI Face 필요", "Needs AI Face")).font(.headline)
             ForEach(AssistantSource.builtIn.filter(\.viaFace), id: \.self) { builtInRow($0) }
+            // Reads AI Face marks as sources (docs/AI_FACE.md): new ones appear here without an app update. One it no
+            // longer lists stays only while ticked (grey, with where to turn it on).
+            ForEach(faceRows, id: \.self) { builtInRow($0) }
             Stepper(L("메일 \(shown.mailMinutes)분마다", "Mail every \(shown.mailMinutes) min"),
                     value: Binding(get: { shown.mailMinutes }, set: { center.settings.mailMinutes = $0 }), in: AssistantLimits.mailMinutes, step: 5)
             Text(L("상황판에서 끈 출처라도 켜진 루틴이 고르면 읽어. 회색 줄은 체크해 둔 그대로 두고, 연결되면 그때부터 읽어.",
@@ -489,10 +492,14 @@ struct AssistantSourcesPage: View {
         .sheet(item: $ui.adding) { feed in AssistantFeedEditor(center: center, feed: feed, isNew: !shown.feedList.contains { $0.id == feed.id }) { ui.adding = nil } }
     }
 
+    private var faceRows: [AssistantSource] {
+        let listed = Set(FaceMarks.current().marks.sources.map(\.id))
+        return AssistantSource.faceList().map(\.source).filter { listed.contains($0.faceID ?? "") || shown.synced.contains($0) }
+    }
     @ViewBuilder private func builtInRow(_ source: AssistantSource) -> some View {
         let state = AssistantApp.sourceState(source, shown)
         HStack {
-            Toggle(source.title + ([.messages, .kakao].contains(source) ? L(" (사적 대화라 기본 끔)", " (private: off by default)") : ""), isOn: Binding(
+            Toggle(source.title + ([.messages, .kakao].contains(source) || source.faceSource?.personal == true ? L(" (사적 대화라 기본 끔)", " (private: off by default)") : ""), isOn: Binding(
                 get: { shown.synced.contains(source) },
                 set: { on in
                     var list = center.settings.synced.map(\.rawValue).filter { $0 != source.rawValue }
@@ -512,7 +519,7 @@ struct AssistantSourcesPage: View {
     private func waitingNote(_ state: AssistantSourceState) -> some View {
         HStack(spacing: 6) {
             Text(state.why).font(.caption).foregroundStyle(.orange).lineLimit(1)
-            if state != .kakaoOff {   // that switch is in AI Face's own settings
+            if state != .kakaoOff && state != .faceToolOff {   // that switch is in AI Face's own settings
                 Button(L("열기", "Open")) { AssistantApp.openMCPSettings() }.controlSize(.small)
                     .help(L("설정 → MCP", "Settings → MCP"))
             }
@@ -529,7 +536,7 @@ struct AssistantSourcesPage: View {
         case .calendar: return L("\(AssistantLimits.calendarMinutes)분", "\(AssistantLimits.calendarMinutes) min")
         case .mail: return L("\(shown.mailMinutes)분", "\(shown.mailMinutes) min")
         case .todo: return L("5분", "5 min")
-        default: return L("30분", "30 min")
+        default: let m = source.faceSource?.minutes ?? 30; return L("\(m)분", "\(m) min")
         }
     }
     private func change(_ id: String, _ edit: (inout AssistantFeed) -> Void) {

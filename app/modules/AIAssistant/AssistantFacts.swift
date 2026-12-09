@@ -396,6 +396,12 @@ public enum AssistantBoard {
         if synced.contains(.kakao), let snap = store.snapshot(.kakao) {
             section(L("최근 카카오톡 대화방", "Recent KakaoTalk rooms") + old(.kakao), snap.items.map { "- " + $0.text }, limit: 8)
         }
+        // AI Face's marked sources (AssistantFaceSource): outside writing unless AI Face marks the tool as the user's own.
+        for face in AssistantSource.faceList() where synced.contains(face.source) {
+            guard let snap = store.snapshot(face.source) else { continue }
+            let items = snap.items.sorted { ($0.seen ?? .distantPast) > ($1.seen ?? .distantPast) }
+            section(face.title + (face.outside ? L(" (AI Face, 외부 글)", " (AI Face, outside writing)") : " (AI Face)") + old(face.source), items.map { "- " + $0.text }, limit: 8)
+        }
         // Added sources: their newest lines (outside writing unless the user marks the server's pages as their own).
         for feed in settings.feedList where feed.on {
             guard let snap = store.snapshot(feed.source) else { continue }

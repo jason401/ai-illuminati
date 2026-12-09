@@ -1,0 +1,2 @@
+# Raw data: read only, outside Git. One line per file: path (absolute or relative)<TAB>bytes<TAB>sha256<TAB>what it is
+path	bytes	sha256	note

@@ -1192,7 +1192,7 @@ Public names and why: the moved types were already public (C1a, C1b reasons). Ne
 internal and the synthesized `Codable` is unchanged), `CollabLog.add`, `smallTalk(_:)`, `asksOthers(_:)` (Peer).
 Internal (boundary): `CollabLog.maxBytes`, `CollabLog.file`, the `Summary` counts, `RoomDocuments.read`.
 
-### AIIntegrations (`app/modules/AIIntegrations/`: ExternalMCP, RemoteMCP, GoogleMCP, Mendeley, MendeleyCheck, MendeleyLookup, MendeleyRegister, MendeleySavePlan, MendeleyFolders, MendeleyDocuments, MendeleyAnnotations, MendeleyReference, PaperFetch, OAuthLoopback, FaceLink, MacControl, Failure), step I (2026-11-12)
+### AIIntegrations (`app/modules/AIIntegrations/`: ExternalMCP, RemoteMCP, GoogleMCP, Mendeley, MendeleyCheck, MendeleyLookup, MendeleyRegister, MendeleySavePlan, MendeleyFolders, MendeleyDocuments, MendeleyAnnotations, MendeleyReference, PaperFetch, MCPFiles, OAuthLoopback, FaceLink, MacControl, Failure), step I (2026-11-12)
 Google Drive (GoogleAuth, DriveLink, DriveMCP, GoogleMCP and the app's DriveUI/DriveTools) was removed on 2026-11-25, to be
 made again; what the remote MCP sign-in shared with it (the `/usr/bin/security` runner, form encoding, the loopback callback)
 stayed as `OAuthLoopback.swift`, internal. Made again on 2026-11-25 as `GoogleDrive.swift` (docs/GOOGLE_MCP_PLAN.md): Google's
@@ -1357,6 +1357,13 @@ Public names and why (found by the compiler: a script opened what an app file as
   this module holds no tool provider), and tells the user why none came (`FetchFailure`: each case is a reason to show, nothing is
   retried around it). The resolver and transport (`resolver`, `transport`, `Hop`), the address checks (`check`, `blocked(ip:)`),
   the redirect loop (`fetch`), the meta parser (`parse`, `entities`) and the index readers stay internal (testPaperFetch, mode2).
+- `MCPFiles.keep(_:in:)` (2026-12-09, paper plan P1): the App's ExternalMCP tool provider passes each outside MCP result and the
+  chat's own folder (`PaperFetch.chatFolder`); a base64 file body over 16 KB (a text item's JSON `content`/`data`/`blob`, as
+  Drive's download_file_content returns, only when the JSON names a `mimeType`, or an embedded resource's `blob`; strict base64,
+  at most 200 MB; a symlinked `downloads`, `mcp` or file is refused) is written once as
+  `downloads/mcp/<safe title>-<SHA-1 8>.<ext>` (owner only) and replaced by `savedTo`, `bytes` and a note, so exported decks and
+  PDFs reach read_document. No chat folder, a small body or text that is not base64: the result is unchanged. `save`,
+  `safeName` and the limits stay internal (testMCPFiles, mode2).
 - `Mendeley.referencePlan(_:_:folder:)`, `MendeleyReferencePlan.file`, `MendeleyReferencePlan.sha1` (2026-11-29, tools 7/7):
   MendeleyTools hands the chat's own folder to the check, which fetches the free PDF there (`folder`; nil = the record only),
   and checks before the add that the file the preview named (`file`) is still in that folder's downloads/mendeley; `sha1` is

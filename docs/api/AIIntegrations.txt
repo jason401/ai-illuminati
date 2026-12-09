@@ -128,6 +128,8 @@ LandingMeta.init(doi:title:authors:year:pdfURL:) | init(doi: String? = nil, titl
 LandingMeta.pdfURL | var pdfURL: URL?
 LandingMeta.title | var title: String?
 LandingMeta.year | var year: Int?
+MCPFiles | enum MCPFiles
+MCPFiles.keep(_:in:) | static func keep(_ result: [String : Any], in folder: URL?) -> [String : Any]
 MCPKeychain | final class MCPKeychain
 MCPKeychain.get(_:) | func get(_ key: String) -> String?
 MCPKeychain.init(run:) | init(run: (([String], Data?) throws -> (Int32, Data))? = nil)

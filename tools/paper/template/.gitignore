@@ -1,0 +1,11 @@
+# Raw data stays outside Git (data/MANIFEST.tsv records path, size, sha256).
+data/raw/
+*.mat
+*.h5
+*.hdf5
+*.mph
+*.tdms
+build/
+__pycache__/
+.DS_Store
+~$*

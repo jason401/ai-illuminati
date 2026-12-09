@@ -28,8 +28,10 @@ extension ExternalMCP: @retroactive ToolProvider {
         }
     }
 
+    // A file returned as base64 (Drive downloads and exports) is kept in the chat folder and named instead (MCPFiles).
     public func call(_ name: String, _ arguments: [String: Any], context: ToolContext) -> [String: Any] {
-        call(name, arguments, account: context.asker, readOnly: Self.isEnterprise(context.room)) { Self.approve($0, $1, arguments, context) }
+        let result = call(name, arguments, account: context.asker, readOnly: Self.isEnterprise(context.room)) { Self.approve($0, $1, arguments, context) }
+        return MCPFiles.keep(result, in: PaperFetch.chatFolder(room: context.room, roots: context.roots))
     }
 
     /// The chat's approval card; "Always allow" there saves the rule. Tests replace it.

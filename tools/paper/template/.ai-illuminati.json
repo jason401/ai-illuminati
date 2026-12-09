@@ -1,0 +1,6 @@
+{"version": 1, "commands": {
+  "test": {"executable": "/usr/bin/python3", "args": ["-B", "tools/paper_check.py"]},
+  "check-online": {"executable": "/usr/bin/python3", "args": ["-B", "tools/paper_check.py", "--online"]},
+  "check-strict": {"executable": "/usr/bin/python3", "args": ["-B", "tools/paper_check.py", "--strict", "--data"]},
+  "docx": {"executable": "/bin/zsh", "args": ["tools/build_docx.sh"]}
+}}

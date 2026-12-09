@@ -1035,9 +1035,10 @@ public final class AssistantCenter: ObservableObject {
         let limit = min(max(1, limit), 2_000)
         let list = !enabled ? [] : isOwner && limit > messages.count ? store.recent(limit) : laneMessages
         let decided = rulesDecided()
+        let iso = ISO8601DateFormatter(), undone = chipsUndone()   // once for all rows: the phone asks every 1.5 s, on the main queue
         let rows: [[String: Any]] = list.suffix(limit).map { m in
             var row: [String: Any] = ["id": m.id.uuidString, "kind": m.kind.rawValue, "text": m.isForgotten ? "" : m.text,
-                                      "at": ISO8601DateFormatter().string(from: m.at), "forgotten": m.isForgotten]
+                                      "at": iso.string(from: m.at), "forgotten": m.isForgotten]
             if let engine = m.engine { row["engine"] = engine }
             if let device = m.device { row["device"] = device }
             if !m.pictureIDs.isEmpty { row["pictures"] = m.pictureIDs.map(\.uuidString) }
@@ -1048,18 +1049,18 @@ public final class AssistantCenter: ObservableObject {
             }
             if m.kind == .rule { row["decided"] = decided.contains(m.id.uuidString) }
             if let run = runFor(message: m.id) { row["run"] = run.id; row["runDay"] = AssistantStore.day(run.started) }
-            if let chips = m.chips, !m.isForgotten { row["chips"] = chips.map { ["kind": $0.kind.rawValue, "id": $0.id, "text": $0.text, "undone": chipUndone($0)] } }
+            if let chips = m.chips, !m.isForgotten { row["chips"] = chips.map { ["kind": $0.kind.rawValue, "id": $0.id, "text": $0.text, "undone": undone($0)] } }
             return row
         }
         var state: [String: Any] = ["name": displayName, "enabled": enabled, "owner": isOwner, "working": working != nil, "setup": persona.setupDone, "messages": rows]
         // The lane's folded lines: background work since the oldest message shown that did not speak to the user.
         if isOwner {
-            let shown = list.suffix(limit), iso = ISO8601DateFormatter()
+            let shown = list.suffix(limit)
             let first = shown.count < limit ? Date.distantPast : shown.first?.at ?? .distantPast   // the whole lane shown: no lower bound
             state["silent"] = recentRuns.filter { !$0.lane && $0.outcome != .running && $0.started >= first }.sorted { $0.started < $1.started }
                 .map { ["id": $0.id, "at": iso.string(from: $0.started), "day": AssistantStore.day($0.started), "kind": $0.kind.rawValue, "outcome": $0.outcome.rawValue] }
         }
-        if let live = liveRun { state["live"] = ["id": live.id, "trigger": live.trigger, "at": ISO8601DateFormatter().string(from: live.started)] }
+        if let live = liveRun { state["live"] = ["id": live.id, "trigger": live.trigger, "at": iso.string(from: live.started)] }
         if !board.isEmpty || mirror?.board != nil { state["board"] = isOwner ? board : mirror?.board ?? "" }
         if let owner, !isOwner { state["ownerName"] = owner.name }
         if let next = nextWake { state["next"] = AssistantContext.stamp(next.at) + " " + next.reason }

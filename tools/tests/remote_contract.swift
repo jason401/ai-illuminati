@@ -53,6 +53,9 @@ expect(page.contains("id=\"boardTabs\"") && page.contains("role=\"switch\"") && 
 // 활동: the clock button opens the record sheet; an answer's ⋯ opens its record; quiet work folds into one line.
 expect(page.contains("id=\"activityTool\"") && page.contains("/api/assistant/activity") && page.contains("/api/assistant/run/")
        && page.contains("data-fold-ids") && page.contains("data-run="), "the assistant page shows what it did")
+// The page sends the ETag back, the lane redraws only changed messages, and nothing pushes the chat sideways.
+expect(page.contains("'If-None-Match'") && page.contains("r.status === 304") && page.contains("el._sig !== sig")
+       && page.contains("#chatScroll { padding-bottom:12px; overflow-x:hidden; }") && page.contains(".achips > div > span {"), "the page polls and redraws lightly")
 
 // A real server on 127.0.0.1: the page and icon without a key, /api/ only with it, answers from the handler on the main queue.
 var port: UInt16 = 0
@@ -65,12 +68,16 @@ for candidate in UInt16(47390)...UInt16(47420) {
     if (try? s.start()) != nil { server = s; port = candidate; break }
 }
 expect(server?.running == true, "the server starts on a free port")
-func fetch(_ path: String, key: String? = nil, body: String? = nil) -> (Int, Data) {
+var lastTag: String?
+func fetch(_ path: String, key: String? = nil, body: String? = nil, tag: String? = nil) -> (Int, Data) {
     var request = URLRequest(url: URL(string: "http://127.0.0.1:\(port)\(path)")!)
+    request.cachePolicy = .reloadIgnoringLocalCacheData
     if let key { request.setValue(key, forHTTPHeaderField: "X-Remote-Key") }
+    if let tag { request.setValue(tag, forHTTPHeaderField: "If-None-Match") }
     if let body { request.httpMethod = "POST"; request.httpBody = Data(body.utf8) }
     var result: (Int, Data)?
     URLSession.shared.dataTask(with: request) { data, response, _ in
+        lastTag = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "ETag")
         result = ((response as? HTTPURLResponse)?.statusCode ?? 0, data ?? Data())
     }.resume()
     let deadline = Date().addingTimeInterval(10)
@@ -87,6 +94,13 @@ let answered = fetch("/api/chat/x/send", key: key, body: #"{"text":"안녕"}"#)
 let json = (try? JSONSerialization.jsonObject(with: answered.1)) as? [String: String]
 expect(answered.0 == 200 && json == ["path": "/api/chat/x/send", "text": "안녕"], "the handler answers with the key")
 expect(fetch("/elsewhere").0 == 404, "nothing else is served")
+// Polling: a JSON answer carries its ETag; sent back unchanged, only an empty 304 comes. Changed or a POST: the whole answer.
+let polled = fetch("/api/chat/x", key: key), tag = lastTag
+expect(polled.0 == 200 && tag?.hasPrefix("\"") == true, "a GET answer has an ETag")
+let again = fetch("/api/chat/x", key: key, tag: tag)
+expect(again.0 == 304 && again.1.isEmpty && lastTag == tag, "the same answer again: an empty 304")
+expect(fetch("/api/chat/y", key: key, tag: tag).0 == 200, "another answer: the whole of it")
+expect(fetch("/api/chat/x/send", key: key, body: "{}", tag: tag).0 == 200, "a POST is always answered")
 server?.stop()
 expect(server?.running == false, "stopped")
 print("PASS: AIRemote contract")

@@ -270,10 +270,19 @@ extension AssistantCenter {
         return true
     }
 
-    public func chipUndone(_ chip: LaneChip) -> Bool {
-        switch chip.kind {
-        case .setting: return (store.cursor("undone") ?? "").split(separator: ",").contains { $0 == chip.id }
-        case .fact: return isOwner ? !store.facts.contains { $0.id == chip.id } : !(mirror?.facts ?? []).contains { $0.id == chip.id }
+    public func chipUndone(_ chip: LaneChip) -> Bool { chipsUndone()(chip) }
+    // Reads the undo list and the facts once for many chips (the iPhone's lane asks every 1.5 s, each chip read both files).
+    func chipsUndone() -> (LaneChip) -> Bool {
+        var undone: Set<Substring>?, facts: Set<String>?
+        return { [self] chip in
+            switch chip.kind {
+            case .setting:
+                if undone == nil { undone = Set((store.cursor("undone") ?? "").split(separator: ",")) }
+                return undone?.contains(Substring(chip.id)) ?? false
+            case .fact:
+                if facts == nil { facts = Set((isOwner ? store.facts : mirror?.facts ?? []).map(\.id)) }
+                return !(facts?.contains(chip.id) ?? false)
+            }
         }
     }
 

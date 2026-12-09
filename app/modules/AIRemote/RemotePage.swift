@@ -433,7 +433,7 @@ mark { background:rgba(255,214,10,.45); color:inherit; border-radius:3px; paddin
 #toast button { border:0; background:none; color:var(--accent); font:600 15px -apple-system, system-ui; padding:4px 2px; }
 
 /* The chat: the Mac transcript at phone size. */
-#chatScroll { padding-bottom:12px; }
+#chatScroll { padding-bottom:12px; overflow-x:hidden; }   /* wide code and tables scroll in their own box, never the page */
 #turns { padding:6px 16px 0; }
 .turn { display:flex; flex-direction:column; align-items:flex-start; margin:0 0 26px; }
 .turn.mine { align-items:flex-end; margin-bottom:22px; }
@@ -526,11 +526,21 @@ mark { background:rgba(255,214,10,.45); color:inherit; border-radius:3px; paddin
 .who + .adone { margin-top:0; }
 .meta .amore { font-size:17px; line-height:1; padding:2px 8px 6px; }
 .adone .asub { padding:2px 0 0 14px; border-left:2px solid var(--line); margin:4px 0 0 2px; }
-.achips { display:flex; flex-direction:column; gap:2px; margin-top:6px; color:var(--dim); font-size:13px; }
-.achips > div { display:flex; align-items:center; gap:6px; }
-.achips button { background:none; color:var(--accent); font-size:13px; padding:2px 4px; }
+.achips { align-self:stretch; display:flex; flex-direction:column; gap:2px; margin-top:6px; color:var(--dim); font-size:13px; }
+.achips > div { display:flex; align-items:center; gap:6px; min-width:0; }
+/* One line like the Mac's pill (a settings change can carry a long JSON with no space, which pushed the whole lane
+   sideways); tap it for the whole text. */
+.achips > div > span { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.achips > div.full > span { white-space:normal; overflow-wrap:anywhere; }
+.aline { align-self:stretch; display:flex; align-items:center; gap:6px; background:var(--fill); border-radius:14px; padding:5px 12px; color:var(--dim); font-size:13px; }
+.aline::before { content:'↳'; flex:none; }
+.aline span { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.aline.full span { white-space:normal; overflow-wrap:anywhere; }
+.achips button { flex:none; background:none; color:var(--accent); font-size:13px; padding:2px 4px; }
 .alink { display:inline-block; color:var(--accent); font-size:14px; text-decoration:none; margin-top:6px; }
 .amenu { display:none; }
+#turns.aworking .amenu [data-assistant^="forget/"] { display:none; }
+#turns.aworking .meta:has(.amenu > [data-assistant^="forget/"]:only-child) .amore { display:none; }
 /* 활동: the folded gray line for background work in the lane, and the sheet's rows and steps. */
 .afold { display:block; border:0; background:var(--fill); color:var(--dim); font:500 12px -apple-system, system-ui; border-radius:12px; padding:5px 12px; margin:0 auto 22px; }
 #activityTool { position:relative; }
@@ -879,14 +889,25 @@ function stable(v) {
 function withKey(url) { return url + (url.includes('?') ? '&' : '?') + 'k=' + encodeURIComponent(KEY); }
 function colorStyle(c) { return c && c.length === 2 ? ' style="--cl:' + esc(c[0]) + ';--cd:' + esc(c[1]) + '"' : ''; }
 // `timeout` (ms): a request left hanging (the Mac restarting) fails instead of stopping the polling.
+// A GET sends back the last answer's ETag: unchanged, the Mac answers an empty 304 and the last answer is used again,
+// so the 1.5 s polling does not fetch and parse the whole chat each time.
+const lastGet = new Map();
 async function api(path, body, timeout) {
   const options = body === undefined ? { headers: { 'X-Remote-Key': KEY }, cache: 'no-store' }
     : { method: 'POST', headers: { 'X-Remote-Key': KEY, 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
+  const before = body === undefined && lastGet.get(path);
+  if (before) options.headers['If-None-Match'] = before.tag;
   const abort = timeout ? new AbortController() : null, timer = abort && setTimeout(() => abort.abort(), timeout);
   if (abort) options.signal = abort.signal;
   const r = await fetch(path, options).finally(() => clearTimeout(timer));
+  if (r.status === 304 && before) return before.data;
   const data = await r.json().catch(() => ({}));
   if (!r.ok) { const error = new Error(data.error || r.status); error.status = r.status; throw error; }
+  const tag = body === undefined && r.headers.get('ETag');
+  if (tag) {
+    lastGet.delete(path); lastGet.set(path, { tag, data });
+    if (lastGet.size > 30) lastGet.delete(lastGet.keys().next().value);   // the oldest chat first
+  }
   return data;
 }
 
@@ -1930,9 +1951,10 @@ async function loadChat() {
   try {
     const data = await api('/api/chat/' + encodeURIComponent(id) + (!opened ? '?open=1' : ''));
     if (id !== chatId) return;
-    const first = !opened && !cache[id];
+    const first = !opened && !cache[id], same = cache[id] === data;   // the same object: a 304, nothing changed
     opened = true;
     cache[id] = data;
+    if (same && lastChat) return;
     const text = stable(data);
     if (text === lastChat) return;
     lastChat = text;
@@ -2329,7 +2351,7 @@ function renderThumbs() {
   canSend();
 }
 $('thumbs').addEventListener('click', e => { const b = e.target.closest('button'); if (b) { photos.splice(+b.dataset.i, 1); renderThumbs(); } });
-let lastAssistant = '', assistantLimit = 150;
+let lastAssistant = '', assistantLimit = 150, lastAssistantState = null, lastAssistantText = '';
 // The Mac's "12-07 23:30 Night summary": today's date is left out.
 function assistantNext(next) {
   const m = String(next || '').match(/^(\d\d)-(\d\d) (\d\d:\d\d) (.*)$/);
@@ -2378,12 +2400,12 @@ function assistantTurn(m, state, action, day) {
   el.className = 'turn' + (mine ? ' mine' : '');
   el._text = m.forgotten ? '' : m.text || '';
   const at = m.at ? new Date(m.at) : null, time = at && !isNaN(at) ? String(at.getHours()).padStart(2, '0') + ':' + String(at.getMinutes()).padStart(2, '0') : '';
-  const copy = el._text ? '<button class="copy">' + ICON_COPY + '<span>' + esc(S.copy) + '</span></button>' : '';
+  const copy = el._text && m.kind !== 'link' && el._text !== '…' ? '<button class="copy">' + ICON_COPY + '<span>' + esc(S.copy) + '</span></button>' : '';
   // Forget is in the ⋯ menu, as it is in the Mac's right-click menu; not while the assistant answers. "어떻게 했는지"
   // opens the turn's record.
   el.dataset.mid = m.id;
   const items = (m.run ? '<button data-run="' + esc(m.run) + '" data-day="' + esc(m.runDay || '') + '">' + esc(S.assistantHow) + '</button>' : '') +
-    (!state.working ? action('forget/' + m.id, S.assistantForget) : '');
+    action('forget/' + m.id, S.assistantForget);
   const more = state.owner && !m.forgotten && items ? '<button class="amore" aria-label="' + esc(S.assistantMore) + '">⋯</button><span class="amenu">' + items + '</span>' : '';
   const stamp = time ? '<span>' + esc(time) + '</span>' : '';
   let h = day ? '<div class="day">' + esc(day) + '</div>' : '';
@@ -2395,10 +2417,14 @@ function assistantTurn(m, state, action, day) {
     h += '<div class="meta">' + stamp + copy + more + '</div>';
   }
   else {
+    // As on the Mac: the name line only over what it said; "↳ Setting changed …" is one pill line (tap: all of it),
+    // and a turn that said nothing ("…") shows only its chips.
+    const spoken = ['assistant', 'brief', 'rule'].includes(m.kind) || (m.kind === 'note' && m.text !== '…');
     if (m.kind === 'brief') h += '<div class="apill">' + esc([S.assistantBrief, time].filter(Boolean).join(' · ')) + '</div>';
-    h += '<div class="who"><span class="aidot" style="--cl:var(--accent);--cd:var(--accent)"></span>' + esc(state.name || S.assistant) +
+    if (spoken) h += '<div class="who"><span class="aidot" style="--cl:var(--accent);--cd:var(--accent)"></span>' + esc(state.name || S.assistant) +
       (m.engine ? ' <span class="model">' + esc(m.engine) + '</span>' : '') + '</div>';
-    if (m.text) h += '<div class="md">' + markdown(m.text) + '</div>';
+    if (m.kind === 'link' && m.text) h += '<div class="aline"><span>' + esc(m.text.replace(/^↳ /, '')) + '</span></div>';
+    else if (m.text && !(m.kind === 'note' && m.text === '…')) h += '<div class="md">' + markdown(m.text) + '</div>';
     if (m.kind === 'plan' && m.plan) h += assistantPlan(m.plan, state.owner, action);
     if (m.kind === 'rule' && !m.decided) h += '<div class="acard"><div class="atag">' + esc(S.assistantRuleTag) + '</div>' + (state.owner ? '<div class="buttons">' +
       action('rule/' + m.id + '/add', S.assistantRule, 'allow') + action('rule/' + m.id + '/decline', S.assistantDecline, 'deny') + '</div>' : '') + '</div>';
@@ -2436,7 +2462,9 @@ async function loadAssistant() {
     if (!$('boardRoutines').querySelector('.sw:disabled')) lastRoutines = routineSig;
     boardTabs(!!state.board, routines.length > 0);
     // Today's date too: past midnight "Today" moves to the day before.
-    const signature = stable(state.messages) + stable(state.silent || []) + stable(state.grants || []) + state.enabled + state.owner + state.setup + state.ownerURL + state.working + new Date().toDateString();
+    // The same answer object (a 304) has the same text: it is not serialized again every poll.
+    if (state !== lastAssistantState) { lastAssistantState = state; lastAssistantText = stable(state.messages) + stable(state.silent || []) + stable(state.grants || []); }
+    const signature = lastAssistantText + state.name + state.enabled + state.owner + state.setup + state.ownerURL + state.working + new Date().toDateString();
     if (signature === lastAssistant) return;
     const scroll = $('chatScroll'), bottom = !lastAssistant || scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 100;
     lastAssistant = signature;
@@ -2452,7 +2480,14 @@ async function loadAssistant() {
     // Grants from access cards: one line each with its cancel (Settings → MCP on the Mac has the same list).
     const grants = (state.grants || []).length ? '<div class="note">' + esc(S.assistantGrants) + (state.grants || []).map(g =>
       '<div class="asub">' + esc(g.tool + ' · ' + g.title + ' · ~' + g.until) + ' ' + action('grant/' + g.id + '/cancel', S.assistantGrantCancel, 'deny') + '</div>').join('') + '</div>' : '';
-    $('turns').innerHTML = host + welcome + grants + more;
+    // Like the chat: a message is drawn again only when it (or what its buttons depend on) changed, so a new message
+    // does not rebuild the whole lane, its markdown and its pictures every poll.
+    const list = $('turns'), old = new Map([...list.children].filter(e => e.dataset.mid).map(e => [e.dataset.mid, e])), want = [];
+    const head = document.createElement('div');
+    head.innerHTML = host + welcome + grants + more;
+    want.push(...head.childNodes);
+    const common = [state.name, state.owner].join('|');
+    list.classList.toggle('aworking', !!state.working);   // Forget hides while it answers, without drawing every message again
     let lastDay = '', silent = state.silent || [], next = 0;
     // Background work that did not speak to the user: one gray line between the messages (tap: the activity sheet there).
     const fold = before => {
@@ -2467,16 +2502,28 @@ async function loadAssistant() {
         b.className = 'afold'; b.dataset.foldIds = group.map(r => r.id).join(','); b.dataset.foldDay = day;
         b.textContent = [times[0] === times[1] ? times[0] : times.join('–'), S.act_fold.replace('{n}', turns.length),
           checks ? S.act_checks.replace('{n}', checks) : ''].filter(Boolean).join(' · ') + ' ›';
-        $('turns').appendChild(b);
+        want.push(b);
       }
     };
     for (const m of state.messages) {
       const at = m.at ? new Date(m.at) : null, day = at && !isNaN(at) ? assistantDay(at) : '';
       if (at && !isNaN(at)) fold(at);
-      $('turns').appendChild(assistantTurn(m, state, action, day && day !== lastDay ? day : ''));
+      const label = day && day !== lastDay ? day : '', sig = stable(m) + label + common;
+      let el = old.get(m.id);
+      if (!el || el._sig !== sig) {
+        const fresh = assistantTurn(m, state, action, label);
+        fresh._sig = sig;
+        if (el) keepPictures(el, fresh);
+        el = fresh;
+      }
+      want.push(el);
       if (day) lastDay = day;
     }
     fold(null);
+    // Into place in order: kept messages stay where they are (no reload), the rest is put in or taken out.
+    const keep = new Set(want);
+    [...list.childNodes].forEach(n => { if (!keep.has(n)) n.remove(); });
+    want.forEach((n, i) => { if (list.childNodes[i] !== n) list.insertBefore(n, list.childNodes[i] || null); });
     $('turns').querySelectorAll('details[data-open]').forEach(d => { if (open.has(d.dataset.open)) d.open = true; });
     if (bottom) scroll.scrollTop = 1e9;
     if (state.owner && state.messages.length) api('/api/assistant/seen', {}).catch(() => {});
@@ -2655,6 +2702,8 @@ $('turns').addEventListener('click', async e => {
     meta.classList.toggle('open', opening);
     return;
   }
+  const chip = e.target.closest('.achips > div, .aline');
+  if (chip && !e.target.closest('button')) { chip.classList.toggle('full'); return; }
   const how = e.target.closest('[data-run]');
   if (how && current === 'assistant') { how.closest('.meta').classList.remove('open'); activityOpen(how.dataset.day, how.dataset.run); return; }
   const folded = e.target.closest('[data-fold-ids]');

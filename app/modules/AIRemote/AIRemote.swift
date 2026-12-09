@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 import Network
 import Security
 import AILocalization
@@ -24,6 +25,7 @@ public struct RemoteResponse {
     public var status: Int
     public var type: String
     public var body: Data
+    var etag: String?
     public init(status: Int = 200, type: String, body: Data) { self.status = status; self.type = type; self.body = body }
     // Sorted keys: the same content is the same bytes, so the polling page sees no change (and does not redraw) when
     // nothing changed. Unsorted, a Swift dictionary's key order differed between answers.
@@ -34,8 +36,9 @@ public struct RemoteResponse {
     public static func error(_ status: Int, _ message: String) -> RemoteResponse { json(["error": message], status: status) }
 
     var bytes: Data {
-        let reason = [200: "OK", 400: "Bad Request", 401: "Unauthorized", 404: "Not Found", 409: "Conflict", 413: "Payload Too Large"][status] ?? "Error"
-        var head = "HTTP/1.1 \(status) \(reason)\r\nContent-Type: \(type)\r\nContent-Length: \(body.count)\r\n"
+        let reason = [200: "OK", 304: "Not Modified", 400: "Bad Request", 401: "Unauthorized", 404: "Not Found", 409: "Conflict", 413: "Payload Too Large"][status] ?? "Error"
+        var head = "HTTP/1.1 \(status) \(reason)\r\nContent-Type: \(type)\r\n" + (status == 304 ? "" : "Content-Length: \(body.count)\r\n")   // a 304 has no body
+        if let etag { head += "ETag: \(etag)\r\n" }
         head += "Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n"
         return Data(head.utf8) + body
     }
@@ -160,8 +163,19 @@ public final class RemoteServer {
             guard request.path.hasPrefix("/api/") else { return .error(404, "not found") }
             guard RemoteHTTP.authorized(request, key: key) else { return .error(401, L("QR을 다시 찍어 주세요.", "Scan the QR again.")) }
             if let push, request.path.hasPrefix("/api/push/") { return push.respond(request) }
-            return handler(request)
+            return Self.unchanged(request, handler(request))
         }
+    }
+
+    // The page polls every 1.5 s and the answer is mostly the same: a JSON answer gets its hash as ETag, and when the
+    // page sends that back (If-None-Match) only an empty 304 goes over the network instead of the whole chat again.
+    static func unchanged(_ request: RemoteRequest, _ response: RemoteResponse) -> RemoteResponse {
+        guard request.method == "GET", response.status == 200, response.type.hasPrefix("application/json") else { return response }
+        var response = response
+        response.etag = "\"" + SHA256.hash(data: response.body).prefix(12).map { String(format: "%02x", $0) }.joined() + "\""
+        guard request.headers["if-none-match"] == response.etag else { return response }
+        response.status = 304; response.body = Data()
+        return response
     }
 
     private func send(_ connection: NWConnection, _ response: RemoteResponse) {

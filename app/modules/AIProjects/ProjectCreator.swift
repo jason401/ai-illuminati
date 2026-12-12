@@ -271,7 +271,12 @@ extension ProjectCreator {
     static func paperSummary(_ plan: Plan?, start: PaperStart) -> String {
         guard let plan else {
             if case .link(let root) = start {
-                return [L("폴더: ", "Folder: ") + root, L("이미 GitHub에 연결된 Git 폴더예요. 아무것도 바꾸지 않고 논문 프로젝트로 연결해요.", "A Git folder already on GitHub: linked as a paper project, nothing changed.")].joined(separator: "\n")
+                // Linked as it is: without PAPER.md and manuscript/ it is a plain project, and paper_check does not run.
+                let what = PaperProject.isPaper(root)
+                    ? L("이미 GitHub에 연결된 Git 폴더예요. 아무것도 바꾸지 않고 논문 프로젝트로 연결해요.", "A Git folder already on GitHub: linked as a paper project, nothing changed.")
+                    : L("이미 GitHub에 연결된 Git 폴더예요. 아무것도 바꾸지 않고 연결해요. PAPER.md와 manuscript/가 없어서 일반 프로젝트로 연결되고, 답 뒤 paper_check는 돌지 않아요.",
+                        "A Git folder already on GitHub: linked, nothing changed. It has no PAPER.md and manuscript/, so it is a plain project and paper_check does not run after answers.")
+                return [L("폴더: ", "Folder: ") + root, what].joined(separator: "\n")
             }
             return ""
         }
@@ -396,7 +401,8 @@ extension ProjectMakerLink {
             let title = main { addChat(project, (project.root as NSString).lastPathComponent) }
             guard let title else { return ProjectTools.failure("The folder is used by projects with different Enterprise locks, so no chat was linked to it. Tell the user.") }
             let made = plan.map { "Created the paper project \(project.root) from the template and \($0.url) (\($0.isPrivate ? "private" : "public")); main is pushed." }
-                ?? "Linked the paper repository \(project.root) as it is."
+                ?? (PaperProject.isPaper(project.root) ? "Linked the paper repository \(project.root) as it is."
+                    : "Linked the Git repository \(project.root) as it is. It has no PAPER.md and manuscript/, so the app does not run paper_check yet; adding both in that chat (paper-setup skill) makes it a paper project.")
             return ["content": [["type": "text", "text": made + " A new chat \"\(title)\" linked to it is at the top of the chat list (full auto). Tell the user to open it and start with PAPER.md (paper-setup skill); this chat is not linked to the project."]], "isError": false]
         } catch { return ProjectTools.failure(error.localizedDescription) }
     }

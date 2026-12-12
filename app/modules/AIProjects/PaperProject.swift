@@ -111,6 +111,16 @@ public enum PaperProject {
         var warnings = 0, tbd = 0, interpretations = 0, refs = 0, unquoted = 0
         public internal(set) var lines: [String] = []   // the errors, then the warnings, at most 40
         init() {}
+        // Written by hand so a field added later reads as its default from older chats: a failed decode here would
+        // fail the whole chat file (ChatTurn's Codable is synthesized), not only this turn's result line.
+        enum CodingKeys: String, CodingKey { case errors, warnings, tbd, interpretations, refs, unquoted, lines }
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            func int(_ key: CodingKeys) -> Int { (try? c.decodeIfPresent(Int.self, forKey: key)) ?? 0 }
+            errors = int(.errors); warnings = int(.warnings); tbd = int(.tbd)
+            interpretations = int(.interpretations); refs = int(.refs); unquoted = int(.unquoted)
+            lines = (try? c.decodeIfPresent([String].self, forKey: .lines)) ?? []
+        }
         public var summary: String {
             var parts = [L("오류 \(errors)", "\(errors) errors")]
             if tbd > 0 { parts.append("[TBD] \(tbd)") }

@@ -36,14 +36,17 @@ converted, and a symlinked `downloads` or `mcp` folder is refused.
 
 1. **Paper project kind.** `create_project` kind `paper`: the bundled template (`Resources/paper`, a copy of `tools/paper`
    made by `build_app.sh`) and the three scripts become the first commit, then the code steps (private GitHub repository,
-   push, a linked chat). An existing folder at location/name: a Git folder with origin is linked as it is (any folder name);
+   push, a linked chat). An existing folder at location/name: a Git folder with origin is linked as it is (any folder name;
+   without PAPER.md and manuscript/ the card says it becomes a plain project and paper_check does not run);
    any other folder gets only the template files it lacks and is committed, except ignored raw data (`*.mat`, `*.h5`,
    `data/raw/` …); a file over 50 MB or 500 MB in all stops before the card. The IEEE CSL is fetched once (best effort).
 2. **paper_check after every answer.** In a paper project (PAPER.md + manuscript/), an answer that changed manuscript/,
    results/, figures/, sources/citations.tsv or data/MANIFEST.tsv makes the app run its own copy of paper_check (offline,
    `python3 -I`, never the folder's copy: the app runs outside the AI's sandbox). Errors go back to the same AI once, before
    the push; the counts (errors, [TBD], [해석], [ref?], citations without a quote) show under the answer, orange with
-   "errors remain, so the work is not done" when errors are left.
+   "errors remain, so the work is not done" when errors are left. The next answer gets the errors of the last checked
+   answer (answers in between keep no check), checked again first so a hand fix is not sent. A local model's work is
+   checked and shown but not sent back to fix; a fix reply's `<needs-you>` becomes the turn's request.
 3. **Citation evidence.** `tools/cite_evidence.py` (command `evidence`) lists cited papers without a page and quote and asks
    OpenAlex (by DOI, no key) for a free PDF: `sources/evidence.tsv` with quoted / oa_pdf / no_oa (근거 미확인) / no_doi /
    not_found. For oa_pdf the AI goes mendeley_pdf_check → mendeley_save_pdf → mendeley_pdf_search → citations.tsv (the app

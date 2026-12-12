@@ -2667,5 +2667,51 @@ func testPaperProject() {
     chat.draft = "break it"; chat.send()
     expect(spin(60) { !chat.anyRunning && chat.current.turns.last?.paperCheck != nil }, "the third turn ends within 60 s")
     expect(chat.current.turns.last?.paperCheck?.errors == 1, "an error left is kept with the answer")
-    print("PASS: paper project (report counts, scaffold once, check after a changed manuscript, one fix round, nothing for other files, errors left are kept)")
+    // The error left reaches the next answer even when it is not the next turn that ran a check, and is checked again first.
+    _ = git(["add", "-A"]); _ = git(["commit", "-qm", "Broken"])
+    var prompts: [String] = []
+    chat.workspaceAnswer = { _, prompt, _, _, _ in prompts.append(prompt); return .success("Noted.") }
+    for _ in 0..<2 {
+        chat.draft = "only talk"; chat.send()
+        expect(spin(60) { !chat.anyRunning && chat.current.turns.last?.final == "Noted." }, "a talking turn ends within 60 s")
+    }
+    expect(prompts.count == 2 && prompts.allSatisfy { $0.contains("[paper_check before this answer: 1 errors left") && $0.contains("theory.x") },
+           "the errors left reach every next answer until a check is clean: \(prompts.map { $0.contains("[paper_check before") })")
+    try! "The width is [[1.0 mm|theory.x]].\n".write(to: main, atomically: true, encoding: .utf8)
+    _ = git(["add", "-A"]); _ = git(["commit", "-qm", "Fixed by hand"])
+    chat.draft = "only talk"; chat.send()
+    expect(spin(60) { !chat.anyRunning && prompts.count == 3 && chat.current.turns.last?.final == "Noted." }, "the turn after a hand fix ends within 60 s")
+    expect(prompts.count == 3 && !prompts[2].contains("[paper_check before"), "an error the author fixed by hand is not sent again")
+    // A saved check from an older app (fewer fields) still reads, so the chat file stays readable.
+    let old = try? JSONDecoder().decode(PaperProject.Check.self, from: Data(#"{"errors": 2, "lines": ["x"]}"#.utf8))
+    expect(old?.errors == 2 && old?.tbd == 0 && old?.lines == ["x"], "an older saved check reads with defaults: \(String(describing: old))")
+    // Linking a Git folder without PAPER.md says it is a plain project.
+    let plain = URL(fileURLWithPath: AccountStore.home).appendingPathComponent("plain-" + UUID().uuidString)
+    try! fm.createDirectory(at: plain, withIntermediateDirectories: true); defer { try? fm.removeItem(at: plain) }
+    expect(ProjectCreator.paperSummary(nil, start: .link(plain.path)).contains("paper_check") && !ProjectCreator.paperSummary(nil, start: .link(root.path)).contains("paper_check"),
+           "the link card tells a plain Git folder from a paper one")
+    // A linked Git folder that this answer turns into a paper is checked at the end of the same answer.
+    let gitPlain = URL(fileURLWithPath: AccountStore.home).appendingPathComponent("plain-git-" + UUID().uuidString)
+    try! fm.createDirectory(at: gitPlain, withIntermediateDirectories: true); defer { try? fm.removeItem(at: gitPlain) }
+    func git2(_ args: [String]) { _ = try! ProjectProcess.git(args, root: gitPlain.path) }
+    git2(["init", "-b", "main"]); git2(["config", "user.name", "Fixture"]); git2(["config", "user.email", "fixture@example.invalid"])
+    git2(["remote", "add", "origin", gitPlain.path + "/unused-origin"])
+    try! "notes\n".write(to: gitPlain.appendingPathComponent("README.md"), atomically: true, encoding: .utf8)
+    git2(["add", "-A"]); git2(["commit", "-qm", "Start"])
+    let chat2 = Discussion(model: model)
+    chat2.configure { $0.mode = 0; $0.soloAccountID = claude.id }
+    chat2.change(chat2.currentID) { $0.workspace = WorkspaceBinding(roots: [WorkspaceRoot(path: gitPlain.path, directory: true)], project: try! ProjectProcess.inspect(gitPlain.path)) }
+    chat2.routeJudge = { _ in (.work, "Judge") }
+    chat2.workspaceAnswer = { _, prompt, _, _, _ in
+        if prompt.contains("[paper_check found") { return .success("Needs the author.\n<needs-you>Which width?</needs-you>") }
+        _ = try! PaperProject.scaffold(gitPlain.path)
+        try! #"{"x": {"value": 1.0, "unit": "mm"}}"#.write(to: gitPlain.appendingPathComponent("results/theory.json"), atomically: true, encoding: .utf8)
+        try! "The width is [[9.9 mm|theory.x]].\n".write(to: gitPlain.appendingPathComponent("manuscript/main.md"), atomically: true, encoding: .utf8)
+        return .success("Started the paper.")
+    }
+    chat2.draft = "make it a paper"; chat2.send()
+    expect(spin(60) { !chat2.anyRunning && chat2.current.turns.last?.paperCheck != nil }, "the turn that made the paper is checked within 60 s")
+    expect(chat2.current.turns.last?.paperCheck?.errors == 1 && chat2.current.turns.last?.inputRequest == "Which width?",
+           "a new paper's errors show at once, and the fix reply's request is kept: \(String(describing: chat2.current.turns.last?.inputRequest))")
+    print("PASS: paper project (report counts, scaffold once, check after a changed manuscript, one fix round, nothing for other files, errors left are kept and carried, old checks read, link card, a folder made a paper)")
 }

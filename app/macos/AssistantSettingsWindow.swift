@@ -181,18 +181,34 @@ struct AssistantSettingsView: View {
         }
     }
 
+    // The order the assistant tries them in, each with its state; it changes while the assistant is off too (only saved).
     private var engines: some View {
-        group {
-            ForEach(Array(center.orderedEngines.enumerated()), id: \.element.id) { index, account in
-                HStack {
-                    Text("\(index + 1). " + AssistantCenter.label(account))
+        let list = center.allEngines(shown), canEdit = center.enginesEditable
+        return group {
+            ForEach(Array(list.enumerated()), id: \.element.id) { index, account in
+                let on = !shown.isOff(account.id), state = engineState(account)
+                HStack(spacing: 8) {
+                    Text("\(index + 1). " + AssistantCenter.label(account)).foregroundStyle(on ? .primary : .secondary)
+                    Circle().fill(state.color).frame(width: 7, height: 7)
+                    Text(state.text).font(.caption).foregroundStyle(.secondary)
+                    if state.signIn { Button(L("로그인…", "Sign in…")) { model.login(account) }.controlSize(.small) }
                     Spacer()
-                    Button { move(index, by: -1) } label: { Image(systemName: "chevron.up") }.disabled(index == 0 || !editable)
-                    Button { move(index, by: 1) } label: { Image(systemName: "chevron.down") }.disabled(index + 1 == center.orderedEngines.count || !editable)
+                    Toggle(L("사용", "Use"), isOn: Binding(get: { on }, set: { center.setEngine(account.id, on: $0) }))
+                        .toggleStyle(.switch).controlSize(.small).labelsHidden().disabled(!canEdit)
+                        .help(on ? L("비서가 이 계정을 써", "The assistant uses this account") : L("비서가 이 계정을 안 써", "The assistant never uses this account"))
+                    Button { center.moveEngine(account.id, by: -1) } label: { Image(systemName: "chevron.up").frame(width: 22, height: 22) }
+                        .buttonStyle(.plainHit).disabled(index == 0 || !canEdit)
+                    Button { center.moveEngine(account.id, by: 1) } label: { Image(systemName: "chevron.down").frame(width: 22, height: 22) }
+                        .buttonStyle(.plainHit).disabled(index + 1 == list.count || !canEdit)
                 }
             }
+            if !list.isEmpty && list.allSatisfy({ shown.isOff($0.id) }) {
+                Text(L("모든 엔진이 꺼져 있어서 비서가 답할 수 없어.", "Every engine is off, so the assistant cannot answer.")).font(.caption).foregroundStyle(.orange)
+            }
             Stepper(L("엔진마다 남겨 둘 사용량 \(Int(shown.floor))%", "Each engine keeps \(Int(shown.floor))%"),
-                    value: bind(\.floor), in: AssistantLimits.floor, step: 5).disabled(!editable)
+                    value: bind(\.floor), in: AssistantLimits.floor, step: 5).disabled(!canEdit)
+            note(L("위에서부터 차례로 써. 로그인이 풀렸거나 한도에 걸리면 바로 다음 엔진이 이어받고, 다른 오류면 한 번에 두 번까지 넘겨.",
+                   "Tried top to bottom. A signed-out or used-up engine hands the turn to the next at once; other errors hand it on at most twice."))
             note(L("자동 실행은 하한 아래 계정을 쓰지 않아. 네가 직접 말 건 turn은 하한 위 계정이 없으면 남은 쿼터를 써.",
                    "Automatic turns never use an account under its floor. Your own turn uses what is left when none is above it."))
             note(L("Gemini는 AI별 설정에서 터미널과 웹을 끈 계정만 엔진 목록에 들어와 (비서 도구 밖의 쓰기를 막을 수 없어서).",
@@ -432,11 +448,14 @@ struct AssistantSettingsView: View {
             center.settings[keyPath: key] = (parts.hour ?? 0) * 60 + (parts.minute ?? 0)
         })
     }
-    private func move(_ index: Int, by delta: Int) {
-        var ids = center.orderedEngines.map(\.id)
-        guard ids.indices.contains(index), ids.indices.contains(index + delta) else { return }
-        ids.swapAt(index, index + delta)
-        center.settings.engines = ids
+    // 🟢 connected (with % left) / 🟠 sign-in needed / under the floor, from the usage readings.
+    private func engineState(_ account: Account) -> (color: Color, text: String, signIn: Bool) {
+        if SignedOut.since[account.id] != nil || model.latestUsage[account.id]?.needsLogin == true {
+            return (.orange, L("로그인 필요", "Sign-in needed"), true)
+        }
+        guard let left = model.latestUsage[account.id]?.leftNow else { return (.secondary, L("확인 중…", "Checking…"), false) }
+        if left < shown.floor { return (.yellow, L("남은 \(Int(left))% · 하한 아래", "\(Int(left))% left · under the floor"), false) }
+        return (.green, L("연결됨 · 남은 \(Int(left))%", "Connected · \(Int(left))% left"), false)
     }
     private func pickFolder() {
         let panel = NSOpenPanel()

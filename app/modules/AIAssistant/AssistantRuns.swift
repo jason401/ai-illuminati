@@ -170,6 +170,8 @@ extension AssistantCenter {
                                      output: AssistantRun.capped(output), failed: result["isError"] as? Bool == true)
         lock.lock()
         rooms[room]?.run?.tools.append(tool)
+        // What the next engine needs to tell a done change from one to retry: the call, its target and its result.
+        rooms[room]?.called.append("\(name) \(input.prefix(300)) → " + (tool.failed ? "failed: " : "ok: ") + String(output.prefix(200)))
         let live = rooms[room]?.run
         lock.unlock()
         if let live { DispatchQueue.main.async { if self.liveRun?.id == live.id { self.liveRun = live } } }

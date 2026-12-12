@@ -173,6 +173,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PhoneUsage {
         FaceLink.shared.start()
         ExternalMCP.shared.start()   // servers added in Settings → MCP
         ExternalMCPInbox.start()
+        AccountInbox.start(model: model)   // AI accounts that need a sign-in
         // The model on this Mac in memory and its memory, for the panel and the chat (LocalHUD.swift).
         LocalWatch.shared.enabled = { [weak self] in self.map { $0.model.hasLocal && $0.model.localEnabled } ?? false }
         localObservation = LocalWatch.shared.objectWillChange.receive(on: DispatchQueue.main)
@@ -367,6 +368,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PhoneUsage {
             }
             Self.markSameAccounts(&fresh)
             DispatchQueue.main.async {
+                var fresh = fresh
+                for i in fresh.indices { SignedOut.apply(&fresh[i]) }
                 self.usages = fresh
                 self.model.latestUsage = Dictionary(fresh.compactMap { u in u.account.map { ($0.id, u) } },
                                                     uniquingKeysWith: { a, _ in a })

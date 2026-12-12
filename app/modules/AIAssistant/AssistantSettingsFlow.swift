@@ -30,8 +30,14 @@ extension AssistantCenter {
     // assistant_settings_get: every key (or the asked ones) with value, range, grade rule and lock.
     func settingsList(_ keys: [String]?) -> [[String: Any]] {
         var rows: [[String: Any]] = AssistantSettingKey.all.filter { keys?.contains($0.id) ?? true }.map { key in
-            ["key": key.id, "title": key.title, "value": key.read(settings, persona).json, "range": key.range, "grade": key.rule,
-             "locked": key.grade(key.read(settings, persona), key.read(settings, persona)) == .locked]
+            var row: [String: Any] = ["key": key.id, "title": key.title, "value": key.read(settings, persona).json, "range": key.range, "grade": key.rule,
+                                      "locked": key.grade(key.read(settings, persona), key.read(settings, persona)) == .locked]
+            // The order as it runs now, by name: the value lists only the ids the user placed (names are taken in a change too).
+            if Self.engineKeys.contains(key.id) {
+                row["engines_now"] = allEngines().map { ["id": $0.id, "name": Self.label($0), "on": !settings.isOff($0.id), "signed_out": signedOut($0)] as [String: Any] }
+                row["range"] = "list of account ids or names from engines_now"
+            }
+            return row
         }
         if keys?.contains("assistant_on") ?? true {
             rows.append(["key": "assistant_on", "title": L("비서 켜기", "Assistant on"), "value": enabled, "range": "false only",
@@ -59,6 +65,19 @@ extension AssistantCenter {
             if Self.specialKeys.contains(id) { return special(id, change, why: why, tainted: outside) }
             guard let key = AssistantSettingKey.find(id) else { return "\(id): unknown key. Call assistant_settings_get for the keys." }
             let current = key.read(settings, persona)
+            var change = change
+            if Self.engineKeys.contains(id) {
+                // Names ("Claude (학교)") or ids, as the user and the assistant say them; the setting keeps ids.
+                // expect is what the setting held (an id of an account gone since stays as it is); only the new value must name engines here.
+                for field in ["value", "expect"] {
+                    guard let list = change[field] as? [String] else { continue }
+                    switch resolveEngines(list, strict: field == "value") {
+                    case .success(let ids): change[field] = ids
+                    case .failure(.failed(let reason)): return "\(id): " + reason
+                    case .failure: return "\(id): bad value."
+                    }
+                }
+            }
             if key.persona && profile != .user { return "\(id): the name and manner change only in the user's own turn." }
             if key.grade(current, current) == .locked { return "\(id): locked. " + L("설정 창에서만 바꿀 수 있어.", "Only the settings window changes it.") }
             let value: AssistantSettingValue
@@ -69,6 +88,27 @@ extension AssistantCenter {
             }
             return request(key, from: current, to: value, room: room, why: why)
         }
+    }
+
+    static let engineKeys = ["engines", "engines_off"]
+    func resolveEngines(_ list: [String], strict: Bool = true) -> Result<[String], AssistantFailure> {
+        let all = allEngines()
+        var ids: [String] = []
+        for item in list {
+            let name = item.trimmingCharacters(in: .whitespaces).lowercased()
+            guard let account = all.first(where: { $0.id == item }) ?? all.first(where: { Self.label($0).lowercased() == name || $0.name.lowercased() == name }) else {
+                if !strict { ids.append(item); continue }
+                return .failure(.failed("no engine \"\(item)\". One of: " + all.map { Self.label($0) + " (" + $0.id + ")" }.joined(separator: ", ")))
+            }
+            if !ids.contains(account.id) { ids.append(account.id) }
+        }
+        return .success(ids)
+    }
+    // An engine list by name for the user (cards, chips, the change log); any other value as it is.
+    public func shownValue(_ key: String, _ value: AssistantSettingValue) -> String {
+        guard Self.engineKeys.contains(key), case .list(let ids) = value, !ids.isEmpty else { return value.shown }
+        let all = engines()
+        return ids.map { id in all.first { $0.id == id }.map(Self.label) ?? id }.joined(separator: ", ")
     }
 
     // assistant_routine_* / assistant_feed_*: one whole row (nil: remove it), through the same grades, log and cards.
@@ -128,7 +168,7 @@ extension AssistantCenter {
     @discardableResult func settingsCard(key: String, title: String, from: AssistantSettingValue, to: AssistantSettingValue, why: String, tainted: Bool = false) -> Bool {
         guard openPlans < AssistantLimits.openPlans else { return false }
         let why = why.isEmpty ? title : why
-        var plan = AssistantPlan(id: UUID(), created: now(), goal: L("설정 바꾸기: ", "Change a setting: ") + title, done: "\(from.shown) → \(to.shown)",
+        var plan = AssistantPlan(id: UUID(), created: now(), goal: L("설정 바꾸기: ", "Change a setting: ") + title, done: "\(shownValue(key, from)) → \(shownValue(key, to))",
                                  mode: .settings, action: ["Key": key, "From": from.encoded, "To": to.encoded], why: tainted ? "Outside input · " + why : why, tainted: tainted)
         if key == "host", case .text(let target) = to { plan.done = "\(from.shown) → \(target.split(separator: "|").last ?? "")" }
         plan.hash = plan.fingerprint
@@ -137,7 +177,7 @@ extension AssistantCenter {
 
     public func settingsCardLines(_ plan: AssistantPlan) -> [String: String] {
         guard let action = plan.action else { return [:] }
-        func shown(_ text: String?) -> String { text.flatMap(AssistantSettingValue.decoded)?.shown ?? "" }
+        func shown(_ text: String?) -> String { text.flatMap(AssistantSettingValue.decoded).map { shownValue(action["Key"] ?? "", $0) } ?? "" }
         let after = shown(action["To"])
         var lines = [L("설정", "Setting"): AssistantSettingKey.find(action["Key"] ?? "")?.title ?? action["Key"] ?? "",
                      L("전", "Before"): shown(action["From"]),

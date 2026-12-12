@@ -12,6 +12,56 @@ import AIProjects
 import AIRuntime
 import AIWorkspace
 
+// An account whose CLI said it is signed out (a turn failed to authenticate) needs a sign-in everywhere (latestUsage:
+// the assistant, chats, meetings skip it) until a reading after that has fresh numbers. The usage reader keeps the last
+// good numbers for an expired login, so without this the next question would go to the same account and fail again.
+enum SignedOut {
+    private(set) static var since: [String: Date] = [:]
+    static func mark(_ account: Account, model: AppModel) {
+        guard account.provider != .ollama else { return }
+        since[account.id] = Date()
+        if var usage = model.latestUsage[account.id] { apply(&usage); model.latestUsage[account.id] = usage }
+        else { model.latestUsage = model.latestUsage }   // no reading yet: the inbox still hears of it
+    }
+    // On every usage reading (main.swift refresh): a fresh good one clears the mark, any other keeps "needs a sign-in".
+    static func apply(_ usage: inout AIUsage) {
+        guard let id = usage.account?.id, let at = since[id] else { return }
+        if !usage.needsLogin, let checked = usage.checkedAt, checked > at { since[id] = nil; return }
+        usage.needsLogin = true
+        usage.note = L("로그인이 만료됐어요 (다시 로그인하면 돌아와요)", "Sign-in expired. Sign in again.")
+    }
+}
+
+// AI accounts that need a sign-in wait in the inbox (Mac and iPhone) with a Sign In button, until they connect again or
+// the user takes one out (it comes back if it signs out again later).
+enum AccountInbox {
+    private static var watch: AnyCancellable?
+    static let dismissedKey = "inboxAccountLoginsDismissed"
+    static func start(model: AppModel) {
+        InboxOutside.shared.signInAccount = { [weak model] id in
+            guard let model, let account = model.accounts.first(where: { $0.id == id }) else { return }
+            model.login(account)
+        }
+        InboxOutside.shared.dismissAccount = { id in
+            UserDefaults.app.set((UserDefaults.app.stringArray(forKey: dismissedKey) ?? []) + [id], forKey: dismissedKey)
+            InboxOutside.shared.accounts.removeAll { $0.account == id }
+        }
+        watch = model.$latestUsage.combineLatest(model.$accounts).receive(on: DispatchQueue.main).sink { usage, accounts in
+            let needs = accounts.filter { $0.provider != .ollama && (usage[$0.id]?.needsLogin == true || SignedOut.since[$0.id] != nil) }
+            // A dismissed one is forgotten once it connects, so a later sign-out asks again.
+            let dismissed = (UserDefaults.app.stringArray(forKey: dismissedKey) ?? []).filter { id in
+                accounts.contains { $0.id == id } && (usage[id]?.needsLogin ?? true || SignedOut.since[id] != nil)
+            }
+            if dismissed != UserDefaults.app.stringArray(forKey: dismissedKey) ?? [] { UserDefaults.app.set(dismissed, forKey: dismissedKey) }
+            let before = Dictionary(InboxOutside.shared.accounts.map { ($0.account ?? "", $0) }) { a, _ in a }
+            let logins = needs.filter { !dismissed.contains($0.id) }.map { account in
+                InboxLogin(server: AssistantCenter.label(account), oauth: true, at: before[account.id]?.at ?? Date(), account: account.id)
+            }
+            if logins != InboxOutside.shared.accounts { InboxOutside.shared.accounts = logins }
+        }
+    }
+}
+
 enum AssistantApp {
     private static var jobObserver: NSObjectProtocol?
     private static var todoObserver: AnyCancellable?
@@ -45,9 +95,12 @@ enum AssistantApp {
         center.readSource = { source, settings, at in read(source, settings: settings, at: at) }
         center.readTools = { feedTools() }
         center.left = { [weak model] in
+            if SignedOut.since[$0.id] != nil { return 0 }
             guard let usage = model?.latestUsage[$0.id] else { return nil }
             return usage.needsLogin ? 0 : usage.leftNow
         }
+        center.signedOut = { [weak model] in SignedOut.since[$0.id] != nil || model?.latestUsage[$0.id]?.needsLogin == true }
+        center.loginLost = { [weak model] account in if let model { SignedOut.mark(account, model: model) } }
         center.userMemory = { MemoryStore.shared.assistantRule(question: $0) }
         // Lasting facts about the user go through the chat's candidate inbox and knowledge review; skills are the global ones only.
         center.proposeUserFact = { text, evidence, turn, question, outside in
@@ -896,6 +949,7 @@ private struct AssistantLane: View {
         let spoken = [.assistant, .brief, .rule].contains(message.kind) || (message.kind == .note && message.text != "…")
         return VStack(alignment: .leading, spacing: 8) {
             if spoken { nameLine(message) }
+            if let handoff = message.handoff, !message.isForgotten { pill("arrow.triangle.2.circlepath", handoff) }
             content(message)
             chips(message)
             if !message.isForgotten && [.assistant, .brief, .rule, .note].contains(message.kind) {

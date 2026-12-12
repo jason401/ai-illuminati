@@ -85,18 +85,24 @@ enum InboxCheck: Identifiable {
     }
 }
 
-// An outside MCP server stopped because it wants its sign-in again (Integrations knows; the App hands them here).
+// An outside MCP server stopped because it wants its sign-in again (Integrations knows; the App hands them here), or an
+// AI account's login expired (account: its id; server: its name as the lists show it).
 public struct InboxLogin: Equatable {
     public let server: String
     public let oauth: Bool        // a browser sign-in (false: an API key under Edit)
     public let at: Date
-    public init(server: String, oauth: Bool, at: Date) { self.server = server; self.oauth = oauth; self.at = at }
-    var id: UUID { Inbox.uuid("login." + server) }
+    public let account: String?
+    public init(server: String, oauth: Bool, at: Date, account: String? = nil) { self.server = server; self.oauth = oauth; self.at = at; self.account = account }
+    var id: UUID { Inbox.uuid(account.map { "login.account." + $0 } ?? "login." + server) }
 }
 public final class InboxOutside: ObservableObject {
     public static let shared = InboxOutside()
     @Published public var logins: [InboxLogin] = []
+    @Published public var accounts: [InboxLogin] = []      // AI accounts that need a sign-in
     public var signIn: ((String) -> Void)?     // opens the server's sign-in (the Mac's browser)
+    public var signInAccount: ((String) -> Void)?   // the account's login (Terminal and the Mac's browser)
+    public var dismissAccount: ((String) -> Void)?  // out of the inbox until it signs out again
+    var all: [InboxLogin] { accounts + logins }
 }
 
 struct Inbox {
@@ -133,7 +139,7 @@ struct Inbox {
         let center = ProjectCenter.shared
         return make(requests: center.requests, todos: TodoStore.shared.snapshot, conversations: d.conversations, running: d.runningRooms,
                     knowledge: KnowledgeInbox.shared.items, expired: center.expired, splits: d.splitRecords.values.flatMap { $0 },
-                    unread: d.unreadRooms, logins: InboxOutside.shared.logins, kinds: KnowledgeInbox.shared.kinds)
+                    unread: d.unreadRooms, logins: InboxOutside.shared.all, kinds: KnowledgeInbox.shared.kinds)
     }
 
     // A chat whose last answer failed (an error, or every reply failed) and that was not read since: here instead of
@@ -391,6 +397,15 @@ struct InboxPanel: View {
                     Button(L("채팅 열기", "Open chat")) { discussion.open(room) }
                     Button(L("알림함에서 빼기", "Remove from inbox")) { discussion.dismissJobFailures(room) }
                 }
+        case .login(let login) where login.account != nil:
+            let id = login.account ?? ""
+            VStack(alignment: .leading, spacing: 0) {
+                row(login.id, .yellow, name: login.server, line: L("AI 계정 · 로그인 만료, 다시 로그인 필요", "AI account · sign-in expired, sign in again"),
+                    time: nil, help: login.server, dismiss: { InboxOutside.shared.dismissAccount?(id) }, open: nil)
+                if let signIn = InboxOutside.shared.signInAccount {
+                    actions(login.id) { Button(L("로그인", "Sign In")) { signIn(id) }.buttonStyle(.borderedProminent) }
+                }
+            }
         case .login(let login):
             VStack(alignment: .leading, spacing: 0) {
                 row(login.id, .yellow, name: login.server, line: login.oauth ? L("외부 도구 · 다시 로그인 필요", "Outside tool · sign in again")

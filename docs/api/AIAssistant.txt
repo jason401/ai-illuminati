@@ -1,6 +1,11 @@
 AssistantBoard | enum AssistantBoard
 AssistantBoard.build(store:settings:now:) | static func build(store: AssistantStore, settings: AssistantSettings, now: Date = Date()) -> String
 AssistantCenter | final class AssistantCenter
+AssistantCenter.FailureKind | enum FailureKind
+AssistantCenter.FailureKind.login | case login
+AssistantCenter.FailureKind.other | case other
+AssistantCenter.FailureKind.quota | case quota
+AssistantCenter.FailureKind.unavailable | case unavailable
 AssistantCenter.UndoResult | enum UndoResult
 AssistantCenter.UndoResult.changedSince(_:) | case changedSince(String)
 AssistantCenter.UndoResult.done | case done
@@ -8,6 +13,7 @@ AssistantCenter.UndoResult.failed(_:) | case failed(String)
 AssistantCenter.accessInfo | var accessInfo: (String) -> (blocked: Bool, irreversible: Bool)?
 AssistantCenter.activityVersion | @Published var activityVersion: Int { get set }
 AssistantCenter.addRule(from:) | func addRule(from message: LaneMessage)
+AssistantCenter.allEngines(_:) | func allEngines(_ s: AssistantSettings? = nil) -> [Account]
 AssistantCenter.approve(_:access:grant:automatic:) | @discardableResult func approve(_ id: UUID, access: AssistantPlan.Access? = nil, grant: AssistantGrant.Scope? = nil, automatic: Bool = false) -> String?
 AssistantCenter.board | @Published var board: String { get set }
 AssistantCenter.cancelGrant(_:) | func cancelGrant(_ id: String)
@@ -20,9 +26,14 @@ AssistantCenter.displayName | var displayName: String { get }
 AssistantCenter.editFact(_:text:) | func editFact(_ id: String, text: String) -> String?
 AssistantCenter.enabled | @Published var enabled: Bool { get set }
 AssistantCenter.enabledKey | static let enabledKey: String
+AssistantCenter.engineRows() | func engineRows() -> [[String : Any]]
+AssistantCenter.engineSignedOut(_:) | static func engineSignedOut(_ why: String) -> Bool
 AssistantCenter.engines | var engines: () -> [Account]
+AssistantCenter.enginesEditable | var enginesEditable: Bool { get }
 AssistantCenter.eraseForgotten(_:) | func eraseForgotten(_ id: String)
+AssistantCenter.errorHandoffs | static let errorHandoffs: Int
 AssistantCenter.face | var face: ((String) -> Void)?
+AssistantCenter.failureKind(_:) | static func failureKind(_ failure: AssistantFailure) -> AssistantCenter.FailureKind
 AssistantCenter.flips(_:) | static func flips(_ runs: [AssistantRun]) -> Int
 AssistantCenter.forget(_:) | func forget(_ id: UUID)
 AssistantCenter.forgetFact(_:) | func forgetFact(_ id: String)
@@ -42,11 +53,13 @@ AssistantCenter.lastSkipped(_:) | func lastSkipped(_ id: String) -> Date?
 AssistantCenter.left | var left: (Account) -> Double?
 AssistantCenter.liveRun | @Published var liveRun: AssistantRun? { get set }
 AssistantCenter.loadRecentRuns() | func loadRecentRuns()
+AssistantCenter.loginLost | var loginLost: ((Account) -> Void)?
 AssistantCenter.macs | var macs: () -> [(id: String, name: String)]
 AssistantCenter.markSeen() | func markSeen()
 AssistantCenter.memoryChanged() | func memoryChanged()
 AssistantCenter.messages | @Published var messages: [LaneMessage] { get set }
 AssistantCenter.mirror | @Published var mirror: AssistantStore.Mirror? { get set }
+AssistantCenter.moveEngine(_:by:source:) | func moveEngine(_ id: String, by offset: Int, source: String? = nil)
 AssistantCenter.nextWake | var nextWake: (at: Date, reason: String)? { get }
 AssistantCenter.noteOutsideInput(for:) | func noteOutsideInput(for room: UUID)
 AssistantCenter.noteToolCall(_:for:) | func noteToolCall(_ name: String, for room: UUID)
@@ -102,6 +115,7 @@ AssistantCenter.runTurn | var runTurn: ((AssistantTurn) -> Result<String, Assist
 AssistantCenter.running | var running: Bool { get }
 AssistantCenter.runs(day:) | func runs(day: String) -> [AssistantRun]
 AssistantCenter.send(_:pictures:device:delivered:) | @discardableResult func send(_ text: String, pictures: [Data] = [], device: String? = nil, delivered: ((String?) -> Void)? = nil) -> String?
+AssistantCenter.setEngine(_:on:source:) | func setEngine(_ id: String, on: Bool, source: String? = nil)
 AssistantCenter.settingHistory(limit:) | func settingHistory(limit: Int = 200) -> [AssistantSettingChange]
 AssistantCenter.settings | @Published var settings: AssistantSettings { get set }
 AssistantCenter.settingsCardLines(_:) | func settingsCardLines(_ plan: AssistantPlan) -> [String : String]
@@ -109,7 +123,9 @@ AssistantCenter.shared | static let shared: AssistantCenter
 AssistantCenter.shownGrants | var shownGrants: [AssistantGrant] { get }
 AssistantCenter.shownRules | var shownRules: String { get }
 AssistantCenter.shownSettings | var shownSettings: AssistantSettings { get }
+AssistantCenter.shownValue(_:_:) | func shownValue(_ key: String, _ value: AssistantSettingValue) -> String
 AssistantCenter.shownWakesToday | var shownWakesToday: Int { get }
+AssistantCenter.signedOut | var signedOut: (Account) -> Bool
 AssistantCenter.skills | var skills: () -> [(name: String, description: String)]
 AssistantCenter.start() | func start()
 AssistantCenter.startPlan | var startPlan: ((AssistantPlan) -> Result<String, AssistantFailure>)?
@@ -507,6 +523,7 @@ AssistantSettings.digest | var digest: String?
 AssistantSettings.digestCloud | var digestCloud: Int?
 AssistantSettings.digestMode | var digestMode: String { get }
 AssistantSettings.engines | var engines: [String]
+AssistantSettings.enginesOff | var enginesOff: [String]?
 AssistantSettings.eveningOn | var eveningOn: Bool
 AssistantSettings.eveningTime | var eveningTime: Int
 AssistantSettings.everyMinimum | var everyMinimum: Int?
@@ -519,6 +536,7 @@ AssistantSettings.futureDays | var futureDays: Int?
 AssistantSettings.important | var important: [String]
 AssistantSettings.init() | init()
 AssistantSettings.init(from:) | init(from decoder: any Decoder) throws
+AssistantSettings.isOff(_:) | func isOff(_ engine: String) -> Bool
 AssistantSettings.jobWatch | var jobWatch: Bool?
 AssistantSettings.logsActivity | var logsActivity: Bool { get }
 AssistantSettings.mailMinutes | var mailMinutes: Int
@@ -773,6 +791,7 @@ LaneMessage.chips | var chips: [LaneChip]?
 LaneMessage.device | var device: String?
 LaneMessage.engine | var engine: String?
 LaneMessage.forgotten | var forgotten: Bool?
+LaneMessage.handoff | var handoff: String?
 LaneMessage.id | var id: UUID
 LaneMessage.init(from:) | init(from decoder: any Decoder) throws
 LaneMessage.init(id:at:kind:text:engine:trigger:device:plan:) | init(id: UUID = UUID(), at: Date = Date(), kind: LaneMessage.Kind, text: String, engine: String? = nil, trigger: String? = nil, device: String? = nil, plan: UUID? = nil)

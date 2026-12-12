@@ -107,6 +107,16 @@ public enum RemotePage {
             "assistantGrants": L("비서가 받은 허락", "Allowed for the assistant"),
             "assistantGrantCancel": L("취소", "Cancel"),
             "assistantRoutines": L("루틴", "Routines"),
+            "assistantEngines": L("엔진", "Engines"),
+            "engineOn": L("연결됨 · 남은 {n}%", "Connected · {n}% left"),
+            "engineBelow": L("남은 {n}% · 하한 아래", "{n}% left · under the floor"),
+            "engineLogin": L("로그인 필요 (Mac에서)", "Sign-in needed (on the Mac)"),
+            "engineChecking": L("확인 중…", "Checking…"),
+            "engineOff": L("안 씀", "Not used"),
+            "engineUp": L("위로", "Up"),
+            "engineDown": L("아래로", "Down"),
+            "engineFloor": L("엔진마다 남겨 둘 사용량 {n}%", "Each engine keeps {n}%"),
+            "engineNote": L("위에서부터 차례로 써. 로그인이 풀렸거나 한도에 걸리면 다음 엔진이 바로 이어받아.", "Tried top to bottom; a signed-out or used-up engine hands the turn to the next at once."),
             "assistantAlwaysOn": L("항상 켜짐", "Always on"),
             "assistant_opinion": L("읽기 전용", "read-only"),
             "assistant_work": L("작업", "work"),
@@ -588,16 +598,19 @@ mark { background:rgba(255,214,10,.45); color:inherit; border-radius:3px; paddin
 #boardTabs button { flex:1; border:0; background:none; color:var(--dim); font-size:13px; font-weight:600; padding:6px 0; border-radius:7px; }
 #boardTabs button[aria-selected="true"] { background:var(--box); color:var(--text); box-shadow:0 1px 3px rgba(0,0,0,.15); }
 #boardText { white-space:pre-wrap; overflow-wrap:anywhere; font-size:13px; line-height:1.5; }
-#boardRoutines .aroutine { display:flex; align-items:center; gap:8px; padding:6px 0; border-top:1px solid var(--line); }
-#boardRoutines .aroutine:first-child { border-top:0; }
-#boardRoutines .aroutine span { flex:1; font-size:15px; }
-#boardRoutines .aroutine i { font-style:normal; color:var(--dim); font-size:12px; }
+#boardRoutines .aroutine, #boardEngines .aroutine { display:flex; align-items:center; gap:8px; padding:6px 0; border-top:1px solid var(--line); }
+#boardRoutines .aroutine:first-child, #boardEngines .aroutine:first-child { border-top:0; }
+#boardRoutines .aroutine span, #boardEngines .aroutine span { flex:1; font-size:15px; }
+#boardRoutines .aroutine i, #boardEngines .aroutine i { font-style:normal; color:var(--dim); font-size:12px; }
 /* On and off: an iOS switch, the whole row's height. */
-#boardRoutines .sw { position:relative; flex:none; width:51px; height:31px; border:0; padding:0; border-radius:16px; background:var(--fill); transition:background .2s; }
-#boardRoutines .sw::after { content:''; position:absolute; left:2px; top:2px; width:27px; height:27px; border-radius:50%; background:#fff; box-shadow:0 2px 4px rgba(0,0,0,.25); transition:transform .2s; }
-#boardRoutines .sw[aria-checked="true"] { background:#34c759; }
-#boardRoutines .sw[aria-checked="true"]::after { transform:translateX(20px); }
-#boardRoutines .sw:disabled { opacity:.6; }
+#boardRoutines .sw, #boardEngines .sw { position:relative; flex:none; width:51px; height:31px; border:0; padding:0; border-radius:16px; background:var(--fill); transition:background .2s; }
+#boardRoutines .sw::after, #boardEngines .sw::after { content:''; position:absolute; left:2px; top:2px; width:27px; height:27px; border-radius:50%; background:#fff; box-shadow:0 2px 4px rgba(0,0,0,.25); transition:transform .2s; }
+#boardRoutines .sw[aria-checked="true"], #boardEngines .sw[aria-checked="true"] { background:#34c759; }
+#boardRoutines .sw[aria-checked="true"]::after, #boardEngines .sw[aria-checked="true"]::after { transform:translateX(20px); }
+#boardRoutines .sw:disabled, #boardEngines .sw:disabled { opacity:.6; }
+#boardEngines .aeng { flex:none; min-width:36px; height:36px; border:0; border-radius:8px; background:var(--fill); color:var(--text); font-size:14px; }
+#boardEngines .aeng:disabled { opacity:.35; }
+#boardEngines .note { color:var(--dim); font-size:12px; padding-top:6px; }
 /* The assistant's "Next 22:00 · …" opens the same panel as the board button. */
 #chatSub.tap { pointer-events:auto; cursor:pointer; }
 #chatSub.tap::after { content:' ›'; }
@@ -798,8 +811,8 @@ body.ndrag #notes, body.ndrag #notesShade, body.ninstant #notes, body.ninstant #
     <button class="tool hidden" id="activityTool" aria-haspopup="dialog"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg></button>
     <button class="tool hidden" id="notesTool" aria-haspopup="dialog"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4.5" y="3" width="15" height="18" rx="2.5"/><path d="M8.5 8h7M8.5 12h7M8.5 16h4"/></svg></button>
   </div>
-  <div id="boardPanel" class="hidden"><div id="boardTabs" role="tablist" hidden><button role="tab" data-tab="routines" id="boardTabR" aria-controls="boardRoutines"></button><button role="tab" data-tab="board" id="boardTabB" aria-controls="boardText"></button></div>
-    <b id="boardTitle"></b><section id="boardRoutines" role="tabpanel" aria-labelledby="boardTabR"></section><div id="boardText" role="tabpanel" aria-labelledby="boardTabB"></div></div>
+  <div id="boardPanel" class="hidden"><div id="boardTabs" role="tablist" hidden><button role="tab" data-tab="routines" id="boardTabR" aria-controls="boardRoutines"></button><button role="tab" data-tab="engines" id="boardTabE" aria-controls="boardEngines"></button><button role="tab" data-tab="board" id="boardTabB" aria-controls="boardText"></button></div>
+    <b id="boardTitle"></b><section id="boardRoutines" role="tabpanel" aria-labelledby="boardTabR"></section><section id="boardEngines" role="tabpanel" aria-labelledby="boardTabE"></section><div id="boardText" role="tabpanel" aria-labelledby="boardTabB"></div></div>
   <div class="scroll" id="chatScroll"><div id="turns"></div><div id="approvals"></div></div>
   <footer id="footer">
     <button id="toBottom" class="gone" aria-label="bottom"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v16M5 13l7 7 7-7"/></svg></button>
@@ -2423,6 +2436,7 @@ function assistantTurn(m, state, action, day) {
     if (m.kind === 'brief') h += '<div class="apill">' + esc([S.assistantBrief, time].filter(Boolean).join(' · ')) + '</div>';
     if (spoken) h += '<div class="who"><span class="aidot" style="--cl:var(--accent);--cd:var(--accent)"></span>' + esc(state.name || S.assistant) +
       (m.engine ? ' <span class="model">' + esc(m.engine) + '</span>' : '') + '</div>';
+    if (spoken && m.handoff) h += '<div class="aline"><span>↻ ' + esc(m.handoff) + '</span></div>';
     if (m.kind === 'link' && m.text) h += '<div class="aline"><span>' + esc(m.text.replace(/^↳ /, '')) + '</span></div>';
     else if (m.text && !(m.kind === 'note' && m.text === '…')) h += '<div class="md">' + markdown(m.text) + '</div>';
     if (m.kind === 'plan' && m.plan) h += assistantPlan(m.plan, state.owner, action);
@@ -2446,7 +2460,9 @@ async function loadAssistant() {
     $('footer').classList.toggle('hidden', !state.enabled || !state.owner || !state.setup);
     // The board and the routines are behind the header's button (and the subtitle), not on top of the messages.
     // Routines alone keep it: an empty board must not hide the switches.
-    const routines = state.routines || [], panel = state.enabled && (!!state.board || routines.length > 0);
+    // The engines tab is there on the host even while the assistant is off (the order only saves).
+    const routines = state.routines || [], engines = state.engines || [];
+    const panel = (state.enabled && (!!state.board || routines.length > 0)) || (state.owner && engines.length > 0);
     $('boardTool').classList.toggle('hidden', !panel); subTap(panel);
     if (!panel) boardShow(false);
     $('activityTool').classList.toggle('hidden', !state.enabled || !state.owner);
@@ -2460,7 +2476,19 @@ async function loadAssistant() {
       '<div class="aroutine"><span>' + esc(r.name) + '<br><i>' + esc(r.when) + '</i></span>' + (r.fixed ? '<i>' + esc(S.assistantAlwaysOn) + '</i>'
         : '<button class="sw" role="switch" aria-checked="' + !!r.on + '" aria-label="' + esc(r.name) + '" data-routine="routine/' + esc(r.id) + '/' + (r.on ? 'off' : 'on') + '"></button>') + '</div>').join('');
     if (!$('boardRoutines').querySelector('.sw:disabled')) lastRoutines = routineSig;
-    boardTabs(!!state.board, routines.length > 0);
+    const engineSig = stable(engines) + state.floor;
+    if (engineSig !== lastEngines && !$('boardEngines').querySelector('button:disabled[data-busy]')) {
+      const id = g => esc(g.id), last = engines.length - 1;
+      $('boardEngines').innerHTML = engines.map((g, i) => '<div class="aroutine"><span>' + esc((i + 1) + '. ' + g.name) + '<br><i>' + esc(engineLine(g)) + '</i></span>' +
+        '<button class="aeng" data-engine="engine/' + id(g) + '/up" aria-label="' + esc(S.engineUp) + '"' + (i === 0 ? ' disabled' : '') + '>▲</button>' +
+        '<button class="aeng" data-engine="engine/' + id(g) + '/down" aria-label="' + esc(S.engineDown) + '"' + (i === last ? ' disabled' : '') + '>▼</button>' +
+        '<button class="sw" role="switch" aria-checked="' + !!g.on + '" aria-label="' + esc(g.name) + '" data-engine="engine/' + id(g) + '/' + (g.on ? 'off' : 'on') + '"></button></div>').join('') +
+        (engines.length ? '<div class="aroutine"><span>' + esc(S.engineFloor.replace('{n}', state.floor)) + '</span>' +
+          '<button class="aeng" data-engine="floor/' + Math.max(0, state.floor - 5) + '" aria-label="−5%">−</button>' +
+          '<button class="aeng" data-engine="floor/' + Math.min(95, state.floor + 5) + '" aria-label="+5%">+</button></div><div class="note">' + esc(S.engineNote) + '</div>' : '');
+      lastEngines = engineSig;
+    }
+    boardTabs({ routines: state.enabled && routines.length > 0, engines: !!state.owner && engines.length > 0, board: state.enabled && !!state.board });
     // Today's date too: past midnight "Today" moves to the day before.
     // The same answer object (a 304) has the same text: it is not serialized again every poll.
     if (state !== lastAssistantState) { lastAssistantState = state; lastAssistantText = stable(state.messages) + stable(state.silent || []) + stable(state.grants || []); }
@@ -2532,17 +2560,26 @@ async function loadAssistant() {
   }
 }
 // One panel, two tabs [Routines | Board]; it opens on Routines. With only one of them the tabs hide and its title shows.
-let boardTab = 'routines', lastRoutines = '';
-function boardTabs(board, routines) {
-  const tab = !routines ? 'board' : !board ? 'routines' : boardTab;
-  $('boardTabs').hidden = !(board && routines);
-  $('boardTabs').querySelectorAll('[data-tab]').forEach(b => { b.setAttribute('aria-selected', b.dataset.tab === tab ? 'true' : 'false'); b.tabIndex = b.dataset.tab === tab ? 0 : -1; });
-  $('boardTitle').textContent = board && routines ? '' : tab === 'board' ? S.assistantBoard : S.assistantRoutines;
-  $('boardTitle').hidden = board && routines;
-  $('boardRoutines').hidden = tab !== 'routines'; $('boardText').hidden = tab !== 'board';
+// Three tabs [Routines | Engines | Board], only those with something in them; one alone shows its title instead.
+let boardTab = 'routines', lastRoutines = '', lastEngines = '', boardHave = {};
+const BOARD_TABS = ['routines', 'engines', 'board'];
+const boardTitleOf = t => t === 'board' ? S.assistantBoard : t === 'engines' ? S.assistantEngines : S.assistantRoutines;
+function boardTabs(have) {
+  if (have) boardHave = have;
+  const shown = BOARD_TABS.filter(t => boardHave[t]), many = shown.length > 1;
+  const tab = shown.includes(boardTab) ? boardTab : shown[0] || 'routines';
+  $('boardTabs').hidden = !many;
+  $('boardTabs').querySelectorAll('[data-tab]').forEach(b => { b.hidden = !boardHave[b.dataset.tab]; b.setAttribute('aria-selected', b.dataset.tab === tab ? 'true' : 'false'); b.tabIndex = b.dataset.tab === tab ? 0 : -1; });
+  $('boardTitle').textContent = many ? '' : boardTitleOf(tab);
+  $('boardTitle').hidden = many;
+  $('boardRoutines').hidden = tab !== 'routines'; $('boardEngines').hidden = tab !== 'engines'; $('boardText').hidden = tab !== 'board';
+}
+function engineLine(g) {
+  const state = g.signedOut ? S.engineLogin : g.left == null ? S.engineChecking : (g.below ? S.engineBelow : S.engineOn).replace('{n}', g.left);
+  return (g.on ? '' : S.engineOff + ' · ') + state;
 }
 function boardShow(on) {
-  if (on && $('boardPanel').classList.contains('hidden')) { boardTab = 'routines'; boardTabs(!!$('boardText').textContent, !!$('boardRoutines').children.length); }
+  if (on && $('boardPanel').classList.contains('hidden')) { boardTab = 'routines'; boardTabs(); }
   $('boardPanel').classList.toggle('hidden', !on); $('boardTool').setAttribute('aria-expanded', on ? 'true' : 'false');
   $('chatSub').setAttribute('aria-expanded', on ? 'true' : 'false');
 }
@@ -2556,15 +2593,16 @@ $('boardTool').setAttribute('aria-label', S.assistantBoard);
 $('boardTool').addEventListener('click', boardToggle);
 $('chatSub').addEventListener('click', e => { if ($('chatSub').classList.contains('tap')) boardToggle(e); });
 $('chatSub').addEventListener('keydown', e => { if ($('chatSub').classList.contains('tap') && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); boardToggle(e); } });
-$('boardTabs').querySelectorAll('[data-tab]').forEach(b => { b.textContent = b.dataset.tab === 'board' ? S.assistantBoard : S.assistantRoutines; });
+$('boardTabs').querySelectorAll('[data-tab]').forEach(b => { b.textContent = boardTitleOf(b.dataset.tab); });
 $('boardTabs').addEventListener('click', e => {
   const b = e.target.closest('[data-tab]');
   if (!b) return;
-  e.stopPropagation(); boardTab = b.dataset.tab; boardTabs(true, true);
+  e.stopPropagation(); boardTab = b.dataset.tab; boardTabs();
 });
 $('boardTabs').addEventListener('keydown', e => {
   if (!['ArrowLeft', 'ArrowRight'].includes(e.key)) return;
-  e.preventDefault(); boardTab = boardTab === 'routines' ? 'board' : 'routines'; boardTabs(true, true);
+  const shown = BOARD_TABS.filter(t => boardHave[t]), at = Math.max(0, shown.indexOf(boardTab));
+  e.preventDefault(); boardTab = shown[(at + (e.key === 'ArrowRight' ? 1 : shown.length - 1)) % shown.length] || 'routines'; boardTabs();
   $('boardTabs').querySelector('[data-tab="' + boardTab + '"]').focus();
 });
 // 활동: the assistant's record in the bottom sheet, read only. One row per task; a row opens its course (why it woke,
@@ -2693,6 +2731,18 @@ $('boardRoutines').addEventListener('click', async e => {
   b.disabled = true; b.setAttribute('aria-checked', was === 'true' ? 'false' : 'true');
   try { await api('/api/assistant/' + b.dataset.routine, {}); b.disabled = false; lastAssistant = ''; lastRoutines = ''; await loadAssistant(); }
   catch (error) { alert(error.message); b.disabled = false; b.setAttribute('aria-checked', was); lastRoutines = ''; }
+});
+// Engines: up, down, on and off, the floor ±5 — saved on the host Mac at once (logged there with an undo).
+$('boardEngines').addEventListener('click', async e => {
+  const b = e.target.closest('[data-engine]');
+  if (!b || current !== 'assistant' || b.disabled) return;
+  e.stopPropagation();
+  const was = b.getAttribute('aria-checked');
+  b.disabled = true; b.dataset.busy = '1';
+  if (was !== null) b.setAttribute('aria-checked', was === 'true' ? 'false' : 'true');
+  try { await api('/api/assistant/' + b.dataset.engine, {}); }
+  catch (error) { alert(error.message); if (was !== null) b.setAttribute('aria-checked', was); }
+  b.disabled = false; delete b.dataset.busy; lastEngines = ''; lastAssistant = ''; await loadAssistant();
 });
 $('turns').addEventListener('click', async e => {
   const dots = e.target.closest('.amore');

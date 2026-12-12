@@ -1399,4 +1399,89 @@ expect(notesA.map(\.text) == ["Groceries [unread 2] milk", "Plan trip"] && notes
        "a marked source: one item per line, per-answer numbers gone, volatile parts out of the id only")
 AssistantPolicy.faceMarks = markBefore2
 AssistantSource.faceList = listBefore
+
+// Hand-off: a signed-out or used-up engine passes the turn on at once (the user's and the background's), the account is
+// marked and skipped next time; any other error at most errorHandoffs times; the answer says who took it over.
+expect(AssistantCenter.failureKind(.failed("Failed to authenticate: OAuth session expired and could not be refreshed")) == .login
+       && AssistantCenter.failureKind(.failed("Your access token could not be refreshed")) == .login
+       && AssistantCenter.failureKind(.failed("You've hit your limit · resets 1am")) == .quota
+       && AssistantCenter.failureKind(.failed("crashed at line 401")) == .other && AssistantCenter.failureKind(.noEngine) == .unavailable,
+       "failures are sorted into used up, signed out, no engine and the rest")
+let handStore = AssistantStore(root: root.appendingPathComponent("handoff"))
+handStore.persona = AssistantPersona(name: "Haru", setupDone: true)
+var handClock = Calendar.current.date(bySettingHour: 12, minute: 0, second: 0, of: Date())!
+let hPersonal = Account(id: "h-personal", provider: .claude, name: "개인"), hSchool = Account(id: "h-school", provider: .claude, name: "학교")
+let hGPT = Account(id: "h-gpt", provider: .codex, name: "개인"), hGem = Account(id: "h-gem", provider: .gemini, name: "Gemini")
+var handSettings = quiet(handClock); handSettings.engines = [hPersonal.id, hSchool.id, hGPT.id, hGem.id]
+handStore.settings = handSettings
+let hand = AssistantCenter(store: handStore)
+hand.now = { handClock }
+hand.engines = { [hPersonal, hSchool, hGPT, hGem] }
+hand.left = { _ in 100 }
+var lost: Set<String> = [], handTries: [String] = [], handPrompts: [String] = [], handFail: [String: String] = [:]
+hand.signedOut = { lost.contains($0.id) }
+hand.loginLost = { lost.insert($0.id) }
+hand.runTurn = { turn in
+    handTries.append(turn.account.id); handPrompts.append(turn.prompt)
+    if turn.account.id == hPersonal.id {
+        hand.recordTool("assistant_self_note", arguments: ["note": "x"], result: ["content": [["type": "text", "text": "Saved."]]], seconds: 0.1, for: turn.room)
+    }
+    if let why = handFail[turn.account.id] { return .failure(.failed(why)) }
+    return .success("answer from " + turn.account.id)
+}
+let authError = "Failed to authenticate: OAuth session expired and could not be refreshed"
+handFail = [hPersonal.id: authError]
+let handWake = try handStore.scheduleWake(at: handClock.addingTimeInterval(700), reason: "Morning check", now: handClock)
+handClock = handWake.at.addingTimeInterval(1)
+hand.enabled = true
+spin { hand.working == nil }
+expect(handTries == [hPersonal.id, hSchool.id] && lost == [hPersonal.id], "a background wake hands a signed-out engine's turn on and marks it: \(handTries) \(lost)")
+expect(handPrompts.last?.contains("[Hand-off]") == true && handPrompts.last?.contains("assistant_self_note {\"note\":\"x\"} → ok: Saved.") == true,
+       "the next engine reads why the first stopped and each call it already made, with its result")
+expect(handStore.budget(now: handClock).wakes == 1, "a handed-on wake counts once against the day's limit: \(handStore.budget(now: handClock).wakes)")
+let wakeAnswer = hand.laneMessages.last
+expect(wakeAnswer?.engine == "Claude (학교)" && wakeAnswer?.handoff?.contains("Claude (개인)") == true && wakeAnswer?.handoff?.contains("Claude (학교)") == true,
+       "the answer says who took it over: \(String(describing: wakeAnswer?.handoff))")
+expect((hand.remote()["messages"] as? [[String: Any]])?.last?["handoff"] as? String == wakeAnswer?.handoff, "the iPhone gets the line too")
+// The user's next question skips the signed-out account.
+handTries = []; handClock = handClock.addingTimeInterval(60)
+expect(hand.send("Lucrezia 메일 답장 초안") == nil, "the user writes")
+spin { hand.working == nil }
+expect(handTries == [hSchool.id] && hand.laneMessages.last?.handoff == nil, "a signed-out account is not asked again: \(handTries)")
+// Other errors: at most errorHandoffs hand-offs, then the user hears why, with what failed before.
+lost = []; handTries = []; handClock = handClock.addingTimeInterval(60)
+handFail = [hPersonal.id: "boom crash", hSchool.id: "boom crash", hGPT.id: "boom crash", hGem.id: "boom crash"]
+_ = hand.send("Again")
+spin { hand.working == nil }
+expect(handTries == [hPersonal.id, hSchool.id, hGPT.id] && lost.isEmpty, "a crash hands on at most \(AssistantCenter.errorHandoffs) times: \(handTries)")
+expect(handPrompts.last?.contains("stopped with this error") == true && hand.laneMessages.last?.kind == .note
+       && hand.laneMessages.last?.text.contains("boom crash") == true, "the next engine judges the error; at the end the user hears it")
+// Used up and signed out do not count against it.
+handTries = []; handClock = handClock.addingTimeInterval(60)
+handFail = [hPersonal.id: "You've hit your limit · resets 1am", hSchool.id: authError, hGPT.id: "boom crash"]
+_ = hand.send("Once more")
+spin { hand.working == nil }
+expect(handTries == [hPersonal.id, hSchool.id, hGPT.id, hGem.id] && lost == [hSchool.id] && hand.laneMessages.last?.engine == "Gemini"
+       && hand.laneMessages.last?.handoff?.components(separatedBy: " · ").count == 3, "limits and sign-ins hand on freely: \(handTries)")
+// A loose sign-in word (an outside tool's "unauthorized") hands on without marking the engine.
+handTries = []; lost = []; handClock = handClock.addingTimeInterval(60)
+handFail = [hPersonal.id: "MCP server: 401 Unauthorized"]
+_ = hand.send("Loose")
+spin { hand.working == nil }
+expect(handTries == [hPersonal.id, hSchool.id] && lost.isEmpty && AssistantCenter.engineSignedOut(authError),
+       "only the CLI's own sign-in failure marks the account: \(handTries) \(lost)")
+hand.enabled = false
+// Engines: on and off, moved, the floor — from the window, the iPhone or a card, also while the assistant is off.
+hand.setEngine(hSchool.id, on: false)
+expect(hand.orderedEngines.map(\.id) == [hPersonal.id, hGPT.id, hGem.id] && hand.allEngines().count == 4 && handStore.settings.enginesOff == [hSchool.id],
+       "an engine switched off keeps its place but never answers")
+expect(hand.remoteAction(["engine", hGPT.id, "up"], text: "") == nil && hand.allEngines().map(\.id) == [hPersonal.id, hGPT.id, hSchool.id, hGem.id]
+       && hand.remoteAction(["floor", "20"], text: "") == nil && handStore.settings.floor == 20
+       && hand.remoteAction(["engine", "nobody", "up"], text: "") != nil, "the iPhone moves engines and the floor while the assistant is off")
+let engineRows = hand.remote()["engines"] as? [[String: Any]] ?? []
+expect(engineRows.count == 4 && engineRows[2]["on"] as? Bool == false && engineRows[0]["left"] as? Int == 100, "the iPhone gets each engine's state")
+expect(hand.settingHistory().contains { $0.key == "engines" && $0.by == "iPhone" } && hand.settingHistory().contains { $0.key == "engines_off" && $0.by == "window" },
+       "engine changes are logged (with their undo)")
+expect(hand.shownValue("engines", .list([hSchool.id, hGPT.id])) == "Claude (학교), ChatGPT (개인)",
+       "a card shows engines by name")
 print("PASS: AIAssistant contract")

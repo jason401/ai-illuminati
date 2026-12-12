@@ -93,6 +93,7 @@ usage, the isolated CLI launch, notifications, and Mac and phone screens.
 | Identity and memory survive changing engines and hand-overs between Macs. The conversation, schedules and approval history are stored under the assistant folder. | App | assistant_contract | Full test |
 | Fixed limits live in `AssistantLimits` only. The lane changes settings only through the registry (`AssistantSettingKey`): a-grade at once with an undo in the user's own turn, everything else a card; outside writing, workers and the digest never change settings; every change is logged and undoable. | App | assistant_contract | Full test |
 | Routines and added sources are the user's lists (`AssistantRoutine`, `AssistantFeed` in the settings): a routine runs at a time, every N minutes inside its hours (never more often than the user's minimum), or on a change; one that skips when nothing is new takes no turn; its instructions are the user's words and its sources' new lines are outside data; the night pass is always there and on (only its time and name change); the tools a routine lists run without a card in its own turns only (approving it switches a newly listed tool that was off on as ask; an irreversible one still asks and stays off); adding or doing more is a card, less is at once with an undo; an added source is one read tool of a server the assistant sees, called with fixed arguments. | App | assistant_contract | Full test |
+| A turn whose engine is used up, signed out or cannot run goes to the next engine in the user's order at once (the user's and the background's); any other failure at most `errorHandoffs` times per turn, the next engine reading the error and the tools already called first; a signed-out engine is reported (`loginLost`) and skipped while `signedOut` says so; the answer carries who took it over (`LaneMessage.handoff`). Engines the user switches off (`enginesOff`) keep their place but never answer; the order and the switches change while the assistant is off, never on another Mac's copy. | App | assistant_contract | Full test |
 | The app reads calendar, mail headers, Notion, TODOs and the added sources with its own fixed queries; a tool-less digest turns changes into marked facts and wakes a change routine only when it says so or a line has one of that routine's words; the user's own facts outrank everything else; a new progress or status line replaces the current one on its subject (never a higher rank), decisions, people, events and deadlines close only by an explicit supersedes, and an unknown supersedes id keeps the new fact. | App | assistant_contract | Full test |
 
 Public API: `AssistantCenter` drives the screens and accepts app callbacks, `AssistantStore` owns persistent
@@ -107,6 +108,11 @@ state, `AssistantTools` and `AssistantPolicy` connect to the tool gateway. `Assi
 off in AI Face; `AssistantPolicy.appRead`/`appTool`/`appReadNames` are the fixed lists plus marked reads, so the App's tool table and
 gate need no new names for a new AI Face read. `AssistantFiles` exposes only approved file reads.
 `AssistantContext` assembles stateless prompts and exposes the quiet response convention for tests.
+Engine hand-off and list (2026-12-11): `AssistantCenter.signedOut`/`loginLost` let the App say which accounts need a sign-in and
+hear of a failed one (the usage readings live in the App); `FailureKind`, `failureKind(_:)`, `engineSignedOut(_:)` and `errorHandoffs` are the rule the
+contract checks; `allEngines(_:)` (off ones included), `enginesEditable`, `moveEngine`, `setEngine` and `engineRows` are what the
+settings window and the iPhone page edit and show; `shownValue(_:_:)` shows an engine list by name; `LaneMessage.handoff` and
+`AssistantSettings.enginesOff`/`isOff(_:)` carry the line and the switches.
 `AssistantCenter.todoBoard` lets the app resolve a TODO board's id when a plan is proposed (a renamed board never takes approved work);
 `AssistantCenter.forwarded` and `send(_:pictures:device:delivered:)` report when the host Mac received words (and pictures) written on another Mac;
 pictures (2026-12-07): `LaneMessage.pictures`/`pictureIDs` name a user message's pictures, `AssistantStore.addPicture`, `pictureURL` and
@@ -1452,7 +1458,8 @@ Allow for an outside tool and Allow during this split for a sub-room's command) 
 `delete(_:room:)` (2026-12-06: `POST /api/chat/<id>/rename`, `/pin`, `/delete`, a chat row's swipe on the page, the Mac's right-click
 Rename, Pin and Delete without a window on the Mac: the page asks before deleting; a chat answering, or with a job running, is refused). `InboxLogin` and `InboxOutside` (`shared`, `logins`,
 `signIn`; 2026-12-05): an outside MCP server that stopped for its sign-in lives in AIIntegrations, which AIChat may not import, so the
-App hands the servers to the inbox and its Sign In button back. `InboxWatch` (`shared`, `Item` and its fields, `appeared`, `start`, `stop`, `ids`; 2026-12-05):
+App hands the servers to the inbox and its Sign In button back. `InboxLogin.account` and `InboxOutside.accounts`, `signInAccount`,
+`dismissAccount` (2026-12-11): the same for an AI account whose login expired (the usage readings and the login live in the App). `InboxWatch` (`shared`, `Item` and its fields, `appeared`, `start`, `stop`, `ids`; 2026-12-05):
 the iPhone notifications follow new inbox items, which only AIChat can work out, and are sent by AIRemote, which only the App may
 use: the App starts it while a phone is subscribed and sends what it reports.
 

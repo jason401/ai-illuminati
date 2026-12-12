@@ -128,7 +128,7 @@ public final class AssistantStore {
             var list = messages(in: file)
             guard let i = list.firstIndex(where: { $0.id == id }) else { continue }
             gone = list[i]
-            list[i].text = ""; list[i].chips = nil; list[i].pictures = nil; list[i].forgotten = true
+            list[i].text = ""; list[i].chips = nil; list[i].pictures = nil; list[i].handoff = nil; list[i].forgotten = true
             let body = list.compactMap { try? Self.encoder.encode($0) }.map { String(decoding: $0, as: UTF8.self) }.joined(separator: "\n") + "\n"
             do { try body.write(to: file, atomically: true, encoding: .utf8) } catch { return false }
             break

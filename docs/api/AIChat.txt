@@ -385,14 +385,18 @@ FolderSources.counts | @Published var counts: [String : Int] { get set }
 FolderSources.list | @Published var list: [FolderSource] { get set }
 FolderSources.shared | static let shared: FolderSources
 InboxLogin | struct InboxLogin
+InboxLogin.account | let account: String?
 InboxLogin.at | let at: Date
-InboxLogin.init(server:oauth:at:) | init(server: String, oauth: Bool, at: Date)
+InboxLogin.init(server:oauth:at:account:) | init(server: String, oauth: Bool, at: Date, account: String? = nil)
 InboxLogin.oauth | let oauth: Bool
 InboxLogin.server | let server: String
 InboxOutside | final class InboxOutside
+InboxOutside.accounts | @Published var accounts: [InboxLogin] { get set }
+InboxOutside.dismissAccount | var dismissAccount: ((String) -> Void)?
 InboxOutside.logins | @Published var logins: [InboxLogin] { get set }
 InboxOutside.shared | static let shared: InboxOutside
 InboxOutside.signIn | var signIn: ((String) -> Void)?
+InboxOutside.signInAccount | var signInAccount: ((String) -> Void)?
 InboxWatch | final class InboxWatch
 InboxWatch.Item | struct Item
 InboxWatch.Item.body | let body: String

@@ -22,6 +22,7 @@ public struct LaneMessage: Codable, Identifiable, Equatable {
     public var forgotten: Bool? = nil     // "잊기": the text is gone, the place stays
     public var chips: [LaneChip]? = nil   // what this turn changed (a setting, a fact): shown under it with an undo
     public var pictures: [UUID]? = nil    // the user's pictures (AssistantStore pictures/<id>.png); forgetting deletes them
+    public var handoff: String? = nil     // another engine took the turn over: "Claude (개인) 로그인 풀림 → Claude (학교) 넘겨받음"
     public init(id: UUID = UUID(), at: Date = Date(), kind: Kind, text: String, engine: String? = nil, trigger: String? = nil,
                 device: String? = nil, plan: UUID? = nil) {
         self.id = id; self.at = at; self.kind = kind; self.text = text; self.engine = engine; self.trigger = trigger
@@ -186,10 +187,12 @@ public struct AssistantSettings: Codable, Equatable {
     public var routines: [AssistantRoutine]? = nil
     public var feeds: [AssistantFeed]? = nil
     public var everyMinimum: Int? = nil        // the shortest "every N" a routine may have (minutes)
+    public var enginesOff: [String]? = nil     // account ids the assistant never uses (they keep their place in the order)
     // A new install reads only the TODO board: the calendar, mail and iMessage need AI Face, added sources an outside server.
     public init() { routines = AssistantRoutine.starter; sources = [AssistantSource.todo.rawValue] }
 
     public var past: Int { pastDays ?? 14 }
+    public func isOff(_ engine: String) -> Bool { enginesOff?.contains(engine) == true }
     public var future: Int { futureDays ?? 60 }
     public var synced: [AssistantSource] { (sources ?? AssistantSource.defaults.map(\.rawValue)).compactMap(AssistantSource.init(rawValue:)) }
     public var digestMode: String { digest ?? "auto" }

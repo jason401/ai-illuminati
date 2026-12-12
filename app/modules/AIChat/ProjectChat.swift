@@ -588,6 +588,15 @@ extension Discussion {
         var start = reviewers.isEmpty || run.noPush ? nil : selected.isDocuments
             ? backup.flatMap { ProjectSnapshot.documents(backup: $0, root: reviewRoot) } : ProjectSnapshot.take(root: reviewRoot)
         if let todoReviewBase { start?.head = todoReviewBase }
+        // A paper project (PaperProject): where it stood, so the check after the answer runs only when the answer changed it.
+        let paperHead: String?? = !selected.isDocuments && PaperProject.isPaper(selected.root) ? .some(PaperProject.head(selected.root)) : nil
+        // Errors the last answer left (its paperCheck) are this answer's to fix first.
+        if paperHead != nil {
+            let read = { () -> PaperProject.Check? in let turns = self.conversation(id).turns; return index > 0 && turns.indices.contains(index - 1) ? turns[index - 1].paperCheck : nil }
+            if let left = Thread.isMainThread ? read() : DispatchQueue.main.sync(execute: read), left.errors > 0 {
+                checkpoint += "\n[paper_check after the last answer left \(left.errors) errors — fix them first]\n" + left.lines.prefix(20).joined(separator: "\n")
+            }
+        }
         if let backup { start?.folders = ProjectSnapshot.editedFolders(backup: backup, skip: [reviewRoot, Self.chatFolder(id).path]) }
         // A cloud reviewer that may check and commit a local model's work now: allowed in this chat and signed in.
         func finisherOK(_ reviewerID: String) -> Bool {
@@ -829,6 +838,39 @@ extension Discussion {
                         if turn.moreAnswers == nil { turn.moreAnswers = [] }
                         turn.moreAnswers?.append(ChatTurn.Entry(round: 1, speaker: self.label(reviewer), text: reviewText, failed: failed, model: failed ? nil : reviewed.name))
                     }
+                }
+                // A paper project: when this answer changed the manuscript, results or citations, the app runs its own
+                // paper_check; errors go back to the same AI once (before the push), and the result shows under the answer.
+                let paperTouched = paperHead != nil && account.provider != .ollama && !cancellation.isCancelled && PaperProject.touched(root: selected.root, since: paperHead ?? nil)
+                if paperTouched, var check = PaperProject.check(root: selected.root, token: cancellation) {
+                    if check.errors > 0 {
+                        run.endAttempt(); run.nextAttempt()
+                        workspace.projectGeneration = run.generation; activeWorkspace = workspace
+                        checkpoint = run.checkpoint("Work done by " + speaker + "; paper_check found errors. Fix them; do not redo finished steps.")
+                        changeTurn(id, index) { $0.status = speaker + L(" · paper_check 오류 고치는 중", " · fixing paper_check errors") }
+                        let read = { self.conversation(id).turns.indices.contains(index) ? self.conversation(id).turns[index].final : nil }
+                        let shown = (Thread.isMainThread ? read() : DispatchQueue.main.sync(execute: read)) ?? text
+                        let fixed = attempt(PaperProject.fixNote(check), transcript: transcript + "\n[" + speaker + "]\n" + shown,
+                                            fresh: fresh.map { $0 + "\n[" + speaker + "]\n" + shown })
+                        run.endAttempt()
+                        if case .success(let raw) = fixed, !cancellation.isCancelled {
+                            let (tagless, mood) = ChatApp.face.extract(raw)
+                            if let mood { ChatApp.face.show(mood) }
+                            let (body, newState) = Self.extractState(tagless)
+                            if let newState { self.saveState(newState, room: id, index: index) }
+                            let reply = ChatInputRequest.extract(body).reply
+                            changeTurn(id, index, save: true) {
+                                $0.final = shown + "\n\n---\n\n**" + L("paper_check 반영", "After paper_check") + "**\n\n" + reply
+                                $0.partial = nil; $0.activity = nil; $0.status = ""
+                            }
+                        }
+                        check = PaperProject.check(root: selected.root, token: cancellation) ?? check
+                    }
+                    run.setAppStep(5, check.summary, check.errors == 0 ? .done : .blocked)
+                    let result = check
+                    changeTurn(id, index, save: true) { $0.paperCheck = result }
+                } else if paperTouched, !cancellation.isCancelled {
+                    run.setAppStep(5, L("paper_check를 실행하지 못했어요", "paper_check could not run"), .blocked)
                 }
                 // A split's finish pushes every step's commits: only after the group's review and its fixes went through.
                 if run.pushWanted, run.isTodoPiece, let problem, !cancellation.isCancelled {

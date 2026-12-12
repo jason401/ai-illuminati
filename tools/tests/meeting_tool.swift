@@ -191,6 +191,12 @@ func testMeetingTool() {
     expect(halted != nil && stopped.contains("stopped") && stoppedCard?.headline?.hasPrefix(L("회의 멈춤", "Meeting stopped")) == true,
            "stop: the meeting stops and meeting_result says so: \(stopped) / \(stoppedCard?.headline ?? "")")
 
+    // preset paper_review (paper plan ⑤): the three views go into the brief; the result says where to save it.
+    let paperBrief = ConveneLink.paperBrief("The draft is manuscript/main.md.")
+    expect(paperBrief.contains("Physics") && paperBrief.contains("Experiment") && paperBrief.contains("Skeptic") && paperBrief.hasSuffix("The draft is manuscript/main.md.")
+           && ConveneLink.paperSaveNote("2026-12-11").contains("reviews/2026-12-11.md") && ConveneLink.paperSaveNote("2026-12-11").contains("todo_add"),
+           "the paper review preset adds the panel and the save rule")
+
     // The answer ended: a meeting still running stops with it.
     let ended = PeerLink.Session(room: UUID(), turn: nil) { _, _ in "" }
     let late = HeldMeeting(id: UUID(), asker: claude.id, names: [], token: DebateCancellation())

@@ -1135,7 +1135,71 @@ func testProjectCreate() {
     let lateProject = try! ProjectCreator.create(try! ProjectCreator.prepare(name: "late", location: nil, isPrivate: true, token: nil).plan, token: nil)
     expect(lateProject.root.hasSuffix("/Documents/Projects/late") && remoteMain("late") == (try? ProjectProcess.git(["rev-parse", "HEAD"], root: lateProject.root)),
            "origin added and pushed, default place made")
-    print("PASS: new project (names and places, gh missing/logged out/offline, card first, deny makes nothing, folder + first commit + GitHub + push + linked chat, retry pushes only, foreign origin refused, Enterprise chats without it)")
+
+    // kind "paper" (paper plan ①): the template is the first commit, private; an existing folder gets only what it lacks
+    // (raw data stays out); a paper repository already on GitHub is linked as it is, whatever its folder name.
+    let savedSource = PaperProject.source, savedCSL = PaperProject.cslURL
+    PaperProject.source = URL(fileURLWithPath: fm.currentDirectoryPath).appendingPathComponent("tools/paper"); PaperProject.cslURL = nil
+    defer { PaperProject.source = savedSource; PaperProject.cslURL = savedCSL }
+    expect(link.tools(context: context).first.flatMap { (($0["inputSchema"] as? [String: Any])?["properties"] as? [String: Any])?["kind"] as? [String: Any] }
+        .flatMap { $0["enum"] as? [String] }?.contains("paper") == true, "create_project offers kind paper")
+    reply = create(["name": "lw-paper", "location": projects.path, "kind": "paper"], allow: true)
+    let paperRoot = projects.resolvingSymlinksInPath().path + "/lw-paper"
+    expect(reply["isError"] as? Bool == false && PaperProject.isPaper(paperRoot)
+           && ["tools/paper_check.py", "tools/cite_evidence.py", "tools/data_manifest.py", ".ai-illuminati.json", "data/MANIFEST.tsv", "sources/citations.tsv"].allSatisfy { fm.fileExists(atPath: paperRoot + "/" + $0) },
+           "paper: the template and the scripts: \(reply)")
+    expect(remoteMain("lw-paper") == (try? ProjectProcess.git(["rev-parse", "HEAD"], root: paperRoot)) && (try? ProjectProcess.git(["rev-list", "--count", "HEAD"], root: paperRoot)) == "1"
+           && (try? ProjectProcess.git(["status", "--porcelain"], root: paperRoot)) == ""
+           && (try? String(contentsOfFile: remotes.appendingPathComponent("lw-paper.visibility").path, encoding: .utf8))?.contains("--private") == true
+           && added.last?.1 == "lw-paper", "one template commit, pushed, private by default, a linked chat")
+    let draft = projects.appendingPathComponent("old-draft")
+    try! fm.createDirectory(at: draft.appendingPathComponent("data/raw"), withIntermediateDirectories: true)
+    try! "# My plan\n".write(to: draft.appendingPathComponent("PAPER.md"), atomically: true, encoding: .utf8)
+    try! "notes\n".write(to: draft.appendingPathComponent("notes.md"), atomically: true, encoding: .utf8)
+    try! "*.log\n".write(to: draft.appendingPathComponent(".gitignore"), atomically: true, encoding: .utf8)   // the author's own: kept, raw-data rules added
+    let big = draft.appendingPathComponent("scope.bin")
+    fm.createFile(atPath: big.path, contents: nil)
+    let handle = try! FileHandle(forWritingTo: big); try! handle.truncate(atOffset: UInt64(60 << 20)); try! handle.close()
+    fails({ try ProjectCreator.preparePaper(name: "old-draft", location: projects.path, isPrivate: true, token: nil) }, "scope.bin", "a big file stops before the card")
+    try! fm.moveItem(at: big, to: draft.appendingPathComponent("data/raw/scope.bin"))
+    let adopted = try! ProjectCreator.preparePaper(name: "old-draft", location: projects.path, isPrivate: true, token: nil)
+    expect(adopted.start == .adopt && ProjectCreator.paperSummary(adopted.plan, start: adopted.start).contains("tester/old-draft (private)"), "an existing folder is adopted")
+    let draftProject = try! ProjectCreator.createPaper(adopted.plan!, start: adopted.start, token: nil)
+    expect((try? String(contentsOfFile: draftProject.root + "/PAPER.md", encoding: .utf8)) == "# My plan\n" && fm.fileExists(atPath: draftProject.root + "/manuscript/main.md")
+           && (try? ProjectProcess.git(["ls-files", "notes.md", "data/raw/scope.bin"], root: draftProject.root)) == "notes.md"
+           && remoteMain("old-draft") == (try? ProjectProcess.git(["rev-parse", "HEAD"], root: draftProject.root)),
+           "only missing template files are added, the author's files are committed, raw data stays out, pushed")
+    expect((try? String(contentsOfFile: draftProject.root + "/.gitignore", encoding: .utf8))?.hasPrefix("*.log\n# AI Illuminati paper template") == true, "the author's .gitignore keeps its lines and gets the raw-data rules")
+    // A Git folder without origin: the author's staged work stays out of the template commit.
+    let staged = projects.appendingPathComponent("staged-draft")
+    try! fm.createDirectory(at: staged, withIntermediateDirectories: true)
+    _ = try! ProjectProcess.git(["init", "-q", "-b", "main"], root: staged.path)
+    try! "base\n".write(to: staged.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+    _ = try! ProjectProcess.git(["add", "a.txt"], root: staged.path); _ = try! ProjectProcess.git(["commit", "-qm", "base"], root: staged.path)
+    try! "half done\n".write(to: staged.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+    _ = try! ProjectProcess.git(["add", "a.txt"], root: staged.path)
+    let stagedPlan = try! ProjectCreator.preparePaper(name: "staged-draft", location: projects.path, isPrivate: true, token: nil)
+    _ = try! ProjectCreator.createPaper(stagedPlan.plan!, start: stagedPlan.start, token: nil)
+    expect((try? ProjectProcess.git(["diff", "--cached", "--name-only"], root: staged.path)) == "a.txt"
+           && (try? ProjectProcess.git(["show", "--name-only", "--format=", "HEAD"], root: staged.path))?.contains("a.txt") == false
+           && fm.fileExists(atPath: staged.path + "/PAPER.md"), "staged work stays staged, out of the template commit")
+    // The first push failed: asking again continues that paper (push included), it is not linked as an existing repository.
+    fm.createFile(atPath: base.appendingPathComponent("push-fails").path, contents: Data())
+    let halfPlan = try! ProjectCreator.preparePaper(name: "half-paper", location: projects.path, isPrivate: true, token: nil)
+    fails({ try ProjectCreator.createPaper(halfPlan.plan!, start: halfPlan.start, token: nil) }, "Ask again", "the first push fails")
+    try! fm.removeItem(at: base.appendingPathComponent("push-fails"))
+    let halfAgain = try! ProjectCreator.preparePaper(name: "half-paper", location: projects.path, isPrivate: true, token: nil)
+    expect(halfAgain.start == .resume, "a paper left midway resumes: \(halfAgain.start)")
+    let halfProject = try! ProjectCreator.createPaper(halfAgain.plan!, start: halfAgain.start, token: nil)
+    expect(remoteMain("half-paper") == (try? ProjectProcess.git(["rev-parse", "HEAD"], root: halfProject.root)), "pushed on retry")
+    let onGitHub = projects.appendingPathComponent("논문 LW")
+    try! fm.createDirectory(at: onGitHub, withIntermediateDirectories: true)
+    _ = try! ProjectProcess.git(["init", "-q", "-b", "main"], root: onGitHub.path)
+    _ = try! ProjectProcess.git(["remote", "add", "origin", "https://github.com/tester/lw.git"], root: onGitHub.path)
+    let linkedPaper = try! ProjectCreator.preparePaper(name: "논문 LW", location: projects.path, isPrivate: true, token: nil)
+    expect(linkedPaper.plan == nil && linkedPaper.start == .link(onGitHub.resolvingSymlinksInPath().path) && !fm.fileExists(atPath: onGitHub.path + "/PAPER.md"),
+           "a repository with origin is linked as it is: \(linkedPaper)")
+    print("PASS: new project (names and places, gh missing/logged out/offline, card first, deny makes nothing, folder + first commit + GitHub + push + linked chat, retry pushes only, foreign origin refused, Enterprise chats without it; paper: template commit, adopt without overwriting or raw data, link as is)")
 }
 
 // startTurn: a turn in a chat that is not open, started without the message box (TODO work and "Ask again"
@@ -2521,4 +2585,87 @@ func testLocalLeadPicked() {
     expect(chat.crew(lock: nil, allowed: [local.id], local: false) == nil, "local-only list with no cloud AI to check: waits")
     model.latestUsage = [:]
     print("PASS: a local model picked by hand works with a cloud reviewer picked for it (checked or automatic), alone without one, never handed over quietly; TODO lists of local models only")
+}
+
+// paper_check after an answer (paper plan ②): the app runs its own copy when the answer changed the manuscript or results;
+// errors go back to the same AI once, and the result is kept with the answer.
+func testPaperProject() {
+    let fm = FileManager.default
+    let savedSource = PaperProject.source, savedCSL = PaperProject.cslURL
+    PaperProject.source = URL(fileURLWithPath: fm.currentDirectoryPath).appendingPathComponent("tools/paper"); PaperProject.cslURL = nil
+    let root = URL(fileURLWithPath: AccountStore.home).appendingPathComponent("paper-project-" + UUID().uuidString)
+    defer { PaperProject.source = savedSource; PaperProject.cslURL = savedCSL; try? fm.removeItem(at: root) }
+    let report = """
+    ERROR manuscript/main.md:3: [[9.9 mm|theory.x]]: text says 9.9, results say 1 (tol 0.05)
+    WARN  manuscript/main.md:4: open placeholder [TBD: width]
+    WARN  manuscript/main.md:5: interpretation not yet approved by the author ([해석] → [해석✓])
+    WARN  manuscript/main.md:6: open placeholder [ref?]
+    WARN  manuscript/main.md:7: @kang2020: no supporting quote in sources/citations.tsv (key, page, quote, claim)
+    paper_check: 1 errors, 4 warnings, 0 notes
+    """
+    let parsed = PaperProject.parse(report)
+    expect(parsed?.errors == 1 && parsed?.warnings == 4 && parsed?.tbd == 1 && parsed?.interpretations == 1 && parsed?.refs == 1 && parsed?.unquoted == 1
+           && parsed?.lines.first?.hasPrefix("manuscript/main.md:3") == true && PaperProject.parse("Traceback (most recent call last)") == nil,
+           "the report is counted: \(String(describing: parsed))")
+
+    try! fm.createDirectory(at: root, withIntermediateDirectories: true)
+    let added = try! PaperProject.scaffold(root.path)
+    expect(added.contains("PAPER.md") && added.contains("tools/paper_check.py") && (try! PaperProject.scaffold(root.path)).isEmpty, "scaffold adds once, never twice")
+    func git(_ args: [String]) -> String { try! ProjectProcess.git(args, root: root.path) }
+    _ = git(["init", "-b", "main"]); _ = git(["config", "user.name", "Fixture"]); _ = git(["config", "user.email", "fixture@example.invalid"])
+    _ = git(["remote", "add", "origin", root.path + "/unused-origin"])
+    try! #"{"x": {"value": 1.0, "unit": "mm"}}"#.write(to: root.appendingPathComponent("results/theory.json"), atomically: true, encoding: .utf8)
+    _ = git(["add", "-A"]); _ = git(["commit", "-qm", "Template"])
+    let head = PaperProject.head(root.path)
+    expect(PaperProject.check(root: root.path)?.errors == 0 && !PaperProject.touched(root: root.path, since: head), "the template passes; nothing changed yet")
+
+    let claude = Account(id: "paper-claude", provider: .claude, name: "C")
+    let model = AppModel(); model.accounts = [claude]
+    let chat = Discussion(model: model)
+    chat.configure { $0.mode = 0; $0.soloAccountID = claude.id }
+    chat.change(chat.currentID) { $0.workspace = WorkspaceBinding(roots: [WorkspaceRoot(path: root.path, directory: true)], project: try! ProjectProcess.inspect(root.path)) }
+    chat.routeJudge = { _ in (.work, "Judge") }
+    let main = root.appendingPathComponent("manuscript/main.md")
+    var fixPrompts: [String] = []
+    chat.workspaceAnswer = { _, prompt, _, _, _ in
+        if prompt.contains("[paper_check found") {
+            fixPrompts.append(prompt)
+            try! "The width is [[1.0 mm|theory.x]].\n".write(to: main, atomically: true, encoding: .utf8)
+            return .success("Fixed the width.")
+        }
+        if prompt.contains("README ONLY") {
+            try! "readme\n".write(to: root.appendingPathComponent("README.md"), atomically: true, encoding: .utf8)
+            return .success("README done.")
+        }
+        try! "The width is [[9.9 mm|theory.x]].\n".write(to: main, atomically: true, encoding: .utf8)
+        return .success("Wrote the width.")
+    }
+    func spin(_ seconds: TimeInterval, _ done: () -> Bool) -> Bool {
+        let until = Date().addingTimeInterval(seconds)
+        while Date() < until && !done() { RunLoop.main.run(until: Date().addingTimeInterval(0.03)) }
+        return done()
+    }
+    chat.draft = "write the width"; chat.send()
+    expect(spin(60) { !chat.anyRunning && chat.current.turns.last?.final != nil }, "the paper turn ends within 60 s")
+    var turn = chat.current.turns.last
+    expect(fixPrompts.count == 1 && fixPrompts[0].contains("theory.x") && fixPrompts[0].contains("Do not report the work as done"),
+           "the error goes back to the same AI once: \(fixPrompts.count)")
+    expect(turn?.paperCheck?.errors == 0 && turn?.final?.contains("Wrote the width.") == true && turn?.final?.contains("Fixed the width.") == true,
+           "after the fix the check is clean and both replies show: \(turn?.final ?? "") \(String(describing: turn?.paperCheck))")
+    let saved = try? JSONDecoder().decode(ChatTurn.self, from: JSONEncoder().encode(turn!))
+    expect(saved?.paperCheck == turn?.paperCheck, "the check is saved with the turn")
+    _ = git(["add", "-A"]); _ = git(["commit", "-qm", "Width"])
+    chat.draft = "README ONLY"; chat.send()
+    expect(spin(60) { !chat.anyRunning && chat.current.turns.last?.final == "README done." }, "the second turn ends within 60 s")
+    turn = chat.current.turns.last
+    expect(turn?.paperCheck == nil && fixPrompts.count == 1, "an answer that leaves the manuscript and results alone runs no check")
+    // An error the AI does not fix stays visible: the work is not done.
+    chat.workspaceAnswer = { _, _, _, _, _ in
+        try! "The width is [[5 mm|theory.x]].\n".write(to: main, atomically: true, encoding: .utf8)
+        return .success("Changed it.")
+    }
+    chat.draft = "break it"; chat.send()
+    expect(spin(60) { !chat.anyRunning && chat.current.turns.last?.paperCheck != nil }, "the third turn ends within 60 s")
+    expect(chat.current.turns.last?.paperCheck?.errors == 1, "an error left is kept with the answer")
+    print("PASS: paper project (report counts, scaffold once, check after a changed manuscript, one fix round, nothing for other files, errors left are kept)")
 }

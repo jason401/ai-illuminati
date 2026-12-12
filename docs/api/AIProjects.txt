@@ -53,6 +53,17 @@ JobLink.shared | static let shared: JobLink
 JobLink.stop(id:room:) | @discardableResult func stop(id: String, room: UUID) -> Bool
 JobLink.tools() | func tools() -> [[String : Any]]
 JobLink.tools(context:) | func tools(context: ToolContext) -> [[String : Any]]
+PaperProject | enum PaperProject
+PaperProject.Check | struct Check
+PaperProject.Check.errors | var errors: Int { get }
+PaperProject.Check.init(from:) | init(from decoder: any Decoder) throws
+PaperProject.Check.lines | var lines: [String] { get }
+PaperProject.Check.summary | var summary: String { get }
+PaperProject.check(root:token:) | static func check(root: String, token: DebateCancellation? = nil) -> PaperProject.Check?
+PaperProject.fixNote(_:) | static func fixNote(_ check: PaperProject.Check) -> String
+PaperProject.head(_:) | static func head(_ root: String) -> String?
+PaperProject.isPaper(_:) | static func isPaper(_ root: String) -> Bool
+PaperProject.touched(root:since:) | static func touched(root: String, since head: String?) -> Bool
 PermissionRules | final class PermissionRules
 PermissionRules.Entry | struct Entry
 PermissionRules.Entry.card | let card: String?

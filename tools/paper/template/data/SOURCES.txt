@@ -1,0 +1,1 @@
+# Folders (or files) with this paper's raw data, one absolute path per line; the manifest command scans them (read only).

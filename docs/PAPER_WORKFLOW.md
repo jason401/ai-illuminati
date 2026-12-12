@@ -1,7 +1,8 @@
 # Paper projects (paper plan P0, 2026-12-09)
 
-A paper is its own Git folder made from `tools/paper/template` with `zsh tools/paper/new_paper.sh <folder>`. Nothing in the
-app depends on it yet; the AIs work in it through the usual file tools, `project_run` and the paper skills.
+A paper is its own Git folder made from `tools/paper/template`: in the app with `create_project` kind `paper` (2026-12-11,
+below), or by hand with `zsh tools/paper/new_paper.sh <folder>`. The AIs work in it through the usual file tools,
+`project_run` and the paper skills.
 
 | file | what it holds |
 |---|---|
@@ -24,9 +25,33 @@ is "unverified", a Crossref 404 an error). `--export` writes the manuscript with
 `tools/tests/test_paper_check.py` (run_mode2 stage 6).
 
 Skills (global, in the app's skills folder): paper-setup, paper-figure, paper-citation, paper-review.
-Python for analysis: `~/.venvs/paper` (numpy, scipy, matplotlib, pandas, python-docx/pptx; no h5py on Python 3.15 yet).
+Python for analysis: `~/.venvs/paper` (numpy, scipy, matplotlib, pandas, python-docx/pptx, h5py 3.16 built against brew hdf5).
 
 App support from the pilot (P1): an outside MCP tool's base64 file (Drive `download_file_content`, e.g. a Slides deck
 exported as PDF or PPTX) is kept in the chat folder's `downloads/mcp/` and named in the result (`MCPFiles`), so
 `read_document` can read its pages and pictures. Only text answers that name a `mimeType` (or resource blobs) are
 converted, and a symlinked `downloads` or `mcp` folder is refused.
+
+## App features, stage 1 (2026-12-11, chat folder PAPER_PLAN.md §10)
+
+1. **Paper project kind.** `create_project` kind `paper`: the bundled template (`Resources/paper`, a copy of `tools/paper`
+   made by `build_app.sh`) and the three scripts become the first commit, then the code steps (private GitHub repository,
+   push, a linked chat). An existing folder at location/name: a Git folder with origin is linked as it is (any folder name);
+   any other folder gets only the template files it lacks and is committed, except ignored raw data (`*.mat`, `*.h5`,
+   `data/raw/` …); a file over 50 MB or 500 MB in all stops before the card. The IEEE CSL is fetched once (best effort).
+2. **paper_check after every answer.** In a paper project (PAPER.md + manuscript/), an answer that changed manuscript/,
+   results/, figures/, sources/citations.tsv or data/MANIFEST.tsv makes the app run its own copy of paper_check (offline,
+   `python3 -I`, never the folder's copy: the app runs outside the AI's sandbox). Errors go back to the same AI once, before
+   the push; the counts (errors, [TBD], [해석], [ref?], citations without a quote) show under the answer, orange with
+   "errors remain, so the work is not done" when errors are left.
+3. **Citation evidence.** `tools/cite_evidence.py` (command `evidence`) lists cited papers without a page and quote and asks
+   OpenAlex (by DOI, no key) for a free PDF: `sources/evidence.tsv` with quoted / oa_pdf / no_oa (근거 미확인) / no_doi /
+   not_found. For oa_pdf the AI goes mendeley_pdf_check → mendeley_save_pdf → mendeley_pdf_search → citations.tsv (the app
+   fetches the PDF, `PaperFetch`); no_oa stays listed until the author gives the PDF.
+4. **Raw data manifest.** `tools/data_manifest.py <folders>` (command `manifest` reads `data/SOURCES.txt`) adds data files
+   to `data/MANIFEST.tsv` with size, sha256 and what is inside (.mat v7.3 through h5py, older through scipy, .h5 datasets,
+   .csv/.tsv columns and rows, .npy); without h5py/scipy it re-runs with `~/.venvs/paper/bin/python`. Known rows are never
+   rewritten; `--rehash` reports a changed raw file and exits 1.
+5. **Review meeting preset.** `convene_meeting` with `preset: "paper_review"`: the brief gets the three views (physics,
+   experiment, skeptic) and the paper-review rules; the result tells the AI to save `reviews/<date>.md`, add a TODO per
+   major finding and log it in PAPER.md.

@@ -234,6 +234,88 @@ public enum ProjectCreator {
     }
 }
 
+// A paper project (create_project kind "paper", docs/PAPER_WORKFLOW.md): the steps above with the paper template as the
+// first commit, private by default. An existing folder is linked: a Git repository with origin as it is; any other folder
+// gets what it lacks from the template (nothing is overwritten), Git and its GitHub repository.
+extension ProjectCreator {
+    enum PaperStart: Equatable { case new, adopt, resume, link(String) }
+    static let paperKind = "paper"
+
+    static func preparePaper(name raw: String, location raw2: String?, isPrivate: Bool, token: DebateCancellation?) throws -> (plan: Plan?, start: PaperStart) {
+        let parent = try location(raw2)
+        // A paper repository already linked to GitHub: any folder name (Korean, spaces) is fine, nothing is changed.
+        let loose = (parent as NSString).appendingPathComponent(raw.trimmingCharacters(in: .whitespacesAndNewlines))
+        // Not one this tool started and left midway (its marker): that one continues below, push included.
+        if !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !raw.contains("/"), exists(loose + "/.git"), !exists(loose + "/.git/" + markerName),
+           let project = try? ProjectProcess.inspect(loose) { return (nil, .link(project.root)) }
+        let repo = try name(raw)
+        let plan = Plan(folder: parent + "/" + repo, owner: try owner(token: token), repo: repo, isPrivate: isPrivate)
+        if marker(plan.folder) == plan { return (plan, .resume) }
+        if try repoExists(plan.owner, plan.repo, token: token) {
+            throw error("GitHub에 \(plan.owner)/\(plan.repo)가 이미 있어요. 다른 이름을 써 주세요.", "\(plan.owner)/\(plan.repo) already exists on GitHub. Use another name.")
+        }
+        guard exists(plan.folder) else { return (plan, .new) }
+        if ProjectProcess.isGitWorkTree(plan.folder) {
+            guard (try? ProjectProcess.git(["rev-parse", "--show-toplevel"], root: plan.folder)).map({ URL(fileURLWithPath: $0).resolvingSymlinksInPath().path })
+                    == URL(fileURLWithPath: plan.folder).resolvingSymlinksInPath().path else {
+                throw error("이 폴더는 다른 Git 저장소 안에 있어요: \(plan.folder)", "This folder is inside another Git repository: \(plan.folder)")
+            }
+            guard (try? ProjectProcess.git(["config", "--get", "remote.origin.url"], root: plan.folder)) == nil else {
+                throw error("origin이 있는 Git 폴더예요. 폴더 연결로 연결해 주세요.", "That Git folder already has an origin; link it with Link folder.")
+            }
+        }
+        try PaperProject.checkSizes(plan.folder)
+        return (plan, .adopt)
+    }
+
+    static func paperSummary(_ plan: Plan?, start: PaperStart) -> String {
+        guard let plan else {
+            if case .link(let root) = start {
+                return [L("폴더: ", "Folder: ") + root, L("이미 GitHub에 연결된 Git 폴더예요. 아무것도 바꾸지 않고 논문 프로젝트로 연결해요.", "A Git folder already on GitHub: linked as a paper project, nothing changed.")].joined(separator: "\n")
+            }
+            return ""
+        }
+        return [L("폴더: ", "Folder: ") + plan.folder,
+                "GitHub: \(plan.owner)/\(plan.repo) (\(plan.isPrivate ? "private" : "public"))",
+                start == .resume ? L("앞서 멈춘 단계부터 이어서 해요.", "Continues from the step that stopped before.") : "",
+                start == .adopt ? L("이미 있는 폴더예요. 없는 템플릿 파일만 더하고 기존 파일은 그대로 둬요 (.gitignore에는 원본 데이터 제외 규칙만 덧붙여요).",
+                                    "An existing folder: only missing template files are added; nothing is overwritten (.gitignore only gets the raw-data rules appended).") : "",
+                L("순서: 논문 템플릿(PAPER.md, manuscript/, results/, paper_check) → git init → 첫 커밋 → GitHub 저장소 → push → 이 프로젝트에 연결된 새 채팅",
+                  "Steps: paper template (PAPER.md, manuscript/, results/, paper_check) → git init → first commit → GitHub repository → push → a new chat linked to it"),
+                L("원본 데이터는 Git에 넣지 않아요 (data/MANIFEST.tsv에 경로·크기·sha256만).", "Raw data stays out of Git (data/MANIFEST.tsv keeps path, size and sha256).")]
+            .filter { !$0.isEmpty }.joined(separator: "\n")
+    }
+
+    // The template and the first commit; then create() goes on with GitHub and the push exactly as for code.
+    static func createPaper(_ plan: Plan, start: PaperStart, token: DebateCancellation?) throws -> ProjectBinding {
+        let folder = plan.folder
+        if start != .resume {
+            func git(_ args: [String]) throws -> String { try ProjectProcess.git(args, root: folder, token: token) }
+            let fresh = !exists(folder)
+            if fresh { try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true) }
+            let wasGit = exists(folder + "/.git")
+            var added = try PaperProject.scaffold(folder)
+            if !added.contains(".gitignore") { try PaperProject.ignoreRawData(folder); added.append(".gitignore") }
+            if !wasGit { _ = try git(["init", "-b", "main"]) }
+            try JSONEncoder().encode(plan).write(to: URL(fileURLWithPath: folder).appendingPathComponent(".git/" + markerName), options: .atomic)
+            // A folder that was already Git keeps its own uncommitted and staged work out of this commit.
+            _ = try git(wasGit ? ["add", "-f", "--"] + added : ["add", "-A"])
+            let staged = (try? git(wasGit ? ["diff", "--cached", "--quiet", "--"] + added : ["diff", "--cached", "--quiet"])) == nil
+            if staged {
+                do { _ = try git(["commit", "-q", "-m", "Paper project from AI Illuminati template"] + (wasGit ? ["--"] + added : [])) } catch {
+                    let text = error.localizedDescription
+                    if text.contains("user.email") || text.contains("who you are") {
+                        throw Self.error("Git 사용자 이름·이메일이 없어요. 터미널에서 git config --global user.name \"이름\" 과 git config --global user.email \"메일\" 을 한 뒤 다시 요청하면 이어서 해요.",
+                                         "Git has no user name/email. Run git config --global user.name \"Name\" and git config --global user.email \"you@example.com\" in Terminal, then ask again to continue.")
+                    }
+                    throw error
+                }
+            }
+        }
+        return try create(plan, token: token)
+    }
+}
+
 // create_project: offered to the AI answering any open chat (not an Enterprise chat: the user's personal GitHub).
 // Nothing is made before the user allows the card in that chat.
 public final class ProjectMakerLink: ToolProvider {
@@ -253,8 +335,8 @@ public final class ProjectMakerLink: ToolProvider {
         guard let chat, !chat.enterprise else { return [] }
         let string: [String: Any] = ["type": "string"]
         return [["name": "create_project",
-                 "description": "When the user asks for a new project: create its folder with Git and a first commit, a GitHub repository under the user's own account (gh login), push, and add a new chat linked to it. The user approves a card first. name: letters, digits, . _ - only (turn a Korean name into a short English one). location: absolute folder path, default ~/Documents/Projects. private: default true. If it fails midway, calling it again with the same arguments continues. kind \"folderless\": create a named project without linking or creating a user folder; add shared folders later in Project info. kind \"documents\" (papers, slides, posters, figures; no code): only a folder (an existing one is linked as it is), no Git or GitHub; name may then be any folder name.",
-                 "inputSchema": ["type": "object", "properties": ["name": string, "location": string, "private": ["type": "boolean"], "kind": ["type": "string", "enum": ["code", ProjectBinding.documentsKind, "folderless"]]],
+                 "description": "When the user asks for a new project: create its folder with Git and a first commit, a GitHub repository under the user's own account (gh login), push, and add a new chat linked to it. The user approves a card first. name: letters, digits, . _ - only (turn a Korean name into a short English one). location: absolute folder path, default ~/Documents/Projects. private: default true. If it fails midway, calling it again with the same arguments continues. kind \"folderless\": create a named project without linking or creating a user folder; add shared folders later in Project info. kind \"documents\" (slides, posters, figures; no code): only a folder (an existing one is linked as it is), no Git or GitHub; name may then be any folder name. kind \"paper\" (a journal or conference paper to write with the AIs): like code but the folder starts from the paper template (PAPER.md, manuscript/main.md, results/, sources/citations.tsv, data/MANIFEST.tsv, tools/paper_check.py), private; an existing folder at location/name is linked (a Git folder with origin as it is; any other folder gets the missing template files, never overwritten). After each answer that changes the manuscript or results, the app runs paper_check.",
+                 "inputSchema": ["type": "object", "properties": ["name": string, "location": string, "private": ["type": "boolean"], "kind": ["type": "string", "enum": ["code", ProjectBinding.documentsKind, "folderless", ProjectCreator.paperKind]]],
                                  "required": ["name"], "additionalProperties": false]]]
     }
 
@@ -263,6 +345,7 @@ public final class ProjectMakerLink: ToolProvider {
         let token = main { cancellation(context.room) } ?? DebateCancellation()
         if arguments["kind"] as? String == "folderless" { return folderless(arguments, context: context, token: token) }
         if arguments["kind"] as? String == ProjectBinding.documentsKind { return documents(arguments, context: context, token: token) }
+        if arguments["kind"] as? String == ProjectCreator.paperKind { return paper(arguments, context: context, token: token) }
         do {
             let (plan, resume) = try ProjectCreator.prepare(name: arguments["name"] as? String ?? "", location: arguments["location"] as? String,
                                                             isPrivate: arguments["private"] as? Bool ?? true, token: token)
@@ -293,6 +376,28 @@ extension ProjectMakerLink {
             let project = try ProjectCreator.createFolderless(name: title)
             let chat = main { addChat(project, title) } ?? title
             return ["content": [["type": "text", "text": "Created folderless project \(title) and chat \(chat). No user folder, Git or GitHub repository was created or linked. Add folders later in Project info."]], "isError": false]
+        } catch { return ProjectTools.failure(error.localizedDescription) }
+    }
+
+    func paper(_ arguments: [String: Any], context: ToolContext, token: DebateCancellation) -> [String: Any] {
+        do {
+            let (plan, start) = try ProjectCreator.preparePaper(name: arguments["name"] as? String ?? "", location: arguments["location"] as? String,
+                                                                isPrivate: arguments["private"] as? Bool ?? true, token: token)
+            let deadline = Date().addingTimeInterval(900)
+            let card = ProjectApproval(room: context.room, run: UUID(), title: L("논문 프로젝트 만들기", "Create a paper project"), detail: ProjectCreator.paperSummary(plan, start: start))
+            guard ProjectCenter.shared.approve(card, token: token, deadline: deadline) else {
+                if Date() >= deadline, !token.isCancelled { return ProjectTools.failure("Approval timed out after 15 minutes; treated as refused. Nothing was created. Tell the user they can ask again.") }
+                return ProjectTools.failure("The user did not allow creating the paper project. Nothing new was created; stop and say so.")
+            }
+            let project: ProjectBinding
+            if let plan { project = try ProjectCreator.createPaper(plan, start: start, token: token) }
+            else if case .link(let root) = start { project = try ProjectProcess.inspect(root) }
+            else { return ProjectTools.failure("Nothing to create.") }
+            let title = main { addChat(project, (project.root as NSString).lastPathComponent) }
+            guard let title else { return ProjectTools.failure("The folder is used by projects with different Enterprise locks, so no chat was linked to it. Tell the user.") }
+            let made = plan.map { "Created the paper project \(project.root) from the template and \($0.url) (\($0.isPrivate ? "private" : "public")); main is pushed." }
+                ?? "Linked the paper repository \(project.root) as it is."
+            return ["content": [["type": "text", "text": made + " A new chat \"\(title)\" linked to it is at the top of the chat list (full auto). Tell the user to open it and start with PAPER.md (paper-setup skill); this chat is not linked to the project."]], "isError": false]
         } catch { return ProjectTools.failure(error.localizedDescription) }
     }
 

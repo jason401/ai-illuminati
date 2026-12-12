@@ -10,6 +10,7 @@ so it runs with the system Python and inside the paper's own folder.
   python3 tools/paper_check.py --data              also re-hash the files in data/MANIFEST.tsv
   python3 tools/paper_check.py --strict            untraced numbers, open [해석]/[TBD] marks become errors
   python3 tools/paper_check.py --export build/main.md   write the manuscript with the marks removed (for pandoc)
+  python3 tools/paper_check.py --confined          read nothing outside the paper folder (links, absolute paths; the app's run)
 Exit 1 when there are errors.
 """
 from __future__ import annotations
@@ -39,7 +40,19 @@ SKIP_LINE = "<!-- untraced-ok -->"
 THRESHOLDS = re.compile(r"^[-−]\s?(?:3|6|10|20)\s?dB$")   # "−3 dB width" names a threshold, not a result
 
 
+CONFINE = None   # --confined: the paper folder's real path; nothing outside it is read, hashed or looked at
+
+
+def outside(path):
+    if CONFINE is None:
+        return False
+    real = os.path.realpath(path)
+    return real != CONFINE and not real.startswith(CONFINE + os.sep)
+
+
 def read(path):
+    if outside(path):
+        return ""
     with open(path, encoding="utf-8", errors="replace") as f:
         return f.read()
 
@@ -93,6 +106,9 @@ def load_results(root, report):
         if not name.endswith(".json"):
             continue
         path = os.path.join(folder, name)
+        if outside(path):
+            report.error("results/" + name, "links outside the paper folder: not read")
+            continue
         try:
             with open(path, encoding="utf-8") as f:
                 walk(name[:-5], json.load(f), path)
@@ -274,7 +290,9 @@ def check_figures(root, docs, report):
                 target = m.group(1)
                 if not re.match(r"[a-z]+://", target):
                     path = os.path.normpath(os.path.join(root, "manuscript", target))
-                    if not os.path.exists(path):
+                    if outside(path):
+                        report.warn(f"{rel}:{n}", f"image outside the paper folder: {target}")
+                    elif not os.path.exists(path):
                         report.error(f"{rel}:{n}", f"image file missing: {target}")
             body = line[cap.end():] if cap else line
             for m in re.finditer(r"\bFig(?:ure)?s?\.?\s*((?:\d+(?:\([a-z]\))?(?:\s*(?:,|and|–|-)\s*)?)+)", body):
@@ -316,7 +334,9 @@ def check_figure_provenance(root, report):
             continue
         for path, digest in sorted(dict(prov.get("inputs") or {}, **({prov["script"]: prov.get("script_sha256")} if prov.get("script") else {})).items()):
             full = os.path.join(root, path)
-            if not os.path.isfile(full):
+            if outside(full):
+                report.warn(rel, f"input {path} is outside the paper folder: not checked here")
+            elif not os.path.isfile(full):
                 report.error(rel, f"input {path} no longer exists")
             elif digest and sha256(full) != digest:
                 report.warn(rel, f"{path} changed after the figure was drawn: rerun {prov.get('script', 'its script')}")
@@ -335,6 +355,8 @@ def check_manifest(root, report, rehash):
             report.error(where, "need path, bytes, sha256")
             continue
         full = os.path.expanduser(parts[0]) if os.path.isabs(os.path.expanduser(parts[0])) else os.path.join(root, parts[0])
+        if outside(full) or outside(path):
+            continue   # raw data outside the folder: the paper's own run (python3 tools/paper_check.py) checks it
         if not os.path.exists(full):
             report.warn(where, f"raw data not on this Mac: {parts[0]}")
             continue
@@ -394,8 +416,11 @@ def main(argv=None):
     ap.add_argument("--strict", action="store_true")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--export")
+    ap.add_argument("--confined", action="store_true")
     a = ap.parse_args(argv)
     root = os.path.abspath(a.root)
+    global CONFINE
+    CONFINE = os.path.realpath(root) if a.confined else None
     report = check(root, a.online, a.data, a.strict)
     print(json.dumps(report.items, ensure_ascii=False, indent=1) if a.json else report.text())
     if a.export:

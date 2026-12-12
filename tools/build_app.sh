@@ -65,6 +65,10 @@ for lang in en ko; do
 done
 echo "[3/5] Helpers"
 cp app/resources/workspace_mcp.py app/resources/project_process.py app/resources/local_models.json app/resources/mlx_cluster.py app/resources/searxng_helper.py tools/install_app.py THIRD_PARTY_NOTICES.md LICENSE "$OUT/Contents/Resources/"
+# Paper projects: the template and the scripts create_project copies, and the paper_check the app runs after an answer.
+mkdir -p "$OUT/Contents/Resources/paper"
+cp -R tools/paper/template "$OUT/Contents/Resources/paper/template"
+cp tools/paper/paper_check.py tools/paper/cite_evidence.py tools/paper/data_manifest.py "$OUT/Contents/Resources/paper/"
 if ! xcrun swiftc -swift-version 5 -O -o "$OUT/Contents/Resources/WorkspaceDocument" tools/workspace_document.swift >>"$LOG" 2>&1; then
   cat "$LOG"
   exit 1

@@ -2713,5 +2713,7 @@ func testPaperProject() {
     expect(spin(60) { !chat2.anyRunning && chat2.current.turns.last?.paperCheck != nil }, "the turn that made the paper is checked within 60 s")
     expect(chat2.current.turns.last?.paperCheck?.errors == 1 && chat2.current.turns.last?.inputRequest == "Which width?",
            "a new paper's errors show at once, and the fix reply's request is kept: \(String(describing: chat2.current.turns.last?.inputRequest))")
+    // The test home is shared: a chat left waiting on the user would show in later tests' Inbox checks.
+    chat.removeChats([chat.current]); chat2.removeChats([chat2.current])
     print("PASS: paper project (report counts, scaffold once, check after a changed manuscript, one fix round, nothing for other files, errors left are kept and carried, old checks read, link card, a folder made a paper)")
 }

@@ -51,7 +51,7 @@ assert integ and not [f for f in integ if re.search(r'\bToolProvider\b|\bToolHub
 assert Path('app/modules/AIIntegrations/dependencies').read_text().split() == ['AIAccounts', 'AILocalization', 'AIRuntime', 'AIWorkspace']
 assert [f for f in glob.glob('app/modules/*/*.swift') if re.search(r'^import AIIntegrations', Path(f).read_text(), re.M)] == [], 'feature modules do not import AIIntegrations'
 assert 'extension ExternalMCP: @retroactive ToolProvider' in Path('app/macos/ExternalMCPTools.swift').read_text(), 'the app makes the outside servers a provider'
-# AI Face is one of the outside servers (mcp.json), started after the bridge's socket; no link or socket of its own.
+# AI Face is one of the outside servers (the user adds it), started after the bridge's socket; no link or socket of its own.
 assert s.find('ToolHub.shared.start()') < s.find('ExternalMCP.shared.start()') and 'FaceLink' not in s and not Path('app/modules/AIIntegrations/FaceLink.swift').exists()
 # The tool providers in their order (first(where:) picks by it): the app lists them, eight are AIChat's.
 hub = Path('app/macos/ToolHub.swift').read_text()

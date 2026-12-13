@@ -44,16 +44,22 @@ extension ExternalMCP: @retroactive ToolProvider {
     }
 }
 
-// Outside servers that stopped for a sign-in (or a key) wait in the inbox until they connect again (InboxOutside).
+// Outside servers that stopped for a sign-in (or a key) wait in the inbox until they connect again (InboxOutside), and a
+// server to add again (ExternalMCP.addAgain) until it is added or taken out.
 enum ExternalMCPInbox {
     private static var watch: AnyCancellable?
     static func start() {
         InboxOutside.shared.signIn = { ExternalMCP.shared.signIn($0) }
+        InboxOutside.shared.dismissNote = { ExternalMCP.shared.dismissAddAgain($0) }
         watch = ExternalMCP.shared.$status.receive(on: DispatchQueue.main).sink { status in
-            let before = Dictionary(InboxOutside.shared.logins.map { ($0.server, $0) }) { a, _ in a }
+            let before = Dictionary(InboxOutside.shared.logins.map { (($0.note == nil ? "" : "note:") + $0.server, $0) }) { a, _ in a }
             let logins = status.filter { $0.value.state == .needsLogin && !$0.value.signingIn }.keys.sorted().map { name in
                 before[name].map { InboxLogin(server: name, oauth: status[name]?.oauth ?? $0.oauth, at: $0.at) }
                     ?? InboxLogin(server: name, oauth: status[name]?.oauth ?? false, at: Date())
+            } + ExternalMCP.addAgain.map { name in
+                let note = L("이 앱에 다시 추가해 주세요: AI Face › 설정 › AI › 다른 앱 연결…로 복사해서 설정 › MCP › 서버 추가…에 붙여 넣어요.",
+                             "Add it to this app again: copy it with AI Face › Settings › AI › Connect another app…, then paste it into Settings › MCP › Add Server….")
+                return InboxLogin(server: name, oauth: false, at: before["note:" + name]?.at ?? Date(), note: note)
             }
             if logins != InboxOutside.shared.logins { InboxOutside.shared.logins = logins }
         }

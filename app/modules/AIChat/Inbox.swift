@@ -90,14 +90,18 @@ enum InboxCheck: Identifiable {
 }
 
 // An outside MCP server stopped because it wants its sign-in again (Integrations knows; the App hands them here), or an
-// AI account's login expired (account: its id; server: its name as the lists show it).
+// AI account's login expired (account: its id; server: its name as the lists show it), or a server the user should add
+// again (note: what to do; the user may take it out).
 public struct InboxLogin: Equatable {
     public let server: String
     public let oauth: Bool        // a browser sign-in (false: an API key under Edit)
     public let at: Date
     public let account: String?
-    public init(server: String, oauth: Bool, at: Date, account: String? = nil) { self.server = server; self.oauth = oauth; self.at = at; self.account = account }
-    var id: UUID { Inbox.uuid(account.map { "login.account." + $0 } ?? "login." + server) }
+    public let note: String?
+    public init(server: String, oauth: Bool, at: Date, account: String? = nil, note: String? = nil) {
+        self.server = server; self.oauth = oauth; self.at = at; self.account = account; self.note = note
+    }
+    var id: UUID { Inbox.uuid(account.map { "login.account." + $0 } ?? (note != nil ? "login.note." : "login.") + server) }
 }
 public final class InboxOutside: ObservableObject {
     public static let shared = InboxOutside()
@@ -106,6 +110,7 @@ public final class InboxOutside: ObservableObject {
     public var signIn: ((String) -> Void)?     // opens the server's sign-in (the Mac's browser)
     public var signInAccount: ((String) -> Void)?   // the account's login (Terminal and the Mac's browser)
     public var dismissAccount: ((String) -> Void)?  // out of the inbox until it signs out again
+    public var dismissNote: ((String) -> Void)?     // a server's note, by server name: out for good
     var all: [InboxLogin] { accounts + logins }
 }
 
@@ -421,6 +426,9 @@ struct InboxPanel: View {
                     actions(login.id) { Button(L("로그인", "Sign In")) { signIn(id) }.buttonStyle(.borderedProminent) }
                 }
             }
+        case .login(let login) where login.note != nil:
+            row(login.id, .yellow, name: login.server, line: L("외부 도구 · ", "Outside tool · ") + (login.note ?? ""), time: nil, help: login.note ?? "",
+                dismiss: { InboxOutside.shared.dismissNote?(login.server) }, open: nil)
         case .login(let login):
             VStack(alignment: .leading, spacing: 0) {
                 row(login.id, .yellow, name: login.server, line: login.oauth ? L("외부 도구 · 다시 로그인 필요", "Outside tool · sign in again")

@@ -196,6 +196,11 @@ public enum RemoteChats {
                                 time: nil, room: nil)
                 row["actions"] = [action("dismiss", L("빼기", "Remove"))]
                 return row
+            case .login(let login) where login.note != nil:
+                var row = entry(login.id, "yellow", "login", name: login.server, line: L("외부 도구 · ", "Outside tool · ") + (login.note ?? "") + L(" (Mac에서)", " (on the Mac)"),
+                                time: nil, room: nil)
+                row["actions"] = [action("dismiss", L("빼기", "Remove"))]
+                return row
             case .login(let login):
                 return entry(login.id, "yellow", "login", name: login.server,
                              line: login.oauth ? L("외부 도구 · 다시 로그인 필요 (Mac에서)", "Outside tool · sign in again (on the Mac)")
@@ -265,6 +270,7 @@ public enum RemoteChats {
         case (.failed(let room, _, _, _), "retry"): return d.retryAnswer(room)
         case (.job(let room, _, _, _, _), "dismiss"): d.dismissJobFailures(room); return nil
         case (.login(let login), "dismiss"):
+            if login.note != nil { InboxOutside.shared.dismissNote?(login.server); return nil }
             guard let account = login.account else { return L("이 항목에 그 버튼은 없어요.", "This item has no such button.") }
             InboxOutside.shared.dismissAccount?(account); return nil
         default: return L("이 항목에 그 버튼은 없어요.", "This item has no such button.")

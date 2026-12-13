@@ -379,12 +379,14 @@ FolderSources.shared | static let shared: FolderSources
 InboxLogin | struct InboxLogin
 InboxLogin.account | let account: String?
 InboxLogin.at | let at: Date
-InboxLogin.init(server:oauth:at:account:) | init(server: String, oauth: Bool, at: Date, account: String? = nil)
+InboxLogin.init(server:oauth:at:account:note:) | init(server: String, oauth: Bool, at: Date, account: String? = nil, note: String? = nil)
+InboxLogin.note | let note: String?
 InboxLogin.oauth | let oauth: Bool
 InboxLogin.server | let server: String
 InboxOutside | final class InboxOutside
 InboxOutside.accounts | @Published var accounts: [InboxLogin] { get set }
 InboxOutside.dismissAccount | var dismissAccount: ((String) -> Void)?
+InboxOutside.dismissNote | var dismissNote: ((String) -> Void)?
 InboxOutside.logins | @Published var logins: [InboxLogin] { get set }
 InboxOutside.shared | static let shared: InboxOutside
 InboxOutside.signIn | var signIn: ((String) -> Void)?

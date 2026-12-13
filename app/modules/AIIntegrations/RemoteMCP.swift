@@ -611,6 +611,8 @@ final class RemoteMCPSession: MCPConnection {
         let hello: [String: Any] = ["protocolVersion": Self.legacy, "capabilities": [:] as [String: Any], "clientInfo": Self.clientInfo]
         let (reply, number) = try post("initialize", hello, timeout: min(timeout, 30), initialize: true)
         let message = Self.answer(reply, number)
+        // A JSON-RPC error to initialize (with 200 or a 4xx such as 400; a 401 is a sign-in, handled in post): the server said no.
+        if reply.status < 500, let refusal = MCPSession.refusal(message) { throw refusal }
         guard (200...299).contains(reply.status), let result = message?["result"] as? [String: Any] else {
             if [400, 404, 405].contains(reply.status) && message == nil {
                 throw MCPSession.Failure(message: L("이 주소는 MCP 요청을 받지 않아요. 주소를 확인해 주세요 (옛 HTTP+SSE 서버는 아직 안 돼요).",

@@ -365,8 +365,8 @@ enum AssistantApp {
         return readFeed(feed)
     }
 
-    // Whether a source can be read now (AssistantStore.sourceState): an added source through its server (saved or in
-    // mcp.json, switched on, used by the assistant). Any thread.
+    // Whether a source can be read now (AssistantStore.sourceState): an added source through its server (saved, switched
+    // on, used by the assistant). Any thread.
     static func sourceState(_ source: AssistantSource, _ settings: AssistantSettings) -> AssistantSourceState {
         guard let feed = source.feedID.flatMap(settings.feed) else { return source == .todo ? .ready : .serverMissing }
         guard ExternalMCP.knows(feed.server) else { return .serverMissing }
@@ -388,7 +388,7 @@ enum AssistantApp {
         center.store.dayLine(L("Notion 설정을 추가 출처와 루틴 도구로 옮김", "Moved the Notion settings to added sources and routine tools"))
     }
 
-    // Once (2026-12): AI Face is an outside server like any other ("ai-face" in mcp.json). The board's AI Face reads become
+    // Once (2026-12): AI Face is an outside server like any other (the user adds "ai-face"). The board's AI Face reads become
     // added sources of that server, routines name its tools as the server offers them, and "@app" rules of its tools in the
     // assistant's column and today's grants for them move to the server.
     static func moveFace(_ center: AssistantCenter) {

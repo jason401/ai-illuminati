@@ -27,16 +27,16 @@ ExternalMCP.Status.state | var state: ExternalMCP.State
 ExternalMCP.Status.tools | var tools: [String]
 ExternalMCP.acknowledgeChanges(_:) | func acknowledgeChanges(_ server: String)
 ExternalMCP.active | var active: Bool { get }
+ExternalMCP.addAgain | static var addAgain: [String] { get }
 ExternalMCP.allowAsking(_:) | @discardableResult func allowAsking(_ server: String) -> Int
 ExternalMCP.approvalWait | static var approvalWait: TimeInterval
 ExternalMCP.call(_:_:account:readOnly:approve:) | func call(_ name: String, _ arguments: [String : Any], account: Account? = nil, readOnly: Bool = false, approve: (String, String) -> Bool) -> [String : Any]
 ExternalMCP.claudeDesktopServers(existing:) | static func claudeDesktopServers(existing: [MCPServerEntry]) -> [MCPServerEntry]
-ExternalMCP.conflicts | @Published var conflicts: [String] { get set }
+ExternalMCP.dismissAddAgain(_:) | func dismissAddAgain(_ name: String)
 ExternalMCP.importClaudeDesktop() | func importClaudeDesktop() -> Int
 ExternalMCP.isOn(_:) | static func isOn(_ name: String) -> Bool
 ExternalMCP.isOn(_:account:) | static func isOn(_ name: String, account: Account?) -> Bool
 ExternalMCP.keepOwnPageMarks() | static func keepOwnPageMarks()
-ExternalMCP.keepRunningServers() | static func keepRunningServers()
 ExternalMCP.knows(_:) | static func knows(_ name: String) -> Bool
 ExternalMCP.loadError | @Published var loadError: String? { get set }
 ExternalMCP.marksOutside(_:) | static func marksOutside(_ name: String) -> Bool
@@ -67,6 +67,7 @@ ExternalMCP.start() | func start()
 ExternalMCP.status | @Published var status: [String : ExternalMCP.Status] { get set }
 ExternalMCP.statusNow | var statusNow: [String : ExternalMCP.Status] { get }
 ExternalMCP.stopAll() | func stopAll()
+ExternalMCP.stopReadingSharedFile() | static func stopReadingSharedFile()
 ExternalMCP.tools() | func tools() -> [[String : Any]]
 ExternalMCP.tools(for:readOnly:) | func tools(for account: Account?, readOnly: Bool = false) -> [[String : Any]]
 ExternalMCP.usedBy(_:_:) | static func usedBy(_ name: String, _ account: Account) -> Bool
@@ -134,7 +135,6 @@ MCPServerEntry.normalized(_:) | static func normalized(_ raw: String) -> String
 MCPServerEntry.oauthClientID | var oauthClientID: String
 MCPServerEntry.parse(_:) | static func parse(_ text: String) -> [MCPServerEntry]
 MCPServerEntry.reserved | static let reserved: Set<String>
-MCPServerEntry.shared | var shared: Bool
 MCPServerEntry.shownCommand | var shownCommand: String { get }
 MCPServerEntry.url | var url: String
 MCPServerEntry.urlProblem(_:) | static func urlProblem(_ text: String) -> String?

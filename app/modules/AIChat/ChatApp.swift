@@ -29,7 +29,7 @@ public protocol ChatSettings: ObservableObject {
 }
 
 public enum ChatApp {
-    // How each AI's tool starts (RunConditions.app in RunConditionsApp.swift: AI Face off for Codex, project work's
+    // How each AI's tool starts (RunConditions.app in RunConditionsApp.swift: Codex's own MCP servers off, project work's
     // process group, AutoGuard in full access, the folder rules and whether this answer can use the screen).
     // The third value is set when this answer may use the Mac (screen, mouse, keys): see ScreenAnswer.
     public static var run: (Account, WorkspaceInvocation?, ScreenAnswer?) -> RunConditions = { _, _, _ in RunConditions() }

@@ -2061,7 +2061,7 @@ private struct DeviceSyncSettingsView: View {
 }
 
 // Every MCP server the chat's AI may use, in one tab, one switch each (like the ChatGPT app): the app's own
-// tools, the servers added here, and those other apps added to mcp.json (AI Face's Connect), all alike (ExternalMCP.swift).
+// tools and the servers added here (a local app such as AI Face too: its entry pasted), all alike (ExternalMCP.swift).
 struct MCPSettingsTab: View {
     @ObservedObject var model: AppModel
     var body: some View {
@@ -2117,34 +2117,23 @@ private struct MCPSettings: View {
             Divider()
             MendeleyRow(accounts: model.accounts.filter { $0.provider != .ollama }, setup: { mendeleyDraft.open() }, showTools: { mendeleyDraft.showingTools = true })
         }
-        // mcp.json: servers another app's Connect wrote (AI Face's, the way it writes Claude desktop's config). The same rows
-        // and rules as the user's own; a new one waits switched off, and only that app adds or removes it.
-        if !external.servers.filter(\.shared).isEmpty || !external.conflicts.isEmpty {
-            SettingsCard(title: L("다른 앱이 추가한 서버", "Added by other apps"),
-                         help: L("다른 앱(AI Face 등)이 연결할 때 mcp.json에 넣은 서버예요. 처음 들어오거나 실행 명령이 바뀌면 꺼진 채로 있어요: 명령을 보고 켜세요. 도구 규칙과 쓰는 AI는 다른 서버와 같아요. 추가·삭제는 그 앱에서 해요.",
-                                 "Servers another app (AI Face, …) put into mcp.json when you connected it. A new one, or one whose command changed, stays off: check the command, then turn it on. Tool rules and Used by work as for any server. That app adds and removes them.")) {
-                ForEach(external.servers.filter(\.shared)) { server in
-                    row(server)
-                    Divider()
-                }
-                ForEach(external.conflicts, id: \.self) { name in
-                    note(name, L("같은 이름의 서버가 이미 있어 안 씀", "Not used: a server of this name already exists"),
-                         help: L("mcp.json의 ‘\(name)’ 대신 직접 추가한 같은 이름의 서버를 써요. 그 서버를 지우거나 이름을 바꾸면 이 서버가 보여요.",
-                                 "Your own server of this name is used instead of mcp.json's “\(name)”. Delete or rename yours and this one shows."))
-                    Divider()
-                }
-            }
-        }
         SettingsCard(title: L("직접 추가한 서버", "Added by you"),
                      help: L("명령 서버는 이 Mac에서 내 권한으로 실행되고, URL 서버는 앱이 이 Mac에서 직접 연결해요(VPN·학교 내부 서버도 돼요). 켜 둔 서버의 도구는 일반 채팅과 프로젝트 작업의 AI가 쓸 수 있어요(엔터프라이즈 채팅은 읽기 도구만). 읽기 표시가 없는 도구는 기본으로 쓸 때마다 물어봐요.",
                              "Command servers run on this Mac as you; URL servers are reached by the app from this Mac (VPN and campus servers work too). The AI in plain chat and project work may use the tools of a server that is on (Enterprise chats: read tools only). Tools not marked as reads ask each time by default.")
                         + "\n" + L("‘쓰는 AI’에서 서버마다 쓸 AI를 골라요. 브라우저 MCP(chrome-devtools-mcp, Playwright MCP 등)를 넣으면 ChatGPT도 크롬을 쓸 수 있어요.",
-                                    "Pick which AIs use each server under “Used by”. Add a browser MCP server (chrome-devtools-mcp, Playwright MCP, …) and ChatGPT can use Chrome too.")) {
+                                    "Pick which AIs use each server under “Used by”. Add a browser MCP server (chrome-devtools-mcp, Playwright MCP, …) and ChatGPT can use Chrome too.")
+                        + "\n" + L("이 Mac의 앱이 주는 연결 JSON(AI Face: 설정 › AI › 다른 앱 연결…)은 ‘서버 추가…’에 붙여 넣어요. 같은 이름을 다시 붙여 넣으면 설정만 바뀌고 도구 규칙은 그대로예요.",
+                                    "A local app's connection JSON (AI Face: Settings › AI › Connect another app…) goes into “Add Server…”. Pasting the same name again replaces its settings and keeps its tool rules.")) {
+            // A server the app ran from mcp.json before 2026-12 (AI Face's): added again by the user (ExternalMCP.addAgain).
+            ForEach(ExternalMCP.addAgain, id: \.self) { name in
+                addAgainRow(name)
+                Divider()
+            }
             if let error = external.loadError {
                 SettingsRow(title: "mcp-servers.json") { Text(error).foregroundStyle(.orange).lineLimit(3) }
                 Divider()
             }
-            ForEach(external.servers.filter { GoogleMCP.builtIn($0) == nil && !$0.shared }) { server in
+            ForEach(external.servers.filter { GoogleMCP.builtIn($0) == nil }) { server in
                 row(server)
                 Divider()
             }
@@ -2177,6 +2166,16 @@ private struct MCPSettings: View {
     private func row(_ server: MCPServerEntry) -> some View {
         MCPServerRow(server: server, status: external.status[server.name], accounts: model.accounts.filter { $0.provider != .ollama }, edit: { draft.open(server) },
                      enterKey: { draft.open(server, askKey: true) }, showTools: { tools.server = server.name })
+    }
+
+    private func addAgainRow(_ name: String) -> some View {
+        MCPRowLayout(name: name, status: L("다시 추가해 주세요", "Add it again"), color: .orange,
+                     action: AnyView(HStack(spacing: 6) {
+                         Button(L("서버 추가…", "Add Server…")) { draft.open(nil) }
+                         Button(L("닫기", "Dismiss")) { external.dismissAddAgain(name) }
+                     })) { MCPAllAIs().hidden() }
+            .help(L("이 앱은 이제 \(name)를 다른 서버처럼 직접 추가해요. AI Face › 설정 › AI › 다른 앱 연결…로 JSON을 복사해서 ‘서버 추가…’에 붙여 넣으세요. 도구 규칙·쓰는 AI·비서 설정은 이름 ‘\(name)’에 남아 있어서 그대로 돌아와요.",
+                    "The app now adds \(name) like any other server. Copy its JSON with AI Face › Settings › AI › Connect another app… and paste it into “Add Server…”. Tool rules, Used by and the assistant's settings are kept under the name “\(name)” and come back."))
     }
 
     // A server that is not set up: the same frame, no switch, nobody uses it yet; how to add it on hover.
@@ -2280,8 +2279,6 @@ private struct MCPServerRow: View {
 
     private var action: AnyView? {
         guard status?.state == .needsLogin, status?.signingIn != true else { return nil }
-        // Another app's server: its key is that app's to change (Enter Key would copy it into mcp-servers.json).
-        if server.shared && status?.oauth != true { return nil }
         return status?.oauth == true ? AnyView(Button(L("로그인", "Sign In"), action: signIn))
             : AnyView(Button(L("키 입력…", "Enter Key…"), action: enterKey))
     }
@@ -2308,7 +2305,7 @@ private struct MCPServerRow: View {
             if isDrive {
                 let writable = GoogleMCP.drive.isWritable(status)
                 Button(writable ? L("읽기만으로", "Make Read Only") : L("쓰기 허용", "Allow Changes")) { GoogleMCP.drive.setWritable(!writable) }
-            } else if google == nil && !server.shared {
+            } else if google == nil {
                 Button(L("편집…", "Edit…"), action: edit)
             }
             Button(L("도구…", "Tools…"), action: showTools).disabled(status?.state != .connected)
@@ -2330,10 +2327,8 @@ private struct MCPServerRow: View {
                 if let google { Button(L("다시 로그인", "Sign In Again"), action: signIn).disabled(status?.signingIn == true || google.signingIn) }
                 else if status?.signedIn != true { Button(L("브라우저로 로그인", "Sign In in Browser"), action: signIn).disabled(status?.signingIn == true) }
             }
-            if !server.shared {   // another app's server goes when that app disconnects it
-                Divider()
-                Button(google != nil ? L("연결 끊기…", "Disconnect…") : L("삭제…", "Delete…")) { delete() }
-            }
+            Divider()
+            Button(google != nil ? L("연결 끊기…", "Disconnect…") : L("삭제…", "Delete…")) { delete() }
         } label: { Image(systemName: "ellipsis.circle") }
             .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
     }
@@ -2365,7 +2360,6 @@ private struct MCPServerRow: View {
     // On hover: what runs, why it failed, the tools it gives.
     private var details: String {
         var lines = [server.shownCommand]
-        if server.shared { lines.append(L("mcp.json (다른 앱이 추가)", "mcp.json (added by another app)")) }
         if let message = status?.message { lines.append(message) }
         if let tools = status?.tools, !tools.isEmpty { lines.append(L("도구: ", "Tools: ") + tools.joined(separator: ", ")) }
         if let skipped = status?.skipped, !skipped.isEmpty { lines.append(L("이름이 길거나 겹쳐서 뺀 도구: ", "Left out (name too long or taken): ") + skipped.joined(separator: ", ")) }
@@ -2653,7 +2647,7 @@ final class MCPServerDraft: ObservableObject {
             if !quiet { error = L("서버 설정을 찾지 못했어요. URL, 설치 명령(claude/codex mcp add …) 또는 JSON을 붙여 주세요.", "No server found. Paste a URL, an install command (claude/codex mcp add …) or JSON.") }
             return
         }
-        if !entry.name.isEmpty { name = entry.name }
+        if !entry.name.isEmpty, original == nil { name = entry.name }   // editing: a pasted entry replaces this server's settings
         remote = entry.isRemote
         if entry.isRemote {
             url = entry.url; clientID = entry.oauthClientID
@@ -2705,11 +2699,31 @@ final class MCPServerDraft: ObservableObject {
     func save() {
         do {
             let entry = try entry().get()
+            var before = original
+            // Added under a name a server already has (that app's entry pasted again, with a new key): it replaces that
+            // server in place, so its switch, tool rules, Used by and the assistant's settings stay. Asked first.
+            if original == nil, let old = ExternalMCP.shared.servers.first(where: { $0.name == entry.name }), GoogleMCP.builtIn(old) == nil {
+                guard Self.confirmReplace(old, with: entry) else { return }
+                before = old
+            }
             // A new URL server, or a new address: try it at once and open the browser if it wants a sign-in.
-            let fresh = entry.isRemote && (original?.url != entry.url)
-            try ExternalMCP.shared.save(entry, replacing: original?.name, clientSecret: remote && clientSecret != savedSecret ? clientSecret : nil, signIn: fresh)
+            let fresh = entry.isRemote && (before?.url != entry.url)
+            try ExternalMCP.shared.save(entry, replacing: before?.name, clientSecret: remote && clientSecret != savedSecret ? clientSecret : nil, signIn: fresh)
             showing = false
         } catch { self.error = (error as? MCPSession.Failure)?.message ?? error.localizedDescription }
+    }
+
+    static func confirmReplace(_ old: MCPServerEntry, with new: MCPServerEntry) -> Bool {
+        let alert = NSAlert()
+        alert.messageText = L("‘\(old.name)’ 설정을 이걸로 바꿀까요?", "Replace the settings of “\(old.name)”?")
+        let same = old.isRemote == new.isRemote && (old.isRemote ? old.url == new.url : [old.command] + old.args == [new.command] + new.args)
+        alert.informativeText = L("지금: ", "Now: ") + old.shownCommand + "\n" + L("새로: ", "New: ") + new.shownCommand + "\n\n"
+            + (same ? L("실행할 명령은 같고 키나 환경 변수만 바뀌어요.", "The command is the same; only keys or variables change.")
+                    : L("실행할 명령이 달라요. 믿을 수 있는 서버인지 확인하세요.", "The command is different. Make sure you trust it."))
+            + " " + L("켜기·끄기, 도구 규칙, 쓰는 AI, 비서 설정은 그대로예요.", "The switch, tool rules, Used by and the assistant's settings stay.")
+        alert.addButton(withTitle: L("바꾸기", "Replace"))
+        alert.addButton(withTitle: L("취소", "Cancel"))
+        return alert.runModal() == .alertFirstButtonReturn
     }
 }
 
@@ -2722,12 +2736,12 @@ private struct MCPServerEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(draft.original == nil ? L("MCP 서버 추가", "Add MCP Server") : L("MCP 서버 편집", "Edit MCP Server")).font(.headline)
-            if draft.original == nil {
-                label(L("URL, 설치 명령 또는 JSON을 붙여 넣으세요", "Paste a URL, an install command or JSON"))
-                editor($draft.pasted, height: 46)
-                    .onChange(of: draft.pasted) { _ in draft.fill(quiet: true) }
-                Divider()
-            }
+            // Editing too: an app's new entry (a new key) pasted here fills the fields; the name stays.
+            label(draft.original == nil ? L("URL, 설치 명령 또는 JSON을 붙여 넣으세요", "Paste a URL, an install command or JSON")
+                                        : L("새 설정을 붙여 넣으면 아래 칸이 바뀌어요 (이름은 그대로)", "Paste new settings to fill the fields below (the name stays)"))
+            editor($draft.pasted, height: 46)
+                .onChange(of: draft.pasted) { _ in draft.fill(quiet: true) }
+            Divider()
             Picker("", selection: $draft.remote) {
                 Text(L("URL (원격)", "URL (remote)")).tag(true)
                 Text(L("명령 (이 Mac)", "Command (this Mac)")).tag(false)

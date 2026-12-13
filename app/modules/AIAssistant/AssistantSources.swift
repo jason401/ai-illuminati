@@ -2,8 +2,8 @@ import Foundation
 import CryptoKit
 import AILocalization
 
-// What the app read from one source, one line per item: the id is the line's content hash (AI Face numbers its lines
-// per answer, #e1 #m1, so those are not ids), `at` the item's own time when the line has one.
+// What the app read from one source, one line per item: the id is the line's content hash (a server may number its lines
+// per answer, so those are not ids), `at` the item's own time when the line has one.
 public struct SourceItem: Codable, Equatable, Identifiable {
     public var id: String
     public var text: String
@@ -31,51 +31,12 @@ public struct SourceChange: Codable, Equatable {
     public init(source: AssistantSource, change: String, text: String, at: Date) { self.source = source; self.change = change; self.text = text; self.at = at }
 }
 
-// Reading (the App's closures, AI Face and Notion) happens outside; here the lines become items and diffs. The queries
-// are the app's own, fixed ones: nothing an AI wrote decides what is read.
+// Reading (the App's closures: the TODO board and the added sources' servers) happens outside; here the lines become items
+// and diffs. The queries are fixed ones the user set: nothing an AI wrote decides what is read.
 public enum AssistantSources {
     static func hash(_ text: String) -> String { String(SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined().prefix(16)) }
 
-    // "MM-dd" on a line, with the year that puts it nearest to now (AI Face leaves the year out).
-    static func date(in line: String, now: Date) -> Date? {
-        guard let match = line.range(of: #"\b(\d{2})-(\d{2})\b(?:\s+\w{3})?(?:\s+(\d{1,2}):(\d{2}))?"#, options: .regularExpression) else { return nil }
-        let parts = line[match].split(whereSeparator: { $0 == "-" || $0 == " " || $0 == ":" }).map(String.init)
-        guard parts.count >= 2, let month = Int(parts[0]), let day = Int(parts[1]), (1...12).contains(month), (1...31).contains(day) else { return nil }
-        let numbers = parts.dropFirst(2).compactMap { Int($0) }
-        let calendar = Calendar.current
-        let year = calendar.component(.year, from: now)
-        let options = [year - 1, year, year + 1].compactMap { y in
-            calendar.date(from: DateComponents(year: y, month: month, day: day, hour: numbers.count == 2 ? numbers[0] : 0, minute: numbers.count == 2 ? numbers[1] : 0))
-        }
-        return options.min { abs($0.timeIntervalSince(now)) < abs($1.timeIntervalSince(now)) }
-    }
-
-    // calendar_events: "- 12-05 Sat 15:00–15:30 Title [Calendar] #e2"
-    public static func calendarItems(_ text: String, now: Date = Date()) -> [SourceItem] {
-        text.components(separatedBy: "\n").filter { $0.hasPrefix("- ") }.map { raw in
-            let line = String(raw.dropFirst(2)).replacingOccurrences(of: #"\s+#e\d+\s*$"#, with: "", options: .regularExpression)
-            return SourceItem(id: hash("c" + line), text: line, at: date(in: line, now: now))
-        }
-    }
-    // mail_messages: "- #m1 12-05 Sat 12:35 [unread] Sender <a@b>: Subject [Account]" (reading a mail is not a change)
-    public static func mailItems(_ text: String, now: Date = Date()) -> [SourceItem] {
-        text.components(separatedBy: "\n").filter { $0.hasPrefix("- ") }.map { raw in
-            let line = String(raw.dropFirst(2)).replacingOccurrences(of: #"^#m\d+\s+"#, with: "", options: .regularExpression)
-                .replacingOccurrences(of: "[unread] ", with: "")
-            return SourceItem(id: hash("m" + line), text: line, at: date(in: line, now: now))
-        }
-    }
-    // kakao_chats: "- Mom · 1:1 · 오후 3:12 [unread 2] (open) : 밥 먹었어?" between AI Face's data marks. The unread count
-    // and the open window are left out of the id: reading the room on the phone is not a new message.
-    public static func kakaoItems(_ text: String) -> [SourceItem] {
-        text.components(separatedBy: "\n").filter { $0.hasPrefix("- ") }.map { raw in
-            let line = String(raw.dropFirst(2))
-            var key = line   // the marks sit just before the preview's ": "; the name and the message keep theirs
-            if let marks = key.range(of: #"(\[unread \d+\] (\(open\) )?|\(open\) ): "#, options: .regularExpression) { key.replaceSubrange(marks, with: ": ") }
-            return SourceItem(id: hash("k" + key), text: line)
-        }
-    }
-    // Lines the App already made ("- …"): TODOs, Notion pages, iMessage chats. `id|text` keeps a stable id.
+    // Lines the App already made ("- …"): TODOs. `id|text` keeps a stable id.
     public static func lineItems(_ lines: [String], prefix: String) -> [SourceItem] {
         lines.map { line in
             if let cut = line.range(of: "|") , !line[..<cut.lowerBound].contains(" ") {

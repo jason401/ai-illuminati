@@ -197,16 +197,16 @@ enum MCPPermissions {
     private static var rules: [String: [String: String]] { UserDefaults.app.dictionary(forKey: rulesKey) as? [String: [String: String]] ?? [:] }
     private static var marks: [String: [String: Bool]] { UserDefaults.app.dictionary(forKey: readsKey) as? [String: [String: Bool]] ?? [:] }
 
-    /// The default: remote tools marked read-only run, other remote tools ask; local servers keep running every tool.
-    static func defaultRule(_ tool: [String: Any], remote: Bool) -> MCPToolRule {
-        guard remote else { return .allow }
-        return (tool["annotations"] as? [String: Any])?["readOnlyHint"] as? Bool == true ? .allow : .ask
+    /// The default for every server, local or remote: tools marked read-only run, the others ask. (Local servers ran every
+    /// tool before 2026-12; keepLocalAllowed saved that for the tools they had.)
+    static func defaultRule(_ tool: [String: Any]) -> MCPToolRule {
+        (tool["annotations"] as? [String: Any])?["readOnlyHint"] as? Bool == true ? .allow : .ask
     }
     /// The rule the user saved for one tool by name (nil: none, the tool's default applies).
     static func saved(_ server: String, _ tool: String) -> MCPToolRule? { rules[server]?[tool].flatMap(MCPToolRule.init) }
-    static func rule(_ server: String, _ tool: [String: Any], remote: Bool) -> MCPToolRule {
+    static func rule(_ server: String, _ tool: [String: Any]) -> MCPToolRule {
         let name = tool["name"] as? String ?? ""
-        return rules[server]?[name].flatMap(MCPToolRule.init) ?? defaultRule(tool, remote: remote)
+        return rules[server]?[name].flatMap(MCPToolRule.init) ?? defaultRule(tool)
     }
     /// The server marks the tool as one that only reads (`readOnlyHint`); many servers mark nothing.
     static func declaresRead(_ tool: [String: Any]) -> Bool { (tool["annotations"] as? [String: Any])?["readOnlyHint"] as? Bool == true }
@@ -276,6 +276,18 @@ enum MCPPermissions {
             all[server] = Array(Set((all[server] ?? []) + differs)).sorted()
             UserDefaults.app.set(all, forKey: changedKey)
         }
+    }
+    /// Once (2026-12, when local servers got the remote default): every tool a saved local server already listed keeps
+    /// running as before, saved as "always allow" unless the user set it. A tool it adds later starts at the default.
+    static func keepLocalAllowed(_ servers: [MCPServerEntry]) {
+        let done = "mcpLocalAllowKept"
+        guard !UserDefaults.app.bool(forKey: done) else { return }
+        let seen = UserDefaults.app.dictionary(forKey: seenKey) as? [String: [String: String]] ?? [:]
+        for entry in servers where !entry.isRemote {
+            let names = (seen[entry.name] ?? [:]).keys.filter { saved(entry.name, $0) == nil }
+            set(entry.name, Dictionary(uniqueKeysWithValues: names.map { ($0, MCPToolRule?.some(.allow)) }))
+        }
+        UserDefaults.app.set(true, forKey: done)
     }
     static func forget(_ server: String) {
         for key in [rulesKey, seenKey, changedKey, readsKey, soloKey, ExternalMCP.outsideKey] {

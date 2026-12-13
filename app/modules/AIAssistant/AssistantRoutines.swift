@@ -19,7 +19,7 @@ public struct AssistantRoutine: Codable, Equatable, Identifiable {
     public var match: [String]? = nil        // change: senders or words that wake it whatever the digest says
     public var sources: [String]             // AssistantSource raw values whose new lines go into its turn
     public var instructions: String
-    public var autoWrites: [String]? = nil   // calendar: its turn's block proposals start without a card (meetingNotes, notionTodo before 2026-12)
+    public var autoWrites: [String]? = nil   // before 2026-12: block proposals that started without a card (calendar, meetingNotes, notionTodo); read once and cleared
     public var tools: [String]? = nil        // tools (as the assistant calls them) its turns use without a card (AssistantPolicy.decide)
     public var toolOptions: [String: AssistantToolOption]? = nil   // per listed tool, what the user set in the editor (never the assistant)
     public var skipQuiet: Bool? = nil        // nothing new in its sources since the last run: no turn at all (no quota)
@@ -34,7 +34,6 @@ public struct AssistantRoutine: Codable, Equatable, Identifiable {
         self.autoWrites = autoWrites; self.skipQuiet = skipQuiet; self.template = template
     }
 
-    public static let autoOptions = ["calendar"]
     public static let toolsMax = 20
     public var toolList: [String] { tools ?? [] }
     public func option(_ name: String) -> AssistantToolOption? { toolList.contains(name) ? toolOptions?[name] : nil }
@@ -134,7 +133,6 @@ public struct AssistantRoutine: Codable, Equatable, Identifiable {
     public var summary: String {
         var parts = [name, whenText(minEvery: 0), on ? L("켬", "on") : L("끔", "off")]
         if !sources.isEmpty { parts.append(L("출처 ", "sources ") + sources.joined(separator: ", ")) }
-        if let auto = autoWrites, !auto.isEmpty { parts.append(L("카드 없이 ", "no card ") + auto.joined(separator: ", ")) }
         if !toolList.isEmpty { parts.append(L("도구 ", "tools ") + toolList.joined(separator: ", ")) }
         let trusted = toolList.filter { option($0)?.trusted != nil }, fixed = toolList.compactMap { name in option(name)?.fixedText.map { name + " " + $0 } }
         if !trusted.isEmpty { parts.append(L("항상 허용 ", "always allowed ") + trusted.joined(separator: ", ")) }
@@ -163,8 +161,8 @@ public struct AssistantRoutine: Codable, Equatable, Identifiable {
     }
 
     static var briefText: String {
-        L("아침 브리프를 써 줘. 오늘 캘린더, 열린 약속(장부), 최근 메일 제목을 보고 오늘 미팅과 준비된 것, 내가 기다리는 사람과 나를 기다리는 사람, 내 규칙에 맞춘 하루 계획을 짧고 훑어보기 쉽게. 개인 캘린더가 설정돼 있으면 assistant_propose_routine으로 오전 30–60분 블록 하나, 오후 블록 하나까지만 제안해.",
-          "Write the morning brief. From today's calendar, the open loops (ledger) and recent mail headers: today's meetings and what is ready for them, who I wait for and who waits for me, and a plan for the day following my rules. Short and scannable. If a personal calendar is configured, propose at most one 30–60 minute morning block and one afternoon block with assistant_propose_routine.")
+        L("아침 브리프를 써 줘. 오늘 캘린더, 열린 약속(장부), 최근 메일 제목을 보고 오늘 미팅과 준비된 것, 내가 기다리는 사람과 나를 기다리는 사람, 내 규칙에 맞춘 하루 계획을 짧고 훑어보기 쉽게.",
+          "Write the morning brief. From today's calendar, the open loops (ledger) and recent mail headers: today's meetings and what is ready for them, who I wait for and who waits for me, and a plan for the day following my rules. Short and scannable.")
     }
     // The evening review before 2026-12 (its Notion pages came as cards), in both languages: movingNotion rewrites a routine
     // that still has it.
@@ -184,15 +182,15 @@ public struct AssistantRoutine: Codable, Equatable, Identifiable {
         [AssistantRoutine(name: L("아침 브리프", "Morning brief"), when: .daily, time: 8 * 60, instructions: briefText, template: "brief"),
          AssistantRoutine(name: L("저녁 정리", "Evening review"), when: .daily, time: 18 * 60, instructions: reviewText, template: "evening"),
          AssistantRoutine(name: L("2시간 점검", "Check every 2 hours"), when: .every, days: [2, 3, 4, 5, 6], every: 120, from: 8 * 60, to: 22 * 60,
-                          sources: ["mail", "messages"],
-                          instructions: L("새 연락에서 약속·마감을 찾아 내 캘린더 블록 후보로 만들어. 내가 답해야 할 것만 3줄 안으로 알려 줘. 광고·단체방 공지는 무시. 별일 없으면 QUIET.",
-                                          "Find appointments and deadlines in new messages and turn them into calendar block proposals. Tell me in 3 lines at most only what I need to answer. Ignore ads and group notices. QUIET if nothing matters."),
+                          sources: [],
+                          instructions: L("새 연락에서 약속·마감을 찾아 알려 줘. 내가 답해야 할 것만 3줄 안으로. 광고·단체방 공지는 무시. 별일 없으면 QUIET.",
+                                          "Find appointments and deadlines in new messages and tell me. Only what I need to answer, in 3 lines at most. Ignore ads and group notices. QUIET if nothing matters."),
                           skipQuiet: true, template: "check"),
          AssistantRoutine(name: L("주간 계획", "Weekly plan"), when: .daily, time: 9 * 60, days: [2], sources: [],
                           instructions: L("이번 주 계획을 짜 줘. 이번 주 캘린더와 열린 TODO를 보고 꼭 끝낼 것 3개와 요일별 큰 덩어리를 제안해.",
                                           "Plan this week. From this week's calendar and the open TODOs, propose the three things that must get done and the big blocks for each day."),
                           template: "weekly"),
-         AssistantRoutine(name: L("중요 연락", "Important contact"), when: .change, match: [], sources: ["mail", "messages"],
+         AssistantRoutine(name: L("중요 연락", "Important contact"), when: .change, match: [], sources: [],
                           instructions: L("중요한 연락이 왔어. 누가 무엇을 원하는지, 언제까지인지 한두 줄로 알려 줘. 답장이 필요하면 초안만 써.",
                                           "An important message came in. Tell me in a line or two who wants what, by when. If a reply is needed, write a draft only."),
                           template: "contact")]
@@ -217,7 +215,7 @@ public struct AssistantRoutine: Codable, Equatable, Identifiable {
         if s.mailWatch {
             // Mail watching covered Notion and iMessage changes too, but only those already read (iMessage is private).
             // (Without the board's list, the defaults then had Notion and not iMessage.)
-            let others = [AssistantSource.notion, .messages].filter { s.sources?.contains($0.rawValue) ?? ($0 == .notion) }.map(\.rawValue)
+            let others = ["notion", "messages"].filter { s.sources?.contains($0) ?? ($0 == "notion") }
             list.append(AssistantRoutine(id: "watch-mail", name: L("중요 메일·메시지", "Important mail and messages"), when: .change, match: [],
                                          sources: ["mail"] + others, instructions: watchText, template: "contact"))
         }
@@ -243,7 +241,6 @@ public struct AssistantRoutine: Codable, Equatable, Identifiable {
         if new.on && !old.on { more = true }
         if new.when != old.when || new.instructions != old.instructions { more = true }
         if !Set(new.sources).isSubset(of: Set(old.sources)) { more = true }
-        if !Set(new.autoWrites ?? []).isSubset(of: Set(old.autoWrites ?? [])) { more = true }
         if !Set(new.toolList).isSubset(of: Set(old.toolList)) { more = true }
         // A new tick, or fixed arguments loosened or changed: more. Fixing arguments where there were none is less.
         for name in new.toolList {
@@ -271,10 +268,9 @@ public struct AssistantRoutine: Codable, Equatable, Identifiable {
             if interval > 1440 { return L("주기는 하루(1440분)까지야.", "Every 1440 minutes at most.") }
             if !(0..<1440).contains(start) || !(0..<1440).contains(end) || start > end { return L("시작·끝 시각이 잘못됐어.", "The start and end times are invalid.") }
         }
-        let known = Set(AssistantSource.builtIn.map(\.rawValue) + AssistantSource.faceList().map(\.source.rawValue) + feeds.map(\.source.rawValue))
+        let known = Set(AssistantSource.builtIn.map(\.rawValue) + feeds.map(\.source.rawValue))
         if let bad = sources.first(where: { !known.contains($0) }) { return L("없는 출처야: ", "No such source: ") + bad }
         if when == .change && sources.isEmpty { return L("변화를 볼 출처를 하나 이상 골라 줘.", "Pick at least one source to watch.") }
-        if let bad = (autoWrites ?? []).first(where: { !Self.autoOptions.contains($0) }) { return L("카드 없이 할 수 없는 일이야: ", "Not allowed without a card: ") + bad }
         if (match ?? []).count > 30 { return L("조건 단어는 30개까지야.", "30 words at most.") }
         if toolList.count > Self.toolsMax { return L("도구는 \(Self.toolsMax)개까지야.", "\(Self.toolsMax) tools at most.") }
         if let bad = toolList.first(where: { $0.isEmpty || $0.count > 120 || AssistantPolicy.ownTools.contains($0) }) { return L("이 도구는 넣을 수 없어: ", "This tool cannot be listed: ") + bad }
@@ -508,6 +504,72 @@ extension AssistantSettings {
         let auto = automatic.filter { !kinds.contains($0) }
         s.autoRoutines = autoRoutines == nil ? nil : auto
         s.meetingNotesSource = nil; s.meetingNotesTitle = nil; s.todoSource = nil; s.todoTitle = nil; s.notionMinutes = nil
+        return s
+    }
+
+    // AI Face's reads the app made itself before 2026-12, and the tool and argument each becomes as an added source.
+    static let faceSources: [(source: String, title: String, tool: String, arguments: String, minutes: Int)] = [
+        ("calendar", L("캘린더", "Calendar"), "calendar_events", "{}", 15), ("mail", L("메일", "Mail"), "mail_messages", #"{"days":30,"limit":50}"#, 10),
+        ("messages", "iMessage", "messages_chats", "{}", 30), ("kakao", L("카카오톡", "KakaoTalk"), "kakao_chats", #"{"limit":30}"#, 30)]
+    // AI Face's tools by their names before 2026-12, when the app offered them as its own: now "<server>__<name>".
+    public static let faceTools: Set<String> = ["mail_messages", "mail_read", "calendar_events", "calendar_list", "calendar_add_event", "calendar_update_event",
+                                                "calendar_delete_event", "messages_chats", "messages_read", "messages_search", "kakao_status", "kakao_chats",
+                                                "kakao_read", "kakao_search", "set_expression", "get_expression"]
+
+    /// Once (2026-12): AI Face is an outside server like any other. Its reads the board ticked or a routine watched become added
+    /// sources of that server (with the same fixed query and period; the calendar's is AI Face's default, today), routines watch those instead, a routine's AI Face tools get the
+    /// server's names, and the calendar block cards' "without a card" choices go (blocks are the calendar tool's own card now).
+    /// nil: nothing to move.
+    public func movingFace(server: String) -> AssistantSettings? {
+        var list = routineList
+        let kinds = Set(Self.faceSources.map(\.source))
+        func old(_ raw: String) -> Bool { kinds.contains(raw) || raw.hasPrefix("face-") }
+        let moved = (sources ?? ["calendar", "mail"]).contains(where: old) || autoRoutines?.isEmpty == false
+            || list.contains { $0.sources.contains(where: old) || $0.autoWrites?.isEmpty == false || $0.toolList.contains(where: Self.faceTools.contains) }
+        guard moved else { return nil }
+        var s = self, feeds = feedList, made: [String: String] = [:]
+        // Before the board's list was saved, calendar and mail were read by default.
+        let ticked = Set(sources ?? ["calendar", "mail"])
+        // An added source is read only while it is on: one the board ticked or a routine that is on watches comes in on, one
+        // only a routine that is off watches comes in off (that routine keeps it).
+        for kind in Self.faceSources where ticked.contains(kind.source) || list.contains(where: { $0.sources.contains(kind.source) }) {
+            if let same = feeds.first(where: { $0.server == server && $0.tool == kind.tool && $0.arguments == kind.arguments }) { made[kind.source] = same.source.rawValue; continue }
+            guard feeds.count < AssistantLimits.feeds else { continue }
+            let minutes = kind.source == "mail" ? mailMinutes : kind.minutes
+            let feed = AssistantFeed(title: kind.title, server: server, tool: kind.tool, arguments: kind.arguments,
+                                     minutes: min(max(minutes, AssistantLimits.feedMinutes.lowerBound), AssistantLimits.feedMinutes.upperBound),
+                                     on: ticked.contains(kind.source) || list.contains { $0.on && $0.sources.contains(kind.source) })
+            feeds.append(feed)
+            made[kind.source] = feed.source.rawValue
+        }
+        for i in list.indices {
+            var r = list[i]
+            if r.sources.contains(where: old) {
+                var next: [String] = []
+                for raw in r.sources {
+                    let feed: String? = old(raw) ? made[raw] : raw
+                    if let feed, !next.contains(feed) { next.append(feed) }
+                }
+                r.sources = next
+                if r.when == .change && r.sources.isEmpty { r.on = false }
+            }
+            if r.toolList.contains(where: Self.faceTools.contains) {
+                var options = r.toolOptions ?? [:]
+                r.tools = r.toolList.map { name in
+                    guard Self.faceTools.contains(name) else { return name }
+                    let renamed = server + "__" + name
+                    if let option = options.removeValue(forKey: name) { options[renamed] = option }
+                    return renamed
+                }
+                r.toolOptions = options.isEmpty ? nil : options
+            }
+            r.autoWrites = nil
+            list[i] = r
+        }
+        s.routines = list
+        s.feeds = feeds.isEmpty ? nil : feeds
+        s.sources = (sources ?? ["calendar", "mail", "todo"]).filter { !old($0) }
+        s.autoRoutines = nil
         return s
     }
 }

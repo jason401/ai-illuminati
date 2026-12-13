@@ -1916,12 +1916,13 @@ do {
            && codexArgs.contains("sandbox_workspace_write.writable_roots=[\"" + own + "\",\"" + SpaceStore.root.path + "\",\"" + linkedDir.path + "\"]"), "Codex may write the chat folder, the Spaces folder and the linked folder only")
     print("PASS: plain chat (auto pick 10% / weekly, Gemini in, Settings switches, Enterprise sides, limit handoff, YouTube via Gemini, chat and linked folders writable with backup and undo, shared read only)")
 
-    // AI Face: the app is its one MCP client ("illuminati"); a model reaches it only through the bridge.
+    // AI Face is an outside MCP server like any other: its Connect writes it into mcp.json, which the app only reads. A new
+    // server waits switched off; once on, its tools reach a model through the bridge as "ai-face__…" under the shared rules.
     let face = URL(fileURLWithPath: AccountStore.home).appendingPathComponent("Library/Application Support/AI Face")
     try! FileManager.default.createDirectory(at: face, withIntermediateDirectories: true)
     let calls = face.appendingPathComponent("calls.jsonl")
     let script = face.appendingPathComponent("ai_face_mcp.py")
-    // A stand-in for AI Face's server: two tools, records each call and the agent it was started as.
+    // A stand-in for AI Face's server: a face tool and a read tool; records each call with the key and agent it was started with.
     try! Data("""
         import json, os, sys
         for line in sys.stdin:
@@ -1930,71 +1931,87 @@ do {
             if m['method'] == 'initialize': r = {'protocolVersion': '2025-06-18', 'capabilities': {'tools': {}}, 'serverInfo': {'name': 'ai-face'}}
             elif m['method'] == 'tools/list':
                 s = {'type': 'object', 'properties': {'emotion': {'type': 'string', 'enum': ['happy', 'sad']}}, 'required': ['emotion']}
-                r = {'tools': [{'name': 'set_expression', 'description': 'face', 'inputSchema': s}, {'name': 'calendar_events', 'description': 'cal', 'inputSchema': {'type': 'object'}}]}
+                r = {'tools': [{'name': 'set_expression', 'description': 'face', 'inputSchema': s},
+                               {'name': 'calendar_events', 'description': 'cal', 'inputSchema': {'type': 'object'}, 'annotations': {'readOnlyHint': True}}]}
             else:
-                with open(\(String(reflecting: calls.path)), 'a') as f: f.write(json.dumps({'agent': os.environ.get('AIFACE_AGENT'), 'call': m['params']}) + '\\n')
+                with open(\(String(reflecting: calls.path)), 'a') as f: f.write(json.dumps({'agent': os.environ.get('AIFACE_AGENT'), 'key': os.environ.get('AIFACE_KEY'), 'call': m['params']}) + '\\n')
                 r = {'content': [{'type': 'text', 'text': 'ok'}], 'isError': False}
             print(json.dumps({'jsonrpc': '2.0', 'id': m['id'], 'result': r}), flush=True)
         """.utf8).write(to: script)
-    FaceLink.faceFolder = face.path
-    FaceLink.file = URL(fileURLWithPath: AccountStore.home).appendingPathComponent("face-mcp.json")
-    FaceLink.socketPath = "/tmp/ai-illuminati-face-test-\(getpid()).sock"
-    func register(_ args: [String]) {
-        let entry: [String: Any] = ["mcpServers": ["ai-face": ["command": "/usr/bin/python3", "args": args, "env": ["AIFACE_AGENT": "claude"]]]]
-        try! JSONSerialization.data(withJSONObject: entry).write(to: FaceLink.file)
+    let mcp = ExternalMCP.shared
+    func settleMCP() { mcp.refreshAndWait(); RunLoop.main.run(until: Date().addingTimeInterval(0.1)) }
+    func connect(_ args: [String], key: String) {
+        let entry: [String: Any] = ["mcpServers": ["ai-face": ["command": "/usr/bin/python3", "args": args, "env": ["AIFACE_AGENT": "illuminati", "AIFACE_KEY": key]]]]
+        try! JSONSerialization.data(withJSONObject: entry).write(to: ExternalMCP.sharedFile)
+        settleMCP()
     }
+    func offered() -> [String] { mcp.tools().compactMap { $0["name"] as? String }.filter { $0.hasPrefix("ai-face__") }.sorted() }
     func manifest(_ binding: WorkspaceBinding) -> [String: Any] {
         let (_, args) = try! WorkspaceInvocation(binding: binding, room: chat.currentID).prepare(in: dir, tools: ToolHub.workspaceLink)
         return try! JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: args[1]))) as! [String: Any]
     }
     let plain = chat.soloBinding(chat.currentID)
-    expect(FaceLink.server() == nil && manifest(plain)["face"] == nil, "no AI Face before it is connected")
-    register(["/tmp/elsewhere.py"])
-    expect(FaceLink.server() == nil, "a server outside the AI Face folder is ignored")
-    register([face.appendingPathComponent("../AI Face/ai_face_mcp.py").path])
-    expect(FaceLink.server()?.command == "/usr/bin/python3", "AI Face's own server is used")
-    var debate = plain; debate.face = nil
-    expect(manifest(plain)["face"] as? String == FaceLink.socketPath && manifest(debate)["face"] == nil, "plain chat only")
-    expect(!(try! invocation.arguments(provider: .claude, original: ["-p", "--mcp-config", "{}"], directory: dir, web: false, tools: ToolHub.workspaceLink)).joined().contains("ai-face"),
+    expect(MCPServerEntry.validName("ai-face") && offered().isEmpty, "ai-face is a plain server name; nothing before AI Face connects")
+    connect([script.path], key: "k1")
+    expect(mcp.servers.contains { $0.name == "ai-face" && $0.shared } && !ExternalMCP.isOn("ai-face") && offered().isEmpty
+           && mcp.status["ai-face"]?.state == .off && mcp.status["ai-face"]?.message != nil, "a server another app wrote waits switched off")
+    expect(!FileManager.default.fileExists(atPath: ExternalMCP.file.path) || !(String(data: try! Data(contentsOf: ExternalMCP.file), encoding: .utf8) ?? "").contains("ai-face"),
+           "it is never copied into mcp-servers.json")
+    expect((try? mcp.remove("ai-face")) == nil, "only the app that wrote it removes it")
+    mcp.setOn("ai-face", true); settleMCP()
+    expect(offered() == ["ai-face__calendar_events", "ai-face__set_expression"], "turned on: its tools under the server's name")
+    expect(mcp.status["ai-face"]?.rules["calendar_events"] == .allow && mcp.status["ai-face"]?.rules["set_expression"] == .ask,
+           "the shared default: a read tool runs, the rest ask")
+    expect(manifest(plain)["face"] == nil && manifest(plain)["tools"] != nil, "the bridge has one socket, the app's gateway")
+    expect(!(try! invocation.arguments(provider: .claude, original: ["-p", "--mcp-config", "{}"], directory: dir, web: false, tools: ToolHub.workspaceLink)).joined().contains("ai_face_mcp.py"),
            "models are not given AI Face directly")
-    ToolHub.shared.startLegacyFaceSocket(at: FaceLink.socketPath)   // main.swift opens it before the link starts
-    FaceLink.shared.start()
-    // tools() never waits for the link; a call does (and connects first), so the refused call comes first here.
-    expect(FaceLink.shared.call("no_such_tool", [:])["isError"] as? Bool == true, "a tool AI Face does not list is refused")
-    expect(FaceLink.shared.tools().map { $0["name"] as? String } == ["set_expression", "calendar_events"], "every AI Face tool is offered (AI Face decides)")
-    // A model's call: bridge → app socket → the app's AI Face connection.
-    let bridge = Process(), toBridge = Pipe(), fromBridge = Pipe()
-    bridge.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-    bridge.arguments = try! WorkspaceInvocation(binding: plain, room: chat.currentID).prepare(in: dir, tools: ToolHub.workspaceLink).1
-    bridge.standardInput = toBridge; bridge.standardOutput = fromBridge; bridge.standardError = FileHandle.nullDevice
-    try! bridge.run()
-    for (n, line) in [#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
-                      #"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"set_expression","arguments":{"emotion":"happy"}}}"#].enumerated() {
-        toBridge.fileHandleForWriting.write(Data((line + "\n").utf8))
-        _ = n
+    // A model's call: bridge → app socket → the app's session with AI Face.
+    func bridgeCall(_ name: String) -> String {
+        let bridge = Process(), toBridge = Pipe(), fromBridge = Pipe()
+        bridge.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        bridge.arguments = try! WorkspaceInvocation(binding: plain, room: chat.currentID).prepare(in: dir, tools: ToolHub.workspaceLink).1
+        bridge.standardInput = toBridge; bridge.standardOutput = fromBridge; bridge.standardError = FileHandle.nullDevice
+        try! bridge.run()
+        for line in [#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
+                     #"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"\#(name)","arguments":{}}}"#] {
+            toBridge.fileHandleForWriting.write(Data((line + "\n").utf8))
+        }
+        try! toBridge.fileHandleForWriting.close()
+        // Read off the main thread and keep its run loop turning: an outside tool's call asks it about Enterprise first.
+        var replies = ""
+        let read = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async { replies = String(decoding: fromBridge.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self); read.signal() }
+        let deadline = Date().addingTimeInterval(60)
+        while read.wait(timeout: .now()) == .timedOut && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        bridge.waitUntilExit()
+        return replies
     }
-    try! toBridge.fileHandleForWriting.close()
-    let replies = String(decoding: fromBridge.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-    bridge.waitUntilExit()
+    let replies = bridgeCall("ai-face__calendar_events")
     let recorded = (try? String(contentsOf: calls, encoding: .utf8)) ?? ""
-    expect(replies.contains("\"set_expression\"") && replies.contains("calendar_events") && replies.contains("\"ok\""), "the bridge offers AI Face's tools and forwards calls")
-    expect(recorded.contains("\"agent\": \"illuminati\"") && recorded.contains("\"emotion\": \"happy\""),
-           "AI Face gets the call from AI Illuminati, named illuminati")
-    FaceLink.shared.on = false
-    expect(FaceLink.active() == nil && FaceLink.shared.tools().isEmpty && manifest(plain)["face"] == nil, "the switch in Settings turns AI Face off")
-    FaceLink.shared.on = true
-    _ = FaceLink.shared.call("no_such_tool", [:])
-    expect(FaceLink.shared.tools().count == 2, "and on again")
-    // AI Face's server quits (AI Face restarted) with the same setup: the next use starts it again (I). Only this test's server
-    // matches: its path is inside the test home.
-    let killer = Process()
-    killer.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
-    killer.arguments = ["-f", face.path + "/../AI Face/ai_face_mcp.py"]
-    try! killer.run(); killer.waitUntilExit()
-    usleep(300_000)
-    _ = FaceLink.shared.call("no_such_tool", [:])
-    expect(killer.terminationStatus == 0 && FaceLink.shared.tools().count == 2, "a restarted AI Face is connected again on the next use")
-    // Codex's own AI Face server (added as "gpt") is switched off in every Codex run.
+    expect(replies.contains("ai-face__set_expression") && replies.contains("\"ok\""), "the bridge offers AI Face's tools and forwards a call")
+    expect(recorded.contains("\"agent\": \"illuminati\"") && recorded.contains("\"key\": \"k1\"") && recorded.contains("calendar_events"),
+           "the server gets its own environment: the key and the agent name AI Face wrote")
+    // Disconnect and Connect again in AI Face: only the key changed, so it stays on and runs with the new key.
+    connect([script.path], key: "k2")
+    _ = bridgeCall("ai-face__calendar_events")
+    expect(ExternalMCP.isOn("ai-face") && ((try? String(contentsOf: calls, encoding: .utf8)) ?? "").contains("\"key\": \"k2\""), "a new key keeps the approval")
+    // Another program under the same name: off again, and nothing of the old approval or rules carries over.
+    mcp.setRule("ai-face", "set_expression", .allow)
+    connect([script.path, "--other"], key: "k2")
+    expect(!ExternalMCP.isOn("ai-face") && offered().isEmpty && mcp.status["ai-face"]?.rules.isEmpty != false && ExternalMCP.shared.status["ai-face"]?.state == .off,
+           "a changed command waits for the user again")
+    mcp.setOn("ai-face", true); settleMCP()
+    expect(mcp.status["ai-face"]?.rules["set_expression"] == .ask, "its rules start at the default")
+    // The user's own server of the same name wins; mcp.json's is shown as not used.
+    try! mcp.save(MCPServerEntry(name: "ai-face", command: "/usr/bin/python3", args: [script.path])); settleMCP()
+    expect(mcp.conflicts == ["ai-face"] && mcp.servers.filter { $0.name == "ai-face" }.allSatisfy { !$0.shared }, "the user's server of the same name wins")
+    try! mcp.remove("ai-face"); settleMCP()
+    try? FileManager.default.removeItem(at: ExternalMCP.sharedFile); settleMCP()
+    expect(!mcp.servers.contains { $0.name == "ai-face" } && offered().isEmpty, "Disconnect in AI Face (the entry gone) removes the server")
+    // The hidden secret flags in what is shown.
+    expect(MCPServerEntry(name: "x", command: "/usr/bin/python3", args: ["s.py", "--key", "abc", "--token=xyz", "--keep"]).shownCommand
+           == "/usr/bin/python3 s.py --key ••• --token=••• --keep", "a key in the arguments is not shown")
+    // Codex's own MCP servers (AI Face's Connect adds one) are all switched off in every Codex run, like --strict-mcp-config for Claude.
     let codexHome = FileManager.default.temporaryDirectory.appendingPathComponent("mode2-codex-" + UUID().uuidString)
     try? FileManager.default.createDirectory(at: codexHome, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: codexHome) }
@@ -2002,64 +2019,33 @@ do {
     model = "x"
     [mcp_servers.ai-face]
     command = "/usr/bin/python3"
-    args = ["/Users/a/Library/Application Support/AI Face/ai_face_mcp.py"]
     [mcp_servers.ai-face.env]
     AIFACE_AGENT = "gpt"
-    [mcp_servers.face2]
-    command = "/usr/bin/python3"
-    env = { AIFACE_AGENT = "gpt" }
     [mcp_servers."face3"]
     args = ["/x/AI Face/ai_face_mcp.py"]
     [mcp_servers.'face4'.env]
     AIFACE_AGENT = "gpt"
     [mcp_servers.matlab]
     command = "/bin/matlab-mcp"
+    [mcp_servers.illuminati]
+    command = "x"
     [projects."/x"]
     note = "ai_face_mcp.py"
     """.write(to: codexHome.appendingPathComponent("config.toml"), atomically: true, encoding: .utf8)
     let codexAccount = Account(id: "codex-t", provider: .codex, name: "t", dir: codexHome.path)
-    expect(FaceLink.codexOff(codexAccount) == ["-c", "mcp_servers.ai-face.enabled=false", "-c", "mcp_servers.face2.enabled=false",
-                                             "-c", "mcp_servers.face3.enabled=false", "-c", "mcp_servers.face4.enabled=false"],
-           "only the configured AI Face servers of Codex are switched off")
-    expect(FaceLink.codexOff(Account(id: "codex-n", provider: .codex, name: "n", dir: codexHome.path + "/none")).isEmpty, "no config, nothing switched off")
-    // The face comes from a hidden tag at the end of the reply; the app sets it.
-    expect(FaceLink.extract("Done.\n<face>Happy</face>") == ("Done.", "happy"), "the tag is removed and read")
-    expect(FaceLink.extract("Done.\n<face>happy</face>\n<chat-state>x</chat-state>").text == "Done.\n\n<chat-state>x</chat-state>", "the chat state stays for its own reader")
-    expect(FaceLink.extract("Writing…\n<fa").text == "Writing…" && FaceLink.extract("Writing…\n<face>ha").text == "Writing…", "a tag still arriving is not shown")
-    expect(FaceLink.extract("a < b").text == "a < b" && FaceLink.extract("No tag").mood == nil, "other text is kept")
-    let explained = "Test: the rule has `<face>`.\n\nPlan 2: the scroll button."
-    expect(FaceLink.extract(explained) == (explained, nil), "an open tag inside the reply does not cut the rest")
-    let example = "Write <face>happy</face> at the end.\n\nMore."
-    expect(FaceLink.extract(example) == (example, nil), "a whole tag inside the reply stays and sets no face")
-    expect(FaceLink.extract("Write <face>happy</face> at the end.\n<face>proud</face>\n") == ("Write <face>happy</face> at the end.", "proud"), "only the tag at the end is read")
-    expect(FaceLink.extract("Done.\n<face>not a mood</face>").mood == nil, "a mood is one English word")
-    expect(FaceLink.extract("Done.\n<face>happy</fa").text == "Done." && Discussion.extractState(FaceLink.extract("Done.\n<face>happy</face>\n<chat-st").text).reply == "Done.", "a tag still arriving before the chat state is not shown")
-    expect(FaceLink.shared.moods() == ["happy", "sad"] && FaceLink.rule(FaceLink.shared.moods()).contains("one of: happy, sad"), "the rule lists AI Face's moods")
-    FaceLink.shared.show("sad"); FaceLink.shared.show("furious")
-    _ = FaceLink.shared.call("no_such_tool", [:])   // same queue: the calls above are done
-    let shown = ((try? String(contentsOf: calls, encoding: .utf8)) ?? "").components(separatedBy: "\n").filter { $0.contains("\"sad\"") || $0.contains("furious") }
-    expect(shown.count == 1 && shown[0].contains("\"sad\"") && shown[0].contains("\"agent\": \"illuminati\""), "the app sets the tagged mood; one AI Face does not offer is dropped")
-    // AI Face set up but its server quits at once (broken or gone): the chat goes on as before, tag removed, no wait (I).
-    let dead = face.appendingPathComponent("dead_mcp.py")
-    try! Data("import sys\nsys.exit(0)\n".utf8).write(to: dead)
-    register([dead.path])
-    expect(FaceLink.active() != nil && FaceLink.shared.tools().isEmpty && FaceLink.shared.call("set_expression", ["emotion": "happy"])["isError"] as? Bool == true,
-           "a dead AI Face server offers nothing and refuses calls")
+    expect(CodexMCP.off(codexAccount) == ["-c", "mcp_servers.ai-face.enabled=false", "-c", "mcp_servers.face3.enabled=false",
+                                          "-c", "mcp_servers.face4.enabled=false", "-c", "mcp_servers.matlab.enabled=false"],
+           "every configured Codex server but the app's own bridge is switched off")
+    expect(CodexMCP.off(Account(id: "codex-n", provider: .codex, name: "n", dir: codexHome.path + "/none")).isEmpty, "no config, nothing switched off")
+    // No face tag any more: a reply is shown as written and no face rule goes out.
     var facePrompt = ""
-    chat.workspaceAnswer = { _, prompt, _, _, _ in facePrompt = prompt; return .success("Still here.\n<face>happy</face>") }
-    let faceTurns = chat.current.turns.count, faceStarted = Date()
+    chat.workspaceAnswer = { _, prompt, _, _, _ in facePrompt = prompt; return .success("Still here.") }
+    let faceTurns = chat.current.turns.count
     chat.draft = "are you there?"
     chat.send(); waitFor(chat)
-    expect(chat.current.turns.count == faceTurns + 1 && chat.current.turns.last?.final == "Still here.", "with AI Face down the reply is shown, its tag removed")
-    expect(facePrompt.contains("<face>MOOD</face>") && facePrompt.contains("happy, talking") && Date().timeIntervalSince(faceStarted) < 30,
-           "the face rule still goes out with the usual moods, and nothing waits on AI Face")
-    FaceLink.shared.show("happy")
-    expect(FaceLink.shared.tools().isEmpty, "showing a face on a dead AI Face is dropped quietly")
-    try? FileManager.default.removeItem(at: FaceLink.file)
-    FaceLink.shared.refresh()
-    expect(FaceLink.shared.tools().isEmpty, "Disconnect in AI Face ends the connection")
-    unlink(FaceLink.socketPath)
-    print("PASS: AI Face link (the app is the one client named illuminati, its own server only, plain chat only, all its tools through the bridge, on/off switch, face from a hidden tag)")
+    expect(chat.current.turns.count == faceTurns + 1 && chat.current.turns.last?.final == "Still here." && !facePrompt.contains("<face>"),
+           "no face rule in the prompt")
+    print("PASS: AI Face as a plain mcp.json server (waits switched off, shared rules, through the bridge with its own key, key change kept, command change re-asked, user's name wins, Codex servers off)")
 }
 
 
@@ -2423,7 +2409,7 @@ do {
         let deadline = Date().addingTimeInterval(5)
         while Date() < deadline { lock.lock(); let n = asked.count; lock.unlock(); if n >= waitForBoth { break }; usleep(10_000) }
         if account.id == "at-gemini" { usleep(200_000) }
-        return .success("Reply from \(account.id)\n<face>focused</face>")
+        return .success("Reply from \(account.id)")
     }
     chat.draft = "@\(labels["at-codex-s"]!) @\(labels["at-gemini"]!) what do you think?"
     chat.draftMentions = ["at-codex-s", "at-gemini"]
@@ -4430,7 +4416,7 @@ func testExternalMCP() {
     let context = ToolContext(room: UUID(), roots: [])
 
     // Names, pasted JSON and typed command lines.
-    expect(MCPServerEntry.normalized(" My Files!! ") == "my-files" && !MCPServerEntry.validName("ai-face") && !MCPServerEntry.validName("a_b")
+    expect(MCPServerEntry.normalized(" My Files!! ") == "my-files" && !MCPServerEntry.validName("illuminati") && !MCPServerEntry.validName("a_b")
            && MCPServerEntry.validName("fake"), "server names: lower case, letters, digits and -, app names reserved")
     let pasted = MCPServerEntry.parse(#"{"mcpServers": {"Files": {"command": "npx", "args": ["-y", "@x/server", "/tmp"], "env": {"K": "v"}}, "remote": {"url": "https://x"}}}"#)
     expect(pasted == [MCPServerEntry(name: "files", command: "npx", args: ["-y", "@x/server", "/tmp"], env: ["K": "v"]), MCPServerEntry(name: "remote", url: "https://x")],
@@ -4444,13 +4430,16 @@ func testExternalMCP() {
     let saved = try! JSONSerialization.jsonObject(with: Data(contentsOf: ExternalMCP.file)) as! [String: Any]
     let mode = (try! FileManager.default.attributesOfItem(atPath: ExternalMCP.file.path)[.posixPermissions] as! NSNumber).intValue
     expect(saved["note"] as? String == "keep" && (saved["mcpServers"] as? [String: Any])?["fake"] != nil && mode == 0o600, "saved owner-only, other fields kept")
-    expect((try? mcp.save(MCPServerEntry(name: "fake", command: "x"))) == nil && (try? mcp.save(MCPServerEntry(name: "ai-face", command: "x"))) == nil,
+    expect((try? mcp.save(MCPServerEntry(name: "fake", command: "x"))) == nil && (try? mcp.save(MCPServerEntry(name: "illuminati", command: "x"))) == nil,
            "a taken or reserved name is refused")
-    expect(!FileManager.default.fileExists(atPath: FaceLink.file.path) || !(String(data: try! Data(contentsOf: FaceLink.file), encoding: .utf8) ?? "").contains("fake"),
-           "AI Face's mcp.json is not touched")
+    expect(!FileManager.default.fileExists(atPath: ExternalMCP.sharedFile.path) || !(String(data: try! Data(contentsOf: ExternalMCP.sharedFile), encoding: .utf8) ?? "").contains("fake"),
+           "other apps' mcp.json is not touched")
 
     // Connecting: a plain "python3" is found on PATH, tools of both pages offered under the server's name.
     settle()
+    // A local server's tools that do not say they only read ask by default, as a remote server's do; this test lets them run.
+    expect(mcp.status["fake"]?.rules["echo"] == .ask, "an unmarked local tool asks by default")
+    mcp.allowAsking("fake")
     let names = mcp.tools().compactMap { $0["name"] as? String }
     expect(Set(names) == ["fake__echo", "fake__a_b", "fake__slow", "fake__env"], "every tool of both pages, renamed for the models: \(names)")
     expect(mcp.status["fake"]?.state == .connected && mcp.status["fake"]?.skipped.count == 1, "a tool whose name is too long is left out and shown")
@@ -8267,7 +8256,7 @@ func testChatNotes() {
     let rule = ChatNotes.rule(ChatNotes.load(room))
     expect(rule.contains("논문 마감 11월 20일") && rule.contains("never change"), "the AI gets the notes to read, not to edit")
     let instruction = Discussion.composeInstruction(name: "Claude", provider: .claude, folders: "[Folders]", fullAccess: false,
-                                                    picture: "", helper: "", face: "", project: nil, notes: rule)
+                                                    picture: "", helper: "", project: nil, notes: rule)
     expect(instruction.contains("[User's notes for this chat]"), "the notes reach the instructions")
     let long = ChatNotes.rule(String(repeating: "a", count: ChatNotes.promptLimit + 50))
     expect(long.contains("(cut: the notes are longer)") && long.count < ChatNotes.promptLimit + 600, "very long notes are cut")
@@ -8284,7 +8273,7 @@ func testOpinionInstructionOpening() {
     // An opinion in a project chat has no project part (Route.opinionView) but must still open as a Git project chat.
     let compose = { (linked: ProjectBinding?) in
         Discussion.composeInstruction(name: "Claude", provider: .claude, folders: "[Folders]", fullAccess: false,
-                                      picture: "", helper: "", face: "", project: nil, linked: linked)
+                                      picture: "", helper: "", project: nil, linked: linked)
     }
     let git = compose(ProjectBinding(root: "/tmp/repo", common: "/tmp/repo/.git", remote: "origin", remoteURL: ""))
     expect(git.hasPrefix("You are Claude, working with the user in a desktop chat app. This chat is linked to a Git project"),
@@ -8323,7 +8312,6 @@ func testSoloContextGrows() {
 runTest("testSoloContextGrows", testSoloContextGrows)
 
 // Instruction size for a plain question and a project TODO turn, with the real rule texts (docs/PERF_BASELINE.md §7).
-let instructionMoods = "happy, excited, playful, laughing, proud, content, triumph, singing, greeting, cheering, farewell, affectionate, shy, love, smitten, grateful, touched, sympathy, pleading, surprised, curious, awe, eager, idea, realization, shocked, confused, thinking, focused, listening, talking, processing, on_it, reading, determined, serious, skeptical, agree, disagree, apologetic, flustered, awkward, cringe, facepalm, shrug, calm, sleepy, bored, relieved, goodnight, sleeping, waking, dazed, sad, crying, disappointed, lonely, rueful, sulky, exhausted, nostalgic, afraid, worried, nervous, hopeful, terrified, angry, furious, annoyed, disgusted, contempt, jealous, sick, dizzy, cold, hot, hungry, knocked_out".components(separatedBy: ", ")
 func instructionTree(_ files: Int) -> String {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("instr-\(UUID().uuidString)")
     for i in 0..<files {
@@ -8337,21 +8325,20 @@ func instructionSizes(files: Int = 400) -> (plain: Int, project: Int) {
     let chat = instructionTree(0), shared = instructionTree(files), repo = instructionTree(files)
     defer { [chat, shared, repo].forEach { try? FileManager.default.removeItem(atPath: $0) } }
     let picture = Pictures.rule(for: .claude, delegate: true)
-    let face = Discussion.projectFaceRule(face: true, active: true, moods: instructionMoods)
     let names = ["ChatGPT (개인)", "Gemini", "Claude (개인)"]
     let plainFolders = Discussion.soloFolders(WorkspaceBinding(roots: [WorkspaceRoot(path: chat, directory: true, writable: true),
                                                                        WorkspaceRoot(path: shared, directory: true)]), shared: [shared])
     let question = "파이썬에서 리스트를 정렬하는 방법 알려줘"
     let needs = InstructionNeeds(question: question)
     let plain = Discussion.composeInstruction(name: "Claude (학교)", provider: .claude, folders: plainFolders, fullAccess: false,
-                                              picture: picture, helper: "", face: face, project: nil,
+                                              picture: picture, helper: "", project: nil,
                                               peer: needs.peer ? Peer.rule(peers: names, meeting: names) : Peer.briefRule(peers: names, meeting: true),
                                               needs: needs)
     let projectFolders = Discussion.soloFolders(WorkspaceBinding(roots: [WorkspaceRoot(path: chat, directory: true, writable: true),
                                                                          WorkspaceRoot(path: shared, directory: true),
                                                                          WorkspaceRoot(path: repo, directory: true, writable: true)]), shared: [shared], project: repo)
     let project = Discussion.composeInstruction(name: "Claude (학교)", provider: .claude, folders: projectFolders, fullAccess: false,
-                                                picture: picture, helper: "", face: face,
+                                                picture: picture, helper: "",
                                                 project: .init(root: repo, fullAuto: true, rules: String(repeating: "Project rule line. ", count: 300)),
                                                 peer: Peer.rule(peers: names, reviewer: names[0], meeting: names),
                                                 needs: InstructionNeeds(question: "설정 창의 로그인 버튼이 눌리지 않는 버그를 고쳐 줘", project: true))
@@ -8368,20 +8355,20 @@ func testInstructionSize() {
 runTest("testInstructionSize", testInstructionSize)
 
 func testInstructionLayers() {
-    let face = Discussion.projectFaceRule(face: true, active: true, moods: ["happy"]), names = ["ChatGPT", "Gemini"]
+    let names = ["ChatGPT", "Gemini"]
     let picture = Pictures.rule(for: .claude, delegate: true), full = Peer.rule(peers: names, meeting: names)
     func compose(_ question: String, images: Bool = false, files: String = "[Folders]", project: Discussion.ProjectPart? = nil) -> String {
         let needs = InstructionNeeds(question: question, images: images, project: project != nil, documents: project?.documents == true)
         return Discussion.composeInstruction(name: "Claude", provider: .claude, folders: files, fullAccess: false,
-                                             picture: picture, helper: "", face: face, project: project, notes: "[User's notes]",
+                                             picture: picture, helper: "", project: project, notes: "[User's notes]",
                                              peer: needs.peer ? full : Peer.briefRule(peers: names, meeting: true), memory: "[Memory]", needs: needs)
     }
     func fixed(_ text: String) -> String { text.components(separatedBy: NativeSessions.turnMarker)[0] }
     let plain = compose("파이썬 리스트 정렬하는 법 알려줘")
     expect(!plain.contains("Pictures:") && !plain.contains("[Meetings]") && !plain.contains("Call it when:"),
            "a plain question leaves out the picture and full ask_ai/meeting rules")
-    expect(plain.contains("search the web") && plain.contains("<face>MOOD</face>") && plain.contains("[User's notes]") && plain.contains("[Memory]")
-           && plain.contains("Never change a folder marked read only"), "web, face, notes, memory and folder rights are always in")
+    expect(plain.contains("search the web") && !plain.contains("<face>") && plain.contains("[User's notes]") && plain.contains("[Memory]")
+           && plain.contains("Never change a folder marked read only"), "web, notes, memory and folder rights are always in; no face rule")
     expect(plain.contains("ask_ai asks other AIs on this Mac (ChatGPT, Gemini)") && plain.contains("convene_meeting") && plain.contains("<ai-taken>"),
            "without a use for them, ask_ai and meetings are still named in one line")
     // Pictures: asked for, attached or already in the chat, or a documents project.
@@ -8402,7 +8389,7 @@ func testInstructionLayers() {
     expect(Discussion.stateRule(current: "").contains("<chat-state>"), "the chat state rule is unchanged")
     // Everything is in when nothing is decided (.all).
     let all = Discussion.composeInstruction(name: "Claude", provider: .claude, folders: "[Folders]", fullAccess: false,
-                                            picture: picture, helper: "", face: face, project: nil, peer: full)
+                                            picture: picture, helper: "", project: nil, peer: full)
     expect(all.contains("```picture") && all.contains("[Meetings]"), "InstructionNeeds.all keeps every rule")
 
     // File list: the linked Git project (and the chat folder) only; shared and other folders by name.
@@ -8424,7 +8411,7 @@ func testInstructionLayers() {
     let plainList = Discussion.soloFolders(WorkspaceBinding(roots: Array(roots.prefix(3))), shared: [shared])
     expect(plainList.contains("dropped.pdf") && plainList.contains("notes.md") && !plainList.contains("shared-file.txt") && plainList.contains("- \(shared) (shared folder"),
            "a plain chat lists its own folders' files; shared folders by name only")
-    print("PASS: instruction layers (always / when needed: pictures, ask_ai and meetings / file list), face, web, notes, memory and chat state kept")
+    print("PASS: instruction layers (always / when needed: pictures, ask_ai and meetings / file list), web, notes, memory and chat state kept")
 }
 runTest("testInstructionLayers", testInstructionLayers)
 runTest("testSpace", testSpace)

@@ -218,13 +218,7 @@ struct AssistantSettingsView: View {
 
     private var connect: some View {
         group {
-            TextField(L("블록을 넣을 내 캘린더 이름 (AI Face에서 쓰기 허용)", "Personal calendar for blocks (write enabled in AI Face)"), text: text(\.calendarName))
-            // The calendar is written through AI Face: without it, blocks cannot be added (the name stays for when it is back).
-            let face = AssistantApp.sourceState(.calendar, shown)
-            if !face.isReady || (shown.calendarName ?? "").isEmpty {
-                note(face.isReady ? L("연결 안 됨: 캘린더 이름을 적으면 아침 브리프가 블록을 제안해.", "Not connected: name a calendar and the morning brief proposes blocks.")
-                                  : L("연결 안 됨: ", "Not connected: ") + face.why + L(". 블록을 넣으려면 AI Face가 필요해.", ". Blocks need AI Face."))
-            }
+            note(L("캘린더·메일(AI Face 등)은 설정 → MCP의 서버야: 일정 넣기는 그 서버의 도구로, 승인 카드를 거쳐.", "A calendar or mail (AI Face, …) is a server in Settings → MCP: adding events is its tool, through the approval card."))
             note(L("Notion 같은 노트 앱은 출처 화면에서 추가 출처로 넣고, 쓰기는 루틴의 도구로 줘.", "Notes apps such as Notion: add them as sources on Sources, and give a routine their write tool."))
             note(L("상황판에 넣을 출처와 읽는 주기는 출처 화면에 있어.", "Which sources go on the board and how often they are read: Sources."))
             Divider()
@@ -253,7 +247,6 @@ struct AssistantSettingsView: View {
                     in: AssistantLimits.dailyWakes, step: 5)
             Stepper(L("반복 루틴 최소 간격 \(shown.minEvery)분", "Repeating routines at least \(shown.minEvery) min apart"),
                     value: Binding(get: { shown.minEvery }, set: { center.settings.everyMinimum = $0 }), in: AssistantLimits.everyMinutes, step: 10)
-            Stepper(L("메일 확인 \(shown.mailMinutes)분마다", "Mail every \(shown.mailMinutes) min"), value: bind(\.mailMinutes), in: AssistantLimits.mailMinutes, step: 5)
             Stepper(L("기억 범위: 지난 \(shown.past)일", "Memory: \(shown.past) days back"),
                     value: Binding(get: { shown.past }, set: { center.settings.pastDays = $0 }), in: AssistantLimits.pastDays)
             Stepper(L("기억 범위: 앞으로 \(shown.future)일", "Memory: \(shown.future) days ahead"),
@@ -277,13 +270,6 @@ struct AssistantSettingsView: View {
             .confirmationDialog(L("이 Mac의 활동 기록을 모두 지울까?", "Erase all activity records on this Mac?"), isPresented: $state.clearActivity) {
                 Button(L("지우기", "Erase"), role: .destructive) { center.clearActivity() }
             } message: { Text(L("메일 본문이 들어 있을 수 있어 휴지통을 거치지 않고 바로 지워.", "They may hold mail text, so they are removed at once, not moved to the Trash.")) }
-            if !shown.automatic.isEmpty {
-                HStack {
-                    Text(L("모든 턴에서 카드 없이 하는 일: ", "Without a card in every turn: ") + shown.automatic.map(AssistantRoutinesPage.autoTitle).joined(separator: ", "))
-                    Spacer()
-                    Button(L("모두 끄기", "Turn all off")) { center.settings.autoRoutines = [] }
-                }
-            }
             Divider()
             Text(L("앱이 지키는 것 (바꿀 수 없음)", "Kept by the app (fixed)")).font(.headline)
             ForEach(AssistantLimits.locked, id: \.self) { line in

@@ -37,6 +37,14 @@ extension AssistantStore {
         list.remove(at: index)
         return write("grants.json", list)
     }
+    /// Once (2026-12): a grant for a tool the app offered as its own before follows it to its server ("<server>__<tool>").
+    public func moveGrants(_ tools: Set<String>, to server: String) {
+        lock.lock(); defer { lock.unlock() }
+        var list = read("grants.json", [AssistantGrant].self) ?? []
+        guard list.contains(where: { tools.contains($0.tool) }) else { return }
+        for i in list.indices where tools.contains(list[i].tool) { list[i].tool = server + "__" + list[i].tool }
+        _ = write("grants.json", list)
+    }
     @discardableResult func cancelGrant(_ id: String, now: Date) -> Bool {
         lock.lock(); defer { lock.unlock() }
         let list = read("grants.json", [AssistantGrant].self) ?? []

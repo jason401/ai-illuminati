@@ -1019,7 +1019,7 @@ private struct PermissionsCard: View {
 
     private func row(_ permission: Permission) -> some View {
         let state = permissions.state(permission)
-        let title = permission == .aiFace ? L("열기", "Open") : permission.asks(state) ? L("허용…", "Allow…") : L("설정…", "Settings…")
+        let title = permission.asks(state) ? L("허용…", "Allow…") : L("설정…", "Settings…")
         return SettingsRow(title: permission.title, info: permission.info) {
             Text(state.title).font(.system(size: 11)).lineLimit(1).minimumScaleFactor(0.85)
                 .foregroundStyle(state == .allowed ? Color.green : Color.secondary)
@@ -1027,7 +1027,6 @@ private struct PermissionsCard: View {
                 .help(state.title)
             SettingsAction(title: title) { permissions.act(permission) }
                 .frame(width: 84)
-                .disabled(permission == .aiFace && permissions.face == nil)
                 .help(permission.place())
                 .accessibilityLabel(permission.title + " · " + title)
         }
@@ -2062,8 +2061,7 @@ private struct DeviceSyncSettingsView: View {
 }
 
 // Every MCP server the chat's AI may use, in one tab, one switch each (like the ChatGPT app): the app's own
-// tools, AI Face (adds itself when AI Illuminati is connected in AI Face; which of its tools work is set there),
-// and the servers added here (ExternalMCP.swift).
+// tools, the servers added here, and those other apps added to mcp.json (AI Face's Connect), all alike (ExternalMCP.swift).
 struct MCPSettingsTab: View {
     @ObservedObject var model: AppModel
     var body: some View {
@@ -2073,7 +2071,6 @@ struct MCPSettingsTab: View {
 
 private struct MCPSettings: View {
     @ObservedObject var model: AppModel
-    @ObservedObject var link = FaceLink.shared
     @ObservedObject var external = ExternalMCP.shared
     @ObservedObject var draft = MCPServerDraft.shared
     @ObservedObject var tools = MCPToolsChoice.shared
@@ -2096,20 +2093,6 @@ private struct MCPSettings: View {
             }
             .help(L("앱 기본 도구: 연결한 폴더 읽기·쓰기, 다른 채팅 찾기, Git, 다른 AI 의견, 할 일 등.",
                     "The app's own tools: linked folders, other chats, Git, a second opinion, TODOs and more."))
-            Divider()
-            if link.configured {
-                MCPRowLayout(name: "ai-face", status: !link.on ? L("꺼짐", "Off") : link.connected ? L("연결됨", "Connected") : L("연결 중…", "Connecting…"),
-                             color: link.on && link.connected ? .green : .secondary,
-                             toggle: AnyView(Toggle("ai-face", isOn: $link.on).labelsHidden().toggleStyle(.switch))) {
-                    MCPAllAIs()
-                }
-                .help(L("AI Face: 일반 채팅의 AI가 표정을 바꿔요. 캘린더·메일·폴더 권한은 AI Face 설정에서 정해요.",
-                        "AI Face: the AI in plain chat sets the face. Calendar, mail and folder access is set in AI Face."))
-            } else {
-                note("ai-face", L("없음", "None"),
-                     help: L("AI Face 설정 → AI에서 AI Illuminati를 연결하면 여기에 보여요.",
-                             "Connect AI Illuminati in AI Face (Settings → AI) and it shows here."))
-            }
             Divider()
             // Google Drive and Gmail are the app's own (GoogleMCP.swift), though saved like added servers, then listed
             // with the same controls. Drive is connected from Shared folders' + menu, Gmail from its row here.
@@ -2134,16 +2117,34 @@ private struct MCPSettings: View {
             Divider()
             MendeleyRow(accounts: model.accounts.filter { $0.provider != .ollama }, setup: { mendeleyDraft.open() }, showTools: { mendeleyDraft.showingTools = true })
         }
+        // mcp.json: servers another app's Connect wrote (AI Face's, the way it writes Claude desktop's config). The same rows
+        // and rules as the user's own; a new one waits switched off, and only that app adds or removes it.
+        if !external.servers.filter(\.shared).isEmpty || !external.conflicts.isEmpty {
+            SettingsCard(title: L("다른 앱이 추가한 서버", "Added by other apps"),
+                         help: L("다른 앱(AI Face 등)이 연결할 때 mcp.json에 넣은 서버예요. 처음 들어오거나 실행 명령이 바뀌면 꺼진 채로 있어요: 명령을 보고 켜세요. 도구 규칙과 쓰는 AI는 다른 서버와 같아요. 추가·삭제는 그 앱에서 해요.",
+                                 "Servers another app (AI Face, …) put into mcp.json when you connected it. A new one, or one whose command changed, stays off: check the command, then turn it on. Tool rules and Used by work as for any server. That app adds and removes them.")) {
+                ForEach(external.servers.filter(\.shared)) { server in
+                    row(server)
+                    Divider()
+                }
+                ForEach(external.conflicts, id: \.self) { name in
+                    note(name, L("같은 이름의 서버가 이미 있어 안 씀", "Not used: a server of this name already exists"),
+                         help: L("mcp.json의 ‘\(name)’ 대신 직접 추가한 같은 이름의 서버를 써요. 그 서버를 지우거나 이름을 바꾸면 이 서버가 보여요.",
+                                 "Your own server of this name is used instead of mcp.json's “\(name)”. Delete or rename yours and this one shows."))
+                    Divider()
+                }
+            }
+        }
         SettingsCard(title: L("직접 추가한 서버", "Added by you"),
-                     help: L("명령 서버는 이 Mac에서 내 권한으로 실행되고, URL 서버는 앱이 이 Mac에서 직접 연결해요(VPN·학교 내부 서버도 돼요). 켜 둔 서버의 도구는 일반 채팅과 프로젝트 작업의 AI가 쓸 수 있어요(엔터프라이즈 채팅은 읽기 도구만). URL 서버의 쓰기 도구는 기본으로 쓸 때마다 물어봐요.",
-                             "Command servers run on this Mac as you; URL servers are reached by the app from this Mac (VPN and campus servers work too). The AI in plain chat and project work may use the tools of a server that is on (Enterprise chats: read tools only). Write tools of URL servers ask each time by default.")
+                     help: L("명령 서버는 이 Mac에서 내 권한으로 실행되고, URL 서버는 앱이 이 Mac에서 직접 연결해요(VPN·학교 내부 서버도 돼요). 켜 둔 서버의 도구는 일반 채팅과 프로젝트 작업의 AI가 쓸 수 있어요(엔터프라이즈 채팅은 읽기 도구만). 읽기 표시가 없는 도구는 기본으로 쓸 때마다 물어봐요.",
+                             "Command servers run on this Mac as you; URL servers are reached by the app from this Mac (VPN and campus servers work too). The AI in plain chat and project work may use the tools of a server that is on (Enterprise chats: read tools only). Tools not marked as reads ask each time by default.")
                         + "\n" + L("‘쓰는 AI’에서 서버마다 쓸 AI를 골라요. 브라우저 MCP(chrome-devtools-mcp, Playwright MCP 등)를 넣으면 ChatGPT도 크롬을 쓸 수 있어요.",
                                     "Pick which AIs use each server under “Used by”. Add a browser MCP server (chrome-devtools-mcp, Playwright MCP, …) and ChatGPT can use Chrome too.")) {
             if let error = external.loadError {
                 SettingsRow(title: "mcp-servers.json") { Text(error).foregroundStyle(.orange).lineLimit(3) }
                 Divider()
             }
-            ForEach(external.servers.filter { GoogleMCP.builtIn($0) == nil }) { server in
+            ForEach(external.servers.filter { GoogleMCP.builtIn($0) == nil && !$0.shared }) { server in
                 row(server)
                 Divider()
             }
@@ -2168,7 +2169,7 @@ private struct MCPSettings: View {
             if tools.server == AssistantToolTable.app { AppToolsSheet(external: external, done: { tools.server = nil }) }
             else { MCPToolsSheet(server: tools.server ?? "", external: external, done: { tools.server = nil }) }
         }
-        .onAppear { link.refresh(); external.refresh() }
+        .onAppear { external.refresh() }
         // Not above the sheets: it draws nothing without grants, and sheets on an empty view never open.
         AssistantGrantsCard()
     }
@@ -2279,6 +2280,8 @@ private struct MCPServerRow: View {
 
     private var action: AnyView? {
         guard status?.state == .needsLogin, status?.signingIn != true else { return nil }
+        // Another app's server: its key is that app's to change (Enter Key would copy it into mcp-servers.json).
+        if server.shared && status?.oauth != true { return nil }
         return status?.oauth == true ? AnyView(Button(L("로그인", "Sign In"), action: signIn))
             : AnyView(Button(L("키 입력…", "Enter Key…"), action: enterKey))
     }
@@ -2305,7 +2308,7 @@ private struct MCPServerRow: View {
             if isDrive {
                 let writable = GoogleMCP.drive.isWritable(status)
                 Button(writable ? L("읽기만으로", "Make Read Only") : L("쓰기 허용", "Allow Changes")) { GoogleMCP.drive.setWritable(!writable) }
-            } else if google == nil {
+            } else if google == nil && !server.shared {
                 Button(L("편집…", "Edit…"), action: edit)
             }
             Button(L("도구…", "Tools…"), action: showTools).disabled(status?.state != .connected)
@@ -2327,8 +2330,10 @@ private struct MCPServerRow: View {
                 if let google { Button(L("다시 로그인", "Sign In Again"), action: signIn).disabled(status?.signingIn == true || google.signingIn) }
                 else if status?.signedIn != true { Button(L("브라우저로 로그인", "Sign In in Browser"), action: signIn).disabled(status?.signingIn == true) }
             }
-            Divider()
-            Button(google != nil ? L("연결 끊기…", "Disconnect…") : L("삭제…", "Delete…")) { delete() }
+            if !server.shared {   // another app's server goes when that app disconnects it
+                Divider()
+                Button(google != nil ? L("연결 끊기…", "Disconnect…") : L("삭제…", "Delete…")) { delete() }
+            }
         } label: { Image(systemName: "ellipsis.circle") }
             .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
     }
@@ -2359,7 +2364,8 @@ private struct MCPServerRow: View {
 
     // On hover: what runs, why it failed, the tools it gives.
     private var details: String {
-        var lines = [server.isRemote ? server.url : ([server.command] + server.args).joined(separator: " ")]
+        var lines = [server.shownCommand]
+        if server.shared { lines.append(L("mcp.json (다른 앱이 추가)", "mcp.json (added by another app)")) }
         if let message = status?.message { lines.append(message) }
         if let tools = status?.tools, !tools.isEmpty { lines.append(L("도구: ", "Tools: ") + tools.joined(separator: ", ")) }
         if let skipped = status?.skipped, !skipped.isEmpty { lines.append(L("이름이 길거나 겹쳐서 뺀 도구: ", "Left out (name too long or taken): ") + skipped.joined(separator: ", ")) }
@@ -2895,17 +2901,11 @@ private struct AppToolsSheet: View {
 
     private func title(_ name: String) -> String {
         switch name {
-        case "mail_messages", "mail_read": return L("메일 읽기", "Read mail")
-        case "calendar_events", "calendar_list": return L("캘린더 읽기", "Read calendar")
-        case "calendar_add_event", "calendar_update_event", "calendar_delete_event": return L("캘린더 일정 만들기·고치기·지우기", "Add, change or delete events")
-        case "messages_chats", "messages_read", "messages_search": return L("메시지 읽기", "Read messages")
-        case "kakao_status", "kakao_chats", "kakao_read", "kakao_search": return L("카카오톡 읽기", "Read KakaoTalk")
         case "search_chats", "read_chat": return L("다른 채팅 읽기", "Read other chats")
         case "todo_list": return L("TODO 보기", "Read TODOs")
         case "todo_add", "todo_edit": return L("TODO 만들기·고치기", "Add or edit TODOs")
         case "project_memory_search": return L("프로젝트 메모 찾기", "Search project notes")
-        // A read AI Face marked for the assistant (docs/AI_FACE.md): its own title.
-        default: return (FaceLink.shared.tools().first { $0["name"] as? String == name }?["title"] as? String).map { "AI Face · " + $0 } ?? "AI Face"
+        default: return name
         }
     }
 

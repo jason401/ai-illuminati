@@ -329,8 +329,7 @@ extension AssistantStore {
 public enum AssistantBoard {
     public static func build(store: AssistantStore, settings: AssistantSettings, now: Date = Date()) -> String {
         let synced = settings.synced + settings.feedList.filter(\.on).map(\.source)
-        let calendar = Calendar.current
-        let today = calendar.startOfDay(for: now)
+        let today = Calendar.current.startOfDay(for: now)
         let waiting = store.notReady(settings)
         // A source the app cannot read now keeps its old lines, marked with when they were last read.
         func old(_ source: AssistantSource) -> String {
@@ -363,14 +362,6 @@ public enum AssistantBoard {
             if lines.count > limit { body.append(L("(+\(lines.count - limit)개는 assistant_lookup으로)", "(+\(lines.count - limit) more in assistant_lookup)")) }
             parts.append("## " + title + "\n" + body.joined(separator: "\n"))
         }
-        if synced.contains(.calendar), let snap = store.snapshot(.calendar) {
-            let dated = snap.items.compactMap { item in item.at.map { ($0, item) } }.sorted { $0.0 < $1.0 }
-            let tomorrowEnd = today.addingTimeInterval(2 * 86_400), twoWeeks = today.addingTimeInterval(15 * 86_400)
-            section(L("오늘·내일", "Today and tomorrow") + old(.calendar), dated.filter { $0.0 >= today && $0.0 < tomorrowEnd }.map { "- " + $0.1.text }, limit: 20)
-            section(L("앞으로 14일", "Next 14 days") + old(.calendar), dated.filter { $0.0 >= tomorrowEnd && $0.0 < twoWeeks }.map { "- " + $0.1.text }, limit: 25)
-            let later = dated.filter { $0.0 >= twoWeeks && $0.0 < today.addingTimeInterval(Double(settings.future + 1) * 86_400) }
-            if !later.isEmpty { parts.append(L("(그 뒤 \(settings.future)일 안에 일정 \(later.count)개: assistant_lookup source=calendar)", "(\(later.count) more events within \(settings.future) days: assistant_lookup source=calendar)")) }
-        }
         let current = store.currentFacts(at: now).filter { $0.kind != .event || ($0.validUntil ?? now) >= today }
         let pastLimit = today.addingTimeInterval(-Double(settings.past) * 86_400)
         func factLine(_ f: AssistantFact) -> String {
@@ -382,25 +373,8 @@ public enum AssistantBoard {
         section(L("마감·사람", "Deadlines and people"), current.filter { [.deadline, .person, .event].contains($0.kind) }.sorted { $0.validFrom < $1.validFrom }.map(factLine), limit: 20)
         section(L("최근 결정 (\(settings.past)일)", "Recent decisions (\(settings.past) days)"),
                 current.filter { $0.kind == .decision && $0.saidAt >= pastLimit }.sorted { $0.saidAt > $1.saidAt }.map(factLine), limit: 15)
-        if synced.contains(.mail), let snap = store.snapshot(.mail) {
-            let week = now.addingTimeInterval(-7 * 86_400)
-            section(L("최근 7일 메일 (제목만, 외부 글)", "Mail of the last 7 days (headers, outside writing)") + old(.mail),
-                    snap.items.filter { ($0.at ?? now) >= week }.map { "- " + $0.text }, limit: 15)
-        }
         if synced.contains(.todo), let snap = store.snapshot(.todo) {
             section(L("열린 TODO", "Open TODOs"), snap.items.map { "- " + $0.text }, limit: 15)
-        }
-        if synced.contains(.messages), let snap = store.snapshot(.messages) {
-            section(L("최근 iMessage 대화", "Recent iMessage chats") + old(.messages), snap.items.map { "- " + $0.text }, limit: 8)
-        }
-        if synced.contains(.kakao), let snap = store.snapshot(.kakao) {
-            section(L("최근 카카오톡 대화방", "Recent KakaoTalk rooms") + old(.kakao), snap.items.map { "- " + $0.text }, limit: 8)
-        }
-        // AI Face's marked sources (AssistantFaceSource): outside writing unless AI Face marks the tool as the user's own.
-        for face in AssistantSource.faceList() where synced.contains(face.source) {
-            guard let snap = store.snapshot(face.source) else { continue }
-            let items = snap.items.sorted { ($0.seen ?? .distantPast) > ($1.seen ?? .distantPast) }
-            section(face.title + (face.outside ? L(" (AI Face, 외부 글)", " (AI Face, outside writing)") : " (AI Face)") + old(face.source), items.map { "- " + $0.text }, limit: 8)
         }
         // Added sources: their newest lines (outside writing unless the user marks the server's pages as their own).
         for feed in settings.feedList where feed.on {

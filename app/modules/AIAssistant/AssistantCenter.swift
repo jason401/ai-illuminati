@@ -83,9 +83,8 @@ public final class AssistantCenter: ObservableObject {
     public var syncFolder: () -> URL? = { nil }                 // nil: one Mac, it is the owner
     public var notify: ((_ title: String, _ body: String) -> Void)?
     public var forwarded: ((_ device: String, _ text: String, _ pictures: [Data], _ done: @escaping (String?) -> Void) -> Void)?   // done: nil or why it failed, main thread
-    public var face: ((String) -> Void)?
     public var quotaReset: (() -> Date?)?
-    // One fixed read of a source (AI Face, Notion, the TODO board) on a worker: its items, or why it failed.
+    // One fixed read of a source (the TODO board, an added source's server) on a worker: its items, or why it failed.
     public var readSource: ((AssistantSource, AssistantSettings, Date) -> Result<[SourceItem], AssistantFailure>)?
     // The digest's engine on a worker: nil runs the local model, an account a cloud one with no tools. nil: no answer.
     public var runDigest: ((_ prompt: String, _ account: Account?) -> String?)?
@@ -807,9 +806,8 @@ public final class AssistantCenter: ObservableObject {
         store.markAsked(disputes.flatMap { $0 }, at: at)
     }
 
-    // A background word reaches the user: the face shows it at once; a push only outside quiet hours.
+    // A background word reaches the user: a push only outside quiet hours.
     private func tell(_ line: String, at: Date) {
-        face?("curious")
         guard !isQuiet(at) else { return }
         notify?(persona.shownName, line)
     }
@@ -1039,16 +1037,6 @@ public final class AssistantCenter: ObservableObject {
     func propose(_ plan: AssistantPlan, room: UUID? = nil) -> Bool {
         guard store.savePlan(plan) else { return false }
         post(LaneMessage(at: plan.created, kind: .plan, text: plan.goal, trigger: plan.tainted ? "outside" : "plan", plan: plan.id))
-        // A routine the user let run without a card (S8) starts at once, still shown as a card; outside writing never does,
-        // except in the turn of a routine whose own list names that kind (the user chose it for that routine, knowing it reads outside writing).
-        let routine: AssistantRoutine? = room.flatMap { room in
-            lock.lock(); defer { lock.unlock() }
-            return rooms[room]?.routine
-        }.flatMap { settings.routine($0) }
-        if let kind = plan.routineKind, (!plan.tainted && settings.automatic.contains(kind)) || routine?.autoWrites?.contains(kind) == true {
-            let auto = plan.id
-            DispatchQueue.main.async { [weak self] in _ = self?.approve(auto, automatic: true) }
-        }
         return true
     }
 
@@ -1079,7 +1067,6 @@ public final class AssistantCenter: ObservableObject {
             post(LaneMessage(kind: .link, text: "↳ \(plan.goal.prefix(80)) — " + (automatic ? L("자동으로 시작함", "started automatically") : L("시작함", "started")),
                              trigger: "plan", plan: plan.id))
             store.dayLine(L("계획 승인: ", "Plan approved: ") + plan.goal.prefix(80))
-            if !automatic { suggestAutomation(after: plan) }
             return nil
         case .failure(let failure):
             plan.state = .failed

@@ -8,14 +8,14 @@ import AIChat
 import AISpaces
 
 // What Answerer starts each tool with (RunConditions), put together by the app: Answerer knows nothing about
-// folders, project work, AI Face or AutoGuard, and Workspace (Workspace.swift) gives only what this needs: the
+// folders, project work, outside servers or AutoGuard, and Workspace (Workspace.swift) gives only what this needs: the
 // folder rules (`arguments`, `readRequests`, with the app's tool gateway), whether it is project work
 // (`projectRunID`) and whether full access is on (`fullAccessActive`).
 extension RunConditions {
     static func app(_ account: Account, _ workspace: WorkspaceInvocation? = nil, screen: Bool = false, answer: ChatApp.ScreenAnswer? = nil) -> RunConditions {
         var run = RunConditions()
-        // The face goes through the app as "illuminati", never through Codex's own AI Face server ("gpt").
-        if account.provider == .codex { run.prefix = FaceLink.codexOff(account) }
+        // Outside servers go through the app's gateway and its rules, never through Codex's own config (CodexMCP).
+        if account.provider == .codex { run.prefix = CodexMCP.off(account) }
         let screenScope = (screen || answer != nil) && MacControl.enabled(account) && (workspace?.binding.origin ?? .member) == .member ? UUID() : nil
         if let scope = screenScope {
             // The Mac control session lives as long as the grant: its cards go to the answer's chat, Esc stops that answer.

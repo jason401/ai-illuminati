@@ -43,17 +43,6 @@ public enum ChatApp {
         public let note: (String) -> Void
     }
 
-    // AI Face (FaceLink): the hidden <face>mood</face> tag taken off a reply, the face shown, and the rule an AI gets.
-    public struct Face {
-        public var extract: (String) -> (text: String, mood: String?) = { ($0, nil) }
-        public var show: (String) -> Void = { _ in }
-        public var active: () -> Bool = { false }
-        public var moods: () -> [String] = { [] }
-        public var rule: ([String]) -> String = { _ in "" }
-        public init() {}
-    }
-    public static var face = Face()
-
     // The app's screens shown inside the chat window: the TODO board (its sidebar row, the board, a chat's TODO cards),
     // Project info and its rename, the app's icon, the Settings window (the sidebar's button at the bottom).
     // (An outside kind's sidebar rows come in through FolderSources.)

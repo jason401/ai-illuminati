@@ -58,11 +58,11 @@ public struct ProjectBinding: Codable, Equatable {
 // message at the same time, read only (ask_ai and skill_read); consulted: an AI another AI asked or called to a meeting (no ask_ai
 // or convene_meeting, so depth stays 1).
 public enum ToolOrigin: String, Codable { case member, side, consulted }
-// The app's tool gateway as the bridge sees it: the app passes it to each call, so the rules here name neither the
-// gateway nor AI Face. It is asked only when this chat offers tools; nil = none running.
-public struct WorkspaceToolLink { var socket: String; var session: String; var face: String?
-    public init(socket: String, session: String, face: String? = nil) {
-        self.socket = socket; self.session = session; self.face = face
+// The app's tool gateway as the bridge sees it: the app passes it to each call, so the rules here do not name the
+// gateway. It is asked only when this chat offers tools; nil = none running.
+public struct WorkspaceToolLink { var socket: String; var session: String
+    public init(socket: String, session: String) {
+        self.socket = socket; self.session = session
     }
 
     public func screenArguments(provider: Account.Provider, original: [String], directory: URL, assistant: Bool = false) throws -> [String] {
@@ -112,7 +112,7 @@ public struct WorkspaceBinding: Codable {
     // Runtime only (plain chat with a linked non-Git folder): full access like project work, with the Undo backup.
     public var fullAccess: Bool? = nil
     public var fullAccessActive: Bool { (isFullAuto && projectRunID != nil) || fullAccess == true }
-    public var face: Bool? = nil   // plain chat: the bridge also offers AI Face's tools through the app
+    public var face: Bool? = nil   // plain chat: the bridge offers the app's tools (the name is from when that was AI Face's)
     public var origin: ToolOrigin? = nil   // runtime only: whose tool session this is; nil = member
     public var allowsSkillEdits: Bool? = nil   // runtime only: a supplemental project reviewer has read-only skill access
     public var offersChatTools: Bool { face == true || projectRunID != nil || origin == .side }
@@ -223,7 +223,6 @@ public struct WorkspaceInvocation {
         if let link {
             object["tools"] = link.socket
             object["toolSession"] = link.session
-            if let face = link.face { object["face"] = face } // legacy manifests
         }
         return try Self.bridge(in: directory, manifest: object)
     }

@@ -51,10 +51,6 @@ public final class AssistantTools: ToolProvider {
         tool("assistant_propose_plan", "Propose work for a chat or a TODO; the user approves or declines a card in the lane. mode: chat (a new chat answers it) or todo (project work; give project by name). done: how to know it is finished. engine: an AI's account name, optional. why: what led to it.",
              ["goal": text, "done": text, "mode": ["type": "string", "enum": ["chat", "todo"]], "project": text, "engine": text, "why": text],
              required: ["goal", "done", "mode", "why"]),
-        tool("assistant_propose_routine", "Propose one personal calendar work block. Nothing is written until the user approves. Start and end are local YYYY-MM-DDTHH:mm. To write a page in a notes app (Notion, …), call that server's tool: it asks the user unless your routine lists it.", [
-            "kind": ["type": "string", "enum": ["calendar"]], "title": text,
-            "start": text, "end": text
-        ], required: ["kind", "title"]),
         tool("assistant_propose_rule", "Suggest a rule for the user's rules (only the user adds it, with a button in the lane).", ["rule": text, "why": text], required: ["rule"]),
         tool("assistant_self_note", "Add one line to your own notes (self.md): what you proposed and how it went, what you learned about working with the user.",
              ["note": text], required: ["note"]),
@@ -78,7 +74,7 @@ public final class AssistantTools: ToolProvider {
              ["changes": ["type": "array", "items": ["type": "object", "properties": ["key": text, "value": [:] as [String: Any], "expect": [:] as [String: Any]],
                                                      "required": ["key", "value", "expect"]] as [String: Any]], "why": text], required: ["changes"]),
         tool("assistant_routine_list", "Your routines (when each runs, the sources whose new lines go into its turn, its instructions, what it may write without a card) and the sources there are (built-in and added). Read it before changing one."),
-        tool("assistant_routine_add", "Ask to add a routine for the user (always a card the user approves). when: daily (time, days), every (every_minutes, from, to, days: repeats within the day) or change (wakes when its sources change and the digest says it matters, or a line has one of its match words). sources: source names from assistant_routine_list. instructions: what to do each time, in the user's words. auto_writes: [calendar] if the routine may add its proposed calendar blocks without a card (only if the user asked). tools: the exact names (as you call them, e.g. gmail__label_thread) of every tool its instructions need that would otherwise ask or leave a card; the card shows them and approving lets them run in this routine's turns only, even after reading mail; one the table has off comes on as ask for other turns (a tool the server marks destructive still asks each time unless the user ticks Always allow for the routine in Settings, and stays off until the user switches it on; you cannot tick it). A tool the user gave fixed arguments in the routine runs without a card only with those arguments. skip_if_quiet: no turn when nothing is new in its sources. days: mon…sun. Times HH:mm.",
+        tool("assistant_routine_add", "Ask to add a routine for the user (always a card the user approves). when: daily (time, days), every (every_minutes, from, to, days: repeats within the day) or change (wakes when its sources change and the digest says it matters, or a line has one of its match words). sources: source names from assistant_routine_list. instructions: what to do each time, in the user's words. tools: the exact names (as you call them, e.g. gmail__label_thread) of every tool its instructions need that would otherwise ask or leave a card; the card shows them and approving lets them run in this routine's turns only, even after reading mail; one the table has off comes on as ask for other turns (a tool the server marks destructive still asks each time unless the user ticks Always allow for the routine in Settings, and stays off until the user switches it on; you cannot tick it). A tool the user gave fixed arguments in the routine runs without a card only with those arguments. skip_if_quiet: no turn when nothing is new in its sources. days: mon…sun. Times HH:mm.",
              routineFields, required: ["name", "when", "instructions"]),
         tool("assistant_routine_edit", "Ask to change a routine by id: give only the fields that change (on: false to pause it). Fewer runs, sources or card-free writes and turning it off apply at once in the user's own turn (undo chip); anything that does more (more tools too) is a card. To make an existing routine stop waiting on cards, add the tools it needs here. The night summary changes only its time and name.",
              routineFields.merging(["id": text, "on": ["type": "boolean"]]) { a, _ in a }, required: ["id"]),
@@ -93,7 +89,6 @@ public final class AssistantTools: ToolProvider {
         "name": text, "when": ["type": "string", "enum": AssistantRoutine.When.allCases.map(\.rawValue)], "time": text,
         "days": ["type": "array", "items": ["type": "string", "enum": dayNames]], "every_minutes": ["type": "integer"], "from": text, "to": text,
         "match": ["type": "array", "items": text], "sources": ["type": "array", "items": text], "instructions": text,
-        "auto_writes": ["type": "array", "items": ["type": "string", "enum": AssistantRoutine.autoOptions]],
         "tools": ["type": "array", "items": text], "skip_if_quiet": ["type": "boolean"], "why": text]
     static let dayNames = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"]
 
@@ -205,9 +200,6 @@ public final class AssistantTools: ToolProvider {
                 plan.hash = plan.fingerprint
                 guard center.propose(plan) else { return Self.failure("The card could not be saved.") }
                 return Self.ok("Asked; the card is in the lane. The user decides; until then the tool stays off.")
-            case "assistant_propose_routine":
-                guard center.openPlans < 10 else { return Self.failure("Wait for the pending approvals.") }
-                return proposeRoutine(arguments, center: center, tainted: tainted, now: now, room: context.room)
             case "assistant_propose_rule":
                 let rule = (arguments["rule"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !rule.isEmpty else { return Self.failure("rule is required.") }
@@ -346,7 +338,6 @@ public final class AssistantTools: ToolProvider {
             if r.when == .daily { row["time"] = AssistantSettingKey.clock(r.time) }
             if r.when == .every { row["every_minutes"] = r.interval; row["from"] = AssistantSettingKey.clock(r.start); row["to"] = AssistantSettingKey.clock(r.end) }
             if r.when == .change { row["match"] = r.match ?? [] }
-            if let auto = r.autoWrites, !auto.isEmpty { row["auto_writes"] = auto }
             if !r.toolList.isEmpty {
                 row["tools"] = r.toolList
                 let notes = r.toolList.reduce(into: [String: String]()) { out, name in out[name] = center.routineToolNote(name, opens: false, option: r.option(name)) }
@@ -423,7 +414,6 @@ public final class AssistantTools: ToolProvider {
         if let match = strings("match") { r.match = match }
         if let sources = strings("sources") { r.sources = sources }
         if let text = a["instructions"] as? String { r.instructions = String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(2000)) }
-        if let auto = strings("auto_writes") { r.autoWrites = auto }
         if let tools = strings("tools") {
             var seen = Set<String>()
             let list = tools.filter { seen.insert($0).inserted }
@@ -440,36 +430,6 @@ public final class AssistantTools: ToolProvider {
         if r.when == .change && r.match == nil { r.match = [] }
         if let problem = r.problem(minEvery: s.minEvery, feeds: s.feedList) { return fail(problem) }
         return .success(("routine:" + r.id, .routine(r)))
-    }
-
-    private func proposeRoutine(_ arguments: [String: Any], center: AssistantCenter, tainted: Bool, now: Date, room: UUID) -> [String: Any] {
-        func field(_ name: String, limit: Int) -> String {
-            String((arguments[name] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines).prefix(limit))
-        }
-        let title = field("title", limit: 160)
-        guard !title.isEmpty, !Self.looksSecret(title) else { return Self.failure("Supply a short title.") }
-        let kind = field("kind", limit: 20), settings = center.store.settings
-        var action: [String: String]
-        let mode: AssistantPlan.Mode
-        if kind == "calendar" {
-            let pattern = #"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$"#
-            let start = field("start", limit: 16), end = field("end", limit: 16)
-            guard let calendar = settings.calendarName, !calendar.isEmpty else { return Self.failure("Set the assistant's personal calendar in Settings first.") }
-            guard start.range(of: pattern, options: .regularExpression) != nil, end.range(of: pattern, options: .regularExpression) != nil,
-                  let from = Self.date(start), let to = Self.date(end), from >= now,
-                  (30 * 60...60 * 60).contains(Int(to.timeIntervalSince(from))) else {
-                return Self.failure("Give a future 30–60 minute block using local YYYY-MM-DDTHH:mm.")
-            }
-            action = ["Calendar": calendar, "Start": start, "End": end]
-            mode = .calendar
-        } else { return Self.failure("Only calendar. For a page in a notes app, call that server's tool (e.g. notion__notion-create-pages).") }
-        let goal = "[AI Illuminati] " + title
-        let result = L("개인 일정 블록 하나 추가", "Add one personal work block")
-        var plan = AssistantPlan(id: UUID(), created: now, goal: goal, done: result,
-                                 mode: mode, action: action, why: "Assistant routine", tainted: tainted)
-        plan.hash = plan.fingerprint
-        guard center.propose(plan, room: room) else { return Self.failure("The plan could not be saved.") }
-        return Self.ok("Proposed. The user must approve the exact change before it is applied.")
     }
 
     // The sentences of the user's message that `quote` repeats or is part of (spacing and case ignored): a candidate's

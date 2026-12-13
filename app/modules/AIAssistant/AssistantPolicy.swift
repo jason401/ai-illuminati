@@ -29,7 +29,7 @@ public enum AssistantPolicy {
     // The assistant's own tools (AssistantTools.swift): they write only its files, or ask the app to (settings, a grant).
     public static let ownTools: Set<String> = ["assistant_schedule_wake", "assistant_cancel_wake", "assistant_wakes", "assistant_ledger_add",
                                                "assistant_ledger_update", "assistant_ledger_list", "assistant_search_lane", "assistant_propose_plan",
-                                               "assistant_propose_rule", "assistant_propose_routine", "assistant_self_note", "assistant_day_summary",
+                                               "assistant_propose_rule", "assistant_self_note", "assistant_day_summary",
                                                "assistant_settings_get", "assistant_settings_set", "assistant_fact_add", "assistant_fact_expire",
                                                "assistant_lookup", "assistant_week_summary", "assistant_user_fact_propose", "assistant_request_access",
                                                "assistant_routine_list", "assistant_routine_add", "assistant_routine_edit", "assistant_routine_remove",
@@ -38,41 +38,27 @@ public enum AssistantPolicy {
     static let changesSettings: Set<String> = ["assistant_settings_set", "assistant_routine_add", "assistant_routine_edit", "assistant_routine_remove",
                                                "assistant_feed_add", "assistant_feed_remove"]
     // The app's own tools the assistant may get through the table (Settings → MCP → AI Illuminati's own tools): reads, and
-    // writes that change only the user's calendar, TODO board or this Mac's screen. Their rule is the app's own (always
-    // allow, with the cards the tools themselves show); only the solo column is the user's ("@app").
-    public static let appReads: Set<String> = ["mail_messages", "mail_read", "calendar_events", "calendar_list",
-                                               "messages_chats", "messages_read", "messages_search",
-                                               "kakao_status", "kakao_chats", "kakao_read", "kakao_search",
-                                               "search_chats", "read_chat", "todo_list", "project_memory_search"]
-    public static let appWrites: Set<String> = ["calendar_add_event", "calendar_update_event", "calendar_delete_event", "todo_add", "todo_edit"]
+    // writes that change only the user's TODO board. Their rule is the app's own (always allow, with the cards the tools
+    // themselves show); only the solo column is the user's ("@app"). Calendar, mail and messages are an outside server's
+    // (AI Face's "ai-face__…" tools) and follow that server's rules like any other.
+    public static let appReads: Set<String> = ["search_chats", "read_chat", "todo_list", "project_memory_search"]
+    public static let appWrites: Set<String> = ["todo_add", "todo_edit"]
     // Reads that hand back writing from someone else: after one, the turn's facts are tainted (data, never the user's word).
-    // Mail and messages, other chats (they hold pasted mail and web pages), the selected folders' files, the web, an
-    // outside MCP server marked "외부 글" (serverOutside; Notion and Drive are the user's own pages by default) and the
-    // lane's older messages (pasted mail, answers that quote it). Unlisted names count too, so a new read is outside until
-    // listed below. assistant_lookup marks the turn itself when a line it returns is outside writing (AssistantStore.lookupHits).
-    static let outsideReads: Set<String> = ["mail_messages", "mail_read", "messages_chats", "messages_read", "messages_search",
-                                            "kakao_chats", "kakao_read", "kakao_search",
-                                            "search_chats", "read_chat", "web_fetch", "web_search", "assistant_list_files", "assistant_read_file",
+    // Other chats (they hold pasted mail and web pages), the selected folders' files, the web, an outside MCP server marked
+    // "외부 글" (serverOutside: every server until the user says its pages are their own) and the lane's older messages
+    // (pasted mail, answers that quote it). Unlisted names count too, so a new read is outside until listed below.
+    // assistant_lookup marks the turn itself when a line it returns is outside writing (AssistantStore.lookupHits).
+    static let outsideReads: Set<String> = ["search_chats", "read_chat", "web_fetch", "web_search", "assistant_list_files", "assistant_read_file",
                                             "assistant_search_lane"]
-    // The app's own records: reading the calendar, the TODO board, a skill or the project's notes leaves the user's word
-    // theirs; writing the calendar or a TODO brings nothing in.
-    static let insideReads: Set<String> = ["calendar_events", "calendar_list", "todo_list", "skill_read", "project_memory_search", "kakao_status"]
+    // The app's own records: reading the TODO board, a skill or the project's notes leaves the user's word theirs; writing
+    // a TODO brings nothing in.
+    static let insideReads: Set<String> = ["todo_list", "skill_read", "project_memory_search"]
     /// Whether an outside server's results are someone else's writing (the App reads its "외부 글" mark); every server is until told.
     public static var serverOutside: (String) -> Bool = { _ in true }
-    /// AI Face's marked reads and sources (AssistantFaceMarks, docs/AI_FACE.md): the App hands them in from AI Face's listed
-    /// tools, so a new AI Face read reaches the assistant without an app update. Its "writing" mark wins over the lists above.
-    public static var faceMarks: () -> AssistantFaceMarks = { AssistantFaceMarks() }
-    // Names the app answers itself (and outside servers' "server__tool"): an AI Face mark never changes them.
-    static func appOwned(_ name: String) -> Bool {
-        ownTools.contains(name) || appWrites.contains(name) || name.hasPrefix("assistant_") || name.contains("__")
-            || ["search_chats", "read_chat", "todo_list", "project_memory_search", "web_fetch", "web_search"].contains(name)
-    }
-    /// The app's own reads the assistant may get: the fixed list and AI Face's marked reads.
-    public static func appRead(_ name: String) -> Bool { appReads.contains(name) || faceMarks().reads[name] != nil }
+    public static func appRead(_ name: String) -> Bool { appReads.contains(name) }
     public static func appTool(_ name: String) -> Bool { appRead(name) || appWrites.contains(name) }
-    public static var appReadNames: [String] { appReads.union(faceMarks().reads.keys).sorted() }
+    public static var appReadNames: [String] { appReads.sorted() }
     public static func readsOutside(_ name: String) -> Bool {
-        if !appOwned(name), let marked = faceMarks().reads[name] { return marked }
         if outsideReads.contains(name) { return true }
         if ownTools.contains(name) || insideReads.contains(name) || appWrites.contains(name) { return false }
         if let cut = name.range(of: "__") { return serverOutside(String(name[..<cut.lowerBound])) }

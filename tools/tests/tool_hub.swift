@@ -10,16 +10,6 @@ import AILocalization
 @testable import AIChat
 @testable import AIIntegrations
 
-private final class HubFace: FacePipe {
-    var isRunning = true
-    func send(_ message: [String: Any]) {}
-    func request(_ method: String, _ params: [String: Any], timeout: TimeInterval) -> [String: Any]? {
-        guard method == "tools/list" else { return ["result": [:] as [String: Any]] }
-        return ["result": ["tools": ["set_expression", "mail_messages", "calendar_events", "show_photo"].map { ["name": $0] }]]
-    }
-    func close() { isRunning = false }
-}
-
 private final class HubFixture: ToolProvider {
     let label: String
     var active = true
@@ -39,7 +29,7 @@ func testToolHub() {
            "a tool's JSON is found past brackets in the text around it")
     expect((AssistantApp.jsonPart("```json\n[{\"b\": 2}]\n```") as? [[String: Any]])?.first?["b"] as? Int == 2, "fenced JSON is found")
     expect(AssistantApp.jsonPart("no json [here]") == nil, "text without JSON gives nil")
-    let expected: [ToolProvider] = [FaceLink.shared, GitLink.shared, PlanLink.shared, PeerLink.shared,
+    let expected: [ToolProvider] = [GitLink.shared, PlanLink.shared, PeerLink.shared,
         ConveneLink.shared, DelegateLink.shared, ChatLink.shared, MemoryLink.shared, ProjectMakerLink.shared, TaskLink.shared,
         TodoAddLink.shared, StorageLink.shared, PictureLink.shared, ExternalMCP.shared, MendeleyTools.shared, SkillLink.shared, AskLink.shared, JobLink.shared, AssistantTools.shared, AssistantFiles.shared]
     let actual = ToolHub.appProviders
@@ -51,10 +41,9 @@ func testToolHub() {
     let expectedConsulted = expected.filter { $0 !== PeerLink.shared && $0 !== ConveneLink.shared && $0 !== DelegateLink.shared && $0 !== AskLink.shared && $0 !== JobLink.shared }
     expect(consultedProviders.count == expectedConsulted.count && zip(consultedProviders, expectedConsulted).allSatisfy { $0 === $1 },
            "consulted provider identities exclude Peer, Convene, Delegate, Ask and Job before their own gates")
-    let sideProviders = appHub.available(context: sideAnswer), legacyProviders = appHub.available(context: ordinary, legacy: true)
+    let sideProviders = appHub.available(context: sideAnswer)
     expect(sideProviders.count == 2 && sideProviders[0] === PeerLink.shared && sideProviders[1] === SkillLink.shared,
            "side answers keep Peer and the read-only skill provider")
-    expect(legacyProviders.count == 1 && legacyProviders[0] === FaceLink.shared, "legacy provider identity is Face only")
     expect(actual.count == expected.count && zip(actual, expected).allSatisfy { $0 === $1 }, "the app supplies its providers in order")
 
     let socket = ToolHub.socketPath
@@ -66,8 +55,8 @@ func testToolHub() {
     let room = UUID(), project = UUID()
     let member = hub.register(room: room, roots: [], projectRun: project)
     expect(!FileManager.default.fileExists(atPath: ToolHub.socketPath), "fixture sessions do not open a socket")
-    func reply(_ op: String, key: String? = nil, legacy: Bool = false, name: String = "hub_collision") -> [String: Any] {
-        hub.handle(["op": op, "session": key ?? member, "name": name], legacy: legacy)
+    func reply(_ op: String, key: String? = nil, name: String = "hub_collision") -> [String: Any] {
+        hub.handle(["op": op, "session": key ?? member, "name": name])
     }
     func error(_ response: [String: Any]) -> Bool { response["isError"] as? Bool == true }
     func names(_ response: [String: Any]) -> [String] {
@@ -94,8 +83,8 @@ func testToolHub() {
     let consulted = hub.register(room: room, roots: [], origin: .consulted)
     expect(names(reply("tools", key: consulted)) == ["hub_collision", "hub_collision"],
            "consulted answers keep ordinary providers")
-    expect(!names(reply("tools", legacy: true)).contains("hub_collision") && error(reply("call", legacy: true)),
-           "legacy access cannot list or call providers other than Face")
+    expect(error(hub.handle(["op": "tools", "name": "hub_collision"])) && error(hub.handle(["op": "call", "name": "hub_collision"])),
+           "a message without a session (the old face socket's) cannot list or call")
     let worker = hub.register(room: UUID(), roots: [], assistant: .worker)
     expect(names(reply("tools", key: worker)).isEmpty && error(reply("call", key: worker)),
            "an approved assistant work room cannot inherit normal providers")
@@ -108,26 +97,6 @@ func testToolHub() {
     expect(!error(reply("tools", key: consulted)), "revocation preserves sessions of other runs")
     instant = instant.addingTimeInterval(7201)
     expect(error(reply("tools", key: consulted)) && error(reply("call", key: consulted)), "expired sessions cannot list or call")
-
-    // AI Face's mail and calendar tools read Mail (about 17 s): the bridge's slow list has them, never the face or the display.
-    let file = FaceLink.file, folder = FaceLink.faceFolder
-    defer { FaceLink.file = file; FaceLink.faceFolder = folder }
-    FaceLink.faceFolder = AccountStore.home + "/AI Face hub"
-    FaceLink.file = URL(fileURLWithPath: AccountStore.home + "/hub-mcp.json")
-    let script = FaceLink.faceFolder + "/ai_face_mcp.py"
-    try! FileManager.default.createDirectory(atPath: FaceLink.faceFolder, withIntermediateDirectories: true)
-    try! Data("# never started".utf8).write(to: URL(fileURLWithPath: script))
-    let entry: [String: Any] = ["mcpServers": ["ai-face": ["command": "/bin/sh", "args": [script]]]]
-    try! JSONSerialization.data(withJSONObject: entry).write(to: FaceLink.file)
-    let face = FaceLink(open: { _ in HubFace() })
-    face.refresh(); _ = face.call("no_such_tool", [:])   // connected (a call waits for the link's queue)
-    let faceHub = ToolHub(providers: { [face] }, listenOnRegister: false)
-    let listed = faceHub.handle(["op": "tools", "session": faceHub.register(room: UUID(), roots: [])])
-    let slow = listed["slow"] as? [String] ?? []
-    expect(names(listed).count == 4 && Set(slow) == ["mail_messages", "calendar_events"],
-           "AI Face's slow tools are marked slow for the bridge, set_expression and show_* are not")
-    try! FileManager.default.removeItem(at: FaceLink.file)
-    face.refresh(); _ = face.call("no_such_tool", [:])
 }
 
 private let guardedGitCheck = #"[[ -z ${GH_TOKEN+x} && -z ${SSH_AUTH_SOCK+x} && $GH_CONFIG_DIR == */auto-guard/gh-empty && $(git config --get credential.helper) == '' && $(command -v git) == */auto-guard/commands-bin/git && $(command -v security) == */auto-guard/credentials-bin/security && $(profile-tool) == profile-ready ]]"#

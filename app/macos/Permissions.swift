@@ -1,7 +1,7 @@
 // The macOS permissions AI Illuminati uses, gathered for the Permissions card in General settings (the
 // same card as AI Face's and Cats in Menubar's). The app never turns one off itself: each row asks for a
 // permission nobody has answered yet, or opens the System Settings page where it is turned on or off.
-// Calendar, Mail and Messages belong to AI Face, which the chat reaches through FaceLink; their row opens AI Face.
+// Calendar, Mail and Messages are an outside MCP server's (AI Face's), which holds those permissions itself.
 import AppKit
 import ApplicationServices
 import CoreGraphics
@@ -11,7 +11,7 @@ import AILocalization
 /// Where a permission stands, read without asking the user.
 enum PermissionState: Equatable {
     case allowed, denied, notAsked
-    /// Not one of the three: a short status word (in Settings, in AI Face, not installed).
+    /// Not one of the three: a short status word (in Settings).
     case other(String)
 
     var title: String {
@@ -34,9 +34,7 @@ enum PermissionState: Equatable {
 }
 
 enum Permission: CaseIterable {
-    case screen, accessibility, notifications, files, aiFace
-
-    static let faceBundle = "local.aiface"
+    case screen, accessibility, notifications, files
 
     var title: String {
         switch self {
@@ -44,7 +42,6 @@ enum Permission: CaseIterable {
         case .accessibility: return L("손쉬운 사용", "Accessibility")
         case .notifications: return L("알림", "Notifications")
         case .files: return L("파일 및 폴더", "Files & Folders")
-        case .aiFace: return L("AI Face 권한", "AI Face access")
         }
     }
 
@@ -55,7 +52,6 @@ enum Permission: CaseIterable {
         case .accessibility: return Permissions.privacy + "?Privacy_Accessibility"
         case .notifications: return "com.apple.Notifications-Settings.extension?id=" + (Bundle.main.bundleIdentifier ?? "")
         case .files: return Permissions.privacy + "?Privacy_FilesAndFolders"
-        case .aiFace: return ""
         }
     }
 
@@ -68,7 +64,6 @@ enum Permission: CaseIterable {
         case .accessibility: return L("개인정보 보호 및 보안 › 손쉬운 사용", "Privacy & Security › Accessibility")
         case .notifications: return L("알림 › AI Illuminati", "Notifications › AI Illuminati")
         case .files: return L("개인정보 보호 및 보안 › 파일 및 폴더", "Privacy & Security › Files & Folders")
-        case .aiFace: return L("AI Face 설정 › 일반 › 권한", "AI Face Settings › General › Permissions")
         }
     }
 
@@ -82,8 +77,6 @@ enum Permission: CaseIterable {
         case .notifications: return L("AI Illuminati가 macOS 알림을 띄워요.", "Lets AI Illuminati show macOS notifications.")
         case .files: return L("문서·데스크탑·다운로드·iCloud Drive 같은 보호된 위치를 열어요. macOS가 위치마다 따로 묻고, 상태는 시스템 설정에서만 보여요.",
                               "Lets the app open protected locations such as Documents, Desktop, Downloads and iCloud Drive. macOS asks for each location, and shows the state only in System Settings.")
-        case .aiFace: return L("캘린더·메일·메시지 권한은 AI Face 앱이 가지고 있어요. AI Illuminati는 AI Face를 거쳐서만 쓰고, 직접 받지 않아요.",
-                               "Calendar, Mail and Messages permissions belong to the AI Face app. AI Illuminati uses them only through AI Face and never holds them itself.")
         }
     }
 
@@ -101,7 +94,6 @@ enum Permission: CaseIterable {
             (L("공유 폴더", "Shared folders"), L("AI에게 공유한 폴더가 보호된 위치에 있을 때", "when a folder you share with the AIs is in a protected location")),
             (L("프로젝트", "Projects"), L("연결한 Git 프로젝트가 문서 폴더 같은 곳에 있을 때", "when a linked Git project is in Documents or another protected location")),
         ]
-        case .aiFace: return [(L("AI Face 연결", "AI Face link"), L("채팅의 AI가 캘린더·메일·메시지 도구를 쓸 때", "when a chat's AI uses the calendar, mail or messages tools"))]
         }
     }
 
@@ -115,7 +107,7 @@ enum Permission: CaseIterable {
         switch self {
         case .screen, .accessibility: return state != .allowed
         case .notifications: return state == .notAsked
-        case .files, .aiFace: return false
+        case .files: return false
         }
     }
 
@@ -136,7 +128,6 @@ final class Permissions: ObservableObject {
     @Published var screen = PermissionState.other("…")
     @Published var accessibility = PermissionState.other("…")
     @Published var notifications = PermissionState.other("…")
-    @Published var face: URL?
     /// Preview renders set fixed states and must not read this Mac's.
     var fixed = false
 
@@ -146,7 +137,6 @@ final class Permissions: ObservableObject {
         case .accessibility: return accessibility
         case .notifications: return notifications
         case .files: return .other(L("설정에서", "In Settings"))
-        case .aiFace: return face == nil ? .other(L("설치 안 됨", "Not installed")) : .other(L("AI Face에서", "In AI Face"))
         }
     }
 
@@ -156,7 +146,6 @@ final class Permissions: ObservableObject {
         let accessibility: PermissionState = AXIsProcessTrusted() ? .allowed : .denied
         if self.screen != screen { self.screen = screen }
         if self.accessibility != accessibility { self.accessibility = accessibility }
-        face = NSWorkspace.shared.urlForApplication(withBundleIdentifier: Permission.faceBundle)
         UNUserNotificationCenter.current().getNotificationSettings { settings in
             let state = PermissionState.notifications(settings.authorizationStatus)
             DispatchQueue.main.async { if self.notifications != state { self.notifications = state } }
@@ -165,7 +154,7 @@ final class Permissions: ObservableObject {
 
     func act(_ permission: Permission) {
         guard permission.asks(state(permission)) else {
-            if permission == .aiFace { openFace() } else { open(permission.pane) }
+            open(permission.pane)
             return
         }
         switch permission {
@@ -179,17 +168,11 @@ final class Permissions: ObservableObject {
             UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in
                 DispatchQueue.main.async { self.refresh() }
             }
-        case .files, .aiFace: break
+        case .files: break
         }
     }
 
     func open(_ pane: String) {
         if let url = URL(string: "x-apple.systempreferences:" + pane) { NSWorkspace.shared.open(url) }
-    }
-
-    /// Opening AI Face while it runs shows its Settings (its reopen handler); otherwise it starts.
-    private func openFace() {
-        guard let face else { return }
-        NSWorkspace.shared.openApplication(at: face, configuration: NSWorkspace.OpenConfiguration())
     }
 }

@@ -222,6 +222,9 @@ waker.tick()
 expect(waker.working == .wake, "a wake still in the file runs")
 waker.enabled = false
 
+// Store and digest mechanics use the source names older files carry ("mail", "calendar": AI Face's reads before 2026-12):
+// they still decode, and nothing reads them any more.
+let mailSource = AssistantSource(rawValue: "mail")!, calendarSource = AssistantSource(rawValue: "calendar")!
 // A repeating routine that skips when nothing is new takes no turn; new lines in its sources go into its turn as outside data.
 // An "on a change" routine wakes for a line with one of its words even without a digest, with only that line.
 let rStore = AssistantStore(root: root.appendingPathComponent("routines"))
@@ -231,7 +234,7 @@ var rSettings = quiet(rClock)
 rSettings.routines = rSettings.routineList + [AssistantRoutine(id: "check", name: "Check", when: .every, every: 60, from: 8 * 60, to: 22 * 60,
                                                                sources: ["mail"], instructions: "Look at new mail", skipQuiet: true)]
 rStore.settings = rSettings
-rStore.applySync(.mail, items: [SourceItem(id: "old", text: "Old <o@x>: hello")], now: rClock.addingTimeInterval(-60))
+rStore.applySync(mailSource, items: [SourceItem(id: "old", text: "Old <o@x>: hello")], now: rClock.addingTimeInterval(-60))
 let rCenter = AssistantCenter(store: rStore)
 rCenter.now = { rClock }
 rCenter.engines = { [Account(id: "r-claude", provider: .claude, name: "R Claude")] }
@@ -242,7 +245,7 @@ rCenter.enabled = true
 spin { rCenter.working == nil }
 expect(rTurns.isEmpty && rCenter.lastSkipped("check") != nil && rStore.day(rClock).contains("Check"), "nothing new: skipped, no turn, a day line")
 rClock = Calendar.current.date(bySettingHour: 11, minute: 5, second: 0, of: rClock)!
-rStore.applySync(.mail, items: [SourceItem(id: "old", text: "Old <o@x>: hello"), SourceItem(id: "new", text: "Martin <m@x>: deadline Friday")],
+rStore.applySync(mailSource, items: [SourceItem(id: "old", text: "Old <o@x>: hello"), SourceItem(id: "new", text: "Martin <m@x>: deadline Friday")],
                  now: rClock.addingTimeInterval(-60))
 rCenter.tick()
 spin { !rTurns.isEmpty && rCenter.working == nil }
@@ -258,7 +261,7 @@ var withContact = rStore.settings
 withContact.routines = withContact.routineList + [AssistantRoutine(id: "contact", name: "Contact", when: .change, match: ["deadline"], sources: ["mail"], instructions: "Tell me who")]
 rCenter.settings = withContact
 rClock = rClock.addingTimeInterval(15 * 60)
-rStore.applySync(.mail, items: [SourceItem(id: "old", text: "Old <o@x>: hello"), SourceItem(id: "new", text: "Martin <m@x>: deadline Friday"),
+rStore.applySync(mailSource, items: [SourceItem(id: "old", text: "Old <o@x>: hello"), SourceItem(id: "new", text: "Martin <m@x>: deadline Friday"),
                                 SourceItem(id: "kim", text: "Kim <k@x>: deadline moved"), SourceItem(id: "ad", text: "Shop <s@x>: sale")], now: rClock)
 rCenter.tick()
 spin { rTurns.count == 2 && rCenter.working == nil }
@@ -350,6 +353,30 @@ expect(evening.toolList == ["notion__notion-create-pages"] && evening.option("no
 expect(movedNotion.movingNotion(server: "notion") == nil && AssistantSettings().movingNotion(server: "notion") == nil, "it moves once; a new install has nothing to move")
 var proposedOnly = notionOld; proposedOnly.autoRoutines = nil
 expect(proposedOnly.movingNotion(server: "work")?.routine("evening")?.toolList.isEmpty == true, "a routine that only proposed pages gets no tool: they ask as before")
+// AI Face before 2026-12 (built-in calendar, mail, iMessage, KakaoTalk reads; its tools as the app's own; card-free calendar
+// blocks) moves once to what any server gets: added sources of "ai-face", its tools by the server's names.
+var faceOld = oldSettings
+faceOld.sources = ["calendar", "kakao", "todo", "face-notes"]
+faceOld.autoRoutines = ["calendar"]
+faceOld.mailMinutes = 20
+faceOld.routines = oldSettings.routineList.map { routine in
+    var r = routine
+    if r.id == "brief" { r.tools = ["calendar_add_event", "gmail__label_thread"]; r.setOption("calendar_add_event") { $0.fixed = #"{"calendar":"Mine"}"# }; r.autoWrites = ["calendar"] }
+    return r
+} + [AssistantRoutine(id: "old-msg", name: "Old", on: false, when: .change, match: [], sources: ["messages"], instructions: "x")]
+let movedFace = faceOld.movingFace(server: "ai-face")!
+let faceFeeds = movedFace.feedList
+let feedFor = { (tool: String) in faceFeeds.first { $0.tool == tool } }
+expect(faceFeeds.allSatisfy { $0.server == "ai-face" } && feedFor("calendar_events")?.on == true && feedFor("kakao_chats")?.on == true
+       && feedFor("kakao_chats")?.arguments == #"{"limit":30}"# && feedFor("mail_messages")?.on == true && feedFor("mail_messages")?.minutes == 20
+       && feedFor("messages_chats")?.on == false && movedFace.routine("old-msg")?.sources == [feedFor("messages_chats")!.source.rawValue],
+       "ticked or watched by a routine that is on: an added source that is on, the mail at its period; one only an off routine watches is added off and kept: \(faceFeeds.map(\.summary))")
+let movedBrief = movedFace.routine("brief")!, movedWatch = movedFace.routine("watch-mail")!, movedCal = movedFace.routine("watch-calendar")!
+expect(movedBrief.toolList == ["ai-face__calendar_add_event", "gmail__label_thread"] && movedBrief.option("ai-face__calendar_add_event")?.fixedText == #"{"calendar":"Mine"}"#
+       && movedBrief.autoWrites == nil && movedFace.autoRoutines == nil, "a routine's AI Face tools get the server's names with their options; card-free blocks go")
+expect(movedWatch.sources == [feedFor("mail_messages")!.source.rawValue, "notion"] && movedCal.sources == [feedFor("calendar_events")!.source.rawValue]
+       && movedFace.sources == ["todo"] && movedFace.synced == [.todo], "routines watch the new sources; the board keeps the TODOs: \(movedWatch.sources)")
+expect(movedFace.movingFace(server: "ai-face") == nil && AssistantSettings().movingFace(server: "ai-face") == nil, "it moves once; a new install has nothing to move")
 var noNight = AssistantSettings(); noNight.routines = []
 expect(noNight.routineList.map(\.id) == ["night"], "the night pass cannot be left out")
 let cal = Calendar.current
@@ -375,8 +402,8 @@ expect(feedA.count == 2 && feedA[0].text.contains("name: Mom") && feedA[0].text.
 let feedB = AssistantSources.feedItems("Mom 10:01 hi\nLab 10:02 meeting\n```", feed: "f1", ignore: [#"\d{2}:\d{2}"#])
 let feedC = AssistantSources.feedItems("Mom 10:05 hi\nLab 10:07 meeting", feed: "f1", ignore: [#"\d{2}:\d{2}"#])
 expect(feedB.count == 2 && feedB.map(\.id) == feedC.map(\.id), "a time left out keeps the same lines the same")
-expect(AssistantSource(rawValue: "feed-f1") == .feed("f1") && AssistantSource(rawValue: "feed-../x") == nil && AssistantSource(rawValue: "mail") == .mail
-       && !AssistantSource.calendar.outside && AssistantSource.feed("f1").outside, "an added source's name is checked, and it is outside writing")
+expect(AssistantSource(rawValue: "feed-f1") == .feed("f1") && AssistantSource(rawValue: "feed-../x") == nil && AssistantSource(rawValue: "mail") == mailSource
+       && !AssistantSource.todo.outside && AssistantSource.feed("f1").outside, "an added source's name is checked, and it is outside writing")
 let feedD = AssistantSources.feedItems(#"{"results":[{"url":"u1","Name":"Lab sync","createdTime":"2026-12-01","zz":"x"},{"url":"u2","other":"y"}]}"#, feed: "f2", fields: ["Name", "createdTime"])
 let feedE = AssistantSources.feedItems(#"[{"url":"u1","Name":"Lab sync"}]"#, feed: "f2", fields: ["Title"])
 expect(feedD.map(\.text) == ["Name: Lab sync · createdTime: 2026-12-01"] && feedE.map(\.text) == ["Name: Lab sync · url: u1"],
@@ -386,7 +413,7 @@ var ownFeed = AssistantSettings(); ownFeed.feeds = [AssistantFeed(id: "fown", ti
 let markBefore = AssistantPolicy.serverOutside
 AssistantPolicy.serverOutside = { $0 != "work" }
 expect(AssistantSource(rawValue: "notion") == .notion && !AssistantSource.builtIn.contains(.notion) && !ownFeed.allSources.contains(.notion)
-       && !AssistantSource.feed("fown").outside(in: ownFeed) && AssistantSource.feed("fmail").outside(in: ownFeed) && AssistantSource.mail.outside(in: ownFeed),
+       && !AssistantSource.feed("fown").outside(in: ownFeed) && AssistantSource.feed("fmail").outside(in: ownFeed) && mailSource.outside(in: ownFeed),
        "Notion is one added source like any other; the user's own pages are not outside writing")
 let ownStore = AssistantStore(root: root.appendingPathComponent("own-feed"))
 ownStore.settings = ownFeed
@@ -398,18 +425,13 @@ expect(ownFacts.first.map { !$0.tainted && $0.rank == 2 && $0.fromOutside } == t
        "a fact from the user's own pages ranks with the calendar (and is checked again at night); from others' writing it is marked")
 AssistantPolicy.serverOutside = markBefore
 expect(AssistantSettings().synced == [.todo] && !AssistantSettings().allSources.contains(.notion), "a new install reads the TODO board only")
-// KakaoTalk through AI Face: off at first like iMessage, outside writing; reading a room on the phone (unread, open window) is no new line.
-let kakaoText = "KakaoTalk rooms: 2 shown\n<<<DATA\n- Mom · 1:1 · 오후 3:12 [unread 2] (open) : 밥 먹었어?\n- Lab · group of 5 · 오후 2:00 : meeting 3pm\n>>>\n(Reading a room: kakao_read with its name.)"
-let kakaoA = AssistantSources.kakaoItems(kakaoText), kakaoB = AssistantSources.kakaoItems(kakaoText.replacingOccurrences(of: "[unread 2] (open) ", with: ""))
-expect(kakaoA.count == 2 && kakaoA[0].text.hasPrefix("Mom · 1:1") && kakaoA.map(\.id) == kakaoB.map(\.id)
-       && kakaoA[0].id != AssistantSources.kakaoItems(kakaoText.replacingOccurrences(of: "밥 먹었어?", with: "자?"))[0].id,
-       "KakaoTalk rooms: one line each, a new message is a change, reading one is not")
-let kakaoMarks = AssistantSources.kakaoItems("- Lab · 1:1 · 3:00 : 회의 상태\n- Lab · 1:1 · 3:00 : 회의 (open) 상태\n- Lab (open) · 1:1 · 3:00 : hi\n- Lab · 1:1 · 3:00 : hi")
-expect(Set(kakaoMarks.map(\.id)).count == 4, "only the marks before the preview leave the id, not the same words in a name or message")
-expect(AssistantSource(rawValue: "kakao") == .kakao && AssistantSource.kakao.viaFace && AssistantSource.kakao.outside
-       && !AssistantSource.defaults.contains(.kakao) && AssistantSettings().allSources.contains(.kakao)
-       && AssistantPolicy.appReads.isSuperset(of: ["kakao_chats", "kakao_read", "kakao_search"])
-       && AssistantPolicy.readsOutside("kakao_read") && !AssistantPolicy.readsOutside("kakao_status"), "KakaoTalk is a private AI Face source")
+// AI Face is an outside server like any other: its tools are never the app's own, its reads follow the server's mark, and
+// its old built-in sources (calendar, mail, iMessage, KakaoTalk) still decode but are not offered or read.
+expect(AssistantPolicy.appReads.isDisjoint(with: AssistantSettings.faceTools) && AssistantPolicy.appWrites.isDisjoint(with: AssistantSettings.faceTools)
+       && AssistantPolicy.readsOutside("ai-face__kakao_read") && AssistantPolicy.readsOutside("ai-face__calendar_events"),
+       "AI Face's tools go through the table as ai-face__…, outside writing until the user marks the server")
+expect(["calendar", "mail", "messages", "kakao", "face-notes"].allSatisfy { AssistantSource(rawValue: $0) != nil && !AssistantSettings().allSources.contains(AssistantSource(rawValue: $0)!) }
+       && AssistantSource.builtIn == [.todo], "the old AI Face sources decode, and only the TODO board is built in")
 func text(_ reply: [String: Any]) -> String { ((reply["content"] as? [[String: Any]])?.first?["text"] as? String) ?? "" }
 expect(AssistantSettingKey.find("daily_wakes") != nil && AssistantLimits.dailyWakes.upperBound == 200 && !AssistantLimits.locked.isEmpty,
        "the registry and the fixed limits are one source")
@@ -422,21 +444,20 @@ for profile: AssistantProfile in [.worker, .digest] {
 expect(AssistantPolicy.allows("assistant_request_access", profile: .tainted) && !AssistantPolicy.allows("assistant_request_access", profile: .worker),
        "asking for a tool is its own tool")
 
-// Sources: ids ignore AI Face's per-answer numbers and the unread mark; the first read only learns.
+// Sources: the first read only learns; a later one queues what changed.
 let calNow = Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 5, hour: 12))!
-let calA = AssistantSources.calendarItems("x\n- 12-05 Sat 15:00–15:30 Study [Cal] #e2\n- 12-06 Sun all day Trip [Cal] #e3", now: calNow)
-let calB = AssistantSources.calendarItems("x\n- 12-05 Sat 15:00–15:30 Study [Cal] #e1", now: calNow)
-expect(calA.count == 2 && calA[0].id == calB[0].id && calA[0].at != nil, "calendar lines keep their id across answers")
-expect(AssistantSources.mailItems("- #m1 12-05 Sat 12:35 [unread] A <a@b>: Hi [G]", now: calNow)[0].id == AssistantSources.mailItems("- #m4 12-05 Sat 12:35 A <a@b>: Hi [G]", now: calNow)[0].id,
-       "reading a mail is not a change")
+let calFeed = AssistantSource.feed("fcal")
+let calA = AssistantSources.feedItems("12-05 Sat 15:00–15:30 Study\n12-06 Sun all day Trip", feed: "fcal")
+let calB = AssistantSources.feedItems("12-05 Sat 15:00–15:30 Study", feed: "fcal")
+expect(calA.count == 2 && calA[0].id == calB[0].id, "a line keeps its id across reads")
 let srcStore = AssistantStore(root: root.appendingPathComponent("sources"))
-expect(srcStore.applySync(.calendar, items: calA).isEmpty, "the first read learns")
-let diff = srcStore.applySync(.calendar, items: calB)
+expect(srcStore.applySync(calFeed, items: calA).isEmpty, "the first read learns")
+let diff = srcStore.applySync(calFeed, items: calB)
 expect(diff.count == 1 && diff[0].change == "-" && srcStore.pendingChanges.count == 1, "a removed event is one queued change")
-srcStore.applySync(.calendar, items: nil, error: "AI Face off")
-expect(srcStore.snapshot(.calendar)?.items.count == 1 && srcStore.snapshot(.calendar)?.failedSince != nil, "a failed read keeps the old items")
+srcStore.applySync(calFeed, items: nil, error: "server off")
+expect(srcStore.snapshot(calFeed)?.items.count == 1 && srcStore.snapshot(calFeed)?.failedSince != nil, "a failed read keeps the old items")
 let taken = srcStore.pendingChanges
-srcStore.applySync(.calendar, items: calA)   // arrives while a digest runs
+srcStore.applySync(calFeed, items: calA)   // arrives while a digest runs
 srcStore.takeChanges(taken)
 expect(srcStore.pendingChanges.count == 1 && srcStore.pendingChanges[0].change == "+", "a digest takes its own lines, not the ones that came meanwhile")
 srcStore.takeChanges(srcStore.pendingChanges)
@@ -446,18 +467,19 @@ expect(AssistantDigest.parse("not json") == nil, "a malformed digest decides not
 let userFact = try srcStore.addFact(subject: "LW", kind: .progress, text: "thick glass done", source: "user", tainted: false, by: "user")
 let parsed = AssistantDigest.parse(#"ok {"ops":[{"op":"add","subject":"Martin","kind":"person","text":"replied about figure"},{"op":"add","subject":"x","kind":"status","text":"password is hunter2"},{"op":"expire","id":"\#(userFact.id)"}],"notify":true,"why":"reply"}"#)
 expect(parsed?.adds.count == 1 && parsed?.notify == true, "the digest's ops are checked one by one")
-let added = AssistantDigest.apply(parsed!, changes: [SourceChange(source: .mail, change: "+", text: "Martin: Re: figure", at: Date())], store: srcStore)
+let added = AssistantDigest.apply(parsed!, changes: [SourceChange(source: mailSource, change: "+", text: "Martin: Re: figure", at: Date())], store: srcStore)
 expect(added.first?.tainted == true && srcStore.currentFacts().contains { $0.id == userFact.id }, "mail facts are marked and the user's fact stays")
 let again = try srcStore.addFact(subject: "LW", kind: .progress, text: "thick glass done", source: "user", tainted: false, by: "user", supersedes: userFact.id)
 expect(again.id == userFact.id && srcStore.currentFacts().contains { $0.id == userFact.id }, "replacing a fact by the same line changes nothing")
-var boardSettings = AssistantSettings(); boardSettings.sources = ["calendar", "mail", "todo"]
+var boardSettings = AssistantSettings(); boardSettings.sources = ["todo"]
+boardSettings.feeds = [AssistantFeed(id: "fcal", title: "Calendar", server: "ai-face", tool: "calendar_events")]
 let boardText = AssistantBoard.build(store: srcStore, settings: boardSettings, now: calNow)
-expect(boardText.contains("thick glass done") && boardText.contains("Study"), "the board carries facts and the calendar")
-// Without AI Face the calendar is not read: its old lines stay, marked with when they were read, and no failure shows.
-srcStore.sourceState = { source, _ in source.viaFace ? .needsFace : .ready }
+expect(boardText.contains("thick glass done") && boardText.contains("Study") && boardText.contains("Calendar"), "the board carries facts and an added calendar source")
+// The server off: the source is not read, its old lines stay, marked with when they were read, and no failure shows.
+srcStore.sourceState = { source, _ in source.feedID != nil ? .serverOff : .ready }
 let faceless = AssistantBoard.build(store: srcStore, settings: boardSettings, now: calNow)
-expect(faceless.contains("Study") && faceless.contains(AssistantSourceState.needsFace.why) && !faceless.contains("⚠"),
-       "old calendar lines stay, marked as not readable now: \(faceless.prefix(300))")
+expect(faceless.contains("Study") && faceless.contains(AssistantSourceState.serverOff.why) && !faceless.contains("⚠"),
+       "old lines stay, marked as not readable now: \(faceless.prefix(300))")
 srcStore.sourceState = { _, _ in .ready }
 
 // One current line per topic (Mem0-style update): same subject and kind replaces, other dates stay, the user's word is kept.
@@ -482,7 +504,7 @@ let dueB = try topicStore.addFact(subject: "IUS abstract", kind: .deadline, text
 expect(dueB.supersedes == nil && topicStore.currentFacts(at: t0).contains { $0.id == dueA.id }, "deadlines on other dates stay separate")
 let own = try topicStore.addFact(subject: "Trip", kind: .status, text: "booked for 12-20", source: "user", tainted: false, by: "user", now: t0)
 let mailed = AssistantDigest.apply(AssistantDigest.parse(#"{"ops":[{"op":"add","subject":"trip","kind":"status","text":"cancelled by the airline"}]}"#)!,
-                                   changes: [SourceChange(source: .mail, change: "+", text: "Airline: your trip is cancelled", at: t0)], store: topicStore, now: t0.addingTimeInterval(10))
+                                   changes: [SourceChange(source: mailSource, change: "+", text: "Airline: your trip is cancelled", at: t0)], store: topicStore, now: t0.addingTimeInterval(10))
 let tripLines = topicStore.currentFacts(at: t0.addingTimeInterval(11)).filter { AssistantFact.topic($0.subject) == "trip" }
 expect(mailed.first?.supersedes == nil && tripLines.count == 2 && tripLines.contains { $0.id == own.id },
        "mail never closes the user's own word on the same topic: both stay current")
@@ -535,12 +557,12 @@ let k0 = Date()
 let localTime = DateFormatter(); localTime.locale = Locale(identifier: "en_US_POSIX"); localTime.dateFormat = "yyyy-MM-dd HH:mm"
 let monday = localTime.date(from: "2026-12-07 10:00")!, wednesday = localTime.date(from: "2026-12-09 10:00")!
 let twoMeetings = AssistantDigest.apply(AssistantDigest.parse(#"{"ops":[{"op":"add","subject":"Martin","kind":"event","text":"meeting Monday 10:00","valid_from":"2026-12-07 10:00"},{"op":"add","subject":"Martin","kind":"event","text":"meeting Wednesday 10:00","valid_from":"2026-12-09 10:00"}]}"#)!,
-                                        changes: [SourceChange(source: .calendar, change: "+", text: "Martin 1:1", at: k0)], store: kindStore, now: k0)
+                                        changes: [SourceChange(source: calendarSource, change: "+", text: "Martin 1:1", at: k0)], store: kindStore, now: k0)
 expect(twoMeetings.count == 2 && twoMeetings.allSatisfy { $0.supersedes == nil } && twoMeetings.map(\.validFrom) == [monday, wednesday]
        && kindStore.currentFacts(at: k0.addingTimeInterval(1)).filter { $0.kind == .event }.count == 2,
        "one digest with Monday's and Wednesday's meeting keeps both, each at its own time")
 let untimed = AssistantDigest.apply(AssistantDigest.parse(#"{"ops":[{"op":"add","subject":"Martin","kind":"event","text":"meeting sometime"},{"op":"add","subject":"Martin","kind":"event","text":"lunch sometime"}]}"#)!,
-                                    changes: [SourceChange(source: .calendar, change: "+", text: "Martin", at: k0)], store: kindStore, now: k0.addingTimeInterval(2))
+                                    changes: [SourceChange(source: calendarSource, change: "+", text: "Martin", at: k0)], store: kindStore, now: k0.addingTimeInterval(2))
 expect(untimed.count == 2 && untimed.allSatisfy { $0.supersedes == nil } && kindStore.currentFacts(at: k0.addingTimeInterval(3)).filter { $0.kind == .event }.count == 4
        && kindStore.disagreements(at: k0.addingTimeInterval(3)).isEmpty,
        "events without a time close nothing and are not asked about")
@@ -566,14 +588,14 @@ expect(sameB.supersedes == nil && kindStore.disagreements(at: k0.addingTimeInter
 // A date without a time names a day, not a moment (review A4): two deadlines due the same day are two things, never a
 // disagreement; two lines on one subject at the same time of day still are (above).
 let sameDay = AssistantDigest.apply(AssistantDigest.parse(#"{"ops":[{"op":"add","subject":"IUS","kind":"deadline","text":"abstract due","valid_from":"2027-02-10"},{"op":"add","subject":"IUS","kind":"deadline","text":"registration due","valid_from":"2027-02-10"}]}"#)!,
-                                    changes: [SourceChange(source: .mail, change: "+", text: "IUS dates", at: k0)], store: kindStore, now: k0)
+                                    changes: [SourceChange(source: mailSource, change: "+", text: "IUS dates", at: k0)], store: kindStore, now: k0)
 let userDue = try kindStore.addFact(subject: "ius", kind: .deadline, text: "poster due", validFrom: sameDay.first?.validFrom, source: "user", tainted: false, by: "user", now: k0)
 expect(sameDay.count == 2 && sameDay.allSatisfy { $0.supersedes == nil && Calendar.current.startOfDay(for: $0.validFrom) == $0.validFrom } && userDue.supersedes == nil
        && !kindStore.disagreements(at: k0.addingTimeInterval(1)).contains { $0.contains { AssistantFact.topic($0.subject) == "ius" } },
        "date-only deadlines on one day stay current and are no morning question")
 // Explicit midnight ("2027-02-11 00:00") is NOT date-only, so conflicting deadlines at explicit 00:00 still disagree.
 let explicitMidnight = AssistantDigest.apply(AssistantDigest.parse(#"{"ops":[{"op":"add","subject":"MidnightSync","kind":"deadline","text":"submit v1","valid_from":"2027-02-11 00:00"},{"op":"add","subject":"MidnightSync","kind":"deadline","text":"submit v2","valid_from":"2027-02-11 00:00"}]}"#)!,
-                                             changes: [SourceChange(source: .mail, change: "+", text: "Midnight", at: k0)], store: kindStore, now: k0)
+                                             changes: [SourceChange(source: mailSource, change: "+", text: "Midnight", at: k0)], store: kindStore, now: k0)
 expect(explicitMidnight.count == 2 && kindStore.disagreements(at: k0.addingTimeInterval(1)).contains { Set($0.map(\.id)) == Set(explicitMidnight.map(\.id)) },
        "explicit midnight deadlines still count as a disagreement")
 let orphan = try kindStore.addFact(subject: "Grant", kind: .decision, text: "apply in spring", source: "lane:x", tainted: false, by: "assistant", supersedes: "f_nothere00", now: k0)
@@ -581,17 +603,17 @@ expect(orphan.supersedes == nil && kindStore.currentFacts(at: k0.addingTimeInter
        && ((try? String(contentsOf: root.appendingPathComponent("kinds/audit.jsonl"), encoding: .utf8)) ?? "").contains("f_nothere00"),
        "a supersedes id not on file keeps the new fact and logs the miss")
 let orphanDigest = AssistantDigest.apply(AssistantDigest.parse(#"{"ops":[{"op":"add","subject":"Grant","kind":"deadline","text":"due 01-15","valid_from":"2027-01-15","supersedes":"f_gone000000"}]}"#)!,
-                                         changes: [SourceChange(source: .mail, change: "+", text: "Grant office", at: k0)], store: kindStore, now: k0)
+                                         changes: [SourceChange(source: mailSource, change: "+", text: "Grant office", at: k0)], store: kindStore, now: k0)
 expect(orphanDigest.count == 1 && orphanDigest[0].supersedes == nil, "the digest keeps a fact whose supersedes id is gone")
 let blankA = try kindStore.addFact(subject: "Thesis", kind: .progress, text: "chapter 1", source: "user", tainted: false, by: "user", now: k0)
 let blankB = try kindStore.addFact(subject: "Thesis", kind: .progress, text: "chapter 2", source: "user", tainted: false, by: "user", supersedes: " ", now: k0.addingTimeInterval(1))
 expect(blankB.supersedes == blankA.id, "a blank supersedes is no id: progress still replaces itself")
 let oneOnOne = AssistantDigest.apply(AssistantDigest.parse(#"{"ops":[{"op":"add","subject":"Martin","kind":"event","text":"1:1","valid_from":"2026-12-07 15:00"},{"op":"add","subject":"Martin","kind":"event","text":"1:1","valid_from":"2026-12-09 15:00"}]}"#)!,
-                                     changes: [SourceChange(source: .calendar, change: "+", text: "Martin 1:1", at: k0)], store: kindStore, now: k0)
+                                     changes: [SourceChange(source: calendarSource, change: "+", text: "Martin 1:1", at: k0)], store: kindStore, now: k0)
 expect(Set(oneOnOne.map(\.id)).count == 2, "the same words at another time are another event")
 
 let notes = try (0..<45).map { try topicStore.addFact(subject: "Note \($0)", kind: .status, text: "x", source: "user", tainted: false, by: "user", now: t0) }
-let digestPrompt = AssistantDigest.prompt(changes: [SourceChange(source: .mail, change: "+", text: "Butrus: Re: Eye paper draft", at: t0)],
+let digestPrompt = AssistantDigest.prompt(changes: [SourceChange(source: mailSource, change: "+", text: "Butrus: Re: Eye paper draft", at: t0)],
                                           facts: [draft2] + notes, important: [], waited: [], now: t0)
 expect(digestPrompt.contains(draft2.id) && digestPrompt.contains(notes[44].id) && !digestPrompt.contains(notes[5].id),
        "the digest sees the facts on the changed subjects first, then the newest")
@@ -695,7 +717,7 @@ lane.runTurn = { turn in
     replies["a"] = call("assistant_settings_set", ["changes": [["key": "quiet_from", "value": "00:00", "expect": "23:00"]], "why": "late week"])
     replies["b"] = call("assistant_settings_set", ["changes": [["key": "daily_wakes", "value": 40, "expect": 30]]])
     replies["range"] = call("assistant_settings_set", ["changes": [["key": "daily_wakes", "value": 250, "expect": 30]]])
-    replies["stale"] = call("assistant_settings_set", ["changes": [["key": "mail_minutes", "value": 30, "expect": 15]]])
+    replies["stale"] = call("assistant_settings_set", ["changes": [["key": "past_days", "value": 20, "expect": 99]]])
     replies["locked"] = call("assistant_settings_set", ["changes": [["key": "chat_settings", "value": false, "expect": true]]])
     replies["fact"] = call("assistant_fact_add", ["subject": "Eye paper", "kind": "status", "text": "submitted"])
     return .success("done")
@@ -717,7 +739,7 @@ expect(lane.undoFact(factChip!.id) && !lane.board.contains("submitted"), "the fa
 expect(lane.chipUndone(settingChip!) && lane.chipUndone(factChip!), "undone chips show as undone (fact chips crashed the -O build 886)")
 let settingsCard = lane.store.plans.first { $0.mode == .settings && $0.state == .proposed }
 expect(settingsCard != nil && lane.approve(settingsCard!.id) == nil && lane.settings.dailyWakes == 40, "the card applies the exact change")
-lane.settings.mailMinutes = 20   // the window
+lane.settings.pastDays = 20   // the window
 expect(lane.settingHistory().first?.by == "window" && lane.settingHistory().contains { $0.by == "chat" } && lane.settingHistory().contains { $0.by == "card" },
        "every change is logged with who made it")
 
@@ -757,20 +779,20 @@ expect(lane.settings.quietFrom == 23 * 60 && steeredCards.count == 2 && steered[
 expect(steeredCards.contains { lane.settingsCardLines($0).values.contains("Ha|ru") }, "a card shows a value with | whole")
 expect(lane.store.currentFacts().contains { $0.id == ownWord.id }, "outside writing cannot close the user's own word")
 
-// Only reads of someone else's writing mark the turn: after the calendar, TODOs or a skill the user's word stays theirs (rank 3),
+// Only reads of someone else's writing mark the turn: after TODOs or a skill the user's word stays theirs (rank 3),
 // after a mail it is tainted, and the assistant's own inference is a guess (rank 0).
-for name in ["calendar_events", "calendar_list", "todo_list", "skill_read", "project_memory_search", "assistant_lookup", "assistant_fact_add"] {
+for name in ["todo_list", "skill_read", "project_memory_search", "assistant_lookup", "assistant_fact_add"] {
     expect(!AssistantPolicy.readsOutside(name), "\(name) is the app's own record")
 }
-for name in ["mail_messages", "mail_read", "messages_read", "messages_search", "read_chat", "assistant_read_file", "web_fetch",
+for name in ["ai-face__mail_messages", "ai-face__calendar_events", "messages_read", "read_chat", "assistant_read_file", "web_fetch",
              "work__notion-fetch", "gdrive__read_file_content", "some_new_read", "assistant_search_lane"] {
     expect(AssistantPolicy.readsOutside(name), "\(name) brings outside writing")
 }
-// A server the user marks as their own pages (Notion, Drive by default) is not outside writing; writing the calendar brings nothing in.
+// A server the user marks as their own pages (Notion, Drive by default) is not outside writing; writing a TODO brings nothing in.
 let serverOutside = AssistantPolicy.serverOutside
 AssistantPolicy.serverOutside = { $0 != "work" }
 expect(!AssistantPolicy.readsOutside("work__notion-fetch") && AssistantPolicy.readsOutside("gmail__search_threads")
-       && !AssistantPolicy.readsOutside("calendar_add_event") && !AssistantPolicy.readsOutside("todo_add"), "outside by the server's mark")
+       && AssistantPolicy.readsOutside("ai-face__calendar_events") && !AssistantPolicy.readsOutside("todo_add"), "outside by the server's mark")
 AssistantPolicy.serverOutside = serverOutside
 var said: [String: String] = [:]
 var turnReads: [String] = []
@@ -786,15 +808,15 @@ lane.runTurn = { turn in
     }
     return .success("done")
 }
-turnReads = ["calendar_events", "todo_list", "skill_read"]
+turnReads = ["project_memory_search", "todo_list", "skill_read"]
 expect(lane.send("Retina deck 슬라이드 다 했어") == nil, "the user writes")
 spin { said["guess"] != nil && lane.working == nil }
 let deckWord = lane.store.facts.first { $0.subject == "Retina deck" && $0.kind == .progress }
 let deckGuess = lane.store.facts.first { $0.subject == "Retina deck" && $0.kind == .decision }
 expect(deckWord?.tainted == false && deckWord?.rank == 3 && deckWord?.by == "user" && deckWord?.source.hasPrefix("lane:") == true,
-       "a turn that only looked at the calendar, TODOs and a skill keeps the user's word at rank 3")
+       "a turn that only looked at project notes, TODOs and a skill keeps the user's word at rank 3")
 expect(deckGuess?.by == "assistant" && deckGuess?.rank == 0, "the assistant's own inference is a guess at rank 0")
-turnReads = ["calendar_events", "mail_read"]
+turnReads = ["todo_list", "mail_read"]
 expect(lane.send("그 메일 보고 정리해줘") == nil, "the user writes")
 spin { said["mail"] != nil && lane.working == nil }
 let grant = lane.store.facts.first { $0.subject == "Grant" }
@@ -914,14 +936,15 @@ lane.proposeUserFact = nil
 var woke: AssistantTrigger.Kind?
 var reads = 0
 lane.runTurn = { turn in woke = turn.trigger.kind; return .success("QUIET") }
-let mailWatch = AssistantRoutine(id: "watch-mail", name: "Mail", when: .change, match: [], sources: ["mail"], instructions: "Tell me what matters")
+let mailWatch = AssistantRoutine(id: "watch-mail", name: "Mail", when: .change, match: [], sources: ["feed-fmail"], instructions: "Tell me what matters")
+lane.settings.feeds = (lane.settings.feeds ?? []) + [AssistantFeed(id: "fmail", title: "Mail", server: "ai-face", tool: "mail_messages")]
 lane.settings.routines = lane.settings.routineList + [mailWatch]
 lane.hasLocalModel = { true }
 lane.runDigest = { _, account in account == nil ? #"{"ops":[{"op":"add","subject":"Martin","kind":"person","text":"replied"}],"notify":true,"why":"Martin replied"}"# : nil }
 lane.readSource = { source, _, _ in
-    guard source == .mail else { return .success([]) }
+    guard source == .feed("fmail") else { return .success([]) }
     reads += 1
-    return .success(AssistantSources.mailItems(reads == 1 ? "- #m1 12-05 Sat 09:00 Old <o@x>: old [G]" : "- #m1 12-05 Sat 09:00 Old <o@x>: old [G]\n- #m2 12-05 Sat 10:00 Martin <m@x>: Re: figure [G]"))
+    return .success(AssistantSources.feedItems(reads == 1 ? "12-05 Sat 09:00 Old <o@x>: old" : "12-05 Sat 09:00 Old <o@x>: old\n12-05 Sat 10:00 Martin <m@x>: Re: figure", feed: "fmail"))
 }
 laneClock = laneClock.addingTimeInterval(700)
 lane.syncNow()
@@ -931,18 +954,18 @@ lane.syncNow()
 spin { woke != nil }
 expect(woke == .change && lane.store.currentFacts().contains { $0.subject == "Martin" && $0.tainted } && lane.board.contains("Martin"),
        "a digested reply becomes a marked fact and wakes one turn")
-// Without AI Face the mail is not read at all: no try, no failure; once AI Face is back, reading starts again.
+// The server off: the source is not read at all, no try, no failure; once it is back, reading starts again.
 let readsBefore = reads
-lane.store.sourceState = { source, _ in source.viaFace ? .needsFace : .ready }
+lane.store.sourceState = { source, _ in source.feedID != nil ? .serverOff : .ready }
 laneClock = laneClock.addingTimeInterval(700)
 lane.syncNow()
 spin { lane.syncing.isEmpty }
-expect(reads == readsBefore && lane.store.snapshot(.mail)?.failedSince == nil, "no AI Face: the mail is not tried and no failure piles up")
+expect(reads == readsBefore && lane.store.snapshot(.feed("fmail"))?.failedSince == nil, "server off: the mail is not tried and no failure piles up")
 lane.store.sourceState = { _, _ in .ready }
 laneClock = laneClock.addingTimeInterval(700)
 lane.syncNow()
 spin { reads > readsBefore && lane.syncing.isEmpty }
-expect(reads > readsBefore, "AI Face back: reading starts again")
+expect(reads > readsBefore, "server back: reading starts again")
 let laneMirror = lane.store.mirror(device: "x")
 expect(laneMirror.facts?.contains { $0.subject == "Martin" } == true, "the hand-over copy carries the facts")
 
@@ -982,11 +1005,11 @@ expect(rr["add"]?.contains("card") == true && routineCard != nil && !lane.settin
 expect(rr["often"]?.contains("60") == true && lane.settings.routine("night")?.on == true && rr["nightMove"]?.contains("applied") == true
        && lane.settings.routine("night")?.time == 23 * 60 + 50 && lane.settings.routine("night") != nil && rr["nightRemove"]?.contains("applied") == false,
        "too often is refused; the night pass moves but never turns off or goes")
-expect(rr["feedBad"]?.contains("not a read tool") == true && rr["feed"]?.contains("card") == true && feedCard != nil && lane.settings.feedList.isEmpty
+expect(rr["feedBad"]?.contains("not a read tool") == true && rr["feed"]?.contains("card") == true && feedCard != nil && !lane.settings.feedList.contains { $0.server == "kakao" }
        && rr["list"]?.contains("night") == true, "a source is only a read tool the assistant sees, and only by card")
 expect(lane.settingsCardLines(routineCard!).values.contains("이번 주 계획을 짜 줘"), "the card shows the whole instructions it applies")
 expect(lane.approve(routineCard!.id) == nil && lane.settings.routineList.first { $0.name == "주간 계획" }?.dayList == [2]
-       && lane.approve(feedCard!.id) == nil && lane.settings.feedList.first?.arguments == #"{"limit":20}"#, "the cards add exactly what they showed")
+       && lane.approve(feedCard!.id) == nil && lane.settings.feedList.first { $0.server == "kakao" }?.arguments == #"{"limit":20}"#, "the cards add exactly what they showed")
 laneClock = laneClock.addingTimeInterval(60)
 expect(lane.send("주간 계획 잠깐 꺼 줘") == nil, "the user pauses it")
 spin { rr["pause"] != nil && lane.working == nil }
@@ -1055,43 +1078,25 @@ expect(lane.send("주간 계획에서 휴지통 도구는 빼 줘") == nil, "the
 spin { !dropReply.isEmpty && lane.working == nil }
 expect(lane.settings.routine(weeklyID)?.toolList == ["gmail__label_thread", "gmail__create_label", "gmail__delete_label"] && lane.settings.routine(weeklyID)?.toolOptions == nil,
        "dropping a tool applies at once and takes the user's tick with it: \(dropReply)")
-// A routine's own card-free writes run even in a turn that read outside writing; another routine's proposal stays a card.
+// A turn gets the tools of the routine that woke it only.
 for plan in lane.store.plans where plan.state == .proposed { lane.reject(plan.id) }
 var autoSettings = lane.settings
-autoSettings.calendarName = "Mine"
 autoSettings.routines = autoSettings.routineList + [
-    AssistantRoutine(id: "autocal", name: "Auto", sources: ["mail"], instructions: "Block time", autoWrites: ["calendar"]),
+    AssistantRoutine(id: "autocal", name: "Auto", sources: ["mail"], instructions: "Block time"),
     AssistantRoutine(id: "cardcal", name: "Card", sources: ["mail"], instructions: "Block time")]
 if let i = autoSettings.routines?.firstIndex(where: { $0.id == "autocal" }) { autoSettings.routines?[i].tools = ["gmail__label_thread"] }
 lane.settings = autoSettings
 var autoTools: [String: Set<String>] = [:]
-lane.store.applySync(.mail, items: [SourceItem(id: "m-a", text: "A <a@x>: hi")], now: laneClock.addingTimeInterval(-7_200))
-lane.store.applySync(.mail, items: [SourceItem(id: "m-a", text: "A <a@x>: hi"), SourceItem(id: "m-b", text: "B <b@x>: meet Friday 2pm")], now: laneClock.addingTimeInterval(-60))
-lane.startPlan = { _ in .success("routine:test") }
-var autoTainted: [String: Bool] = [:]
 lane.runTurn = { turn in
-    let start = DateFormatter(); start.locale = Locale(identifier: "en_US_POSIX"); start.dateFormat = "yyyy-MM-dd'T'HH:mm"
-    let from = laneClock.addingTimeInterval(86_400)
-    autoTainted[turn.trigger.routine ?? ""] = turn.trigger.tainted
     autoTools[turn.trigger.routine ?? ""] = lane.routineTools(for: turn.room)
-    _ = AssistantTools.shared.call("assistant_propose_routine", ["kind": "calendar", "title": turn.trigger.routine ?? "", "start": start.string(from: from),
-                                                                  "end": start.string(from: from.addingTimeInterval(1800))], context: ToolContext(room: turn.room, roots: []))
     return .success("QUIET")
 }
 lane.runNow("autocal")
-spin { autoTainted["autocal"] != nil && lane.working == nil }
-spin { lane.store.plans.contains { $0.goal.hasSuffix("autocal") && $0.state == .started } }
+spin { autoTools["autocal"] != nil && lane.working == nil }
 laneClock = laneClock.addingTimeInterval(700)
 lane.runNow("cardcal")
-spin { autoTainted["cardcal"] != nil && lane.working == nil }
-RunLoop.main.run(until: Date().addingTimeInterval(0.2))
-let autoPlan = lane.store.plans.first { $0.goal.hasSuffix("autocal") }, cardPlan = lane.store.plans.first { $0.goal.hasSuffix("cardcal") }
-expect(autoTainted["autocal"] == true && autoPlan?.tainted == true && autoPlan?.auto == true && autoPlan?.state == .started
-       && cardPlan?.state == .proposed && cardPlan?.auto != true,
-       "the routine's chosen write starts without a card; the other routine's stays a card: \(String(describing: autoPlan?.state)) \(String(describing: cardPlan?.state))")
+spin { autoTools["cardcal"] != nil && lane.working == nil }
 expect(autoTools["autocal"] == ["gmail__label_thread"] && autoTools["cardcal"] == [], "a turn gets the tools of the routine that woke it only: \(autoTools)")
-for plan in lane.store.plans where plan.state == .proposed { lane.reject(plan.id) }
-lane.startPlan = nil
 
 let staleWord = try lane.store.addFact(subject: "Grant", kind: .status, text: "draft with Butrus", source: "user", tainted: false, by: "user",
                                        now: laneClock.addingTimeInterval(-15 * 86_400))
@@ -1353,54 +1358,6 @@ expect(picOther.pictureURL(picID) == nil, "another Mac no longer shows a picture
 pics.enabled = false
 picOther.enabled = false
 // AI Face's tool marks (docs/AI_FACE.md): a marked read reaches the assistant and the Sources list without an app update.
-let markRead: [String: Any] = ["readOnlyHint": true, "destructiveHint": false]
-func marked(_ name: String, _ mark: [String: Any], hints: [String: Any]? = nil) -> [String: Any] {
-    ["name": name, "annotations": hints ?? markRead, "_meta": ["ai-illuminati/assistant": mark]]
-}
-let faceTools: [[String: Any]] = [
-    marked("notes_recent", ["writing": "others", "source": ["id": "notes", "title": ["ko": "메모", "en": "Notes"], "arguments": ["limit": 20],
-                                                           "minutes": 1, "private": true, "volatile": ["\\[unread \\d+\\] ", "(", String(repeating: "a", count: 121)]]]),
-    marked("health_today", ["writing": "own", "source": ["id": "kakao", "title": "Health"]]),
-    marked("notes_delete", ["writing": "own"], hints: ["readOnlyHint": false, "destructiveHint": true]),
-    marked("notes_peek", ["writing": "own"], hints: ["readOnlyHint": true, "destructiveHint": true]),
-    marked("search_chats", ["writing": "own"]), marked("work__notion-fetch", ["writing": "others"]), marked("assistant_wakes", ["writing": "own"]),
-    marked("odd_writing", ["writing": "mine?"]),
-    marked("big_args", ["source": ["id": "big", "arguments": ["q": String(repeating: "x", count: 1200)]]]),
-    marked("bad_args", ["source": ["id": "bad", "arguments": "limit=3"]]),
-    marked("bad_id", ["source": ["id": "Notes!"]]),
-    ["name": "plain_read", "annotations": markRead],
-]
-let faceParsed = AssistantFaceMarks.parse(faceTools)
-expect(faceParsed.reads == ["notes_recent": true, "health_today": false, "odd_writing": true, "big_args": true, "bad_args": true, "bad_id": true],
-       "only marked reads count: no writes, nothing destructive, never the app's own names or an outside server's; an unknown writing is others'")
-let notesSource = faceParsed.sources.first
-expect(faceParsed.sources.count == 1 && notesSource?.id == "notes" && notesSource?.tool == "notes_recent" && notesSource?.minutes == 5
-       && notesSource?.arguments == "{\"limit\":20}" && notesSource?.personal == true && notesSource?.outside == true
-       && notesSource?.volatile == ["\\[unread \\d+\\] "] && ["메모", "Notes"].contains(notesSource?.title ?? ""),
-       "a marked source: built-in ids, bad ids and oversized or non-object arguments are refused; period clamped; bad patterns dropped")
-let markBefore2 = AssistantPolicy.faceMarks, listBefore = AssistantSource.faceList
-AssistantPolicy.faceMarks = { faceParsed }
-AssistantSource.faceList = { faceParsed.sources }
-expect(AssistantPolicy.appRead("notes_recent") && AssistantPolicy.appTool("health_today") && !AssistantPolicy.appTool("notes_delete")
-       && !AssistantPolicy.appTool("plain_read") && AssistantPolicy.appReadNames.contains("notes_recent") && AssistantPolicy.appRead("kakao_read"),
-       "marked reads join the app's own reads; the fixed list stays")
-expect(AssistantPolicy.readsOutside("notes_recent") && !AssistantPolicy.readsOutside("health_today") && AssistantPolicy.readsOutside("plain_read")
-       && AssistantPolicy.readsOutside("search_chats") && AssistantPolicy.readsOutside("mail_read"), "the writing mark decides for AI Face reads, never for the app's own")
-let notesKey = AssistantSource.face("notes")
-let faceSettings = AssistantSettings()
-expect(AssistantSource(rawValue: "face-notes") == notesKey && AssistantSource(rawValue: "face-Bad!") == nil && notesKey.viaFace && notesKey.outside
-       && faceSettings.allSources.contains(notesKey) && !faceSettings.synced.contains(notesKey) && ["메모", "Notes"].contains(notesKey.title)
-       && AssistantSource(rawValue: "face-gone")?.title == "gone" && AssistantSource(rawValue: "face-gone")?.outside == true,
-       "a marked source is face-<id>, through AI Face, off until ticked; an unknown one keeps its id and counts as others' writing")
-let notesRoutine = AssistantRoutine(name: "notes", when: .change, sources: [notesKey.rawValue], instructions: "watch")
-expect(notesRoutine.problem(minEvery: 60, feeds: []) == nil, "a routine may watch a marked source")
-let notesText = "Notes: 2\n- #n1 Groceries [unread 2] milk\n- Plan trip #n2\nnot a line"
-let notesA = AssistantSources.faceItems(notesText, source: notesSource!), notesB = AssistantSources.faceItems(notesText.replacingOccurrences(of: "[unread 2] ", with: ""), source: notesSource!)
-expect(notesA.map(\.text) == ["Groceries [unread 2] milk", "Plan trip"] && notesA.map(\.id) == notesB.map(\.id)
-       && notesA[0].id != AssistantSources.faceItems("- Groceries eggs", source: notesSource!)[0].id,
-       "a marked source: one item per line, per-answer numbers gone, volatile parts out of the id only")
-AssistantPolicy.faceMarks = markBefore2
-AssistantSource.faceList = listBefore
 
 // Hand-off: a signed-out or used-up engine passes the turn on at once (the user's and the background's), the account is
 // marked and skipped next time; any other error at most errorHandoffs times; the answer says who took it over.

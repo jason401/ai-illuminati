@@ -16,7 +16,7 @@ extension AssistantCenter {
         wanted.formUnion(feeds.values.filter(\.on).map(\.source))
         for source in s.allSources where wanted.contains(source) && !syncing.contains(source) {
             if source.feedID != nil && feeds[source]?.on != true { continue }
-            // Not readable now (no AI Face, the server gone or off): no read, no failure; it starts again once ready.
+            // Not readable now (the server gone or off): no read, no failure; it starts again once ready.
             guard store.sourceState(source, s).isReady else { continue }
             let minutes = syncMinutes(source, s)
             if let last = lastSync[source], at.timeIntervalSince(last) < Double(minutes) * 60 { continue }
@@ -31,13 +31,7 @@ extension AssistantCenter {
 
     // How often a source is read (the user's periods inside the app's limits).
     func syncMinutes(_ source: AssistantSource, _ s: AssistantSettings) -> Int {
-        switch source {
-        case .calendar: return AssistantLimits.calendarMinutes
-        case .mail: return min(max(s.mailMinutes, AssistantLimits.mailMinutes.lowerBound), AssistantLimits.mailMinutes.upperBound)
-        case .todo: return 5
-        case .messages, .kakao: return 30
-        default: return source.faceSource?.minutes ?? source.feedID.flatMap(s.feed)?.every ?? 30
-        }
+        source == .todo ? 5 : source.feedID.flatMap(s.feed)?.every ?? 30
     }
 
     func synced(_ source: AssistantSource, _ result: Result<[SourceItem], AssistantFailure>) {
@@ -97,7 +91,7 @@ extension AssistantCenter {
             var run = AssistantRun(id: room.uuidString, kind: .digest, started: at, trigger: "digest",
                                    reason: L("바뀐 줄 \(batch.count)개", "\(batch.count) changed lines"))
             run.engine = engine.map(Self.label) ?? L("로컬 모델", "Local model")
-            run.tainted = batch.contains { $0.source != .todo && (($0.source.feedID == nil && $0.source.faceID == nil) || $0.source.outside(in: settings)) }
+            run.tainted = batch.contains { $0.source != .todo && ($0.source.feedID == nil || $0.source.outside(in: settings)) }
             run.changes = batch.prefix(60).map { String("\($0.change) [\($0.source.rawValue)] \($0.text)".prefix(300)) }
             run.reads = Dictionary(grouping: batch, by: \.source).sorted { $0.key.rawValue < $1.key.rawValue }
                 .map { "\($0.key.title) · " + L("\($0.value.count)줄", "\($0.value.count) lines") }
@@ -159,23 +153,20 @@ extension AssistantCenter {
     private func fire(_ routine: AssistantRoutine, _ lines: [SourceChange], reason: String) {
         guard !lines.isEmpty, !queue.contains(where: { $0.routine == routine.id }) else { return }
         let s = settings
-        // Changed lines are outside writing, the calendar's too (invitations), unless all come from the user's own pages (an added
-        // source the user marked, or an AI Face source AI Face marks "own").
+        // Changed lines are outside writing unless all come from the user's own pages (an added source whose server the user marked).
         var trigger = AssistantTrigger(kind: .change, reason: routine.name + " · " + reason,
                                        payload: lines.prefix(12).map { "\($0.change) [\(s.title(of: $0.source))] \($0.text)" }.joined(separator: "\n"),
-                                       tainted: lines.contains { ($0.source.feedID == nil && $0.source.faceID == nil) || $0.source.outside(in: s) })
+                                       tainted: lines.contains { $0.source.feedID == nil || $0.source.outside(in: s) })
         trigger.routine = routine.id; trigger.instructions = routine.instructions; trigger.made = now()
         queue.append(trigger)
     }
 
-    // Without a digest: a change routine's words, a new line naming an important sender or word or someone the ledger
-    // waits on, and a change to today's or tomorrow's calendar wake the routines that watch those sources; the rest is a line.
+    // Without a digest: a change routine's words, or a new line naming an important sender or word or someone the ledger
+    // waits on, wake the routines that watch those sources; the rest is a line.
     func sortByRules(_ batch: [SourceChange]) {
         let important = settings.important.map { $0.lowercased() }.filter { $0.count >= 2 }
         let waited = store.openLedger.filter { $0.kind == .waitingOn }.map { $0.who.lowercased() }.filter { $0.count >= 3 }
-        let at = now(), start = Calendar.current.startOfDay(for: at), end = start.addingTimeInterval(2 * 86_400)
         func matters(_ change: SourceChange) -> Bool {
-            if change.source == .calendar { return AssistantSources.date(in: change.text, now: at).map { $0 >= start && $0 < end } ?? false }
             let lower = change.text.lowercased()
             return change.change == "+" && change.source.outside(in: settings) && (important.contains(where: lower.contains) || waited.contains(where: lower.contains))
         }
@@ -185,8 +176,8 @@ extension AssistantCenter {
             if !hits.isEmpty { woke = true }
             fire(routine, hits, reason: L("규칙에 맞음", "Matches the rules"))
         }
-        let newMail = batch.filter { $0.source == .mail && $0.change == "+" }.count
-        if newMail > 0 && !woke { store.dayLine(L("새 메일 \(newMail)통, 알릴 것 없음", "\(newMail) new mail, nothing to tell")) }
+        let fresh = batch.filter { $0.change == "+" && $0.source.outside(in: settings) }.count
+        if fresh > 0 && !woke { store.dayLine(L("새 줄 \(fresh)개, 알릴 것 없음", "\(fresh) new lines, nothing to tell")) }
         pump()
     }
 }

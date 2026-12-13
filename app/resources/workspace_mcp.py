@@ -15,7 +15,7 @@ class Workspace:
         self.cache = pathlib.Path(manifest['cache'])
         # Plain chat: app-side tools (AI Face, Git, TODOs and more), scoped by this answer's
         # capability. Missing or slow app: chats still work without these extra tools.
-        self.hub = manifest.get('tools') or manifest.get('face')
+        self.hub = manifest.get('tools')
         self.tool_session = manifest.get('toolSession')
         self.hub_tools = []
         self.slow = set()   # tools of outside MCP servers (the app's list): they may take minutes

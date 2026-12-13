@@ -1,3 +1,5 @@
+CodexMCP | enum CodexMCP
+CodexMCP.off(_:) | static func off(_ account: Account) -> [String]
 DriveCleanup | enum DriveCleanup
 DriveCleanup.start() | static func start()
 ExternalMCP | final class ExternalMCP
@@ -29,13 +31,16 @@ ExternalMCP.allowAsking(_:) | @discardableResult func allowAsking(_ server: Stri
 ExternalMCP.approvalWait | static var approvalWait: TimeInterval
 ExternalMCP.call(_:_:account:readOnly:approve:) | func call(_ name: String, _ arguments: [String : Any], account: Account? = nil, readOnly: Bool = false, approve: (String, String) -> Bool) -> [String : Any]
 ExternalMCP.claudeDesktopServers(existing:) | static func claudeDesktopServers(existing: [MCPServerEntry]) -> [MCPServerEntry]
+ExternalMCP.conflicts | @Published var conflicts: [String] { get set }
 ExternalMCP.importClaudeDesktop() | func importClaudeDesktop() -> Int
 ExternalMCP.isOn(_:) | static func isOn(_ name: String) -> Bool
 ExternalMCP.isOn(_:account:) | static func isOn(_ name: String, account: Account?) -> Bool
 ExternalMCP.keepOwnPageMarks() | static func keepOwnPageMarks()
+ExternalMCP.keepRunningServers() | static func keepRunningServers()
 ExternalMCP.knows(_:) | static func knows(_ name: String) -> Bool
 ExternalMCP.loadError | @Published var loadError: String? { get set }
 ExternalMCP.marksOutside(_:) | static func marksOutside(_ name: String) -> Bool
+ExternalMCP.moveSolo(_:from:to:) | static func moveSolo(_ tools: Set<String>, from old: String, to new: String)
 ExternalMCP.reconnect(_:) | func reconnect(_ name: String)
 ExternalMCP.refresh(force:) | func refresh(force: Set<String> = [])
 ExternalMCP.remove(_:) | func remove(_ name: String) throws
@@ -66,35 +71,6 @@ ExternalMCP.tools() | func tools() -> [[String : Any]]
 ExternalMCP.tools(for:readOnly:) | func tools(for account: Account?, readOnly: Bool = false) -> [[String : Any]]
 ExternalMCP.usedBy(_:_:) | static func usedBy(_ name: String, _ account: Account) -> Bool
 ExternalMCP.usedByAssistant(_:) | static func usedByAssistant(_ name: String) -> Bool
-FaceLink | final class FaceLink
-FaceLink.Server | struct Server
-FaceLink.Server.args | var args: [String]
-FaceLink.Server.command | var command: String
-FaceLink.active() | static func active() -> FaceLink.Server?
-FaceLink.call(_:_:) | func call(_ name: String, _ arguments: [String : Any]) -> [String : Any]
-FaceLink.codexOff(_:) | static func codexOff(_ account: Account) -> [String]
-FaceLink.configured | @Published var configured: Bool { get set }
-FaceLink.connected | @Published var connected: Bool { get set }
-FaceLink.extract(_:) | static func extract(_ text: String) -> (text: String, mood: String?)
-FaceLink.faceFolder | static var faceFolder: String
-FaceLink.file | static var file: URL
-FaceLink.init(open:quick:slow:) | init(open: ((FaceLink.Server) -> (any FacePipe)?)? = nil, quick: TimeInterval = 10, slow: TimeInterval = 100)
-FaceLink.isOn | static var isOn: Bool { get }
-FaceLink.moods() | func moods() -> [String]
-FaceLink.on | @Published var on: Bool { get set }
-FaceLink.refresh() | func refresh()
-FaceLink.rule(_:) | static func rule(_ moods: [String]) -> String
-FaceLink.shared | static let shared: FaceLink
-FaceLink.show(_:) | func show(_ mood: String)
-FaceLink.slowTools(_:) | static func slowTools(_ tools: [[String : Any]]) -> [String]
-FaceLink.socketPath | static var socketPath: String
-FaceLink.start() | func start()
-FaceLink.tools() | func tools() -> [[String : Any]]
-FacePipe | protocol FacePipe : AnyObject
-FacePipe.close() | func close()
-FacePipe.isRunning | var isRunning: Bool { get }
-FacePipe.request(_:_:timeout:) | func request(_ method: String, _ params: [String : Any], timeout: TimeInterval) -> [String : Any]?
-FacePipe.send(_:) | func send(_ message: [String : Any])
 FetchFailure | enum FetchFailure
 FetchFailure.blockedAddress | case blockedAddress
 FetchFailure.blockedByPublisher | case blockedByPublisher
@@ -158,6 +134,8 @@ MCPServerEntry.normalized(_:) | static func normalized(_ raw: String) -> String
 MCPServerEntry.oauthClientID | var oauthClientID: String
 MCPServerEntry.parse(_:) | static func parse(_ text: String) -> [MCPServerEntry]
 MCPServerEntry.reserved | static let reserved: Set<String>
+MCPServerEntry.shared | var shared: Bool
+MCPServerEntry.shownCommand | var shownCommand: String { get }
 MCPServerEntry.url | var url: String
 MCPServerEntry.urlProblem(_:) | static func urlProblem(_ text: String) -> String?
 MCPServerEntry.words(_:) | static func words(_ line: String) -> [String]

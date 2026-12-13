@@ -515,7 +515,7 @@ extension Discussion {
         let result = peerAnswer(writer, prompt: prompt, view: Self.sideView(binding), room: id, timeout: Self.digestTimeout,
                                 token: cancellation, ran: ran)
         guard !cancellation.isCancelled, case .success(let raw) = result else { return }
-        let text = Self.extractState(ChatApp.face.extract(raw).text).reply.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = Self.extractState(raw).reply.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         let model = ran.name
         changeTurn(id, index, save: true) { t in

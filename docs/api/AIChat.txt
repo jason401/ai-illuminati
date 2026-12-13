@@ -46,13 +46,6 @@ BoardTab.info | case info
 BoardTab.init(rawValue:) | init?(rawValue: String)
 BoardTab.todo | case todo
 ChatApp | enum ChatApp
-ChatApp.Face | struct Face
-ChatApp.Face.active | var active: () -> Bool
-ChatApp.Face.extract | var extract: (String) -> (text: String, mood: String?)
-ChatApp.Face.init() | init()
-ChatApp.Face.moods | var moods: () -> [String]
-ChatApp.Face.rule | var rule: ([String]) -> String
-ChatApp.Face.show | var show: (String) -> Void
 ChatApp.ScreenAnswer | struct ScreenAnswer
 ChatApp.ScreenAnswer.note | let note: (String) -> Void
 ChatApp.ScreenAnswer.room | let room: UUID
@@ -72,7 +65,6 @@ ChatApp.Screens.openSettings | var openSettings: () -> Void
 ChatApp.Screens.projectInfo | var projectInfo: (Discussion, String) -> AnyView
 ChatApp.Screens.renameProject | var renameProject: (String, String) -> Void
 ChatApp.Screens.todoPanel | var todoPanel: (Discussion, String) -> AnyView
-ChatApp.face | static var face: ChatApp.Face
 ChatApp.run | static var run: (Account, WorkspaceInvocation?, ChatApp.ScreenAnswer?) -> RunConditions
 ChatApp.screens | static var screens: ChatApp.Screens
 ChatConfiguration | struct ChatConfiguration

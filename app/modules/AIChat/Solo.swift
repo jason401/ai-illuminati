@@ -916,7 +916,7 @@ extension Discussion {
                     guard !finished() else { return }
                     switch update {
                     case .text(let text):
-                        let shown = ChatInputRequest.extract(Self.extractState(ChatApp.face.extract(text).text).reply).reply
+                        let shown = ChatInputRequest.extract(Self.extractState(text).reply).reply
                         self.changeWriting(id, index) { t in
                             // Checked again here: text that arrives after the reply is done must not bring it back.
                             guard !finished() else { return }
@@ -946,14 +946,12 @@ extension Discussion {
                     let request: String?
                     switch result {
                     case .success(let raw):
-                        let (tagless, mood) = ChatApp.face.extract(raw)
-                        if let mood, binding.face == true { ChatApp.face.show(mood) }
-                        let (body, newState) = Self.extractState(tagless)
+                        let (body, newState) = Self.extractState(raw)
                         let (text, input) = ChatInputRequest.extract(body)
                         request = input
-                        self.notePeerOutcome(account, reply: tagless)
+                        self.notePeerOutcome(account, reply: raw)
                         if let newState, k == 0 { self.saveState(newState, room: id, index: index) }
-                        if k == 0 { self.deliverSpaceBuild(tagless, room: id, turn: index, cancellation: cancellation) }
+                        if k == 0 { self.deliverSpaceBuild(raw, room: id, turn: index, cancellation: cancellation) }
                         let harvest = self.collectPictures(text, account: account, since: started, id: id, index: index, cancellation: cancellation, ran: ran)
                         entry = .init(round: 1, speaker: speaker, text: harvest.text, failed: false, model: ran.name)
                         entry.stats = ran.stats
@@ -1065,7 +1063,7 @@ extension Discussion {
                 switch update {
                 case .text(let text):
                     partialLock.lock(); partialText = text; partialLock.unlock()
-                    let shown = ChatInputRequest.extract(Self.extractState(ChatApp.face.extract(text).text).reply).reply
+                    let shown = ChatInputRequest.extract(Self.extractState(text).reply).reply
                     self.changeWriting(id, index) { $0.partial = shown; $0.partialBy = speaker }
                 case .activity(let what):
                     self.changeTurn(id, index) { $0.activity = what }
@@ -1081,13 +1079,11 @@ extension Discussion {
             if cancellation.isCancelled { break }
             switch result {
             case .success(let raw):
-                let (tagless, mood) = ChatApp.face.extract(raw)
-                if let mood, binding.face == true { ChatApp.face.show(mood) }
-                let (body, newState) = Self.extractState(tagless)
+                let (body, newState) = Self.extractState(raw)
                 let (text, request) = ChatInputRequest.extract(body)
-                notePeerOutcome(account, reply: tagless)
+                notePeerOutcome(account, reply: raw)
                 if let newState { self.saveState(newState, room: id, index: index) }
-                deliverSpaceBuild(tagless, room: id, turn: index, cancellation: cancellation)
+                deliverSpaceBuild(raw, room: id, turn: index, cancellation: cancellation)
                 let harvest = collectPictures(text, account: account, since: started, id: id, index: index, cancellation: cancellation, ran: ran)
                 var changes = Self.changes(own, since: before)
                 if var made = backup, (try? made.finish()) != nil { changes += made.changes.filter { $0.kind != "directory" } }
@@ -1115,7 +1111,7 @@ extension Discussion {
                 if limit { lastError = nil; failed = nil } else {
                     errorHandoffs += 1; lastError = label(account) + ": " + Self.describe(failure); failed = (speaker, Self.describe(failure))
                 }
-                partialLock.lock(); let cut = ChatInputRequest.extract(Self.extractState(ChatApp.face.extract(partialText).text).reply).reply; partialLock.unlock()
+                partialLock.lock(); let cut = ChatInputRequest.extract(Self.extractState(partialText).reply).reply; partialLock.unlock()
                 if !cut.isEmpty { unfinished = (speaker, cut) }
                 changeTurn(id, index) { $0.partial = nil; $0.partialBy = nil; $0.activity = nil }
                 excluded.insert(account.id)
@@ -1160,7 +1156,7 @@ extension Discussion {
     }
 
     // One instruction for every plain chat. A linked Git project only adds its own part and drops the lines that
-    // contradict it, so whatever is added here (folders, web, pictures, face) reaches project work too.
+    // contradict it, so whatever is added here (folders, web, pictures) reaches project work too.
     // spaceRule: this answer may make a Space when the message asks for one (only one AI per message does).
     func soloInstruction(_ account: Account, binding: WorkspaceBinding, helper: String, project: ProjectPart? = nil, chat id: UUID? = nil,
                          spaceRule: Bool = true, toolsBinding: WorkspaceBinding? = nil) -> String {
@@ -1174,7 +1170,7 @@ extension Discussion {
         return Self.composeInstruction(name: label(account), provider: account.provider, folders: folders,
                                 fullAccess: binding.fullAccess == true, picture: pictureRule(account, chat: id), helper: helper,
                                 terminalAllowed: AICapabilities.rule(account, .terminal) != .off, webAllowed: AICapabilities.rule(account, .web) != .off,
-                                face: Self.projectFaceRule(face: binding.face == true), project: project,
+                                project: project,
                                 notes: id.map { ChatNotes.rule(ChatNotes.current($0)) } ?? "",
                                 space: spaceRule
                                     ? Self.spaceRule(question, draws: !spaceDrawers(chat: id ?? currentID).isEmpty,
@@ -1255,7 +1251,7 @@ extension Discussion {
 
     static func composeInstruction(name: String, provider: Account.Provider, folders: String, fullAccess: Bool,
                                    picture: String, helper: String, terminalAllowed: Bool = true, webAllowed: Bool = true,
-                                   face: String, project: ProjectPart?, notes: String = "", space: String = "",
+                                   project: ProjectPart?, notes: String = "", space: String = "",
                                    peer: String = "", memory: String = "", linked: ProjectBinding? = nil, needs: InstructionNeeds = .all,
                                    copyBlocks: Bool = true) -> String {
         // Three layers. Always: what stays the same for the whole chat (who it is, the project, folder rights, safety
@@ -1356,7 +1352,6 @@ extension Discussion {
         turn.append(space)
         turn.append(memory)
         if provider != .ollama { turn.append(peer) }
-        turn.append(face)
         func join(_ list: [String]) -> String { list.map { $0.trimmingCharacters(in: .newlines) }.filter { !$0.isEmpty }.joined(separator: "\n") }
         return join(parts) + "\n" + NativeSessions.turnMarker + (join(turn).isEmpty ? "" : "\n" + join(turn))
     }

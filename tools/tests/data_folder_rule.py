@@ -43,21 +43,20 @@ call, start = s.find('ChatLinksApp.connect()'), s.find('AppDelegate()')
 assert 0 <= s.find('useRealHome()') < call < start and s.count('ChatLinksApp.connect()') == 1, 'main.swift connects the chat store once, before AppDelegate()'
 screens = s.find('ChatScreensApp.connect()')
 assert call < screens < start and s.count('ChatScreensApp.connect()') == 1, 'main.swift connects the chat window to the app screens once, before AppDelegate()'
-# I: Integrations (outside MCP, AI Face, Mac control) holds no tool provider: ToolHub's providers are the app's or a feature
+# I: Integrations (outside MCP, Mac control) holds no tool provider: ToolHub's providers are the app's or a feature
 # module's. Only the app imports it; it depends on lower modules only.
 import os
 integ = sorted(glob.glob('app/modules/AIIntegrations/*.swift'))
 assert integ and not [f for f in integ if re.search(r'\bToolProvider\b|\bToolHub\b|\bToolContext\b', Path(f).read_text())], 'no tool provider in AIIntegrations'
 assert Path('app/modules/AIIntegrations/dependencies').read_text().split() == ['AIAccounts', 'AILocalization', 'AIRuntime', 'AIWorkspace']
 assert [f for f in glob.glob('app/modules/*/*.swift') if re.search(r'^import AIIntegrations', Path(f).read_text(), re.M)] == [], 'feature modules do not import AIIntegrations'
-assert all(f'extension {n}: @retroactive ToolProvider' in Path('app/macos/' + f).read_text() for n, f in
-           [('FaceLink', 'ToolHub.swift'), ('ExternalMCP', 'ExternalMCPTools.swift')]), 'the app makes the two providers'
-# AI Face's link starts after the bridge's sockets (FaceLink no longer opens them itself).
-assert s.find('ToolHub.shared.start()') < s.find('ToolHub.shared.startLegacyFaceSocket(at: FaceLink.socketPath)') < s.find('FaceLink.shared.start()')
+assert 'extension ExternalMCP: @retroactive ToolProvider' in Path('app/macos/ExternalMCPTools.swift').read_text(), 'the app makes the outside servers a provider'
+# AI Face is one of the outside servers (mcp.json), started after the bridge's socket; no link or socket of its own.
+assert s.find('ToolHub.shared.start()') < s.find('ExternalMCP.shared.start()') and 'FaceLink' not in s and not Path('app/modules/AIIntegrations/FaceLink.swift').exists()
 # The tool providers in their order (first(where:) picks by it): the app lists them, eight are AIChat's.
 hub = Path('app/macos/ToolHub.swift').read_text()
 order = re.search(r'static var appProviders: \[ToolProvider\] \{ \[(.*?)\] \}', hub).group(1).replace(' ', '').split(',')
-assert order == ['FaceLink.shared', 'GitLink.shared', 'PlanLink.shared', 'PeerLink.shared', 'ConveneLink.shared', 'DelegateLink.shared', 'ChatLink.shared',
+assert order == ['GitLink.shared', 'PlanLink.shared', 'PeerLink.shared', 'ConveneLink.shared', 'DelegateLink.shared', 'ChatLink.shared',
                  'MemoryLink.shared', 'ProjectMakerLink.shared', 'TaskLink.shared', 'TodoAddLink.shared', 'StorageLink.shared', 'PictureLink.shared', 'ExternalMCP.shared', 'MendeleyTools.shared', 'SkillLink.shared', 'AskLink.shared', 'JobLink.shared', 'AssistantTools.shared', 'AssistantFiles.shared'], order
 # Settings stay in UserDefaults.app (the throwaway home's suite outside the app): no .standard writes in tools, no @AppStorage
 # without store:, and a test suite is a path in a temp folder, since a plain name leaves a plist in ~/Library/Preferences.

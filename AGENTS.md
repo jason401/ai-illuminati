@@ -32,7 +32,7 @@ Each `app/modules/<Name>/` is a Swift module; others see only its `public` names
 - `AIProjects` Git work, approvals, TODO board and scheduler, project info → + Workspace
 - `AIChatRecords` chat values, pictures, dropped files, collab log, disk report → Accounts, Localization, Runtime, Workspace
 - `AIChat` chats, Discussion, routing, meetings, ask_ai, chat window → + Projects, Spaces, ChatRecords
-- `AIIntegrations` outside MCP, AI Face link, Mac control → Accounts, Localization, Workspace (Runtime
+- `AIIntegrations` outside MCP, Mac control → Accounts, Localization, Workspace (Runtime
   only through Workspace's interface)
 - `AIRemote` iPhone page and its 127.0.0.1 server → Localization
 - `AIAssistant` lane, persona and wakes → Accounts, Localization, Workspace

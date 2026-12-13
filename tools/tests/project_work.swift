@@ -449,28 +449,24 @@ func testFullAuto() {
     let note = Discussion.fullAutoNote
     expect(!note.contains("will not answer") && !note.contains("Do not publish stable") && note.contains("git_publish_stable") && note.contains("card"),
            "full auto lets a requested stable publish reach its card")
-    expect(Discussion.projectFaceRule(face: true, active: true, moods: ["happy"]).contains("<face>MOOD</face>")
-           && Discussion.projectFaceRule(face: true, active: false, moods: ["happy"]).isEmpty
-           && Discussion.projectFaceRule(face: false, active: true, moods: ["happy"]).isEmpty,
-           "project turns ask for a face tag when AI Face is connected")
     let folders = Discussion.soloFolders(WorkspaceBinding(roots: [WorkspaceRoot(path: "/chat", directory: true, writable: true),
                                                                   WorkspaceRoot(path: "/shared", directory: true),
                                                                   WorkspaceRoot(path: "/repo", directory: true, writable: true)]),
                                          shared: ["/shared"], project: "/repo")
     func compose(_ project: Discussion.ProjectPart?) -> String {
         Discussion.composeInstruction(name: "Claude", provider: .claude, folders: folders, fullAccess: false,
-                                      picture: "[Picture rule]", helper: "", face: "[Face rule]", project: project)
+                                      picture: "[Picture rule]", helper: "", project: project, peer: "[Peer rule]")
     }
     let plain = compose(nil)
     let projectText = compose(.init(root: "/repo", fullAuto: true, rules: "[Project rules: AGENTS.md]\nTabs."))
-    expect(["[Folders]", "/shared (shared folder — read only)", "[Picture rule]", "[Face rule]", "search the web", "language of the user"]
+    expect(["[Folders]", "/shared (shared folder — read only)", "[Picture rule]", "[Peer rule]", "search the web", "language of the user"]
             .allSatisfy { plain.contains($0) && projectText.contains($0) },
-           "project work gets everything a plain chat gets (shared folders, web, pictures, face)")
+           "project work gets everything a plain chat gets (shared folders, web, pictures, other AIs)")
     expect(projectText.contains("/repo (linked Git project") && projectText.contains("git_status") && projectText.contains(Discussion.fullAutoNote)
             && projectText.contains("Tabs.") && !projectText.contains("not code") && !projectText.contains("Do not run commands")
             && !projectText.contains("Markdown file in the chat folder") && !plain.contains("git_status") && plain.contains("Run commands only to look") && !plain.contains("Do not run commands"),
            "only project work adds the Git steps; plain-only lines stay out of it")
-    expect(projectText.hasSuffix("[Face rule]") && !projectText.contains("\n\n"), "the face rule ends the instruction, without blank lines")
+    expect(projectText.hasSuffix("[Peer rule]") && !projectText.contains("\n\n"), "the turn's rules end the instruction, without blank lines")
     let parts = projectText.components(separatedBy: "\n" + NativeSessions.turnMarker + "\n")
     expect(parts.count == 2 && parts[0].contains("/repo (linked Git project") && parts[0].contains("git_status") && parts[0].contains("Tabs.")
             && !parts[0].contains("[Some files") && !parts[0].contains(Discussion.fullAutoNote) && !parts[0].contains("[Picture rule]")
@@ -1826,7 +1822,7 @@ func testDocumentsProject() {
            && empty.root != empty2.root && decoded == empty
            && (try? ProjectProcess.current(empty)) == empty,
            "folderless projects are distinct, persist and validate without linked folders")
-    let folderlessPrompt = Discussion.composeInstruction(name: "AI", provider: .codex, folders: "", fullAccess: false, picture: "", helper: "", face: "", project: Discussion.ProjectPart(root: empty.root, fullAuto: false, rules: "", folderless: true, documents: true))
+    let folderlessPrompt = Discussion.composeInstruction(name: "AI", provider: .codex, folders: "", fullAccess: false, picture: "", helper: "", project: Discussion.ProjectPart(root: empty.root, fullAuto: false, rules: "", folderless: true, documents: true))
     expect(folderlessPrompt.contains("[Folderless project]") && !folderlessPrompt.contains(empty.root),
            "folderless instructions do not expose an internal directory as a linked folder")
     let workspace = SidebarProjects.moved(nil, to: empty)

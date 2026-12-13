@@ -1,11 +1,6 @@
 import Foundation
 import AILocalization
 
-extension AssistantPlan {
-    // A calendar block proposal, by the name the automation setting uses (a Notion page card from before 2026-12 always waits for the user).
-    public var routineKind: String? { mode == .calendar ? "calendar" : nil }
-}
-
 // Settings from the lane: the assistant only asks (assistant_settings_get/set); the app checks the registry, the turn's
 // profile and the value it expected, then applies (a), shows a card (b) or refuses (locked, out of range). Every change,
 // from here or the window, goes to settings_log.jsonl and can be undone.
@@ -330,19 +325,6 @@ extension AssistantCenter {
 
     // The window shows the change history (newest first).
     public func settingHistory(limit: Int = 200) -> [AssistantSettingChange] { Array(store.settingChanges(limit: limit).reversed()) }
-
-    // Three approvals in a row of the same routine, none declined: offer, once, to let that kind run without a card.
-    func suggestAutomation(after plan: AssistantPlan) {
-        guard let kind = plan.routineKind, !settings.automatic.contains(kind), store.cursor("auto-offered-" + kind) == nil else { return }
-        let decided = store.plans.filter { $0.routineKind == kind && $0.decided != nil && $0.auto != true }.sorted { ($0.decided ?? .distantPast) > ($1.decided ?? .distantPast) }
-        guard decided.count >= 3, decided.prefix(3).allSatisfy({ [.approved, .started, .done].contains($0.state) }) else { return }
-        let title = AssistantSettingKey.find("auto_routines")?.title ?? "auto_routines"
-        // The offer counts as made only once its card is up (a full card list tries again after the next approval).
-        guard settingsCard(key: "auto_routines", title: title, from: .list(settings.automatic), to: .list(settings.automatic + [kind]),
-                     why: L("이 루틴(\(kind))을 3번 연속 그대로 승인했어. 앞으로는 카드 없이 바로 할까? 외부 글에서 나온 제안은 계속 카드로 와.",
-                            "You approved this routine (\(kind)) unchanged 3 times in a row. Do it without a card from now on? Proposals from outside writing still come as cards.")) else { return }
-        store.setCursor("auto-offered-" + kind, AssistantStore.day(now()))
-    }
 }
 
 extension AssistantSettingValue {

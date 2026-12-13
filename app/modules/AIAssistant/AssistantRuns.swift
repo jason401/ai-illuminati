@@ -54,7 +54,7 @@ public struct AssistantRun: Codable, Identifiable, Equatable {
         if kind == .digest { return [(L("사실", "facts"), facts?.count ?? 0)] }
         let groups: [(String, Set<String>)] = [
             (L("사실", "facts"), ["assistant_fact_add", "assistant_fact_expire"]), (L("메모", "notes"), ["assistant_self_note"]),
-            (L("카드", "cards"), ["assistant_propose_plan", "assistant_propose_routine", "assistant_propose_rule"]),
+            (L("카드", "cards"), ["assistant_propose_plan", "assistant_propose_rule"]),
             (L("설정", "settings"), ["assistant_settings_set"]), (L("깨움", "wakes"), ["assistant_schedule_wake"]),
             (L("할 일", "ledger"), ["assistant_ledger_add", "assistant_ledger_update"])]
         return groups.map { group in (group.0, tools.filter { !$0.failed && group.1.contains($0.name) }.count) }

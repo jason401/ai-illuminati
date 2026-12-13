@@ -100,7 +100,6 @@ struct AssistantRoutinesPage: View {
                 HStack {
                     Text(routine.name).fontWeight(.semibold).foregroundStyle(routine.on ? .primary : .secondary)
                     if routine.isSystem { Text(L("항상 켜짐", "Always on")).font(.caption).foregroundStyle(.secondary) }
-                    if routine.autoWrites?.isEmpty == false { Text(L("카드 없이: ", "No card: ") + (routine.autoWrites ?? []).map(Self.autoTitle).joined(separator: ", ")).font(.caption).foregroundStyle(.orange) }
                     if !routine.toolList.isEmpty { Text(L("도구 \(routine.toolList.count)개", "\(routine.toolList.count) tools")).font(.caption).foregroundStyle(.orange).help(routine.toolList.joined(separator: "\n")) }
                 }
                 Text(routine.whenText(minEvery: shown.minEvery) + " · " + sourcesText(routine)).font(.caption).foregroundStyle(.secondary)
@@ -137,12 +136,6 @@ struct AssistantRoutinesPage: View {
         let ran = center.lastRun(routine.id), skipped = center.lastSkipped(routine.id)
         if let skipped, skipped > (ran ?? .distantPast) { return AssistantSettingsView.time(skipped) + L(" 건너뜀", " skipped") }
         return ran.map(AssistantSettingsView.time) ?? (routine.on ? "" : L("꺼짐", "off"))
-    }
-    static func autoTitle(_ kind: String) -> String {
-        switch kind {
-        case "calendar": return L("캘린더 블록", "calendar block")
-        default: return kind
-        }
     }
     private func update(_ id: String, _ change: (inout AssistantRoutine) -> Void) {
         var list = center.settings.routineList
@@ -221,7 +214,6 @@ struct AssistantRoutineEditor: View {
                         assistantEditNote(L("이 글은 네 말(지시)로 다뤄. 메일·메시지 내용은 데이터로만 읽어.", "This text counts as your own words; mail and message text is only data."))
                     }
                     Divider()
-                    autoField
                     toolsField
                 }
             }
@@ -315,22 +307,6 @@ struct AssistantRoutineEditor: View {
                 Toggle(L("새 게 없으면 건너뛰기 (쿼터 아낌)", "Skip when they have nothing new (saves quota)"),
                        isOn: Binding(get: { draft.routine.skipQuiet == true }, set: { draft.routine.skipQuiet = $0 }))
             }
-        }
-    }
-    private var autoField: some View {
-        AssistantEditRow(L("카드 없이", "No card"), top: 1) {
-            assistantEditGrid {
-                ForEach(AssistantRoutine.autoOptions, id: \.self) { kind in
-                    Toggle(AssistantRoutinesPage.autoTitle(kind), isOn: Binding(get: { draft.routine.autoWrites?.contains(kind) == true }, set: { on in
-                        var list = (draft.routine.autoWrites ?? []).filter { $0 != kind }
-                        if on { list.append(kind) }
-                        draft.routine.autoWrites = list.isEmpty ? nil : list
-                    }))
-                }
-            }
-            Label(L("고르지 않은 쓰기는 카드로 와. 메시지 보내기·삭제는 항상 카드야. 고른 것은 메일·메시지를 읽은 턴에서도 바로 해.",
-                    "Writes not chosen here come as cards; sending and deleting always do. The chosen ones run at once even in a turn that read mail or messages."),
-                  systemImage: "lock.fill").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -438,17 +414,10 @@ struct AssistantSourcesPage: View {
                 Button(L("+ 출처 추가", "+ Add source")) { ui.adding = AssistantFeed(title: "", server: "", tool: "") }
                     .disabled(shown.feedList.count >= AssistantLimits.feeds)
             }
-            // Three groups by what each needs: the app alone, AI Face, an outside server the user added. A source that cannot
-            // be read now is grey with why and a way there; its tick stays and reading starts once it is ready.
+            // Two groups: the app alone, and an outside server's read tool the user added (a calendar or mail server, AI Face's
+            // among them). A source that cannot be read now is grey with why and a way there; its tick stays and reading starts once it is ready.
             Text(L("앱 안", "In the app")).font(.headline)
             builtInRow(.todo)
-            Text(L("AI Face 필요", "Needs AI Face")).font(.headline)
-            ForEach(AssistantSource.builtIn.filter(\.viaFace), id: \.self) { builtInRow($0) }
-            // Reads AI Face marks as sources (docs/AI_FACE.md): new ones appear here without an app update. One it no
-            // longer lists stays only while ticked (grey, with where to turn it on).
-            ForEach(faceRows, id: \.self) { builtInRow($0) }
-            Stepper(L("메일 \(shown.mailMinutes)분마다", "Mail every \(shown.mailMinutes) min"),
-                    value: Binding(get: { shown.mailMinutes }, set: { center.settings.mailMinutes = $0 }), in: AssistantLimits.mailMinutes, step: 5)
             Text(L("상황판에서 끈 출처라도 켜진 루틴이 고르면 읽어. 회색 줄은 체크해 둔 그대로 두고, 연결되면 그때부터 읽어.",
                    "A source off for the board is still read when a routine that is on uses it. A grey row keeps its tick and is read once it is connected."))
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -461,8 +430,8 @@ struct AssistantSourcesPage: View {
                     .help(L("비서가 연결된 서버에서 읽을 목록(Notion DB 등)을 찾아 출처 추가 카드로 올려.", "The assistant finds what to read on a connected server (a Notion database, …) and posts an add-source card."))
             }
             if shown.feedList.isEmpty {
-                Text(L("아직 없어. Notion·Slack 같은 앱은 그 앱의 MCP 서버를 설정 → MCP에 먼저 연결하고 'All AIs + Assistant'로 둬. 그다음 '+ 출처 추가'로 읽기 도구를 고르거나 '비서에게 부탁'을 눌러.",
-                       "None yet. For apps like Notion or Slack, connect their MCP server in Settings → MCP and set it to 'All AIs + Assistant'. Then pick its read tool with '+ Add source', or press 'Ask the Assistant'."))
+                Text(L("아직 없어. 캘린더·메일(AI Face 등)이나 Notion·Slack 같은 앱은 그 앱의 MCP 서버를 설정 → MCP에 먼저 연결하고 'All AIs + Assistant'로 둬. 그다음 '+ 출처 추가'로 읽기 도구를 고르거나 '비서에게 부탁'을 눌러.",
+                       "None yet. For a calendar or mail (AI Face, …) or apps like Notion or Slack, connect their MCP server in Settings → MCP and set it to 'All AIs + Assistant'. Then pick its read tool with '+ Add source', or press 'Ask the Assistant'."))
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             ForEach(shown.feedList) { feed in
@@ -492,14 +461,10 @@ struct AssistantSourcesPage: View {
         .sheet(item: $ui.adding) { feed in AssistantFeedEditor(center: center, feed: feed, isNew: !shown.feedList.contains { $0.id == feed.id }) { ui.adding = nil } }
     }
 
-    private var faceRows: [AssistantSource] {
-        let listed = Set(FaceMarks.current().marks.sources.map(\.id))
-        return AssistantSource.faceList().map(\.source).filter { listed.contains($0.faceID ?? "") || shown.synced.contains($0) }
-    }
     @ViewBuilder private func builtInRow(_ source: AssistantSource) -> some View {
         let state = AssistantApp.sourceState(source, shown)
         HStack {
-            Toggle(source.title + ([.messages, .kakao].contains(source) || source.faceSource?.personal == true ? L(" (사적 대화라 기본 끔)", " (private: off by default)") : ""), isOn: Binding(
+            Toggle(source.title, isOn: Binding(
                 get: { shown.synced.contains(source) },
                 set: { on in
                     var list = center.settings.synced.map(\.rawValue).filter { $0 != source.rawValue }
@@ -519,10 +484,8 @@ struct AssistantSourcesPage: View {
     private func waitingNote(_ state: AssistantSourceState) -> some View {
         HStack(spacing: 6) {
             Text(state.why).font(.caption).foregroundStyle(.orange).lineLimit(1)
-            if state != .kakaoOff && state != .faceToolOff {   // that switch is in AI Face's own settings
-                Button(L("열기", "Open")) { AssistantApp.openMCPSettings() }.controlSize(.small)
-                    .help(L("설정 → MCP", "Settings → MCP"))
-            }
+            Button(L("열기", "Open")) { AssistantApp.openMCPSettings() }.controlSize(.small)
+                .help(L("설정 → MCP", "Settings → MCP"))
         }
     }
     // The user's own turn: the assistant may look around a connected server and post an add-source card (never adds one itself).
@@ -532,12 +495,8 @@ struct AssistantSourcesPage: View {
     }
 
     private func period(_ source: AssistantSource) -> String {
-        switch source {
-        case .calendar: return L("\(AssistantLimits.calendarMinutes)분", "\(AssistantLimits.calendarMinutes) min")
-        case .mail: return L("\(shown.mailMinutes)분", "\(shown.mailMinutes) min")
-        case .todo: return L("5분", "5 min")
-        default: let m = source.faceSource?.minutes ?? 30; return L("\(m)분", "\(m) min")
-        }
+        let m = source == .todo ? 5 : source.feedID.flatMap(shown.feed)?.minutes ?? 30
+        return L("\(m)분", "\(m) min")
     }
     private func change(_ id: String, _ edit: (inout AssistantFeed) -> Void) {
         var list = center.settings.feedList

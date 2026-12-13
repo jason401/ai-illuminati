@@ -34,12 +34,5 @@ enum ChatLinksApp {
             remote: { DeviceSync.load($0) })
         // C1: what the chat (AIChat) gets from the app's other parts, the same calls it made by name before.
         ChatApp.run = { RunConditions.app($0, $1, screen: $2 != nil, answer: $2) }
-        var face = ChatApp.Face()
-        face.extract = { FaceLink.extract($0) }
-        face.show = { FaceLink.shared.show($0) }
-        face.active = { FaceLink.active() != nil }
-        face.moods = { FaceLink.shared.moods() }
-        face.rule = { FaceLink.rule($0) }
-        ChatApp.face = face
     }
 }

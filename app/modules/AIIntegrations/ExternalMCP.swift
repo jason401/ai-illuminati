@@ -7,8 +7,10 @@ import AIWorkspace
 
 // MCP servers the user adds in Settings → MCP: stdio commands like Claude desktop's config, or remote URLs
 // (Streamable HTTP, RemoteMCP.swift). They are kept in
-// mcp-servers.json, not in mcp.json: AI Face writes that file, and two writers of one file lose each other's
-// changes. The app itself runs each server it is switched on for (as the user, outside the CLI sandbox, like
+// mcp-servers.json, not in mcp.json: other apps write that file (AI Face's Connect adds its server there, the way it
+// writes Claude desktop's config), and two writers of one file lose each other's changes. The app only reads mcp.json:
+// its servers are plain servers like the user's own (`shared`), never copied, and one that is new or whose command
+// changed stays off until the user turns it on (so writing the file is not enough to run a program). The app itself runs each server it is switched on for (as the user, outside the CLI sandbox, like
 // Claude desktop) and offers its tools through the app's gateway to plain chat and project work; Enterprise chats get
 // only the tools that read (`reads`), since their data must not leave through a tool that writes. A tool is named "<server>__<tool>"; server names have no "_", so the name is unambiguous, and the app
 // keeps an explicit map from that name back to the server and its own tool name.
@@ -20,10 +22,11 @@ public struct MCPServerEntry: Equatable, Identifiable {
     public var url = ""                          // a remote server; command is then empty
     public var headers: [String: String] = [:]   // remote request headers; saved values live in the Keychain ("" here)
     public var oauthClientID = ""                // remote: a client ID from the server, for one without automatic registration
+    public var shared = false                    // from mcp.json (another app wrote it): not edited or saved here
     public var id: String { name }
     public var isRemote: Bool { !url.isEmpty }
 
-    public static let reserved: Set<String> = ["ai-face", "illuminati"]
+    public static let reserved: Set<String> = ["illuminati"]
     static let maxName = 16, maxTool = 47   // "mcp__illuminati__" + name stays within 64 characters
 
     /// A valid server name from what the user typed: lower case, letters, digits and "-".
@@ -65,6 +68,23 @@ public struct MCPServerEntry: Equatable, Identifiable {
         var json: [String: Any] = ["type": "http", "url": url, "secretHeaders": headers.keys.sorted()]
         if !oauthClientID.isEmpty { json["oauthClientId"] = oauthClientID }
         return json
+    }
+    /// What runs, as shown: a value after a flag that names a secret (--key, --token=…) is hidden.
+    public var shownCommand: String {
+        if isRemote { return url }
+        var shown: [String] = [], hideNext = false
+        for arg in args {
+            if hideNext { shown.append("•••"); hideNext = false; continue }
+            let flag = arg.lowercased()
+            let secret = flag.hasPrefix("-") && ["key", "token", "secret", "password"].contains { flag.contains($0) }
+            if secret, let cut = arg.firstIndex(of: "=") { shown.append(arg[...cut] + "•••") } else { shown.append(arg); hideNext = secret }
+        }
+        return ([command] + shown).joined(separator: " ")
+    }
+    /// What the user approves for a server from mcp.json: the program and its arguments, or the address. Its environment
+    /// (a key that a new Connect replaces) and headers are not part of it.
+    var fingerprint: String {
+        SHA256.hash(data: Data((isRemote ? [url] : [command] + args).joined(separator: "\u{0}").utf8)).map { String(format: "%02x", $0) }.joined().prefix(16).description
     }
     static let remoteKeys = ["type", "url", "serverUrl", "httpUrl", "headers", "secretHeaders", "oauthClientId", "oauth"], localKeys = ["command", "args", "env", "cwd"]
 
@@ -306,12 +326,14 @@ public final class ExternalMCP: ObservableObject {
 
     public static let shared = ExternalMCP()
     static var file: URL { URL(fileURLWithPath: AccountStore.supportDir).appendingPathComponent("mcp-servers.json") }
+    static var sharedFile: URL { URL(fileURLWithPath: AccountStore.supportDir).appendingPathComponent("mcp.json") }
     static var claudeDesktopFile: URL { URL(fileURLWithPath: AccountStore.home).appendingPathComponent("Library/Application Support/Claude/claude_desktop_config.json") }
     static var callTimeout: TimeInterval = 120
     static var retryAfter: TimeInterval = 30
     @Published public private(set) var servers: [MCPServerEntry] = []
     @Published public private(set) var status: [String: Status] = [:]
     @Published public private(set) var loadError: String?
+    @Published public private(set) var conflicts: [String] = []   // mcp.json names the user's own servers already have
 
     private let lock = NSLock()
     private let work = DispatchQueue(label: "external-mcp")
@@ -324,6 +346,7 @@ public final class ExternalMCP: ObservableObject {
     private var connecting: Set<String> = []
     private var failures: [String: (String, Date)] = [:]
     private var known: [MCPServerEntry] = []
+    private var waiting: Set<String> = []        // mcp.json servers waiting for the user to turn them on
     private var offered: [[String: Any]] = []
     private var routes: [String: (server: String, tool: String)] = [:]
     private var reads: Set<String> = []          // offered names of the read tools
@@ -333,6 +356,8 @@ public final class ExternalMCP: ObservableObject {
 
     public static func isOn(_ name: String) -> Bool { !(UserDefaults.app.stringArray(forKey: "mcpOff") ?? []).contains(name) }
     public func setOn(_ name: String, _ on: Bool) {
+        // Turning on a server from mcp.json approves exactly the command it has now.
+        if on, let entry = lock.locked({ known.first { $0.name == name && $0.shared } }) { Self.approve(entry) }
         setOff(name, !on)
         refresh(force: on ? [name] : [])
     }
@@ -401,9 +426,9 @@ public final class ExternalMCP: ObservableObject {
         UserDefaults.app.set(all, forKey: outsideKey)
         UserDefaults.app.set(true, forKey: done)
     }
-    /// Whether a server of this name is saved (on or off).
+    /// Whether a server of this name is saved or in mcp.json (on or off).
     public static func knows(_ name: String) -> Bool {
-        shared.lock.locked({ shared.known.contains { $0.name == name } }) || read().servers.contains { $0.name == name }
+        shared.lock.locked({ shared.known.contains { $0.name == name } }) || all().servers.contains { $0.name == name }
     }
     /// The first saved server at https://host (on or off), by name.
     public static func savedServer(host: String) -> String? {
@@ -433,8 +458,64 @@ public final class ExternalMCP: ObservableObject {
         return (object, servers, nil)
     }
 
+    /// The servers other apps wrote into mcp.json (the same "mcpServers" shape as Claude desktop's config), each marked
+    /// `shared`. A name the user's own servers already have is left out (theirs wins) and listed in `conflicts`.
+    static func readShared(saved: [MCPServerEntry]) -> (servers: [MCPServerEntry], conflicts: [String]) {
+        guard let data = try? Data(contentsOf: sharedFile),
+              let raw = ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?["mcpServers"] as? [String: Any] else { return ([], []) }
+        let taken = Set(saved.map(\.name))
+        var servers: [MCPServerEntry] = [], conflicts: [String] = []
+        for key in raw.keys.sorted() {
+            guard MCPServerEntry.validName(key), let json = raw[key] as? [String: Any], var entry = MCPServerEntry(name: key, json: json) else { continue }
+            if taken.contains(key) { conflicts.append(key); continue }
+            entry.shared = true
+            servers.append(entry)
+        }
+        return (servers, conflicts)
+    }
+    /// Every server: the user's own (mcp-servers.json), then mcp.json's.
+    static func all() -> (servers: [MCPServerEntry], conflicts: [String], error: String?) {
+        let own = read()
+        let shared = readShared(saved: own.servers)
+        return (own.servers + shared.servers, shared.conflicts, own.error)
+    }
+
+    // The command (fingerprint) of each mcp.json server the user turned on. A new server, or one whose command changed,
+    // is switched off until the user turns it on; a changed one also loses its rules (another program under the same name
+    // inherits nothing). Disconnect and Connect again in the other app keeps the approval when only the key changed.
+    static let approvedKey = "mcpSharedApproved"
+    static var approved: [String: String] {
+        get { UserDefaults.app.dictionary(forKey: approvedKey) as? [String: String] ?? [:] }
+        set { UserDefaults.app.set(newValue, forKey: approvedKey) }
+    }
+    static func approve(_ entry: MCPServerEntry) { approved[entry.name] = entry.fingerprint }
+    /// Under `lock`. Not approved: off (also after the user switched it on before a command change).
+    private func reviewShared(_ servers: [MCPServerEntry]) -> Set<String> {
+        var waiting: Set<String> = [], all = Self.approved
+        for entry in servers where entry.shared && all[entry.name] != entry.fingerprint {
+            if all.removeValue(forKey: entry.name) != nil { MCPPermissions.forget(entry.name); Self.moveAccounts(entry.name, to: nil) }
+            if Self.isOn(entry.name) { setOff(entry.name, true) }
+            waiting.insert(entry.name)
+        }
+        if all != Self.approved { Self.approved = all }
+        return waiting
+    }
+    /// Once (2026-12): the mcp.json server the app already ran before this rule (AI Face's, through its own link then)
+    /// stays on, and the saved local servers keep their tools running (MCPPermissions.keepLocalAllowed).
+    public static func keepRunningServers() {
+        let done = "mcpSharedApprovedKept"
+        guard !UserDefaults.app.bool(forKey: done) else { return }
+        if let face = readShared(saved: read().servers).servers.first(where: { $0.name == "ai-face" }), approved[face.name] == nil { approve(face) }
+        MCPPermissions.keepLocalAllowed(read().servers)
+        UserDefaults.app.set(true, forKey: done)
+    }
+
     /// Adds or replaces one server (renaming keeps its switch). Other entries and unknown fields stay as they are.
     public func save(_ entry: MCPServerEntry, replacing old: String? = nil, on: Bool = true, clientSecret: String? = nil, signIn: Bool = false) throws {
+        // Another app's server stays in its file: editing or entering a key here would copy it into mcp-servers.json.
+        if let old, lock.locked({ known.contains { $0.name == old && $0.shared } }) {
+            throw MCPSession.Failure(message: L("다른 앱이 추가한 서버예요. 그 앱에서 바꿔 주세요.", "Another app added this server. Change it in that app."))
+        }
         guard MCPServerEntry.validName(entry.name) else { throw MCPSession.Failure(message: L("이름은 영어 소문자·숫자·-만, 16자까지예요.", "Names use lower-case letters, digits and -, up to 16.")) }
         if entry.isRemote {
             if let problem = MCPServerEntry.urlProblem(entry.url) { throw MCPSession.Failure(message: problem) }
@@ -485,6 +566,9 @@ public final class ExternalMCP: ObservableObject {
     }
 
     public func remove(_ name: String) throws {
+        if lock.locked({ known.contains { $0.name == name && $0.shared } }) {
+            throw MCPSession.Failure(message: L("다른 앱이 추가한 서버예요. 그 앱에서 연결을 끊어 주세요.", "Another app added this server. Disconnect it in that app."))
+        }
         try lock.locked {
             let current = Self.read()
             if let error = current.error { throw MCPSession.Failure(message: error) }
@@ -557,10 +641,11 @@ public final class ExternalMCP: ObservableObject {
     }
 
     private func update(force: Set<String>) {
-        let current = Self.read()
-        let wanted = Dictionary(uniqueKeysWithValues: current.servers.filter { Self.isOn($0.name) }.map { ($0.name, $0) })
+        let current = Self.all()
         var start: [MCPServerEntry] = [], relist: [MCPConnection] = []
         lock.locked {
+            waiting = reviewShared(current.servers)
+            let wanted = Dictionary(uniqueKeysWithValues: current.servers.filter { Self.isOn($0.name) }.map { ($0.name, $0) })
             known = current.servers
             for (name, session) in sessions where wanted[name] != session.entry || !session.isRunning {
                 if !session.isRunning, wanted[name] == session.entry {
@@ -579,7 +664,7 @@ public final class ExternalMCP: ObservableObject {
             relist = sessions.values.filter { $0.listChanged }
             rebuild()
         }
-        publish(error: current.error)
+        publish(error: current.error, conflicts: current.conflicts)
         for entry in start { DispatchQueue.global().async { self.connect(entry) } }
         for session in relist {
             DispatchQueue.global().async {
@@ -597,7 +682,7 @@ public final class ExternalMCP: ObservableObject {
         lock.locked {
             connecting.remove(entry.name)
             // Switched off, edited or removed while it started: this session is not used.
-            let still = Self.isOn(entry.name) && Self.read().servers.contains(entry)
+            let still = Self.isOn(entry.name) && Self.all().servers.contains(entry)
             switch result {
             case .success(let tools) where still && session.isRunning:
                 sessions[entry.name] = session; lists[entry.name] = tools; failures[entry.name] = nil; logins[entry.name] = nil
@@ -667,6 +752,16 @@ public final class ExternalMCP: ObservableObject {
     }
     /// The solo column ("@app" for the app's own tools); `.same` and nil both clear it.
     public static func soloRule(_ server: String, _ tool: String) -> MCPSoloRule { MCPPermissions.solo(server, tool) }
+    /// Once: the solo column of these tools moves from `old` to server `new` (a tool the app offered as its own became a
+    /// server's). A rule `new` already has stays.
+    public static func moveSolo(_ tools: Set<String>, from old: String, to new: String) {
+        let saved = MCPPermissions.savedSolo(old).filter { tools.contains($0.key) }
+        guard !saved.isEmpty else { return }
+        let kept = MCPPermissions.savedSolo(new)
+        MCPPermissions.setSolo(new, saved.filter { kept[$0.key] == nil }.mapValues { MCPSoloRule(rawValue: $0) })
+        MCPPermissions.setSolo(old, saved.mapValues { _ in nil })
+        shared.refresh()   // the status shows the moved column
+    }
     public func setSolo(_ server: String, _ tool: String, _ rule: MCPSoloRule?) {
         MCPPermissions.setSolo(server, [tool: rule])
         publish()
@@ -675,8 +770,7 @@ public final class ExternalMCP: ObservableObject {
     /// server adds later starts at its default. Returns how many changed.
     @discardableResult public func allowAsking(_ server: String) -> Int {
         let asking = lock.locked { () -> [String] in
-            let remote = sessions[server]?.entry.isRemote ?? false
-            return (lists[server] ?? []).filter { MCPPermissions.rule(server, $0, remote: remote) == .ask }.compactMap { $0["name"] as? String }
+            (lists[server] ?? []).filter { MCPPermissions.rule(server, $0) == .ask }.compactMap { $0["name"] as? String }
         }
         setRules(server, Dictionary(uniqueKeysWithValues: asking.map { ($0, MCPToolRule?.some(.allow)) }))
         return asking.count
@@ -697,7 +791,7 @@ public final class ExternalMCP: ObservableObject {
             let destructive = (tool["annotations"] as? [String: Any])?["destructiveHint"] as? Bool == true
             let place = entry.map { $0.isRemote ? $0.url : ([$0.command] + $0.args).joined(separator: " ") } ?? ""
             let identity = SHA256.hash(data: Data((place + "\n" + MCPPermissions.hash(tool)).utf8)).map { String(format: "%02x", $0) }.joined().prefix(16).description
-            return (route.server, route.tool, MCPPermissions.rule(route.server, tool, remote: entry?.isRemote ?? false), MCPPermissions.reads(route.server, tool), destructive, identity)
+            return (route.server, route.tool, MCPPermissions.rule(route.server, tool), MCPPermissions.reads(route.server, tool), destructive, identity)
         }
     }
     /// The server of an offered name, also for a tool now blocked (off the list): "<server>__<tool>".
@@ -714,7 +808,7 @@ public final class ExternalMCP: ObservableObject {
         for name in lists.keys.sorted() {
             let remote = sessions[name]?.entry.isRemote ?? false
             for tool in lists[name] ?? [] {
-                guard let own = tool["name"] as? String, !own.isEmpty, MCPPermissions.rule(name, tool, remote: remote) != .block else { continue }
+                guard let own = tool["name"] as? String, !own.isEmpty, MCPPermissions.rule(name, tool) != .block else { continue }
                 let safe = String(own.map { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-") ? $0 : "_" })
                 let full = name + "__" + safe
                 guard full.count <= MCPServerEntry.maxTool, routes[full] == nil else { skipped[name, default: []].append(own); continue }
@@ -735,19 +829,22 @@ public final class ExternalMCP: ObservableObject {
     private var snapshot: [String: Status] = [:]
     public var statusNow: [String: Status] { lock.locked { snapshot } }
 
-    private func publish(error: String?? = nil) {
+    private func publish(error: String?? = nil, conflicts: [String]? = nil) {
         let (servers, snapshot): ([MCPServerEntry], [String: Status]) = lock.locked {
             var all: [String: Status] = [:]
             for entry in known {
                 let name = entry.name
                 var status: Status
-                if !Self.isOn(name) { status = Status(state: .off) }
+                if !Self.isOn(name) {
+                    status = Status(state: .off)
+                    if waiting.contains(name) { status.message = L("다른 앱이 추가했어요. 실행할 명령을 보고 켜 주세요.", "Another app added it. Check the command, then turn it on.") }
+                }
                 else if let session = sessions[name], session.isRunning {
                     let tools = lists[name] ?? []
                     status = Status(state: .connected, tools: tools.compactMap { $0["name"] as? String }, skipped: skipped[name] ?? [])
                     for tool in tools {
                         guard let own = tool["name"] as? String else { continue }
-                        status.rules[own] = MCPPermissions.rule(name, tool, remote: entry.isRemote)
+                        status.rules[own] = MCPPermissions.rule(name, tool)
                         if MCPPermissions.reads(name, tool) { status.readOnly.insert(own) }
                         if MCPPermissions.declaresRead(tool) { status.declaredReadOnly.insert(own) }
                         if (tool["annotations"] as? [String: Any])?["destructiveHint"] as? Bool == true { status.destructive.insert(own) }
@@ -771,6 +868,7 @@ public final class ExternalMCP: ObservableObject {
         DispatchQueue.main.async {
             if self.servers != servers { self.servers = servers }
             if let error { self.loadError = error }
+            if let conflicts, self.conflicts != conflicts { self.conflicts = conflicts }
             self.status = snapshot
         }
     }
@@ -808,7 +906,7 @@ public final class ExternalMCP: ObservableObject {
         let readOnlyRefusal = "This chat is locked to an organization: only tools marked as read tools in Settings → MCP may run here, and \(name) is not one."
         guard !readOnly || MCPPermissions.reads(route.server, tool) else { return mcpFailure(readOnlyRefusal) }
         let started = Date()
-        switch MCPPermissions.rule(route.server, tool, remote: session.entry.isRemote) {
+        switch MCPPermissions.rule(route.server, tool) {
         case .block: return mcpFailure("The user blocked this tool: " + name)
         case .ask:
             guard approve(route.server, route.tool) else {

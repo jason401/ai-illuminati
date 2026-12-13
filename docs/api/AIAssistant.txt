@@ -32,7 +32,6 @@ AssistantCenter.engines | var engines: () -> [Account]
 AssistantCenter.enginesEditable | var enginesEditable: Bool { get }
 AssistantCenter.eraseForgotten(_:) | func eraseForgotten(_ id: String)
 AssistantCenter.errorHandoffs | static let errorHandoffs: Int
-AssistantCenter.face | var face: ((String) -> Void)?
 AssistantCenter.failureKind(_:) | static func failureKind(_ failure: AssistantFailure) -> AssistantCenter.FailureKind
 AssistantCenter.flips(_:) | static func flips(_ runs: [AssistantRun]) -> Int
 AssistantCenter.forget(_:) | func forget(_ id: UUID)
@@ -167,26 +166,6 @@ AssistantDigest.Result.why | var why: String
 AssistantDigest.apply(_:changes:store:now:) | @discardableResult static func apply(_ result: AssistantDigest.Result, changes: [SourceChange], store: AssistantStore, now: Date = Date()) -> [AssistantFact]
 AssistantDigest.parse(_:) | static func parse(_ answer: String) -> AssistantDigest.Result?
 AssistantDigest.prompt(changes:facts:important:waited:now:) | static func prompt(changes: [SourceChange], facts: [AssistantFact], important: [String], waited: [String], now: Date = Date()) -> String
-AssistantFaceMarks | struct AssistantFaceMarks
-AssistantFaceMarks.init() | init()
-AssistantFaceMarks.parse(_:) | static func parse(_ tools: [[String : Any]]) -> AssistantFaceMarks
-AssistantFaceMarks.reads | var reads: [String : Bool]
-AssistantFaceMarks.sources | var sources: [AssistantFaceSource]
-AssistantFaceSource | struct AssistantFaceSource
-AssistantFaceSource.argumentObject | var argumentObject: [String : Any] { get }
-AssistantFaceSource.arguments | var arguments: String
-AssistantFaceSource.en | var en: String
-AssistantFaceSource.id | var id: String
-AssistantFaceSource.init(from:) | init(from decoder: any Decoder) throws
-AssistantFaceSource.ko | var ko: String
-AssistantFaceSource.minutes | var minutes: Int
-AssistantFaceSource.outside | var outside: Bool
-AssistantFaceSource.personal | var personal: Bool
-AssistantFaceSource.source | var source: AssistantSource { get }
-AssistantFaceSource.title | var title: String { get }
-AssistantFaceSource.tool | var tool: String
-AssistantFaceSource.validID(_:) | static func validID(_ id: String) -> Bool
-AssistantFaceSource.volatile | var volatile: [String]
 AssistantFact | struct AssistantFact
 AssistantFact.Kind | enum Kind
 AssistantFact.Kind.deadline | case deadline
@@ -264,7 +243,6 @@ AssistantGrant.tool | var tool: String
 AssistantGrant.until | var until: Date
 AssistantLimits | enum AssistantLimits
 AssistantLimits.boardChars | static let boardChars: Int
-AssistantLimits.calendarMinutes | static let calendarMinutes: Int
 AssistantLimits.contextChars | static let contextChars: Int
 AssistantLimits.dailyWakes | static let dailyWakes: ClosedRange<Int>
 AssistantLimits.digestCloudDaily | static let digestCloudDaily: ClosedRange<Int>
@@ -278,7 +256,6 @@ AssistantLimits.floor | static let floor: ClosedRange<Double>
 AssistantLimits.forgetUndo | static let forgetUndo: TimeInterval
 AssistantLimits.futureDays | static let futureDays: ClosedRange<Int>
 AssistantLimits.locked | static var locked: [String] { get }
-AssistantLimits.mailMinutes | static let mailMinutes: ClosedRange<Int>
 AssistantLimits.minGap | static let minGap: TimeInterval
 AssistantLimits.openLedger | static let openLedger: Int
 AssistantLimits.openPlans | static let openPlans: Int
@@ -354,7 +331,6 @@ AssistantPlan.mode | var mode: AssistantPlan.Mode
 AssistantPlan.project | var project: String?
 AssistantPlan.readFolders | var readFolders: [String] { get }
 AssistantPlan.result | var result: String?
-AssistantPlan.routineKind | var routineKind: String? { get }
 AssistantPlan.state | var state: AssistantPlan.State
 AssistantPlan.tainted | var tainted: Bool
 AssistantPlan.why | var why: String
@@ -366,7 +342,6 @@ AssistantPolicy.appReads | static let appReads: Set<String>
 AssistantPolicy.appTool(_:) | static func appTool(_ name: String) -> Bool
 AssistantPolicy.appWrites | static let appWrites: Set<String>
 AssistantPolicy.decide(_:present:outside:granted:routine:trusted:) | static func decide(_ rule: AssistantToolRule, present: Bool, outside: Bool, granted: Bool, routine: Bool = false, trusted: Bool = false) -> AssistantDecision
-AssistantPolicy.faceMarks | static var faceMarks: () -> AssistantFaceMarks
 AssistantPolicy.ownTools | static let ownTools: Set<String>
 AssistantPolicy.readsOutside(_:) | static func readsOutside(_ name: String) -> Bool
 AssistantPolicy.serverOutside | static var serverOutside: (String) -> Bool
@@ -384,7 +359,6 @@ AssistantRoutine.When.change | case change
 AssistantRoutine.When.daily | case daily
 AssistantRoutine.When.every | case every
 AssistantRoutine.When.init(rawValue:) | init?(rawValue: String)
-AssistantRoutine.autoOptions | static let autoOptions: [String]
 AssistantRoutine.autoWrites | var autoWrites: [String]?
 AssistantRoutine.dayList | var dayList: [Int] { get }
 AssistantRoutine.dayText | var dayText: String { get }
@@ -527,6 +501,7 @@ AssistantSettings.enginesOff | var enginesOff: [String]?
 AssistantSettings.eveningOn | var eveningOn: Bool
 AssistantSettings.eveningTime | var eveningTime: Int
 AssistantSettings.everyMinimum | var everyMinimum: Int?
+AssistantSettings.faceTools | static let faceTools: Set<String>
 AssistantSettings.feed(_:) | func feed(_ id: String) -> AssistantFeed?
 AssistantSettings.feedList | var feedList: [AssistantFeed] { get }
 AssistantSettings.feeds | var feeds: [AssistantFeed]?
@@ -544,6 +519,7 @@ AssistantSettings.mailWatch | var mailWatch: Bool
 AssistantSettings.meetingNotesSource | var meetingNotesSource: String?
 AssistantSettings.meetingNotesTitle | var meetingNotesTitle: String?
 AssistantSettings.minEvery | var minEvery: Int { get }
+AssistantSettings.movingFace(server:) | func movingFace(server: String) -> AssistantSettings?
 AssistantSettings.movingNotion(server:) | func movingNotion(server: String) -> AssistantSettings?
 AssistantSettings.nightOn | var nightOn: Bool
 AssistantSettings.nightTime | var nightTime: Int
@@ -566,43 +542,25 @@ AssistantSettings.todoTitle | var todoTitle: String?
 AssistantSource | struct AssistantSource
 AssistantSource.allCases | static var allCases: [AssistantSource] { get }
 AssistantSource.builtIn | static let builtIn: [AssistantSource]
-AssistantSource.calendar | static let calendar: AssistantSource
-AssistantSource.defaults | static let defaults: [AssistantSource]
-AssistantSource.face(_:) | static func face(_ id: String) -> AssistantSource
-AssistantSource.faceID | var faceID: String? { get }
-AssistantSource.faceList | static var faceList: () -> [AssistantFaceSource]
-AssistantSource.faceSource | var faceSource: AssistantFaceSource? { get }
 AssistantSource.feed(_:) | static func feed(_ id: String) -> AssistantSource
 AssistantSource.feedID | var feedID: String? { get }
 AssistantSource.init(rawValue:) | init?(rawValue: String)
-AssistantSource.kakao | static let kakao: AssistantSource
-AssistantSource.mail | static let mail: AssistantSource
-AssistantSource.messages | static let messages: AssistantSource
 AssistantSource.notion | static let notion: AssistantSource
 AssistantSource.outside | var outside: Bool { get }
 AssistantSource.outside(in:) | func outside(in settings: AssistantSettings) -> Bool
 AssistantSource.rawValue | let rawValue: String
 AssistantSource.title | var title: String { get }
 AssistantSource.todo | static let todo: AssistantSource
-AssistantSource.viaFace | var viaFace: Bool { get }
 AssistantSourceState | enum AssistantSourceState
-AssistantSourceState.faceOff | case faceOff
-AssistantSourceState.faceToolOff | case faceToolOff
 AssistantSourceState.init(rawValue:) | init?(rawValue: String)
 AssistantSourceState.isReady | var isReady: Bool { get }
-AssistantSourceState.kakaoOff | case kakaoOff
-AssistantSourceState.needsFace | case needsFace
 AssistantSourceState.ready | case ready
 AssistantSourceState.serverMissing | case serverMissing
 AssistantSourceState.serverOff | case serverOff
 AssistantSourceState.why | var why: String { get }
 AssistantSources | enum AssistantSources
-AssistantSources.calendarItems(_:now:) | static func calendarItems(_ text: String, now: Date = Date()) -> [SourceItem]
-AssistantSources.faceItems(_:source:) | static func faceItems(_ text: String, source: AssistantFaceSource) -> [SourceItem]
 AssistantSources.feedItems(_:feed:ignore:fields:) | static func feedItems(_ text: String, feed: String, ignore: [String] = [], fields: [String]? = nil) -> [SourceItem]
-AssistantSources.kakaoItems(_:) | static func kakaoItems(_ text: String) -> [SourceItem]
 AssistantSources.lineItems(_:prefix:) | static func lineItems(_ lines: [String], prefix: String) -> [SourceItem]
-AssistantSources.mailItems(_:now:) | static func mailItems(_ text: String, now: Date = Date()) -> [SourceItem]
 AssistantStore | final class AssistantStore
 AssistantStore.Budget | struct Budget
 AssistantStore.Budget.day | var day: String
@@ -663,6 +621,7 @@ AssistantStore.logSetting(_:) | func logSetting(_ change: AssistantSettingChange
 AssistantStore.lookup(_:source:limit:now:) | func lookup(_ query: String, source: String = "all", limit: Int = 20, now: Date = Date()) -> [String]
 AssistantStore.markChecked(_:at:) | @discardableResult func markChecked(_ ids: [String], at date: Date = Date()) -> Bool
 AssistantStore.mirror(device:now:) | func mirror(device: String, now: Date = Date()) -> AssistantStore.Mirror
+AssistantStore.moveGrants(_:to:) | func moveGrants(_ tools: Set<String>, to server: String)
 AssistantStore.notReady(_:) | func notReady(_ s: AssistantSettings) -> [AssistantSource : AssistantSourceState]
 AssistantStore.openLedger | var openLedger: [LedgerItem] { get }
 AssistantStore.pendingChanges | var pendingChanges: [SourceChange] { get }

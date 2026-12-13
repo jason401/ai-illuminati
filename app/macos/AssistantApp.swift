@@ -151,7 +151,6 @@ enum AssistantApp {
                     .filter { $0 > at }.min()
             }.min()
         }
-        center.face = { FaceLink.shared.show($0) }
         center.notify = { title, body in PhoneServer.shared.notifyAssistant(title: title, body: body) }
         // The tool table (Settings → MCP) is the assistant's: what it may ask for, "always" from its card, which servers bring outside writing.
         center.requestable = { AssistantToolTable.requestable() }
@@ -162,9 +161,8 @@ enum AssistantApp {
         center.toolIdentity = { ExternalMCP.shared.route($0)?.identity }
         center.store.sourceState = { sourceState($0, $1) }
         moveNotion(center)
+        moveFace(center)
         AssistantPolicy.serverOutside = { ExternalMCP.marksOutside($0) }
-        AssistantPolicy.faceMarks = { FaceMarks.current().marks }
-        AssistantSource.faceList = { FaceMarks.current().sources }
         center.startPlan = { [weak discussion] plan in
             guard let discussion else { return .failure(.noEngine) }
             return start(plan, center: center, discussion: discussion)
@@ -234,7 +232,7 @@ enum AssistantApp {
             return try link.screenArguments(provider: account.provider, original: scoped, directory: directory, assistant: true)
         }, finish: {})
         if account.provider == .codex {
-            conditions.prefix = FaceLink.codexOff(account) + ["-a", "never", "-c", "web_search=\"disabled\"",
+            conditions.prefix = CodexMCP.off(account) + ["-a", "never", "-c", "web_search=\"disabled\"",
                 "-c", "features.multi_agent=false", "-c", "features.apps=false", "-c", "features.unified_exec=false",
                 "-c", "features.shell_snapshot=false",
                 "-c", "allow_login_shell=false"]
@@ -354,38 +352,7 @@ enum AssistantApp {
 
     // The app's own fixed reads: nothing an AI wrote decides what is read. On a worker.
     private static func read(_ source: AssistantSource, settings: AssistantSettings, at: Date) -> Result<[SourceItem], AssistantFailure> {
-        func face(_ name: String, _ arguments: [String: Any]) -> Result<String, AssistantFailure> {
-            let reply = FaceLink.shared.call(name, arguments)
-            let text = (reply["content"] as? [[String: Any]] ?? []).compactMap { $0["text"] as? String }.joined(separator: "\n")
-            return reply["isError"] as? Bool == true ? .failure(.failed(String(text.prefix(200)))) : .success(text)
-        }
-        let day = { (date: Date) in AssistantStore.day(date) }
-        switch source {
-        case .calendar:
-            let today = Calendar.current.startOfDay(for: at)
-            let last = today.addingTimeInterval(Double(settings.future) * 86_400)
-            var start = today.addingTimeInterval(-Double(settings.past) * 86_400), items: [SourceItem] = []
-            while start <= last {   // calendar_events reads 62 days at most
-                let end = min(start.addingTimeInterval(61 * 86_400), last)
-                switch face("calendar_events", ["start": day(start), "end": day(end)]) {
-                case .success(let text): items += AssistantSources.calendarItems(text, now: at)
-                case .failure(let why): return .failure(why)
-                }
-                start = end.addingTimeInterval(86_400)
-            }
-            return .success(items)
-        case .mail:
-            return face("mail_messages", ["days": 30, "limit": 50]).map { AssistantSources.mailItems($0, now: at) }
-        case .messages:
-            return face("messages_chats", [:]).map { text in
-                AssistantSources.lineItems(text.components(separatedBy: "\n").filter { $0.hasPrefix("- ") }.map { String($0.dropFirst(2)) }, prefix: "i")
-            }
-        case .kakao:
-            // AI Face lists the KakaoTalk tools only to the apps its KakaoTalk settings allow (AI Illuminati is off at first).
-            return face("kakao_chats", ["limit": 30]).map(AssistantSources.kakaoItems).mapError { why in
-                why == .failed("Unknown AI Face tool: kakao_chats") ? .failed(AssistantSourceState.kakaoOff.why) : why
-            }
-        case .todo:
+        if source == .todo {
             let lines = DispatchQueue.main.sync { () -> [String] in
                 let data = TodoStore.shared.snapshot
                 let boards = Dictionary(data.lists.filter { $0.lock == nil }.map { ($0.id, $0.title) }, uniquingKeysWith: { a, _ in a })
@@ -393,43 +360,20 @@ enum AssistantApp {
                     .map { "\($0.id.uuidString)|\($0.title) · \(boards[$0.listID] ?? "") · \($0.state.rawValue)" }
             }
             return .success(AssistantSources.lineItems(lines, prefix: "t"))
-        default:
-            if source.faceID != nil {
-                // Only what AI Face marks as a read now (a remembered source keeps its row, never its call): a source it stopped
-                // listing, or whose tool is no longer a read, says where to turn it on.
-                guard let marked = FaceMarks.current().marks.sources.first(where: { $0.id == source.faceID }) else {
-                    return .failure(.failed((FaceLink.shared.tools().isEmpty ? AssistantSourceState.needsFace : .faceToolOff).why))
-                }
-                return face(marked.tool, marked.argumentObject).map { AssistantSources.faceItems($0, source: marked) }.mapError { why in
-                    why == .failed("Unknown AI Face tool: \(marked.tool)") ? .failed(AssistantSourceState.faceToolOff.why) : why
-                }
-            }
-            guard let feed = source.feedID.flatMap(settings.feed) else { return .failure(.failed(L("없는 출처", "no such source"))) }
-            return readFeed(feed)
         }
+        guard let feed = source.feedID.flatMap(settings.feed) else { return .failure(.failed(L("없는 출처", "no such source"))) }
+        return readFeed(feed)
     }
 
-    // Whether a source can be read now (AssistantStore.sourceState): the calendar, mail, iMessage and KakaoTalk through AI Face, an
-    // added source through its server (saved, switched on, used by the assistant). Any thread.
+    // Whether a source can be read now (AssistantStore.sourceState): an added source through its server (saved or in
+    // mcp.json, switched on, used by the assistant). Any thread.
     static func sourceState(_ source: AssistantSource, _ settings: AssistantSettings) -> AssistantSourceState {
-        if source.viaFace {
-            guard FaceLink.isOn else { return .faceOff }
-            guard FaceLink.active() != nil else { return .needsFace }
-            // AI Face lists KakaoTalk only to the apps its KakaoTalk settings allow (AI Illuminati is off at first). An empty
-            // list is a link still starting: the read itself then says so.
-            if let id = source.faceID {
-                let tools = FaceLink.shared.tools()
-                return tools.isEmpty || FaceMarks.current().marks.sources.contains { $0.id == id } ? .ready : .faceToolOff
-            }
-            let tools = source == .kakao ? FaceLink.shared.tools() : []
-            return tools.isEmpty || tools.contains { $0["name"] as? String == "kakao_chats" } ? .ready : .kakaoOff
-        }
         guard let feed = source.feedID.flatMap(settings.feed) else { return source == .todo ? .ready : .serverMissing }
         guard ExternalMCP.knows(feed.server) else { return .serverMissing }
         return ExternalMCP.isOn(feed.server) && ExternalMCP.usedByAssistant(feed.server) ? .ready : .serverOff
     }
 
-    // Settings → MCP, where AI Face's switch and the outside servers are.
+    // Settings → MCP, where the outside servers are.
     static func openMCPSettings() {
         SettingsWindow.wantedTab = 4
         ChatApp.screens.openSettings()
@@ -444,10 +388,21 @@ enum AssistantApp {
         center.store.dayLine(L("Notion 설정을 추가 출처와 루틴 도구로 옮김", "Moved the Notion settings to added sources and routine tools"))
     }
 
+    // Once (2026-12): AI Face is an outside server like any other ("ai-face" in mcp.json). The board's AI Face reads become
+    // added sources of that server, routines name its tools as the server offers them, and "@app" rules of its tools in the
+    // assistant's column and today's grants for them move to the server.
+    static func moveFace(_ center: AssistantCenter) {
+        ExternalMCP.moveSolo(AssistantSettings.faceTools, from: AssistantToolTable.app, to: "ai-face")
+        center.store.moveGrants(AssistantSettings.faceTools, to: "ai-face")
+        guard center.isOwner, let moved = center.settings.movingFace(server: "ai-face") else { return }
+        center.settings = moved
+        center.store.dayLine(L("AI Face 출처와 도구를 ai-face 서버의 추가 출처와 도구로 옮김", "Moved the AI Face sources and tools to the ai-face server's added sources and tools"))
+    }
+
     // Servers the assistant sees (Settings → MCP, "All AIs + Assistant") that are connected, with their read tools: what an
     // added source may call. Read on the main thread.
     /// What a routine may list to use without a card, by server: the outside tools the assistant sees and the app's
-    /// calendar and TODO writes (Mendeley's reads already run, its writes are never the assistant's).
+    /// TODO writes (Mendeley's reads already run, its writes are never the assistant's).
     static func routineToolChoices() -> [(String, [String])] {
         var groups: [String: [String]] = [:]
         for tool in ExternalMCP.shared.tools(for: nil) {
@@ -536,14 +491,8 @@ enum AssistantApp {
         let apply: () -> [String: Any]
         switch plan.mode {
         case .calendar:
-            guard let calendar = action["Calendar"], calendar == center.settings.calendarName,
-                  let start = action["Start"], let end = action["End"],
-                  start > DateFormatter.assistantCalendar.string(from: Date()) else {
-                return .failure(.failed(L("캘린더 설정이 바뀌었거나 시작 시각이 지났어.", "The calendar changed or the start time has passed.")))
-            }
-            apply = {
-                FaceLink.shared.call("calendar_add_event", ["title": plan.goal, "start": start, "end": end, "calendar": calendar])
-            }
+            // A calendar block card from before 2026-12: the calendar is an outside server's tool now, with its own card.
+            return .failure(.failed(L("예전 일정 카드야. 비서에게 다시 부탁하면 캘린더 서버의 도구로 넣어.", "An old calendar card. Ask the assistant again: it adds the block with the calendar server's tool now.")))
         case .notion:
             // A Notion page card from before 2026-12: Notion is an outside server like any other now.
             return .failure(.failed(L("예전 Notion 카드야. 비서에게 다시 부탁하면 Notion 도구로 써.", "An old Notion card. Ask the assistant again: it writes with the Notion tool now.")))
@@ -565,15 +514,6 @@ enum AssistantApp {
             DispatchQueue.main.async { center.completePlan(plan.id, ok: success, summary: detail) }
         }
         return .success("routine:" + plan.id.uuidString)
-    }
-}
-
-private extension DateFormatter {
-    static var assistantCalendar: DateFormatter {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyy-MM-dd'T'HH:mm"
-        return formatter
     }
 }
 
@@ -1235,31 +1175,5 @@ struct AssistantPersonaEditor: View {
             draft.persona.setupDone = saved.setupDone
             draft.base = saved
         }
-    }
-}
-
-// AI Face's tool marks (docs/AI_FACE.md "Tool marks for the assistant"), read from its listed tools at most every 5 seconds
-// (the tool gate asks for each name). A source AI Face stops listing is remembered (UserDefaults "assistantFaceSources"),
-// so the user's tick, its routines and old lines keep their row, greyed until AI Face lists it again (listed ones first, so a
-// long list drops the oldest remembered). Any thread.
-enum FaceMarks {
-    static let key = "assistantFaceSources"
-    private static let lock = NSLock()
-    private static var memo: (at: Date, marks: AssistantFaceMarks, sources: [AssistantFaceSource])?
-
-    static func current(now: Date = Date()) -> (marks: AssistantFaceMarks, sources: [AssistantFaceSource]) {
-        lock.lock(); defer { lock.unlock() }
-        if let memo, abs(now.timeIntervalSince(memo.at)) < 5 { return (memo.marks, memo.sources) }
-        let tools = FaceLink.shared.tools()
-        // A name another of the app's providers answers (Mendeley's) keeps that provider's rules.
-        let taken = Set(Mendeley.toolDefinitions.map(\.name))
-        var marks = AssistantFaceMarks.parse(tools.filter { !taken.contains($0["name"] as? String ?? "") })
-        marks.sources = Array(marks.sources.prefix(50))
-        let saved = UserDefaults.app.data(forKey: key).flatMap { try? JSONDecoder().decode([AssistantFaceSource].self, from: $0) } ?? []
-        let sources = marks.sources + saved.filter { old in !marks.sources.contains { $0.id == old.id } }
-        // Only a connected AI Face changes what is remembered (an empty list is no AI Face, not "everything gone").
-        if !tools.isEmpty && sources != saved, let data = try? JSONEncoder().encode(Array(sources.prefix(200))) { UserDefaults.app.set(data, forKey: key) }
-        memo = (now, marks, sources)
-        return (marks, sources)
     }
 }

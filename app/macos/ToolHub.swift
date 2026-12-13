@@ -9,11 +9,6 @@ import AIChat
 import AIIntegrations
 import AIAssistant
 
-extension FaceLink: @retroactive ToolProvider {
-    public var active: Bool { Self.active() != nil }
-    public func call(_ name: String, _ arguments: [String: Any], context: ToolContext) -> [String: Any] { call(name, arguments) }
-}
-
 private final class ScreenTools: ToolProvider {
     private final class Reply: @unchecked Sendable {
         private let lock = NSLock()
@@ -71,7 +66,7 @@ private final class ScreenTools: ToolProvider {
 // One app-side gateway. Per-answer capabilities keep other chat modes and arbitrary local
 // pointer paths out; they grant the CLI no credentials and no network access.
 final class ToolHub {
-    static var appProviders: [ToolProvider] { [FaceLink.shared, GitLink.shared, PlanLink.shared, PeerLink.shared, ConveneLink.shared, DelegateLink.shared, ChatLink.shared, MemoryLink.shared, ProjectMakerLink.shared, TaskLink.shared, TodoAddLink.shared, StorageLink.shared, PictureLink.shared, ExternalMCP.shared, MendeleyTools.shared, SkillLink.shared, AskLink.shared, JobLink.shared, AssistantTools.shared, AssistantFiles.shared] }
+    static var appProviders: [ToolProvider] { [GitLink.shared, PlanLink.shared, PeerLink.shared, ConveneLink.shared, DelegateLink.shared, ChatLink.shared, MemoryLink.shared, ProjectMakerLink.shared, TaskLink.shared, TodoAddLink.shared, StorageLink.shared, PictureLink.shared, ExternalMCP.shared, MendeleyTools.shared, SkillLink.shared, AskLink.shared, JobLink.shared, AssistantTools.shared, AssistantFiles.shared] }
     static let shared: ToolHub = {
         let hub = ToolHub(providers: { appProviders })
         MacControl.approve = ScreenTools.approve
@@ -120,7 +115,7 @@ final class ToolHub {
         let session = shared.register(room: invocation.room, roots: binding.roots, projectRun: binding.projectRunID, generation: binding.projectGeneration,
                                       asker: invocation.account, origin: binding.origin ?? .member, screenScope: screenScope, screenOnly: screenOnly,
                                       allowsSkillEdits: binding.allowsSkillEdits != false)
-        return WorkspaceToolLink(socket: socketPath, session: session, face: !screenOnly && FaceLink.active() != nil ? FaceLink.socketPath : nil)
+        return WorkspaceToolLink(socket: socketPath, session: session)
     }
 
     func revoke(session: String) {
@@ -137,33 +132,20 @@ final class ToolHub {
         }
     }
 
-    func start() { listen(at: Self.socketPath, legacy: false) }
-    // One release of compatibility for already prepared face-only manifests.
-    func startLegacyFaceSocket(at path: String) { listen(at: path, legacy: true) }
+    func start() { listen(at: Self.socketPath) }
 
     static func failure(_ text: String) -> [String: Any] {
         ["content": [["type": "text", "text": text]], "isError": true]
     }
 
-    func handle(_ message: [String: Any], legacy: Bool = false) -> [String: Any] {
-        let context: ToolContext
-        var scope: UUID?
-        var screenOnly = false
-        var assistant: AssistantProfile?
+    func handle(_ message: [String: Any]) -> [String: Any] {
         let key = message["session"] as? String ?? ""
-        if legacy {
-            context = ToolContext(room: UUID(), roots: [])
-        } else {
-            lock.lock()
-            let session = sessions[key]
-            lock.unlock()
-            guard let session, session.expires > now() else { return Self.failure("This tool session has expired or is unavailable.") }
-            context = session.context
-            scope = session.screenScope
-            screenOnly = session.screenOnly
-            assistant = session.assistant
-        }
-        var available = screenOnly ? [] : available(context: context, legacy: legacy)
+        lock.lock()
+        let session = sessions[key]
+        lock.unlock()
+        guard let session, session.expires > now() else { return Self.failure("This tool session has expired or is unavailable.") }
+        let context = session.context, scope = session.screenScope, screenOnly = session.screenOnly, assistant = session.assistant
+        var available = screenOnly ? [] : available(context: context)
         if scope != nil && context.origin == .member { available.append(ScreenTools.shared) }
         if assistant != nil { available = providers }
         // The assistant: its own tools by AssistantPolicy.allows, every other tool by the user's table (AssistantToolTable).
@@ -197,15 +179,10 @@ final class ToolHub {
         }
         switch message["op"] as? String {
         case "tools":
-            // Outside servers' tools may take minutes, Mac hands may wait for a card, AI Face reads Mail (about 17 s) and Mendeley downloads PDFs or reads the whole library;
-            // the bridge waits longer for exactly these names. AI Face's come from the same list it gave here.
-            var face: [String] = []
-            let tools = available.filter { $0.active }.flatMap { provider -> [[String: Any]] in
-                let listed = listed(provider)
-                if provider is FaceLink { face += FaceLink.slowTools(listed) }
-                return listed
-            }
-            let slow = Set(ExternalMCP.shared.slowTools).union(MacControl.handNames).union(face).union(Mendeley.allToolNames)
+            // Outside servers' tools may take minutes (AI Face reads Mail in about 17 s), Mac hands may wait for a card and Mendeley
+            // downloads PDFs or reads the whole library; the bridge waits longer for exactly these names.
+            let tools = available.filter { $0.active }.flatMap { listed($0) }
+            let slow = Set(ExternalMCP.shared.slowTools).union(MacControl.handNames).union(Mendeley.allToolNames)
             // After an outside read the assistant's list leaves out what such a turn may not do; a call still gets the reason.
             let outside = assistant != nil && center.outsideInput(for: context.room)
             let exposed = tools.filter { ($0["name"] as? String).map { allowed($0, outside: outside) } == true }
@@ -299,13 +276,12 @@ final class ToolHub {
     }
 
     // Keep origin filtering distinct from each provider's own context gate.
-    func available(context: ToolContext, legacy: Bool = false) -> [ToolProvider] {
-        legacy ? [FaceLink.shared]
-            : context.origin == .side ? [PeerLink.shared, SkillLink.shared]
+    func available(context: ToolContext) -> [ToolProvider] {
+        context.origin == .side ? [PeerLink.shared, SkillLink.shared]
             : context.origin == .consulted ? providers.filter { $0 !== PeerLink.shared && $0 !== ConveneLink.shared && $0 !== DelegateLink.shared && $0 !== AskLink.shared && $0 !== JobLink.shared } : providers
     }
 
-    private func listen(at path: String, legacy: Bool) {
+    private func listen(at path: String) {
         lock.lock(); defer { lock.unlock() }
         guard !sockets.contains(path) else { return }
         try? FileManager.default.createDirectory(atPath: (path as NSString).deletingLastPathComponent,
@@ -328,12 +304,12 @@ final class ToolHub {
             while true {
                 let client = accept(fd, nil, nil)
                 if client < 0 { Thread.sleep(forTimeInterval: 0.05); continue }   // one failed accept must not stop the socket
-                DispatchQueue.global().async { self?.serve(client, legacy: legacy) }
+                DispatchQueue.global().async { self?.serve(client) }
             }
         }
     }
 
-    private func serve(_ client: Int32, legacy: Bool) {
+    private func serve(_ client: Int32) {
         defer { close(client) }
         var timeout = timeval(tv_sec: 65, tv_usec: 0)
         _ = setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
@@ -346,7 +322,7 @@ final class ToolHub {
         }
         guard let line = data.split(separator: 10).first,
               let message = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any],
-              let output = try? JSONSerialization.data(withJSONObject: handle(message, legacy: legacy)) else { return }
+              let output = try? JSONSerialization.data(withJSONObject: handle(message)) else { return }
         (output + Data([10])).withUnsafeBytes { raw in
             var sent = 0
             while sent < raw.count {

@@ -69,6 +69,7 @@
     "test-paper-inbox": {"executable": "/usr/bin/env", "args": ["AI_ILLUMINATI_TEST_JOBS=1", "AI_ILLUMINATI_TEST_ONLY=testPaperProject,testProjectHandoff,testUnreadChats", "/bin/zsh", "tools/tests/run_mode2.sh"]},
     "test-paper": {"executable": "/usr/bin/env", "args": ["AI_ILLUMINATI_TEST_JOBS=1", "AI_ILLUMINATI_TEST_ONLY=testPaperProject,testProjectCreate,testMeetingTool", "/bin/zsh", "tools/tests/run_mode2.sh"]},
     "test-affected-usage-panel": {"executable": "/bin/zsh", "args": ["tools/tests/run_mode2.sh", "--affected", "app/macos/UsagePanel.swift"]},
+    "test-affected-panel-signin": {"executable": "/bin/zsh", "args": ["tools/tests/run_mode2.sh", "--affected", "app/macos/UsagePanel.swift", "app/macos/Settings.swift", "app/macos/main.swift"]},
     "test-chat-pictures": {"executable": "/usr/bin/env", "args": ["AI_ILLUMINATI_TEST_JOBS=1", "AI_ILLUMINATI_TEST_ONLY=testChatMarkdown,testInstructionSize,testInstructionLayers", "/bin/zsh", "tools/tests/run_mode2.sh"]},
     "test-show-image": {"executable": "/usr/bin/env", "args": ["AI_ILLUMINATI_TEST_ONLY=testChatMarkdown,testPhoneServer,testToolHub,testInstructionSize,testInstructionLayers,testRunConditions,testCloudModels", "/bin/zsh", "tools/tests/run_mode2.sh"]},
     "test-project-handoff": {"executable": "/usr/bin/env", "args": ["AI_ILLUMINATI_TEST_JOBS=1", "AI_ILLUMINATI_TEST_ONLY=testMacHandsReview,testTokenStats,testPhoneAccess,testPhoneServer,testChatLinks,testTodoFailureRecovery,testMeetingTool,testUpdateChannels,testAgentRooms,testProjectHandoff", "/bin/zsh", "tools/tests/run_mode2.sh"]},

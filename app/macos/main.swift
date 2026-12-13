@@ -267,6 +267,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PhoneUsage {
             case .installUpdate: installUpdate()
             case .quit: NSApp.terminate(nil)
             case .color(let provider): AIColorWindow.show(provider)
+            case .login(let id): if let account = accounts.first(where: { $0.id == id }) { model.login(account) }
             case .refresh, .unloadLocal: break
             }
         }

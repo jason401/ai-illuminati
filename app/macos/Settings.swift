@@ -414,6 +414,13 @@ final class AppModel: ObservableObject {
         if LocalModel.binary == nil { LocalModel.install(variant) } else { LocalModelStore.shared.pull(variant.model) }
     }
 
+    /// What login(_:) does for this account, as its button says (Settings' ··· menu, the menu bar's detail card).
+    static func loginTitle(_ account: Account) -> String {
+        Illuminati.isIt(account) ? L("모델 고르기·받기·지우기…", "Pick, download, delete models…")
+            : LocalServer.isServer(account) ? L("서버 설정…", "Server settings…")
+            : account.provider == .ollama ? L("다시 받기·업데이트", "Download again or update") : L("로그인…", "Sign in…")
+    }
+
     func login(_ account: Account) {
         // A local server: its settings. An Ollama model: download it again (gets updates); without Ollama, Terminal
         // installs it first.
@@ -3062,8 +3069,7 @@ private struct AccountRow: View {
                 .frame(width: 22, height: 24)
                 .help(L("끌어서 순서 변경", "Drag to reorder"))
             Menu {
-                Button(Illuminati.isIt(account) ? L("모델 고르기·받기·지우기…", "Pick, download, delete models…")
-                       : LocalServer.isServer(account) ? L("서버 설정…", "Server settings…") : account.provider == .ollama ? L("다시 받기·업데이트", "Download again or update") : L("로그인…", "Sign in…")) { model.login(account) }
+                Button(AppModel.loginTitle(account)) { model.login(account) }
                 if let dir = account.dir {
                     Button(L("Finder에서 폴더 열기", "Show folder in Finder")) { DataFolders.open(dir) }
                 }

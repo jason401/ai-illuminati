@@ -22,6 +22,7 @@ enum UsagePanelRow: Hashable {
 enum UsagePanelAction {
     case approvals, chat, unloadLocal, installUpdate, settings, refresh, quit
     case color(Account.Provider)
+    case login(String)   // an account id: Settings' Sign in… (for local models, its models or server)
 }
 
 /// What the panel shows; AppDelegate fills it whenever readings, approvals or updates change.
@@ -127,7 +128,7 @@ struct UsagePanelView: View {
     }
 }
 
-/// Beside the panel: the account's details and its AI's color, or only the color for an AI's title.
+/// Beside the panel: the account's details, its sign-in and its AI's color, or only the color for an AI's title.
 struct UsageDetailView: View {
     @ObservedObject var content: UsagePanelContent
     let row: UsagePanelRow
@@ -145,6 +146,19 @@ struct UsageDetailView: View {
             }
             if let provider {
                 if usage != nil { Divider().padding(.vertical, 3) }
+                // Always offered, so signing in again for any reason needs no trip to Settings; orange once expired.
+                if let account = usage?.account {
+                    Button { content.act(.login(account.id)) } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: usage?.needsLogin == true ? "exclamationmark.circle.fill" : Self.loginIcon(account))
+                                .font(.system(size: 11)).foregroundColor(usage?.needsLogin == true ? .orange : .secondary)
+                                .frame(width: 10)
+                            Text(AppModel.loginTitle(account)).font(.system(size: 12))
+                            Spacer(minLength: 0)
+                        }
+                        .frame(minHeight: 22).contentShape(Rectangle())
+                    }.buttonStyle(.plainHit)
+                }
                 Button { content.act(.color(provider)) } label: {
                     HStack(spacing: 6) {
                         Circle().fill(provider.color).frame(width: 10, height: 10)
@@ -159,6 +173,11 @@ struct UsageDetailView: View {
         .padding(.horizontal, 12).padding(.vertical, 9)
         .frame(width: 300, alignment: .leading)
         .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private static func loginIcon(_ account: Account) -> String {
+        Illuminati.isIt(account) ? "shippingbox" : LocalServer.isServer(account) ? "server.rack"
+            : account.provider == .ollama ? "arrow.down.circle" : "person.crop.circle"
     }
 }
 

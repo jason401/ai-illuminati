@@ -7,9 +7,11 @@ import AIWorkspace
 
 // MCP servers the user adds in Settings → MCP: stdio commands like Claude desktop's config, or remote URLs
 // (Streamable HTTP, RemoteMCP.swift). They are kept in
-// mcp-servers.json, which only this app writes. A local app that offers an MCP server (AI Face, …) is added like any
-// other: the user pastes the entry that app gives ({"mcpServers": {…}}); no other app writes the app's files, so writing a
-// file is never enough to run a program. The app itself runs each server it is switched on for (as the user, outside the CLI sandbox, like
+// mcp-servers.json, which only this app writes. Other apps register their servers the way they do for Claude desktop:
+// mcp.json is the app's host file (docs/MCP_HOST.md), which those apps write (AI Face's Connect) and the app only reads,
+// never writes (two writers of one file lose each other's changes). Its servers are plain servers (`shared`); one that is
+// new, or whose command changed, waits switched off until the user turns it on, so writing the file is never enough to
+// run a program. The app itself runs each server it is switched on for (as the user, outside the CLI sandbox, like
 // Claude desktop) and offers its tools through the app's gateway to plain chat and project work; Enterprise chats get
 // only the tools that read (`reads`), since their data must not leave through a tool that writes. A tool is named "<server>__<tool>"; server names have no "_", so the name is unambiguous, and the app
 // keeps an explicit map from that name back to the server and its own tool name.
@@ -21,6 +23,7 @@ public struct MCPServerEntry: Equatable, Identifiable {
     public var url = ""                          // a remote server; command is then empty
     public var headers: [String: String] = [:]   // remote request headers; saved values live in the Keychain ("" here)
     public var oauthClientID = ""                // remote: a client ID from the server, for one without automatic registration
+    public var shared = false                    // from mcp.json (another app wrote it): not edited or saved here
     public var id: String { name }
     public var isRemote: Bool { !url.isEmpty }
 
@@ -67,17 +70,67 @@ public struct MCPServerEntry: Equatable, Identifiable {
         if !oauthClientID.isEmpty { json["oauthClientId"] = oauthClientID }
         return json
     }
+    static let secretWords = ["key", "token", "secret", "password"]
+    static func secretWord(_ word: Substring) -> Bool { secretWords.contains { word == $0 || word.hasSuffix($0) } }
+    /// A flag that names a secret (--key, --api-key, --token=…): its value is hidden when shown and left out of what is
+    /// approved. Only a plain flag name counts, a word of it a secret word (`-cimport os # key` or --tls-keylog is not one).
+    static func secretFlag(_ arg: String) -> Bool {
+        let flag = arg.lowercased()
+        guard flag.hasPrefix("-") else { return false }
+        let name = flag.drop { $0 == "-" }.prefix { $0 != "=" }
+        guard !name.isEmpty, name.allSatisfy({ ($0.isASCII && ($0.isLetter || $0.isNumber)) || $0 == "-" || $0 == "_" }) else { return false }
+        return name.split(whereSeparator: { $0 == "-" || $0 == "_" }).contains(where: secretWord)
+    }
+    /// A variable that holds a secret (AIFACE_KEY, API_TOKEN, …).
+    static func secretName(_ name: String) -> Bool { name.lowercased().split(separator: "_").contains(where: secretWord) }
     /// What runs, as shown: a value after a flag that names a secret (--key, --token=…) is hidden.
     public var shownCommand: String {
         if isRemote { return url }
         var shown: [String] = [], hideNext = false
         for arg in args {
             if hideNext { shown.append("•••"); hideNext = false; continue }
-            let flag = arg.lowercased()
-            let secret = flag.hasPrefix("-") && ["key", "token", "secret", "password"].contains { flag.contains($0) }
+            let secret = Self.secretFlag(arg)
             if secret, let cut = arg.firstIndex(of: "=") { shown.append(arg[...cut] + "•••") } else { shown.append(arg); hideNext = secret }
         }
         return ([command] + shown).joined(separator: " ")
+    }
+    /// The program and its arguments without the secret flags and their values: a new key from the app that gave the
+    /// entry (or a key moved from the arguments to the environment) is still the same program. Only flags after the
+    /// first plain argument (the script or package) count, so nothing the interpreter itself reads is left out.
+    var program: [String] {
+        var kept = [command], skipNext = false, script = false
+        for arg in args {
+            if skipNext { skipNext = false; continue }
+            if script, Self.secretFlag(arg) { skipNext = !arg.contains("="); continue }
+            if !arg.hasPrefix("-") { script = true }
+            kept.append(arg)
+        }
+        return kept
+    }
+    /// The variables that are approved with the program: all but the secret ones (`secretName`), with their values.
+    var approvedEnv: [String] { env.keys.filter { !Self.secretName($0) }.sorted().map { $0 + "=" + (env[$0] ?? "") } }
+    /// The variables as shown: a secret one's value hidden.
+    public var shownEnvironment: [String] { env.keys.sorted().map { $0 + "=" + (Self.secretName($0) ? "•••" : env[$0] ?? "") } }
+    /// What the user approves for a server from mcp.json: the program without its secret flags, and every variable but the
+    /// secret ones. A key (in the environment or after --key) that a new Connect replaces is not part of it.
+    var fingerprint: String { Self.digest((isRemote ? [url] : program + ["\u{1}"] + approvedEnv).joined(separator: "\u{0}")) }
+    static func digest(_ text: String) -> String {
+        SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined().prefix(16).description
+    }
+    /// One entry of mcp.json, stricter than a paste: a command server with string arguments and variables only (a URL
+    /// server is added with Add Server…, where its secrets go to the Keychain). nil and the reason otherwise.
+    static func hosted(name: String, json: Any?) -> (entry: MCPServerEntry?, problem: String?) {
+        guard let json = json as? [String: Any] else { return (nil, L("항목 형식이 달라요", "Not an entry")) }
+        guard let command = json["command"] as? String, !command.isEmpty else {
+            return (nil, urlKeys.contains { json[$0] != nil } ? L("URL 서버는 ‘서버 추가…’로 넣어 주세요", "Add URL servers with “Add Server…”") : L("command가 없어요", "No command"))
+        }
+        guard json["args"] == nil || (json["args"] as? [Any])?.allSatisfy({ $0 is String }) == true,
+              json["env"] == nil || (json["env"] as? [String: Any])?.values.allSatisfy({ $0 is String }) == true else {
+            return (nil, L("args·env에 글자가 아닌 값이 있어요", "args or env has a value that is not text"))
+        }
+        var entry = MCPServerEntry(name: name, command: command, args: json["args"] as? [String] ?? [], env: json["env"] as? [String: String] ?? [:])
+        entry.shared = true
+        return (entry, nil)
     }
     static let remoteKeys = ["type", "url", "serverUrl", "httpUrl", "headers", "secretHeaders", "oauthClientId", "oauth"], localKeys = ["command", "args", "env", "cwd"]
 
@@ -235,10 +288,39 @@ public final class MCPSession: MCPConnection {
         return mcpFailure((failure(reply, "\(entry.name) did not answer in time")).message)
     }
 
+    /// Stops the server the way MCP asks of a stdio client: stdin closed, then SIGTERM after 2 seconds, SIGKILL after 2
+    /// more. The waiting is off the caller's thread (it may hold ExternalMCP's lock).
     func close() {
-        input.map { try? $0.close() }
-        if process.isRunning { process.terminate() }
+        closeInput()
         wakeAll()
+        guard process.isRunning else { return }
+        DispatchQueue.global().async { [process] in Self.stop(process) }
+    }
+    /// The same, waiting until it ended (app exit: nothing is left running).
+    func closeAndWait() {
+        closeInput()
+        wakeAll()
+        Self.stop(process)
+    }
+    static var stopWait: TimeInterval = 2
+    private static func stop(_ process: Process) {
+        func ended(within seconds: TimeInterval) -> Bool {
+            let deadline = Date().addingTimeInterval(seconds)
+            while process.isRunning && Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
+            return !process.isRunning
+        }
+        if ended(within: stopWait) { return }
+        process.terminate()
+        if ended(within: stopWait) { return }
+        let pid = process.processIdentifier
+        if pid > 0 && process.isRunning { kill(pid, SIGKILL) }
+    }
+    // Not while a write is under way; one stuck on a full pipe (the server stopped reading) ends with the server instead.
+    private func closeInput() {
+        if writeLock.try() {
+            try? input?.close(); input = nil
+            writeLock.unlock()
+        } else if process.isRunning { process.terminate() }
     }
 
     /// A JSON-RPC error to initialize: the server is running and said no (a key it refuses, …). Its own words are shown.
@@ -328,10 +410,13 @@ public final class ExternalMCP: ObservableObject {
         public var assistant = true              // the assistant sees this server's tools
         public var outside = true                // what it returns counts as outside writing for the assistant
         public var destructive: Set<String> = [] // the server marks it destructive (an access card gives such a tool once at most)
+        public var waiting = false               // mcp.json: new or its command changed, off until the user turns it on
+        public var inbox = false                 // waiting, and not taken out of the inbox
     }
 
     public static let shared = ExternalMCP()
     static var file: URL { URL(fileURLWithPath: AccountStore.supportDir).appendingPathComponent("mcp-servers.json") }
+    public static var sharedFile: URL { URL(fileURLWithPath: AccountStore.supportDir).appendingPathComponent("mcp.json") }
     static var claudeDesktopFile: URL { URL(fileURLWithPath: AccountStore.home).appendingPathComponent("Library/Application Support/Claude/claude_desktop_config.json") }
     static var callTimeout: TimeInterval = 120
     static var retryAfter: TimeInterval = 30
@@ -339,6 +424,8 @@ public final class ExternalMCP: ObservableObject {
     @Published public private(set) var servers: [MCPServerEntry] = []
     @Published public private(set) var status: [String: Status] = [:]
     @Published public private(set) var loadError: String?
+    @Published public private(set) var sharedError: String?              // mcp.json cannot be used: none of its servers run
+    @Published public private(set) var sharedSkipped: [String: String] = [:]   // mcp.json names not used, and why
 
     private let lock = NSLock()
     private let work = DispatchQueue(label: "external-mcp")
@@ -352,15 +439,24 @@ public final class ExternalMCP: ObservableObject {
     private var again: Set<String> = []           // asked to start fresh while connecting: that start is dropped, a new one follows
     private var failures: [String: (String, Date)] = [:]   // why it failed, and when it may start again by itself
     private var known: [MCPServerEntry] = []
+    private var waiting: Set<String> = []        // mcp.json servers waiting for the user to turn them on
     private var offered: [[String: Any]] = []
     private var routes: [String: (server: String, tool: String)] = [:]
     private var reads: Set<String> = []          // offered names of the read tools
     private var timer: Timer?
+    private var watcher: DispatchSourceFileSystemObject?
+    private var hostStamp: [Int] = []            // mcp.json's inode, size and time when last seen by the folder watch
 
     // MARK: Settings (mcp-servers.json; the on/off switch is the shared "mcpOff" list)
 
     public static func isOn(_ name: String) -> Bool { !(UserDefaults.app.stringArray(forKey: "mcpOff") ?? []).contains(name) }
-    public func setOn(_ name: String, _ on: Bool) {
+    /// `seen`: the entry the user looked at. Turning on a server from mcp.json approves exactly that program, and nothing if
+    /// the file changed meanwhile (the row then shows the new one).
+    public func setOn(_ name: String, _ on: Bool, seen: MCPServerEntry? = nil) {
+        if on, let entry = lock.locked({ known.first { $0.name == name && $0.shared } }) {
+            guard seen.map({ $0.fingerprint == entry.fingerprint }) ?? true else { publish(); return }
+            Self.approve(entry)
+        }
         setOff(name, !on)
         refresh(force: on ? [name] : [])
     }
@@ -429,8 +525,8 @@ public final class ExternalMCP: ObservableObject {
         UserDefaults.app.set(all, forKey: outsideKey)
         UserDefaults.app.set(true, forKey: done)
     }
-    /// Whether a server of this name is saved (on or off).
-    public static func knows(_ name: String) -> Bool { read().servers.contains { $0.name == name } }
+    /// Whether a server of this name is saved or in mcp.json (on or off).
+    public static func knows(_ name: String) -> Bool { all().servers.contains { $0.name == name } }
     /// The first saved server at https://host (on or off), by name.
     public static func savedServer(host: String) -> String? {
         read().servers.first { entry in URL(string: entry.url).map { $0.scheme == "https" && $0.host?.lowercased() == host } ?? false }?.name
@@ -459,44 +555,123 @@ public final class ExternalMCP: ObservableObject {
         return (object, servers, nil)
     }
 
-    // Servers the app used to run from a file it no longer reads (mcp.json, where AI Face's own button wrote its entry until
-    // 2026-12): the user adds them again by pasting that app's entry, since their key could not move. Settings and the
-    // inbox ask until a server of that name is saved, or the user dismisses it.
-    static let addAgainKey = "mcpAddAgain"
-    /// The names still to add again (none saved under that name yet).
-    public static var addAgain: [String] {
-        let saved = Set(read().servers.map(\.name))
-        return (UserDefaults.app.stringArray(forKey: addAgainKey) ?? []).filter { !saved.contains($0) }
+    /// The servers other apps wrote into mcp.json (the "mcpServers" shape of Claude desktop's config), each `shared`. The
+    /// file must be the user's own and writable by nobody else, else none of them runs (`error`). A name the user's own
+    /// servers already have is left out (theirs wins), and so is an entry that is not a plain command server: `skipped`.
+    static func readShared(saved: [MCPServerEntry]) -> (servers: [MCPServerEntry], skipped: [String: String], error: String?) {
+        let path = sharedFile.path
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: path) else {
+            return ([], [:], FileManager.default.fileExists(atPath: path) ? L("mcp.json을 읽을 수 없어요.", "Cannot read mcp.json.") : nil)
+        }
+        let mode = (attributes[.posixPermissions] as? NSNumber)?.intValue ?? 0o777
+        guard attributes[.type] as? FileAttributeType == .typeRegular, (attributes[.ownerAccountID] as? NSNumber)?.uint32Value == getuid(), mode & 0o022 == 0 else {
+            return ([], [:], L("mcp.json을 나 말고도 바꿀 수 있어서 그 서버들을 실행하지 않아요. 내 파일이고 다른 사용자가 쓸 수 없어야 해요.",
+                               "mcp.json can be changed by others, so its servers do not run. It must be your own file, not writable by other users."))
+        }
+        guard let data = try? Data(contentsOf: sharedFile) else { return ([], [:], L("mcp.json을 읽을 수 없어요.", "Cannot read mcp.json.")) }
+        if data.allSatisfy({ [9, 10, 13, 32].contains($0) }) { return ([], [:], nil) }
+        guard let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              object["mcpServers"] == nil || object["mcpServers"] is [String: Any] else {
+            return ([], [:], L("mcp.json이 깨져 있어서 그 서버들을 실행하지 않아요.", "mcp.json is damaged, so its servers do not run."))
+        }
+        let raw = object["mcpServers"] as? [String: Any] ?? [:], taken = Set(saved.map(\.name))
+        var servers: [MCPServerEntry] = [], skipped: [String: String] = [:]
+        for key in raw.keys.sorted() {
+            guard MCPServerEntry.validName(key) else { skipped[key] = L("쓸 수 없는 이름이에요 (영어 소문자·숫자·-, 16자까지)", "A name that cannot be used (lower-case letters, digits and -, up to 16)"); continue }
+            let hosted = MCPServerEntry.hosted(name: key, json: raw[key])
+            guard let entry = hosted.entry else { skipped[key] = hosted.problem; continue }
+            if taken.contains(key) { skipped[key] = L("같은 이름의 서버를 직접 추가해서 그걸 써요", "Your own server of this name is used instead"); continue }
+            servers.append(entry)
+        }
+        return (servers, skipped, nil)
     }
-    public func dismissAddAgain(_ name: String) {
-        UserDefaults.app.set((UserDefaults.app.stringArray(forKey: Self.addAgainKey) ?? []).filter { $0 != name }, forKey: Self.addAgainKey)
+    /// Every server: the user's own (mcp-servers.json), then mcp.json's.
+    static func all() -> (servers: [MCPServerEntry], skipped: [String: String], error: String?, sharedError: String?) {
+        let own = read()
+        // The user's own names are unknown while their file cannot be read: none of mcp.json's runs (one could take a name).
+        guard own.error == nil else {
+            return ([], [:], own.error, L("mcp-servers.json을 읽을 수 없는 동안은 mcp.json의 서버도 실행하지 않아요.", "While mcp-servers.json cannot be read, mcp.json's servers do not run either."))
+        }
+        let host = readShared(saved: own.servers)
+        return (own.servers + host.servers, host.skipped, own.error, host.error)
+    }
+
+    // The program (fingerprint) of each mcp.json server the user turned on. A new server, or one whose program changed,
+    // is switched off until the user turns it on; a changed one also loses its rules and Used by (another program under
+    // the same name inherits nothing). Disconnect and Connect again in the other app keeps the approval when only the key
+    // changed. An entry that leaves the file keeps its approval and rules under its name: the same program comes back on.
+    // One fingerprint per name; the update may approve a second (the entry as the new AI Face writes it), dropped once seen.
+    static let approvedKey = "mcpHostApproved"
+    static var approved: [String: [String]] {
+        get { UserDefaults.app.dictionary(forKey: approvedKey) as? [String: [String]] ?? [:] }
+        set { UserDefaults.app.set(newValue, forKey: approvedKey) }
+    }
+    static func approve(_ entry: MCPServerEntry) { approved[entry.name] = [entry.fingerprint] }
+    /// Under `lock`. Not approved: off (also after the user switched it on before a program change).
+    private func reviewShared(_ servers: [MCPServerEntry]) -> Set<String> {
+        var waiting: Set<String> = [], all = Self.approved
+        for entry in servers where entry.shared {
+            let print = entry.fingerprint
+            if let list = all[entry.name], list.contains(print) {
+                if list.first != print { all[entry.name] = [print] }
+                continue
+            }
+            if all.removeValue(forKey: entry.name) != nil { MCPPermissions.forget(entry.name); Self.moveAccounts(entry.name, to: nil) }
+            if Self.isOn(entry.name) { setOff(entry.name, true) }
+            waiting.insert(entry.name)
+        }
+        if all != Self.approved { Self.approved = all }
+        return waiting
+    }
+    // A waiting server is in the inbox until it is turned on or the user takes it out (for that program).
+    static let quietKey = "mcpWaitingQuiet"
+    public func quietWaiting(_ name: String) {
+        guard let entry = lock.locked({ known.first { $0.name == name && $0.shared } }) else { return }
+        var all = UserDefaults.app.dictionary(forKey: Self.quietKey) as? [String: String] ?? [:]
+        all[name] = entry.fingerprint
+        UserDefaults.app.set(all, forKey: Self.quietKey)
         publish()
     }
-    /// Once (2026-12): AI Face is a server the user adds like any other (AI Face › Settings › AI › Connect another app…,
-    /// pasted into Add Server…), and the app no longer reads mcp.json. If that file had "ai-face" (the app ran it before),
-    /// the server of that name gets its face tools as "always allow" ahead of time (they ran on every reply; a rule the
-    /// user set stays) and the user is asked to add it again; its key is not copied. Everything else of "ai-face" (switch,
-    /// Used by, the assistant's sources, routines) is saved under the name and comes back with it. The saved local servers
-    /// keep their tools running (MCPPermissions.keepLocalAllowed).
-    public static func stopReadingSharedFile() {
-        let done = "mcpSharedFileDropped"
+
+    static let faceTools = ["set_expression", "get_expression", "start_timer", "cancel_timer", "show_photo", "show_clock"]
+    /// Once (2026-12, the update from the build with AI Face's own link): that link ran "ai-face" from mcp.json when it was
+    /// AI Face's own program (an absolute python, a script in AI Face's folder) and not switched off. Then that program
+    /// stays approved and its face tools (they ran on every reply) are saved as "always allow" unless the user set them;
+    /// the key AI Face adds on its next start changes nothing. Any other entry waits like a new one. The saved local
+    /// servers keep their tools running (MCPPermissions.keepLocalAllowed).
+    public static func keepRunningServers() {
+        let done = "mcpHostFileKept"
         guard !UserDefaults.app.bool(forKey: done) else { return }
-        let file = URL(fileURLWithPath: AccountStore.supportDir).appendingPathComponent("mcp.json")
-        let raw = (try? Data(contentsOf: file)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }?["mcpServers"] as? [String: Any]
-        // A server the user saved under that name hid mcp.json's (theirs won): it is not AI Face's, so nothing changes for it.
-        if raw?["ai-face"] is [String: Any], !read().servers.contains(where: { $0.name == "ai-face" }) {
-            let face = ["set_expression", "get_expression", "start_timer", "cancel_timer", "show_photo", "show_clock"]
-            MCPPermissions.set("ai-face", Dictionary(uniqueKeysWithValues: face.filter { MCPPermissions.saved("ai-face", $0) == nil }.map { ($0, MCPToolRule?.some(.allow)) }))
-            UserDefaults.app.set(Array(Set((UserDefaults.app.stringArray(forKey: addAgainKey) ?? []) + ["ai-face"])).sorted(), forKey: addAgainKey)
+        let current = read()
+        guard current.error == nil else { return }   // the user's own names are unknown: again at the next start
+        for old in ["mcpAddAgain", "mcpSharedApproved"] { UserDefaults.app.removeObject(forKey: old) }   // main-only builds of 2026-12-13
+        let own = current.servers
+        if let face = readShared(saved: own).servers.first(where: { $0.name == "ai-face" }), isOn(face.name), ranByFaceLink(face), approved[face.name] == nil {
+            // Also the entry the new AI Face writes on its next start: the same program without the old link's AIFACE_AGENT.
+            var next = face
+            next.env["AIFACE_AGENT"] = nil
+            approved[face.name] = [face.fingerprint, next.fingerprint]
+            MCPPermissions.set(face.name, Dictionary(uniqueKeysWithValues: faceTools.filter { MCPPermissions.saved(face.name, $0) == nil }.map { ($0, MCPToolRule?.some(.allow)) }))
         }
-        UserDefaults.app.removeObject(forKey: "mcpSharedApproved")   // main-only builds of 2026-12-13 kept approvals here
-        MCPPermissions.keepLocalAllowed(read().servers)
+        MCPPermissions.keepLocalAllowed(own)
         UserDefaults.app.set(true, forKey: done)
+    }
+    /// The old link's test (FaceLink.server(), 2026-11): an executable at an absolute path, its first argument a file in
+    /// ~/Library/Application Support/AI Face.
+    static func ranByFaceLink(_ entry: MCPServerEntry) -> Bool {
+        guard entry.command.hasPrefix("/"), FileManager.default.isExecutableFile(atPath: entry.command), let script = entry.args.first else { return false }
+        let folder = URL(fileURLWithPath: AccountStore.home + "/Library/Application Support/AI Face").standardizedFileURL.resolvingSymlinksInPath().path + "/"
+        let path = URL(fileURLWithPath: script).standardizedFileURL.resolvingSymlinksInPath().path
+        return path.hasPrefix(folder) && FileManager.default.fileExists(atPath: path)
     }
 
     /// Adds or replaces one server (renaming keeps its switch). Other entries and unknown fields stay as they are.
     /// The same name pasted again (a new key from that app) is `replacing` its own name: rules and switches stay.
     public func save(_ entry: MCPServerEntry, replacing old: String? = nil, on: Bool = true, clientSecret: String? = nil, signIn: Bool = false) throws {
+        // Another app's server stays in its file: editing or entering a key here would copy it into mcp-servers.json.
+        if let old, !Self.read().servers.contains(where: { $0.name == old }), lock.locked({ known.contains { $0.name == old && $0.shared } }) {
+            throw MCPSession.Failure(message: L("다른 앱이 추가한 서버예요. 그 앱에서 바꿔 주세요.", "Another app added this server. Change it in that app."))
+        }
         guard MCPServerEntry.validName(entry.name) else { throw MCPSession.Failure(message: L("이름은 영어 소문자·숫자·-만, 16자까지예요.", "Names use lower-case letters, digits and -, up to 16.")) }
         if entry.isRemote {
             if let problem = MCPServerEntry.urlProblem(entry.url) { throw MCPSession.Failure(message: problem) }
@@ -523,8 +698,6 @@ public final class ExternalMCP: ObservableObject {
         } } catch { if markedOff { setOff(entry.name, false) }; throw error }
         if let old, old != entry.name { setOn(old, true); MCPPermissions.rename(old, entry.name); Self.moveAccounts(old, to: entry.name) }   // no stale "off" left for a name that is gone
         if signIn && entry.isRemote { lock.locked { _ = signInAfterAdd.insert(entry.name) } }
-        let asked = UserDefaults.app.stringArray(forKey: Self.addAgainKey) ?? []
-        if asked.contains(entry.name) { UserDefaults.app.set(asked.filter { $0 != entry.name }, forKey: Self.addAgainKey) }
         setOff(entry.name, !wasOn)   // the one start is the line below
         if entry.isRemote { reconnect(entry.name) } else { refresh(force: [entry.name]) }   // a new key or token is in effect at once
     }
@@ -551,6 +724,9 @@ public final class ExternalMCP: ObservableObject {
     }
 
     public func remove(_ name: String) throws {
+        if !Self.read().servers.contains(where: { $0.name == name }), lock.locked({ known.contains { $0.name == name && $0.shared } }) {
+            throw MCPSession.Failure(message: L("다른 앱이 추가한 서버예요. 그 앱에서 연결을 끊어 주세요.", "Another app added this server. Disconnect it in that app."))
+        }
         try lock.locked {
             let current = Self.read()
             if let error = current.error { throw MCPSession.Failure(message: error) }
@@ -605,6 +781,31 @@ public final class ExternalMCP: ObservableObject {
     public func start() {
         refresh()
         timer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in self?.refresh() }
+        watchHostFile()
+    }
+
+    /// Another app's Connect or Disconnect (mcp.json swapped in whole, as AI Face writes it) is in effect within moments:
+    /// the data folder is watched, and only a change of mcp.json itself starts a round. The 30-second timer still runs.
+    private func watchHostFile() {
+        let folder = Darwin.open(AccountStore.supportDir, O_EVTONLY)
+        guard folder >= 0 else { return }
+        let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: folder, eventMask: [.write, .rename, .delete], queue: work)
+        source.setEventHandler { [weak self] in
+            guard let self else { return }
+            let stamp = Self.stamp(Self.sharedFile.path)
+            guard stamp != self.hostStamp else { return }
+            self.hostStamp = stamp
+            self.update(force: [])
+        }
+        source.setCancelHandler { Darwin.close(folder) }
+        hostStamp = Self.stamp(Self.sharedFile.path)
+        source.resume()
+        watcher = source
+    }
+    static func stamp(_ path: String) -> [Int] {
+        var info = stat()
+        guard lstat(path, &info) == 0 else { return [] }
+        return [Int(info.st_ino), Int(info.st_size), Int(info.st_mtimespec.tv_sec), Int(info.st_mtimespec.tv_nsec), Int(info.st_mode)]
     }
 
     /// force: these servers try again at once instead of waiting after a failure.
@@ -623,9 +824,12 @@ public final class ExternalMCP: ObservableObject {
     }
 
     private func update(force: Set<String>) {
-        let current = Self.read()
+        let current = Self.all()
         var start: [MCPServerEntry] = [], relist: [MCPConnection] = []
         lock.locked {
+            waiting = reviewShared(current.servers)
+            // An entry that changed (another app's new key in mcp.json) tries at once, also after a refusal.
+            let force = force.union(current.servers.filter { now in known.contains { $0.name == now.name && $0 != now } }.map(\.name))
             let wanted = Dictionary(uniqueKeysWithValues: current.servers.filter { Self.isOn($0.name) }.map { ($0.name, $0) })
             known = current.servers
             for (name, session) in sessions where wanted[name] != session.entry || !session.isRunning {
@@ -646,7 +850,7 @@ public final class ExternalMCP: ObservableObject {
             relist = sessions.values.filter { $0.listChanged }
             rebuild()
         }
-        publish(error: current.error)
+        publish(error: current.error, host: (current.sharedError, current.skipped))
         for entry in start { DispatchQueue.global().async { self.connect(entry) } }
         for session in relist {
             DispatchQueue.global().async {
@@ -667,7 +871,7 @@ public final class ExternalMCP: ObservableObject {
         let (retry, next) = lock.locked { () -> (Bool, MCPServerEntry?) in
             guard again.remove(entry.name) != nil else { connecting.remove(entry.name); return (false, nil) }
             session.close()
-            guard Self.isOn(entry.name), let now = Self.read().servers.first(where: { $0.name == entry.name }) else { connecting.remove(entry.name); return (true, nil) }
+            guard Self.isOn(entry.name), let now = Self.all().servers.first(where: { $0.name == entry.name }) else { connecting.remove(entry.name); return (true, nil) }
             return (true, now)
         }
         if retry {
@@ -676,7 +880,7 @@ public final class ExternalMCP: ObservableObject {
         }
         lock.locked {
             // Switched off, edited or removed while it started: this session is not used.
-            let still = Self.isOn(entry.name) && Self.read().servers.contains(entry)
+            let still = Self.isOn(entry.name) && Self.all().servers.contains(entry)
             switch result {
             case .success(let tools) where still && session.isRunning:
                 sessions[entry.name] = session; lists[entry.name] = tools; failures[entry.name] = nil; logins[entry.name] = nil
@@ -785,7 +989,8 @@ public final class ExternalMCP: ObservableObject {
             guard let route = routes[name], let tool = lists[route.server]?.first(where: { $0["name"] as? String == route.tool }) else { return nil }
             let entry = sessions[route.server]?.entry
             let destructive = (tool["annotations"] as? [String: Any])?["destructiveHint"] as? Bool == true
-            let place = entry.map { $0.isRemote ? $0.url : ([$0.command] + $0.args).joined(separator: " ") } ?? ""
+            // A new key keeps cards valid; another program or variable does not.
+            let place = entry.map { $0.isRemote ? $0.url : ([$0.program.joined(separator: " ")] + $0.approvedEnv).joined(separator: "\n") } ?? ""
             let identity = SHA256.hash(data: Data((place + "\n" + MCPPermissions.hash(tool)).utf8)).map { String(format: "%02x", $0) }.joined().prefix(16).description
             return (route.server, route.tool, MCPPermissions.rule(route.server, tool), MCPPermissions.reads(route.server, tool), destructive, identity)
         }
@@ -825,13 +1030,21 @@ public final class ExternalMCP: ObservableObject {
     private var snapshot: [String: Status] = [:]
     public var statusNow: [String: Status] { lock.locked { snapshot } }
 
-    private func publish(error: String?? = nil) {
+    private func publish(error: String?? = nil, host: (error: String?, skipped: [String: String])? = nil) {
+        let quiet = UserDefaults.app.dictionary(forKey: Self.quietKey) as? [String: String] ?? [:]
         let (servers, snapshot): ([MCPServerEntry], [String: Status]) = lock.locked {
             var all: [String: Status] = [:]
             for entry in known {
                 let name = entry.name
                 var status: Status
-                if !Self.isOn(name) { status = Status(state: .off) }
+                if !Self.isOn(name) {
+                    status = Status(state: .off)
+                    if waiting.contains(name) {
+                        status.waiting = true
+                        status.inbox = quiet[name] != entry.fingerprint
+                        status.message = L("다른 앱이 추가했어요. 실행할 명령을 보고 켜 주세요.", "Another app added it. Check the command, then turn it on.")
+                    }
+                }
                 else if let session = sessions[name], session.isRunning {
                     let tools = lists[name] ?? []
                     status = Status(state: .connected, tools: tools.compactMap { $0["name"] as? String }, skipped: skipped[name] ?? [])
@@ -861,6 +1074,10 @@ public final class ExternalMCP: ObservableObject {
         DispatchQueue.main.async {
             if self.servers != servers { self.servers = servers }
             if let error { self.loadError = error }
+            if let host {
+                if self.sharedError != host.error { self.sharedError = host.error }
+                if self.sharedSkipped != host.skipped { self.sharedSkipped = host.skipped }
+            }
             self.status = snapshot
         }
     }
@@ -922,10 +1139,15 @@ public final class ExternalMCP: ObservableObject {
 
     /// Stops every server (tests, app exit).
     public func stopAll() {
-        lock.locked {
-            sessions.values.forEach { $0.close() }
+        let all = lock.locked { () -> [MCPConnection] in
+            let all = Array(sessions.values)
             sessions = [:]; lists = [:]; failures = [:]; rebuild()
+            return all
         }
+        // Local servers are waited for (stdin, SIGTERM, SIGKILL), side by side: the app may exit right after.
+        let local = all.compactMap { $0 as? MCPSession }
+        all.filter { !($0 is MCPSession) }.forEach { $0.close() }
+        DispatchQueue.concurrentPerform(iterations: local.count) { local[$0].closeAndWait() }
     }
 }
 

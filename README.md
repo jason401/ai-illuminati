@@ -46,6 +46,7 @@ Features marked **(Beta)** are on the `main` branch (Settings → General → Up
 - **Google Drive** and **remote MCP servers** with OAuth sign-in, with a rule per tool (allow, ask or block).
 - **Mendeley**, built in: search and read your library and PDFs, check a reference, add a paper from a DOI or link with its free PDF, folders, notes and highlights. Writes ask first unless you allow them.
 - **AI Face**, a small desk display that shows each chat's mood.
+- **Local MCP servers from other apps:** an app registers its server in `mcp.json` the way it does for Claude desktop; it runs after you turn it on once ([for app makers](docs/MCP_HOST.md)).
 - **Mac control:** screenshots, clicks and typing in other apps, per AI: off (default), ask, or on.
 - **Spaces:** small HTML mini-apps a chat builds and edits, exported as standalone files.
 

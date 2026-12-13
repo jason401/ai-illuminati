@@ -14,6 +14,7 @@ ExternalMCP.Status.assistant | var assistant: Bool
 ExternalMCP.Status.changed | var changed: [String]
 ExternalMCP.Status.declaredReadOnly | var declaredReadOnly: Set<String>
 ExternalMCP.Status.destructive | var destructive: Set<String>
+ExternalMCP.Status.inbox | var inbox: Bool
 ExternalMCP.Status.message | var message: String?
 ExternalMCP.Status.oauth | var oauth: Bool
 ExternalMCP.Status.outside | var outside: Bool
@@ -25,22 +26,23 @@ ExternalMCP.Status.skipped | var skipped: [String]
 ExternalMCP.Status.solo | var solo: [String : MCPSoloRule]
 ExternalMCP.Status.state | var state: ExternalMCP.State
 ExternalMCP.Status.tools | var tools: [String]
+ExternalMCP.Status.waiting | var waiting: Bool
 ExternalMCP.acknowledgeChanges(_:) | func acknowledgeChanges(_ server: String)
 ExternalMCP.active | var active: Bool { get }
-ExternalMCP.addAgain | static var addAgain: [String] { get }
 ExternalMCP.allowAsking(_:) | @discardableResult func allowAsking(_ server: String) -> Int
 ExternalMCP.approvalWait | static var approvalWait: TimeInterval
 ExternalMCP.call(_:_:account:readOnly:approve:) | func call(_ name: String, _ arguments: [String : Any], account: Account? = nil, readOnly: Bool = false, approve: (String, String) -> Bool) -> [String : Any]
 ExternalMCP.claudeDesktopServers(existing:) | static func claudeDesktopServers(existing: [MCPServerEntry]) -> [MCPServerEntry]
-ExternalMCP.dismissAddAgain(_:) | func dismissAddAgain(_ name: String)
 ExternalMCP.importClaudeDesktop() | func importClaudeDesktop() -> Int
 ExternalMCP.isOn(_:) | static func isOn(_ name: String) -> Bool
 ExternalMCP.isOn(_:account:) | static func isOn(_ name: String, account: Account?) -> Bool
 ExternalMCP.keepOwnPageMarks() | static func keepOwnPageMarks()
+ExternalMCP.keepRunningServers() | static func keepRunningServers()
 ExternalMCP.knows(_:) | static func knows(_ name: String) -> Bool
 ExternalMCP.loadError | @Published var loadError: String? { get set }
 ExternalMCP.marksOutside(_:) | static func marksOutside(_ name: String) -> Bool
 ExternalMCP.moveSolo(_:from:to:) | static func moveSolo(_ tools: Set<String>, from old: String, to new: String)
+ExternalMCP.quietWaiting(_:) | func quietWaiting(_ name: String)
 ExternalMCP.reconnect(_:) | func reconnect(_ name: String)
 ExternalMCP.refresh(force:) | func refresh(force: Set<String> = [])
 ExternalMCP.remove(_:) | func remove(_ name: String) throws
@@ -51,7 +53,7 @@ ExternalMCP.savedServer(host:) | static func savedServer(host: String) -> String
 ExternalMCP.server(of:) | static func server(of name: String) -> String?
 ExternalMCP.servers | @Published var servers: [MCPServerEntry] { get set }
 ExternalMCP.setMarksOutside(_:_:) | func setMarksOutside(_ name: String, _ outside: Bool)
-ExternalMCP.setOn(_:_:) | func setOn(_ name: String, _ on: Bool)
+ExternalMCP.setOn(_:_:seen:) | func setOn(_ name: String, _ on: Bool, seen: MCPServerEntry? = nil)
 ExternalMCP.setReadOnly(_:_:_:) | func setReadOnly(_ server: String, _ tool: String, _ reads: Bool)
 ExternalMCP.setRule(_:_:_:) | func setRule(_ server: String, _ tool: String, _ rule: MCPToolRule?)
 ExternalMCP.setRules(_:_:) | func setRules(_ server: String, _ changes: [String : MCPToolRule?])
@@ -59,6 +61,9 @@ ExternalMCP.setSolo(_:_:_:) | func setSolo(_ server: String, _ tool: String, _ r
 ExternalMCP.setUsed(_:by:_:) | func setUsed(_ name: String, by account: Account, _ used: Bool)
 ExternalMCP.setUsedByAssistant(_:_:) | func setUsedByAssistant(_ name: String, _ used: Bool)
 ExternalMCP.shared | static let shared: ExternalMCP
+ExternalMCP.sharedError | @Published var sharedError: String? { get set }
+ExternalMCP.sharedFile | static var sharedFile: URL { get }
+ExternalMCP.sharedSkipped | @Published var sharedSkipped: [String : String] { get set }
 ExternalMCP.signIn(_:) | func signIn(_ name: String)
 ExternalMCP.signOut(_:) | func signOut(_ name: String)
 ExternalMCP.slowTools | var slowTools: [String] { get }
@@ -67,7 +72,6 @@ ExternalMCP.start() | func start()
 ExternalMCP.status | @Published var status: [String : ExternalMCP.Status] { get set }
 ExternalMCP.statusNow | var statusNow: [String : ExternalMCP.Status] { get }
 ExternalMCP.stopAll() | func stopAll()
-ExternalMCP.stopReadingSharedFile() | static func stopReadingSharedFile()
 ExternalMCP.tools() | func tools() -> [[String : Any]]
 ExternalMCP.tools(for:readOnly:) | func tools(for account: Account?, readOnly: Bool = false) -> [[String : Any]]
 ExternalMCP.usedBy(_:_:) | static func usedBy(_ name: String, _ account: Account) -> Bool
@@ -135,7 +139,9 @@ MCPServerEntry.normalized(_:) | static func normalized(_ raw: String) -> String
 MCPServerEntry.oauthClientID | var oauthClientID: String
 MCPServerEntry.parse(_:) | static func parse(_ text: String) -> [MCPServerEntry]
 MCPServerEntry.reserved | static let reserved: Set<String>
+MCPServerEntry.shared | var shared: Bool
 MCPServerEntry.shownCommand | var shownCommand: String { get }
+MCPServerEntry.shownEnvironment | var shownEnvironment: [String] { get }
 MCPServerEntry.url | var url: String
 MCPServerEntry.urlProblem(_:) | static func urlProblem(_ text: String) -> String?
 MCPServerEntry.words(_:) | static func words(_ line: String) -> [String]

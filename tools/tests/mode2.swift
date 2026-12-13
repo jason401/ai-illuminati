@@ -1916,9 +1916,9 @@ do {
            && codexArgs.contains("sandbox_workspace_write.writable_roots=[\"" + own + "\",\"" + SpaceStore.root.path + "\",\"" + linkedDir.path + "\"]"), "Codex may write the chat folder, the Spaces folder and the linked folder only")
     print("PASS: plain chat (auto pick 10% / weekly, Gemini in, Settings switches, Enterprise sides, limit handoff, YouTube via Gemini, chat and linked folders writable with backup and undo, shared read only)")
 
-    // AI Face is an outside MCP server like any other: the user pastes the entry its Connect another app… copies (env
-    // AIFACE_KEY) into Add Server…; its tools reach a model through the bridge as "ai-face__…" under the shared rules.
-    // mcp.json, where its old button wrote, is not read.
+    // AI Face is an outside MCP server like any other: its Connect writes it into mcp.json, the app's host file (the way it
+    // writes Claude desktop's config), which the app only reads. Its tools reach a model through the bridge as "ai-face__…"
+    // under the shared rules.
     let face = URL(fileURLWithPath: AccountStore.home).appendingPathComponent("Library/Application Support/AI Face")
     try! FileManager.default.createDirectory(at: face, withIntermediateDirectories: true)
     let calls = face.appendingPathComponent("calls.jsonl"), starts = face.appendingPathComponent("starts.txt")
@@ -1946,12 +1946,18 @@ do {
         """.utf8).write(to: script)
     let mcp = ExternalMCP.shared
     func settleMCP() { mcp.refreshAndWait(); RunLoop.main.run(until: Date().addingTimeInterval(0.1)) }
-    // What Connect another app… copies, pasted into Add Server… (the same name again: Replace, as the editor asks).
-    func add(key: String, args: [String] = [script.path], replace: Bool = true) {
-        let pasted = MCPServerEntry.parse(#"{"mcpServers":{"ai-face":{"command":"/usr/bin/python3","args":\#(String(decoding: try! JSONSerialization.data(withJSONObject: args), as: UTF8.self)),"env":{"AIFACE_KEY":"\#(key)"}}}}"#)
-        expect(pasted.count == 1 && pasted[0].name == "ai-face" && pasted[0].env == ["AIFACE_KEY": key], "AI Face's entry pastes as one server")
-        try! mcp.save(pasted[0], replacing: replace ? "ai-face" : nil)
-        settleMCP()
+    let sharedFile = ExternalMCP.sharedFile
+    // What AI Face's Connect writes for this app (integrations.py _json_install): its entry beside the others, the file
+    // swapped in whole, owner-only. nil: Disconnect (the entry gone).
+    func write(_ servers: [String: Any]) {
+        let temporary = sharedFile.deletingLastPathComponent().appendingPathComponent(".mcp-" + UUID().uuidString)
+        expect(FileManager.default.createFile(atPath: temporary.path, contents: try! JSONSerialization.data(withJSONObject: ["mcpServers": servers]),
+                                              attributes: [.posixPermissions: 0o600]) && rename(temporary.path, sharedFile.path) == 0, "mcp.json written as AI Face does")
+    }
+    let notes: [String: Any] = ["command": "/bin/sh", "args": ["-c", "exit 0"]]
+    func connect(_ entry: [String: Any]?) { write(["notes": notes].merging(entry.map { ["ai-face": $0] } ?? [:]) { a, _ in a }); settleMCP() }
+    func faceEntry(_ key: String?, args: [String] = [script.path], env: [String: String] = [:]) -> [String: Any] {
+        ["command": "/usr/bin/python3", "args": args, "env": env.merging(key.map { ["AIFACE_KEY": $0] } ?? [:]) { a, _ in a }]
     }
     func startCount() -> Int { ((try? String(contentsOf: starts, encoding: .utf8)) ?? "").split(separator: "\n").count }
     func offered() -> [String] { mcp.tools().compactMap { $0["name"] as? String }.filter { $0.hasPrefix("ai-face__") }.sorted() }
@@ -1961,48 +1967,39 @@ do {
     }
     let plain = chat.soloBinding(chat.currentID)
     expect(MCPServerEntry.validName("ai-face") && offered().isEmpty, "ai-face is a plain server name; nothing before AI Face connects")
-    // The update: mcp.json is no longer read. Only when it had "ai-face" (the app ran it) are its face tools allowed ahead
-    // of time (a rule the user set stays) and the user asked to add it again; its key is not copied.
-    let sharedFile = URL(fileURLWithPath: AccountStore.supportDir).appendingPathComponent("mcp.json")
-    try! JSONSerialization.data(withJSONObject: ["mcpServers": ["notes": ["command": "/bin/sh"]]]).write(to: sharedFile)
-    UserDefaults.app.removeObject(forKey: "mcpSharedFileDropped")
-    ExternalMCP.stopReadingSharedFile()
-    expect(MCPPermissions.saved("ai-face", "set_expression") == nil && ExternalMCP.addAgain.isEmpty, "no ai-face in mcp.json: nothing is saved or asked")
-    try! JSONSerialization.data(withJSONObject: ["mcpServers": ["ai-face": ["command": "/usr/bin/python3", "args": [script.path]]]]).write(to: sharedFile)
-    try! mcp.save(MCPServerEntry(name: "ai-face", command: "/bin/sh", args: ["-c", "exit 0"]), on: false)
-    UserDefaults.app.removeObject(forKey: "mcpSharedFileDropped")
-    ExternalMCP.stopReadingSharedFile()
-    expect(MCPPermissions.saved("ai-face", "set_expression") == nil && ExternalMCP.addAgain.isEmpty,
-           "a server the user saved as ai-face (it hid mcp.json's) gets no AI Face rules and no request")
-    try! mcp.remove("ai-face"); settleMCP()
-    try! JSONSerialization.data(withJSONObject: ["mcpServers": ["ai-face": ["command": "/usr/bin/python3", "args": [script.path], "env": ["AIFACE_AGENT": "illuminati"]],
-                                                                "notes": ["command": "/bin/sh"]]]).write(to: sharedFile)
+    // The update from the build with AI Face's own link (it ran mcp.json's "ai-face" when that was AI Face's program and
+    // not switched off): that program stays approved and the six face tools are allowed ahead of time. Checked once.
+    func update() { UserDefaults.app.removeObject(forKey: "mcpHostFileKept"); ExternalMCP.keepRunningServers() }
+    write(["ai-face": faceEntry(nil, args: [AccountStore.home + "/elsewhere.py"])])
+    update()
+    expect(ExternalMCP.approved["ai-face"] == nil && MCPPermissions.saved("ai-face", "set_expression") == nil, "not AI Face's program: nothing approved or saved")
+    write(["ai-face": faceEntry(nil, env: ["AIFACE_AGENT": "illuminati"])])
+    UserDefaults.app.set(["ai-face"], forKey: "mcpOff")
+    update()
+    expect(ExternalMCP.approved["ai-face"] == nil && MCPPermissions.saved("ai-face", "set_expression") == nil, "switched off in the old app: nothing approved or saved")
+    UserDefaults.app.removeObject(forKey: "mcpOff")
     MCPPermissions.set("ai-face", "show_clock", .block)
-    UserDefaults.app.removeObject(forKey: "mcpSharedFileDropped")
-    ExternalMCP.stopReadingSharedFile()
-    ExternalMCP.stopReadingSharedFile()   // once only
-    settleMCP()
+    update()
+    ExternalMCP.keepRunningServers()   // once only
+    connect(faceEntry(nil, env: ["AIFACE_AGENT": "illuminati"]))
     expect(["set_expression", "get_expression", "start_timer", "cancel_timer", "show_photo"].allSatisfy { MCPPermissions.saved("ai-face", $0) == .allow }
-           && MCPPermissions.saved("ai-face", "show_clock") == .block && MCPPermissions.saved("ai-face", "calendar_events") == nil,
-           "the six face tools are allowed ahead of time, the user's own rule stays, other tools keep their default")
-    expect(ExternalMCP.addAgain == ["ai-face"] && mcp.servers.isEmpty && !ExternalMCP.knows("ai-face") && !ExternalMCP.knows("notes"),
-           "mcp.json's servers are not run; the user is asked to add ai-face again")
-    // A key AI Face refuses: the server's own words, and no new start every 30 seconds.
-    add(key: "bad", replace: false)
-    expect(ExternalMCP.addAgain.isEmpty, "saving a server of that name ends the request")
-    expect(mcp.status["ai-face"]?.state == .failed && mcp.status["ai-face"]?.message?.contains("This key was disconnected in AI Face.") == true && startCount() == 1,
-           "a refused start is a failure with the server's message")
-    let retry = ExternalMCP.retryAfter
-    ExternalMCP.retryAfter = 0
-    settleMCP(); settleMCP()
-    expect(startCount() == 1, "a server that said no is not started again by the clock")
-    ExternalMCP.retryAfter = retry
-    // Connect another app… again in AI Face, pasted under the same name: replaced in place.
-    expect((try? mcp.save(MCPServerEntry(name: "ai-face", command: "/usr/bin/python3", args: [script.path]))) == nil, "a new server of a taken name is refused")
-    add(key: "k1")
-    expect(ExternalMCP.isOn("ai-face") && offered() == ["ai-face__calendar_events", "ai-face__set_expression"] && startCount() == 2,
-           "replaced: it connects at once, its tools under the server's name")
-    expect(!(String(data: (try? Data(contentsOf: sharedFile)) ?? Data(), encoding: .utf8) ?? "").contains("k1"), "mcp.json is never written")
+           && MCPPermissions.saved("ai-face", "show_clock") == .block && MCPPermissions.saved("ai-face", "calendar_events") == nil
+           && MCPPermissions.saved("notes", "set_expression") == nil,
+           "the six face tools are allowed ahead of time, the user's own rule stays, other tools and servers keep their default")
+    expect(ExternalMCP.isOn("ai-face") && mcp.servers.contains { $0.name == "ai-face" && $0.shared } && offered() == ["ai-face__calendar_events", "ai-face__set_expression"],
+           "the server the old link ran stays on: its tools under the server's name")
+    expect(!ExternalMCP.isOn("notes") && mcp.status["notes"]?.waiting == true && mcp.status["notes"]?.inbox == true && mcp.status["notes"]?.message != nil
+           && mcp.status["notes"]?.state == .off, "a server another app wrote waits switched off, in the inbox")
+    mcp.quietWaiting("notes"); settleMCP()
+    expect(mcp.status["notes"]?.waiting == true && mcp.status["notes"]?.inbox == false, "taken out of the inbox, still waiting in Settings")
+    expect(!FileManager.default.fileExists(atPath: ExternalMCP.file.path) || !(String(data: try! Data(contentsOf: ExternalMCP.file), encoding: .utf8) ?? "").contains("ai-face"),
+           "it is never copied into mcp-servers.json")
+    expect((try? mcp.remove("notes")) == nil && (try? mcp.save(MCPServerEntry(name: "ai-face", command: "/bin/echo"), replacing: "ai-face")) == nil,
+           "only the app that wrote it edits or removes it")
+    // AI Face starts and puts its key in (its status 'other' → Connect again): only the key changed, so it stays on.
+    let before = startCount()
+    connect(faceEntry("k1"))
+    expect(ExternalMCP.isOn("ai-face") && offered().count == 2 && startCount() == before + 1, "a new key: started again at once, still approved")
     expect(mcp.status["ai-face"]?.rules["calendar_events"] == .allow && mcp.status["ai-face"]?.rules["set_expression"] == .allow,
            "a read tool runs by default; the face tool runs as saved at the update")
     expect(manifest(plain)["face"] == nil && manifest(plain)["tools"] != nil, "the bridge has one socket, the app's gateway")
@@ -2034,26 +2031,79 @@ do {
     expect(replies.contains("ai-face__set_expression") && replies.contains("\"ok\""), "the bridge offers AI Face's tools and forwards a call")
     expect(recorded.contains("\"agent\": null") && recorded.contains("\"key\": \"k1\"") && recorded.contains("calendar_events"),
            "the server gets its own environment: only the key AI Face gave")
-    // A new key pasted again: the switch, the rules, Used by and the card identity stay; it runs with the new key.
+    // Disconnect and Connect again in AI Face (a new key): the switch, the rules, Used by and the card identity stay.
     mcp.setUsedByAssistant("ai-face", false)
     let identity = mcp.route("ai-face__set_expression")?.identity
-    add(key: "k2")
+    connect(faceEntry("k2"))
     _ = bridgeCall("ai-face__calendar_events")
     expect(ExternalMCP.isOn("ai-face") && ((try? String(contentsOf: calls, encoding: .utf8)) ?? "").contains("\"key\": \"k2\""), "a new key is in effect at once")
     expect(identity != nil && mcp.route("ai-face__set_expression")?.identity == identity && mcp.status["ai-face"]?.rules["set_expression"] == .allow
            && !ExternalMCP.usedByAssistant("ai-face"), "a key only in the environment: the same identity, rules and Used by")
-    // Another program pasted under the same name (the user confirmed Replace): the user's settings stay, cards re-check.
-    add(key: "k2", args: [script.path, "--other"])
-    expect(ExternalMCP.isOn("ai-face") && mcp.status["ai-face"]?.rules["set_expression"] == .allow && mcp.route("ai-face__set_expression")?.identity != identity,
-           "a changed command keeps the user's rules; a card approved before does not run on it")
-    mcp.setUsedByAssistant("ai-face", true)
+    // A key AI Face refuses: the server's own words, and no new start every 30 seconds; the next key starts at once.
+    connect(faceEntry("bad"))
+    let refused = startCount()
+    expect(mcp.status["ai-face"]?.state == .failed && mcp.status["ai-face"]?.message?.contains("This key was disconnected in AI Face.") == true,
+           "a refused start is a failure with the server's message")
+    let retry = ExternalMCP.retryAfter
+    ExternalMCP.retryAfter = 0
+    settleMCP(); settleMCP()
+    expect(startCount() == refused, "a server that said no is not started again by the clock")
+    ExternalMCP.retryAfter = retry
+    connect(faceEntry("k3", args: [script.path, "--key", "k3"]))
+    expect(ExternalMCP.isOn("ai-face") && mcp.status["ai-face"]?.state == .connected && startCount() == refused + 1, "a changed entry tries at once, also after a refusal")
+    connect(faceEntry("k3"))
+    expect(ExternalMCP.isOn("ai-face") && mcp.route("ai-face__set_expression")?.identity == identity, "a key in the arguments, or one taken out of them, is the same program")
+    // The user's own file unreadable: their names are unknown, so none of mcp.json's runs; approvals stay.
+    let ownFile = try? Data(contentsOf: ExternalMCP.file)
+    try! Data("{".utf8).write(to: ExternalMCP.file); settleMCP()
+    expect(!mcp.servers.contains { $0.shared } && offered().isEmpty && mcp.sharedError != nil && ExternalMCP.approved["ai-face"] != nil,
+           "mcp-servers.json damaged: mcp.json's servers wait, nothing is reset")
+    if let ownFile { try! ownFile.write(to: ExternalMCP.file) } else { try! FileManager.default.removeItem(at: ExternalMCP.file) }
+    settleMCP()
+    expect(ExternalMCP.isOn("ai-face") && mcp.status["ai-face"]?.state == .connected, "back once it reads again")
+    // Code that only mentions a key (an interpreter's -c) is part of the program, not a secret flag.
+    connect(faceEntry("k3", args: ["-cimport os # key=1", script.path]))
+    expect(!ExternalMCP.isOn("ai-face") && mcp.status["ai-face"]?.waiting == true, "code mentioning a key is approved with the program")
+    // Another program under the same name: off again, and nothing of the old approval, rules or Used by carries over.
+    connect(faceEntry("k3", args: [script.path, "--other"]))
+    expect(!ExternalMCP.isOn("ai-face") && offered().isEmpty && mcp.status["ai-face"]?.waiting == true && MCPPermissions.saved("ai-face", "set_expression") == nil
+           && ExternalMCP.usedByAssistant("ai-face"), "a changed command waits for the user again, its settings reset")
+    mcp.setOn("ai-face", true); settleMCP()
+    expect(mcp.status["ai-face"]?.state == .connected && mcp.status["ai-face"]?.rules["set_expression"] == .ask
+           && mcp.route("ai-face__set_expression")?.identity != identity, "turned on: its rules start at the default, old cards do not run on it")
+    connect(faceEntry("k3", args: [script.path, "--other"], env: ["PATH": AccountStore.home]))
+    expect(!ExternalMCP.isOn("ai-face") && mcp.status["ai-face"]?.waiting == true, "a changed PATH (another program may run) waits too")
+    // The question showed one entry and the file changed before the answer: nothing is approved.
+    let looked = mcp.servers.first { $0.name == "ai-face" }
+    connect(faceEntry("k3", args: [script.path, "--other"], env: ["PATH": AccountStore.home, "DB_PATH": "/x"]))
+    mcp.setOn("ai-face", true, seen: looked); settleMCP()
+    expect(!ExternalMCP.isOn("ai-face") && mcp.status["ai-face"]?.waiting == true, "any variable but a secret is approved with it; a stale question approves nothing")
+    mcp.setOn("ai-face", true, seen: mcp.servers.first { $0.name == "ai-face" }); settleMCP()
+    expect(ExternalMCP.isOn("ai-face") && mcp.status["ai-face"]?.state == .connected, "the entry shown is turned on")
+    // The user's own server of the same name wins; mcp.json's is shown as not used.
+    try! mcp.save(MCPServerEntry(name: "ai-face", command: "/usr/bin/python3", args: [script.path], env: ["AIFACE_KEY": "k3"])); settleMCP()
+    expect(mcp.sharedSkipped["ai-face"] != nil && mcp.servers.filter { $0.name == "ai-face" }.allSatisfy { !$0.shared }, "the user's server of the same name wins")
     try! mcp.remove("ai-face"); settleMCP()
-    expect(!mcp.servers.contains { $0.name == "ai-face" } && offered().isEmpty && MCPPermissions.saved("ai-face", "set_expression") == nil,
-           "Delete removes the server and its rules")
-    try? FileManager.default.removeItem(at: sharedFile)
+    // A file others may change, or a broken one: none of its servers runs.
+    try! FileManager.default.setAttributes([.posixPermissions: 0o666], ofItemAtPath: sharedFile.path); settleMCP()
+    expect(mcp.sharedError != nil && !mcp.servers.contains { $0.shared } && offered().isEmpty, "a file others can write is not used")
+    try! Data("{".utf8).write(to: sharedFile); try! FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: sharedFile.path); settleMCP()
+    expect(mcp.sharedError != nil && !mcp.servers.contains { $0.shared }, "a broken file is not used")
+    // Disconnect in AI Face (the entry gone): the server is gone. The app never wrote the file.
+    write(["notes": notes]); let written = try! Data(contentsOf: sharedFile); settleMCP()
+    expect(mcp.sharedError == nil && !mcp.servers.contains { $0.name == "ai-face" } && offered().isEmpty && (try! Data(contentsOf: sharedFile)) == written,
+           "Disconnect in AI Face removes the server; mcp.json is never written")
+    try? FileManager.default.removeItem(at: sharedFile); settleMCP()
+    mcp.setUsedByAssistant("ai-face", true)
+    ExternalMCP.approved = [:]
+    MCPPermissions.forget("ai-face")
     // The hidden secret flags in what is shown.
     expect(MCPServerEntry(name: "x", command: "/usr/bin/python3", args: ["s.py", "--key", "abc", "--token=xyz", "--keep"]).shownCommand
            == "/usr/bin/python3 s.py --key ••• --token=••• --keep", "a key in the arguments is not shown")
+    expect(MCPServerEntry(name: "x", command: "/bin/x", args: ["--api-key", "a", "--tls-keylog", "f"], env: ["AIFACE_KEY": "k", "MODE": "m"]).shownCommand
+           == "/bin/x --api-key ••• --tls-keylog f"
+           && MCPServerEntry(name: "x", command: "/bin/x", env: ["AIFACE_KEY": "k", "MODE": "m"]).shownEnvironment == ["AIFACE_KEY=•••", "MODE=m"],
+           "a secret flag or variable is a whole word of its name")
     // Codex's own MCP servers (AI Face's Connect adds one) are all switched off in every Codex run, like --strict-mcp-config for Claude.
     let codexHome = FileManager.default.temporaryDirectory.appendingPathComponent("mode2-codex-" + UUID().uuidString)
     try? FileManager.default.createDirectory(at: codexHome, withIntermediateDirectories: true)
@@ -2088,7 +2138,7 @@ do {
     chat.send(); waitFor(chat)
     expect(chat.current.turns.count == faceTurns + 1 && chat.current.turns.last?.final == "Still here." && !facePrompt.contains("<face>"),
            "no face rule in the prompt")
-    print("PASS: AI Face as a server the user adds (mcp.json not read, face tools allowed once at the update, refused key not restarted, same name replaced keeping rules, through the bridge with its own key, Codex servers off)")
+    print("PASS: AI Face as an mcp.json server (approved once at the update with its face tools, new servers wait, key change kept, refused key not restarted, command or PATH change re-asked, user's name wins, loose or broken file unused, through the bridge with its own key, Codex servers off)")
 }
 
 
@@ -4475,6 +4525,8 @@ func testExternalMCP() {
     expect(saved["note"] as? String == "keep" && (saved["mcpServers"] as? [String: Any])?["fake"] != nil && mode == 0o600, "saved owner-only, other fields kept")
     expect((try? mcp.save(MCPServerEntry(name: "fake", command: "x"))) == nil && (try? mcp.save(MCPServerEntry(name: "illuminati", command: "x"))) == nil,
            "a taken or reserved name is refused")
+    expect(!FileManager.default.fileExists(atPath: ExternalMCP.sharedFile.path) || !(String(data: try! Data(contentsOf: ExternalMCP.sharedFile), encoding: .utf8) ?? "").contains("fake"),
+           "other apps' mcp.json is not touched")
 
     // Connecting: a plain "python3" is found on PATH, tools of both pages offered under the server's name.
     settle()

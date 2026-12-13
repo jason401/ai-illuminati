@@ -167,9 +167,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PhoneUsage {
         updateProgressObservation = model.updater.$progress.removeDuplicates().receive(on: DispatchQueue.main)
             .sink { [weak self] in self?.panel.content.updateProgress = $0 }
         model.updater.start()
-        // The bridge's tool socket first, then the outside servers (Settings → MCP; AI Face is one the user adds there).
+        // The bridge's tool socket first, then the outside servers (Settings → MCP, and mcp.json's: AI Face's Connect writes there).
         ToolHub.shared.start()
-        ExternalMCP.stopReadingSharedFile()
+        ExternalMCP.keepRunningServers()
         ExternalMCP.shared.start()
         ExternalMCPInbox.start()
         AccountInbox.start(model: model)   // AI accounts that need a sign-in

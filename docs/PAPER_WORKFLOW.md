@@ -58,3 +58,33 @@ converted, and a symlinked `downloads` or `mcp` folder is refused.
 5. **Review meeting preset.** `convene_meeting` with `preset: "paper_review"`: the brief gets the three views (physics,
    experiment, skeptic) and the paper-review rules; the result tells the AI to save `reviews/<date>.md`, add a TODO per
    major finding and log it in PAPER.md.
+
+## App features, stage 2 (2026-12-12, chat folder PAPER_PLAN.md §10 ⑥–⑨)
+
+6. **PAPER.md in every answer.** A paper project's answer gets PAPER.md's `Status:` paragraph, `## Current stage` and
+   `## Next steps` (cut short) after the project rules, so a new chat starts where the paper is. The template has a Current
+   stage section and AGENTS.md asks the AI to keep the three current. A PAPER.md that is a link, or over 512 KB, is not read.
+7. **Paper status in Project info.** The info tab of a paper project shows the current stage, next steps, the app's
+   paper_check counts (errors, [TBD], [해석], rejected [해석], [ref?], citations without a quote), each claim of the Claims table
+   with its evidence (orange "no evidence" when empty) and status, the Figures table, and how many [해석] sentences wait in
+   the inbox; read off the main thread, again with Check again.
+8. **[해석] approval cards.** `paper_check --interpretations` lists open marks in prose with the sentence each one ends
+   (abbreviations like Fig. and Eq. do not end a sentence). The inbox has one row per paper with its first open sentence,
+   on the Mac and on the iPhone (an Apply/Reject card there): Approve writes `[해석✓]`, Reject `[해석✗]`, which paper_check
+   reports as an error ("rewrite or remove") so the next answer's fix round rewrites it. Only the mark changes and only when
+   the sentence is still where it was listed (else the list is read again); the file is committed alone when it had no
+   other change, otherwise left for the next answer's commit; nothing is pushed by the card; refused while an answer works
+   in that paper. Listed again after an answer that changed the paper, at app start and after each decision.
+9. **Word styles and refs.bib.** `tools/ieee_reference.py` (command `reference-docx`) turns pandoc's own reference.docx into
+   IEEE journal styles: US letter, Times 10 pt, justified, two 3.5 in columns, small-caps centered section heads, italic
+   subsection heads, bold 9 pt abstract, 8 pt captions and references (`--layout review`: one column, double spaced).
+   `build_docx.sh` makes it on its first run when the folder has none, and never replaces one (`--force` to remake).
+   Roman section numbers, a one-column title block and author footnotes are finished in Word after the freeze.
+   `mendeley_bibtex` with `save: true` writes the export to the paper's `sources/mendeley.bib` (or the chat folder when no
+   single paper project is writable), and `tools/bib_sync.py` (command `bib-sync`, `--write`) matches refs.bib entries by
+   DOI or title + year: keys stay, Mendeley's bibliographic fields and `x-source = {mendeley}` are written, cited keys
+   missing from refs.bib are added from the export, nothing is removed, and entries the library lacks are listed.
+
+Small fixes with it: the IEEE CSL fetched for a new paper is written only before the first commit (a late download is
+dropped instead of appearing afterwards), and a paper_review meeting keeps its preset on the meeting itself (a result
+never read leaves nothing behind).

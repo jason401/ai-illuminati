@@ -72,7 +72,41 @@ final class MendeleyTools: ToolProvider {
         }
         if name == Self.checkName { return check(arguments, context) }
         if name == Self.referenceCheckName { return reference(arguments, context) }
+        if name == "mendeley_bibtex", arguments["save"] as? Bool == true { return saveBibTeX(arguments, context) }
         return Mendeley.shared.call(name, arguments, account: context.asker)
+    }
+
+    // mendeley_bibtex with save (paper plan ⑨): the export as a file the paper's tools/bib_sync.py reads, never retyped by the AI.
+    // The one paper project among the chat's writable folders gets sources/mendeley.bib (replaced each time, a snapshot of the
+    // library); else the chat's own folder gets downloads/mendeley/<id>.bib. Never written through a link.
+    private func saveBibTeX(_ arguments: [String: Any], _ context: ToolContext) -> [String: Any] {
+        var plain = arguments; plain["save"] = nil
+        let result = Mendeley.shared.call("mendeley_bibtex", plain, account: context.asker)
+        guard result["isError"] as? Bool != true,
+              let text = (result["content"] as? [[String: Any]])?.compactMap({ $0["text"] as? String }).joined(), text.contains("@") else { return result }
+        let papers = context.roots.filter { $0.directory && $0.writable == true && PaperProject.isPaper($0.path) }
+        let base: URL, rel: String
+        if papers.count == 1 { base = URL(fileURLWithPath: papers[0].path); rel = "sources/mendeley.bib" }
+        else if let chat = PaperFetch.chatFolder(room: context.room, roots: context.roots) {
+            let id = ((arguments["folder_id"] ?? arguments["document_id"]) as? String ?? "library").filter { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }
+            base = chat; rel = "downloads/mendeley/" + (id.isEmpty ? "library" : String(id.prefix(80))) + ".bib"
+        } else { return ToolHub.failure(L("BibTeX를 저장할 논문 프로젝트나 채팅 폴더가 없어요. save 없이 불러 주세요.", "No paper project or chat folder to save the BibTeX in. Call it without save.")) }
+        let fm = FileManager.default
+        var path = base.path
+        for part in rel.split(separator: "/") {
+            path += "/" + part
+            if (try? fm.destinationOfSymbolicLink(atPath: path)) != nil {
+                return ToolHub.failure(L("\(rel) 경로에 링크가 있어서 저장하지 않았어요.", "Not saved: \(rel) goes through a link."))
+            }
+        }
+        let target = base.appendingPathComponent(rel)
+        do {
+            try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try text.write(to: target, atomically: true, encoding: .utf8)
+        } catch { return ToolHub.failure(error.localizedDescription) }
+        let count = text.split(separator: "\n").filter { $0.hasPrefix("@") }.count
+        let sync = papers.count == 1 ? "python3 tools/bib_sync.py --write (command bib-sync)" : "python3 tools/bib_sync.py \(target.path) --write"
+        return ["content": [["type": "text", "text": "Saved \(count) BibTeX entries to \(target.path). In the paper project, run \(sync) to update manuscript/refs.bib (keys kept, nothing removed)."]], "isError": false]
     }
 
     // A write handler supplies one readable preview per target, all on the same card.

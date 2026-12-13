@@ -56,10 +56,12 @@ enum ChatInputRequest {
 // The rest wait on the user without an answer box: an approval that ran out of time (Ask again), a split stopped with
 // its main room or by a restart (Continue / Discard), a chat whose answer failed and was not read yet (Try again; it
 // leaves Unread for here), a background job that failed after the answer, an outside MCP server that wants its sign-in.
+// A paper project's [해석] sentences wait for Approve or Reject, one row per paper (PaperInbox).
 enum InboxCheck: Identifiable {
     case todo(TodoItem), request(room: UUID, name: String, text: String, at: Date), knowledge(KnowledgeApproval)
     case expired(ProjectApproval), split(Split), failed(room: UUID, name: String, text: String, at: Date)
     case job(room: UUID, turn: UUID, name: String, text: String, at: Date), login(InboxLogin), memoryKind(ProjectMemoryKindChange)
+    case interpretation(PaperInbox.Paper)
     var id: UUID {
         switch self {
         case .todo(let t): return t.id
@@ -70,6 +72,7 @@ enum InboxCheck: Identifiable {
         case .job(_, let turn, _, _, _): return turn
         case .login(let l): return l.id
         case .memoryKind(let k): return k.id
+        case .interpretation(let p): return p.id
         }
     }
     var at: Date {
@@ -81,6 +84,7 @@ enum InboxCheck: Identifiable {
         case .split(let s): return s.parts.compactMap(\.finished).max() ?? s.created
         case .login(let l): return l.at
         case .memoryKind(let k): return k.at
+        case .interpretation(let p): return p.since
         }
     }
 }
@@ -113,7 +117,8 @@ struct Inbox {
 
     static func make(requests: [ProjectApproval], todos: TodoData, conversations: [Conversation], running: Set<UUID>,
                      knowledge: [KnowledgeApproval] = [], expired: [ProjectApproval] = [], splits: [Split] = [],
-                     unread: [UUID: Date] = [:], logins: [InboxLogin] = [], kinds: [ProjectMemoryKindChange] = []) -> Inbox {
+                     unread: [UUID: Date] = [:], logins: [InboxLogin] = [], kinds: [ProjectMemoryKindChange] = [],
+                     papers: [PaperInbox.Paper] = []) -> Inbox {
         let todoRooms = Set(todos.items.compactMap(\.room))
         var chatChecks: [InboxCheck] = []
         for chat in conversations where !running.contains(chat.id) && !todoRooms.contains(chat.id) {
@@ -130,6 +135,7 @@ struct Inbox {
         let stopped = splits.filter { split in split.stopped && conversations.contains { $0.id == split.room } }.map(InboxCheck.split)
         let check = todos.items.filter { $0.state == .review }.map(InboxCheck.todo) + chatChecks + knowledge.map(InboxCheck.knowledge)
             + expired.map(InboxCheck.expired) + stopped + logins.map(InboxCheck.login) + kinds.map(InboxCheck.memoryKind)
+            + papers.filter { !$0.items.isEmpty }.map(InboxCheck.interpretation)
         return Inbox(blocked: BlockedItem.all(requests: requests, todos: todos),
                      check: check.sorted { $0.at != $1.at ? $0.at > $1.at : $0.id.uuidString < $1.id.uuidString })
     }
@@ -139,7 +145,7 @@ struct Inbox {
         let center = ProjectCenter.shared
         return make(requests: center.requests, todos: TodoStore.shared.snapshot, conversations: d.conversations, running: d.runningRooms,
                     knowledge: KnowledgeInbox.shared.items, expired: center.expired, splits: d.splitRecords.values.flatMap { $0 },
-                    unread: d.unreadRooms, logins: InboxOutside.shared.all, kinds: KnowledgeInbox.shared.kinds)
+                    unread: d.unreadRooms, logins: InboxOutside.shared.all, kinds: KnowledgeInbox.shared.kinds, papers: PaperInbox.shared.papers)
     }
 
     // A chat whose last answer failed (an error, or every reply failed) and that was not read since: here instead of
@@ -199,6 +205,7 @@ struct InboxPanel: View {
     @ObservedObject private var details = InboxDetails.shared
     @ObservedObject private var knowledge = KnowledgeInbox.shared
     @ObservedObject private var outside = InboxOutside.shared
+    @ObservedObject private var paperInbox = PaperInbox.shared
 
     var body: some View {
         let inbox = Inbox.of(discussion)
@@ -356,6 +363,14 @@ struct InboxPanel: View {
                     notice(title, ProjectMemoryKindApproval.decide(change, apply: apply), id: change.id)
                 }
             }
+        case .interpretation(let paper):
+            let line = PaperInbox.line(paper), chat = discussion.conversations.contains { $0.id == paper.room }
+            VStack(alignment: .leading, spacing: 0) {
+                row(paper.id, .yellow, name: paper.name, line: line, time: nil,
+                    help: L("저자가 승인해야 하는 해석 문장이에요. 거절하면 AI가 다음 답에서 고쳐 써요.", "Interpretation sentences wait for the author. Rejected ones are rewritten by the AI in its next answer."),
+                    open: chat ? { discussion.open(paper.room) } : nil)
+                if let item = paper.items.first { interpretationBox(item) }
+            }
         case .expired(let request):
             let home = discussion.approvalHome(request.room)
             VStack(alignment: .leading, spacing: 0) {
@@ -437,6 +452,33 @@ struct InboxPanel: View {
         alert.informativeText = L("작업 폴더와 브랜치를 지워요. 합치지 않은 커밋도 같이 지워져요.", "Their work trees and branches are removed, with commits not merged.")
         alert.addButton(withTitle: L("버리기", "Discard")); alert.addButton(withTitle: L("취소", "Cancel"))
         return alert.runModal() == .alertFirstButtonReturn
+    }
+
+    // A [해석] sentence as the paper reads it, where it is, then Reject (the AI rewrites it) / Approve.
+    private func interpretationBox(_ item: PaperProject.Interpretation) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(PaperInbox.detail(item)).font(.system(size: 11)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(6).background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 6))
+            if let note = details.failed[item.id] {
+                Text(note).font(.system(size: 11)).foregroundColor(.red).fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(spacing: 8) {
+                Text(item.file + ":\(item.line)").font(.system(size: 10, design: .monospaced)).foregroundColor(.secondary).lineLimit(1)
+                Spacer()
+                Button(L("거절 (고쳐 쓰기)", "Reject (rewrite)")) { decideInterpretation(item, approve: false) }
+                    .help(L("[해석✗]로 표시해요. paper_check가 오류로 잡아서 AI가 다음 답에서 고쳐 쓰거나 지워요.", "Marks it [해석✗]: paper_check reports it, and the AI rewrites or removes it in its next answer."))
+                Button(L("승인", "Approve")) { decideInterpretation(item, approve: true) }.buttonStyle(.borderedProminent)
+                    .help(L("[해석✓]로 표시해요 (Word로 만들 때 표시는 지워져요).", "Marks it [해석✓] (the mark is dropped when the Word file is made)."))
+            }
+            .font(.system(size: 12)).controlSize(.small)
+        }
+        .padding(.leading, 23).padding(.trailing, 8).padding(.bottom, 8)
+    }
+    private func decideInterpretation(_ item: PaperProject.Interpretation, approve: Bool) {
+        details.notice = nil
+        let why = paperInbox.decide(item.id, approve: approve, discussion: discussion) ?? L("이미 처리됐어요.", "Already handled.")
+        details.failed[item.id] = why.isEmpty ? nil : why
     }
 
     // The review's change as a diff (only the changed lines until Details), then Reject / Apply.

@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
-"""tools/paper/paper_check.py, cite_evidence.py and data_manifest.py on a throwaway paper folder (no network: the lookups get a fake fetch)."""
-import contextlib, io, json, os, shutil, sys, tempfile, unittest, urllib.error
+"""tools/paper/paper_check.py, cite_evidence.py, data_manifest.py, bib_sync.py and ieee_reference.py on a throwaway paper folder
+(no network: the lookups get a fake fetch)."""
+import contextlib, io, json, os, shutil, sys, tempfile, unittest, urllib.error, zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "paper"))
 import paper_check as pc  # noqa: E402
 import cite_evidence as ce  # noqa: E402
 import data_manifest as dm  # noqa: E402
+import bib_sync as bs  # noqa: E402
+import ieee_reference as ir  # noqa: E402
 
 TEMPLATE = os.path.join(HERE, "..", "paper", "template")
 
@@ -158,6 +161,128 @@ class PaperCheckTests(unittest.TestCase):
         finally:
             pc.CONFINE = None
             shutil.rmtree(secret)
+
+
+    def test_interpretations_and_rejected_marks(self):
+        self.write("manuscript/main.md",
+                   "Intro. The width is set by the wave (Fig. 1). So the focus is small. [해석] It stays. Next [@lamb1917]. [해석]\n"
+                   "<!-- A comment with [해석] is not prose. -->\n"
+                   "The bond is narrow at [[0.74 mm|theory.T250.d3db_mm]] here. [해석✗]\n\n*Fig. 1. Concept.*\n")
+        found = pc.interpretations(self.root)
+        self.assertEqual([(i["line"], i["index"]) for i in found], [(1, 0), (1, 1)])
+        self.assertEqual(found[0]["sentence"], "So the focus is small.")
+        self.assertEqual(found[1]["sentence"], "Next [@lamb1917].")
+        report = pc.check(self.root)
+        self.assertTrue(any("rejected by the author" in m for m in self.levels(report, "ERROR")))
+        # A mark in inline code, math or a comment on the same line is not a card.
+        self.write("manuscript/main.md", "Write `[해석]` after it. <!-- [해석] --> The focus is small. [해석] And $[해석]$ here.\n")
+        self.assertEqual([(i["sentence"], i["shown"]) for i in pc.interpretations(self.root)], [("The focus is small.", "The focus is small.")])
+        # Abbreviations do not end a sentence.
+        self.write("manuscript/main.md", "As shown in Fig. 2 and Eq. 3, the skull acts as a thin layer (Fig. 7). [해석]\n")
+        self.assertEqual(pc.interpretations(self.root)[0]["sentence"], "As shown in Fig. 2 and Eq. 3, the skull acts as a thin layer (Fig. 7).")
+
+
+class BibSyncTests(unittest.TestCase):
+    REFS = ("% kept comment\n@article{Menz2019Radiation, note = {mendeley}, title = {{Radiation Force}}, year = {2019}, author = {Menz, M}, doi = {10.1523/X.1}}\n"
+            "@book{Kino1987, title = {{Acoustic Waves}}, year = {1987}}\n")
+    EXPORT = ("@article{Menz2019,\nabstract = {long},\nauthor = {Menz, Mike D. and Ye, Patrick},\ndoi = {https://doi.org/10.1523/x.1},\n"
+              "file = {:a.pdf:pdf},\njournal = {J. Neurosci.},\ntitle = {{Radiation Force}},\nyear = {2019}\n}\n"
+              "@article{New2025,\nauthor = {Doe, J},\ntitle = {Something {nested {deep}} \"quoted\"},\nyear = 2025,\ndoi = {10.1/ABC}\n}\n")
+
+    def test_sync_keeps_keys_adds_cited_and_lists_missing(self):
+        text, report = bs.sync(self.REFS, self.EXPORT, {"Menz2019Radiation", "New2025", "Gone2020"})
+        self.assertIn("% kept comment", text)
+        menz = next(e for e in bs.parse(text) if e.key == "Menz2019Radiation")
+        self.assertEqual((menz.get("author"), menz.get("journal"), menz.get("note"), menz.get("x-source"), menz.get("doi")),
+                         ("Menz, Mike D. and Ye, Patrick", "J. Neurosci.", "mendeley", "mendeley", "10.1523/X.1"))
+        self.assertEqual(menz.get("abstract") + menz.get("file"), "")
+        new = next(e for e in bs.parse(text) if e.key == "New2025")
+        self.assertEqual((new.get("doi"), new.get("title")), ("10.1/abc", "Something {nested {deep}} \"quoted\""))
+        self.assertTrue(any(line.startswith("not in Mendeley: Kino1987") for line in report))
+        self.assertTrue(any("Gone2020" in line and "neither" in line for line in report))
+        again, _ = bs.sync(text, self.EXPORT, {"Menz2019Radiation", "New2025"})
+        self.assertEqual(again, text, "a second sync changes nothing")
+
+    def test_unreadable_fields_and_other_doi_are_left_alone(self):
+        refs = ('@string{jn = "J. Neurosci."}\n@article{Menz2019Radiation, title = "Radiation" # " Force", year = {2019}, doi = {10.1523/X.1}, note = {keep}}\n'
+                '@article{Twin2020, title = {{Same Title}}, year = {2020}, doi = {10.9/one}}\n')
+        export = ("@article{Menz2019, title = {{Radiation Force}}, year = {2019}, doi = {10.1523/x.1}, author = {Menz, M}}\n"
+                  "@article{Twin, title = {Same Title}, year = {2020}, doi = {10.9/two}, author = {Other, A}}\n")
+        text, report = bs.sync(refs, export, set())
+        self.assertEqual(text, refs, "nothing is rewritten")
+        self.assertTrue(any(line.startswith("left as written: Menz2019Radiation") for line in report))
+        self.assertTrue(any(line.startswith("DOI differs: Twin2020") for line in report))
+
+    def test_write_and_dry_run(self):
+        root = tempfile.mkdtemp(prefix="bib-sync-")
+        self.addCleanup(shutil.rmtree, root)
+        os.makedirs(os.path.join(root, "manuscript")); os.makedirs(os.path.join(root, "sources"))
+        for rel, text in (("manuscript/refs.bib", self.REFS), ("sources/mendeley.bib", self.EXPORT), ("manuscript/main.md", "See [@New2025].\n")):
+            with open(os.path.join(root, rel), "w", encoding="utf-8") as f:
+                f.write(text)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(bs.main(["--root", root]), 0)
+        with open(os.path.join(root, "manuscript/refs.bib"), encoding="utf-8") as f:
+            self.assertEqual(f.read(), self.REFS, "a dry run writes nothing")
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(bs.main(["--root", root, "--write"]), 0)
+        with open(os.path.join(root, "manuscript/refs.bib"), encoding="utf-8") as f:
+            self.assertIn("@article{New2025", f.read())
+
+
+class IEEEReferenceTests(unittest.TestCase):
+    STYLES = ('<?xml version="1.0"?><w:styles xmlns:w="w"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:asciiTheme="minorHAnsi"/><w:sz w:val="24"/></w:rPr>'
+              '</w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="200"/></w:pPr></w:pPrDefault></w:docDefaults>'
+              '<w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:pPr><w:spacing w:before="360"/></w:pPr>'
+              '<w:rPr><w:rFonts w:asciiTheme="majorHAnsi"/><w:color w:val="0F4761"/></w:rPr></w:style>'
+              '<w:style w:type="paragraph" w:styleId="BodyText"><w:name w:val="Body Text"/><w:pPr /></w:style></w:styles>')
+    DOCUMENT = '<w:document xmlns:w="w"><w:body><w:p/><w:sectPr><w:footnotePr><w:numRestart w:val="eachSect"/></w:footnotePr></w:sectPr></w:body></w:document>'
+
+    def base(self):
+        out = io.BytesIO()
+        with zipfile.ZipFile(out, "w") as z:
+            z.writestr("word/styles.xml", self.STYLES); z.writestr("word/document.xml", self.DOCUMENT); z.writestr("[Content_Types].xml", "<Types/>")
+        return out.getvalue()
+
+    def test_styles_and_page(self):
+        made = zipfile.ZipFile(io.BytesIO(ir.build(self.base(), "two-column")))
+        styles, document = made.read("word/styles.xml").decode(), made.read("word/document.xml").decode()
+        self.assertNotIn("Theme", styles.split("<w:style ")[0], "the default font is Times, not the theme's")
+        self.assertIn('<w:sz w:val="20"/>', styles.split("<w:style ")[0])
+        heading = styles.split('w:styleId="Heading1"')[1].split("</w:style>")[0]
+        self.assertIn("<w:smallCaps/>", heading); self.assertIn('<w:jc w:val="center"/>', heading); self.assertNotIn("0F4761", heading)
+        self.assertEqual(heading.count("<w:pPr>"), 1)
+        self.assertIn('<w:jc w:val="both"/>', styles.split('w:styleId="BodyText"')[1])
+        self.assertIn('<w:cols w:num="2" w:space="360"/>', document); self.assertIn('w:w="12240"', document)
+        review = zipfile.ZipFile(io.BytesIO(ir.build(self.base(), "review"))).read("word/document.xml").decode()
+        self.assertNotIn('w:num="2"', review)
+        self.assertIn('w:line="480"', zipfile.ZipFile(io.BytesIO(ir.build(self.base(), "review"))).read("word/styles.xml").decode())
+
+    @unittest.skipUnless(ir.pandoc(), "pandoc not installed")
+    def test_with_pandoc_never_overwrites(self):
+        root = tempfile.mkdtemp(prefix="ieee-ref-")
+        self.addCleanup(shutil.rmtree, root)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(ir.main([root]), 0)
+        path = os.path.join(root, "manuscript", "reference.docx")
+        self.assertIn("word/styles.xml", zipfile.ZipFile(path).namelist())
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(ir.main([root]), 1)
+
+    def test_from_official_template(self):
+        root = tempfile.mkdtemp(prefix="ieee-from-")
+        self.addCleanup(shutil.rmtree, root)
+        source, template = os.path.join(root, "IEEE.docx"), self.base()
+        with open(source, "wb") as f:
+            f.write(template)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(ir.main([root, "--from", source]), 0)
+        with open(os.path.join(root, "manuscript", "reference.docx"), "rb") as f:
+            self.assertEqual(f.read(), template)
+        with open(os.path.join(root, "not.docx"), "w") as f:
+            f.write("text")
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(ir.main([root, "--from", os.path.join(root, "not.docx"), "--force"]), 1)
 
 
 class CiteEvidenceTests(unittest.TestCase):

@@ -428,6 +428,8 @@ public final class Discussion: ObservableObject {
         restoreDraft()
         linkChatTools()
         SidebarFold.shared.adoptPins(conversations)
+        // Paper projects' [해석] sentences waiting for the author (PaperInbox).
+        PaperInbox.shared.start(conversations)
         // Splits left from before (Delegate.swift): checked against Git and shown as cards, never continued by themselves.
         watchSplits()
         if !SplitStore.shared.rooms().isEmpty {

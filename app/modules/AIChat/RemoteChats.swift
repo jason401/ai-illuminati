@@ -181,6 +181,14 @@ public enum RemoteChats {
                 row["approval"] = k.id.uuidString; row["detail"] = ProjectMemoryKindApproval.diff(k).map(\.marked).joined(separator: "\n")
                 row["allowLabel"] = L("적용", "Apply"); row["denyLabel"] = L("거절", "Reject")
                 return row
+            case .interpretation(let paper):
+                // Shown as a knowledge change: the page's Apply / Reject card, POST /api/approval/<id> (decide below).
+                guard let item = paper.items.first else { return entry(paper.id, "yellow", "knowledge", name: paper.name, line: PaperInbox.line(paper), time: nil, room: nil) }
+                var row = entry(item.id, "yellow", "knowledge", name: paper.name, line: PaperInbox.line(paper) + " · " + String(item.shown.prefix(120)),
+                                time: nil, room: chat(paper.room))
+                row["approval"] = item.id.uuidString; row["detail"] = item.file + ":\(item.line)\n\n" + PaperInbox.detail(item)
+                row["allowLabel"] = L("승인", "Approve"); row["denyLabel"] = L("거절 (고쳐 쓰기)", "Reject (rewrite)")
+                return row
             case .login(let login) where login.account != nil:
                 // The sign-in opens Terminal and a browser on the Mac, so from here it can only be taken out.
                 var row = entry(login.id, "yellow", "login", name: login.server,
@@ -292,6 +300,8 @@ public enum RemoteChats {
         guard let r = ProjectCenter.shared.requests.first(where: { $0.id == id }) else {
             // A knowledge review's change waiting in the inbox (회의 3/3): Allow applies it, Deny rejects it.
             if let why = decideKnowledge(id, apply: allow) { return why.isEmpty ? nil : why }
+            // A paper's [해석] sentence (PaperInbox): Allow approves it, Deny rejects it.
+            if let why = PaperInbox.shared.decide(id, approve: allow, discussion: d) { return why.isEmpty ? nil : why }
             return L("이미 처리된 요청이에요.", "This request was already decided.")
         }
         if allow, always, let remember = r.alwaysAllow { remember(); ProjectCenter.shared.decide(id, allow: true); return nil }

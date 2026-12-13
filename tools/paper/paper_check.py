@@ -11,6 +11,7 @@ so it runs with the system Python and inside the paper's own folder.
   python3 tools/paper_check.py --strict            untraced numbers, open [해석]/[TBD] marks become errors
   python3 tools/paper_check.py --export build/main.md   write the manuscript with the marks removed (for pandoc)
   python3 tools/paper_check.py --confined          read nothing outside the paper folder (links, absolute paths; the app's run)
+  python3 tools/paper_check.py --interpretations   list the open [해석] sentences as JSON (the app's approval cards)
 Exit 1 when there are errors.
 """
 from __future__ import annotations
@@ -35,6 +36,9 @@ CAPTION = re.compile(r"^\s*(?:!\[)?[*_]*\s*Fig(?:ure)?\.?\s*(\d+)\.")
 IMAGE = re.compile(r"!\[[^\]]*\]\(([^)\s]+)")
 INTERP_OPEN = re.compile(r"\[(?:해석|interp)\]")
 INTERP_DONE = re.compile(r"[ \t]*\[(?:해석|interp)✓\]")
+INTERP_REJECTED = re.compile(r"\[(?:해석|interp)✗\]")   # the author's Reject on the app's card: rewrite or remove
+SENTENCE_END = re.compile(r"(?:[.!?]|\[(?:해석|interp)[✓✗]?\])[\"')\]]*\s+")
+ABBREVIATION = re.compile(r"(?:\b(?:Figs?|Eqs?|Refs?|Secs?|Tabs?|No|al|vs|cf|approx|ca|e\.g|i\.e)|\b[A-Z])\.[\"')\]]*\s+$")
 PLACEHOLDER = re.compile(r"\[(?:(?:TBD|ref\??)(?:\s*:[^\]]*)?|확인[^\]]*|x)\]|\bTODO\b", re.IGNORECASE)   # [TBD: what is missing] too
 SKIP_LINE = "<!-- untraced-ok -->"
 THRESHOLDS = re.compile(r"^[-−]\s?(?:3|6|10|20)\s?dB$")   # "−3 dB width" names a threshold, not a result
@@ -124,9 +128,11 @@ def manuscript_files(root):
     return [os.path.join(folder, n) for n in sorted(os.listdir(folder)) if n.endswith(".md")]
 
 
-def prose_lines(text):
-    """(line number, line) outside fenced code, HTML comments and display math; inline code and math blanked."""
+def prose_lines(text, mask=False):
+    """(line number, line) outside fenced code, HTML comments and display math; inline code and math blanked.
+    mask: every left-out part becomes spaces of the same length, so positions match the file's line."""
     out, fence, comment, math = [], False, False, False
+    gone = (lambda m: " " * len(m.group(0))) if mask else ""
     for n, line in enumerate(text.splitlines(), 1):
         s = line.strip()
         if s.startswith("```") or s.startswith("~~~"):
@@ -137,7 +143,8 @@ def prose_lines(text):
         if comment:
             if "-->" in line:
                 comment = False
-                line = line.split("-->", 1)[1]
+                head, line = line.split("-->", 1)
+                line = " " * (len(head) + 3) + line if mask else line
             else:
                 continue
         if s.startswith("$$"):
@@ -146,11 +153,12 @@ def prose_lines(text):
         if math:
             continue
         keep = SKIP_LINE in line
-        line = re.sub(r"<!--.*?-->", "", line)
+        line = re.sub(r"<!--.*?-->", gone, line)
         if "<!--" in line:
-            line, comment = line.split("<!--", 1)[0], True
-        line = re.sub(r"`[^`]*`", " ", line)
-        line = re.sub(r"\$[^$]+\$", " ", line)
+            head, comment = line.split("<!--", 1)[0], True
+            line = head.ljust(len(line)) if mask else head
+        line = re.sub(r"`[^`]*`", gone or " ", line)
+        line = re.sub(r"\$[^$]+\$", gone or " ", line)
         out.append((n, line, keep))
     return out
 
@@ -385,6 +393,8 @@ def check(root, online=False, rehash=False, strict=False, fetch=http_json):
                     cited.setdefault(m.group(1), []).append(f"{rel}:{n}")
             for m in INTERP_OPEN.finditer(line):
                 (report.error if strict else report.warn)(f"{rel}:{n}", "interpretation not yet approved by the author ([해석] → [해석✓])")
+            for m in INTERP_REJECTED.finditer(line):
+                report.error(f"{rel}:{n}", "interpretation rejected by the author ([해석✗]): rewrite the sentence and mark it [해석] again, or remove it")
             for m in PLACEHOLDER.finditer(TAG.sub(" ", line)):
                 (report.error if strict else report.warn)(f"{rel}:{n}", f"open placeholder {m.group(0)}")
     check_citations(root, cited, report, online, fetch)
@@ -394,6 +404,27 @@ def check(root, online=False, rehash=False, strict=False, fetch=http_json):
     if results:
         report.info("results", f"{len(used & set(results))} of {len(results)} result values are used in the text")
     return report
+
+
+def interpretations(root):
+    """Open [해석] marks in prose: file, line, the sentence the mark ends (as written in the file) and which mark of that line it is."""
+    out = []
+    for path in manuscript_files(root):
+        rel = os.path.relpath(path, root)
+        raw = read(path).splitlines()
+        # Marks found on the masked line (same positions): one inside inline code, math or a comment is not a card.
+        for n, line, _ in prose_lines(read(path), mask=True):
+            text = raw[n - 1]
+            for k, m in enumerate(INTERP_OPEN.finditer(line)):
+                # Sentence ends found on the masked line too; the sentence itself as written (the app matches it), shown without comments.
+                start, head = 0, line[:m.start()].rstrip()
+                for b in SENTENCE_END.finditer(head):
+                    if b.end() < len(head) and not ABBREVIATION.search(head[:b.end()]):
+                        start = b.end()
+                sentence = text[start:m.start()].strip()
+                shown = " ".join(re.sub(r"<!--.*?-->", " ", TAG.sub(lambda t: t.group(1), sentence)).split())
+                out.append({"file": rel, "line": n, "index": k, "sentence": sentence, "shown": shown})
+    return out
 
 
 def export(root, out):
@@ -417,10 +448,14 @@ def main(argv=None):
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--export")
     ap.add_argument("--confined", action="store_true")
+    ap.add_argument("--interpretations", action="store_true")
     a = ap.parse_args(argv)
     root = os.path.abspath(a.root)
     global CONFINE
     CONFINE = os.path.realpath(root) if a.confined else None
+    if a.interpretations:
+        print(json.dumps(interpretations(root), ensure_ascii=False))
+        return 0
     report = check(root, a.online, a.data, a.strict)
     print(json.dumps(report.items, ensure_ascii=False, indent=1) if a.json else report.text())
     if a.export:

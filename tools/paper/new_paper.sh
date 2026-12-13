@@ -7,7 +7,7 @@ HERE=${0:A:h}; DEST=${1:A}
 [[ -e $DEST && -n $(ls -A "$DEST" 2>/dev/null) ]] && { echo "not empty: $DEST" >&2; exit 1 }
 mkdir -p "$DEST"
 cp -R "$HERE/template/." "$DEST/"
-cp "$HERE/paper_check.py" "$HERE/cite_evidence.py" "$HERE/data_manifest.py" "$DEST/tools/"
+cp "$HERE/paper_check.py" "$HERE/cite_evidence.py" "$HERE/data_manifest.py" "$HERE/ieee_reference.py" "$HERE/bib_sync.py" "$DEST/tools/"
 # CSL style (CC BY-SA 3.0, citation-style-language/styles); without it pandoc uses its default style.
 curl -fsSL -o "$DEST/manuscript/ieee.csl" https://raw.githubusercontent.com/citation-style-language/styles/master/ieee.csl \
   || echo "note: ieee.csl not downloaded; add it to manuscript/ later" >&2

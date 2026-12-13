@@ -2677,6 +2677,8 @@ func testPaperProject() {
     }
     expect(prompts.count == 2 && prompts.allSatisfy { $0.contains("[paper_check before this answer: 1 errors left") && $0.contains("theory.x") },
            "the errors left reach every next answer until a check is clean: \(prompts.map { $0.contains("[paper_check before") })")
+    expect(prompts.allSatisfy { $0.contains("[Paper state from PAPER.md") && $0.contains("Current stage:\n0 start") },
+           "every answer gets PAPER.md's status and current stage (⑥)")
     try! "The width is [[1.0 mm|theory.x]].\n".write(to: main, atomically: true, encoding: .utf8)
     _ = git(["add", "-A"]); _ = git(["commit", "-qm", "Fixed by hand"])
     chat.draft = "only talk"; chat.send()
@@ -2713,7 +2715,87 @@ func testPaperProject() {
     expect(spin(60) { !chat2.anyRunning && chat2.current.turns.last?.paperCheck != nil }, "the turn that made the paper is checked within 60 s")
     expect(chat2.current.turns.last?.paperCheck?.errors == 1 && chat2.current.turns.last?.inputRequest == "Which width?",
            "a new paper's errors show at once, and the fix reply's request is kept: \(String(describing: chat2.current.turns.last?.inputRequest))")
+    // Stage 2. ⑥ PAPER.md's state: status, current stage and next steps, cut short; nothing for a plain folder or a linked PAPER.md.
+    let paperMD = root.appendingPathComponent("PAPER.md")
+    var paperText = try! String(contentsOf: paperMD, encoding: .utf8)
+    paperText = paperText.replacingOccurrences(of: "## Next steps\n- ", with: "## Next steps\n1. Draw Fig. 2(a)\n2. Author: raw data paths\n- ")
+    paperText = paperText.replacingOccurrences(of: "| C1 |  |  | open / supported / dropped |",
+                                               with: "| C1 | Width is 0.36 λ | results/theory.json | supported |\n| C2 | Depth law |  | open |")
+    paperText = paperText.replacingOccurrences(of: "| fig | shows | made by | data status |\n|---|---|---|---|", with: "| fig | shows | made by | data status |\n|---|---|---|---|\n| 1 | concept | illustrations/fig1.py | done |")
+    try! paperText.write(to: paperMD, atomically: true, encoding: .utf8)
+    let brief = PaperProject.brief(root.path) ?? ""
+    expect(brief.contains("Status: DRAFT v0") && brief.contains("Current stage:\n0 start") && brief.contains("1. Draw Fig. 2(a)") && PaperProject.brief(plain.path) == nil,
+           "the brief has the status, stage and next steps: \(brief)")
+    let linked = URL(fileURLWithPath: AccountStore.home).appendingPathComponent("paper-linked-" + UUID().uuidString)
+    try! fm.createDirectory(at: linked.appendingPathComponent("manuscript"), withIntermediateDirectories: true); defer { try? fm.removeItem(at: linked) }
+    try! fm.createSymbolicLink(at: linked.appendingPathComponent("PAPER.md"), withDestinationURL: paperMD)
+    expect(PaperProject.brief(linked.path) == nil, "a PAPER.md that is a link is not read")
+    // ⑦ The state for project info: stage, next steps, claims with evidence, figures, the check and the open sentences.
+    try! "The width is [[1.0 mm|theory.x]]. So the focus is small. [해석]\nIt is deep. [해석] Done.\n".write(to: main, atomically: true, encoding: .utf8)
+    _ = git(["add", "-A"]); _ = git(["commit", "-qm", "Interpretations"])
+    let status = PaperProject.status(root.path)
+    expect(status.stage?.hasPrefix("0 start") == true && status.next.prefix(2) == ["Draw Fig. 2(a)", "Author: raw data paths"]
+           && status.claims.map(\.id) == ["C1", "C2"] && status.claims[0].evidence == "results/theory.json" && status.claims[1].evidence.isEmpty
+           && status.claims[0].status == "supported" && status.figures.map(\.id) == ["1"] && status.check?.errors == 0 && status.check?.interpretations == 2
+           && status.pending.count == 2, "project info's paper state: \(status)")
+    // ⑧ Approve marks [해석✓] and commits that file alone; the sentence keeps its id while lines move.
+    let found = PaperProject.interpretations(root.path) ?? []
+    expect(found.map(\.shown) == ["So the focus is small.", "It is deep."] && found.allSatisfy { $0.root == root.path && $0.file == "manuscript/main.md" },
+           "the open sentences are listed: \(found.map(\.shown))")
+    expect((try? PaperProject.decide(found[0], approve: true)) == .done(committed: true), "approve is written and committed")
+    var text = try! String(contentsOf: main, encoding: .utf8)
+    expect(text.contains("So the focus is small. [해석✓]") && text.contains("It is deep. [해석] Done.") && git(["status", "--porcelain"]).isEmpty
+           && git(["log", "-1", "--format=%s"]).hasPrefix("Author approves interpretation (manuscript/main.md:1)"), "only that mark changed, committed: \(text)")
+    // A sentence edited since the listing is left alone.
+    try! "Intro line.\nThe width is [[1.0 mm|theory.x]]. So the focus is small. [해석✓]\nIt was deep. [해석] Done.\n".write(to: main, atomically: true, encoding: .utf8)
+    expect((try? PaperProject.decide(found[1], approve: false)) == .changed, "a changed sentence is not marked")
+    let moved = PaperProject.interpretations(root.path) ?? []
+    // Reject on a dirty file: written, not committed; paper_check reports it as an error until the AI rewrites it.
+    expect(moved.count == 1 && moved[0].line == 3, "the new listing follows the edit: \(moved.map(\.line))")
+    expect((try? PaperProject.decide(moved[0], approve: false)) == .done(committed: false), "reject on a file with other changes is not committed")
+    text = try! String(contentsOf: main, encoding: .utf8)
+    let rejected = PaperProject.check(root: root.path)
+    let rejectedShown = rejected?.summary.contains("거절된 [해석] 1") == true || rejected?.summary.contains("1 rejected [해석]") == true
+    expect(text.contains("It was deep. [해석✗] Done.") && rejected?.rejected == 1 && (rejected?.errors ?? 0) >= 1 && rejectedShown,
+           "a rejected sentence is a paper_check error: \(String(describing: rejected))")
+    _ = git(["add", "-A"]); _ = git(["commit", "-qm", "Rejected"])
+    // The next answer gets the rejected sentence though the last check it ran had no errors, and a file that became a link
+    // out of the folder is never marked.
+    expect(PaperProject.hasRejected(root.path), "the rejected sentence is seen")
+    prompts = []
+    chat.workspaceAnswer = { _, prompt, _, _, _ in prompts.append(prompt); return .success("Noted.") }
+    chat.draft = "only talk"; chat.send()
+    expect(spin(60) { !chat.anyRunning && prompts.count == 1 && chat.current.turns.last?.final == "Noted." }, "the turn after a rejection ends within 60 s")
+    expect(prompts.first?.contains("[paper_check before this answer:") == true && prompts.first?.contains("rejected by the author") == true,
+           "the rejected sentence reaches the next answer to rewrite")
+    let outside = URL(fileURLWithPath: AccountStore.home).appendingPathComponent("paper-outside-" + UUID().uuidString)
+    try! fm.createDirectory(at: outside, withIntermediateDirectories: true); defer { try? fm.removeItem(at: outside) }
+    try! "Far away. [해석]\n".write(to: outside.appendingPathComponent("main.md"), atomically: true, encoding: .utf8)
+    let farItem = PaperProject.Interpretation(root: root.path, file: "manuscript/far/main.md", line: 1, index: 0, sentence: "Far away.", shown: "Far away.")
+    try! fm.createSymbolicLink(at: root.appendingPathComponent("manuscript/far"), withDestinationURL: outside)
+    expect((try? PaperProject.decide(farItem, approve: true)) == .changed && (try! String(contentsOf: outside.appendingPathComponent("main.md"), encoding: .utf8)) == "Far away. [해석]\n",
+           "a sentence behind a link out of the folder is never marked")
+    try! fm.removeItem(at: root.appendingPathComponent("manuscript/far"))
+    // The inbox row (Mac and phone): one per paper with its first open sentence; the phone's Allow approves it.
+    try! "So the focus is small. [해석]\nIt is deep. [해석]\n".write(to: main, atomically: true, encoding: .utf8)
+    _ = git(["add", "-A"]); _ = git(["commit", "-qm", "Two open"])
+    var listed = false
+    PaperInbox.shared.refresh(root: root.path, room: chat.currentID) { listed = true }
+    expect(spin(30) { listed } && PaperInbox.shared.papers.first { $0.root == root.path }?.items.count == 2, "the paper's sentences reach the inbox")
+    let paper = PaperInbox.shared.papers.first { $0.root == root.path }!
+    let inbox = Inbox.make(requests: [], todos: TodoData(), conversations: [], running: [], papers: PaperInbox.shared.papers)
+    expect(inbox.check.contains { if case .interpretation(let p) = $0 { return p.root == root.path }; return false }, "the Mac inbox has the paper's row")
+    let row = RemoteChats.inbox(chat).first { $0["approval"] as? String == paper.items[0].id.uuidString }
+    expect(row?["kind"] as? String == "knowledge" && (row?["detail"] as? String)?.contains("So the focus is small.") == true, "the phone shows it as an Apply/Reject card: \(String(describing: row))")
+    expect(RemoteChats.decide(chat, id: paper.items[0].id, allow: true) == nil && (try! String(contentsOf: main, encoding: .utf8)).contains("small. [해석✓]"),
+           "the phone's Allow approves the sentence")
+    expect(PaperInbox.shared.papers.first { $0.root == root.path }?.items.first?.shown == "It is deep.", "the next sentence shows at once")
+    listed = false
+    PaperInbox.shared.refresh(root: root.path, room: chat.currentID) { listed = true }
+    _ = spin(30) { listed }
+    expect(PaperInbox.shared.decide(PaperInbox.shared.papers.first { $0.root == root.path }!.items[0].id, approve: true, discussion: chat) == ""
+           && PaperInbox.shared.papers.first { $0.root == root.path } == nil, "the last approval takes the paper out of the inbox")
     // The test home is shared: a chat left waiting on the user would show in later tests' Inbox checks.
     chat.removeChats([chat.current]); chat2.removeChats([chat2.current])
-    print("PASS: paper project (report counts, scaffold once, check after a changed manuscript, one fix round, nothing for other files, errors left are kept and carried, old checks read, link card, a folder made a paper)")
+    print("PASS: paper project (report counts, scaffold once, check after a changed manuscript, one fix round, nothing for other files, errors left are kept and carried, old checks read, link card, a folder made a paper, PAPER.md brief, paper state, [해석] approve/reject, inbox and phone rows)")
 }

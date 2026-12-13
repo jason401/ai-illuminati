@@ -40,6 +40,9 @@ struct ProjectInfoView: View {
                 header(group)
                 if let why = draft.error ?? store.saveError { Text(why).font(.system(size: 12)).foregroundColor(.red) }
                 if let group, group.bindings.first?.isFolderless != true { repository(group); rules(group) }
+                if let root = group?.bindings.first.flatMap({ $0.isDocuments || $0.isFolderless ? nil : $0.root }), PaperProject.isPaper(root) {
+                    PaperStatusSection(root: root)
+                }
                 if let group { allowedRules(group.bindings) }
                 // Where the project works and what it reads or edits beside it; the AIs' notes after, folded until opened.
                 folders(group)
@@ -649,5 +652,113 @@ struct GitBranchesView: View {
     static func checked(_ date: Date?) -> String {
         guard let date else { return L("가져온 적 없음", "Never fetched") }
         return L("마지막 확인 ", "Last checked ") + day(date)
+    }
+}
+
+// MARK: Paper status (paper plan ⑦)
+
+// A paper project's state on its info tab: the stage and next steps from PAPER.md, the app's paper_check, each claim with
+// its evidence, the figures, and the [해석] sentences waiting in the inbox. Read off the main thread (paper_check runs);
+// kept per folder until Check again or the tab opens again.
+final class PaperStatusStore: ObservableObject {
+    static let shared = PaperStatusStore()
+    @Published var statuses: [String: PaperProject.Status] = [:]
+    @Published var loading: Set<String> = []
+    func load(_ root: String) {
+        guard !loading.contains(root) else { return }
+        loading.insert(root)
+        DispatchQueue.global(qos: .userInitiated).async {
+            let status = PaperProject.status(root)
+            DispatchQueue.main.async { self.statuses[root] = status; self.loading.remove(root) }
+        }
+    }
+}
+
+struct PaperStatusSection: View {
+    let root: String
+    @ObservedObject private var store = PaperStatusStore.shared
+
+    var body: some View {
+        let status = store.statuses[root], loading = store.loading.contains(root)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Label(L("논문 상태", "Paper status"), systemImage: "doc.text.magnifyingglass").font(.system(size: 15, weight: .semibold))
+                Spacer()
+                if loading { ProgressView().controlSize(.small) }
+                Button(L("다시 검사", "Check again")) { store.load(root) }.controlSize(.small).disabled(loading)
+                    .help(L("PAPER.md를 다시 읽고 paper_check를 돌려요 (오프라인)", "Reads PAPER.md again and runs paper_check (offline)"))
+                Button(L("PAPER.md 열기", "Open PAPER.md")) { NSWorkspace.shared.open(URL(fileURLWithPath: root).appendingPathComponent("PAPER.md")) }.controlSize(.small)
+            }
+            if let status {
+                if let stage = status.stage {
+                    labeled(L("현재 단계", "Current stage")) { Text(stage).font(.system(size: 12)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) }
+                }
+                if let check = status.check {
+                    labeled("paper_check") {
+                        Text(check.summary.replacingOccurrences(of: "paper_check: ", with: "")).font(.system(size: 12))
+                            .foregroundColor(check.errors > 0 ? .orange : .primary)
+                    }
+                } else {
+                    labeled("paper_check") { Text(L("실행하지 못했어요", "Could not run")).font(.system(size: 12)).foregroundColor(.secondary) }
+                }
+                if !status.pending.isEmpty {
+                    labeled(L("승인 대기", "Waiting for you")) {
+                        Text(L("[해석] 문장 \(status.pending.count)개 — 알림함에서 하나씩 승인하거나 거절해요", "\(status.pending.count) [해석] sentences — approve or reject them one by one in the inbox"))
+                            .font(.system(size: 12))
+                    }
+                }
+                if !status.next.isEmpty {
+                    labeled(L("다음 할 일", "Next steps")) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            ForEach(Array(status.next.enumerated()), id: \.offset) { n, step in
+                                Text("\(n + 1). " + step).font(.system(size: 12)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    }
+                }
+                if !status.claims.isEmpty { table(L("주장과 근거", "Claims and evidence"), status.claims, empty: L("근거 없음", "no evidence")) }
+                if !status.figures.isEmpty { table(L("그림", "Figures"), status.figures, empty: "", prefix: "Fig. ") }
+                if status.stage == nil && status.claims.isEmpty && status.next.isEmpty {
+                    Text(L("PAPER.md에 현재 단계·주장·다음 할 일이 아직 없어요.", "PAPER.md has no stage, claims or next steps yet.")).font(.system(size: 12)).foregroundColor(.secondary)
+                }
+            } else if !loading {
+                Text(L("읽지 못했어요. 다시 검사를 눌러 주세요.", "Could not read it. Press Check again.")).font(.system(size: 12)).foregroundColor(.secondary)
+            }
+        }
+        .onAppear { if store.statuses[root] == nil { store.load(root) } }
+    }
+
+    private func labeled<Content: View>(_ title: String, @ViewBuilder _ content: () -> Content) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Text(title).font(.system(size: 12, weight: .medium)).foregroundColor(.secondary).frame(width: 90, alignment: .leading)
+            content()
+            Spacer(minLength: 0)
+        }
+    }
+
+    // Claims (id, claim, evidence, status) or figures (number, what it shows, made by, data status): the status column
+    // stands out; a row without evidence says so.
+    private func table(_ title: String, _ rows: [PaperProject.Row], empty: String, prefix: String = "") -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title).font(.system(size: 12, weight: .medium)).foregroundColor(.secondary)
+            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                VStack(alignment: .leading, spacing: 1) {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text(prefix + row.id).font(.system(size: 12, weight: .semibold)).frame(width: 44, alignment: .leading)
+                        Text(row.text).font(.system(size: 12)).lineLimit(2).textSelection(.enabled)
+                        Spacer(minLength: 4)
+                        if !row.status.isEmpty {
+                            Text(row.status).font(.system(size: 11)).foregroundColor(.accentColor).lineLimit(2).multilineTextAlignment(.trailing).frame(maxWidth: 220, alignment: .trailing)
+                        }
+                    }
+                    let evidence = row.evidence.isEmpty ? empty : row.evidence
+                    if !evidence.isEmpty {
+                        Text(evidence).font(.system(size: 11)).foregroundColor(row.evidence.isEmpty ? .orange : .secondary).lineLimit(2)
+                            .padding(.leading, 50).textSelection(.enabled)
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+        }
     }
 }

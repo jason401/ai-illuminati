@@ -569,7 +569,9 @@ extension Discussion {
             backup = saved; activeWorkspaceBackupPath = saved.directory
             changeTurn(id, index, save: true) { $0.backupPath = saved.directory }
         } catch { end(error.localizedDescription); return }
-        let projectRules = ProjectRules.read(root: selected.root).prompt
+        // A paper project (paper plan ⑥): PAPER.md's status, current stage and next steps with the rules, so a new chat starts where the paper is.
+        let paperBrief = selected.isDocuments || selected.isFolderless ? nil : PaperProject.brief(selected.root)
+        let projectRules = ProjectRules.read(root: selected.root).prompt + (paperBrief ?? "")
         let transcript = Self.soloAsked(previous: Self.soloPrevious(origin: conversations.first { $0.id == id }?.origin, history: history), question: question)
         let chatLock = self.lock(of: id)
         var excluded = Set<String>(), checkpoint = run.checkpoint("Project turn started")
@@ -597,7 +599,9 @@ extension Discussion {
         var paperLeft = ""
         if paperHead != nil, PaperProject.isPaper(selected.root) {
             let read = { () -> PaperProject.Check? in self.conversation(id).turns.prefix(max(0, index)).last(where: { $0.paperCheck != nil })?.paperCheck }
-            if let last = Thread.isMainThread ? read() : DispatchQueue.main.sync(execute: read), last.errors > 0,
+            let lastErrors = (Thread.isMainThread ? read() : DispatchQueue.main.sync(execute: read))?.errors ?? 0
+            // A sentence the author rejected on the inbox card ([해석✗], PaperInbox) is this answer's too, though no check saw it.
+            if lastErrors > 0 || PaperProject.hasRejected(selected.root),
                let left = PaperProject.check(root: selected.root, token: cancellation), left.errors > 0 {
                 paperLeft = "\n[paper_check before this answer: \(left.errors) errors left — fix them first]\n" + left.lines.prefix(20).joined(separator: "\n")
                 checkpoint += paperLeft
@@ -607,6 +611,8 @@ extension Discussion {
         func paperTouched() -> Bool {
             paperHead != nil && !cancellation.isCancelled && PaperProject.isPaper(selected.root) && PaperProject.touched(root: selected.root, since: paperHead ?? nil)
         }
+        // The paper's [해석] sentences listed again for the author's inbox cards (PaperInbox) when this answer changed the paper.
+        defer { if paperTouched() { PaperInbox.shared.refresh(root: selected.root, room: id) } }
         // A local model's changes kept uncommitted (no cloud AI checked them): their check still shows and reaches the next answer.
         func keepLocalPaperCheck() {
             guard paperTouched(), let check = PaperProject.check(root: selected.root, token: cancellation) else { return }

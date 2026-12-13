@@ -310,18 +310,20 @@ extension AssistantCenter {
         return true
     }
 
-    public func chipUndone(_ chip: LaneChip) -> Bool { chipsUndone()(chip) }
+    public func chipUndone(_ chip: LaneChip) -> Bool { UndoneChips(self)(chip) }
+    func chipsUndone() -> UndoneChips { UndoneChips(self) }
     // Reads the undo list and the facts once for many chips (the iPhone's lane asks every 1.5 s, each chip read both files).
-    func chipsUndone() -> (LaneChip) -> Bool {
-        var undone: Set<Substring>?, facts: Set<String>?
-        return { [self] chip in
+    // A class, not a closure over local Optional vars: Swift 6.4.2 -O moved those vars to the stack and left `facts`
+    // uninitialized, so every "기억함" chip crashed the Mac lane (build 886).
+    final class UndoneChips {
+        private let center: AssistantCenter
+        private lazy var undone = Set((center.store.cursor("undone") ?? "").split(separator: ","))
+        private lazy var facts = Set((center.isOwner ? center.store.facts : center.mirror?.facts ?? []).map(\.id))
+        init(_ center: AssistantCenter) { self.center = center }
+        func callAsFunction(_ chip: LaneChip) -> Bool {
             switch chip.kind {
-            case .setting:
-                if undone == nil { undone = Set((store.cursor("undone") ?? "").split(separator: ",")) }
-                return undone?.contains(Substring(chip.id)) ?? false
-            case .fact:
-                if facts == nil { facts = Set((isOwner ? store.facts : mirror?.facts ?? []).map(\.id)) }
-                return !(facts?.contains(chip.id) ?? false)
+            case .setting: return undone.contains(Substring(chip.id))
+            case .fact: return !facts.contains(chip.id)
             }
         }
     }

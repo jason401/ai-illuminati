@@ -711,8 +711,10 @@ expect(replies["range"]?.contains("1–200") == true && replies["stale"]?.contai
 let answer = lane.messages.last!
 let settingChip = answer.chips?.first { $0.kind == .setting }, factChip = answer.chips?.first { $0.kind == .fact }
 expect(settingChip != nil && factChip != nil && lane.board.contains("submitted"), "the answer carries both chips and the board the fact")
+expect(!lane.chipUndone(settingChip!) && !lane.chipUndone(factChip!), "fresh chips show as not undone")
 expect(lane.undoSetting(settingChip!.id) == .done && lane.settings.quietFrom == 23 * 60, "the chip undoes the change")
 expect(lane.undoFact(factChip!.id) && !lane.board.contains("submitted"), "the fact chip undoes the fact")
+expect(lane.chipUndone(settingChip!) && lane.chipUndone(factChip!), "undone chips show as undone (fact chips crashed the -O build 886)")
 let settingsCard = lane.store.plans.first { $0.mode == .settings && $0.state == .proposed }
 expect(settingsCard != nil && lane.approve(settingsCard!.id) == nil && lane.settings.dailyWakes == 40, "the card applies the exact change")
 lane.settings.mailMinutes = 20   // the window

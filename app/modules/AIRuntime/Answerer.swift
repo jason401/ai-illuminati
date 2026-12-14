@@ -364,6 +364,8 @@ public enum Answerer {
                     images: [URL] = [], web: Bool = false, session: NativeSessionCall? = nil, run: RunConditions,
                     model: String? = nil, effort: String? = nil, progress: ((AnswerProgress) -> Void)? = nil) -> Result<String, Failure> {
         if cancellation?.isCancelled == true { return .failure(.failed("Cancelled")) }
+        let catalog = account.provider == .claude ? CloudModelCatalog.shared.read(account) : nil
+        let modelGeneration: UUID? = catalog.flatMap { $0.signingIn ? nil : $0.generation }
         let outFile = chatDir + "/answer-\(UUID().uuidString).txt"
         defer { try? FileManager.default.removeItem(atPath: outFile) }
         let binary: String?
@@ -670,7 +672,7 @@ public enum Answerer {
         let output = text
         if let session { session.observe(text) }
         if unlogged { TokenLedger.recordApp(account, output: output, model: model, kind: run.usageKind, folder: executionDirectory.path) }
-        CloudModels.noteSeen(text, account: account, picked: model)
+        if let modelGeneration { CloudModels.noteSeen(text, account: account, picked: model, generation: modelGeneration) }
         if account.provider == .codex, let file = try? String(contentsOfFile: outFile, encoding: .utf8) { text = file }
         if let turn {
             // Only a completed turn is an answer: a server that ends without turn/completed leaves a message half way.

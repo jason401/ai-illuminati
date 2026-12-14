@@ -159,7 +159,7 @@ public enum RemotePage {
             "autoEffort": L("자동 (일에 맞게)", "Automatic (by the work)"),
             "accountNote": L("고르면 이 대화에 저장돼요 · 여러 명 체크는 Mac에서", "Saved in this chat · check several on the Mac"),
             "modelNote": L("{name}의 모델 · 계정을 바꾸면 자동으로", "{name}'s models · back to Auto when the account changes"),
-            "modelLoading": L("모델 목록을 불러오는 중…", "Loading the models…"),
+            "refreshModels": L("지금 새로고침", "Refresh now"),
             "effortNote": L("이 모델이 받는 thinking 단계", "Thinking levels this model takes"),
             "chipAccount": L("답할 AI", "Who answers"),
             "chipModel": L("모델", "Model"),
@@ -2226,7 +2226,7 @@ $('text').addEventListener('keydown', e => {
 // above the box, and a tap saves the pick in the chat (POST /api/chat/<id>/configure), so the Mac's chips show it too.
 // A new chat keeps its picks here (newPicks) and asks GET /api/chat/new for the lists that go with them; its first message
 // takes them along (create's config). Hidden while the chat answers, as on the Mac. A tap outside closes the list.
-let chipConfig = null, chipOpen = null;
+let chipConfig = null, chipOpen = null, composerRequest = 0;
 const newPicks = {};
 function setConfig(c, working) {
   chipConfig = c || null;
@@ -2251,8 +2251,11 @@ function chipRows() {
   const c = chipConfig;
   if (chipOpen === 'account') return { note: S.accountNote, rows: [{ id: '', label: S.autoAccount, on: !c.members.length }]
     .concat(picks.mentions.map(m => ({ id: m.id, label: m.label, color: m.color, right: m.usage, on: c.members.includes(m.id), dot: true }))) };
-  if (chipOpen === 'model') return { note: c.modelLoading ? S.modelLoading : S.modelNote.replace('{name}', (c.names || [])[0] || ''),
-    rows: [{ id: '', label: S.autoModel, on: !c.model }].concat(c.models.map(m => ({ id: m.id, label: m.title, on: c.model === m.id }))) };
+  if (chipOpen === 'model') {
+    const note = [c.modelStatus, c.modelMissing && c.modelTitle + ' · ' + c.modelMissing].filter(Boolean).join(' · ');
+    return { note: note || S.modelNote.replace('{name}', (c.names || [])[0] || ''),
+      rows: [{ id: '', label: S.autoModel, on: !c.model }].concat(c.models.map(m => ({ id: m.id, label: m.title, on: c.model === m.id }))) };
+  }
   return { note: S.effortNote, rows: [{ id: '', label: S.autoEffort, on: !c.effort }].concat(c.efforts.map(l => ({ id: l.id, label: l.title, on: c.effort === l.id }))) };
 }
 function renderChipMenu() {
@@ -2263,7 +2266,9 @@ function renderChipMenu() {
   const list = chipRows();
   el.innerHTML = '<div class="pickNote">' + esc(list.note) + '</div>' + list.rows.map(r => '<button type="button" class="pick' + (r.on ? ' on' : '') + '" data-v="' + esc(r.id) + '" role="option">' +
     (r.dot ? '<span class="aidot"' + colorStyle(r.color) + '></span>' : '') + '<span class="plabel">' + esc(r.label) + '</span>' +
-    (r.right ? '<span class="pright">' + esc(r.right) + '</span>' : '') + (r.on ? '<span class="check">✓</span>' : '') + '</button>').join('');
+    (r.right ? '<span class="pright">' + esc(r.right) + '</span>' : '') + (r.on ? '<span class="check">✓</span>' : '') + '</button>').join('') +
+    (chipOpen === 'model' && chipConfig.canRefreshModels ? '<button type="button" class="pick" data-refresh-models' +
+      (chipConfig.modelLoading ? ' disabled' : '') + '>' + esc(S.refreshModels) + '</button>' : '');
 }
 function chipClose() { chipOpen = null; renderChipMenu(); }
 function composerPath(key) {
@@ -2273,24 +2278,45 @@ function composerPath(key) {
   const query = q.toString();
   return '/api/chat/new' + (query ? '?' + query : '');
 }
-function loadComposer(key) {
-  api(composerPath(key)).then(p => {
-    if (current !== key) return;
+function loadComposer(key, refreshModels) {
+  const request = ++composerRequest;
+  const pending = refreshModels === undefined ? api(composerPath(key))
+    : api('/api/chat/new/configure', { ...newPicks[key], project: newProject, refreshModels });
+  return pending.then(p => {
+    if (current !== key || request !== composerRequest) return;
     setPicks(p); setConfig(p.config, false);
     if (p.config && newPicks[key]) newPicks[key] = { account: p.config.account || '', model: p.config.model || '', effort: p.config.effort || '' };
-  }, () => {});
+    if (p.config?.modelLoading && chipOpen === 'model') {
+      setTimeout(() => {
+        if (current === key && request === composerRequest && chipOpen === 'model') loadComposer(key);
+      }, 1000);
+    }
+  }, err => { if (refreshModels === true && current === key) alert(err.message); });
+}
+async function refreshModelMenu(force) {
+  const account = chipConfig?.account, key = current, id = chatId;
+  if (!chipConfig?.canRefreshModels || !account) return;
+  if (!id) return loadComposer(key, force);
+  try {
+    await api('/api/chat/' + encodeURIComponent(id) + '/configure', { modelAccount: account, refreshModels: force });
+  } catch (err) {
+    if (force && current === key) alert(err.message);
+  }
 }
 $('chips').addEventListener('click', e => {
   const b = e.target.closest('.chip'); if (!b || b.disabled) return;
   if (menu) menuClose();
   chipOpen = chipOpen === b.dataset.chip ? null : b.dataset.chip; renderChipMenu();
+  if (chipOpen === 'model') refreshModelMenu(false);
 });
 $('chipMenu').addEventListener('click', async e => {
   const b = e.target.closest('.pick'); if (!b || !chipOpen) return;
+  if (b.hasAttribute('data-refresh-models')) { refreshModelMenu(true); return; }
   const kind = chipOpen, value = b.dataset.v, key = current;
+  const pick = kind === 'model' ? { model: value, modelAccount: chipConfig.account } : { [kind]: value };
   chipClose();
   if (chatId) {
-    try { await api('/api/chat/' + encodeURIComponent(chatId) + '/configure', { [kind]: value }); } catch (err) { alert(err.message); }
+    try { await api('/api/chat/' + encodeURIComponent(chatId) + '/configure', pick); } catch (err) { alert(err.message); }
     lastChat = ''; poll();
   } else if (key) {
     const p = newPicks[key] = newPicks[key] || {};

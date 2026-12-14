@@ -54,16 +54,16 @@ CloudModels.Choice | struct Choice
 CloudModels.Choice.id | let id: String
 CloudModels.Choice.init(id:title:) | init(id: String, title: String)
 CloudModels.Choice.title | let title: String
-CloudModels.claudeChoices | static let claudeChoices: [CloudModels.Choice]
-CloudModels.codexChoices(_:) | static func codexChoices(_ account: Account) -> [CloudModels.Choice]
-CloudModels.loadGemini(_:done:) | static func loadGemini(_ account: Account, done: @escaping ([CloudModels.Choice]) -> Void)
+CloudModels.catalogChanged | static let catalogChanged: Notification.Name
+CloudModels.catalogStatus(_:) | static func catalogStatus(_ account: Account) -> (message: String?, refreshing: Bool, hasList: Bool)
+CloudModels.choiceTitle(_:id:fallback:) | static func choiceTitle(_ account: Account, id: String, fallback: String) -> String
+CloudModels.choices(_:) | static func choices(_ account: Account) -> [CloudModels.Choice]
+CloudModels.loginChanged(_:signingIn:refresh:) | static func loginChanged(_ account: Account, signingIn: Bool, refresh: Bool = false)
 CloudModels.model(_:defaults:) | static func model(_ account: Account, defaults: UserDefaults = .app) -> String?
 CloudModels.model(_:picked:defaults:) | static func model(_ account: Account, picked: String?, defaults: UserDefaults = .app) -> String?
-CloudModels.seenKey | static let seenKey: String
-CloudModels.seenTitle(_:picked:) | static func seenTitle(_ id: String, picked: String?) -> String
+CloudModels.refreshCatalog(_:force:) | static func refreshCatalog(_ account: Account, force: Bool = false)
 CloudModels.set(_:for:defaults:) | static func set(_ name: String?, for account: Account, defaults: UserDefaults = .app)
 CloudModels.valid(_:) | static func valid(_ name: String) -> Bool
-CloudModels.versionTitle(_:) | static func versionTitle(_ id: String) -> String
 CodexUsage | enum CodexUsage
 CodexUsage.binary | static var binary: String? { get }
 CodexUsage.forget(_:) | static func forget(_ account: Account)

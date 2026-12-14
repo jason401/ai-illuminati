@@ -56,7 +56,7 @@ struct ChatView<Model: ChatSettings>: View {
     @ObservedObject private var todos = TodoStore.shared
     @ObservedObject private var projectInfo = ProjectInfoStore.shared
     @ObservedObject private var photo = PhotoViewer.shared
-    @ObservedObject private var modelChoices = ChatModelChoices.shared   // agy's model list arrives later
+    @ObservedObject private var modelChoices = ChatModelChoices.shared
     @AppStorage(AIColors.revisionKey, store: .app) private var aiColorsRevision = 0   // an AI's color changed: redraw
 
     var body: some View {
@@ -2236,8 +2236,26 @@ struct ChatView<Model: ChatSettings>: View {
 
     // The model, only once one account is picked by hand (a model belongs to an account's kind and plan). Auto: the
     // account's setting in Settings by AI. Kept until changed; picking another account or Auto sets it back to Auto.
-    private var modelChip: some View {
-        let account = pickedAccount, picked = account == nil ? nil : discussion.configuration.model
+    @ViewBuilder private var modelChip: some View {
+        let account = pickedAccount
+        if let account, account.provider != .ollama {
+            let room = discussion.currentID
+            let picked = discussion.configuration.model
+            CloudModelPicker(account: account, picked: picked,
+                             autoTitle: L("자동 (AI별 설정)", "Automatic (Settings by AI)"),
+                             choose: { discussion.pickModel($0, room: room) }) { title in
+                chipLabel("cpu", title, picked: picked != nil)
+                    .frame(minHeight: 22)
+            }
+            .id(room)
+            .help(L("이 채팅에서 쓸 모델", "Model for this chat"))
+        } else {
+            localModelChip(account)
+        }
+    }
+
+    private func localModelChip(_ account: Account?) -> some View {
+        let picked = account == nil ? nil : discussion.configuration.model
         let choices = account.map { ChatModelChoices.shared.choices($0) } ?? []
         let title = picked.map { p in choices.first { $0.id == p }?.title ?? p } ?? L("자동", "Auto")
         let local = account.map(Illuminati.isIt) == true ? modelChoices.memory : nil
@@ -4367,14 +4385,18 @@ struct GitBranchGlyph: View {
     }
 }
 
-// The message box's model menu for one account: Claude's aliases, the models Codex lists in its cache, and agy's
-// list (asked once per account in the background, since it needs the network). Illuminati's models also show what each
-// needs in memory and whether it fits now (`memory`, read when the pointer reaches the chip).
+// The chat also shows what each local model needs in memory and whether it fits now.
 final class ChatModelChoices: ObservableObject {
     static let shared = ChatModelChoices()
-    @Published private var gemini: [String: [CloudModels.Choice]] = [:]
     @Published private(set) var memory: ModelMemoryText.Reading?
-    private var asked: Set<String> = []
+    private var catalogObserver: NSObjectProtocol?
+
+    private init() {
+        catalogObserver = NotificationCenter.default.addObserver(forName: CloudModels.catalogChanged, object: nil, queue: .main) { [weak self] _ in
+            self?.objectWillChange.send()
+        }
+    }
+
     func readMemory() {
         let read = Illuminati.checks()
         memory = ModelMemoryText.Reading(checks: read.checks, mlx: read.mlx, ollama: read.ollama, pressure: read.pressure,
@@ -4382,18 +4404,10 @@ final class ChatModelChoices: ObservableObject {
                                          pairs: read.checks.values.contains { $0.pair }, mlxAny: read.checks.values.contains { $0.mlx })
         if memory?.pairs == true { MLXCluster.refreshPeer { [weak self] in self?.readMemory() } }
     }
+
     func choices(_ account: Account) -> [CloudModels.Choice] {
-        switch account.provider {
-        case .claude: return CloudModels.claudeChoices
-        case .codex: return CloudModels.codexChoices(account)
-        case .gemini:
-            if asked.insert(account.id).inserted {
-                CloudModels.loadGemini(account) { list in DispatchQueue.main.async { self.gemini[account.id] = list } }
-            }
-            return gemini[account.id] ?? []
-        // Illuminati: its models (a pick by id; Auto picks by memory and keeps one per chat).
-        case .ollama: return Illuminati.isIt(account) ? Illuminati.models.map { CloudModels.Choice(id: $0.id, title: $0.title) } : []
-        }
+        if Illuminati.isIt(account) { return Illuminati.models.map { CloudModels.Choice(id: $0.id, title: $0.title) } }
+        return CloudModels.choices(account)
     }
 }
 

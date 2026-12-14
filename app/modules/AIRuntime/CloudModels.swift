@@ -50,21 +50,62 @@ public enum CloudModels {
         public init(id: String, title: String) { self.id = id; self.title = title }
     }
 
-    // Claude Code's aliases always point at the latest model of each kind. The titles name the versions they point
-    // at now, until an answer from this account shows what an alias really ran on.
-    public static let claudeChoices = [Choice(id: "fable", title: "Fable 5.1"), Choice(id: "opus", title: "Opus 5.5"),
-                                Choice(id: "sonnet", title: "Sonnet 5.5"), Choice(id: "haiku", title: "Haiku 5.5")]
+    static let claudeChoices = [Choice(id: "fable", title: "Fable"), Choice(id: "opus", title: "Opus"),
+                                Choice(id: "sonnet", title: "Sonnet"), Choice(id: "haiku", title: "Haiku")]
+    static let seenKey = "cloudModelsSeen"   // [account id: [pick: model id]]
 
-    // Claude's aliases do not say which version they are now: each Claude answer's stream names the model it ran on
-    // ("claude-fable-5-1"), kept per account and pick ("" = Auto), so the menu can show "Fable 5.1".
-    public static let seenKey = "cloudModelsSeen"   // [account id: [pick: model id]]
-
-    static func noteSeen(_ output: String, account: Account, picked: String?, defaults: UserDefaults = .app) {
+    static func noteSeen(_ output: String, account: Account, picked: String?, generation: UUID? = nil,
+                         defaults: UserDefaults = .app) {
         guard account.provider == .claude, let id = resolved(output) else { return }
-        var all = defaults.dictionary(forKey: seenKey) as? [String: [String: String]] ?? [:]
-        guard all[account.id]?[picked ?? ""] != id else { return }
-        all[account.id, default: [:]][picked ?? ""] = id
-        defaults.set(all, forKey: seenKey)
+        CloudModelCatalog.shared.recordSeen(id, account: account, picked: picked, generation: generation, defaults: defaults)
+    }
+
+    // Catalog changes are delivered on the main queue for both Mac pickers.
+    public static let catalogChanged = Notification.Name("CloudModelCatalogChanged")
+
+    static func catalogDidChange() {
+        DispatchQueue.main.async { NotificationCenter.default.post(name: catalogChanged, object: nil) }
+    }
+
+    public static func choices(_ account: Account) -> [Choice] {
+        switch account.provider {
+        case .claude: return claudeChoices.map { Choice(id: $0.id, title: choiceTitle(account, id: $0.id, fallback: $0.title)) }
+        case .codex, .gemini: return (CloudModelCatalog.shared.read(account).entries ?? []).map { Choice(id: $0.id, title: $0.title) }
+        case .ollama: return []
+        }
+    }
+
+    public static func choiceTitle(_ account: Account, id: String, fallback: String) -> String {
+        guard account.provider == .claude, let version = seen(account, picked: id) else { return fallback }
+        return seenTitle(version, picked: id)
+    }
+
+    public static func catalogStatus(_ account: Account) -> (message: String?, refreshing: Bool, hasList: Bool) {
+        guard account.provider == .codex || account.provider == .gemini else { return (nil, false, account.provider == .claude) }
+        let state = CloudModelCatalog.shared.read(account)
+        let hasList = state.entries != nil
+        if state.signingIn { return (L("로그인 중…", "Signing in…"), false, false) }
+        if state.ticket != nil { return (L("모델 목록 확인 중…", "Checking models…"), true, hasList) }
+        switch state.failure {
+        case .signedOut: return (L("다시 로그인 필요", "Sign in again"), false, hasList)
+        case .restricted: return (L("계정에서 모델 목록에 접근할 수 없어요", "Model list access is restricted"), false, hasList)
+        case .unavailable:
+            if let checked = state.checked {
+                let time = checked.formatted(date: .abbreviated, time: .shortened)
+                return (L("이전 목록 · 마지막 확인 \(time)", "Previous list · Last checked \(time)"), false, hasList)
+            }
+            return (L("모델 목록을 확인하지 못했어요", "Could not check models"), false, hasList)
+        case nil:
+            return (state.entries?.isEmpty == true ? L("선택할 수 있는 모델이 없어요", "No models available") : nil, false, hasList)
+        }
+    }
+
+    public static func refreshCatalog(_ account: Account, force: Bool = false) {
+        CloudModelCatalog.shared.refresh(account, force: force)
+    }
+
+    public static func loginChanged(_ account: Account, signingIn: Bool, refresh: Bool = false) {
+        CloudModelCatalog.shared.loginChanged(account, signingIn: signingIn, refresh: refresh)
     }
 
     static func seen(_ account: Account, picked: String?, defaults: UserDefaults = .app) -> String? {
@@ -185,7 +226,7 @@ public enum CloudModels {
     }
 
     // "claude-fable-5-1" → "Fable 5.1", "claude-haiku-4-5-20251001" → "Haiku 4.5", "claude-opus-5-5[1m]" → "Opus 5.5 [1m]".
-    public static func versionTitle(_ id: String) -> String {
+    static func versionTitle(_ id: String) -> String {
         var name = id.hasPrefix("claude-") ? String(id.dropFirst(7)) : id
         var tail = ""
         if let bracket = name.firstIndex(of: "[") { tail = " " + name[bracket...]; name = String(name[..<bracket]) }
@@ -197,55 +238,44 @@ public enum CloudModels {
 
     // What the menu shows for a pick that ran on `id`: a typed option such as "[1m]" stays visible even when the
     // stream names only the base model.
-    public static func seenTitle(_ id: String, picked: String?) -> String {
+    static func seenTitle(_ id: String, picked: String?) -> String {
         let title = versionTitle(id)
         guard let picked, let bracket = picked.firstIndex(of: "["), !title.hasSuffix(String(picked[bracket...])) else { return title }
         return title + " " + picked[bracket...]
     }
 
-    // The models Codex lists for this account, from the cache it keeps in its folder (missing or old: none).
-    public static func codexChoices(_ account: Account) -> [Choice] {
-        guard let data = FileManager.default.contents(atPath: account.codexHome + "/models_cache.json"),
+    // The CLI cache is the compatibility path for old app-server builds.
+    static func codexCache(_ account: Account, after loginStarted: Date? = nil,
+                           includeHidden: Bool = false) -> [CloudModelCatalog.Entry] {
+        let path = account.codexHome + "/models_cache.json"
+        if let loginStarted {
+            guard let modified = (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date,
+                  modified >= loginStarted else { return [] }
+        }
+        guard let data = FileManager.default.contents(atPath: path),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let models = object["models"] as? [[String: Any]] else { return [] }
+        var ids = Set<String>()
         return models.compactMap { model in
-            guard let slug = model["slug"] as? String, valid(slug), (model["visibility"] as? String ?? "list") == "list" else { return nil }
-            return Choice(id: slug, title: model["display_name"] as? String ?? slug)
+            guard let slug = model["slug"] as? String, valid(slug),
+                  includeHidden || (model["visibility"] as? String ?? "list") == "list", ids.insert(slug).inserted else { return nil }
+            let efforts = (model["supported_reasoning_levels"] as? [Any])?.compactMap {
+                ($0 as? [String: Any])?["effort"] as? String ?? $0 as? String
+            }
+            return CloudModelCatalog.Entry(id: slug, title: model["display_name"] as? String ?? slug, efforts: efforts)
         }
     }
 
-    // `agy models` prints "id<TAB>name" lines (after a "Fetching…" line).
+    // agy prints "id<TAB>name" after a status line. Any malformed model row invalidates the catalog.
     static func parseGemini(_ output: String) -> [Choice] {
-        output.split(separator: "\n").compactMap { line in
-            let parts = line.split(separator: "\t", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
-            guard parts.count == 2, valid(parts[0]) else { return nil }
-            return Choice(id: parts[0], title: parts[1])
+        var choices: [Choice] = [], ids = Set<String>()
+        for line in output.split(whereSeparator: \.isNewline) where line.contains("\t") {
+            let parts = line.split(separator: "\t", maxSplits: 1, omittingEmptySubsequences: false)
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+            guard parts.count == 2, valid(parts[0]), !parts[1].isEmpty else { return [] }
+            if ids.insert(parts[0]).inserted { choices.append(Choice(id: parts[0], title: parts[1])) }
         }
-    }
-
-    // Asks agy for its list in the background (it needs the network); empty when agy is missing, slow or fails.
-    public static func loadGemini(_ account: Account, done: @escaping ([Choice]) -> Void) {
-        guard ToolHome.agyInstalled else { return done([]) }
-        DispatchQueue.global(qos: .utility).async {
-            // Offline, agy would open a Google sign-in page in the browser (see GeminiUsage.read).
-            guard GeminiUsage.googleReachable() else { return DispatchQueue.main.async { done([]) } }
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: ToolHome.path + "/.local/bin/agy")
-            process.arguments = ["models"]
-            process.environment = account.environment
-            let out = Pipe()
-            process.standardOutput = out
-            process.standardError = FileHandle.nullDevice
-            process.standardInput = FileHandle.nullDevice
-            guard (try? process.run()) != nil else { return DispatchQueue.main.async { done([]) } }
-            let timer = DispatchWorkItem { if process.isRunning { process.terminate() } }
-            DispatchQueue.global().asyncAfter(deadline: .now() + 20, execute: timer)
-            let data = out.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
-            timer.cancel()
-            let choices = process.terminationStatus == 0 ? parseGemini(String(decoding: data, as: UTF8.self)) : []
-            DispatchQueue.main.async { done(choices) }
-        }
+        return choices
     }
 }
 
@@ -258,15 +288,29 @@ public enum CloudEffort {
     static let key = "cloudEfforts"   // [account id: level]
     public static let all = ["low", "medium", "high", "xhigh", "max", "ultra"]   // lowest first
 
+    // Codex advertises effort IDs with each model. Keep familiar levels ranked and accept new IDs as offered.
+    private static let codexRank = ["none", "minimal"] + all
+
+    private static func accepts(_ level: String, provider: Account.Provider) -> Bool {
+        if provider != .codex { return all.contains(level) }
+        return level.range(of: #"\A[a-z][a-z0-9_-]{0,39}\z"#, options: .regularExpression) != nil
+    }
+
+    private static func orderedCodexEfforts(_ efforts: [String]) -> [String] {
+        let offered = efforts.filter { accepts($0, provider: .codex) }
+        var listed = Set(codexRank)
+        return codexRank.filter(offered.contains) + offered.filter { listed.insert($0).inserted }
+    }
+
     public static func picked(_ account: Account, defaults: UserDefaults = .app) -> String? {
         guard account.provider != .ollama, let level = (defaults.dictionary(forKey: key) as? [String: String])?[account.id],
-              all.contains(level) else { return nil }
+              accepts(level, provider: account.provider) else { return nil }
         return level
     }
 
     public static func set(_ level: String?, for account: Account, defaults: UserDefaults = .app) {
         var saved = defaults.dictionary(forKey: key) as? [String: String] ?? [:]
-        saved[account.id] = level.flatMap { all.contains($0) ? $0 : nil }
+        saved[account.id] = level.flatMap { accepts($0, provider: account.provider) ? $0 : nil }
         defaults.set(saved, forKey: key)
     }
 
@@ -280,10 +324,16 @@ public enum CloudEffort {
         case .claude: return Array(all.prefix(5))
         case .gemini: return chosen == nil ? Array(all.prefix(4)) : []
         case .codex:
-            let listed = codexLevels(account)
-            let model = chosen ?? codexConfigModel(account)
-            let known = model.flatMap { listed[$0] } ?? Array(Set(listed.values.flatMap { $0 }))
-            return known.isEmpty ? Array(all.prefix(5)) : all.filter(known.contains)
+            let state = CloudModelCatalog.shared.read(account)
+            let entries = state.entries ?? (state.failure == .signedOut || state.failure == .restricted || state.signingIn
+                || (account.dir == nil && AccountStore.home != ToolHome.path) ? []
+                : CloudModels.codexCache(account, after: state.loginStarted, includeHidden: true))
+            let model = chosen ?? codexConfigModel(account) ?? entries.first(where: { $0.isDefault == true })?.id
+            if let model, let supported = entries.first(where: { $0.id == model })?.efforts {
+                return orderedCodexEfforts(supported)
+            }
+            let known = entries.compactMap(\.efforts).flatMap { $0 }
+            return known.isEmpty ? Array(all.prefix(5)) : orderedCodexEfforts(known)
         case .ollama: return []
         }
     }
@@ -295,39 +345,32 @@ public enum CloudEffort {
                              defaults: UserDefaults = .app) -> String? {
         let offered = levels(for: account, model: model, defaults: defaults)
         guard !offered.isEmpty else { return nil }
-        let wanted = chat.flatMap { all.contains($0) ? $0 : nil } ?? picked(account, defaults: defaults) ?? (harder ? "xhigh" : hard ? "high" : "medium")
-        let rank = all.firstIndex(of: wanted) ?? 1
-        return offered.last { all.firstIndex(of: $0)! <= rank } ?? offered.first
+        let auto = harder ? "xhigh" : hard ? "high" : "medium"
+        let wanted = chat.flatMap { accepts($0, provider: account.provider) ? $0 : nil } ?? picked(account, defaults: defaults) ?? auto
+        if offered.contains(wanted) { return wanted }
+        let order = account.provider == .codex ? codexRank : all
+        let rank = order.firstIndex(of: wanted) ?? order.firstIndex(of: auto)!
+        return offered.last { level in order.firstIndex(of: level).map { $0 <= rank } ?? false } ?? offered.first
     }
 
     // A level as the menus show it (Settings by AI and the chat's message box); nil is Auto.
     public static func title(_ level: String?) -> String {
         switch level {
+        case "none": return L("없음", "None")
+        case "minimal": return L("최소", "Minimal")
         case "low": return L("낮음", "Low")
         case "medium": return L("중간", "Medium")
         case "high": return L("높음", "High")
         case "xhigh": return L("아주 높음", "Extra high")
         case "max": return L("최대", "Max")
         case "ultra": return L("울트라", "Ultra")
-        default: return L("자동", "Auto")
+        default: return level ?? L("자동", "Auto")
         }
-    }
-
-    // Codex's models cache: slug → its reasoning levels.
-    static func codexLevels(_ account: Account) -> [String: [String]] {
-        guard let data = FileManager.default.contents(atPath: account.codexHome + "/models_cache.json"),
-              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let models = object["models"] as? [[String: Any]] else { return [:] }
-        var levels: [String: [String]] = [:]
-        for model in models {
-            guard let slug = model["slug"] as? String, let list = model["supported_reasoning_levels"] as? [Any] else { continue }
-            levels[slug] = list.compactMap { ($0 as? [String: Any])?["effort"] as? String ?? $0 as? String }
-        }
-        return levels
     }
 
     // The model Codex runs on Auto: its config file's top-level `model = "…"`, when there is one.
     static func codexConfigModel(_ account: Account) -> String? {
+        guard account.dir != nil || AccountStore.home == ToolHome.path else { return nil }
         guard let text = try? String(contentsOfFile: account.codexHome + "/config.toml", encoding: .utf8) else { return nil }
         for line in text.split(separator: "\n") {
             let line = line.trimmingCharacters(in: .whitespaces)
@@ -342,7 +385,7 @@ public enum CloudEffort {
     // Like CloudModels.apply, on the finished command line. agy refuses --effort next to a picked model, whose name
     // already holds its level ("gemini-3.8-flash-low") or which has none (Orchestrator): the model decides then.
     static func apply(_ arguments: [String], provider: Account.Provider, level: String?, model: String?) -> [String] {
-        guard let level, all.contains(level) else { return arguments }
+        guard let level, accepts(level, provider: provider) else { return arguments }
         switch provider {
         case .claude: return arguments + ["--effort", level]
         case .codex: return ["-c", "model_reasoning_effort=\"\(level)\""] + arguments

@@ -11,19 +11,20 @@ import AIRuntime
 enum Login {
     static var home: String { ToolHome.path }
     static var agyInstalled: Bool { ToolHome.agyInstalled }
+    private static var signingIn: Set<String> = []
 
     static func login(_ account: Account) {
         switch account.provider {
         case .claude: claude(account)
         case .codex: codex(account)
-        case .gemini: gemini()
+        case .gemini: gemini(account)
         case .ollama: if account.server == nil && !Illuminati.isIt(account) { LocalModel.install(LocalModel.variant(account)) }
         }
     }
 
     private static func claude(_ account: Account) {
-        openInTerminal(name: L("로그인 - \(account.name)", "Sign in - \(account.name)"), exports: exports(account), script: """
-        echo "\(L("Claude 로그인: \(account.name)", "Claude sign-in: \(account.name)"))"
+        openInTerminal(name: L("로그인 - \(account.name)", "Sign in - \(account.name)"), exports: exports(account), login: account, script: """
+        print -r -- \(quote(L("Claude 로그인: \(account.name)", "Claude sign-in: \(account.name)")))
         echo
         if [ ! -x "$HOME/.local/bin/claude" ]; then
           echo "\(L("터미널용 Claude Code가 없어요. 공식 설치 명령으로 설치합니다:", "Claude Code is not installed. Install it using the official command:"))"
@@ -33,10 +34,11 @@ enum Login {
           curl -fsSL https://claude.ai/install.sh | bash || { echo "\(L("설치 실패", "Installation failed"))"; read; exit 1; }
           echo
         fi
-        echo "\(L("브라우저가 열리면 '\(account.name)'으로 쓸 Claude 계정으로 로그인하세요.", "When the browser opens, sign in to the Claude account for '\(account.name)'."))"
+        print -r -- \(quote(L("브라우저가 열리면 '\(account.name)'으로 쓸 Claude 계정으로 로그인하세요.", "When the browser opens, sign in to the Claude account for '\(account.name)'.")))
         echo "\(L("다른 계정으로 로그인돼 있으면 브라우저에서 계정을 바꾼 뒤 허용을 누르세요.", "If a different account is signed in, switch accounts in the browser before allowing access."))"
         echo
-        "$HOME/.local/bin/claude" auth login --claudeai
+        "$HOME/.local/bin/claude" auth login --claudeai && signed_in=success
+        record_login
         echo
         read "?\(L("끝났어요. 엔터를 누르면 창이 닫혀요.", "Done. Press Enter to close this window."))"
         """)
@@ -50,20 +52,21 @@ enum Login {
             """)
             return
         }
-        openInTerminal(name: L("로그인 - \(account.name)", "Sign in - \(account.name)"), exports: exports(account), script: """
-        echo "\(L("ChatGPT(Codex) 로그인: \(account.name)", "ChatGPT (Codex) sign-in: \(account.name)"))"
+        openInTerminal(name: L("로그인 - \(account.name)", "Sign in - \(account.name)"), exports: exports(account), login: account, script: """
+        print -r -- \(quote(L("ChatGPT(Codex) 로그인: \(account.name)", "ChatGPT (Codex) sign-in: \(account.name)")))
         echo
-        echo "\(L("브라우저가 열리면 '\(account.name)'으로 쓸 ChatGPT 계정으로 로그인하세요.", "When the browser opens, sign in to the ChatGPT account for '\(account.name)'."))"
+        print -r -- \(quote(L("브라우저가 열리면 '\(account.name)'으로 쓸 ChatGPT 계정으로 로그인하세요.", "When the browser opens, sign in to the ChatGPT account for '\(account.name)'.")))
         echo "\(L("주의: 이미 추가된 다른 항목과 같은 ChatGPT 계정으로 로그인하면 둘 다 로그인이 풀릴 수 있어요.", "Warning: adding the same ChatGPT account twice can sign out both entries."))"
         echo
-        \(quote(binary)) login
+        \(quote(binary)) login && signed_in=success
+        record_login
         echo
         read "?\(L("끝났어요. 엔터를 누르면 창이 닫혀요.", "Done. Press Enter to close this window."))"
         """)
     }
 
-    static func gemini() {
-        openInTerminal(name: L("Gemini 로그인", "Gemini sign-in"), exports: "", script: """
+    private static func gemini(_ account: Account) {
+        openInTerminal(name: L("Gemini 로그인", "Gemini sign-in"), exports: "", login: account, script: """
         echo "\(L("Gemini 로그인 (AI Illuminati)", "Gemini sign-in (AI Illuminati)"))"
         echo
         if [ ! -x "$HOME/.local/bin/agy" ]; then
@@ -77,7 +80,14 @@ enum Login {
         echo "\(L("곧 agy가 열려요. 로그인 방법을 물으면 'Google OAuth'(개인 계정)를 고르고,", "agy will open. Choose 'Google OAuth' (personal account) when asked,"))"
         echo "\(L("브라우저에서 로그인하세요. 코드를 보여주면 터미널에 붙여 넣으면 돼요.", "then sign in in the browser. If shown a code, paste it into Terminal."))"
         echo
-        "$HOME/.local/bin/agy"
+        agy="$HOME/.local/bin/agy"
+        if "$agy" login --help 2>&1 | /usr/bin/grep -q -- '--status'; then
+          "$agy" login && "$agy" login --status && signed_in=success
+        else
+          echo "\(L("로그인을 마치면 /quit으로 나가세요.", "After signing in, use /quit to exit."))"
+          "$agy" && signed_in=check
+        fi
+        record_login
         """)
     }
 
@@ -93,15 +103,19 @@ enum Login {
 
     // Writes the script to ~/Library/Application Support/AI Illuminati and opens it in Terminal.
     // API key variables are removed so the tools log in with the subscription, not an API key.
-    static func openInTerminal(name: String, exports: String, script: String) {
+    static func openInTerminal(name: String, exports: String, login: Account? = nil, script: String) {
+        if let login, signingIn.contains(login.id) { return }
         let dir = URL(fileURLWithPath: AccountStore.supportDir)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let safeName = name.replacingOccurrences(of: "/", with: "-")
+        let label = name.replacingOccurrences(of: "/", with: "-")
+        let safeName = login.map { label + " (" + $0.id + ")" } ?? label
         let file = dir.appendingPathComponent("\(safeName).command")
         // Terminal keeps a window open after its script ends ("[Process completed]"). The closer
         // (same as AI Face's build window) runs detached in its own session and waits until this
         // script has ended, so Terminal has nothing running in the window and closes it without asking.
         let windowName = file.lastPathComponent.replacingOccurrences(of: "\"", with: "")
+        let marker = login.map { _ in dir.appendingPathComponent(".login-result-" + UUID().uuidString) }
+        let record = marker.map { "printf '%s\\n' \"$signed_in\" > " + quote($0.path) + "; reported=yes" } ?? ":"
         let body = """
         #!/bin/zsh
         unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN OPENAI_API_KEY GEMINI_API_KEY GOOGLE_API_KEY CLAUDE_CONFIG_DIR CODEX_HOME
@@ -115,20 +129,50 @@ enum Login {
             os.dup2(os.open(os.devnull, os.O_RDWR), fd)
         time.sleep(1.5)
         subprocess.run(["osascript", "-e", "tell application \\"Terminal\\" to close (every window whose name contains \\"" + sys.argv[1] + "\\")"])
-        ' "\(windowName)" </dev/null >/dev/null 2>&1
+        ' \(quote(windowName)) </dev/null >/dev/null 2>&1
         }
-        trap close_window EXIT
+        signed_in=failed
+        record_login() {
+          if [ "$reported" != yes ]; then
+            \(record)
+          fi
+        }
+        finish() {
+          record_login
+          close_window
+        }
+        trap finish EXIT
         \(exports)
         cd "$HOME"
         \(script)
 
         """
-        try? body.write(to: file, atomically: true, encoding: .utf8)
-        try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path)
+        do {
+            try body.write(to: file, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path)
+        } catch { return }
         let open = Process()
         open.executableURL = URL(fileURLWithPath: "/usr/bin/open")
         open.arguments = ["-a", "Terminal", file.path]
-        try? open.run()
+        do { try open.run() } catch { return }
+        if let login, let marker {
+            signingIn.insert(login.id)
+            CloudModels.loginChanged(login, signingIn: true)
+            waitForSignIn(login, marker: marker)
+        }
+    }
+
+    private static func waitForSignIn(_ account: Account, marker: URL) {
+        let expires = Date().addingTimeInterval(20 * 60)
+        Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { timer in
+            let result = (try? String(contentsOf: marker, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard result == "success" || result == "failed" || result == "check" || Date() >= expires else { return }
+            timer.invalidate()
+            try? FileManager.default.removeItem(at: marker)
+            signingIn.remove(account.id)
+            // Older agy versions use the interactive sign-in. The catalog request checks that the session works.
+            CloudModels.loginChanged(account, signingIn: false, refresh: result == "success" || result == "check")
+        }
     }
 }
 

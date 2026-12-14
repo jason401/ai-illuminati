@@ -1207,72 +1207,28 @@ private struct LocalModelsSettings: View {
 }
 
 // Which model a cloud account answers with, picked in its row: Auto (the CLI's default, as before) or a model.
-private final class CloudModelPick: ObservableObject {
-    @Published var picked: String?   // nil = Auto
-    @Published var gemini: [CloudModels.Choice] = []
-    @Published var seen: [String: String] = [:]   // pick ("" = Auto): model id it last ran on
-}
-
 struct CloudModelMenu: View {
     let account: Account
-    @StateObject private var state = CloudModelPick()
-    private var gemini: [CloudModels.Choice] { state.gemini }
-    private static let custom = "\u{0}custom"
+    private final class PickerState: ObservableObject {
+        @Published var picked: String?
+    }
+    @StateObject private var state = PickerState()
 
     var body: some View {
-        let options = options(account)
-        Menu {
-            Picker(L("모델", "Model"), selection: Binding(get: { state.picked ?? "" }, set: { choose($0, for: account) })) {
-                ForEach(options, id: \.1) { Text($0.0).tag($0.1) }
+        CloudModelPicker(account: account, picked: state.picked, autoTitle: L("자동", "Auto"), choose: choose,
+                         other: { if let typed = ask(account) { choose(typed) } }) { title in
+            HStack(spacing: 4) {
+                Text(title.count > 18 ? String(title.prefix(17)) + "…" : title).lineLimit(1)
+                Image(systemName: "chevron.up.chevron.down").font(.system(size: 8)).foregroundStyle(.secondary)
             }
-            .pickerStyle(.inline).labelsHidden()
-            Divider()
-            Button(L("직접 입력…", "Other…")) { choose(Self.custom, for: account) }
-        } label: {
-            // Cut by hand: fixedSize gives the label its full width, and a typed name may be 80 characters.
-            let title = options.first { $0.1 == (state.picked ?? "") }?.0 ?? state.picked ?? ""
-            Text(title.count > 18 ? String(title.prefix(17)) + "…" : title).lineLimit(1)
+            .frame(minHeight: 22)
         }
-        .menuStyle(.borderlessButton).fixedSize().controlSize(.small)
-        .help(L("이 계정이 답할 모델. 자동이면 지금처럼 각 프로그램(Claude Code·Codex·agy)의 기본 모델을 써요. 그 계정에서 못 쓰는 모델을 고르면 답이 오류로 끝나요.",
-                "The model this account answers with. Auto keeps each CLI's (Claude Code, Codex, agy) default, as before. A model the account cannot use ends its answers with an error."))
-        .onAppear(perform: load)
-        // An answer that ends while Settings is open saves a new version (on its own thread): show it.
-        .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification).receive(on: RunLoop.main)) { _ in readSeen() }
+        .fixedSize().controlSize(.small)
+        .help(L("이 계정이 답할 모델. 자동은 CLI의 기본 모델을 사용해요.", "The model this account answers with. Auto uses the CLI default."))
+        .onAppear { state.picked = CloudModels.model(account) }
     }
 
-    private func readSeen() {
-        guard account.provider == .claude else { return }
-        let seen = (UserDefaults.app.dictionary(forKey: CloudModels.seenKey) as? [String: [String: String]])?[account.id] ?? [:]
-        if seen != state.seen { state.seen = seen }
-    }
-
-    private func options(_ account: Account) -> [(String, String)] {
-        let choices: [CloudModels.Choice]
-        switch account.provider {
-        case .claude: choices = CloudModels.claudeChoices
-        case .codex: choices = CloudModels.codexChoices(account)
-        case .gemini: choices = gemini
-        case .ollama: choices = []
-        }
-        // Claude: the version each alias ran on last time ("Fable 5.1"), once this account has answered with it.
-        // Auto stays just "Auto": it is the CLI's choice, not one model.
-        func title(_ base: String, _ pick: String?) -> String {
-            guard account.provider == .claude, let pick, let id = state.seen[pick] else { return base }
-            return CloudModels.seenTitle(id, picked: pick)
-        }
-        var list = [(title(L("자동", "Auto"), nil), "")] + choices.map { (title($0.title, $0.id), $0.id) }
-        // A typed name, or one the list no longer has, still shows as picked.
-        if let current = state.picked, !choices.contains(where: { $0.id == current }) { list.append((title(current, current), current)) }
-        return list
-    }
-
-    private func choose(_ value: String, for account: Account) {
-        var name: String? = value.isEmpty ? nil : value
-        if value == Self.custom {
-            guard let typed = ask(account) else { return }
-            name = typed.isEmpty ? nil : typed
-        }
+    private func choose(_ name: String?) {
         CloudModels.set(name, for: account)
         state.picked = CloudModels.model(account)
     }
@@ -1298,14 +1254,6 @@ struct CloudModelMenu: View {
             return nil
         }
         return typed
-    }
-
-    private func load() {
-        state.picked = CloudModels.model(account)
-        readSeen()
-        if account.provider == .gemini, gemini.isEmpty {
-            CloudModels.loadGemini(account) { [state] in state.gemini = $0 }
-        }
     }
 }
 

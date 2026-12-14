@@ -224,6 +224,9 @@ ChatTurn.workspaceChanges | var workspaceChanges: [WorkspaceChange]?
 ChatWindow | final class ChatWindow
 ChatWindow.init() | init()
 ChatWindow.show(discussion:) | func show(discussion: Discussion)
+CloudModelPicker | @MainActor struct CloudModelPicker<Label> where Label : View
+CloudModelPicker.body | @MainActor var body: some View { get }
+CloudModelPicker.init(account:picked:autoTitle:choose:other:label:) | @MainActor init(account: Account, picked: String?, autoTitle: String, choose: @escaping (String?) -> Void, other: (() -> Void)? = nil, @ViewBuilder label: @escaping (String) -> Label)
 ConveneLink | final class ConveneLink
 ConveneLink.active | var active: Bool { get }
 ConveneLink.call(_:_:context:) | func call(_ name: String, _ arguments: [String : Any], context: ToolContext) -> [String : Any]
@@ -560,7 +563,7 @@ QueuedMessage.sentAt | var sentAt: Date
 QueuedMessage.text | var text: String
 RemoteChats | enum RemoteChats
 RemoteChats.chat(_:_:opened:) | static func chat(_ d: Discussion, _ room: UUID, opened: Bool) -> [String : Any]?
-RemoteChats.composer(_:project:account:model:effort:) | static func composer(_ d: Discussion, project: String?, account: String? = nil, model: String? = nil, effort: String? = nil) -> [String : Any]
+RemoteChats.composer(_:project:account:model:effort:refreshModels:) | static func composer(_ d: Discussion, project: String?, account: String? = nil, model: String? = nil, effort: String? = nil, refreshModels: Bool? = nil) -> [String : Any]
 RemoteChats.configure(_:room:_:) | static func configure(_ d: Discussion, room: UUID, _ body: [String : Any]) -> String?
 RemoteChats.create(_:project:text:photos:mentions:config:) | static func create(_ d: Discussion, project: String?, text: String, photos: [Data], mentions: [String] = [], config: [String : String] = [:]) -> (id: UUID?, reason: String?)
 RemoteChats.decide(_:id:allow:scope:always:split:) | static func decide(_ d: Discussion, id: UUID, allow: Bool, scope: String? = nil, always: Bool = false, split: Bool = false) -> String?

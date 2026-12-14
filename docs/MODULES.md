@@ -450,7 +450,7 @@ Public names and why (everything else stays internal: `SpaceCheck`, `SpaceRules`
   `makeCoordinator`, `Coordinator`), `SpaceMigrator.run` (an enum: the page behind it and its WebKit delegate methods
   stay inside).
 
-### AIRuntime (`app/modules/AIRuntime/`: Answerer, CodexAppServer, Cancellation, NativeSessions, Local, LocalServer, LocalAgent, LocalAgentTools, LocalWeb, MLXCluster, LocalGauge, Usage, TokenUsage, TokenSync, Zstd, CloudModels)
+### AIRuntime (`app/modules/AIRuntime/`: Answerer, CodexAppServer, Cancellation, NativeSessions, Local, LocalServer, LocalAgent, LocalAgentTools, LocalWeb, MLXCluster, LocalGauge, Usage, TokenUsage, TokenSync, Zstd, CloudModels, CloudModelCatalog)
 Runs one AI's command line tool for one prompt and hands back its answer; keeps its sessions; runs the local model
 (Ollama); reads usage. Depends on `AIAccounts` (accounts, their environment and folders, `AccountStore.home`) and
 `AILocalization`; it cannot import Workspace, Projects, Chat, Face or ToolHub (they are app files, not modules), and it
@@ -542,8 +542,12 @@ streams `LocalStream`/`PullStream`, `LocalModel.ask` and the Ollama requests):
 - `GeminiLinks` and `toolNote` (what agy is told in plain chat): `Workspace.swift` adds the workspace note and
   `RunConditionsApp.swift` agy's web rule (`allowWeb`, it writes agy's settings) to the same type; `RunConditions.beforeStart` is how the app runs that
   rule just before the tool starts, so the runtime changes no permission itself (review, 2026-11-11).
-- `CloudModels` (`model`, `set`, `valid`, `Choice`, `claudeChoices`, `codexChoices`, `loadGemini`, `seenKey`, `seenTitle`):
-  the Settings model menus. `versionTitle`: formats Claude versions in Settings; chat replies preserve the exact ID.
+- `CloudModels.model`, `set`, `valid` and `Choice` read, store and validate the picks shared by chat and Settings.
+  `choices`, `choiceTitle` and `catalogStatus` supply the account-specific menu rows, observed Claude version titles
+  and status to the Mac and phone. `refreshCatalog` starts an account lookup from a picker, `catalogChanged` redraws
+  the Mac pickers, and `loginChanged` lets the app invalidate a replaced login and refresh its catalog.
+  `CloudModelPicker` and its initializer share the Mac picker between AIChat and the app’s AI settings.
+  `RemoteChats.composer` accepts a refresh request from the phone’s new-chat picker.
 - `CloudEffort` (`all`, `levels(for:)`, `picked`, `set`, `level`): the Settings by AI Thinking column (the levels each
   account's model takes) and the chat's label beside the model (Auto = medium, high for important work, xhigh for big work).
   `RunConditions.thinkHard`/`thinkingHard(_:)`, `thinkHarder`/`thinkingHarder(_:)`: the chat side marks important work

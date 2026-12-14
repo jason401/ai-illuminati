@@ -436,18 +436,25 @@ public enum RemoteChats {
         let account = members.count == 1 ? accounts.first { $0.id == members[0] } : nil
         let choices = account.map { ChatModelChoices.shared.choices($0) } ?? []
         let picked = account == nil ? nil : model
+        let selected = choices.first { $0.id == picked }
         let levels = account.map { CloudEffort.levels(for: $0, model: picked) } ?? Array(CloudEffort.all.prefix(5))
         let level = levels.isEmpty ? nil : effort
         var out: [String: Any] = [
             "members": members, "names": members.compactMap { id in accounts.first { $0.id == id }.map { d.label($0) } },
-            "model": picked ?? NSNull(), "modelTitle": picked.map { p in choices.first { $0.id == p }?.title ?? p } ?? L("자동", "Auto"),
+            "model": picked ?? NSNull(), "modelTitle": picked.map { p in selected?.title ?? account.map { CloudModels.choiceTitle($0, id: p, fallback: p) } ?? p } ?? L("자동", "Auto"),
             "models": choices.map { ["id": $0.id, "title": $0.title] }, "modelOff": account == nil || choices.isEmpty && account?.provider == .ollama,
             "effort": level ?? NSNull(), "effortTitle": CloudEffort.title(level),
             "efforts": levels.map { ["id": $0, "title": CloudEffort.title($0)] }, "effortOff": levels.isEmpty]
         if let account {
             out["account"] = account.id
             if let c = colors(account.provider) { out["color"] = c }
-            if account.provider == .gemini && choices.isEmpty { out["modelLoading"] = true }   // agy's list comes later
+            let status = CloudModels.catalogStatus(account)
+            out["modelStatus"] = status.message
+            if status.refreshing { out["modelLoading"] = true }
+            if picked != nil, selected == nil, status.hasList {
+                out["modelMissing"] = L("현재 목록에 없음", "Not in the current list")
+            }
+            out["canRefreshModels"] = account.provider == .codex || account.provider == .gemini
         }
         return out
     }
@@ -472,7 +479,17 @@ public enum RemoteChats {
         }
         let members = d.memberIDs(room: room)
         let account = members.count == 1 ? d.model.accounts.first { $0.id == members[0] } : nil
+        if let force = body["refreshModels"] as? Bool {
+            guard let account, body["modelAccount"] as? String == account.id else {
+                return L("계정이 바뀌었어요. 모델 메뉴를 다시 열어 주세요.", "The account changed. Reopen the models menu.")
+            }
+            CloudModels.refreshCatalog(account, force: force)
+            return nil
+        }
         if let pick = body["model"] as? String {
+            if let expected = body["modelAccount"] as? String, expected != account?.id {
+                return L("계정이 바뀌었어요. 모델 메뉴를 다시 열어 주세요.", "The account changed. Reopen the models menu.")
+            }
             guard let account, account.provider != .ollama || Illuminati.isIt(account) else { return L("계정을 하나 고르면 모델을 정할 수 있어요.", "Pick one account to choose its model.") }
             if pick.isEmpty { d.pickModel(nil, room: room); return nil }
             guard ChatModelChoices.shared.choices(account).contains(where: { $0.id == pick }) else { return L("그 계정에 없는 모델이에요.", "That account has no such model.") }
@@ -595,14 +612,15 @@ public enum RemoteChats {
     // The lists for a new chat's message box (GET /api/chat/new?project=&account=&model=&effort=): a plain chat, locked like
     // the project's new chat, with its chips as the page picked them so far (kept on the page until the first message
     // takes them to `create`); a pick this chat could not take reads as Auto.
-    public static func composer(_ d: Discussion, project: String?, account: String? = nil, model: String? = nil, effort: String? = nil) -> [String: Any] {
+    public static func composer(_ d: Discussion, project: String?, account: String? = nil, model: String? = nil, effort: String? = nil,
+                                refreshModels: Bool? = nil) -> [String: Any] {
         let group = project.flatMap { id in projectGroups(d).first { $0.id == id } }
         let lock = group.flatMap { SidebarProjects.lock(of: $0, todo: TodoStore.shared.snapshot) }
         var out = picks(d, plain: Discussion.modernModes, project: group != nil, lock: lock)
         guard Discussion.modernModes else { return out }
         let chosen = Discussion.mentionable(d.model.accounts, lock: lock, localEnabled: d.model.localEnabled).first { $0.id == account }
-        let models = chosen.map { ChatModelChoices.shared.choices($0) } ?? []
-        let picked = models.contains { $0.id == model } ? model : nil
+        if let chosen, let refreshModels { CloudModels.refreshCatalog(chosen, force: refreshModels) }
+        let picked = chosen == nil ? nil : model.flatMap { CloudModels.valid($0) ? $0 : nil }
         let levels = chosen.map { CloudEffort.levels(for: $0, model: picked) } ?? Array(CloudEffort.all.prefix(5))
         out["config"] = config(d, members: chosen.map { [$0.id] } ?? [], model: picked, effort: levels.contains(effort ?? "") ? effort : nil)
         return out

@@ -494,6 +494,7 @@ private struct CloudEffortMenu: View {
             }
         }
         .onAppear(perform: read)
+        .onReceive(NotificationCenter.default.publisher(for: CloudModels.catalogChanged)) { _ in read() }
         // Picking another model in the Model column changes the levels offered.
         .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification).receive(on: RunLoop.main)) { _ in read() }
     }

@@ -263,7 +263,7 @@ func testPhoneServer() {
     if let at = chat.conversations.firstIndex(where: { $0.id == room }), chat.conversation(room).turns.count > 1 { chat.conversations[at].turns.removeLast() }
     let page = String(decoding: RemotePage.html(), as: UTF8.self)
     expect(page.contains("id=\"picker\"") && page.contains("function menuFind()") && page.contains("setPicks(data)") && page.contains("{ text, images, mentions }")
-           && page.contains("function loadComposer(key)"), "phone page: the @ and / lists above the message box, picks sent with the message")
+           && page.contains("function loadComposer(key, refreshModels)"), "phone page: the @ and / lists above the message box, picks sent with the message")
     // The message box's chips (the Mac's account, model and thinking pickers): they come with a plain chat, a pick on the
     // phone is saved in the chat (so the Mac's chips show it), and what the chat cannot take is refused.
     func chips() -> [String: Any] { call("GET", "/api/chat/\(room.uuidString)").1["config"] as? [String: Any] ?? [:] }
@@ -290,8 +290,32 @@ func testPhoneServer() {
     let unknown = call("GET", "/api/chat/new?account=nobody&model=\(opus)").1["config"] as? [String: Any] ?? [:]
     expect(fresh["account"] as? String == "phone-claude" && fresh["model"] as? String == opus && fresh["effort"] as? String == "max"
            && unknown["account"] == nil && unknown["model"] is NSNull, "phone server: a new chat's chips as the page picked them, what it cannot take as Auto")
-    expect(page.contains("id=\"chips\"") && page.contains("'/configure', { [kind]: value }") && page.contains("config: newPicks[key]"),
+    expect(page.contains("id=\"chips\"") && page.contains("'/configure', pick") && page.contains("config: newPicks[key]")
+           && page.contains("data-refresh-models"),
            "phone page: the chips, saved in the chat, a new chat's going with its first message")
+    let catalogAccount = Account(id: "phone-model-catalog", provider: .codex, name: "Catalog")
+    let catalog = CloudModelCatalog(load: { _, _ in
+        .success([.init(id: "future-phone-model", title: "Future Phone Model", efforts: ["high"])])
+    })
+    catalog.refresh(catalogAccount, force: true)
+    let until = Date().addingTimeInterval(3)
+    while catalog.read(catalogAccount).ticket != nil, Date() < until { Thread.sleep(forTimeInterval: 0.005) }
+    model.accounts.append(catalogAccount)
+    expect(configure(["account": catalogAccount.id]) == 200 && chips()["canRefreshModels"] as? Bool == true
+           && (chips()["models"] as? [[String: String]])?.first?["id"] == "future-phone-model",
+           "phone publishes the same account catalog as the Mac picker")
+    expect(configure(["model": "future-phone-model", "modelAccount": "phone-claude"]) == 409
+           && configure(["model": "future-phone-model", "modelAccount": catalogAccount.id]) == 200
+           && (chips()["efforts"] as? [[String: String]])?.map { $0["id"] } == ["high"],
+           "the phone validates models and effort against the current account")
+    chat.configure(room: room) { $0.model = "retired-phone-model" }
+    expect(chips()["modelMissing"] is String && chat.configuration(of: room).model == "retired-phone-model",
+           "a saved model missing from the catalog remains selected")
+    let refreshed = call("POST", "/api/chat/new/configure", ["account": catalogAccount.id, "refreshModels": false])
+    expect(refreshed.0 == 200 && (refreshed.1["config"] as? [String: Any])?["account"] as? String == catalogAccount.id,
+           "a phone draft can request the account catalog independently")
+    _ = configure(["account": "phone-claude"])
+    model.accounts.removeLast()
     let list = call("GET", "/api/chats").1["sections"] as? [[String: Any]] ?? []
     expect(list.contains { ($0["chats"] as? [[String: Any]] ?? []).contains { $0["id"] as? String == room.uuidString } }, "phone server: the list has the chat")
     // Folding on the phone is the Mac sidebar's (SidebarFold): sections carry its key and state, POST /api/fold changes

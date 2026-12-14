@@ -8544,6 +8544,103 @@ func testChatTime() {
 }
 runTest("testChatTime", testChatTime)
 
+func testCloudModelCatalog(_ folder: URL, _ defaults: UserDefaults, _ codex: Account) {
+    let cli = folder.appendingPathComponent("catalog-cli")
+    let fake = #"""
+    #!/usr/bin/python3
+    import json, os, sys
+    if sys.argv[1:] == ["models"]:
+        print("Fetching available models...\nfuture-gemini\tFuture Gemini")
+        sys.exit(0)
+    assert sys.argv[1:] == ["app-server"] and "CODEX_HOME" in os.environ and "OPENAI_API_KEY" not in os.environ
+    assert json.loads(sys.stdin.readline())["method"] == "initialize"
+    print('{"id":1,"result":{}}', flush=True)
+    assert json.loads(sys.stdin.readline())["method"] == "initialized"
+    for line in sys.stdin:
+        req = json.loads(line)
+        method, params = req["method"], req["params"]
+        if method == "account/read":
+            result = {"account": {"type": "chatgpt"}}
+        else:
+            assert method == "model/list" and params["includeHidden"] is False
+            if "cursor" not in params:
+                result = {"data": [{"id": "picker-key", "model": "future-alpha", "displayName": "Future Alpha", "isDefault": True,
+                                    "supportedReasoningEfforts": [{"reasoningEffort": "high"}]},
+                                   {"model": "hidden-beta", "hidden": True}], "nextCursor": "page2"}
+            else:
+                assert params["cursor"] == "page2"
+                result = {"data": [{"model": "future-beta"}], "nextCursor": None}
+        print(json.dumps({"id": req["id"], "result": result}), flush=True)
+    """#
+    try! fake.write(to: cli, atomically: true, encoding: .utf8)
+    try! FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: cli.path)
+    let gemini = Account(id: "catalog-gemini", provider: .gemini, name: "G")
+    let page = try? CloudCatalogCLI.codex(cli.path, account: codex).get()
+    expect(page?.map(\.id) == ["future-alpha", "future-beta"] && page?.first?.efforts == ["high"]
+           && page?.first?.isDefault == true, "Codex uses executable IDs, excludes hidden rows and reads every page")
+    expect((try? CloudCatalogCLI.gemini(cli.path, account: gemini).get())?.map(\.id) == ["future-gemini"], "Gemini accepts new IDs from TSV")
+    expect(CloudModels.parseGemini("valid-model\tTitle\n-flag\tBroken\n").isEmpty, "malformed TSV cannot replace a catalog")
+
+    let started = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0)
+    var clock = Date(timeIntervalSince1970: 1_000_000)
+    var runs = 0
+    var next: Result<[CloudModelCatalog.Entry], CloudModelCatalog.Failure> = .success([.init(id: "next-model", title: "Next")])
+    let store = CloudModelCatalog(defaults: { defaults }, now: { recording { clock } }) { _, _ in
+        let reply = recording { runs += 1; return next }
+        started.signal()
+        _ = release.wait(timeout: .now() + 3)
+        return reply
+    }
+    func finish(_ account: Account) {
+        release.signal()
+        let until = Date().addingTimeInterval(3)
+        while store.read(account).ticket != nil, Date() < until { Thread.sleep(forTimeInterval: 0.005) }
+        expect(store.read(account).ticket == nil, "refresh completes")
+    }
+    func ran() { expect(started.wait(timeout: .now() + 3) == .success, "a catalog lookup started") }
+
+    store.refresh(codex, force: false)
+    ran()
+    store.refresh(codex, force: true)
+    expect(store.read(codex).ticket != nil && recording { runs == 1 }, "overlapping requests share one lookup")
+    finish(codex)
+    let restart = CloudModelCatalog(defaults: { defaults })
+    expect(restart.read(codex).entries?.map(\.id) == ["next-model"] && restart.read(gemini).entries == nil,
+           "persisted catalogs are scoped to the account and load on restart")
+
+    recording { clock += 86_399 }
+    store.refresh(codex, force: false)
+    expect(store.read(codex).ticket == nil, "no automatic lookup within 24 hours")
+    recording { clock += 1; next = .failure(.unavailable) }
+    store.refresh(codex, force: false)
+    ran()
+    finish(codex)
+    expect(store.read(codex).entries?.map(\.id) == ["next-model"] && store.read(codex).failure == .unavailable,
+           "transient failure preserves the previous catalog")
+    recording { clock += 899 }
+    store.refresh(codex, force: false)
+    expect(store.read(codex).ticket == nil, "no auto-retry during the 15 minute cooldown")
+    recording { clock += 1; next = .success([.init(id: "recovered", title: "Recovered")]) }
+    store.refresh(codex, force: false)
+    ran()
+    finish(codex)
+    expect(store.read(codex).entries?.map(\.id) == ["recovered"], "next open retries a failed refresh")
+
+    store.refresh(codex, force: true)
+    ran()
+    store.loginChanged(codex, signingIn: true, refresh: false)
+    store.refresh(codex, force: true)
+    expect(store.read(codex).entries == nil && store.read(codex).ticket == nil, "relogin hides the old catalog and suspends refresh")
+    release.signal()
+    recording { next = .success([]) }
+    store.loginChanged(codex, signingIn: false, refresh: true)
+    ran()
+    finish(codex)
+    expect(store.read(codex).entries?.isEmpty == true && store.read(codex).failure == nil,
+           "late replies cannot replace a new login's valid empty catalog")
+    expect(CloudModels.model(codex, defaults: defaults) == "gpt-6.1-sol", "catalog refresh does not change saved picks")
+}
+
 func testCloudModels() {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent("cloud-models-" + UUID().uuidString)
     try! FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -8611,8 +8708,9 @@ func testCloudModels() {
     expect(CloudModels.model(claude, defaults: defaults) == nil && CloudModels.model(codex, defaults: defaults) == "gpt-6.1-sol", "empty goes back to Auto, others stay")
     let cache = #"{"models":[{"slug":"gpt-6.1-sol","display_name":"GPT-6.1-Sol","visibility":"list"},{"slug":"gpt-reserve","visibility":"hide"},{"slug":"gpt-6-luna"}]}"#
     try! Data(cache.utf8).write(to: folder.appendingPathComponent("models_cache.json"))
-    expect(CloudModels.codexChoices(codex) == [.init(id: "gpt-6.1-sol", title: "GPT-6.1-Sol"), .init(id: "gpt-6-luna", title: "gpt-6-luna")], "Codex list: listed models only \(CloudModels.codexChoices(codex))")
-    expect(CloudModels.codexChoices(Account(id: "none", provider: .codex, name: "N", dir: folder.appendingPathComponent("missing").path)).isEmpty, "no cache: no list")
+    expect(CloudModels.codexCache(codex).map(\.id) == ["gpt-6.1-sol", "gpt-6-luna"], "Codex cache lists visible entries")
+    expect(CloudModels.codexCache(codex, after: Date().addingTimeInterval(60)).isEmpty, "a legacy cache from before sign-in is ignored")
+    testCloudModelCatalog(folder, defaults, codex)
     let agy = "Fetching available models...\ngemini-3.8-flash-high\tGemini 3.8 Flash (High)\nclaude-sonnet-4-6\tClaude Sonnet 4.6 (Thinking)\n"
     expect(CloudModels.parseGemini(agy).map(\.id) == ["gemini-3.8-flash-high", "claude-sonnet-4-6"], "agy models list")
     let stream = #"{"type":"system","subtype":"init","model":"claude-fable-5-1","tools":[]}"# + "\n" + #"{"type":"result","result":"hi"}"#

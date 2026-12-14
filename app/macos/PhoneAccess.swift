@@ -522,6 +522,10 @@ final class PhoneServer: ObservableObject {
             }
             discussion.reloadPictures(room, turn: turn)
             return .json(["ok": true])
+        case ("POST", "chat", 4) where parts[2] == "new" && parts[3] == "configure":
+            guard let body = request.json, let force = body["refreshModels"] as? Bool else { return .error(400, "bad request") }
+            return .json(RemoteChats.composer(discussion, project: body["project"] as? String, account: body["account"] as? String,
+                                              model: body["model"] as? String, effort: body["effort"] as? String, refreshModels: force))
         case ("POST", "chat", 4) where parts[3] == "configure":
             guard let room = UUID(uuidString: parts[2]), let body = request.json else { return .error(400, "bad request") }
             if let reason = RemoteChats.configure(discussion, room: room, body) { return .error(409, reason) }

@@ -3491,6 +3491,38 @@ func testImageEngine() {
     expect((harvest.text.contains("[그림 ") || harvest.text.contains("[Picture ")) && harvest.text.contains("Not enough memory") && !harvest.text.contains("```picture"),
            "the picture replaces its block; a failure keeps the request with its reason: \(harvest.text)")
     chat.configure { $0.localPictures = nil }
+
+    // "/draw …": the user's own words go straight to this Mac's picture model, with the switch off and no AI in between.
+    expect(Pictures.direct("/draw 16:9 a red fox in snow") == "a red fox in snow\nratio: 16:9"
+           && Pictures.direct("  /그림 주황 고양이") == "주황 고양이" && Pictures.direct("/DRAW a cat\nratio: 3:4") == "a cat\nratio: 3:4"
+           && Pictures.direct("/draw") == "" && Pictures.direct("/draw 16:9") == "" && Pictures.direct("/drawing a cat") == nil
+           && Pictures.direct("draw a cat") == nil && Pictures.direct("/Users/me/cat.png") == nil,
+           "the /draw command, an optional ratio first, the prompt as typed")
+    expect(Pictures.direct("/draw 12:30 vintage clock") == "12:30 vintage clock" && Pictures.directRatios == ImageEngine.ratios,
+           "only the engine's ratios are taken out; a time stays in the prompt")
+    let drawReady = chat.prepare(QueuedMessage(text: "/draw @Claude a fox"), room: room)
+    expect(drawReady.question == "/draw @Claude a fox" && drawReady.mentioned.isEmpty && drawReady.ownWay,
+           "a queued /draw keeps its words and goes alone: \(drawReady.question)")
+    let plainReady = PendingInputs.Ready(question: "hi", mentioned: [], picked: nil, images: [])
+    expect(PendingInputs.batchSize([drawReady, plainReady]) == 1 && PendingInputs.batchSize([plainReady, drawReady]) == 1,
+           "a /draw is never merged with other queued messages")
+    let photo = try! ImageStore.importImage(png, name: "photo.png", conversationID: room)
+    expect(chat.startTurn(room: room, question: "/draw a fox", images: [photo]) != nil, "an attached photo is refused, so it stays in the box")
+    asked = []
+    let before = chat.current.turns.count
+    expect(chat.startTurn(room: room, question: "/draw") != nil && chat.current.turns.count == before, "nothing to draw: the message stays, nothing starts")
+    expect(chat.startTurn(room: room, question: "/draw 16:9 a red fox in snow") == nil, "a direct picture starts")
+    waitFor(chat)
+    let direct = chat.current.turns.last!
+    expect(asked == ["a red fox in snow\nratio: 16:9"] && direct.finalImages?.count == 1 && direct.error == nil
+           && ((direct.final ?? "").contains("[그림 ") || (direct.final ?? "").contains("[Picture "))
+           && !(direct.final ?? "").contains("```picture") && (direct.finalBy ?? "").contains(L("이 Mac", "This Mac")),
+           "the prompt is drawn as typed and the picture is the answer: \(asked) \(direct.final ?? "") \(direct.error ?? "")")
+    expect(chat.startTurn(room: room, question: "/그림 please fail") == nil, "a failing direct picture starts")
+    waitFor(chat)
+    let failed = chat.current.turns.last!
+    expect(failed.final == nil && failed.finalImages == nil && (failed.error ?? "").contains("Not enough memory") && failed.status.isEmpty,
+           "a failure says why: \(failed.error ?? "")")
     chat.localDraw = nil
     chat.pictureAnswer = nil
 

@@ -2195,6 +2195,9 @@ struct ChatView<Model: ChatSettings>: View {
                 if config.localPictures == true {
                     Text(L("    답은 위에서 고른 AI가, 그림은 이 Mac 모델이 그려요", "    The AIs above answer; the model on this Mac draws"))
                 }
+                if ImageEngine.chosen != nil {   // Pictures.direct: no AI in between, whatever the switch says
+                    Text(L("    직접 그리기: /draw 16:9 프롬프트", "    Draw it yourself: /draw 16:9 prompt"))
+                }
             }
             if members.count >= 2 {
                 Divider()

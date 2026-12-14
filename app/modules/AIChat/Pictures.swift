@@ -79,6 +79,22 @@ enum Pictures {
             : svgBlocks(in: reply).prefix(1).compactMap { render(svg: $0.svg) }
     }
 
+    // "/draw 16:9 a cat on the moon" (or "/그림 …") at the start of a message: the user's own words go straight to this
+    // Mac's picture model, no AI in between. A ratio may come first ("ratio: 16:9" on a line works too); the rest is the
+    // prompt as typed. Returns the request for ImageEngine (empty when nothing follows), nil when it is not this command.
+    static let directWords = ["draw", "그림"]
+    static let directRatios = ["1:1", "4:3", "3:4", "16:9", "9:16", "3:2", "2:3"]   // ImageEngine.ratios; "12:30" stays in the prompt
+    static func direct(_ text: String) -> String? {
+        let trimmed = text.drop { $0.isWhitespace }
+        guard trimmed.hasPrefix("/") else { return nil }
+        let end = trimmed.firstIndex(where: \.isWhitespace) ?? trimmed.endIndex
+        guard directWords.contains(trimmed[trimmed.index(after: trimmed.startIndex)..<end].lowercased()) else { return nil }
+        var prompt = trimmed[end...].trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let first = prompt.split(whereSeparator: \.isWhitespace).first, directRatios.contains(String(first)) else { return prompt }
+        prompt = prompt.dropFirst(first.count).trimmingCharacters(in: .whitespacesAndNewlines)
+        return prompt.isEmpty ? "" : prompt + "\nratio: " + first
+    }
+
     // ```picture … ``` request blocks, in order.
     static func requestBlocks(in text: String) -> [(range: Range<String.Index>, request: String)] {
         let fence = try! NSRegularExpression(pattern: "```[ \\t]*picture[ \\t]*\\n([\\s\\S]*?)```", options: [.caseInsensitive])

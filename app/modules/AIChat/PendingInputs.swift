@@ -12,12 +12,14 @@ enum PendingInputs {
         var mentioned: [String]
         var picked: RouteChoice?
         var images: [ChatImage]
-        var ownWay: Bool { !mentioned.isEmpty || picked != nil || Route.asksMeeting(question) }
+        var direct: Bool { Pictures.direct(question) != nil }   // "/draw …": always alone, never read by a running answer
+        var ownWay: Bool { !mentioned.isEmpty || picked != nil || direct || Route.asksMeeting(question) }
     }
 
     // How many messages from the front go in the next batch.
     static func batchSize(_ queue: [Ready]) -> Int {
         guard !queue.isEmpty else { return 0 }
+        if queue[0].direct { return 1 }
         var n = 1
         while n < queue.count && !queue[n].ownWay { n += 1 }
         return n

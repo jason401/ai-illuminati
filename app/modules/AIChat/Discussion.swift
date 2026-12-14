@@ -217,6 +217,61 @@ public final class Discussion: ObservableObject {
         return harvest
     }
 
+    // "/draw …" (Pictures.direct): this Mac's picture model draws the user's own words, no AI answers or rewrites them.
+    // Whatever the room's picture switch says; the Stop button ends it between steps. Returns why nothing started.
+    // Attached photos are refused (the model draws from words only), so the message and its photos stay in the box.
+    func startDirectPicture(room id: UUID, question: String, request: String, images: [ChatImage] = []) -> String? {
+        guard !request.isEmpty else {
+            return L("/draw 뒤에 그릴 내용을 적어 주세요. 예: /draw 16:9 an orange cat on the moon", "Write what to draw after /draw, e.g. /draw 16:9 an orange cat on the moon")
+        }
+        guard images.isEmpty else {
+            return L("/draw는 글로만 그려요. 첨부한 사진을 빼고 보내 주세요.", "/draw draws from words only. Remove the attached photos and send again.")
+        }
+        var turn = ChatTurn(question: question)
+        turn.askedAt = Date()
+        turn.mode = configuration(of: id).mode; turn.modeVersion = Self.modernModes ? 2 : nil
+        turn.status = L("이 Mac이 그림 그리는 중…", "This Mac is drawing…")
+        if id == currentID { shownTurns += 1 }
+        change(id, save: true) { c in
+            if c.turns.isEmpty { c.title = String(question.prefix(40)) }
+            c.turns.append(turn)
+        }
+        let index = conversation(id).turns.count - 1
+        let number = Pictures.nextNumber(conversation(id).turns)
+        let cancellation = DebateCancellation()
+        let worker = Discussion(workerFor: self, room: id)
+        worker.runCancellation = cancellation
+        workers[id] = worker
+        runningRooms.insert(id)
+        stoppingRooms.remove(id)
+        let speaker = L("이 Mac", "This Mac") + (ImageEngine.chosen.map { " · " + $0.title } ?? "")
+        worker.work.async {
+            let steps: (Int, Int) -> Void = { step, of in
+                worker.changeTurn(id, index) { $0.status = L("이 Mac이 그림 그리는 중 \(step)/\(of)", "This Mac is drawing \(step)/\(of)") }
+            }
+            // Waiting for another chat's local model and the first load (6 GB) say so instead of a still line.
+            let progress: (AnswerProgress) -> Void = { update in
+                if case .activity(let what) = update { worker.changeTurn(id, index) { $0.status = what } }
+            }
+            let result = worker.localDraw?(request, cancellation, steps) ?? ImageEngine.draw(request, cancellation: cancellation, progress: progress, steps: steps)
+            if cancellation.isCancelled { return worker.finish(id, index, error: L("그림을 멈췄어요.", "Drawing stopped.")) }
+            let png: Data
+            switch result {
+            case .success(let data): png = data
+            case .failure(let why): return worker.finish(id, index, error: Self.localFailure(why))
+            }
+            guard let image = try? ImageStore.importImage(png, name: "picture-\(number).png", conversationID: id) else {
+                return worker.finish(id, index, error: L("그린 그림을 저장하지 못했어요.", "Could not save the picture."))
+            }
+            worker.changeTurn(id, index, save: true) { t in
+                t.final = L("[그림 \(number)]", "[Picture \(number)]"); t.finalBy = speaker; t.finalImages = [image]
+                t.status = ""
+            }
+            worker.finish(id, index)
+        }
+        return nil
+    }
+
     static func localFailure(_ failure: Answerer.Failure) -> String {
         switch failure {
         case .failed(let why): return why
@@ -485,6 +540,7 @@ public final class Discussion: ObservableObject {
         workspaceAnswer = host.workspaceAnswer
         routeJudge = host.routeJudge
         pictureAnswer = host.pictureAnswer
+        localDraw = host.localDraw
         useClaude = host.useClaude; useCodex = host.useCodex; useGemini = host.useGemini
     }
 
@@ -534,6 +590,10 @@ public final class Discussion: ObservableObject {
 
     // A queued message read the way the message box is read: "/way " at the start, @ names (picked or typed).
     func prepare(_ message: QueuedMessage, room: UUID, forced: Bool = false) -> PendingInputs.Ready {
+        // "/draw …" goes to the picture model as typed: no @ names or ways taken out of it.
+        if Pictures.direct(message.text) != nil {
+            return .init(question: message.text.trimmingCharacters(in: .whitespacesAndNewlines), mentioned: [], picked: nil, images: message.images ?? [])
+        }
         let chat = conversation(room)
         let plain = Self.modernModes && configuration(of: room).mode == 0
         var picked = message.route.flatMap(RouteChoice.init(rawValue:))
@@ -672,7 +732,7 @@ public final class Discussion: ObservableObject {
     // and the TODO never stays ready after the chat finished it. A read-only way picked (one, all, meeting) is a plain answer.
     enum TodoSend: Equatable { case notTodo, sent(String?), failed(String) }
     func sendToTodo(_ ready: PendingInputs.Ready, room: UUID) -> TodoSend {
-        guard host == nil, ready.picked == nil || ready.picked == .work, let scheduler = TodoScheduler.shared else { return .notTodo }
+        guard host == nil, ready.picked == nil || ready.picked == .work, !ready.direct, let scheduler = TodoScheduler.shared else { return .notTodo }
         do {
             guard try scheduler.chatMessage(room: room, text: ready.question, files: ready.images.map(\.url)) else { return .notTodo }
         } catch { return .failed(error.localizedDescription) }
@@ -1229,6 +1289,7 @@ public final class Discussion: ObservableObject {
             return L("동시에 \(Self.maxRunning)개 대화까지 답할 수 있어요. 하나가 끝나면 보낼 수 있어요.",
                      "Up to \(Self.maxRunning) chats can answer at once. Send when one finishes.")
         }
+        if extra.isEmpty, let request = Pictures.direct(question) { return startDirectPicture(room: id, question: question, request: request, images: images) }
         let plain = Self.modernModes && configuration(of: id).mode == 0
         // Two or more members: in a plain chat they all answer every message (the lead first, the only one that may
         // change files); in a project chat the lead works and the others review (Peer.swift). @ replaces them for

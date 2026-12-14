@@ -36,6 +36,8 @@ if [ "$1" = "-a" ]; then [ -e "$ROOT/cable" ] && echo "	inet 10.77.0.1 netmask 0
 # The venv's python: stays a shell process whose command line looks like a real server's, so release finds it.
 FAKE_PYTHON = '''#!/bin/bash
 echo "${MLX_RANK:-0} ${PYTHONPATH:-}" >> "$ROOT/pythonpath.log"
+# The picture engine's converter: progress lines and the manifest last (or a failure when asked).
+if [ "$2" = "mlx_image.convert" ]; then exec "$FAKE_PY" "$ROOT/fake_convert.py" "$@"; fi
 # rank1-dies: the other Mac's rank ends as mlx_lm's does when macOS ends its GPU work.
 if [ "${MLX_RANK:-0}" = "1" ] && [ -e "$ROOT/rank1-dies" ]; then
   sleep 2; echo "RuntimeError: [METAL] Command buffer execution failed: Caused GPU Timeout Error (00000002:kIOGPUCommandBufferCallbackErrorTimeout)." >&2; exit 1
@@ -58,6 +60,20 @@ class H(BaseHTTPRequestHandler):
         body = json.dumps({"data": [{"id": "fake/model"}]}).encode()
         self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
 HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+'''
+FAKE_CONVERT = '''import json, os, sys
+args = sys.argv[3:]
+src, out = args[0], args[1]
+assert os.path.exists(os.path.join(src, "model_index.json")), src
+os.makedirs(os.path.join(out, "dit"), exist_ok=True)
+if os.path.exists(os.path.join(os.environ["ROOT"], "convert-fails")):   # cut after the first part: no manifest
+    print(json.dumps({"convert": 1, "of": 3, "part": "time"}), flush=True); sys.exit(1)
+for i in range(3):
+    print(json.dumps({"convert": i + 1, "of": 3, "part": "p%d" % i}), flush=True)
+open(os.path.join(out, "dit", "block-00.safetensors"), "wb").write(b"x" * 2000)
+json.dump({"format": 1, "family": "z-image", "bytes": 2000, "quant": {"bits": 4}, "defaults": {"steps": 8},
+           "source": {"repo": args[args.index("--repo") + 1], "revision": args[args.index("--revision") + 1]}},
+          open(os.path.join(out, "manifest.json"), "w"))
 '''
 # mlx.launch: each host of the hostfile runs the command, here or through ssh, with MLX_RANK; ends with the first.
 FAKE_LAUNCH = '''import json, os, shlex, signal, subprocess, sys
@@ -89,6 +105,10 @@ root = os.environ["ROOT"]
 if os.path.exists(os.path.join(root, "hf-fails")): sys.stderr.write("404 not found"); sys.exit(1)
 base = os.path.join(hub, "models--" + repo.replace("/", "--"))
 os.makedirs(os.path.join(base, "blobs"), exist_ok=True); os.makedirs(os.path.join(base, "snapshots", "abc"), exist_ok=True)
+if repo.startswith("fakeimg/"):   # a diffusers repo: model_index.json, no config.json; only what --include names
+    assert "--include" in args, args
+    os.makedirs(os.path.join(base, "refs"), exist_ok=True); open(os.path.join(base, "refs", "main"), "w").write("abc")
+    open(os.path.join(base, "snapshots", "abc", "model_index.json"), "w").write("{}"); sys.exit(0)
 if os.path.exists(os.path.join(root, "hf-noisy")): sys.stderr.write("warning: slow link\\n" * 20000)   # ~400 KB, more than a pipe holds
 if os.path.exists(os.path.join(root, "hf-partial")):   # stopped between two files: the config is there, the weights not
     open(os.path.join(base, "snapshots", "abc", "config.json"), "w").write("{}"); sys.exit(1)
@@ -108,6 +128,11 @@ class Api(BaseHTTPRequestHandler):
             body = {"info": {"version": {"mlx": "9.0.0", "mlx-lm": "9.0.1"}[self.path.split("/")[2]]}}
         elif self.path.startswith("/api/models/fake/"):
             body = {"siblings": [{"rfilename": "model.safetensors", "size": 1000}, {"rfilename": "config.json", "size": 2}]}
+        elif self.path.startswith("/api/models/fakeimg/"):
+            body = {"siblings": [{"rfilename": "model_index.json", "size": 2}, {"rfilename": "transformer/a.safetensors", "size": 8000},
+                                 {"rfilename": "assets/sample.png", "size": 10 ** 12}]}   # skipped: no room for it, and not needed
+        elif self.path.startswith("/fakeimg/"):
+            body = {"_class_name": "FluxPipeline" if "/other/" in self.path else "ZImagePipeline"}
         else:
             self.send_response(404); self.end_headers(); return
         data = json.dumps(body).encode()
@@ -142,6 +167,7 @@ class ClusterTests(unittest.TestCase):
         for name, text in {"ssh": FAKE_SSH, "ping": FAKE_PING, "networksetup": FAKE_NETWORKSETUP, "ifconfig": FAKE_IFCONFIG}.items():
             (bin_ / name).write_text(text); (bin_ / name).chmod(0o755)
         (self.root / "fake_server.py").write_text(FAKE_SERVER)
+        (self.root / "fake_convert.py").write_text(FAKE_CONVERT)
         for side in ("here", "peer"):
             self.venv(side, "venv-9.0.0-9.0.1", ("9.0.0", "9.0.1"))
         port = self.api.server_address[1]
@@ -149,6 +175,7 @@ class ClusterTests(unittest.TestCase):
                         MLX_CLUSTER_SSH=str(bin_ / "ssh"), MLX_CLUSTER_PING=str(bin_ / "ping"), MLX_CLUSTER_IFCONFIG=str(bin_ / "ifconfig"),
                         MLX_CLUSTER_NETWORKSETUP=str(bin_ / "networksetup"), MLX_CLUSTER_PYPI="http://127.0.0.1:%d/pypi" % port,
                         MLX_CLUSTER_HF_API="http://127.0.0.1:%d/api" % port, FAKE_PY=PY, AI_ILLUMINATI_LANG="en",
+                        MLX_CLUSTER_ENGINE=str(pathlib.Path(__file__).parents[2] / "app/resources"),
                         MLX_CLUSTER_RESERVE_GB="0", MLX_CLUSTER_NAME="here",   # the memory check must not depend on what this Mac has free
                         MLX_CLUSTER_CHECK_S="0.5", MLX_CLUSTER_BEAT_S="3")     # a lost cable or beat is seen in seconds, not 10-15
         self.env.pop("MLX_CLUSTER_HOME", None)
@@ -319,6 +346,55 @@ class ClusterTests(unittest.TestCase):
         shutil.rmtree(self.root / "here/.ai-illuminati/mlx/venv-9.0.0-9.0.1")
         code, lines, _ = self.mlx("pull", "fake/model")
         self.assertIn("Install MLX", lines[-1]["here_error"])
+
+    def test_picture_model_pull_list_serve_and_delete(self):
+        hub = self.root / "here/.cache/huggingface/hub"
+        code, lines, err = self.mlx("pull", "fakeimg/other")                   # refused before any download
+        self.assertIn("FluxPipeline", lines[-1]["here_error"])
+        self.assertFalse((hub / "models--fakeimg--other").exists())
+        self.mark("convert-fails")
+        code, lines, _ = self.mlx("pull", "fakeimg/z")
+        self.assertIn("Conversion failed", lines[-1]["here_error"])
+        self.assertEqual([(m["repo"], m["complete"]) for m in self.mlx("models")[1][-1]["images"]], [("fakeimg/z", False)])
+        self.mark("convert-fails", False)
+        code, lines, err = self.mlx("pull", "fakeimg/z")
+        self.assertEqual(lines[-1]["here"], "ok", err)
+        steps = [l.get("step") for l in lines if l.get("side") == "here"]
+        self.assertIn("convert", steps)
+        self.assertEqual([l["done"] for l in lines if l.get("step") == "convert"], [1, 2, 3])
+        self.assertFalse((hub / "models--fakeimg--z").exists())                  # the original is gone after conversion
+        _, lines, _ = self.mlx("models")
+        self.assertEqual(lines[-1]["models"], [])                                # not an LLM
+        self.assertEqual(lines[-1]["images"], [{"repo": "fakeimg/z", "gb": 0.0, "complete": True, "family": "z-image", "bits": 4,
+                                                "defaults": {"steps": 8}, "supported": True}])
+        code, lines, _ = self.mlx("serve", "--engine", "image", "--model", "fakeimg/z", "--pair")
+        self.assertIn("this Mac alone", lines[-1]["error"])
+        p, port = self.serve("--engine", "image", "--model", "fakeimg/z")
+        run = json.loads((self.root / "here/.ai-illuminati/mlx/run.json").read_text())
+        self.assertEqual((run["engine"], run["model"]), ("image", "fakeimg/z"))
+        self.assertEqual(len(self.mlx("usage")[1]), 1)
+        line = [l for l in subprocess.run(["/usr/bin/pgrep", "-lf", "mlx_image"], capture_output=True, text=True).stdout.splitlines()
+                if str(self.root) in l]
+        self.assertTrue(line and "-m mlx_image.server --model %s" % (hub / "mlx-images/fakeimg--z") in line[0], line)
+        self.assertIn(" %s" % (pathlib.Path(__file__).parents[2] / "app/resources"), (self.root / "pythonpath.log").read_text())
+        code, lines, _ = self.mlx("rm", "fakeimg/z")
+        self.assertIn("stop it first", lines[-1]["here_error"])
+        self.assertEqual(self.mlx("stop")[1][-1], {"stopped": True})
+        self.assertEqual(p.wait(timeout=20), 0)
+        self.assertEqual(self.mlx("rm", "fakeimg/z")[1][-1]["here"], True)
+        self.assertEqual(self.mlx("models")[1][-1]["images"], [])
+        # An original that was in the cache before the pull (another revision, another program) is kept.
+        (hub / "models--fakeimg--kept/snapshots/old").mkdir(parents=True)
+        self.assertEqual(self.mlx("pull", "fakeimg/kept")[1][-1]["here"], "ok")
+        self.assertTrue((hub / "models--fakeimg--kept").exists() and (hub / "mlx-images/fakeimg--kept/manifest.json").exists())
+        self.assertEqual(self.mlx("pull", "fakeimg/kept")[1][-1]["here"], "ok")      # pulled again: done at once
+        # A model converted by a newer app is listed but does not start.
+        folder = hub / "mlx-images/new--model"
+        folder.mkdir(parents=True)
+        (folder / "manifest.json").write_text(json.dumps({"format": 2, "family": "z-image", "bytes": 1, "source": {"repo": "new/model"}}))
+        self.assertFalse({m["repo"]: m["supported"] for m in self.mlx("models")[1][-1]["images"]}["new/model"])
+        code, lines, _ = self.mlx("serve", "--engine", "image", "--model", "new/model")
+        self.assertIn("newer app", lines[-1]["error"])
 
     # MARK: serving
 

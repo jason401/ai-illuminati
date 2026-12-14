@@ -1,0 +1,222 @@
+import Foundation
+import AIAccounts
+import AILocalization
+
+// Pictures drawn on this Mac by the app's own MLX picture engine (app resources `mlx_image`, run by mlx_cluster.py
+// `serve --engine image`). Its server is a local server entry like an MLX model (LocalServer.swift): it takes the local
+// model's turn (`LocalModel.gate`), every other local model leaves memory first, and it stops after the keep time.
+// Converted models live in `<model folder>/huggingface-hub/mlx-images/<owner>--<name>` with manifest.json written last,
+// so moving the model folder to another disk takes them along. Nothing falls back to a cloud AI: a picture that cannot
+// be drawn here says why.
+public enum ImageEngine {
+    static var port = 8090                     // tests move it
+    static var address: String { "http://127.0.0.1:\(port)" }
+    static var folder: String { MLXCluster.hub + "/mlx-images" }
+    static let format = 1                      // mlx_image/weights.py FORMAT
+    static let families = ["z-image"]          // mlx_image/convert.py FAMILIES
+    static var drawTimeout: TimeInterval = 20 * 60   // a first start loads 6 GB; 1024x1024 takes about 2.5 minutes here
+
+    // The "images" list of local_models.json: picture models this app can convert and run.
+    public struct Entry: Codable, Equatable {
+        public let title: String
+        public let repo: String
+        public let sizeGB: Double              // converted (4-bit), what stays on disk
+        public let downloadGB: Double          // the original, removed after conversion
+        let note: String?
+        let noteKo: String?
+        public var summary: String { L(noteKo ?? note ?? "", note ?? "") }
+    }
+    private struct CatalogFile: Codable { let images: [Entry]? }
+    static func decodeCatalog(_ data: Data) -> [Entry]? {
+        guard let list = (try? JSONDecoder().decode(CatalogFile.self, from: data))?.images, !list.isEmpty else { return nil }
+        return list
+    }
+    public static var catalog: [Entry] {
+        for url in [LocalModel.cachedCatalog, LocalModel.bundledCatalog].compactMap({ $0 }) {
+            if let data = try? Data(contentsOf: url), let list = decodeCatalog(data) { return list }
+        }
+        return []
+    }
+
+    // A converted model on this Mac. `supported` false: a newer app converted it (format or family unknown here).
+    public struct Model: Equatable {
+        public let repo: String
+        public let title: String
+        public let gb: Double
+        public let steps: Int?
+        public let size: String?
+        public let supported: Bool
+    }
+    // Read straight from the manifests (no helper run), so the chat's menu may ask on every redraw.
+    public static func installed() -> [Model] {
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: folder) else { return [] }
+        return names.sorted().compactMap { name in
+            guard !name.hasPrefix("."), let data = FileManager.default.contents(atPath: folder + "/" + name + "/manifest.json"),
+                  let m = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+            let repo = (m["source"] as? [String: Any])?["repo"] as? String ?? name.replacingOccurrences(of: "--", with: "/")
+            let defaults = m["defaults"] as? [String: Any] ?? [:]
+            let supported = families.contains(m["family"] as? String ?? "") && ((m["format"] as? NSNumber)?.intValue ?? 99) <= format
+            return Model(repo: repo, title: title(repo), gb: ((m["bytes"] as? NSNumber)?.doubleValue ?? 0) / 1e9,
+                         steps: (defaults["steps"] as? NSNumber)?.intValue, size: defaults["size"] as? String, supported: supported)
+        }
+    }
+    // The model that draws: the first one this app can run.
+    public static var chosen: Model? { installed().first { $0.supported } }
+    static func title(_ repo: String) -> String {
+        catalog.first { $0.repo == repo }?.title ?? String(repo.split(separator: "/").last ?? Substring(repo))
+    }
+
+    static func command(repo: String) -> String {
+        let quoted = "'" + repo.replacingOccurrences(of: "'", with: "") + "'"
+        return "exec \"$AI_ILLUMINATI_PYTHON\" \"$AI_ILLUMINATI_MLX\" serve --engine image --model \(quoted) --port \(port)"
+    }
+    static func account(_ model: Model) -> Account {
+        var account = LocalServer.account(title: model.title, address: address, model: model.repo, command: command(repo: model.repo))
+        account.id = "mlx-image-" + model.repo.replacingOccurrences(of: "/", with: "--")   // also the log file's name
+        return account
+    }
+
+    // A ```picture request for this Mac: an English paragraph and, on a line of its own, "ratio: 4:3".
+    static let ratios = ["1:1", "4:3", "3:4", "16:9", "9:16", "3:2", "2:3"]
+    static func parse(_ request: String) -> (prompt: String, ratio: String?) {
+        var ratio: String?, lines: [String] = []
+        for line in request.split(separator: "\n", omittingEmptySubsequences: false) {
+            let text = line.trimmingCharacters(in: .whitespaces)
+            if let match = text.range(of: #"^(?i)(aspect\s*)?ratio\s*:\s*(\d+:\d+)\s*$"#, options: .regularExpression) {
+                let value = String(text[match]).split(separator: ":", maxSplits: 1).last.map { $0.replacingOccurrences(of: " ", with: "") } ?? ""
+                if ratios.contains(value) { ratio = value }
+                continue
+            }
+            if !text.isEmpty { lines.append(text) }
+        }
+        return (lines.joined(separator: " "), ratio)
+    }
+
+    // One picture: PNG data, or why not. `progress(step, of)` after each step; a cancel ends the request, and the
+    // server stops at the next step.
+    public static func draw(_ request: String, cancellation: DebateCancellation?, progress: ((AnswerProgress) -> Void)?,
+                            steps: ((Int, Int) -> Void)? = nil) -> Result<Data, Answerer.Failure> {
+        guard LocalModel.enabled else {
+            return .failure(.failed(L("내 Mac 모델이 꺼져 있어요. 메뉴 막대나 설정에서 켤 수 있어요.", "Models on this Mac are turned off. Turn them on from the menu bar or Settings.")))
+        }
+        guard let model = chosen else {
+            return .failure(.failed(installed().isEmpty ? L("이 Mac에 그림 모델이 없어요. 모델 창의 MLX 그림 모델에서 받아 주세요.", "No picture model on this Mac. Get one in the models window (MLX picture models).")
+                                    : L("이 그림 모델은 새 앱이 받은 형식이에요. 앱을 업데이트해 주세요.", "This picture model was converted by a newer app. Update the app.")))
+        }
+        let (prompt, ratio) = parse(request)
+        guard !prompt.isEmpty else { return .failure(.failed(L("그림 설명이 비어 있어요.", "The picture request is empty."))) }
+        let deadline = Date().addingTimeInterval(drawTimeout)
+        var waiting = false
+        while LocalModel.gate.wait(timeout: .now() + 0.2) == .timedOut {
+            if cancellation?.isCancelled == true { return .failure(.failed("Cancelled")) }
+            if !waiting {
+                waiting = true
+                progress?(.activity(L("다른 대화의 로컬 모델이 끝나길 기다리는 중", "Waiting for the local model to finish another chat")))
+            }
+        }
+        defer { LocalModel.gate.signal() }
+        LocalModel.answering(true)
+        defer { LocalModel.answering(false) }
+        LocalModel.unloadOllama()
+        LocalServer.stopAll(except: address)
+        LocalServer.holdOn(address)
+        defer { LocalServer.keep(address) }
+        let account = account(model)
+        if let why = LocalServer.ensure(account, cancellation: cancellation, deadline: deadline, progress: progress) {
+            return .failure(why == "Cancelled" ? .failed(why) : Date() >= deadline ? .timedOut : .failed(why))
+        }
+        // Something else may answer on the port (another local server): only the picture server gets the prompt.
+        guard isPictureServer(model.repo) else {
+            LocalServer.stop(address)
+            return .failure(.failed(L("\(port)번 포트에 그림 서버가 아닌 다른 서버가 있어요.", "Another server, not the picture server, answers on port \(port).")))
+        }
+        var body: [String: Any] = ["prompt": prompt, "stream": true]
+        if let ratio { body["ratio"] = ratio }
+        guard let url = URL(string: address + "/v1/images/generations"), let data = try? JSONSerialization.data(withJSONObject: body) else {
+            return .failure(.failed("bad request"))
+        }
+        var request = URLRequest(url: url, timeoutInterval: max(1, deadline.timeIntervalSinceNow))
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = data
+        let stream = ImageStream(steps: steps)
+        let session = URLSession(configuration: .ephemeral, delegate: stream, delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+        let task = session.dataTask(with: request)
+        task.resume()
+        while stream.done.wait(timeout: .now() + 0.2) == .timedOut {
+            if cancellation?.isCancelled == true { task.cancel(); return .failure(.failed("Cancelled")) }
+            if Date() >= deadline { task.cancel(); return .failure(.timedOut) }
+        }
+        if let png = stream.png { return .success(png) }
+        return .failure(.failed(stream.error ?? L("그림 서버가 그림 없이 끝났어요.", "The picture server ended without a picture.")))
+    }
+
+    static func isPictureServer(_ repo: String) -> Bool {
+        guard let url = URL(string: address + "/v1/models"), let data = LocalModel.fetch(URLRequest(url: url), timeout: 3),
+              let list = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["data"] as? [[String: Any]] else { return false }
+        return list.contains { $0["kind"] as? String == "image" }
+    }
+
+    // Gets a picture model (download, conversion, original removed: one job in the helper). `progress` gets
+    // "download" or "convert" and the fraction. nil when done, else why not.
+    public static func pull(_ repo: String, cancellation: DebateCancellation, progress: @escaping (_ step: String, _ fraction: Double?) -> Void) -> String? {
+        let result = MLXCluster.run(["pull", repo], timeout: 86400, cancellation: cancellation) { line in
+            if line["step"] as? String == "convert", let done = (line["done"] as? NSNumber)?.doubleValue, let of = (line["of"] as? NSNumber)?.doubleValue, of > 0 {
+                progress("convert", min(1, done / of))
+            } else if let bytes = (line["bytes"] as? NSNumber)?.doubleValue, let total = (line["total"] as? NSNumber)?.doubleValue, total > 0 {
+                progress("download", min(1, bytes / total))
+            }
+        }
+        if cancellation.isCancelled { return "Cancelled" }
+        if let why = result.last?["here_error"] as? String { return why }
+        return result.last?["here"] as? String == "ok" ? nil : result.error ?? L("받지 못했어요.", "Could not download.")
+    }
+
+    public static func remove(_ repo: String) -> String? {
+        if LocalServer.loaded()?.name == repo { LocalServer.stop(address) }
+        return MLXCluster.remove(repo, pair: false)
+    }
+}
+
+// The server's events: {"step": i, "of": n} …, then {"done": true, "b64_png": …} or {"error": {"message": …}}.
+final class ImageStream: NSObject, URLSessionDataDelegate {
+    let done = DispatchSemaphore(value: 0)
+    private let steps: ((Int, Int) -> Void)?
+    private var pending = Data()
+    private(set) var png: Data?
+    private(set) var error: String?
+    private var status = 200
+    private var finished = false
+    init(steps: ((Int, Int) -> Void)?) { self.steps = steps }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        status = (response as? HTTPURLResponse)?.statusCode ?? 200
+        completionHandler(.allow)
+    }
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        pending.append(data)
+        while let newline = pending.firstIndex(of: 0x0A) {
+            let line = String(decoding: pending[pending.startIndex..<newline], as: UTF8.self)
+            pending.removeSubrange(pending.startIndex...newline)
+            handle(line)
+        }
+    }
+    func handle(_ line: String) {
+        let text = line.hasPrefix("data: ") ? String(line.dropFirst(6)) : line
+        guard let json = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any] else { return }
+        if let step = (json["step"] as? NSNumber)?.intValue, let of = (json["of"] as? NSNumber)?.intValue { steps?(step, of) }
+        if let message = (json["error"] as? [String: Any])?["message"] as? String { error = message }
+        if json["done"] as? Bool == true, let b64 = json["b64_png"] as? String { png = Data(base64Encoded: b64) }
+    }
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if !pending.isEmpty { handle(String(decoding: pending, as: UTF8.self)); pending.removeAll() }
+        if png == nil, self.error == nil {
+            self.error = error?.localizedDescription ?? (status == 200 ? nil : "HTTP \(status)")
+        }
+        guard !finished else { return }
+        finished = true
+        done.signal()
+    }
+}

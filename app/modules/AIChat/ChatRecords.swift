@@ -269,6 +269,9 @@ public struct ChatConfiguration: Codable {
     // account or Auto sets the model back to Auto (Discussion.pickAccountAuto, toggleMember).
     public var model: String?
     public var effort: String?
+    // The chat's pictures are drawn by the picture model on this Mac (ImageEngine) instead of a picture maker AI; the
+    // AIs that answer stay as picked. nil = off. Not synced: the other Mac may have no picture model.
+    public var localPictures: Bool?
     public var school: Bool?               // older: the side the first answer picked (no longer used; Enterprise.swift)
     // Older review settings, read once to make the reviewer a member (Discussion.migratedMembers).
     public var peerReview: Bool?

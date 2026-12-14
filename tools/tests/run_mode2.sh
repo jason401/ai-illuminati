@@ -321,6 +321,7 @@ limit 60 "$TEST_DIR/real-home"
 stage "[4/12] Build WorkspaceDocument"
 mkdir -p "$TEST_DIR/resources"
 cp app/resources/workspace_mcp.py app/resources/project_process.py app/resources/local_models.json app/resources/mlx_cluster.py app/resources/searxng_helper.py "$TEST_DIR/resources/"
+rsync -a --exclude __pycache__ app/resources/mlx_image "$TEST_DIR/resources/"
 limit 300 xcrun swiftc -swift-version 5 $J -module-cache-path "$CACHE" -o "$TEST_DIR/resources/WorkspaceDocument" tools/workspace_document.swift
 stage "[5/12] Installer tests"
 PYTHONDONTWRITEBYTECODE=1 limit 600 python3 tools/tests/test_install_app.py
@@ -331,6 +332,8 @@ PYTHONDONTWRITEBYTECODE=1 limit 600 python3 tools/tests/test_workspace_mcp.py
 part "test_workspace_mcp.py" $PART_T0; PART_T0=$EPOCHREALTIME
 PYTHONDONTWRITEBYTECODE=1 limit 300 python3 tools/tests/test_mlx_cluster.py   # the MLX helper, with pretend Macs
 part "test_mlx_cluster.py" $PART_T0; PART_T0=$EPOCHREALTIME
+PYTHONDONTWRITEBYTECODE=1 limit 120 python3 tools/tests/test_mlx_image.py   # the picture engine's parts without MLX, fake engine
+part "test_mlx_image.py" $PART_T0; PART_T0=$EPOCHREALTIME
 PYTHONDONTWRITEBYTECODE=1 limit 120 python3 tools/tests/test_searxng_helper.py   # the SearXNG helper (stage 8), no network
 part "test_searxng_helper.py" $PART_T0; PART_T0=$EPOCHREALTIME
 PYTHONDONTWRITEBYTECODE=1 limit 60 python3 tools/tests/test_run_log.py   # this script's run log and its report

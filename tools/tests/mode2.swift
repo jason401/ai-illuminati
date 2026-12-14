@@ -3438,6 +3438,108 @@ func testMLXCluster() {
     print("PASS: MLX (model list, entries, helper state in the test home, two-Mac settings, answer and speed through the helper, the helper ends its run first)")
 }
 
+// Pictures drawn on this Mac (ImageEngine): converted models read from their manifests, the request's ratio line, the
+// chat's switch and its rule, the chat drawing through it (and saying why when it cannot), and one picture through a
+// pretend picture server (the local turn, the stream of steps, the PNG).
+func testImageEngine() {
+    let ollama = LocalModel.server
+    LocalModel.server = URL(string: "http://127.0.0.1:9")!
+    defer { LocalModel.server = ollama }
+    let fm = FileManager.default
+    let folder = AccountStore.home + "/.cache/huggingface/hub/mlx-images"
+    try? fm.removeItem(atPath: folder)
+    expect(ImageEngine.installed().isEmpty && ImageEngine.chosen == nil, "no picture model yet")
+    func manifest(_ name: String, _ body: String) {
+        try! fm.createDirectory(atPath: folder + "/" + name, withIntermediateDirectories: true)
+        try! body.write(toFile: folder + "/" + name + "/manifest.json", atomically: true, encoding: .utf8)
+    }
+    try! fm.createDirectory(atPath: folder + "/half--done/dit", withIntermediateDirectories: true)   // a conversion under way: no manifest
+    manifest("Tongyi-MAI--Z-Image-Turbo", #"{"format": 1, "family": "z-image", "bytes": 5800000000, "source": {"repo": "Tongyi-MAI/Z-Image-Turbo"}, "defaults": {"steps": 8, "size": "768x768"}}"#)
+    manifest("new--model", #"{"format": 2, "family": "z-image", "bytes": 1, "source": {"repo": "new/model"}}"#)
+    let models = ImageEngine.installed()
+    expect(models.map(\.repo) == ["Tongyi-MAI/Z-Image-Turbo", "new/model"] && models.map(\.supported) == [true, false]
+           && models[0].title == "Z-Image Turbo" && models[0].steps == 8 && abs(models[0].gb - 5.8) < 0.01,
+           "installed picture models come from their manifests; a newer format is listed but not runnable: \(models)")
+    expect(ImageEngine.chosen?.repo == "Tongyi-MAI/Z-Image-Turbo", "the runnable one draws")
+    expect(ImageEngine.catalog.contains { $0.repo == "Tongyi-MAI/Z-Image-Turbo" && $0.sizeGB > 0 && $0.downloadGB > $0.sizeGB }, "the recommended picture models")
+    let parsed = ImageEngine.parse("A red fox in snow,\nsoft light.\n\nRatio: 16:9\n")
+    expect(parsed.prompt == "A red fox in snow, soft light." && parsed.ratio == "16:9", "the ratio line is taken out of the prompt: \(parsed)")
+    expect(ImageEngine.parse("a cat\nratio: 5:4").ratio == nil, "an unknown ratio is left to the model's default")
+    let rule = Pictures.rule(for: .claude, delegate: false, local: true)
+    expect(rule.contains("```picture") && rule.contains("ratio: 1:1") && rule.contains("English") && rule.contains("no words"),
+           "the local rule asks for an English paragraph, a ratio and no text")
+
+    // The chat: its switch turns the rule and the drawing to this Mac; a failure says why, nothing goes to a picture maker.
+    let m = AppModel()
+    let chat = Discussion(model: m)
+    chat.newConversation()
+    let room = chat.currentID
+    let claude = Account(id: "img-claude", provider: .claude, name: "Claude")
+    expect(!chat.localPictures(room) && !chat.pictureRule(claude, chat: room).contains("ratio: 1:1"), "off by default")
+    chat.configure { $0.localPictures = true }
+    expect(chat.localPictures(room) && chat.pictureRule(claude, chat: room).contains("ratio: 1:1"), "the switch gives the local rule")
+    let png = Pictures.render(svg: "<svg viewBox='0 0 10 10'><rect width='10' height='10' fill='blue'/></svg>")!
+    var asked: [String] = []
+    chat.localDraw = { request, _, steps in
+        asked.append(request); steps(1, 2)
+        return request.contains("fail") ? .failure(.failed("Not enough memory")) : .success(png)
+    }
+    chat.pictureAnswer = { _, _, _, _, _, _ in expect(false, "no picture maker is asked while this Mac draws"); return .failure(.failed("no")) }
+    let reply = "Here:\n```picture\nA blue square on white\nratio: 1:1\n```\nand\n```picture\nplease fail\n```"
+    let harvest = chat.collectPictures(reply, account: claude, since: Date(), id: room)
+    expect(asked.count == 2 && asked[0].contains("A blue square") && harvest.images.count == 1, "each request is drawn here: \(asked)")
+    expect((harvest.text.contains("[그림 ") || harvest.text.contains("[Picture ")) && harvest.text.contains("Not enough memory") && !harvest.text.contains("```picture"),
+           "the picture replaces its block; a failure keeps the request with its reason: \(harvest.text)")
+    chat.configure { $0.localPictures = nil }
+    chat.localDraw = nil
+    chat.pictureAnswer = nil
+
+    // One picture through a pretend picture server: the local turn, the streamed steps, the PNG.
+    let server = AccountStore.home + "/fake_image_server.py"
+    try! """
+    import base64, json, sys
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a): pass
+        last = {}
+        def do_GET(self):
+            body = json.dumps(H.last if self.path == "/last" else {"data": [{"id": "z", "kind": "image"}]}).encode()
+            self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+        def do_POST(self):
+            H.last = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.end_headers()
+            for i in (1, 2):
+                self.wfile.write(b"data: " + json.dumps({"step": i, "of": 2}).encode() + b"\\n\\n"); self.wfile.flush()
+            done = {"done": True, "b64_png": base64.b64encode(b"PNG-BYTES").decode(), "seconds": 1.0}
+            self.wfile.write(b"data: " + json.dumps(done).encode() + b"\\n\\n")
+    ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+    """.write(toFile: server, atomically: true, encoding: .utf8)
+    let port = 24_000 + Int.random(in: 0..<2000)
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+    process.arguments = [server, String(port)]
+    try! process.run()
+    defer { process.terminate(); process.waitUntilExit() }
+    let saved = ImageEngine.port
+    ImageEngine.port = port
+    defer { ImageEngine.port = saved }
+    for _ in 0..<100 where LocalServer.models("http://127.0.0.1:\(port)", timeout: 0.2) == nil { Thread.sleep(forTimeInterval: 0.1) }
+    UserDefaults.app.removeObject(forKey: "localEnabled")
+    var steps: [Int] = []
+    let result = ImageEngine.draw("A red fox in snow\nratio: 4:3", cancellation: nil, progress: nil, steps: { step, _ in steps.append(step) })
+    let sent = (try? Data(contentsOf: URL(string: "http://127.0.0.1:\(port)/last")!)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
+    if case .success(let data) = result { expect(data == Data("PNG-BYTES".utf8), "the picture comes back as the server's PNG") } else { expect(false, "draw failed: \(result)") }
+    expect(steps == [1, 2] && sent["prompt"] as? String == "A red fox in snow" && sent["ratio"] as? String == "4:3" && sent["stream"] as? Bool == true,
+           "steps are streamed; the prompt and ratio are sent apart: \(sent)")
+    expect(LocalModel.gate.wait(timeout: .now()) == .success, "the local turn is given back")
+    LocalModel.gate.signal()
+    try? fm.removeItem(atPath: folder)
+    if case .failure(let why) = ImageEngine.draw("a cat", cancellation: nil, progress: nil) {
+        expect("\(why)".contains("picture model") || "\(why)".contains("그림 모델"), "without a picture model it says so: \(why)")
+    } else { expect(false, "drew without a model") }
+    print("PASS: pictures on this Mac: models, the chat's switch and rule, drawing and its failures, the stream")
+}
+
 // Each chat keeps its unsent message box (text, @ names, waiting pictures) while another chat is open and across a
 // restart (a drafts file in the test home), and loses it only when sent or deleted. Fake answers, nothing real.
 func testRoomDrafts() {
@@ -4404,6 +4506,7 @@ runTest("testKnowledgeSyncTrial", testKnowledgeSyncTrial)
 
 runTest("testClaudeAgentStream", testClaudeAgentStream)
 runTest("testMLXCluster", testMLXCluster)
+runTest("testImageEngine", testImageEngine)
 runTest("testLocalModelLists", testLocalModelLists)
 runTest("testLocalStorage", testLocalStorage)
 runTest("testAgentRooms", testAgentRooms)

@@ -2186,6 +2186,16 @@ struct ChatView<Model: ChatSettings>: View {
                 }
                 .disabled(!Enterprise.permits(account, lock: lock))   // an Enterprise chat: personal accounts cannot take part
             }
+            // Pictures drawn on this Mac: a switch of the chat, not a member (the AIs above still answer).
+            // Shown while it is on even without the model, so it can be turned off.
+            if let title = ImageEngine.chosen?.title ?? (config.localPictures == true ? L("모델 없음", "no model") : nil) {
+                Button((config.localPictures == true ? "✓ " : "") + L("🖼 Illuminati 그림 · \(title) · 이 Mac", "🖼 Illuminati pictures · \(title) · this Mac")) {
+                    discussion.configure { $0.localPictures = $0.localPictures == true ? nil : true }
+                }
+                if config.localPictures == true {
+                    Text(L("    답은 위에서 고른 AI가, 그림은 이 Mac 모델이 그려요", "    The AIs above answer; the model on this Mac draws"))
+                }
+            }
             if members.count >= 2 {
                 Divider()
                 Menu(L("작업 담당", "Who does the work")) {

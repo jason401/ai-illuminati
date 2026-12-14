@@ -22,11 +22,26 @@ enum Pictures {
 
     // What each AI is told about making pictures. `delegate`: a picture maker (Settings by AI) draws for this AI,
     // which writes a ```picture request block instead of drawing. `paints`: it draws with its image generation tool.
-    static func rule(for provider: Account.Provider, delegate: Bool = false, paints: Bool? = nil) -> String {
+    // `local`: the picture model on this Mac draws (ImageEngine): an English paragraph and a ratio line, no text in it.
+    static func rule(for provider: Account.Provider, delegate: Bool = false, paints: Bool? = nil, local: Bool = false) -> String {
+        let svg = "Draw it as one SVG inside a ```svg code block (it is shown to the user as an image). Keep each SVG under 20 KB, give it a viewBox, and use simple shapes and text."
         let how = paints ?? (provider == .codex)
             ? "Make it with your image generation tool (do not run other commands for it)."
-            : "Draw it as one SVG inside a ```svg code block (it is shown to the user as an image). Keep each SVG under 20 KB, give it a viewBox, and use simple shapes and text."
-        let when = delegate
+            : svg
+        let when = local
+            ? """
+            Pictures: whenever the user asks for a picture or one would clearly help your reply (illustration, scene, concept \
+            picture, icon, mockup), do not draw it yourself. Write one request block per picture where it belongs:
+            ```picture
+            one paragraph in English for an image model: the subject, setting, composition, style, lighting and colors
+            ratio: 1:1
+            ```
+            The ratio line is one of 1:1, 4:3, 3:4, 16:9, 9:16, 3:2, 2:3. A picture model on this Mac draws it (one to three \
+            minutes) and the picture replaces the block. It cannot write legible text: put no words, letters, labels or \
+            numbers in the request. Exception: charts of real data and diagrams whose labels, numbers or arrows must be exact. \
+            \(svg)
+            """
+            : delegate
             ? """
             Pictures: whenever the user asks for a picture or one would clearly help your reply or work (illustration, concept figure, \
             icon, sketch, mockup), do not draw it yourself. Write one request block per picture where it belongs:
@@ -93,9 +108,11 @@ enum Pictures {
     // `folders`: where an image file the reply shows with ![…](path) may be (the AI's own folders); a relative
     // path is looked up in each one. `shown`: the files the AI showed with show_image, placed at their markers.
     // `sessions`: the Codex threads / agy conversations the call ran in (nil: not known).
+    // `failures`: why a request was not drawn, in the order of `drawn` (this Mac's picture model says why).
     static func harvest(_ text: String, account: Account, since: Date, conversationID: UUID, number: Int,
-                        drawn: [[Data]?] = [], paints: Bool? = nil, folders: [URL] = [], shown: [Shown] = [], sessions: [String]? = nil) -> Harvest {
-        var result = place(text, conversationID: conversationID, number: number, drawn: drawn, folders: folders, shown: shown)
+                        drawn: [[Data]?] = [], paints: Bool? = nil, folders: [URL] = [], shown: [Shown] = [], sessions: [String]? = nil,
+                        failures: [String?] = []) -> Harvest {
+        var result = place(text, conversationID: conversationID, number: number, drawn: drawn, folders: folders, shown: shown, failures: failures)
         var next = number + result.images.count
         // Image files ChatGPT (or a painting Gemini) generated during this call.
         if paints ?? (account.provider == .codex) {
@@ -112,14 +129,15 @@ enum Pictures {
 
     // The pictures written into one text (SVG, ```picture requests, image files), each replaced by its marker in place.
     // Also what "Load again" runs on an answer's missing pictures (Discussion.reloadPictures).
-    static func place(_ text: String, conversationID: UUID, number: Int, drawn: [[Data]?] = [], folders: [URL] = [], shown: [Shown] = []) -> Harvest {
+    static func place(_ text: String, conversationID: UUID, number: Int, drawn: [[Data]?] = [], folders: [URL] = [], shown: [Shown] = [],
+                      failures: [String?] = []) -> Harvest {
         var result = Harvest(text: text, images: [])
         var next = number
-        enum Piece { case svg(String), request(String, [Data]?), file(Data), refused(String) }
+        enum Piece { case svg(String), request(String, [Data]?, String?), file(Data), refused(String) }
         var pieces = svgBlocks(in: text).map { ($0.range, Piece.svg($0.svg)) }
         if !drawn.isEmpty {
             for (k, block) in requestBlocks(in: text).enumerated() where !pieces.contains(where: { $0.0.overlaps(block.range) }) {
-                pieces.append((block.range, .request(block.request, k < drawn.count ? drawn[k] : nil)))
+                pieces.append((block.range, .request(block.request, k < drawn.count ? drawn[k] : nil, k < failures.count ? failures[k] : nil)))
             }
         }
         let fences = codeFences(in: text)
@@ -175,7 +193,7 @@ enum Pictures {
             // A local image that cannot be shown keeps its link with the reason (the chat draws it as a card).
             case .refused(let link):
                 cleaned += link
-            case .request(let request, let files):
+            case .request(let request, let files, let why):
                 var markers: [String] = []
                 for data in files ?? [] {
                     guard let image = try? ImageStore.importImage(data, name: "picture-\(next).png", conversationID: conversationID) else { continue }
@@ -184,7 +202,8 @@ enum Pictures {
                     next += 1
                 }
                 // A picture that could not be made keeps its request, so the user sees what was meant.
-                cleaned += markers.isEmpty ? L("[그림을 만들지 못했어요]\n> ", "[The picture could not be made]\n> ")
+                let reason = why.map { ": " + $0.replacingOccurrences(of: "\n", with: " ") } ?? ""
+                cleaned += markers.isEmpty ? L("[그림을 만들지 못했어요\(reason)]\n> ", "[The picture could not be made\(reason)]\n> ")
                     + request.replacingOccurrences(of: "\n", with: "\n> ") : markers.joined(separator: " ")
             }
             cursor = range.upperBound

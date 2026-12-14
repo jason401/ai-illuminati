@@ -20,10 +20,12 @@ Commands (JSON on stdout with --json; progress as one JSON object per line):
   listen [--parent PID]    kept running by the app while it is paired or pairing (ends with the app)
   pair --start [--wait S] | pair --cancel | unpair
   update [--local-only]    newest mlx + mlx-lm from PyPI into a new venv beside the old ones, self test, then switch
-  models                   models in the Hugging Face cache of this Mac
-  pull REPO [--revision SHA] [--pair]   official `hf download`; --pair: on both Macs
+  models                   models in the Hugging Face cache of this Mac, and picture models (IMAGES)
+  pull REPO [--revision SHA] [--pair]   official `hf download`; --pair: on both Macs. A picture model (model_index.json
+                           of a supported family) is converted for mlx_image right after and its original removed
   rm REPO [--pair]
   serve --model REPO [--port 8080] [--pair [--pipeline]] [--local-ranks N] [--push]   --push: picked by hand (check_memory)
+  serve --engine image --model REPO [--port 8090]   the picture server of mlx_image (this Mac only for now)
   stop [--wait S] | cleanup   ends what serve started on both Macs (also orphans of a crash)
   facts | prep | rank | release | usage   asked by the other Mac (usage: memory used, the model's part, pressure)
   peer-usage               the other Mac's usage, for the app's menu during a two-Mac run
@@ -59,6 +61,15 @@ IFCONFIG = os.environ.get("MLX_CLUSTER_IFCONFIG") or "/sbin/ifconfig"
 NETWORKSETUP = os.environ.get("MLX_CLUSTER_NETWORKSETUP") or "/usr/sbin/networksetup"
 PYPI = os.environ.get("MLX_CLUSTER_PYPI") or "https://pypi.org/pypi"
 HF_API = os.environ.get("MLX_CLUSTER_HF_API") or "https://huggingface.co/api"
+HF_FILES = os.environ.get("MLX_CLUSTER_HF_FILES") or HF_API.rsplit("/api", 1)[0]   # file downloads (model_index.json)
+# Picture models: converted folders inside the model folder, so moving it to another disk, the missing-disk check and
+# the free-space rule all cover them too. The engine (mlx_image/) sits beside this file in the app.
+IMAGES = os.path.expanduser(os.environ.get("MLX_CLUSTER_IMAGES") or os.path.join(HUB, "mlx-images"))
+ENGINE = os.environ.get("MLX_CLUSTER_ENGINE") or os.path.dirname(os.path.abspath(globals().get("__file__") or "."))
+IMAGE_FAMILIES = {"ZImagePipeline": "z-image"}   # the same as mlx_image/convert.py FAMILIES (a test checks)
+IMAGE_FORMAT = 1                                 # the same as mlx_image/weights.py FORMAT
+IMAGE_FILES = ("*.json", "*.safetensors", "*.txt", "tokenizer/*")   # what conversion reads; no sample pictures
+IMAGE_GB = float(os.environ.get("MLX_CLUSTER_IMAGE_GB") or 2.5)      # work memory over the weights (1024x1024: 2.1 GB measured)
 KO = (os.environ.get("AI_ILLUMINATI_LANG") or "ko") != "en"
 RESERVE_GB = float(os.environ.get("MLX_CLUSTER_RESERVE_GB") or 1.5)   # left for macOS and other apps (tests set 0)
 KV_GB = float(os.environ.get("MLX_CLUSTER_KV_GB") or 1.0)             # KV cache and activations for an ordinary context
@@ -84,7 +95,8 @@ PUSH_CACHE = ["--prompt-cache-size", "2", "--prompt-cache-bytes", "%dM" % int(KV
 # Ranks of a run over two Macs (or several here) prefill in pieces of this many tokens, not mlx_lm's 2048: the slower
 # Mac's part of one piece stays well under macOS's ~5 s GPU limit (the hook below is the fix; this keeps a margin).
 PAIR_PREFILL = ["--prefill-step-size", "256"]
-SERVER = re.compile("(?:%s|%s)" % (re.escape(os.path.realpath(HOME)), re.escape(os.path.abspath(HOME))) + r"/venv-[^ ]*/bin/python[0-9.]* -m mlx_lm server")
+SERVER = re.compile("(?:%s|%s)" % (re.escape(os.path.realpath(HOME)), re.escape(os.path.abspath(HOME)))
+                    + r"/venv-[^ ]*/bin/python[0-9.]* -m (?:mlx_lm server|mlx_image\.server)")
 
 
 def say(ko, en):
@@ -468,6 +480,36 @@ def models():
     return found
 
 
+def image_folder(repo):
+    return os.path.join(IMAGES, repo.replace("/", "--"))
+
+
+def image_models():
+    """Converted picture models: [{repo, gb, complete, family, bits, defaults, supported}]. A folder without a manifest
+    is a conversion under way or cut short (complete false); one this helper's engine cannot run says supported false."""
+    found = []
+    try:
+        names = sorted(os.listdir(IMAGES))
+    except OSError:
+        return found
+    for name in names:
+        folder = os.path.join(IMAGES, name)
+        if name.startswith(".") or not os.path.isdir(folder):
+            continue
+        m = read_json(os.path.join(folder, "manifest.json")) or {}
+        repo = (m.get("source") or {}).get("repo") or name.replace("--", "/", 1)
+        supported = m.get("family") in IMAGE_FAMILIES.values() and m.get("format", 0) <= IMAGE_FORMAT
+        found.append({"repo": repo, "gb": round((m.get("bytes") or repo_bytes(folder)) / 1e9, 2),
+                      "complete": bool(m), "family": m.get("family"),
+                      "bits": (m.get("quant") or {}).get("bits"), "defaults": m.get("defaults") or {},
+                      "supported": bool(m) and supported})
+    return found
+
+
+def image_model(repo):
+    return next((m for m in image_models() if m["repo"] == repo), None)
+
+
 def busy():
     """Who uses this Mac as rank 1, or None. A busy file without a running rank is left from a crash."""
     info = read_json(BUSY)
@@ -480,7 +522,7 @@ def busy():
 
 
 def server_pids():
-    out = run(["/usr/bin/pgrep", "-lf", "mlx_lm"]).stdout   # pgrep: ps may be off limits in a sandbox
+    out = run(["/usr/bin/pgrep", "-lf", "mlx_lm|mlx_image"]).stdout   # pgrep: ps may be off limits in a sandbox
     pids = []
     for line in out.splitlines():
         parts = line.strip().split(None, 1)
@@ -1282,9 +1324,13 @@ def build_venv(name, mlx, lm, progress):
         shutil.rmtree(path, ignore_errors=True)
         raise Refused(say("설치하지 못했어요: ", "Could not install: ") + (out.stderr or out.stdout)[-400:])
     progress(step="test", name=name)
-    test = ("import mlx.core as mx, mlx_lm, importlib.metadata as m; a = mx.array([1, 2]) + 1; mx.eval(a); "
+    # The picture engine runs in the same venv: its modules must import there too (tokenizers comes with mlx-lm).
+    test = ("import mlx.core as mx, mlx_lm, tokenizers, importlib.metadata as m; a = mx.array([1, 2]) + 1; mx.eval(a); "
             "assert a.tolist() == [2, 3]; print(m.version('mlx'), m.version('mlx-lm'))")
-    out = run([os.path.join(path, "bin", "python"), "-c", test], timeout=300)
+    if os.path.isdir(os.path.join(ENGINE, "mlx_image")):
+        test = "import mlx_image.zimage, mlx_image.engine; " + test
+    out = run([os.path.join(path, "bin", "python"), "-c", test], timeout=300,
+              env=dict(os.environ, PYTHONPATH=ENGINE, PYTHONDONTWRITEBYTECODE="1"))
     if out.returncode == 0:
         # What serve runs: the server's own options (--pipeline for two Macs) must still be there.
         help_ = run([os.path.join(path, "bin", "python"), "-m", "mlx_lm", "server", "--help"], timeout=300)
@@ -1351,6 +1397,19 @@ def hf_files(repo, revision):
     return {s["rfilename"]: s.get("size") or 0 for s in info.get("siblings", []) if s.get("rfilename")}
 
 
+def image_class(repo, revision, files):
+    """The pipeline class of a diffusers repo (model_index.json), or None for an ordinary (LLM) repo. Read before any
+    download, so an unsupported picture model is refused at once instead of after 30 GB."""
+    if "model_index.json" not in files or "config.json" in files:
+        return None
+    url = "%s/%s/resolve/%s/model_index.json" % (HF_FILES, repo, revision or "main")
+    try:
+        with urllib.request.urlopen(url, timeout=20) as r:
+            return json.load(r).get("_class_name") or "?"
+    except (OSError, ValueError):
+        raise Refused(say("%s의 모델 정보를 읽지 못했어요." % repo, "Could not read the model info of %s." % repo))
+
+
 def pull_here(repo, revision, progress):
     check_hub()
     v = venvs()
@@ -1359,15 +1418,25 @@ def pull_here(repo, revision, progress):
     files = hf_files(repo, revision)
     if files is None:
         raise Refused(say("Hugging Face에서 %s를 찾지 못했어요." % repo, "Could not find %s on Hugging Face." % repo))
+    cls = image_class(repo, revision, files)
+    if cls is not None:
+        return pull_image(repo, revision, files, cls, v[0], progress)
     total = sum(files.values())
     free = disk_free_gb(HUB)
     have = repo_bytes(model_dir(repo))
     if free is not None and free - (total - have) / (1 << 30) < 15:
         raise Refused(say("디스크가 모자라요: 받은 뒤 15GB 넘게 남아야 해요 (지금 %.0fGB 남음, 모델 %.1fGB)." % (free, total / 1e9),
                           "Not enough disk: more than 15 GB must stay free (%.0f GB free now, model %.1f GB)." % (free, total / 1e9)))
-    cmd = [os.path.join(v[0]["path"], "bin", "hf"), "download", repo]
+    download(repo, revision, files, total, v[0], progress)
+
+
+def download(repo, revision, files, total, venv, progress, include=()):
+    """The official `hf download` with progress lines; the pull mark says "pulling" until it finished."""
+    cmd = [os.path.join(venv["path"], "bin", "hf"), "download", repo]
     if revision:
         cmd += ["--revision", revision]
+    if include:
+        cmd += ["--include"] + list(include)
     env = dict(os.environ, HF_HUB_CACHE=HUB, HF_HUB_DISABLE_TELEMETRY="1", HF_HUB_DISABLE_PROGRESS_BARS="1")
     # Until it finishes the model counts as not complete (also when this helper is killed on the way).
     write_json(pull_mark(repo), {"state": "pulling", "revision": revision, "since": time.time(), "pid": os.getpid(), "boot": boot_time()})
@@ -1406,6 +1475,78 @@ def pull_here(repo, revision, progress):
     progress(step="done", bytes=total, total=total)
 
 
+def pull_image(repo, revision, files, cls, venv, progress):
+    """A picture model: download what conversion reads, convert it into IMAGES (4-bit; manifest.json last), then remove
+    the original (about 5x larger). One job with one progress line and one cancel; cut anywhere, the model counts as
+    not complete and the next pull starts the conversion over."""
+    if cls not in IMAGE_FAMILIES:
+        raise Refused(say("이 그림 모델 구조(%s)는 아직 지원하지 않아요. 앱 업데이트로 추가돼요." % cls,
+                          "This picture model's architecture (%s) is not supported yet; an app update adds it." % cls))
+    if not os.path.isdir(os.path.join(ENGINE, "mlx_image")):
+        raise Refused(say("그림 엔진이 없어요 (ssh 연결은 그림 모델을 받을 수 없어요. 짝 맺기로 연결해 주세요).",
+                          "The picture engine is missing (the ssh way cannot pull picture models; pair the Macs instead)."))
+    folder = image_folder(repo)
+    had = os.path.isdir(model_dir(repo))     # an original that was here before stays (another revision, another program)
+    mark = read_json(pull_mark(repo)) or {}
+    if os.path.exists(os.path.join(folder, "manifest.json")):
+        # Converted already; a pull cut between the manifest and removing the original finishes that cleanup.
+        if mark.get("state") == "pulling" and mark.get("converted") and mark.get("ours"):
+            hub_rm(repo, venv)
+        remove(pull_mark(repo))
+        progress(step="done", bytes=0, total=0)
+        return
+    ours = not had or bool(mark.get("ours"))
+    import fnmatch
+    wanted = dict((f, n) for f, n in files.items() if any(fnmatch.fnmatch(f, p) for p in IMAGE_FILES))
+    total = sum(wanted.values())
+    free = disk_free_gb(HUB)
+    need = total - repo_bytes(model_dir(repo)) + total / 4   # the original plus the converted copy, for a moment
+    if free is not None and free - need / (1 << 30) < 15:
+        raise Refused(say("디스크가 모자라요: 받는 동안 원본과 변환본이 잠깐 같이 있어서 %.0fGB가 필요하고, 그 뒤 15GB 넘게 남아야 해요 (지금 %.0fGB 남음)." % (need / 1e9, free),
+                          "Not enough disk: the original and the converted copy are there together for a while (%.0f GB), and more than 15 GB must stay free (%.0f GB free now)." % (need / 1e9, free)))
+    download(repo, revision, wanted, total, venv, progress, include=IMAGE_FILES)
+    write_json(pull_mark(repo), {"state": "pulling", "revision": revision, "since": time.time(), "pid": os.getpid(), "boot": boot_time(),
+                                 "ours": ours, "converted": True})   # converted: the download is done, conversion runs
+    ref = revision
+    if not ref and os.path.exists(os.path.join(model_dir(repo), "refs", "main")):
+        with open(os.path.join(model_dir(repo), "refs", "main")) as f:
+            ref = f.read().strip()
+    snapshot = os.path.join(model_dir(repo), "snapshots", ref or "")
+    if not ref or not os.path.isdir(snapshot):
+        raise Refused(say("받은 파일을 찾지 못했어요.", "The downloaded files are missing."))
+    os.makedirs(IMAGES, exist_ok=True)
+    cmd = [os.path.join(venv["path"], "bin", "python"), "-m", "mlx_image.convert", snapshot, folder, "--repo", repo,
+           "--revision", ref]
+    env = dict(os.environ, PYTHONPATH=ENGINE, PYTHONDONTWRITEBYTECODE="1")
+    last = ""
+    with tempfile.TemporaryFile() as errors:
+        child = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=errors, env=env, text=True, start_new_session=True)
+        try:
+            for line in child.stdout:
+                try:
+                    said = json.loads(line)
+                except ValueError:
+                    continue
+                if "convert" in said:
+                    progress(step="convert", done=said["convert"], of=said["of"])
+                last = said.get("error") or last
+            child.wait()
+        finally:
+            if child.poll() is None:
+                try:
+                    os.killpg(child.pid, signal.SIGTERM)
+                except OSError:
+                    pass
+        errors.seek(0)
+        err = errors.read().decode(errors="replace").strip().splitlines()
+    if child.returncode != 0 or not os.path.exists(os.path.join(folder, "manifest.json")):
+        raise Refused(say("변환하지 못했어요: ", "Conversion failed: ") + (last or (err[-1] if err else ""))[-300:])
+    if ours:
+        hub_rm(repo, venv)      # also removes the pull mark: the converted folder is the model from here on
+    remove(pull_mark(repo))
+    progress(step="done", bytes=total, total=total)
+
+
 def cmd_pull(args):
     result = {"here": None, "peer": None}
     try:
@@ -1438,17 +1579,23 @@ def rm_here(repo):
     if lent and lent.get("model") == repo:
         raise Refused(say("다른 Mac(%s)이 두 대 모드로 쓰는 모델이라 지울 수 없어요. 거기서 먼저 꺼 주세요." % (lent.get("by") or "?"),
                           "The other Mac (%s) uses this model in two-Mac mode; stop it there first." % (lent.get("by") or "?")))
-    path = model_dir(repo)
-    if not os.path.isdir(path):
-        return False
-    v = venvs()
-    if v:   # the official way: it also frees the shared blobs no other repo uses
-        out = run([os.path.join(v[0]["path"], "bin", "hf"), "cache", "rm", "model/" + repo, "-y", "--cache-dir", HUB], timeout=120)
+    images = os.path.isdir(image_folder(repo))
+    if images:   # the converted picture model; its original, if a pull was cut short, goes below
+        shutil.rmtree(image_folder(repo), ignore_errors=True)
+    if not os.path.isdir(model_dir(repo)):
+        remove(pull_mark(repo))
+        return images
+    hub_rm(repo, (venvs() or [None])[0])
+    return True
+
+
+def hub_rm(repo, venv):
+    if venv:   # the official way: it also frees the shared blobs no other repo uses
+        out = run([os.path.join(venv["path"], "bin", "hf"), "cache", "rm", "model/" + repo, "-y", "--cache-dir", HUB], timeout=120)
         if out.returncode != 0:
             raise Refused(say("지우지 못했어요: ", "Could not delete: ") + (out.stderr or out.stdout)[-300:])
-    shutil.rmtree(path, ignore_errors=True)
+    shutil.rmtree(model_dir(repo), ignore_errors=True)
     remove(pull_mark(repo))
-    return True
 
 
 def cmd_rm(args):
@@ -1467,7 +1614,7 @@ def cmd_rm(args):
 
 
 def cmd_models(args):
-    return {"models": models(), "disk_free_gb": disk_free_gb(HUB)}
+    return {"models": models(), "images": image_models(), "disk_free_gb": disk_free_gb(HUB)}
 
 
 # MARK: Serving -----------------------------------------------------------------------------------------------------
@@ -1781,12 +1928,18 @@ def cmd_serve(args):
     retry_pending()
     pair = args.pair or args.local_ranks > 1
     ranks = 2 if args.pair else max(1, args.local_ranks)
+    image = args.engine == "image"
+    if image and pair:
+        raise Refused(say("그림 모델은 아직 이 Mac 한 대로만 켤 수 있어요.", "Picture models run on this Mac alone for now."))
     cfg = config()
     check_hub()   # before models(): a missing disk would read as "not on this Mac"
-    have = [m for m in models() if m["repo"] == args.model and m["complete"]]
+    have = [m for m in (image_models() if image else models()) if m["repo"] == args.model and m["complete"]]
     if not have:
         raise Refused(say("모델 %s가 이 Mac에 없어요. 모델 목록에서 먼저 설치해 주세요." % args.model,
                           "%s is not on this Mac. Install it from the model list first." % args.model))
+    if image and not have[0]["supported"]:
+        raise Refused(say("이 그림 모델은 새 앱이 받은 형식이에요. 앱을 업데이트해 주세요.",
+                          "This picture model was converted by a newer app. Update the app."))
     here = venvs()
     if not here:
         raise Refused(say("MLX가 아직 없어요. [MLX 설치]를 눌러 주세요.", "MLX is not installed yet. Press Install MLX."))
@@ -1805,7 +1958,8 @@ def cmd_serve(args):
     # Written before anything slow: the app's stop finds this serve (and signals it) from the first second, and after
     # a kill the next start's cleanup finds the run. `peer` is set just before the other Mac is touched.
     info = {"id": run_id, "pid": os.getpid(), "boot": boot_time(), "pgid": None, "model": args.model, "port": args.port,
-            "pair": bool(args.pair), "ranks": ranks, "venv": venv["path"], "peer": None, "since": time.time()}
+            "pair": bool(args.pair), "ranks": ranks, "venv": venv["path"], "peer": None, "since": time.time(),
+            "engine": args.engine}
     write_json(RUN, info)
     child = None
     code = 0
@@ -1819,7 +1973,7 @@ def cmd_serve(args):
             ips = (cfg["my_ip"], cfg["peer_ip"]) if via_ssh else (state["my_ip"], state["peer_ip"])
         unload_ollama()
         share = have[0]["gb"] * 1e9 / (1 << 30) / (ranks if args.pair else 1)   # ranks on this Mac alone share its memory
-        check_memory(memory(), share + KV_GB, say("이 Mac", "This Mac"), read=memory, push=args.push)
+        check_memory(memory(), share + (IMAGE_GB if image else KV_GB), say("이 Mac", "This Mac"), read=memory, push=args.push)
         server = ["-m", "mlx_lm", "server", "--model", args.model, "--host", "127.0.0.1", "--port", str(args.port)]
         if pair and args.pipeline:
             server.append("--pipeline")
@@ -1829,6 +1983,10 @@ def cmd_serve(args):
             server += PUSH_CACHE
         server += args.extra or []
         env = dict(os.environ, HF_HUB_CACHE=HUB, HF_HUB_OFFLINE="1", HF_HUB_DISABLE_TELEMETRY="1")
+        if image:   # binds 127.0.0.1 itself and ends with this serve (--parent)
+            server = ["-m", "mlx_image.server", "--model", image_folder(args.model), "--port", str(args.port),
+                      "--parent", str(os.getpid())]
+            env.update(PYTHONPATH=ENGINE, PYTHONDONTWRITEBYTECODE="1")
         if pair:
             env = hooked(env)
         if not pair:
@@ -1991,7 +2149,8 @@ def main():
     p.add_argument("--model", required=True); p.add_argument("--port", type=int, default=8080)
     p.add_argument("--pair", action="store_true"); p.add_argument("--pipeline", action="store_true")
     p.add_argument("--push", action="store_true", help="picked by hand: start whenever it fits physically (check_memory)")
-    p.add_argument("--local-ranks", type=int, default=1); p.add_argument("extra", nargs=argparse.REMAINDER)
+    p.add_argument("--local-ranks", type=int, default=1); p.add_argument("--engine", choices=("lm", "image"), default="lm")
+    p.add_argument("extra", nargs=argparse.REMAINDER)
     p.set_defaults(go=cmd_serve)
     p = sub.add_parser("stop"); p.add_argument("--wait", type=float); p.set_defaults(go=cmd_stop)
     p = sub.add_parser("cleanup"); p.set_defaults(go=cmd_cleanup)

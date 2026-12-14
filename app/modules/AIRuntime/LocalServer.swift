@@ -227,7 +227,7 @@ public enum LocalServer {
         lock.unlock()
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + .seconds(minutes * 60), execute: item)
     }
-    private static func holdOn(_ address: String) {
+    static func holdOn(_ address: String) {
         lock.lock(); started[address]?.stop?.cancel(); started[address]?.stop = nil; started[address]?.stopAt = nil; lock.unlock()
     }
 

@@ -32,6 +32,10 @@ final class MLXStore: ObservableObject {
     @Published var checkingName = false
     private var searchWork: DispatchWorkItem?
     @Published var speed: LocalServer.Speed?
+    // Picture models (ImageEngine): converted ones here, and gets under way (download, then conversion).
+    struct ImagePull { var step = "download"; var fraction: Double?; let cancellation = DebateCancellation() }
+    @Published var images: [ImageEngine.Model] = []
+    @Published var imagePulls: [String: ImagePull] = [:]
     @Published var pairFailure: String?
     private var timer: Timer?
     private var lastDeep = Date.distantPast
@@ -56,10 +60,12 @@ final class MLXStore: ObservableObject {
         if deep { checking = true; lastDeep = Date() }
         DispatchQueue.global(qos: .userInitiated).async {
             let fresh = MLXCluster.status(deep: deep, after: self.status)
+            let images = ImageEngine.installed()
             DispatchQueue.main.async {
                 self.reading = false
                 self.checking = false
                 self.speed = LocalServer.lastSpeed
+                self.images = images
                 guard let fresh else { return }
                 if fresh.here.running != nil { self.detached = false }
                 let justPaired = fresh.link.paired == true && self.status?.link.paired != true && self.status != nil
@@ -115,6 +121,32 @@ final class MLXStore: ObservableObject {
         }
     }
     func cancel(_ repo: String) { pulls[repo]?.cancellation.cancel() }
+
+    func pullImage(_ repo: String, title: String) {
+        guard imagePulls[repo] == nil else { return }
+        let pull = ImagePull()
+        imagePulls[repo] = pull
+        message = nil
+        DispatchQueue.global(qos: .userInitiated).async {
+            let failure = ImageEngine.pull(repo, cancellation: pull.cancellation) { step, fraction in
+                DispatchQueue.main.async { self.imagePulls[repo]?.step = step; self.imagePulls[repo]?.fraction = fraction }
+            }
+            DispatchQueue.main.async {
+                self.imagePulls[repo] = nil
+                if let failure, failure != "Cancelled" { self.message = "\(title): \(failure)" }
+                self.refresh(deep: false)
+            }
+        }
+    }
+    func deleteImage(_ repo: String, title: String) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let failure = ImageEngine.remove(repo)
+            DispatchQueue.main.async {
+                if let failure { self.message = "\(title): \(failure)" }
+                self.refresh(deep: false)
+            }
+        }
+    }
 
     // Hugging Face, half a second after the typing stops. A name with "/" is also looked up as typed.
     private func search() {
@@ -309,6 +341,7 @@ struct MLXTab: View {
                     suggestions
                     search
                 }
+                LocalBox(title: L("그림 모델", "Picture models"), detail: L("채팅의 그림을 이 Mac이 그려요", "This Mac draws the chat's pictures")) { imageRows }
             }
         }
     }
@@ -448,6 +481,55 @@ struct MLXTab: View {
         if store.searchFailed { LocalNote(text: L("Hugging Face에 닿지 못했어요. 추천 목록과 이름 그대로 넣기는 돼요.", "Could not reach Hugging Face. The recommended list and full names still work."), warn: true) }
         if picks.isEmpty && others.isEmpty && !store.searching && !store.searchFailed && !MLXCluster.validRepo(query) {
             LocalNote(text: L("찾은 게 없어요. 다른 낱말이나 Hugging Face 이름(예: mlx-community/Qwen3-8B-4bit)으로 찾아요.", "Nothing found. Try other words or a Hugging Face name (e.g. mlx-community/Qwen3-8B-4bit)."))
+        }
+    }
+
+    // MARK: Pictures
+
+    // The recommended picture models and any other converted one, each with get (download, conversion, the original
+    // removed) or delete. The chat's model menu turns them on per chat (its 🖼 line).
+    @ViewBuilder private var imageRows: some View {
+        let entries = ImageEngine.catalog
+        let others = store.images.filter { m in !entries.contains { $0.repo == m.repo } }
+        ForEach(entries, id: \.repo) { entry in
+            let have = store.images.first { $0.repo == entry.repo }
+            LocalRow(title: entry.title, tag: L("그림", "Picture"),
+                     detail: have.map { String(format: L("이 Mac · %.1fGB", "This Mac · %.1f GB"), $0.gb) }
+                        ?? String(format: L("받기 약 %.0fGB → 변환 후 약 %.1fGB", "download about %.0f GB → about %.1f GB after conversion"), entry.downloadGB, entry.sizeGB),
+                     note: have?.supported == false ? L("새 앱이 받은 형식이에요. 앱을 업데이트해 주세요.", "Converted by a newer app. Update the app.") : entry.summary,
+                     warn: have?.supported == false) {
+                imageActions(entry.repo, title: entry.title, have: have != nil)
+            }
+        }
+        ForEach(others, id: \.repo) { m in
+            LocalRow(title: m.title, tag: L("그림", "Picture"), detail: String(format: L("이 Mac · %.1fGB", "This Mac · %.1f GB"), m.gb),
+                     note: m.supported ? "" : L("새 앱이 받은 형식이에요. 앱을 업데이트해 주세요.", "Converted by a newer app. Update the app."), warn: !m.supported) {
+                imageActions(m.repo, title: m.title, have: true)
+            }
+        }
+        if !store.images.isEmpty {
+            LocalNote(text: L("채팅의 모델 메뉴에서 🖼 Illuminati 그림을 켜면 그 방의 그림을 이 Mac이 그려요. 그리는 동안은 다른 로컬 모델이 내려가요.",
+                              "Turn on 🖼 Illuminati pictures in a chat's model menu and this Mac draws that chat's pictures. Other local models leave memory while it draws."))
+        }
+    }
+
+    @ViewBuilder private func imageActions(_ repo: String, title: String, have: Bool) -> some View {
+        if let pull = store.imagePulls[repo] {
+            VStack(alignment: .trailing, spacing: 2) {
+                if let fraction = pull.fraction { ProgressView(value: fraction).frame(width: 90) } else { ProgressView().controlSize(.small) }
+                Text((pull.step == "convert" ? L("변환 ", "Converting ") : L("받는 중 ", "Downloading ")) + (pull.fraction.map { "\(Int($0 * 100))%" } ?? ""))
+                    .font(.system(size: 9)).foregroundStyle(.secondary).lineLimit(1).frame(maxWidth: 110)
+            }
+            Button { store.imagePulls[repo]?.cancellation.cancel() } label: { Image(systemName: "xmark.circle") }.buttonStyle(.plainHit).foregroundStyle(.secondary)
+                .help(L("받기 취소", "Cancel download"))
+        } else if have {
+            Button { store.deleteImage(repo, title: title) } label: { Image(systemName: "trash") }
+                .buttonStyle(.plainHit).foregroundStyle(.secondary).help(L("모델 파일 지우기", "Delete model files"))
+        } else {
+            Button(L("받기", "Get")) { store.pullImage(repo, title: title) }
+                .disabled(noMLX)
+                .help(noMLX ? L("MLX를 먼저 설치해 주세요", "Install MLX first")
+                      : L("원본을 받아 이 Mac에서 4-bit로 바꾸고, 원본은 지워요", "Downloads the original, converts it to 4-bit on this Mac and removes the original"))
         }
     }
 

@@ -146,8 +146,16 @@ public final class Discussion: ObservableObject {
 
     // How `account` makes pictures in this chat (draws itself, or asks a picture maker).
     func pictureRule(_ account: Account, chat id: UUID? = nil) -> String {
-        Pictures.rule(for: account.provider, delegate: !pictureMakers(for: account, chat: id ?? currentID).isEmpty, paints: paints(account))
+        let room = id ?? currentID
+        return Pictures.rule(for: account.provider, delegate: !pictureMakers(for: account, chat: room).isEmpty, paints: paints(account),
+                             local: localPictures(room))
     }
+
+    // The chat's switch for pictures drawn on this Mac (the model menu's picture line). It alone decides: with the model
+    // deleted or its disk away the pictures fail with the reason, they never go to a cloud picture maker.
+    func localPictures(_ room: UUID) -> Bool { configuration(of: room).localPictures == true }
+    // Tests only: draws without the picture engine.
+    var localDraw: ((String, DebateCancellation, @escaping (Int, Int) -> Void) -> Result<Data, Answerer.Failure>)?
 
     // `account` draws with its image tool: ChatGPT always, Gemini while it is a picture maker.
     func paints(_ account: Account) -> Bool {
@@ -161,7 +169,25 @@ public final class Discussion: ObservableObject {
                          cancellation: DebateCancellation? = nil, ran: AnswerModel? = nil) -> Pictures.Harvest {
         let requests = Pictures.requestBlocks(in: text)
         var drawn: [[Data]?] = []
-        if !requests.isEmpty, !pictureMakers(for: account, chat: id).isEmpty {
+        var failures: [String?] = []
+        if !requests.isEmpty, localPictures(id) {
+            // This Mac draws, one picture at a time; nothing goes to a cloud picture maker (a failure says why instead).
+            let token = cancellation ?? DebateCancellation()
+            for (n, block) in requests.enumerated() where !token.isCancelled {
+                let label = requests.count > 1 ? " \(n + 1)/\(requests.count)" : ""
+                if let index { changeTurn(id, index) { $0.status = L("이 Mac이 그림\(label) 그리는 중…", "This Mac is drawing picture\(label)…") } }
+                let steps: (Int, Int) -> Void = { step, of in
+                    if let index { self.changeTurn(id, index) { $0.status = L("이 Mac이 그림\(label) 그리는 중 \(step)/\(of)", "This Mac is drawing picture\(label) \(step)/\(of)") } }
+                }
+                let result = localDraw?(block.request, token, steps) ?? ImageEngine.draw(block.request, cancellation: token, progress: nil, steps: steps)
+                switch result {
+                case .success(let png): drawn.append([png]); failures.append(nil)
+                case .failure(let why):
+                    drawn.append(nil)
+                    failures.append(token.isCancelled ? nil : Self.localFailure(why))
+                }
+            }
+        } else if !requests.isEmpty, !pictureMakers(for: account, chat: id).isEmpty {
             let token = cancellation ?? DebateCancellation()
             var excluded: Set<String> = []
             for block in requests {
@@ -186,9 +212,17 @@ public final class Discussion: ObservableObject {
         let shown = PictureLink.shared.take(room: id, asker: account.id, since: since)
         pictureLock.lock(); defer { pictureLock.unlock() }
         let harvest = Pictures.harvest(text, account: account, since: since, conversationID: id, number: nextPicture, drawn: drawn,
-                                       paints: paints(account), folders: folders, shown: shown, sessions: ran?.sessions)
+                                       paints: paints(account), folders: folders, shown: shown, sessions: ran?.sessions, failures: failures)
         nextPicture += harvest.images.count
         return harvest
+    }
+
+    static func localFailure(_ failure: Answerer.Failure) -> String {
+        switch failure {
+        case .failed(let why): return why
+        case .timedOut: return L("이 Mac의 그림 모델이 제때 끝내지 못했어요.", "The picture model on this Mac did not finish in time.")
+        default: return L("이 Mac의 그림 모델이 그리지 못했어요.", "The picture model on this Mac could not draw it.")
+        }
     }
 
     // Where an answer's image files may be: the chat folder always, then the folders it could see.

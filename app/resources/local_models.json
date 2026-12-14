@@ -33,5 +33,8 @@
     {"title": "Qwen3.6 35B-A3B", "repo": "mlx-community/Qwen3.6-35B-A3B-4bit", "revision": "38740b847e4cb78f352aba30aa41c76e08e6eb46", "sizeGB": 20.43, "pair": true, "pipeline": true, "measured": false, "note": "Alibaba · 4bit MoE · about 10.2 GB each: at the Mac mini's GPU limit, may be refused", "noteKo": "Alibaba · 4bit MoE · 대당 약 10.2GB: Mac mini GPU 한도에 닿아 거절될 수 있음"},
     {"title": "Qwen3.8 27B", "repo": "mlx-community/Qwen3.8-27B-4bit", "revision": "b935172e4bb5dcd0543774a34748fb92422e3027", "sizeGB": 16.07, "pair": true, "pipeline": true, "measured": false, "note": "Alibaba · 4bit dense · two Macs by layers · expected slow (under 10 tok/s)", "noteKo": "Alibaba · 4bit dense · 두 대 레이어 분할 · 느릴 것으로 예상(10 tok/s 미만)"},
     {"title": "gpt-oss 20B", "repo": "mlx-community/gpt-oss-20b-MXFP4-Q8", "revision": "773a7da77e569019bb0fd17a554b263738d669a3", "sizeGB": 12.1, "pair": true, "pipeline": false, "measured": false, "note": "OpenAI · MXFP4 · two Macs by tensors only (no layer split in mlx-lm)", "noteKo": "OpenAI · MXFP4 · 두 대 텐서 분할만(mlx-lm에 레이어 분할 없음)"}
+  ],
+  "images": [
+    {"title": "Z-Image Turbo", "repo": "Tongyi-MAI/Z-Image-Turbo", "sizeGB": 5.8, "downloadGB": 32.9, "note": "Alibaba Tongyi · 6B · converted to 4-bit here (the 33 GB original is removed after) · 768x768 about 80 s, 1024x1024 about 2.5 min on an M4 16 GB · English prompts · weak at text in pictures", "noteKo": "Alibaba Tongyi · 6B · 이 Mac에서 4-bit로 변환(원본 33GB는 변환 후 삭제) · M4 16GB에서 768x768 약 80초, 1024x1024 약 2.5분 · 영어 프롬프트 · 그림 속 글자는 약함"}
   ]
 }

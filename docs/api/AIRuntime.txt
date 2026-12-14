@@ -131,6 +131,27 @@ Illuminati.setPin(_:_:) | static func setPin(_ room: String, _ specID: String?)
 Illuminati.spec(_:) | static func spec(_ account: Account) -> Illuminati.Spec
 Illuminati.spec(id:) | static func spec(id specID: String) -> Illuminati.Spec?
 Illuminati.twin(_:) | static func twin(_ spec: Illuminati.Spec) -> Illuminati.Spec?
+ImageEngine | enum ImageEngine
+ImageEngine.Entry | struct Entry
+ImageEngine.Entry.downloadGB | let downloadGB: Double
+ImageEngine.Entry.init(from:) | init(from decoder: any Decoder) throws
+ImageEngine.Entry.repo | let repo: String
+ImageEngine.Entry.sizeGB | let sizeGB: Double
+ImageEngine.Entry.summary | var summary: String { get }
+ImageEngine.Entry.title | let title: String
+ImageEngine.Model | struct Model
+ImageEngine.Model.gb | let gb: Double
+ImageEngine.Model.repo | let repo: String
+ImageEngine.Model.size | let size: String?
+ImageEngine.Model.steps | let steps: Int?
+ImageEngine.Model.supported | let supported: Bool
+ImageEngine.Model.title | let title: String
+ImageEngine.catalog | static var catalog: [ImageEngine.Entry] { get }
+ImageEngine.chosen | static var chosen: ImageEngine.Model? { get }
+ImageEngine.draw(_:cancellation:progress:steps:) | static func draw(_ request: String, cancellation: DebateCancellation?, progress: ((AnswerProgress) -> Void)?, steps: ((Int, Int) -> Void)? = nil) -> Result<Data, Answerer.Failure>
+ImageEngine.installed() | static func installed() -> [ImageEngine.Model]
+ImageEngine.pull(_:cancellation:progress:) | static func pull(_ repo: String, cancellation: DebateCancellation, progress: @escaping (String, Double?) -> Void) -> String?
+ImageEngine.remove(_:) | static func remove(_ repo: String) -> String?
 LocalAgent | enum LocalAgent
 LocalAgent.Bridge | typealias Bridge = (String, [String : Any]) -> LocalAgent.Output
 LocalAgent.Event | enum Event

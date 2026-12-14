@@ -1430,16 +1430,17 @@ def pull_here(repo, revision, progress):
     download(repo, revision, files, total, v[0], progress)
 
 
-def download(repo, revision, files, total, venv, progress, include=()):
-    """The official `hf download` with progress lines; the pull mark says "pulling" until it finished."""
+def download(repo, revision, files, total, venv, progress, include=(), mark=None):
+    """The official `hf download` with progress lines; the pull mark says "pulling" until it finished. `mark`: more
+    fields for the pull mark (a picture pull's "ours" must outlive a download cut on the way)."""
     cmd = [os.path.join(venv["path"], "bin", "hf"), "download", repo]
     if revision:
         cmd += ["--revision", revision]
-    if include:
-        cmd += ["--include"] + list(include)
+    for pattern in include:
+        cmd += ["--include", pattern]   # one pattern each: hf reads `--include a b` as a pattern and a file name, then skips the pattern
     env = dict(os.environ, HF_HUB_CACHE=HUB, HF_HUB_DISABLE_TELEMETRY="1", HF_HUB_DISABLE_PROGRESS_BARS="1")
     # Until it finishes the model counts as not complete (also when this helper is killed on the way).
-    write_json(pull_mark(repo), {"state": "pulling", "revision": revision, "since": time.time(), "pid": os.getpid(), "boot": boot_time()})
+    write_json(pull_mark(repo), dict(mark or {}, state="pulling", revision=revision, since=time.time(), pid=os.getpid(), boot=boot_time()))
 
     def stop(*_):
         sys.exit(1)
@@ -1471,7 +1472,7 @@ def download(repo, revision, files, total, venv, progress, include=()):
         os.makedirs(refs, exist_ok=True)
         with open(os.path.join(refs, "main"), "w") as f:
             f.write(revision)
-    write_json(pull_mark(repo), {"state": "done", "revision": revision, "files": sorted(files), "since": time.time()})
+    write_json(pull_mark(repo), dict(mark or {}, state="done", revision=revision, files=sorted(files), since=time.time()))
     progress(step="done", bytes=total, total=total)
 
 
@@ -1504,7 +1505,7 @@ def pull_image(repo, revision, files, cls, venv, progress):
     if free is not None and free - need / (1 << 30) < 15:
         raise Refused(say("디스크가 모자라요: 받는 동안 원본과 변환본이 잠깐 같이 있어서 %.0fGB가 필요하고, 그 뒤 15GB 넘게 남아야 해요 (지금 %.0fGB 남음)." % (need / 1e9, free),
                           "Not enough disk: the original and the converted copy are there together for a while (%.0f GB), and more than 15 GB must stay free (%.0f GB free now)." % (need / 1e9, free)))
-    download(repo, revision, wanted, total, venv, progress, include=IMAGE_FILES)
+    download(repo, revision, wanted, total, venv, progress, include=IMAGE_FILES, mark={"ours": ours})
     write_json(pull_mark(repo), {"state": "pulling", "revision": revision, "since": time.time(), "pid": os.getpid(), "boot": boot_time(),
                                  "ours": ours, "converted": True})   # converted: the download is done, conversion runs
     ref = revision

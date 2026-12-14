@@ -106,7 +106,11 @@ if os.path.exists(os.path.join(root, "hf-fails")): sys.stderr.write("404 not fou
 base = os.path.join(hub, "models--" + repo.replace("/", "--"))
 os.makedirs(os.path.join(base, "blobs"), exist_ok=True); os.makedirs(os.path.join(base, "snapshots", "abc"), exist_ok=True)
 if repo.startswith("fakeimg/"):   # a diffusers repo: model_index.json, no config.json; only what --include names
-    assert "--include" in args, args
+    # Like hf 2.x: each --include takes one value, other words are file names, and file names make it skip --include.
+    include = [args[i + 1] for i, a in enumerate(args) if a == "--include"]
+    names = [a for i, a in enumerate(args[2:], 2) if not a.startswith("--") and args[i - 1] not in ("--include", "--revision", "--cache-dir")]
+    assert "*.json" in include and not names, args
+    if os.path.exists(os.path.join(root, "hf-partial")): sys.exit(1)   # cut on the way: the folder is there, the files not
     os.makedirs(os.path.join(base, "refs"), exist_ok=True); open(os.path.join(base, "refs", "main"), "w").write("abc")
     open(os.path.join(base, "snapshots", "abc", "model_index.json"), "w").write("{}"); sys.exit(0)
 if os.path.exists(os.path.join(root, "hf-noisy")): sys.stderr.write("warning: slow link\\n" * 20000)   # ~400 KB, more than a pipe holds
@@ -352,6 +356,11 @@ class ClusterTests(unittest.TestCase):
         code, lines, err = self.mlx("pull", "fakeimg/other")                   # refused before any download
         self.assertIn("FluxPipeline", lines[-1]["here_error"])
         self.assertFalse((hub / "models--fakeimg--other").exists())
+        self.mark("hf-partial")                                                 # a download cut on the way leaves the folder
+        code, lines, _ = self.mlx("pull", "fakeimg/z")
+        self.assertIn("Download failed", lines[-1]["here_error"])
+        self.assertTrue((hub / "models--fakeimg--z").exists())
+        self.mark("hf-partial", False)
         self.mark("convert-fails")
         code, lines, _ = self.mlx("pull", "fakeimg/z")
         self.assertIn("Conversion failed", lines[-1]["here_error"])

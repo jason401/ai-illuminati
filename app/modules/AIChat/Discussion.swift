@@ -147,13 +147,29 @@ public final class Discussion: ObservableObject {
     // How `account` makes pictures in this chat (draws itself, or asks a picture maker).
     func pictureRule(_ account: Account, chat id: UUID? = nil) -> String {
         let room = id ?? currentID
-        return Pictures.rule(for: account.provider, delegate: !pictureMakers(for: account, chat: room).isEmpty, paints: paints(account),
-                             local: localPictures(room))
+        let maker = pictureMakers(for: account, chat: room).first
+        return Pictures.rule(for: account.provider, delegate: maker != nil, paints: paints(account),
+                             local: localPictures(room), maker: maker.map(label))
     }
 
-    // The chat's switch for pictures drawn on this Mac (the model menu's picture line). It alone decides: with the model
-    // deleted or its disk away the pictures fail with the reason, they never go to a cloud picture maker.
-    func localPictures(_ room: UUID) -> Bool { configuration(of: room).localPictures == true }
+    // The chat's switch for pictures drawn on this Mac (the model menu's picture line). Never touched (nil), it follows
+    // the model: on while one is installed. Turned on by hand it alone decides: with the model deleted or its disk away
+    // the pictures fail with the reason, they never go to a cloud picture maker. Off by hand (false) stays off.
+    func localPictures(_ room: UUID) -> Bool {
+        let flipped = host.flatMap { host in host.switchLock.withLock { host.flippedPictures[room] } }
+        return (flipped ?? configuration(of: room).localPictures) ?? (ImageEngine.chosen != nil)
+    }
+    // Also while the chat answers: where its pictures go is decided once the reply is done (collectPictures), and the
+    // worker, which holds the chat as it was when it started, asks `flippedPictures`.
+    func setLocalPictures(_ on: Bool, room: UUID) {
+        guard host == nil, conversations.contains(where: { $0.id == room }) else { return }
+        switchLock.withLock { flippedPictures[room] = on }
+        var config = configuration(of: room)
+        config.localPictures = on
+        change(room, save: true) { $0.configuration = config }
+    }
+    private let switchLock = NSLock()
+    private var flippedPictures: [UUID: Bool] = [:]
     // Tests only: draws without the picture engine.
     var localDraw: ((String, DebateCancellation, @escaping (Int, Int) -> Void) -> Result<Data, Answerer.Failure>)?
 

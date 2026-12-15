@@ -270,7 +270,8 @@ public struct ChatConfiguration: Codable {
     public var model: String?
     public var effort: String?
     // The chat's pictures are drawn by the picture model on this Mac (ImageEngine) instead of a picture maker AI; the
-    // AIs that answer stay as picked. nil = off. Not synced: the other Mac may have no picture model.
+    // AIs that answer stay as picked. nil = on while a picture model is installed, false = turned off by hand
+    // (Discussion.localPictures). Not synced: the other Mac may have no picture model.
     public var localPictures: Bool?
     public var school: Bool?               // older: the side the first answer picked (no longer used; Enterprise.swift)
     // Older review settings, read once to make the reviewer a member (Discussion.migratedMembers).

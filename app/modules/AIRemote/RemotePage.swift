@@ -2287,7 +2287,8 @@ function setConfig(c, working) {
 function chipRows() {
   const c = chipConfig;
   if (chipOpen === 'account') return { note: S.accountNote, rows: [{ id: '', label: S.autoAccount, on: !c.members.length }]
-    .concat(picks.mentions.map(m => ({ id: m.id, label: m.label, color: m.color, right: m.usage, on: c.members.includes(m.id), dot: true }))) };
+    .concat(picks.mentions.map(m => ({ id: m.id, label: m.label, color: m.color, right: m.usage, on: c.members.includes(m.id), dot: true })))
+    .concat(c.pictures ? [{ id: '#pictures', label: c.pictures.label, on: c.pictures.on }] : []) };
   if (chipOpen === 'model') {
     const note = [c.modelStatus, c.modelMissing && c.modelTitle + ' · ' + c.modelMissing].filter(Boolean).join(' · ');
     return { note: note || S.modelNote.replace('{name}', (c.names || [])[0] || ''),
@@ -2350,6 +2351,12 @@ $('chipMenu').addEventListener('click', async e => {
   const b = e.target.closest('.pick'); if (!b || !chipOpen) return;
   if (b.hasAttribute('data-refresh-models')) { refreshModelMenu(true); return; }
   const kind = chipOpen, value = b.dataset.v, key = current;
+  if (kind === 'account' && value === '#pictures') {   // the chat's picture switch (RemoteChats.config "pictures"), not an account
+    const on = !chipConfig.pictures.on;
+    chipClose();
+    if (chatId) { try { await api('/api/chat/' + encodeURIComponent(chatId) + '/configure', { pictures: on }); } catch (err) { alert(err.message); } lastChat = ''; poll(); }
+    return;
+  }
   const pick = kind === 'model' ? { model: value, modelAccount: chipConfig.account } : { [kind]: value };
   chipClose();
   if (chatId) {

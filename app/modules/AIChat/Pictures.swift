@@ -23,7 +23,8 @@ enum Pictures {
     // What each AI is told about making pictures. `delegate`: a picture maker (Settings by AI) draws for this AI,
     // which writes a ```picture request block instead of drawing. `paints`: it draws with its image generation tool.
     // `local`: the picture model on this Mac draws (ImageEngine): an English paragraph and a ratio line, no text in it.
-    static func rule(for provider: Account.Provider, delegate: Bool = false, paints: Bool? = nil, local: Bool = false) -> String {
+    // `maker`: the picture maker's name, so the AI does not tell the user this Mac drew what a cloud AI drew.
+    static func rule(for provider: Account.Provider, delegate: Bool = false, paints: Bool? = nil, local: Bool = false, maker: String? = nil) -> String {
         let svg = "Draw it as one SVG inside a ```svg code block (it is shown to the user as an image). Keep each SVG under 20 KB, give it a viewBox, and use simple shapes and text."
         let how = paints ?? (provider == .codex)
             ? "Make it with your image generation tool (do not run other commands for it)."
@@ -48,12 +49,13 @@ enum Pictures {
             ```picture
             what to draw: subject, every element and its exact label text, layout, style, colors and aspect ratio
             ```
-            A picture maker AI draws it and the picture replaces the block. Exception: charts of real data and diagrams whose \
+            A picture maker AI\(maker.map { " (\($0), not this Mac)" } ?? "") draws it and the picture replaces the block. Exception: charts of real data and diagrams whose \
             numbers, labels or arrows must be exact. \(how)
             """
             : "Pictures: only when the user asks for a picture, drawing, diagram, chart, logo or other visual, include one. \(how)"
+        // Claude keeps only the text after its last tool call (Answerer.keepPictures saves blocks written earlier, too).
         return """
-        \(when)
+        \(when)\(local || delegate || !(paints ?? (provider == .codex)) ? "\nWrite picture blocks in your last text, after all your tool calls." : "")
         To show an image file in your folders (a plot, a slide preview, a mockup), call show_image with its path and write the marker it returns \
         on its own line where the picture belongs. Without that tool, write ![name](<path>) on its own line.
         Pictures by the user or other AIs are attached as images, in order (Image 1, Image 2, …); look at them before you comment on them.

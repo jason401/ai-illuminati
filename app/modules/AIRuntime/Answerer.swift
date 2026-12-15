@@ -694,7 +694,11 @@ public enum Answerer {
             if result == nil && askedJSON && process.terminationStatus == 0 {
                 text = output
             } else if let result, result["is_error"] as? Bool != true, let answer = result["result"] as? String {
-                text = answer
+                // Steering may join two results into a new one (no match): its text starts in the first and ends in the last.
+                func said(_ i: Int) -> String { ((results[i]["result"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
+                let chosen = results.lastIndex { ($0["result"] as? String) == answer }
+                let first = chosen ?? results.indices.first { !said($0).isEmpty && answer.hasPrefix(said($0)) } ?? results.count - 1
+                text = account.provider == .claude ? keepPictures(answer, stream: output, from: first, to: chosen ?? results.count - 1) : answer
             } else {
                 let message = (result?["result"] as? String) ?? String(data: stderr, encoding: .utf8) ?? "Session response failed."
                 return .failure(.failed(modelNote + reason(String(message.trimmingCharacters(in: .whitespacesAndNewlines).suffix(300)))))
@@ -734,6 +738,38 @@ extension Answerer {
 
     // A steered call writes into a pipe Claude may have closed: an error to handle, not a signal that ends the app.
     static let ignoreBrokenPipe: Void = { signal(SIGPIPE, SIG_IGN) }()
+}
+
+extension Answerer {
+    // Claude's result holds only what it wrote after its last tool call, so a ```picture or ```svg block written before
+    // a tool (a face, a file read) was lost. When the answer has none, the blocks the main conversation wrote since the
+    // previous result go in front of it, where they were written; subagents' text stays out. `from`…`to`: the result
+    // events the answer came from (one unless steering joined two), counted among the stream's result events.
+    static func keepPictures(_ answer: String, stream: String, from: Int, to: Int) -> String {
+        let block = try! NSRegularExpression(pattern: "```[ \\t]*(?:picture[ \\t]*|svg[^\\n]*)\\n[\\s\\S]*?```", options: [.caseInsensitive])
+        func blocks(_ text: String) -> [String] {
+            block.matches(in: text, range: NSRange(text.startIndex..., in: text)).compactMap { Range($0.range, in: text).map { String(text[$0]) } }
+        }
+        guard blocks(answer).isEmpty, answer.range(of: "<svg", options: .caseInsensitive) == nil else { return answer }
+        var results = 0, found: [String] = []
+        scan: for line in stream.split(separator: "\n") {
+            guard let data = line.data(using: .utf8), let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
+            switch json["type"] as? String {
+            case "result":
+                if results >= to { break scan }
+                results += 1
+                if results <= from { found = [] }
+            case "assistant":
+                guard json["parent_tool_use_id"] == nil || json["parent_tool_use_id"] is NSNull,
+                      let content = (json["message"] as? [String: Any])?["content"] as? [[String: Any]] else { continue }
+                for part in content where part["type"] as? String == "text" {
+                    for piece in blocks(part["text"] as? String ?? "") where !found.contains(piece) { found.append(piece) }
+                }
+            default: continue
+            }
+        }
+        return found.isEmpty ? answer : (found + [answer]).joined(separator: "\n\n")
+    }
 }
 
 public enum AnswerProgress {

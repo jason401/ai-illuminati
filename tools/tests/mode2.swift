@@ -3475,9 +3475,46 @@ func testImageEngine() {
     chat.newConversation()
     let room = chat.currentID
     let claude = Account(id: "img-claude", provider: .claude, name: "Claude")
-    expect(!chat.localPictures(room) && !chat.pictureRule(claude, chat: room).contains("ratio: 1:1"), "off by default")
-    chat.configure { $0.localPictures = true }
-    expect(chat.localPictures(room) && chat.pictureRule(claude, chat: room).contains("ratio: 1:1"), "the switch gives the local rule")
+    expect(chat.configuration(of: room).localPictures == nil && chat.localPictures(room) && chat.pictureRule(claude, chat: room).contains("ratio: 1:1"),
+           "never touched, the switch is on while a picture model is installed")
+    chat.setLocalPictures(false, room: room)
+    expect(chat.configuration(of: room).localPictures == false && !chat.localPictures(room) && !chat.pictureRule(claude, chat: room).contains("ratio: 1:1"),
+           "turned off by hand it stays off")
+    // The phone page (and another Mac showing it): the switch under the accounts, flipped also while the chat answers;
+    // the answer's worker holds the chat as it was, and still sees the flip.
+    let phoneConfig = RemoteChats.chat(chat, room, opened: false)?["config"] as? [String: Any]
+    expect((phoneConfig?["pictures"] as? [String: Any])?["on"] as? Bool == false, "the phone page lists the switch: \(phoneConfig ?? [:])")
+    let worker = Discussion(workerFor: chat, room: room)
+    chat.runningRooms.insert(room)
+    expect(RemoteChats.configure(chat, room: room, ["pictures": true]) == nil && chat.configuration(of: room).localPictures == true
+           && chat.localPictures(room) && worker.localPictures(room), "the phone turns it on while the chat answers, and the running answer uses it")
+    chat.runningRooms.remove(room)
+    expect(chat.pictureRule(claude, chat: room).contains("ratio: 1:1"), "the switch gives the local rule")
+    expect(Pictures.rule(for: .claude, delegate: true, maker: "ChatGPT").contains("(ChatGPT, not this Mac)")
+           && Pictures.rule(for: .claude).contains("after all your tool calls") && !Pictures.rule(for: .codex).contains("after all your tool calls"),
+           "the rule names the picture maker and asks for the blocks after the tool calls")
+
+    // Claude's result is only the text after its last tool call: a block written before a tool comes back in front.
+    func line(_ object: [String: Any]) -> String { String(data: try! JSONSerialization.data(withJSONObject: object), encoding: .utf8)! }
+    func said(_ text: String, parent: String? = nil) -> String {
+        line(["type": "assistant", "parent_tool_use_id": parent.map { $0 as Any } ?? NSNull(), "message": ["content": [["type": "text", "text": text]]]])
+    }
+    func ended(_ text: String) -> String { line(["type": "result", "result": text]) }
+    let tool = line(["type": "assistant", "parent_tool_use_id": NSNull(), "message": ["content": [["type": "tool_use", "name": "set_expression", "input": [:]]]]])
+    let block = "```picture\nA cat asleep on a whale\nratio: 16:9\n```", svgBlock = "```svg\n<svg viewBox='0 0 1 1'></svg>\n```"
+    let wrote = [said("Here:\n" + block), tool, said("Can't wait.")].joined(separator: "\n")
+    expect(Answerer.keepPictures("Can't wait.", stream: wrote + "\n" + ended("Can't wait."), from: 0, to: 0) == block + "\n\nCan't wait.",
+           "a block written before a tool goes in front of the answer")
+    expect(Answerer.keepPictures("Done:\n" + svgBlock, stream: wrote + "\n" + ended("Done"), from: 0, to: 0) == "Done:\n" + svgBlock,
+           "an answer with its own block gets no other one")
+    expect(Answerer.keepPictures("done", stream: [said(block, parent: "toolu_1"), said("done"), ended("done")].joined(separator: "\n"), from: 0, to: 0) == "done",
+           "a subagent's block stays out")
+    expect(Answerer.keepPictures("second", stream: [said(block), ended("first"), said("second"), ended("second")].joined(separator: "\n"), from: 1, to: 1) == "second",
+           "a block of an earlier result is not added again")
+    expect(Answerer.keepPictures("first\n\nsecond", stream: [said(block), tool, ended("first"), said("second"), ended("second")].joined(separator: "\n"), from: 0, to: 1)
+           == block + "\n\nfirst\n\nsecond", "steering's joined answer keeps a block from before its first result")
+    expect(Answerer.keepPictures("ok", stream: [said(svgBlock), tool, said("and " + block), tool, said(block), said("ok"), ended("ok")].joined(separator: "\n"), from: 0, to: 0)
+           == [svgBlock, block, "ok"].joined(separator: "\n\n"), "SVG too, in the order written, each once")
     let png = Pictures.render(svg: "<svg viewBox='0 0 10 10'><rect width='10' height='10' fill='blue'/></svg>")!
     var asked: [String] = []
     chat.localDraw = { request, _, steps in
@@ -3566,6 +3603,10 @@ func testImageEngine() {
     expect(LocalModel.gate.wait(timeout: .now()) == .success, "the local turn is given back")
     LocalModel.gate.signal()
     try? fm.removeItem(atPath: folder)
+    chat.configure { $0.localPictures = nil }
+    expect(!chat.localPictures(room), "without a picture model the untouched switch is off: a picture maker draws")
+    chat.setLocalPictures(true, room: room)
+    expect(chat.localPictures(room), "turned on by hand it stays on without the model (the pictures fail with the reason, nothing goes to the cloud)")
     if case .failure(let why) = ImageEngine.draw("a cat", cancellation: nil, progress: nil) {
         expect("\(why)".contains("picture model") || "\(why)".contains("그림 모델"), "without a picture model it says so: \(why)")
     } else { expect(false, "drew without a model") }

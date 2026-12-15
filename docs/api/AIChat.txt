@@ -571,6 +571,7 @@ RemoteChats.decide(_:id:allow:scope:always:split:) | static func decide(_ d: Dis
 RemoteChats.decideKnowledge(_:apply:) | static func decideKnowledge(_ id: UUID, apply: Bool) -> String?
 RemoteChats.delete(_:room:) | static func delete(_ d: Discussion, room: UUID) -> String?
 RemoteChats.dismissRequest(_:room:) | static func dismissRequest(_ d: Discussion, room: UUID) -> Bool
+RemoteChats.drawCheck(_:text:room:) | static func drawCheck(_ d: Discussion, text: String, room: UUID?) -> [String : Any]
 RemoteChats.fold(_:folded:) | static func fold(_ key: String, folded: Bool) -> Bool
 RemoteChats.image(_:_:id:) | static func image(_ d: Discussion, _ room: UUID, id: UUID) -> URL?
 RemoteChats.inbox(_:now:) | static func inbox(_ d: Discussion, now: Date = Date()) -> [[String : Any]]

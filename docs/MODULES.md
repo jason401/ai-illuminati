@@ -604,6 +604,13 @@ streams `LocalStream`/`PullStream`, `LocalModel.ask` and the Ollama requests):
   first runnable one draws), `draw` (AIChat's collectPictures: one request to PNG data or why not, with its steps),
   `pull`/`remove` (the models window's picture section). Ports, the start command and the stream stay internal.
   Parsing and the size guess stay internal.
+  2026-12-15, settings per picture (`PictureSettings.swift`): `draw` returns `Picture` (the PNG and its `PictureMade`, what the
+  server really used, so the chat keeps the seed with the picture); `Model.shift`/`Model.defaults` (the model's own size, steps
+  and shift for the panel's preview and `/draw help`). `PictureSettings` (its fields and init, `ratios`, `Option`/`options`,
+  `Defaults`, `typed`/`Typed`, `optionName`, `completions`, `pixels`, `preview`, `request`, `help`): one option table and one
+  parser for AIChat's `/draw`, its option panel and the phone page (through RemoteChats), so the three never read a line
+  differently. `PictureMade` (fields, init, `line`, `command`, `again`, `note`) is Codable because AIChatRecords' `ChatImage`
+  saves it. Checking one value (`set`), conflicts, the server body, `option(named:)` and the AI block's lenient parse stay internal.
 - `LocalStorage` (2026-12-05, `LocalStorage.swift`: `Kind`, `State`, `Entry`, `Backup`, `Status`, `Progress`, `MoveResult`,
   `status`, `ollamaMissingReason`, `hasOllamaManifests`, `usesVolume`, `restartOllamaIfNeeded`, `move`, `returnToInternal`,
   `deleteBackups`, `formatBytes`): the models window's storage card (show location/size/free space/backups, move to an external
@@ -1211,6 +1218,9 @@ Public names and why: the moved types were already public (C1a, C1b reasons). Ne
 `CollabEvent.init(at:kind:chat:…:priorCalls:seconds:skipped:)` (Swift's memberwise init is internal; Peer builds events; the fields stay
 internal and the synthesized `Codable` is unchanged), `CollabLog.add`, `smallTalk(_:)`, `asksOthers(_:)` (Peer).
 Internal (boundary): `CollabLog.maxBytes`, `CollabLog.file`, the `Summary` counts, `RoomDocuments.read`.
+2026-12-15: `ChatImage.made` (and the init's and `ImageStore.importImage`'s `made:`): a picture drawn on this Mac keeps the
+prompt and settings it used (AIRuntime's `PictureMade`), so the line under it, its Copy and the AIs' next turn know its seed.
+Optional, so older records read as before (nil) and write nothing new for other pictures.
 
 ### AIIntegrations (`app/modules/AIIntegrations/`: ExternalMCP, RemoteMCP, GoogleMCP, Mendeley, MendeleyCheck, MendeleyLookup, MendeleyRegister, MendeleySavePlan, MendeleyFolders, MendeleyDocuments, MendeleyAnnotations, MendeleyReference, PaperFetch, MCPFiles, OAuthLoopback, CodexMCP, MacControl, Failure), step I (2026-11-12)
 Google Drive (GoogleAuth, DriveLink, DriveMCP, GoogleMCP and the app's DriveUI/DriveTools) was removed on 2026-11-25, to be
@@ -1450,6 +1460,9 @@ Public, each with its reason: `RemoteServer` (init, `start`, `stop`, `running`, 
 `RemotePush` (`init(folder:)`, `Device`, `devices`, `changed`, `send`, `sendTest`, `setOn`, `remove`, `removeAll`: the App keeps one
 in its own folder, decides what to send from the Inbox, and lists the devices in its iPhone window; the server serves its page part,
 `manifest.json`, `sw.js` and `/api/push/*`), and `RemoteServer.init`'s `push`.
+2026-12-15: `RemoteChats.drawCheck(_:text:room:)` (`POST /api/draw/check`): the page's `/draw` panel asks the Mac's own parser what
+a typed line would draw or why not, so the phone needs no copy of it; `chat` and the composer's lists add "draw" (the option
+table) while this Mac has a picture model, and each picture drawn here its "made" line and copy text.
 AIChat's new public names for it (`RemoteChats.swift`, an enum, not an `extension Discussion`): `RemoteChats.list` (the sidebar's
 sections as JSON values, built from the sidebar's own internal lists), `chat(_:_:opened:)` (one chat's messages, answers so far and
 approval cards; opened counts as seen), `image(_:_:id:)` (a picture of that chat only) and `send(_:room:text:photos:)` (the message

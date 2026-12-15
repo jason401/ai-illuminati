@@ -2,6 +2,7 @@ import Cocoa
 import AIAccounts
 import AIChatRecords
 import AILocalization
+import AIRuntime
 import AISpaces
 
 // Pictures the AIs make during a chat.
@@ -37,8 +38,12 @@ enum Pictures {
             one paragraph in English for an image model: the subject, setting, composition, style, lighting and colors
             ratio: 1:1
             ```
-            The ratio line is one of 1:1, 4:3, 3:4, 16:9, 9:16, 3:2, 2:3. A picture model on this Mac draws it (one to three \
-            minutes) and the picture replaces the block. It cannot write legible text: put no words, letters, labels or \
+            The ratio line is one of 1:1, 4:3, 3:4, 16:9, 9:16, 3:2, 2:3. Add these lines only when the user asks for them or \
+            to redo an earlier picture: "steps: 4" (1-50, default 8; fewer is faster and rougher), "seed: 42" (the same seed \
+            and settings draw the same picture; an earlier picture's seed and size are in its Image line), "size: 1024" \
+            (about 1024x1024 pixels in the ratio's shape, 256-2048) or an exact "size: 1024x576" without a ratio line, \
+            "shift: 2" (0.5-10, default 3). To change one thing of an earlier picture, copy its prompt, size and seed and \
+            change only that. A picture model on this Mac draws it (one to three minutes) and the picture replaces the block. It cannot write legible text: put no words, letters, labels or \
             numbers in the request. Exception: charts of real data and diagrams whose labels, numbers or arrows must be exact. \
             \(svg)
             """
@@ -81,20 +86,25 @@ enum Pictures {
             : svgBlocks(in: reply).prefix(1).compactMap { render(svg: $0.svg) }
     }
 
-    // "/draw 16:9 a cat on the moon" (or "/그림 …") at the start of a message: the user's own words go straight to this
-    // Mac's picture model, no AI in between. A ratio may come first ("ratio: 16:9" on a line works too); the rest is the
-    // prompt as typed. Returns the request for ImageEngine (empty when nothing follows), nil when it is not this command.
+    // "/draw 16:9 a cat on the moon --steps 4" (or "/그림 …") at the start of a message: the user's own words go straight
+    // to this Mac's picture model, no AI in between. Returns what follows the command word as typed (empty when nothing
+    // does), nil when it is not this command; PictureSettings.typed reads the ratio and the options out of it.
     static let directWords = ["draw", "그림"]
-    static let directRatios = ["1:1", "4:3", "3:4", "16:9", "9:16", "3:2", "2:3"]   // ImageEngine.ratios; "12:30" stays in the prompt
     static func direct(_ text: String) -> String? {
         let trimmed = text.drop { $0.isWhitespace }
         guard trimmed.hasPrefix("/") else { return nil }
         let end = trimmed.firstIndex(where: \.isWhitespace) ?? trimmed.endIndex
         guard directWords.contains(trimmed[trimmed.index(after: trimmed.startIndex)..<end].lowercased()) else { return nil }
-        var prompt = trimmed[end...].trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let first = prompt.split(whereSeparator: \.isWhitespace).first, directRatios.contains(String(first)) else { return prompt }
-        prompt = prompt.dropFirst(first.count).trimmingCharacters(in: .whitespacesAndNewlines)
-        return prompt.isEmpty ? "" : prompt + "\nratio: " + first
+        return trimmed[end...].trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    // The chat's last picture drawn on this Mac (its settings), for "↺ the last picture" in the /draw panel.
+    static func lastMade(_ turns: [ChatTurn]) -> PictureMade? {
+        for turn in turns.reversed() {
+            let images = (turn.finalImages ?? []) + turn.entries.flatMap { $0.images ?? [] } + (turn.moreAnswers ?? []).flatMap { $0.images ?? [] }
+            if let made = images.last(where: { $0.made != nil })?.made { return made }
+        }
+        return nil
     }
 
     // ```picture … ``` request blocks, in order.
@@ -129,8 +139,8 @@ enum Pictures {
     // `failures`: why a request was not drawn, in the order of `drawn` (this Mac's picture model says why).
     static func harvest(_ text: String, account: Account, since: Date, conversationID: UUID, number: Int,
                         drawn: [[Data]?] = [], paints: Bool? = nil, folders: [URL] = [], shown: [Shown] = [], sessions: [String]? = nil,
-                        failures: [String?] = []) -> Harvest {
-        var result = place(text, conversationID: conversationID, number: number, drawn: drawn, folders: folders, shown: shown, failures: failures)
+                        failures: [String?] = [], made: [PictureMade?] = []) -> Harvest {
+        var result = place(text, conversationID: conversationID, number: number, drawn: drawn, folders: folders, shown: shown, failures: failures, made: made)
         var next = number + result.images.count
         // Image files ChatGPT (or a painting Gemini) generated during this call.
         if paints ?? (account.provider == .codex) {
@@ -147,15 +157,16 @@ enum Pictures {
 
     // The pictures written into one text (SVG, ```picture requests, image files), each replaced by its marker in place.
     // Also what "Load again" runs on an answer's missing pictures (Discussion.reloadPictures).
+    // `made`: what this Mac's picture model used for each of `drawn`, kept with the picture.
     static func place(_ text: String, conversationID: UUID, number: Int, drawn: [[Data]?] = [], folders: [URL] = [], shown: [Shown] = [],
-                      failures: [String?] = []) -> Harvest {
+                      failures: [String?] = [], made: [PictureMade?] = []) -> Harvest {
         var result = Harvest(text: text, images: [])
         var next = number
-        enum Piece { case svg(String), request(String, [Data]?, String?), file(Data), refused(String) }
+        enum Piece { case svg(String), request(String, [Data]?, String?, PictureMade?), file(Data), refused(String) }
         var pieces = svgBlocks(in: text).map { ($0.range, Piece.svg($0.svg)) }
         if !drawn.isEmpty {
             for (k, block) in requestBlocks(in: text).enumerated() where !pieces.contains(where: { $0.0.overlaps(block.range) }) {
-                pieces.append((block.range, .request(block.request, k < drawn.count ? drawn[k] : nil, k < failures.count ? failures[k] : nil)))
+                pieces.append((block.range, .request(block.request, k < drawn.count ? drawn[k] : nil, k < failures.count ? failures[k] : nil, k < made.count ? made[k] : nil)))
             }
         }
         let fences = codeFences(in: text)
@@ -211,10 +222,10 @@ enum Pictures {
             // A local image that cannot be shown keeps its link with the reason (the chat draws it as a card).
             case .refused(let link):
                 cleaned += link
-            case .request(let request, let files, let why):
+            case .request(let request, let files, let why, let settings):
                 var markers: [String] = []
                 for data in files ?? [] {
-                    guard let image = try? ImageStore.importImage(data, name: "picture-\(next).png", conversationID: conversationID) else { continue }
+                    guard let image = try? ImageStore.importImage(data, name: "picture-\(next).png", conversationID: conversationID, made: settings) else { continue }
                     result.images.append(image)
                     markers.append(L("[그림 \(next)]", "[Picture \(next)]"))
                     next += 1

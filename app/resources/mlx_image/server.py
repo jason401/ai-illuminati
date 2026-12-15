@@ -3,7 +3,7 @@
     python -m mlx_image.server --model FOLDER [--port 8090] [--parent PID]
 
 GET  /v1/models                  {"data": [{"id", "kind": "image", "family", "defaults"}]} (also what `ensure` waits for)
-POST /v1/images/generations      {"prompt", "size": "1024x768" or "ratio": "4:3", "seed", "steps", "stream"}
+POST /v1/images/generations      {"prompt", "size": "1024x768" or "ratio": "4:3", "seed", "steps", "shift", "stream"}
      stream: text/event-stream, {"step": 3, "of": 8} ... then {"done": true, "b64_png", "seconds", "peak_gb", ...}
      else:   {"data": [{"b64_json"}], "seconds", "seed", ...} (the OpenAI shape)
 One picture at a time; a second request waits for the first. A client that goes away stops its picture between steps.
@@ -40,13 +40,13 @@ class Engine:
         m = self.manifest
         return {"id": m["name"], "object": "model", "kind": "image", "family": m["family"], "defaults": m.get("defaults", {})}
 
-    def draw(self, prompt, width, height, seed, steps, progress, cancelled):
+    def draw(self, prompt, width, height, seed, steps, progress, cancelled, shift=None):
         if self.family.text is None:
             self.family = type(self.family)(self.folder, self.manifest)
             self.stages = self.engine.stages_for(self.family)
         self.mx.reset_peak_memory()
         img, info = self.engine.generate(self.family, self.stages, prompt, width, height, seed=seed, steps=steps,
-                                         shift=self.manifest["config"]["scheduler"]["shift"],
+                                         shift=self.manifest["config"]["scheduler"]["shift"] if shift is None else shift,
                                          progress=progress, cancelled=cancelled)
         self.mx.clear_cache()
         return bytes(memoryview(img)), info
@@ -105,6 +105,11 @@ class Handler(BaseHTTPRequestHandler):
             if not 1 <= steps <= 50:
                 raise ValueError("steps must be between 1 and 50")
             seed = int(req["seed"]) if req.get("seed") is not None else int.from_bytes(os.urandom(4), "big")
+            if not 0 <= seed < 2 ** 32:
+                raise ValueError("seed must be between 0 and 4294967295")
+            shift = float(req["shift"]) if req.get("shift") is not None else None     # None: the model's own
+            if shift is not None and not 0.5 <= shift <= 10:
+                raise ValueError("shift must be between 0.5 and 10")
         except (ValueError, TypeError, KeyError) as e:
             return self.reply(400, {"error": {"message": str(e)}})
         stream = bool(req.get("stream"))
@@ -140,7 +145,7 @@ class Handler(BaseHTTPRequestHandler):
             t0 = time.time()
             try:
                 rgb, info = self.server.engine.draw(prompt, width, height, seed, steps,
-                                                    lambda i, of: event({"step": i, "of": of}), cancelled)
+                                                    lambda i, of: event({"step": i, "of": of}), cancelled, shift=shift)
             except Exception as e:      # Cancelled included: the next request must still work
                 cancel = type(e).__name__ == "Cancelled"
                 self.log_message("%s", "cancelled" if cancel else "failed: %r" % e)
@@ -152,6 +157,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.server.busy = False
         data = base64.b64encode(png.encode(rgb, width, height)).decode()
         result = dict(info, seconds=round(time.time() - t0, 2), seed=seed, size="%dx%d" % (width, height), steps=steps)
+        if shift is not None:
+            result["shift"] = shift
         if stream:
             event(dict(result, done=True, b64_png=data))
         else:

@@ -171,7 +171,7 @@ public final class Discussion: ObservableObject {
     private let switchLock = NSLock()
     private var flippedPictures: [UUID: Bool] = [:]
     // Tests only: draws without the picture engine.
-    var localDraw: ((String, DebateCancellation, @escaping (Int, Int) -> Void) -> Result<Data, Answerer.Failure>)?
+    var localDraw: ((String, DebateCancellation, @escaping (Int, Int) -> Void) -> Result<ImageEngine.Picture, Answerer.Failure>)?
 
     // `account` draws with its image tool: ChatGPT always, Gemini while it is a picture maker.
     func paints(_ account: Account) -> Bool {
@@ -186,6 +186,7 @@ public final class Discussion: ObservableObject {
         let requests = Pictures.requestBlocks(in: text)
         var drawn: [[Data]?] = []
         var failures: [String?] = []
+        var made: [PictureMade?] = []
         if !requests.isEmpty, localPictures(id) {
             // This Mac draws, one picture at a time; nothing goes to a cloud picture maker (a failure says why instead).
             let token = cancellation ?? DebateCancellation()
@@ -197,9 +198,9 @@ public final class Discussion: ObservableObject {
                 }
                 let result = localDraw?(block.request, token, steps) ?? ImageEngine.draw(block.request, cancellation: token, progress: nil, steps: steps)
                 switch result {
-                case .success(let png): drawn.append([png]); failures.append(nil)
+                case .success(let picture): drawn.append([picture.png]); failures.append(nil); made.append(picture.made)
                 case .failure(let why):
-                    drawn.append(nil)
+                    drawn.append(nil); made.append(nil)
                     failures.append(token.isCancelled ? nil : Self.localFailure(why))
                 }
             }
@@ -228,18 +229,36 @@ public final class Discussion: ObservableObject {
         let shown = PictureLink.shared.take(room: id, asker: account.id, since: since)
         pictureLock.lock(); defer { pictureLock.unlock() }
         let harvest = Pictures.harvest(text, account: account, since: since, conversationID: id, number: nextPicture, drawn: drawn,
-                                       paints: paints(account), folders: folders, shown: shown, sessions: ran?.sessions, failures: failures)
+                                       paints: paints(account), folders: folders, shown: shown, sessions: ran?.sessions, failures: failures, made: made)
         nextPicture += harvest.images.count
         return harvest
     }
 
     // "/draw …" (Pictures.direct): this Mac's picture model draws the user's own words, no AI answers or rewrites them.
     // Whatever the room's picture switch says; the Stop button ends it between steps. Returns why nothing started.
-    // Attached photos are refused (the model draws from words only), so the message and its photos stay in the box.
-    func startDirectPicture(room id: UUID, question: String, request: String, images: [ChatImage] = []) -> String? {
-        guard !request.isEmpty else {
-            return L("/draw 뒤에 그릴 내용을 적어 주세요. 예: /draw 16:9 an orange cat on the moon", "Write what to draw after /draw, e.g. /draw 16:9 an orange cat on the moon")
+    // Attached photos are refused (the model draws from words only), and options that do not fit say why: the message
+    // stays in the box to fix. "/draw help" answers with the option table, no model run.
+    func startDirectPicture(room id: UUID, question: String, typed: String, images: [ChatImage] = []) -> String? {
+        if ["help", "?", "도움말"].contains(typed.lowercased()) {
+            var turn = ChatTurn(question: question)
+            turn.askedAt = Date(); turn.answeredAt = Date()
+            turn.mode = configuration(of: id).mode; turn.modeVersion = Self.modernModes ? 2 : nil
+            turn.final = PictureSettings.help(ImageEngine.chosen?.defaults ?? .init(), model: ImageEngine.chosen?.title)
+            turn.finalBy = L("이 Mac", "This Mac")
+            if id == currentID { shownTurns += 1 }
+            change(id, save: true) { c in
+                if c.turns.isEmpty { c.title = String(question.prefix(40)) }
+                c.turns.append(turn)
+            }
+            return nil
         }
+        let parsed = PictureSettings.typed(typed)
+        guard !parsed.prompt.isEmpty else {
+            return L("/draw 뒤에 그릴 내용을 적어 주세요. 예: /draw 16:9 an orange cat on the moon --steps 4 (/draw help: 옵션 목록)",
+                     "Write what to draw after /draw, e.g. /draw 16:9 an orange cat on the moon --steps 4 (/draw help: the options)")
+        }
+        if !parsed.errors.isEmpty { return parsed.errors.joined(separator: "\n") }
+        let request = parsed.request
         guard images.isEmpty else {
             return L("/draw는 글로만 그려요. 첨부한 사진을 빼고 보내 주세요.", "/draw draws from words only. Remove the attached photos and send again.")
         }
@@ -271,12 +290,12 @@ public final class Discussion: ObservableObject {
             }
             let result = worker.localDraw?(request, cancellation, steps) ?? ImageEngine.draw(request, cancellation: cancellation, progress: progress, steps: steps)
             if cancellation.isCancelled { return worker.finish(id, index, error: L("그림을 멈췄어요.", "Drawing stopped.")) }
-            let png: Data
+            let picture: ImageEngine.Picture
             switch result {
-            case .success(let data): png = data
+            case .success(let drawn): picture = drawn
             case .failure(let why): return worker.finish(id, index, error: Self.localFailure(why))
             }
-            guard let image = try? ImageStore.importImage(png, name: "picture-\(number).png", conversationID: id) else {
+            guard let image = try? ImageStore.importImage(picture.png, name: "picture-\(number).png", conversationID: id, made: picture.made) else {
                 return worker.finish(id, index, error: L("그린 그림을 저장하지 못했어요.", "Could not save the picture."))
             }
             worker.changeTurn(id, index, save: true) { t in
@@ -287,6 +306,9 @@ public final class Discussion: ObservableObject {
         }
         return nil
     }
+
+    // What the AIs read about a picture drawn on this Mac, so "the last picture with 4 steps" keeps its seed and size.
+    static func madeNote(_ image: ChatImage) -> String { image.made.map { " (" + $0.note + ")" } ?? "" }
 
     static func localFailure(_ failure: Answerer.Failure) -> String {
         switch failure {
@@ -367,7 +389,7 @@ public final class Discussion: ObservableObject {
         for image in images {
             activeImages.append(image.url)
             imageNumber += 1
-            imageContext += (imageContext.isEmpty ? "" : "\n") + "Image \(imageNumber): \(image.name.replacingOccurrences(of: ".png", with: "")) drawn by \(speaker)"
+            imageContext += (imageContext.isEmpty ? "" : "\n") + "Image \(imageNumber): \(image.name.replacingOccurrences(of: ".png", with: "")) drawn by \(speaker)" + Self.madeNote(image)
         }
     }
 
@@ -431,6 +453,10 @@ public final class Discussion: ObservableObject {
     weak var mentionEditor: NSTextView?      // the message box, for picking from the list with the mouse
     @Published var focusRequest = 0          // bumped when a new chat opens: the message box takes the typing
     @Published var slashMenu: (location: Int, query: String, choices: [RouteChoice])?   // "/" typed first: the ways to pick
+    @Published var drawSlash: (location: Int, query: String)?    // "/d…" typed first: "/draw" in that list (DrawPanel)
+    @Published var drawText: String?                             // what follows "/draw " in the box, while it is one
+    @Published var drawClosed = false                            // Esc closed the panel for this message
+    @Published var drawIndex = 0
     @Published var slashIndex = 0
     public func hover(_ key: String, _ inside: Bool) {
         if inside { hoverKey = key } else if hoverKey == key { hoverKey = nil }
@@ -1279,7 +1305,7 @@ public final class Discussion: ObservableObject {
     private func clearDraft() {
         draftMentions = []
         mentionQuery = nil
-        slashMenu = nil
+        slashMenu = nil; drawSlash = nil; drawText = nil
         pendingImages = []
         draft = ""
         pickedRoute = nil
@@ -1305,7 +1331,7 @@ public final class Discussion: ObservableObject {
             return L("동시에 \(Self.maxRunning)개 대화까지 답할 수 있어요. 하나가 끝나면 보낼 수 있어요.",
                      "Up to \(Self.maxRunning) chats can answer at once. Send when one finishes.")
         }
-        if extra.isEmpty, let request = Pictures.direct(question) { return startDirectPicture(room: id, question: question, request: request, images: images) }
+        if extra.isEmpty, let typed = Pictures.direct(question) { return startDirectPicture(room: id, question: question, typed: typed, images: images) }
         let plain = Self.modernModes && configuration(of: id).mode == 0
         // Two or more members: in a plain chat they all answer every message (the lead first, the only one that may
         // change files); in a project chat the lead works and the others review (Peer.swift). @ replaces them for
@@ -1419,8 +1445,8 @@ public final class Discussion: ObservableObject {
         var shared: [(ChatImage, String)] = []
         for t in history + [turn] {
             shared += (t.images ?? []).map { ($0, "attachment \($0.id.uuidString), user message: \(t.question.prefix(160))") }
-            for entry in t.entries { shared += (entry.images ?? []).map { ($0, "\($0.name.replacingOccurrences(of: ".png", with: "")) drawn by \(entry.speaker)") } }
-            shared += (t.finalImages ?? []).map { ($0, "\($0.name.replacingOccurrences(of: ".png", with: "")) in the final answer by \(t.finalBy ?? "")") }
+            for entry in t.entries { shared += (entry.images ?? []).map { ($0, "\($0.name.replacingOccurrences(of: ".png", with: "")) drawn by \(entry.speaker)" + Self.madeNote($0)) } }
+            shared += (t.finalImages ?? []).map { ($0, "\($0.name.replacingOccurrences(of: ".png", with: "")) in the final answer by \(t.finalBy ?? "")" + Self.madeNote($0)) }
         }
         let sent = Self.picturesToSend(shared.map(\.1), current: (turn.images ?? []).count, question: question)
         pictureLock.lock()
@@ -2075,7 +2101,7 @@ public final class Discussion: ObservableObject {
             roomDrafts[currentID] = box
         }
         draft = ""; draftMentions = []; pendingImages = []
-        attachmentError = nil; mentionQuery = nil; slashMenu = nil
+        attachmentError = nil; mentionQuery = nil; slashMenu = nil; drawSlash = nil; drawText = nil
     }
 
     func restoreDraft() {

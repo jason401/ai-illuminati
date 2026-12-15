@@ -16,8 +16,9 @@ class Fake:
     def info(self):
         return {"id": "fake", "object": "model", "kind": "image", "family": "z-image", "defaults": {"steps": 4, "size": "256x256"}}
 
-    def draw(self, prompt, width, height, seed, steps, progress, cancelled):
+    def draw(self, prompt, width, height, seed, steps, progress, cancelled, shift=None):
         self.calls.append((prompt, width, height, seed, steps))
+        self.shifts = getattr(self, "shifts", []) + [shift]
         for i in range(steps):
             time.sleep(self.pause)
             if cancelled():
@@ -117,6 +118,9 @@ class Server(unittest.TestCase):
         out = json.load(self.post({"prompt": "wide", "ratio": "16:9"}))      # shape from the ratio, size from the defaults
         w, h = png.decode_size(base64.b64decode(out["data"][0]["b64_json"]))
         self.assertTrue(w > h and w % 16 == 0 and h % 16 == 0 and abs(w * h - 256 * 256) < 256 * 256 * 0.1, (w, h))
+        self.assertEqual(fake.shifts[-1], None)                              # unset: the model's own shift
+        out = json.load(self.post({"prompt": "a cat", "shift": 2}))
+        self.assertEqual((fake.shifts[-1], out["shift"]), (2.0, 2.0))
 
     def test_stream(self):
         self.start(Fake())
@@ -128,7 +132,8 @@ class Server(unittest.TestCase):
 
     def test_bad_requests(self):
         self.start(Fake())
-        for body in ({"prompt": ""}, {"prompt": "a", "size": "1000x1000"}, {"prompt": "a", "steps": 99}):
+        for body in ({"prompt": ""}, {"prompt": "a", "size": "1000x1000"}, {"prompt": "a", "steps": 99},
+                     {"prompt": "a", "shift": 50}, {"prompt": "a", "seed": -1}):
             with self.assertRaises(urllib.error.HTTPError) as e:
                 self.post(body)
             self.assertEqual(e.exception.code, 400)

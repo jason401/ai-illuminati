@@ -1506,7 +1506,8 @@ struct ChatView<Model: ChatSettings>: View {
             VStack(alignment: .leading, spacing: 8) {
                 if !(discussion.current.queued ?? []).isEmpty || !(discussion.steering[discussion.currentID] ?? []).isEmpty { waitingList }
                 if discussion.mentionQuery != nil { mentionList }
-                if discussion.slashMenu != nil { slashList }
+                if discussion.slashMenu != nil || discussion.drawSlash != nil { slashList }
+                if let text = discussion.drawText, !discussion.drawClosed { DrawOptionsPanel(discussion: discussion, text: text) }
                 if !discussion.pendingImages.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
@@ -1674,6 +1675,22 @@ struct ChatView<Model: ChatSettings>: View {
                 }
                 .buttonStyle(.plain)
             }
+            // "/draw": this Mac's picture model draws the words as typed (Pictures.direct), listed while it can.
+            if discussion.drawSlash != nil {
+                Button(action: { if let editor = discussion.mentionEditor { pickDraw(editor) } }) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "paintbrush.pointed").font(.system(size: 11)).frame(width: 18, height: 18)
+                        Text(L("그림 그리기", "Draw a picture")).font(.system(size: 13))
+                        Text("/draw  /그림").font(.system(size: 11).monospaced()).foregroundColor(.secondary)
+                        Spacer()
+                        Text(L("이 Mac의 그림 모델이 그대로 그려요", "This Mac's picture model draws it as typed")).font(.system(size: 11)).foregroundColor(.secondary)
+                    }
+                    .padding(.horizontal, 8).frame(height: 28)
+                    .background(discussion.slashIndex >= list.count ? Color.accentColor.opacity(0.16) : .clear, in: RoundedRectangle(cornerRadius: 6))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
             Text(L("Enter나 Tab으로 고르기 · Esc 닫기 · 이 메시지에만 적용돼요", "Return or Tab to pick · Esc to close · for this message only"))
                 .font(.system(size: 10)).foregroundColor(.secondary).padding(.horizontal, 8).padding(.top, 2)
         }
@@ -1684,8 +1701,30 @@ struct ChatView<Model: ChatSettings>: View {
     private func slashChanged(_ editor: NSTextView) {
         let menu = discussion.mentionQuery == nil
             ? Route.slashMenu(editor.string, cursor: editor.selectedRange().location, offered: discussion.routeChoices) : nil
-        if menu?.query != discussion.slashMenu?.query { discussion.slashIndex = 0 }
+        let draw = discussion.mentionQuery == nil && DrawPanel.available(discussion) ? DrawPanel.slash(editor.string, cursor: editor.selectedRange().location) : nil
+        if menu?.query != discussion.slashMenu?.query || draw?.query != discussion.drawSlash?.query { discussion.slashIndex = 0 }
         discussion.slashMenu = menu
+        discussion.drawSlash = draw
+        // "/draw …" in the box: the option panel reads it as it is typed; Esc closed it until the box holds another message.
+        let typed = DrawPanel.available(discussion) && draw == nil ? Pictures.direct(editor.string) : nil
+        let opened = typed != nil && editor.string.drop(while: \.isWhitespace).contains(where: \.isWhitespace)
+        if !opened { discussion.drawClosed = false }
+        if opened && typed != discussion.drawText { discussion.drawIndex = 0 }
+        discussion.drawText = opened ? typed : nil
+    }
+
+    private func pickDraw(_ editor: NSTextView) {
+        guard let menu = discussion.drawSlash else { return }
+        discussion.slashMenu = nil; discussion.drawSlash = nil
+        let range = NSRange(location: menu.location, length: 1 + (menu.query as NSString).length)
+        guard NSMaxRange(range) <= (editor.string as NSString).length else { return }
+        let after = NSMaxRange(range) < (editor.string as NSString).length
+        let token = "/draw" + (after ? "" : " ")
+        if editor.shouldChangeText(in: range, replacementString: token) {
+            editor.replaceCharacters(in: range, with: token)
+            editor.didChangeText()
+        }
+        editor.window?.makeFirstResponder(editor)
     }
 
     private func pickSlash(_ choice: RouteChoice, _ editor: NSTextView) {
@@ -1762,15 +1801,30 @@ struct ChatView<Model: ChatSettings>: View {
             return false
         }
         // Shift too: Shift+Return keeps making a new line.
-        if let menu = discussion.slashMenu, event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
+        if discussion.slashMenu != nil || discussion.drawSlash != nil, event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
            discussion.mentionQuery == nil {
+            let choices = discussion.slashMenu?.choices ?? []
+            let count = choices.count + (discussion.drawSlash == nil ? 0 : 1)
             switch event.keyCode {
             case 36, 76, 48:                              // Return, Enter, Tab
-                pickSlash(menu.choices[min(discussion.slashIndex, menu.choices.count - 1)], editor); return true
-            case 125: discussion.slashIndex = min(discussion.slashIndex + 1, menu.choices.count - 1); return true   // ↓
-            case 126: discussion.slashIndex = max(discussion.slashIndex - 1, 0); return true                        // ↑
-            case 53: discussion.slashMenu = nil; return true                                                        // Esc
+                let n = min(discussion.slashIndex, count - 1)
+                if n < choices.count { pickSlash(choices[n], editor) } else { pickDraw(editor) }
+                return true
+            case 125: discussion.slashIndex = min(discussion.slashIndex + 1, count - 1); return true   // ↓
+            case 126: discussion.slashIndex = max(discussion.slashIndex - 1, 0); return true            // ↑
+            case 53: discussion.slashMenu = nil; discussion.drawSlash = nil; return true               // Esc
             default: return false
+            }
+        }
+        // The /draw panel: Tab fills the option name being typed, ↑↓ moves among them, Esc closes the panel.
+        if let text = discussion.drawText, !discussion.drawClosed, flags.isEmpty, !event.modifierFlags.contains(.shift) {
+            let list = DrawPanel.read(text).completions
+            switch event.keyCode {
+            case 48 where !list.isEmpty: DrawPanel.complete(list[min(discussion.drawIndex, list.count - 1)], editor); return true   // Tab
+            case 125 where !list.isEmpty: discussion.drawIndex = min(discussion.drawIndex + 1, list.count - 1); return true       // ↓
+            case 126 where !list.isEmpty: discussion.drawIndex = max(discussion.drawIndex - 1, 0); return true                    // ↑
+            case 53: discussion.drawClosed = true; return true                                                                     // Esc
+            default: break
             }
         }
         guard discussion.mentionQuery != nil, flags.isEmpty else { return false }
@@ -3467,7 +3521,7 @@ private struct PictureStrip: View {
                         AttachmentThumbnail(item: item, size: size)
                     }
                     .buttonStyle(.plainHit)
-                    .help(item.name)
+                    .help(item.made.map { item.name + "\n" + $0.line } ?? item.name)
                     .contextMenu { PhotoViewer.menu(item) }
                     .accessibilityLabel(L("그림 열기: ", "Open picture: ") + item.name)
                 }
@@ -3488,6 +3542,12 @@ struct InlinePicture: View {
     let item: ChatImage
     let maxSide: CGFloat
     var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            picture
+            if let made = item.made { PictureMadeLine(made: made) }
+        }
+    }
+    private var picture: some View {
         Button(action: { PhotoViewer.shared.show(item) }) {
             if let image = AttachmentThumbnail.thumbnail(item.url, size: maxSide) {
                 // The copy is twice maxSide in pixels, so half its pixels is the picture's own size, capped at maxSide.
@@ -3505,6 +3565,30 @@ struct InlinePicture: View {
         .help(item.name)
         .contextMenu { PhotoViewer.menu(item) }
         .accessibilityLabel(L("그림 열기: ", "Open picture: ") + item.name)
+    }
+}
+
+// Under a picture drawn on this Mac: "1024×576 · 8 step · seed 42 · 41초" and Copy, which gives the "/draw …" text that
+// draws the same picture again (pasted into the message box as is).
+private final class CopiedFlag: ObservableObject { @Published var on = false }
+struct PictureMadeLine: View {
+    let made: PictureMade
+    @StateObject private var copied = CopiedFlag()
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(made.line).font(.system(size: 11).monospacedDigit()).foregroundColor(.secondary).textSelection(.enabled)
+            Button(action: {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(made.command, forType: .string)
+                copied.on = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [copied] in copied.on = false }
+            }) {
+                Label(copied.on ? L("복사됨", "Copied") : L("복사", "Copy"), systemImage: copied.on ? "checkmark" : "doc.on.doc")
+                    .font(.system(size: 11)).frame(minHeight: 22).contentShape(Rectangle())
+            }
+            .buttonStyle(.plainHit).foregroundColor(.accentColor)
+            .help(L("같은 그림을 다시 그리는 글을 복사해요: ", "Copies the text that draws this picture again: ") + made.command)
+        }
     }
 }
 

@@ -2,6 +2,7 @@ import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 import AIAccounts
+import AIRuntime
 
 // The values a chat's record holds, each saved inside chats/<id>.json (or a synced copy) as it was.
 
@@ -13,15 +14,19 @@ public struct ChatImage: Identifiable, Codable, Equatable {
         URL(fileURLWithPath: ChatPaths.dir).appendingPathComponent(conversationID.uuidString + ".assets")
             .appendingPathComponent(id.uuidString + ".png")
     }
-    public init(id: UUID = UUID(), conversationID: UUID, name: String) {
+    // A picture drawn on this Mac: the prompt and settings it really used (older records and other pictures: nil).
+    public var made: PictureMade?
+    public init(id: UUID = UUID(), conversationID: UUID, name: String, made: PictureMade? = nil) {
         self.id = id
         self.conversationID = conversationID
         self.name = name
+        self.made = made
     }
 }
 
 public enum ImageStore {
-    public static func importImage(_ data: Data, name: String, conversationID: UUID, id: UUID = UUID(), maxEdge: Int = 1600) throws -> ChatImage {
+    public static func importImage(_ data: Data, name: String, conversationID: UUID, id: UUID = UUID(), maxEdge: Int = 1600,
+                                   made: PictureMade? = nil) throws -> ChatImage {
         guard data.count <= 25 * 1024 * 1024,
               let source = CGImageSourceCreateWithData(data as CFData, nil),
               let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
@@ -29,7 +34,7 @@ public enum ImageStore {
                 kCGImageSourceCreateThumbnailWithTransform: true,
                 kCGImageSourceThumbnailMaxPixelSize: maxEdge
               ] as CFDictionary) else { throw Failure.invalid }
-        let item = ChatImage(id: id, conversationID: conversationID, name: name)
+        let item = ChatImage(id: id, conversationID: conversationID, name: name, made: made)
         try FileManager.default.createDirectory(at: item.url.deletingLastPathComponent(), withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
         let encoded = NSMutableData()
@@ -38,7 +43,7 @@ public enum ImageStore {
         guard CGImageDestinationFinalize(target) else { throw Failure.invalid }
         if encoded.length > 4_500_000 {
             guard maxEdge > 1024 else { throw Failure.invalid }
-            return try importImage(data, name: name, conversationID: conversationID, id: id, maxEdge: 1024)
+            return try importImage(data, name: name, conversationID: conversationID, id: id, maxEdge: 1024, made: made)
         }
         try (encoded as Data).write(to: item.url, options: .atomic)
         return item

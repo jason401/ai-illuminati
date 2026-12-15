@@ -3465,6 +3465,50 @@ func testImageEngine() {
     let parsed = ImageEngine.parse("A red fox in snow,\nsoft light.\n\nRatio: 16:9\n")
     expect(parsed.prompt == "A red fox in snow, soft light." && parsed.ratio == "16:9", "the ratio line is taken out of the prompt: \(parsed)")
     expect(ImageEngine.parse("a cat\nratio: 5:4").ratio == nil, "an unknown ratio is left to the model's default")
+    expect(models[0].defaults == .init(edge: 768, steps: 8, shift: 3), "the model's own values: \(models[0].defaults)")
+
+    // Settings: one parser for "/draw … --steps 4", the panel and the phone; AI blocks' lines are lenient.
+    func typed(_ text: String) -> PictureSettings.Typed { PictureSettings.typed(text) }
+    var t = typed("16:9 an orange cat on the moon --steps 4 --seed 42")
+    expect(t.prompt == "an orange cat on the moon" && t.settings == .init(ratio: "16:9", steps: 4, seed: 42) && t.errors.isEmpty,
+           "a ratio first, the prompt, options at the end: \(t)")
+    expect(t.settings.pixels() ?? (0, 0) == (1024, 576) && t.settings.preview() == "16:9 → 1024×576 · 4 step · seed 42", "16:9 keeps the pixel count: \(t.settings.preview())")
+    t = typed("12:30 vintage clock — sleeping cat —steps 6 –seed=7 --ar 4:3")
+    expect(t.prompt == "12:30 vintage clock — sleeping cat" && t.settings == .init(ratio: "4:3", steps: 6, seed: 7) && t.errors.isEmpty,
+           "a time and a lone dash stay in the prompt; a phone's dashes and = are options: \(t)")
+    t = typed("a fox --draft --steps 6 --hq --steps 3")
+    expect(t.settings == .init(size: "1024", steps: 3) && t.settings.pixels() ?? (0, 0) == (1024, 1024), "the last value wins, a written value beats --draft: \(t)")
+    expect(typed("a fox --steps 6 --draft").settings.steps == 6 && typed("a fox --draft").settings.steps == 4, "--draft only fills what is not written")
+    expect(typed("a fox --size 1000x700").settings.size == "1008x704", "an exact size goes to multiples of 16")
+    expect(typed("a fox --stpes 4").errors.first?.contains("--steps") == true && typed("a fox --step 4").settings.steps == 4,
+           "an unknown name says what was meant: \(typed("a fox --stpes 4").errors)")
+    for bad in ["a fox --steps 80", "a fox --steps", "a fox --seed -1", "a fox --ar 5:4", "a fox --size 100", "16:9 a fox --size 1024x576",
+                "a fox --size 2048 --ar 16:9", "a fox --steps 4 sunset", "a fox --shift 50"] {
+        expect(!typed(bad).errors.isEmpty, "refused: \(bad)")
+    }
+    expect(typed("16:9 a fox --steps 4").request == "a fox\nratio: 16:9\nsteps: 4", "the request has one line per setting")
+    let lenient = ImageEngine.parse("A red fox\nComposition: same\nSize: large\nsteps: 80\nseed: 42\nsize: 1024x576\nratio: 16:9")
+    expect(lenient.prompt == "A red fox Composition: same Size: large" && lenient.settings == .init(size: "1024x576", seed: 42)
+           && lenient.ignored == ["steps 80", "ratio 16:9"], "an AI's wrong lines are left out and named; look-alikes stay in the prompt: \(lenient)")
+    let made = PictureMade(prompt: "a fox\nin snow", width: 1024, height: 576, steps: 4, seed: 42, seconds: 40.6, model: "Z-Image Turbo", ignored: ["steps 80"])
+    expect(made.line == L("1024×576 · 4 step · seed 42 · 41초 · steps 80 → 무시", "1024×576 · 4 step · seed 42 · 41s · steps 80 → ignored")
+           && made.command == "/draw a fox in snow --size 1024x576 --steps 4 --seed 42" && made.note.contains("seed 42"), "the line under a picture and its copy: \(made.line)")
+    let again = typed(String(made.command.dropFirst(6)))
+    expect(again.errors.isEmpty && again.prompt == "a fox in snow" && again.settings.pixels() ?? (0, 0) == (1024, 576) && again.settings.seed == 42,
+           "the copied text draws the same picture")
+    expect(PictureSettings.help().contains("--steps") && PictureSettings.completions("s").map(\.name) == ["size", "steps", "seed", "shift"],
+           "help and completions read the same table")
+    // The message box's panel: "/d" lists /draw; a half-typed option is narrowed, not an error yet.
+    expect(DrawPanel.slash("/d", cursor: 2)?.query == "d" && DrawPanel.slash("/그", cursor: 2) != nil && DrawPanel.slash("/w", cursor: 2) == nil
+           && DrawPanel.slash("/draw a", cursor: 7) == nil, "the / list offers /draw while its word is typed")
+    var r = DrawPanel.read("16:9 a cat --seed 42 --s")
+    expect(r.completions.map(\.name) == ["size", "steps", "seed", "shift"] && r.typed.errors.isEmpty && r.typed.settings.seed == 42,
+           "--s lists what it may become and the rest still reads: \(r.typed.errors)")
+    r = DrawPanel.read("a cat --steps ")
+    expect(r.waiting?.name == "steps" && r.typed.errors.isEmpty && r.completions.isEmpty, "an option waiting for its value is not an error yet")
+    r = DrawPanel.read("a cat --zz")
+    expect(r.completions.isEmpty && !r.typed.errors.isEmpty, "an unknown name is an error at once")
+    expect(!DrawPanel.read("a cat --steps 80").typed.errors.isEmpty && DrawPanel.read("a cat --draft").completions.isEmpty, "a value out of range shows in red; a whole word is done")
     let rule = Pictures.rule(for: .claude, delegate: false, local: true)
     expect(rule.contains("```picture") && rule.contains("ratio: 1:1") && rule.contains("English") && rule.contains("no words"),
            "the local rule asks for an English paragraph, a ratio and no text")
@@ -3519,23 +3563,26 @@ func testImageEngine() {
     var asked: [String] = []
     chat.localDraw = { request, _, steps in
         asked.append(request); steps(1, 2)
-        return request.contains("fail") ? .failure(.failed("Not enough memory")) : .success(png)
+        let parsed = ImageEngine.parse(request)
+        return request.contains("fail") ? .failure(.failed("Not enough memory"))
+            : .success(.init(png: png, made: PictureMade(prompt: parsed.prompt, width: 768, height: 768, steps: parsed.settings.steps ?? 8, seed: parsed.settings.seed ?? 9)))
     }
     chat.pictureAnswer = { _, _, _, _, _, _ in expect(false, "no picture maker is asked while this Mac draws"); return .failure(.failed("no")) }
-    let reply = "Here:\n```picture\nA blue square on white\nratio: 1:1\n```\nand\n```picture\nplease fail\n```"
+    let reply = "Here:\n```picture\nA blue square on white\nratio: 1:1\nseed: 5\n```\nand\n```picture\nplease fail\n```"
     let harvest = chat.collectPictures(reply, account: claude, since: Date(), id: room)
     expect(asked.count == 2 && asked[0].contains("A blue square") && harvest.images.count == 1, "each request is drawn here: \(asked)")
+    expect(harvest.images.first?.made?.seed == 5 && harvest.images.first?.made?.prompt == "A blue square on white", "an AI's picture keeps its settings")
     expect((harvest.text.contains("[그림 ") || harvest.text.contains("[Picture ")) && harvest.text.contains("Not enough memory") && !harvest.text.contains("```picture"),
            "the picture replaces its block; a failure keeps the request with its reason: \(harvest.text)")
     chat.configure { $0.localPictures = nil }
 
     // "/draw …": the user's own words go straight to this Mac's picture model, with the switch off and no AI in between.
-    expect(Pictures.direct("/draw 16:9 a red fox in snow") == "a red fox in snow\nratio: 16:9"
+    expect(Pictures.direct("/draw 16:9 a red fox in snow") == "16:9 a red fox in snow"
            && Pictures.direct("  /그림 주황 고양이") == "주황 고양이" && Pictures.direct("/DRAW a cat\nratio: 3:4") == "a cat\nratio: 3:4"
-           && Pictures.direct("/draw") == "" && Pictures.direct("/draw 16:9") == "" && Pictures.direct("/drawing a cat") == nil
+           && Pictures.direct("/draw") == "" && Pictures.direct("/drawing a cat") == nil
            && Pictures.direct("draw a cat") == nil && Pictures.direct("/Users/me/cat.png") == nil,
-           "the /draw command, an optional ratio first, the prompt as typed")
-    expect(Pictures.direct("/draw 12:30 vintage clock") == "12:30 vintage clock" && Pictures.directRatios == ImageEngine.ratios,
+           "the /draw command and what follows it as typed")
+    expect(typed("12:30 vintage clock").prompt == "12:30 vintage clock" && typed("16:9").prompt.isEmpty,
            "only the engine's ratios are taken out; a time stays in the prompt")
     let drawReady = chat.prepare(QueuedMessage(text: "/draw @Claude a fox"), room: room)
     expect(drawReady.question == "/draw @Claude a fox" && drawReady.mentioned.isEmpty && drawReady.ownWay,
@@ -3548,10 +3595,19 @@ func testImageEngine() {
     asked = []
     let before = chat.current.turns.count
     expect(chat.startTurn(room: room, question: "/draw") != nil && chat.current.turns.count == before, "nothing to draw: the message stays, nothing starts")
-    expect(chat.startTurn(room: room, question: "/draw 16:9 a red fox in snow") == nil, "a direct picture starts")
+    expect((chat.startTurn(room: room, question: "/draw a fox --steps 80")?.contains("50") ?? false) && chat.current.turns.count == before && asked.isEmpty,
+           "options that do not fit say why and draw nothing")
+    expect(chat.startTurn(room: room, question: "/draw help") == nil && chat.current.turns.count == before + 1
+           && (chat.current.turns.last?.final ?? "").contains("--steps") && asked.isEmpty, "/draw help answers with the table, no model run")
+    expect(chat.startTurn(room: room, question: "/draw 16:9 a red fox in snow --seed 42") == nil, "a direct picture starts")
     waitFor(chat)
     let direct = chat.current.turns.last!
-    expect(asked == ["a red fox in snow\nratio: 16:9"] && direct.finalImages?.count == 1 && direct.error == nil
+    expect(direct.finalImages?.first?.made?.seed == 42 && Pictures.lastMade(chat.current.turns)?.seed == 42
+           && (RemoteChats.drawCheck(chat, text: "/draw a cat --steps 80", room: room)["again"] as? String) == "--size 768x768 --seed 42"
+           && ((RemoteChats.drawCheck(chat, text: "/draw a cat --steps 80", room: room)["errors"] as? [String])?.count == 1),
+           "the picture keeps its settings; the panel offers them again")
+    expect(Discussion.madeNote(direct.finalImages![0]).contains("seed 42"), "the AIs read the seed next turn")
+    expect(asked == ["a red fox in snow\nratio: 16:9\nseed: 42"] && direct.finalImages?.count == 1 && direct.error == nil
            && ((direct.final ?? "").contains("[그림 ") || (direct.final ?? "").contains("[Picture "))
            && !(direct.final ?? "").contains("```picture") && (direct.finalBy ?? "").contains(L("이 Mac", "This Mac")),
            "the prompt is drawn as typed and the picture is the answer: \(asked) \(direct.final ?? "") \(direct.error ?? "")")
@@ -3597,7 +3653,14 @@ func testImageEngine() {
     var steps: [Int] = []
     let result = ImageEngine.draw("A red fox in snow\nratio: 4:3", cancellation: nil, progress: nil, steps: { step, _ in steps.append(step) })
     let sent = (try? Data(contentsOf: URL(string: "http://127.0.0.1:\(port)/last")!)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
-    if case .success(let data) = result { expect(data == Data("PNG-BYTES".utf8), "the picture comes back as the server's PNG") } else { expect(false, "draw failed: \(result)") }
+    if case .success(let picture) = result {
+        expect(picture.png == Data("PNG-BYTES".utf8) && picture.made.width == 880 && picture.made.height == 672 && picture.made.steps == 8
+               && picture.made.seconds == 1.0, "the picture comes back as the server's PNG, with what it used: \(picture.made)")
+    } else { expect(false, "draw failed: \(result)") }
+    _ = ImageEngine.draw("A fox\nsize: 1024\nratio: 16:9\nsteps: 4\nseed: 7\nshift: 2", cancellation: nil, progress: nil)
+    let sent2 = (try? Data(contentsOf: URL(string: "http://127.0.0.1:\(port)/last")!)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
+    expect(sent2["size"] as? String == "1360x768" && sent2["steps"] as? Int == 4 && sent2["seed"] as? Int == 7 && sent2["shift"] as? Double == 2 && sent2["ratio"] == nil,
+           "the settings go to the server, a size shaped by the ratio: \(sent2)")
     expect(steps == [1, 2] && sent["prompt"] as? String == "A red fox in snow" && sent["ratio"] as? String == "4:3" && sent["stream"] as? Bool == true,
            "steps are streamed; the prompt and ratio are sent apart: \(sent)")
     expect(LocalModel.gate.wait(timeout: .now()) == .success, "the local turn is given back")

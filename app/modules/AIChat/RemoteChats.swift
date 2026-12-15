@@ -348,12 +348,17 @@ public enum RemoteChats {
         // the rest are listed under it ("images").
         func pictures(_ images: [ChatImage]?, _ text: String) -> [String: Any] {
             let placed = ChatMarkdown.placedPictures(text)
-            var places: [String: String] = [:], loose: [String] = []
+            var places: [String: String] = [:], loose: [String] = [], made: [String: [String: String]] = [:]
             for image in images ?? [] {
                 let number = image.name.hasPrefix("picture-") && image.name.hasSuffix(".png") ? Int(image.name.dropFirst(8).dropLast(4)) : nil
                 if let number, placed.contains(image.name) { places[String(number)] = link(image) } else { loose.append(link(image)) }
+                // A picture drawn on this Mac: the settings line under it and the "/draw …" text its Copy button gives.
+                if let m = image.made { made[link(image)] = ["line": m.line, "command": m.command] }
             }
-            return places.isEmpty ? ["images": loose] : ["images": loose, "places": places]
+            var out: [String: Any] = ["images": loose]
+            if !places.isEmpty { out["places"] = places }
+            if !made.isEmpty { out["made"] = made }
+            return out
         }
         var turns: [[String: Any]] = []
         var lastDay: Date?
@@ -617,7 +622,34 @@ public enum RemoteChats {
         let routes = RouteChoice.offered(project: project).map { choice -> [String: Any] in
             ["word": Route.words(choice).first ?? "", "words": Route.words(choice), "title": choice.title, "hint": Route.hint(choice)]
         }
-        return ["mentions": mentions, "routes": routes]
+        var out: [String: Any] = ["mentions": mentions, "routes": routes]
+        if let draw = drawPicks(d) { out["draw"] = draw }
+        return out
+    }
+
+    // "/draw" in the page's message box, as on the Mac (ChatWindow's option panel): only while this Mac has a picture
+    // model. "options" is PictureSettings' one table; the page asks drawCheck what a typed line would draw.
+    static func drawPicks(_ d: Discussion) -> [String: Any]? {
+        guard let model = ImageEngine.chosen, d.model.localEnabled else { return nil }
+        let defaults = model.defaults
+        return ["model": model.title, "ratios": PictureSettings.ratios, "defaults": PictureSettings().preview(defaults),
+                "options": PictureSettings.options.map { ["name": $0.name, "value": $0.value, "range": $0.range, "summary": $0.summary, "typed": $0.typed] },
+                "examples": ["/draw 16:9 a lighthouse at dusk --hq", "/draw a red fox in snow --draft --seed 7"],
+                "title": L("이 Mac에서 그림", "Draw on this Mac")]
+    }
+
+    // POST /api/draw/check {text, room?}: what "/draw …" would draw ("preview", "1024×576 · 8 step · seed 42") or why it
+    // would not ("errors"), read by the same parser that sends it; "again" is the room's last picture drawn here.
+    public static func drawCheck(_ d: Discussion, text: String, room: UUID?) -> [String: Any] {
+        var out: [String: Any] = [:]
+        if let typed = Pictures.direct(text) {
+            let parsed = PictureSettings.typed(typed)
+            out["preview"] = parsed.settings.preview(ImageEngine.chosen?.defaults ?? .init())
+            out["errors"] = parsed.errors
+            out["prompt"] = parsed.prompt
+        }
+        if let room, let chat = d.conversations.first(where: { $0.id == room }), let made = Pictures.lastMade(chat.turns) { out["again"] = made.again }
+        return out
     }
 
     // The lists for a new chat's message box (GET /api/chat/new?project=&account=&model=&effort=): a plain chat, locked like

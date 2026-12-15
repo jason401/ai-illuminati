@@ -2,7 +2,8 @@ ChatImage | struct ChatImage
 ChatImage.conversationID | var conversationID: UUID
 ChatImage.id | var id: UUID
 ChatImage.init(from:) | init(from decoder: any Decoder) throws
-ChatImage.init(id:conversationID:name:) | init(id: UUID = UUID(), conversationID: UUID, name: String)
+ChatImage.init(id:conversationID:name:made:) | init(id: UUID = UUID(), conversationID: UUID, name: String, made: PictureMade? = nil)
+ChatImage.made | var made: PictureMade?
 ChatImage.name | var name: String
 ChatImage.url | var url: URL { get }
 ChatPaths | enum ChatPaths
@@ -79,7 +80,7 @@ CollaborationTask.title | var title: String
 ImageStore | enum ImageStore
 ImageStore.Failure | enum Failure
 ImageStore.Failure.invalid | case invalid
-ImageStore.importImage(_:name:conversationID:id:maxEdge:) | static func importImage(_ data: Data, name: String, conversationID: UUID, id: UUID = UUID(), maxEdge: Int = 1600) throws -> ChatImage
+ImageStore.importImage(_:name:conversationID:id:maxEdge:made:) | static func importImage(_ data: Data, name: String, conversationID: UUID, id: UUID = UUID(), maxEdge: Int = 1600, made: PictureMade? = nil) throws -> ChatImage
 ImageStore.remove(_:) | static func remove(_ item: ChatImage) throws
 MaterialUnit | struct MaterialUnit
 MaterialUnit.id | var id: String

@@ -45,7 +45,12 @@ public enum ImageEngine {
         public let gb: Double
         public let steps: Int?
         public let size: String?
+        public let shift: Double?
         public let supported: Bool
+        // What a picture gets when nothing is set (PictureSettings).
+        public var defaults: PictureSettings.Defaults {
+            .init(edge: size.flatMap { Int($0.split(separator: "x").first ?? "") } ?? 768, steps: steps ?? 8, shift: shift ?? 3)
+        }
     }
     // Read straight from the manifests (no helper run), so the chat's menu may ask on every redraw.
     public static func installed() -> [Model] {
@@ -56,8 +61,9 @@ public enum ImageEngine {
             let repo = (m["source"] as? [String: Any])?["repo"] as? String ?? name.replacingOccurrences(of: "--", with: "/")
             let defaults = m["defaults"] as? [String: Any] ?? [:]
             let supported = families.contains(m["family"] as? String ?? "") && ((m["format"] as? NSNumber)?.intValue ?? 99) <= format
+            let shift = (((m["config"] as? [String: Any])?["scheduler"] as? [String: Any])?["shift"] as? NSNumber)?.doubleValue
             return Model(repo: repo, title: title(repo), gb: ((m["bytes"] as? NSNumber)?.doubleValue ?? 0) / 1e9,
-                         steps: (defaults["steps"] as? NSNumber)?.intValue, size: defaults["size"] as? String, supported: supported)
+                         steps: (defaults["steps"] as? NSNumber)?.intValue, size: defaults["size"] as? String, shift: shift, supported: supported)
         }
     }
     // The model that draws: the first one this app can run.
@@ -76,26 +82,49 @@ public enum ImageEngine {
         return account
     }
 
-    // A ```picture request for this Mac: an English paragraph and, on a line of its own, "ratio: 4:3".
-    static let ratios = ["1:1", "4:3", "3:4", "16:9", "9:16", "3:2", "2:3"]
-    static func parse(_ request: String) -> (prompt: String, ratio: String?) {
-        var ratio: String?, lines: [String] = []
+    // A ```picture request for this Mac: an English paragraph and lines of their own such as "ratio: 4:3", "steps: 4",
+    // "seed: 42", "size: 1024" (PictureSettings.request writes the same for "/draw … --steps 4"). A line whose value does
+    // not fit is left out and named in `ignored`, so a mistake of the AI still draws, with the model's own value.
+    // A line that only looks like one ("Size: large") stays in the prompt.
+    static let ratios = PictureSettings.ratios
+    struct Parsed: Equatable {
+        var prompt: String
+        var settings: PictureSettings
+        var ignored: [String]
+        var ratio: String? { settings.ratio }
+    }
+    static func parse(_ request: String) -> Parsed {
+        var settings = PictureSettings(), ignored: [String] = [], lines: [String] = []
+        let patterns = [("ar", #"^(?i)(aspect\s*)?ratio\s*:\s*(\d+\s*:\s*\d+)\s*$"#), ("size", #"^(?i)size\s*:\s*(\d+(\s*[x×*]\s*\d+)?)\s*$"#),
+                        ("steps", #"^(?i)steps\s*:\s*(\d+)\s*$"#), ("seed", #"^(?i)seed\s*:\s*(\d+)\s*$"#),
+                        ("shift", #"^(?i)shift\s*:\s*(\d+(\.\d+)?)\s*$"#)]
         for line in request.split(separator: "\n", omittingEmptySubsequences: false) {
             let text = line.trimmingCharacters(in: .whitespaces)
-            if let match = text.range(of: #"^(?i)(aspect\s*)?ratio\s*:\s*(\d+:\d+)\s*$"#, options: .regularExpression) {
-                let value = String(text[match]).split(separator: ":", maxSplits: 1).last.map { $0.replacingOccurrences(of: " ", with: "") } ?? ""
-                if ratios.contains(value) { ratio = value }
+            if let (name, _) = patterns.first(where: { text.range(of: $0.1, options: .regularExpression) != nil }) {
+                let value = text[text.index(after: text.firstIndex(of: ":")!)...].replacingOccurrences(of: " ", with: "")
+                var tried = settings
+                if tried.set(name, value) == nil { settings = tried } else { ignored.append((name == "ar" ? "ratio" : name) + " " + value) }
                 continue
             }
             if !text.isEmpty { lines.append(text) }
         }
-        return (lines.joined(separator: " "), ratio)
+        // Lenient where the user's own "/draw" is strict: the exact size wins over a ratio, a size too big is left out.
+        if let ratio = settings.ratio, PictureSettings.exact(settings.size) != nil { ignored.append("ratio " + ratio); settings.ratio = nil }
+        if let size = settings.size, settings.pixels() == nil { ignored.append("size " + size); settings.size = nil }
+        return Parsed(prompt: lines.joined(separator: " "), settings: settings, ignored: ignored)
     }
 
-    // One picture: PNG data, or why not. `progress(step, of)` after each step; a cancel ends the request, and the
-    // server stops at the next step.
+    // A drawn picture and what it really used.
+    public struct Picture {
+        public let png: Data
+        public let made: PictureMade
+        public init(png: Data, made: PictureMade) { self.png = png; self.made = made }
+    }
+
+    // One picture: PNG data and its settings, or why not. `progress(step, of)` after each step; a cancel ends the
+    // request, and the server stops at the next step.
     public static func draw(_ request: String, cancellation: DebateCancellation?, progress: ((AnswerProgress) -> Void)?,
-                            steps: ((Int, Int) -> Void)? = nil) -> Result<Data, Answerer.Failure> {
+                            steps: ((Int, Int) -> Void)? = nil) -> Result<Picture, Answerer.Failure> {
         guard LocalModel.enabled else {
             return .failure(.failed(L("내 Mac 모델이 꺼져 있어요. 메뉴 막대나 설정에서 켤 수 있어요.", "Models on this Mac are turned off. Turn them on from the menu bar or Settings.")))
         }
@@ -103,7 +132,7 @@ public enum ImageEngine {
             return .failure(.failed(installed().isEmpty ? L("이 Mac에 그림 모델이 없어요. 모델 창의 MLX 그림 모델에서 받아 주세요.", "No picture model on this Mac. Get one in the models window (MLX picture models).")
                                     : L("이 그림 모델은 새 앱이 받은 형식이에요. 앱을 업데이트해 주세요.", "This picture model was converted by a newer app. Update the app.")))
         }
-        let (prompt, ratio) = parse(request)
+        let parsed = parse(request), prompt = parsed.prompt
         guard !prompt.isEmpty else { return .failure(.failed(L("그림 설명이 비어 있어요.", "The picture request is empty."))) }
         let deadline = Date().addingTimeInterval(drawTimeout)
         var waiting = false
@@ -130,8 +159,8 @@ public enum ImageEngine {
             LocalServer.stop(address)
             return .failure(.failed(L("\(port)번 포트에 그림 서버가 아닌 다른 서버가 있어요.", "Another server, not the picture server, answers on port \(port).")))
         }
-        var body: [String: Any] = ["prompt": prompt, "stream": true]
-        if let ratio { body["ratio"] = ratio }
+        var body = parsed.settings.body(model.defaults)
+        body["prompt"] = prompt; body["stream"] = true
         guard let url = URL(string: address + "/v1/images/generations"), let data = try? JSONSerialization.data(withJSONObject: body) else {
             return .failure(.failed("bad request"))
         }
@@ -148,7 +177,17 @@ public enum ImageEngine {
             if cancellation?.isCancelled == true { task.cancel(); return .failure(.failed("Cancelled")) }
             if Date() >= deadline { task.cancel(); return .failure(.timedOut) }
         }
-        if let png = stream.png { return .success(png) }
+        if let png = stream.png {
+            // The server says what it used; an older or pretend one may not, and then the request does.
+            let done = stream.info, asked = parsed.settings.pixels(model.defaults)
+            let size = (done["size"] as? String).flatMap(PictureSettings.exact) ?? asked.map { ($0.width, $0.height) } ?? (model.defaults.edge, model.defaults.edge)
+            let made = PictureMade(prompt: prompt, width: size.0, height: size.1,
+                                   steps: (done["steps"] as? NSNumber)?.intValue ?? parsed.settings.steps ?? model.defaults.steps,
+                                   seed: (done["seed"] as? NSNumber)?.intValue ?? parsed.settings.seed ?? 0, shift: parsed.settings.shift,
+                                   seconds: (done["seconds"] as? NSNumber)?.doubleValue, model: model.title,
+                                   ignored: parsed.ignored.isEmpty ? nil : parsed.ignored)
+            return .success(Picture(png: png, made: made))
+        }
         return .failure(.failed(stream.error ?? L("그림 서버가 그림 없이 끝났어요.", "The picture server ended without a picture.")))
     }
 
@@ -186,6 +225,7 @@ final class ImageStream: NSObject, URLSessionDataDelegate {
     private var pending = Data()
     private(set) var png: Data?
     private(set) var error: String?
+    private(set) var info: [String: Any] = [:]     // the last event's seed, size, steps, seconds
     private var status = 200
     private var finished = false
     init(steps: ((Int, Int) -> Void)?) { self.steps = steps }
@@ -208,7 +248,7 @@ final class ImageStream: NSObject, URLSessionDataDelegate {
         guard let json = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any] else { return }
         if let step = (json["step"] as? NSNumber)?.intValue, let of = (json["of"] as? NSNumber)?.intValue { steps?(step, of) }
         if let message = (json["error"] as? [String: Any])?["message"] as? String { error = message }
-        if json["done"] as? Bool == true, let b64 = json["b64_png"] as? String { png = Data(base64Encoded: b64) }
+        if json["done"] as? Bool == true, let b64 = json["b64_png"] as? String { png = Data(base64Encoded: b64); info = json.filter { $0.key != "b64_png" } }
     }
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         if !pending.isEmpty { handle(String(decoding: pending, as: UTF8.self)); pending.removeAll() }

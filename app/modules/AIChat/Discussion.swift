@@ -1305,7 +1305,7 @@ public final class Discussion: ObservableObject {
     private func clearDraft() {
         draftMentions = []
         mentionQuery = nil
-        slashMenu = nil; drawSlash = nil; drawText = nil
+        slashMenu = nil; drawSlash = nil; drawText = nil; drawClosed = false
         pendingImages = []
         draft = ""
         pickedRoute = nil
@@ -2101,7 +2101,7 @@ public final class Discussion: ObservableObject {
             roomDrafts[currentID] = box
         }
         draft = ""; draftMentions = []; pendingImages = []
-        attachmentError = nil; mentionQuery = nil; slashMenu = nil; drawSlash = nil; drawText = nil
+        attachmentError = nil; mentionQuery = nil; slashMenu = nil; drawSlash = nil; drawText = nil; drawClosed = false
     }
 
     func restoreDraft() {

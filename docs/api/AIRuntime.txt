@@ -607,6 +607,7 @@ PictureSettings.completions(_:) | static func completions(_ partial: String) -> 
 PictureSettings.help(_:model:) | static func help(_ defaults: PictureSettings.Defaults = Defaults(), model: String? = nil) -> String
 PictureSettings.init(from:) | init(from decoder: any Decoder) throws
 PictureSettings.init(ratio:size:steps:seed:shift:) | init(ratio: String? = nil, size: String? = nil, steps: Int? = nil, seed: Int? = nil, shift: Double? = nil)
+PictureSettings.option(named:) | static func option(named name: String) -> PictureSettings.Option?
 PictureSettings.optionName(_:) | static func optionName(_ token: String) -> String?
 PictureSettings.options | static let options: [PictureSettings.Option]
 PictureSettings.pixels(_:) | func pixels(_ defaults: PictureSettings.Defaults = Defaults()) -> (width: Int, height: Int)?

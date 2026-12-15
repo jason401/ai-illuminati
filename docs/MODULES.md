@@ -607,10 +607,10 @@ streams `LocalStream`/`PullStream`, `LocalModel.ask` and the Ollama requests):
   2026-12-15, settings per picture (`PictureSettings.swift`): `draw` returns `Picture` (the PNG and its `PictureMade`, what the
   server really used, so the chat keeps the seed with the picture); `Model.shift`/`Model.defaults` (the model's own size, steps
   and shift for the panel's preview and `/draw help`). `PictureSettings` (its fields and init, `ratios`, `Option`/`options`,
-  `Defaults`, `typed`/`Typed`, `optionName`, `completions`, `pixels`, `preview`, `request`, `help`): one option table and one
+  `Defaults`, `typed`/`Typed`, `optionName`, `option(named:)` (aliases such as --step), `completions`, `pixels`, `preview`, `request`, `help`): one option table and one
   parser for AIChat's `/draw`, its option panel and the phone page (through RemoteChats), so the three never read a line
   differently. `PictureMade` (fields, init, `line`, `command`, `again`, `note`) is Codable because AIChatRecords' `ChatImage`
-  saves it. Checking one value (`set`), conflicts, the server body, `option(named:)` and the AI block's lenient parse stay internal.
+  saves it. Checking one value (`set`), conflicts, the server body and the AI block's lenient parse stay internal.
 - `LocalStorage` (2026-12-05, `LocalStorage.swift`: `Kind`, `State`, `Entry`, `Backup`, `Status`, `Progress`, `MoveResult`,
   `status`, `ollamaMissingReason`, `hasOllamaManifests`, `usesVolume`, `restartOllamaIfNeeded`, `move`, `returnToInternal`,
   `deleteBackups`, `formatBytes`): the models window's storage card (show location/size/free space/backups, move to an external

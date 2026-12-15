@@ -25,6 +25,34 @@ enum DrawPanel {
         return Pictures.directWords.contains(where: { $0.hasPrefix(query.lowercased()) }) ? (start, query) : nil
     }
 
+    // What follows "/draw " in the box as typed, trailing spaces kept ("--steps " waits for its value); nil when the box
+    // does not hold a /draw with something after the word.
+    static func typed(_ text: String) -> String? {
+        guard Pictures.direct(text) != nil else { return nil }
+        let trimmed = text.drop { $0.isWhitespace }
+        guard let space = trimmed.firstIndex(where: \.isWhitespace) else { return nil }
+        return String(trimmed[space...].drop { $0.isWhitespace })
+    }
+
+    // A panel button's settings replace those they would clash with: a ratio takes out the other ratio and an exact size,
+    // "↺ the last picture" (an exact size and a seed) the ratio, size and seed already written.
+    static func without(_ text: String, names: [String], ratio: Bool, exactOnly: Bool = false) -> String {
+        var out = text
+        for name in names {
+            let value = exactOnly ? #"\d+\s*[x×X*]\s*\d+"# : #"\S+"#
+            out = out.replacingOccurrences(of: #"\s(?:--|—|–)(?i:"# + name + #")(?:=|\s+)"# + value, with: "", options: .regularExpression)
+        }
+        if ratio { out = out.replacingOccurrences(of: #"^(\s*/\S+\s+)\d+:\d+(\s+|$)"#, with: "$1", options: .regularExpression) }
+        return out
+    }
+    static func put(_ token: String, removing names: [String], ratio: Bool, _ editor: NSTextView, exactSize: Bool = false) {
+        var new = without(editor.string, names: names, ratio: ratio)
+        if exactSize { new = without(new, names: ["size"], ratio: false, exactOnly: true) }
+        let old = editor.string
+        if new != old { replace(NSRange(location: 0, length: (old as NSString).length), with: new, editor) }
+        append(token, editor)
+    }
+
     // What the box holds, read as it will be sent. `partial`: an option name being typed at the very end ("--s" → "s"),
     // left out of the reading so it is not an error yet; `waiting`: an option written with its value still to come.
     struct Reading {
@@ -40,7 +68,7 @@ enum DrawPanel {
             let word = String(last)
             let name = PictureSettings.optionName(word) ?? (["--", "—", "–"].contains(word) ? "" : nil)
             if let name, !name.contains("=") {
-                let option = PictureSettings.completions(name).first { $0.name == name.lowercased() }
+                let option = PictureSettings.option(named: name.lowercased())
                 if !ended, !(option.map { $0.value.isEmpty } ?? false), !PictureSettings.completions(name).isEmpty {
                     partial = name
                     body = String(text[..<last.startIndex])
@@ -114,7 +142,7 @@ struct DrawOptionsPanel: View {
                     Text(L("비율", "Shape")).font(.system(size: 11)).foregroundColor(.secondary).frame(width: 34, alignment: .leading)
                     ForEach(PictureSettings.ratios, id: \.self) { ratio in
                         let on = (reading.typed.settings.ratio ?? "1:1") == ratio && reading.typed.settings.size?.contains("x") != true
-                        Button(action: { if let editor = discussion.mentionEditor { DrawPanel.append("--ar " + ratio, editor) } }) {
+                        Button(action: { if let editor = discussion.mentionEditor { DrawPanel.put("--ar " + ratio, removing: ["ar", "ratio", "aspect"], ratio: true, editor, exactSize: true) } }) {
                             Text(ratio).font(.system(size: 11).monospacedDigit()).padding(.horizontal, 8).frame(minHeight: 22)
                                 .background(on ? Color.accentColor.opacity(0.2) : Color.primary.opacity(0.06), in: Capsule())
                                 .contentShape(Capsule())
@@ -127,7 +155,7 @@ struct DrawOptionsPanel: View {
                     row(option, highlighted: false) { DrawPanel.append(option.typed.trimmingCharacters(in: .whitespaces) + (option.value.isEmpty ? "" : " "), $0) }
                 }
                 if let again {
-                    Button(action: { if let editor = discussion.mentionEditor { DrawPanel.append(again.again, editor) } }) {
+                    Button(action: { if let editor = discussion.mentionEditor { DrawPanel.put(again.again, removing: ["ar", "ratio", "aspect", "size", "seed"], ratio: true, editor) } }) {
                         HStack(spacing: 6) {
                             Image(systemName: "arrow.counterclockwise").font(.system(size: 11))
                             Text(L("방금 그림 이어서", "Like the last picture")).font(.system(size: 12))

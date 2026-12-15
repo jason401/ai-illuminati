@@ -101,7 +101,8 @@ enum Pictures {
     // The chat's last picture drawn on this Mac (its settings), for "↺ the last picture" in the /draw panel.
     static func lastMade(_ turns: [ChatTurn]) -> PictureMade? {
         for turn in turns.reversed() {
-            let images = (turn.finalImages ?? []) + turn.entries.flatMap { $0.images ?? [] } + (turn.moreAnswers ?? []).flatMap { $0.images ?? [] }
+            // In the order they were made: the rounds, then the final answer, then the other members' answers.
+            let images = turn.entries.flatMap { $0.images ?? [] } + (turn.finalImages ?? []) + (turn.moreAnswers ?? []).flatMap { $0.images ?? [] }
             if let made = images.last(where: { $0.made != nil })?.made { return made }
         }
         return nil

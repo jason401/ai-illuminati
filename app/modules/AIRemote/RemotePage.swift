@@ -1106,7 +1106,7 @@ function route() {
   if (key !== current) notesLeave();
   if (key && key !== current) {
     chatId = id; newProject = project; opened = false; lastChat = ''; photos = []; renderThumbs();
-    $('text').value = drafts[key] || ''; picked = draftPicked[key] || []; menuClose(); setPicks(null); setConfig(null, false); toastHide();
+    $('text').value = drafts[key] || ''; picked = draftPicked[key] || []; drawReset(); menuClose(); setPicks(null); setConfig(null, false); toastHide();
     $('turns').innerHTML = ''; $('approvals').innerHTML = ''; $('approvals')._sig = '';   // else the same cards are not drawn again
     const known = id ? titles[id] : null;
     $('chatTitle').textContent = id ? (known ? known.title : '') : S.newChat;
@@ -2241,14 +2241,28 @@ function menuFind() {
 // "--s" narrows the options (a tap or Tab fills the name); the Mac reads the rest (POST /api/draw/check, the parser that
 // sends it) and says what would be drawn, or in red why not. Sending is not blocked. Folding is kept in this browser.
 let drawFolded = localStorage.getItem('drawFolded') === '1', drawShut = false, drawSeen = { text: null, data: null }, drawTimer = null;
+function drawReset() { drawShut = false; drawSeen = { text: null, data: null }; clearTimeout(drawTimer); }
 function drawText() { const v = $('text').value, m = /^\s*\/(draw|그림)\s/i.exec(v); return picks.draw && m ? v.slice(m[0].length) : null; }
+// `waiting`: an option written with its value still to come ("--steps "), left out of the reading so it is not red yet.
 function drawRead(text) {
   const words = text.split(/\s+/).filter(Boolean), last = words[words.length - 1] || '', m = /^(?:--|—|–)([A-Za-z]*)$/.exec(last);
+  const body = m ? text.slice(0, text.lastIndexOf(last)) : text;
   if (m && !/\s$/.test(text)) {
     const name = m[1].toLowerCase(), list = picks.draw.options.filter(o => o.name.startsWith(name));
-    if (list.length && !(list.length === 1 && list[0].name === name && !list[0].value)) return { completions: list, body: text.slice(0, text.length - last.length) };
+    if (list.length && !(list.length === 1 && list[0].name === name && !list[0].value)) return { completions: list, body };
+  }
+  if (m && /\s$/.test(text)) {
+    const name = m[1].toLowerCase(), aliases = { step: 'steps', ratio: 'ar', aspect: 'ar' };
+    const o = picks.draw.options.find(x => x.name === (aliases[name] || name));
+    if (o && o.value) return { completions: [], body, waiting: o };
   }
   return { completions: [], body: text };
+}
+// A panel button's settings replace those they would clash with (the Mac's DrawPanel.without).
+function drawWithout(text, names, ratio, exactOnly) {
+  let out = text;
+  for (const n of names) out = out.replace(new RegExp('\\s(?:--|—|–)' + n + '(?:=|\\s+)' + (exactOnly ? '\\d+\\s*[x×X*]\\s*\\d+' : '\\S+'), 'gi'), '');
+  return ratio ? out.replace(/^(\s*\/\S+\s+)\d+:\d+(\s+|$)/, '$1') : out;
 }
 function drawAsk(body) {
   if (drawSeen.text === body) return;
@@ -2264,19 +2278,21 @@ function drawPanel() {
   const d = picks.draw, r = drawRead(text), data = drawSeen.data || {};
   drawAsk(r.body);
   const ratio = (/^(\d+:\d+)\s/.exec(r.body + ' ') || [])[1], ar = [...r.body.matchAll(/(?:--|—|–)(?:ar|ratio)[ =](\d+:\d+)/g)].pop();
-  const shape = (ar && ar[1]) || (d.ratios.includes(ratio) ? ratio : '1:1');
+  const exact = /(?:--|—|–)size[ =]\d+\s*[x×X*]\s*\d+/i.test(r.body);
+  const shape = exact ? '' : (ar && ar[1]) || (d.ratios.includes(ratio) ? ratio : '1:1');
   const row = (o, act) => '<button type="button" class="pick" ' + act + '="' + esc(o.typed) + '"><code class="oname">--' + esc(o.name) + '</code><span class="osum">' + esc(o.summary) + '</span><span class="pright">' + esc(o.range) + '</span></button>';
   let h = '<div class="dhead"><b>' + esc(d.title) + '</b><span class="dim">' + esc(d.model + ' · ' + S.drawDefault + '1:1 · ' + d.defaults) + '</span>' +
     '<button type="button" data-fold="1">' + esc(drawFolded ? S.drawOpen : S.drawFold) + '</button><button type="button" data-close="1">' + esc(S.drawClose) + '</button></div>';
   if (r.completions.length) h += r.completions.map(o => row(o, 'data-fill')).join('');
   else if (!drawFolded) {
-    h += '<div class="dratios">' + esc(S.drawShape) + d.ratios.map(x => '<button type="button" class="' + (x === shape ? 'on' : '') + '" data-add="--ar ' + esc(x) + '">' + esc(x) + '</button>').join('') + '</div>';
+    h += '<div class="dratios">' + esc(S.drawShape) + d.ratios.map(x => '<button type="button" class="' + (x === shape ? 'on' : '') + '" data-ratio="--ar ' + esc(x) + '">' + esc(x) + '</button>').join('') + '</div>';
     h += d.options.map(o => row(o, 'data-add')).join('');
-    if (data.again) h += '<button type="button" class="pick" data-add="' + esc(data.again) + '"><span class="ptitle">↺ ' + esc(S.drawAgain) + '</span><code>' + esc(data.again) + '</code></button>';
+    if (data.again) h += '<button type="button" class="pick" data-again="' + esc(data.again) + '"><span class="ptitle">↺ ' + esc(S.drawAgain) + '</span><code>' + esc(data.again) + '</code></button>';
     h += d.examples.map(x => '<div class="dex">' + esc(x) + '</div>').join('');
   }
   const errors = data.errors || [];
-  if (drawSeen.data) h += '<div class="dread' + (errors.length ? ' bad' : '') + '">' + (errors.length ? errors.map(esc).join('<br>') : esc(S.drawReading + (data.preview || ''))) + '</div>';
+  if (drawSeen.data) h += '<div class="dread' + (errors.length ? ' bad' : '') + '">' + (errors.length ? errors.map(esc).join('<br>') : esc(S.drawReading + (data.preview || ''))) +
+    (r.waiting && !errors.length ? '<br><span style="color:var(--dim)">--' + esc(r.waiting.name + ' · ' + r.waiting.range + ' · ' + r.waiting.value) + '</span>' : '') + '</div>';
   return h + '<div class="pickNote">' + esc(r.completions.length ? S.drawFill : S.drawNote) + '</div>';
 }
 function drawAdd(token, fill) {
@@ -2322,10 +2338,16 @@ function menuPick(i) {
 // Pressing a row keeps the keyboard up (the box keeps focus); leaving the box closes the list.
 $('picker').addEventListener('mousedown', e => e.preventDefault());
 $('picker').addEventListener('click', e => {
-  const d = e.target.closest('[data-add],[data-fill],[data-fold],[data-close]');
+  const d = e.target.closest('[data-add],[data-fill],[data-fold],[data-close],[data-ratio],[data-again]');
   if (d && !menu) {
     if (d.dataset.fold) { drawFolded = !drawFolded; localStorage.setItem('drawFolded', drawFolded ? '1' : '0'); renderMenu(); }
     else if (d.dataset.close) { drawShut = true; renderMenu(); }
+    else if (d.dataset.ratio || d.dataset.again) {
+      const t = $('text');
+      t.value = d.dataset.ratio ? drawWithout(drawWithout(t.value, ['ar', 'ratio', 'aspect'], true), ['size'], false, true)
+        : drawWithout(t.value, ['ar', 'ratio', 'aspect', 'size', 'seed'], true);
+      drawAdd(d.dataset.ratio || d.dataset.again, false);
+    }
     else drawAdd(d.dataset.add || d.dataset.fill, !!d.dataset.fill);
     return;
   }
@@ -2962,7 +2984,7 @@ $('send').addEventListener('click', async () => {
     }
     if (current === key || current === chatId) {
       // Photos added while it was sending stay for the next message.
-      $('text').value = ''; drafts[current] = ''; photos = photos.filter(p => !sent.includes(p)); picked = []; draftPicked[current] = []; menuClose(); renderThumbs(); grow();
+      $('text').value = ''; drafts[current] = ''; photos = photos.filter(p => !sent.includes(p)); picked = []; draftPicked[current] = []; drawReset(); menuClose(); renderThumbs(); grow();
       lastChat = ''; setTimeout(() => { $('chatScroll').scrollTop = 1e9; }, 60);
     }
   } catch (e) { alert(S.failed + ': ' + e.message); }

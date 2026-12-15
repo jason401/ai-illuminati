@@ -128,6 +128,10 @@ public struct PictureSettings: Codable, Equatable {
         }
         if let size, Self.exact(size) == nil, pixels() == nil {
             let (w, h) = Self.shape(ratio ?? "1:1", edge: Int(size) ?? 0)
+            if min(w, h) < 256 {
+                return L("\(ratio ?? "1:1")에 --size \(size)이면 \(w)×\(h)가 돼서 한 변이 256보다 작아. 더 크게 적어 줘.",
+                         "\(ratio ?? "1:1") with --size \(size) makes \(w)×\(h), under 256 on one side. Write a larger size.")
+            }
             return L("\(ratio ?? "1:1")에 --size \(size)이면 \(w)×\(h)가 돼서 한 변이 2048을 넘어. 더 작게 적어 줘.",
                      "\(ratio ?? "1:1") with --size \(size) makes \(w)×\(h), over 2048 on one side. Write a smaller size.")
         }
@@ -199,7 +203,7 @@ public struct PictureSettings: Codable, Equatable {
         guard let letter = rest.first, letter.isLetter else { return nil }
         return String(rest)
     }
-    static func option(named name: String) -> Option? {
+    public static func option(named name: String) -> Option? {
         options.first { $0.name == name || $0.aliases.contains(name) }
     }
     // The options a half-typed name may become ("s" → size, steps, seed).

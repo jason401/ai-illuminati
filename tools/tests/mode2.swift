@@ -3509,6 +3509,13 @@ func testImageEngine() {
     r = DrawPanel.read("a cat --zz")
     expect(r.completions.isEmpty && !r.typed.errors.isEmpty, "an unknown name is an error at once")
     expect(!DrawPanel.read("a cat --steps 80").typed.errors.isEmpty && DrawPanel.read("a cat --draft").completions.isEmpty, "a value out of range shows in red; a whole word is done")
+    expect(DrawPanel.typed("/draw a cat --steps ") == "a cat --steps " && DrawPanel.typed("/draw") == nil && DrawPanel.typed("/draw ") == ""
+           && DrawPanel.read(DrawPanel.typed("/draw a cat --step ")!).waiting?.name == "steps", "the box's trailing space is kept, so an option (or its alias) waits for its value")
+    expect(DrawPanel.without("/draw 16:9 a cat --size 1024x576 --seed 4", names: ["ar", "ratio", "aspect", "size", "seed"], ratio: true) == "/draw a cat"
+           && DrawPanel.without("/draw a cat --size 1024 --size 1024x576", names: ["size"], ratio: false, exactOnly: true) == "/draw a cat --size 1024",
+           "a panel button takes out the settings it would clash with")
+    expect(typed("16:9 a cat --size 256").errors.first?.contains("256") == true && typed("16:9 a cat --size 256").errors.first?.contains("2048") == false,
+           "a shaped size under 256 says to write a larger one")
     let rule = Pictures.rule(for: .claude, delegate: false, local: true)
     expect(rule.contains("```picture") && rule.contains("ratio: 1:1") && rule.contains("English") && rule.contains("no words"),
            "the local rule asks for an English paragraph, a ratio and no text")

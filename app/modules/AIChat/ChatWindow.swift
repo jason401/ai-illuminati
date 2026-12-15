@@ -1706,8 +1706,8 @@ struct ChatView<Model: ChatSettings>: View {
         discussion.slashMenu = menu
         discussion.drawSlash = draw
         // "/draw …" in the box: the option panel reads it as it is typed; Esc closed it until the box holds another message.
-        let typed = DrawPanel.available(discussion) && draw == nil ? Pictures.direct(editor.string) : nil
-        let opened = typed != nil && editor.string.drop(while: \.isWhitespace).contains(where: \.isWhitespace)
+        let typed = DrawPanel.available(discussion) && draw == nil ? DrawPanel.typed(editor.string) : nil
+        let opened = typed != nil
         if !opened { discussion.drawClosed = false }
         if opened && typed != discussion.drawText { discussion.drawIndex = 0 }
         discussion.drawText = opened ? typed : nil
@@ -1724,6 +1724,10 @@ struct ChatView<Model: ChatSettings>: View {
             editor.replaceCharacters(in: range, with: token)
             editor.didChangeText()
         }
+        // Past the space already there, and the "/" list stays shut on the word just picked (as pickSlash); the panel opens.
+        if after { editor.setSelectedRange(NSRange(location: menu.location + (token as NSString).length + 1, length: 0)) }
+        discussion.slashMenu = nil; discussion.drawSlash = nil
+        discussion.drawText = DrawPanel.typed(editor.string)
         editor.window?.makeFirstResponder(editor)
     }
 

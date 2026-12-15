@@ -166,6 +166,19 @@ struct DrawOptionsPanel: View {
                     .buttonStyle(.plainHit).foregroundColor(.accentColor)
                     .help(L("이 채팅의 마지막 그림과 같은 크기와 seed를 넣어요. 하나만 바꿔 비교할 때 써요.", "Adds the last picture's size and seed, to change one thing and compare."))
                 }
+                if discussion.pendingImages.isEmpty, !Pictures.ordered(discussion.current.turns).isEmpty {
+                    Button(action: { if let editor = discussion.mentionEditor { DrawPanel.put("--from last", removing: ["from"], ratio: false, editor) } }) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "photo").font(.system(size: 11))
+                            Text(L("마지막 사진·그림을 원본으로", "Start from the latest picture")).font(.system(size: 12))
+                            Text("--from last").font(.system(size: 11).monospaced()).foregroundColor(.secondary)
+                        }
+                        .padding(.horizontal, 8).frame(height: 26).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plainHit).foregroundColor(.accentColor)
+                    .help(L("이 채팅의 마지막 사진이나 그림에서 다시 그려요. 사진을 첨부해도 돼요. 설명은 결과 그림을 영어로 적어요.",
+                            "Redraws the chat's latest photo or picture (attaching a photo works too). Describe the result in English."))
+                }
                 VStack(alignment: .leading, spacing: 2) {
                     Text("/draw 16:9 a lighthouse at dusk --hq")
                     Text("/draw a red fox in snow --draft --seed 7")
@@ -184,11 +197,13 @@ struct DrawOptionsPanel: View {
     }
 
     // "지금 읽은 설정": what goes to the picture model, or each reason it would not draw.
-    @ViewBuilder private func reading_(_ reading: DrawPanel.Reading, _ defaults: PictureSettings.Defaults) -> some View {
-        let typed = reading.typed
-        VStack(alignment: .leading, spacing: 2) {
+    private func reading_(_ reading: DrawPanel.Reading, _ defaults: PictureSettings.Defaults) -> some View {
+        var typed = reading.typed
+        let attached = discussion.pendingImages
+        if typed.errors.isEmpty, let why = Discussion.drawSource(typed.settings, attached: attached, turns: discussion.current.turns).1 { typed.errors.append(why) }
+        return VStack(alignment: .leading, spacing: 2) {
             if typed.errors.isEmpty {
-                Text(L("지금 읽은 설정: ", "Reading: ") + typed.settings.preview(defaults)).foregroundColor(.green)
+                Text(L("지금 읽은 설정: ", "Reading: ") + typed.settings.preview(defaults, attached: !attached.isEmpty)).foregroundColor(.green)
                 if let waiting = reading.waiting {
                     Text(L("--\(waiting.name) 값을 적어 줘 (\(waiting.range)). 예: \(waiting.value)", "Write the --\(waiting.name) value (\(waiting.range)). E.g. \(waiting.value)"))
                         .foregroundColor(.secondary)

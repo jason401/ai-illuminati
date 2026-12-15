@@ -142,6 +142,7 @@ ImageEngine.Entry.title | let title: String
 ImageEngine.Model | struct Model
 ImageEngine.Model.defaults | var defaults: PictureSettings.Defaults { get }
 ImageEngine.Model.gb | let gb: Double
+ImageEngine.Model.img2img | var img2img: Bool
 ImageEngine.Model.repo | let repo: String
 ImageEngine.Model.shift | let shift: Double?
 ImageEngine.Model.size | let size: String?
@@ -150,14 +151,15 @@ ImageEngine.Model.supported | let supported: Bool
 ImageEngine.Model.title | let title: String
 ImageEngine.Picture | struct Picture
 ImageEngine.Picture.init(png:made:) | init(png: Data, made: PictureMade)
-ImageEngine.Picture.made | let made: PictureMade
+ImageEngine.Picture.made | var made: PictureMade
 ImageEngine.Picture.png | let png: Data
 ImageEngine.catalog | static var catalog: [ImageEngine.Entry] { get }
 ImageEngine.chosen | static var chosen: ImageEngine.Model? { get }
-ImageEngine.draw(_:cancellation:progress:steps:) | static func draw(_ request: String, cancellation: DebateCancellation?, progress: ((AnswerProgress) -> Void)?, steps: ((Int, Int) -> Void)? = nil) -> Result<ImageEngine.Picture, Answerer.Failure>
+ImageEngine.draw(_:source:cancellation:progress:steps:) | static func draw(_ request: String, source: URL? = nil, cancellation: DebateCancellation?, progress: ((AnswerProgress) -> Void)?, steps: ((Int, Int) -> Void)? = nil) -> Result<ImageEngine.Picture, Answerer.Failure>
 ImageEngine.installed() | static func installed() -> [ImageEngine.Model]
 ImageEngine.pull(_:cancellation:progress:) | static func pull(_ repo: String, cancellation: DebateCancellation, progress: @escaping (String, Double?) -> Void) -> String?
 ImageEngine.remove(_:) | static func remove(_ repo: String) -> String?
+ImageEngine.startingPicture(_:) | static func startingPicture(_ request: String) -> String?
 LocalAgent | enum LocalAgent
 LocalAgent.Bridge | typealias Bridge = (String, [String : Any]) -> LocalAgent.Output
 LocalAgent.Event | enum Event
@@ -573,18 +575,22 @@ NativeVerdict.deny(_:) | case deny(String)
 PictureMade | struct PictureMade
 PictureMade.again | var again: String { get }
 PictureMade.command | var command: String { get }
+PictureMade.from | var from: Int?
 PictureMade.height | var height: Int
 PictureMade.ignored | var ignored: [String]?
 PictureMade.init(from:) | init(from decoder: any Decoder) throws
-PictureMade.init(prompt:width:height:steps:seed:shift:seconds:model:ignored:) | init(prompt: String, width: Int, height: Int, steps: Int, seed: Int, shift: Double? = nil, seconds: Double? = nil, model: String? = nil, ignored: [String]? = nil)
+PictureMade.init(prompt:width:height:steps:seed:shift:seconds:model:ignored:strength:ran:keep:from:) | init(prompt: String, width: Int, height: Int, steps: Int, seed: Int, shift: Double? = nil, seconds: Double? = nil, model: String? = nil, ignored: [String]? = nil, strength: Double? = nil, ran: Int? = nil, keep: Double? = nil, from: Int? = nil)
+PictureMade.keep | var keep: Double?
 PictureMade.line | var line: String { get }
 PictureMade.model | var model: String?
 PictureMade.note | var note: String { get }
 PictureMade.prompt | var prompt: String
+PictureMade.ran | var ran: Int?
 PictureMade.seconds | var seconds: Double?
 PictureMade.seed | var seed: Int
 PictureMade.shift | var shift: Double?
 PictureMade.steps | var steps: Int
+PictureMade.strength | var strength: Double?
 PictureMade.width | var width: Int
 PictureSettings | struct PictureSettings
 PictureSettings.Defaults | struct Defaults
@@ -604,14 +610,17 @@ PictureSettings.Typed.prompt | var prompt: String
 PictureSettings.Typed.request | var request: String { get }
 PictureSettings.Typed.settings | var settings: PictureSettings
 PictureSettings.completions(_:) | static func completions(_ partial: String) -> [PictureSettings.Option]
+PictureSettings.defaultStrength | static let defaultStrength: Double
+PictureSettings.from | var from: String?
 PictureSettings.help(_:model:) | static func help(_ defaults: PictureSettings.Defaults = Defaults(), model: String? = nil) -> String
+PictureSettings.img2img(steps:strength:shift:) | static func img2img(steps: Int, strength: Double, shift: Double) -> (ran: Int, keep: Double)
 PictureSettings.init(from:) | init(from decoder: any Decoder) throws
-PictureSettings.init(ratio:size:steps:seed:shift:) | init(ratio: String? = nil, size: String? = nil, steps: Int? = nil, seed: Int? = nil, shift: Double? = nil)
+PictureSettings.init(ratio:size:steps:seed:shift:strength:from:) | init(ratio: String? = nil, size: String? = nil, steps: Int? = nil, seed: Int? = nil, shift: Double? = nil, strength: Double? = nil, from: String? = nil)
 PictureSettings.option(named:) | static func option(named name: String) -> PictureSettings.Option?
 PictureSettings.optionName(_:) | static func optionName(_ token: String) -> String?
 PictureSettings.options | static let options: [PictureSettings.Option]
-PictureSettings.pixels(_:) | func pixels(_ defaults: PictureSettings.Defaults = Defaults()) -> (width: Int, height: Int)?
-PictureSettings.preview(_:) | func preview(_ defaults: PictureSettings.Defaults = Defaults()) -> String
+PictureSettings.pixels(_:source:) | func pixels(_ defaults: PictureSettings.Defaults = Defaults(), source: (Int, Int)? = nil) -> (width: Int, height: Int)?
+PictureSettings.preview(_:attached:) | func preview(_ defaults: PictureSettings.Defaults = Defaults(), attached: Bool = false) -> String
 PictureSettings.ratio | var ratio: String?
 PictureSettings.ratios | static let ratios: [String]
 PictureSettings.request(_:) | func request(_ prompt: String) -> String
@@ -619,6 +628,7 @@ PictureSettings.seed | var seed: Int?
 PictureSettings.shift | var shift: Double?
 PictureSettings.size | var size: String?
 PictureSettings.steps | var steps: Int?
+PictureSettings.strength | var strength: Double?
 PictureSettings.typed(_:) | static func typed(_ text: String) -> PictureSettings.Typed
 ReplyHeadline | enum ReplyHeadline
 ReplyHeadline.split(_:) | static func split(_ text: String) -> (headline: String?, text: String)

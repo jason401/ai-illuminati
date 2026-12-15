@@ -1,4 +1,6 @@
 import Foundation
+import CoreGraphics
+import ImageIO
 import AIAccounts
 import AILocalization
 
@@ -47,6 +49,7 @@ public enum ImageEngine {
         public let size: String?
         public let shift: Double?
         public let supported: Bool
+        public var img2img = false             // has the VAE encoder (converted with it, or added by Get again)
         // What a picture gets when nothing is set (PictureSettings).
         public var defaults: PictureSettings.Defaults {
             .init(edge: size.flatMap { Int($0.split(separator: "x").first ?? "") } ?? 768, steps: steps ?? 8, shift: shift ?? 3)
@@ -63,7 +66,8 @@ public enum ImageEngine {
             let supported = families.contains(m["family"] as? String ?? "") && ((m["format"] as? NSNumber)?.intValue ?? 99) <= format
             let shift = (((m["config"] as? [String: Any])?["scheduler"] as? [String: Any])?["shift"] as? NSNumber)?.doubleValue
             return Model(repo: repo, title: title(repo), gb: ((m["bytes"] as? NSNumber)?.doubleValue ?? 0) / 1e9,
-                         steps: (defaults["steps"] as? NSNumber)?.intValue, size: defaults["size"] as? String, shift: shift, supported: supported)
+                         steps: (defaults["steps"] as? NSNumber)?.intValue, size: defaults["size"] as? String, shift: shift, supported: supported,
+                         img2img: (m["parts"] as? [String: Any])?["vae_encoder"] != nil)
         }
     }
     // The model that draws: the first one this app can run.
@@ -83,7 +87,7 @@ public enum ImageEngine {
     }
 
     // A ```picture request for this Mac: an English paragraph and lines of their own such as "ratio: 4:3", "steps: 4",
-    // "seed: 42", "size: 1024" (PictureSettings.request writes the same for "/draw … --steps 4"). A line whose value does
+    // "seed: 42", "size: 1024", "from: image 2", "strength: 0.5" (PictureSettings.request writes the same for "/draw … --steps 4"). A line whose value does
     // not fit is left out and named in `ignored`, so a mistake of the AI still draws, with the model's own value.
     // A line that only looks like one ("Size: large") stays in the prompt.
     static let ratios = PictureSettings.ratios
@@ -97,7 +101,8 @@ public enum ImageEngine {
         var settings = PictureSettings(), ignored: [String] = [], lines: [String] = []
         let patterns = [("ar", #"^(?i)(aspect\s*)?ratio\s*:\s*(\d+\s*:\s*\d+)\s*$"#), ("size", #"^(?i)size\s*:\s*(\d+(\s*[x×*]\s*\d+)?)\s*$"#),
                         ("steps", #"^(?i)steps\s*:\s*(\d+)\s*$"#), ("seed", #"^(?i)seed\s*:\s*(\d+)\s*$"#),
-                        ("shift", #"^(?i)shift\s*:\s*(\d+(\.\d+)?)\s*$"#)]
+                        ("shift", #"^(?i)shift\s*:\s*(\d+(\.\d+)?)\s*$"#), ("strength", #"^(?i)strength\s*:\s*(\d*(\.\d+)?)\s*$"#),
+                        ("from", #"^(?i)from\s*:\s*(\S+(\s*#?\d+)?)\s*$"#)]
         for line in request.split(separator: "\n", omittingEmptySubsequences: false) {
             let text = line.trimmingCharacters(in: .whitespaces)
             if let (name, _) = patterns.first(where: { text.range(of: $0.1, options: .regularExpression) != nil }) {
@@ -114,16 +119,21 @@ public enum ImageEngine {
         return Parsed(prompt: lines.joined(separator: " "), settings: settings, ignored: ignored)
     }
 
+    // The starting picture an AI's block names ("from: image 2" → "image 2"), for the chat to find before it draws.
+    public static func startingPicture(_ request: String) -> String? { parse(request).settings.from }
+
     // A drawn picture and what it really used.
     public struct Picture {
         public let png: Data
-        public let made: PictureMade
+        public var made: PictureMade
         public init(png: Data, made: PictureMade) { self.png = png; self.made = made }
     }
 
     // One picture: PNG data and its settings, or why not. `progress(step, of)` after each step; a cancel ends the
     // request, and the server stops at the next step.
-    public static func draw(_ request: String, cancellation: DebateCancellation?, progress: ((AnswerProgress) -> Void)?,
+    // `source`: the starting picture of img2img (an attached photo or one found in the chat for "from:"), cropped to the
+    // picture's shape and scaled here. A request with "from:" but no source draws from its words, the line named in `ignored`.
+    public static func draw(_ request: String, source: URL? = nil, cancellation: DebateCancellation?, progress: ((AnswerProgress) -> Void)?,
                             steps: ((Int, Int) -> Void)? = nil) -> Result<Picture, Answerer.Failure> {
         guard LocalModel.enabled else {
             return .failure(.failed(L("내 Mac 모델이 꺼져 있어요. 메뉴 막대나 설정에서 켤 수 있어요.", "Models on this Mac are turned off. Turn them on from the menu bar or Settings.")))
@@ -132,8 +142,26 @@ public enum ImageEngine {
             return .failure(.failed(installed().isEmpty ? L("이 Mac에 그림 모델이 없어요. 모델 창의 MLX 그림 모델에서 받아 주세요.", "No picture model on this Mac. Get one in the models window (MLX picture models).")
                                     : L("이 그림 모델은 새 앱이 받은 형식이에요. 앱을 업데이트해 주세요.", "This picture model was converted by a newer app. Update the app.")))
         }
-        let parsed = parse(request), prompt = parsed.prompt
+        var parsed = parse(request)
+        let prompt = parsed.prompt
         guard !prompt.isEmpty else { return .failure(.failed(L("그림 설명이 비어 있어요.", "The picture request is empty."))) }
+        var start: (rgb: Data, width: Int, height: Int)?
+        if let source {
+            guard model.img2img else {
+                return .failure(.failed(L("이 그림 모델에는 아직 사진 부품이 없어요. 모델 창의 MLX 그림 모델에서 [사진 부품 받기]를 눌러 주세요 (약 170MB).",
+                                          "This picture model has no photo part yet. Press Get Photo Part in the models window (MLX picture models, about 170 MB).")))
+            }
+            guard let image = loadImage(source) else { return .failure(.failed(L("원본 사진을 읽지 못했어요.", "Could not read the starting picture."))) }
+            guard let size = parsed.settings.pixels(model.defaults, source: (image.width, image.height)), let rgb = rgbBytes(image, width: size.width, height: size.height) else {
+                return .failure(.failed(L("원본 사진을 그릴 크기로 바꾸지 못했어요.", "Could not fit the starting picture to the picture's size.")))
+            }
+            start = (rgb, size.width, size.height)
+            if parsed.settings.strength == nil { parsed.settings.strength = PictureSettings.defaultStrength }
+        } else {
+            if let from = parsed.settings.from { parsed.ignored.append("from " + from) }
+            if let strength = parsed.settings.strength { parsed.ignored.append("strength " + PictureSettings.number(strength)) }
+            parsed.settings.from = nil; parsed.settings.strength = nil
+        }
         let deadline = Date().addingTimeInterval(drawTimeout)
         var waiting = false
         while LocalModel.gate.wait(timeout: .now() + 0.2) == .timedOut {
@@ -155,12 +183,23 @@ public enum ImageEngine {
             return .failure(why == "Cancelled" ? .failed(why) : Date() >= deadline ? .timedOut : .failed(why))
         }
         // Something else may answer on the port (another local server): only the picture server gets the prompt.
-        guard isPictureServer(model.repo) else {
+        guard let info = pictureServer() else {
             LocalServer.stop(address)
             return .failure(.failed(L("\(port)번 포트에 그림 서버가 아닌 다른 서버가 있어요.", "Another server, not the picture server, answers on port \(port).")))
         }
+        // A server started before the photo part was added still runs the old manifest: started again, it reads the new one.
+        if start != nil, info["img2img"] as? Bool == false {
+            LocalServer.stop(address)
+            if let why = LocalServer.ensure(account, cancellation: cancellation, deadline: deadline, progress: progress) {
+                return .failure(why == "Cancelled" ? .failed(why) : Date() >= deadline ? .timedOut : .failed(why))
+            }
+        }
         var body = parsed.settings.body(model.defaults)
         body["prompt"] = prompt; body["stream"] = true
+        if let start {
+            body["size"] = "\(start.width)x\(start.height)"; body.removeValue(forKey: "ratio")
+            body["image"] = start.rgb.base64EncodedString(); body["strength"] = parsed.settings.strength
+        }
         guard let url = URL(string: address + "/v1/images/generations"), let data = try? JSONSerialization.data(withJSONObject: body) else {
             return .failure(.failed("bad request"))
         }
@@ -179,22 +218,63 @@ public enum ImageEngine {
         }
         if let png = stream.png {
             // The server says what it used; an older or pretend one may not, and then the request does.
-            let done = stream.info, asked = parsed.settings.pixels(model.defaults)
+            let done = stream.info, asked = start.map { (width: $0.width, height: $0.height) } ?? parsed.settings.pixels(model.defaults)
             let size = (done["size"] as? String).flatMap(PictureSettings.exact) ?? asked.map { ($0.width, $0.height) } ?? (model.defaults.edge, model.defaults.edge)
-            let made = PictureMade(prompt: prompt, width: size.0, height: size.1,
-                                   steps: (done["steps"] as? NSNumber)?.intValue ?? parsed.settings.steps ?? model.defaults.steps,
+            let ranSteps = (done["steps"] as? NSNumber)?.intValue ?? parsed.settings.steps ?? model.defaults.steps
+            var made = PictureMade(prompt: prompt, width: size.0, height: size.1,
+                                   steps: ranSteps,
                                    seed: (done["seed"] as? NSNumber)?.intValue ?? parsed.settings.seed ?? 0, shift: parsed.settings.shift,
                                    seconds: (done["seconds"] as? NSNumber)?.doubleValue, model: model.title,
                                    ignored: parsed.ignored.isEmpty ? nil : parsed.ignored)
+            if start != nil, let strength = parsed.settings.strength {
+                let real = PictureSettings.img2img(steps: ranSteps, strength: strength, shift: parsed.settings.shift ?? model.defaults.shift)
+                made.strength = strength; made.ran = real.ran; made.keep = real.keep
+                made.from = parsed.settings.from.flatMap { Int($0) }
+            }
             return .success(Picture(png: png, made: made))
         }
         return .failure(.failed(stream.error ?? L("그림 서버가 그림 없이 끝났어요.", "The picture server ended without a picture.")))
     }
 
-    static func isPictureServer(_ repo: String) -> Bool {
+    // The starting picture upright (a phone photo's orientation applied), at full size.
+    static func loadImage(_ url: URL) -> CGImage? {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let w = (props[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue, let h = (props[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue else { return nil }
+        let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
+                                        kCGImageSourceThumbnailMaxPixelSize: max(w, h)]
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+    }
+    // Width x height x 3 bytes (RGB, what the server takes): the middle of the picture in the asked shape, scaled, on
+    // white where it was transparent.
+    static func rgbBytes(_ image: CGImage, width: Int, height: Int) -> Data? {
+        let iw = Double(image.width), ih = Double(image.height)
+        let scale = max(Double(width) / iw, Double(height) / ih)
+        let drawn = CGRect(x: (Double(width) - iw * scale) / 2, y: (Double(height) - ih * scale) / 2, width: iw * scale, height: ih * scale)
+        var rgba = [UInt8](repeating: 0, count: width * height * 4)
+        let ok = rgba.withUnsafeMutableBytes { buffer -> Bool in
+            guard let context = CGContext(data: buffer.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                                          space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            context.interpolationQuality = .high
+            context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+            context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+            context.draw(image, in: drawn)
+            return true
+        }
+        guard ok else { return nil }
+        var rgb = Data(count: width * height * 3)
+        rgb.withUnsafeMutableBytes { out in
+            let o = out.bindMemory(to: UInt8.self)
+            for i in 0..<(width * height) { o[i * 3] = rgba[i * 4]; o[i * 3 + 1] = rgba[i * 4 + 1]; o[i * 3 + 2] = rgba[i * 4 + 2] }
+        }
+        return rgb
+    }
+
+    // The picture server's model entry ({"kind": "image", "img2img": …}), nil when another server answers.
+    static func pictureServer() -> [String: Any]? {
         guard let url = URL(string: address + "/v1/models"), let data = LocalModel.fetch(URLRequest(url: url), timeout: 3),
-              let list = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["data"] as? [[String: Any]] else { return false }
-        return list.contains { $0["kind"] as? String == "image" }
+              let list = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["data"] as? [[String: Any]] else { return nil }
+        return list.first { $0["kind"] as? String == "image" }
     }
 
     // Gets a picture model (download, conversion, original removed: one job in the helper). `progress` gets

@@ -37,18 +37,26 @@ def noise(family, width, height, seed):
 
 
 def generate(family, stages, prompt, width, height, seed=0, steps=8, shift=3.0, latent=None,
-             progress=None, cancelled=None, keep_text=True):
-    """uint8 (H, W, 3) and timings. progress(step, of) after each step; cancelled() is asked between steps."""
+             progress=None, cancelled=None, keep_text=True, image=None, strength=None):
+    """uint8 (H, W, 3) and timings. progress(step, of) after each step; cancelled() is asked between steps.
+
+    image (uint8 (height, width, 3)) with strength: img2img as diffusers does it. The picture's latent is mixed with
+    the seed's noise at sigma[start] and only the steps from start on run (schedule.start_step)."""
     t0 = time.time()
     cond = family.encode(prompt)
     if not keep_text:
         family.drop_text()
     ctx = family.prepare(cond.shape[0], width, height)
     family.condition(cond, ctx)
-    t_text = time.time() - t0
     latent = noise(family, width, height, seed) if latent is None else latent
     sig = schedule.sigmas(steps, shift)
-    for i in range(steps):
+    start = 0
+    if image is not None:
+        start = schedule.start_step(steps, 1.0 if strength is None else strength)
+        latent = sig[start] * latent + (1 - sig[start]) * family.encode_image(image)     # scheduler.scale_noise
+        mx.eval(latent)
+    t_text = time.time() - t0
+    for i in range(start, steps):
         if cancelled and cancelled():
             raise Cancelled()
         temb = family.temb(sig[i])
@@ -58,10 +66,10 @@ def generate(family, stages, prompt, width, height, seed=0, steps=8, shift=3.0, 
         latent = latent + (sig[i + 1] - sig[i]) * hidden
         mx.eval(latent)
         if progress:
-            progress(i + 1, steps)
+            progress(i + 1 - start, steps - start)
     if cancelled and cancelled():
         raise Cancelled()
     t1 = time.time()
     image = family.decode(latent)
-    return image, {"text_s": round(t_text, 2), "steps_s": round(t1 - t0 - t_text, 2),
+    return image, {"start": start, "text_s": round(t_text, 2), "steps_s": round(t1 - t0 - t_text, 2),
                    "decode_s": round(time.time() - t1, 2), "peak_gb": round(mx.get_peak_memory() / 2 ** 30, 2)}

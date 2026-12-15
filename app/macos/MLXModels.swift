@@ -498,13 +498,13 @@ struct MLXTab: View {
                         ?? String(format: L("받기 약 %.0fGB → 변환 후 약 %.1fGB", "download about %.0f GB → about %.1f GB after conversion"), entry.downloadGB, entry.sizeGB),
                      note: have?.supported == false ? L("새 앱이 받은 형식이에요. 앱을 업데이트해 주세요.", "Converted by a newer app. Update the app.") : entry.summary,
                      warn: have?.supported == false) {
-                imageActions(entry.repo, title: entry.title, have: have != nil)
+                imageActions(entry.repo, title: entry.title, have: have != nil, part: have.map { $0.supported && !$0.img2img } ?? false)
             }
         }
         ForEach(others, id: \.repo) { m in
             LocalRow(title: m.title, tag: L("그림", "Picture"), detail: String(format: L("이 Mac · %.1fGB", "This Mac · %.1f GB"), m.gb),
                      note: m.supported ? "" : L("새 앱이 받은 형식이에요. 앱을 업데이트해 주세요.", "Converted by a newer app. Update the app."), warn: !m.supported) {
-                imageActions(m.repo, title: m.title, have: true)
+                imageActions(m.repo, title: m.title, have: true, part: m.supported && !m.img2img)
             }
         }
         if !store.images.isEmpty {
@@ -513,7 +513,8 @@ struct MLXTab: View {
         }
     }
 
-    @ViewBuilder private func imageActions(_ repo: String, title: String, have: Bool) -> some View {
+    // `part`: converted before img2img, so "Get Photo Part" adds the encoder (its vae/ folder only, about 170 MB).
+    @ViewBuilder private func imageActions(_ repo: String, title: String, have: Bool, part: Bool = false) -> some View {
         if let pull = store.imagePulls[repo] {
             VStack(alignment: .trailing, spacing: 2) {
                 if let fraction = pull.fraction { ProgressView(value: fraction).frame(width: 90) } else { ProgressView().controlSize(.small) }
@@ -523,6 +524,12 @@ struct MLXTab: View {
             Button { store.imagePulls[repo]?.cancellation.cancel() } label: { Image(systemName: "xmark.circle") }.buttonStyle(.plainHit).foregroundStyle(.secondary)
                 .help(L("받기 취소", "Cancel download"))
         } else if have {
+            if part {
+                Button(L("사진 부품 받기", "Get Photo Part")) { store.pullImage(repo, title: title) }
+                    .disabled(noMLX)
+                    .help(L("사진에서 다시 그리기(/draw에 사진 첨부, --from)에 필요한 부품만 받아요 (약 170MB)",
+                            "Downloads only the part that redraws a photo (/draw with a photo, --from), about 170 MB"))
+            }
             Button { store.deleteImage(repo, title: title) } label: { Image(systemName: "trash") }
                 .buttonStyle(.plainHit).foregroundStyle(.secondary).help(L("모델 파일 지우기", "Delete model files"))
         } else {

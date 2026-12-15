@@ -159,6 +159,7 @@ public enum RemotePage {
             "drawShape": L("비율", "Shape"),
             "drawDefault": L("기본 ", "Default "),
             "drawAgain": L("방금 그림 이어서", "Like the last picture"),
+            "drawFrom": L("마지막 사진·그림을 원본으로", "Start from the latest picture"),
             "drawReading": L("지금 읽은 설정: ", "Reading: "),
             "drawNote": L("누르면 맨 끝에 넣기 · 이 그림에만 적용 · /draw help", "Tap to add at the end · for this picture only · /draw help"),
             "drawFill": L("누르면 이름 채우기", "Tap to fill the name"),
@@ -2265,11 +2266,12 @@ function drawWithout(text, names, ratio, exactOnly) {
   return ratio ? out.replace(/^(\s*\/\S+\s+)\d+:\d+(\s+|$)/, '$1') : out;
 }
 function drawAsk(body) {
+  body = photos.length + '\n' + body;      // a photo added or taken away reads again
   if (drawSeen.text === body) return;
   drawSeen = { text: body, data: drawSeen.data };
   clearTimeout(drawTimer);
   drawTimer = setTimeout(async () => {
-    try { const data = await api('/api/draw/check', { text: '/draw ' + body, room: chatId || undefined }); if (drawSeen.text === body) { drawSeen.data = data; renderMenu(); } } catch (err) {}
+    try { const data = await api('/api/draw/check', { text: '/draw ' + body.slice(body.indexOf('\n') + 1), room: chatId || undefined, attached: photos.length }); if (drawSeen.text === body) { drawSeen.data = data; renderMenu(); } } catch (err) {}
   }, 250);
 }
 function drawPanel() {
@@ -2288,6 +2290,7 @@ function drawPanel() {
     h += '<div class="dratios">' + esc(S.drawShape) + d.ratios.map(x => '<button type="button" class="' + (x === shape ? 'on' : '') + '" data-ratio="--ar ' + esc(x) + '">' + esc(x) + '</button>').join('') + '</div>';
     h += d.options.map(o => row(o, 'data-add')).join('');
     if (data.again) h += '<button type="button" class="pick" data-again="' + esc(data.again) + '"><span class="ptitle">↺ ' + esc(S.drawAgain) + '</span><code>' + esc(data.again) + '</code></button>';
+    if (data.fromLast && !photos.length) h += '<button type="button" class="pick" data-from="--from last"><span class="ptitle">🖼 ' + esc(S.drawFrom) + '</span><code>--from last</code></button>';
     h += d.examples.map(x => '<div class="dex">' + esc(x) + '</div>').join('');
   }
   const errors = data.errors || [];
@@ -2338,7 +2341,7 @@ function menuPick(i) {
 // Pressing a row keeps the keyboard up (the box keeps focus); leaving the box closes the list.
 $('picker').addEventListener('mousedown', e => e.preventDefault());
 $('picker').addEventListener('click', e => {
-  const d = e.target.closest('[data-add],[data-fill],[data-fold],[data-close],[data-ratio],[data-again]');
+  const d = e.target.closest('[data-add],[data-fill],[data-fold],[data-close],[data-ratio],[data-again],[data-from]');
   if (d && !menu) {
     if (d.dataset.fold) { drawFolded = !drawFolded; localStorage.setItem('drawFolded', drawFolded ? '1' : '0'); renderMenu(); }
     else if (d.dataset.close) { drawShut = true; renderMenu(); }
@@ -2348,6 +2351,7 @@ $('picker').addEventListener('click', e => {
         : drawWithout(t.value, ['ar', 'ratio', 'aspect', 'size', 'seed'], true);
       drawAdd(d.dataset.ratio || d.dataset.again, false);
     }
+    else if (d.dataset.from) { $('text').value = drawWithout($('text').value, ['from'], false); drawAdd(d.dataset.from, false); }
     else drawAdd(d.dataset.add || d.dataset.fill, !!d.dataset.fill);
     return;
   }
@@ -2553,6 +2557,7 @@ function shrink(file) {
 function renderThumbs() {
   $('thumbs').innerHTML = photos.map((p, i) => '<div class="thumb"><img src="' + p + '"><button data-i="' + i + '">✕</button></div>').join('');
   canSend();
+  if (drawText() !== null) renderMenu();   // the /draw reading depends on the photos in the box
 }
 $('thumbs').addEventListener('click', e => { const b = e.target.closest('button'); if (b) { photos.splice(+b.dataset.i, 1); renderThumbs(); } });
 let lastAssistant = '', assistantLimit = 150, lastAssistantState = null, lastAssistantText = '';

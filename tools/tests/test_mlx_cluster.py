@@ -63,6 +63,13 @@ HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
 '''
 FAKE_CONVERT = '''import json, os, sys
 args = sys.argv[3:]
+if args[0] == "--add-encoder":   # adds the picture encoder to a converted folder, from the downloaded vae/ only
+    src, out = args[1], args[2]
+    if os.path.exists(os.path.join(os.environ["ROOT"], "add-encoder-fails")): sys.exit(1)
+    assert os.path.exists(os.path.join(src, "vae", "config.json")), src
+    m = json.load(open(os.path.join(out, "manifest.json")))
+    m["parts"] = dict(m.get("parts") or {}, vae_encoder="vae/encoder.safetensors")
+    json.dump(m, open(os.path.join(out, "manifest.json"), "w")); sys.exit(0)
 src, out = args[0], args[1]
 assert os.path.exists(os.path.join(src, "model_index.json")), src
 os.makedirs(os.path.join(out, "dit"), exist_ok=True)
@@ -71,7 +78,7 @@ if os.path.exists(os.path.join(os.environ["ROOT"], "convert-fails")):   # cut af
 for i in range(3):
     print(json.dumps({"convert": i + 1, "of": 3, "part": "p%d" % i}), flush=True)
 open(os.path.join(out, "dit", "block-00.safetensors"), "wb").write(b"x" * 2000)
-json.dump({"format": 1, "family": "z-image", "bytes": 2000, "quant": {"bits": 4}, "defaults": {"steps": 8},
+json.dump({"format": 1, "family": "z-image", "bytes": 2000, "quant": {"bits": 4}, "defaults": {"steps": 8}, "parts": {"vae_encoder": "vae/encoder.safetensors"},
            "source": {"repo": args[args.index("--repo") + 1], "revision": args[args.index("--revision") + 1]}},
           open(os.path.join(out, "manifest.json"), "w"))
 '''
@@ -109,6 +116,10 @@ if repo.startswith("fakeimg/"):   # a diffusers repo: model_index.json, no confi
     # Like hf 2.x: each --include takes one value, other words are file names, and file names make it skip --include.
     include = [args[i + 1] for i, a in enumerate(args) if a == "--include"]
     names = [a for i, a in enumerate(args[2:], 2) if not a.startswith("--") and args[i - 1] not in ("--include", "--revision", "--cache-dir")]
+    if include == ["vae/*"]:   # a model converted before img2img: its VAE folder only, at the revision it came from
+        rev = args[args.index("--revision") + 1]
+        os.makedirs(os.path.join(base, "snapshots", rev, "vae"), exist_ok=True)
+        open(os.path.join(base, "snapshots", rev, "vae", "config.json"), "w").write("{}"); sys.exit(0)
     assert "*.json" in include and not names, args
     if os.path.exists(os.path.join(root, "hf-partial")): sys.exit(1)   # cut on the way: the folder is there, the files not
     os.makedirs(os.path.join(base, "refs"), exist_ok=True); open(os.path.join(base, "refs", "main"), "w").write("abc")
@@ -375,7 +386,7 @@ class ClusterTests(unittest.TestCase):
         _, lines, _ = self.mlx("models")
         self.assertEqual(lines[-1]["models"], [])                                # not an LLM
         self.assertEqual(lines[-1]["images"], [{"repo": "fakeimg/z", "gb": 0.0, "complete": True, "family": "z-image", "bits": 4,
-                                                "defaults": {"steps": 8}, "supported": True}])
+                                                "defaults": {"steps": 8}, "encoder": True, "supported": True}])
         code, lines, _ = self.mlx("serve", "--engine", "image", "--model", "fakeimg/z", "--pair")
         self.assertIn("this Mac alone", lines[-1]["error"])
         p, port = self.serve("--engine", "image", "--model", "fakeimg/z")
@@ -397,6 +408,25 @@ class ClusterTests(unittest.TestCase):
         self.assertEqual(self.mlx("pull", "fakeimg/kept")[1][-1]["here"], "ok")
         self.assertTrue((hub / "models--fakeimg--kept").exists() and (hub / "mlx-images/fakeimg--kept/manifest.json").exists())
         self.assertEqual(self.mlx("pull", "fakeimg/kept")[1][-1]["here"], "ok")      # pulled again: done at once
+        # Converted before img2img (no encoder): pulled again, only its vae/ comes down and the encoder is added.
+        folder = hub / "mlx-images/fakeimg--old"
+        folder.mkdir(parents=True)
+        (folder / "manifest.json").write_text(json.dumps({"format": 1, "family": "z-image", "bytes": 1, "parts": {"vae": "vae/decoder.safetensors"},
+                                                          "source": {"repo": "fakeimg/old", "revision": "r1"}}))
+        self.assertFalse({m["repo"]: m["encoder"] for m in self.mlx("models")[1][-1]["images"]}["fakeimg/old"])
+        code, lines, err = self.mlx("pull", "fakeimg/old")
+        self.assertEqual(lines[-1]["here"], "ok", (lines, err))
+        self.assertTrue({m["repo"]: m["encoder"] for m in self.mlx("models")[1][-1]["images"]}["fakeimg/old"])
+        self.assertFalse((hub / "models--fakeimg--old").exists())                # the downloaded vae/ is removed again
+        # Cut after the download: the retry still knows the vae/ folder is the app's own and removes it after.
+        m = json.loads((folder / "manifest.json").read_text()); del m["parts"]["vae_encoder"]
+        (folder / "manifest.json").write_text(json.dumps(m))
+        self.mark("add-encoder-fails")
+        self.assertIn("picture encoder", self.mlx("pull", "fakeimg/old")[1][-1]["here_error"])
+        self.assertTrue((hub / "models--fakeimg--old").exists())
+        self.mark("add-encoder-fails", False)
+        self.assertEqual(self.mlx("pull", "fakeimg/old")[1][-1]["here"], "ok")
+        self.assertFalse((hub / "models--fakeimg--old").exists())
         # A model converted by a newer app is listed but does not start.
         folder = hub / "mlx-images/new--model"
         folder.mkdir(parents=True)

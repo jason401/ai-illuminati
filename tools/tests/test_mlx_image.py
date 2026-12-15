@@ -10,15 +10,17 @@ from mlx_image import convert, png, schedule, server, weights
 class Fake:
     """The server's engine without a model: a gradient picture, a step every `pause` seconds."""
 
-    def __init__(self, pause=0.0):
-        self.pause, self.calls = pause, []
+    def __init__(self, pause=0.0, img2img=True):
+        self.pause, self.calls, self.img2img, self.starts = pause, [], img2img, []
 
     def info(self):
-        return {"id": "fake", "object": "model", "kind": "image", "family": "z-image", "defaults": {"steps": 4, "size": "256x256"}}
+        return {"id": "fake", "object": "model", "kind": "image", "family": "z-image", "defaults": {"steps": 4, "size": "256x256"},
+                "img2img": self.img2img}
 
-    def draw(self, prompt, width, height, seed, steps, progress, cancelled, shift=None):
+    def draw(self, prompt, width, height, seed, steps, progress, cancelled, shift=None, image=None, strength=None):
         self.calls.append((prompt, width, height, seed, steps))
         self.shifts = getattr(self, "shifts", []) + [shift]
+        self.starts.append((image, strength))
         for i in range(steps):
             time.sleep(self.pause)
             if cancelled():
@@ -46,6 +48,16 @@ class EngineParts(unittest.TestCase):
         for bad in ("1000x768", "64x64", "4096x4096", "big"):
             with self.assertRaises(ValueError):
                 schedule.parse_size(bad)
+
+    def test_start_step(self):
+        # diffusers get_timesteps: 8 steps run the last 1, 2, 3, 4, 4, 5, 6, 7, 8, 8 for strength 0.1 … 1.0.
+        self.assertEqual([8 - schedule.start_step(8, s / 10) for s in range(1, 11)], [1, 2, 3, 4, 4, 5, 6, 7, 8, 8])
+        self.assertEqual(16 - schedule.start_step(16, 0.3), 5)
+        keep = [round(1 - schedule.sigmas(8)[schedule.start_step(8, s)], 3) for s in (0.2, 0.3, 0.5, 0.6, 0.7, 0.8)]
+        self.assertEqual(keep, [0.5, 0.357, 0.25, 0.167, 0.1, 0.045])     # the same numbers PictureSettings.img2img shows
+        for bad in (0, -0.1, 1.5):
+            with self.assertRaises(ValueError):
+                schedule.start_step(8, bad)
 
     def test_png(self):
         rgb = bytes(range(48))      # 4x4
@@ -121,6 +133,33 @@ class Server(unittest.TestCase):
         self.assertEqual(fake.shifts[-1], None)                              # unset: the model's own shift
         out = json.load(self.post({"prompt": "a cat", "shift": 2}))
         self.assertEqual((fake.shifts[-1], out["shift"]), (2.0, 2.0))
+
+    def test_img2img(self):
+        fake = Fake()
+        self.start(fake)
+        rgb = bytes(range(256)) * (320 * 256 * 3 // 256)
+        out = json.load(self.post({"prompt": "a cat", "size": "320x256", "image": base64.b64encode(rgb).decode(), "strength": 0.5, "steps": 8}))
+        self.assertEqual(fake.starts[-1], (rgb, 0.5))
+        self.assertEqual((out["strength"], out["start"], out["size"]), (0.5, 4, "320x256"))
+        json.load(self.post({"prompt": "a cat", "size": "320x256", "image": base64.b64encode(rgb).decode()}))
+        self.assertEqual(fake.starts[-1][1], server.STRENGTH)                # unset: the default strength
+        json.load(self.post({"prompt": "a cat"}))
+        self.assertEqual(fake.starts[-1], (None, None))
+        for body in ({"prompt": "a", "strength": 0.5},                                          # strength without a picture
+                     {"prompt": "a", "size": "320x256", "image": base64.b64encode(rgb[:-3]).decode()},   # not the size's bytes
+                     {"prompt": "a", "size": "320x256", "image": "not base64!"},
+                     {"prompt": "a", "size": "320x256", "image": base64.b64encode(rgb).decode(), "strength": 0},
+                     {"prompt": "a", "x": "y" * (70 * 1024)}):                                  # only a picture may be large
+            with self.assertRaises(urllib.error.HTTPError) as e:
+                self.post(body)
+            self.assertEqual(e.exception.code, 400, body.keys())
+
+    def test_img2img_needs_the_encoder(self):
+        self.start(Fake(img2img=False))
+        rgb = bytes(320 * 256 * 3)
+        with self.assertRaises(urllib.error.HTTPError) as e:
+            self.post({"prompt": "a", "size": "320x256", "image": base64.b64encode(rgb).decode()})
+        self.assertIn("encoder", json.load(e.exception)["error"]["message"])
 
     def test_stream(self):
         self.start(Fake())

@@ -431,7 +431,7 @@ final class PhoneServer: ObservableObject {
     // POST /api/approval/<id> {allow, scope?, always?, split?}, POST /api/inbox/<id>/<do> {text?} (an inbox item's button:
     // dismiss and restore for an AI's request, again, retry, resume, discard, a TODO's answer, delegate, accept, changes, cancel, done),
     // POST /api/chat/<id>/rename {title}, /pin {pinned}, /delete (a chat row's swipe; delete without a window on this Mac),
-    // POST /api/draw/check {text, room?} (the "/draw" panel's reading: preview or errors, and the last picture's settings),
+    // POST /api/draw/check {text, room?, attached?} (the "/draw" panel's reading: preview or errors, and the last picture's settings),
     // GET /api/project?id=<project> (its Project info, only to read), POST /api/fold {key, folded} (a list section or project folder, shared with the Mac's sidebar),
     // GET /api/usage, POST /api/usage/refresh (returns the cached reading immediately),
     // GET /api/update, POST /api/update/check, POST /api/update/install (409 while an update step runs).
@@ -560,7 +560,8 @@ final class PhoneServer: ObservableObject {
             return .json(info.merging(["device": deviceName()]) { a, _ in a })
         case ("POST", "draw", 3) where parts[2] == "check":
             let body = request.json ?? [:]
-            return .json(RemoteChats.drawCheck(discussion, text: (body["text"] as? String) ?? "", room: (body["room"] as? String).flatMap(UUID.init(uuidString:))))
+            return .json(RemoteChats.drawCheck(discussion, text: (body["text"] as? String) ?? "", room: (body["room"] as? String).flatMap(UUID.init(uuidString:)),
+                                               attached: (body["attached"] as? NSNumber)?.intValue ?? 0))
         case ("POST", "fold", 2):
             guard let key = request.json?["key"] as? String, let folded = request.json?["folded"] as? Bool else { return .error(400, "bad request") }
             return RemoteChats.fold(key, folded: folded) ? .json(["ok": true]) : .error(400, "unknown fold")

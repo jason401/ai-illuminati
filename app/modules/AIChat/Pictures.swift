@@ -43,7 +43,11 @@ enum Pictures {
             and settings draw the same picture; an earlier picture's seed and size are in its Image line), "size: 1024" \
             (about 1024x1024 pixels in the ratio's shape, 256-2048) or an exact "size: 1024x576" without a ratio line, \
             "shift: 2" (0.5-10, default 3). To change one thing of an earlier picture, copy its prompt, size and seed and \
-            change only that. A picture model on this Mac draws it (one to three minutes) and the picture replaces the block. It cannot write legible text: put no words, letters, labels or \
+            change only that. To redraw a photo or picture of this chat (another style, season, look), add "from: image 3" \
+            (its Image number) and "strength: 0.8" (0.1-1; up to 0.7 keeps its look and retouches details, 0.8 restyles it keeping \
+            the layout, 0.9 and 1 draw anew), and write the paragraph as \
+            the whole resulting picture, not as an instruction; it keeps the layout and colors, and cannot add one object to one spot. \
+            A picture model on this Mac draws it (one to three minutes) and the picture replaces the block. It cannot write legible text: put no words, letters, labels or \
             numbers in the request. Exception: charts of real data and diagrams whose labels, numbers or arrows must be exact. \
             \(svg)
             """
@@ -259,6 +263,26 @@ enum Pictures {
     }
 
     // The next free picture number in a chat: after every picture-N.png it holds (and their count, for other names).
+    // The chat's photos and pictures in the order the AIs number them ("Image 3"): each message's photos, then the
+    // pictures of its answers (Discussion builds the same list for each turn).
+    static func ordered(_ turns: [ChatTurn]) -> [ChatImage] {
+        turns.flatMap { t in (t.images ?? []) + t.entries.flatMap { $0.images ?? [] } + (t.finalImages ?? []) }
+    }
+    // A starting picture named by "from" (PictureSettings.reference): "last", "image 2" (the AIs' Image 2), "3" (그림 3).
+    static func source(_ ref: String, in turns: [ChatTurn]) -> ChatImage? {
+        let list = ordered(turns)
+        if ref == "last" { return list.last }
+        if ref.hasPrefix("image "), let n = Int(ref.dropFirst(6)) { return n >= 1 && n <= list.count ? list[n - 1] : nil }
+        guard let n = Int(ref) else { return nil }
+        // Only the answers' pictures carry 그림 N (as nextNumber counts): a photo named picture-3.png is not one.
+        let drawn = turns.flatMap { t in t.entries.flatMap { $0.images ?? [] } + (t.finalImages ?? []) + (t.moreAnswers ?? []).flatMap { $0.images ?? [] } }
+        return drawn.last { number($0) == n }
+    }
+    // 그림 N of a picture drawn in the chat ("picture-3.png"); nil for a photo.
+    static func number(_ image: ChatImage) -> Int? {
+        image.name.hasPrefix("picture-") && image.name.hasSuffix(".png") ? Int(image.name.dropFirst(8).dropLast(4)) : nil
+    }
+
     static func nextNumber(_ turns: [ChatTurn]) -> Int {
         let images = turns.flatMap { turn in
             (turn.finalImages ?? []) + turn.entries.flatMap { $0.images ?? [] } + (turn.moreAnswers ?? []).flatMap { $0.images ?? [] }

@@ -638,17 +638,25 @@ public enum RemoteChats {
                 "title": L("이 Mac에서 그림", "Draw on this Mac")]
     }
 
-    // POST /api/draw/check {text, room?}: what "/draw …" would draw ("preview", "1024×576 · 8 step · seed 42") or why it
-    // would not ("errors"), read by the same parser that sends it; "again" is the room's last picture drawn here.
-    public static func drawCheck(_ d: Discussion, text: String, room: UUID?) -> [String: Any] {
+    // POST /api/draw/check {text, room?, attached?}: what "/draw …" would draw ("preview", "1024×576 · 8 step · seed 42") or
+    // why it would not ("errors"), read by the same checks that send it (`attached`: photos in the page's box); "again" is
+    // the room's last picture drawn here, "fromLast" says the room has a photo or picture to start from.
+    public static func drawCheck(_ d: Discussion, text: String, room: UUID?, attached: Int = 0) -> [String: Any] {
         var out: [String: Any] = [:]
+        let chat = room.flatMap { id in d.conversations.first { $0.id == id } }
         if let typed = Pictures.direct(text) {
             let parsed = PictureSettings.typed(typed)
-            out["preview"] = parsed.settings.preview(ImageEngine.chosen?.defaults ?? .init())
-            out["errors"] = parsed.errors
+            var errors = parsed.errors
+            if errors.isEmpty {
+                let photos = Array(repeating: ChatImage(conversationID: room ?? UUID(), name: "photo.png"), count: min(max(attached, 0), 2))   // 2: "only one"
+                if let why = Discussion.drawSource(parsed.settings, attached: photos, turns: chat?.turns ?? []).1 { errors.append(why) }
+            }
+            out["preview"] = parsed.settings.preview(ImageEngine.chosen?.defaults ?? .init(), attached: attached > 0)
+            out["errors"] = errors
             out["prompt"] = parsed.prompt
         }
-        if let room, let chat = d.conversations.first(where: { $0.id == room }), let made = Pictures.lastMade(chat.turns) { out["again"] = made.again }
+        if let chat, let made = Pictures.lastMade(chat.turns) { out["again"] = made.again }
+        if let chat, !Pictures.ordered(chat.turns).isEmpty { out["fromLast"] = true }
         return out
     }
 

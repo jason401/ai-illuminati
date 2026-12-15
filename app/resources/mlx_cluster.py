@@ -485,7 +485,8 @@ def image_folder(repo):
 
 
 def image_models():
-    """Converted picture models: [{repo, gb, complete, family, bits, defaults, supported}]. A folder without a manifest
+    """Converted picture models: [{repo, gb, complete, family, bits, defaults, encoder, supported}] (encoder: can start
+    from a picture). A folder without a manifest
     is a conversion under way or cut short (complete false); one this helper's engine cannot run says supported false."""
     found = []
     try:
@@ -502,6 +503,7 @@ def image_models():
         found.append({"repo": repo, "gb": round((m.get("bytes") or repo_bytes(folder)) / 1e9, 2),
                       "complete": bool(m), "family": m.get("family"),
                       "bits": (m.get("quant") or {}).get("bits"), "defaults": m.get("defaults") or {},
+                      "encoder": bool((m.get("parts") or {}).get("vae_encoder")),
                       "supported": bool(m) and supported})
     return found
 
@@ -1493,6 +1495,10 @@ def pull_image(repo, revision, files, cls, venv, progress):
         # Converted already; a pull cut between the manifest and removing the original finishes that cleanup.
         if mark.get("state") == "pulling" and mark.get("converted") and mark.get("ours"):
             hub_rm(repo, venv)
+        if not ((read_json(os.path.join(folder, "manifest.json")) or {}).get("parts") or {}).get("vae_encoder"):
+            # An earlier try of this cut on the way left its vae/ download, still ours (the mark says so).
+            here = os.path.isdir(model_dir(repo)) and not mark.get("ours")
+            return pull_encoder(repo, folder, files, venv, progress, here)
         remove(pull_mark(repo))
         progress(step="done", bytes=0, total=0)
         return
@@ -1544,6 +1550,28 @@ def pull_image(repo, revision, files, cls, venv, progress):
         raise Refused(say("변환하지 못했어요: ", "Conversion failed: ") + (last or (err[-1] if err else ""))[-300:])
     if ours:
         hub_rm(repo, venv)      # also removes the pull mark: the converted folder is the model from here on
+    remove(pull_mark(repo))
+    progress(step="done", bytes=total, total=total)
+
+
+def pull_encoder(repo, folder, files, venv, progress, had):
+    """A model converted before img2img: only its vae/ folder (about 170 MB) is downloaded, at the revision it was
+    converted from, and its encoder added; the original is removed again unless it was here before."""
+    m = read_json(os.path.join(folder, "manifest.json")) or {}
+    revision = (m.get("source") or {}).get("revision")
+    wanted = dict((f, n) for f, n in files.items() if f.startswith("vae/"))
+    total = sum(wanted.values())
+    download(repo, revision, wanted, total, venv, progress, include=("vae/*",), mark={"ours": not had})
+    snapshot = os.path.join(model_dir(repo), "snapshots", revision or "")
+    if not revision or not os.path.isdir(os.path.join(snapshot, "vae")):
+        raise Refused(say("받은 파일을 찾지 못했어요.", "The downloaded files are missing."))
+    cmd = [os.path.join(venv["path"], "bin", "python"), "-m", "mlx_image.convert", "--add-encoder", snapshot, folder]
+    out = run(cmd, timeout=1800, env=dict(os.environ, PYTHONPATH=ENGINE, PYTHONDONTWRITEBYTECODE="1"))
+    last = next((json.loads(l).get("error") for l in reversed(out.stdout.splitlines()) if l.startswith("{")), None)
+    if out.returncode != 0 or not ((read_json(os.path.join(folder, "manifest.json")) or {}).get("parts") or {}).get("vae_encoder"):
+        raise Refused(say("사진 부품을 더하지 못했어요: ", "Could not add the picture encoder: ") + (last or out.stderr or "")[-300:])
+    if not had:
+        hub_rm(repo, venv)
     remove(pull_mark(repo))
     progress(step="done", bytes=total, total=total)
 

@@ -315,6 +315,50 @@ class Decoder(nn.Module):
         return conv(self.conv_out, nn.silu(self.conv_norm_out(x)))
 
 
+class Downsample(nn.Module):
+    """The reference pads one row and column at the bottom right only, then a stride-2 convolution without padding."""
+
+    def __init__(self, c):
+        super().__init__()
+        self.conv = nn.Conv2d(c, c, 3, stride=2)
+
+    def __call__(self, x):
+        return self.conv(mx.pad(x, [(0, 0), (0, 1), (0, 1), (0, 0)]))
+
+
+class Down(nn.Module):
+    def __init__(self, cin, cout, layers, downsample):
+        super().__init__()
+        self.resnets = [Resnet(cin if i == 0 else cout, cout) for i in range(layers)]
+        if downsample:
+            self.downsamplers = [Downsample(cout)]
+
+    def __call__(self, x):
+        for r in self.resnets:
+            x = r(x)
+        return self.downsamplers[0](x) if "downsamplers" in self else x
+
+
+class Encoder(nn.Module):
+    """A picture -> the mean of its latent distribution (the reference samples it; the mean keeps a seed repeatable)."""
+
+    def __init__(self, cfg):
+        super().__init__()
+        ch, self.latent = cfg["block_out_channels"], cfg["latent_channels"]
+        self.conv_in = nn.Conv2d(cfg.get("in_channels", 3), ch[0], 3, padding=1)
+        self.down_blocks = [Down(ch[max(i - 1, 0)], c, cfg["layers_per_block"], i < len(ch) - 1) for i, c in enumerate(ch)]
+        self.mid_block = Mid(ch[-1])
+        self.conv_norm_out = group_norm(ch[-1])
+        self.conv_out = nn.Conv2d(ch[-1], 2 * self.latent, 3, padding=1)
+
+    def __call__(self, x):
+        x = conv(self.conv_in, x)
+        for block in self.down_blocks:
+            x = block(x)
+            mx.eval(x)
+        return conv(self.conv_out, nn.silu(self.conv_norm_out(self.mid_block(x))))[..., :self.latent]
+
+
 class ZImage:
     """The Family of Z-Image: what a stage needs to load and run. Only the parts asked for are loaded."""
 
@@ -340,12 +384,28 @@ class ZImage:
             self.text = weights.load(TextEncoder(cfg["text"], cfg["text_layers"]), folder, parts["text"], manifest)
             self.tokenizer = Tokenizer.from_file(f"{folder}/{parts['tokenizer']}")
             self.max_tokens = cfg.get("max_tokens", 512)
+        self.folder, self.manifest, self.encoder = folder, manifest, None
         self.vae = None
         if vae:
             self.vae = weights.load(Decoder(self.vae_cfg), folder, parts["vae"], manifest)
             # The reference decodes in float32; bf16 measured at 1024x1024: 4 s instead of 20 s, 2.1 GB less memory,
             # pixels differ by 0.24 of 255 levels on average.
             self.vae.set_dtype(mx.bfloat16)
+
+    def encode_image(self, rgb):
+        """uint8 (H, W, 3) -> the picture's latent (C, H/8, W/8), scaled as decode expects. The encoder (made by
+        convert, or added later by --add-encoder) loads on first use: drawing from text alone never needs it."""
+        if self.encoder is None:
+            from . import weights
+            rel = self.manifest["parts"].get("vae_encoder")
+            if not rel:
+                raise weights.Unsupported("this model has no picture encoder yet")
+            self.encoder = weights.load(Encoder(self.vae_cfg), self.folder, rel, self.manifest)
+        x = mx.array(rgb).astype(mx.float32)[None] / 127.5 - 1
+        z = self.encoder(x)[0].astype(mx.float32)
+        latent = ((z - (self.vae_cfg.get("shift_factor") or 0.0)) * self.vae_cfg["scaling_factor"]).transpose(2, 0, 1)
+        mx.eval(latent)
+        return latent
 
     def drop_text(self):
         """After the prompt is encoded, when memory is short: the next request loads it again."""

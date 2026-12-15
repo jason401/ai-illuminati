@@ -171,7 +171,7 @@ public final class Discussion: ObservableObject {
     private let switchLock = NSLock()
     private var flippedPictures: [UUID: Bool] = [:]
     // Tests only: draws without the picture engine.
-    var localDraw: ((String, DebateCancellation, @escaping (Int, Int) -> Void) -> Result<ImageEngine.Picture, Answerer.Failure>)?
+    var localDraw: ((String, URL?, DebateCancellation, @escaping (Int, Int) -> Void) -> Result<ImageEngine.Picture, Answerer.Failure>)?
 
     // `account` draws with its image tool: ChatGPT always, Gemini while it is a picture maker.
     func paints(_ account: Account) -> Bool {
@@ -196,9 +196,14 @@ public final class Discussion: ObservableObject {
                 let steps: (Int, Int) -> Void = { step, of in
                     if let index { self.changeTurn(id, index) { $0.status = L("이 Mac이 그림\(label) 그리는 중 \(step)/\(of)", "This Mac is drawing picture\(label) \(step)/\(of)") } }
                 }
-                let result = localDraw?(block.request, token, steps) ?? ImageEngine.draw(block.request, cancellation: token, progress: nil, steps: steps)
+                // "from: image 2" starts from a picture of this chat; one that is not there draws from the words (ImageEngine says so).
+                let source = ImageEngine.startingPicture(block.request).flatMap { Pictures.source($0, in: conversation(id).turns) }
+                let result = localDraw?(block.request, source?.url, token, steps)
+                    ?? ImageEngine.draw(block.request, source: source?.url, cancellation: token, progress: nil, steps: steps)
                 switch result {
-                case .success(let picture): drawn.append([picture.png]); failures.append(nil); made.append(picture.made)
+                case .success(var picture):
+                    if source != nil { picture.made.from = source.flatMap(Pictures.number) }
+                    drawn.append([picture.png]); failures.append(nil); made.append(picture.made)
                 case .failure(let why):
                     drawn.append(nil); made.append(nil)
                     failures.append(token.isCancelled ? nil : Self.localFailure(why))
@@ -236,8 +241,8 @@ public final class Discussion: ObservableObject {
 
     // "/draw …" (Pictures.direct): this Mac's picture model draws the user's own words, no AI answers or rewrites them.
     // Whatever the room's picture switch says; the Stop button ends it between steps. Returns why nothing started.
-    // Attached photos are refused (the model draws from words only), and options that do not fit say why: the message
-    // stays in the box to fix. "/draw help" answers with the option table, no model run.
+    // One attached photo, or "--from 3" / "--from last", is the starting picture (img2img); options that do not fit say
+    // why: the message stays in the box to fix. "/draw help" answers with the option table, no model run.
     func startDirectPicture(room id: UUID, question: String, typed: String, images: [ChatImage] = []) -> String? {
         if ["help", "?", "도움말"].contains(typed.lowercased()) {
             var turn = ChatTurn(question: question)
@@ -259,11 +264,15 @@ public final class Discussion: ObservableObject {
         }
         if !parsed.errors.isEmpty { return parsed.errors.joined(separator: "\n") }
         let request = parsed.request
-        guard images.isEmpty else {
-            return L("/draw는 글로만 그려요. 첨부한 사진을 빼고 보내 주세요.", "/draw draws from words only. Remove the attached photos and send again.")
+        let (source, why) = Self.drawSource(parsed.settings, attached: images, turns: conversation(id).turns)
+        if let why { return why }
+        if source != nil, ImageEngine.chosen?.img2img == false {
+            return L("그림 모델에 아직 사진 부품이 없어요. 모델 창의 MLX 그림 모델에서 [사진 부품 받기]를 눌러 주세요 (약 170MB).",
+                     "The picture model has no photo part yet. Press Get Photo Part in the models window (MLX picture models, about 170 MB).")
         }
         var turn = ChatTurn(question: question)
         turn.askedAt = Date()
+        if !images.isEmpty { turn.images = images }      // the starting photo shows in the message, and counts as an Image
         turn.mode = configuration(of: id).mode; turn.modeVersion = Self.modernModes ? 2 : nil
         turn.status = L("이 Mac이 그림 그리는 중…", "This Mac is drawing…")
         if id == currentID { shownTurns += 1 }
@@ -288,11 +297,13 @@ public final class Discussion: ObservableObject {
             let progress: (AnswerProgress) -> Void = { update in
                 if case .activity(let what) = update { worker.changeTurn(id, index) { $0.status = what } }
             }
-            let result = worker.localDraw?(request, cancellation, steps) ?? ImageEngine.draw(request, cancellation: cancellation, progress: progress, steps: steps)
+            let result = worker.localDraw?(request, source?.url, cancellation, steps)
+                ?? ImageEngine.draw(request, source: source?.url, cancellation: cancellation, progress: progress, steps: steps)
             if cancellation.isCancelled { return worker.finish(id, index, error: L("그림을 멈췄어요.", "Drawing stopped.")) }
-            let picture: ImageEngine.Picture
+            var picture: ImageEngine.Picture
             switch result {
             case .success(let drawn): picture = drawn
+                if let source { picture.made.from = Pictures.number(source) }
             case .failure(let why): return worker.finish(id, index, error: Self.localFailure(why))
             }
             guard let image = try? ImageStore.importImage(picture.png, name: "picture-\(number).png", conversationID: id, made: picture.made) else {
@@ -305,6 +316,24 @@ public final class Discussion: ObservableObject {
             worker.finish(id, index)
         }
         return nil
+    }
+
+    // The starting picture of a /draw: one attached photo, or the chat's picture named by --from; or why not.
+    static func drawSource(_ settings: PictureSettings, attached: [ChatImage], turns: [ChatTurn]) -> (ChatImage?, String?) {
+        if attached.count > 1 { return (nil, L("원본 사진은 한 장만 붙여 줘.", "Attach only one starting photo.")) }
+        if let photo = attached.first {
+            if settings.from != nil { return (nil, L("첨부 사진과 --from은 같이 못 써. 하나만 골라 줘.", "An attached photo and --from cannot go together. Pick one.")) }
+            return (photo, nil)
+        }
+        if let from = settings.from {
+            if let found = Pictures.source(from, in: turns) { return (found, nil) }
+            return (nil, from == "last" ? L("이 채팅에 아직 사진이나 그림이 없어.", "This chat has no photo or picture yet.")
+                                        : L("이 채팅에 그림 \(from)이 없어.", "This chat has no picture \(from)."))
+        }
+        if settings.strength != nil {
+            return (nil, L("원본 사진이 없어. 사진을 첨부하거나 --from 3, --from last를 적어 줘.", "No starting picture. Attach a photo or write --from 3 or --from last."))
+        }
+        return (nil, nil)
     }
 
     // What the AIs read about a picture drawn on this Mac, so "the last picture with 4 steps" keeps its seed and size.

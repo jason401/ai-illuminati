@@ -1,6 +1,8 @@
 """Hugging Face Z-Image snapshot -> the engine's folder (4-bit by default), one part at a time.
 
     python -m mlx_image.convert SNAPSHOT OUT [--bits 4|8|16] [--repo R --revision SHA]
+    python -m mlx_image.convert --add-encoder SNAPSHOT OUT     a folder converted before the encoder was kept: only
+                                                               SNAPSHOT/vae is read (about 170 MB to download)
 
 Peak memory stays near one block (the original transformer is float32: a block is about 0.8 GB before it is cast).
 Progress is one JSON object per line: {"convert": done, "of": total, "part": name}. manifest.json comes last, so a cut
@@ -40,6 +42,44 @@ def lazy_tensors(folder):
     return out
 
 
+def vae_part(vae, prefix):
+    """One half of the VAE, convolutions in MLX's channels-last layout."""
+    return [(k[len(prefix):], v.transpose(0, 2, 3, 1) if v.ndim == 4 else v) for k, v in vae.items() if k.startswith(prefix)]
+
+
+def save_encoder(vae, cfg_vae, out):
+    """The VAE encoder unquantized (about 70 MB): it turns a picture into the starting latent of img2img."""
+    import mlx.core as mx
+    from mlx.utils import tree_flatten
+    from . import zimage
+    m = zimage.Encoder(cfg_vae)
+    m.load_weights(vae_part(vae, "encoder."), strict=True)
+    rel = "vae/encoder.safetensors"
+    flat = dict(tree_flatten(m.parameters()))
+    mx.eval(flat)
+    mx.save_safetensors(os.path.join(out, rel), flat, metadata={"format": "mlx"})
+    return rel
+
+
+def add_encoder(src, out, emit=None):
+    """Adds the encoder to a folder converted without it; manifest.json is written again last (an add cut on the way
+    leaves the old manifest, which still loads)."""
+    emit = emit or (lambda **kw: print(json.dumps(kw), flush=True))
+    m = weights.read_manifest(out)
+    if m["parts"].get("vae_encoder"):
+        return m
+    cfg_vae = read(os.path.join(src, "vae", "config.json"))
+    if any(cfg_vae.get(k) != v for k, v in m["config"]["vae"].items()):
+        raise weights.Unsupported("the downloaded VAE does not match this model")
+    emit(convert=0, of=1, part="vae encoder")
+    rel = save_encoder(lazy_tensors(os.path.join(src, "vae")), cfg_vae, out)
+    m = {k: v for k, v in m.items() if k not in ("files", "bytes", "format")}
+    m["parts"] = dict(m["parts"], vae_encoder=rel)
+    m = weights.write_manifest(out, m)
+    emit(convert=1, of=1, part="vae encoder")
+    return m
+
+
 def convert(src, out, bits=4, group_size=64, repo=None, revision=None, emit=None):
     import mlx.core as mx
     import mlx.nn as nn
@@ -64,7 +104,7 @@ def convert(src, out, bits=4, group_size=64, repo=None, revision=None, emit=None
     text_layers = cfg_text["num_hidden_layers"] - 1          # the reference uses hidden_states[-2]
     n = cfg_t["n_layers"]
     quant = bits < 16
-    total, done = n + 5, 0
+    total, done = n + 6, 0
     parts = {"blocks": []}
 
     def save(module, rel, predicate=None, prefix=""):
@@ -138,11 +178,12 @@ def convert(src, out, bits=4, group_size=64, repo=None, revision=None, emit=None
 
     vae = lazy_tensors(os.path.join(src, "vae"))
     m = zimage.Decoder(cfg_vae)
-    m.load_weights([(k[len("decoder."):], v.transpose(0, 2, 3, 1) if v.ndim == 4 else v)
-                    for k, v in vae.items() if k.startswith("decoder.")], strict=True)
+    m.load_weights(vae_part(vae, "decoder."), strict=True)
     parts["vae"] = "vae/decoder.safetensors"
     save(m, parts["vae"])
     step("vae")
+    parts["vae_encoder"] = save_encoder(vae, cfg_vae, out)
+    step("vae encoder")
 
     keep = ("num_attention_heads", "num_key_value_heads", "head_dim", "hidden_size", "intermediate_size",
             "rms_norm_eps", "rope_theta", "vocab_size", "num_hidden_layers")
@@ -162,6 +203,7 @@ def convert(src, out, bits=4, group_size=64, repo=None, revision=None, emit=None
 
 def main(argv=None):
     ap = argparse.ArgumentParser()
+    ap.add_argument("--add-encoder", action="store_true")
     ap.add_argument("src")
     ap.add_argument("out")
     ap.add_argument("--bits", type=int, default=4, choices=(4, 8, 16))
@@ -169,7 +211,7 @@ def main(argv=None):
     ap.add_argument("--revision")
     a = ap.parse_args(argv)
     try:
-        m = convert(a.src, a.out, a.bits, repo=a.repo, revision=a.revision)
+        m = add_encoder(a.src, a.out) if a.add_encoder else convert(a.src, a.out, a.bits, repo=a.repo, revision=a.revision)
     except (weights.Unsupported, FileExistsError) as e:
         print(json.dumps({"error": str(e)}), flush=True)
         return 2

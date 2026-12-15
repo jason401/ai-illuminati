@@ -3496,13 +3496,13 @@ func testImageEngine() {
     let again = typed(String(made.command.dropFirst(6)))
     expect(again.errors.isEmpty && again.prompt == "a fox in snow" && again.settings.pixels() ?? (0, 0) == (1024, 576) && again.settings.seed == 42,
            "the copied text draws the same picture")
-    expect(PictureSettings.help().contains("--steps") && PictureSettings.completions("s").map(\.name) == ["size", "steps", "seed", "shift"],
+    expect(PictureSettings.help().contains("--steps") && PictureSettings.completions("s").map(\.name) == ["size", "steps", "seed", "strength", "shift"],
            "help and completions read the same table")
     // The message box's panel: "/d" lists /draw; a half-typed option is narrowed, not an error yet.
     expect(DrawPanel.slash("/d", cursor: 2)?.query == "d" && DrawPanel.slash("/그", cursor: 2) != nil && DrawPanel.slash("/w", cursor: 2) == nil
            && DrawPanel.slash("/draw a", cursor: 7) == nil, "the / list offers /draw while its word is typed")
     var r = DrawPanel.read("16:9 a cat --seed 42 --s")
-    expect(r.completions.map(\.name) == ["size", "steps", "seed", "shift"] && r.typed.errors.isEmpty && r.typed.settings.seed == 42,
+    expect(r.completions.map(\.name) == ["size", "steps", "seed", "strength", "shift"] && r.typed.errors.isEmpty && r.typed.settings.seed == 42,
            "--s lists what it may become and the rest still reads: \(r.typed.errors)")
     r = DrawPanel.read("a cat --steps ")
     expect(r.waiting?.name == "steps" && r.typed.errors.isEmpty && r.completions.isEmpty, "an option waiting for its value is not an error yet")
@@ -3516,7 +3516,34 @@ func testImageEngine() {
            "a panel button takes out the settings it would clash with")
     expect(typed("16:9 a cat --size 256").errors.first?.contains("256") == true && typed("16:9 a cat --size 256").errors.first?.contains("2048") == false,
            "a shaped size under 256 says to write a larger one")
+    // img2img: --strength and --from, the real steps and photo share shown before it is sent, the AIs' lenient lines.
+    t = typed("watercolor cat --strength 0.5 --from 3")
+    expect(t.errors.isEmpty && t.settings.strength == 0.5 && t.settings.from == "3" && t.request == "watercolor cat\nstrength: 0.5\nfrom: 3",
+           "strength and from are read and written as lines: \(t)")
+    expect(typed("a cat --from last").settings.from == "last" && typed("a cat --from 그림3").settings.from == "3"
+           && PictureSettings.reference("image 2") == "image 2" && PictureSettings.reference("Image #2") == "image 2", "from names: last, 그림 N, Image N")
+    for bad in ["a cat --strength 0", "a cat --strength 1.5", "a cat --from", "a cat --from 0", "a cat --from yesterday"] {
+        expect(!typed(bad).errors.isEmpty, "refused: \(bad)")
+    }
+    let ran = [0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9].map { PictureSettings.img2img(steps: 8, strength: $0, shift: 3) }
+    expect(ran.map(\.ran) == [2, 3, 4, 4, 5, 6, 7, 8] && ran.map { Int(($0.keep * 1000).rounded()) } == [500, 357, 250, 250, 167, 100, 45, 0],
+           "the same steps and photo share as mlx_image/schedule.py (test_mlx_image test_start_step): \(ran)")
+    expect(PictureSettings.img2img(steps: 16, strength: 0.3, shift: 3).ran == 5, "16 steps split finer")
+    expect(typed("a cat --strength 0.5").settings.preview(.init(), attached: true)
+           == L("원본 모양 · 768² 픽셀 · 첨부 사진에서 · 강도 0.5 → 4/8 step · 사진 25% · seed 무작위", "the photo's shape · 768² pixels · from the attached photo · strength 0.5 → 4/8 steps · 25% of the photo · random seed"),
+           "the panel reads the real steps and photo share: \(typed("a cat --strength 0.5").settings.preview(.init(), attached: true))")
+    expect(typed("16:9 a cat --from 2").settings.preview().hasPrefix("16:9 → 1024×576 · " + L("그림 2에서", "from picture 2")), "a written shape crops the picture")
+    expect(PictureSettings(size: "512").pixels(source: (4032, 3024)) ?? (0, 0) == (592, 448) && PictureSettings(ratio: "1:1").pixels(source: (4032, 3024)) ?? (0, 0) == (768, 768),
+           "a starting picture keeps its shape unless one is written")
+    let fromAI = ImageEngine.parse("the same cabin in deep snow\nfrom: image 2\nstrength: 0.4\nstrength: 3")
+    expect(fromAI.prompt == "the same cabin in deep snow" && fromAI.settings.from == "image 2" && fromAI.settings.strength == 0.4 && fromAI.ignored == ["strength 3"],
+           "an AI's from and strength lines: \(fromAI)")
+    let redrawn = PictureMade(prompt: "a cat", width: 768, height: 768, steps: 8, seed: 42, strength: 0.6, ran: 5, keep: 1.0 / 6, from: 3)
+    expect(redrawn.line.contains(L("그림 3에서 · 강도 0.6 → 5/8 step · 사진 17%", "from picture 3 · strength 0.6 → 5/8 step · photo 17%"))
+           && redrawn.command.hasSuffix("--seed 42 --from 3 --strength 0.6") && redrawn.note.contains("from picture 3 at strength 0.6"),
+           "the line under a redrawn picture and its copy: \(redrawn.line) | \(redrawn.command)")
     let rule = Pictures.rule(for: .claude, delegate: false, local: true)
+    expect(rule.contains("from: image 3") && rule.contains("strength: \(PictureSettings.number(PictureSettings.defaultStrength))"), "the local rule tells the AIs how to redraw a picture")
     expect(rule.contains("```picture") && rule.contains("ratio: 1:1") && rule.contains("English") && rule.contains("no words"),
            "the local rule asks for an English paragraph, a ratio and no text")
 
@@ -3567,9 +3594,9 @@ func testImageEngine() {
     expect(Answerer.keepPictures("ok", stream: [said(svgBlock), tool, said("and " + block), tool, said(block), said("ok"), ended("ok")].joined(separator: "\n"), from: 0, to: 0)
            == [svgBlock, block, "ok"].joined(separator: "\n\n"), "SVG too, in the order written, each once")
     let png = Pictures.render(svg: "<svg viewBox='0 0 10 10'><rect width='10' height='10' fill='blue'/></svg>")!
-    var asked: [String] = []
-    chat.localDraw = { request, _, steps in
-        asked.append(request); steps(1, 2)
+    var asked: [String] = [], sources: [URL?] = []
+    chat.localDraw = { request, source, _, steps in
+        asked.append(request); sources.append(source); steps(1, 2)
         let parsed = ImageEngine.parse(request)
         return request.contains("fail") ? .failure(.failed("Not enough memory"))
             : .success(.init(png: png, made: PictureMade(prompt: parsed.prompt, width: 768, height: 768, steps: parsed.settings.steps ?? 8, seed: parsed.settings.seed ?? 9)))
@@ -3598,8 +3625,46 @@ func testImageEngine() {
     expect(PendingInputs.batchSize([drawReady, plainReady]) == 1 && PendingInputs.batchSize([plainReady, drawReady]) == 1,
            "a /draw is never merged with other queued messages")
     let photo = try! ImageStore.importImage(png, name: "photo.png", conversationID: room)
-    expect(chat.startTurn(room: room, question: "/draw a fox", images: [photo]) != nil, "an attached photo is refused, so it stays in the box")
-    asked = []
+    let photo2 = try! ImageStore.importImage(png, name: "photo2.png", conversationID: room)
+    expect(chat.startTurn(room: room, question: "/draw a fox", images: [photo])?.contains(L("사진 부품", "photo part")) == true,
+           "a photo needs the model's photo part: it says how to get it, the message stays")
+    manifest("Tongyi-MAI--Z-Image-Turbo", #"{"format": 1, "family": "z-image", "bytes": 5800000000, "source": {"repo": "Tongyi-MAI/Z-Image-Turbo"}, "defaults": {"steps": 8, "size": "768x768"}, "parts": {"vae_encoder": "vae/encoder.safetensors"}}"#)
+    expect(ImageEngine.chosen?.img2img == true, "the photo part is read from the manifest")
+    asked = []; sources = []
+    let count = chat.current.turns.count
+    for (question, images) in [("/draw a fox", [photo, photo2]), ("/draw a fox --strength 0.5", []), ("/draw a fox --from 99", []),
+                               ("/draw a fox --from 1", [photo])] {
+        expect(chat.startTurn(room: room, question: question, images: images) != nil, "refused, stays in the box: \(question)")
+    }
+    expect(chat.current.turns.count == count && asked.isEmpty, "nothing started for those")
+    expect(chat.startTurn(room: room, question: "/draw watercolor fox --strength 0.5", images: [photo]) == nil, "one photo is the starting picture")
+    waitFor(chat)
+    expect(sources.last == photo.url && asked.last == "watercolor fox\nstrength: 0.5" && chat.current.turns.last?.finalImages?.first?.made?.from == nil,
+           "the photo goes with the request: \(asked) \(sources)")
+    let lastPicture = chat.current.turns.last!.finalImages!.first!
+    expect(chat.startTurn(room: room, question: "/draw ink fox --from last") == nil, "--from last starts from the chat's latest picture")
+    waitFor(chat)
+    expect(sources.last == lastPicture.url && chat.current.turns.last?.finalImages?.first?.made?.from == Pictures.number(lastPicture),
+           "it starts from that picture and keeps its number for the copy: \(String(describing: sources.last))")
+    let n = Pictures.number(lastPicture)!
+    expect(chat.startTurn(room: room, question: "/draw ink fox --from \(n)") == nil, "--from N names 그림 N")
+    waitFor(chat)
+    expect(sources.last == lastPicture.url, "그림 \(n) is found")
+    let byAI = chat.collectPictures("```picture\nthe fox in deep snow\nfrom: image 1\nstrength: 0.4\n```", account: claude, since: Date(), id: room)
+    expect(sources.last == Pictures.ordered(chat.current.turns).first?.url && byAI.images.count == 1, "an AI's from: image 1 is the chat's Image 1")
+    _ = chat.collectPictures("```picture\nthe fox\nfrom: image 99\n```", account: claude, since: Date(), id: room)
+    expect(sources.last == .some(nil), "an Image that is not there draws from the words")
+    expect((RemoteChats.drawCheck(chat, text: "/draw a cat --strength 0.5", room: room)["errors"] as? [String])?.count == 1
+           && (RemoteChats.drawCheck(chat, text: "/draw a cat --strength 0.5", room: room, attached: 1)["errors"] as? [String]) == []
+           && RemoteChats.drawCheck(chat, text: "/draw a cat", room: room)["fromLast"] as? Bool == true,
+           "the phone's panel reads the photos in its box and offers --from last")
+    expect((RemoteChats.drawCheck(chat, text: "/draw a cat", room: room, attached: -5)["errors"] as? [String]) == []
+           && (RemoteChats.drawCheck(chat, text: "/draw a cat", room: room, attached: 1_000_000)["errors"] as? [String])?.count == 1,
+           "a strange photo count from the page is only a number: no crash, no huge list")
+    let lookalike = try! ImageStore.importImage(png, name: "picture-\(n).png", conversationID: room)
+    chat.change(room, save: true) { $0.turns.append(ChatTurn(question: "a photo", images: [lookalike])) }
+    expect(Pictures.source(String(n), in: chat.current.turns)?.id == lastPicture.id, "a photo named like a picture is not 그림 \(n)")
+    asked = []; sources = []
     let before = chat.current.turns.count
     expect(chat.startTurn(room: room, question: "/draw") != nil && chat.current.turns.count == before, "nothing to draw: the message stays, nothing starts")
     expect((chat.startTurn(room: room, question: "/draw a fox --steps 80")?.contains("50") ?? false) && chat.current.turns.count == before && asked.isEmpty,
@@ -3658,6 +3723,23 @@ func testImageEngine() {
     for _ in 0..<100 where LocalServer.models("http://127.0.0.1:\(port)", timeout: 0.2) == nil { Thread.sleep(forTimeInterval: 0.1) }
     UserDefaults.app.removeObject(forKey: "localEnabled")
     var steps: [Int] = []
+    // img2img: the photo goes cropped to the picture's shape as RGB bytes, with the strength; the line shows what ran.
+    let wide = AccountStore.home + "/wide.png"
+    let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 400, pixelsHigh: 300, bitsPerSample: 8, samplesPerPixel: 3, hasAlpha: false,
+                               isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+    try! rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: wide))
+    if case .success(let picture) = ImageEngine.draw("A fox in watercolor\nstrength: 0.4", source: URL(fileURLWithPath: wide), cancellation: nil, progress: nil) {
+        let body = (try? Data(contentsOf: URL(string: "http://127.0.0.1:\(port)/last")!)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
+        let bytes = (body["image"] as? String).flatMap { Data(base64Encoded: $0) }?.count
+        expect(body["size"] as? String == "880x672" && bytes == 880 * 672 * 3 && body["strength"] as? Double == 0.4 && body["ratio"] == nil
+               && picture.made.strength == 0.4 && picture.made.ran == 4 && picture.made.line.contains("4/8"),
+               "the photo keeps its 4:3 shape at 768² pixels, sent as RGB with the strength: \(body["size"] ?? "") \(bytes ?? 0) \(picture.made.line)")
+    } else { expect(false, "img2img draw failed") }
+    if case .success(let picture) = ImageEngine.draw("A fox\nfrom: image 2\nstrength: 0.4", cancellation: nil, progress: nil) {
+        let body = (try? Data(contentsOf: URL(string: "http://127.0.0.1:\(port)/last")!)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
+        expect(body["image"] == nil && body["strength"] == nil && picture.made.ignored == ["from image 2", "strength 0.4"],
+               "from: without the picture draws from the words and says so: \(picture.made.line)")
+    } else { expect(false, "draw failed") }
     let result = ImageEngine.draw("A red fox in snow\nratio: 4:3", cancellation: nil, progress: nil, steps: { step, _ in steps.append(step) })
     let sent = (try? Data(contentsOf: URL(string: "http://127.0.0.1:\(port)/last")!)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
     if case .success(let picture) = result {

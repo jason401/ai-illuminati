@@ -2,8 +2,10 @@
 
     python -m mlx_image.server --model FOLDER [--port 8090] [--parent PID]
 
-GET  /v1/models                  {"data": [{"id", "kind": "image", "family", "defaults"}]} (also what `ensure` waits for)
+GET  /v1/models                  {"data": [{"id", "kind": "image", "family", "defaults", "img2img"}]} (also what `ensure` waits for)
 POST /v1/images/generations      {"prompt", "size": "1024x768" or "ratio": "4:3", "seed", "steps", "shift", "stream"}
+     img2img: also "image": base64 of the starting picture as raw RGB bytes, exactly the size's width x height x 3
+     (the app crops and scales it), and "strength" (above 0 up to 1, default 0.8: how much of it is drawn again)
      stream: text/event-stream, {"step": 3, "of": 8} ... then {"done": true, "b64_png", "seconds", "peak_gb", ...}
      else:   {"data": [{"b64_json"}], "seconds", "seed", ...} (the OpenAI shape)
 One picture at a time; a second request waits for the first. A client that goes away stops its picture between steps.
@@ -22,6 +24,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from . import png, schedule, weights
 
 MAX_BODY = 64 * 1024
+MAX_IMAGE_BODY = 24 << 20       # a 2048x2048 starting picture is 16.8 MB in base64
+STRENGTH = 0.8                  # the app's default (PictureSettings.defaultStrength): Z-Image Turbo keeps the look up to 0.7
 
 
 class Engine:
@@ -38,16 +42,20 @@ class Engine:
 
     def info(self):
         m = self.manifest
-        return {"id": m["name"], "object": "model", "kind": "image", "family": m["family"], "defaults": m.get("defaults", {})}
+        return {"id": m["name"], "object": "model", "kind": "image", "family": m["family"], "defaults": m.get("defaults", {}),
+                "img2img": bool(m["parts"].get("vae_encoder"))}
 
-    def draw(self, prompt, width, height, seed, steps, progress, cancelled, shift=None):
+    def draw(self, prompt, width, height, seed, steps, progress, cancelled, shift=None, image=None, strength=None):
         if self.family.text is None:
             self.family = type(self.family)(self.folder, self.manifest)
             self.stages = self.engine.stages_for(self.family)
         self.mx.reset_peak_memory()
+        if image is not None:
+            import numpy as np
+            image = np.frombuffer(image, dtype=np.uint8).reshape(height, width, 3)
         img, info = self.engine.generate(self.family, self.stages, prompt, width, height, seed=seed, steps=steps,
                                          shift=self.manifest["config"]["scheduler"]["shift"] if shift is None else shift,
-                                         progress=progress, cancelled=cancelled)
+                                         progress=progress, cancelled=cancelled, image=image, strength=strength)
         self.mx.clear_cache()
         return bytes(memoryview(img)), info
 
@@ -88,8 +96,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(404, {"error": {"message": "not found"}})
         try:
             n = int(self.headers.get("Content-Length") or 0)
-            if n <= 0 or n > MAX_BODY:
-                raise ValueError("body must be JSON under 64 KB")
+            if n <= 0 or n > MAX_IMAGE_BODY:
+                raise ValueError("body must be JSON under 24 MB")
             req = json.loads(self.rfile.read(n))
             prompt = str(req.get("prompt") or "").strip()
             if not prompt:
@@ -110,6 +118,20 @@ class Handler(BaseHTTPRequestHandler):
             shift = float(req["shift"]) if req.get("shift") is not None else None     # None: the model's own
             if shift is not None and not 0.5 <= shift <= 10:
                 raise ValueError("shift must be between 0.5 and 10")
+            image, strength = None, None
+            if req.get("image") is not None:
+                if not self.server.engine.info().get("img2img"):
+                    raise ValueError("this model has no picture encoder yet: press Get in the models window again")
+                raw = base64.b64decode(str(req["image"]), validate=True)
+                if len(raw) != width * height * 3:
+                    raise ValueError("image must be %dx%d RGB bytes (%d), not %d bytes" % (width, height, width * height * 3, len(raw)))
+                image = raw
+                strength = float(req["strength"]) if req.get("strength") is not None else STRENGTH
+                start = schedule.start_step(steps, strength)          # refuses a strength that leaves no step
+            elif req.get("strength") is not None:
+                raise ValueError("strength needs an image")
+            elif n > MAX_BODY:
+                raise ValueError("body must be JSON under 64 KB")
         except (ValueError, TypeError, KeyError) as e:
             return self.reply(400, {"error": {"message": str(e)}})
         stream = bool(req.get("stream"))
@@ -145,7 +167,8 @@ class Handler(BaseHTTPRequestHandler):
             t0 = time.time()
             try:
                 rgb, info = self.server.engine.draw(prompt, width, height, seed, steps,
-                                                    lambda i, of: event({"step": i, "of": of}), cancelled, shift=shift)
+                                                    lambda i, of: event({"step": i, "of": of}), cancelled, shift=shift,
+                                                    **({"image": image, "strength": strength} if image is not None else {}))
             except Exception as e:      # Cancelled included: the next request must still work
                 cancel = type(e).__name__ == "Cancelled"
                 self.log_message("%s", "cancelled" if cancel else "failed: %r" % e)
@@ -159,6 +182,8 @@ class Handler(BaseHTTPRequestHandler):
         result = dict(info, seconds=round(time.time() - t0, 2), seed=seed, size="%dx%d" % (width, height), steps=steps)
         if shift is not None:
             result["shift"] = shift
+        if image is not None:
+            result.update(strength=strength, start=start)
         if stream:
             event(dict(result, done=True, b64_png=data))
         else:

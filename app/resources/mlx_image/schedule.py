@@ -14,6 +14,17 @@ def sigmas(steps, shift=3.0):
     return out + [0.0]
 
 
+def start_step(steps, strength):
+    """How many of the steps img2img skips (diffusers get_timesteps): strength 0.6 of 8 steps runs the last 5, from
+    sigma[3]. The picture keeps 1 - sigma[start] of the starting latent."""
+    if not 0 < strength <= 1:
+        raise ValueError("strength must be above 0 and at most 1")
+    start = int(max(steps - min(steps * strength, steps), 0))
+    if start >= steps:
+        raise ValueError("strength %g leaves no step of %d: raise strength or steps" % (strength, steps))
+    return start
+
+
 SIZES = {"1:1": (1, 1), "4:3": (4, 3), "3:4": (3, 4), "16:9": (16, 9), "9:16": (9, 16), "3:2": (3, 2), "2:3": (2, 3)}
 
 

@@ -2,7 +2,8 @@
 
 A fake Hugging Face snapshot in the original layout (names, float32 DiT, torch conv layout) goes through convert, then:
 the manifest comes last and a cut conversion is not loaded; one stage and two stages give the same latent; a cancel
-stops between steps and the next request works; the decoded image has the asked size.
+stops between steps and the next request works; the decoded image has the asked size; img2img runs only the steps its
+strength leaves, and the encoder can be added later to a folder converted without it.
 """
 import json
 import os
@@ -66,7 +67,7 @@ def fake_snapshot(src):
     os.makedirs(os.path.join(src, "text_encoder"), exist_ok=True)
     mx.save_safetensors(os.path.join(src, "text_encoder", "model.safetensors"), {k: v.astype(mx.bfloat16) for k, v in text.items()})
     vae = {"decoder." + k: (v.transpose(0, 3, 1, 2) if v.ndim == 4 else v) for k, v in tree_flatten(zimage.Decoder(VAE).parameters())}
-    vae["encoder.conv_in.weight"] = mx.zeros((4, 3, 3, 3))          # the encoder is skipped
+    vae.update({"encoder." + k: (v.transpose(0, 3, 1, 2) if v.ndim == 4 else v) for k, v in tree_flatten(zimage.Encoder(VAE).parameters())})
     mx.save_safetensors(os.path.join(src, "vae", "diffusion_pytorch_model.safetensors"), {k: v.astype(mx.bfloat16) for k, v in vae.items()})
     from tokenizers import Tokenizer, models, pre_tokenizers
     vocab = {"<unk>": 0, "<|im_start|>": 1, "<|im_end|>": 2}
@@ -104,7 +105,8 @@ def main():
 
     steps = []
     m = convert.convert(src, out, bits=4, group_size=32, repo="fake/z", revision="0" * 40, emit=lambda **kw: steps.append(kw))
-    check(steps[-1]["convert"] == steps[-1]["of"] == T["n_layers"] + 5, "progress counts every part")
+    check(steps[-1]["convert"] == steps[-1]["of"] == T["n_layers"] + 6, "progress counts every part")
+    check(os.path.exists(os.path.join(out, m["parts"]["vae_encoder"])), "the encoder is kept")
     check(m["family"] == "z-image" and m["quant"]["bits"] == 4, "manifest family and quant")
     check(len(m["parts"]["blocks"]) == T["n_layers"] and all(os.path.exists(os.path.join(out, p)) for p in m["parts"]["blocks"]),
           "one file per block")
@@ -167,6 +169,34 @@ def main():
         check(calls == [1, 2], "cancel stops between steps")
     img, _ = engine.generate(fam, engine.stages_for(fam), "a cat", W, H, steps=1)
     check(img.shape == (H, W, 3), "a request after a cancel works")
+
+    # img2img: the picture's latent at the asked size, only the steps the strength leaves, 1.0 is drawing from words.
+    import numpy as np
+    photo = np.asarray(img)
+    z = fam.encode_image(photo)
+    check(z.shape == fam.latent_shape(W, H), "encoded latent shape %s" % (z.shape,))
+    seen = []
+    img2, info = engine.generate(fam, engine.stages_for(fam), "a cat", W, H, seed=3, steps=8, image=photo, strength=0.6,
+                                 progress=lambda i, n: seen.append((i, n)))
+    check(img2.shape == (H, W, 3) and info["start"] == 3 and seen == [(i, 5) for i in range(1, 6)], "strength 0.6 runs 5 of 8 steps")
+    full, _ = engine.generate(fam, engine.stages_for(fam), "a cat", W, H, seed=3, steps=2)
+    same, _ = engine.generate(fam, engine.stages_for(fam), "a cat", W, H, seed=3, steps=2, image=photo, strength=1.0)
+    check(mx.array_equal(full, same).item(), "strength 1 draws as from words")
+    # A folder converted before the encoder was kept gets it from the snapshot's vae/ alone.
+    m3 = json.load(open(os.path.join(out, "manifest.json")))
+    del m3["parts"]["vae_encoder"]
+    os.remove(os.path.join(out, "vae", "encoder.safetensors"))
+    m3 = weights.write_manifest(out, {k: v for k, v in m3.items() if k not in ("files", "bytes")})
+    old = zimage.ZImage(out, weights.read_manifest(out))
+    try:
+        old.encode_image(photo)
+        check(False, "no encoder: refused")
+    except weights.Unsupported:
+        check(True, "no encoder: refused")
+    added = convert.add_encoder(src, out, emit=lambda **kw: None)
+    check(added["parts"]["vae_encoder"] == "vae/encoder.safetensors" and weights.verify(out) == [], "encoder added, hashes match")
+    again = zimage.ZImage(out, weights.read_manifest(out)).encode_image(photo)
+    check(mx.allclose(again, z).item(), "the added encoder is the same")
 
     data = png.encode(bytes(memoryview(img)), W, H)
     check(png.decode_size(data) == (W, H), "png size")

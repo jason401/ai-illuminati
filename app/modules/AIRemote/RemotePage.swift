@@ -154,6 +154,17 @@ public enum RemotePage {
             "dropReadOnly": L("읽기 전용 대화라 사진을 넣을 수 없어요", "This chat is read only: no photos"),
             "send": L("보내기", "Send"),
             "pickOnce": L("이 메시지에만 적용돼요", "For this message only"),
+            "drawRow": L("그림 그리기", "Draw a picture"),
+            "drawHint": L("이 Mac의 그림 모델이 그대로 그려요", "This Mac's picture model draws it as typed"),
+            "drawShape": L("비율", "Shape"),
+            "drawDefault": L("기본 ", "Default "),
+            "drawAgain": L("방금 그림 이어서", "Like the last picture"),
+            "drawReading": L("지금 읽은 설정: ", "Reading: "),
+            "drawNote": L("누르면 맨 끝에 넣기 · 이 그림에만 적용 · /draw help", "Tap to add at the end · for this picture only · /draw help"),
+            "drawFill": L("누르면 이름 채우기", "Tap to fill the name"),
+            "drawFold": L("접기", "Fold"),
+            "drawOpen": L("펼치기", "Show"),
+            "drawClose": L("닫기", "Close"),
             "auto": L("자동", "Auto"),
             "autoAccount": L("자동 (남은 사용량 기준)", "Automatic (most usage left)"),
             "autoModel": L("자동 (Settings의 AI별 설정)", "Automatic (Settings by AI)"),
@@ -707,6 +718,20 @@ footer { position:relative; padding:6px 10px calc(env(safe-area-inset-bottom) + 
 .pick .pright { flex:none; max-width:55%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--dim); font-size:12px; }
 .pickNote { color:var(--dim); font-size:11px; text-align:center; padding:2px 0 3px; }
 .pick .check { flex:none; color:var(--accent); font-size:14px; }
+/* "/draw " typed first: the picture options (the Mac's DrawPanel), what would be drawn, and why not in red. */
+.dhead { display:flex; align-items:center; gap:8px; padding:4px 8px; font-size:13px; }
+.dhead b { flex:none; } .dhead .dim { flex:1; min-width:0; color:var(--dim); font-size:11px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.dhead button { flex:none; border:0; background:none; color:var(--accent); font-size:13px; padding:4px 2px; }
+.dratios { display:flex; gap:5px; flex-wrap:wrap; padding:2px 8px 4px; align-items:center; font-size:12px; color:var(--dim); }
+.dratios button { border:0; border-radius:12px; padding:5px 9px; background:var(--fill); color:var(--text); font:12px ui-monospace, Menlo, monospace; }
+.dratios button.on { background:rgba(0,122,255,.2); }
+.pick code.oname { flex:none; width:64px; color:#e8912d; }
+.pick .osum { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:14px; }
+.dex { padding:2px 10px; font:12px ui-monospace, Menlo, monospace; color:var(--dim); }
+.dread { margin:4px 6px 2px; padding:6px 9px; border-radius:9px; font-size:12px; background:rgba(52,199,89,.12); color:#2a9d4b; }
+.dread.bad { background:rgba(255,59,48,.1); color:#e0352b; }
+.made { display:flex; align-items:center; gap:8px; justify-content:flex-start; color:var(--dim); font-size:12px; margin:-2px 0 8px; font-variant-numeric:tabular-nums; }
+.made button { border:0; background:none; color:var(--accent); font-size:12px; padding:4px 2px; }
 /* The chips between + and send (the Mac's account, model and thinking pickers): Auto gray, a pick in the accent. */
 #chips { display:flex; align-items:center; gap:10px; min-width:0; flex:0 1 auto; overflow:hidden; }
 .chip { display:flex; align-items:center; gap:4px; min-width:0; flex:0 1 auto; border:0; background:none; padding:6px 1px; color:var(--dim);
@@ -974,11 +999,18 @@ function missingHtml(list) {
 }
 // A line of only [Picture N] markers is where those pictures go (places: N → link), side by side as on the Mac;
 // a marker whose picture is not here stays as written. A marker inside a sentence stays text.
-function pictureLine(l, places) {
+function pictureLine(l, places, made) {
   const found = [...l.matchAll(PIC)].map(m => ({ link: places[m[1]], marker: m[0] }));
   if (!found.some(f => f.link)) return '<p>' + esc(l.trim()) + '</p>';
   return '<div class="pics inline' + (found.length > 1 ? ' pair' : '') + '">' + found.map(f => f.link
-    ? '<img src="' + esc(picSrc(f.link)) + '" loading="lazy" alt="' + esc(f.marker) + '">' : '<span>' + esc(f.marker) + '</span>').join('') + '</div>';
+    ? '<img src="' + esc(picSrc(f.link)) + '" loading="lazy" alt="' + esc(f.marker) + '">' : '<span>' + esc(f.marker) + '</span>').join('') + '</div>' +
+    found.map(f => madeLine(made, f.link)).join('');
+}
+// Under a picture drawn on the Mac: what it used ("1024×576 · 8 step · seed 42 · 41초") and Copy, the /draw text that
+// draws it again (RemoteChats' "made").
+function madeLine(made, link) {
+  const m = made && link && made[link];
+  return m ? '<div class="made"><span>' + esc(m.line) + '</span><button class="mcopy" data-copy="' + esc(m.command) + '">' + esc(S.copy) + '</button></div>' : '';
 }
 // A fenced block's card: the inside, as written, is what Copy and Share take. `ready` false: still being written.
 // A block over 30 lines folds; one opened stays open when the chat redraws.
@@ -992,7 +1024,7 @@ function codeHtml(kind, label, body, ready) {
     '<button class="ccopy"' + off + '>' + esc(S.copy) + '</button></div><pre><code>' + esc(body) + '</code></pre>' +
     (long ? '<button class="cmore" data-n="' + count + '">' + esc(openCodes.has(key) ? S.fold : S.expand.replace('{n}', count)) + '</button>' : '') + '</div>';
 }
-function markdown(text, places, writing) {
+function markdown(text, places, writing, made) {
   places = places || {};
   const lines = String(text).replace(/\r/g, '').split('\n');
   let html = '', i = 0, m;
@@ -1013,7 +1045,7 @@ function markdown(text, places, writing) {
     } else if ((m = l.match(HEAD))) {
       const n = Math.min(4, m[1].length); html += '<h' + n + '>' + inline(m[2]) + '</h' + n + '>'; i++;
     } else if (RULE.test(l)) { html += '<hr>'; i++;
-    } else if (PICS.test(l)) { html += pictureLine(l, places); i++;
+    } else if (PICS.test(l)) { html += pictureLine(l, places, made); i++;
     } else if ((m = missingLine(l))) { html += missingHtml(m); i++;
     } else if (TROW.test(l) && TSEP.test(lines[i + 1] || '')) {
       const rows = []; while (i < lines.length && TROW.test(lines[i])) rows.push(lines[i++]);
@@ -1021,7 +1053,7 @@ function markdown(text, places, writing) {
         rows.slice(2).map(r => '<tr>' + cells(r).map(c => '<td>' + inline(c) + '</td>').join('') + '</tr>').join('') + '</tbody></table></div>';
     } else if (QUOTE.test(l)) {
       const q = []; while (i < lines.length && QUOTE.test(lines[i])) q.push(lines[i++].replace(/^\s*>\s?/, ''));
-      html += '<blockquote>' + markdown(q.join('\n'), places, writing) + '</blockquote>';
+      html += '<blockquote>' + markdown(q.join('\n'), places, writing, made) + '</blockquote>';
     } else if (ITEM.test(l)) {
       const items = [];
       while (i < lines.length) {
@@ -1881,8 +1913,8 @@ function renderTurn(t) {
     h += '<div class="meta">' + (t.waiting ? '<span>' + esc(S.queued) + '</span>' : '') + (t.time ? '<span>' + esc(t.time) + '</span>' : '') + (t.text ? copy : '') + '</div>';
   } else {
     h += '<div class="who"><span class="aidot"' + colorStyle(t.color) + '></span>' + esc(t.name || 'AI') + (t.model ? ' <span class="model">' + esc(t.model) + '</span>' : '') + '</div>';
-    if (t.text) h += '<div class="md">' + markdown(t.text, t.places, !!t.waiting) + '</div>';
-    if (pics) h += '<div class="pics">' + pics + '</div>';
+    if (t.text) h += '<div class="md">' + markdown(t.text, t.places, !!t.waiting, t.made) + '</div>';
+    if (pics) h += '<div class="pics">' + pics + '</div>' + (t.images || []).map(u => madeLine(t.made, u)).join('');
     if (t.status || (t.waiting && !t.text)) h += '<div class="status' + (t.approval ? ' warn' : '') + '"><span class="spin"></span><span>' + esc(t.status || S.working) +
       (t.since ? ' <span class="elapsed" data-since="' + t.since + '"></span>' : '') + '</span></div>';
     if (t.error) h += '<div class="error">' + esc(t.error) + '</div>';
@@ -2091,6 +2123,8 @@ function copyText(text, button) {
 $('turns').addEventListener('click', e => {
   const code = e.target.closest('.ccopy');
   if (code) { copyText(code.closest('.code').dataset.copy, code); return; }
+  const madeCopy = e.target.closest('.mcopy');
+  if (madeCopy) { copyText(madeCopy.dataset.copy, madeCopy); return; }
   // Share (prose blocks): the iOS share sheet, to Mail or Messages. Closing the sheet is not an error.
   const share = e.target.closest('.cshare');
   if (share) { navigator.share({ text: share.closest('.code').dataset.copy }).catch(err => { if (err && err.name !== 'AbortError') alert(err.message || err); }); return; }
@@ -2175,10 +2209,10 @@ $('text').addEventListener('input', () => { grow(); menuUpdate(); });
 // the chat's ways, like Route.slashMenu. A tap puts "@name " or "/work " in; a picked account goes with the message
 // (mentions), so alike names cannot be mixed up. Unlike the Mac, a space typed after a name no account starts with
 // closes the @ list, so it does not cover the chat while the message goes on. Esc, or leaving the box, closes it.
-let picks = { mentions: [], routes: [] }, picked = [], menu = null, menuIndex = 0, menuShut = null;
+let picks = { mentions: [], routes: [], draw: null }, picked = [], menu = null, menuIndex = 0, menuShut = null;
 const draftPicked = {};
 function setPicks(p) {
-  picks = { mentions: (p && p.mentions) || [], routes: (p && p.routes) || [] };
+  picks = { mentions: (p && p.mentions) || [], routes: (p && p.routes) || [], draw: (p && p.draw) || null };
   if (menu || document.activeElement === $('text')) menuUpdate();
 }
 function mentionMatches(m, q) { return !q || m.keys.some(k => k.includes(q)) || m.names.some(n => n.startsWith(q) || q.startsWith(n)); }
@@ -2200,9 +2234,59 @@ function menuFind() {
   const q = text.slice(start + 1, cursor);
   if (/\s/.test(q) || (cursor < text.length && !/\s/.test(text[cursor]))) return null;
   const key = q.toLowerCase(), list = picks.routes.filter(r => r.words.some(w => w.startsWith(key)));
+  if (picks.draw && ['draw', '그림'].some(w => w.startsWith(key))) list.push({ title: S.drawRow, word: 'draw', hint: S.drawHint });
   return list.length ? { kind: '/', at: start, end: cursor, list } : null;
 }
+// "/draw " typed first while the Mac has a picture model (picks.draw): its option panel in the list's place. A half-typed
+// "--s" narrows the options (a tap or Tab fills the name); the Mac reads the rest (POST /api/draw/check, the parser that
+// sends it) and says what would be drawn, or in red why not. Sending is not blocked. Folding is kept in this browser.
+let drawFolded = localStorage.getItem('drawFolded') === '1', drawShut = false, drawSeen = { text: null, data: null }, drawTimer = null;
+function drawText() { const v = $('text').value, m = /^\s*\/(draw|그림)\s/i.exec(v); return picks.draw && m ? v.slice(m[0].length) : null; }
+function drawRead(text) {
+  const words = text.split(/\s+/).filter(Boolean), last = words[words.length - 1] || '', m = /^(?:--|—|–)([A-Za-z]*)$/.exec(last);
+  if (m && !/\s$/.test(text)) {
+    const name = m[1].toLowerCase(), list = picks.draw.options.filter(o => o.name.startsWith(name));
+    if (list.length && !(list.length === 1 && list[0].name === name && !list[0].value)) return { completions: list, body: text.slice(0, text.length - last.length) };
+  }
+  return { completions: [], body: text };
+}
+function drawAsk(body) {
+  if (drawSeen.text === body) return;
+  drawSeen = { text: body, data: drawSeen.data };
+  clearTimeout(drawTimer);
+  drawTimer = setTimeout(async () => {
+    try { const data = await api('/api/draw/check', { text: '/draw ' + body, room: chatId || undefined }); if (drawSeen.text === body) { drawSeen.data = data; renderMenu(); } } catch (err) {}
+  }, 250);
+}
+function drawPanel() {
+  const text = drawText();
+  if (text === null || drawShut) return '';
+  const d = picks.draw, r = drawRead(text), data = drawSeen.data || {};
+  drawAsk(r.body);
+  const ratio = (/^(\d+:\d+)\s/.exec(r.body + ' ') || [])[1], ar = [...r.body.matchAll(/(?:--|—|–)(?:ar|ratio)[ =](\d+:\d+)/g)].pop();
+  const shape = (ar && ar[1]) || (d.ratios.includes(ratio) ? ratio : '1:1');
+  const row = (o, act) => '<button type="button" class="pick" ' + act + '="' + esc(o.typed) + '"><code class="oname">--' + esc(o.name) + '</code><span class="osum">' + esc(o.summary) + '</span><span class="pright">' + esc(o.range) + '</span></button>';
+  let h = '<div class="dhead"><b>' + esc(d.title) + '</b><span class="dim">' + esc(d.model + ' · ' + S.drawDefault + '1:1 · ' + d.defaults) + '</span>' +
+    '<button type="button" data-fold="1">' + esc(drawFolded ? S.drawOpen : S.drawFold) + '</button><button type="button" data-close="1">' + esc(S.drawClose) + '</button></div>';
+  if (r.completions.length) h += r.completions.map(o => row(o, 'data-fill')).join('');
+  else if (!drawFolded) {
+    h += '<div class="dratios">' + esc(S.drawShape) + d.ratios.map(x => '<button type="button" class="' + (x === shape ? 'on' : '') + '" data-add="--ar ' + esc(x) + '">' + esc(x) + '</button>').join('') + '</div>';
+    h += d.options.map(o => row(o, 'data-add')).join('');
+    if (data.again) h += '<button type="button" class="pick" data-add="' + esc(data.again) + '"><span class="ptitle">↺ ' + esc(S.drawAgain) + '</span><code>' + esc(data.again) + '</code></button>';
+    h += d.examples.map(x => '<div class="dex">' + esc(x) + '</div>').join('');
+  }
+  const errors = data.errors || [];
+  if (drawSeen.data) h += '<div class="dread' + (errors.length ? ' bad' : '') + '">' + (errors.length ? errors.map(esc).join('<br>') : esc(S.drawReading + (data.preview || ''))) + '</div>';
+  return h + '<div class="pickNote">' + esc(r.completions.length ? S.drawFill : S.drawNote) + '</div>';
+}
+function drawAdd(token, fill) {
+  const t = $('text'), v = t.value;
+  const base = fill ? v.replace(/\S+$/, '') : v + (v && !/\s$/.test(v) ? ' ' : '');
+  t.value = base + token + (fill || token.endsWith(' ') ? '' : ' ');
+  t.focus(); t.setSelectionRange(t.value.length, t.value.length); grow(); menuUpdate();
+}
 function menuUpdate() {
+  if (drawText() === null) drawShut = false;
   const found = menuFind(), sig = found ? found.kind + found.at + ':' + $('text').value.slice(found.at, found.end) : null;
   if (!found || !menu || menu.sig !== sig) menuIndex = 0;
   if (sig !== menuShut) menuShut = null;   // closed by hand: shut until the word changes or goes
@@ -2213,8 +2297,9 @@ function menuClose() { menuShut = menu ? menu.sig : null; menu = null; renderMen
 function renderMenu() {
   const el = $('picker');
   if (menu && chipOpen) chipClose();
-  el.classList.toggle('hidden', !menu);
-  if (!menu) { el.innerHTML = ''; return; }
+  const draw = menu ? '' : drawPanel();
+  el.classList.toggle('hidden', !menu && !draw);
+  if (!menu) { el.innerHTML = draw; return; }
   el.innerHTML = menu.list.map((item, i) => '<button type="button" class="pick' + (i === menuIndex ? ' on' : '') + '" data-i="' + i + '" role="option">' +
     (menu.kind === '@'
       ? '<span class="aidot"' + colorStyle(item.color) + '></span><span class="plabel">' + esc(item.label) + '</span><span class="pright">' + esc(item.usage || '') + '</span>'
@@ -2236,7 +2321,16 @@ function menuPick(i) {
 }
 // Pressing a row keeps the keyboard up (the box keeps focus); leaving the box closes the list.
 $('picker').addEventListener('mousedown', e => e.preventDefault());
-$('picker').addEventListener('click', e => { const b = e.target.closest('.pick'); if (b) menuPick(+b.dataset.i); });
+$('picker').addEventListener('click', e => {
+  const d = e.target.closest('[data-add],[data-fill],[data-fold],[data-close]');
+  if (d && !menu) {
+    if (d.dataset.fold) { drawFolded = !drawFolded; localStorage.setItem('drawFolded', drawFolded ? '1' : '0'); renderMenu(); }
+    else if (d.dataset.close) { drawShut = true; renderMenu(); }
+    else drawAdd(d.dataset.add || d.dataset.fill, !!d.dataset.fill);
+    return;
+  }
+  const b = e.target.closest('.pick'); if (b && menu) menuPick(+b.dataset.i);
+});
 $('text').addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== $('text') && menu) menuClose(); }, 200));
 $('text').addEventListener('click', menuUpdate);
 $('text').addEventListener('keyup', e => { if (e.key.startsWith('Arrow') && !menu) menuUpdate(); });
@@ -2244,6 +2338,11 @@ $('text').addEventListener('keyup', e => { if (e.key.startsWith('Arrow') && !men
 const fineKeyboard = matchMedia('(hover: hover) and (pointer: fine)');
 $('text').addEventListener('keydown', e => {
   if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (!menu && drawText() !== null && !drawShut) {
+    const r = drawRead(drawText());
+    if (e.key === 'Tab' && !e.shiftKey && r.completions.length) { e.preventDefault(); drawAdd(r.completions[0].typed, true); return; }
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); drawShut = true; renderMenu(); return; }
+  }
   if (!menu) {
     if (e.key === 'Enter' && !e.shiftKey && fineKeyboard.matches) {
       e.preventDefault();

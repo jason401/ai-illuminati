@@ -205,7 +205,7 @@ func testPhoneServer() {
     let markdown = String(decoding: RemotePage.html(), as: UTF8.self)
     testRemoteComposerKeys(markdown)
     testRemoteCodeCards(markdown)
-    expect(markdown.contains("function pictureLine(l, places)") && markdown.contains("markdown(t.text, t.places, !!t.waiting)") && markdown.contains("PICS.test(l)"),
+    expect(markdown.contains("function pictureLine(l, places, made)") && markdown.contains("markdown(t.text, t.places, !!t.waiting, t.made)") && markdown.contains("PICS.test(l)"),
            "phone page: [Picture N] lines are drawn as their pictures, in place")
     // A local picture the Mac could not show is a card on the page too; its "Load again" has the Mac look again and
     // save what it finds (both devices then show it). The big view has a Save button.
@@ -269,6 +269,12 @@ func testPhoneServer() {
     let page = String(decoding: RemotePage.html(), as: UTF8.self)
     expect(page.contains("id=\"picker\"") && page.contains("function menuFind()") && page.contains("setPicks(data)") && page.contains("{ text, images, mentions }")
            && page.contains("function loadComposer(key, refreshModels)"), "phone page: the @ and / lists above the message box, picks sent with the message")
+    // "/draw": the Mac's parser reads the phone's line (a phone dash counts as "--"), the panel and the line under a picture.
+    let check = call("POST", "/api/draw/check", ["text": "/draw 16:9 a cat —steps 80", "room": room.uuidString])
+    expect(check.0 == 200 && ((check.1["errors"] as? [String])?.count ?? 0) == 1 && check.1["preview"] != nil,
+           "phone server: /draw check says why a line would not draw: \(check.1)")
+    expect(page.contains("function drawPanel()") && page.contains("/api/draw/check") && page.contains("function madeLine(made, link)"),
+           "phone page: the /draw option panel and the settings line under a picture")
     // The message box's chips (the Mac's account, model and thinking pickers): they come with a plain chat, a pick on the
     // phone is saved in the chat (so the Mac's chips show it), and what the chat cannot take is refused.
     func chips() -> [String: Any] { call("GET", "/api/chat/\(room.uuidString)").1["config"] as? [String: Any] ?? [:] }

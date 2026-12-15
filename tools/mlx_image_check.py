@@ -4,6 +4,8 @@ A fake Hugging Face snapshot in the original layout (names, float32 DiT, torch c
 the manifest comes last and a cut conversion is not loaded; one stage and two stages give the same latent; a cancel
 stops between steps and the next request works; the decoded image has the asked size; img2img runs only the steps its
 strength leaves, and the encoder can be added later to a folder converted without it.
+A tiny random Qwen-Image 2.1 goes the same way in its groups (DiT and VAE first, the text encoder later), then draws,
+redraws a picture and edits one by words (the vision tower and the picture's block before the new one).
 """
 import json
 import os
@@ -17,7 +19,7 @@ import mlx.core as mx
 import mlx.nn as nn
 from mlx.utils import tree_flatten
 
-from mlx_image import convert, engine, png, weights, zimage
+from mlx_image import convert, engine, png, qwen21, weights, zimage
 
 T = {"all_f_patch_size": [1], "all_patch_size": [2], "axes_dims": [16, 16, 16], "axes_lens": [64, 32, 32],
      "cap_feat_dim": 64, "dim": 192, "in_channels": 16, "n_heads": 4, "n_kv_heads": 4, "n_layers": 4,
@@ -80,8 +82,119 @@ def fake_snapshot(src):
     tok.save(os.path.join(src, "tokenizer", "tokenizer.json"))
 
 
+Q_T = {"attention_head_dim": 32, "axes_dims_rope": [8, 12, 12], "causal_condition": True, "context_in_dim": 64, "eps": 1e-6,
+       "in_channels": 16, "mlp_ratio": 3, "num_attention_heads": 2, "num_layers": 2, "out_channels": 16, "patch_size": 1}
+Q_VAE = {"base_dim": 8, "decoder_base_dim": 12, "dim_mult": [1, 1, 2, 4, 4], "num_res_blocks": 1, "z_dim": 16,
+         "temperal_downsample": [False, True, True, True], "in_channels": 4, "out_channels": 4,
+         "latents_mean": [0.1] * 16, "latents_std": [2.0] * 16}
+Q_VISION = {"depth": 3, "deepstack_visual_indexes": [0, 1, 2], "hidden_size": 32, "intermediate_size": 64, "num_heads": 2,
+            "num_position_embeddings": 16, "out_hidden_size": 64, "patch_size": 16, "spatial_merge_size": 2,
+            "temporal_patch_size": 2, "in_channels": 3}
+
+
+def qwen_snapshot(src):
+    """A fake Qwen-Image 2.1 snapshot in the original layout; returns the image pad token's id."""
+    mx.random.seed(2)
+    torch = lambda v: v.transpose(0, 3, 1, 2) if v.ndim == 4 else v
+    dump(os.path.join(src, "model_index.json"), {"_class_name": "QwenImage21Pipeline", "sample_sigmas": [1.0, 0.9, 0.6]})
+    dump(os.path.join(src, "transformer", "config.json"), Q_T)
+    dump(os.path.join(src, "vae", "config.json"), Q_VAE)
+    dump(os.path.join(src, "scheduler", "scheduler_config.json"), {"shift": 1.0, "use_dynamic_shifting": False})
+    dit = {k: v * 0.2 if v.ndim > 1 else v for k, v in tree_flatten(qwen21.Embed(Q_T).parameters())}
+    for i in range(Q_T["num_layers"]):
+        dit.update({"transformer_blocks.%d.%s" % (i, k): v * 0.2 if v.ndim > 1 else v
+                    for k, v in tree_flatten(qwen21.Block(64, 2, 3, 1e-6).parameters())})
+    mx.save_safetensors(os.path.join(src, "transformer", "a.safetensors"), {k: v.astype(mx.bfloat16) for k, v in dit.items()})
+    vae = {"decoder." + k: torch(v) for k, v in tree_flatten(qwen21.VAEDecoder(Q_VAE).parameters()) if not k.startswith("post_quant_conv.")}
+    vae.update({k: torch(v) for k, v in tree_flatten(qwen21.VAEDecoder(Q_VAE).post_quant_conv.parameters()) for k in ["post_quant_conv." + k]})
+    enc = qwen21.VAEEncoder(Q_VAE)
+    vae.update({"encoder." + k: torch(v) for k, v in tree_flatten(enc.parameters()) if not k.startswith("quant_conv.")})
+    vae.update({"quant_conv." + k: torch(v) for k, v in tree_flatten(enc.quant_conv.parameters())})
+    vae = {k: v.reshape(-1, 1, 1, 1) if k.endswith(".gamma") else v for k, v in vae.items()}
+    vae["decoder.up_blocks.0.upsampler.time_conv.weight"] = mx.zeros((96, 48, 1, 1))     # never runs on one frame
+    mx.save_safetensors(os.path.join(src, "vae", "diffusion_pytorch_model.safetensors"), vae)
+    from tokenizers import Tokenizer, models, pre_tokenizers
+    special = ["<|im_start|>", "<|im_end|>", "<|vision_start|>", "<|vision_end|>", "<|image_pad|>"]
+    vocab = {"<unk>": 0}
+    for w in special + "system user assistant a cat red hat on the".split():
+        vocab[w] = len(vocab)
+    tok = Tokenizer(models.WordLevel(vocab, unk_token="<unk>"))
+    tok.pre_tokenizer = pre_tokenizers.Whitespace()
+    tok.add_special_tokens(special)
+    os.makedirs(os.path.join(src, "processor"), exist_ok=True)
+    tok.save(os.path.join(src, "processor", "tokenizer.json"))
+    dump(os.path.join(src, "processor", "tokenizer_config.json"), {})
+    dump(os.path.join(src, "processor", "processor_config.json"), {})
+    c = {"num_attention_heads": 4, "num_key_value_heads": 2, "head_dim": 16, "hidden_size": 64, "intermediate_size": 128,
+         "rms_norm_eps": 1e-6, "rope_theta": 1e6, "vocab_size": 64, "num_hidden_layers": 3}
+    dump(os.path.join(src, "text_encoder", "config.json"), {"text_config": c, "vision_config": Q_VISION,
+         "image_token_id": vocab["<|image_pad|>"], "vision_start_token_id": vocab["<|vision_start|>"],
+         "vision_end_token_id": vocab["<|vision_end|>"]})
+    text = {"model.language_model.embed_tokens.weight": nn.Embedding(c["vocab_size"], c["hidden_size"]).weight,
+            "model.language_model.norm.weight": mx.ones((64,)), "lm_head.weight": mx.zeros((c["vocab_size"], 64))}
+    for i in range(c["num_hidden_layers"]):
+        text.update({"model.language_model.layers.%d.%s" % (i, k): v for k, v in tree_flatten(zimage.TextLayer(c).parameters())})
+    vision = {k: v for k, v in tree_flatten(qwen21.Vision(Q_VISION).parameters())}
+    vision["patch_embed.proj.weight"] = vision["patch_embed.proj.weight"].reshape(32, 3, 2, 16, 16)
+    text.update({"model.visual." + k: v for k, v in vision.items()})
+    return text, vocab["<|image_pad|>"]
+
+
+def qwen_check(root):
+    src, out = os.path.join(root, "qsnap"), os.path.join(root, "qout")
+    text, _ = qwen_snapshot(src)
+    rev = "1" * 40
+    # Group 1: the DiT and VAE downloaded, the text encoder not yet (its config only): no manifest, finished parts kept.
+    part = convert.convert(src, out, group_size=32, repo="fake/qwen", revision=rev, emit=lambda **kw: None)
+    check(part.get("missing") == ["text"] and not os.path.exists(os.path.join(out, "manifest.json")), "Qwen: first group leaves no manifest")
+    mx.save_safetensors(os.path.join(src, "text_encoder", "model.safetensors"), {k: v.astype(mx.bfloat16) for k, v in text.items()})
+    os.rename(os.path.join(src, "transformer"), os.path.join(root, "gone"))   # the first group's original is removed by now
+    os.makedirs(os.path.join(src, "transformer"))
+    dump(os.path.join(src, "transformer", "config.json"), Q_T)
+    steps = []
+    m = convert.convert(src, out, group_size=32, repo="fake/qwen", revision=rev, emit=lambda **kw: steps.append(kw))
+    check(m["family"] == "qwen-image-2.1" and steps[-1]["of"] == 3 and weights.verify(out) == []
+          and set(m["parts"]) >= {"embed", "blocks", "vae", "vae_encoder", "text", "vision", "tokenizer"}
+          and m["memory"]["resident"] > 0 and "edit" in m["can"] and not os.path.exists(os.path.join(out, ".parts.json")),
+          "Qwen: the second group finishes the manifest")
+    fam = qwen21.Qwen21(out, weights.read_manifest(out))
+    W, H = 96, 64
+    check(fam.sigmas(3) == [1.0, 0.9, 0.6, 0.0] and len(fam.sigmas(6)) == 7 and fam.sigmas(6)[2] == 0.9, "Qwen: the model's own sigmas")
+    seen = []
+    img, info = engine.generate(fam, engine.stages_for(fam), "a cat", W, H, seed=1, steps=3, keep_text=False,
+                                progress=lambda i, n: seen.append(i))
+    check(img.shape[:2] == (H, W) and img.dtype == mx.uint8 and seen == [1, 2, 3] and fam.text is None, "Qwen: draws, text dropped")
+    try:
+        fam.prepare(5, 80, 64)
+        check(False, "Qwen: sizes must be multiples of 32")
+    except ValueError:
+        check(True, "Qwen: sizes must be multiples of 32")
+    cond = fam.encode("a cat")
+    ctx = fam.prepare(cond.shape[0], W, H)
+    fam.condition(cond, ctx)
+    x0 = engine.noise(fam, W, H, 3)
+    temb = fam.temb(0.9)
+
+    def run(stages):
+        h = fam.pre(x0, temb, ctx)
+        for s in stages:
+            h = s(h, temb, ctx)
+        return h
+    check(mx.array_equal(run(engine.stages_for(fam)), run(engine.stages_for(fam, (1,)))).item(), "Qwen: one stage == two stages")
+    import numpy as np
+    photo = np.asarray(img)[..., :3].copy()
+    img2, info = engine.generate(fam, engine.stages_for(fam), "a cat", W, H, seed=1, steps=3, image=photo, strength=0.6)
+    check(img2.shape[:2] == (H, W) and info["start"] == 1 and abs(info["keep"] - 0.1) < 1e-3, "Qwen: img2img from the model's sigmas")
+    edited, _ = engine.generate(fam, engine.stages_for(fam), "a red hat on the cat", W, H, seed=1, steps=2, refs=[photo])
+    e = fam.encode_edit("a red hat", [photo])
+    check(edited.shape[:2] == (H, W) and [r[0] for r in e["runs"]] == ["text", "image", "text"] and e["runs"][1][1:] == (2, 3)
+          and e["states"].shape[0] == sum(r[1] if r[0] == "text" else r[1] * r[2] for r in e["runs"]),
+          "Qwen: an edit reads the picture (2x3 tokens) with the words and draws")
+
+
 def main():
     root = tempfile.mkdtemp(prefix="mlx-image-check-")
+    qwen_check(root)
     src, out = os.path.join(root, "snapshot"), os.path.join(root, "out")
     fake_snapshot(src)
 

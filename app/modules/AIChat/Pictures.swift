@@ -49,7 +49,7 @@ enum Pictures {
             the whole resulting picture, not as an instruction; it keeps the layout and colors, and cannot add one object to one spot. \
             A picture model on this Mac draws it (one to three minutes) and the picture replaces the block. It cannot write legible text: put no words, letters, labels or \
             numbers in the request. Exception: charts of real data and diagrams whose labels, numbers or arrows must be exact. \
-            \(svg)
+            \(svg)\(editLine())\(modelsLine())
             """
             : delegate
             ? """
@@ -70,6 +70,33 @@ enum Pictures {
         Pictures by the user or other AIs are attached as images, in order (Image 1, Image 2, …); look at them before you comment on them.
         Never claim you made or saw a picture you did not.
         """
+    }
+
+    // When a model here edits by words (Qwen-Image 2.1): how an AI asks for an edit instead of a redraw.
+    static func editLine() -> String {
+        guard ImageEngine.installed().contains(where: { $0.supported && $0.edits }) else { return "" }
+        return """
+        \nTo change one thing in a photo or picture of this chat (add or remove an object, change a color, the sky, the \
+        clothes, the words on a sign), write "edit: image 3" (its Image number) instead of from and strength, and write the \
+        paragraph as the change itself in English, e.g. "Put a red knitted hat on the cat. Keep everything else the same." \
+        The picture keeps everything you do not mention.
+        """
+    }
+
+    // With two or more picture models here: which ones, and when an AI's block names one ("model: …"). A model that draws
+    // transparency or text is named for those pictures; everything else stays with the default (the user's ●).
+    static func modelsLine() -> String {
+        let models = ImageEngine.installed().filter(\.supported)
+        guard models.count > 1, let standard = ImageEngine.chosen else { return "" }
+        let names = models.map { $0.alias + ($0.repo == standard.repo ? " (default)" : "") }.joined(separator: ", ")
+        var line = "\nPicture models on this Mac: \(names). Leave out a model line to use the default. Add \"model: <name>\" when the user asks for one"
+        if let alpha = models.first(where: { $0.can.contains("alpha") }), alpha.repo != standard.repo {
+            line += ", and \"model: \(alpha.alias)\" for a picture on a transparent background (say \"transparent background\" in the paragraph)"
+        }
+        if let qwen = models.first(where: { $0.repo.lowercased().contains("qwen") }) {
+            line += ". \(qwen.alias) can write a few short words in a picture: for a sign, title or label of a few words put \"model: \(qwen.alias)\" and the exact words in quotes"
+        }
+        return line + "."
     }
 
     // What a picture maker is asked to do for another AI's ```picture request. `paints`: with its image tool, else as SVG.

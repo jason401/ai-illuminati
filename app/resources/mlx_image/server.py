@@ -2,11 +2,15 @@
 
     python -m mlx_image.server --model FOLDER [--port 8090] [--parent PID]
 
-GET  /v1/models                  {"data": [{"id", "kind": "image", "family", "defaults", "img2img"}]} (also what `ensure` waits for)
+GET  /v1/models                  {"data": [{"id", "kind": "image", "family", "defaults", "img2img", "can"}]} (also what `ensure`
+                                 waits for); defaults.multiple: what width and height must be multiples of (16 if absent)
 POST /v1/images/generations      {"prompt", "size": "1024x768" or "ratio": "4:3", "seed", "steps", "shift", "stream"}
      img2img: also "image": base64 of the starting picture as raw RGB bytes, exactly the size's width x height x 3
-     (the app crops and scales it), and "strength" (above 0 up to 1, default 0.8: how much of it is drawn again)
+     (the app crops and scales it), and "strength" (above 0 up to 1, default: the model's defaults.strength or 0.8)
+     edit: "image" with "edit": true instead of a strength, for a model whose "can" has "edit": the prompt says what to
+     change in the picture (Qwen-Image 2.1 reads both); the new picture has the request's size
      stream: text/event-stream, {"step": 3, "of": 8} ... then {"done": true, "b64_png", "seconds", "peak_gb", ...}
+     ("alpha": true when the PNG is RGBA: the model drew transparent pixels)
      else:   {"data": [{"b64_json"}], "seconds", "seed", ...} (the OpenAI shape)
 One picture at a time; a second request waits for the first. A client that goes away stops its picture between steps.
 """
@@ -43,19 +47,21 @@ class Engine:
     def info(self):
         m = self.manifest
         return {"id": m["name"], "object": "model", "kind": "image", "family": m["family"], "defaults": m.get("defaults", {}),
-                "img2img": bool(m["parts"].get("vae_encoder"))}
+                "img2img": bool(m["parts"].get("vae_encoder")), "can": m.get("can") or ["draw", "img2img"]}
 
-    def draw(self, prompt, width, height, seed, steps, progress, cancelled, shift=None, image=None, strength=None):
-        if self.family.text is None:
+    def draw(self, prompt, width, height, seed, steps, progress, cancelled, shift=None, image=None, strength=None, edit=False):
+        if self.family.text is None and not hasattr(self.family, "load_text"):     # a family that reloads it itself
             self.family = type(self.family)(self.folder, self.manifest)
             self.stages = self.engine.stages_for(self.family)
         self.mx.reset_peak_memory()
         if image is not None:
             import numpy as np
             image = np.frombuffer(image, dtype=np.uint8).reshape(height, width, 3)
+        refs = [image] if edit else None
         img, info = self.engine.generate(self.family, self.stages, prompt, width, height, seed=seed, steps=steps,
                                          shift=self.manifest["config"]["scheduler"]["shift"] if shift is None else shift,
-                                         progress=progress, cancelled=cancelled, image=image, strength=strength)
+                                         progress=progress, cancelled=cancelled, image=None if edit else image,
+                                         strength=strength, keep_text=getattr(self.family, "keep_text", True), refs=refs)
         self.mx.clear_cache()
         return bytes(memoryview(img)), info
 
@@ -104,11 +110,12 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("prompt is empty")
             defaults = self.server.engine.info().get("defaults", {})
             base = defaults.get("size") or "768x768"
+            multiple = int(defaults.get("multiple") or 16)          # Qwen-Image 2.1: 32 (a vision slot is 2x2 tokens)
             if not req.get("size") and req.get("ratio"):        # the picture's shape from the request, its size from the model
-                edge = schedule.parse_size(base)[0]
-                width, height = schedule.size_for(str(req["ratio"]), edge)
+                edge = schedule.parse_size(base, multiple=multiple)[0]
+                width, height = schedule.size_for(str(req["ratio"]), edge, multiple)
             else:
-                width, height = schedule.parse_size(req.get("size") or base)
+                width, height = schedule.parse_size(req.get("size") or base, multiple=multiple)
             steps = int(req.get("steps") or defaults.get("steps") or 8)
             if not 1 <= steps <= 50:
                 raise ValueError("steps must be between 1 and 50")
@@ -118,7 +125,11 @@ class Handler(BaseHTTPRequestHandler):
             shift = float(req["shift"]) if req.get("shift") is not None else None     # None: the model's own
             if shift is not None and not 0.5 <= shift <= 10:
                 raise ValueError("shift must be between 0.5 and 10")
-            image, strength = None, None
+            image, strength, edit = None, None, bool(req.get("edit"))
+            if edit and "edit" not in (self.server.engine.info().get("can") or []):
+                raise ValueError("this model cannot edit a picture by words")
+            if edit and (req.get("image") is None or req.get("strength") is not None):
+                raise ValueError("an edit needs an image and no strength")
             if req.get("image") is not None:
                 if not self.server.engine.info().get("img2img"):
                     raise ValueError("this model has no picture encoder yet: press Get in the models window again")
@@ -126,7 +137,8 @@ class Handler(BaseHTTPRequestHandler):
                 if len(raw) != width * height * 3:
                     raise ValueError("image must be %dx%d RGB bytes (%d), not %d bytes" % (width, height, width * height * 3, len(raw)))
                 image = raw
-                strength = float(req["strength"]) if req.get("strength") is not None else STRENGTH
+            if image is not None and not edit:
+                strength = float(req["strength"]) if req.get("strength") is not None else float(defaults.get("strength") or STRENGTH)
                 start = schedule.start_step(steps, strength)          # refuses a strength that leaves no step
             elif req.get("strength") is not None:
                 raise ValueError("strength needs an image")
@@ -168,7 +180,8 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 rgb, info = self.server.engine.draw(prompt, width, height, seed, steps,
                                                     lambda i, of: event({"step": i, "of": of}), cancelled, shift=shift,
-                                                    **({"image": image, "strength": strength} if image is not None else {}))
+                                                    **({"image": image, "strength": strength} if image is not None else {}),
+                                                    **({"edit": True} if edit else {}))
             except Exception as e:      # Cancelled included: the next request must still work
                 cancel = type(e).__name__ == "Cancelled"
                 self.log_message("%s", "cancelled" if cancel else "failed: %r" % e)
@@ -178,12 +191,17 @@ class Handler(BaseHTTPRequestHandler):
                 return event(msg) if stream else self.reply(500, msg)
             finally:
                 self.server.busy = False
-        data = base64.b64encode(png.encode(rgb, width, height)).decode()
+        channels = len(rgb) // (width * height)
+        data = base64.b64encode(png.encode(rgb, width, height, channels=channels)).decode()
         result = dict(info, seconds=round(time.time() - t0, 2), seed=seed, size="%dx%d" % (width, height), steps=steps)
         if shift is not None:
             result["shift"] = shift
-        if image is not None:
+        if edit:
+            result["edit"] = True
+        elif image is not None:
             result.update(strength=strength, start=start)
+        if channels == 4:
+            result["alpha"] = True
         if stream:
             event(dict(result, done=True, b64_png=data))
         else:

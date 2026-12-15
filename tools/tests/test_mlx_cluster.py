@@ -72,6 +72,22 @@ if args[0] == "--add-encoder":   # adds the picture encoder to a converted folde
     json.dump(m, open(os.path.join(out, "manifest.json"), "w")); sys.exit(0)
 src, out = args[0], args[1]
 assert os.path.exists(os.path.join(src, "model_index.json")), src
+if out.endswith("--qwen"):   # converted in groups: .parts.json keeps what is done, the manifest comes with the last group
+    os.makedirs(out, exist_ok=True)
+    state_path = os.path.join(out, ".parts.json")
+    state = json.load(open(state_path)) if os.path.exists(state_path) else {"done": {}}
+    if os.path.isdir(os.path.join(src, "transformer")): state["done"].update(dit={}, vae={})
+    if os.path.isdir(os.path.join(src, "text_encoder")):
+        if os.path.exists(os.path.join(os.environ["ROOT"], "convert-fails")): sys.exit(1)
+        state["done"]["text"] = {}
+    json.dump(state, open(state_path, "w"))
+    print(json.dumps({"convert": 1, "of": 1, "part": "group"}), flush=True)
+    if len(state["done"]) == 3:
+        json.dump({"format": 1, "family": "qwen-image-2.1", "bytes": 3000, "quant": {"bits": 4}, "parts": {},
+                   "memory": {"resident": 2000, "transient": 1000}, "source": {"repo": "fakeimg/qwen"}}, open(os.path.join(out, "manifest.json"), "w"))
+    else:
+        print(json.dumps({"partial": sorted(state["done"]), "missing": ["text"]}), flush=True)
+    sys.exit(0)
 os.makedirs(os.path.join(out, "dit"), exist_ok=True)
 if os.path.exists(os.path.join(os.environ["ROOT"], "convert-fails")):   # cut after the first part: no manifest
     print(json.dumps({"convert": 1, "of": 3, "part": "time"}), flush=True); sys.exit(1)
@@ -116,6 +132,14 @@ if repo.startswith("fakeimg/"):   # a diffusers repo: model_index.json, no confi
     # Like hf 2.x: each --include takes one value, other words are file names, and file names make it skip --include.
     include = [args[i + 1] for i, a in enumerate(args) if a == "--include"]
     names = [a for i, a in enumerate(args[2:], 2) if not a.startswith("--") and args[i - 1] not in ("--include", "--revision", "--cache-dir")]
+    open(os.path.join(root, "hf-includes.log"), "a").write(" ".join(include) + "\\n")
+    groups = [d for d in ("transformer", "text_encoder") if d + "/*" in include]
+    if groups:   # a model converted in groups (Qwen-Image 2.1): one group's folder and the small files
+        snap = os.path.join(base, "snapshots", "abc")
+        for d in groups + ["scheduler"]:
+            os.makedirs(os.path.join(snap, d), exist_ok=True); open(os.path.join(snap, d, "w.safetensors"), "w").write("x")
+        os.makedirs(os.path.join(base, "refs"), exist_ok=True); open(os.path.join(base, "refs", "main"), "w").write("abc")
+        open(os.path.join(snap, "model_index.json"), "w").write("{}"); sys.exit(0)
     if include == ["vae/*"]:   # a model converted before img2img: its VAE folder only, at the revision it came from
         rev = args[args.index("--revision") + 1]
         os.makedirs(os.path.join(base, "snapshots", rev, "vae"), exist_ok=True)
@@ -146,8 +170,10 @@ class Api(BaseHTTPRequestHandler):
         elif self.path.startswith("/api/models/fakeimg/"):
             body = {"siblings": [{"rfilename": "model_index.json", "size": 2}, {"rfilename": "transformer/a.safetensors", "size": 8000},
                                  {"rfilename": "assets/sample.png", "size": 10 ** 12}]}   # skipped: no room for it, and not needed
+            if "/qwen" in self.path:
+                body["siblings"].append({"rfilename": "text_encoder/model.safetensors", "size": 9000})
         elif self.path.startswith("/fakeimg/"):
-            body = {"_class_name": "FluxPipeline" if "/other/" in self.path else "ZImagePipeline"}
+            body = {"_class_name": "FluxPipeline" if "/other/" in self.path else "QwenImage21Pipeline" if "/qwen/" in self.path else "ZImagePipeline"}
         else:
             self.send_response(404); self.end_headers(); return
         data = json.dumps(body).encode()
@@ -362,6 +388,24 @@ class ClusterTests(unittest.TestCase):
         code, lines, _ = self.mlx("pull", "fake/model")
         self.assertIn("Install MLX", lines[-1]["here_error"])
 
+    def test_picture_model_in_groups(self):
+        # Qwen-Image 2.1's original (32 GB) comes one group at a time: each is downloaded, converted and removed first.
+        hub = self.root / "here/.cache/huggingface/hub"
+        self.mark("convert-fails")                                              # the text group fails: the DiT group stays done
+        code, lines, _ = self.mlx("pull", "fakeimg/qwen")
+        self.assertIn("Conversion failed", lines[-1]["here_error"])
+        self.assertTrue((hub / "mlx-images/fakeimg--qwen/.parts.json").exists())
+        self.assertFalse((hub / "mlx-images/fakeimg--qwen/manifest.json").exists())
+        self.mark("convert-fails", False)
+        log = self.root / "hf-includes.log"
+        log.write_text("")
+        code, lines, err = self.mlx("pull", "fakeimg/qwen")
+        self.assertEqual(lines[-1]["here"], "ok", err)
+        self.assertEqual([l.split()[0] for l in log.read_text().splitlines()], ["text_encoder/*"])   # the DiT group is not fetched again
+        self.assertFalse((hub / "models--fakeimg--qwen").exists())               # every original part removed
+        image = [m for m in self.mlx("models")[1][-1]["images"] if m["repo"] == "fakeimg/qwen"][0]
+        self.assertEqual((image["complete"], image["family"], image["resident_gb"], image["transient_gb"]), (True, "qwen-image-2.1", 0.0, 0.0))
+
     def test_picture_model_pull_list_serve_and_delete(self):
         hub = self.root / "here/.cache/huggingface/hub"
         code, lines, err = self.mlx("pull", "fakeimg/other")                   # refused before any download
@@ -385,7 +429,7 @@ class ClusterTests(unittest.TestCase):
         self.assertFalse((hub / "models--fakeimg--z").exists())                  # the original is gone after conversion
         _, lines, _ = self.mlx("models")
         self.assertEqual(lines[-1]["models"], [])                                # not an LLM
-        self.assertEqual(lines[-1]["images"], [{"repo": "fakeimg/z", "gb": 0.0, "complete": True, "family": "z-image", "bits": 4,
+        self.assertEqual(lines[-1]["images"], [{"repo": "fakeimg/z", "gb": 0.0, "resident_gb": None, "transient_gb": 0.0, "complete": True, "family": "z-image", "bits": 4,
                                                 "defaults": {"steps": 8}, "encoder": True, "supported": True}])
         code, lines, _ = self.mlx("serve", "--engine", "image", "--model", "fakeimg/z", "--pair")
         self.assertIn("this Mac alone", lines[-1]["error"])

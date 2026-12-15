@@ -30,6 +30,18 @@ class Fake:
         return rgb, {"text_s": 0.1, "steps_s": 0.2, "decode_s": 0.1, "peak_gb": 1.0}
 
 
+class Alpha(Fake):
+    """Qwen-Image 2.1's shape: sizes in multiples of 32, a picture with transparent pixels comes back RGBA."""
+
+    def info(self):
+        return dict(Fake.info(self), family="qwen-image-2.1", defaults={"steps": 8, "size": "512x512", "multiple": 32},
+                    can=["draw", "img2img", "alpha"])
+
+    def draw(self, prompt, width, height, seed, steps, progress, cancelled, shift=None, image=None, strength=None):
+        rgb, info = Fake.draw(self, prompt, width, height, seed, steps, progress, cancelled, shift, image, strength)
+        return bytes(b for i in range(0, len(rgb), 3) for b in rgb[i:i + 3] + b"\x80"), info
+
+
 class EngineParts(unittest.TestCase):
     def test_sigmas(self):
         s = schedule.sigmas(8, 3.0)
@@ -68,6 +80,11 @@ class EngineParts(unittest.TestCase):
         self.assertEqual(raw, b"".join(b"\x00" + rgb[y * 12:(y + 1) * 12] for y in range(4)))
         with self.assertRaises(ValueError):
             png.encode(rgb, 5, 4)
+        rgba = bytes(range(64))     # 4x4 with alpha: color type 6
+        data = png.encode(rgba, 4, 4, channels=4)
+        self.assertEqual(data[25], 6)
+        idat = data[data.index(b"IDAT") + 4:data.index(b"IEND") - 8]
+        self.assertEqual(zlib.decompress(idat), b"".join(b"\x00" + rgba[y * 16:(y + 1) * 16] for y in range(4)))
 
     def test_manifest_rules(self):
         with tempfile.TemporaryDirectory() as d:
@@ -168,6 +185,18 @@ class Server(unittest.TestCase):
         self.assertEqual([e.get("step") for e in events if "step" in e], [1, 2, 3])
         self.assertTrue(events[-1]["done"])
         self.assertEqual(png.decode_size(base64.b64decode(events[-1]["b64_png"])), (256, 256))
+
+    def test_multiple_and_alpha(self):
+        self.start(Alpha())
+        info = json.load(urllib.request.urlopen("http://127.0.0.1:%d/v1/models" % self.port))["data"][0]
+        self.assertEqual(info["can"], ["draw", "img2img", "alpha"])
+        out = json.load(self.post({"prompt": "a sticker", "ratio": "4:3"}))
+        data = base64.b64decode(out["data"][0]["b64_json"])
+        w, h = png.decode_size(data)
+        self.assertTrue(w % 32 == 0 and h % 32 == 0 and w > h, (w, h))
+        self.assertEqual((data[25], out["alpha"]), (6, True))
+        with self.assertRaisesRegex(urllib.error.HTTPError, "400"):
+            self.post({"prompt": "a cat", "size": "528x512"})            # a multiple of 16, not of 32
 
     def test_bad_requests(self):
         self.start(Fake())

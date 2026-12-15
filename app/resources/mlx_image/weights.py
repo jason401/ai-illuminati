@@ -23,7 +23,7 @@ def sha256(path):
     return h.hexdigest()
 
 
-def read_manifest(folder, families=("z-image",)):
+def read_manifest(folder, families=("z-image", "qwen-image-2.1")):
     path = os.path.join(folder, MANIFEST)
     if not os.path.exists(path):
         raise Unsupported("not converted yet: %s has no %s" % (folder, MANIFEST))

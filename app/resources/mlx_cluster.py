@@ -66,7 +66,11 @@ HF_FILES = os.environ.get("MLX_CLUSTER_HF_FILES") or HF_API.rsplit("/api", 1)[0]
 # the free-space rule all cover them too. The engine (mlx_image/) sits beside this file in the app.
 IMAGES = os.path.expanduser(os.environ.get("MLX_CLUSTER_IMAGES") or os.path.join(HUB, "mlx-images"))
 ENGINE = os.environ.get("MLX_CLUSTER_ENGINE") or os.path.dirname(os.path.abspath(globals().get("__file__") or "."))
-IMAGE_FAMILIES = {"ZImagePipeline": "z-image"}   # the same as mlx_image/convert.py FAMILIES (a test checks)
+IMAGE_FAMILIES = {"ZImagePipeline": "z-image", "QwenImage21Pipeline": "qwen-image-2.1"}   # = mlx_image/convert.py FAMILIES (a test checks)
+# A model whose original is too large to keep whole beside its conversion comes in groups: each one is downloaded,
+# converted and removed before the next (mlx_image/qwen21.py PARTS; .parts.json in the folder keeps finished groups).
+IMAGE_GROUPS = {"QwenImage21Pipeline": [("dit,vae", ("transformer/*", "vae/*")), ("text", ("text_encoder/*",))]}
+IMAGE_SMALL = ("model_index.json", "scheduler/*", "processor/*", "*/config.json")   # every group reads these
 IMAGE_FORMAT = 1                                 # the same as mlx_image/weights.py FORMAT
 IMAGE_FILES = ("*.json", "*.safetensors", "*.txt", "tokenizer/*")   # what conversion reads; no sample pictures
 IMAGE_GB = float(os.environ.get("MLX_CLUSTER_IMAGE_GB") or 2.5)      # work memory over the weights (1024x1024: 2.1 GB measured)
@@ -500,7 +504,11 @@ def image_models():
         m = read_json(os.path.join(folder, "manifest.json")) or {}
         repo = (m.get("source") or {}).get("repo") or name.replace("--", "/", 1)
         supported = m.get("family") in IMAGE_FAMILIES.values() and m.get("format", 0) <= IMAGE_FORMAT
+        mem = m.get("memory") or {}
         found.append({"repo": repo, "gb": round((m.get("bytes") or repo_bytes(folder)) / 1e9, 2),
+                      # in memory while drawing: what stays loaded, and what loads only while the prompt is read
+                      "resident_gb": round(mem["resident"] / 1e9, 2) if mem.get("resident") else None,
+                      "transient_gb": round(mem.get("transient", 0) / 1e9, 2),
                       "complete": bool(m), "family": m.get("family"),
                       "bits": (m.get("quant") or {}).get("bits"), "defaults": m.get("defaults") or {},
                       "encoder": bool((m.get("parts") or {}).get("vae_encoder")),
@@ -1503,6 +1511,8 @@ def pull_image(repo, revision, files, cls, venv, progress):
         progress(step="done", bytes=0, total=0)
         return
     ours = not had or bool(mark.get("ours"))
+    if cls in IMAGE_GROUPS:
+        return pull_groups(repo, revision, files, cls, venv, progress, folder, ours)
     import fnmatch
     wanted = dict((f, n) for f, n in files.items() if any(fnmatch.fnmatch(f, p) for p in IMAGE_FILES))
     total = sum(wanted.values())
@@ -1514,6 +1524,44 @@ def pull_image(repo, revision, files, cls, venv, progress):
     download(repo, revision, wanted, total, venv, progress, include=IMAGE_FILES, mark={"ours": ours})
     write_json(pull_mark(repo), {"state": "pulling", "revision": revision, "since": time.time(), "pid": os.getpid(), "boot": boot_time(),
                                  "ours": ours, "converted": True})   # converted: the download is done, conversion runs
+    convert_image(repo, revision, folder, venv, progress)
+    if ours:
+        hub_rm(repo, venv)      # also removes the pull mark: the converted folder is the model from here on
+    remove(pull_mark(repo))
+    progress(step="done", bytes=total, total=total)
+
+
+def pull_groups(repo, revision, files, cls, venv, progress, folder, ours):
+    """A model converted in groups (IMAGE_GROUPS): for each group not yet in the folder's .parts.json, download it with
+    the small files, convert it, remove the original. The disk holds one group's original at a time."""
+    import fnmatch
+    state = read_json(os.path.join(folder, ".parts.json")) or {}
+    if revision and state.get("revision") not in (None, revision):
+        state = {}          # another revision's groups: the conversion starts that folder over
+    done = set((state.get("done") or {}).keys())
+    todo = [(parts, pats) for parts, pats in IMAGE_GROUPS[cls] if not set(parts.split(",")) <= done]
+    pick = lambda pats: dict((f, n) for f, n in files.items() if any(fnmatch.fnmatch(f, p) for p in pats + IMAGE_SMALL))
+    sizes = [sum(pick(pats).values()) for _, pats in todo]
+    whole = sum(n for f, n in files.items() if f.endswith(".safetensors"))
+    free = disk_free_gb(HUB)
+    peak = max(sizes or [0]) * 1.3        # one group's original and its converted copy, for a moment
+    if free is not None and (free - peak / (1 << 30) < 3 or free - whole / 4 / (1 << 30) < 15):
+        raise Refused(say("디스크가 모자라요: 부품을 하나씩 받아도 잠깐 %.0fGB가 필요하고, 끝난 뒤 15GB 넘게 남아야 해요 (지금 %.0fGB 남음)." % (peak / 1e9, free),
+                          "Not enough disk: even one part at a time needs %.0f GB for a while, and more than 15 GB must stay free after (%.0f GB free now)." % (peak / 1e9, free)))
+    for (parts, pats), size in zip(todo, sizes):
+        wanted = pick(pats)
+        download(repo, revision, wanted, size, venv, progress, include=pats + IMAGE_SMALL, mark={"ours": ours})
+        write_json(pull_mark(repo), {"state": "pulling", "revision": revision, "since": time.time(), "pid": os.getpid(),
+                                     "boot": boot_time(), "ours": ours, "converted": True})
+        convert_image(repo, revision, folder, venv, progress, final=(parts, pats) == todo[-1])
+        if ours:
+            hub_rm(repo, venv)
+    remove(pull_mark(repo))
+    progress(step="done", bytes=sum(sizes), total=sum(sizes))
+
+
+def convert_image(repo, revision, folder, venv, progress, final=True):
+    """Runs mlx_image.convert on the downloaded snapshot; `final` false: a group that leaves the model unfinished."""
     ref = revision
     if not ref and os.path.exists(os.path.join(model_dir(repo), "refs", "main")):
         with open(os.path.join(model_dir(repo), "refs", "main")) as f:
@@ -1546,12 +1594,8 @@ def pull_image(repo, revision, files, cls, venv, progress):
                     pass
         errors.seek(0)
         err = errors.read().decode(errors="replace").strip().splitlines()
-    if child.returncode != 0 or not os.path.exists(os.path.join(folder, "manifest.json")):
+    if child.returncode != 0 or (final and not os.path.exists(os.path.join(folder, "manifest.json"))):
         raise Refused(say("변환하지 못했어요: ", "Conversion failed: ") + (last or (err[-1] if err else ""))[-300:])
-    if ours:
-        hub_rm(repo, venv)      # also removes the pull mark: the converted folder is the model from here on
-    remove(pull_mark(repo))
-    progress(step="done", bytes=total, total=total)
 
 
 def pull_encoder(repo, folder, files, venv, progress, had):
@@ -2002,7 +2046,12 @@ def cmd_serve(args):
             ips = (cfg["my_ip"], cfg["peer_ip"]) if via_ssh else (state["my_ip"], state["peer_ip"])
         unload_ollama()
         share = have[0]["gb"] * 1e9 / (1 << 30) / (ranks if args.pair else 1)   # ranks on this Mac alone share its memory
-        check_memory(memory(), share + (IMAGE_GB if image else KV_GB), say("이 Mac", "This Mac"), read=memory, push=args.push)
+        work = IMAGE_GB if image else KV_GB
+        if image and have[0].get("resident_gb"):
+            # A text encoder loaded only to read the prompt (Qwen-Image 2.1) is gone before the picture's work memory is needed.
+            share = have[0]["resident_gb"] * 1e9 / (1 << 30)
+            work = max(work, have[0]["transient_gb"] * 1e9 / (1 << 30))
+        check_memory(memory(), share + work, say("이 Mac", "This Mac"), read=memory, push=args.push)
         server = ["-m", "mlx_lm", "server", "--model", args.model, "--host", "127.0.0.1", "--port", str(args.port)]
         if pair and args.pipeline:
             server.append("--pipeline")

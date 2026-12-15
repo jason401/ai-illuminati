@@ -1,4 +1,4 @@
-"""Hugging Face Z-Image snapshot -> the engine's folder (4-bit by default), one part at a time.
+"""Hugging Face picture model snapshot -> the engine's folder (4-bit by default), one part at a time.
 
     python -m mlx_image.convert SNAPSHOT OUT [--bits 4|8|16] [--repo R --revision SHA]
     python -m mlx_image.convert --add-encoder SNAPSHOT OUT     a folder converted before the encoder was kept: only
@@ -7,6 +7,8 @@
 Peak memory stays near one block (the original transformer is float32: a block is about 0.8 GB before it is cast).
 Progress is one JSON object per line: {"convert": done, "of": total, "part": name}. manifest.json comes last, so a cut
 conversion leaves a folder that nothing loads; running again starts that folder over.
+Qwen-Image 2.1 (qwen21.convert) converts what the snapshot has of its three groups and keeps finished groups across
+runs; until the last group it prints {"partial": [...], "missing": [...]} instead of {"done": ...}.
 """
 import argparse
 import json
@@ -16,7 +18,7 @@ import sys
 
 from . import weights
 
-FAMILIES = {"ZImagePipeline": "z-image"}
+FAMILIES = {"ZImagePipeline": "z-image", "QwenImage21Pipeline": "qwen-image-2.1"}
 
 
 def read(path):
@@ -88,6 +90,9 @@ def convert(src, out, bits=4, group_size=64, repo=None, revision=None, emit=None
 
     emit = emit or (lambda **kw: print(json.dumps(kw), flush=True))
     family = family_of(src)
+    if family == "qwen-image-2.1":
+        from . import qwen21
+        return qwen21.convert(src, out, bits, group_size, repo, revision, emit)
     if os.path.exists(os.path.join(out, weights.MANIFEST)):
         raise FileExistsError("already converted: %s" % out)
     if os.path.isdir(out):
@@ -215,6 +220,9 @@ def main(argv=None):
     except (weights.Unsupported, FileExistsError) as e:
         print(json.dumps({"error": str(e)}), flush=True)
         return 2
+    if "partial" in m:          # a model converted in groups: the next download brings the rest
+        print(json.dumps({"partial": m["partial"], "missing": m["missing"]}), flush=True)
+        return 0
     print(json.dumps({"done": True, "bytes": m["bytes"]}), flush=True)
     return 0
 

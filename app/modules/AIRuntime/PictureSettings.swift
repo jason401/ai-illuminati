@@ -15,10 +15,15 @@ public struct PictureSettings: Codable, Equatable {
     // the AIs' Image 2). The picture itself comes with the request (an attached photo, or `from` found in the chat).
     public var strength: Double?
     public var from: String?
+    // Another picture model of this Mac for this one picture (ImageEngine.model(named:): "qwen", a repo, a title).
+    public var model: String?
+    // An edit by words of the picture `from` names ("--edit 3", "edit: image 3"): a model that edits reads the picture
+    // and the words (what to change), instead of redrawing it at a strength.
+    public var edit: Bool?
     public init(ratio: String? = nil, size: String? = nil, steps: Int? = nil, seed: Int? = nil, shift: Double? = nil,
-                strength: Double? = nil, from: String? = nil) {
+                strength: Double? = nil, from: String? = nil, model: String? = nil, edit: Bool? = nil) {
         self.ratio = ratio; self.size = size; self.steps = steps; self.seed = seed; self.shift = shift
-        self.strength = strength; self.from = from
+        self.strength = strength; self.from = from; self.model = model; self.edit = edit
     }
 
     public static let ratios = ["1:1", "4:3", "3:4", "16:9", "9:16", "3:2", "2:3"]
@@ -40,6 +45,8 @@ public struct PictureSettings: Codable, Equatable {
         Option(name: "seed", value: "42", range: "0–4294967295", ko: "같은 그림 다시 그리기 (번호가 같으면 같은 그림)", en: "Same picture again (same number, same picture)", aliases: []),
         Option(name: "strength", value: "0.8", range: "0.1–1 · 0.8", ko: "원본을 얼마나 바꿀지 (0.7까지는 거의 그대로, 0.8 화풍 바뀜, 0.9부터 새 그림)", en: "How much of the picture changes (to 0.7 it stays, 0.8 restyles, 0.9+ is new)", aliases: []),
         Option(name: "from", value: "last", range: "N · last", ko: "채팅의 그림 N을 원본으로 (last: 마지막 사진·그림)", en: "Start from the chat's picture N (last: the latest one)", aliases: []),
+        Option(name: "edit", value: "3", range: "N · last", ko: "채팅의 그림 N을 말로 고치기 (편집되는 모델만, 설명엔 바꿀 것만: put a red hat on the cat)", en: "Edit the chat's picture N by words (a model that edits; write only the change: put a red hat on the cat)", aliases: []),
+        Option(name: "model", value: "qwen", range: "qwen · z-image", ko: "이 그림만 다른 그림 모델로 (모델 창에서 받은 것)", en: "This picture with another picture model (one from the models window)", aliases: []),
         Option(name: "draft", value: "", range: "= --steps 4", ko: "빠른 초안", en: "Quick draft", aliases: []),
         Option(name: "hq", value: "", range: "= --size 1024", ko: "크게", en: "Larger", aliases: []),
         Option(name: "ar", value: "16:9", range: "1:1 4:3 3:4 16:9 9:16 3:2 2:3", ko: "비율 (맨 앞에 16:9만 써도 같음)", en: "Shape (or 16:9 first)", aliases: ["ratio", "aspect"]),
@@ -68,17 +75,21 @@ public struct PictureSettings: Codable, Equatable {
     // The model's own values, for what is not set.
     public struct Defaults: Equatable {
         public var edge: Int, steps: Int, shift: Double
-        public init(edge: Int = 768, steps: Int = 8, shift: Double = 3) { self.edge = edge; self.steps = steps; self.shift = shift }
+        public var multiple: Int               // width and height are multiples of this
+        public var strength: Double            // img2img when none is written (Qwen-Image 2.1: 0.6, its schedule is steeper)
+        public init(edge: Int = 768, steps: Int = 8, shift: Double = 3, multiple: Int = 16, strength: Double = PictureSettings.defaultStrength) {
+            self.edge = edge; self.steps = steps; self.shift = shift; self.multiple = multiple; self.strength = strength
+        }
     }
 
     // The picture's pixels: an exact size, about size² pixels in the ratio's shape, else the model's own size in that shape.
     // nil when the size does not fit the engine (each side 256–2048).
     // With a starting picture and no shape written, the picture's own shape (`source`, its width and height).
     public func pixels(_ defaults: Defaults = Defaults(), source: (Int, Int)? = nil) -> (width: Int, height: Int)? {
-        let shaped: (Int, Int)
-        if let exact = Self.exact(size) { shaped = exact }
-        else if ratio == nil, let (w, h) = source, w > 0, h > 0 { shaped = Self.shape(Double(w), Double(h), edge: size.flatMap(Int.init) ?? defaults.edge) }
-        else { shaped = Self.shape(ratio ?? "1:1", edge: size.flatMap(Int.init) ?? defaults.edge) }
+        let shaped: (Int, Int), m = Double(defaults.multiple)
+        if let (w, h) = Self.exact(size) { shaped = (Int((Double(w) / m).rounded()) * defaults.multiple, Int((Double(h) / m).rounded()) * defaults.multiple) }
+        else if ratio == nil, let (w, h) = source, w > 0, h > 0 { shaped = Self.shape(Double(w), Double(h), edge: size.flatMap(Int.init) ?? defaults.edge, multiple: m) }
+        else { shaped = Self.shape(ratio ?? "1:1", edge: size.flatMap(Int.init) ?? defaults.edge, multiple: m) }
         return (256...2048).contains(shaped.0) && (256...2048).contains(shaped.1) ? shaped : nil
     }
     // mlx_image/schedule.py size_for, rounding the same way (Python's round is to even).
@@ -116,7 +127,8 @@ public struct PictureSettings: Codable, Equatable {
         if let seed { lines.append("seed: \(seed)") }
         if let shift { lines.append("shift: " + Self.number(shift)) }
         if let strength { lines.append("strength: " + Self.number(strength)) }
-        if let from { lines.append("from: " + from) }
+        if let from { lines.append((edit == true ? "edit: " : "from: ") + from) }
+        if let model { lines.append("model: " + model) }
         return lines.joined(separator: "\n")
     }
     static func number(_ value: Double) -> String { value == value.rounded() ? String(Int(value)) : String(value) }
@@ -151,9 +163,17 @@ public struct PictureSettings: Codable, Equatable {
         case "strength":
             guard let n = Double(value), n.isFinite, (0.1...1).contains(n) else { return L("strength는 0.1–1이야 (기본 \(Self.number(Self.defaultStrength))). 예: --strength 0.5", "Strength goes from 0.1 to 1 (default \(Self.number(Self.defaultStrength))). E.g. --strength 0.5") }
             strength = n
+        case "model":
+            guard !value.isEmpty, value.count <= 80, value.allSatisfy({ $0.isLetter || $0.isNumber || "-_./".contains($0) }) else {
+                return L("--model 뒤에는 그림 모델 이름을 적어 줘. 예: --model qwen", "Write a picture model's name after --model. E.g. --model qwen")
+            }
+            model = value
         case "from":
             guard let ref = Self.reference(value) else { return L("--from 뒤에는 그림 번호나 last를 적어 줘. 예: --from 3, --from last", "Write a picture number or last after --from. E.g. --from 3, --from last") }
             from = ref
+        case "edit":
+            guard let ref = Self.reference(value) else { return L("--edit 뒤에는 고칠 그림 번호나 last를 적어 줘. 예: --edit 3", "Write the number of the picture to edit, or last, after --edit. E.g. --edit 3") }
+            from = ref; edit = true
         default:
             return L("모르는 설정 \(name)", "Unknown setting \(name)")
         }
@@ -178,8 +198,19 @@ public struct PictureSettings: Codable, Equatable {
         return L("그림 \(ref)에서", "from picture \(ref)")
     }
 
+    // "그림 3 편집", "첨부 사진 편집": an edit by words, in the panel and the line under the picture.
+    static func editLabel(_ ref: String?) -> String {
+        guard let ref else { return L("첨부 사진 편집", "attached photo edited") }
+        if ref == "last" { return L("마지막 그림 편집", "latest picture edited") }
+        if ref.hasPrefix("image ") { return L("Image \(ref.dropFirst(6)) 편집", "Image \(ref.dropFirst(6)) edited") }
+        return L("그림 \(ref) 편집", "picture \(ref) edited")
+    }
+
     // Settings that go together: an exact size has its own shape, and a shaped size must still fit.
     func conflicts() -> String? {
+        if edit == true, strength != nil {
+            return L("--edit은 강도 없이 써. 그림을 말로 고치는 거라 --strength가 필요 없어.", "--edit takes no strength: it changes the picture by words, so leave out --strength.")
+        }
         if let ratio, Self.exact(size) != nil {
             return L("비율(\(ratio))과 정확한 크기(\(size!))는 같이 못 써. 하나만 적어 줘.", "A shape (\(ratio)) and an exact size (\(size!)) cannot go together. Write one.")
         }
@@ -295,9 +326,12 @@ public struct PictureSettings: Codable, Equatable {
             let edge = size.flatMap(Int.init) ?? defaults.edge
             parts.append(L("원본 모양 · \(edge)² 픽셀", "the photo's shape · \(edge)² pixels"))
         } else if let (w, h) = pixels(defaults) { parts.append((size == nil && ratio != nil ? ratio! + " → " : "") + "\(w)×\(h)") }
-        if start {
+        if start, edit == true {
+            parts.append(Self.editLabel(attached ? nil : from))
+            parts.append("\(steps ?? defaults.steps) step")
+        } else if start {
             parts.append(Self.fromLabel(attached ? nil : from))
-            parts.append(Self.strengthLine(steps: steps ?? defaults.steps, strength: strength ?? Self.defaultStrength, shift: shift ?? defaults.shift))
+            parts.append(Self.strengthLine(steps: steps ?? defaults.steps, strength: strength ?? defaults.strength, shift: shift ?? defaults.shift))
         } else {
             parts.append("\(steps ?? defaults.steps) step")
         }
@@ -321,6 +355,8 @@ public struct PictureSettings: Codable, Equatable {
         - 예: `/draw 16:9 a lighthouse at dusk --hq` · `/draw a red fox in snow --draft --seed 7`
         - **사진에서 다시 그리기:** 사진 1장을 첨부하거나 `--from 3`(그림 3), `--from last`(마지막 사진·그림)를 적어. 설명은 명령("바꿔줘")이 아니라 결과 그림을 영어로 써. 예: `/draw watercolor painting of a cat on a sofa` (강도를 안 적으면 0.8)
         - `--strength`: 0.7까지는 거의 원본 그대로 세부만 다듬고, 0.8은 배치를 두고 화풍을 바꾸고, 0.9와 1은 새 그림이야. step 수로 나뉘어서 8 step이면 8칸뿐이야(0.4와 0.5가 같음). 더 잘게는 `--steps 16`.
+        - **말로 고치기:** `/draw put a red hat on the cat --edit 3`처럼 바꿀 것만 영어로 쓰면 나머지는 그대로 둬. 편집되는 모델(Qwen-Image 2.1 Turbo)이 있어야 해.
+        - **모델 고르기:** 그림 모델이 여럿이면 모델 창의 [기본]이 그려. 한 장만 다른 모델: `--model qwen`.
         """, """
         **/draw options**\(model.map { " · \($0)" } ?? "") — default: 1:1 · \(defaults.edge)×\(defaults.edge) · \(defaults.steps) steps · random seed. An option is for this one picture only.
 
@@ -333,6 +369,8 @@ public struct PictureSettings: Codable, Equatable {
         - E.g. `/draw 16:9 a lighthouse at dusk --hq` · `/draw a red fox in snow --draft --seed 7`
         - **From a photo:** attach one photo, or write `--from 3` (picture 3) or `--from last` (the latest photo or picture). Describe the result, not a command. E.g. `/draw watercolor painting of a cat on a sofa` (no strength: 0.8)
         - `--strength`: up to 0.7 the picture stays and only details change, 0.8 restyles it keeping the layout, 0.9 and 1 draw anew. It moves in whole steps: 8 steps give 8 levels (0.4 and 0.5 are the same). Finer: `--steps 16`.
+        - **Edit by words:** `/draw put a red hat on the cat --edit 3` changes only what you write and keeps the rest. Needs a model that edits (Qwen-Image 2.1 Turbo).
+        - **Pick a model:** with several picture models the [Default] one in the models window draws. Another one for one picture: `--model qwen`.
         """)
     }
 }
@@ -355,6 +393,8 @@ public struct PictureMade: Codable, Equatable {
     public var ran: Int?
     public var keep: Double?
     public var from: Int?
+    public var repo: String?          // the model's alias when this Mac has more than one: a copied command names it
+    public var edit: Bool?            // edited by words from picture `from` (or an attached photo)
     public init(prompt: String, width: Int, height: Int, steps: Int, seed: Int, shift: Double? = nil, seconds: Double? = nil,
                 model: String? = nil, ignored: [String]? = nil, strength: Double? = nil, ran: Int? = nil, keep: Double? = nil, from: Int? = nil) {
         self.prompt = prompt; self.width = width; self.height = height; self.steps = steps; self.seed = seed
@@ -363,7 +403,9 @@ public struct PictureMade: Codable, Equatable {
     }
     public var line: String {
         var parts = ["\(width)×\(height)", "\(steps) step", "seed \(seed)"]
-        if let strength {
+        if edit == true {
+            parts[1] = PictureSettings.editLabel(from.map(String.init)) + " · \(steps) step"
+        } else if let strength {
             parts[1] = PictureSettings.fromLabel(from.map(String.init)) + " · " + L("강도 ", "strength ") + PictureSettings.number(strength)
                 + " → \(ran ?? steps)/\(steps) step" + (keep.map { " · " + L("사진 ", "photo ") + PictureSettings.percent($0) } ?? "")
         }
@@ -377,7 +419,8 @@ public struct PictureMade: Codable, Equatable {
     public var command: String {
         "/draw " + prompt.split(whereSeparator: \.isNewline).joined(separator: " ") + " --size \(width)x\(height) --steps \(steps) --seed \(seed)"
             + (shift.map { " --shift " + PictureSettings.number($0) } ?? "")
-            + (from.map { " --from \($0)" } ?? "") + (strength.map { " --strength " + PictureSettings.number($0) } ?? "")
+            + (from.map { (edit == true ? " --edit " : " --from ") + "\($0)" } ?? "") + (strength.map { " --strength " + PictureSettings.number($0) } ?? "")
+            + (repo.map { " --model " + $0 } ?? "")
     }
     // The settings that draw it again, for "↺ the last picture" in the option panel.
     public var again: String { "--size \(width)x\(height) --seed \(seed)" }
@@ -385,6 +428,7 @@ public struct PictureMade: Codable, Equatable {
         "drawn on this Mac\(model.map { " by " + $0 } ?? ""): size \(width)x\(height), steps \(steps), seed \(seed)"
             + (shift.map { ", shift " + PictureSettings.number($0) } ?? "")
             + (strength.map { ", redrawn " + (from.map { "from picture \($0)" } ?? "from an attached photo") + " at strength " + PictureSettings.number($0) } ?? "")
+            + (edit == true ? ", edited by words " + (from.map { "from picture \($0)" } ?? "from an attached photo") : "")
             + ", prompt: \"\(prompt.prefix(300))\""
     }
 }

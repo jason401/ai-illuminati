@@ -510,6 +510,10 @@ struct MLXTab: View {
         if !store.images.isEmpty {
             LocalNote(text: L("채팅의 모델 메뉴에서 🖼 Illuminati 그림을 켜면 그 방의 그림을 이 Mac이 그려요. 그리는 동안은 다른 로컬 모델이 내려가요.",
                               "Turn on 🖼 Illuminati pictures in a chat's model menu and this Mac draws that chat's pictures. Other local models leave memory while it draws."))
+            if store.images.filter(\.supported).count > 1 {
+                LocalNote(text: L("그림 모델이 여럿이면 [기본]이 그려요. 한 장만 다른 모델로: /draw … --model qwen. 메모리에는 한 번에 하나만 올라가고, 바꿀 때 내렸다 다시 올려요.",
+                                  "With several picture models the [Default] one draws. Another one for one picture: /draw … --model qwen. Only one is in memory at a time; switching unloads it and loads the other."))
+            }
         }
     }
 
@@ -524,6 +528,17 @@ struct MLXTab: View {
             Button { store.imagePulls[repo]?.cancellation.cancel() } label: { Image(systemName: "xmark.circle") }.buttonStyle(.plainHit).foregroundStyle(.secondary)
                 .help(L("받기 취소", "Cancel download"))
         } else if have {
+            // ● the default picture model, when there are two or more: /draw and the AIs' blocks use it unless they name another.
+            let runnable = store.images.filter(\.supported)
+            if runnable.count > 1, runnable.contains(where: { $0.repo == repo }) {
+                if ImageEngine.chosen?.repo == repo {
+                    Label(L("기본", "Default"), systemImage: "largecircle.fill.circle").font(.system(size: 10)).foregroundStyle(.green)
+                        .help(L("그냥 /draw 하거나 AI가 그림을 부탁할 때 이 모델이 그려요. 한 장만 다른 모델: --model", "Draws for /draw and the AIs' pictures. Another model for one picture: --model"))
+                } else {
+                    Button(L("기본으로", "Make Default")) { ImageEngine.preferred = repo; store.objectWillChange.send() }
+                        .help(L("그냥 /draw 하거나 AI가 그림을 부탁할 때 이 모델로 그려요", "Use this model for /draw and the AIs' pictures"))
+                }
+            }
             if part {
                 Button(L("사진 부품 받기", "Get Photo Part")) { store.pullImage(repo, title: title) }
                     .disabled(noMLX)

@@ -266,7 +266,8 @@ public final class Discussion: ObservableObject {
         let request = parsed.request
         let (source, why) = Self.drawSource(parsed.settings, attached: images, turns: conversation(id).turns)
         if let why { return why }
-        if source != nil, ImageEngine.chosen?.img2img == false {
+        let drawer = ImageEngine.model(for: parsed.settings).model
+        if source != nil, drawer?.img2img == false {
             return L("그림 모델에 아직 사진 부품이 없어요. 모델 창의 MLX 그림 모델에서 [사진 부품 받기]를 눌러 주세요 (약 170MB).",
                      "The picture model has no photo part yet. Press Get Photo Part in the models window (MLX picture models, about 170 MB).")
         }
@@ -288,7 +289,7 @@ public final class Discussion: ObservableObject {
         workers[id] = worker
         runningRooms.insert(id)
         stoppingRooms.remove(id)
-        let speaker = L("이 Mac", "This Mac") + (ImageEngine.chosen.map { " · " + $0.title } ?? "")
+        let speaker = L("이 Mac", "This Mac") + (drawer.map { " · " + $0.title } ?? "")
         worker.work.async {
             let steps: (Int, Int) -> Void = { step, of in
                 worker.changeTurn(id, index) { $0.status = L("이 Mac이 그림 그리는 중 \(step)/\(of)", "This Mac is drawing \(step)/\(of)") }

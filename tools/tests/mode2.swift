@@ -3467,6 +3467,37 @@ func testImageEngine() {
     expect(ImageEngine.parse("a cat\nratio: 5:4").ratio == nil, "an unknown ratio is left to the model's default")
     expect(models[0].defaults == .init(edge: 768, steps: 8, shift: 3), "the model's own values: \(models[0].defaults)")
 
+    // Two picture models: the default (catalog order until one is picked), --model / "model:" for one picture, an edit
+    // going to the one that edits.
+    manifest("Qwen--Qwen-Image-2.1-Turbo", #"{"format": 1, "family": "qwen-image-2.1", "bytes": 10300000000, "source": {"repo": "Qwen/Qwen-Image-2.1-Turbo"}, "defaults": {"steps": 8, "size": "1024x1024", "multiple": 32, "strength": 0.6}, "can": ["draw", "img2img", "edit", "alpha"], "parts": {"vae_encoder": "vae/encoder.safetensors"}}"#)
+    UserDefaults.app.removeObject(forKey: "pictureModel")
+    let qwen = ImageEngine.model(named: "qwen")
+    expect(qwen?.repo == "Qwen/Qwen-Image-2.1-Turbo" && qwen?.edits == true && qwen?.alias == "qwen-image-2.1-turbo"
+           && qwen?.defaults == .init(edge: 1024, steps: 8, shift: 3, multiple: 32, strength: 0.6), "a model by a part of its name: \(String(describing: qwen))")
+    expect(ImageEngine.chosen?.repo == "Tongyi-MAI/Z-Image-Turbo", "nothing picked: the catalog's first (the quick one) is the default")
+    expect(ImageEngine.model(named: "image") == nil && ImageEngine.model(named: "z-image-turbo")?.repo == "Tongyi-MAI/Z-Image-Turbo",
+           "a name two models share picks none; an alias picks one")
+    expect(ImageEngine.model(for: .init(model: "qwen")).model?.repo == "Qwen/Qwen-Image-2.1-Turbo"
+           && ImageEngine.model(for: .init(model: "flux")) == (ImageEngine.chosen, "flux")
+           && ImageEngine.model(for: .init(from: "3", edit: true)).model?.repo == "Qwen/Qwen-Image-2.1-Turbo"
+           && ImageEngine.model(for: .init(from: "3", model: "z-image", edit: true)).model?.repo == "Qwen/Qwen-Image-2.1-Turbo",
+           "--model for one picture; an unknown name is reported; an edit goes to the model that edits")
+    ImageEngine.preferred = "Qwen/Qwen-Image-2.1-Turbo"
+    expect(ImageEngine.chosen?.repo == "Qwen/Qwen-Image-2.1-Turbo", "the picked default draws")
+    UserDefaults.app.removeObject(forKey: "pictureModel")
+    let edit = PictureSettings.typed("put a red hat on the cat --edit 3")
+    expect(edit.settings.from == "3" && edit.settings.edit == true && edit.errors.isEmpty && edit.request == "put a red hat on the cat\nedit: 3"
+           && ImageEngine.parse(edit.request).settings == edit.settings, "--edit N names the picture and makes it an edit: \(edit)")
+    expect(!PictureSettings.typed("a hat --edit 3 --strength 0.5").errors.isEmpty, "an edit takes no strength")
+    expect(ImageEngine.parse("a hat\nedit: image 2\nmodel: qwen").settings == .init(from: "image 2", model: "qwen", edit: true),
+           "an AI's edit: and model: lines")
+    expect(PictureSettings.typed("a cat --model qwen").request == "a cat\nmodel: qwen", "--model is one more line of the request")
+    var editMade = PictureMade(prompt: "a hat", width: 1024, height: 1024, steps: 8, seed: 1)
+    editMade.edit = true; editMade.from = 3; editMade.repo = "qwen-image-2.1-turbo"
+    expect(editMade.command.hasSuffix("--edit 3 --model qwen-image-2.1-turbo") && editMade.line.contains(L("그림 3 편집", "picture 3 edited")),
+           "a copied edit draws the same edit with the same model: \(editMade.command)")
+    try? fm.removeItem(atPath: folder + "/Qwen--Qwen-Image-2.1-Turbo")
+
     // Settings: one parser for "/draw … --steps 4", the panel and the phone; AI blocks' lines are lenient.
     func typed(_ text: String) -> PictureSettings.Typed { PictureSettings.typed(text) }
     var t = typed("16:9 an orange cat on the moon --steps 4 --seed 42")
@@ -3740,6 +3771,21 @@ func testImageEngine() {
         expect(body["image"] == nil && body["strength"] == nil && picture.made.ignored == ["from image 2", "strength 0.4"],
                "from: without the picture draws from the words and says so: \(picture.made.line)")
     } else { expect(false, "draw failed") }
+    // An edit by words: a model that edits gets the picture with "edit" and no strength, in its own multiple of 32.
+    manifest("Qwen--Qwen-Image-2.1-Turbo", #"{"format": 1, "family": "qwen-image-2.1", "bytes": 1, "source": {"repo": "Qwen/Qwen-Image-2.1-Turbo"}, "defaults": {"steps": 8, "size": "1024x1024", "multiple": 32, "strength": 0.6}, "can": ["draw", "img2img", "edit", "alpha"], "parts": {"vae_encoder": "vae/encoder.safetensors"}}"#)
+    if case .success(let picture) = ImageEngine.draw("Put a red hat on the fox\nedit: 3", source: URL(fileURLWithPath: wide), cancellation: nil, progress: nil) {
+        let body = (try? Data(contentsOf: URL(string: "http://127.0.0.1:\(port)/last")!)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
+        expect(body["edit"] as? Bool == true && body["strength"] == nil && body["size"] as? String == "1184x896" && body["image"] != nil
+               && picture.made.edit == true && picture.made.from == 3 && picture.made.model?.contains("Qwen") == true
+               && picture.made.repo == "qwen-image-2.1-turbo", "the edit goes to Qwen at 1024² pixels in the photo's shape: \(body["size"] ?? "") \(picture.made.command)")
+    } else { expect(false, "edit draw failed") }
+    if case .failure(let why) = ImageEngine.draw("Put a red hat on the fox\nedit: 3", cancellation: nil, progress: nil) {
+        expect("\(why)".contains("--edit 3") , "an edit without its picture says so: \(why)")
+    } else { expect(false, "an edit without a picture drew") }
+    try? fm.removeItem(atPath: folder + "/Qwen--Qwen-Image-2.1-Turbo")
+    if case .failure(let why) = ImageEngine.draw("Put a red hat on the fox\nedit: 3", source: URL(fileURLWithPath: wide), cancellation: nil, progress: nil) {
+        expect("\(why)".contains("Qwen-Image 2.1"), "without a model that edits it says which to get: \(why)")
+    } else { expect(false, "edited without a model that edits") }
     let result = ImageEngine.draw("A red fox in snow\nratio: 4:3", cancellation: nil, progress: nil, steps: { step, _ in steps.append(step) })
     let sent = (try? Data(contentsOf: URL(string: "http://127.0.0.1:\(port)/last")!)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
     if case .success(let picture) = result {

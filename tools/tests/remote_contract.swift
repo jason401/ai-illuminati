@@ -1,4 +1,6 @@
 import Foundation
+import ImageIO
+import Network
 import AIRemote
 
 // The promises of the AIRemote module, checked from outside it with only its public API (run_mode2.sh).
@@ -68,7 +70,7 @@ for candidate in UInt16(47390)...UInt16(47420) {
     if (try? s.start()) != nil { server = s; port = candidate; break }
 }
 expect(server?.running == true, "the server starts on a free port")
-var lastTag: String?
+var lastTag: String?, lastCache: String?
 func fetch(_ path: String, key: String? = nil, body: String? = nil, tag: String? = nil) -> (Int, Data) {
     var request = URLRequest(url: URL(string: "http://127.0.0.1:\(port)\(path)")!)
     request.cachePolicy = .reloadIgnoringLocalCacheData
@@ -78,6 +80,7 @@ func fetch(_ path: String, key: String? = nil, body: String? = nil, tag: String?
     var result: (Int, Data)?
     URLSession.shared.dataTask(with: request) { data, response, _ in
         lastTag = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "ETag")
+        lastCache = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Cache-Control")
         result = ((response as? HTTPURLResponse)?.statusCode ?? 0, data ?? Data())
     }.resume()
     let deadline = Date().addingTimeInterval(10)
@@ -101,6 +104,80 @@ let again = fetch("/api/chat/x", key: key, tag: tag)
 expect(again.0 == 304 && again.1.isEmpty && lastTag == tag, "the same answer again: an empty 304")
 expect(fetch("/api/chat/y", key: key, tag: tag).0 == 200, "another answer: the whole of it")
 expect(fetch("/api/chat/x/send", key: key, body: "{}", tag: tag).0 == 200, "a POST is always answered")
+expect(lastCache == "no-store", "JSON answers are not kept")
 server?.stop()
 expect(server?.running == false, "stopped")
+
+// Pictures over a slow link (the iPhone on a bad cell connection): a picture may be kept by the phone, `?w=` gives a small
+// JPEG (a picture that uses transparency stays PNG), and a connection is closed only when nothing moves, not after a fixed time.
+func png(_ side: Int, clear: Bool) -> Data {
+    let context = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side * 4, space: CGColorSpaceCreateDeviceRGB(),
+                            bitmapInfo: (clear ? CGImageAlphaInfo.premultipliedLast : .noneSkipLast).rawValue)!
+    let bytes = context.data!.bindMemory(to: UInt8.self, capacity: side * side * 4)
+    for i in 0..<(side * side * 4) { bytes[i] = UInt8.random(in: 0...255) }
+    for p in 0..<(side * side) { bytes[p * 4 + 3] = clear && p < side * side / 2 ? 0 : 255; if bytes[p * 4 + 3] == 0 { bytes[p * 4] = 0; bytes[p * 4 + 1] = 0; bytes[p * 4 + 2] = 0 } }
+    let out = NSMutableData(), dest = CGImageDestinationCreateWithData(out, "public.png" as CFString, 1, nil)!
+    CGImageDestinationAddImage(dest, context.makeImage()!, nil)
+    _ = CGImageDestinationFinalize(dest)
+    return out as Data
+}
+func longSide(_ data: Data) -> Int {
+    let p = CGImageSourceCopyPropertiesAtIndex(CGImageSourceCreateWithData(data as CFData, nil)!, 0, nil) as? [CFString: Any] ?? [:]
+    return max(p[kCGImagePropertyPixelWidth] as? Int ?? 0, p[kCGImagePropertyPixelHeight] as? Int ?? 0)
+}
+let photo = png(1200, clear: false), see = png(400, clear: true), blob = Data((0..<(3 << 20)).map { UInt8($0 % 251) })
+server = nil
+for candidate in UInt16(47421)...UInt16(47450) {
+    let s = RemoteServer(port: candidate, key: key, page: { Data() }, idle: 0.6, total: 30) { request in
+        switch request.path {
+        case "/api/image/photo": return RemoteResponse(type: "image/png", body: photo)
+        case "/api/image/clear": return RemoteResponse(type: "image/png", body: see)
+        case "/api/blob": return RemoteResponse(type: "application/octet-stream", body: blob)
+        default: return .error(404, "no picture")
+        }
+    }
+    if (try? s.start()) != nil { server = s; port = candidate; break }
+}
+expect(server?.running == true, "the picture server starts")
+var whole = fetch("/api/image/photo", key: key)
+for _ in 0..<20 where whole.0 == 0 { whole = fetch("/api/image/photo", key: key) }
+expect(whole.0 == 200 && whole.1 == photo && photo.count > 256 << 10, "a big picture comes whole, piece by piece")
+expect(lastCache?.hasPrefix("private, max-age=") == true, "a picture may be kept by the phone: \(lastCache ?? "-")")
+let small = fetch("/api/image/photo?w=300", key: key).1
+expect(small.starts(with: [0xFF, 0xD8]) && longSide(small) == 300 && small.count * 4 < photo.count,
+       "?w= gives a small JPEG: \(small.count) bytes, \(longSide(small)) px")
+let clearSmall = fetch("/api/image/clear?w=100", key: key).1
+expect(clearSmall.starts(with: [0x89, 0x50, 0x4E, 0x47]) && longSide(clearSmall) <= 400, "a see-through picture stays PNG")
+expect(fetch("/api/image/none?w=100", key: key).0 == 404 && lastCache == "no-store", "a missing picture is not kept")
+// A raw client: what came and how long until the server closed.
+func slowRead(_ request: String?, pause: TimeInterval) -> (Data, TimeInterval) {
+    let started = Date(), q = DispatchQueue(label: "contract.client")
+    let client = NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!, using: .tcp)
+    var got = Data(), done = false
+    func next() {
+        client.receive(minimumIncompleteLength: 1, maximumLength: 128 << 10) { chunk, _, finished, error in
+            if let chunk { got.append(chunk) }
+            if finished || error != nil { done = true } else { q.asyncAfter(deadline: .now() + pause) { next() } }
+        }
+    }
+    client.stateUpdateHandler = { state in
+        switch state {
+        case .ready:
+            if let request { client.send(content: Data(request.utf8), completion: .contentProcessed { _ in }) }
+            next()
+        case .failed, .cancelled: done = true
+        default: break
+        }
+    }
+    client.start(queue: q)
+    let deadline = Date().addingTimeInterval(20)
+    while !done && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+    client.cancel()
+    return (got, Date().timeIntervalSince(started))
+}
+let silent = slowRead(nil, pause: 0)
+expect(silent.0.isEmpty && silent.1 > 0.4 && silent.1 < 5, "a connection where nothing moves closes after idle: \(silent.1) s")
+let slow = slowRead("GET /api/blob?k=\(key) HTTP/1.1\r\nHost: x\r\n\r\n", pause: 0.05)
+expect(slow.0.suffix(blob.count) == blob && slow.1 > 0.6, "a download slower than idle but moving comes whole: \(slow.0.count) bytes in \(slow.1) s")
+server?.stop()
 print("PASS: AIRemote contract")

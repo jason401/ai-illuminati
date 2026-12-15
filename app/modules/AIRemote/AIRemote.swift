@@ -1,5 +1,6 @@
 import Foundation
 import CryptoKit
+import ImageIO
 import Network
 import Security
 import AILocalization
@@ -26,6 +27,7 @@ public struct RemoteResponse {
     public var type: String
     public var body: Data
     var etag: String?
+    var cache: String?      // nil: no-store (the chat JSON changes every poll)
     public init(status: Int = 200, type: String, body: Data) { self.status = status; self.type = type; self.body = body }
     // Sorted keys: the same content is the same bytes, so the polling page sees no change (and does not redraw) when
     // nothing changed. Unsorted, a Swift dictionary's key order differed between answers.
@@ -39,7 +41,7 @@ public struct RemoteResponse {
         let reason = [200: "OK", 304: "Not Modified", 400: "Bad Request", 401: "Unauthorized", 404: "Not Found", 409: "Conflict", 413: "Payload Too Large"][status] ?? "Error"
         var head = "HTTP/1.1 \(status) \(reason)\r\nContent-Type: \(type)\r\n" + (status == 304 ? "" : "Content-Length: \(body.count)\r\n")   // a 304 has no body
         if let etag { head += "ETag: \(etag)\r\n" }
-        head += "Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n"
+        head += "Cache-Control: \(cache ?? "no-store")\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n"
         return Data(head.utf8) + body
     }
 }
@@ -104,9 +106,14 @@ public final class RemoteServer {
     private let push: RemotePush?
     private var listener: NWListener?
     private let queue = DispatchQueue(label: "AIRemote.server")
+    private let idle: TimeInterval, total: TimeInterval
+    static let chunk = 64 << 10
 
-    public init(port: UInt16, key: String, page: @escaping () -> Data, icon: Data? = nil, push: RemotePush? = nil, handler: @escaping Handler) {
+    // idle: a connection where nothing moves that long is closed; total: the most any one may take.
+    public init(port: UInt16, key: String, page: @escaping () -> Data, icon: Data? = nil, push: RemotePush? = nil,
+                idle: TimeInterval = 60, total: TimeInterval = 15 * 60, handler: @escaping Handler) {
         self.port = port; self.key = key; self.page = page; self.icon = icon; self.push = push; self.handler = handler
+        self.idle = idle; self.total = total
     }
 
     public var running: Bool { listener != nil }
@@ -127,25 +134,51 @@ public final class RemoteServer {
 
     public func stop() { listener?.cancel(); listener = nil }
 
-    private func accept(_ connection: NWConnection) {
-        connection.start(queue: queue)
-        read(connection, Data())
-        // A phone that stops mid-upload must not hold the connection forever.
-        queue.asyncAfter(deadline: .now() + 120) { connection.cancel() }
+    // One phone connection, used on the server queue. A phone that stops mid-upload or mid-download must not hold it
+    // forever, but a slow one that keeps moving must not be cut either (a 1 MB picture over a bad cell link takes minutes):
+    // it closes after `idle` with nothing read or sent, or after `total` in all (one trickling a byte a minute).
+    final class Link {
+        let connection: NWConnection
+        private let queue: DispatchQueue, idle: TimeInterval, deadline: DispatchTime
+        private var timer: DispatchWorkItem?
+        init(_ connection: NWConnection, queue: DispatchQueue, idle: TimeInterval, total: TimeInterval) {
+            self.connection = connection; self.queue = queue; self.idle = idle; deadline = .now() + total
+        }
+        func moved() {
+            timer?.cancel()
+            let item = DispatchWorkItem { [weak self] in self?.close() }
+            timer = item
+            queue.asyncAfter(deadline: min(.now() + idle, deadline), execute: item)
+        }
+        func close() { timer?.cancel(); timer = nil; connection.cancel() }
     }
 
-    private func read(_ connection: NWConnection, _ sofar: Data) {
-        connection.receive(minimumIncompleteLength: 1, maximumLength: 1 << 20) { [weak self] chunk, _, finished, error in
-            guard let self else { connection.cancel(); return }
+    private func accept(_ connection: NWConnection) {
+        let link = Link(connection, queue: queue, idle: idle, total: total)
+        connection.start(queue: queue)
+        link.moved()
+        read(link, Data())
+    }
+
+    private func read(_ link: Link, _ sofar: Data) {
+        link.connection.receive(minimumIncompleteLength: 1, maximumLength: 1 << 20) { [weak self] chunk, _, finished, error in
+            guard let self else { link.close(); return }
             var data = sofar
-            if let chunk { data.append(chunk) }
+            if let chunk, !chunk.isEmpty { data.append(chunk); link.moved() }
             switch RemoteHTTP.parse(data) {
             case .more:
-                if finished || error != nil { connection.cancel() } else { self.read(connection, data) }
+                if finished || error != nil { link.close() } else { self.read(link, data) }
             case .bad(let status):
-                self.send(connection, .error(status, "bad request"))
+                self.send(link, RemoteResponse.error(status, "bad request").bytes, from: 0)
             case .done(let request):
-                DispatchQueue.main.async { self.send(connection, self.respond(request)) }
+                // The handler on the main queue; making a small picture (decode, re-encode) off it and off the server queue.
+                DispatchQueue.main.async {
+                    let response = self.respond(request)
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        let bytes = Self.picture(request, response).bytes
+                        self.queue.async { self.send(link, bytes, from: 0) }
+                    }
+                }
             }
         }
     }
@@ -167,6 +200,45 @@ public final class RemoteServer {
         }
     }
 
+    // A chat picture never changes under its link (a new or reloaded one gets a new id), so the phone may keep it and
+    // not fetch it again. `?w=<px>`: the chat's small JPEG, at most w px on the long side (a 1 MB PNG becomes tens of KB
+    // over a slow link); the big view asks without it for the original.
+    static func picture(_ request: RemoteRequest, _ response: RemoteResponse) -> RemoteResponse {
+        guard request.path.hasPrefix("/api/"), response.status == 200, response.type.hasPrefix("image/") else { return response }
+        var response = response
+        response.cache = "private, max-age=604800"
+        if let w = request.query["w"].flatMap(Int.init), let small = shrink(response.body, side: min(max(w, 64), 4096)),
+           small.count < response.body.count {
+            response.type = small.starts(with: [0xFF, 0xD8]) ? "image/jpeg" : "image/png"; response.body = small
+        }
+        return response
+    }
+
+    static func shrink(_ data: Data, side: Int, quality: Double = 0.72) -> Data? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: side] as CFDictionary) else { return nil }
+        // JPEG has no transparency (see-through parts would turn black): a picture that uses it stays a smaller PNG.
+        let jpeg = opaque(image)
+        let out = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(out, (jpeg ? "public.jpeg" : "public.png") as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(dest, image, jpeg ? [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary : nil)
+        return CGImageDestinationFinalize(dest) ? out as Data : nil
+    }
+
+    // Many PNGs carry an alpha channel they never use, so the pixels decide, not the format.
+    static func opaque(_ image: CGImage) -> Bool {
+        if [.none, .noneSkipFirst, .noneSkipLast].contains(image.alphaInfo) { return true }
+        let w = image.width, h = image.height
+        guard let context = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+              let pixels = context.data else { return false }
+        context.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        let bytes = pixels.bindMemory(to: UInt8.self, capacity: w * h * 4)
+        return !stride(from: 3, to: w * h * 4, by: 4).contains { bytes[$0] < 255 }
+    }
+
     // The page polls every 1.5 s and the answer is mostly the same: a JSON answer gets its hash as ETag, and when the
     // page sends that back (If-None-Match) only an empty 304 goes over the network instead of the whole chat again.
     static func unchanged(_ request: RemoteRequest, _ response: RemoteResponse) -> RemoteResponse {
@@ -178,7 +250,14 @@ public final class RemoteServer {
         return response
     }
 
-    private func send(_ connection: NWConnection, _ response: RemoteResponse) {
-        connection.send(content: response.bytes, completion: .contentProcessed { _ in connection.cancel() })
+    // In 64 KB pieces, each one handed over counting as progress for the idle clock: whole, a slow picture showed none
+    // until the end. The phone (through tailscale serve) has to take a piece before the next fits in the send buffer.
+    private func send(_ link: Link, _ bytes: Data, from start: Int) {
+        let end = min(start + Self.chunk, bytes.count)
+        link.connection.send(content: bytes.subdata(in: start..<end), completion: .contentProcessed { [weak self] error in
+            guard let self, error == nil, end < bytes.count else { link.close(); return }
+            link.moved()
+            self.send(link, bytes, from: end)
+        })
     }
 }

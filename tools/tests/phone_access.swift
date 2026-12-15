@@ -211,6 +211,11 @@ func testPhoneServer() {
     // save what it finds (both devices then show it). The big view has a Save button.
     expect(markdown.contains("(m = missingLine(l))") && markdown.contains("'/pictures', { turn }") && markdown.contains("id=\"viewerSave\"")
            && markdown.contains("navigator.canShare"), "phone page: missing-picture cards with Load again, Save in the big view")
+    // Over a slow link: the chat asks for the Mac's small JPEG (?w=), a cut-off picture loads again twice by itself and then
+    // waits for a tap, and the big view and Save take the original.
+    expect(markdown.contains("function picSrc(url)") && markdown.contains("'w=768'") && !markdown.contains("esc(withKey(f.link))")
+           && markdown.contains("function picRetry(i, again)") && markdown.contains("picRetry(img, true)") && markdown.contains("big.dataset.full = full")
+           && markdown.contains("querySelector('img').dataset.full"), "phone page: small pictures in the chat, retry, originals in the big view")
     if let at = chat.conversations.firstIndex(where: { $0.id == room }) {
         let folder = Discussion.chatFolder(room)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

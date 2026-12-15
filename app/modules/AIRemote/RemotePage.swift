@@ -141,6 +141,7 @@ public enum RemotePage {
             "reloadPicture": L("그림 다시 불러오기", "Load picture again"),
             "reloading": L("불러오는 중…", "Loading…"),
             "savePicture": L("저장", "Save"),
+            "tapRetry": L("탭해서 다시 받기", "Tap to load again"),
             "readOnly": L("회의 기록 · 읽기 전용", "Meeting record · read only"),
             "queued": L("대기 중", "Waiting"),
             "justStarted": L("· 방금 시작", "· just started"),
@@ -460,6 +461,8 @@ mark { background:rgba(255,214,10,.45); color:inherit; border-radius:3px; paddin
 .turn:not(.mine) .pics { justify-content:flex-start; margin:8px 0 0; }
 .pics img { max-width:200px; max-height:200px; border-radius:12px; display:block; object-fit:cover; }
 .turn:not(.mine) .pics img { max-width:100%; max-height:none; }
+/* A picture that did not come after its retries: a box that says to tap it (the broken-image icon alone said nothing). */
+.pics img.broken { min-width:140px; min-height:70px; border:1px dashed var(--dim); color:var(--dim); font-size:13px; }
 /* Pictures where the answer put them ([Picture N] lines); two or more share the line, as on the Mac. */
 .md .pics.inline { margin:8px 0; justify-content:flex-start; align-items:flex-start; }
 .md .pics.pair img { max-width:calc(50% - 3px); min-width:0; }
@@ -900,6 +903,21 @@ function stable(v) {
     ? Object.fromEntries(Object.keys(x).sort().map(n => [n, x[n]])) : x);
 }
 function withKey(url) { return url + (url.includes('?') ? '&' : '?') + 'k=' + encodeURIComponent(KEY); }
+// A picture in the chat: the Mac's small JPEG (tens of KB instead of a 1 MB PNG over a slow link); the big view and Save
+// take the original. `r=`: a retry after a failed load, which the browser would not fetch again under the same address.
+function picSrc(url) { return withKey(url + (url.includes('?') ? '&' : '?') + 'w=768'); }
+function picFull(src) { const u = new URL(src, location.href); u.searchParams.delete('w'); u.searchParams.delete('r'); return u.href; }
+function picKey(i) { return (i.getAttribute('src') || '').replace(/&r=\d+$/, ''); }
+// A picture cut off (the link dropped, the Mac busy) loads again by itself twice, then waits for a tap.
+function picRetry(i, again) {
+  const tries = again ? 0 : +(i.dataset.tries || 0);
+  if (tries >= 2) { i.classList.add('broken'); i.alt = S.tapRetry; return; }
+  i.dataset.tries = tries + 1;
+  i.classList.remove('broken');
+  setTimeout(() => { if (i.isConnected) i.src = picKey(i) + '&r=' + Date.now(); }, again ? 0 : 3000 * (tries + 1));
+}
+document.addEventListener('error', e => { const i = e.target; if (i.tagName === 'IMG' && i.closest('.pics')) picRetry(i); }, true);
+document.addEventListener('load', e => { const i = e.target; if (i.tagName === 'IMG' && i.classList.contains('broken')) { i.classList.remove('broken'); i.alt = ''; } }, true);
 function colorStyle(c) { return c && c.length === 2 ? ' style="--cl:' + esc(c[0]) + ';--cd:' + esc(c[1]) + '"' : ''; }
 // `timeout` (ms): a request left hanging (the Mac restarting) fails instead of stopping the polling.
 // A GET sends back the last answer's ETag: unchanged, the Mac answers an empty 304 and the last answer is used again,
@@ -960,7 +978,7 @@ function pictureLine(l, places) {
   const found = [...l.matchAll(PIC)].map(m => ({ link: places[m[1]], marker: m[0] }));
   if (!found.some(f => f.link)) return '<p>' + esc(l.trim()) + '</p>';
   return '<div class="pics inline' + (found.length > 1 ? ' pair' : '') + '">' + found.map(f => f.link
-    ? '<img src="' + esc(withKey(f.link)) + '" loading="lazy" alt="' + esc(f.marker) + '">' : '<span>' + esc(f.marker) + '</span>').join('') + '</div>';
+    ? '<img src="' + esc(picSrc(f.link)) + '" loading="lazy" alt="' + esc(f.marker) + '">' : '<span>' + esc(f.marker) + '</span>').join('') + '</div>';
 }
 // A fenced block's card: the inside, as written, is what Copy and Share take. `ready` false: still being written.
 // A block over 30 lines folds; one opened stays open when the chat redraws.
@@ -1854,7 +1872,7 @@ function renderTurn(t) {
   el.className = 'turn' + (t.mine ? ' mine' : '') + (t.mine && t.waiting ? ' queued' : '');
   el.dataset.key = t.key || '';
   el._text = t.text || '';
-  const pics = (t.images || []).map(u => '<img src="' + esc(withKey(u)) + '" loading="lazy" alt="">').join('');
+  const pics = (t.images || []).map(u => '<img src="' + esc(picSrc(u)) + '" loading="lazy" alt="">').join('');
   const copy = '<button class="copy">' + ICON_COPY + '<span>' + esc(S.copy) + '</span></button>';
   let h = t.day ? '<div class="day">' + esc(t.day) + '</div>' : '';
   if (t.mine) {
@@ -1922,15 +1940,16 @@ function renderChat(data, first) {
   if (atEnd && (first || box.scrollHeight !== height)) box.scrollTop = box.scrollHeight;
   bottomButton();
 }
-// A redrawn message takes over the old one's loaded pictures, so they do not load again from zero height; while any
-// new picture is still loading, the message keeps its old height (released when they are in, or after a few seconds).
+// A redrawn message takes over the old one's pictures, so they do not load again from zero height (and one still
+// coming over a slow link, or waiting for its retry, keeps its progress); while any picture is still loading, the
+// message keeps its old height (released when they are in, or after a few seconds).
 function keepPictures(el, fresh) {
   const height = el.offsetHeight;   // before its pictures move over
-  const loaded = new Map([...el.querySelectorAll('.pics img')].filter(i => i.complete && i.naturalHeight).map(i => [i.getAttribute('src'), i]));
+  const old = new Map([...el.querySelectorAll('.pics img')].map(i => [picKey(i), i]));
   const waiting = [];
   fresh.querySelectorAll('.pics img').forEach(i => {
-    const o = loaded.get(i.getAttribute('src'));
-    if (o) { loaded.delete(i.getAttribute('src')); i.replaceWith(o); } else waiting.push(i);
+    const o = old.get(picKey(i));
+    if (o) { old.delete(picKey(i)); i.replaceWith(o); if (!o.complete) waiting.push(o); } else waiting.push(i);
   });
   if (!waiting.length) return;
   fresh.style.minHeight = height + 'px';
@@ -2095,16 +2114,34 @@ $('turns').addEventListener('click', e => {
     return;
   }
   const img = e.target.closest('.pics img');
-  if (img) { $('viewer').querySelector('img').src = img.src; $('viewerSave').textContent = S.savePicture; $('viewer').classList.remove('hidden'); }
+  if (img && img.classList.contains('broken')) { picRetry(img, true); return; }
+  if (img) showPicture(img);
 });
-$('viewer').addEventListener('click', () => $('viewer').classList.add('hidden'));
+// The big view opens at once with the small picture already here and swaps in the original when it has come.
+function showPicture(img) {
+  const big = $('viewer').querySelector('img'), full = picFull(img.src);
+  big.src = img.src; big.dataset.full = full;
+  $('viewerSave').textContent = S.savePicture; $('viewer').classList.remove('hidden');
+  if (viewerPre) viewerPre.src = '';
+  const pre = viewerPre = new Image();
+  let tries = 0;
+  pre.onload = () => { if (big.dataset.full === full) big.src = full; };
+  // Cut off: try again twice while the same picture is open; the small one stays meanwhile.
+  pre.onerror = () => { if (++tries <= 2) setTimeout(() => { if (viewerPre === pre && big.dataset.full === full) pre.src = full + '&r=' + Date.now(); }, 3000 * tries); };
+  pre.src = full;
+}
+let viewerPre = null;
+// Closed before the original came: stop fetching it (on a slow link it holds the line the chat needs).
+$('viewer').addEventListener('click', () => { $('viewer').classList.add('hidden'); if (viewerPre && !viewerPre.complete) viewerPre.src = ''; viewerPre = null; });
 // Save in the big view: the share sheet (Save Image) where the page may use it, else a download into Files.
 // Pressing and holding the picture also saves it, as before.
 $('viewerSave').addEventListener('click', async e => {
   e.stopPropagation();
-  const src = $('viewer').querySelector('img').src, name = 'picture-' + new Date().toISOString().slice(0, 19).replace(/[-:T]/g, '') + '.png';
+  const src = $('viewer').querySelector('img').dataset.full, name = 'picture-' + new Date().toISOString().slice(0, 19).replace(/[-:T]/g, '') + '.png';
   try {
-    const blob = await (await fetch(src)).blob(), file = new File([blob], name, { type: blob.type || 'image/png' });
+    const res = await fetch(src);
+    if (!res.ok || !(res.headers.get('Content-Type') || '').startsWith('image/')) throw new Error(S.noPicture + res.status);
+    const blob = await res.blob(), file = new File([blob], name, { type: blob.type || 'image/png' });
     if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file] }); return; }
     const a = document.createElement('a'), url = URL.createObjectURL(blob);
     a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
@@ -2450,7 +2487,7 @@ function assistantTurn(m, state, action, day) {
   let h = day ? '<div class="day">' + esc(day) + '</div>' : '';
   if (m.forgotten) h += '<div class="aforgot">' + esc(S.assistantForgotten) + (time ? ' · ' + esc(time) : '') + '</div>';
   else if (mine) {
-    const pics = (m.pictures || []).map(id => '<img src="' + esc(withKey('/api/assistant/picture/' + encodeURIComponent(id))) + '" loading="lazy" alt="">').join('');
+    const pics = (m.pictures || []).map(id => '<img src="' + esc(picSrc('/api/assistant/picture/' + encodeURIComponent(id))) + '" loading="lazy" alt="">').join('');
     if (pics) h += '<div class="pics">' + pics + '</div>';
     if (m.text) h += '<div class="bubble">' + esc(m.text).replace(/\n/g, '<br>') + '</div>';
     h += '<div class="meta">' + stamp + copy + more + '</div>';

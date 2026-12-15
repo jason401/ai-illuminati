@@ -41,7 +41,7 @@ RemoteResponse.status | var status: Int
 RemoteResponse.type | var type: String
 RemoteServer | final class RemoteServer
 RemoteServer.Handler | typealias Handler = (RemoteRequest) -> RemoteResponse
-RemoteServer.init(port:key:page:icon:push:handler:) | init(port: UInt16, key: String, page: @escaping () -> Data, icon: Data? = nil, push: RemotePush? = nil, handler: @escaping RemoteServer.Handler)
+RemoteServer.init(port:key:page:icon:push:idle:total:handler:) | init(port: UInt16, key: String, page: @escaping () -> Data, icon: Data? = nil, push: RemotePush? = nil, idle: TimeInterval = 60, total: TimeInterval = 15 * 60, handler: @escaping RemoteServer.Handler)
 RemoteServer.port | let port: UInt16
 RemoteServer.running | var running: Bool { get }
 RemoteServer.start() | func start() throws

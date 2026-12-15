@@ -1440,11 +1440,13 @@ included, reaches 127.0.0.1 and must not send messages or allow its own approval
 | A request is read only whole (head, then Content-Length bytes); chunked, broken or over `maxBody` is refused | PhoneAccess.swift | remote contract | testPhoneServer |
 | `/api/` without the key (or with part of it) is 401; the page and icon need none; nothing else is served | PhoneAccess.swift | remote contract | testPhoneServer |
 | The handler runs on the main queue (the chats are main-thread state) | PhoneAccess.swift | remote contract | testPhoneServer |
+| A connection closes only when nothing moves for `idle` (60 s) or after `total` (15 min), so a slow but moving picture is not cut; answers go in 64 KB pieces; an `/api/` picture may be kept by the phone and `?w=` gives a small JPEG (PNG when it uses transparency) | PhoneAccess.swift | remote contract | testPhoneServer |
 | Web Push (RemotePush): RFC 8291 aes128gcm (Appendix A), VAPID for the endpoint's origin, public https endpoints only, 404/410 removes; `manifest.json`/`sw.js` without the key and holding none, `/api/push/*` after it inside the module | PhoneAccess.swift | web push check (run_mode2 stage 12) | testWebPush |
 
 Public, each with its reason: `RemoteServer` (init, `start`, `stop`, `running`, `port`: the App starts it with its key and handler),
 `RemoteRequest`/`RemoteResponse` (what the handler reads and returns; `json`, `error`), `RemoteHTTP` (`parse`, `authorized`, `newKey`,
 `maxBody`: the contract checks them, the App makes the key), `RemotePage.html()` (the App hands it to the server),
+`RemoteServer.init`'s `idle`/`total` (2026-12-14: the contract checks the idle close with a short one; the App keeps the defaults),
 `RemotePush` (`init(folder:)`, `Device`, `devices`, `changed`, `send`, `sendTest`, `setOn`, `remove`, `removeAll`: the App keeps one
 in its own folder, decides what to send from the Inbox, and lists the devices in its iPhone window; the server serves its page part,
 `manifest.json`, `sw.js` and `/api/push/*`), and `RemoteServer.init`'s `push`.

@@ -160,10 +160,10 @@ final class ToolHub {
         func decision(_ name: String, rule: AssistantToolRule, outside: Bool, granted: Bool, arguments: [String: Any]? = nil) -> AssistantDecision {
             let option = routine?.option(name)
             let outside = outside || assistant == .tainted
-            if let option, let arguments, !option.allows(arguments) {
-                return AssistantPolicy.stricter(AssistantPolicy.decide(rule, present: present, outside: outside, granted: granted), .ask)
+            if !AssistantPolicy.webTools.contains(name), let option, let arguments, !option.allows(arguments) {
+                return AssistantPolicy.stricter(AssistantPolicy.decide(name, rule, present: present, outside: outside, granted: granted), .ask)
             }
-            return AssistantPolicy.decide(rule, present: present, outside: outside, granted: granted, routine: routineTools.contains(name),
+            return AssistantPolicy.decide(name, rule, present: present, outside: outside, granted: granted, routine: routineTools.contains(name),
                                           trusted: center.routineTrusts(name, option: option))
         }
         func allowed(_ name: String, outside: Bool = false) -> Bool {

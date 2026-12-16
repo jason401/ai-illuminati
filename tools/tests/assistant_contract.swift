@@ -59,7 +59,7 @@ for general: AssistantDecision in [.allow, .ask, .off] {
     for solo: AssistantDecision? in [nil, .ask, .off] {
         for reads in [false, true] { for shown in [false, true] { for present in [false, true] { for outside in [false, true] { for granted in [false, true] {
             let rule = AssistantToolRule(general: general, solo: solo, reads: reads, shown: shown)
-            let d = AssistantPolicy.decide(rule, present: present, outside: outside, granted: granted)
+            let d = AssistantPolicy.decide("test_tool", rule, present: present, outside: outside, granted: granted)
             let label = "\(general) solo:\(String(describing: solo)) reads:\(reads) shown:\(shown) present:\(present) outside:\(outside) granted:\(granted) → \(d)"
             if !shown { expect(d == .off, "a server off for the assistant is off: " + label); continue }
             if !granted { expect(rank(d) >= rank(general), "never looser than the rule: " + label) }
@@ -67,28 +67,103 @@ for general: AssistantDecision in [.allow, .ask, .off] {
             if present && !outside && !granted { expect(d == general, "while the user is there the solo column does nothing: " + label) }
             if outside && !reads { expect(d != .allow, "after outside writing a write never runs alone: " + label) }
             if granted && !(outside && !reads) { expect(d == .allow, "a grant opens off and ask: " + label) }
-            if reads && !outside && !granted && !present { expect(d == AssistantPolicy.decide(rule, present: false, outside: true, granted: false), "outside writing leaves reads alone: " + label) }
+            if reads && !outside && !granted && !present { expect(d == AssistantPolicy.decide("test_tool", rule, present: false, outside: true, granted: false), "outside writing leaves reads alone: " + label) }
         } } } } }
     }
 }
 var looser = AssistantToolRule(general: .ask, solo: .allow, reads: false)
-expect(AssistantPolicy.decide(looser, present: false, outside: false, granted: false) == .ask, "a solo value looser than the rule is ignored")
+expect(AssistantPolicy.decide("test_tool", looser, present: false, outside: false, granted: false) == .ask, "a solo value looser than the rule is ignored")
 looser.general = .off
-expect(AssistantPolicy.decide(looser, present: false, outside: false, granted: false) == .off, "blocked stays off alone")
+expect(AssistantPolicy.decide("test_tool", looser, present: false, outside: false, granted: false) == .off, "blocked stays off alone")
 // A tool the turn's routine lists runs alone and after outside writing; the user's off stays off, an irreversible one asks.
-expect(AssistantPolicy.decide(AssistantToolRule(general: .ask, reads: false), present: false, outside: true, granted: false, routine: true) == .allow
-       && AssistantPolicy.decide(AssistantToolRule(general: .allow, solo: .ask, reads: false), present: false, outside: true, granted: false, routine: true) == .allow,
+expect(AssistantPolicy.decide("test_tool", AssistantToolRule(general: .ask, reads: false), present: false, outside: true, granted: false, routine: true) == .allow
+       && AssistantPolicy.decide("test_tool", AssistantToolRule(general: .allow, solo: .ask, reads: false), present: false, outside: true, granted: false, routine: true) == .allow,
        "a routine's listed tool runs without a card, even after outside writing")
-expect(AssistantPolicy.decide(AssistantToolRule(general: .off, reads: false), present: false, outside: false, granted: false, routine: true) == .off
-       && AssistantPolicy.decide(AssistantToolRule(general: .ask, solo: .off, reads: false), present: false, outside: false, granted: false, routine: true) == .off
-       && AssistantPolicy.decide(AssistantToolRule(general: .ask, reads: false, shown: false), present: false, outside: false, granted: false, routine: true) == .off
-       && AssistantPolicy.decide(AssistantToolRule(general: .ask, reads: false, irreversible: true), present: false, outside: false, granted: false, routine: true) == .ask
-       && AssistantPolicy.decide(AssistantToolRule(general: .allow, reads: false, irreversible: true), present: false, outside: true, granted: false, routine: true) == .ask,
+expect(AssistantPolicy.decide("test_tool", AssistantToolRule(general: .off, reads: false), present: false, outside: false, granted: false, routine: true) == .off
+       && AssistantPolicy.decide("test_tool", AssistantToolRule(general: .ask, solo: .off, reads: false), present: false, outside: false, granted: false, routine: true) == .off
+       && AssistantPolicy.decide("test_tool", AssistantToolRule(general: .ask, reads: false, shown: false), present: false, outside: false, granted: false, routine: true) == .off
+       && AssistantPolicy.decide("test_tool", AssistantToolRule(general: .ask, reads: false, irreversible: true), present: false, outside: false, granted: false, routine: true) == .ask
+       && AssistantPolicy.decide("test_tool", AssistantToolRule(general: .allow, reads: false, irreversible: true), present: false, outside: true, granted: false, routine: true) == .ask,
        "a routine never opens what the user switched off, nor an irreversible tool")
-expect(AssistantPolicy.decide(AssistantToolRule(general: .ask, reads: false, irreversible: true), present: false, outside: true, granted: false, routine: true, trusted: true) == .allow
-       && AssistantPolicy.decide(AssistantToolRule(general: .off, reads: false, irreversible: true), present: false, outside: true, granted: false, routine: true, trusted: true) == .off
-       && AssistantPolicy.decide(AssistantToolRule(general: .ask, reads: false, irreversible: true), present: false, outside: true, granted: false, routine: false, trusted: true) == .ask,
+expect(AssistantPolicy.decide("test_tool", AssistantToolRule(general: .ask, reads: false, irreversible: true), present: false, outside: true, granted: false, routine: true, trusted: true) == .allow
+       && AssistantPolicy.decide("test_tool", AssistantToolRule(general: .off, reads: false, irreversible: true), present: false, outside: true, granted: false, routine: true, trusted: true) == .off
+       && AssistantPolicy.decide("test_tool", AssistantToolRule(general: .ask, reads: false, irreversible: true), present: false, outside: true, granted: false, routine: false, trusted: true) == .ask,
        "a destructive tool the user ticked runs in its routine's turns only, and never one switched off")
+// Literal provenance and the complete web decision table.
+let userURL = "https://user.example/café"
+let resultURL = "https://search.example/%7Eone"
+let trustedURL = "https://trusted.example/news"
+let outsideURL = "https://mail.example/story"
+let unknownURL = "https://unknown.example/story"
+let seenURLs = AssistantPolicy.SeenURLs(userURLs: [userURL], searchURLs: [resultURL, userURL],
+                                       trustedHosts: ["trusted.example"], outsideURLs: [outsideURL, userURL, resultURL, trustedURL])
+let webCases: [(String, AssistantPolicy.URLSource, AssistantPolicy.WebVerdict, AssistantPolicy.WebVerdict, AssistantPolicy.WebVerdict)] = [
+    (userURL, .userMessage, .direct, .direct, .direct),
+    (resultURL, .searchResult, .direct, .clean, .direct),
+    (trustedURL, .trustedSite, .direct, .clean, .skip),
+    (outsideURL, .outsideContent, .clean, .clean, .skip),
+    (unknownURL, .unknown, .clean, .clean, .skip)
+]
+let webRule = AssistantToolRule(general: .allow, reads: true)
+for (url, source, user, privateUser, solo) in webCases {
+    expect(seenURLs.source(of: url) == source, "URL source and precedence for \(url)")
+    for privateRead in [false, true] {
+        let verdict = AssistantPolicy.fetchVerdict(url, seen: seenURLs, privateRead: privateRead, userTurn: true)
+        expect(verdict == (privateRead ? privateUser : user), "user fetch verdict for \(url), private: \(privateRead)")
+        let decision = AssistantPolicy.decide("web_fetch", webRule, present: true, outside: true, granted: true, routine: true, fetch: verdict)
+        expect(decision == (verdict == .direct ? .allow : .off), "user fetch never asks for \(url)")
+        expect(AssistantPolicy.fetchVerdict(url, seen: seenURLs, privateRead: privateRead, userTurn: false) == solo,
+               "solo fetch verdict for \(url), private: \(privateRead)")
+        expect(AssistantPolicy.fetchVerdict(url, seen: seenURLs, privateRead: privateRead, userTurn: false, routineTools: ["web_research"])
+               == (solo == .direct ? .direct : .clean), "research routine fetch verdict for \(url)")
+        expect(AssistantPolicy.fetchVerdict(url, seen: seenURLs, privateRead: privateRead, userTurn: false, routineTools: ["web_fetch"]) == solo,
+               "only web_research enables clean execution for a routine")
+    }
+}
+for variant in ["https://USER.example/café", userURL + "/", userURL + "#source", "https://user.example/cafe\u{301}",
+                "https://search.example/~one", "https://search.example/%7eone", "https://sub.trusted.example/news",
+                "https://trusted.example.other/news", "https://trusted.example@other.example/news",
+                "https://trusted%2Eexample/news", "https://ｔrusted.example/news", "https://trusted.example\u{AD}/news"] {
+    expect(seenURLs.source(of: variant) == .unknown, "URL variant gains no trust: \(variant)")
+}
+expect(AssistantPolicy.SeenURLs().source(of: trustedURL) == .unknown, "the trusted allowlist defaults to empty")
+expect(seenURLs.source(of: "https://trusted.example/뉴스") == .trustedSite, "trust checks the raw host, regardless of the path")
+expect(AssistantPolicy.webTools == ["web_search", "web_fetch"] && AssistantPolicy.webTools.allSatisfy(AssistantPolicy.readsOutside),
+       "both web tools still mark a turn as outside")
+for general: AssistantDecision in [.allow, .ask, .off] {
+    for present in [false, true] {
+        for outside in [false, true] {
+            let rule = AssistantToolRule(general: general, solo: .off, reads: true, shown: false)
+            expect(AssistantPolicy.decide("web_search", rule, present: present, outside: outside, granted: false) == .allow,
+                   "search bypasses the approval table")
+            for verdict: AssistantPolicy.WebVerdict? in [nil, .direct, .clean, .skip] {
+                expect(AssistantPolicy.decide("web_fetch", rule, present: present, outside: outside, granted: true, routine: true, fetch: verdict)
+                       == (verdict == .direct ? .allow : .off), "fetch requires a direct verdict and never asks")
+            }
+        }
+    }
+}
+for (userTurn, searchLimit, readLimit) in [(true, 5, 6), (false, 3, 3)] {
+    let overflow: AssistantPolicy.WebVerdict = userTurn ? .clean : .skip
+    for (count, expected) in [(searchLimit - 1, .direct), (searchLimit, overflow), (searchLimit + 1, overflow)] {
+        expect(AssistantPolicy.searchVerdict(directSearches: count, userTurn: userTurn) == expected, "search quota at \(count)")
+    }
+    for (count, expected) in [(readLimit - 1, .direct), (readLimit, overflow), (readLimit + 1, overflow)] {
+        expect(AssistantPolicy.fetchVerdict(userURL, seen: seenURLs, privateRead: true, userTurn: userTurn,
+                                            directReads: count, routineTools: ["web_research"]) == expected, "read quota at \(count)")
+    }
+    expect(AssistantPolicy.fetchVerdict(outsideURL, seen: seenURLs, privateRead: false, userTurn: userTurn,
+                                        directReads: readLimit, routineTools: ["web_research"]) == overflow,
+           "the routine research grant does not override an exhausted read quota")
+}
+let queryPrefix = String(repeating: "한", count: 119) + "👩‍💻"
+let longQuery = queryPrefix + "남은 글"
+expect(AssistantPolicy.searchQuery(longQuery, privateRead: true) == queryPrefix &&
+       AssistantPolicy.searchQuery(queryPrefix, privateRead: true) == queryPrefix &&
+       AssistantPolicy.searchQuery("짧은 검색", privateRead: true) == "짧은 검색" &&
+       AssistantPolicy.searchQuery(longQuery, privateRead: false) == longQuery,
+       "private queries stop at 120 characters, including an intact multi-scalar character")
+
 var ticked = AssistantRoutine(name: "T", instructions: "x")
 ticked.tools = ["a__x"]
 ticked.setOption("a__x") { $0.trusted = "id1" }

@@ -107,6 +107,9 @@ iMessage and KakaoTalk reads and routines' bare AI Face tool names there once, a
 offered as its own before) lets the App move their "@app" solo column to the server (`ExternalMCP.moveSolo`) and today's grants
 (`AssistantStore.moveGrants(_:to:)`).
 `AssistantPolicy.appRead`/`appTool`/`appReadNames` are the app's own reads and TODO writes. `AssistantFiles` exposes only approved file reads.
+`AssistantPolicy.webTools` identifies the web tools at the gateway, and `decide` takes the tool name and the fetch verdict so only a direct fetch passes the table gate.
+`SeenURLs` and its `source(of:)` result (`URLSource`) let the gateway supply and check literal URL provenance. `fetchVerdict` and
+`searchVerdict` return a `WebVerdict` for direct work, clean execution, or skipping the call. `searchQuery` caps a query after a private read.
 `AssistantContext` assembles stateless prompts and exposes the quiet response convention for tests.
 Engine hand-off and list (2026-12-11): `AssistantCenter.signedOut`/`loginLost` let the App say which accounts need a sign-in and
 hear of a failed one (the usage readings live in the App); `FailureKind`, `failureKind(_:)`, `engineSignedOut(_:)` and `errorHandoffs` are the rule the

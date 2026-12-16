@@ -26,6 +26,66 @@ public struct AssistantToolRule: Equatable {
 }
 
 public enum AssistantPolicy {
+    public static let webTools: Set<String> = ["web_search", "web_fetch"]
+
+    public enum URLSource { case userMessage, searchResult, trustedSite, outsideContent, unknown }
+    public enum WebVerdict { case direct, clean, skip }
+
+    /// Raw URLs from this turn, plus the user's explicit, exact host allowlist (empty by default).
+    public struct SeenURLs {
+        let userURLs: [String], searchURLs: [String], trustedHosts: [String], outsideURLs: [String]
+
+        public init(userURLs: [String] = [], searchURLs: [String] = [], trustedHosts: [String] = [], outsideURLs: [String] = []) {
+            self.userURLs = userURLs; self.searchURLs = searchURLs
+            self.trustedHosts = trustedHosts; self.outsideURLs = outsideURLs
+        }
+
+        public func source(of url: String) -> URLSource {
+            // Swift String equality treats canonically equivalent Unicode as equal.
+            func contains(_ value: String, in entries: [String]) -> Bool {
+                entries.contains { $0.utf8.elementsEqual(value.utf8) }
+            }
+            if contains(url, in: userURLs) { return .userMessage }
+            if contains(url, in: searchURLs) { return .searchResult }
+            if !trustedHosts.isEmpty, let separator = url.range(of: "://"),
+               ["http", "https"].contains(url[..<separator.lowerBound]) {
+                // Parse the authority alone so URLComponents cannot silently normalize a trusted hostname.
+                let authority = url[separator.upperBound...].prefix { !"/?#".contains($0) }
+                let address = url[..<authority.endIndex]
+                if let parts = URLComponents(string: String(address)), let parsed = parts.string,
+                   parsed.utf8.elementsEqual(address.utf8),
+                   let host = parts.percentEncodedHost, !host.isEmpty, contains(host, in: trustedHosts) { return .trustedSite }
+            }
+            if contains(url, in: outsideURLs) { return .outsideContent }
+            return .unknown
+        }
+    }
+
+    /// Counts refer to direct calls already made in this turn.
+    public static func fetchVerdict(_ url: String, seen: SeenURLs, privateRead: Bool, userTurn: Bool,
+                                    directReads: Int = 0, routineTools: [String] = []) -> WebVerdict {
+        let limit = userTurn ? AssistantLimits.userWebReads : AssistantLimits.soloWebCalls
+        guard directReads < limit else { return userTurn ? .clean : .skip }
+        let source = seen.source(of: url)
+        if userTurn {
+            if source == .userMessage || (!privateRead && (source == .searchResult || source == .trustedSite)) { return .direct }
+            return .clean
+        }
+        if source == .userMessage || source == .searchResult { return .direct }
+        return routineTools.contains("web_research") ? .clean : .skip
+    }
+
+    public static func searchVerdict(directSearches: Int, userTurn: Bool) -> WebVerdict {
+        let limit = userTurn ? AssistantLimits.userWebSearches : AssistantLimits.soloWebCalls
+        if directSearches < limit { return .direct }
+        return userTurn ? .clean : .skip
+    }
+
+    public static func searchQuery(_ query: String, privateRead: Bool) -> String {
+        if privateRead { return String(query.prefix(AssistantLimits.privateWebQueryChars)) }
+        return query
+    }
+
     // The assistant's own tools (AssistantTools.swift): they write only its files, or ask the app to (settings, a grant).
     public static let ownTools: Set<String> = ["assistant_schedule_wake", "assistant_cancel_wake", "assistant_wakes", "assistant_ledger_add",
                                                "assistant_ledger_update", "assistant_ledger_list", "assistant_search_lane", "assistant_propose_plan",
@@ -84,7 +144,11 @@ public enum AssistantPolicy {
     /// that routine with its tools; an off stays off and a destructive tool still asks unless the user ticked it for that
     /// routine: trusted); a grant the user gave (one call, today) → allow; outside writing read this turn (or woke it) → a
     /// tool that is not a read asks, even when granted.
-    public static func decide(_ rule: AssistantToolRule, present: Bool, outside: Bool, granted: Bool, routine: Bool = false, trusted: Bool = false) -> AssistantDecision {
+    /// Web search has no table rule. For fetch, only a direct verdict permits the call through this gate.
+    public static func decide(_ name: String, _ rule: AssistantToolRule, present: Bool, outside: Bool, granted: Bool,
+                              routine: Bool = false, trusted: Bool = false, fetch: WebVerdict? = nil) -> AssistantDecision {
+        if name == "web_search" { return .allow }
+        if name == "web_fetch" { return fetch == .direct ? .allow : .off }
         guard rule.shown else { return .off }
         var decision = rule.general
         if !present, let solo = rule.solo { decision = stricter(decision, solo) }

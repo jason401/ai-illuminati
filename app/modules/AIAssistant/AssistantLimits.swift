@@ -24,6 +24,9 @@ public enum AssistantLimits {
     public static let statusRecheck: TimeInterval = 14 * 86_400   // a status goes stale sooner
     public static let forgetUndo: TimeInterval = 30 * 86_400      // a forgotten fact can come back this long (facts-history.jsonl)
     public static let disputeAgain: TimeInterval = 7 * 86_400     // a disagreement the user was asked about waits this long
+    static let userWebSearches = 5, userWebReads = 6
+    static let soloWebCalls = 3                                  // separate search and read counts
+    static let privateWebQueryChars = 120
     public static func recheck(_ kind: AssistantFact.Kind) -> TimeInterval? {
         switch kind { case .progress: return progressRecheck; case .status: return statusRecheck; default: return nil }
     }

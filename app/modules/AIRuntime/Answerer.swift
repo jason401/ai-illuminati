@@ -707,7 +707,7 @@ public enum Answerer {
                 func said(_ i: Int) -> String { ((results[i]["result"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
                 let chosen = results.lastIndex { ($0["result"] as? String) == answer }
                 let first = chosen ?? results.indices.first { !said($0).isEmpty && answer.hasPrefix(said($0)) } ?? results.count - 1
-                text = account.provider == .claude ? keepPictures(answer, stream: output, from: first, to: chosen ?? results.count - 1) : answer
+                text = account.provider == .claude ? wholeAnswer(answer, stream: output, from: first, to: chosen ?? results.count - 1) : answer
             } else {
                 let message = (result?["result"] as? String) ?? String(data: stderr, encoding: .utf8) ?? "Session response failed."
                 return .failure(.failed(modelNote + reason(String(message.trimmingCharacters(in: .whitespacesAndNewlines).suffix(300)))))
@@ -750,34 +750,57 @@ extension Answerer {
 }
 
 extension Answerer {
-    // Claude's result holds only what it wrote after its last tool call, so a ```picture or ```svg block written before
-    // a tool (a face, a file read) was lost. When the answer has none, the blocks the main conversation wrote since the
-    // previous result go in front of it, where they were written; subagents' text stays out. `from`…`to`: the result
-    // events the answer came from (one unless steering joined two), counted among the stream's result events.
-    static func keepPictures(_ answer: String, stream: String, from: Int, to: Int) -> String {
-        let block = try! NSRegularExpression(pattern: "```[ \\t]*(?:picture[ \\t]*|svg[^\\n]*)\\n[\\s\\S]*?```", options: [.caseInsensitive])
-        func blocks(_ text: String) -> [String] {
-            block.matches(in: text, range: NSRange(text.startIndex..., in: text)).compactMap { Range($0.range, in: text).map { String(text[$0]) } }
-        }
-        guard blocks(answer).isEmpty, answer.range(of: "<svg", options: .caseInsensitive) == nil else { return answer }
-        var results = 0, found: [String] = []
+    // Claude's result holds only what it wrote after its last tool call, so a body written before a tool (a face, a memory
+    // note, a file read) was lost and only a closing line was kept. The answer is everything the main conversation wrote
+    // for the result events it came from, in order, as Claude Code shows it; subagents' text stays out. `from`…`to`: those
+    // result events (one unless steering joined two), counted among the stream's result events. A part said again later
+    // (an answer written twice around a tool) is kept once, the later; a JSON answer stays as it is. When the stream does
+    // not hold what the result said, the result is all there is.
+    static func wholeAnswer(_ answer: String, stream: String, from: Int, to: Int) -> String {
+        let trimmed = answer.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("{") || trimmed.hasPrefix("```json") || (try? JSONSerialization.jsonObject(with: Data(trimmed.utf8))) is [Any] { return answer }
+        func squash(_ text: String) -> String { text.filter { !$0.isWhitespace } }
+        // Per result event: its messages' text (blocks of one message id joined as written) and its own result.
+        var messages: [[(id: String?, text: String)]] = [[]], said: [String] = []
         scan: for line in stream.split(separator: "\n") {
             guard let data = line.data(using: .utf8), let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
             switch json["type"] as? String {
             case "result":
-                if results >= to { break scan }
-                results += 1
-                if results <= from { found = [] }
+                said.append((json["result"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines))
+                if said.count > to { break scan }
+                messages.append([])
             case "assistant":
                 guard json["parent_tool_use_id"] == nil || json["parent_tool_use_id"] is NSNull,
-                      let content = (json["message"] as? [String: Any])?["content"] as? [[String: Any]] else { continue }
-                for part in content where part["type"] as? String == "text" {
-                    for piece in blocks(part["text"] as? String ?? "") where !found.contains(piece) { found.append(piece) }
-                }
+                      let message = json["message"] as? [String: Any], let content = message["content"] as? [[String: Any]] else { continue }
+                let text = content.compactMap { $0["type"] as? String == "text" ? $0["text"] as? String : nil }.joined()
+                guard !text.isEmpty else { continue }
+                let id = message["id"] as? String, g = messages.count - 1
+                if let id, messages[g].last?.id == id { messages[g][messages[g].count - 1].text += text } else { messages[g].append((id, text)) }
             default: continue
             }
         }
-        return found.isEmpty ? answer : (found + [answer]).joined(separator: "\n\n")
+        guard said.count > to, squash(trimmed) == squash(from == to ? said[to] : said[from] + said[to]) else { return answer }
+        var parts: [String] = []
+        for r in from == to ? [to] : [from, to] {
+            var texts = messages[r].map { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) }
+            if let last = texts.last, squash(last) == squash(said[r]) { texts.removeLast() }
+            parts += texts + [said[r]]
+        }
+        let block = try! NSRegularExpression(pattern: "```[ \\t]*(?:picture[ \\t]*|svg[^\\n]*)\\n[\\s\\S]*?```", options: [.caseInsensitive])
+        func blocks(_ text: String) -> [String] {
+            block.matches(in: text, range: NSRange(text.startIndex..., in: text)).compactMap { Range($0.range, in: text).map { String(text[$0]) } }
+        }
+        var kept: [String] = []
+        for (i, part) in parts.enumerated() {
+            let later = parts[(i + 1)...], flat = squash(part)
+            if flat.isEmpty || later.contains(where: { squash($0).contains(flat) }) { continue }
+            // A picture block drawn again later is drawn once, where it comes last.
+            var text = part
+            for piece in blocks(part) where later.contains(where: { $0.contains(piece) }) { text = text.replacingOccurrences(of: piece, with: "") }
+            text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !text.isEmpty { kept.append(text) }
+        }
+        return kept.joined(separator: "\n\n")
     }
 }
 
@@ -816,14 +839,15 @@ public struct AgentProgress {
     }
 }
 
-// Turns a CLI's JSON lines into progress. Claude: text deltas within the current message (a new message,
-// after a tool call, starts over, like its final result) and tool starts. Codex: finished agent messages
+// Turns a CLI's JSON lines into progress. Claude: text deltas of the main conversation, every message in order
+// (like Answerer.wholeAnswer), and tool starts. Codex: finished agent messages
 // and the start of commands, tool calls and searches (its configuration warnings are skipped).
 final class StreamParser {
     private let provider: Account.Provider
     private let report: (AnswerProgress) -> Void
     private var pending = Data()
     private var text = ""
+    private var separate = false
     private var lastSent = Date.distantPast
     private struct ClaudeAgent {
         let parent: String?
@@ -969,16 +993,21 @@ final class StreamParser {
                 }
                 return
             }
+            // A result ends what the answer of that result shows; a woken Claude (steering) starts a new one.
+            if isMain, type == "result" { text = ""; separate = false; return }
             guard isMain, type == "stream_event", let event = json["event"] as? [String: Any] else { return }
             switch event["type"] as? String {
             case "message_start":
-                text = ""
+                // The text of every message stays (a body written before a tool call is part of the answer); a new one
+                // starts a new paragraph.
+                separate = !text.isEmpty
             case "content_block_start":
                 if let block = event["content_block"] as? [String: Any], block["type"] as? String == "tool_use", let name = block["name"] as? String {
                     report(.activity(Self.activity(tool: name)))
                 }
             case "content_block_delta":
                 guard let delta = event["delta"] as? [String: Any], delta["type"] as? String == "text_delta", let piece = delta["text"] as? String else { return }
+                if separate { text += "\n\n"; separate = false }
                 text += piece
                 // At most about 12 updates a second: each one redraws the chat.
                 if Date().timeIntervalSince(lastSent) > 0.08 { lastSent = Date(); report(.text(text)) }

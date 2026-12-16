@@ -194,9 +194,18 @@ for event in claudeEvents {
 }
 let activity = claudeEvents.first { $0.hasPrefix("activity:") } ?? ""
 expect(["text:Hel", "text:Hello"].contains(folded.first ?? "") && Array(folded.dropFirst()) == [activity, "todos:[\"one\", \"two\"]", "text:Hello", claudeEvents.filter { $0.hasPrefix("activity:") }.last!,
-                  "todos:[\"not a list\"]", "text:Done"], "Claude stream events in order: \(claudeEvents)")
+                  "todos:[\"not a list\"]", "text:Hello\n\nDone"], "Claude stream events in order, every message's text kept: \(claudeEvents)")
 expect(claudeEvents.first == "text:Hel", "the first piece is sent at once")
 expect(claudeEvents.filter { $0.hasPrefix("activity:") }.count == 2, "every tool start is activity")
+clear()
+// A body written before the last tool call (a face, a memory note) is part of the answer, not only the closing line.
+let (_, claudeWhole) = events(claude, [
+    #"{"type":"assistant","parent_tool_use_id":null,"message":{"id":"m1","content":[{"type":"text","text":"Places:\n- Gwangjang Market"}]}}"#,
+    #"{"type":"assistant","parent_tool_use_id":null,"message":{"id":"m1","content":[{"type":"tool_use","name":"set_expression","input":{}}]}}"#,
+    #"{"type":"assistant","parent_tool_use_id":null,"message":{"id":"m2","content":[{"type":"text","text":"I've set the face."}]}}"#,
+    #"{"type":"result","result":"I've set the face.","is_error":false}"#,
+], mode: "stream")
+expect(claudeWhole == "Places:\n- Gwangjang Market\n\nI've set the face.", "Claude's answer keeps the text before its last tool call: \(claudeWhole)")
 clear()
 // Codex with progress answers through app-server (CodexAppServer): a fake one speaks its JSON-RPC (FAKE_MODE picks the
 // turn), and every message the app sent is kept in rpc.jsonl. Its notifications become the same progress as exec's.

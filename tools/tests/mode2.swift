@@ -2299,7 +2299,7 @@ do {
     claude.feed(line(["type": "stream_event", "event": ["type": "message_stop"]]))
     let texts = seen.compactMap { if case .text(let t) = $0 { return t } else { return nil } }
     let doing = seen.compactMap { if case .activity(let a) = $0 { return a } else { return nil } }
-    expect(texts.first == "Let me " && texts.last == "Final answer", "Claude text streams per message, split lines are joined")
+    expect(texts.first == "Let me " && texts.last == "Let me \n\nFinal answer", "Claude text keeps every message, split lines are joined: \(texts)")
     expect(doing == [StreamParser.activity(tool: "Read")], "Claude tool use shows as an activity")
     seen.removeAll()
     // Claude's own TodoWrite list arrives whole in an assistant message and becomes the plan.
@@ -3658,27 +3658,45 @@ func testImageEngine() {
            && Pictures.rule(for: .claude).contains("after all your tool calls") && !Pictures.rule(for: .codex).contains("after all your tool calls"),
            "the rule names the picture maker and asks for the blocks after the tool calls")
 
-    // Claude's result is only the text after its last tool call: a block written before a tool comes back in front.
+    // Claude's result is only the text after its last tool call: everything the main conversation wrote is the answer.
     func line(_ object: [String: Any]) -> String { String(data: try! JSONSerialization.data(withJSONObject: object), encoding: .utf8)! }
-    func said(_ text: String, parent: String? = nil) -> String {
-        line(["type": "assistant", "parent_tool_use_id": parent.map { $0 as Any } ?? NSNull(), "message": ["content": [["type": "text", "text": text]]]])
+    func said(_ text: String, parent: String? = nil, id: String? = nil) -> String {
+        var message: [String: Any] = ["content": [["type": "text", "text": text]]]
+        if let id { message["id"] = id }
+        return line(["type": "assistant", "parent_tool_use_id": parent.map { $0 as Any } ?? NSNull(), "message": message])
     }
     func ended(_ text: String) -> String { line(["type": "result", "result": text]) }
+    func whole(_ answer: String, _ events: [String], from: Int = 0, to: Int = 0) -> String {
+        Answerer.wholeAnswer(answer, stream: events.joined(separator: "\n"), from: from, to: to)
+    }
     let tool = line(["type": "assistant", "parent_tool_use_id": NSNull(), "message": ["content": [["type": "tool_use", "name": "set_expression", "input": [:]]]]])
     let block = "```picture\nA cat asleep on a whale\nratio: 16:9\n```", svgBlock = "```svg\n<svg viewBox='0 0 1 1'></svg>\n```"
-    let wrote = [said("Here:\n" + block), tool, said("Can't wait.")].joined(separator: "\n")
-    expect(Answerer.keepPictures("Can't wait.", stream: wrote + "\n" + ended("Can't wait."), from: 0, to: 0) == block + "\n\nCan't wait.",
-           "a block written before a tool goes in front of the answer")
-    expect(Answerer.keepPictures("Done:\n" + svgBlock, stream: wrote + "\n" + ended("Done"), from: 0, to: 0) == "Done:\n" + svgBlock,
-           "an answer with its own block gets no other one")
-    expect(Answerer.keepPictures("done", stream: [said(block, parent: "toolu_1"), said("done"), ended("done")].joined(separator: "\n"), from: 0, to: 0) == "done",
-           "a subagent's block stays out")
-    expect(Answerer.keepPictures("second", stream: [said(block), ended("first"), said("second"), ended("second")].joined(separator: "\n"), from: 1, to: 1) == "second",
-           "a block of an earlier result is not added again")
-    expect(Answerer.keepPictures("first\n\nsecond", stream: [said(block), tool, ended("first"), said("second"), ended("second")].joined(separator: "\n"), from: 0, to: 1)
-           == block + "\n\nfirst\n\nsecond", "steering's joined answer keeps a block from before its first result")
-    expect(Answerer.keepPictures("ok", stream: [said(svgBlock), tool, said("and " + block), tool, said(block), said("ok"), ended("ok")].joined(separator: "\n"), from: 0, to: 0)
-           == [svgBlock, block, "ok"].joined(separator: "\n\n"), "SVG too, in the order written, each once")
+    let body = "## 가볼 곳\n- 광장시장: 혼자 가기 좋은 빈대떡집\n- 황학동 벼룩시장"
+    expect(whole("I've set the face to content.", [said(body), tool, said("I've set the face to content."), ended("I've set the face to content.")])
+           == body + "\n\nI've set the face to content.", "a body written before the last tool call stays in the answer")
+    expect(whole("Can't wait.", [said("Here:\n" + block), tool, said("Can't wait."), ended("Can't wait.")]) == "Here:\n" + block + "\n\nCan't wait.",
+           "a block written before a tool stays where it was written")
+    expect(whole("Done:\n" + svgBlock, [said("Here:\n" + block), tool, said("Done:\n" + svgBlock), ended("Done:\n" + svgBlock)])
+           == "Here:\n" + block + "\n\nDone:\n" + svgBlock, "an answer with its own block keeps the earlier one too")
+    expect(whole("done", [said(block, parent: "toolu_1"), said("done"), ended("done")]) == "done", "a subagent's text stays out")
+    expect(whole("second", [said(block), ended("first"), said("second"), ended("second")], from: 1, to: 1) == "second",
+           "the text of an earlier result is not added again")
+    expect(whole("first\n\nsecond", [said(block), tool, ended("first"), said("second"), ended("second")], from: 0, to: 1)
+           == block + "\n\nfirst\n\nsecond", "steering's joined answer keeps what came before its first result")
+    expect(whole("ok", [said(svgBlock), tool, said("and " + block), tool, said(block), said("ok"), ended("ok")])
+           == [svgBlock, "and", block, "ok"].joined(separator: "\n\n"), "pictures in the order written, each drawn once")
+    expect(whole(body, [said(body), tool, said(body), ended(body)]) == body, "an answer written again after a tool is shown once")
+    let wideSVG = "```svg\n<svg viewBox='0 0 800 400' xmlns='http://www.w3.org/2000/svg'><rect width='800' height='400' fill='"
+    expect(whole(wideSVG + "blue'/></svg>\n```", [said(wideSVG + "red'/></svg>\n```"), tool, said(wideSVG + "blue'/></svg>\n```"), ended(wideSVG + "blue'/></svg>\n```")])
+           == wideSVG + "red'/></svg>\n```\n\n" + wideSVG + "blue'/></svg>\n```", "two pictures with the same opening are both kept")
+    expect(whole("first\n\n" + block + "\nsecond", [said("Look:\n" + block), tool, said("first"), ended("first"), said(block + "\nsecond"), ended(block + "\nsecond")], from: 0, to: 1)
+           == "Look:\n\nfirst\n\n" + block + "\nsecond", "steering's two results with the same picture keep the body and draw it once")
+    expect(whole("Final", [said("Earlier"), tool, said("Other"), ended("Other")]) == "Final", "a result the stream does not hold is all there is")
+    expect(whole("Found it.", [said("Looking ", id: "m1"), said("now.", id: "m1"), tool, said("Found it.", id: "m2"), ended("Found it.")])
+           == "Looking now.\n\nFound it.", "blocks of one message join as written, messages as paragraphs")
+    expect(whole("{\"ok\":true}", [said("Let me check."), tool, said("{\"ok\":true}"), ended("{\"ok\":true}")]) == "{\"ok\":true}",
+           "a JSON answer stays as the result gave it")
+    expect(whole("Final", [said("Earlier"), tool, said("Final")]) == "Final", "without its result event in the stream the result is all there is")
     let png = Pictures.render(svg: "<svg viewBox='0 0 10 10'><rect width='10' height='10' fill='blue'/></svg>")!
     var asked: [String] = [], sources: [URL?] = []
     chat.localDraw = { request, source, _, steps in

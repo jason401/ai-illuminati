@@ -55,6 +55,7 @@ The `stable` branch has everything below except the items marked **(Beta)**, whi
 - AI Face: a mood per chat, timer and the face's own tools.
 - Mac control: screenshots, clicks and typing, with off / ask / on per AI.
 - Spaces: mini-apps a chat makes and edits, exported as standalone HTML.
+- **(Beta)** Assistant web: it searches and reads pages without a card; where a link came from and whether the turn read private writing decide direct read, a clean web run (web tools only, a checked 600-character goal) or skip; 5 searches and 6 reads a turn, 3 and 3 alone (docs/ASSISTANT.md "Web").
 
 ### iPhone and Macs
 - iPhone page through Tailscale: chats, photos, approvals, Inbox, usage, Project info (read only), update this Mac.

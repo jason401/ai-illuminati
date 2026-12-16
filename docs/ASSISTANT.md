@@ -111,26 +111,60 @@ app runs exactly those values once you approve (Mac or iPhone), wakes the assist
 Settings → MCP → Allowed for the assistant, cancel there or on the iPhone), or always (the table itself, every chat);
 an irreversible tool only once, a blocked one only always. Mendeley's writes stay in member chats.
 
+## Web
+The assistant searches (`web_search`) and reads pages (`web_fetch`) by itself; **your turns never show a web card**.
+Search goes to SearXNG on this Mac first, else an isolated AI search (only the query is sent; Claude's WebSearch or
+Codex's cached search, no shell) that counts against **AI searches per day** (30). Everything is in **Assistant
+Settings → Connections → Web**: the web on or off (applies at once), the search mode, AI searches per day, **trusted
+sites** (one exact domain per line, case ignored, empty by default) and, for turns alone, separate search and read
+switches (on by default, fixed when a turn starts). The built-in `web_search` and `web_fetch` rows in **Settings → MCP
+→ illuminati ⋯ → Assistant's Tools…** link here. The web is not a table tool: the rules below decide.
+
+Whether a page opens depends on where its URL came from and on whether the turn has already read **private writing**
+(a mail body, messages, KakaoTalk, WhatsApp, files, other chats, the lane, meeting notes, Notion pages). The board is
+in every turn and does not count as a read.
+
+| URL came from | Your turn, no private read yet | Your turn, after a private read | Turn alone |
+|---|---|---|---|
+| ① your message (alone: the routine's instructions) | direct | direct | direct |
+| ② a search result of this turn | direct | clean run | direct |
+| ③ a trusted site | direct | clean run | clean run if the routine lists `web_research`, else skipped |
+| ④ a link inside a page or a mail | clean run | clean run | same as ③ |
+| ⑤ an address the assistant wrote itself | clean run | clean run | same as ③ |
+
+- **Limits per turn**: your turns 5 direct searches and 6 direct reads; one more search or read goes, as it is, to a
+  clean run of its own (it counts toward the 3 clean runs below). Turns alone 3 searches and 3 reads, counted apart;
+  past them the call is skipped, even when the routine lists `web_research`. A redirect is judged again at each hop as part of the same read; a page
+  gives at most 12,000 characters. URLs must match exactly (a trusted site: the exact host).
+- **Search query**: after a private read a query is cut to 120 characters.
+- **Turns alone**: only ① and ② open; the rest is skipped unless the routine lists `web_research`. Skipped links show
+  as "못 연 링크 n개" under the reply (also in a quiet turn, and when every engine failed) and the chip counts them.
+- Below each reply in the Mac and iPhone lanes, the search and read counts expand to source titles and URLs. Every call,
+  each redirect hop and every verdict goes to `audit.jsonl`.
+
+A **clean web run** takes what the turn may not open itself and bigger research (`web_research`), at once in your turns
+(no card, no daily limit; a turn alone only when its routine lists `web_research`). It is a separate run with only web
+search and page reading, given nothing but a goal of at most 600 characters: no name, memory, lane, board or other
+tools. Before it goes, the app takes out of the goal what only the private writing that turn read, the board or facts
+hold and your own words (lane and routine instructions) do not: numbers of 4 or more digits, e-mail addresses, phone
+numbers and runs of 12 or more characters. All of that writing is checked, off the main thread; a turn that read more
+than the check takes (2,000,000 characters) starts none. A turn starts at most 3; each runs up to 600 s and 30 web calls,
+on the turn's engine first, then other accounts with usage left. The lane shows the whole goal (with "goal에서 n곳 뺌"
+when something was taken out) and "조사 중 #n · 취소" while it runs, on the Mac and the iPhone; the result comes back to
+the lane as web writing and wakes the assistant, treated as outside writing, to sum it up. Each start, result and cancel
+goes to `audit.jsonl`.
+
+What is left open:
+- The goal check only finds private text copied as it is. An assistant that rewrites a secret in other words (spells a
+  number out, paraphrases a sentence) gets it into the goal; you see the whole goal in the lane.
+- Which search result it opens directly can leak a few bits (which of the results it picked) with each read; the 6
+  reads a turn (3 alone) bound this. A search query after a private read can carry up to 120 characters.
+
 ## Macs and iPhone
 Open the iPhone page from the host Mac to read and reply in the lane, see the board, decide plans and settings cards,
 and undo chips. To switch Macs, turn on Mac sync and choose a host in the window (or ask in the lane: a card). Another
 Mac shows the host's settings and memory read only. The app writes the host record and a conversation snapshot
 (facts and board included) in the sync folder.
-
-In the Mac and iPhone assistant lanes, the search and read counts below a reply expand to show source titles and URLs.
-For turns that run alone, the chip also shows how many links were skipped. Manage web access in **Assistant Settings →
-Connections → Web**. The web is on by default, with automatic search, 30 AI searches per day and an empty trusted sites
-list. Enter one exact domain per line to allow direct reads in your turns before any private read. The built-in
-`web_search` and `web_fetch` rows in **Settings → MCP → illuminati ⋯ → Assistant's Tools…** link to these settings.
-
-A link the assistant may not open itself (from a page or a mail, or past a turn's limits) and bigger research go to a
-**clean web run** at once in your turns: a separate run with only web search and page reading, given nothing but a goal
-of at most 600 characters (no name, memory, lane, board or your other tools). Before it goes, the app takes out what only
-the private writing that turn read (mail, messages, files, other chats), the board or facts hold and your own messages do
-not: numbers of 4 or more digits, e-mail addresses, phone numbers and runs of 12 or more characters. The lane shows the
-whole goal (with "goal에서 n곳 뺌" when something was taken out) and "조사 중 #n · 취소" while it runs, on the Mac and the
-iPhone; the result comes back to the lane as web writing and wakes the assistant, treated as outside writing, to sum it
-up. A turn alone starts one only when its routine lists `web_research`. Each start, result and cancel goes to `audit.jsonl`.
 
 The lane saves locally under the app's `assistant/` data folder. You can forget the local text of a message from
 its menu; ledger entries and facts made from it go too (settings it changed stay, as state). Copies already sent to

@@ -174,7 +174,7 @@ assistant's own inference is rank 0 (2026-12-06).
 `AssistantCenter.webLedger(for:)` provides the app's web gate with a snapshot of the current turn's `WebLedger`.
 Its `seenURLs` passes the original user-message and search-result URLs and the user's exact trusted hosts to fetch policy. `solo`, `privateRead`,
 `searchCount` and `fetchCount` supply the turn's policy state. `recordWebSearchResults` accepts the backend's structured
-results. It and `recordWebFetchSource` collect title/URL pairs in `sources` for display, and `recordSkippedWebURL`
+results; `fromIndex: false` (an AI search, whose addresses a model wrote) lists them as sources only, never as ② (2026-12-16). It and `recordWebFetchSource` collect title/URL pairs in `sources` for display, and `recordSkippedWebURL`
 collects unopened links in `skippedURLs` for solo turns. The ledger follows engine hand-offs and expires with the turn.
 비서 웹 4/8 (2026-12-16): `AssistantSettings.webSearch`/`webSearchMode` (auto, searxng, ai) and `webAISearchDaily`/
 `aiSearchesPerDay` (default 30, range `AssistantLimits.webAISearchDaily`) are the app's search backend choice and the isolated

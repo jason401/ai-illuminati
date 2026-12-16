@@ -461,7 +461,9 @@ let pageURL = "https://page.example/only-in-content"
 var finishedWebRoom: UUID?
 webCenter.runTurn = { turn in
     guard let first = webCenter.webLedger(for: turn.room) else { fatalError("Missing turn ledger") }
-    expect(first.userURLs.count == 2 && first.userURLs[0].utf8.elementsEqual(rawURL.utf8) && first.userURLs[1] == localURL,
+    // Each as written first; a form with non-ASCII also percent-encoded (cut or encoded forms only, nothing new).
+    expect(first.userURLs.count == 3 && first.userURLs[0].utf8.elementsEqual(rawURL.utf8)
+           && first.userURLs[1] == "HTTPS://Example.test:443/cafe%CC%81?s=%2f#Part" && first.userURLs[2] == localURL,
            "the ledger extracts HTTP(S) literals without normalization: \(first.userURLs)")
     expect(!first.solo && !first.privateRead && first.searchCount == 0 && first.fetchCount == 0, "a user turn starts with a fresh ledger")
     expect(first.seenURLs.source(of: priorURL) == .unknown && first.seenURLs.source(of: rawURL.precomposedStringWithCanonicalMapping) == .unknown,
@@ -510,6 +512,9 @@ for (name, privateRead) in [
     ("read_chat", true), ("search_chats", true),
     ("meeting_transcript", true), ("work__notion-fetch", true), ("ai-face__mail_messages", false), ("ai-face__calendar_events", false),
     ("calendar_list", false), ("assistant_list_files", false), ("todo_list", false),
+    // Unlisted reads count (a server added later), the web and the assistant's own tools do not.
+    ("gmail__get_thread", true), ("gdrive__download_file_content", true), ("notion__notion-search", true), ("mendeley_pdf_text", true),
+    ("assistant_search_lane", true), ("web_fetch", false), ("assistant_schedule_wake", false), ("skill_read", false),
 ] {
     webCenter.runTurn = { turn in
         guard let fresh = webCenter.webLedger(for: turn.room) else { fatalError("Missing fresh ledger") }

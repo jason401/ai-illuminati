@@ -424,7 +424,7 @@ enum AssistantWeb {
         if name == "web_search" {
             let query = (arguments["query"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard !query.isEmpty else { return result("web_search needs a query", failed: true) }
-            let (output, backend) = backend(query, accounts: accounts, alive: { researching(room) }, center: center) { found in
+            let (output, backend) = backend(query, accounts: accounts, alive: { researching(room) }, center: center) { found, _ in
                 gate.withLock {
                     let first = (runs[room]?.sources ?? 0) + 1
                     runs[room]?.sources += found.count
@@ -463,16 +463,17 @@ enum AssistantWeb {
         }
         var numbers: [Int] = []
         let accounts = Thread.isMainThread ? center.searchAccounts(for: room) : DispatchQueue.main.sync { center.searchAccounts(for: room) }
-        let (output, backend) = backend(query, accounts: accounts, alive: { center.webLedger(for: room)?.enabled == true }, center: center) { found in
+        let (output, backend) = backend(query, accounts: accounts, alive: { center.webLedger(for: room)?.enabled == true }, center: center) { found, indexed in
             gate.withLock {
                 let before = center.webLedger(for: room)?.sources.count ?? 0
-                center.recordWebSearchResults(found, for: room)
+                center.recordWebSearchResults(found, for: room, fromIndex: indexed)
                 numbers = Array(before..<(center.webLedger(for: room)?.sources.count ?? before)).map { $0 + 1 }
                 return before + 1
             }
         }
         audit(center, ["tool": "web_search", "query": query, "verdict": "direct", "backend": backend, "sources": numbers, "ok": !output.failed])
-        if !output.failed { center.recordWebText(output.text, for: room) }
+        // An AI search's text is written by a model that read the query (the assistant's own words): it clears no phrase.
+        if !output.failed && backend == "searxng" { center.recordWebText(output.text, for: room) }
         return result(output.text, failed: output.failed)
     }
 
@@ -482,13 +483,15 @@ enum AssistantWeb {
     // usage left (AssistantCenter.searchAccounts), Claude and Codex only (they can search without reading pages), each
     // counted as it is asked, the next one tried while today's limit lasts. The second value names the way for the audit line.
     // accounts: the turn's (AssistantCenter.searchAccounts) or a clean run's; alive: the turn or run still goes on.
+    // found's second value: the results came from the search index (SearXNG). An AI search's addresses are a model's
+    // writing, and that model read the query the assistant wrote, so they never count as search results (②) for web_fetch.
     private static func backend(_ query: String, accounts: [Account]?, alive: () -> Bool, center: AssistantCenter,
-                                found: @escaping ([(title: String, url: String)]) -> Int) -> (LocalAgent.Output, String) {
+                                found: @escaping ([(title: String, url: String)], Bool) -> Int) -> (LocalAgent.Output, String) {
         let read = { (center.settings.webSearchMode, center.settings.aiSearchesPerDay) }
         let (mode, daily) = Thread.isMainThread ? read() : DispatchQueue.main.sync(execute: read)
         var why = ""
         if mode != "ai" {
-            let local = LocalWeb.search(["query": query], found: found)
+            let local = LocalWeb.search(["query": query], found: { found($0, true) })
             if !local.failed || mode == "searxng" { return (local, "searxng") }
             why = local.text
         }
@@ -505,9 +508,9 @@ enum AssistantWeb {
                 return (LocalAgent.Output(L("오늘 AI 검색 한도(\(daily)회)를 다 썼어요. SearXNG가 켜지거나 내일이면 다시 찾을 수 있어요.",
                                             "Today's AI search limit (\(daily)) is used up. Search again once SearXNG runs, or tomorrow."), failed: true), "ai-limit")
             }
-            let output = LocalWeb.aiSearch(account, query: query, run: RunConditions.app(account).tagged("assistant-web-search"), found: found)
+            let output = LocalWeb.aiSearch(account, query: query, run: RunConditions.app(account).tagged("assistant-web-search"), found: { found($0, false) })
             if !output.failed {
-                return (LocalAgent.Output("[searched by \(AssistantCenter.label(account)), isolated: only the query was sent]\n" + output.text), "ai")
+                return (LocalAgent.Output("[searched by \(AssistantCenter.label(account)), isolated: only the query was sent; its links are an AI's writing, so web_fetch hands them to a clean web run]\n" + output.text), "ai")
             }
             failures.append(AssistantCenter.label(account) + ": " + output.text)
         }
@@ -518,16 +521,16 @@ enum AssistantWeb {
         let url = arguments["url"] as? String ?? ""   // judged and asked exactly as written
         guard !url.isEmpty else { return result("web_fetch needs a url", failed: true) }
         let routine = center.routine(for: room)?.toolList ?? []
-        // One fetch is one read: its redirects are judged with the count it started with, against the evidence as it is now.
-        // nil: the turn has ended, so nothing more is asked.
-        func judge(_ address: String, reads: Int? = nil, from: String? = nil) -> (verdict: AssistantPolicy.WebVerdict, reads: Int)? {
-            let decided: (AssistantPolicy.WebVerdict, Int)? = gate.withLock {
+        // One fetch is one read: a redirect that is judged uses the count it started with. exact: the address is one the user
+        // wrote or SearXNG gave, as written. nil: the turn has ended, so nothing more is asked.
+        func judge(_ address: String, reads: Int? = nil, from: String? = nil) -> (verdict: AssistantPolicy.WebVerdict, reads: Int, exact: Bool)? {
+            let decided: (AssistantPolicy.WebVerdict, Int, Bool)? = gate.withLock {
                 guard let now = center.webLedger(for: room), now.enabled else { return nil }
                 let reads = reads ?? now.fetchCount
                 let verdict = AssistantPolicy.fetchVerdict(address, seen: now.seenURLs, privateRead: now.privateRead, userTurn: !now.solo,
                                                            directReads: reads, routineTools: routine, soloOn: now.soloFetch)
                 if verdict == .direct && from == nil { center.noteToolCall("web_fetch", for: room) }
-                return (verdict, reads)
+                return (verdict, reads, [.userMessage, .searchResult].contains(now.seenURLs.source(of: address)))
             }
             var line: [String: Any] = ["tool": "web_fetch", "url": address, "verdict": decided.map { name($0.0) } ?? "ended"]
             if let from { line["redirect_from"] = from }
@@ -543,12 +546,21 @@ enum AssistantWeb {
             if ledger(center, room)?.soloFetch == false { return result("Not opened: the user switched opening links off for turns you run alone. \(address) is kept for the user.") }
             return result("Not opened: you are alone in this turn and \(address) is not an address the user wrote or a search found. It is kept for the user.")
         }
-        guard let (verdict, reads) = judge(url) else { return ended() }
+        guard let (verdict, reads, exact) = judge(url) else { return ended() }
         guard verdict == .direct else { return notOpened(url, verdict) }
+        // An address the user wrote or SearXNG gave holds nothing the assistant wrote, so where its server redirects is
+        // followed (LocalWeb still refuses this Mac's network at every hop). Any other start (a trusted site, whose path the
+        // assistant may have written, and an open redirect there could pass it on) has each hop judged again.
         var stopped: [String: Any]?, last = url
         let output = LocalWeb.fetch(["url": url, "max_chars": 1 << 23]) { next in   // the whole page; the assistant's cut is below
-            let address = next.absoluteString, hop = judge(address, reads: reads, from: last)
-            last = address
+            let address = next.absoluteString
+            defer { last = address }
+            if exact {
+                audit(center, ["tool": "web_fetch", "url": address, "redirect_from": last])
+                guard center.webLedger(for: room)?.enabled == true else { stopped = ended(); return LocalAgent.Output("") }
+                return nil
+            }
+            let hop = judge(address, reads: reads, from: last)
             if hop?.verdict == .direct { return nil }
             stopped = hop.map { notOpened(address, $0.verdict) } ?? ended()
             return LocalAgent.Output("")

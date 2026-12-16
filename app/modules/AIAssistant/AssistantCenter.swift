@@ -137,7 +137,9 @@ public final class AssistantCenter: ObservableObject {
         public internal(set) var skippedURLs: [String] = []
         var trustedHosts: [String] = []
         // For the clean run's goal check (AssistantGoal): what private reads returned, web text seen, the user's own words
-        // besides the lane (a routine's instructions), and the runs started.
+        // besides the lane (a routine's instructions), and the runs started. prompt: what the turn was given (the lane with
+        // earlier answers, notes, day lines), all of it checked like private writing.
+        var prompt = ""
         var privateTexts: [String] = []
         var privateOverflow = false
         var publicTexts: [String] = []
@@ -753,6 +755,7 @@ public final class AssistantCenter: ObservableObject {
         var web = handoff?.web ?? WebLedger(userURLs: Self.userURLs(in: userText), solo: trigger.profile != .user,
                                             soloSearch: settings.soloSearches, soloFetch: settings.soloFetches)
         web.applyAccess(settings)
+        web.prompt = prompt
         if handoff == nil {
             // What woke a turn alone (a mail, a source's new lines) is private writing; a routine's instructions are the user's.
             if trigger.kind != .user { web.privateTexts = [current.reason, current.payload ?? ""].filter { !$0.isEmpty } }
@@ -901,26 +904,33 @@ public final class AssistantCenter: ObservableObject {
     // The gateway reports calls it is about to run. Outside writing and private reads are tracked independently.
     public func noteToolCall(_ name: String, for room: UUID) {
         let outside = AssistantPolicy.readsOutside(name)
-        let tool = name.range(of: "__").map { name[$0.upperBound...] } ?? name[...]
         lock.lock(); defer { lock.unlock() }
         if outside { rooms[room]?.outside = true }
-        if Self.privateReadTools.contains(tool) { rooms[room]?.web.privateRead = true }
+        if Self.readsPrivate(name) { rooms[room]?.web.privateRead = true }
         if name == "web_search" { rooms[room]?.web.searchCount += 1 }
         if name == "web_fetch" { rooms[room]?.web.fetchCount += 1 }
     }
 
-    static let privateReadTools: Set<Substring> = [
-        "mail_read", "messages_chats", "messages_read", "messages_search", "imessage_chats", "imessage_read", "imessage_search",
-        "kakao_chats", "kakao_read", "kakao_search", "whatsapp_chats", "whatsapp_read", "whatsapp_search",
-        "folder_read", "assistant_read_file", "read_file_content", "read_chat", "search_chats", "assistant_search_lane",
-        "meeting_read", "meeting_notes", "meeting_transcript", "notion-fetch", "notion-query-data-sources",
-    ]
+    // Whether a call may bring the user's private writing in (mail, messages, transcripts, files, Drive, Notion, other
+    // chats, older lane): every tool does unless it is below, so a server added later (Gmail, a new reader) counts at once.
+    // Not private: the web, the assistant's own tools that write or show its settings, wakes, ledger and facts (already in
+    // the prompt), and the app's TODO board, skills and project notes. Its day and week summaries quote the lane: private.
+    static let notPrivate: Set<String> = AssistantPolicy.webTools.union(AssistantPolicy.ownTools)
+        .union(AssistantPolicy.insideReads).union(AssistantPolicy.appWrites)
+        .subtracting(["assistant_search_lane", "assistant_day_summary", "assistant_week_summary"])
+    // What the board already shows every turn (mail headers, the calendar, file names): reading it again sets no flag,
+    // but its text is still checked out of a clean run's goal (keptForGoal).
+    static let boardLike: Set<Substring> = ["mail_messages", "calendar_events", "calendar_list", "assistant_list_files"]
+    static func keptForGoal(_ name: String) -> Bool { !notPrivate.contains(name) }
+    static func readsPrivate(_ name: String) -> Bool {
+        keptForGoal(name) && !boardLike.contains(name.range(of: "__").map { name[$0.upperBound...] } ?? name[...])
+    }
 
     // Scan only the lane message. Keep the original spelling and any ambiguous trailing URL punctuation.
     private static let urlStarts = try! NSRegularExpression(pattern: #"(?i)(?<![^\s(\[<"'\x60])https?://"#)
     private static func userURLs(in text: String) -> [String] {
         var consumed = text.startIndex
-        return urlStarts.matches(in: text, range: NSRange(text.startIndex..., in: text)).compactMap { match in
+        return urlStarts.matches(in: text, range: NSRange(text.startIndex..., in: text)).compactMap { match -> [String]? in
             guard let scheme = Range(match.range, in: text), scheme.lowerBound >= consumed else { return nil }
             let opener = scheme.lowerBound == text.startIndex ? nil : text[text.index(before: scheme.lowerBound)]
             let closer: Character? = opener == "(" ? ")" : opener == "[" ? "]" : opener == "'" ? "'" : nil
@@ -936,8 +946,34 @@ public final class AssistantCenter: ObservableObject {
             }
             consumed = end
             let url = String(text[scheme.lowerBound..<end])
-            return Self.isWebURL(url) ? url : nil
+            return Self.isWebURL(url) ? Self.urlForms(url) : nil
+        }.flatMap { $0 }
+    }
+
+    // The address as written, and the same with what a sentence glued to its end taken off ("…/abc를 읽어줘", "…/abc."),
+    // each also percent-encoded: only cut or encoded forms of what the user wrote, so none carries anything new.
+    private static let urlTail = CharacterSet(charactersIn: ".,;:!?'\"…。、")
+    private static let urlEncodable = CharacterSet.urlFragmentAllowed.union(CharacterSet(charactersIn: "#%"))
+    static func urlForms(_ url: String) -> [String] {
+        var forms = [url]
+        var cut = Substring(url)
+        // Only the path, query or fragment may lose its end: the scheme and host stay as written ("…example.com.한국" is kept whole).
+        let host = url.range(of: "://").map { url[$0.upperBound...].prefix { !"/?#".contains($0) }.endIndex } ?? url.endIndex
+        let keep = url.distance(from: url.startIndex, to: host) + 1
+        // A closing bracket goes only when it has no opener in the address ("(…/a_(b))" keeps "a_(b)").
+        func unpaired(_ close: Character) -> Bool {
+            let open: Character = close == ")" ? "(" : close == "]" ? "[" : close == "}" ? "{" : "<"
+            return cut.filter { $0 == close }.count > cut.filter { $0 == open }.count
         }
+        while cut.count > keep, let last = cut.last, last.unicodeScalars.allSatisfy({ urlTail.contains($0) || !$0.isASCII }) || (")]}>".contains(last) && unpaired(last)) {
+            cut = cut.dropLast()
+        }
+        if cut.count < url.count, isWebURL(String(cut)) { forms.append(String(cut)) }
+        for form in forms where form.unicodeScalars.contains(where: { !$0.isASCII }) {
+            if let encoded = form.addingPercentEncoding(withAllowedCharacters: urlEncodable), isWebURL(encoded) { forms.append(encoded) }
+        }
+        var seen = Set<String>()
+        return forms.filter { seen.insert($0).inserted }
     }
 
     private static func isWebURL(_ url: String) -> Bool {
@@ -963,11 +999,12 @@ public final class AssistantCenter: ObservableObject {
         return above + list.filter { account in !above.contains { $0.id == account.id } && (left(account) ?? 0) > 0 }
     }
 
-    /// Only the app's search backend should call this with its structured results.
-    public func recordWebSearchResults(_ results: [(title: String, url: String)], for room: UUID) {
+    /// Only the app's search backend should call this with its structured results. fromIndex false (an AI search): the
+    /// results are listed as sources only; their addresses are a model's writing and web_fetch never takes them as ②.
+    public func recordWebSearchResults(_ results: [(title: String, url: String)], for room: UUID, fromIndex: Bool = true) {
         let webResults = results.filter { Self.isWebURL($0.url) }
         lock.lock(); defer { lock.unlock() }
-        rooms[room]?.web.searchResultURLs.append(contentsOf: webResults.map(\.url))
+        if fromIndex { rooms[room]?.web.searchResultURLs.append(contentsOf: webResults.map(\.url)) }
         rooms[room]?.web.sources.append(contentsOf: webResults)
     }
 

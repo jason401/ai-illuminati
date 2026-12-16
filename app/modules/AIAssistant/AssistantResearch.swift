@@ -10,8 +10,9 @@ import AILocalization
 // lane message (outside writing) and wakes the assistant tainted to sum it up.
 
 // The goal as it goes to the clean run: at most AssistantLimits.researchGoalChars, with what only private writing this
-// turn read holds taken out (numbers of 4+ digits, e-mail addresses, phone numbers, runs of 12+ characters) unless the
-// user's own words in the lane have it too. Paraphrase gets through; the whole goal is in the lane for the user to see.
+// turn read or its prompt holds taken out (numbers of 4+ digits, also spaced out, e-mail addresses, phone numbers, runs of
+// 12+ characters) unless the user's own words in the lane have it too. Paraphrase gets through; the whole goal shows in
+// the lane as the run starts (it is not held for the user first; 취소 stops it).
 public enum AssistantGoal {
     public struct Checked: Equatable {
         public let text: String
@@ -24,6 +25,9 @@ public enum AssistantGoal {
     private static let number = try! NSRegularExpression(pattern: #"(?<![0-9])[0-9]{4,}(?![0-9])"#)
     private static let email = try! NSRegularExpression(pattern: #"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"#)
     private static let phone = try! NSRegularExpression(pattern: #"(?<![0-9])\+?[0-9][0-9 ().-]{6,}[0-9](?![0-9])"#)
+    // Digits with or without a space or mark between them ("4 8 2 9 1 3", "4829-13", "482913"): compared as their digits,
+    // so the goal and the private writing may spell the same number either way.
+    private static let spaced = try! NSRegularExpression(pattern: #"(?<![0-9])[0-9](?:[ ./_-]{0,2}[0-9])+(?![0-9])"#)
     private static let space = try! NSRegularExpression(pattern: #"\s"#)
 
     // Case ignored, every whitespace one space: the same for the goal's pieces and the texts they are looked up in.
@@ -55,6 +59,16 @@ public enum AssistantGoal {
             Set(phone.matches(in: all as String, range: NSRange(location: 0, length: all.length)).map { digits(all.substring(with: $0.range)) }.filter { $0.count >= 8 })
         }
         let privatePhones = phones(mine), userPhones = phones(theirs)
+        func runs(_ all: NSString) -> Set<String> {
+            Set(spaced.matches(in: all as String, range: NSRange(location: 0, length: all.length)).map { digits(all.substring(with: $0.range)) }.filter { $0.count >= 4 })
+        }
+        let privateRuns = runs(mine), userRuns = runs(theirs)
+        for match in spaced.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
+            guard let range = offsets(match.range) else { continue }
+            let d = digits(String(chars[range]))
+            guard d.count >= 4 else { continue }
+            if (privateRuns.contains(d) || has(mine, d)) && !userRuns.contains(d) && !has(theirs, d) { for i in range { marked[i] = true } }
+        }
         for regex in [number, email, phone] {
             for match in regex.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
                 guard let range = offsets(match.range) else { continue }
@@ -141,7 +155,7 @@ extension AssistantCenter {
         let text = lead + checked.text
         if let keep, !checked.text.contains(keep) {
             store.audit(["research": "refused", "turn": room.uuidString, "removed": checked.removed, "why": "kept part removed"])
-            return .refused("\(String(keep.prefix(200))) appears only in private writing you read, so it cannot go to the clean web run.")
+            return .refused("\(String(keep.prefix(200))) appears only in private writing you read, so it cannot go to the clean web run. If the user wants it opened, ask them to paste the link in the lane: an address they write is opened directly.")
         }
         guard checked.text.contains(where: { $0.isLetter || $0.isNumber }) else { return .refused("the goal is empty.") }
         return onMain { () -> ResearchStart in
@@ -175,15 +189,16 @@ extension AssistantCenter {
         }
     }
 
-    // What the goal is checked against: this turn's private writing, the board, facts and open loops; the user's own words;
-    // the web text the turn saw. Main thread.
+    // What the goal is checked against: this turn's private writing and whole prompt (earlier answers in the lane may quote
+    // a mail), the board, facts and open loops; the user's own words; the web text the turn saw. Main thread.
     func goalTexts(_ web: WebLedger, at: Date) -> (mine: [String], theirs: [String], seen: [String]) {
         let facts = store.currentFacts(at: at).map { $0.subject + ": " + $0.text }
         let loops = store.openLedger.map { "\($0.who) \($0.what) \($0.note ?? "")" }
         let board = self.board.isEmpty ? AssistantBoard.build(store: store, settings: settings, now: at) : self.board
         let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "yyyy-MM-dd"
         let said = messages.filter { $0.kind == .user && !$0.isForgotten }.map(\.text)
-        return (web.privateTexts + [board] + facts + loops, said + web.userWords + [f.string(from: at)], web.publicTexts)
+        // Earlier answers' source links clear nothing: an AI search or a trusted site's address may hold what the assistant wrote.
+        return (web.privateTexts + [web.prompt, board] + facts + loops, said + web.userWords + [f.string(from: at)], web.publicTexts)
     }
 
     func finishResearch(_ id: UUID, _ result: Result<(text: String, engine: String), AssistantFailure>) {
@@ -192,6 +207,8 @@ extension AssistantCenter {
         let number = Int(plan.link?.dropFirst("research:".count) ?? "") ?? 0
         switch result {
         case .success(let answer):
+            // The result is web writing: shown in full to the user, but later turns read only that it came (AssistantContext);
+            // the summing-up wake below is the one turn that reads it, tainted.
             let text = answer.text.trimmingCharacters(in: .whitespacesAndNewlines)
             plan.state = .done; plan.result = String(text.prefix(8000))
             store.savePlan(plan)

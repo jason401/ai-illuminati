@@ -107,7 +107,7 @@ AssistantCenter.recentRuns | @Published var recentRuns: [AssistantRun] { get set
 AssistantCenter.recordSkippedWebURL(_:for:) | func recordSkippedWebURL(_ url: String, for room: UUID)
 AssistantCenter.recordTool(_:arguments:result:seconds:for:) | func recordTool(_ name: String, arguments: [String : Any], result: [String : Any], seconds: Double, for room: UUID)
 AssistantCenter.recordWebFetchSource(title:url:for:) | func recordWebFetchSource(title: String, url: String, for room: UUID)
-AssistantCenter.recordWebSearchResults(_:for:) | func recordWebSearchResults(_ results: [(title: String, url: String)], for room: UUID)
+AssistantCenter.recordWebSearchResults(_:for:fromIndex:) | func recordWebSearchResults(_ results: [(title: String, url: String)], for room: UUID, fromIndex: Bool = true)
 AssistantCenter.recordWebText(_:for:) | func recordWebText(_ text: String, for room: UUID)
 AssistantCenter.refreshBoard(_:) | func refreshBoard(_ at: Date)
 AssistantCenter.reject(_:) | func reject(_ id: UUID)

@@ -120,22 +120,32 @@ sites** (one exact domain per line, case ignored, empty by default) and, for tur
 switches (on by default, fixed when a turn starts). The built-in `web_search` and `web_fetch` rows in **Settings → MCP
 → illuminati ⋯ → Assistant's Tools…** link here. The web is not a table tool: the rules below decide.
 
-Whether a page opens depends on where its URL came from and on whether the turn has already read **private writing**
-(a mail body, messages, KakaoTalk, WhatsApp, files, other chats, the lane, meeting notes, Notion pages). The board is
-in every turn and does not count as a read.
+Whether a page opens depends on where its URL came from and on whether the turn has already read **private writing**:
+any tool call counts (mail, Gmail, messages, KakaoTalk, transcripts, files, Drive, other chats, older lane, Notion, a
+server added later) except the web, the assistant's own tools that write or show its settings, wakes, ledger and facts,
+the TODO board, skills and project notes, and what the board already shows (mail headers, the calendar, file names;
+their text is still checked out of a clean run's goal). The board is in every turn and does not count as a read.
 
 | URL came from | Your turn, no private read yet | Your turn, after a private read | Turn alone |
 |---|---|---|---|
 | ① your message (alone: the routine's instructions) | direct | direct | direct |
-| ② a search result of this turn | direct | clean run | direct |
+| ② a SearXNG result of this turn | direct | clean run | direct |
 | ③ a trusted site | direct | clean run | clean run if the routine lists `web_research`, else skipped |
-| ④ a link inside a page or a mail | clean run | clean run | same as ③ |
-| ⑤ an address the assistant wrote itself | clean run | clean run | same as ③ |
+| ④ a link inside a page | clean run | clean run | same as ③ |
+| ⑤ an address the assistant wrote itself, or one an AI search gave | clean run | clean run | same as ③ |
+
+An AI search's links are a model's writing, and that model read the query the assistant wrote, so they are ⑤ (shown as
+sources, opened by a clean run): keep SearXNG running for quick reads. A link found only in a mail or message is not
+opened at all (the goal check takes it out, so the clean run refuses it); paste it into your message and it is ①.
+① also takes the address with a sentence glued to the end of its path cut off ("…/abc를 읽어줘", "…/abc."; the host is
+never cut) and its percent-encoded form.
 
 - **Limits per turn**: your turns 5 direct searches and 6 direct reads; one more search or read goes, as it is, to a
   clean run of its own (it counts toward the 3 clean runs below). Turns alone 3 searches and 3 reads, counted apart;
-  past them the call is skipped, even when the routine lists `web_research`. A redirect is judged again at each hop as part of the same read; a page
-  gives at most 12,000 characters. URLs must match exactly (a trusted site: the exact host).
+  past them the call is skipped, even when the routine lists `web_research`. A read of ① or ② follows its redirects
+  (the address holds nothing the assistant wrote, so the server picks the next one); a read of ③ has each hop judged
+  again (an open redirect on a trusted site could pass on a path the assistant wrote). This Mac's network stays refused
+  at every hop; a page gives at most 12,000 characters. URLs must match exactly (a trusted site: the exact host).
 - **Search query**: after a private read a query is cut to 120 characters.
 - **Turns alone**: only ① and ② open; the rest is skipped unless the routine lists `web_research`. Skipped links show
   as "못 연 링크 n개" under the reply (also in a quiet turn, and when every engine failed) and the chip counts them.
@@ -145,18 +155,24 @@ in every turn and does not count as a read.
 A **clean web run** takes what the turn may not open itself and bigger research (`web_research`), at once in your turns
 (no card, no daily limit; a turn alone only when its routine lists `web_research`). It is a separate run with only web
 search and page reading, given nothing but a goal of at most 600 characters: no name, memory, lane, board or other
-tools. Before it goes, the app takes out of the goal what only the private writing that turn read, the board or facts
-hold and your own words (lane and routine instructions) do not: numbers of 4 or more digits, e-mail addresses, phone
-numbers and runs of 12 or more characters. All of that writing is checked, off the main thread; a turn that read more
+tools. Before it goes, the app takes out of the goal what only the private writing that turn read, its prompt (earlier
+answers and notes in the lane), the board or facts hold and your own words (lane and routine instructions) do not:
+numbers of 4 or more digits (compared as digits, so "4 8 2 9 1 3" and "48-29-13" match 482913), e-mail addresses, phone numbers and runs of 12 or more characters. All of that writing is checked, off the main thread; a turn that read more
 than the check takes (2,000,000 characters) starts none. A turn starts at most 3; each runs up to 600 s and 30 web calls,
 on the turn's engine first, then other accounts with usage left. The lane shows the whole goal (with "goal에서 n곳 뺌"
 when something was taken out) and "조사 중 #n · 취소" while it runs, on the Mac and the iPhone; the result comes back to
-the lane as web writing and wakes the assistant, treated as outside writing, to sum it up. Each start, result and cancel
-goes to `audit.jsonl`.
+the lane as web writing and wakes the assistant, treated as outside writing, to sum it up. Later turns read only that a
+result came (and the summary), not the result itself; `assistant_search_lane` still finds it, as outside writing. Each
+start, result and cancel goes to `audit.jsonl`.
 
 What is left open:
 - The goal check only finds private text copied as it is. An assistant that rewrites a secret in other words (spells a
-  number out, paraphrases a sentence) gets it into the goal; you see the whole goal in the lane.
+  number out, paraphrases a sentence) gets it into the goal. The lane shows the whole goal as the run starts, not before:
+  you can cancel it, not stop it from going out.
+- DNS rebinding: `LocalWeb` checks a name before the request and where it really connected after; a name that changes to
+  this Mac's network in between gets its answer dropped, but the GET was already sent. Follow-up: connect to the
+  checked address itself.
+- An assistant turn may run 300 s whether or not it uses the web (it is not known before the turn starts).
 - Which search result it opens directly can leak a few bits (which of the results it picked) with each read; the 6
   reads a turn (3 alone) bound this. A search query after a private read can carry up to 120 characters.
 

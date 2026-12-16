@@ -457,10 +457,10 @@ LocalWatch.shared | static let shared: LocalWatch
 LocalWatch.start() | func start()
 LocalWatch.wantGPU(_:by:) | func wantGPU(_ on: Bool, by key: String)
 LocalWeb | enum LocalWeb
-LocalWeb.fetch(_:cancellation:) | static func fetch(_ arguments: [String : Any], cancellation: DebateCancellation? = nil) -> LocalAgent.Output
+LocalWeb.fetch(_:cancellation:follow:) | static func fetch(_ arguments: [String : Any], cancellation: DebateCancellation? = nil, follow: ((URL) -> LocalAgent.Output?)? = nil) -> LocalAgent.Output
 LocalWeb.loadForTests | static var loadForTests: ((URLRequest) -> (Data, Int)?)?
 LocalWeb.resolveForTests | static var resolveForTests: ((String) -> [String])?
-LocalWeb.search(_:cancellation:) | static func search(_ arguments: [String : Any], cancellation: DebateCancellation? = nil) -> LocalAgent.Output
+LocalWeb.search(_:cancellation:found:) | static func search(_ arguments: [String : Any], cancellation: DebateCancellation? = nil, found: (([(title: String, url: String)]) -> Int)? = nil) -> LocalAgent.Output
 MLXCluster | enum MLXCluster
 MLXCluster.Busy | struct Busy
 MLXCluster.Busy.beatS | let beatS: Double?

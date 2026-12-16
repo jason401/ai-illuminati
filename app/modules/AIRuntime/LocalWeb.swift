@@ -10,7 +10,10 @@ public enum LocalWeb {
     /// web_fetch. Arguments: `url` (http or https only), `max_chars` (default 40 000). An HTML page becomes readable text
     /// (title first, scripts and styles dropped, links kept as "text (url)"); plain text and JSON come back as they are.
     /// Failed, with the reason, for another scheme, an HTTP error status, a binary type or a timeout.
-    public static func fetch(_ arguments: [String: Any], cancellation: DebateCancellation? = nil) -> LocalAgent.Output {
+    /// `follow` sees each redirect's next address before it is asked (the assistant's gate decides it again): nil goes on,
+    /// an output ends the fetch with it.
+    public static func fetch(_ arguments: [String: Any], cancellation: DebateCancellation? = nil,
+                             follow: ((URL) -> LocalAgent.Output?)? = nil) -> LocalAgent.Output {
         let given = (arguments["url"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard var url = URL(string: given), web(url) else {
             return LocalAgent.Output(given.isEmpty ? "web_fetch needs a url" : "web_fetch reads only http and https addresses, not \(given)", failed: true)
@@ -35,6 +38,7 @@ public enum LocalWeb {
                 guard let next = URL(string: location, relativeTo: url)?.absoluteURL, web(next) else {
                     return LocalAgent.Output("web_fetch does not follow a redirect to \(location)", failed: true)
                 }
+                if let stop = follow?(next) { return stop }
                 url = next
                 continue
             }
@@ -54,8 +58,10 @@ public enum LocalWeb {
 
     /// web_search over SearXNG (SearXNG.address, its JSON API). Arguments: `query`, `limit` (default 8, at most 20),
     /// `page` (default 1). One block per result: "N. title\n   url\n   snippet". Failed when SearXNG is not ready
-    /// (the reason says why), so the caller can try another way.
-    public static func search(_ arguments: [String: Any], cancellation: DebateCancellation? = nil) -> LocalAgent.Output {
+    /// (the reason says why), so the caller can try another way. `found` gets the listed results' titles and addresses as
+    /// SearXNG gave them and returns the first one's number (a turn's running source numbers; 1 without it).
+    public static func search(_ arguments: [String: Any], cancellation: DebateCancellation? = nil,
+                              found: (([(title: String, url: String)]) -> Int)? = nil) -> LocalAgent.Output {
         let query = (arguments["query"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return LocalAgent.Output("web_search needs a query", failed: true) }
         let limit = min(20, max(1, number(arguments["limit"]) ?? 8)), page = max(1, number(arguments["page"]) ?? 1)
@@ -78,10 +84,11 @@ public enum LocalWeb {
             if !down.isEmpty { return LocalAgent.Output("No engine answered for “\(query)”: " + down.joined(separator: ", "), failed: true) }
             return LocalAgent.Output("No results for “\(query)”" + (page > 1 ? " on page \(page)" : ""))
         }
+        let first = found?(results.map { (title: flat($0["title"] as? String ?? ""), url: $0["url"] as? String ?? "") }) ?? 1
         return LocalAgent.Output(results.enumerated().map { index, result in
             let title = flat(result["title"] as? String ?? ""), link = result["url"] as? String ?? ""
             let snippet = flat(result["content"] as? String ?? "")
-            return "\(index + 1). \(title.isEmpty ? link : title)\n   \(link)" + (snippet.isEmpty ? "" : "\n   " + String(snippet.prefix(400)))
+            return "\(index + first). \(title.isEmpty ? link : title)\n   \(link)" + (snippet.isEmpty ? "" : "\n   " + String(snippet.prefix(400)))
         }.joined(separator: "\n\n"))
     }
 

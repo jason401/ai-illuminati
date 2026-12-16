@@ -677,6 +677,9 @@ streams `LocalStream`/`PullStream`, `LocalModel.ask` and the Ollama requests):
   back to a cloud AI's search while SearXNG is not ready. `loadForTests` stands in for the network, like `sendForTests`;
   `resolveForTests` (2026-12-03) for the resolver, since every web_fetch hop refuses a host with a loopback, private,
   CGNAT (Tailscale), link-local or ULA address (PaperFetch's rules, kept in Runtime because it cannot import Integrations).
+  `fetch(follow:)` and `search(found:)` (2026-12-16, 비서 웹 3/8): the assistant's web in the App's ToolHub judges
+  every redirect's next address again (AssistantPolicy.fetchVerdict) before it is asked, numbers results by the turn's
+  sources and records their addresses as search evidence in the turn's ledger; both default to the old behavior.
   `LocalHands.usable` (2026-12-03): hands on and a model not known to refuse tools (Ollama's capabilities, else one
   whose first loop request failed over tools, kept as `Spec.tools`), so the chat's short prompt promises tools and web
   only when the loop will run.

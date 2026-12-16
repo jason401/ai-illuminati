@@ -157,8 +157,9 @@ public enum LocalServer {
             if models(address, timeout: 1) != nil {
                 // A two-Mac model whose weights go over the cable: mlx_lm's port answers before the model is loaded, so
                 // the wait goes on until the helper says it is in, with how far the transfer is.
-                guard let line = streamLine(account), let state = line["state"] as? String, state != "ready", state != "error" else { return nil }
-                progress?(.activity(streamText(line)))
+                // An error ends the helper's run: the stopped process above says why.
+                guard let line = streamLine(account), let state = line["state"] as? String, state != "ready" else { return nil }
+                if state != "error" { progress?(.activity(streamText(line))) }
             }
             Thread.sleep(forTimeInterval: 0.5)
         }

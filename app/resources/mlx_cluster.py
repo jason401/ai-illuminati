@@ -2188,15 +2188,18 @@ def cmd_rank_watch(args):
     env.pop("ILLUMINATI_STREAM", None)
     if args.stream:
         env["ILLUMINATI_STREAM"] = json.dumps(read_json(os.path.join(stream_dir(args.run), "stream.json")) or {})
-    sender = None
-    if args.send_fd is not None:
-        state = link_state() or {}
-        snapshot, m = stream_manifest(venv, (read_json(BUSY) or {}).get("model"), 0)
-        sender = WeightSender(m, snapshot, stream_token(args.run), args.run, sock=socket.socket(fileno=args.send_fd),
-                              peer_ip=state.get("peer_ip")).start()
-    child = subprocess.Popen([os.path.join(venv["path"], "bin", "python")] + json.loads(args.server), stdin=subprocess.PIPE, env=env)
-    why = None
+    sender, child, why = None, None, None
     try:
+        try:
+            if args.send_fd is not None:
+                state = link_state() or {}
+                snapshot, m = stream_manifest(venv, (read_json(BUSY) or {}).get("model"), 0)
+                sender = WeightSender(m, snapshot, stream_token(args.run), args.run, sock=socket.socket(fileno=args.send_fd),
+                                      peer_ip=state.get("peer_ip")).start()
+            child = subprocess.Popen([os.path.join(venv["path"], "bin", "python")] + json.loads(args.server), stdin=subprocess.PIPE, env=env)
+        except (Refused, OSError, ValueError) as e:
+            why = say("rank를 켜지 못했어요: ", "could not start the rank: ") + str(e)
+            log(why)
         while why is None:
             time.sleep(0.5)
             beat, mine = read_json(BEAT) or {}, read_json(BUSY) or {}
@@ -2210,11 +2213,11 @@ def cmd_rank_watch(args):
         if sender:
             sender.close()
         log(say("rank 1을 끝내요: ", "Ending rank 1: ") + (why or ""))
-        if child.poll() is not None:   # it ended on its own: rank 0's next beat hears why, and ends the run at once
-            write_json(ENDED, {"run": args.run, "why": why, "line": last_error(rank_log, since)})
+        if child is None or child.poll() is not None:   # it ended (or never ran): rank 0's next beat hears why, and ends the run
+            write_json(ENDED, {"run": args.run, "why": why, "line": last_error(rank_log, since) or (why if child is None else None)})
         if (read_json(BUSY) or {}).get("run") == args.run:
             release_here()
-        elif child.poll() is None:
+        elif child is not None and child.poll() is None:
             child.terminate()
     return {"ended": why}
 
@@ -2524,6 +2527,8 @@ def cmd_serve(args):
         stopping["raise"] = False
         if stopping["why"]:
             raise Stopped()
+        if stream:   # said before rank 0's port can answer: the app waits for "ready", not for the port
+            stream_progress(progress, {"state": "waiting", "got": 0, "total": 0}, stream)
         # stdin is a pipe nobody writes to: mlx.launch spins on a closed stdin (/dev/null is always readable).
         child = subprocess.Popen(cmd, stdin=subprocess.PIPE, env=env, start_new_session=True)
         info["pgid"] = child.pid

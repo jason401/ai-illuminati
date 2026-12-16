@@ -102,7 +102,11 @@ public enum LocalHands {
         // The model stays loaded between the loop's requests; "unload after each reply" applies when the answer ends.
         defer {
             if sendForTests == nil {
-                if let address = account.server.flatMap(LocalServer.address), LocalServer.isServer(account) { LocalServer.keep(address) }
+                // A server's keep time starts again only for the one this loop used: refused by a two-Mac model on the
+                // same address (pairBlock), it must not keep that one longer.
+                if let address = account.server.flatMap(LocalServer.address), LocalServer.isServer(account) {
+                    if LocalServer.pairBlock(for: account) == nil { LocalServer.keep(address) }
+                }
                 else if LocalModel.keepAlive == 0 { LocalModel.unload(keepPair: true) }   // an Ollama model's; a two-Mac one keeps its own time
             }
         }

@@ -34,7 +34,7 @@ VERSION = 1
 META = ["*.json", "*.py", "tokenizer.model", "*.tiktoken", "tiktoken.model", "*.txt", "*.jsonl", "*.jinja"]
 LAYER = re.compile(r"(?:^|\.)layers\.(\d+)\.")
 CHUNK = 64 << 20          # a chunk's bytes: what one line holds in memory twice for a moment (received + loaded)
-LINES = 4                 # connections at once, and chunks in memory at once
+LINES = 4                 # connections at once; LINES * CHUNK bytes in memory as received bytes at most (Budget)
 TIMEOUT = 60              # seconds without a byte before the cable counts as gone
 PLACEHOLDER = "model-illuminati-stream.safetensors"   # matches load_model's glob("model*.safetensors")
 IP_BOUND_IF = 25          # <netinet/in.h>, as mlx_cluster.py
@@ -205,15 +205,19 @@ class Line:
         if not answer.get("ok"):
             raise StreamError("the other Mac refused: %s" % answer.get("error"))
         size = int(answer.get("size") or 0)
-        buf = bytearray(size)
-        view, got = memoryview(buf), 0
-        while got < size:
-            n = self.file.readinto(view[got:])
-            if not n:
-                raise StreamError("the transfer was cut at %d of %d bytes" % (got, size))
-            got += n
-            if into:
-                into(n)
+        # Received straight into the buffer of the BytesIO that mx.load reads: one copy of the bytes, not two.
+        buf = io.BytesIO(bytes(size))
+        view, got = buf.getbuffer(), 0
+        try:
+            while got < size:
+                n = self.file.readinto(view[got:])
+                if not n:
+                    raise StreamError("the transfer was cut at %d of %d bytes" % (got, size))
+                got += n
+                if into:
+                    into(n)
+        finally:
+            view.release()
         return buf
 
     def close(self):
@@ -262,7 +266,7 @@ def fetch_meta(cfg, status=None):
     os.makedirs(folder, exist_ok=True)
     line = Line(cfg)
     try:
-        m = json.loads(bytes(line.ask("manifest")))
+        m = json.loads(line.ask("manifest").getvalue())
         if m.get("v") != VERSION:
             raise StreamError("the other Mac's app sends another version (%s)" % m.get("v"))
         for item in m.get("meta", []):
@@ -272,7 +276,7 @@ def fetch_meta(cfg, status=None):
             path = os.path.join(folder, item["name"])
             os.makedirs(os.path.dirname(path), exist_ok=True)
             with open(path, "wb") as f:
-                f.write(data)
+                f.write(data.getvalue())
     finally:
         line.close()
     if m.get("index"):
@@ -302,15 +306,38 @@ def check_chunk(arrays, chunk):
             raise StreamError("%s came as %s, not %s" % (name, value.dtype, dtype))
 
 
-def receive(cfg, m, status, lines=LINES):
+class Budget:
+    """Bytes received but not yet in MLX, at most `total` at a time; a chunk larger than all of it (an embedding of
+    hundreds of MB) waits until nothing else is held, and is then the only one."""
+    def __init__(self, total):
+        self.total, self.used = total, 0
+        self.cond = threading.Condition()
+
+    def take(self, n, stop=lambda: False):
+        n = min(n, self.total)
+        with self.cond:
+            while self.used + n > self.total:
+                if stop():
+                    return None
+                self.cond.wait(1)
+            self.used += n
+        return n
+
+    def give(self, n):
+        with self.cond:
+            self.used -= n
+            self.cond.notify_all()
+
+
+def receive(cfg, m, status, lines=LINES, budget=None):
     """Every chunk of the manifest, on `lines` connections at once, each loaded into MLX as it arrives: {name: array}.
-    At most `lines` chunks are in memory as bytes at a time (a slot is taken before a chunk is asked and given back
-    once MLX has its own copy). Any error ends the transfer."""
+    The bytes held before MLX has its own copy stay within `budget` (LINES * CHUNK unless given). Any error ends the
+    transfer."""
     import mlx.core as mx
     import queue
     chunks = m["chunks"]
     order = list(range(len(chunks)))
-    slots = threading.Semaphore(lines)
+    held = Budget(budget or lines * CHUNK)
     arrived = queue.Queue()
     errors, lock = [], threading.Lock()
 
@@ -323,10 +350,10 @@ def receive(cfg, m, status, lines=LINES):
                     if not order:
                         return
                     i = order.pop(0)
-                while not slots.acquire(timeout=1):
-                    if errors:
-                        return
-                arrived.put((i, line.ask("chunk", into=status.add, i=i)))
+                taken = held.take(len(chunk_header(chunks[i])) + chunks[i]["bytes"], stop=lambda: bool(errors))
+                if taken is None:
+                    return
+                arrived.put((i, taken, line.ask("chunk", into=status.add, i=i)))
         except Exception as e:
             errors.append(str(e) or e.__class__.__name__)
             arrived.put(None)
@@ -344,11 +371,12 @@ def receive(cfg, m, status, lines=LINES):
             raise StreamError("nothing came over the cable for %d s" % (TIMEOUT * 2))
         if item is None or errors:
             raise StreamError(errors[0] if errors else "the transfer stopped")
-        i, buf = item
-        arrays = mx.load(io.BytesIO(buf), format="safetensors")
+        i, taken, buf = item
+        arrays = mx.load(buf, format="safetensors")
         mx.eval(list(arrays.values()))
+        buf.close()
         del buf, item
-        slots.release()
+        held.give(taken)
         check_chunk(arrays, chunks[i])
         weights.update(arrays)
     try:

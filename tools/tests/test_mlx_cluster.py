@@ -1204,7 +1204,7 @@ class ClusterTests(unittest.TestCase):
         self.assertEqual(got["total"], m["total"])
         self.assertEqual(sorted(os.listdir(cfg["dir"])), sorted(["config.json", "model.safetensors.index.json", "tokenizer.json", stream.PLACEHOLDER, "status.json"]))
         self.assertEqual(os.path.getsize(os.path.join(cfg["dir"], stream.PLACEHOLDER)), 0)
-        weights = stream.receive(cfg, got, status, lines=3)
+        weights = stream.receive(cfg, got, status, lines=3, budget=60)   # chunks over 60 bytes go one at a time
         self.assertEqual(dict((k, v.data) for k, v in weights.items()), dict((k, data[k]) for k in weights))
         self.assertEqual(len(weights), 5)
         self.assertEqual((status.got, status.total), (sum(len(stream.chunk_header(c)) + c["bytes"] for c in m["chunks"]),) * 2)
@@ -1222,6 +1222,12 @@ class ClusterTests(unittest.TestCase):
         with self.assertRaisesRegex(stream.StreamError, "cut at 10 of 1000"):
             stream.Line(dict(cfg, port=cut.getsockname()[1])).ask("chunk", i=0)
         cut.close()
+        # The byte budget: a chunk larger than all of it waits until nothing else is held, then goes alone.
+        budget = stream.Budget(100)
+        self.assertEqual((budget.take(60), budget.take(40)), (60, 40))
+        self.assertIsNone(budget.take(500, stop=lambda: True))   # full: it would wait (stopped here)
+        budget.give(60); budget.give(40)
+        self.assertEqual(budget.take(500), 100)
 
     def run_rank(self, cfg, extra_env=None):
         """A rank process with the ranks' sitecustomize and the pretend mlx_lm: (exit code, output)."""

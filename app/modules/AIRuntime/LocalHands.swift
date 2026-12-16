@@ -103,7 +103,7 @@ public enum LocalHands {
         defer {
             if sendForTests == nil {
                 if let address = account.server.flatMap(LocalServer.address), LocalServer.isServer(account) { LocalServer.keep(address) }
-                else if LocalModel.keepAlive == 0 { LocalModel.unload() }
+                else if LocalModel.keepAlive == 0 { LocalModel.unload(keepPair: true) }   // an Ollama model's; a two-Mac one keeps its own time
             }
         }
         let asked = small ? nil : Question()
@@ -372,6 +372,7 @@ extension LocalModel {
                 if cancellation?.isCancelled == true { return .failure(.failed("Cancelled")) }
             }
             defer { gate.signal() }
+            if let why = LocalServer.pairBlock(for: nil) { return .failure(.failed(why)) }
             answering(true)
             defer { answering(false) }
             unload(except: model)

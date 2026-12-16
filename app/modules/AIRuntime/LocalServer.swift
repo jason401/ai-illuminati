@@ -154,11 +154,45 @@ public enum LocalServer {
                 let tail = (try? String(contentsOf: logFile(account), encoding: .utf8)).map { String($0.suffix(400)) } ?? ""
                 return L("로컬 서버가 시작하다 멈췄어요.", "The local server stopped while starting.") + (tail.isEmpty ? "" : "\n" + tail)
             }
-            if models(address, timeout: 1) != nil { return nil }
+            if models(address, timeout: 1) != nil {
+                // A two-Mac model whose weights go over the cable: mlx_lm's port answers before the model is loaded, so
+                // the wait goes on until the helper says it is in, with how far the transfer is.
+                guard let line = streamLine(account), let state = line["state"] as? String, state != "ready", state != "error" else { return nil }
+                progress?(.activity(streamText(line)))
+            }
             Thread.sleep(forTimeInterval: 0.5)
         }
         stop(address)
         return L("로컬 서버가 제때 켜지지 않았어요.", "The local server did not start in time.")
+    }
+
+    // The helper's last line about the weights going over the cable ({"stage": "stream", …}) in this run's log, or nil
+    // (a run that reads both Macs' disks has none).
+    static func streamLine(_ account: Account) -> [String: Any]? {
+        guard MLXCluster.isPair(account), let handle = try? FileHandle(forReadingFrom: logFile(account)) else { return nil }
+        defer { try? handle.close() }
+        let size = (try? handle.seekToEnd()) ?? 0
+        try? handle.seek(toOffset: size > 32_768 ? size - 32_768 : 0)
+        let text = String(decoding: handle.readDataToEndOfFile(), as: UTF8.self)
+        for line in text.split(separator: "\n").reversed() where line.hasPrefix("{\"stage\": \"stream\"") {
+            return try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any]
+        }
+        return nil
+    }
+    static func streamText(_ line: [String: Any]) -> String {
+        let number = { (key: String) in (line[key] as? NSNumber)?.doubleValue ?? 0 }
+        let out = line["direction"] as? String != "in"
+        switch line["state"] as? String {
+        case "waiting"?, "meta"?:
+            return out ? L("상대 Mac으로 모델을 보낼 준비 중", "Getting ready to send the model to the other Mac")
+                       : L("상대 Mac에서 모델을 받을 준비 중", "Getting ready to receive the model from the other Mac")
+        case "loading"?:
+            return L("두 Mac에서 모델을 올리는 중", "Loading the model on both Macs")
+        default:
+            return String(format: out ? L("상대 Mac으로 보내는 중 %.1f / %.1f GB · %.1f GB/s", "Sending to the other Mac %.1f / %.1f GB · %.1f GB/s")
+                                      : L("상대 Mac에서 받는 중 %.1f / %.1f GB · %.1f GB/s", "Receiving from the other Mac %.1f / %.1f GB · %.1f GB/s"),
+                          number("got_gb"), number("total_gb"), number("gbps"))
+        }
     }
 
     // A failed MLX reply whose server log says its generation died (mostly macOS ending GPU work that waited over ~5 s,
@@ -208,15 +242,42 @@ public enum LocalServer {
         entry.process.waitUntilExit()
     }
 
-    // Ends every server this app started, but `keep`. `quitting`: the app is about to end (see stop).
-    public static func stopAll(except keep: String? = nil, quitting: Bool = false) {
-        lock.lock(); let addresses = started.keys.filter { $0 != keep }; lock.unlock()
+    // Ends every server this app started, but `keep`. `quitting`: the app is about to end (see stop). `keepPair`: a
+    // two-Mac model stays (closing the chat window: it follows its own keep time, and an iPhone may go on with it).
+    public static func stopAll(except keep: String? = nil, quitting: Bool = false, keepPair: Bool = false) {
+        lock.lock(); let addresses = started.filter { $0.key != keep && !(keepPair && $0.value.pair) }.map(\.key); lock.unlock()
         addresses.forEach { stop($0, quitting: quitting) }
     }
 
-    // After a reply: the server stays for the keep-alive time (0: stops now). A new question cancels the wait.
+    // A two-Mac model in memory (answering or kept) holds both Macs: another local model would make it unload, so the
+    // other one waits instead. Also this Mac lending its memory to the other Mac's two-Mac model (its rank 1). Why not,
+    // or nil when `account` may run (the same two-Mac model, or nothing in the way). The user's own Unload frees it.
+    static func pairBlock(for account: Account?) -> String? {
+        if let by = MLXCluster.lentTo {
+            return L("이 Mac은 지금 다른 Mac\(by.isEmpty ? "" : "(\(by))")의 두 대 모델에 메모리를 빌려주고 있어서 \(pairBlocked[0]) 그 Mac에서 모델을 내리면 쓸 수 있어요.",
+                     "This Mac lends its memory to the other Mac\(by.isEmpty ? "" : " (\(by))")'s two-Mac model, so \(pairBlocked[1]) Unload it on that Mac first.")
+        }
+        let address = account?.server.flatMap(Self.address), model = account?.model ?? ""
+        lock.lock(); let pair = started.first { $0.value.pair && $0.value.process.isRunning && ($0.key != address || $0.value.model != model) }?.value; lock.unlock()
+        guard let pair else { return nil }
+        let name = title(for: pair.model), minutes = LocalModel.pairKeepAlive
+        let left = pair.stopAt.map { max(1, Int(($0.timeIntervalSinceNow / 60).rounded(.up))) }
+        return L("두 대 모델(\(name))이 켜져 있어서 \(pairBlocked[0]) ", "The two-Mac model (\(name)) is on, so \(pairBlocked[1]) ")
+            + (left.map { L("마지막 답 뒤 \(minutes)분이 지나면(약 \($0)분 남음) 자동으로 내려가요. ", "It unloads \(minutes) min after its last reply (about \($0) min left). ") }
+               ?? L("지금 답하는 중이에요. ", "It is answering now. "))
+            + L("바로 쓰려면 메뉴에서 [내리기]를 누르세요.", "To use another model now, press Unload in the menu.")
+    }
+
+    // The words every pairBlock refusal has (both languages: a refusal saved before the language changed still counts).
+    // A TODO waits on it as on a busy folder (ProjectWork.isBusy): it is not the TODO's fault, so no attempt counts.
+    static let pairBlocked = ["다른 로컬 모델은 지금 쓸 수 없어요.", "other local models cannot run now."]
+    public static func isPairBlock(_ error: String) -> Bool { pairBlocked.contains { error.contains($0) } }
+
+    // After a reply: the server stays for the keep-alive time (0: stops now); a two-Mac model for its own, longer time.
+    // A new question cancels the wait, so a model in use never unloads.
     static func keep(_ address: String) {
-        let minutes = LocalModel.keepAlive
+        lock.lock(); let pair = started[address]?.pair == true; lock.unlock()
+        let minutes = pair ? LocalModel.pairKeepAlive : LocalModel.keepAlive
         guard minutes > 0 else { return stop(address) }
         let item = DispatchWorkItem { stop(address) }
         lock.lock()
@@ -283,6 +344,7 @@ public enum LocalServer {
             }
         }
         defer { LocalModel.gate.signal() }
+        if let why = pairBlock(for: account) { return .failure(.failed(why)) }
         LocalModel.answering(true)
         defer { LocalModel.answering(false) }
         LocalModel.unloadOllama()
@@ -330,6 +392,7 @@ public enum LocalServer {
                 if cancellation?.isCancelled == true { return .failure(.failed("Cancelled")) }
             }
             defer { LocalModel.gate.signal() }
+            if let why = pairBlock(for: account) { return .failure(.failed(why)) }
             LocalModel.answering(true)
             defer { LocalModel.answering(false) }
             LocalModel.unloadOllama()

@@ -35,7 +35,17 @@ if [ "$1" = "-a" ]; then [ -e "$ROOT/cable" ] && echo "	inet 10.77.0.1 netmask 0
 '''
 # The venv's python: stays a shell process whose command line looks like a real server's, so release finds it.
 FAKE_PYTHON = '''#!/bin/bash
+# mlx_stream.py's manifest runs with the venv's python: here with the pretend mlx and mlx_lm (FAKE_LM).
+case "$1" in *mlx_stream.py) PYTHONPATH="$ROOT/fakelm" exec "$FAKE_PY" "$@";; esac
 echo "${MLX_RANK:-0} ${PYTHONPATH:-}" >> "$ROOT/pythonpath.log"
+# A rank whose weights come over the cable: a real python with the ranks' sitecustomize (the hooks) and the pretend
+# mlx_lm, loading as sharded_load does; this shell stays, so its command line still looks like a server's.
+if [ -n "$ILLUMINATI_STREAM" ]; then
+  PYTHONPATH="${PYTHONPATH:+$PYTHONPATH:}$ROOT/fakelm" "$FAKE_PY" "$ROOT/fake_rank.py" "$@" &
+  child=$!
+  trap 'kill $child 2>/dev/null; exit 0' TERM INT HUP
+  wait $child; exit $?
+fi
 # The picture engine's converter: progress lines and the manifest last (or a failure when asked).
 if [ "$2" = "mlx_image.convert" ]; then exec "$FAKE_PY" "$ROOT/fake_convert.py" "$@"; fi
 # rank1-dies: the other Mac's rank ends as mlx_lm's does when macOS ends its GPU work.
@@ -98,6 +108,122 @@ json.dump({"format": 1, "family": "z-image", "bytes": 2000, "quant": {"bits": 4}
            "source": {"repo": args[args.index("--repo") + 1], "revision": args[args.index("--revision") + 1]}},
           open(os.path.join(out, "manifest.json"), "w"))
 '''
+# A pretend mlx and mlx_lm, enough for mlx_stream.py: safetensors files as bytes, a model of N layers whose parameters
+# are the embedding, the layers' weights, the norm and the head, split by layers as mlx_lm's pipeline() splits.
+FAKE_LM = {
+    "mlx/__init__.py": "",
+    "mlx/core.py": '''
+import json, struct
+NAMES = {"BF16": "bfloat16", "F32": "float32", "U32": "uint32", "F16": "float16", "U8": "uint8"}
+class Dtype:
+    def __init__(self, name): self.name = name
+    def __str__(self): return "mlx.core." + self.name
+class array:
+    def __init__(self, data, dtype, shape): self.data, self.dtype, self.shape = bytes(data), Dtype(dtype), tuple(shape)
+loads = []
+def load(file, format=None, **k):
+    raw = file.read() if hasattr(file, "read") else open(file, "rb").read()
+    loads.append(str(file))
+    n = struct.unpack("<Q", raw[:8])[0]   # an empty file fails here, as the real mx.load does
+    head = json.loads(raw[8:8 + n]); out = {}
+    for name, info in head.items():
+        if name != "__metadata__":
+            a, b = info["data_offsets"]
+            out[name] = array(raw[8 + n + a:8 + n + b], NAMES.get(info["dtype"], info["dtype"].lower()), info["shape"])
+    return out
+def eval(*a): pass
+''',
+    "mlx/nn.py": '''
+class Module:
+    def load_weights(self, file_or_weights, strict=True):
+        self.weights = dict(file_or_weights); return self
+''',
+    "mlx/utils.py": '''
+def tree_flatten(tree, prefix=""):
+    if isinstance(tree, dict): return [p for k, v in tree.items() for p in tree_flatten(v, prefix + k + ".")]
+    if isinstance(tree, list): return [p for i, v in enumerate(tree) for p in tree_flatten(v, prefix + str(i) + ".")]
+    return [(prefix[:-1], tree)]
+''',
+    "mlx_lm/__init__.py": "",
+    "mlx_lm/utils.py": '''
+import glob, json, os, re
+from pathlib import Path
+import mlx.core as mx
+import mlx.nn as nn
+def snapshot_download(repo, revision=None, allow_patterns=None):
+    raise OSError("offline and %s is not on this Mac" % repo)
+def _download(repo, allow_patterns=None):
+    path = Path(repo)
+    return path if path.exists() else Path(snapshot_download(repo, allow_patterns=allow_patterns))
+class Inner:
+    def __init__(self, n): self.layers, self.start_idx, self.end_idx = list(range(n)), 0, n
+    def pipeline(self, group):
+        r, size = group.rank(), group.size()
+        base, extra = divmod(len(self.layers), size)
+        split = [base + (1 if i < extra else 0) for i in range(size)]
+        self.start_idx = sum(split[r + 1:]); self.end_idx = self.start_idx + split[r]
+        self.layers = self.layers[:self.end_idx]; self.layers[:self.start_idx] = [None] * self.start_idx
+class Model(nn.Module):
+    def __init__(self, config): self.model = Inner(config["num_hidden_layers"])
+    def parameters(self):
+        w = lambda: mx.array(b"", "float32", [1])
+        return {"model": {"embed_tokens": {"weight": w()}, "norm": {"weight": w()},
+                          "layers": [None if l is None else {"mlp": {"weight": w()}} for l in self.model.layers]}, "lm_head": {"weight": w()}}
+def load_model(path, lazy=False, strict=True, **k):
+    config = json.load(open(os.path.join(str(path), "config.json")))
+    weights = {}
+    for wf in glob.glob(str(Path(path) / "model*.safetensors")): weights.update(mx.load(wf))
+    model = Model(config); model.load_weights(list(weights.items()), strict=strict)
+    return model, config
+def sharded_load(repo, pipeline_group=None, tensor_group=None, return_config=False, **k):
+    path = _download(repo, allow_patterns=["*.json"])
+    model, config = load_model(path, lazy=True, strict=False)
+    n = len(model.model.layers)
+    model.model.pipeline(pipeline_group)
+    index = json.load(open(path / "model.safetensors.index.json"))["weight_map"]
+    found = set(int(m.group(1)) for m in (re.search(r"(?:^|\\.)layers\\.(\\d+)\\.", key) for key in index) if m)
+    if set(range(n)) - found: raise ValueError("The checkpoint has no weights for some layers")
+    _download(repo, allow_patterns=set(index.values()))
+    model, _ = load_model(path, lazy=True, strict=False)
+    model.model.pipeline(pipeline_group)
+    return (model, None, config) if return_config else (model, None)
+''',
+}
+# A rank that loads as mlx_lm server does (its HTTP port answers before the model is loaded), with the hooks installed
+# by the sitecustomize on PYTHONPATH when ILLUMINATI_STREAM is set.
+FAKE_RANK = '''import json, os, sys, threading, time
+args = sys.argv[1:]
+repo, port, rank = args[args.index("--model") + 1], int(args[args.index("--port") + 1]), int(os.environ.get("MLX_RANK", "0"))
+if rank == 0:
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a): pass
+        def do_GET(self):
+            body = json.dumps({"data": [{"id": repo}]}).encode()
+            self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+    threading.Thread(target=HTTPServer(("127.0.0.1", port), H).serve_forever, daemon=True).start()
+class Group:
+    def rank(self): return rank
+    def size(self): return 2
+import mlx_lm.utils
+model, _ = mlx_lm.utils.sharded_load(repo, Group())
+print("loaded %d weights" % len(model.weights), flush=True)
+while True: time.sleep(1)
+'''
+
+
+def safetensors(tensors):
+    """A safetensors file's bytes: {name: (dtype, shape, data)}."""
+    import struct
+    head, data = {}, b""
+    for name, (dtype, shape, raw) in tensors.items():
+        head[name] = {"dtype": dtype, "shape": shape, "data_offsets": [len(data), len(data) + len(raw)]}
+        data += raw
+    text = json.dumps(head).encode()
+    text += b" " * (-len(text) % 8)
+    return struct.pack("<Q", len(text)) + text + data
+
+
 # mlx.launch: each host of the hostfile runs the command, here or through ssh, with MLX_RANK; ends with the first.
 FAKE_LAUNCH = '''import json, os, shlex, signal, subprocess, sys
 args = sys.argv[1:]
@@ -180,6 +306,10 @@ class Api(BaseHTTPRequestHandler):
         self.send_response(200); self.send_header("Content-Length", str(len(data))); self.end_headers(); self.wfile.write(data)
 
 
+def stat_mode(path):
+    return os.stat(path).st_mode & 0o777
+
+
 def free_port():
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0)); return s.getsockname()[1]
@@ -208,6 +338,10 @@ class ClusterTests(unittest.TestCase):
         for name, text in {"ssh": FAKE_SSH, "ping": FAKE_PING, "networksetup": FAKE_NETWORKSETUP, "ifconfig": FAKE_IFCONFIG}.items():
             (bin_ / name).write_text(text); (bin_ / name).chmod(0o755)
         (self.root / "fake_server.py").write_text(FAKE_SERVER)
+        (self.root / "fake_rank.py").write_text(FAKE_RANK)
+        for name, text in FAKE_LM.items():
+            (self.root / "fakelm" / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / "fakelm" / name).write_text(textwrap.dedent(text))
         (self.root / "fake_convert.py").write_text(FAKE_CONVERT)
         for side in ("here", "peer"):
             self.venv(side, "venv-9.0.0-9.0.1", ("9.0.0", "9.0.1"))
@@ -229,6 +363,7 @@ class ClusterTests(unittest.TestCase):
         for side in ("here", "peer"):   # nothing of a test is left running
             subprocess.run(["/usr/bin/pkill", "-KILL", "-f", str(self.root / side / ".ai-illuminati")], capture_output=True)
         subprocess.run(["/usr/bin/pkill", "-KILL", "-f", str(self.root / "fake_server.py")], capture_output=True)
+        subprocess.run(["/usr/bin/pkill", "-KILL", "-f", str(self.root / "fake_rank.py")], capture_output=True)
         self.tmp.cleanup()
 
     def venv(self, side, name, versions):
@@ -1000,6 +1135,229 @@ class ClusterTests(unittest.TestCase):
         self.assertIn(here["pressure"], (1, 2, 4))
         self.assertGreater(here["gpu_limit_gb"], 0)
         self.assertLess(here["wired_gb"], here["total_gb"])
+
+    # MARK: weights over the cable (mlx_stream.py)
+
+    def big_model(self, side, repo="fake/big", layers=4):
+        """A model in `side`'s cache: two shards, layers split across them, an index, a tokenizer and a config. Each
+        tensor's bytes say its name, so what arrives can be checked. Returns {name: bytes}."""
+        snap = self.root / side / ".cache/huggingface/hub" / ("models--" + repo.replace("/", "--")) / "snapshots/abc"
+        snap.mkdir(parents=True)
+        (snap.parents[1] / "refs").mkdir(); (snap.parents[1] / "refs/main").write_text("abc")
+        names = ["model.embed_tokens.weight"] + ["model.layers.%d.mlp.weight" % i for i in range(layers)] + ["model.norm.weight", "lm_head.weight"]
+        data = dict((n, (n.encode() * 3)[:40] + b"\0" * (len(n) % 8)) for n in names)
+        half = 1 + layers // 2
+        shards = {"model-00001-of-00002.safetensors": names[:half], "model-00002-of-00002.safetensors": names[half:]}
+        for f, keys in shards.items():
+            (snap / f).write_bytes(safetensors(dict((k, ("U8", [len(data[k])], data[k])) for k in keys)))
+        (snap / "model.safetensors.index.json").write_text(json.dumps({"weight_map": dict((k, f) for f, keys in shards.items() for k in keys)}))
+        (snap / "config.json").write_text(json.dumps({"num_hidden_layers": layers}))
+        (snap / "tokenizer.json").write_text("{}")
+        (snap / "notes.md").write_text("not sent")
+        return data
+
+    def stream_module(self):
+        """mlx_stream.py with the pretend mlx on the path (this test process has no real MLX)."""
+        if str(self.root / "fakelm") not in sys.path:
+            sys.path.insert(0, str(self.root / "fakelm"))
+        for name in [n for n in sys.modules if n == "mlx" or n.startswith(("mlx.", "mlx_lm"))]:
+            del sys.modules[name]
+        spec = importlib.util.spec_from_file_location("mlx_stream_test", HELPER.parent / "mlx_stream.py")
+        module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
+        self.addCleanup(lambda: sys.path.remove(str(self.root / "fakelm")))
+        return module
+
+    def helper_module(self, side="here"):
+        spec = importlib.util.spec_from_file_location("mlx_cluster_stream_" + side, HELPER)
+        module = importlib.util.module_from_spec(spec)
+        os.environ["MLX_CLUSTER_HOME"] = str(self.side_file(side, ""))
+        try:
+            spec.loader.exec_module(module)
+        finally:
+            os.environ.pop("MLX_CLUSTER_HOME")
+        module.KO = False
+        return module
+
+    def test_manifest_and_transfer(self):
+        data = self.big_model("here")
+        stream = self.stream_module()
+        snap = str(self.root / "here/.cache/huggingface/hub/models--fake--big/snapshots/abc")
+        for rank, want in ((1, ["model.embed_tokens.weight", "model.layers.0.mlp.weight", "model.layers.1.mlp.weight", "model.norm.weight", "lm_head.weight"]),
+                           (0, ["model.embed_tokens.weight", "model.layers.2.mlp.weight", "model.layers.3.mlp.weight", "model.norm.weight", "lm_head.weight"])):
+            m = stream.manifest(snap, rank, 2, chunk=100)   # mlx_lm's split: rank 1 the first layers, rank 0 the last
+            tensors = [t for c in m["chunks"] for t in c["tensors"]]
+            self.assertEqual(sorted(t["name"] for t in tensors), sorted(want))
+            self.assertEqual((m["start"], m["end"], m["layers"], m["expected_missing"]), ((0, 2, 4, []) if rank else (2, 4, 4, [])))
+            for t in tensors:   # the byte range of each tensor in its shard is exactly its data
+                with open(os.path.join(snap, t["file"]), "rb") as f:
+                    f.seek(t["offset"]); self.assertEqual(f.read(t["nbytes"]), data[t["name"]], t["name"])
+            self.assertTrue(all(c["bytes"] <= 100 or len(c["tensors"]) == 1 for c in m["chunks"]))
+            self.assertGreater(len(m["chunks"]), 1)
+        self.assertEqual(sorted(x["name"] for x in m["meta"]), ["config.json", "model.safetensors.index.json", "tokenizer.json"])
+        # Sent and received on this Mac: the bytes as they are in the files, the metadata into the run's folder.
+        helper = self.helper_module()
+        m = stream.manifest(snap, 1, 2, chunk=100)
+        sender = helper.WeightSender(m, snap, "secret", "run-1", bind=("127.0.0.1", None)).start()
+        cfg = {"ip": "127.0.0.1", "port": sender.port, "token": "secret", "run": "run-1", "repo": "fake/big", "dir": str(self.root / "got")}
+        status = stream.Status(cfg["dir"])
+        got = stream.fetch_meta(cfg, status)
+        self.assertEqual(got["total"], m["total"])
+        self.assertEqual(sorted(os.listdir(cfg["dir"])), sorted(["config.json", "model.safetensors.index.json", "tokenizer.json", stream.PLACEHOLDER, "status.json"]))
+        self.assertEqual(os.path.getsize(os.path.join(cfg["dir"], stream.PLACEHOLDER)), 0)
+        weights = stream.receive(cfg, got, status, lines=3)
+        self.assertEqual(dict((k, v.data) for k, v in weights.items()), dict((k, data[k]) for k in weights))
+        self.assertEqual(len(weights), 5)
+        self.assertEqual((status.got, status.total), (sum(len(stream.chunk_header(c)) + c["bytes"] for c in m["chunks"]),) * 2)
+        self.assertTrue(sender.done and sender.closed.is_set())   # the receiver said done: nothing more is served
+        # Another token, or a sender gone in the middle of a chunk: an error, never part of the weights.
+        sender = helper.WeightSender(m, snap, "secret", "run-1", bind=("127.0.0.1", None)).start()
+        with self.assertRaisesRegex(stream.StreamError, "refused"):
+            stream.fetch_meta(dict(cfg, token="other", port=sender.port))
+        sender.close()
+        cut = socket.socket(); cut.bind(("127.0.0.1", 0)); cut.listen(1)
+        def answer_short():
+            conn, _ = cut.accept(); conn.makefile("rb").readline()
+            conn.sendall(b'{"ok": true, "size": 1000}\n' + b"x" * 10); conn.close()
+        threading.Thread(target=answer_short, daemon=True).start()
+        with self.assertRaisesRegex(stream.StreamError, "cut at 10 of 1000"):
+            stream.Line(dict(cfg, port=cut.getsockname()[1])).ask("chunk", i=0)
+        cut.close()
+
+    def run_rank(self, cfg, extra_env=None):
+        """A rank process with the ranks' sitecustomize and the pretend mlx_lm: (exit code, output)."""
+        helper = self.helper_module()
+        site = helper.wait_hook()
+        self.assertTrue(os.path.exists(os.path.join(site, "illuminati_stream.py")))
+        env = dict(os.environ, PYTHONPATH=os.pathsep.join([site, str(self.root / "fakelm")]), MLX_RANK="1", **(extra_env or {}))
+        env.pop("ILLUMINATI_STREAM", None)
+        if cfg is not None:
+            env["ILLUMINATI_STREAM"] = json.dumps(cfg)
+        code = ("import mlx_lm.utils as u, mlx.core as mx\n"
+                "class G:\n    def rank(self): return 1\n    def size(self): return 2\n"
+                "model, _ = u.sharded_load('fake/big', G())\nprint(sorted(model.weights), mx.loads)\n")
+        out = subprocess.run([PY, "-c", code], env=env, capture_output=True, text=True, timeout=60)
+        return out.returncode, out.stdout + out.stderr
+
+    def test_hooks_load_over_the_cable_and_check_every_weight(self):
+        data = self.big_model("here")
+        stream = self.stream_module()
+        helper = self.helper_module()
+        snap = str(self.root / "here/.cache/huggingface/hub/models--fake--big/snapshots/abc")
+        m = stream.manifest(snap, 1, 2, chunk=100)
+        folder = self.root / "peer/.ai-illuminati/mlx/stream/run-1"
+        cfg = lambda port: {"ip": "127.0.0.1", "port": port, "token": "t", "run": "run-1", "repo": "fake/big", "dir": str(folder)}
+        sender = helper.WeightSender(m, snap, "t", "run-1", bind=("127.0.0.1", None)).start()
+        code, out = self.run_rank(cfg(sender.port))
+        self.assertEqual(code, 0, out)
+        self.assertIn(str(sorted(t["name"] for c in m["chunks"] for t in c["tensors"])), out)   # every weight of rank 1, loaded
+        self.assertEqual(json.loads((folder / "status.json").read_text())["state"], "ready")
+        self.assertFalse([f for f in os.listdir(folder) if f.endswith(".safetensors") and os.path.getsize(folder / f)])   # no weights on disk
+        # A manifest that leaves a weight out (as a wrong split would): the rank stops with an error instead of loading part.
+        short = json.loads(json.dumps(m))
+        short["chunks"][0]["tensors"].pop(0)
+        short["chunks"][0]["bytes"] = sum(t["nbytes"] for t in short["chunks"][0]["tensors"])
+        sender = helper.WeightSender(short, snap, "t", "run-1", bind=("127.0.0.1", None)).start()
+        code, out = self.run_rank(cfg(sender.port))
+        self.assertEqual(code, 3, out)
+        self.assertIn("StreamError: 1 weights did not come over the cable (model.embed_tokens.weight)", out)
+        self.assertEqual(json.loads((folder / "status.json").read_text())["state"], "error")
+        sender.close()
+        # Nobody sends (the other Mac gone): an error at once. Without ILLUMINATI_STREAM nothing is hooked: offline, not here.
+        code, out = self.run_rank(cfg(free_port()))
+        self.assertEqual(code, 3, out)
+        self.assertIn("could not get the model's files from the other Mac", out)
+        code, out = self.run_rank(None)
+        self.assertNotEqual(code, 0)
+        self.assertIn("offline and fake/big is not on this Mac", out)
+        self.assertNotIn("StreamError", out)
+
+    def test_two_macs_send_the_weights_to_the_mac_without_the_model(self):
+        self.pair_up()
+        self.big_model("here")
+        # Older apps get no weights: facts says whether this app can take them.
+        self.assertEqual(self.on("peer", "facts")[1][-1]["stream"], 1)
+        p, port = self.serve("--model", "fake/big", "--pair", "--pipeline")
+        folder = self.side_file("peer", "stream")
+        ready = lambda: any((d / "status.json").exists() and json.loads((d / "status.json").read_text()).get("state") == "ready"
+                            for d in folder.iterdir()) if folder.exists() else False
+        self.assertTrue(self.wait_for(ready, 30), (self.side_file("peer", "rank.log").read_text() if self.side_file("peer", "rank.log").exists() else ""))
+        run = json.loads(self.side_file("here", "run.json").read_text())
+        self.assertEqual(run["stream"], "out")
+        busy = json.loads(self.side_file("peer", "busy.json").read_text())
+        self.assertEqual(busy["model"], "fake/big")
+        self.assertFalse(self.root.joinpath("peer/.cache/huggingface/hub/models--fake--big").exists())   # nothing in its model folder
+        received = folder / run["id"]
+        self.assertFalse([f for f in os.listdir(received) if f.endswith(".safetensors") and os.path.getsize(received / f)])
+        self.assertEqual(stat_mode(received / "stream.json"), 0o600)
+        time.sleep(2)   # a few beats (every 0.5 s here): serve hears the ready
+        self.mlx("stop")
+        p.wait(timeout=30)
+        out = p.stdout.read()
+        lines = [json.loads(l) for l in out.splitlines() if l.startswith('{"stage"')]
+        err = p.stderr.read()
+        self.assertIn("ready", [l.get("state") for l in lines], out + err)
+        self.assertIn("Cable transfer done", err)
+        self.assertTrue(self.wait_for(lambda: not received.exists(), 10))   # what came in goes with the run
+        self.assertTrue(self.side_file("here", "stream-cache").exists())    # the manifest stays for the next start
+
+    def test_two_macs_receive_the_weights_from_the_mac_with_the_model(self):
+        self.pair_up()
+        self.big_model("peer")
+        p, port = self.serve("--model", "fake/big", "--pair", "--pipeline")
+        run = json.loads(self.side_file("here", "run.json").read_text())
+        self.assertEqual(run["stream"], "in")
+        status = self.side_file("here", "stream") / run["id"] / "status.json"
+        self.assertTrue(self.wait_for(lambda: status.exists() and json.loads(status.read_text())["state"] == "ready", 30))
+        self.assertFalse(self.root.joinpath("here/.cache/huggingface/hub/models--fake--big").exists())
+        self.mlx("stop")
+        p.wait(timeout=30)
+        self.assertIn("This Mac does not have the model", p.stderr.read())
+        self.assertFalse(status.parent.exists())
+        self.assertTrue(self.wait_for(lambda: not self.ranks("peer"), 10))
+
+    def test_model_on_neither_mac_or_split_by_tensors_is_refused(self):
+        self.pair_up()
+        code, lines, _ = self.mlx("serve", "--model", "fake/big", "--pair", "--pipeline")
+        self.assertEqual(code, 2)
+        self.assertIn("is not on this Mac", lines[-1]["error"])
+        self.big_model("peer")
+        code, lines, _ = self.mlx("serve", "--model", "fake/big", "--pair")   # by tensors: each Mac reads its own files
+        self.assertEqual(code, 2)
+        self.assertIn("is not on this Mac", lines[-1]["error"])
+        self.assertFalse(self.side_file("peer", "busy.json").exists())
+
+    def test_prep_for_weights_over_the_cable(self):
+        code, lines, err = self.on("peer", "prep", "--venv", "venv-9.0.0-9.0.1", "--model", "fake/big", "--run", "r1", "--stream-gb", "0.001")
+        self.assertEqual(code, 0, err)   # not on this Mac, and ready: its part comes over the cable
+        self.assertEqual(json.loads(self.side_file("peer", "busy.json").read_text())["model"], "fake/big")
+        self.on("peer", "release")
+        code, lines, _ = self.on("peer", "prep", "--venv", "venv-9.0.0-9.0.1", "--model", "fake/big", "--run", "r2", "--stream-gb", "100000")
+        self.assertEqual(code, 2)
+        self.assertIn("cannot fit its memory", lines[-1]["error"])
+        code, lines, _ = self.on("peer", "prep", "--venv", "venv-9.0.0-9.0.1", "--model", "fake/big", "--run", "r3")
+        self.assertIn("must be on both", lines[-1]["error"])   # without --stream-gb the model must be there, as before
+
+    def test_peer_watch_ends_a_run_under_critical_pressure(self):
+        helper = self.helper_module()
+        answers = [(True, {"pressure": 1}, ""), (True, {"pressure": 4}, ""), (False, None, "cable"), (True, {"pressure": 4}, ""), (True, {"pressure": 2}, "")]
+        watch = helper.PeerWatch(lambda: answers.pop(0), every=999)
+        watch.check(now=100); self.assertEqual(watch.critical_for(now=100), 0)
+        watch.check(now=110); self.assertEqual(watch.critical_for(now=125), 15)
+        watch.check(now=125); self.assertEqual(watch.critical_for(now=140), 30)   # a failed read changes nothing
+        watch.check(now=140); self.assertEqual(watch.critical_for(now=150), 40)   # still critical: counted from the first
+        watch.check(now=150); self.assertEqual(watch.critical_for(now=160), 0)    # warn only: the count starts over
+        # A run whose weights come over the cable is loaded only when the rank says ready, not when the port answers.
+        server = socket.socket(); server.bind(("127.0.0.1", 0)); server.listen(1)
+        try:
+            ready, started = [False], {"up": False}
+            helper.pressure = lambda: 1
+            self.assertIsNone(helper.loading_guard(server.getsockname()[1], started, None, lambda: ready[0]))
+            self.assertFalse(started["up"])
+            ready[0] = True
+            self.assertIsNone(helper.loading_guard(server.getsockname()[1], started, None, lambda: ready[0]))
+            self.assertTrue(started["up"])
+        finally:
+            server.close()
 
     def test_loading_guard(self):
         spec = importlib.util.spec_from_file_location("mlx_cluster_guard", HELPER)

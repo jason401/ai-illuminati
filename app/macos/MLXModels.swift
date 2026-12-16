@@ -85,6 +85,16 @@ final class MLXStore: ObservableObject {
     func has(_ repo: String) -> Bool { installed.contains { $0.repo == repo && $0.complete } }
     // nil while the other Mac has not been asked.
     func peerHas(_ repo: String) -> Bool? { status?.link.remote.map { $0.models.contains { $0.repo == repo && $0.complete } } }
+    // Paired and split by layers, a model on one Mac only runs on both: the other part goes over the cable as it
+    // starts (mlx_cluster.py, mlx_stream.py), when the other Mac's app can take it.
+    var peerStreams: Bool { status?.link.mode == "pair" && (status?.link.remote?.stream ?? 0) >= 1 }
+    // Ready for two Macs: on the other Mac too, or it can come over the cable. nil while the other Mac has not been asked.
+    func peerReady(_ repo: String, pipeline: Bool) -> Bool? { peerHas(repo).map { $0 || (pipeline && peerStreams) } }
+    // Models on the other Mac only (whole there): they run on both Macs, this Mac's part coming over the cable.
+    var peerOnly: [MLXCluster.Model] {
+        guard peerStreams else { return [] }
+        return (status?.link.remote?.models ?? []).filter { $0.complete && !has($0.repo) }
+    }
 
     func update() {
         guard updating == nil else { return }
@@ -388,14 +398,28 @@ struct MLXTab: View {
         }
         ForEach(complete, id: \.repo) { item in
             let p = plan(item.repo)
-            let there = store.peerHas(item.repo)
+            let there = store.peerHas(item.repo), streams = p.pair && p.pipeline && there == false && store.peerStreams
             LocalRow(title: p.title, tag: p.pair ? "MLX ×2" : "MLX", detail: kind(p.pair, item.gb),
-                     note: p.pair ? (there.map { $0 ? L("상대 Mac에도 있음", "Also on the other Mac") : L("상대 Mac에 없음 · [상대 Mac에 받기]", "Not on the other Mac · Get on Other Mac") } ?? "") : "",
-                     warn: p.pair && there == false) {
+                     note: p.pair ? (there.map { $0 ? L("상대 Mac에도 있음", "Also on the other Mac")
+                                                 : streams ? String(format: L("상대 Mac에 없음 · 켤 때 케이블로 보내요 (약 %.1fGB)", "Not on the other Mac · goes over the cable as it starts (about %.1f GB)"), item.gb / 2)
+                                                 : L("상대 Mac에 없음 · [상대 Mac에 받기]", "Not on the other Mac · Get on Other Mac") } ?? "") : "",
+                     warn: p.pair && there == false && !streams) {
                 if here?.running?.model == item.repo {
                     Image(systemName: "circle.fill").font(.system(size: 7)).foregroundStyle(.green).help(L("지금 실행 중이에요", "Running now"))
                 }
                 actions(item.repo, title: p.title, pair: p.pair, pipeline: p.pipeline, revision: p.revision)
+            }
+        }
+        // On the other Mac only: listed as a two-Mac model split by layers; this Mac's part comes over the cable.
+        ForEach(store.peerOnly, id: \.repo) { item in
+            let title = plan(item.repo).title
+            LocalRow(title: title, tag: "MLX ×2", detail: kind(true, item.gb),
+                     note: String(format: L("상대 Mac에만 있음 · 켤 때 케이블로 받아요 (약 %.1fGB)", "On the other Mac only · comes over the cable as it starts (about %.1f GB)"), item.gb / 2)) {
+                if store.entryExists(item.repo, pair: true, app: model) {
+                    Image(systemName: "checkmark").foregroundStyle(.green).help(L("계정 목록에 있어요. 켤 때 상대 Mac에서 받아요", "In the account list; it comes from the other Mac as it starts"))
+                } else {
+                    Button(L("목록에 추가", "Add to List")) { store.add(item.repo, title: title, pair: true, pipeline: true, app: model) }
+                }
             }
         }
     }
@@ -405,7 +429,7 @@ struct MLXTab: View {
     // The list, a download stopped half way (it goes on from there) and downloads under way.
     private var wanted: [LocalWanted] {
         // A two-Mac line stays until the other Mac is known to have the files too.
-        var list = local.wanted.filter { $0.engine == .mlx && !(store.has($0.name) && (!$0.pair || store.peerHas($0.name) == true)) }
+        var list = local.wanted.filter { $0.engine == .mlx && !(store.has($0.name) && (!$0.pair || store.peerReady($0.name, pipeline: $0.pipeline) == true)) }
         for item in store.installed where !item.complete && !list.contains(where: { $0.name == item.repo }) {
             let p = plan(item.repo)
             list.append(LocalWanted(engine: .mlx, name: item.repo, title: p.title, gb: catalog.first { $0.repo == item.repo }?.sizeGB, pair: p.pair, pipeline: p.pipeline, revision: p.revision))
@@ -581,11 +605,18 @@ struct MLXTab: View {
             }
             Button { store.cancel(repo) } label: { Image(systemName: "xmark.circle") }.buttonStyle(.plainHit).foregroundStyle(.secondary)
                 .help(L("받기 취소", "Cancel download"))
-        } else if store.has(repo) && (!pair || store.peerHas(repo) != false) {
+        } else if store.has(repo) && (!pair || store.peerReady(repo, pipeline: pipeline) != false) {
             if store.entryExists(repo, pair: pair, app: model) {
                 Image(systemName: "checkmark").foregroundStyle(.green).help(L("받아서 계정 목록에 있어요", "Downloaded and in the account list"))
             } else {
                 Button(L("목록에 추가", "Add to List")) { store.add(repo, title: title, pair: pair, pipeline: pipeline, app: model) }
+            }
+            if pair && store.peerHas(repo) == false {
+                // It runs as it is (over the cable); a copy there only makes the start quicker.
+                Button(L("상대 Mac에도 받기", "Also on Other Mac")) { store.pull(repo, title: title, pair: pair, pipeline: pipeline, revision: revision, app: model) }
+                    .disabled(noMLX)
+                    .help(L("지금도 켤 때 케이블로 보내서 돌아가요. 상대 Mac에도 받으면 켜는 게 조금 빨라져요.",
+                            "It already runs, sending its part over the cable as it starts. A copy on the other Mac only makes starting a little quicker."))
             }
             Button { store.delete(repo, pair: pair, app: model) } label: { Image(systemName: "trash") }
                 .buttonStyle(.plainHit).foregroundStyle(.secondary).help(L("모델 파일 지우기", "Delete model files"))

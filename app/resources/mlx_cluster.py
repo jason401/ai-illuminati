@@ -28,6 +28,10 @@ Commands (JSON on stdout with --json; progress as one JSON object per line):
   serve --engine image --model REPO [--port 8090]   the picture server of mlx_image (this Mac only for now)
   stop [--wait S] | cleanup   ends what serve started on both Macs (also orphans of a crash)
   facts | prep | rank | release | usage   asked by the other Mac (usage: memory used, the model's part, pressure)
+
+Paired and split by layers, a model on one Mac only still runs on both: its weights for the other Mac's rank go over
+the cable when the run starts, straight into that rank's memory (mlx_stream.py, WeightSender). Either way round: the
+Mac that chats sends rank 1's part, or the other Mac sends rank 0's part.
   peer-usage               the other Mac's usage, for the app's menu during a two-Mac run
 
 Only the Python standard library, and Python 3.9 (macOS's own python3) must run it.
@@ -179,6 +183,13 @@ LINK = os.path.join(HOME, "link.json")    # what listen sees now: addresses, the
 BEAT = os.path.join(HOME, "beat.json")    # the last beat from the Mac this one is rank 1 for
 ENDED = os.path.join(HOME, "rank-ended.json")   # why this Mac's rank 1 ended on its own (rank 0's beat reads it)
 HOOK = os.path.join(HOME, "site")         # sitecustomize.py of the ranks (PYTHONPATH), written by wait_hook()
+STREAM = os.path.join(HOME, "stream")     # <run>/: the metadata and status of a rank whose weights come over the cable
+STREAM_CACHE = os.path.join(HOME, "stream-cache")   # manifests worked out before (the Mac with the model)
+STREAM_SOURCE = os.path.join(ENGINE, "mlx_stream.py")   # copied beside the hook as illuminati_stream.py
+STREAM_V = 1                              # = mlx_stream.VERSION; facts says it, so an older app is never sent weights
+WATCH_S = float(os.environ.get("MLX_CLUSTER_WATCH_S") or 15)        # the other Mac's memory is read this often in a run
+CRITICAL_S = float(os.environ.get("MLX_CLUSTER_CRITICAL_S") or 30)  # its critical pressure for this long ends the run
+F_NOCACHE = 48                            # <sys/fcntl.h>: sending a model does not push this Mac's file cache out
 
 # A rank's GPU must never wait for the other rank: macOS ends a Metal command buffer that runs over about 5 s
 # (kIOGPUCommandBufferCallbackErrorTimeout), and with mlx's lazy send/recv the GPU work queued after a receive waits
@@ -202,23 +213,45 @@ try:
             setattr(_mx.distributed, _name, _waited(_f))
 except Exception:
     pass
+
+import os as _os
+if _os.environ.get("ILLUMINATI_STREAM"):
+    # This rank's weights come over the cable (mlx_stream.py, beside this file as illuminati_stream.py). A rank that
+    # cannot hook mlx_lm must not go on: it would find no weights, or leave the other rank waiting.
+    try:
+        import illuminati_stream
+        illuminati_stream.install()
+    except BaseException as _e:
+        import sys as _sys
+        _sys.stderr.write("StreamError: could not install the weight hooks: %r\\n" % (_e,))
+        _sys.stderr.flush()
+        _os._exit(3)
 """
 
 
 def wait_hook():
-    """The folder for PYTHONPATH that makes a rank wait for the other on the CPU (HOOK_SOURCE)."""
-    path = os.path.join(HOOK, "sitecustomize.py")
+    """The folder for PYTHONPATH that makes a rank wait for the other on the CPU (HOOK_SOURCE), with the weight hooks
+    of mlx_stream.py beside it (used only when ILLUMINATI_STREAM is set)."""
+    stream = None
     try:
-        with open(path) as f:
-            if f.read() == HOOK_SOURCE:
-                return HOOK
+        with open(STREAM_SOURCE) as f:
+            stream = f.read()
     except OSError:
         pass
-    os.makedirs(HOOK, exist_ok=True)
-    tmp = path + ".tmp"
-    with open(tmp, "w") as f:
-        f.write(HOOK_SOURCE)
-    os.replace(tmp, path)
+    for name, text in (("sitecustomize.py", HOOK_SOURCE), ("illuminati_stream.py", stream)):
+        path = os.path.join(HOOK, name)
+        try:
+            with open(path) as f:
+                if text is None or f.read() == text:
+                    continue
+        except OSError:
+            if text is None:
+                continue
+        os.makedirs(HOOK, exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w") as f:
+            f.write(text)
+        os.replace(tmp, path)
     return HOOK
 
 
@@ -587,7 +620,8 @@ def facts():
         lent = dict(lent, beat_s=round(time.time() - beat["at"], 1))   # the lending Mac's card: its last beat
     return {"venvs": [{k: v[k] for k in ("name", "mlx", "mlx_lm")} for v in venvs()], "memory": memory(),
             "disk_free_gb": disk_free_gb(HUB), "models": models(), "busy": lent, "running": running(),
-            "python": base_python(), "hub_ok": not hub_missing(), "proto": PROTO}
+            "python": base_python(), "hub_ok": not hub_missing(), "proto": PROTO,
+            "stream": STREAM_V if os.path.exists(STREAM_SOURCE) else 0}
 
 
 def cmd_facts(args):
@@ -1042,6 +1076,10 @@ class Handler(socketserver.StreamRequestHandler):
                 ended = read_json(ENDED) or {}
                 if ended.get("run") == run and (read_json(BUSY) or {}).get("run") != run:
                     self.reply({"ended": ended.get("why") or "", "line": ended.get("line")})   # rank 0 ends its run now
+                elif run and (read_json(BUSY) or {}).get("run") == run:
+                    status = read_json(os.path.join(stream_dir(run), "status.json"))
+                    if isinstance(status, dict):
+                        self.reply({"stream": status})   # weights coming over the cable: how far (serve shows it, waits for ready)
                 return self.reply({"_exit": 0})
             if op == "unpair":
                 remove(PAIR)
@@ -1089,6 +1127,7 @@ def cmd_listen(args):
         return {"listening": False, "already": True}
     for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(s, lambda *_: sys.exit(0))
+    prune_streams(keep=live_runs())
     listener = Listener()
     device = bridge_device()
     started, checked, said = time.time(), 0.0, 0.0
@@ -1690,6 +1729,257 @@ def cmd_models(args):
     return {"models": models(), "images": image_models(), "disk_free_gb": disk_free_gb(HUB)}
 
 
+# MARK: Weights over the cable ----------------------------------------------------------------------------------------
+# Paired and split by layers, the Mac that has the model sends the other rank its part when the run starts: the manifest
+# (mlx_stream.py, worked out with the venv's mlx_lm and kept), then the metadata files and the tensors in chunks, each a
+# small safetensors file sent from the model files with sendfile. The receiving rank loads them into memory as they
+# come (mlx_stream.py's hooks); only its metadata touches its disk, under STREAM/<run>, removed when the run ends.
+
+def stream_token(run_id):
+    """What the receiving rank shows for this run: both Macs work it out from the pairing key, so it never travels."""
+    info = paired()
+    return hmac.new(bytes.fromhex(info["key"]), ("stream|" + run_id).encode(), hashlib.sha256).hexdigest() if info else None
+
+
+def stream_dir(run_id):
+    return os.path.join(STREAM, re.sub(r"[^0-9A-Za-z-]", "", run_id) or "run")
+
+
+def prune_streams(keep=()):
+    """Removes the stream folders of runs that are over (all but `keep`)."""
+    try:
+        names = os.listdir(STREAM)
+    except OSError:
+        return
+    for name in names:
+        if name not in keep:
+            shutil.rmtree(os.path.join(STREAM, name), ignore_errors=True)
+
+
+def live_runs():
+    """The stream folder names of the runs this Mac takes part in now: its own (run.json) and the one it lends itself
+    to (busy.json)."""
+    return [os.path.basename(stream_dir(r)) for r in ((read_json(RUN) or {}).get("id"), (read_json(BUSY) or {}).get("run")) if r]
+
+
+def snapshot_dir(repo):
+    """The snapshot folder serve loads the repo from offline (refs/main), else the one complete snapshot; or None."""
+    base = model_dir(repo)
+    try:
+        with open(os.path.join(base, "refs", "main")) as f:
+            ref = f.read().strip()
+        if ref and os.path.exists(os.path.join(base, "snapshots", ref, "config.json")):
+            return os.path.join(base, "snapshots", ref)
+    except OSError:
+        pass
+    try:
+        names = sorted(os.listdir(os.path.join(base, "snapshots")))
+    except OSError:
+        return None
+    for name in names:
+        path = os.path.join(base, "snapshots", name)
+        if os.path.exists(os.path.join(path, "config.json")) and weights_complete(path):
+            return path
+    return None
+
+
+def stream_manifest(venv, repo, rank, size=2):
+    """(snapshot, manifest) of `rank`'s part of `repo` on this Mac. Worked out once per model files, venv and rank (a few
+    seconds: the model is built lazily to split it as mlx_lm does) and kept in STREAM_CACHE."""
+    snapshot = snapshot_dir(repo)
+    if not snapshot:
+        raise Refused(say("모델 %s의 파일을 찾지 못했어요." % repo, "The files of %s are missing." % repo))
+    if not os.path.exists(STREAM_SOURCE):
+        raise Refused(say("앱에 케이블 전송 파일이 없어요. 앱을 다시 설치해 주세요.", "The app has no cable transfer file. Reinstall the app."))
+    files = []
+    for name in sorted(os.listdir(snapshot)):
+        if name.endswith(".safetensors") or name.endswith(".json"):
+            try:
+                st = os.stat(os.path.join(snapshot, name))
+                files.append([name, st.st_size, int(st.st_mtime)])
+            except OSError:
+                pass
+    key = hashlib.sha256(json.dumps([STREAM_V, repo, snapshot, rank, size, venv["name"], files]).encode()).hexdigest()[:16]
+    prefix = "%s.%d." % (repo.replace("/", "--"), rank)
+    path = os.path.join(STREAM_CACHE, prefix + key + ".json")
+    kept = read_json(path)
+    if isinstance(kept, dict) and kept.get("v") == STREAM_V and kept.get("chunks") is not None:
+        return snapshot, kept
+    env = dict(os.environ, HF_HUB_CACHE=HUB, HF_HUB_OFFLINE="1", HF_HUB_DISABLE_TELEMETRY="1", PYTHONDONTWRITEBYTECODE="1")
+    out = run([os.path.join(venv["path"], "bin", "python"), STREAM_SOURCE, "manifest", snapshot, "--rank", str(rank), "--size", str(size)],
+              timeout=600, env=env)
+    value = None
+    for line in reversed(out.stdout.splitlines()):
+        try:
+            value = json.loads(line)
+            break
+        except ValueError:
+            continue
+    if out.returncode != 0 or not isinstance(value, dict) or value.get("error") or value.get("v") != STREAM_V:
+        why = (value or {}).get("error") if isinstance(value, dict) else None
+        raise Refused(say("케이블로 보낼 몫을 계산하지 못했어요: ", "Could not work out the part to send over the cable: ")
+                      + (why or out.stderr.strip()[-300:] or "?"))
+    try:
+        for name in os.listdir(STREAM_CACHE):
+            if name.startswith(prefix):
+                remove(os.path.join(STREAM_CACHE, name))   # an older one of these files, venv or split
+    except OSError:
+        pass
+    write_json(path, value)
+    return snapshot, value
+
+
+def stream_module():
+    """mlx_stream.py as a module (its chunk_header; it imports mlx only inside the functions that need it)."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("illuminati_mlx_stream", STREAM_SOURCE)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class WeightSender:
+    """Serves one rank's part of the weights to the other Mac's rank: the manifest, the metadata files and the chunks,
+    on a port bound to the bridge, to the other Mac's address with this run's token only. A chunk's tensors go from the
+    model files to the socket by sendfile, with no copy in Python. Ends when the rank has everything (it says done),
+    or when serve or the rank's watcher closes it."""
+
+    def __init__(self, manifest, snapshot, token, run_id, sock=None, bind=None, peer_ip=None):
+        self.manifest, self.snapshot, self.token, self.run, self.peer_ip = manifest, snapshot, token, run_id, peer_ip
+        self.meta = dict((m["name"], m["size"]) for m in manifest.get("meta", []))
+        self.wire = json.dumps(manifest).encode()
+        self.header = stream_module().chunk_header
+        self.sent, self.done = 0, False
+        self.closed = threading.Event()
+        if sock is None:
+            ip, device = bind
+            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            bind_to(sock, device, ip)
+            sock.bind((ip, 0))
+            sock.listen(8)
+        self.sock = sock
+        self.port = sock.getsockname()[1]
+
+    def start(self):
+        threading.Thread(target=self.accept, daemon=True).start()
+        return self
+
+    def close(self):
+        if not self.closed.is_set():
+            self.closed.set()
+            try:
+                self.sock.close()
+            except OSError:
+                pass
+
+    def accept(self):
+        self.sock.settimeout(0.5)
+        while not self.closed.is_set():
+            try:
+                conn, addr = self.sock.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            if self.peer_ip and not self.peer_ip.startswith("127.") and addr[0] != self.peer_ip:
+                conn.close()
+                continue
+            threading.Thread(target=self.serve, args=(conn,), daemon=True).start()
+
+    def answer(self, conn, size, head=b"", ranges=(), files=None):
+        conn.sendall((json.dumps({"ok": True, "size": size}) + "\n").encode() + head)
+        for path, offset, count in ranges:
+            f = files.get(path) if files is not None else None
+            if f is None:
+                f = open(path, "rb")
+                try:
+                    fcntl.fcntl(f.fileno(), F_NOCACHE, 1)
+                except OSError:
+                    pass
+                if files is not None:
+                    files[path] = f
+            try:
+                if conn.sendfile(f, offset, count) != count:
+                    raise OSError("short send of " + path)
+            finally:
+                if files is None:
+                    f.close()
+            self.sent += count
+
+    def serve(self, conn):
+        conn.settimeout(120)
+        reader, files = conn.makefile("rb"), {}
+        try:
+            while not self.closed.is_set():
+                line = reader.readline(65536)
+                if not line:
+                    return
+                try:
+                    req = json.loads(line)
+                except ValueError:
+                    return
+                if (not isinstance(req, dict) or req.get("run") != self.run or not isinstance(req.get("token"), str)
+                        or not hmac.compare_digest(req["token"], self.token or "")):
+                    conn.sendall(b'{"ok": false, "error": "refused"}\n')
+                    return
+                want, chunks = req.get("want"), self.manifest.get("chunks", [])
+                if want == "manifest":
+                    conn.sendall((json.dumps({"ok": True, "size": len(self.wire)}) + "\n").encode() + self.wire)
+                elif want == "file" and req.get("name") in self.meta:
+                    path = os.path.join(self.snapshot, req["name"])
+                    self.answer(conn, os.path.getsize(path), ranges=[(path, 0, os.path.getsize(path))])
+                elif want == "chunk" and isinstance(req.get("i"), int) and 0 <= req["i"] < len(chunks):
+                    chunk = chunks[req["i"]]
+                    head = self.header(chunk)
+                    self.answer(conn, len(head) + chunk["bytes"], head,
+                                [(os.path.join(self.snapshot, t["file"]), t["offset"], t["nbytes"]) for t in chunk["tensors"]], files)
+                elif want == "done":
+                    conn.sendall(b'{"ok": true, "size": 0}\n')
+                    self.done = True
+                    self.close()
+                    return
+                else:
+                    conn.sendall(b'{"ok": false, "error": "bad request"}\n')
+                    return
+        except (OSError, ValueError):
+            pass
+        finally:
+            for f in files.values():
+                f.close()
+            try:
+                reader.close()
+                conn.close()
+            except OSError:
+                pass
+
+
+class PeerWatch:
+    """The other Mac's memory pressure every WATCH_S seconds while two Macs run a model, loading or kept: critical for
+    CRITICAL_S seconds ends the run, so the lent Mac does not stall for the rest of the keep time. A read that fails
+    changes nothing (the beats watch the link)."""
+
+    def __init__(self, read, every=None):
+        self.read, self.every, self.since = read, WATCH_S if every is None else every, None
+        self.stopped = threading.Event()
+
+    def check(self, now=None):
+        ok, value, _ = self.read()
+        if ok and isinstance(value, dict) and "pressure" in value:
+            critical = value.get("pressure") == 4
+            self.since = (self.since or now or time.time()) if critical else None
+
+    def critical_for(self, now=None):
+        return 0 if self.since is None else (now or time.time()) - self.since
+
+    def start(self):
+        def loop():
+            while not self.stopped.wait(self.every):
+                self.check()
+        threading.Thread(target=loop, daemon=True).start()
+        return self
+
+
 # MARK: Serving -----------------------------------------------------------------------------------------------------
 
 def physical_gb(mem, floor):
@@ -1769,21 +2059,31 @@ def unload_ollama(wait=5.0):
 
 
 def cmd_prep(args):
-    """On the other Mac before it becomes rank 1: free, Ollama empty, memory enough, kept awake."""
-    check_hub()
+    """On the other Mac before it becomes rank 1: free, Ollama empty, memory enough, kept awake. --stream-gb: its part
+    comes over the cable (that many GB, the sending Mac's manifest), so the model need not be here."""
+    streaming = args.stream_gb is not None
+    if not streaming:
+        check_hub()
     now = running()
     if now:
         raise Refused(say("상대 Mac이 자기 MLX 모델(%s)을 쓰는 중이에요." % now.get("model"), "The other Mac is running its own MLX model (%s)." % now.get("model")))
     if not any(v["name"] == args.venv for v in venvs()):
         raise Refused(say("상대 Mac에 %s가 없어요." % args.venv, "The other Mac does not have %s." % args.venv))
-    have = [m for m in models() if m["repo"] == args.model and m["complete"]]
-    if not have:
-        raise Refused(say("상대 Mac에 모델 %s가 없어요. 두 대 모델은 양쪽에 설치해야 해요." % args.model,
-                          "The other Mac does not have %s. Two-Mac models must be on both Macs." % args.model))
+    if streaming:
+        mem = memory()
+        if not 0 < args.stream_gb < mem["total_gb"]:
+            raise Refused(say("상대 Mac: 보낼 몫 %.1fGB가 이 Mac 메모리(%.0fGB)로는 안 돼요." % (args.stream_gb, mem["total_gb"]),
+                              "Other Mac: the part to send (%.1f GB) cannot fit its memory (%.0f GB)." % (args.stream_gb, mem["total_gb"])))
+        need = args.stream_gb + KV_GB
+    else:
+        have = [m for m in models() if m["repo"] == args.model and m["complete"]]
+        if not have:
+            raise Refused(say("상대 Mac에 모델 %s가 없어요. 두 대 모델은 양쪽에 설치해야 해요." % args.model,
+                              "The other Mac does not have %s. Two-Mac models must be on both Macs." % args.model))
+        need = have[0]["gb"] * 1e9 / (1 << 30) / args.ranks + KV_GB
     wait_hook()
     unload_ollama()
-    check_memory(memory(), have[0]["gb"] * 1e9 / (1 << 30) / args.ranks + KV_GB, say("상대 Mac", "Other Mac"), read=memory,
-                 push=args.push, floor=FLOOR_GB + 1)
+    check_memory(memory(), need, say("상대 Mac", "Other Mac"), read=memory, push=args.push, floor=FLOOR_GB + 1)
     release_here()
     awake = subprocess.Popen(["/usr/bin/caffeinate", "-i", "-t", "43200"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                              stderr=subprocess.DEVNULL, start_new_session=True)
@@ -1817,6 +2117,7 @@ def release_here(force=False):
             except OSError:
                 pass
     remove(BUSY)
+    prune_streams(keep=live_runs())   # what a rank received for its run (its own run's, if this Mac serves, stays)
     return len(pids)
 
 
@@ -1839,13 +2140,43 @@ def cmd_rank(args):
     if (not isinstance(ring, list) or len(ring) < 2 or not all(isinstance(n, list) and n and all(isinstance(a, str) and re.fullmatch(r"[\d.]+:\d+", a) for a in n) for n in ring)
             or not isinstance(server, list) or server[:3] != ["-m", "mlx_lm", "server"] or not all(isinstance(a, str) for a in server)):
         raise Refused("bad ring or server")
+    extra, fds, answer, listener = [], (), {}, None
+    if args.stream_port or args.send:
+        state, venv = link_state() or {}, [v for v in venvs() if v["name"] == args.venv][0]
+        if not paired() or not state.get("peer_ip"):
+            raise Refused(say("케이블로 전송하려면 두 Mac이 짝을 맺고 연결돼 있어야 해요.", "Sending over the cable needs the two Macs paired and connected."))
+        if args.stream_port:
+            # This rank's part comes from the other Mac: from the address the cable says it has, never one in the request.
+            folder = stream_dir(args.run)
+            os.makedirs(folder, exist_ok=True)
+            write_json(os.path.join(folder, "stream.json"), {"ip": state["peer_ip"], "port": args.stream_port, "token": stream_token(args.run),
+                                                             "run": args.run, "repo": info.get("model"), "dir": folder,
+                                                             "device": state.get("device")}, private=True)
+            extra.append("--stream")
+        if args.send:
+            # The model is here only: the other Mac's rank 0 gets its part from this Mac. The watcher sends it, on a port
+            # opened here so its number goes back with this answer.
+            _, m = stream_manifest(venv, info.get("model"), 0)
+            listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            bind_to(listener, state.get("device"), state.get("my_ip") or "127.0.0.1")
+            listener.bind((state.get("my_ip") or "127.0.0.1", 0))
+            listener.listen(8)
+            fds = (listener.fileno(),)
+            extra += ["--send-fd", str(listener.fileno())]
+            answer = {"stream_port": listener.getsockname()[1], "stream_gb": round(m["total"] / (1 << 30), 3)}
     write_json(os.path.join(HOME, "rank-hostfile.json"), ring)
     write_json(BEAT, {"run": args.run, "at": time.time()})   # the wait for the first beat starts now
-    with open(os.path.join(HOME, "rank.log"), "ab") as out:
-        watch = subprocess.Popen([sys.executable, os.path.abspath(__file__), "rank-watch", "--venv", args.venv, "--run", args.run,
-                                  "--server", args.server], stdin=subprocess.DEVNULL, stdout=out, stderr=out, start_new_session=True)
+    try:
+        with open(os.path.join(HOME, "rank.log"), "ab") as out:
+            watch = subprocess.Popen([sys.executable, os.path.abspath(__file__), "rank-watch", "--venv", args.venv, "--run", args.run,
+                                      "--server", args.server] + extra, stdin=subprocess.DEVNULL, stdout=out, stderr=out,
+                                     start_new_session=True, pass_fds=fds)
+    finally:
+        if listener:
+            listener.close()   # the watcher has its own copy
     write_json(BUSY, dict(info, watch=watch.pid))
-    return {"ok": True, "watch": watch.pid}
+    return dict(answer, ok=True, watch=watch.pid)
 
 
 def cmd_rank_watch(args):
@@ -1854,6 +2185,15 @@ def cmd_rank_watch(args):
     since = os.path.getsize(rank_log) if os.path.exists(rank_log) else 0   # this run's lines only (the log is appended)
     env = hooked(dict(os.environ, MLX_RANK="1", MLX_HOSTFILE=os.path.join(HOME, "rank-hostfile.json"), HF_HUB_CACHE=HUB,
                       HF_HUB_OFFLINE="1", HF_HUB_DISABLE_TELEMETRY="1"))
+    env.pop("ILLUMINATI_STREAM", None)
+    if args.stream:
+        env["ILLUMINATI_STREAM"] = json.dumps(read_json(os.path.join(stream_dir(args.run), "stream.json")) or {})
+    sender = None
+    if args.send_fd is not None:
+        state = link_state() or {}
+        snapshot, m = stream_manifest(venv, (read_json(BUSY) or {}).get("model"), 0)
+        sender = WeightSender(m, snapshot, stream_token(args.run), args.run, sock=socket.socket(fileno=args.send_fd),
+                              peer_ip=state.get("peer_ip")).start()
     child = subprocess.Popen([os.path.join(venv["path"], "bin", "python")] + json.loads(args.server), stdin=subprocess.PIPE, env=env)
     why = None
     try:
@@ -1867,6 +2207,8 @@ def cmd_rank_watch(args):
             elif beat.get("run") != args.run or time.time() - (beat.get("at") or 0) > BEAT_LIMIT:
                 why = say("상대 Mac의 신호가 %d초 끊겼어요" % BEAT_LIMIT, "no beat from the other Mac for %d s" % BEAT_LIMIT)
     finally:
+        if sender:
+            sender.close()
         log(say("rank 1을 끝내요: ", "Ending rank 1: ") + (why or ""))
         if child.poll() is not None:   # it ended on its own: rank 0's next beat hears why, and ends the run at once
             write_json(ENDED, {"run": args.run, "why": why, "line": last_error(rank_log, since)})
@@ -1924,6 +2266,8 @@ def cleanup(info):
             pending = read_json(os.path.join(HOME, "pending.json"), []) or []
             if peer not in pending:
                 write_json(os.path.join(HOME, "pending.json"), pending + [peer])
+    if info.get("id"):
+        shutil.rmtree(stream_dir(info["id"]), ignore_errors=True)
     remove(RUN)
 
 
@@ -1953,17 +2297,19 @@ def prep_peer(host, argv, push):
     return ok, value, err
 
 
-def loading_guard(port, started, peer=None):
+def loading_guard(port, started, peer=None, ready=None):
     """While a pushed model loads (until its port answers): critical memory pressure on this Mac, or on the other Mac
     of a two-Mac run (`peer`: its usage, asked every CHECK_S seconds), stops the start, so neither Mac stalls and
     another model answers at once. The refusal reads as a memory one (Illuminati.startFailure). None while all is
-    well, else the refusal line."""
+    well, else the refusal line. `ready`: a run whose weights come over the cable is loaded only when that says so;
+    mlx_lm's port answers before its model is loaded."""
     if started["up"]:
         return None
     try:
         socket.create_connection(("127.0.0.1", port), timeout=0.3).close()
-        started["up"] = True
-        return None
+        if ready is None or ready():
+            started["up"] = True
+            return None
     except OSError:
         pass
     if pressure() == 4:
@@ -1976,6 +2322,28 @@ def loading_guard(port, started, peer=None):
             return say("상대 Mac: 메모리가 모자라요. 켜는 동안 메모리 압박이 위험 단계가 되어 두 Mac 모두 멈췄어요.",
                        "Other Mac: not enough memory. Its memory pressure turned critical while the model loaded, so both Macs stopped.")
     return None
+
+
+def stream_progress(progress, status, direction, sender=None):
+    """A status of the rank receiving weights (mlx_stream.Status): one progress line for the app at most each second
+    and at each change ({"stage": "stream", "state": waiting|meta|weights|loading|ready|error, GB so far and in all,
+    GB/s}). Ready: both ranks have loaded, so the sender closes."""
+    if not isinstance(status, dict) or not status.get("state"):
+        return
+    state, now = status["state"], time.time()
+    if state != progress["state"] or now - progress["said"] >= 1:
+        emit(stage="stream", direction=direction, state=state, got_gb=round((status.get("got") or 0) / 1e9, 2),
+             total_gb=round((status.get("total") or 0) / 1e9, 2), gbps=status.get("gbps") or 0)
+        progress["said"] = now
+    if state != progress["state"]:
+        if state == "ready":
+            log(say("케이블 전송 끝: %.1fGB, %.0f초 (%.2f GB/s)" % ((status.get("got") or 0) / 1e9, status.get("seconds") or 0, status.get("gbps") or 0),
+                    "Cable transfer done: %.1f GB in %.0f s (%.2f GB/s)" % ((status.get("got") or 0) / 1e9, status.get("seconds") or 0, status.get("gbps") or 0)))
+            if sender:
+                sender.close()
+        elif state == "error":
+            log(say("케이블 전송 실패: ", "Cable transfer failed: ") + str(status.get("error") or ""))
+    progress["state"] = state
 
 
 def cmd_serve(args):
@@ -2007,10 +2375,12 @@ def cmd_serve(args):
     cfg = config()
     check_hub()   # before models(): a missing disk would read as "not on this Mac"
     have = [m for m in (image_models() if image else models()) if m["repo"] == args.model and m["complete"]]
-    if not have:
-        raise Refused(say("모델 %s가 이 Mac에 없어요. 모델 목록에서 먼저 설치해 주세요." % args.model,
-                          "%s is not on this Mac. Install it from the model list first." % args.model))
-    if image and not have[0]["supported"]:
+    not_here = say("모델 %s가 이 Mac에 없어요. 모델 목록에서 먼저 설치해 주세요." % args.model,
+                   "%s is not on this Mac. Install it from the model list first." % args.model)
+    # Paired and split by layers, a model on the other Mac only may still run: decided once that Mac answers.
+    if not have and not (args.pair and args.pipeline and not image and not cfg.get("peer")):
+        raise Refused(not_here)
+    if image and have and not have[0]["supported"]:
         raise Refused(say("이 그림 모델은 새 앱이 받은 형식이에요. 앱을 업데이트해 주세요.",
                           "This picture model was converted by a newer app. Update the app."))
     here = venvs()
@@ -2036,6 +2406,8 @@ def cmd_serve(args):
     write_json(RUN, info)
     child = None
     code = 0
+    stream, sender, watch = None, None, None   # stream: "out" this Mac sends rank 1's part, "in" rank 0's part comes in
+    progress = {"state": None, "said": 0.0}
     try:
         if args.pair:
             state = link(deep=True)
@@ -2044,6 +2416,22 @@ def cmd_serve(args):
             venv = [v for v in here if v["name"] == state["common"]][0]
             info["venv"] = venv["path"]
             ips = (cfg["my_ip"], cfg["peer_ip"]) if via_ssh else (state["my_ip"], state["peer_ip"])
+            remote_facts = state.get("remote") or {}
+            theirs = [m for m in remote_facts.get("models") or [] if m.get("repo") == args.model and m.get("complete")]
+            can_stream = (not via_ssh and args.pipeline and not image and remote_facts.get("stream") == STREAM_V
+                          and os.path.exists(STREAM_SOURCE))
+            if not have:
+                if not theirs:
+                    raise Refused(not_here)
+                if not can_stream:
+                    raise Refused(say("모델 %s가 상대 Mac에만 있어요. 두 Mac의 앱을 업데이트하면 케이블로 보내서 켜요. 아니면 이 Mac에도 받아 주세요." % args.model,
+                                      "%s is on the other Mac only. With the app updated on both Macs it goes over the cable; or get it on this Mac too." % args.model))
+                stream = "in"
+                have = theirs   # its size is what this Mac's rank holds a part of
+            elif not theirs and can_stream:
+                stream = "out"
+            info["stream"] = stream
+            write_json(RUN, info)
         unload_ollama()
         share = have[0]["gb"] * 1e9 / (1 << 30) / (ranks if args.pair else 1)   # ranks on this Mac alone share its memory
         work = IMAGE_GB if image else KV_GB
@@ -2076,15 +2464,38 @@ def cmd_serve(args):
             write_json(hostfile, ring)
             info["peer"] = target
             write_json(RUN, info)
-            ok, value, err = prep_peer(target, ["prep", "--json", "--venv", venv["name"], "--model", args.model,
-                                                "--ranks", str(ranks), "--run", run_id, "--by", computer_name()], args.push)
+            prep, rank_extra = ["prep", "--json", "--venv", venv["name"], "--model", args.model, "--ranks", str(ranks), "--run", run_id,
+                                "--by", computer_name()], []
+            if stream == "out":
+                # The other Mac does not have the model: its rank 1 gets its part from here, over the cable, as it loads.
+                snapshot, manifest = stream_manifest(venv, args.model, 1)
+                sender = WeightSender(manifest, snapshot, stream_token(run_id), run_id, bind=(ips[0], (link_state() or {}).get("device")),
+                                      peer_ip=ips[1]).start()
+                prep += ["--stream-gb", "%g" % (manifest["total"] / (1 << 30))]
+                rank_extra = ["--stream-port", str(sender.port)]
+                log(say("상대 Mac에 모델이 없어서 켤 때 케이블로 %.1fGB를 보내요." % (manifest["total"] / 1e9),
+                        "The other Mac does not have the model: %.1f GB go over the cable as it starts." % (manifest["total"] / 1e9)))
+            elif stream == "in":
+                rank_extra = ["--send"]
+            ok, value, err = prep_peer(target, prep, args.push)
             if not ok:
                 raise Refused((value or {}).get("error") or err or say("상대 Mac을 준비하지 못했어요.", "Could not prepare the other Mac."))
             ok, value, err = remote(target, ["rank", "--json", "--venv", venv["name"], "--run", run_id, "--ring", json.dumps(ring),
-                                             "--server", json.dumps(server)], timeout=30)
+                                             "--server", json.dumps(server)] + rank_extra, timeout=600 if stream == "in" else 30)
             if not ok:
                 raise Refused((value or {}).get("error") or err or say("상대 Mac의 rank를 켜지 못했어요.", "Could not start the other Mac's rank."))
             env.update(MLX_RANK="0", MLX_HOSTFILE=hostfile)
+            env.pop("ILLUMINATI_STREAM", None)
+            if stream == "in":
+                # The model is on the other Mac only: this rank 0 gets its part from there (its watcher sends it).
+                if not isinstance(value, dict) or not value.get("stream_port"):
+                    raise Refused(say("상대 Mac이 모델을 보낼 준비를 하지 못했어요.", "The other Mac could not get ready to send the model."))
+                folder = stream_dir(run_id)
+                os.makedirs(folder, exist_ok=True)
+                env["ILLUMINATI_STREAM"] = json.dumps({"ip": ips[1], "port": value["stream_port"], "token": stream_token(run_id), "run": run_id,
+                                                       "repo": args.model, "dir": folder, "device": (link_state() or {}).get("device")})
+                log(say("이 Mac에 모델이 없어서 켤 때 상대 Mac에서 케이블로 %.1fGB를 받아요." % (value.get("stream_gb") or 0),
+                        "This Mac does not have the model: %.1f GB come over the cable from the other Mac as it starts." % (value.get("stream_gb") or 0)))
             cmd = [os.path.join(venv["path"], "bin", "python")] + server
         else:
             # mlx.launch runs the host named 127.0.0.1 here without ssh, the others over ssh (its RemoteProcess).
@@ -2118,14 +2529,25 @@ def cmd_serve(args):
         info["pgid"] = child.pid
         write_json(RUN, info)
         misses, last_ping = 0, 0.0
-        started = {"up": not args.push}   # only a pushed start is watched while it loads
+        # A pushed start is watched while it loads; so is one whose weights come over the cable, until they are in.
+        started = {"up": not args.push and not stream}
+        ready = (lambda: progress["state"] == "ready") if stream else None
+        if args.pair:
+            watch = PeerWatch(lambda: remote(cfg["peer"] if via_ssh else target, ["usage", "--json"], timeout=5)).start()
         while True:
             if stopping["why"]:
                 break
+            if stream == "in":
+                stream_progress(progress, read_json(os.path.join(stream_dir(run_id), "status.json")), stream, sender)
             refused = loading_guard(args.port, started, (lambda: remote(cfg["peer"] if via_ssh else target, ["usage", "--json"], timeout=3))
-                                    if args.pair else None)
+                                    if args.pair else None, ready)
             if refused:
                 log(refused)
+                code = 4
+                break
+            if watch and watch.critical_for() >= CRITICAL_S:
+                log(say("상대 Mac: 메모리가 모자라요. 메모리 압박이 %d초 넘게 위험 단계라 두 Mac 모두 내렸어요." % CRITICAL_S,
+                        "Other Mac: not enough memory. Its memory pressure stayed critical over %d s, so both Macs stopped." % CRITICAL_S))
                 code = 4
                 break
             if child.poll() is not None:
@@ -2138,6 +2560,8 @@ def cmd_serve(args):
                     answers, said = ping(cfg["peer_ip"]) is not None, None
                 else:
                     answers, said, _ = channel(["beat", run_id], timeout=2.5)
+                if stream == "out" and isinstance(said, dict) and isinstance(said.get("stream"), dict):
+                    stream_progress(progress, said["stream"], stream, sender)
                 if isinstance(said, dict) and "ended" in said:
                     # Its rank stopped (a GPU timeout, a crash): this rank would wait for it until the answer's time is up.
                     log(say("상대 Mac의 rank가 멈췄어요", "The other Mac's rank stopped") + (": " + said["line"] if said.get("line") else "")
@@ -2155,6 +2579,10 @@ def cmd_serve(args):
         pass
     finally:
         stopping["raise"] = False   # a second signal (the app's wrapper after quitting) does not cut the cleanup short
+        if watch:
+            watch.stopped.set()
+        if sender:
+            sender.close()
         cleanup(info)
         if child is not None and child.poll() is None:
             child.kill()
@@ -2235,13 +2663,16 @@ def main():
     p = sub.add_parser("prep")
     p.add_argument("--venv", required=True); p.add_argument("--model", required=True); p.add_argument("--ranks", type=int, default=2)
     p.add_argument("--run", default=""); p.add_argument("--by", default=""); p.add_argument("--push", action="store_true")
+    p.add_argument("--stream-gb", dest="stream_gb", type=float)
     p.set_defaults(go=cmd_prep)
     p = sub.add_parser("release"); p.add_argument("--force", action="store_true"); p.set_defaults(go=cmd_release)
     p = sub.add_parser("rank")
     p.add_argument("--venv", required=True); p.add_argument("--run", required=True); p.add_argument("--ring", required=True)
-    p.add_argument("--server", required=True); p.set_defaults(go=cmd_rank)
+    p.add_argument("--server", required=True); p.add_argument("--stream-port", dest="stream_port", type=int)
+    p.add_argument("--send", action="store_true"); p.set_defaults(go=cmd_rank)
     p = sub.add_parser("rank-watch")
     p.add_argument("--venv", required=True); p.add_argument("--run", required=True); p.add_argument("--server", required=True)
+    p.add_argument("--stream", action="store_true"); p.add_argument("--send-fd", dest="send_fd", type=int)
     p.set_defaults(go=cmd_rank_watch)
     p = sub.add_parser("listen"); p.add_argument("--parent", type=int); p.set_defaults(go=cmd_listen)
     p = sub.add_parser("pair")

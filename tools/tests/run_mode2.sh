@@ -320,7 +320,7 @@ limit 300 xcrun swiftc -swift-version 5 $J -module-cache-path "$CACHE" -I "$MODU
 limit 60 "$TEST_DIR/real-home"
 stage "[4/12] Build WorkspaceDocument"
 mkdir -p "$TEST_DIR/resources"
-cp app/resources/workspace_mcp.py app/resources/project_process.py app/resources/local_models.json app/resources/mlx_cluster.py app/resources/searxng_helper.py "$TEST_DIR/resources/"
+cp app/resources/workspace_mcp.py app/resources/project_process.py app/resources/local_models.json app/resources/mlx_cluster.py app/resources/mlx_stream.py app/resources/searxng_helper.py "$TEST_DIR/resources/"
 rsync -a --exclude __pycache__ app/resources/mlx_image "$TEST_DIR/resources/"
 limit 300 xcrun swiftc -swift-version 5 $J -module-cache-path "$CACHE" -o "$TEST_DIR/resources/WorkspaceDocument" tools/workspace_document.swift
 stage "[5/12] Installer tests"

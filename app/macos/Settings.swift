@@ -178,6 +178,10 @@ final class AppModel: ObservableObject {
     @Published var localKeepAlive: Int {
         didSet { defaults.set(localKeepAlive, forKey: "localKeepAlive") }
     }
+    // A two-Mac model's own keep time (LocalModel.pairKeepAlive), 30 minutes unless chosen.
+    @Published var localPairKeepAlive: Int {
+        didSet { defaults.set(localPairKeepAlive, forKey: "localPairKeepAlive") }
+    }
     // Which model on this Mac sorts a project chat's messages into one, all or work (Route.swift).
     @Published var routeSorter: RouteSorter {
         didSet { defaults.set(routeSorter.rawValue, forKey: "routeSorter") }
@@ -252,6 +256,7 @@ final class AppModel: ObservableObject {
         autoPullMain = defaults.object(forKey: "autoPullMain") as? Bool ?? true
         localEnabled = persist ? LocalModel.enabled : true
         localKeepAlive = persist ? LocalModel.keepAlive : 5
+        localPairKeepAlive = persist ? LocalModel.pairKeepAlive : 30
         routeSorter = persist ? RouteSorter.current : .off
         // A saved default in either language becomes the default in today's language.
         let saved = defaults.string(forKey: "chatRules")
@@ -3041,17 +3046,31 @@ private struct AccountRow: View {
                     }
                     if account.provider == .ollama {
                         Text("·").foregroundStyle(.secondary)
-                        // How long the model stays in memory after a reply (closing the chat window unloads it anyway).
-                        Menu {
-                            Picker(L("답한 뒤 메모리에 남겨 두기", "Keep in memory after a reply"), selection: $model.localKeepAlive) {
-                                ForEach(LocalModel.keepAliveChoices, id: \.self) { Text(LocalModel.keepAliveName($0)).tag($0) }
+                        // How long the model stays in memory after a reply (closing the chat window unloads it anyway); a
+                        // two-Mac model has its own, longer time, and the window does not unload it.
+                        if MLXCluster.isPair(account) {
+                            Menu {
+                                Picker(L("두 대 모델: 마지막 답 뒤 메모리에 남겨 두기", "Two-Mac models: keep in memory after the last reply"), selection: $model.localPairKeepAlive) {
+                                    ForEach(LocalModel.pairKeepAliveChoices, id: \.self) { Text(LocalModel.keepAliveName($0)).tag($0) }
+                                }
+                            } label: {
+                                Text(L("유지 ", "Keep ") + LocalModel.keepAliveName(model.localPairKeepAlive))
                             }
-                        } label: {
-                            Text(L("유지 ", "Keep ") + LocalModel.keepAliveName(model.localKeepAlive))
+                            .menuStyle(.borderlessButton).fixedSize().controlSize(.mini)
+                            .help(L("두 대 모델은 올리는 데 오래 걸려서 따로 길게 남겨 둬요. 답할 때마다 다시 시작하고, 그동안 다른 로컬 모델은 기다려요. 채팅창을 닫아도 내리지 않아요. 바로 내리려면 메뉴의 [내리기].",
+                                    "Two-Mac models take long to load, so they stay longer. The time starts again after each reply, and other local models wait meanwhile. Closing the chat window does not unload them; Unload in the menu does."))
+                        } else {
+                            Menu {
+                                Picker(L("답한 뒤 메모리에 남겨 두기", "Keep in memory after a reply"), selection: $model.localKeepAlive) {
+                                    ForEach(LocalModel.keepAliveChoices, id: \.self) { Text(LocalModel.keepAliveName($0)).tag($0) }
+                                }
+                            } label: {
+                                Text(L("유지 ", "Keep ") + LocalModel.keepAliveName(model.localKeepAlive))
+                            }
+                            .menuStyle(.borderlessButton).fixedSize().controlSize(.mini)
+                            .help(L("답한 뒤 모델을 메모리에 남겨 두는 시간. 다시 부를 때 기다리지 않아요. 채팅창을 닫으면 바로 내려요.",
+                                    "How long the model stays in memory after a reply, so the next one starts at once. Closing the chat window unloads it."))
                         }
-                        .menuStyle(.borderlessButton).fixedSize().controlSize(.mini)
-                        .help(L("답한 뒤 모델을 메모리에 남겨 두는 시간. 다시 부를 때 기다리지 않아요. 채팅창을 닫으면 바로 내려요.",
-                                "How long the model stays in memory after a reply, so the next one starts at once. Closing the chat window unloads it."))
                         if !LocalThinking.levels(for: account).isEmpty {
                             Text("·").foregroundStyle(.secondary)
                             LocalThinkingMenu(account: account).help(LocalThinkingMenu.help)

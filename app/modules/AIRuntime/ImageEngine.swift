@@ -237,6 +237,7 @@ public enum ImageEngine {
             }
         }
         defer { LocalModel.gate.signal() }
+        if let why = LocalServer.pairBlock(for: nil) { return .failure(.failed(why)) }   // a two-Mac model kept: no drawing here meanwhile
         LocalModel.answering(true)
         defer { LocalModel.answering(false) }
         LocalModel.unloadOllama()

@@ -161,6 +161,7 @@ public enum MLXCluster {
         public let running: Running?
         public let python: String?
         public let hubOk: Bool?                // false: the external disk with the model folder is not connected
+        public var stream: Int? = nil          // ≥ 1: takes (and sends) a two-Mac model's part over the cable (mlx_stream.py)
     }
     // Stages: 0 no cable, 1 cable in, 2 the other Mac found and answers over the cable, 3 it answers commands, 4 ready,
     // 5 two Macs running. `mode` "pair" (the app's own link) or "ssh" (the advanced settings); the rest is the pair's.
@@ -347,6 +348,16 @@ public enum MLXCluster {
     public static func unpair() {
         run(["unpair"], timeout: 15)
         peerLock.lock(); peerSeen = nil; peerTried = nil; peerLock.unlock()
+    }
+    // The other Mac's name while this Mac runs the rank 1 of its two-Mac model ("" when it has no name), else nil. A
+    // busy.json left by a crash does not count: its watcher is gone (or, just prepared, it is older than two minutes).
+    static var lentTo: String? {
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: home + "/busy.json")),
+              let info = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        let live: Bool
+        if let watch = (info["watch"] as? NSNumber)?.int32Value, watch > 0 { live = kill(watch, 0) == 0 || errno == EPERM }
+        else { live = Date().timeIntervalSince1970 - ((info["since"] as? NSNumber)?.doubleValue ?? 0) < 120 }
+        return live ? info["by"] as? String ?? "" : nil
     }
     // The lent Mac's [Clean Up Now]: ends the rank the other Mac started here and lets this Mac sleep again.
     public static func releaseHere() { run(["release", "--force"], timeout: 30) }

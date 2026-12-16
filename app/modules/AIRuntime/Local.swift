@@ -76,6 +76,13 @@ public enum LocalModel {
     public static func keepAliveName(_ minutes: Int) -> String {
         minutes == 0 ? L("답 끝나면 바로", "Right after each reply") : L("\(minutes)분", "\(minutes) min")
     }
+    // A two-Mac model takes long to load (its other part may come over the cable), so it stays longer: the time starts
+    // again after each reply, and meanwhile other local models wait (LocalServer.pairBlock).
+    public static let pairKeepAliveChoices = [10, 30, 60]
+    public static var pairKeepAlive: Int {
+        guard let value = UserDefaults.app.object(forKey: "localPairKeepAlive") as? Int, pairKeepAliveChoices.contains(value) else { return 30 }
+        return value
+    }
 
     // MARK: Which models, and which fit this Mac
 
@@ -293,8 +300,8 @@ public enum LocalModel {
 
     // Takes models out of memory now: local servers the app started stop, and Ollama (it keeps running, about
     // 50 MB) lets go of every model but `keep`, waiting up to 10 s. Nothing happens when none is loaded.
-    public static func unload(except keep: String? = nil) {
-        LocalServer.stopAll()
+    public static func unload(except keep: String? = nil, keepPair: Bool = false) {
+        LocalServer.stopAll(keepPair: keepPair)
         unloadOllama(except: keep)
     }
     static func unloadOllama(except keep: String? = nil) {
@@ -318,14 +325,14 @@ public enum LocalModel {
     }
 
     // The chat window closed: unload once no chat is answering any more (an answer under way finishes first),
-    // unless the window was opened again in the meantime.
+    // unless the window was opened again in the meantime. A two-Mac model stays for its own keep time.
     public static func unloadWhenIdle(busy: @escaping () -> Bool, reopened: @escaping () -> Bool) {
         if reopened() { return }
         if busy() {
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) { unloadWhenIdle(busy: busy, reopened: reopened) }
             return
         }
-        DispatchQueue.global(qos: .utility).async { unload() }
+        DispatchQueue.global(qos: .utility).async { unload(keepPair: true) }
     }
 
     public static var binary: String? {
@@ -577,6 +584,7 @@ public enum LocalModel {
             }
         }
         defer { gate.signal() }
+        if let why = LocalServer.pairBlock(for: nil) { return .failure(.failed(why)) }
         answering(true)
         defer { answering(false) }
         unload(except: variant.model)   // the other model leaves memory before this one loads

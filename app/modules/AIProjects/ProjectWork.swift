@@ -550,6 +550,7 @@ public enum ProjectWork {
     private static let busyBefore = ["다른 AI가 지금 이 프로젝트를 고치는 중이에요.", "Another AI is changing this project now.", "Another AI is writing", "Repository is busy", "Folder is busy"]
     public static func isBusy(_ error: String) -> Bool {
         error.contains(busyKorean) || error.contains(busyEnglish) || busyBefore.contains { error.contains($0) }
+            || LocalServer.isPairBlock(error)   // a two-Mac model holds both Macs for now: the local model waits, as for a busy folder
     }
     public static var active: Bool { mutex.lock(); defer { mutex.unlock() }; return !runs.isEmpty }
     static func get(_ id: UUID?) -> ProjectRun? { mutex.lock(); defer { mutex.unlock() }; return id.flatMap { runs[$0] } }

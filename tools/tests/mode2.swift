@@ -3445,8 +3445,48 @@ func testMLXCluster() {
     let log = (try? String(contentsOfFile: LocalServer.logFile(entry).path, encoding: .utf8)) ?? ""
     expect(log.contains(L("MLX: 정리했어요.", "MLX: Cleaned up.")) && !fm.fileExists(atPath: home + "/.ai-illuminati/mlx/run.json")
            && LocalServer.models("http://127.0.0.1:\(port)", timeout: 1) == nil, "Unload: the helper ends its run itself, then nothing is left")
+
+    // A two-Mac model (a pretend one: the same server, its command names the helper and --pair after a comment) stays
+    // for its own keep time, 30 minutes from its last reply; meanwhile other local models wait instead of unloading it.
+    let pairPort = port + 1
+    let pairEntry = LocalServer.account(title: "Big", address: "http://127.0.0.1:\(pairPort)", model: "org/Small-4bit",
+                                        command: "exec /usr/bin/python3 '\(server)' \(pairPort) # \"$AI_ILLUMINATI_MLX\" serve --pair --pipeline")
+    UserDefaults.app.removeObject(forKey: "localPairKeepAlive")
+    expect(MLXCluster.isPair(pairEntry) && LocalModel.pairKeepAlive == 30 && LocalModel.pairKeepAliveChoices == [10, 30, 60], "two-Mac models: 30 minutes unless chosen")
+    if case .success = LocalServer.ask(pairEntry, prompt: "hi", images: [], timeout: 60, cancellation: nil, progress: nil) {} else { expect(false, "the two-Mac entry answers") }
+    let kept = LocalModel.loaded(timeout: 0.3)
+    expect(kept?.pair == true && (kept?.until).map { abs($0.timeIntervalSinceNow - 1800) < 60 } == true, "kept 30 minutes after its reply, not the 5 of other models")
+    let blocked = LocalServer.ask(entry, prompt: "hi", images: [], timeout: 30, cancellation: nil, progress: nil)
+    if case .failure(.failed(let why)) = blocked {
+        expect(why.contains(L("두 대 모델(Small-4bit)이 켜져 있어서", "The two-Mac model (Small-4bit) is on")) && why.contains(L("약 30분 남음", "about 30 min left")),
+               "another local model is refused while the two-Mac one is kept, with the time left: \(why)")
+        expect(ProjectWork.isBusy(why) && !ProjectWork.isBusy("The local server stopped while starting."), "a TODO waits on it as on a busy folder, without counting an attempt")
+    } else { expect(false, "another local model must wait while a two-Mac one is kept: \(blocked)") }
+    expect(LocalServer.pairBlock(for: pairEntry) == nil && LocalModel.loaded(timeout: 0.3)?.pair == true, "the two-Mac model itself still answers, and stays")
+    LocalModel.unload(keepPair: true)   // what closing the chat window does
+    expect(LocalModel.loaded(timeout: 0.3)?.pair == true, "closing the chat window leaves the two-Mac model to its own time")
+    // Its weights going over the cable: the helper's progress lines in the run's log, said as the start's activity.
+    if let handle = try? FileHandle(forWritingTo: LocalServer.logFile(pairEntry)) {
+        handle.seekToEndOfFile()
+        handle.write(Data(#"{"stage": "stream", "direction": "out", "state": "weights", "got_gb": 12.3, "total_gb": 20.5, "gbps": 2.1}"#.utf8 + [10]))
+        try? handle.close()
+    }
+    let line = LocalServer.streamLine(pairEntry)
+    expect(line?["state"] as? String == "weights" && line.map(LocalServer.streamText) == L("상대 Mac으로 보내는 중 12.3 / 20.5 GB · 2.1 GB/s", "Sending to the other Mac 12.3 / 20.5 GB · 2.1 GB/s")
+           && LocalServer.streamText(["direction": "in", "state": "meta"]) == L("상대 Mac에서 모델을 받을 준비 중", "Getting ready to receive the model from the other Mac")
+           && LocalServer.streamLine(entry) == nil, "the transfer's progress line, read from the two-Mac run's log only")
+    LocalModel.unload()   // the user's Unload frees it at once
+    expect(LocalModel.loaded(timeout: 0.3) == nil && LocalServer.pairBlock(for: entry) == nil, "Unload frees both Macs, and other models run again")
+    // This Mac lent to the other Mac's two-Mac model: its own local models wait too (a busy record a crash left does not count).
+    let busy = home + "/.ai-illuminati/mlx/busy.json"
+    try! #"{"by": "MacBook", "since": \#(Date().timeIntervalSince1970)}"#.write(toFile: busy, atomically: true, encoding: .utf8)
+    expect(MLXCluster.lentTo == "MacBook" && LocalServer.pairBlock(for: entry)?.contains("MacBook") == true
+           && LocalServer.isPairBlock(LocalServer.pairBlock(for: entry) ?? ""), "lending its memory: local models wait")
+    try! #"{"by": "MacBook", "since": 1000, "watch": 999999}"#.write(toFile: busy, atomically: true, encoding: .utf8)
+    expect(MLXCluster.lentTo == nil, "a busy record whose watcher is gone counts for nothing")
+    try? fm.removeItem(atPath: busy)
     UserDefaults.app.removeObject(forKey: "localKeepAlive")
-    print("PASS: MLX (model list, entries, helper state in the test home, two-Mac settings, answer and speed through the helper, the helper ends its run first)")
+    print("PASS: MLX (model list, entries, helper state in the test home, two-Mac settings, answer and speed through the helper, the helper ends its run first, two-Mac keep time and blocking)")
 }
 
 // Pictures drawn on this Mac (ImageEngine): converted models read from their manifests, the request's ratio line, the

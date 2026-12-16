@@ -108,11 +108,28 @@ public final class AssistantCenter: ObservableObject {
     private let boot = Date()
     private let persist: Bool
     let lock = NSLock()
+
+    public struct WebLedger {
+        public let userURLs: [String]
+        public let solo: Bool
+        public internal(set) var searchResultURLs: [String] = []
+        public internal(set) var privateRead = false
+        public internal(set) var searchCount = 0
+        public internal(set) var fetchCount = 0
+        public internal(set) var sources: [(title: String, url: String)] = []
+        public internal(set) var skippedURLs: [String] = []
+
+        public var seenURLs: AssistantPolicy.SeenURLs {
+            AssistantPolicy.SeenURLs(userURLs: userURLs, searchURLs: searchResultURLs)
+        }
+    }
+
     struct Room {
         var profile: AssistantProfile, message: UUID?, engine: String, name: String, folders: [String], accounts: [Account], outside: Bool
         var routine: String? = nil
         var chips: [LaneChip] = []
         var run: AssistantRun?
+        var web: WebLedger
         var handoff: Handoff? = nil
         var called: [String] = []        // tool calls of this turn with input and result (activity log off too), for the next engine
     }
@@ -125,6 +142,7 @@ public final class AssistantCenter: ObservableObject {
         var called: [String]
         var errors: Int
         var outside: Bool
+        var web: WebLedger
     }
     var rooms: [UUID: Room] = [:]
     var queue: [AssistantTrigger] = []
@@ -669,7 +687,9 @@ public final class AssistantCenter: ObservableObject {
         var current = trigger
         var lane: [LaneMessage]?
         var images: [URL] = []
+        var userText = ""
         if let id = trigger.message, let message = messages.first(where: { $0.id == id && !$0.isForgotten }) {
+            if trigger.kind == .user && message.kind == .user { userText = message.text }
             current.payload = message.text
             if !message.pictureIDs.isEmpty {
                 // One iCloud had not brought when this Mac took over comes from the synced copy now.
@@ -696,10 +716,11 @@ public final class AssistantCenter: ObservableObject {
         let turn = AssistantTurn(room: room, account: engine, prompt: prompt, profile: trigger.profile, workFolder: store.workFolder,
                                  readFolders: settings.readFolders, trigger: trigger, images: images)
         let record = beginRun(current, room: room, engine: engine, prompt: prompt, at: at, earlier: earlier)
+        let web = handoff?.web ?? WebLedger(userURLs: Self.userURLs(in: userText), solo: trigger.profile != .user)
         lock.lock()
         rooms[room] = Room(profile: trigger.profile, message: trigger.message, engine: engine.id, name: Self.label(engine), folders: settings.readFolders,
                            accounts: orderedEngines, outside: trigger.tainted || handoff?.outside == true, routine: trigger.routine, chips: handoff?.chips ?? [], run: record,
-                           handoff: handoff, called: handoff?.called ?? [])
+                           web: web, handoff: handoff, called: handoff?.called ?? [])
         lock.unlock()
         liveRun = record
         store.audit(["turn": room.uuidString, "trigger": trigger.kind.rawValue, "profile": trigger.profile.rawValue, "engine": Self.label(engine)])
@@ -711,13 +732,13 @@ public final class AssistantCenter: ObservableObject {
 
     private func finish(_ trigger: AssistantTrigger, engine: Account, room: UUID, result: Result<String, AssistantFailure>, tried: Set<String>) {
         lock.lock(); let ended = rooms.removeValue(forKey: room); lock.unlock()
-        let live = ended != nil, chips = ended?.chips ?? [], handoff = ended?.handoff
         let record = ended?.run, at = now()
         refreshOwner()
-        guard live, running else {
+        guard let ended, running else {
             endRun(record, at: at) { $0.outcome = .failed; $0.why = L("비서가 멈춰 결과를 받지 않았어.", "The assistant stopped before the result.") }
             liveRun = nil; working = nil; activeUser = nil; pump(); return
         }
+        let chips = ended.chips, handoff = ended.handoff
         // A background turn counts once, on its first engine (a hand-off is the same wake).
         if trigger.kind != .user && handoff == nil { store.changeBudget(now: at) { $0.wakes += 1; $0.lastBackground = at } }
         let asked = trigger.kind == .night ? nightAsked : (checks: [], disputes: [])
@@ -762,10 +783,10 @@ public final class AssistantCenter: ObservableObject {
                 earlier?.attempts = (record?.attempts ?? []) + [Self.label(engine) + ": " + String(why.prefix(200))]
                 if let record { store.removeRun(record) }
                 let causes = (handoff?.causes ?? []) + [Self.label(engine) + " " + kind.shown]
-                let called = ended?.called ?? []
+                let called = ended.called
                 let note = Self.handoffNote(by: Self.label(engine), kind: kind, error: why, called: called)
                 run(trigger, engine: next, tried: tried.union([next.id]), earlier: earlier,
-                    handoff: Handoff(causes: causes, note: note, chips: chips, called: called, errors: errors, outside: ended?.outside == true))
+                    handoff: Handoff(causes: causes, note: note, chips: chips, called: called, errors: errors, outside: ended.outside, web: ended.web))
                 return
             }
             working = nil
@@ -823,10 +844,79 @@ public final class AssistantCenter: ObservableObject {
         lock.lock(); defer { lock.unlock() }
         rooms[room]?.outside = true
     }
-    // The tool gateway reports every call; only a read of someone else's writing (AssistantPolicy.readsOutside) marks the turn.
+    // The gateway reports calls it is about to run. Outside writing and private reads are tracked independently.
     public func noteToolCall(_ name: String, for room: UUID) {
-        if AssistantPolicy.readsOutside(name) { noteOutsideInput(for: room) }
+        let outside = AssistantPolicy.readsOutside(name)
+        let tool = name.range(of: "__").map { name[$0.upperBound...] } ?? name[...]
+        lock.lock(); defer { lock.unlock() }
+        if outside { rooms[room]?.outside = true }
+        if Self.privateReadTools.contains(tool) { rooms[room]?.web.privateRead = true }
+        if name == "web_search" { rooms[room]?.web.searchCount += 1 }
+        if name == "web_fetch" { rooms[room]?.web.fetchCount += 1 }
     }
+
+    private static let privateReadTools: Set<Substring> = [
+        "mail_read", "messages_chats", "messages_read", "messages_search", "imessage_chats", "imessage_read", "imessage_search",
+        "kakao_chats", "kakao_read", "kakao_search", "whatsapp_chats", "whatsapp_read", "whatsapp_search",
+        "folder_read", "assistant_read_file", "read_file_content", "read_chat", "search_chats", "assistant_search_lane",
+        "meeting_read", "meeting_notes", "meeting_transcript", "notion-fetch", "notion-query-data-sources",
+    ]
+
+    // Scan only the lane message. Keep the original spelling and any ambiguous trailing URL punctuation.
+    private static let urlStarts = try! NSRegularExpression(pattern: #"(?i)(?<![^\s(\[<"'\x60])https?://"#)
+    private static func userURLs(in text: String) -> [String] {
+        var consumed = text.startIndex
+        return urlStarts.matches(in: text, range: NSRange(text.startIndex..., in: text)).compactMap { match in
+            guard let scheme = Range(match.range, in: text), scheme.lowerBound >= consumed else { return nil }
+            let opener = scheme.lowerBound == text.startIndex ? nil : text[text.index(before: scheme.lowerBound)]
+            let closer: Character? = opener == "(" ? ")" : opener == "[" ? "]" : opener == "'" ? "'" : nil
+            var depth = 0
+            var end = scheme.upperBound
+            while end < text.endIndex {
+                let character = text[end]
+                if character.isWhitespace || "<>\"`".contains(character) { break }
+                if character == closer && depth == 0 { break }
+                if character == opener && opener != closer { depth += 1 }
+                if character == closer { depth -= 1 }
+                text.formIndex(after: &end)
+            }
+            consumed = end
+            let url = String(text[scheme.lowerBound..<end])
+            return Self.isWebURL(url) ? url : nil
+        }
+    }
+
+    private static func isWebURL(_ url: String) -> Bool {
+        guard let parts = URLComponents(string: url), let scheme = parts.scheme?.lowercased(),
+              scheme == "http" || scheme == "https" else { return false }
+        return parts.host?.isEmpty == false
+    }
+
+    public func webLedger(for room: UUID) -> WebLedger? {
+        lock.lock(); defer { lock.unlock() }
+        return rooms[room]?.web
+    }
+
+    /// Only the app's search backend should call this with its structured results.
+    public func recordWebSearchResults(_ results: [(title: String, url: String)], for room: UUID) {
+        let webResults = results.filter { Self.isWebURL($0.url) }
+        lock.lock(); defer { lock.unlock() }
+        rooms[room]?.web.searchResultURLs.append(contentsOf: webResults.map(\.url))
+        rooms[room]?.web.sources.append(contentsOf: webResults)
+    }
+
+    /// A fetched page's title and requested URL are for display.
+    public func recordWebFetchSource(title: String, url: String, for room: UUID) {
+        guard Self.isWebURL(url) else { return }
+        lock.lock(); defer { lock.unlock() }
+        rooms[room]?.web.sources.append((title: title, url: url))
+    }
+
+    public func recordSkippedWebURL(_ url: String, for room: UUID) {
+        lock.lock(); defer { lock.unlock() }
+        if rooms[room]?.web.solo == true { rooms[room]?.web.skippedURLs.append(url) }
+    }
+
     public func outsideInput(for room: UUID) -> Bool {
         lock.lock(); defer { lock.unlock() }
         return rooms[room]?.outside == true

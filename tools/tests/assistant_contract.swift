@@ -393,6 +393,93 @@ func spin(_ done: () -> Bool) {
     let deadline = Date().addingTimeInterval(10)
     while !done() && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
 }
+
+let webStore = AssistantStore(root: root.appendingPathComponent("web-ledger"))
+var webClock = Calendar.current.date(bySettingHour: 12, minute: 0, second: 0, of: Date())!
+var webSettings = quiet(webClock); webSettings.activityLog = false
+webStore.settings = webSettings
+webStore.persona = AssistantPersona(name: "Haru", setupDone: true)
+let priorURL = "https://past.example/only-in-history"
+webStore.append(LaneMessage(kind: .user, text: priorURL))
+let webCenter = AssistantCenter(store: webStore)
+webCenter.now = { webClock }
+webCenter.engines = { [Account(id: "web-ledger", provider: .claude, name: "Ledger Claude")] }
+webCenter.left = { _ in 100 }
+webCenter.enabled = true
+let rawURL = "HTTPS://Example.test:443/cafe\u{301}?s=%2f#Part"
+let localURL = "http://[::1]:8080/a_(b)"
+let searchURL = "https://Results.test/%2e"
+let pageURL = "https://page.example/only-in-content"
+var finishedWebRoom: UUID?
+webCenter.runTurn = { turn in
+    guard let first = webCenter.webLedger(for: turn.room) else { fatalError("Missing turn ledger") }
+    expect(first.userURLs.count == 2 && first.userURLs[0].utf8.elementsEqual(rawURL.utf8) && first.userURLs[1] == localURL,
+           "the ledger extracts HTTP(S) literals without normalization: \(first.userURLs)")
+    expect(!first.solo && !first.privateRead && first.searchCount == 0 && first.fetchCount == 0, "a user turn starts with a fresh ledger")
+    expect(first.seenURLs.source(of: priorURL) == .unknown && first.seenURLs.source(of: rawURL.precomposedStringWithCanonicalMapping) == .unknown,
+           "history and Unicode-normalized spelling supply no URL evidence")
+    webCenter.noteToolCall("web_search", for: turn.room)
+    webCenter.recordWebSearchResults([("Result", searchURL), ("Unsupported", "mailto:other@example.test")], for: turn.room)
+    webCenter.noteToolCall("web_fetch", for: turn.room)
+    webCenter.recordWebFetchSource(title: "Page", url: pageURL, for: turn.room)
+    webCenter.recordSkippedWebURL(pageURL, for: turn.room)
+    guard let after = webCenter.webLedger(for: turn.room) else { fatalError("Missing updated ledger") }
+    expect(after.searchCount == 1 && after.fetchCount == 1 && after.searchResultURLs == [searchURL]
+           && after.sources.map(\.title) == ["Result", "Page"] && after.sources.map(\.url) == [searchURL, pageURL], "web calls and source chips are recorded")
+    expect(after.skippedURLs.isEmpty && !after.privateRead && webCenter.outsideInput(for: turn.room), "web use marks outside input without a private read")
+    expect(after.seenURLs.source(of: pageURL) == .unknown
+           && AssistantPolicy.fetchVerdict(searchURL, seen: after.seenURLs, privateRead: after.privateRead, userTurn: !after.solo) == .direct
+           && AssistantPolicy.fetchVerdict(pageURL, seen: after.seenURLs, privateRead: after.privateRead, userTurn: !after.solo) == .clean,
+           "a page URL recorded for display supplies no direct-fetch evidence")
+    finishedWebRoom = turn.room
+    return .success("done")
+}
+expect(webCenter.send("🔗 <\(rawURL)> [local](\(localURL)) ftp://example.test/a file:///tmp/a mailto:test@example.test www.example.test") == nil,
+       "the user can send the URL examples")
+spin { webCenter.working == nil }
+expect(finishedWebRoom.map { webCenter.webLedger(for: $0) == nil } == true, "the ledger is removed when the turn finishes")
+
+for (name, privateRead) in [
+    ("mail_read", true), ("ai-face__mail_read", true), ("ai-face__kakao_read", true), ("ai-face__messages_search", true),
+    ("ai-face__kakao_chats", true), ("whatsapp__whatsapp_read", true), ("folder_read", true), ("assistant_read_file", true),
+    ("read_chat", true), ("search_chats", true),
+    ("meeting_transcript", true), ("work__notion-fetch", true), ("ai-face__mail_messages", false), ("ai-face__calendar_events", false),
+    ("calendar_list", false), ("assistant_list_files", false), ("todo_list", false),
+] {
+    webCenter.runTurn = { turn in
+        guard let fresh = webCenter.webLedger(for: turn.room) else { fatalError("Missing fresh ledger") }
+        expect(fresh.userURLs.isEmpty && fresh.searchResultURLs.isEmpty && !fresh.privateRead && fresh.sources.isEmpty,
+               "a new turn inherits no evidence or flags from an earlier turn")
+        if let finishedWebRoom {
+            webCenter.noteToolCall("mail_read", for: finishedWebRoom)
+            expect(webCenter.webLedger(for: finishedWebRoom) == nil, "late calls cannot recreate a finished ledger")
+        }
+        webCenter.noteToolCall(name, for: turn.room)
+        webCenter.noteToolCall("calendar_events", for: turn.room)
+        expect(webCenter.webLedger(for: turn.room)?.privateRead == privateRead, "\(name) private-read classification")
+        return .success("done")
+    }
+    expect(webCenter.send("Check \(name)") == nil, "start a tool classification turn")
+    spin { webCenter.working == nil }
+    expect(webCenter.working == nil, "the tool classification turn finished")
+}
+
+webCenter.runTurn = { turn in
+    expect(turn.profile == .tainted && webCenter.webLedger(for: turn.room)?.solo == true, "a tainted wake runs alone")
+    expect(webCenter.webLedger(for: turn.room)?.userURLs.isEmpty == true, "wake payload URLs supply no user-message evidence")
+    webCenter.recordSkippedWebURL(pageURL, for: turn.room)
+    expect(webCenter.webLedger(for: turn.room)?.skippedURLs == [pageURL], "an unopened URL is kept during a solo turn")
+    finishedWebRoom = turn.room
+    return .failure(.noEngine)
+}
+let webWake = try webStore.scheduleWake(at: webClock.addingTimeInterval(700), reason: "Mail", payload: pageURL, tainted: true, now: webClock)
+webClock = webWake.at.addingTimeInterval(1)
+webCenter.tick()
+spin { webCenter.working == nil }
+expect(finishedWebRoom.map { webCenter.webLedger(for: $0) == nil } == true && webStore.wakes.isEmpty,
+       "the ledger is removed when the solo turn fails")
+webCenter.enabled = false
+
 // Routines: a list the user owns. Old settings become rows with the ids the budget already keys by; a new install starts
 // with the brief and the night pass only; the night pass is always there and on.
 let oldJSON: [String: Any] = ["engines": [], "floor": 10, "briefOn": false, "briefTime": 480, "eveningOn": true, "eveningTime": 1140, "nightOn": false,
@@ -1458,7 +1545,15 @@ hand.loginLost = { lost.insert($0.id) }
 hand.runTurn = { turn in
     handTries.append(turn.account.id); handPrompts.append(turn.prompt)
     if turn.account.id == hPersonal.id {
+        hand.noteToolCall("mail_read", for: turn.room)
+        hand.noteToolCall("web_search", for: turn.room)
+        hand.recordWebSearchResults([("Result", searchURL)], for: turn.room)
         hand.recordTool("assistant_self_note", arguments: ["note": "x"], result: ["content": [["type": "text", "text": "Saved."]]], seconds: 0.1, for: turn.room)
+    }
+    if handTries.count > 1 {
+        let web = hand.webLedger(for: turn.room)
+        expect(web?.privateRead == true && web?.searchCount == 1 && web?.searchResultURLs == [searchURL],
+               "an engine hand-off preserves the same turn's privacy flag, counts and URL evidence")
     }
     if let why = handFail[turn.account.id] { return .failure(.failed(why)) }
     return .success("answer from " + turn.account.id)

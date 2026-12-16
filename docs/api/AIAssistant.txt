@@ -10,6 +10,16 @@ AssistantCenter.UndoResult | enum UndoResult
 AssistantCenter.UndoResult.changedSince(_:) | case changedSince(String)
 AssistantCenter.UndoResult.done | case done
 AssistantCenter.UndoResult.failed(_:) | case failed(String)
+AssistantCenter.WebLedger | struct WebLedger
+AssistantCenter.WebLedger.fetchCount | var fetchCount: Int { get }
+AssistantCenter.WebLedger.privateRead | var privateRead: Bool { get }
+AssistantCenter.WebLedger.searchCount | var searchCount: Int { get }
+AssistantCenter.WebLedger.searchResultURLs | var searchResultURLs: [String] { get }
+AssistantCenter.WebLedger.seenURLs | var seenURLs: AssistantPolicy.SeenURLs { get }
+AssistantCenter.WebLedger.skippedURLs | var skippedURLs: [String] { get }
+AssistantCenter.WebLedger.solo | let solo: Bool
+AssistantCenter.WebLedger.sources | var sources: [(title: String, url: String)] { get }
+AssistantCenter.WebLedger.userURLs | let userURLs: [String]
 AssistantCenter.accessInfo | var accessInfo: (String) -> (blocked: Bool, irreversible: Bool)?
 AssistantCenter.activityVersion | @Published var activityVersion: Int { get set }
 AssistantCenter.addRule(from:) | func addRule(from message: LaneMessage)
@@ -86,7 +96,10 @@ AssistantCenter.readSource | var readSource: ((AssistantSource, AssistantSetting
 AssistantCenter.readTools | var readTools: () -> [String : [String]]
 AssistantCenter.receiveEvent(_:) | func receiveEvent(_ reason: String)
 AssistantCenter.recentRuns | @Published var recentRuns: [AssistantRun] { get set }
+AssistantCenter.recordSkippedWebURL(_:for:) | func recordSkippedWebURL(_ url: String, for room: UUID)
 AssistantCenter.recordTool(_:arguments:result:seconds:for:) | func recordTool(_ name: String, arguments: [String : Any], result: [String : Any], seconds: Double, for room: UUID)
+AssistantCenter.recordWebFetchSource(title:url:for:) | func recordWebFetchSource(title: String, url: String, for room: UUID)
+AssistantCenter.recordWebSearchResults(_:for:) | func recordWebSearchResults(_ results: [(title: String, url: String)], for room: UUID)
 AssistantCenter.refreshBoard(_:) | func refreshBoard(_ at: Date)
 AssistantCenter.reject(_:) | func reject(_ id: UUID)
 AssistantCenter.reload() | func reload()
@@ -146,6 +159,7 @@ AssistantCenter.unseen | @Published var unseen: Int { get set }
 AssistantCenter.useGrant(_:) | @discardableResult func useGrant(_ tool: String) -> Bool
 AssistantCenter.userMemory | var userMemory: (String) -> String
 AssistantCenter.wakesToday | var wakesToday: Int { get }
+AssistantCenter.webLedger(for:) | func webLedger(for room: UUID) -> AssistantCenter.WebLedger?
 AssistantCenter.working | @Published var working: AssistantTrigger.Kind? { get set }
 AssistantContext | enum AssistantContext
 AssistantContext.isQuiet(_:) | static func isQuiet(_ answer: String) -> Bool

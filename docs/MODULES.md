@@ -171,6 +171,11 @@ contract checks that a protected user fact reaches it (2026-12-06).
 outside MCP); `AssistantCenter.noteToolCall` lets the tool gateway report each call so only those taint the turn, not the calendar,
 TODOs or skills; public so the contract checks both. `assistant_fact_add(from_user:)` marks the user's word (rank 3); the
 assistant's own inference is rank 0 (2026-12-06).
+`AssistantCenter.webLedger(for:)` provides the app's web gate with a snapshot of the current turn's `WebLedger`.
+Its `seenURLs` passes the original user-message and search-result URLs to fetch policy. `solo`, `privateRead`,
+`searchCount` and `fetchCount` supply the turn's policy state. `recordWebSearchResults` accepts the backend's structured
+results. It and `recordWebFetchSource` collect title/URL pairs in `sources` for display, and `recordSkippedWebURL`
+collects unopened links in `skippedURLs` for solo turns. The ledger follows engine hand-offs and expires with the turn.
 `AssistantFact.checked`, `recheckAt` and `fromOutside`, `AssistantStore.dueFacts`/`markChecked` and `AssistantContext.nightCheck` give
 progress (30 days) and status (14 days) a check date: the night turn closes stale lines from mail, digests, Notion or the calendar and
 asks one morning question about the user's own; public so the contract checks the split. `AssistantForgotten`,

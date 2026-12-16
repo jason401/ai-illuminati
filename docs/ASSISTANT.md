@@ -123,6 +123,15 @@ Connections → Web**. The web is on by default, with automatic search, 30 AI se
 list. Enter one exact domain per line to allow direct reads in your turns before any private read. The built-in
 `web_search` and `web_fetch` rows in **Settings → MCP → illuminati ⋯ → Assistant's Tools…** link to these settings.
 
+A link the assistant may not open itself (from a page or a mail, or past a turn's limits) and bigger research go to a
+**clean web run** at once in your turns: a separate run with only web search and page reading, given nothing but a goal
+of at most 600 characters (no name, memory, lane, board or your other tools). Before it goes, the app takes out what only
+the private writing that turn read (mail, messages, files, other chats), the board or facts hold and your own messages do
+not: numbers of 4 or more digits, e-mail addresses, phone numbers and runs of 12 or more characters. The lane shows the
+whole goal (with "goal에서 n곳 뺌" when something was taken out) and "조사 중 #n · 취소" while it runs, on the Mac and the
+iPhone; the result comes back to the lane as web writing and wakes the assistant, treated as outside writing, to sum it
+up. A turn alone starts one only when its routine lists `web_research`. Each start, result and cancel goes to `audit.jsonl`.
+
 The lane saves locally under the app's `assistant/` data folder. You can forget the local text of a message from
 its menu; ledger entries and facts made from it go too (settings it changed stay, as state). Copies already sent to
 an engine, external app or previously synced device may remain.

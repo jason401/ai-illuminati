@@ -24,6 +24,7 @@ public struct LaneMessage: Codable, Identifiable, Equatable {
     public var pictures: [UUID]? = nil    // the user's pictures (AssistantStore pictures/<id>.png); forgetting deletes them
     public var handoff: String? = nil     // another engine took the turn over: "Claude (개인) 로그인 풀림 → Claude (학교) 넘겨받음"
     public var web: LaneWebActivity? = nil
+    public var research: LaneResearch? = nil   // a clean web run's start (goal, places taken out) or result
     public init(id: UUID = UUID(), at: Date = Date(), kind: Kind, text: String, engine: String? = nil, trigger: String? = nil,
                 device: String? = nil, plan: UUID? = nil) {
         self.id = id; self.at = at; self.kind = kind; self.text = text; self.engine = engine; self.trigger = trigger
@@ -111,8 +112,9 @@ public struct AssistantPlan: Codable, Identifiable, Equatable {
     // that is off (action Tool), the user picks how long on the card (AssistantGrant.Scope).
     public enum Mode: String, Codable { case chat, todo, calendar, notion, settings, tool, access }
     // What the approved work may do; the user picks it on the card (not part of the fixed fields): opinion reads and
-    // answers once, work runs as a normal chat or TODO under the app's usual rules and cards.
-    public enum Access: String, Codable, CaseIterable { case opinion, work }
+    // answers once, work runs as a normal chat or TODO under the app's usual rules and cards. research is the clean web
+    // run (AssistantResearch.swift): never on a card, started by the app itself with the web tools only.
+    public enum Access: String, Codable, CaseIterable { case opinion, work, research }
     public enum State: String, Codable { case proposed, approved, rejected, started, done, failed }
     public var id: UUID
     public var created: Date

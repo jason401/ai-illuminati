@@ -131,8 +131,14 @@ expect(seenURLs.source(of: "https://trusted.example/뉴스") == .trustedSite, "t
 expect(seenURLs.source(of: "https://TRUSTED.Example/news") == .trustedSite
        && AssistantPolicy.SeenURLs(trustedHosts: ["TRUSTED.EXAMPLE"]).source(of: trustedURL) == .trustedSite,
        "DNS casing does not change a trusted host match")
-expect(AssistantPolicy.webTools == ["web_search", "web_fetch"] && AssistantPolicy.webTools.allSatisfy(AssistantPolicy.readsOutside),
-       "both web tools still mark a turn as outside")
+expect(AssistantPolicy.webTools == ["web_search", "web_fetch", "web_research"] && AssistantPolicy.readsOutside("web_search")
+       && AssistantPolicy.readsOutside("web_fetch") && !AssistantPolicy.readsOutside("web_research"),
+       "both reading web tools still mark a turn as outside; starting a clean web run does not")
+// 비서 웹 7/8: the clean run's goal loses what only private writing holds; the run has none of the assistant's own tools.
+let goalChecked = AssistantGoal.check("code 482913 for me@user.example", privateTexts: ["your code is 482913"], userTexts: ["send to me@user.example"])
+expect(goalChecked.text == "code \(AssistantGoal.cut) for me@user.example" && goalChecked.removed == 1, "the goal check takes out a private-only number: \(goalChecked)")
+expect(!AssistantPolicy.allows("assistant_settings_get", profile: .research) && AssistantLimits.researchGoalChars == 600,
+       "a clean web run has none of the assistant's own tools, and its goal is 600 characters at most")
 for general: AssistantDecision in [.allow, .ask, .off] {
     for present in [false, true] {
         for outside in [false, true] {

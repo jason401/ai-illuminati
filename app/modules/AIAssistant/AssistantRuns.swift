@@ -172,6 +172,13 @@ extension AssistantCenter {
         rooms[room]?.run?.tools.append(tool)
         // What the next engine needs to tell a done change from one to retry: the call, its target and its result.
         rooms[room]?.called.append("\(name) \(input.prefix(300)) → " + (tool.failed ? "failed: " : "ok: ") + String(output.prefix(200)))
+        // A private read's text, for the clean run's goal check (what only it holds stays out of the goal).
+        let short = name.range(of: "__").map { name[$0.upperBound...] } ?? name[...]
+        // Kept whole; past AssistantGoal.privateTotal the turn starts no clean run rather than check part of it.
+        if Self.privateReadTools.contains(short), !tool.failed, !output.isEmpty, let total = rooms[room]?.web.privateTexts.reduce(0, { $0 + $1.utf16.count }) {
+            if total + output.utf16.count > AssistantGoal.privateTotal { rooms[room]?.web.privateOverflow = true }
+            else { rooms[room]?.web.privateTexts.append(output) }
+        }
         let live = rooms[room]?.run
         lock.unlock()
         if let live { DispatchQueue.main.async { if self.liveRun?.id == live.id { self.liveRun = live } } }

@@ -4204,6 +4204,7 @@ func testInbox() {
 
 runTest("testToolHub", testToolHub)
 runTest("testAssistantWeb", testAssistantWeb)
+runTest("testAssistantResearch", testAssistantResearch)
 runTest("testAssistantSearchBackend", testAssistantSearchBackend)
 runTest("testAskUser", testAskUser)
 runTest("testJobs", testJobs)

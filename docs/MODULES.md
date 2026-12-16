@@ -188,6 +188,15 @@ and URLs (`Source`) and skipped count and preview also go through `remote` for i
 clean-run status to both screens. In Assistant Settings → Connections, `webEnabled`/`usesWeb` sets the master switch
 (`WebLedger.enabled` for the App's gate) and `webTrustedSites`/`trustedWebSites` stores the user's exact domains
 (keys `web_enabled`, `web_trusted_sites`, editable in the window).
+비서 웹 7/8 (2026-12-16): the clean web run. `AssistantPlan.Access.research` marks its plan (never a card choice; `approve`
+refuses it) and `AssistantProfile.research` its ToolHub session (web_search and web_fetch only). `AssistantGoal.check` (with
+`Checked`, `cut`) is the pure goal check (600 characters, `AssistantLimits.researchGoalChars`; what only this turn's private
+reads, the board, facts or open loops hold goes unless the user's lane words have it), public so the contract checks it.
+`AssistantCenter.startResearch(_:lead:from:keep:)` and `ResearchStart` are what the App's web gate calls for web_research and a
+`.clean` verdict; `runResearch`/`stopResearch` are the App's launcher (accounts in the turn's order, `researchSeconds`,
+`researchCalls`) and its cancel. `researchRuns`/`AssistantResearchRun`, `cancelResearch` and `LaneMessage.research`
+(`LaneResearch`: number, places taken out) feed the "조사 중 #n · 취소" and "goal에서 n곳 뺌" chips on Mac and iPhone.
+`recordWebText` gives the check the web text a turn saw (it clears phrases only, never numbers or addresses).
 `AssistantStore.takeAISearch(limit:now:)` reads and counts one AI search in one step (`Budget.aiSearches`, reset each day), and
 `AssistantCenter.searchAccounts(for:)` gives the turn's engine first, then its other engines with usage left (pick()'s floor
 rule), so the App's ToolHub, which runs the search, never needs the turn's private state.

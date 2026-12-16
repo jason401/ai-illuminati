@@ -50,6 +50,7 @@ public enum RemotePage {
             "assistantWebCounts": L("검색 {search} · 읽음 {fetch}", "Searches {search} · Reads {fetch}"),
             "assistantWebSkipped": L("못 연 링크 {n}개", "Links not opened ({n})"),
             "assistantWebResearching": L("조사 중", "Researching"),
+            "assistantGoalRemoved": L("goal에서 {n}곳 뺌", "{n} removed from the goal"),
             "assistantApply": L("적용", "Apply"),
             "assistantCancel": L("취소", "Cancel"),
             "assistantReadOnly": L("읽기만 승인", "Approve read-only"),
@@ -2658,6 +2659,7 @@ function assistantTurn(m, state, action, day) {
     if (spoken && m.handoff) h += '<div class="aline"><span>↻ ' + esc(m.handoff) + '</span></div>';
     if (m.kind === 'link' && m.text) h += '<div class="aline"><span>' + esc(m.text.replace(/^↳ /, '')) + '</span></div>';
     else if (m.text && !(m.kind === 'note' && m.text === '…')) h += '<div class="md">' + markdown(m.text) + '</div>';
+    if (m.research && m.research.removed > 0) h += '<div class="aline"><span>✂︎ ' + esc(S.assistantGoalRemoved.replace('{n}', m.research.removed)) + '</span></div>';
     if (m.web) h += assistantWeb(m);
     if (m.kind === 'plan' && m.plan) h += assistantPlan(m.plan, state.owner, action);
     if (m.kind === 'rule' && !m.decided) h += '<div class="acard"><div class="atag">' + esc(S.assistantRuleTag) + '</div>' + (state.owner ? '<div class="buttons">' +
@@ -2665,7 +2667,7 @@ function assistantTurn(m, state, action, day) {
     const chips = (m.chips || []).map(c => '<div>' + (c.kind === 'setting' ? '⚙︎' : ICON_BRAIN) + '<span>' + esc(c.text) + (c.undone ? ' · ' + esc(S.assistantUndone) : '') + '</span>' +
       (state.owner && !c.undone ? action((c.kind === 'setting' ? 'setting/' : 'fact/') + c.id + '/undo', S.assistantUndo) : '') + '</div>').join('');
     if (chips) h += '<div class="achips">' + chips + '</div>';
-    if (state.owner && m.plan && m.plan.link && !/^(routine|todo):/.test(m.plan.link)) h += '<a class="alink" href="#c=' + encodeURIComponent(m.plan.link) + '">' + esc(S.assistantWork) + ' ›</a>';
+    if (state.owner && m.plan && m.plan.link && !/^(routine|todo|research):/.test(m.plan.link)) h += '<a class="alink" href="#c=' + encodeURIComponent(m.plan.link) + '">' + esc(S.assistantWork) + ' ›</a>';
     if (copy || stamp || more) h += '<div class="meta">' + copy + stamp + more + '</div>';
   }
   el.innerHTML = h;
@@ -2712,7 +2714,7 @@ async function loadAssistant() {
     // Today's date too: past midnight "Today" moves to the day before.
     // The same answer object (a 304) has the same text: it is not serialized again every poll.
     if (state !== lastAssistantState) { lastAssistantState = state; lastAssistantText = stable(state.messages) + stable(state.silent || []) + stable(state.grants || []); }
-    const signature = lastAssistantText + state.name + state.enabled + state.owner + state.setup + state.ownerURL + state.working + !!state.webResearchRunning + new Date().toDateString();
+    const signature = lastAssistantText + state.name + state.enabled + state.owner + state.setup + state.ownerURL + state.working + !!state.webResearchRunning + (state.research || []).map(r => r.id).join() + new Date().toDateString();
     if (signature === lastAssistant) return;
     const scroll = $('chatScroll'), bottom = !lastAssistant || scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 100;
     lastAssistant = signature;
@@ -2768,11 +2770,12 @@ async function loadAssistant() {
       if (day) lastDay = day;
     }
     fold(null);
-    if (state.webResearchRunning) {
+    // One "조사 중 #n · 취소" per clean web run going now (cancel only from the host Mac's page).
+    for (const run of (state.webResearchRunning ? state.research || [] : [])) {
       const research = document.createElement('div');
       research.className = 'awebresearch';
-      research.innerHTML = '<span class="awebpill" role="status">' + esc(S.assistantWebResearching) +
-        ' · <button disabled>' + esc(S.assistantCancel) + '</button></span>';
+      research.innerHTML = '<span class="awebpill" role="status">' + esc(S.assistantWebResearching + ' #' + run.number) + ' · ' +
+        (state.owner ? action('research/' + run.id + '/cancel', S.assistantCancel) : '<button disabled>' + esc(S.assistantCancel) + '</button>') + '</span>';
       want.push(research);
     }
     // Into place in order: kept messages stay where they are (no reload), the rest is put in or taken out.

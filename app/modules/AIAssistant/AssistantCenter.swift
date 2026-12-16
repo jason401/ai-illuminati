@@ -61,7 +61,8 @@ public final class AssistantCenter: ObservableObject {
     @Published public internal(set) var board = ""             // now.md as last built
     @Published public internal(set) var syncing: Set<AssistantSource> = []
     @Published public internal(set) var liveRun: AssistantRun?            // the turn running now, as recorded so far
-    @Published public internal(set) var webResearchRunning = false       // clean web runs set this in 7/8
+    @Published public internal(set) var webResearchRunning = false       // a clean web run is going (researchRuns)
+    @Published public internal(set) var researchRuns: [AssistantResearchRun] = [] { didSet { webResearchRunning = !researchRuns.isEmpty } }
     @Published public internal(set) var recentRuns: [AssistantRun] = []   // the last week's records, newest first
     @Published public internal(set) var activityVersion = 0               // bumps when a record is written (screens reload)
     @Published public var enabled: Bool {
@@ -113,6 +114,10 @@ public final class AssistantCenter: ObservableObject {
     public var toolIdentity: (String) -> String? = { _ in nil } // an outside tool's identity now (server, place, definition); nil: none
     // Outside MCP servers the assistant sees, with their read tools (Settings → MCP): what an added source may call.
     public var readTools: () -> [String: [String]] = { [:] }
+    // The clean web run (AssistantResearch.swift) on a worker: plan id, the checked goal, the accounts in order → the
+    // answer and who gave it. stopResearch ends one that was cancelled. nil: this Mac has no clean run.
+    public var runResearch: ((UUID, String, [Account]) -> Result<(text: String, engine: String), AssistantFailure>)?
+    public var stopResearch: ((UUID) -> Void)?
     public static let toolCardLife: TimeInterval = 86_400       // an exact-call card older than this no longer runs
 
     private let boot = Date()
@@ -131,6 +136,13 @@ public final class AssistantCenter: ObservableObject {
         public internal(set) var sources: [(title: String, url: String)] = []
         public internal(set) var skippedURLs: [String] = []
         var trustedHosts: [String] = []
+        // For the clean run's goal check (AssistantGoal): what private reads returned, web text seen, the user's own words
+        // besides the lane (a routine's instructions), and the runs started.
+        var privateTexts: [String] = []
+        var privateOverflow = false
+        var publicTexts: [String] = []
+        var userWords: [String] = []
+        var researchCount = 0
 
         public var seenURLs: AssistantPolicy.SeenURLs {
             AssistantPolicy.SeenURLs(userURLs: userURLs, searchURLs: searchResultURLs, trustedHosts: trustedHosts)
@@ -202,6 +214,7 @@ public final class AssistantCenter: ObservableObject {
             plan.result = L("앱이 닫혀 시작 여부를 확인하지 못했어.", "The app closed before confirming whether the plan started.")
             store.savePlan(plan)
         }
+        if isOwner { dropResearch(before: boot, why: L("앱이 닫혀 조사가 중단됐어.", "The app closed before the research finished.")) }
         for plan in store.plans where isOwner && plan.state == .started && plan.link?.hasPrefix("routine:") == true && (plan.decided ?? now()) < boot {
             completePlan(plan.id, ok: false, summary: L("앱이 닫혀 적용 결과를 확인하지 못했어. 다시 제안받기 전에 대상 앱을 확인해 줘.", "The app closed before confirming the change. Check the destination before approving another proposal."))
         }
@@ -220,7 +233,8 @@ public final class AssistantCenter: ObservableObject {
         timer = nil
         if isOwner && !awaitingCopy { writeMirror() }
         lock.lock(); rooms.removeAll(); lock.unlock()
-        webResearchRunning = false
+        if isOwner { dropResearch(before: nil, why: L("비서를 꺼서 조사를 멈췄어.", "The assistant was switched off.")) }
+        researchRuns.removeAll()
         queue.removeAll()
     }
 
@@ -501,7 +515,7 @@ public final class AssistantCenter: ObservableObject {
 
     func checkPlans() {
         guard let planProgress else { return }
-        for plan in store.plans where plan.state == .started && plan.link?.hasPrefix("routine:") != true {
+        for plan in store.plans where plan.state == .started && plan.link?.hasPrefix("routine:") != true && plan.access != .research {
             guard let progress = planProgress(plan), progress.finished else { continue }
             completePlan(plan.id, ok: progress.ok, summary: progress.summary)
         }
@@ -543,19 +557,19 @@ public final class AssistantCenter: ObservableObject {
             queue[index] = trigger
         }
         if trigger.kind != .user {
-            if let until = deferredUntil, until > at { return }
+            if let until = deferredUntil, until > at, !trigger.research { return }
             let budget = store.budget(now: at)
             let timed = trigger.timed
             let limit = min(settings.dailyWakes, AssistantLimits.dailyWakes.upperBound)
             // The night pass is always on (memory depends on it): the day's limit never skips it, though it counts.
-            if budget.wakes >= limit && trigger.kind != .night {
+            if budget.wakes >= limit && trigger.kind != .night && !trigger.research {
                 if trigger.scheduledID != nil { deferredUntil = Calendar.current.startOfDay(for: at).addingTimeInterval(86_400); return }
                 queue.remove(at: index)
                 if let id = trigger.routine, let slot = trigger.slot { store.changeBudget(now: at) { $0.ran[id] = slot } }   // not again every tick
                 store.dayLine(L("오늘 깨움 상한(\(limit)회)이라 넘김: ", "Daily wake limit (\(limit)) reached, skipped: ") + trigger.reason)
                 return pump()
             }
-            if !timed, let last = budget.lastBackground, at.timeIntervalSince(last) < AssistantLimits.minGap { return }
+            if !timed && !trigger.research, let last = budget.lastBackground, at.timeIntervalSince(last) < AssistantLimits.minGap { return }
         }
         guard let engine = pick(trigger.profile) else {
             if trigger.kind == .user {
@@ -739,6 +753,11 @@ public final class AssistantCenter: ObservableObject {
         var web = handoff?.web ?? WebLedger(userURLs: Self.userURLs(in: userText), solo: trigger.profile != .user,
                                             soloSearch: settings.soloSearches, soloFetch: settings.soloFetches)
         web.applyAccess(settings)
+        if handoff == nil {
+            // What woke a turn alone (a mail, a source's new lines) is private writing; a routine's instructions are the user's.
+            if trigger.kind != .user { web.privateTexts = [current.reason, current.payload ?? ""].filter { !$0.isEmpty } }
+            if trigger.routine != nil, let words = trigger.instructions, !words.isEmpty { web.userWords = [words] }
+        }
         lock.lock()
         rooms[room] = Room(profile: trigger.profile, message: trigger.message, engine: engine.id, name: Self.label(engine), folders: settings.readFolders,
                            accounts: orderedEngines, outside: trigger.tainted || handoff?.outside == true, routine: trigger.routine, chips: handoff?.chips ?? [], run: record,
@@ -890,7 +909,7 @@ public final class AssistantCenter: ObservableObject {
         if name == "web_fetch" { rooms[room]?.web.fetchCount += 1 }
     }
 
-    private static let privateReadTools: Set<Substring> = [
+    static let privateReadTools: Set<Substring> = [
         "mail_read", "messages_chats", "messages_read", "messages_search", "imessage_chats", "imessage_read", "imessage_search",
         "kakao_chats", "kakao_read", "kakao_search", "whatsapp_chats", "whatsapp_read", "whatsapp_search",
         "folder_read", "assistant_read_file", "read_file_content", "read_chat", "search_chats", "assistant_search_lane",
@@ -957,6 +976,14 @@ public final class AssistantCenter: ObservableObject {
         guard Self.isWebURL(url) else { return }
         lock.lock(); defer { lock.unlock() }
         rooms[room]?.web.sources.append((title: title, url: url))
+    }
+
+    /// Web text the turn saw (search results, a page as handed over): it lets a phrase through the clean run's goal check.
+    public func recordWebText(_ text: String, for room: UUID) {
+        lock.lock(); defer { lock.unlock() }
+        // Dropping some only takes a phrase's pass away (fails safe).
+        guard let total = rooms[room]?.web.publicTexts.reduce(0, { $0 + $1.utf16.count }), total + text.utf16.count <= AssistantGoal.privateTotal else { return }
+        rooms[room]?.web.publicTexts.append(text)
     }
 
     public func recordSkippedWebURL(_ url: String, for room: UUID) {
@@ -1183,6 +1210,7 @@ public final class AssistantCenter: ObservableObject {
         refreshOwner()
         guard isOwner, var plan = store.plan(id), plan.state == .proposed else { return L("이미 정해진 계획이야.", "This plan was already decided.") }
         guard plan.hash == plan.fingerprint else { return L("계획이 바뀌어서 다시 제안받아야 해.", "The plan changed; it must be proposed again.") }
+        guard access != .research else { return L("조사 실행은 카드로 고를 수 없어.", "The clean web run is not a card choice.") }
         if plan.mode == .settings { return applySettingsCard(plan) }
         if plan.mode == .access { return applyAccessCard(plan, scope: grant ?? .once) }
         if plan.mode == .tool, now().timeIntervalSince(plan.created) > Self.toolCardLife {
@@ -1300,11 +1328,15 @@ public final class AssistantCenter: ObservableObject {
             }
             if m.kind == .rule { row["decided"] = decided.contains(m.id.uuidString) }
             if let run = runFor(message: m.id) { row["run"] = run.id; row["runDay"] = AssistantStore.day(run.started) }
+            if let research = m.research, !m.isForgotten { row["research"] = ["number": research.number, "removed": research.removed] }
             if let chips = m.chips, !m.isForgotten { row["chips"] = chips.map { ["kind": $0.kind.rawValue, "id": $0.id, "text": $0.text, "undone": undone($0)] } }
             return row
         }
         var state: [String: Any] = ["name": displayName, "enabled": enabled, "owner": isOwner, "working": working != nil, "setup": persona.setupDone, "messages": rows]
-        if enabled && webResearchRunning { state["webResearchRunning"] = true }
+        if enabled && webResearchRunning {
+            state["webResearchRunning"] = true
+            state["research"] = researchRuns.map { ["id": $0.id.uuidString, "number": $0.number] as [String: Any] }
+        }
         // The lane's folded lines: background work since the oldest message shown that did not speak to the user.
         if isOwner {
             let shown = list.suffix(limit)
@@ -1333,7 +1365,7 @@ public final class AssistantCenter: ObservableObject {
     }
     // POST /api/assistant/send {text, images: [base64]}, /plan/<id>/<approve|reject>[/opinion|work|once|today|always], /forget/<id>, /rule/<id>/<add|decline>, /seen,
     // /setting/<change id>/undo[/force], /fact/<id>/undo, /grant/<id>/cancel, /routine/<id>/<on|off>,
-    // /engine/<account id>/<up|down|on|off>, /floor/<percent> (these two also while the assistant is off).
+    // /research/<plan id>/cancel, /engine/<account id>/<up|down|on|off>, /floor/<percent> (these two also while the assistant is off).
     public func remoteAction(_ parts: [String], text: String, pictures: [Data] = [], device: String? = nil) -> String? {
         if ["engine", "floor"].contains(parts.first) {
             guard enginesEditable else { return L("담당 Mac에서 바꿔 줘.", "Change it on the host Mac.") }
@@ -1386,6 +1418,9 @@ public final class AssistantCenter: ObservableObject {
             routine.on = parts[2] == "on"
             apply(key, .routine(routine), by: "iPhone", message: nil)
             return nil
+        case ("research", 3):
+            guard isOwner, parts[2] == "cancel", let id = UUID(uuidString: parts[1]), researchRuns.contains(where: { $0.id == id }) else { return "bad request" }
+            cancelResearch(id); return nil
         case ("grant", 3):
             guard isOwner, parts[2] == "cancel" else { return "bad request" }
             cancelGrant(parts[1]); return nil

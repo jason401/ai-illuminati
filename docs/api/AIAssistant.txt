@@ -6,6 +6,10 @@ AssistantCenter.FailureKind.login | case login
 AssistantCenter.FailureKind.other | case other
 AssistantCenter.FailureKind.quota | case quota
 AssistantCenter.FailureKind.unavailable | case unavailable
+AssistantCenter.ResearchStart | enum ResearchStart
+AssistantCenter.ResearchStart.notConnected | case notConnected
+AssistantCenter.ResearchStart.refused(_:) | case refused(String)
+AssistantCenter.ResearchStart.started(number:removed:) | case started(number: Int, removed: Int)
 AssistantCenter.UndoResult | enum UndoResult
 AssistantCenter.UndoResult.changedSince(_:) | case changedSince(String)
 AssistantCenter.UndoResult.done | case done
@@ -30,6 +34,7 @@ AssistantCenter.allEngines(_:) | func allEngines(_ s: AssistantSettings? = nil) 
 AssistantCenter.approve(_:access:grant:automatic:) | @discardableResult func approve(_ id: UUID, access: AssistantPlan.Access? = nil, grant: AssistantGrant.Scope? = nil, automatic: Bool = false) -> String?
 AssistantCenter.board | @Published var board: String { get set }
 AssistantCenter.cancelGrant(_:) | func cancelGrant(_ id: String)
+AssistantCenter.cancelResearch(_:) | func cancelResearch(_ id: UUID)
 AssistantCenter.chipUndone(_:) | func chipUndone(_ chip: LaneChip) -> Bool
 AssistantCenter.clearActivity() | func clearActivity()
 AssistantCenter.completePlan(_:ok:summary:) | func completePlan(_ id: UUID, ok: Bool, summary: String)
@@ -103,6 +108,7 @@ AssistantCenter.recordSkippedWebURL(_:for:) | func recordSkippedWebURL(_ url: St
 AssistantCenter.recordTool(_:arguments:result:seconds:for:) | func recordTool(_ name: String, arguments: [String : Any], result: [String : Any], seconds: Double, for room: UUID)
 AssistantCenter.recordWebFetchSource(title:url:for:) | func recordWebFetchSource(title: String, url: String, for room: UUID)
 AssistantCenter.recordWebSearchResults(_:for:) | func recordWebSearchResults(_ results: [(title: String, url: String)], for room: UUID)
+AssistantCenter.recordWebText(_:for:) | func recordWebText(_ text: String, for room: UUID)
 AssistantCenter.refreshBoard(_:) | func refreshBoard(_ at: Date)
 AssistantCenter.reject(_:) | func reject(_ id: UUID)
 AssistantCenter.reload() | func reload()
@@ -113,6 +119,7 @@ AssistantCenter.remoteRun(_:detail:) | static func remoteRun(_ run: AssistantRun
 AssistantCenter.remoteRunDetail(_:day:) | func remoteRunDetail(_ id: String, day: String) -> [String : Any]?
 AssistantCenter.reportProblem(_:) | func reportProblem(_ reason: String)
 AssistantCenter.requestable | var requestable: () -> [String]
+AssistantCenter.researchRuns | @Published var researchRuns: [AssistantResearchRun] { get set }
 AssistantCenter.routine(for:) | func routine(for room: UUID) -> AssistantRoutine?
 AssistantCenter.routineOption(_:for:) | func routineOption(_ name: String, for room: UUID) -> AssistantToolOption?
 AssistantCenter.routineToolNote(_:opens:option:) | func routineToolNote(_ name: String, opens: Bool = true, option: AssistantToolOption? = nil) -> String?
@@ -126,6 +133,7 @@ AssistantCenter.runDigest | var runDigest: ((String, Account?) -> String?)?
 AssistantCenter.runFor(message:) | func runFor(message id: UUID) -> AssistantRun?
 AssistantCenter.runNow(_:) | func runNow(_ id: String)
 AssistantCenter.runPrompt(_:day:) | func runPrompt(_ id: String, day: String) -> String?
+AssistantCenter.runResearch | var runResearch: ((UUID, String, [Account]) -> Result<(text: String, engine: String), AssistantFailure>)?
 AssistantCenter.runTurn | var runTurn: ((AssistantTurn) -> Result<String, AssistantFailure>)?
 AssistantCenter.running | var running: Bool { get }
 AssistantCenter.runs(day:) | func runs(day: String) -> [AssistantRun]
@@ -145,7 +153,9 @@ AssistantCenter.signedOut | var signedOut: (Account) -> Bool
 AssistantCenter.skills | var skills: () -> [(name: String, description: String)]
 AssistantCenter.start() | func start()
 AssistantCenter.startPlan | var startPlan: ((AssistantPlan) -> Result<String, AssistantFailure>)?
+AssistantCenter.startResearch(_:lead:from:keep:) | func startResearch(_ goal: String, lead: String = "", from room: UUID, keep: String? = nil) -> AssistantCenter.ResearchStart
 AssistantCenter.stop() | func stop()
+AssistantCenter.stopResearch | var stopResearch: ((UUID) -> Void)?
 AssistantCenter.store | let store: AssistantStore
 AssistantCenter.syncFolder | var syncFolder: () -> URL?
 AssistantCenter.syncNow() | func syncNow()
@@ -246,6 +256,12 @@ AssistantForgotten | struct AssistantForgotten
 AssistantForgotten.at | var at: Date
 AssistantForgotten.fact | var fact: AssistantFact
 AssistantForgotten.init(from:) | init(from decoder: any Decoder) throws
+AssistantGoal | enum AssistantGoal
+AssistantGoal.Checked | struct Checked
+AssistantGoal.Checked.removed | let removed: Int
+AssistantGoal.Checked.text | let text: String
+AssistantGoal.check(_:privateTexts:userTexts:publicTexts:) | static func check(_ goal: String, privateTexts: [String], userTexts: [String], publicTexts: [String] = []) -> AssistantGoal.Checked
+AssistantGoal.cut | static let cut: String
 AssistantGrant | struct AssistantGrant
 AssistantGrant.Scope | enum Scope
 AssistantGrant.Scope.always | case always
@@ -284,6 +300,9 @@ AssistantLimits.pictureEdge | static let pictureEdge: Int
 AssistantLimits.pictures | static let pictures: Int
 AssistantLimits.progressRecheck | static let progressRecheck: TimeInterval
 AssistantLimits.recheck(_:) | static func recheck(_ kind: AssistantFact.Kind) -> TimeInterval?
+AssistantLimits.researchCalls | static let researchCalls: Int
+AssistantLimits.researchGoalChars | static let researchGoalChars: Int
+AssistantLimits.researchSeconds | static let researchSeconds: TimeInterval
 AssistantLimits.routines | static let routines: Int
 AssistantLimits.statusRecheck | static let statusRecheck: TimeInterval
 AssistantLimits.turnSeconds | static let turnSeconds: TimeInterval
@@ -314,6 +333,7 @@ AssistantPlan | struct AssistantPlan
 AssistantPlan.Access | enum Access
 AssistantPlan.Access.init(rawValue:) | init?(rawValue: String)
 AssistantPlan.Access.opinion | case opinion
+AssistantPlan.Access.research | case research
 AssistantPlan.Access.work | case work
 AssistantPlan.Mode | enum Mode
 AssistantPlan.Mode.access | case access
@@ -388,9 +408,13 @@ AssistantProfile | enum AssistantProfile
 AssistantProfile.background | case background
 AssistantProfile.digest | case digest
 AssistantProfile.init(rawValue:) | init?(rawValue: String)
+AssistantProfile.research | case research
 AssistantProfile.tainted | case tainted
 AssistantProfile.user | case user
 AssistantProfile.worker | case worker
+AssistantResearchRun | struct AssistantResearchRun
+AssistantResearchRun.id | let id: UUID
+AssistantResearchRun.number | let number: Int
 AssistantRoutine | struct AssistantRoutine
 AssistantRoutine.When | enum When
 AssistantRoutine.When.change | case change
@@ -811,9 +835,14 @@ LaneMessage.kind | var kind: LaneMessage.Kind
 LaneMessage.pictureIDs | var pictureIDs: [UUID] { get }
 LaneMessage.pictures | var pictures: [UUID]?
 LaneMessage.plan | var plan: UUID?
+LaneMessage.research | var research: LaneResearch?
 LaneMessage.text | var text: String
 LaneMessage.trigger | var trigger: String?
 LaneMessage.web | var web: LaneWebActivity?
+LaneResearch | struct LaneResearch
+LaneResearch.init(from:) | init(from decoder: any Decoder) throws
+LaneResearch.number | let number: Int
+LaneResearch.removed | let removed: Int
 LaneWebActivity | struct LaneWebActivity
 LaneWebActivity.Source | struct Source
 LaneWebActivity.Source.init(from:) | init(from decoder: any Decoder) throws

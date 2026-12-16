@@ -29,6 +29,10 @@ public enum AssistantLimits {
     static let userWebSearches = 5, userWebReads = 6
     static let soloWebCalls = 3                                  // separate search and read counts
     static let privateWebQueryChars = 120
+    public static let researchGoalChars = 600                     // a clean web run's goal
+    static let researchPerTurn = 3                                // clean web runs one turn may start
+    public static let researchSeconds: TimeInterval = 600         // one clean web run's engine run
+    public static let researchCalls = 30                          // its web_search and web_fetch calls together
     public static func recheck(_ kind: AssistantFact.Kind) -> TimeInterval? {
         switch kind { case .progress: return progressRecheck; case .status: return statusRecheck; default: return nil }
     }

@@ -76,12 +76,14 @@ struct AssistantWebChip: View {
 }
 
 struct AssistantWebResearchChip: View {
+    let number: Int
+    let cancel: (() -> Void)?     // nil: not on the host Mac
     var body: some View {
         HStack(spacing: 5) {
             ProgressView().controlSize(.mini)
-            Text(L("조사 중", "Researching"))
+            Text(L("조사 중", "Researching") + " #\(number)")
             Text("·")
-            Button(L("취소", "Cancel")) {}.buttonStyle(.plainHit).disabled(true)
+            Button(L("취소", "Cancel")) { cancel?() }.buttonStyle(.plainHit).frame(minHeight: 22).disabled(cancel == nil)
         }
         .font(.system(size: 12)).foregroundStyle(.secondary)
         .padding(.horizontal, 8).frame(minHeight: 22)

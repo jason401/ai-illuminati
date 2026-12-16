@@ -291,7 +291,22 @@ extension Discussion {
     func chatPicks(_ account: Account, room: UUID) -> (model: String?, effort: String?) {
         let config = configuration(of: room)
         guard Self.modernModes, config.mode == 0 else { return (nil, nil) }
-        return (config.soloAccountID == account.id ? config.model : nil, config.effort)
+        return (config.soloAccountID == account.id && Self.pictureModel(config.model) == nil ? config.model : nil, config.effort)
+    }
+
+    // A picture model picked as Illuminati's model (ChatModelChoices: "picture:<repo>"): the chat's messages are drawn as
+    // written, like "/draw" (startTurn). nil for a text model or Auto.
+    static let picturePrefix = "picture:"
+    static func pictureModel(_ model: String?) -> String? {
+        guard let model, model.hasPrefix(picturePrefix) else { return nil }
+        return String(model.dropFirst(picturePrefix.count))
+    }
+    // The picture model this chat's messages go to: Illuminati alone, a picture model picked, mode 0.
+    func picturePick(_ room: UUID) -> String? {
+        let config = configuration(of: room)
+        guard Self.modernModes, config.mode == 0, let id = config.soloAccountID,
+              model.accounts.contains(where: { $0.id == id && Illuminati.isIt($0) }) else { return nil }
+        return Self.pictureModel(config.model)
     }
 
     // Who answers goes back to automatic, and with it the model (a model belongs to the account it was picked for).

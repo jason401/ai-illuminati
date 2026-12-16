@@ -79,7 +79,6 @@ ChatConfiguration.lastSoloAccountID | var lastSoloAccountID: String?
 ChatConfiguration.leadID | var leadID: String?
 ChatConfiguration.leader | var leader: Account.Provider
 ChatConfiguration.leaderAccountID | var leaderAccountID: String?
-ChatConfiguration.localPictures | var localPictures: Bool?
 ChatConfiguration.maxTurns | var maxTurns: Int?
 ChatConfiguration.memberIDs | var memberIDs: [String]?
 ChatConfiguration.mode | var mode: Int

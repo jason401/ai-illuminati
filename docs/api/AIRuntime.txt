@@ -154,6 +154,11 @@ ImageEngine.Model.steps | let steps: Int?
 ImageEngine.Model.strength | var strength: Double?
 ImageEngine.Model.supported | let supported: Bool
 ImageEngine.Model.title | let title: String
+ImageEngine.Order | enum Order
+ImageEngine.Order.first | case first
+ImageEngine.Order.init(rawValue:) | init?(rawValue: String)
+ImageEngine.Order.last | case last
+ImageEngine.Order.off | case off
 ImageEngine.Picture | struct Picture
 ImageEngine.Picture.init(png:made:) | init(png: Data, made: PictureMade)
 ImageEngine.Picture.made | var made: PictureMade
@@ -164,6 +169,7 @@ ImageEngine.draw(_:source:cancellation:progress:steps:) | static func draw(_ req
 ImageEngine.installed() | static func installed() -> [ImageEngine.Model]
 ImageEngine.model(for:) | static func model(for settings: PictureSettings) -> (model: ImageEngine.Model?, unknown: String?)
 ImageEngine.model(named:) | static func model(named name: String) -> ImageEngine.Model?
+ImageEngine.order | static var order: ImageEngine.Order { get set }
 ImageEngine.preferred | static var preferred: String? { get set }
 ImageEngine.pull(_:cancellation:progress:) | static func pull(_ repo: String, cancellation: DebateCancellation, progress: @escaping (String, Double?) -> Void) -> String?
 ImageEngine.remove(_:) | static func remove(_ repo: String) -> String?
@@ -415,6 +421,7 @@ LocalStorage.formatBytes(_:) | static func formatBytes(_ bytes: Int64) -> String
 LocalStorage.hasOllamaManifests() | static func hasOllamaManifests() -> Bool
 LocalStorage.move(to:cancellation:stopOllamaApp:startOllamaApp:progress:) | static func move(to root: URL, cancellation: DebateCancellation? = nil, stopOllamaApp: (() -> Bool)? = nil, startOllamaApp: (() -> Bool)? = nil, progress: ((LocalStorage.Progress) -> Void)? = nil) -> LocalStorage.MoveResult
 LocalStorage.ollamaMissingReason() | static func ollamaMissingReason() -> String?
+LocalStorage.ollamaOnDisk() | static func ollamaOnDisk() -> [LocalModel.Installed]?
 LocalStorage.restartOllamaIfNeeded(stopOllamaApp:startOllamaApp:) | @discardableResult static func restartOllamaIfNeeded(stopOllamaApp: (() -> Bool)? = nil, startOllamaApp: (() -> Bool)? = nil) -> Bool
 LocalStorage.returnToInternal(cancellation:stopOllamaApp:startOllamaApp:progress:) | static func returnToInternal(cancellation: DebateCancellation? = nil, stopOllamaApp: (() -> Bool)? = nil, startOllamaApp: (() -> Bool)? = nil, progress: ((LocalStorage.Progress) -> Void)? = nil) -> LocalStorage.MoveResult
 LocalStorage.status(ollamaModelCount:) | static func status(ollamaModelCount: Int? = nil) -> LocalStorage.Status

@@ -50,9 +50,10 @@ struct LocalInstalledRow: Equatable, Identifiable {
     var loaded = false
     let tab: LocalModelStore.Tab
 
-    // `peer`: the other Mac's MLX models, nil while it has not been asked.
+    // `peer`: the other Mac's MLX models, nil while it has not been asked. `images`: the picture models (ImageEngine),
+    // listed and counted like the others; they open the MLX tab, where they are got and deleted.
     static func rows(ollama: [LocalModel.Installed]?, mlx: [MLXCluster.Model], peer: [MLXCluster.Model]?, entries: [Account],
-                     loaded: LocalModel.Loaded?, running: String?) -> [LocalInstalledRow] {
+                     loaded: LocalModel.Loaded?, running: String?, images: [ImageEngine.Model] = []) -> [LocalInstalledRow] {
         var rows = (ollama ?? []).map { item in
             LocalInstalledRow(id: "ollama/" + item.name, title: LocalModel.title(for: item.name), engine: "Ollama", gb: Double(item.bytes) / 1e9,
                               note: LocalModel.sortOnly(item.name) ? L("메시지 판정용", "Sorts messages") : nil,
@@ -71,6 +72,11 @@ struct LocalInstalledRow: Equatable, Identifiable {
             rows.append(LocalInstalledRow(id: "server/" + entry.id, title: LocalModel.shortName(entry), engine: L("서버", "Server"), gb: nil,
                                           note: entry.model, loaded: loaded?.isFor(entry) ?? false, tab: .servers))
         }
+        for image in images {
+            rows.append(LocalInstalledRow(id: "picture/" + image.repo, title: image.title, engine: L("그림", "Picture"), gb: image.gb,
+                                          note: image.supported ? nil : L("새 앱이 받은 형식 · 앱 업데이트 필요", "Converted by a newer app · update the app"),
+                                          warn: !image.supported, tab: .mlx))
+        }
         return rows
     }
 }
@@ -87,6 +93,7 @@ final class LocalModelStore: ObservableObject {
     @Published var library: [LocalModel.LibraryModel] = []
     @Published var loadingLibrary = false
     @Published var installed: [LocalModel.Installed]?   // nil: Ollama is off or not installed
+    @Published var onDisk: [LocalModel.Installed]?      // while Ollama is off: its models read from the manifests
     @Published var checked = false                       // asked Ollama at least once
     @Published var version: String?                      // Ollama's, nil while it is off
     @Published var failures: [String: String] = [:]      // why the last download failed, by normalized model name
@@ -116,8 +123,9 @@ final class LocalModelStore: ObservableObject {
             let list = LocalModel.installed(timeout: 2)
             let version = list == nil ? nil : LocalModel.version()
             let storage = LocalStorage.status(ollamaModelCount: list?.count)
+            let onDisk = list == nil ? LocalStorage.ollamaOnDisk() : nil
             DispatchQueue.main.async {
-                self.installed = list; self.version = version; self.storage = storage; self.checked = true
+                self.installed = list; self.onDisk = onDisk; self.version = version; self.storage = storage; self.checked = true
                 done?()
             }
             if LocalModel.refreshCatalog() { DispatchQueue.main.async { self.catalog = LocalModel.catalog } }

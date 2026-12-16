@@ -204,6 +204,13 @@ import하지 않는 모듈이라 AIRuntime 목록이나 앱 설정을 만질 수
 - 맥 조작(화면·마우스·앱)은 Illuminati도 AI별 설정의 칸을 따른다(처음엔 꺼짐).
 - 생각 깊이는 지금의 `LocalThinking`(켬·끔, gpt-oss는 단계)을 Illuminati 한 줄에서 쓴다.
 
+- 그림 모델(2026-12-15): Illuminati 아래에 같이 둔다. 채팅의 Illuminati 모델 메뉴에 글 모델 다음 "그림 모델" 칸(`picture:<repo>`,
+  `ChatModelChoices`), 고르면 그 방 메시지를 `/draw`처럼 그대로 그린다(`Discussion.picturePick` → `startDirectPicture`).
+  자동 고르기는 글 모델만 본다. AI가 그림을 부탁할 때는 AI별 설정의 Illuminati 그림 담당 `ImageEngine.order`(끔·마지막·먼저,
+  기본 마지막)가 이 Mac의 자리를 정한다(`Discussion.pictureDrawers`): 마지막 = 사용량 넉넉한 클라우드 그림 담당 다음,
+  모자란 담당 앞. 못 그리면 다음 담당으로 넘어가고, 이 Mac이 대신 그리면 답 아래에 적는다. 방마다의 🖼 스위치는 없앴다.
+  `from:`·`edit:` 요청은 이 Mac만 그린다(클라우드는 그 그림을 못 봄). `ask_ai`·하위방·TODO 실행에는 아직 그림 규칙이 안 붙는다.
+
 ## 순서
 
 | 단계 | 내용 | 끝났다는 기준 |

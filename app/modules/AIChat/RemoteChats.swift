@@ -429,16 +429,14 @@ public enum RemoteChats {
         result["notes"] = notes(room)
         let config = d.configuration(of: room)
         let plain = Discussion.modernModes && config.mode == 0 && chat.meetingOf == nil
-        if plain { result["config"] = Self.config(d, members: d.memberIDs(room: room), model: config.model, effort: config.effort, pictures: d.localPictures(room)) }
+        if plain { result["config"] = Self.config(d, members: d.memberIDs(room: room), model: config.model, effort: config.effort) }
         return result.merging(picks(d, plain: plain, project: chat.workspace?.project != nil, lock: chat.enterpriseLock)) { a, _ in a }
     }
 
     // The message box's three chips (the Mac's accountChip, modelChip and effortChip): who answers, the model (only once
     // one account answers alone, never a local model) and thinking, each Auto or what was picked, with what each list
     // offers. The account list is the @ list ("mentions"); several members (checked on the Mac) come as their names.
-    // `pictures`: the chat's switch for pictures drawn on the Mac (the Mac's account menu has it too), listed under the
-    // accounts while the Mac has a picture model, or while it is on without one so it can be turned off.
-    static func config(_ d: Discussion, members: [String], model: String?, effort: String?, pictures: Bool? = nil) -> [String: Any] {
+    static func config(_ d: Discussion, members: [String], model: String?, effort: String?) -> [String: Any] {
         let accounts = d.model.accounts
         let account = members.count == 1 ? accounts.first { $0.id == members[0] } : nil
         let choices = account.map { ChatModelChoices.shared.choices($0) } ?? []
@@ -463,24 +461,15 @@ public enum RemoteChats {
             }
             out["canRefreshModels"] = account.provider == .codex || account.provider == .gemini
         }
-        if let pictures, let title = ImageEngine.chosen?.title ?? (pictures ? L("모델 없음", "no model") : nil) {
-            out["pictures"] = ["on": pictures, "label": L("🖼 Mac에서 그림 · \(title)", "🖼 Pictures on the Mac · \(title)")]
-        }
         return out
     }
 
     // A chip picked on the page (POST /api/chat/<id>/configure {account|model|effort}; "" is Auto), saved in the chat as
     // the Mac's menus save it, so both show it. Checked again here: an account this chat may call (the @ list's rule,
     // Enterprise lock included), a model of the one account answering alone, a level its model takes; not while it
-    // answers, nor in a meeting record. Returns why nothing changed. The picture switch {pictures: Bool} may change while
-    // it answers (Discussion.setLocalPictures).
+    // answers, nor in a meeting record. Returns why nothing changed.
     public static func configure(_ d: Discussion, room: UUID, _ body: [String: Any]) -> String? {
         guard d.host == nil, let chat = d.conversations.first(where: { $0.id == room }) else { return L("대화를 찾지 못했어요.", "Chat not found.") }
-        if let on = body["pictures"] as? Bool {
-            guard chat.meetingOf == nil else { return L("이 대화에서는 고를 수 없어요.", "This chat has no such choice.") }
-            d.setLocalPictures(on, room: room)
-            return nil
-        }
         guard chat.meetingOf == nil, Discussion.modernModes, d.configuration(of: room).mode == 0 else {
             return L("이 대화에서는 고를 수 없어요.", "This chat has no such choice.")
         }

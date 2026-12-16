@@ -56,13 +56,17 @@ struct AISettingsGrid: View {
                                  "A candidate when the app picks by itself: who answers an automatic chat, meetings and several views, ask_ai, project or TODO work nobody was picked for. Off: still answers when picked in a chat or called with @. Illuminati comes after the cloud AIs with enough usage left, and only while a model fits in memory.")
             case .enterprise: return L("엔터프라이즈(학교·회사) 계정: 직접 잠근 Enterprise 방에는 이름이 같은 엔터프라이즈 계정과 내 Mac 모델만 참여해요.",
                                        "Enterprise (school or work) account: a chat you lock as Enterprise is answered only by Enterprise accounts of the same name and models on this Mac.")
-            case .pictures: return L("켜 둔 AI가 다른 AI 대신 그림을 그려요. ChatGPT·Gemini는 이미지 생성 도구로 그리고(처음엔 켜져 있어요), Claude·내 Mac 모델은 SVG로 그려요(처음엔 꺼져 있어요). 켜 둔 AI 중 사용량이 가장 많이 남은 쪽이 맡고, 엔터프라이즈 방은 같은 조직의 AI에게만 맡겨요. 숫자가 정확해야 하는 그래프는 각 AI가 직접 그려요.",
-                                     "Checked AIs draw pictures for the other AIs. ChatGPT and Gemini use their image tool (checked at first); Claude and models on this Mac draw SVG (unchecked at first). The checked AI with the most usage left draws, and in an Enterprise chat only one of its organization. Charts that must be exact are drawn by each AI.")
+            case .pictures: return L("켜 둔 AI가 다른 AI 대신 그림을 그려요. ChatGPT·Gemini는 이미지 생성 도구로 그리고(처음엔 켜져 있어요), Claude는 SVG로 그려요(처음엔 꺼져 있어요). 켜 둔 AI 중 사용량이 가장 많이 남은 쪽이 맡고, 못 그리면 다음 AI가 맡아요. 엔터프라이즈 방은 같은 조직의 AI에게만 맡겨요. 숫자가 정확해야 하는 그래프는 각 AI가 직접 그려요.\n\(Self.macPictures.ko)",
+                                     "Checked AIs draw pictures for the other AIs. ChatGPT and Gemini use their image tool (checked at first); Claude draws SVG (unchecked at first). The checked AI with the most usage left draws; when it cannot, the next one does. In an Enterprise chat only one of its organization. Charts that must be exact are drawn by each AI.\n\(Self.macPictures.en)")
             case .menuBar: return L("메뉴바 사용량 표시에 이 계정을 보여요.", "Shows this account in the menu bar usage.")
             case .hands: return L("켜면 이 Mac 모델이 Claude·ChatGPT처럼 도구를 써서 일을 끝까지 해요: 파일 읽기·찾기(조건·Spotlight)·고치기, 등록된 테스트, 터미널(작성+실행 폴더에서), 웹 검색·페이지 읽기(웹 켬일 때), 앱의 다른 도구(기억·TODO·연결된 서비스). 같은 폴더 권한과 고치기 전 백업·되돌리기를 써요. 작은 모델(4B쯤)은 파일 읽기·찾기와 웹만 써요. 도구를 못 받는 모델은 답 하나만 해요. 처음부터 켜져 있어요.",
                                   "On: this Mac's model works like Claude and ChatGPT with tools until the task is done: reading, finding (by condition, Spotlight) and editing files, the registered test, a terminal (in Write + execute folders), web search and pages (with web on), and the app's other tools (memory, TODOs, connected services), with the same folder rules, backup and Undo. A small model (about 4B) only reads and finds files and uses the web. A model that takes no tools gives one reply. On at first.")
             }
         }
+
+        // Illuminati's picture maker: where this Mac's picture model stands (ImageEngine.order).
+        static let macPictures = (ko: "Illuminati: 이 Mac 그림 모델(Z-Image·Qwen-Image)의 순서. 마지막(기본): 사용량이 넉넉한 클라우드 그림 담당이 먼저, 모두 모자라거나 못 그리면 이 Mac이 그려요(무료, 1~3분, 그림 속 글자는 빠질 수 있어요). 먼저: 이 Mac이 먼저 그리고 못 그리면 클라우드가 그려요. 끔: /draw와 Illuminati 모델 메뉴에서 그림 모델을 고른 방만 이 Mac이 그려요.",
+                                  en: "Illuminati: the place of this Mac's picture model (Z-Image, Qwen-Image). Last (default): the cloud picture makers with enough usage left draw first; when they all run low or fail, this Mac draws (free, one to three minutes, words in the picture may be missing). First: this Mac draws first and a cloud maker when it cannot. Off: this Mac draws only for /draw and in chats whose Illuminati model is a picture model.")
     }
 
     // Only the columns that apply to at least one AI in the list.
@@ -345,10 +349,14 @@ struct AISettingsGrid: View {
                 toggle(column, account, Binding(get: { model.accounts.first { $0.id == account.id }?.isSchool ?? false },
                                                 set: { model.setSchool(account.id, $0) }))
             case .pictures:
-                let off = account.provider == .ollama && !model.localEnabled
-                toggle(column, account, Binding(get: { model.isPictureMaker(account) }, set: { model.setPictureMaker(account, $0) }))
-                    .disabled(off)
-                    .help(off ? IlluminatiModelMenu.offNote : column.help)
+                if account.provider == .ollama {
+                    LocalPictureOrderMenu(title: account.name + " · " + column.title)
+                        .disabled(!model.localEnabled)
+                        .help(model.localEnabled ? column.help : IlluminatiModelMenu.offNote)
+                } else {
+                    toggle(column, account, Binding(get: { model.isPictureMaker(account) }, set: { model.setPictureMaker(account, $0) }))
+                        .help(column.help)
+                }
             case .menuBar:
                 toggle(column, account, Binding(get: { !model.menuBarHidden.contains(account.id) },
                                                 set: { on in if on { model.menuBarHidden.remove(account.id) } else { model.menuBarHidden.insert(account.id) } }))
@@ -365,6 +373,33 @@ struct AISettingsGrid: View {
         Toggle(account.name + " · " + column.title, isOn: isOn)
             .labelsHidden().toggleStyle(.switch).controlSize(.small)
     }
+}
+
+// Illuminati's picture maker: Off · Last · First side by side, like Mouse & keyboard (ImageEngine.order). Without a picture
+// model it still keeps the choice for when one is installed.
+private struct LocalPictureOrderMenu: View {
+    let title: String
+    @StateObject private var state = LocalPictureOrderPick()
+
+    var body: some View {
+        Picker(title, selection: Binding(get: { state.order }, set: { state.order = $0; ImageEngine.order = $0 })) {
+            ForEach(ImageEngine.Order.allCases, id: \.self) { Text(Self.name($0)).tag($0) }
+        }
+        .pickerStyle(.segmented).labelsHidden().fixedSize().controlSize(.small)
+        .accessibilityLabel(title)
+    }
+
+    static func name(_ order: ImageEngine.Order) -> String {
+        switch order {
+        case .off: return L("끔", "Off")
+        case .last: return L("마지막", "Last")
+        case .first: return L("먼저", "First")
+        }
+    }
+}
+
+private final class LocalPictureOrderPick: ObservableObject {
+    @Published var order = ImageEngine.order
 }
 
 private final class MacPermissionStatus: ObservableObject {

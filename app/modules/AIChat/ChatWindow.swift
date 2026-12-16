@@ -2244,20 +2244,6 @@ struct ChatView<Model: ChatSettings>: View {
                 }
                 .disabled(!Enterprise.permits(account, lock: lock))   // an Enterprise chat: personal accounts cannot take part
             }
-            // Pictures drawn on this Mac: a switch of the chat, not a member (the AIs above still answer).
-            // Shown while it is on even without the model, so it can be turned off.
-            let localPictures = discussion.localPictures(discussion.currentID)
-            if let title = ImageEngine.chosen?.title ?? (localPictures ? L("모델 없음", "no model") : nil) {
-                Button((localPictures ? "✓ " : "") + L("🖼 Illuminati 그림 · \(title) · 이 Mac", "🖼 Illuminati pictures · \(title) · this Mac")) {
-                    discussion.setLocalPictures(!localPictures, room: discussion.currentID)
-                }
-                if localPictures {
-                    Text(L("    답은 위에서 고른 AI가, 그림은 이 Mac 모델이 그려요", "    The AIs above answer; the model on this Mac draws"))
-                }
-                if ImageEngine.chosen != nil {   // Pictures.direct: no AI in between, whatever the switch says
-                    Text(L("    직접 그리기: /draw 16:9 프롬프트", "    Draw it yourself: /draw 16:9 prompt"))
-                }
-            }
             if members.count >= 2 {
                 Divider()
                 Menu(L("작업 담당", "Who does the work")) {
@@ -2338,12 +2324,25 @@ struct ChatView<Model: ChatSettings>: View {
             }
             Button((picked == nil ? "✓ " : "") + L("자동 (Settings의 AI별 설정)", "Automatic (Settings by AI)")) { discussion.pickModel(nil, room: discussion.currentID) }
             if !choices.isEmpty { Divider() }
-            ForEach(choices, id: \.id) { choice in
+            let text = choices.filter { Discussion.pictureModel($0.id) == nil }, pictures = choices.filter { Discussion.pictureModel($0.id) != nil }
+            ForEach(text, id: \.id) { choice in
                 Button((picked == choice.id ? "✓ " : "") + (local.map { ModelMemoryText.line(choice, $0) } ?? choice.title)) { discussion.pickModel(choice.id, room: discussion.currentID) }
             }
             if local != nil {
                 Divider()
                 Text(ModelMemoryText.legend)
+            }
+            // Picture models: picked, the chat's messages are drawn as written (like /draw); the AIs' pictures follow
+            // Settings by AI (Illuminati's picture maker).
+            if !pictures.isEmpty {
+                Divider()
+                Text(L("그림 모델: 고르면 이 방 메시지를 그대로 그려요", "Picture models: picked, this chat's messages are drawn as written"))
+                ForEach(pictures, id: \.id) { choice in
+                    Button((picked == choice.id ? "✓ " : "") + choice.title + (ImageEngine.chosen.map { Discussion.picturePrefix + $0.repo == choice.id } == true ? L(" · 기본", " · default") : "")) {
+                        discussion.pickModel(choice.id, room: discussion.currentID)
+                    }
+                }
+                Text(L("어느 AI에서든 /draw 프롬프트: 기본 그림 모델이 바로 그려요", "/draw prompt in any chat: the default picture model draws it"))
             }
         } label: { chipLabel("cpu", title, picked: picked != nil) }
         .menuStyle(.borderlessButton)
@@ -4507,9 +4506,14 @@ final class ChatModelChoices: ObservableObject {
         if memory?.pairs == true { MLXCluster.refreshPeer { [weak self] in self?.readMemory() } }
     }
 
+    // Illuminati's: its text models, then the picture models on this Mac ("picture:<repo>", Discussion.picturePick), which
+    // draw the chat's messages as written. The automatic pick never takes a picture model (it reads Illuminati.models).
     func choices(_ account: Account) -> [CloudModels.Choice] {
-        if Illuminati.isIt(account) { return Illuminati.models.map { CloudModels.Choice(id: $0.id, title: $0.title) } }
+        if Illuminati.isIt(account) { return Illuminati.models.map { CloudModels.Choice(id: $0.id, title: $0.title) } + Self.pictures() }
         return CloudModels.choices(account)
+    }
+    static func pictures() -> [CloudModels.Choice] {
+        ImageEngine.installed().filter(\.supported).map { CloudModels.Choice(id: Discussion.picturePrefix + $0.repo, title: "🖼 " + $0.title) }
     }
 }
 

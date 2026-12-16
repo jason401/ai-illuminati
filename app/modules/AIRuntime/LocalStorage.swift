@@ -134,6 +134,22 @@ public enum LocalStorage {
         return hasAnyRegularFile(under: resolved)
     }
 
+    // Ollama's models read from its manifests while it is off (sizes of the layers each one uses), so the installed list
+    // still shows them: "registry.ollama.ai/library/qwen3/8b" → "qwen3:8b", another registry keeps its path. nil: no folder.
+    public static func ollamaOnDisk() -> [LocalModel.Installed]? {
+        guard let root = liveDirectory(atPath: ollamaPath + "/manifests"), let files = regularFiles(under: root) else { return nil }
+        return files.sorted().compactMap { file in
+            guard let data = FileManager.default.contents(atPath: file),
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+            let parts = file.dropFirst(root.count + 1).split(separator: "/").map(String.init)
+            guard parts.count >= 3 else { return nil }
+            let path = parts[0] == "registry.ollama.ai" && parts[1] == "library" ? parts[2..<(parts.count - 1)] : parts[0..<(parts.count - 1)]
+            let layers = (json["layers"] as? [[String: Any]] ?? []) + [json["config"] as? [String: Any] ?? [:]]
+            let bytes = layers.reduce(Int64(0)) { $0 + ((($1["size"] as? NSNumber)?.int64Value) ?? 0) }
+            return LocalModel.Installed(name: path.joined(separator: "/") + ":" + parts[parts.count - 1], bytes: bytes, capabilities: nil)
+        }
+    }
+
     // True when either model path's symlink target sits on the volume mounted at `mountPath`.
     public static func usesVolume(_ mountPath: String) -> Bool {
         let mount = canonicalPath(mountPath)

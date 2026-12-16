@@ -85,6 +85,14 @@ public enum ImageEngine {
         get { UserDefaults.app.string(forKey: "pictureModel") }
         set { UserDefaults.app.set(newValue, forKey: "pictureModel") }
     }
+    // Settings by AI → Illuminati's picture maker: where this Mac's picture model stands when an AI's reply asks for a
+    // picture (Discussion.pictureDrawers). Last (the default): after the cloud picture makers with enough usage left;
+    // first: before them; off: only "/draw" and a picture model picked as the chat's model draw here.
+    public enum Order: String, CaseIterable { case off, last, first }
+    public static var order: Order {
+        get { UserDefaults.app.string(forKey: "localPictureOrder").flatMap(Order.init(rawValue:)) ?? .last }
+        set { UserDefaults.app.set(newValue.rawValue, forKey: "localPictureOrder") }
+    }
     public static var chosen: Model? {
         let list = installed().filter(\.supported)
         if let picked = list.first(where: { $0.repo == preferred }) { return picked }

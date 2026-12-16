@@ -3299,6 +3299,17 @@ func testLocalModelLists() {
            "Ollama off lists the rest; a two-Mac model missing on the other Mac is flagged; the running one is marked")
     rows = LocalInstalledRow.rows(ollama: nil, mlx: mlx, peer: [MLXCluster.Model(repo: "org/Big-4bit", gb: 16.1, complete: true)], entries: entries, loaded: nil, running: nil)
     expect(rows[1].note == L("두 Mac 모두 있음", "On both Macs") && !rows[1].warn, "a two-Mac model on both Macs says so")
+    let picture = ImageEngine.Model(repo: "Tongyi-MAI/Z-Image-Turbo", title: "Z-Image Turbo", gb: 5.8, steps: 8, size: nil, shift: nil, supported: true)
+    rows = LocalInstalledRow.rows(ollama: nil, mlx: mlx, peer: nil, entries: entries, loaded: nil, running: nil, images: [picture])
+    expect(rows.last?.title == "Z-Image Turbo" && rows.last?.engine == L("그림", "Picture") && rows.last?.gb == 5.8 && rows.last?.tab == .mlx,
+           "picture models are listed and counted too; they open the MLX tab")
+    // Ollama off: its models and sizes come from the manifests on disk.
+    let library = AccountStore.home + "/.ollama/models/manifests/registry.ollama.ai/library/qwen3"
+    try? FileManager.default.createDirectory(atPath: library, withIntermediateDirectories: true)
+    try? #"{"config": {"size": 500}, "layers": [{"size": 5000000000}, {"size": 1500}]}"#.write(toFile: library + "/8b", atomically: true, encoding: .utf8)
+    let disk = LocalStorage.ollamaOnDisk()
+    expect(disk?.map(\.name) == ["qwen3:8b"] && disk?.first?.bytes == 5_000_002_000, "Ollama's models read from disk while it is off: \(String(describing: disk))")
+    try? FileManager.default.removeItem(atPath: AccountStore.home + "/.ollama/models/manifests")
 }
 
 func testMLXCluster() {
@@ -3578,27 +3589,25 @@ func testImageEngine() {
     expect(rule.contains("```picture") && rule.contains("ratio: 1:1") && rule.contains("English") && rule.contains("no words"),
            "the local rule asks for an English paragraph, a ratio and no text")
 
-    // The chat: its switch turns the rule and the drawing to this Mac; a failure says why, nothing goes to a picture maker.
+    // The chat: with a picture model here, Illuminati's picture maker (Settings by AI) puts this Mac among the drawers,
+    // last by default; off, the AIs draw themselves. No switch per chat any more.
     let m = AppModel()
     let chat = Discussion(model: m)
     chat.newConversation()
     let room = chat.currentID
     let claude = Account(id: "img-claude", provider: .claude, name: "Claude")
-    expect(chat.configuration(of: room).localPictures == nil && chat.localPictures(room) && chat.pictureRule(claude, chat: room).contains("ratio: 1:1"),
-           "never touched, the switch is on while a picture model is installed")
-    chat.setLocalPictures(false, room: room)
-    expect(chat.configuration(of: room).localPictures == false && !chat.localPictures(room) && !chat.pictureRule(claude, chat: room).contains("ratio: 1:1"),
-           "turned off by hand it stays off")
-    // The phone page (and another Mac showing it): the switch under the accounts, flipped also while the chat answers;
-    // the answer's worker holds the chat as it was, and still sees the flip.
+    UserDefaults.app.removeObject(forKey: "localPictureOrder")
+    expect(ImageEngine.order == .last && chat.pictureDrawers(for: claude, chat: room).count == 1 && chat.pictureDrawers(for: claude, chat: room)[0] == nil
+           && chat.pictureRule(claude, chat: room).contains("ratio: 1:1") && chat.pictureRule(claude, chat: room).contains("from: image 3"),
+           "Last with no cloud maker: this Mac draws, and the AI gets the local rule")
+    ImageEngine.order = .off
+    expect(chat.pictureDrawers(for: claude, chat: room).isEmpty && !chat.pictureRule(claude, chat: room).contains("```picture"), "Off: the AI draws itself")
+    ImageEngine.order = .last
     let phoneConfig = RemoteChats.chat(chat, room, opened: false)?["config"] as? [String: Any]
-    expect((phoneConfig?["pictures"] as? [String: Any])?["on"] as? Bool == false, "the phone page lists the switch: \(phoneConfig ?? [:])")
-    let worker = Discussion(workerFor: chat, room: room)
-    chat.runningRooms.insert(room)
-    expect(RemoteChats.configure(chat, room: room, ["pictures": true]) == nil && chat.configuration(of: room).localPictures == true
-           && chat.localPictures(room) && worker.localPictures(room), "the phone turns it on while the chat answers, and the running answer uses it")
-    chat.runningRooms.remove(room)
-    expect(chat.pictureRule(claude, chat: room).contains("ratio: 1:1"), "the switch gives the local rule")
+    expect(phoneConfig?["pictures"] == nil, "the phone page has no picture switch either: \(phoneConfig ?? [:])")
+    expect(ChatModelChoices.shared.choices(Illuminati.account).contains { $0.id == "picture:Tongyi-MAI/Z-Image-Turbo" && $0.title.contains("Z-Image") }
+           && !ChatModelChoices.shared.choices(Illuminati.account).contains { $0.id.contains("new/model") },
+           "Illuminati's model list (Mac and phone) offers the runnable picture models")
     expect(Pictures.rule(for: .claude, delegate: true, maker: "ChatGPT").contains("(ChatGPT, not this Mac)")
            && Pictures.rule(for: .claude).contains("after all your tool calls") && !Pictures.rule(for: .codex).contains("after all your tool calls"),
            "the rule names the picture maker and asks for the blocks after the tool calls")
@@ -3639,7 +3648,48 @@ func testImageEngine() {
     expect(harvest.images.first?.made?.seed == 5 && harvest.images.first?.made?.prompt == "A blue square on white", "an AI's picture keeps its settings")
     expect((harvest.text.contains("[그림 ") || harvest.text.contains("[Picture ")) && harvest.text.contains("Not enough memory") && !harvest.text.contains("```picture"),
            "the picture replaces its block; a failure keeps the request with its reason: \(harvest.text)")
-    chat.configure { $0.localPictures = nil }
+    chat.pictureAnswer = nil
+
+    // Last: the cloud makers with enough usage first; out of usage, this Mac draws for them and says so. A request that
+    // starts from a chat picture stays here; a maker running low comes after this Mac. First: this Mac before them all.
+    let codex = Account(id: "img-codex", provider: .codex, name: "ChatGPT", dir: AccountStore.home + "/img-codex")
+    m.accounts = [claude, codex]
+    var ample = AIUsage(name: "u"); ample.fiveHour = UsageWindow(usedPercent: 10, resetsAt: nil); ample.weekly = UsageWindow(usedPercent: 20, resetsAt: nil)
+    m.latestUsage = ["img-codex": ample]
+    let savedDebate = chat.debateAnswer
+    var makerCalls = 0
+    chat.debateAnswer = { _, _, _, _, _ in makerCalls += 1; return .failure(.failed("You've hit your usage limit (429)")) }
+    let drawers = chat.pictureDrawers(for: claude, chat: room)
+    expect(drawers.count == 2 && drawers[0]?.id == "img-codex" && drawers[1] == nil, "Last: the cloud maker, then this Mac: \(drawers.map { $0?.id ?? "mac" })")
+    let delegateRule = chat.pictureRule(claude, chat: room)
+    expect(delegateRule.contains("(ChatGPT, not this Mac)") && delegateRule.contains("ratio: 1:1") && delegateRule.contains("English")
+           && delegateRule.contains("may leave the words out"), "one request format for the maker and this Mac, the fallback named")
+    asked = []
+    let fallback = chat.collectPictures("```picture\nA shop sign that says \"OPEN\"\nratio: 4:3\n```", account: claude, since: Date(), id: room)
+    expect(makerCalls == 1 && asked.count == 1 && fallback.images.count == 1 && fallback.text.contains("ChatGPT") && !fallback.text.contains("```picture"),
+           "the maker out of usage hands the picture to this Mac, which says so: \(fallback.text)")
+    makerCalls = 0; asked = []
+    _ = chat.collectPictures("```picture\nthe sign in snow\nfrom: image 1\nstrength: 0.8\n```\n```picture\nA red barn\n```", account: claude, since: Date(), id: room)
+    expect(makerCalls == 1 && asked.count == 2 && asked[0].contains("the sign in snow"),
+           "a redraw of a chat picture is drawn here only; the next picture still goes to the maker first: \(makerCalls) \(asked)")
+    var low = ample; low.fiveHour = UsageWindow(usedPercent: 97, resetsAt: nil)
+    m.latestUsage = ["img-codex": low]
+    expect(chat.pictureDrawers(for: claude, chat: room).map { $0?.id ?? "mac" } == ["mac", "img-codex"], "a maker running low comes after this Mac")
+    makerCalls = 0
+    let lowNote = chat.collectPictures("```picture\nA red barn\n```", account: claude, since: Date(), id: room)
+    expect(makerCalls == 0 && lowNote.images.count == 1 && lowNote.text.contains("ChatGPT"), "drawn here while the maker runs low, and said so: \(lowNote.text)")
+    m.latestUsage = ["img-codex": ample]
+    ImageEngine.order = .first
+    expect(chat.pictureDrawers(for: claude, chat: room).map { $0?.id ?? "mac" } == ["mac", "img-codex"] && chat.pictureRule(claude, chat: room).contains("from: image 3")
+           && chat.pictureDrawers(for: codex, chat: room).map { $0?.id ?? "mac" } == ["mac", "img-codex"],
+           "First: this Mac before every maker, also for a maker answering, which stands in when this Mac cannot")
+    ImageEngine.order = .last
+    expect(chat.pictureDrawers(for: codex, chat: room).isEmpty, "Last: a maker paints itself")
+    m.localEnabled = false
+    expect(chat.pictureDrawers(for: claude, chat: room).map { $0?.id ?? "mac" } == ["img-codex"], "Illuminati off: no picture from this Mac")
+    m.localEnabled = true
+    chat.debateAnswer = savedDebate
+    m.accounts = []; m.latestUsage = [:]
 
     // "/draw …": the user's own words go straight to this Mac's picture model, with the switch off and no AI in between.
     expect(Pictures.direct("/draw 16:9 a red fox in snow") == "16:9 a red fox in snow"
@@ -3719,6 +3769,20 @@ func testImageEngine() {
     let failed = chat.current.turns.last!
     expect(failed.final == nil && failed.finalImages == nil && (failed.error ?? "").contains("Not enough memory") && failed.status.isEmpty,
            "a failure says why: \(failed.error ?? "")")
+    // A picture model picked as Illuminati's model: each message is drawn as written with it (Korean too), no AI answers.
+    m.accounts = [Illuminati.account]
+    chat.configure { $0.mode = 0; $0.soloAccountID = Illuminati.id; $0.memberIDs = [Illuminati.id] }
+    chat.pickModel("picture:Tongyi-MAI/Z-Image-Turbo", room: room)
+    asked = []
+    expect(chat.picturePick(room) == "Tongyi-MAI/Z-Image-Turbo" && chat.chatPicks(Illuminati.account, room: room).model == nil,
+           "the pick is a picture model, never a text model for an answer")
+    expect(chat.startTurn(room: room, question: "16:9 주황 고양이가 달 위에 --seed 3") == nil, "a message to the picture model starts drawing")
+    waitFor(chat)
+    expect(asked == ["주황 고양이가 달 위에\nratio: 16:9\nseed: 3\nmodel: z-image-turbo"] && chat.current.turns.last?.finalImages?.count == 1,
+           "drawn as written with the picked model: \(asked)")
+    chat.pickModel(nil, room: room)
+    expect(chat.picturePick(room) == nil, "Auto again: Illuminati answers with a text model")
+    m.accounts = []
     chat.localDraw = nil
     chat.pictureAnswer = nil
 
@@ -3773,6 +3837,9 @@ func testImageEngine() {
     } else { expect(false, "draw failed") }
     // An edit by words: a model that edits gets the picture with "edit" and no strength, in its own multiple of 32.
     manifest("Qwen--Qwen-Image-2.1-Turbo", #"{"format": 1, "family": "qwen-image-2.1", "bytes": 1, "source": {"repo": "Qwen/Qwen-Image-2.1-Turbo"}, "defaults": {"steps": 8, "size": "1024x1024", "multiple": 32, "strength": 0.6}, "can": ["draw", "img2img", "edit", "alpha"], "parts": {"vae_encoder": "vae/encoder.safetensors"}}"#)
+    expect(Pictures.forMac("A shop sign that says \"OPEN\"\nratio: 4:3") == "A shop sign that says \"OPEN\"\nratio: 4:3\nmodel: qwen-image-2.1-turbo"
+           && Pictures.forMac("a cat\nratio: 1:1") == "a cat\nratio: 1:1" && Pictures.forMac("a \"sign\"\nmodel: z-image-turbo").hasSuffix("z-image-turbo"),
+           "a cloud maker's request with words in quotes goes to the model here that writes words")
     if case .success(let picture) = ImageEngine.draw("Put a red hat on the fox\nedit: 3", source: URL(fileURLWithPath: wide), cancellation: nil, progress: nil) {
         let body = (try? Data(contentsOf: URL(string: "http://127.0.0.1:\(port)/last")!)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
         expect(body["edit"] as? Bool == true && body["strength"] == nil && body["size"] as? String == "1184x896" && body["image"] != nil
@@ -3801,14 +3868,11 @@ func testImageEngine() {
     expect(LocalModel.gate.wait(timeout: .now()) == .success, "the local turn is given back")
     LocalModel.gate.signal()
     try? fm.removeItem(atPath: folder)
-    chat.configure { $0.localPictures = nil }
-    expect(!chat.localPictures(room), "without a picture model the untouched switch is off: a picture maker draws")
-    chat.setLocalPictures(true, room: room)
-    expect(chat.localPictures(room), "turned on by hand it stays on without the model (the pictures fail with the reason, nothing goes to the cloud)")
+    expect(chat.pictureDrawers(for: claude, chat: room).isEmpty && !chat.macDraws, "without a picture model this Mac does not draw for the AIs")
     if case .failure(let why) = ImageEngine.draw("a cat", cancellation: nil, progress: nil) {
         expect("\(why)".contains("picture model") || "\(why)".contains("그림 모델"), "without a picture model it says so: \(why)")
     } else { expect(false, "drew without a model") }
-    print("PASS: pictures on this Mac: models, the chat's switch and rule, drawing and its failures, the stream")
+    print("PASS: pictures on this Mac: models, the order among the picture makers and the fallback, picking one as the chat's model, drawing and its failures, the stream")
 }
 
 // Each chat keeps its unsent message box (text, @ names, waiting pictures) while another chat is open and across a

@@ -183,8 +183,8 @@ final class AppModel: ObservableObject {
         didSet { defaults.set(routeSorter.rawValue, forKey: "routeSorter") }
     }
     // Picture makers (Settings by AI) draw every picture the other AIs need. ChatGPT and Gemini have an image tool and
-    // start checked (`pictureMakersOff` holds the unchecked ones); Claude and models on this Mac draw SVG and start
-    // unchecked (`pictureMakersOn` holds the checked ones).
+    // start checked (`pictureMakersOff` holds the unchecked ones); Claude draws SVG and starts unchecked (`pictureMakersOn`
+    // holds the checked ones). Illuminati is none of them: its picture model has its own place (ImageEngine.order).
     @Published var pictureMakersOff: Set<String> {
         didSet { defaults.set(pictureMakersOff.sorted(), forKey: "pictureMakersOff") }
     }
@@ -208,7 +208,7 @@ final class AppModel: ObservableObject {
     @Published var autoPullMain: Bool {
         didSet { defaults.set(autoPullMain, forKey: "autoPullMain") }
     }
-    var pictureMakers: [Account] { accounts.filter { isPictureMaker($0) && ($0.provider != .ollama || localEnabled) } }
+    var pictureMakers: [Account] { accounts.filter { $0.provider != .ollama && isPictureMaker($0) } }
     func isPictureMaker(_ account: Account) -> Bool {
         [.codex, .gemini].contains(account.provider) ? !pictureMakersOff.contains(account.id) : pictureMakersOn.contains(account.id)
     }
@@ -1127,8 +1127,8 @@ private struct LocalModelsSettings: View {
 
     private var mlxInstalled: Bool { mlx.status?.here.venvs.isEmpty == false }
     private var rows: [LocalInstalledRow] {
-        LocalInstalledRow.rows(ollama: store.installed, mlx: mlx.installed, peer: mlx.status?.link.remote?.models, entries: model.localEntries,
-                               loaded: watch.loaded, running: mlx.status?.here.running?.model)
+        LocalInstalledRow.rows(ollama: store.installed ?? store.onDisk, mlx: mlx.installed, peer: mlx.status?.link.remote?.models, entries: model.localEntries,
+                               loaded: watch.loaded, running: mlx.status?.here.running?.model, images: mlx.images)
     }
 
     var body: some View {
@@ -1164,7 +1164,8 @@ private struct LocalModelsSettings: View {
         .padding(.horizontal, 10).padding(.top, 8).padding(.bottom, 2)
         if LocalModel.binary != nil && store.checked && store.installed == nil {
             HStack(spacing: 6) {
-                Text(L("Ollama 꺼짐 · 설치된 Ollama 모델을 읽지 못해요", "Ollama off · its models cannot be read")).font(.system(size: 11)).foregroundStyle(.orange)
+                Text(store.onDisk?.isEmpty == false ? L("Ollama 꺼짐 · 모델과 크기는 디스크에서 읽었어요", "Ollama off · its models and sizes read from disk")
+                     : L("Ollama 꺼짐 · 설치된 Ollama 모델을 읽지 못해요", "Ollama off · its models cannot be read")).font(.system(size: 11)).foregroundStyle(.orange)
                 Spacer()
                 if store.starting { ProgressView().controlSize(.small) }
                 Button(L("켜기", "Start")) { store.start() }.disabled(store.starting)

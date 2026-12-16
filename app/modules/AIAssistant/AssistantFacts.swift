@@ -318,7 +318,7 @@ extension AssistantStore {
             }
         }
         if source == "all" || source == "lane" {
-            found += search(query, limit: limit).map { ("[lane \(AssistantContext.stamp($0.at))] " + String($0.text.prefix(300)), true) }
+            found += search(query, limit: limit).map { ("[lane \(AssistantContext.stamp($0.at))] " + $0.contextText(limit: 300), true) }
         }
         return Array(found.prefix(limit))
     }

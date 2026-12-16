@@ -49,6 +49,8 @@ expect(page.contains("id=\"chatView\"") && page.contains("id=\"compose\"") && pa
 // The assistant reads like a chat: Forget sits in each message's ⋯ menu and the board behind the header's button.
 expect(page.contains("function assistantTurn(") && page.contains("class=\"amenu\"") && page.contains("id=\"boardTool\"")
        && !page.contains("<div class=\"approval\">' + meta"), "the assistant page is a chat with cards only for decisions")
+expect(page.contains("function assistantWeb(") && page.contains("data-open=\"web-") && page.contains("assistantWebCounts")
+       && page.contains("webResearchRunning"), "the assistant page has an expandable web chip and a research status")
 // One panel [Routines | Board], opened from the button or the subtitle; routines alone keep it; switches, not buttons.
 expect(page.contains("id=\"boardTabs\"") && page.contains("role=\"switch\"") && page.contains("routines.length > 0)")
        && page.contains("$('chatSub').addEventListener('click'"), "the assistant's routines and board share one panel")

@@ -47,11 +47,21 @@ public final class AssistantCenter: ObservableObject {
         didSet { if persona != oldValue { store.persona = persona; dirty = true; logChanges(settings, oldValue, settings, persona) } }
     }
     @Published public var settings: AssistantSettings {
-        didSet { if settings != oldValue { store.settings = settings; dirty = true; logChanges(oldValue, persona, settings, persona) } }
+        didSet {
+            guard settings != oldValue else { return }
+            store.settings = settings; dirty = true
+            if settings.usesWeb != oldValue.usesWeb || settings.webTrustedSites != oldValue.webTrustedSites {
+                lock.withLock {
+                    for room in Array(rooms.keys) { rooms[room]?.web.applyAccess(settings) }
+                }
+            }
+            logChanges(oldValue, persona, settings, persona)
+        }
     }
     @Published public internal(set) var board = ""             // now.md as last built
     @Published public internal(set) var syncing: Set<AssistantSource> = []
     @Published public internal(set) var liveRun: AssistantRun?            // the turn running now, as recorded so far
+    @Published public internal(set) var webResearchRunning = false       // clean web runs set this in 7/8
     @Published public internal(set) var recentRuns: [AssistantRun] = []   // the last week's records, newest first
     @Published public internal(set) var activityVersion = 0               // bumps when a record is written (screens reload)
     @Published public var enabled: Bool {
@@ -112,16 +122,23 @@ public final class AssistantCenter: ObservableObject {
     public struct WebLedger {
         public let userURLs: [String]
         public let solo: Bool
-        public internal(set) var soloSearch = true, soloFetch = true   // the user's switches, read at the turn's start (a user's turn ignores them)
+        public internal(set) var enabled = true
+        public internal(set) var soloSearch = true, soloFetch = true   // fixed at the start of the turn, including hand-offs
         public internal(set) var searchResultURLs: [String] = []
         public internal(set) var privateRead = false
         public internal(set) var searchCount = 0
         public internal(set) var fetchCount = 0
         public internal(set) var sources: [(title: String, url: String)] = []
         public internal(set) var skippedURLs: [String] = []
+        var trustedHosts: [String] = []
 
         public var seenURLs: AssistantPolicy.SeenURLs {
-            AssistantPolicy.SeenURLs(userURLs: userURLs, searchURLs: searchResultURLs)
+            AssistantPolicy.SeenURLs(userURLs: userURLs, searchURLs: searchResultURLs, trustedHosts: trustedHosts)
+        }
+
+        mutating func applyAccess(_ settings: AssistantSettings) {
+            enabled = settings.usesWeb
+            trustedHosts = settings.trustedWebSites
         }
     }
 
@@ -203,6 +220,7 @@ public final class AssistantCenter: ObservableObject {
         timer = nil
         if isOwner && !awaitingCopy { writeMirror() }
         lock.lock(); rooms.removeAll(); lock.unlock()
+        webResearchRunning = false
         queue.removeAll()
     }
 
@@ -718,8 +736,9 @@ public final class AssistantCenter: ObservableObject {
         let turn = AssistantTurn(room: room, account: engine, prompt: prompt, profile: trigger.profile, workFolder: store.workFolder,
                                  readFolders: settings.readFolders, trigger: trigger, images: images)
         let record = beginRun(current, room: room, engine: engine, prompt: prompt, at: at, earlier: earlier)
-        let web = handoff?.web ?? WebLedger(userURLs: Self.userURLs(in: userText), solo: trigger.profile != .user,
+        var web = handoff?.web ?? WebLedger(userURLs: Self.userURLs(in: userText), solo: trigger.profile != .user,
                                             soloSearch: settings.soloSearches, soloFetch: settings.soloFetches)
+        web.applyAccess(settings)
         lock.lock()
         rooms[room] = Room(profile: trigger.profile, message: trigger.message, engine: engine.id, name: Self.label(engine), folders: settings.readFolders,
                            accounts: orderedEngines, outside: trigger.tainted || handoff?.outside == true, routine: trigger.routine, chips: handoff?.chips ?? [], run: record,
@@ -741,7 +760,7 @@ public final class AssistantCenter: ObservableObject {
             endRun(record, at: at) { $0.outcome = .failed; $0.why = L("비서가 멈춰 결과를 받지 않았어.", "The assistant stopped before the result.") }
             liveRun = nil; working = nil; activeUser = nil; pump(); return
         }
-        let chips = ended.chips, handoff = ended.handoff
+        let chips = ended.chips, handoff = ended.handoff, web = LaneWebActivity(ended.web)
         // A background turn counts once, on its first engine (a hand-off is the same wake).
         if trigger.kind != .user && handoff == nil { store.changeBudget(now: at) { $0.wakes += 1; $0.lastBackground = at } }
         let asked = trigger.kind == .night ? nightAsked : (checks: [], disputes: [])
@@ -754,18 +773,20 @@ public final class AssistantCenter: ObservableObject {
                     : AssistantStore.Question(night: at, checks: asked.checks, disputes: asked.disputes)
             }
             let text = answer.trimmingCharacters(in: .whitespacesAndNewlines)
-            let unopened = Self.unopenedNote(ended.web)
             if trigger.kind != .user && AssistantContext.isQuiet(text) {
                 store.dayLine(L("조용히 끝남", "Ended quietly") + " (\(trigger.kind.rawValue): \(trigger.reason.prefix(80)))")
                 var posted: UUID?
-                if !chips.isEmpty || unopened != nil {
-                    var note = LaneMessage(at: at, kind: .note, text: unopened ?? "…", engine: Self.label(engine)); note.chips = chips; post(note); posted = note.id
+                if !chips.isEmpty || (web?.skippedCount ?? 0) > 0 {
+                    var note = LaneMessage(at: at, kind: .note, text: "…", engine: Self.label(engine))
+                    if !chips.isEmpty { note.chips = chips }
+                    note.web = web; post(note); posted = note.id
                 }
                 endRun(record, at: at) { $0.outcome = .quiet; $0.answer = AssistantRun.capped(text); $0.message = posted }
             } else {
                 let kind: LaneMessage.Kind = [.brief, .evening, .routine].contains(trigger.kind) ? .brief : .assistant
                 let said = AssistantContext.isQuiet(text) ? "…" : text
-                var message = LaneMessage(at: at, kind: kind, text: unopened.map { said + "\n\n" + $0 } ?? said, engine: Self.label(engine), trigger: trigger.kind.rawValue)
+                var message = LaneMessage(at: at, kind: kind, text: said, engine: Self.label(engine), trigger: trigger.kind.rawValue)
+                message.web = web
                 if !chips.isEmpty { message.chips = chips }
                 if let handoff { message.handoff = Self.handoffLine(handoff.causes, to: engine) }
                 post(message)
@@ -801,13 +822,15 @@ public final class AssistantCenter: ObservableObject {
                 let before = handoff.map { $0.causes.joined(separator: " · ") + " · " } ?? ""
                 var note = LaneMessage(kind: .note, text: L("답을 받지 못했어: ", "No answer: ") + before + String(why.prefix(300)), engine: Self.label(engine))
                 if !chips.isEmpty { note.chips = chips }
+                note.web = web
                 post(note)
                 endRun(record, at: at) { $0.outcome = .failed; $0.why = String(why.prefix(1000)); $0.message = note.id }
             } else {
                 // The links it did not open stay with the user even when no engine answered.
                 var posted: UUID?
-                if let unopened = Self.unopenedNote(ended.web) {
-                    let note = LaneMessage(at: at, kind: .note, text: unopened, engine: Self.label(engine)); post(note); posted = note.id
+                if let web, web.skippedCount > 0 {
+                    var note = LaneMessage(at: at, kind: .note, text: "…", engine: Self.label(engine))
+                    note.web = web; post(note); posted = note.id
                 }
                 endRun(record, at: at) { $0.outcome = .failed; $0.why = String(why.prefix(1000)); $0.message = posted }
                 store.dayLine(L("깨움 실패", "Wake failed") + " (\(trigger.kind.rawValue)): " + String(why.prefix(120)))
@@ -902,17 +925,6 @@ public final class AssistantCenter: ObservableObject {
         guard let parts = URLComponents(string: url), let scheme = parts.scheme?.lowercased(),
               scheme == "http" || scheme == "https" else { return false }
         return parts.host?.isEmpty == false
-    }
-
-    // A turn alone does not open what the user did not write or its search did not give (비서 웹 5/8): the user gets the
-    // count and the addresses as code, so a link from outside writing is shown, never made clickable.
-    static func unopenedNote(_ web: WebLedger) -> String? {
-        var seen = Set<String>()
-        let urls = web.skippedURLs.filter { seen.insert($0).inserted }
-        guard web.solo, !urls.isEmpty else { return nil }
-        let shown = urls.prefix(5).map { "`\(String($0.replacingOccurrences(of: "`", with: "%60").prefix(200)))`" }
-        return L("못 연 링크 \(urls.count)개: ", "Links not opened (\(urls.count)): ") + shown.joined(separator: ", ")
-            + (urls.count > shown.count ? " …" : "")
     }
 
     public func webLedger(for room: UUID) -> WebLedger? {
@@ -1274,6 +1286,11 @@ public final class AssistantCenter: ObservableObject {
                                       "at": iso.string(from: m.at), "forgotten": m.isForgotten]
             if let engine = m.engine { row["engine"] = engine }
             if let handoff = m.handoff, !m.isForgotten { row["handoff"] = handoff }
+            if let web = m.web, !m.isForgotten {
+                row["web"] = ["searchCount": web.searchCount, "fetchCount": web.fetchCount,
+                              "sources": web.sources.map { ["title": $0.title, "url": $0.url] },
+                              "skippedCount": web.skippedCount, "skippedURLs": web.skippedURLs] as [String: Any]
+            }
             if let device = m.device { row["device"] = device }
             if !m.pictureIDs.isEmpty { row["pictures"] = m.pictureIDs.map(\.uuidString) }
             if let id = m.plan, !m.isForgotten, let plan = plan(id) {
@@ -1287,6 +1304,7 @@ public final class AssistantCenter: ObservableObject {
             return row
         }
         var state: [String: Any] = ["name": displayName, "enabled": enabled, "owner": isOwner, "working": working != nil, "setup": persona.setupDone, "messages": rows]
+        if enabled && webResearchRunning { state["webResearchRunning"] = true }
         // The lane's folded lines: background work since the oldest message shown that did not speak to the user.
         if isOwner {
             let shown = list.suffix(limit)

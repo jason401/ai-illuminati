@@ -902,11 +902,10 @@ func testAssistantWeb() {
     expect(lock.withLock { requested } == ["https://found.example/away", "https://found.example/hop", "https://found.example/a"],
            "nothing skipped reaches the network: \(lock.withLock { requested })")
     expect(audit().contains { $0["url"] as? String == "https://page.example/x" && $0["verdict"] as? String == "skip" }, "a skip is audited")
-    // 비서 웹 5/8: the quiet turn still leaves the user its note of what it did not open (as code, never a link).
-    let unopened = center.messages.last { $0.kind == .note }?.text ?? ""
-    expect(unopened.hasPrefix(L("못 연 링크 2개: ", "Links not opened (2): ")) && unopened.contains("`https://page.example/x`")
-           && unopened.contains("`https://elsewhere.example/`") && !unopened.contains("found.example"),
-           "a quiet turn alone leaves only the note of links not opened: \(unopened)")
+    let quietWeb = center.messages.last { $0.kind == .note }?.web
+    expect(quietWeb?.skippedCount == 2 && quietWeb?.skippedURLs == ["https://page.example/x", "https://elsewhere.example/"]
+           && quietWeb?.searchCount == 1 && quietWeb?.fetchCount == 2 && quietWeb?.sources.contains { $0.url == "https://found.example/a" } == true,
+           "a quiet turn with unopened links leaves a web chip with the sources and the skipped URLs")
 
     // A routine's instructions are the user's words: their address opens alone, another one is still kept for the user.
     var withRoutine = center.settings
@@ -921,7 +920,7 @@ func testAssistantWeb() {
     expect(text(solo["mine"] ?? [:]).contains("The routine page.") && text(solo["other"] ?? [:]).hasPrefix(mark + "Not opened: you are alone")
            && lock.withLock { requested } == ["https://routine.example/news"],
            "a routine opens the address its instructions name, and only that: \(lock.withLock { requested })")
-    expect(center.messages.last { $0.kind == .note }?.text.hasPrefix(L("못 연 링크 1개: ", "Links not opened (1): ")) == true,
+    expect(center.messages.last { $0.kind == .note }?.web?.skippedCount == 1,
            "the routine's turn notes the one link it did not open")
 
     // The user switched the web off for turns alone: neither tool is offered, a call is refused and nothing reaches the network.
@@ -936,6 +935,11 @@ func testAssistantWeb() {
         clock = wake.at.addingTimeInterval(1)
         center.tick()
     }) { _, call, tools in
+        DispatchQueue.main.sync {
+            var new = center.settings
+            new.soloWebSearch = true; new.soloWebFetch = true
+            center.settings = new
+        }
         lists["off"] = tools()
         solo["search"] = call("web_search", ["query": "news"])
         solo["fetch"] = call("web_fetch", ["url": "https://found.example/a"])
@@ -943,10 +947,32 @@ func testAssistantWeb() {
     expect(lists["off"]?.contains("web_search") == false && lists["off"]?.contains("web_fetch") == false
            && solo["search"]?["isError"] as? Bool == true && solo["fetch"]?["isError"] as? Bool == true
            && lock.withLock { requested.isEmpty && queries.isEmpty } && center.messages.count == before,
-           "switched off, a turn alone has no web and nothing to note: \(lists["off"] ?? [])")
+           "a solo turn holds its starting switches even when they change mid-turn: \(lists["off"] ?? [])")
+    center.settings = offSettings
     var userOn = false
     turn({ _ = center.send("What is new on the web?") }) { _, _, tools in userOn = tools().contains("web_search") && tools().contains("web_fetch") }
     expect(userOn, "the switches for turns alone leave the user's own turn its web")
+
+    center.settings.webTrustedSites = ["ROUTINE.EXAMPLE", "*.other.example", "https://other.example"]
+    expect(center.settings.trustedWebSites == ["ROUTINE.EXAMPLE"], "only exact domain names can go in the trusted allowlist")
+    var trusted: [String: Any] = [:]
+    turn({ _ = center.send("Read the trusted site") }) { _, call, _ in
+        trusted = call("web_fetch", ["url": "https://routine.example/news"])
+    }
+    expect(text(trusted).contains("The routine page."), "the gateway uses the trusted site setting for the user's turn")
+
+    lock.withLock { requested = []; queries = [] }
+    turn({ _ = center.send("Read https://routine.example/news") }) { _, call, tools in
+        expect(tools().contains("web_search") && tools().contains("web_fetch"), "the web starts on in the user's turn")
+        DispatchQueue.main.sync { center.settings.webEnabled = false }
+        expect(!tools().contains("web_search") && !tools().contains("web_fetch"), "the master switch hides the tools in the current turn")
+        expect(call("web_search", ["query": "news"])["isError"] as? Bool == true
+               && call("web_fetch", ["url": "https://routine.example/news"])["isError"] as? Bool == true, "explicit calls cannot bypass the switch")
+    }
+    turn({ _ = center.send("Search again") }) { _, _, tools in
+        expect(!tools().contains("web_search") && !tools().contains("web_fetch"), "the master switch also hides tools in later turns")
+    }
+    expect(lock.withLock { requested.isEmpty && queries.isEmpty }, "the off switch prevents network calls")
 }
 
 // 비서 웹 4/8: which way the assistant's web_search goes. A fake SearXNG (LocalWeb.loadForTests) answers, fails or is being

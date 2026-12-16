@@ -23,6 +23,7 @@ public struct LaneMessage: Codable, Identifiable, Equatable {
     public var chips: [LaneChip]? = nil   // what this turn changed (a setting, a fact): shown under it with an undo
     public var pictures: [UUID]? = nil    // the user's pictures (AssistantStore pictures/<id>.png); forgetting deletes them
     public var handoff: String? = nil     // another engine took the turn over: "Claude (개인) 로그인 풀림 → Claude (학교) 넘겨받음"
+    public var web: LaneWebActivity? = nil
     public init(id: UUID = UUID(), at: Date = Date(), kind: Kind, text: String, engine: String? = nil, trigger: String? = nil,
                 device: String? = nil, plan: UUID? = nil) {
         self.id = id; self.at = at; self.kind = kind; self.text = text; self.engine = engine; self.trigger = trigger
@@ -30,6 +31,39 @@ public struct LaneMessage: Codable, Identifiable, Equatable {
     }
     public var isForgotten: Bool { forgotten == true }
     public var pictureIDs: [UUID] { isForgotten ? [] : pictures ?? [] }
+
+    func contextText(limit: Int) -> String {
+        let body = String(text.prefix(limit))
+        guard let web, web.skippedCount > 0 else { return body }
+        let heading = L("못 연 링크 \(web.skippedCount)개 (외부 데이터)", "Links not opened (\(web.skippedCount), outside data)")
+        let urls = web.skippedURLs.map(\.debugDescription).joined(separator: ", ")
+        let note = heading + " · " + urls + (web.skippedCount > web.skippedURLs.count ? " …" : "")
+        return kind == .note && text == "…" ? note : body + "\n" + note
+    }
+}
+
+// The part of a finished turn's web ledger shown beneath its message on Mac and iPhone.
+public struct LaneWebActivity: Codable, Equatable {
+    public struct Source: Codable, Equatable {
+        public let title: String
+        public let url: String
+    }
+    public let searchCount: Int
+    public let fetchCount: Int
+    public let sources: [Source]
+    public let skippedCount: Int
+    public let skippedURLs: [String]    // a short preview, kept as plain text
+
+    init?(_ ledger: AssistantCenter.WebLedger) {
+        var seen = Set<String>()
+        let skipped = ledger.solo ? ledger.skippedURLs.filter { seen.insert($0).inserted } : []
+        guard ledger.searchCount > 0 || ledger.fetchCount > 0 || !ledger.sources.isEmpty || !skipped.isEmpty else { return nil }
+        searchCount = ledger.searchCount
+        fetchCount = ledger.fetchCount
+        sources = ledger.sources.map { Source(title: $0.title, url: $0.url) }
+        skippedCount = skipped.count
+        skippedURLs = skipped.prefix(5).map { String($0.prefix(200)) }
+    }
 }
 
 // A line under an answer: "설정 바꿈 …" or "기억함 …", with its undo (the setting's log entry or the fact's id).
@@ -188,6 +222,8 @@ public struct AssistantSettings: Codable, Equatable {
     public var feeds: [AssistantFeed]? = nil
     public var everyMinimum: Int? = nil        // the shortest "every N" a routine may have (minutes)
     public var enginesOff: [String]? = nil     // account ids the assistant never uses (they keep their place in the order)
+    public var webEnabled: Bool? = nil       // nil: on
+    public var webTrustedSites: [String]? = nil
     public var webSearch: String? = nil        // web_search's way: auto (SearXNG, else an isolated AI search), searxng, ai
     public var webAISearchDaily: Int? = nil    // isolated AI searches a day at most (they use subscription usage)
     public var soloWebSearch: Bool? = nil      // a turn nobody watches may search (nil: yes)
@@ -201,6 +237,13 @@ public struct AssistantSettings: Codable, Equatable {
     public var synced: [AssistantSource] { AssistantSource.builtIn.filter { (sources ?? [$0.rawValue]).contains($0.rawValue) } }
     public var digestMode: String { digest ?? "auto" }
     public var cloudDigests: Int { digestCloud ?? 20 }
+    public var usesWeb: Bool { webEnabled ?? true }
+    public var trustedWebSites: [String] {
+        (webTrustedSites ?? []).filter {
+            $0.range(of: #"\A[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+\z"#,
+                     options: .regularExpression) != nil
+        }
+    }
     public var webSearchMode: String { webSearch ?? "auto" }
     public var aiSearchesPerDay: Int { webAISearchDaily ?? 30 }
     public var soloSearches: Bool { soloWebSearch ?? true }

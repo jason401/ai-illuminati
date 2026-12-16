@@ -117,6 +117,12 @@ and undo chips. To switch Macs, turn on Mac sync and choose a host in the window
 Mac shows the host's settings and memory read only. The app writes the host record and a conversation snapshot
 (facts and board included) in the sync folder.
 
+In the Mac and iPhone assistant lanes, the search and read counts below a reply expand to show source titles and URLs.
+For turns that run alone, the chip also shows how many links were skipped. Manage web access in **Assistant Settings →
+Connections → Web**. The web is on by default, with automatic search, 30 AI searches per day and an empty trusted sites
+list. Enter one exact domain per line to allow direct reads in your turns before any private read. The built-in
+`web_search` and `web_fetch` rows in **Settings → MCP → illuminati ⋯ → Assistant's Tools…** link to these settings.
+
 The lane saves locally under the app's `assistant/` data folder. You can forget the local text of a message from
 its menu; ledger entries and facts made from it go too (settings it changed stay, as state). Copies already sent to
 an engine, external app or previously synced device may remain.

@@ -2129,7 +2129,7 @@ private struct MCPSettings: View {
         .sheet(isPresented: $mendeleyDraft.showing) { MendeleySetup(draft: mendeleyDraft) }
         .sheet(isPresented: $mendeleyDraft.showingTools) { MendeleyToolsSheet(done: { mendeleyDraft.showingTools = false }) }
         .sheet(isPresented: Binding(get: { tools.server != nil }, set: { if !$0 { tools.server = nil } })) {
-            if tools.server == AssistantToolTable.app { AppToolsSheet(external: external, done: { tools.server = nil }) }
+            if tools.server == AssistantToolTable.app { AppToolsSheet(external: external, model: model, done: { tools.server = nil }) }
             else { MCPToolsSheet(server: tools.server ?? "", external: external, done: { tools.server = nil }) }
         }
         .onAppear { external.refresh() }
@@ -2898,6 +2898,8 @@ private struct MCPBulkButtons: View {
 // The app's own tools the assistant may use (AssistantToolTable): their rule is the app's, only the solo column is the user's.
 private struct AppToolsSheet: View {
     @ObservedObject var external: ExternalMCP
+    @ObservedObject private var center = AssistantCenter.shared
+    let model: AppModel
     let done: () -> Void
 
     private func title(_ name: String) -> String {
@@ -2906,12 +2908,15 @@ private struct AppToolsSheet: View {
         case "todo_list": return L("TODO 보기", "Read TODOs")
         case "todo_add", "todo_edit": return L("TODO 만들기·고치기", "Add or edit TODOs")
         case "project_memory_search": return L("프로젝트 메모 찾기", "Search project notes")
+        case "web_search": return L("웹 검색", "Search the web")
+        case "web_fetch": return L("웹 페이지 읽기", "Read a web page")
         default: return name
         }
     }
 
     var body: some View {
-        let names = AssistantPolicy.appReadNames + AssistantPolicy.appWrites.sorted()
+        let names = AssistantPolicy.appReadNames + AssistantPolicy.appWrites.sorted() + ["web_search", "web_fetch"]
+        let settings = center.shownSettings
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text(L("AI Illuminati 기본 도구 (비서)", "AI Illuminati's own tools (assistant)")).font(.headline)
@@ -2930,9 +2935,19 @@ private struct AppToolsSheet: View {
                                 Text(title(name)).font(.system(size: 10)).foregroundStyle(.secondary)
                             }
                             Spacer()
-                            Text(AssistantPolicy.appRead(name) ? L("읽기 · 항상 허용", "Read · always") : L("항상 허용", "Always allow"))
-                                .foregroundStyle(.secondary).frame(width: 120, alignment: .leading)
-                            SoloPicker(rule: ExternalMCP.soloRule(AssistantToolTable.app, name), general: .allow) { external.setSolo(AssistantToolTable.app, name, $0) }
+                            if AssistantPolicy.webTools.contains(name) {
+                                let solo = settings.usesWeb && (name == "web_search" ? settings.soloSearches : settings.soloFetches)
+                                Text(!settings.usesWeb ? L("끔", "Off") : solo ? L("혼자 실행 켬", "On when alone") : L("혼자 실행 끔", "Off when alone"))
+                                    .foregroundStyle(.secondary).frame(width: 120, alignment: .leading)
+                                Button(L("웹 설정", "Web Settings")) {
+                                    done()
+                                    AssistantSettingsWindow.shared.show(model: model, section: .connect)
+                                }
+                            } else {
+                                Text(AssistantPolicy.appRead(name) ? L("읽기 · 항상 허용", "Read · always") : L("항상 허용", "Always allow"))
+                                    .foregroundStyle(.secondary).frame(width: 120, alignment: .leading)
+                                SoloPicker(rule: ExternalMCP.soloRule(AssistantToolTable.app, name), general: .allow) { external.setSolo(AssistantToolTable.app, name, $0) }
+                            }
                         }
                     }
                 }

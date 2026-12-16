@@ -777,6 +777,7 @@ private struct AssistantLane: View {
                         case .fold(_, let runs): fold(runs)
                         }
                     }
+                    if center.webResearchRunning { AssistantWebResearchChip() }
                     Color.clear.frame(height: 1).id("latest")
                 }
                 .frame(maxWidth: 760).padding(.horizontal, 28).padding(.vertical, 20)
@@ -785,6 +786,7 @@ private struct AssistantLane: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .onAppear { proxy.scrollTo("latest"); center.markSeen() }
             .onChange(of: center.laneMessages.last?.id) { _ in proxy.scrollTo("latest"); center.markSeen() }
+            .onChange(of: center.webResearchRunning) { running in if running { proxy.scrollTo("latest") } }
         }
     }
 
@@ -891,6 +893,7 @@ private struct AssistantLane: View {
             if spoken { nameLine(message) }
             if let handoff = message.handoff, !message.isForgotten { pill("arrow.triangle.2.circlepath", handoff) }
             content(message)
+            if let web = message.web, !message.isForgotten { AssistantWebChip(web: web) }
             chips(message)
             if !message.isForgotten && [.assistant, .brief, .rule, .note].contains(message.kind) {
                 HStack(spacing: 6) {

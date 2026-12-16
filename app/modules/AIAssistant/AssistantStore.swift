@@ -112,7 +112,7 @@ public final class AssistantStore {
         var found: [LaneMessage] = []
         for file in laneFiles.reversed() {
             for message in messages(in: file).reversed() where !message.isForgotten {
-                let text = message.text.lowercased()
+                let text = message.contextText(limit: .max).lowercased()
                 if words.allSatisfy(text.contains) { found.append(message); if found.count >= limit { return found } }
             }
         }
@@ -129,6 +129,7 @@ public final class AssistantStore {
             guard let i = list.firstIndex(where: { $0.id == id }) else { continue }
             gone = list[i]
             list[i].text = ""; list[i].chips = nil; list[i].pictures = nil; list[i].handoff = nil; list[i].forgotten = true
+            list[i].web = nil
             let body = list.compactMap { try? Self.encoder.encode($0) }.map { String(decoding: $0, as: UTF8.self) }.joined(separator: "\n") + "\n"
             do { try body.write(to: file, atomically: true, encoding: .utf8) } catch { return false }
             break

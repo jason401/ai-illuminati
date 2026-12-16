@@ -3,6 +3,92 @@ import SwiftUI
 import AIAssistant
 import AILocalization
 
+private final class AssistantWebDisclosure: ObservableObject {
+    @Published var expanded: Bool
+    init(_ expanded: Bool) { self.expanded = expanded }
+}
+
+struct AssistantWebChip: View {
+    let web: LaneWebActivity
+    @StateObject private var disclosure: AssistantWebDisclosure
+
+    init(web: LaneWebActivity, expanded: Bool = false) {
+        self.web = web
+        _disclosure = StateObject(wrappedValue: AssistantWebDisclosure(expanded))
+    }
+
+    private var expanded: Bool { disclosure.expanded }
+
+    private var label: String {
+        var lines: [String] = []
+        if web.searchCount > 0 || web.fetchCount > 0 || !web.sources.isEmpty {
+            lines.append(L("검색 \(web.searchCount) · 읽음 \(web.fetchCount)", "Searches \(web.searchCount) · Reads \(web.fetchCount)"))
+        }
+        if web.skippedCount > 0 {
+            lines.append(L("못 연 링크 \(web.skippedCount)개", "Links not opened (\(web.skippedCount))"))
+        }
+        return lines.joined(separator: " · ")
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if web.sources.isEmpty && web.skippedURLs.isEmpty {
+                chip(disclosure: false)
+            } else {
+                Button { disclosure.expanded.toggle() } label: { chip(disclosure: true) }
+                    .buttonStyle(.plainHit)
+                    .accessibilityValue(expanded ? L("펼침", "Expanded") : L("접힘", "Collapsed"))
+            }
+            if expanded {
+                ForEach(Array(web.sources.enumerated()), id: \.offset) { _, source in
+                    VStack(alignment: .leading, spacing: 1) {
+                        let title = source.title.isEmpty ? source.url : source.title
+                        if let url = URL(string: source.url), ["http", "https"].contains(url.scheme?.lowercased() ?? ""), url.host?.isEmpty == false {
+                            Link(destination: url) { Text(verbatim: title) }.buttonStyle(.link)
+                        } else {
+                            Text(verbatim: title)
+                        }
+                        Text(verbatim: source.url).foregroundStyle(.secondary).textSelection(.enabled)
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+                ForEach(Array(web.skippedURLs.enumerated()), id: \.offset) { _, url in
+                    Text(verbatim: url).foregroundStyle(.secondary).textSelection(.enabled)
+                }
+                if web.skippedCount > web.skippedURLs.count { Text("…").foregroundStyle(.secondary) }
+            }
+        }
+        .font(.system(size: 12))
+    }
+
+    private func chip(disclosure: Bool) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: "magnifyingglass").accessibilityHidden(true)
+            Text(label)
+            if disclosure {
+                Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                    .font(.system(size: 9, weight: .semibold)).accessibilityHidden(true)
+            }
+        }
+        .foregroundStyle(.secondary).padding(.horizontal, 8).padding(.vertical, 4).frame(minHeight: 22)
+        .background(Color.primary.opacity(0.06), in: Capsule())
+    }
+}
+
+struct AssistantWebResearchChip: View {
+    var body: some View {
+        HStack(spacing: 5) {
+            ProgressView().controlSize(.mini)
+            Text(L("조사 중", "Researching"))
+            Text("·")
+            Button(L("취소", "Cancel")) {}.buttonStyle(.plainHit).disabled(true)
+        }
+        .font(.system(size: 12)).foregroundStyle(.secondary)
+        .padding(.horizontal, 8).frame(minHeight: 22)
+        .background(Color.primary.opacity(0.06), in: Capsule())
+    }
+}
+
 // 활동: the assistant lane's right panel. One row per turn or digest (AIAssistant's runs/), a row opens its whole course:
 // why it woke → what it read → the tools it used (input and result) → the result, the quiet ones' unsent answer too.
 final class AssistantActivityState: ObservableObject {

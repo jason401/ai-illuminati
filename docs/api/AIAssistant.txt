@@ -11,6 +11,7 @@ AssistantCenter.UndoResult.changedSince(_:) | case changedSince(String)
 AssistantCenter.UndoResult.done | case done
 AssistantCenter.UndoResult.failed(_:) | case failed(String)
 AssistantCenter.WebLedger | struct WebLedger
+AssistantCenter.WebLedger.enabled | var enabled: Bool { get }
 AssistantCenter.WebLedger.fetchCount | var fetchCount: Int { get }
 AssistantCenter.WebLedger.privateRead | var privateRead: Bool { get }
 AssistantCenter.WebLedger.searchCount | var searchCount: Int { get }
@@ -163,6 +164,7 @@ AssistantCenter.useGrant(_:) | @discardableResult func useGrant(_ tool: String) 
 AssistantCenter.userMemory | var userMemory: (String) -> String
 AssistantCenter.wakesToday | var wakesToday: Int { get }
 AssistantCenter.webLedger(for:) | func webLedger(for room: UUID) -> AssistantCenter.WebLedger?
+AssistantCenter.webResearchRunning | @Published var webResearchRunning: Bool { get set }
 AssistantCenter.working | @Published var working: AssistantTrigger.Kind? { get set }
 AssistantContext | enum AssistantContext
 AssistantContext.isQuiet(_:) | static func isQuiet(_ answer: String) -> Bool
@@ -580,9 +582,13 @@ AssistantSettings.synced | var synced: [AssistantSource] { get }
 AssistantSettings.title(of:) | func title(of source: AssistantSource) -> String
 AssistantSettings.todoSource | var todoSource: String?
 AssistantSettings.todoTitle | var todoTitle: String?
+AssistantSettings.trustedWebSites | var trustedWebSites: [String] { get }
+AssistantSettings.usesWeb | var usesWeb: Bool { get }
 AssistantSettings.webAISearchDaily | var webAISearchDaily: Int?
+AssistantSettings.webEnabled | var webEnabled: Bool?
 AssistantSettings.webSearch | var webSearch: String?
 AssistantSettings.webSearchMode | var webSearchMode: String { get }
+AssistantSettings.webTrustedSites | var webTrustedSites: [String]?
 AssistantSource | struct AssistantSource
 AssistantSource.allCases | static var allCases: [AssistantSource] { get }
 AssistantSource.builtIn | static let builtIn: [AssistantSource]
@@ -807,6 +813,18 @@ LaneMessage.pictures | var pictures: [UUID]?
 LaneMessage.plan | var plan: UUID?
 LaneMessage.text | var text: String
 LaneMessage.trigger | var trigger: String?
+LaneMessage.web | var web: LaneWebActivity?
+LaneWebActivity | struct LaneWebActivity
+LaneWebActivity.Source | struct Source
+LaneWebActivity.Source.init(from:) | init(from decoder: any Decoder) throws
+LaneWebActivity.Source.title | let title: String
+LaneWebActivity.Source.url | let url: String
+LaneWebActivity.fetchCount | let fetchCount: Int
+LaneWebActivity.init(from:) | init(from decoder: any Decoder) throws
+LaneWebActivity.searchCount | let searchCount: Int
+LaneWebActivity.skippedCount | let skippedCount: Int
+LaneWebActivity.skippedURLs | let skippedURLs: [String]
+LaneWebActivity.sources | let sources: [LaneWebActivity.Source]
 LedgerItem | struct LedgerItem
 LedgerItem.Kind | enum Kind
 LedgerItem.Kind.deadline | case deadline

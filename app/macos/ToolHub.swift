@@ -353,11 +353,9 @@ enum AssistantWeb {
     /// The clean run for an address the turn may not open itself (7/8 connects it): url, room → the result. nil: not yet.
     static var cleanRun: ((String, UUID) -> [String: Any])?
 
-    static func offered(_ profile: AssistantProfile) -> Bool { [.user, .background, .tainted].contains(profile) }
-    // A turn nobody watches leaves out what the user switched off for such turns (solo_web_search, solo_web_fetch).
     static func offered(_ profile: AssistantProfile, _ name: String, ledger: AssistantCenter.WebLedger?) -> Bool {
-        guard offered(profile) else { return false }
-        guard let ledger, ledger.solo else { return true }
+        guard [.user, .background, .tainted].contains(profile), let ledger, ledger.enabled else { return false }
+        guard ledger.solo else { return true }
         return name == "web_search" ? ledger.soloSearch : ledger.soloFetch
     }
     private static func tool(_ name: String, _ description: String, _ argument: String) -> [String: Any] {
@@ -365,9 +363,9 @@ enum AssistantWeb {
          "inputSchema": ["type": "object", "properties": [argument: ["type": "string"]], "required": [argument]] as [String: Any]]
     }
     static let definitions: [[String: Any]] = [
-        tool("web_search", "Search the web. query: what to look for (a turn that read private writing sends at most 120 characters). Results are numbered sources of this turn; only their addresses, and the ones the user wrote, open directly with web_fetch.",
+        tool("web_search", "Search the web. query: what to look for (a turn that read private writing sends at most 120 characters). Results are numbered sources of this turn.",
              "query"),
-        tool("web_fetch", "Read one web page as text (at most 12,000 characters). url: exactly as the user wrote it or as a web_search result gave it; other addresses are not opened directly.",
+        tool("web_fetch", "Read one web page as text (at most 12,000 characters). url: an address the user wrote, an exact web_search result, or a domain in the user's trusted list. Trusted sites open directly only in a user turn without a private read.",
              "url"),
     ]
 
@@ -384,7 +382,7 @@ enum AssistantWeb {
         let asked = (arguments["query"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !asked.isEmpty else { return result("web_search needs a query", failed: true) }
         let decided: (query: String, verdict: AssistantPolicy.WebVerdict)? = gate.withLock {
-            guard let ledger = center.webLedger(for: room) else { return nil }
+            guard let ledger = center.webLedger(for: room), ledger.enabled else { return nil }
             let verdict = AssistantPolicy.searchVerdict(directSearches: ledger.searchCount, userTurn: !ledger.solo, soloOn: ledger.soloSearch)
             if verdict == .direct { center.noteToolCall("web_search", for: room) }
             return (AssistantPolicy.searchQuery(asked, privateRead: ledger.privateRead), verdict)
@@ -430,6 +428,9 @@ enum AssistantWeb {
         }
         var failures: [String] = []
         for account in able {
+            guard center.webLedger(for: room)?.enabled == true else {
+                return (LocalAgent.Output(L("비서 웹 검색이 중단됐어요.", "Assistant web search stopped."), failed: true), "ai")
+            }
             guard center.store.takeAISearch(limit: daily, now: center.now()) else {
                 return (LocalAgent.Output(L("오늘 AI 검색 한도(\(daily)회)를 다 썼어요. SearXNG가 켜지거나 내일이면 다시 찾을 수 있어요.",
                                             "Today's AI search limit (\(daily)) is used up. Search again once SearXNG runs, or tomorrow."), failed: true), "ai-limit")
@@ -451,7 +452,7 @@ enum AssistantWeb {
         // nil: the turn has ended, so nothing more is asked.
         func judge(_ address: String, reads: Int? = nil, from: String? = nil) -> (verdict: AssistantPolicy.WebVerdict, reads: Int)? {
             let decided: (AssistantPolicy.WebVerdict, Int)? = gate.withLock {
-                guard let now = center.webLedger(for: room) else { return nil }
+                guard let now = center.webLedger(for: room), now.enabled else { return nil }
                 let reads = reads ?? now.fetchCount
                 let verdict = AssistantPolicy.fetchVerdict(address, seen: now.seenURLs, privateRead: now.privateRead, userTurn: !now.solo,
                                                            directReads: reads, routineTools: routine, soloOn: now.soloFetch)

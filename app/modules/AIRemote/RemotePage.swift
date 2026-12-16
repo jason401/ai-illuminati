@@ -47,6 +47,9 @@ public enum RemotePage {
             "assistantWork": L("작업 채팅 열기", "Open work chat"),
             "assistantUndo": L("되돌리기", "Undo"),
             "assistantUndone": L("되돌림", "undone"),
+            "assistantWebCounts": L("검색 {search} · 읽음 {fetch}", "Searches {search} · Reads {fetch}"),
+            "assistantWebSkipped": L("못 연 링크 {n}개", "Links not opened ({n})"),
+            "assistantWebResearching": L("조사 중", "Researching"),
             "assistantApply": L("적용", "Apply"),
             "assistantCancel": L("취소", "Cancel"),
             "assistantReadOnly": L("읽기만 승인", "Approve read-only"),
@@ -562,6 +565,18 @@ mark { background:rgba(255,214,10,.45); color:inherit; border-radius:3px; paddin
 .aline span { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .aline.full span { white-space:normal; overflow-wrap:anywhere; }
 .achips button { flex:none; background:none; color:var(--accent); font-size:13px; padding:2px 4px; }
+.aweb { align-self:stretch; min-width:0; color:var(--dim); font-size:13px; }
+.aweb summary, .awebpill { display:inline-block; background:var(--fill); border-radius:16px; padding:6px 10px; }
+.aweb summary { cursor:pointer; list-style:none; }
+.aweb summary::-webkit-details-marker { display:none; }
+.aweb summary::after { content:' ›'; }
+.aweb[open] summary::after { content:' ⌄'; }
+.awebsources { margin:6px 0 0 9px; padding-left:9px; border-left:2px solid var(--line); overflow-wrap:anywhere; }
+.awebsources > div { margin:5px 0; }
+.awebsources a { display:block; color:var(--accent); }
+.awebsources small { display:block; font-size:12px; }
+.awebresearch { margin:0 0 12px; color:var(--dim); font-size:13px; }
+.awebresearch button { font:inherit; color:inherit; background:none; border:0; padding:0; opacity:.65; }
 .alink { display:inline-block; color:var(--accent); font-size:14px; text-decoration:none; margin-top:6px; }
 .amenu { display:none; }
 #turns.aworking .amenu [data-assistant^="forget/"] { display:none; }
@@ -2597,6 +2612,21 @@ function assistantPlan(p, owner, action) {
   return '<details class="adone" data-open="' + esc(p.id) + '"><summary>' + esc(head) + '</summary><div class="asub">' + esc([kind, p.access && label(p.access)].filter(Boolean).join(' · ')) + '</div>' + lines +
     (p.result ? '<div class="asub">' + esc(p.result) + '</div>' : '') + '</details>';
 }
+function assistantWeb(m) {
+  const w = m.web, sources = w.sources || [], skipped = w.skippedURLs || [], labels = [];
+  if (w.searchCount || w.fetchCount || sources.length) labels.push(S.assistantWebCounts.replace('{search}', w.searchCount).replace('{fetch}', w.fetchCount));
+  if (w.skippedCount) labels.push(S.assistantWebSkipped.replace('{n}', w.skippedCount));
+  const label = '🔎 ' + esc(labels.join(' · '));
+  if (!sources.length && !skipped.length) return '<div class="aweb"><span class="awebpill">' + label + '</span></div>';
+  const rows = sources.map(s => {
+    const title = esc(s.title || s.url);
+    let href;
+    try { const u = new URL(s.url); if (/^https?:$/.test(u.protocol) && u.hostname) href = u.href; } catch {}
+    return '<div>' + (href ? '<a href="' + esc(href) + '" target="_blank" rel="noopener noreferrer">' + title + '</a>' : title)
+      + '<small>' + esc(s.url) + '</small></div>';
+  }).join('') + skipped.map(url => '<div><small>' + esc(url) + '</small></div>').join('') + (w.skippedCount > skipped.length ? '…' : '');
+  return '<details class="aweb" data-open="web-' + esc(m.id) + '"><summary>' + label + '</summary><div class="awebsources">' + rows + '</div></details>';
+}
 function assistantTurn(m, state, action, day) {
   const el = document.createElement('div'), mine = m.kind === 'user';
   el.className = 'turn' + (mine ? ' mine' : '');
@@ -2628,6 +2658,7 @@ function assistantTurn(m, state, action, day) {
     if (spoken && m.handoff) h += '<div class="aline"><span>↻ ' + esc(m.handoff) + '</span></div>';
     if (m.kind === 'link' && m.text) h += '<div class="aline"><span>' + esc(m.text.replace(/^↳ /, '')) + '</span></div>';
     else if (m.text && !(m.kind === 'note' && m.text === '…')) h += '<div class="md">' + markdown(m.text) + '</div>';
+    if (m.web) h += assistantWeb(m);
     if (m.kind === 'plan' && m.plan) h += assistantPlan(m.plan, state.owner, action);
     if (m.kind === 'rule' && !m.decided) h += '<div class="acard"><div class="atag">' + esc(S.assistantRuleTag) + '</div>' + (state.owner ? '<div class="buttons">' +
       action('rule/' + m.id + '/add', S.assistantRule, 'allow') + action('rule/' + m.id + '/decline', S.assistantDecline, 'deny') + '</div>' : '') + '</div>';
@@ -2681,7 +2712,7 @@ async function loadAssistant() {
     // Today's date too: past midnight "Today" moves to the day before.
     // The same answer object (a 304) has the same text: it is not serialized again every poll.
     if (state !== lastAssistantState) { lastAssistantState = state; lastAssistantText = stable(state.messages) + stable(state.silent || []) + stable(state.grants || []); }
-    const signature = lastAssistantText + state.name + state.enabled + state.owner + state.setup + state.ownerURL + state.working + new Date().toDateString();
+    const signature = lastAssistantText + state.name + state.enabled + state.owner + state.setup + state.ownerURL + state.working + !!state.webResearchRunning + new Date().toDateString();
     if (signature === lastAssistant) return;
     const scroll = $('chatScroll'), bottom = !lastAssistant || scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 100;
     lastAssistant = signature;
@@ -2737,6 +2768,13 @@ async function loadAssistant() {
       if (day) lastDay = day;
     }
     fold(null);
+    if (state.webResearchRunning) {
+      const research = document.createElement('div');
+      research.className = 'awebresearch';
+      research.innerHTML = '<span class="awebpill" role="status">' + esc(S.assistantWebResearching) +
+        ' · <button disabled>' + esc(S.assistantCancel) + '</button></span>';
+      want.push(research);
+    }
     // Into place in order: kept messages stay where they are (no reload), the rest is put in or taken out.
     const keep = new Set(want);
     [...list.childNodes].forEach(n => { if (!keep.has(n)) n.remove(); });

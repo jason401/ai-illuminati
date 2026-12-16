@@ -128,6 +128,9 @@ for variant in ["https://USER.example/café", userURL + "/", userURL + "#source"
 }
 expect(AssistantPolicy.SeenURLs().source(of: trustedURL) == .unknown, "the trusted allowlist defaults to empty")
 expect(seenURLs.source(of: "https://trusted.example/뉴스") == .trustedSite, "trust checks the raw host, regardless of the path")
+expect(seenURLs.source(of: "https://TRUSTED.Example/news") == .trustedSite
+       && AssistantPolicy.SeenURLs(trustedHosts: ["TRUSTED.EXAMPLE"]).source(of: trustedURL) == .trustedSite,
+       "DNS casing does not change a trusted host match")
 expect(AssistantPolicy.webTools == ["web_search", "web_fetch"] && AssistantPolicy.webTools.allSatisfy(AssistantPolicy.readsOutside),
        "both web tools still mark a turn as outside")
 for general: AssistantDecision in [.allow, .ask, .off] {
@@ -168,6 +171,10 @@ expect(AssistantLimits.turnSeconds == 300, "an assistant turn may run 300 s, so 
 expect(AssistantSettings().soloSearches && AssistantSettings().soloFetches
        && AssistantSettingKey.find("solo_web_search") != nil && AssistantSettingKey.find("solo_web_fetch") != nil,
        "alone, search and opening the user's or search addresses are on by default, with keys to switch them off")
+let webDefaults = AssistantSettings()
+expect(webDefaults.usesWeb && webDefaults.trustedWebSites.isEmpty && webDefaults.webSearchMode == "auto" && webDefaults.aiSearchesPerDay == 30
+       && ["web_enabled", "web_trusted_sites", "web_search", "web_ai_search_daily"].allSatisfy { AssistantSettingKey.find($0) != nil },
+       "web settings default to on, no trusted sites, automatic search and 30 AI searches")
 do {
     let saved = store.settings
     defer { store.settings = saved }
@@ -187,6 +194,9 @@ do {
     expect(AssistantContext.prompt(store: store, trigger: AssistantTrigger(kind: .brief, reason: "test")).contains("Web: off while you are alone")
            && AssistantContext.prompt(store: store, trigger: AssistantTrigger(kind: .user, reason: "test")).contains("on your own, even if"),
            "switched off, a turn alone is told so; the user's turn keeps the web")
+    off.webEnabled = false; store.settings = off
+    expect(AssistantContext.prompt(store: store, trigger: AssistantTrigger(kind: .user, reason: "test")).contains("Web: off (the user's setting)."),
+           "the master switch turns the web off in the user's turn too")
 }
 let queryPrefix = String(repeating: "한", count: 119) + "👩‍💻"
 let longQuery = queryPrefix + "남은 글"
@@ -470,6 +480,23 @@ expect(webCenter.send("🔗 <\(rawURL)> [local](\(localURL)) ftp://example.test/
        "the user can send the URL examples")
 spin { webCenter.working == nil }
 expect(finishedWebRoom.map { webCenter.webLedger(for: $0) == nil } == true, "the ledger is removed when the turn finishes")
+let webReply = webCenter.laneMessages.last!
+expect(webReply.web?.searchCount == 1 && webReply.web?.fetchCount == 1 && webReply.web?.skippedCount == 0
+       && webReply.web?.sources.map(\.title) == ["Result", "Page"] && webReply.web?.sources.map(\.url) == [searchURL, pageURL],
+       "the completed reply keeps the ledger counts and sources after the turn expires")
+let webMirror = try JSONDecoder().decode(AssistantStore.Mirror.self, from: JSONEncoder().encode(webStore.mirror(device: "web-host")))
+expect(webMirror.messages.last?.web == webReply.web && webStore.recent(1).last?.web == webReply.web && webMirror.messages.first?.web == nil,
+       "the disk and Mac sync codecs preserve the chip, and older messages decode without one")
+let phoneState = try JSONSerialization.jsonObject(with: JSONSerialization.data(withJSONObject: webCenter.remote())) as? [String: Any]
+let phoneRows = phoneState?["messages"] as? [[String: Any]]
+let phoneWeb = phoneRows?.last?["web"] as? [String: Any]
+expect(phoneWeb?["searchCount"] as? Int == 1 && phoneWeb?["fetchCount"] as? Int == 1
+       && phoneWeb?["sources"] as? [[String: String]] == [["title": "Result", "url": searchURL], ["title": "Page", "url": pageURL]]
+       && phoneRows?.first?["web"] == nil && phoneState?["webResearchRunning"] == nil,
+       "the iPhone gets structured counts and sources, with no inactive chip or research status")
+webCenter.forget(webReply.id)
+expect(webStore.recent(1).last?.web == nil && (webCenter.remote()["messages"] as? [[String: Any]])?.last?["web"] == nil,
+       "forgetting clears the web activity on disk and in the phone response")
 
 for (name, privateRead) in [
     ("mail_read", true), ("ai-face__mail_read", true), ("ai-face__kakao_read", true), ("ai-face__messages_search", true),
@@ -501,6 +528,7 @@ webCenter.runTurn = { turn in
     expect(webCenter.webLedger(for: turn.room)?.userURLs.isEmpty == true, "wake payload URLs supply no user-message evidence")
     webCenter.recordSkippedWebURL(pageURL, for: turn.room)
     expect(webCenter.webLedger(for: turn.room)?.skippedURLs == [pageURL], "an unopened URL is kept during a solo turn")
+    webCenter.recordSkippedWebURL(pageURL, for: turn.room)
     finishedWebRoom = turn.room
     return .failure(.noEngine)
 }
@@ -510,6 +538,12 @@ webCenter.tick()
 spin { webCenter.working == nil }
 expect(finishedWebRoom.map { webCenter.webLedger(for: $0) == nil } == true && webStore.wakes.isEmpty,
        "the ledger is removed when the solo turn fails")
+let failedWeb = webCenter.laneMessages.last?.web
+expect(webCenter.laneMessages.last?.kind == .note && failedWeb?.skippedCount == 1 && failedWeb?.skippedURLs == [pageURL] && failedWeb?.sources.isEmpty == true,
+       "the missed links chip survives a failed solo turn and counts each URL once")
+let followUp = AssistantContext.prompt(store: webStore, trigger: AssistantTrigger(kind: .user, reason: "Which links did you skip?"))
+expect(followUp.contains(pageURL) && webStore.lookup(pageURL, source: "lane").contains { $0.contains(pageURL) },
+       "a later turn still sees and can look up the missed URLs from the chip")
 webCenter.enabled = false
 
 // Routines: a list the user owns. Old settings become rows with the ids the budget already keys by; a new install starts
@@ -518,6 +552,8 @@ let oldJSON: [String: Any] = ["engines": [], "floor": 10, "briefOn": false, "bri
                               "nightTime": 1410, "quietFrom": 1380, "quietTo": 480, "dailyWakes": 30, "mailWatch": true, "mailMinutes": 10,
                               "important": [], "readFolders": [], "calendarWatch": true]
 let oldSettings = try JSONDecoder().decode(AssistantSettings.self, from: JSONSerialization.data(withJSONObject: oldJSON))
+expect(oldSettings.usesWeb && oldSettings.trustedWebSites.isEmpty && oldSettings.soloSearches && oldSettings.soloFetches
+       && oldSettings.webSearchMode == "auto" && oldSettings.aiSearchesPerDay == 30, "settings from before web settings get the same web defaults")
 let migrated = oldSettings.routineList
 expect(migrated.map(\.id) == ["brief", "evening", "night", "watch-mail", "watch-calendar"] && migrated[0].on == false && migrated[1].time == 1140
        && migrated[2].on && migrated[2].isSystem && migrated[2].time == 1410 && migrated[3].when == .change && migrated[3].sources == ["mail", "notion"],

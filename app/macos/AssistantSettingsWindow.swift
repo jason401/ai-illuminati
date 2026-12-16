@@ -73,6 +73,7 @@ private final class AssistantWindowState: ObservableObject {
     @Published var showExpired = false
     @Published var message = ""
     @Published var undoAgain: (id: String, why: String)?
+    @Published var webSites = ""
 }
 
 struct AssistantSettingsView: View {
@@ -130,7 +131,9 @@ struct AssistantSettingsView: View {
         case .engines: engines
         case .routines: group { AssistantRoutinesPage(center: center) }
         case .sources: group { AssistantSourcesPage(center: center, syncLine: syncLine) }
-        case .connect: connect
+        case .connect:
+            web
+            connect
         case .limits: limits
         case .memory: memory
         case .history: history
@@ -235,6 +238,65 @@ struct AssistantSettingsView: View {
                 }
             }
         }.disabled(!editable)
+    }
+
+    private var web: some View {
+        let savedSites = shown.trustedWebSites.joined(separator: "\n")
+        let sites = state.webSites.components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        var draft = shown
+        draft.webTrustedSites = sites
+        let validSites = draft.trustedWebSites == sites
+        let soloMode = (shown.soloSearches ? 1 : 0) + (shown.soloFetches ? 2 : 0)
+        return group {
+            Text(L("웹", "Web")).font(.headline)
+            Toggle(L("웹 사용", "Use the web"), isOn: Binding(get: { shown.usesWeb }, set: { center.settings.webEnabled = $0 }))
+            Group {
+                Picker(L("혼자 실행할 때", "When running alone"), selection: Binding(
+                    get: { soloMode },
+                    set: { mode in
+                        var settings = center.settings
+                        settings.soloWebSearch = mode == 1 || mode == 3
+                        settings.soloWebFetch = mode == 2 || mode == 3
+                        center.settings = settings
+                    })) {
+                    Text(L("검색 + 검색 결과 링크", "Search and open result links")).tag(3)
+                    if soloMode == 1 { Text(L("검색만", "Search only")).tag(1) }
+                    if soloMode == 2 { Text(L("링크 열기만", "Open links only")).tag(2) }
+                    Text(L("끔", "Off")).tag(0)
+                }
+                Picker(L("검색 방법", "Search method"), selection: Binding(get: { shown.webSearchMode }, set: { center.settings.webSearch = $0 })) {
+                    Text(L("자동", "Auto")).tag("auto")
+                    Text("SearXNG").tag("searxng")
+                    Text(L("AI 계정", "AI account")).tag("ai")
+                }
+                Stepper(L("AI 검색 하루 한도 \(shown.aiSearchesPerDay)회", "Daily AI search limit: \(shown.aiSearchesPerDay)"),
+                        value: Binding(get: { shown.aiSearchesPerDay }, set: { center.settings.webAISearchDaily = $0 }),
+                        in: AssistantLimits.webAISearchDaily)
+                HStack {
+                    Text(L("믿는 사이트", "Trusted sites"))
+                    Spacer()
+                    Button(L("저장", "Save")) {
+                        center.settings.webTrustedSites = sites
+                        state.webSites = sites.joined(separator: "\n")
+                    }
+                    .disabled(!validSites || sites == shown.trustedWebSites)
+                }
+                TextEditor(text: $state.webSites)
+                    .font(.system(.body, design: .monospaced)).frame(height: 72)
+                    .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(Color.primary.opacity(0.15)))
+                    .accessibilityLabel(L("믿는 사이트", "Trusted sites"))
+                note(L("줄마다 도메인 하나씩 입력해. 예: example.org. 대화 중 사적인 글을 읽기 전에는 이 도메인의 링크를 바로 열 수 있어.",
+                       "Enter one domain per line, such as example.org. In your turns, links on these exact domains can open directly before any private content is read."))
+                if !validSites {
+                    note(L("도메인 이름만 입력해 줘. 주소, 포트, 와일드카드는 제외해.", "Enter domain names only, without URLs, ports or wildcards."))
+                        .foregroundStyle(.red)
+                }
+            }.disabled(!shown.usesWeb)
+        }
+        .disabled(!center.enginesEditable)
+        .onAppear { state.webSites = savedSites }
+        .onChange(of: savedSites) { state.webSites = $0 }
     }
 
     private var limits: some View {

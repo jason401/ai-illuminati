@@ -159,7 +159,7 @@ public final class AssistantTools: ToolProvider {
             case "assistant_search_lane":
                 let limit = min(max(arguments["limit"] as? Int ?? 10, 1), 30)
                 let found = store.search(arguments["query"] as? String ?? "", limit: limit)
-                return Self.ok(found.isEmpty ? "(nothing)" : found.map { "\(AssistantContext.stamp($0.at)) [\($0.kind.rawValue)] \($0.text.prefix(500))" }.joined(separator: "\n"))
+                return Self.ok(found.isEmpty ? "(nothing)" : found.map { "\(AssistantContext.stamp($0.at)) [\($0.kind.rawValue)] \($0.contextText(limit: 500))" }.joined(separator: "\n"))
             case "assistant_propose_plan":
                 let goal = (arguments["goal"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !goal.isEmpty, let mode = AssistantPlan.Mode(rawValue: arguments["mode"] as? String ?? ""), [.chat, .todo].contains(mode) else {

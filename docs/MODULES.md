@@ -172,17 +172,22 @@ outside MCP); `AssistantCenter.noteToolCall` lets the tool gateway report each c
 TODOs or skills; public so the contract checks both. `assistant_fact_add(from_user:)` marks the user's word (rank 3); the
 assistant's own inference is rank 0 (2026-12-06).
 `AssistantCenter.webLedger(for:)` provides the app's web gate with a snapshot of the current turn's `WebLedger`.
-Its `seenURLs` passes the original user-message and search-result URLs to fetch policy. `solo`, `privateRead`,
+Its `seenURLs` passes the original user-message and search-result URLs and the user's exact trusted hosts to fetch policy. `solo`, `privateRead`,
 `searchCount` and `fetchCount` supply the turn's policy state. `recordWebSearchResults` accepts the backend's structured
 results. It and `recordWebFetchSource` collect title/URL pairs in `sources` for display, and `recordSkippedWebURL`
 collects unopened links in `skippedURLs` for solo turns. The ledger follows engine hand-offs and expires with the turn.
 비서 웹 4/8 (2026-12-16): `AssistantSettings.webSearch`/`webSearchMode` (auto, searxng, ai) and `webAISearchDaily`/
 `aiSearchesPerDay` (default 30, range `AssistantLimits.webAISearchDaily`) are the app's search backend choice and the isolated
-AI search's daily limit (setting keys `web_search`, `web_ai_search_daily`; the window gets them in 6/8).
+AI search's daily limit (setting keys `web_search`, `web_ai_search_daily`).
 비서 웹 5/8 (2026-12-16): `AssistantSettings.soloWebSearch`/`soloSearches` and `soloWebFetch`/`soloFetches` (default on,
 setting keys `solo_web_search`, `solo_web_fetch`) are the user's switches for turns nobody watches; the turn's
-`WebLedger.soloSearch`/`soloFetch` keep them from its start for the App's web gate. `AssistantLimits.turnSeconds` (300) is
+`WebLedger.soloSearch`/`soloFetch` give the turn's initial values to the App's web gate. `AssistantLimits.turnSeconds` (300) is
 the assistant run's timeout the App passes to `Answerer.ask`, public so the contract checks it.
+비서 웹 6/8: `LaneMessage.web` holds the optional `LaneWebActivity` for the lane and its synced copy. Its counts, source titles
+and URLs (`Source`) and skipped count and preview also go through `remote` for iPhone. `webResearchRunning` exposes the
+clean-run status to both screens. In Assistant Settings → Connections, `webEnabled`/`usesWeb` sets the master switch
+(`WebLedger.enabled` for the App's gate) and `webTrustedSites`/`trustedWebSites` stores the user's exact domains
+(keys `web_enabled`, `web_trusted_sites`, editable in the window).
 `AssistantStore.takeAISearch(limit:now:)` reads and counts one AI search in one step (`Budget.aiSearches`, reset each day), and
 `AssistantCenter.searchAccounts(for:)` gives the turn's engine first, then its other engines with usage left (pick()'s floor
 rule), so the App's ToolHub, which runs the search, never needs the turn's private state.

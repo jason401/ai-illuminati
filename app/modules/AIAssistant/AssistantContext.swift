@@ -160,7 +160,7 @@ public enum AssistantContext {
                 recent.map { message in
                     let who = message.kind == .user ? "User" + (message.device.map { " (\($0))" } ?? "") : name
                     let pictures = message.pictureIDs.isEmpty ? "" : " [\(message.pictureIDs.count) picture(s), seen in that turn]"
-                    return "\(stamp(message.at)) \(who) [\(message.kind.rawValue)]: " + String(message.text.prefix(laneChars)) + pictures
+                    return "\(stamp(message.at)) \(who) [\(message.kind.rawValue)]: " + message.contextText(limit: laneChars) + pictures
                 }.joined(separator: "\n"))
         }
         var body = ([head] + sections + [laneText(), why]).joined(separator: "\n\n")

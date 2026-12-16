@@ -3637,6 +3637,12 @@ func testImageEngine() {
     let room = chat.currentID
     let claude = Account(id: "img-claude", provider: .claude, name: "Claude")
     UserDefaults.app.removeObject(forKey: "localPictureOrder")
+    // No cloud picture maker: accounts an earlier test left in the test home's list (ChatGPT, Gemini) are made no makers here.
+    // Models on this Mac on, as the app starts (an earlier test may have turned them off in the shared settings).
+    let makersOff = m.pictureMakersOff, makersOn = m.pictureMakersOn, localWasOn = m.localEnabled
+    m.pictureMakersOff = Set(m.accounts.map(\.id)); m.pictureMakersOn = []
+    if !localWasOn { m.localEnabled = true }
+    defer { m.pictureMakersOff = makersOff; m.pictureMakersOn = makersOn; if !localWasOn { m.localEnabled = false } }
     expect(ImageEngine.order == .last && chat.pictureDrawers(for: claude, chat: room).count == 1 && chat.pictureDrawers(for: claude, chat: room)[0] == nil
            && chat.pictureRule(claude, chat: room).contains("ratio: 1:1") && chat.pictureRule(claude, chat: room).contains("from: image 3"),
            "Last with no cloud maker: this Mac draws, and the AI gets the local rule")

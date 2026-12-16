@@ -1528,18 +1528,19 @@ private func testUnusedSkills(project key: String) {
            && global.history().last { $0.name == "idle-regular" }.map { $0.action == .disable && $0.batch == first } == true,
            "the merge target holds both, the merged and the unneeded ones are off, in the review's batch")
     expect(KnowledgeReview.unusedSkills(projects: [key], now: at70).isEmpty, "a fixed skill gets a fresh 30/60 days; off ones are not up again")
-    expect(KnowledgeReview.undo(first) == nil && global.read("idle-trial")?.record.enabled == true && global.read("idle-regular")?.record.enabled == true
+    expect(KnowledgeReview.undo(first, now: at70) == nil && global.read("idle-trial")?.record.enabled == true && global.read("idle-regular")?.record.enabled == true
            && global.read("plot-guide")?.document.body == "Plot with labels."
            && scoped.read("idle-project", project: key)?.document.description == "Use when building the project",
            "the review's Undo turns them back on and restores the texts")
 
     // A locked target waits for the user and the unused one stays on; a skill locked since the material was made is refused.
-    let again = KnowledgeReview.unusedSkills(projects: [key], now: at70)
+    let nextReview = at70.addingTimeInterval(70 * day)
+    let again = KnowledgeReview.unusedSkills(projects: [key], now: nextReview)
     _ = global.setLocked("idle-regular", true)
     guard case .applied(let second) = KnowledgeReview.apply([
         KnowledgeDecision(candidate: s(trial.id), action: .merge, target: "idle-locked", body: "Locked body.\nPlot idle runs too."),
         KnowledgeDecision(candidate: s(regular.id), action: .disable),
-    ], meeting: UUID(), attendees: ["A", "B"], candidates: [], unused: again, now: at70)
+    ], meeting: UUID(), attendees: ["A", "B"], candidates: [], unused: again, now: nextReview)
     else { expect(false, "the second review applies"); return }
     expect(second.outcomes.map(\.result) == [.waiting, .refused] && second.outcomes[0].proposal?.body == "Locked body.\nPlot idle runs too."
            && global.read("idle-locked")?.document.body == "Locked body." && global.read("idle-trial")?.record.enabled == true

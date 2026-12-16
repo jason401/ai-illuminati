@@ -897,6 +897,18 @@ public final class AssistantCenter: ObservableObject {
         return rooms[room]?.web
     }
 
+    /// The accounts an isolated AI web search may use for this turn (비서 웹 4/8), in order: the turn's own engine, then the
+    /// turn's other engines, as pick() takes them (above the floor first; the user's turn then whatever has anything left,
+    /// a background turn nothing more). Signed-out ones never. nil: the turn has ended. Call on the main thread.
+    public func searchAccounts(for room: UUID) -> [Account]? {
+        lock.lock(); let state = rooms[room]; lock.unlock()
+        guard let state else { return nil }
+        let list = (state.accounts.filter { $0.id == state.engine } + state.accounts.filter { $0.id != state.engine }).filter { !signedOut($0) }
+        let above = list.filter { account in left(account).map { $0 > 0 && $0 >= settings.floor } ?? (state.profile == .user) }
+        guard state.profile == .user else { return above }
+        return above + list.filter { account in !above.contains { $0.id == account.id } && (left(account) ?? 0) > 0 }
+    }
+
     /// Only the app's search backend should call this with its structured results.
     public func recordWebSearchResults(_ results: [(title: String, url: String)], for room: UUID) {
         let webResults = results.filter { Self.isWebURL($0.url) }

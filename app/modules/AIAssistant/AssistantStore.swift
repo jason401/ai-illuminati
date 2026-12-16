@@ -283,17 +283,33 @@ public final class AssistantStore {
         public var ran: [String: String] = [:]   // slot (brief, evening, night) → the day it last ran
         public var seen: Date?          // the user last looked at the lane
         public var digests: Int? = nil  // cloud digests today (a budget of their own)
+        public var aiSearches: Int? = nil   // isolated AI web searches today (비서 웹 4/8)
     }
     public func budget(now: Date = Date()) -> Budget {
         lock.lock(); defer { lock.unlock() }
+        return today(now)
+    }
+    // Under the lock: today's budget, the counts started again on a new day.
+    private func today(_ now: Date) -> Budget {
         var b = read("budget.json", Budget.self) ?? Budget()
-        if b.day != Self.day(now) { b.day = Self.day(now); b.wakes = 0; b.digests = 0 }
+        if b.day != Self.day(now) { b.day = Self.day(now); b.wakes = 0; b.digests = 0; b.aiSearches = 0 }
         return b
     }
+    /// One isolated AI web search out of today's `limit`, read and counted in one step (a turn's searches may come at
+    /// once). false: today's are used up, or the count could not be saved; then no search may start.
+    public func takeAISearch(limit: Int, now: Date = Date()) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        var b = today(now)
+        guard (b.aiSearches ?? 0) < limit else { return false }
+        b.aiSearches = (b.aiSearches ?? 0) + 1
+        return write("budget.json", b)
+    }
+    // Read, changed and written in one step, so a change never writes over another's count.
     public func changeBudget(now: Date = Date(), _ change: (inout Budget) -> Void) {
-        var b = budget(now: now)
+        lock.lock(); defer { lock.unlock() }
+        var b = today(now)
         change(&b)
-        lock.lock(); write("budget.json", b); lock.unlock()
+        write("budget.json", b)
     }
     public func cursor(_ name: String) -> String? { lock.lock(); defer { lock.unlock() }; return (read("cursors.json", [String: String].self) ?? [:])[name] }
     public func setCursor(_ name: String, _ value: String) {

@@ -126,6 +126,7 @@ AssistantCenter.runPrompt(_:day:) | func runPrompt(_ id: String, day: String) ->
 AssistantCenter.runTurn | var runTurn: ((AssistantTurn) -> Result<String, AssistantFailure>)?
 AssistantCenter.running | var running: Bool { get }
 AssistantCenter.runs(day:) | func runs(day: String) -> [AssistantRun]
+AssistantCenter.searchAccounts(for:) | func searchAccounts(for room: UUID) -> [Account]?
 AssistantCenter.send(_:pictures:device:delivered:) | @discardableResult func send(_ text: String, pictures: [Data] = [], device: String? = nil, delivered: ((String?) -> Void)? = nil) -> String?
 AssistantCenter.setEngine(_:on:source:) | func setEngine(_ id: String, on: Bool, source: String? = nil)
 AssistantCenter.settingHistory(limit:) | func settingHistory(limit: Int = 200) -> [AssistantSettingChange]
@@ -282,6 +283,7 @@ AssistantLimits.recheck(_:) | static func recheck(_ kind: AssistantFact.Kind) ->
 AssistantLimits.routines | static let routines: Int
 AssistantLimits.statusRecheck | static let statusRecheck: TimeInterval
 AssistantLimits.wakeAhead | static let wakeAhead: ClosedRange<TimeInterval>
+AssistantLimits.webAISearchDaily | static let webAISearchDaily: ClosedRange<Int>
 AssistantOwner | struct AssistantOwner
 AssistantOwner.beat | var beat: Date
 AssistantOwner.busy | var busy: Bool?
@@ -513,6 +515,7 @@ AssistantSettingValue.shown | var shown: String { get }
 AssistantSettingValue.text(_:) | case text(String)
 AssistantSettings | struct AssistantSettings
 AssistantSettings.activityLog | var activityLog: Bool?
+AssistantSettings.aiSearchesPerDay | var aiSearchesPerDay: Int { get }
 AssistantSettings.allSources | var allSources: [AssistantSource] { get }
 AssistantSettings.autoRoutines | var autoRoutines: [String]?
 AssistantSettings.automatic | var automatic: [String] { get }
@@ -570,6 +573,9 @@ AssistantSettings.synced | var synced: [AssistantSource] { get }
 AssistantSettings.title(of:) | func title(of source: AssistantSource) -> String
 AssistantSettings.todoSource | var todoSource: String?
 AssistantSettings.todoTitle | var todoTitle: String?
+AssistantSettings.webAISearchDaily | var webAISearchDaily: Int?
+AssistantSettings.webSearch | var webSearch: String?
+AssistantSettings.webSearchMode | var webSearchMode: String { get }
 AssistantSource | struct AssistantSource
 AssistantSource.allCases | static var allCases: [AssistantSource] { get }
 AssistantSource.builtIn | static let builtIn: [AssistantSource]
@@ -594,6 +600,7 @@ AssistantSources.feedItems(_:feed:ignore:fields:) | static func feedItems(_ text
 AssistantSources.lineItems(_:prefix:) | static func lineItems(_ lines: [String], prefix: String) -> [SourceItem]
 AssistantStore | final class AssistantStore
 AssistantStore.Budget | struct Budget
+AssistantStore.Budget.aiSearches | var aiSearches: Int?
 AssistantStore.Budget.day | var day: String
 AssistantStore.Budget.digests | var digests: Int?
 AssistantStore.Budget.init(from:) | init(from decoder: any Decoder) throws
@@ -683,6 +690,7 @@ AssistantStore.settings | var settings: AssistantSettings { get set }
 AssistantStore.snapshot(_:) | func snapshot(_ source: AssistantSource) -> SourceSnapshot?
 AssistantStore.sourceState | var sourceState: (AssistantSource, AssistantSettings) -> AssistantSourceState
 AssistantStore.standard | static var standard: URL { get }
+AssistantStore.takeAISearch(limit:now:) | func takeAISearch(limit: Int, now: Date = Date()) -> Bool
 AssistantStore.takeChanges(_:) | func takeChanges(_ taken: [SourceChange])
 AssistantStore.takeDueWakes(now:) | func takeDueWakes(now: Date = Date()) -> [AssistantWake]
 AssistantStore.wakes | var wakes: [AssistantWake] { get }

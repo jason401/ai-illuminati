@@ -98,6 +98,9 @@ public struct RunConditions {
     public var model: String? = nil
     public var effort: String? = nil
     public var room: String? = nil                 // the chat or TODO whose Illuminati model stays (Illuminati.pin)
+    // The assistant's isolated search (LocalWeb.aiSearch): with web, search only. Claude gets WebSearch alone (no WebFetch,
+    // no Chrome, no CLAUDE.md), Codex the cached index (web_search="cached", no live pages) and no shell; others refuse.
+    public var searchOnly = false
     public struct ScreenTools {
         var arguments: (([String], URL) throws -> [String])?   // plain chats only; folders already have a bridge
         var finish: () -> Void
@@ -136,8 +139,9 @@ public enum Answerer {
     /// Tests: stands in for the AI inside the file-request loop (gets the prompt, returns its reply).
     static var replyForTests: ((String) -> Result<String, Failure>)?
     /// What a call would start: the program, its arguments and environment, its folder, and whether its whole
-    /// process group is stopped at the end. `cli` is the AI's own command line tool (inside `arguments` when wrapped).
-    struct Launch { var executable: String; var arguments: [String]; var environment: [String: String]; var directory: URL; var processGroup: Bool; var cli: String }
+    /// process group is stopped at the end. `cli` is the AI's own command line tool (inside `arguments` when wrapped);
+    /// `input` what goes to its standard input (the prompt, for Claude and Codex).
+    struct Launch { var executable: String; var arguments: [String]; var environment: [String: String]; var directory: URL; var processGroup: Bool; var cli: String; var input: Data? = nil }
     /// Tests: gets the launch instead of starting it, and gives the tool's reply (a missing tool counts as "<cli>").
     static var launchForTests: ((Launch) -> Result<String, Failure>)?
     /// Tests: the program started as the AI's own tool (a fake CLI), instead of the installed one.
@@ -400,14 +404,17 @@ public enum Answerer {
         let terminalAllowed = AICapabilities.rule(account, .terminal) != .off
         let webAllowed = AICapabilities.rule(account, .web) != .off
         let web = web && webAllowed
+        let searchOnly = web && run.searchOnly
+        if searchOnly && ![.claude, .codex].contains(account.provider) { return .failure(.failed("Only Claude and Codex search without reading pages.")) }
         run.beforeStart?()
         switch account.provider {
         case .claude:
             binary = ClaudeUsage.binary
             // Chrome (Claude in Chrome extension) only in answers the user watches, never in background calls.
-            let chrome = progress != nil && AICapabilities.rule(account, .chrome) == .on
-            let allowed = (web ? ["WebSearch,WebFetch"] : []) + (chrome ? [Self.chromeTools] : [])
-            let tools = (web ? ["--tools", "WebSearch,WebFetch"] : ["--tools", ""]) + (allowed.isEmpty ? [] : ["--allowedTools", allowed.joined(separator: ",")])
+            let chrome = !searchOnly && progress != nil && AICapabilities.rule(account, .chrome) == .on
+            let webTools = searchOnly ? "WebSearch" : "WebSearch,WebFetch"   // a page read would let a query out another way
+            let allowed = (web ? [webTools] : []) + (chrome ? [Self.chromeTools] : [])
+            let tools = (web ? ["--tools", webTools] : ["--tools", ""]) + (allowed.isEmpty ? [] : ["--allowedTools", allowed.joined(separator: ",")])
             arguments = ["-p", prompt] + tools + ["--no-session-persistence",
                          "--safe-mode", "--strict-mcp-config", "--mcp-config", "{\"mcpServers\":{}}", chrome ? "--chrome" : "--no-chrome"]
             if let session {
@@ -420,14 +427,15 @@ public enum Answerer {
         case .codex:
             binary = CodexUsage.binary
             // --search belongs before "exec" (it is a top-level option).
-            let search = web ? ["--search"] : []
+            let search = web && !searchOnly ? ["--search"] : []
             let disabledSearch = webAllowed ? [] : ["-c", "web_search=\"disabled\""]
-            let disabledShell = terminalAllowed && run.screenTools?.arguments == nil ? [] : ["-c", "features.shell_tool=false"]
-            arguments = disabledShell + disabledSearch + search + ["exec", "--skip-git-repo-check", "--sandbox", "read-only", "--ephemeral",
+            let cachedSearch = searchOnly ? ["-c", "web_search=\"cached\""] : []
+            let disabledShell = terminalAllowed && run.screenTools?.arguments == nil && !searchOnly ? [] : ["-c", "features.shell_tool=false"]
+            arguments = disabledShell + disabledSearch + cachedSearch + search + ["exec", "--skip-git-repo-check", "--sandbox", "read-only", "--ephemeral",
                          "--color", "never", "-C", chatDir, "-o", outFile, prompt]
             if let session {
                 arguments = disabledShell + ["-c", "sandbox_mode=\"read-only\"", "-c", "approval_policy=\"never\"",
-                             "-c", web ? "web_search=\"live\"" : "web_search=\"disabled\""]
+                             "-c", web ? (searchOnly ? "web_search=\"cached\"" : "web_search=\"live\"") : "web_search=\"disabled\""]
                 if let system = session.system { arguments += ["-c", "developer_instructions=" + tomlString(system)] }
                 arguments.append("exec")
                 if session.resume { arguments += ["resume"] }
@@ -544,6 +552,7 @@ public enum Answerer {
         // The app's own memory (MemoryStore, project memory) is the only one: Claude Code's auto memory would be a second,
         // hidden one per account folder that no other AI reads and no cleanup sees.
         if account.provider == .claude { executionEnvironment["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1" }
+        if account.provider == .claude, run.searchOnly { executionEnvironment["CLAUDE_CODE_DISABLE_CLAUDE_MDS"] = "1" }
         if account.provider == .claude, run.screenTools != nil {
             if run.folders == nil {
                 executionEnvironment["CLAUDE_CODE_DISABLE_CLAUDE_MDS"] = "1"
@@ -558,7 +567,7 @@ public enum Answerer {
         process.currentDirectoryURL = executionDirectory
         if let launchForTests {
             return launchForTests(Launch(executable: process.executableURL!.path, arguments: process.arguments ?? [], environment: executionEnvironment,
-                                         directory: executionDirectory, processGroup: run.processGroup, cli: binary))
+                                         directory: executionDirectory, processGroup: run.processGroup, cli: binary, input: inputData))
         }
         let out = Pipe(), err = Pipe()
         process.standardOutput = out

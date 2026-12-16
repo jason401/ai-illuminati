@@ -176,6 +176,12 @@ Its `seenURLs` passes the original user-message and search-result URLs to fetch 
 `searchCount` and `fetchCount` supply the turn's policy state. `recordWebSearchResults` accepts the backend's structured
 results. It and `recordWebFetchSource` collect title/URL pairs in `sources` for display, and `recordSkippedWebURL`
 collects unopened links in `skippedURLs` for solo turns. The ledger follows engine hand-offs and expires with the turn.
+비서 웹 4/8 (2026-12-16): `AssistantSettings.webSearch`/`webSearchMode` (auto, searxng, ai) and `webAISearchDaily`/
+`aiSearchesPerDay` (default 30, range `AssistantLimits.webAISearchDaily`) are the app's search backend choice and the isolated
+AI search's daily limit (setting keys `web_search`, `web_ai_search_daily`; the window gets them in 6/8).
+`AssistantStore.takeAISearch(limit:now:)` reads and counts one AI search in one step (`Budget.aiSearches`, reset each day), and
+`AssistantCenter.searchAccounts(for:)` gives the turn's engine first, then its other engines with usage left (pick()'s floor
+rule), so the App's ToolHub, which runs the search, never needs the turn's private state.
 `AssistantFact.checked`, `recheckAt` and `fromOutside`, `AssistantStore.dueFacts`/`markChecked` and `AssistantContext.nightCheck` give
 progress (30 days) and status (14 days) a check date: the night turn closes stale lines from mail, digests, Notion or the calendar and
 asks one morning question about the user's own; public so the contract checks the split. `AssistantForgotten`,
@@ -680,6 +686,11 @@ streams `LocalStream`/`PullStream`, `LocalModel.ask` and the Ollama requests):
   `fetch(follow:)` and `search(found:)` (2026-12-16, 비서 웹 3/8): the assistant's web in the App's ToolHub judges
   every redirect's next address again (AssistantPolicy.fetchVerdict) before it is asked, numbers results by the turn's
   sources and records their addresses as search evidence in the turn's ledger; both default to the old behavior.
+  `aiSearch(_:query:limit:run:cancellation:found:)` and `RunConditions.searchOnly` (2026-12-16, 비서 웹 4/8): the
+  assistant's search when SearXNG does not answer, by one account's own search with nothing but the query in its prompt;
+  `searchOnly` keeps that call from reading pages (Claude WebSearch alone without CLAUDE.md, Codex web_search="cached" and
+  no shell), since a page read would carry the query to any address. The reply is read back into `search`'s shape, so its
+  URLs reach the turn's ledger the same way. The App keeps choosing accounts and the daily limit.
   `LocalHands.usable` (2026-12-03): hands on and a model not known to refuse tools (Ollama's capabilities, else one
   whose first loop request failed over tools, kept as `Spec.tools`), so the chat's short prompt promises tools and web
   only when the loop will run.

@@ -92,6 +92,108 @@ public enum LocalWeb {
         }.joined(separator: "\n\n"))
     }
 
+    /// web_search by one AI account's own search, isolated (비서 웹 4/8): its prompt is the query and the reply format only (no
+    /// name, memory, conversation or board), and `run` gets `searchOnly` (Claude WebSearch alone, Codex's cached index, no
+    /// page reads that could carry the query elsewhere). The reply is read back as results (`aiResults`) and given in
+    /// `search`'s shape, through the same `found`. Failed when the account could not answer (no usage left, signed out),
+    /// so the caller can try the next one; a reply without results is "No results".
+    public static func aiSearch(_ account: Account, query: String, limit: Int = 8, run: RunConditions, cancellation: DebateCancellation? = nil,
+                                found: (([(title: String, url: String)]) -> Int)? = nil) -> LocalAgent.Output {
+        let query = flat(query)
+        guard !query.isEmpty else { return LocalAgent.Output("web_search needs a query", failed: true) }
+        let limit = min(20, max(1, limit))
+        var run = run
+        run.searchOnly = true
+        let prompt = """
+        Search the web for: \(query)
+
+        Reply only with up to \(limit) results, most useful first, each as:
+        N. title
+           URL
+           one or two lines on what the page says
+        Use only results your search returned, with their real URLs. Nothing else.
+        """
+        let answer = Answerer.ask(account, prompt: prompt, timeout: 180, cancellation: cancellation, web: true, run: run)
+        if cancellation?.isCancelled == true { return LocalAgent.Output("Cancelled", failed: true) }
+        guard case .success(let text) = answer else {
+            let why: String
+            switch answer { case .failure(.failed(let reason)): why = reason; case .failure(.timedOut): why = "timed out"; default: why = "no tool" }
+            return LocalAgent.Output("The AI search failed (\(String(why.prefix(300)))).", failed: true)
+        }
+        let results = aiResults(text).prefix(limit)
+        guard !results.isEmpty else { return LocalAgent.Output("No results for “\(query)”") }
+        let first = found?(results.map { (title: $0.title, url: $0.url) }) ?? 1
+        return LocalAgent.Output(results.enumerated().map { index, result in
+            "\(index + first). \(result.title.isEmpty ? result.url : result.title)\n   \(result.url)" + (result.snippet.isEmpty ? "" : "\n   " + result.snippet)
+        }.joined(separator: "\n\n"))
+    }
+
+    /// An AI's search reply as results: each "N. title" (or "N) ", a Markdown link, bold) starts one, its first http(s)
+    /// address is the URL and up to two other lines are the summary. Entries without a web address and any other text
+    /// (a closing paragraph, a note) are dropped.
+    static func aiResults(_ text: String) -> [(title: String, url: String, snippet: String)] {
+        var results: [(title: String, url: String, snippet: String)] = []
+        var current: (title: String, url: String, lines: [String])?
+        func close() {
+            if let c = current, !c.url.isEmpty { results.append((c.title, c.url, c.lines.prefix(2).joined(separator: "\n   "))) }
+            current = nil
+        }
+        // "[text](url)" → text and url; a bare address, maybe in <>, without what ends a sentence after it.
+        func link(_ line: String) -> (text: String, url: String?) {
+            if let open = line.range(of: "]("), let start = line.firstIndex(of: "["), start < open.lowerBound,
+               let end = line[open.upperBound...].firstIndex(of: ")") {
+                let address = String(line[open.upperBound..<end])
+                let rest = (line[..<start] + line[line.index(after: start)..<open.lowerBound] + line[line.index(after: end)...])
+                return (String(rest), webAddress(address))
+            }
+            let words = line.split(whereSeparator: { $0.isWhitespace })
+            guard let word = words.first(where: { $0.contains("http://") || $0.contains("https://") }), let url = webAddress(String(word)) else { return (line, nil) }
+            return (words.filter { $0 != word }.joined(separator: " "), url)
+        }
+        func clean(_ text: String) -> String {
+            flat(text.replacingOccurrences(of: "**", with: "").replacingOccurrences(of: "__", with: "").replacingOccurrences(of: "`", with: ""))
+                .trimmingCharacters(in: CharacterSet(charactersIn: " -–—:|"))
+        }
+        for raw in text.components(separatedBy: .newlines) {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            if line.isEmpty { continue }
+            let digits = line.prefix { $0.isNumber }
+            if !digits.isEmpty, digits.count <= 2, let mark = line.dropFirst(digits.count).first, mark == "." || mark == ")" {
+                close()
+                let found = link(String(line.dropFirst(digits.count + 1)))
+                current = (String(clean(found.text).prefix(300)), found.url ?? "", [])
+                continue
+            }
+            guard current != nil else { continue }
+            let stripped = line.hasPrefix("- ") || line.hasPrefix("* ") || line.hasPrefix("• ") ? String(line.dropFirst(2)) : line
+            let found = link(stripped)
+            if current!.url.isEmpty, let url = found.url {
+                current!.url = url
+                let rest = clean(found.text)
+                if !rest.isEmpty && !["url", "link", "source"].contains(rest.lowercased()) { current!.lines.append(String(rest.prefix(300))) }
+            } else {
+                let summary = clean(stripped)
+                if !summary.isEmpty { current!.lines.append(String(summary.prefix(300))) }
+            }
+        }
+        close()
+        return results
+    }
+
+    // An http(s) address with a host, without the <> or sentence marks around it; nil otherwise. A closing parenthesis
+    // stays when the address opened one (https://en.wikipedia.org/wiki/Heat_(film)).
+    static func webAddress(_ text: String) -> String? {
+        var address = text.trimmingCharacters(in: CharacterSet(charactersIn: " <>[]\"'`*"))
+        if let start = address.range(of: "http") { address = String(address[start.lowerBound...]) }
+        while let last = address.last {
+            let unopened = last == ")" && address.filter({ $0 == "(" }).count < address.filter({ $0 == ")" }).count
+            guard ".,;:!?>]\"'`*".contains(last) || unopened else { break }
+            address.removeLast()
+        }
+        guard let url = URL(string: address), web(url) else { return nil }
+        return address
+    }
+
     /// Tests: stands in for the network (the request → its body and HTTP status; nil: no connection).
     /// A 3xx status's body is the redirect's Location; the type is read from the body (HTML, JSON, %PDF and so on).
     public static var loadForTests: ((URLRequest) -> (Data, Int)?)?

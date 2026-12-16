@@ -13,6 +13,7 @@ public enum AssistantLimits {
     public static let routines = 40, feeds = 20                   // rows in each list
     public static let pastDays = 1...60, futureDays = 7...120     // what the board remembers around today
     public static let digestCloudDaily = 0...50                   // cloud digests a day (separate from wakes)
+    public static let webAISearchDaily = 0...200                  // isolated AI web searches a day
     public static let floor = 0.0...95.0                          // % an engine keeps for the user
     public static let contextChars = 56_000                       // one turn's prompt
     public static let pictures = 4                                // a user message's pictures

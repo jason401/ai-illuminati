@@ -188,6 +188,8 @@ public struct AssistantSettings: Codable, Equatable {
     public var feeds: [AssistantFeed]? = nil
     public var everyMinimum: Int? = nil        // the shortest "every N" a routine may have (minutes)
     public var enginesOff: [String]? = nil     // account ids the assistant never uses (they keep their place in the order)
+    public var webSearch: String? = nil        // web_search's way: auto (SearXNG, else an isolated AI search), searxng, ai
+    public var webAISearchDaily: Int? = nil    // isolated AI searches a day at most (they use subscription usage)
     // A new install reads only the TODO board; anything else is an added source (an outside server's read tool).
     public init() { routines = AssistantRoutine.starter; sources = [AssistantSource.todo.rawValue] }
 
@@ -197,6 +199,8 @@ public struct AssistantSettings: Codable, Equatable {
     public var synced: [AssistantSource] { AssistantSource.builtIn.filter { (sources ?? [$0.rawValue]).contains($0.rawValue) } }
     public var digestMode: String { digest ?? "auto" }
     public var cloudDigests: Int { digestCloud ?? 20 }
+    public var webSearchMode: String { webSearch ?? "auto" }
+    public var aiSearchesPerDay: Int { webAISearchDaily ?? 30 }
     public var chatCanChange: Bool { chatSettings ?? true }
     public var automatic: [String] { autoRoutines ?? [] }
     public var logsActivity: Bool { activityLog ?? true }

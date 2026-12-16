@@ -390,7 +390,7 @@ enum AssistantWeb {
                 : result("Not searched: you are alone in this turn and its searches are used up.")
         }
         var numbers: [Int] = []
-        let output = LocalWeb.search(["query": query]) { found in
+        let (output, backend) = backend(query, room: room, center: center) { found in
             gate.withLock {
                 let before = center.webLedger(for: room)?.sources.count ?? 0
                 center.recordWebSearchResults(found, for: room)
@@ -398,8 +398,42 @@ enum AssistantWeb {
                 return before + 1
             }
         }
-        audit(center, ["tool": "web_search", "query": query, "verdict": "direct", "sources": numbers, "ok": !output.failed])
+        audit(center, ["tool": "web_search", "query": query, "verdict": "direct", "backend": backend, "sources": numbers, "ok": !output.failed])
         return result(output.text, failed: output.failed)
+    }
+
+    // Which way one search goes (비서 웹 4/8), by the assistant's web_search setting: auto asks SearXNG and, when it does not
+    // answer (also while it installs), an isolated AI search; searxng and ai only that way. The AI search uses subscription
+    // usage, so it has a daily limit (web_ai_search_daily); its accounts are the turn's engine first, then the others with
+    // usage left (AssistantCenter.searchAccounts), Claude and Codex only (they can search without reading pages), each
+    // counted as it is asked, the next one tried while today's limit lasts. The second value names the way for the audit line.
+    private static func backend(_ query: String, room: UUID, center: AssistantCenter,
+                                found: @escaping ([(title: String, url: String)]) -> Int) -> (LocalAgent.Output, String) {
+        let read = { (center.settings.webSearchMode, center.settings.aiSearchesPerDay, center.searchAccounts(for: room)) }
+        let (mode, daily, accounts) = Thread.isMainThread ? read() : DispatchQueue.main.sync(execute: read)
+        var why = ""
+        if mode != "ai" {
+            let local = LocalWeb.search(["query": query], found: found)
+            if !local.failed || mode == "searxng" { return (local, "searxng") }
+            why = local.text
+        }
+        let able = (accounts ?? []).filter { [.claude, .codex].contains($0.provider) && AICapabilities.rule($0, .web) != .off }
+        guard !able.isEmpty else {
+            return (LocalAgent.Output((why.isEmpty ? "" : why + " ") + L("검색할 수 있는 AI 계정이 없어요 (사용량·로그인·웹 설정).", "No AI account can search now (usage, sign-in or its web switch)."), failed: true), "ai")
+        }
+        var failures: [String] = []
+        for account in able {
+            guard center.store.takeAISearch(limit: daily, now: center.now()) else {
+                return (LocalAgent.Output(L("오늘 AI 검색 한도(\(daily)회)를 다 썼어요. SearXNG가 켜지거나 내일이면 다시 찾을 수 있어요.",
+                                            "Today's AI search limit (\(daily)) is used up. Search again once SearXNG runs, or tomorrow."), failed: true), "ai-limit")
+            }
+            let output = LocalWeb.aiSearch(account, query: query, run: RunConditions.app(account).tagged("assistant-web-search"), found: found)
+            if !output.failed {
+                return (LocalAgent.Output("[searched by \(AssistantCenter.label(account)), isolated: only the query was sent]\n" + output.text), "ai")
+            }
+            failures.append(AssistantCenter.label(account) + ": " + output.text)
+        }
+        return (LocalAgent.Output(((why.isEmpty ? "" : why + " ") + failures.joined(separator: " ")), failed: true), "ai")
     }
 
     private static func fetch(_ arguments: [String: Any], room: UUID, center: AssistantCenter) -> [String: Any] {

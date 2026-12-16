@@ -112,6 +112,7 @@ public final class AssistantCenter: ObservableObject {
     public struct WebLedger {
         public let userURLs: [String]
         public let solo: Bool
+        public internal(set) var soloSearch = true, soloFetch = true   // the user's switches, read at the turn's start (a user's turn ignores them)
         public internal(set) var searchResultURLs: [String] = []
         public internal(set) var privateRead = false
         public internal(set) var searchCount = 0
@@ -687,7 +688,8 @@ public final class AssistantCenter: ObservableObject {
         var current = trigger
         var lane: [LaneMessage]?
         var images: [URL] = []
-        var userText = ""
+        // ① for a routine is an address in its instructions (the user's words, or a routine card the user approved).
+        var userText = trigger.routine == nil ? "" : trigger.instructions ?? ""
         if let id = trigger.message, let message = messages.first(where: { $0.id == id && !$0.isForgotten }) {
             if trigger.kind == .user && message.kind == .user { userText = message.text }
             current.payload = message.text
@@ -716,7 +718,8 @@ public final class AssistantCenter: ObservableObject {
         let turn = AssistantTurn(room: room, account: engine, prompt: prompt, profile: trigger.profile, workFolder: store.workFolder,
                                  readFolders: settings.readFolders, trigger: trigger, images: images)
         let record = beginRun(current, room: room, engine: engine, prompt: prompt, at: at, earlier: earlier)
-        let web = handoff?.web ?? WebLedger(userURLs: Self.userURLs(in: userText), solo: trigger.profile != .user)
+        let web = handoff?.web ?? WebLedger(userURLs: Self.userURLs(in: userText), solo: trigger.profile != .user,
+                                            soloSearch: settings.soloSearches, soloFetch: settings.soloFetches)
         lock.lock()
         rooms[room] = Room(profile: trigger.profile, message: trigger.message, engine: engine.id, name: Self.label(engine), folders: settings.readFolders,
                            accounts: orderedEngines, outside: trigger.tainted || handoff?.outside == true, routine: trigger.routine, chips: handoff?.chips ?? [], run: record,
@@ -751,14 +754,18 @@ public final class AssistantCenter: ObservableObject {
                     : AssistantStore.Question(night: at, checks: asked.checks, disputes: asked.disputes)
             }
             let text = answer.trimmingCharacters(in: .whitespacesAndNewlines)
+            let unopened = Self.unopenedNote(ended.web)
             if trigger.kind != .user && AssistantContext.isQuiet(text) {
                 store.dayLine(L("조용히 끝남", "Ended quietly") + " (\(trigger.kind.rawValue): \(trigger.reason.prefix(80)))")
                 var posted: UUID?
-                if !chips.isEmpty { var note = LaneMessage(at: at, kind: .note, text: "…", engine: Self.label(engine)); note.chips = chips; post(note); posted = note.id }
+                if !chips.isEmpty || unopened != nil {
+                    var note = LaneMessage(at: at, kind: .note, text: unopened ?? "…", engine: Self.label(engine)); note.chips = chips; post(note); posted = note.id
+                }
                 endRun(record, at: at) { $0.outcome = .quiet; $0.answer = AssistantRun.capped(text); $0.message = posted }
             } else {
                 let kind: LaneMessage.Kind = [.brief, .evening, .routine].contains(trigger.kind) ? .brief : .assistant
-                var message = LaneMessage(at: at, kind: kind, text: AssistantContext.isQuiet(text) ? "…" : text, engine: Self.label(engine), trigger: trigger.kind.rawValue)
+                let said = AssistantContext.isQuiet(text) ? "…" : text
+                var message = LaneMessage(at: at, kind: kind, text: unopened.map { said + "\n\n" + $0 } ?? said, engine: Self.label(engine), trigger: trigger.kind.rawValue)
                 if !chips.isEmpty { message.chips = chips }
                 if let handoff { message.handoff = Self.handoffLine(handoff.causes, to: engine) }
                 post(message)
@@ -797,7 +804,12 @@ public final class AssistantCenter: ObservableObject {
                 post(note)
                 endRun(record, at: at) { $0.outcome = .failed; $0.why = String(why.prefix(1000)); $0.message = note.id }
             } else {
-                endRun(record, at: at) { $0.outcome = .failed; $0.why = String(why.prefix(1000)) }
+                // The links it did not open stay with the user even when no engine answered.
+                var posted: UUID?
+                if let unopened = Self.unopenedNote(ended.web) {
+                    let note = LaneMessage(at: at, kind: .note, text: unopened, engine: Self.label(engine)); post(note); posted = note.id
+                }
+                endRun(record, at: at) { $0.outcome = .failed; $0.why = String(why.prefix(1000)); $0.message = posted }
                 store.dayLine(L("깨움 실패", "Wake failed") + " (\(trigger.kind.rawValue)): " + String(why.prefix(120)))
             }
         }
@@ -890,6 +902,17 @@ public final class AssistantCenter: ObservableObject {
         guard let parts = URLComponents(string: url), let scheme = parts.scheme?.lowercased(),
               scheme == "http" || scheme == "https" else { return false }
         return parts.host?.isEmpty == false
+    }
+
+    // A turn alone does not open what the user did not write or its search did not give (비서 웹 5/8): the user gets the
+    // count and the addresses as code, so a link from outside writing is shown, never made clickable.
+    static func unopenedNote(_ web: WebLedger) -> String? {
+        var seen = Set<String>()
+        let urls = web.skippedURLs.filter { seen.insert($0).inserted }
+        guard web.solo, !urls.isEmpty else { return nil }
+        let shown = urls.prefix(5).map { "`\(String($0.replacingOccurrences(of: "`", with: "%60").prefix(200)))`" }
+        return L("못 연 링크 \(urls.count)개: ", "Links not opened (\(urls.count)): ") + shown.joined(separator: ", ")
+            + (urls.count > shown.count ? " …" : "")
     }
 
     public func webLedger(for room: UUID) -> WebLedger? {

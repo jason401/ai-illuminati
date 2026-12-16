@@ -237,7 +237,7 @@ enum AssistantApp {
                 "-c", "features.shell_snapshot=false",
                 "-c", "allow_login_shell=false"]
         }
-        switch Answerer.ask(account, prompt: prompt, timeout: 180, images: images, run: conditions) {
+        switch Answerer.ask(account, prompt: prompt, timeout: AssistantLimits.turnSeconds, images: images, run: conditions) {
         case .success(let answer): return .success(answer)
         case .failure(.missingTool): return .failure(.noEngine)
         case .failure(.timedOut): return .failure(.failed(L("응답 시간이 지났어.", "The response timed out.")))

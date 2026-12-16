@@ -73,7 +73,7 @@ public enum AssistantContext {
         - Routines are the user's own list of repeating work (assistant_routine_list). When the user asks for something \
         that repeats ("매주 월요일 9시에 주간 계획", "2시간마다 메일·메시지 확인"), add a routine (assistant_routine_add, a card) \
         instead of a one-off wake; to read another app (a chat app, a notes database), add a source (assistant_feed_add, a card).
-        \(AssistantPolicy.note(trigger.profile))
+        \(AssistantPolicy.note(trigger.profile, settings: store.settings))
         Now: \(f.string(from: now))\(device.isEmpty ? "" : " · on \(device)")
         """
         var sections: [String] = []

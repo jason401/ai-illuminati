@@ -18,6 +18,8 @@ AssistantCenter.WebLedger.searchResultURLs | var searchResultURLs: [String] { ge
 AssistantCenter.WebLedger.seenURLs | var seenURLs: AssistantPolicy.SeenURLs { get }
 AssistantCenter.WebLedger.skippedURLs | var skippedURLs: [String] { get }
 AssistantCenter.WebLedger.solo | let solo: Bool
+AssistantCenter.WebLedger.soloFetch | var soloFetch: Bool { get }
+AssistantCenter.WebLedger.soloSearch | var soloSearch: Bool { get }
 AssistantCenter.WebLedger.sources | var sources: [(title: String, url: String)] { get }
 AssistantCenter.WebLedger.userURLs | let userURLs: [String]
 AssistantCenter.accessInfo | var accessInfo: (String) -> (blocked: Bool, irreversible: Bool)?
@@ -282,6 +284,7 @@ AssistantLimits.progressRecheck | static let progressRecheck: TimeInterval
 AssistantLimits.recheck(_:) | static func recheck(_ kind: AssistantFact.Kind) -> TimeInterval?
 AssistantLimits.routines | static let routines: Int
 AssistantLimits.statusRecheck | static let statusRecheck: TimeInterval
+AssistantLimits.turnSeconds | static let turnSeconds: TimeInterval
 AssistantLimits.wakeAhead | static let wakeAhead: ClosedRange<TimeInterval>
 AssistantLimits.webAISearchDaily | static let webAISearchDaily: ClosedRange<Int>
 AssistantOwner | struct AssistantOwner
@@ -371,11 +374,11 @@ AssistantPolicy.appReads | static let appReads: Set<String>
 AssistantPolicy.appTool(_:) | static func appTool(_ name: String) -> Bool
 AssistantPolicy.appWrites | static let appWrites: Set<String>
 AssistantPolicy.decide(_:_:present:outside:granted:routine:trusted:fetch:) | static func decide(_ name: String, _ rule: AssistantToolRule, present: Bool, outside: Bool, granted: Bool, routine: Bool = false, trusted: Bool = false, fetch: AssistantPolicy.WebVerdict? = nil) -> AssistantDecision
-AssistantPolicy.fetchVerdict(_:seen:privateRead:userTurn:directReads:routineTools:) | static func fetchVerdict(_ url: String, seen: AssistantPolicy.SeenURLs, privateRead: Bool, userTurn: Bool, directReads: Int = 0, routineTools: [String] = []) -> AssistantPolicy.WebVerdict
+AssistantPolicy.fetchVerdict(_:seen:privateRead:userTurn:directReads:routineTools:soloOn:) | static func fetchVerdict(_ url: String, seen: AssistantPolicy.SeenURLs, privateRead: Bool, userTurn: Bool, directReads: Int = 0, routineTools: [String] = [], soloOn: Bool = true) -> AssistantPolicy.WebVerdict
 AssistantPolicy.ownTools | static let ownTools: Set<String>
 AssistantPolicy.readsOutside(_:) | static func readsOutside(_ name: String) -> Bool
 AssistantPolicy.searchQuery(_:privateRead:) | static func searchQuery(_ query: String, privateRead: Bool) -> String
-AssistantPolicy.searchVerdict(directSearches:userTurn:) | static func searchVerdict(directSearches: Int, userTurn: Bool) -> AssistantPolicy.WebVerdict
+AssistantPolicy.searchVerdict(directSearches:userTurn:soloOn:) | static func searchVerdict(directSearches: Int, userTurn: Bool, soloOn: Bool = true) -> AssistantPolicy.WebVerdict
 AssistantPolicy.serverOutside | static var serverOutside: (String) -> Bool
 AssistantPolicy.stricter(_:_:) | static func stricter(_ a: AssistantDecision, _ b: AssistantDecision) -> AssistantDecision
 AssistantPolicy.webTools | static let webTools: Set<String>
@@ -568,6 +571,10 @@ AssistantSettings.removeFeed(_:) | mutating func removeFeed(_ id: String)
 AssistantSettings.routine(_:) | func routine(_ id: String) -> AssistantRoutine?
 AssistantSettings.routineList | var routineList: [AssistantRoutine] { get }
 AssistantSettings.routines | var routines: [AssistantRoutine]?
+AssistantSettings.soloFetches | var soloFetches: Bool { get }
+AssistantSettings.soloSearches | var soloSearches: Bool { get }
+AssistantSettings.soloWebFetch | var soloWebFetch: Bool?
+AssistantSettings.soloWebSearch | var soloWebSearch: Bool?
 AssistantSettings.sources | var sources: [String]?
 AssistantSettings.synced | var synced: [AssistantSource] { get }
 AssistantSettings.title(of:) | func title(of source: AssistantSource) -> String

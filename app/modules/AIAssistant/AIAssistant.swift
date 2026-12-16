@@ -190,6 +190,8 @@ public struct AssistantSettings: Codable, Equatable {
     public var enginesOff: [String]? = nil     // account ids the assistant never uses (they keep their place in the order)
     public var webSearch: String? = nil        // web_search's way: auto (SearXNG, else an isolated AI search), searxng, ai
     public var webAISearchDaily: Int? = nil    // isolated AI searches a day at most (they use subscription usage)
+    public var soloWebSearch: Bool? = nil      // a turn nobody watches may search (nil: yes)
+    public var soloWebFetch: Bool? = nil       // and open the user's or its searches' addresses (nil: yes)
     // A new install reads only the TODO board; anything else is an added source (an outside server's read tool).
     public init() { routines = AssistantRoutine.starter; sources = [AssistantSource.todo.rawValue] }
 
@@ -201,6 +203,8 @@ public struct AssistantSettings: Codable, Equatable {
     public var cloudDigests: Int { digestCloud ?? 20 }
     public var webSearchMode: String { webSearch ?? "auto" }
     public var aiSearchesPerDay: Int { webAISearchDaily ?? 30 }
+    public var soloSearches: Bool { soloWebSearch ?? true }
+    public var soloFetches: Bool { soloWebFetch ?? true }
     public var chatCanChange: Bool { chatSettings ?? true }
     public var automatic: [String] { autoRoutines ?? [] }
     public var logsActivity: Bool { activityLog ?? true }

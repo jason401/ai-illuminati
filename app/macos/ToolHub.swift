@@ -169,7 +169,7 @@ final class ToolHub {
         func allowed(_ name: String, outside: Bool = false) -> Bool {
             guard let assistant else { return !AssistantFiles.names.contains(name) }
             guard assistant == .worker || center.profile(for: context.room) == assistant else { return false }
-            if AssistantPolicy.webTools.contains(name) { return AssistantWeb.offered(assistant) }
+            if AssistantPolicy.webTools.contains(name) { return AssistantWeb.offered(assistant, name, ledger: center.webLedger(for: context.room)) }
             if AssistantFiles.names.contains(name) || AssistantPolicy.allows(name, profile: assistant, outside: outside) { return true }
             guard let rule = tableRule(name) else { return false }
             return decision(name, rule: rule, outside: outside, granted: center.hasGrant(name)) != .off
@@ -183,7 +183,7 @@ final class ToolHub {
             // Outside servers' tools may take minutes (AI Face reads Mail in about 17 s), Mac hands may wait for a card and Mendeley
             // downloads PDFs or reads the whole library; the bridge waits longer for exactly these names.
             // The assistant's web is the app's own (AssistantWeb), never the engine's.
-            let tools = available.filter { $0.active }.flatMap { listed($0) } + (assistant.map(AssistantWeb.offered) == true ? AssistantWeb.definitions : [])
+            let tools = available.filter { $0.active }.flatMap { listed($0) } + (assistant != nil ? AssistantWeb.definitions : [])
             let slow = Set(ExternalMCP.shared.slowTools).union(MacControl.handNames).union(Mendeley.allToolNames).union(AssistantPolicy.webTools)
             // After an outside read the assistant's list leaves out what such a turn may not do; a call still gets the reason.
             let outside = assistant != nil && center.outsideInput(for: context.room)
@@ -354,6 +354,12 @@ enum AssistantWeb {
     static var cleanRun: ((String, UUID) -> [String: Any])?
 
     static func offered(_ profile: AssistantProfile) -> Bool { [.user, .background, .tainted].contains(profile) }
+    // A turn nobody watches leaves out what the user switched off for such turns (solo_web_search, solo_web_fetch).
+    static func offered(_ profile: AssistantProfile, _ name: String, ledger: AssistantCenter.WebLedger?) -> Bool {
+        guard offered(profile) else { return false }
+        guard let ledger, ledger.solo else { return true }
+        return name == "web_search" ? ledger.soloSearch : ledger.soloFetch
+    }
     private static func tool(_ name: String, _ description: String, _ argument: String) -> [String: Any] {
         ["name": name, "description": description,
          "inputSchema": ["type": "object", "properties": [argument: ["type": "string"]], "required": [argument]] as [String: Any]]
@@ -379,15 +385,16 @@ enum AssistantWeb {
         guard !asked.isEmpty else { return result("web_search needs a query", failed: true) }
         let decided: (query: String, verdict: AssistantPolicy.WebVerdict)? = gate.withLock {
             guard let ledger = center.webLedger(for: room) else { return nil }
-            let verdict = AssistantPolicy.searchVerdict(directSearches: ledger.searchCount, userTurn: !ledger.solo)
+            let verdict = AssistantPolicy.searchVerdict(directSearches: ledger.searchCount, userTurn: !ledger.solo, soloOn: ledger.soloSearch)
             if verdict == .direct { center.noteToolCall("web_search", for: room) }
             return (AssistantPolicy.searchQuery(asked, privateRead: ledger.privateRead), verdict)
         }
         guard let (query, verdict) = decided else { return ended() }
         guard verdict == .direct else {
             audit(center, ["tool": "web_search", "query": query, "verdict": name(verdict)])
-            return verdict == .clean ? result("clean_web_run 대기: this turn's own searches are used up; the search is not run now.")
-                : result("Not searched: you are alone in this turn and its searches are used up.")
+            return verdict == .clean ? result("clean_web_run 대기: this turn's own searches are used up; the search is not run now (the clean run is not connected yet).")
+                : result(ledger(center, room)?.soloSearch == false ? "Not searched: the user switched web search off for turns you run alone."
+                         : "Not searched: you are alone in this turn and its searches are used up.")
         }
         var numbers: [Int] = []
         let (output, backend) = backend(query, room: room, center: center) { found in
@@ -447,7 +454,7 @@ enum AssistantWeb {
                 guard let now = center.webLedger(for: room) else { return nil }
                 let reads = reads ?? now.fetchCount
                 let verdict = AssistantPolicy.fetchVerdict(address, seen: now.seenURLs, privateRead: now.privateRead, userTurn: !now.solo,
-                                                           directReads: reads, routineTools: routine)
+                                                           directReads: reads, routineTools: routine, soloOn: now.soloFetch)
                 if verdict == .direct && from == nil { center.noteToolCall("web_fetch", for: room) }
                 return (verdict, reads)
             }
@@ -459,6 +466,7 @@ enum AssistantWeb {
         func notOpened(_ address: String, _ verdict: AssistantPolicy.WebVerdict) -> [String: Any] {
             if verdict == .clean { return cleanRun?(address, room) ?? result("clean_web_run 대기: \(address) is not opened directly in this turn; the clean run is not connected yet.") }
             center.recordSkippedWebURL(address, for: room)
+            if ledger(center, room)?.soloFetch == false { return result("Not opened: the user switched opening links off for turns you run alone. \(address) is kept for the user.") }
             return result("Not opened: you are alone in this turn and \(address) is not an address the user wrote or a search found. It is kept for the user.")
         }
         guard let (verdict, reads) = judge(url) else { return ended() }
@@ -490,6 +498,7 @@ enum AssistantWeb {
         switch verdict { case .direct: return "direct"; case .clean: return "clean"; case .skip: return "skip" }
     }
     private static func audit(_ center: AssistantCenter, _ line: [String: Any]) { center.store.audit(line) }
+    private static func ledger(_ center: AssistantCenter, _ room: UUID) -> AssistantCenter.WebLedger? { center.webLedger(for: room) }
     static func result(_ text: String, failed: Bool = false) -> [String: Any] {
         ["content": [["type": "text", "text": mark + "\n" + text]], "isError": failed]
     }

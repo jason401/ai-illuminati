@@ -179,6 +179,10 @@ collects unopened links in `skippedURLs` for solo turns. The ledger follows engi
 비서 웹 4/8 (2026-12-16): `AssistantSettings.webSearch`/`webSearchMode` (auto, searxng, ai) and `webAISearchDaily`/
 `aiSearchesPerDay` (default 30, range `AssistantLimits.webAISearchDaily`) are the app's search backend choice and the isolated
 AI search's daily limit (setting keys `web_search`, `web_ai_search_daily`; the window gets them in 6/8).
+비서 웹 5/8 (2026-12-16): `AssistantSettings.soloWebSearch`/`soloSearches` and `soloWebFetch`/`soloFetches` (default on,
+setting keys `solo_web_search`, `solo_web_fetch`) are the user's switches for turns nobody watches; the turn's
+`WebLedger.soloSearch`/`soloFetch` keep them from its start for the App's web gate. `AssistantLimits.turnSeconds` (300) is
+the assistant run's timeout the App passes to `Answerer.ask`, public so the contract checks it.
 `AssistantStore.takeAISearch(limit:now:)` reads and counts one AI search in one step (`Budget.aiSearches`, reset each day), and
 `AssistantCenter.searchAccounts(for:)` gives the turn's engine first, then its other engines with usage left (pick()'s floor
 rule), so the App's ToolHub, which runs the search, never needs the turn's private state.

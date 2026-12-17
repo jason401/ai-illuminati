@@ -467,7 +467,7 @@ private func testCapabilityLaunches() {
     for provider in [Account.Provider.claude, .codex] {
         let account = Account(id: "rc-capability-\(provider)-\(UUID())", provider: provider, name: "Capabilities", dir: root.path)
         let control = Account(id: "rc-control-\(provider)-\(UUID())", provider: provider, name: "Control", dir: root.path)
-        let screenNames: Set<String> = ["mac_windows", "mac_screenshot"]
+        let screenNames: Set<String> = ["mac_windows", "mac_screenshot", "mac_ui", "mac_wait"]
         func screenManifest(_ args: [String]) -> [String: Any] {
             let paths: [String]
             if provider == .claude {

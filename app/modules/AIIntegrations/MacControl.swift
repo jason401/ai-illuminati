@@ -10,9 +10,15 @@ import AILocalization
 public enum MacControl {
     @MainActor private static var capturing = false
 
-    static let screenNames: Set<String> = ["mac_screenshot", "mac_windows"]
-    static let inputNames: Set<String> = ["mac_click", "mac_drag", "mac_scroll", "mac_type", "mac_key"]
-    public static let handNames: Set<String> = inputNames.union(["mac_open"])
+    static let screenNames: Set<String> = ["mac_screenshot", "mac_windows", "mac_ui", "mac_wait"]
+    static let inputNames: Set<String> = ["mac_click", "mac_drag", "mac_scroll", "mac_type", "mac_key", "mac_run"]
+    static let handNames: Set<String> = inputNames.union(["mac_open"])
+    /// Names the bridge waits longer for: hands (a card, the user's input), mac_wait (up to 30 s) and mac_run.
+    public static let slowNames: Set<String> = handNames.union(["mac_wait"])
+    /// How long the app waits for one call before it gives up and cancels it.
+    public static func callWait(_ name: String) -> TimeInterval {
+        name == "mac_run" ? runBudget + 20 : handNames.contains(name) ? approvalWait + 50 : name == "mac_wait" ? 45 : 12
+    }
 
     /// Any Mac tool for this account: viewing (on), or hands (ask or on). Of the models on this Mac only Illuminati (by its
     /// switches, off until turned on); an entry of the old kind has none.
@@ -32,16 +38,26 @@ public enum MacControl {
     public static func tools(_ account: Account?) -> [[String: Any]] {
         let point: [String: Any] = ["type": "number", "minimum": 0]
         let all: [[String: Any]] = [
+            ["name": "mac_ui",
+             "description": "Read the front app's window as text: its buttons, fields, checkboxes, links and texts as numbered elements (#N), no image. Much faster and cheaper than mac_screenshot: start with this. After the first call in an answer only changes come back (+ new, - gone, ~ changed); numbers stay the same within the answer. Use them with mac_click or mac_type element, or many steps at once with mac_run. AI Illuminati itself is skipped (the app behind it is read). Use mac_screenshot only when the list lacks what you need (pictures, canvases, apps that list almost nothing).",
+             "inputSchema": ["type": "object", "properties": ["app": ["type": "string", "description": "A running app's name or bundle ID instead of the front one"],
+                                                             "full": ["type": "boolean", "description": "The whole list instead of the changes"]], "additionalProperties": false]],
+            ["name": "mac_wait",
+             "description": "Wait, without looking again yourself, until an element whose name or value contains text appears in the front app (or is gone with gone: true), at most timeout seconds (default 10, up to 30). Returns the changes like mac_ui. Use it after an action that loads, instead of taking screenshots.",
+             "inputSchema": ["type": "object", "properties": ["text": ["type": "string"], "gone": ["type": "boolean"], "app": ["type": "string"],
+                                                             "timeout": ["type": "number", "minimum": 0.5, "maximum": 30]],
+                             "required": ["text"], "additionalProperties": false]],
             ["name": "mac_screenshot",
-             "description": "View the primary display or one window from mac_windows. The image and its screen-coordinate scale are returned. AI Illuminati windows are excluded. Coordinates for mac_click, mac_drag and mac_scroll are pixels of the newest screenshot of this answer.",
-             "inputSchema": ["type": "object", "properties": ["window_id": ["type": "integer", "minimum": 1]], "additionalProperties": false]],
+             "description": "View the primary display or one window from mac_windows. The image and its screen-coordinate scale are returned. AI Illuminati windows are excluded. Coordinates for mac_click, mac_drag and mac_scroll are pixels of the newest screenshot of this answer. ocr: true returns only the text on it with each line's box in those pixels (no image; much cheaper), for apps mac_ui reads poorly.",
+             "inputSchema": ["type": "object", "properties": ["window_id": ["type": "integer", "minimum": 1], "ocr": ["type": "boolean"]], "additionalProperties": false]],
             ["name": "mac_windows",
              "description": "List running apps, the frontmost app, and shareable windows with IDs for mac_screenshot. Hidden untitled windows are left out unless all is true.",
              "inputSchema": ["type": "object", "properties": ["all": ["type": "boolean"]], "additionalProperties": false]],
             ["name": "mac_click",
-             "description": "Click at x, y: pixels of the newest mac_screenshot of this answer (screen points when there is none). Take a new screenshot after the screen changes. AI Illuminati's own windows and password fields are refused; the user may be asked first.",
-             "inputSchema": ["type": "object", "properties": ["x": point, "y": point, "button": ["type": "string", "enum": ["left", "right"]],
-                                                             "double": ["type": "boolean"]], "required": ["x", "y"], "additionalProperties": false]],
+             "description": "Click element #N of the newest mac_ui list (preferred), or at x, y: pixels of the newest mac_screenshot of this answer (screen points when there is none). Give element or x and y. AI Illuminati's own windows and password fields are refused; the user may be asked first, and always before sending, deleting, paying or submitting.",
+             "inputSchema": ["type": "object", "properties": ["element": ["type": "integer", "minimum": 1], "x": point, "y": point,
+                                                             "button": ["type": "string", "enum": ["left", "right"]], "double": ["type": "boolean"]],
+                             "additionalProperties": false]],
             ["name": "mac_drag",
              "description": "Drag with the left button from x, y to to_x, to_y (pixels of the newest mac_screenshot).",
              "inputSchema": ["type": "object", "properties": ["x": point, "y": point, "to_x": point, "to_y": point],
@@ -52,19 +68,33 @@ public enum MacControl {
                                                              "amount": ["type": "integer", "minimum": 1, "maximum": 50]],
                              "required": ["x", "y", "direction"], "additionalProperties": false]],
             ["name": "mac_type",
-             "description": "Type text into the frontmost app's focused field (at most 1000 characters; newline presses Return). Password fields are refused.",
-             "inputSchema": ["type": "object", "properties": ["text": ["type": "string", "maxLength": 1000]], "required": ["text"], "additionalProperties": false]],
+             "description": "Type text into field #N of the newest mac_ui list (element; clear: true replaces what is in it first), or else into the frontmost app's focused field. At most 1000 characters; newline presses Return. Password fields are refused.",
+             "inputSchema": ["type": "object", "properties": ["text": ["type": "string", "maxLength": 1000], "element": ["type": "integer", "minimum": 1],
+                                                             "clear": ["type": "boolean"]], "required": ["text"], "additionalProperties": false]],
             ["name": "mac_key",
              "description": "Press one key or shortcut in the frontmost app, e.g. \"return\", \"escape\", \"cmd+s\", \"cmd+shift+t\", \"down\".",
              "inputSchema": ["type": "object", "properties": ["keys": ["type": "string"]], "required": ["keys"], "additionalProperties": false]],
             ["name": "mac_open",
              "description": "Open an app by name or bundle ID (app), or an http(s) address in its default browser (url). Give one of them.",
-             "inputSchema": ["type": "object", "properties": ["app": ["type": "string"], "url": ["type": "string"]], "additionalProperties": false]]]
+             "inputSchema": ["type": "object", "properties": ["app": ["type": "string"], "url": ["type": "string"]], "additionalProperties": false]],
+            ["name": "mac_run",
+             "description": "Run up to 20 Mac steps in one call, in order, stopping at the first that fails: each step is {\"tool\": \"mac_click\" | \"mac_type\" | \"mac_key\" | \"mac_open\" | \"mac_scroll\" | \"mac_drag\" | \"mac_wait\", ...that tool's arguments}. E.g. [{\"tool\": \"mac_click\", \"element\": 4}, {\"tool\": \"mac_type\", \"element\": 7, \"text\": \"hello\"}, {\"tool\": \"mac_wait\", \"text\": \"Sent\"}]. Each step is checked and asked about like the tool alone. Returns each step's result and, when screen viewing is on, what changed on the screen (like mac_ui). Plan the steps from one mac_ui list instead of looking after every action.",
+             "inputSchema": ["type": "object", "properties": ["steps": ["type": "array", "minItems": 1, "maxItems": 20,
+                                                                         "items": ["type": "object", "properties": ["tool": ["type": "string", "enum": Array(runTools).sorted()]],
+                                                                                   "required": ["tool"]]]],
+                             "required": ["steps"], "additionalProperties": false]]]
         return all.filter { allowed($0["name"] as? String ?? "", account) }
     }
 
     @MainActor public static func perform(_ name: String, _ arguments: [String: Any], scope: UUID? = nil) async -> [String: Any] {
+        if name == "mac_run" { return await run(arguments, scope: scope) }
         if handNames.contains(name) { return await hand(name, arguments, session: scope.flatMap(session)) }
+        // Viewing is "on" only: a name left out of the list is refused when called anyway.
+        if let account = scope.flatMap(session)?.account, !allowed(name, account) {
+            return failure(L("이 AI는 이 기능이 꺼져 있어요(AI별 설정).", "This AI has this feature off (AI Settings)."))
+        }
+        // Accessibility only, no screen recording: the window's elements as text.
+        if name == "mac_ui" || name == "mac_wait" { return await look(name, arguments, memory: scope.flatMap(session)?.ui ?? UIMemory()) }
         guard CGPreflightScreenCaptureAccess() else { return permissionFailure() }
         let wantsScreenshot = name == "mac_screenshot"
         if wantsScreenshot {
@@ -117,7 +147,7 @@ public enum MacControl {
                     filter = SCContentFilter(display: display, excludingApplications: excluded, exceptingWindows: [])
                     origin = display.frame.origin
                 }
-                let (result, mapping) = try await screenshot(filter, origin: origin, window: windowCapture)
+                let (result, mapping) = try await screenshot(filter, origin: origin, window: windowCapture, ocr: arguments["ocr"] as? Bool == true)
                 scope.flatMap(session)?.mapping = mapping
                 return result
             default:
@@ -149,10 +179,11 @@ public enum MacControl {
     }
 
     @available(macOS 14.0, *)
-    private static func screenshot(_ filter: SCContentFilter, origin: CGPoint, window: Bool) async throws -> ([String: Any], Mapping) {
+    private static func screenshot(_ filter: SCContentFilter, origin: CGPoint, window: Bool, ocr: Bool = false) async throws -> ([String: Any], Mapping) {
         let size = filter.contentRect.size
         guard size.width > 0, size.height > 0 else { throw CaptureError.unavailable }
-        let scale = min(CGFloat(filter.pointPixelScale), 1360 / max(size.width, size.height))
+        // OCR reads small text better from more pixels; no image goes to the model, so the size costs nothing there.
+        let scale = min(CGFloat(filter.pointPixelScale), (ocr ? 3000 : 1360) / max(size.width, size.height))
         let configuration = SCStreamConfiguration()
         configuration.width = max(1, Int((size.width * scale).rounded()))
         configuration.height = max(1, Int((size.height * scale).rounded()))
@@ -160,6 +191,14 @@ public enum MacControl {
         configuration.ignoreShadowsSingleWindow = window
         configuration.ignoreGlobalClipSingleWindow = window
         let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
+        let x0 = size.width / CGFloat(image.width), y0 = size.height / CGFloat(image.height)
+        let scaled = Mapping(origin: origin, scale: CGSize(width: x0, height: y0), size: CGSize(width: image.width, height: image.height))
+        if ocr {
+            let lines = try await recognizeText(image)
+            let text = (lines.isEmpty ? L("글자를 찾지 못했어요.", "No text found.") : ocrReport(lines, limit: 300))
+                + "\n" + L("상자는 이 그림의 픽셀(왼쪽 위 기준)이에요. mac_click은 상자 가운데를 주세요.", "Boxes are pixels of this capture (top-left origin); click a box's center with mac_click.")
+            return (["content": [["type": "text", "text": text]]], scaled)
+        }
         let data = NSMutableData()
         guard let png = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil) else { throw CaptureError.unavailable }
         CGImageDestinationAddImage(png, image, nil)
@@ -178,7 +217,7 @@ public enum MacControl {
                   "Screen Recording access is off. Use AI Settings to turn it on."))
     }
 
-    private static func failure(_ message: String) -> [String: Any] {
+    static func failure(_ message: String) -> [String: Any] {
         ["content": [["type": "text", "text": message]], "isError": true]
     }
 }
@@ -199,6 +238,7 @@ extension MacControl {
         var mapping: Mapping?               // the newest mac_screenshot of this answer
         var allowedApps: Set<String> = []   // bundle IDs allowed on a card in this answer
         var refusedApps: Set<String> = []   // refused or unanswered: not asked again in this answer
+        let ui = UIMemory()                 // mac_ui numbers and the newest list of this answer
         // Read from any thread too: a card waiting off the main thread ends when the answer stops.
         private let flag = NSLock()
         private var ended = false
@@ -327,9 +367,9 @@ extension MacControl {
 
     struct HandError: Error { let message: String }
 
-    private struct Target { let app: NSRunningApplication?; let bundle: String; let name: String; let own: Bool }
+    struct Target { let app: NSRunningApplication?; let bundle: String; let name: String; let own: Bool }
 
-    @MainActor private static func target(_ app: NSRunningApplication?) -> Target {
+    @MainActor static func target(_ app: NSRunningApplication?) -> Target {
         let own = app?.processIdentifier == ProcessInfo.processInfo.processIdentifier
             || (app?.bundleIdentifier != nil && app?.bundleIdentifier == Bundle.main.bundleIdentifier)
         let bundle = app?.bundleIdentifier ?? "com.apple.finder"
@@ -339,7 +379,7 @@ extension MacControl {
     // The app that gets a click at a screen point. Accessibility's hit test first: the window list alone is fooled by
     // see-through windows (the Dock keeps one over the whole main display, layer 20). Then normal windows front to back;
     // the desktop is Finder's.
-    @MainActor private static func app(at point: CGPoint) -> NSRunningApplication? {
+    @MainActor static func app(at point: CGPoint) -> NSRunningApplication? {
         let system = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(system, 1)
         var element: AXUIElement?, pid: pid_t = 0
@@ -372,7 +412,16 @@ extension MacControl {
         return false
     }
 
-    private static func number(_ arguments: [String: Any], _ key: String) -> Double? {
+    /// element: a #number from mac_ui, a positive whole number (a huge or broken one must not crash or round to another element).
+    static func elementNumber(_ arguments: [String: Any]) throws -> Int? {
+        guard arguments["element"] != nil else { return nil }
+        guard let value = number(arguments, "element"), value.isFinite, value >= 1, value <= 1_000_000, let n = Int(exactly: value) else {
+            throw HandError(message: L("element는 mac_ui의 #번호(양의 정수)예요.", "element is a #number from mac_ui (a positive whole number)."))
+        }
+        return n
+    }
+
+    static func number(_ arguments: [String: Any], _ key: String) -> Double? {
         guard let value = arguments[key] as? NSNumber, CFGetTypeID(value) != CFBooleanGetTypeID() else { return nil }
         return value.doubleValue
     }
@@ -391,46 +440,56 @@ extension MacControl {
     }
 
     // Waits for a clear yes before acting: the user's own input to settle, then the rule and, when asked, the card.
-    @MainActor private static func permit(_ session: Session, capability: AICapability, action: String, verb: (String) -> String,
-                                          detail: String, typing: Bool, resolve: @escaping () -> Target) async throws -> Target {
+    // risky: what this action does that is hard to undo (a Send or Delete button, cmd+return): asked every time, even in an
+    // allowed app (card ④); when the app's own card is due too, one card asks both.
+    @MainActor static func permit(_ session: Session, capability: AICapability, action: String, verb: (String) -> String,
+                                  detail: String, typing: Bool, risky: String? = nil, resolve: @escaping () -> Target) async throws -> Target {
         try await Hands.shared.waitForQuiet(session)
         var target = resolve()
-        var asked = false
+        var asked = false, confirmed = risky == nil
         while true {
             let rule = AICapabilities.rule(session.account, capability)
-            switch verdict(rule: rule, bundle: target.bundle, own: target.own, secure: typing && secureFocus(),
-                           allowed: session.allowedApps, refused: session.refusedApps) {
-            case .allow: return target
-            case .block(let why):
+            let decision = verdict(rule: rule, bundle: target.bundle, own: target.own, secure: typing && secureFocus(),
+                                   allowed: session.allowedApps, refused: session.refusedApps)
+            if case .block(let why) = decision {
                 session.note(L("막음 · ", "Refused · ") + action + " · " + target.name)
                 throw HandError(message: why)
-            case .ask:
-                guard !asked else { throw HandError(message: L("허락을 받지 못했어요.", "Not allowed.")) }
-                asked = true
-                var card = Approval(room: session.room, title: verb(target.name),
-                                    detail: action + "\n" + L("앱: ", "App: ") + target.name + " (" + target.bundle + ")\n" + detail)
-                card.ended = { [session] in session.stopped }
-                let before = target
-                let yes = await withCheckedContinuation { done in
-                    DispatchQueue.global(qos: .userInitiated).async { done.resume(returning: approve(card)) }
-                }
-                guard !session.stopped else { throw HandError(message: L("사용자가 멈췄어요.", "The user stopped it.")) }
-                guard yes else {
-                    session.refusedApps.insert(before.bundle)
-                    session.note(L("허락 못 받음 · ", "Not allowed · ") + action + " · " + before.name)
-                    throw HandError(message: L("허락을 못 받았어요(거절 또는 \(Int(approvalWait))초 무응답). 다시 시도하지 말고 결과에 \"허락을 못 받았다\"고 남기세요.",
-                                               "Not allowed (refused or no answer in \(Int(approvalWait)) seconds). Do not retry; say in your result that permission was not given."))
-                }
-                session.allowedApps.insert(before.bundle)
-                // Answering the card brought AI Illuminati forward: give the keys back to the app that was asked about.
-                if typing, let app = before.app, NSWorkspace.shared.frontmostApplication?.processIdentifier == ProcessInfo.processInfo.processIdentifier {
-                    app.activate()
-                    try await Task.sleep(nanoseconds: 400_000_000)
-                }
-                try await Hands.shared.waitForQuiet(session)
-                target = resolve()
-                if target.bundle != before.bundle { asked = false }
             }
+            if decision == .allow && confirmed { return target }
+            let appCard = decision == .ask
+            guard !(appCard && asked) else { throw HandError(message: L("허락을 받지 못했어요.", "Not allowed.")) }
+            if appCard { asked = true }
+            let title = risky.map { riskyTitle(session.speaker, target.name, $0) } ?? verb(target.name)
+            let before = target
+            let yes = await card(session, title: title,
+                                 detail: action + "\n" + L("앱: ", "App: ") + target.name + " (" + target.bundle + ")" + (detail.isEmpty ? "" : "\n" + detail))
+            guard !session.stopped else { throw HandError(message: L("사용자가 멈췄어요.", "The user stopped it.")) }
+            guard yes else {
+                // A refused app is not asked about again in this answer; a refused risky action leaves the app allowed.
+                if appCard { session.refusedApps.insert(before.bundle) }
+                session.note(L("허락 못 받음 · ", "Not allowed · ") + action + " · " + before.name)
+                throw HandError(message: L("허락을 못 받았어요(거절 또는 \(Int(approvalWait))초 무응답). 다시 시도하지 말고 결과에 \"허락을 못 받았다\"고 남기세요.",
+                                           "Not allowed (refused or no answer in \(Int(approvalWait)) seconds). Do not retry; say in your result that permission was not given."))
+            }
+            if appCard { session.allowedApps.insert(before.bundle) }
+            confirmed = true
+            // Answering the card brought AI Illuminati forward: give the screen back to the app that was asked about.
+            if let app = before.app, NSWorkspace.shared.frontmostApplication?.processIdentifier == ProcessInfo.processInfo.processIdentifier {
+                app.activate()
+                try await Task.sleep(nanoseconds: 400_000_000)
+            }
+            try await Hands.shared.waitForQuiet(session)
+            target = resolve()
+            if target.bundle != before.bundle { asked = false; confirmed = risky == nil }
+        }
+    }
+
+    // One card; the user's answer (no answer in approvalWait = no). The card leaves as soon as the answer stops.
+    @MainActor private static func card(_ session: Session, title: String, detail: String) async -> Bool {
+        var card = Approval(room: session.room, title: title, detail: detail)
+        card.ended = { [session] in session.stopped }
+        return await withCheckedContinuation { done in
+            DispatchQueue.global(qos: .userInitiated).async { done.resume(returning: approve(card)) }
         }
     }
 
@@ -438,13 +497,22 @@ extension MacControl {
         let say = session.speaker
         switch name {
         case "mac_click":
-            let at = try point(arguments, "x", "y", session)
             let right = arguments["button"] as? String == "right", twice = arguments["double"] as? Bool == true
             let kind = right ? L("오른쪽 클릭", "Right-click") : twice ? L("두 번 클릭", "Double-click") : L("클릭", "Click")
+            if let n = try elementNumber(arguments) { return try await clickElement(n, kind: kind, right: right, twice: twice, session) }
+            guard number(arguments, "x") != nil, number(arguments, "y") != nil else {
+                throw HandError(message: L("element(mac_ui의 #번호)나 x, y를 주세요.", "Give element (a #number from mac_ui) or x and y."))
+            }
+            let at = try point(arguments, "x", "y", session)
             let action = kind + " (\(Int(at.x)), \(Int(at.y)))"
+            let asked = right ? nil : labels(at: at).lazy.compactMap(risky).first
             let target = try await permit(session, capability: .input, action: action,
                                           verb: { L(subject(say) + " \($0)에서 클릭하려고 해요", "\(say) wants to click in \($0)") },
-                                          detail: "", typing: false, resolve: { self.target(app(at: at)) })
+                                          detail: windowDetail(app(at: at)), typing: false, risky: asked, resolve: { self.target(app(at: at)) })
+            // The screen may have changed while waiting: what is under the point now must not need a card it did not get.
+            if !right, asked == nil, labels(at: at).contains(where: { risky($0) != nil }) {
+                throw HandError(message: L("그 자리의 버튼이 바뀌었어요. 화면을 다시 보세요.", "What is at that point has changed. Look at the screen again."))
+            }
             try Hands.shared.check(session)
             Hands.click(at, right: right, count: twice ? 2 : 1)
             session.note(action + " · " + target.name)
@@ -481,6 +549,9 @@ extension MacControl {
             guard text.count <= 1000 else { throw HandError(message: L("한 번에 1000자까지 입력할 수 있어요.", "Up to 1000 characters at a time.")) }
             // Only the length: what is typed may be secret, so neither the card nor the log keeps it.
             let action = L("글자 입력 \(text.count)자", "Type \(text.count) characters")
+            if let n = try elementNumber(arguments) {
+                return try await typeInto(n, text: text, clear: arguments["clear"] as? Bool == true, action: action, session)
+            }
             let target = try await permit(session, capability: .input, action: action,
                                           verb: { L(subject(say) + " \($0)에 글자를 입력하려고 해요", "\(say) wants to type in \($0)") },
                                           detail: "", typing: true, resolve: { self.target(NSWorkspace.shared.frontmostApplication) })
@@ -494,7 +565,8 @@ extension MacControl {
             let action = L("키", "Key") + " " + keys.lowercased()
             let target = try await permit(session, capability: .input, action: action,
                                           verb: { L(subject(say) + " \($0)에서 키를 누르려고 해요", "\(say) wants to press keys in \($0)") },
-                                          detail: "", typing: true, resolve: { self.target(NSWorkspace.shared.frontmostApplication) })
+                                          detail: windowDetail(NSWorkspace.shared.frontmostApplication), typing: true,
+                                          risky: riskyKeys(keys) ? keys.lowercased() : nil, resolve: { self.target(NSWorkspace.shared.frontmostApplication) })
             try Hands.shared.check(session)
             Hands.press(combo.key, flags: combo.flags)
             session.note(action + " · " + target.name)
@@ -564,7 +636,7 @@ extension MacControl {
         return nil
     }
 
-    private static func done(_ text: String) -> [String: Any] { ["content": [["type": "text", "text": text]]] }
+    static func done(_ text: String) -> [String: Any] { ["content": [["type": "text", "text": text]]] }
 }
 
 // The live side of the hands: the lock, the band on top of the screen, Esc and the user's own input, and the events.

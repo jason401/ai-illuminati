@@ -1330,8 +1330,16 @@ or returns an in-memory PNG and a line mapping image pixels to screen points. Th
 `NativeSessions.ask(persist:)` lets AIChat send context for that answer without saving a provider transcript.
 
 Mac hands (stage 4, 2026-11-23): `MacControl.tools(_:)` now lists per account (screen on; click, drag, scroll, type and
-key with mouse & keyboard on or ask; `mac_open` with open apps on or ask), so `enabled` is any of them. `handNames` lets
-ToolHub give those calls a longer wait (a card and the user's own input) and mark them slow for the bridge.
+key with mouse & keyboard on or ask; `mac_open` with open apps on or ask), so `enabled` is any of them. `callWait(_:)`
+tells ToolHub how long to wait for one call (hands: a card and the user's own input; `mac_wait` up to 30 s; `mac_run` many
+steps) and `slowNames` which names the bridge waits longer for; they replaced the public `handNames` (2026-12-17).
+
+Mac control as text (2026-12-17, `MacElements.swift`, plan `docs/MAC_CONTROL_PLAN.md`): `mac_ui` lists the front window's
+Accessibility elements as numbered lines (numbers last the answer; after the first list only changes), `mac_wait` waits for
+an element's text in the app, `mac_screenshot` `ocr` returns Vision text lines instead of the image, `mac_click`/`mac_type`
+take `element`, and `mac_run` runs up to 20 steps through the same checks (bridge: an hour, app: `runBudget` 600 s). Card ④:
+a Send/Delete/Pay-like button or cmd+return-like key is asked every time even in an allowed app (one card when the app's
+card is due too; refusing it leaves the app allowed). All internal (`testMacElements`, mac_elements.swift).
 `perform(_:_:scope:)` takes the answer's grant so the newest screenshot's mapping, the apps allowed on a card, the
 one-answer lock and Esc belong to that answer. `Session` (`init`) and `begin`/`end` are made by RunConditionsApp with the
 chat's `ChatApp.ScreenAnswer` (its room for the cards, the speaker's name, `stop` = the room's run token as the Stop

@@ -40,8 +40,9 @@ private final class ScreenTools: ToolProvider {
             guard !Task.isCancelled, MacControl.enabled(context.asker) else { reply.complete([:]); return }
             reply.complete(await MacControl.perform(name, arguments, scope: scope))
         }
-        // Hands may wait for a card (60 s) and for the user's own input to settle (30 s at most); the bridge waits 125 s for them.
-        guard let result = reply.wait(MacControl.handNames.contains(name) ? MacControl.approvalWait + 50 : 12) else {
+        // Hands may wait for a card (60 s) and for the user's own input to settle (30 s at most), mac_wait up to 30 s, mac_run
+        // for many such steps; the bridge waits 125 s for them (mac_run: an hour).
+        guard let result = reply.wait(MacControl.callWait(name)) else {
             capture.cancel()
             return ToolHub.failure(L("화면 도구가 시간 안에 응답하지 않았어요.", "The screen tool timed out."))
         }
@@ -187,7 +188,7 @@ final class ToolHub {
             // A clean web run (research) gets the two web tools and nothing else.
             let tools = assistant == .research ? AssistantWeb.researchDefinitions
                 : available.filter { $0.active }.flatMap { listed($0) } + (assistant != nil ? AssistantWeb.definitions : [])
-            let slow = Set(ExternalMCP.shared.slowTools).union(MacControl.handNames).union(Mendeley.allToolNames).union(AssistantPolicy.webTools)
+            let slow = Set(ExternalMCP.shared.slowTools).union(MacControl.slowNames).union(Mendeley.allToolNames).union(AssistantPolicy.webTools)
             // After an outside read the assistant's list leaves out what such a turn may not do; a call still gets the reason.
             let outside = assistant != nil && center.outsideInput(for: context.room)
             let exposed = tools.filter { ($0["name"] as? String).map { allowed($0, outside: outside) } == true }

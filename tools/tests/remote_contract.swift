@@ -48,6 +48,13 @@ expect(page.contains("id=\"chatView\"") && page.contains("id=\"compose\"") && pa
        && page.contains("/api/search"), "the page has the chat, new chat and search")
 expect(page.contains("padding:6px 10px max(10px, calc(env(safe-area-inset-bottom) - 6px))")
        && page.contains("body.kbd footer { padding-bottom:6px; }"), "the composer reduces its bottom padding with the keyboard")
+// Dropping that padding at blur moved the footer buttons between mousedown and mouseup, so taps missed them.
+expect(page.contains("addEventListener('blur', () => setTimeout(updateKeyboard, 300))")
+       && !page.contains("addEventListener('blur', () => document.body.classList.remove('kbd'))")
+       && page.contains("$('send').addEventListener('mousedown', e => { if (!composing) e.preventDefault(); })")
+       && page.contains("addEventListener('compositionstart', () => { composing = true; })")
+       && page.contains("addEventListener('compositionend', () => { composing = false; })")
+       && page.contains("if ($('text').value.trim() === text) $('text').value = '';"), "a footer tap is not moved by the keyboard padding")
 // The assistant reads like a chat: Forget sits in each message's ⋯ menu and the board behind the header's button.
 expect(page.contains("function assistantTurn(") && page.contains("class=\"amenu\"") && page.contains("id=\"boardTool\"")
        && !page.contains("<div class=\"approval\">' + meta"), "the assistant page is a chat with cards only for decisions")

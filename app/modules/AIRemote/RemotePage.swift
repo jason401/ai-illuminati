@@ -2256,8 +2256,16 @@ if (composerViewport && navigator.maxTouchPoints > 0) {
   composerViewport.addEventListener('resize', updateKeyboard);
   window.addEventListener('resize', updateKeyboard);
   $('text').addEventListener('focus', updateKeyboard);
-  $('text').addEventListener('blur', () => document.body.classList.remove('kbd'));
+  // Not at once: a tap on a footer button blurs the box at mousedown, and dropping the padding then would move the
+  // button 22px before mouseup, so the click lands outside it. The keyboard's own resize also clears it.
+  $('text').addEventListener('blur', () => setTimeout(updateKeyboard, 300));
 }
+// Tapping send keeps the keyboard up, like Messages; while a letter is still being composed the tap may blur the box
+// so the IME commits it first.
+let composing = false;
+$('text').addEventListener('compositionstart', () => { composing = true; });
+$('text').addEventListener('compositionend', () => { composing = false; });
+$('send').addEventListener('mousedown', e => { if (!composing) e.preventDefault(); });
 
 // The Mac message box's @ and "/" lists (RemoteChats.picks). @ (at the start or after a space, at most 24 letters back,
 // on this line) lists the accounts this chat may call, narrowed as the Mac narrows (mentionMatches); a first "/" lists
@@ -3086,8 +3094,9 @@ $('send').addEventListener('click', async () => {
       }
     }
     if (current === key || current === chatId) {
-      // Photos added while it was sending stay for the next message.
-      $('text').value = ''; drafts[current] = ''; photos = photos.filter(p => !sent.includes(p)); picked = []; draftPicked[current] = []; drawReset(); menuClose(); renderThumbs(); grow();
+      // Photos added and words typed while it was sending (the keyboard stays up) stay for the next message.
+      if ($('text').value.trim() === text) $('text').value = '';
+      drafts[current] = $('text').value; photos = photos.filter(p => !sent.includes(p)); picked = []; draftPicked[current] = []; drawReset(); menuClose(); renderThumbs(); grow();
       lastChat = ''; setTimeout(() => { $('chatScroll').scrollTop = 1e9; }, 60);
     }
   } catch (e) { alert(S.failed + ': ' + e.message); }

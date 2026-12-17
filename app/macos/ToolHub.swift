@@ -197,10 +197,14 @@ final class ToolHub {
             let arguments = message["arguments"] as? [String: Any] ?? [:]
             // A table tool the assistant has off: it may ask the user for it (assistant_request_access).
             if assistant != nil, let rule = tableRule(name), !allowed(name), rule.shown, center.requestable().contains(name) {
+                center.recordHeld(name, for: context.room)
                 return Self.failure("\(name) is off for you now. If you need it, ask the user with assistant_request_access.")
             }
             if assistant != nil && AssistantPolicy.webTools.contains(name) {
-                guard allowed(name) else { return Self.failure("Tool is disconnected, switched off or unavailable: " + name) }
+                guard allowed(name) else {
+                    center.recordHeld(name, for: context.room)
+                    return Self.failure("Tool is disconnected, switched off or unavailable: " + name)
+                }
                 if assistant == .research { return AssistantWeb.researchCall(name, arguments, room: context.room, center: center) }
                 let started = Date()
                 let result = AssistantWeb.call(name, arguments, room: context.room, center: center)
@@ -208,6 +212,7 @@ final class ToolHub {
                 return result
             }
             guard allowed(name), let provider = available.first(where: { $0.active && listed($0).contains { $0["name"] as? String == name } }) else {
+                if assistant != nil { center.recordHeld(name, for: context.room) }
                 return Self.failure("Tool is disconnected, switched off or unavailable: " + name)
             }
             // The table decides once, before the call: ask while nobody watches leaves an exact-call card, ask while the user
@@ -216,6 +221,7 @@ final class ToolHub {
             if assistant != nil, !AssistantPolicy.ownTools.contains(name), let rule = tableRule(name) {
                 let outside = center.outsideInput(for: context.room), granted = center.hasGrant(name)
                 let decided = decision(name, rule: rule, outside: outside, granted: granted, arguments: arguments)
+                if decided != .allow { center.recordHeld(name, for: context.room) }
                 switch decided {
                 case .off: return Self.failure("\(name) is off for you now.")
                 case .ask where !present:
@@ -231,7 +237,7 @@ final class ToolHub {
                 case .allow:
                     // Allowed by a grant: it is taken before the call, so two calls cannot share one "this once".
                     if decision(name, rule: rule, outside: outside, granted: false, arguments: arguments) != .allow {
-                        guard center.useGrant(name) else { return Self.failure("\(name): the grant for it was already used. Ask again with assistant_request_access if you need it.") }
+                        guard center.useGrant(name) else { center.recordHeld(name, for: context.room); return Self.failure("\(name): the grant for it was already used. Ask again with assistant_request_access if you need it.") }
                         center.store.audit(["tool": name, "decision": "grant"])
                     }
                 }

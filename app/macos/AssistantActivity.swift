@@ -307,7 +307,7 @@ struct AssistantActivityPanel: View {
                     Text(title).lineLimit(1).foregroundStyle(run.outcome == .failed ? Color.red : Color.primary)
                     HStack(spacing: 6) {
                         Text(sub).lineLimit(1).foregroundStyle(.secondary)
-                        if run.outside { Text(L("⚠ 외부 입력", "⚠ Outside")).foregroundStyle(.orange) }
+                        if run.outsideHeld { Text(L("⚠ 외부 입력", "⚠ Outside")).foregroundStyle(.orange) }
                         if run.refused > 0 { Text(L("거절 \(run.refused)", "\(run.refused) refused")).foregroundStyle(.orange) }
                     }
                     .font(.caption)
@@ -382,9 +382,13 @@ struct AssistantRunDetail: View {
                 .compactMap { $0 }, id: \.self) { tag in
                 Text(tag).font(.caption).padding(.horizontal, 8).frame(height: 20).background(Color.secondary.opacity(0.15), in: Capsule())
             }
-            if run.outside {
+            // Orange only when outside writing held something back (a card, a refused call); a quiet read is a grey tag.
+            if run.outsideHeld {
                 Text(L("⚠ 외부 입력", "⚠ Outside input")).font(.caption).foregroundStyle(.orange).padding(.horizontal, 8).frame(height: 20)
                     .overlay(Capsule().stroke(Color.orange))
+            } else if run.outside {
+                Text(L("외부 글 읽음", "Read outside writing")).font(.caption).padding(.horizontal, 8).frame(height: 20)
+                    .background(Color.secondary.opacity(0.15), in: Capsule())
             }
         }
     }

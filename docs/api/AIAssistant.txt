@@ -104,6 +104,7 @@ AssistantCenter.readSource | var readSource: ((AssistantSource, AssistantSetting
 AssistantCenter.readTools | var readTools: () -> [String : [String]]
 AssistantCenter.receiveEvent(_:) | func receiveEvent(_ reason: String)
 AssistantCenter.recentRuns | @Published var recentRuns: [AssistantRun] { get set }
+AssistantCenter.recordHeld(_:for:) | func recordHeld(_ name: String, for room: UUID)
 AssistantCenter.recordSkippedWebURL(_:for:) | func recordSkippedWebURL(_ url: String, for room: UUID)
 AssistantCenter.recordTool(_:arguments:result:seconds:for:) | func recordTool(_ name: String, arguments: [String : Any], result: [String : Any], seconds: Double, for room: UUID)
 AssistantCenter.recordWebFetchSource(title:url:for:) | func recordWebFetchSource(title: String, url: String, for room: UUID)
@@ -493,6 +494,7 @@ AssistantRun.changes | var changes: [String]?
 AssistantRun.ended | var ended: Date?
 AssistantRun.engine | var engine: String?
 AssistantRun.facts | var facts: [String]?
+AssistantRun.held | var held: [String]?
 AssistantRun.id | var id: String
 AssistantRun.init(from:) | init(from decoder: any Decoder) throws
 AssistantRun.keepDays | static let keepDays: Int
@@ -502,6 +504,7 @@ AssistantRun.left | var left: [(label: String, count: Int)] { get }
 AssistantRun.message | var message: UUID?
 AssistantRun.outcome | var outcome: AssistantRun.Outcome
 AssistantRun.outside | var outside: Bool { get }
+AssistantRun.outsideHeld | var outsideHeld: Bool { get }
 AssistantRun.payload | var payload: String?
 AssistantRun.promptBytes | var promptBytes: Int?
 AssistantRun.reads | var reads: [String]

@@ -223,6 +223,9 @@ review meeting and gives it to the user's Inbox only (`KnowledgeReview.holdTaint
 30 days, the prompt beside it), so the Mac's activity panel and the iPhone's sheet show why it woke, what it read, each tool
 call's input and result and the final text, quiet ones too; the tool gateway reports calls through `recordTool`; only the
 window switches the log off (it is not a chat setting key). Kept on the Mac that ran it, like the audit.
+`AssistantCenter.recordHeld` and `AssistantRun.held`/`outsideHeld` (2026-12-16): the gateway reports a call it answered with a
+card or a refusal, so the activity row (Mac and iPhone) marks ⚠ only when outside writing made a card or held a call, not every
+quiet mail wake.
 
 
 ### Module map and dependency graph

@@ -1454,11 +1454,20 @@ recorder.now = { runClock }
 recorder.engines = { [Account(id: "run-claude", provider: .claude, name: "Run Claude")] }
 recorder.left = { _ in 100 }
 var runAnswer = "QUIET"
+var runOutside = true
 recorder.runTurn = { turn in
     recorder.recordTool("assistant_self_note", arguments: ["note": "Min moved to 10:00"],
                         result: ["content": [["type": "text", "text": "Saved."]], "isError": false], seconds: 0.2, for: turn.room)
     recorder.recordTool("assistant_propose_plan", arguments: ["goal": "x"], result: ["content": [["type": "text", "text": "Refused."]], "isError": true],
                         seconds: 0.1, for: turn.room)
+    if runOutside {
+        recorder.recordHeld("mail__early", for: turn.room)   // before any outside writing: not an outside warning
+        recorder.noteOutsideInput(for: turn.room)
+        recorder.recordHeld("mail__send", for: turn.room)
+        recorder.recordTool("assistant_settings_get", arguments: [:], result: ["content": []], seconds: 0.1, for: turn.room)
+        recorder.recordTool("assistant_propose_rule", arguments: [:], result: ["content": []], seconds: 0.1, for: turn.room)
+        runOutside = false
+    }
     return .success(runAnswer)
 }
 let runWake = try runStore.scheduleWake(at: runClock.addingTimeInterval(700), reason: "Check the calendar again", now: runClock)
@@ -1470,7 +1479,9 @@ let today = AssistantStore.day(runClock)
 let quietRuns = recorder.runs(day: today)
 expect(quietRuns.count == 1 && quietRuns[0].outcome == .quiet && quietRuns[0].answer == "QUIET" && quietRuns[0].message == nil,
        "a quiet wake is recorded with its answer, though nothing reached the lane: \(quietRuns)")
-expect(quietRuns.first?.tools.count == 2 && quietRuns.first?.tools[0].input.contains("Min moved") == true && quietRuns.first?.tools[0].output == "Saved."
+expect(quietRuns.first?.held == ["mail__send", "assistant_propose_rule"] && quietRuns.first?.outsideHeld == true,
+       "after outside writing a held call and a card are kept; a call held before it is not: \(String(describing: quietRuns.first?.held))")
+expect(quietRuns.first?.tools.count == 4 && quietRuns.first?.tools[0].input.contains("Min moved") == true && quietRuns.first?.tools[0].output == "Saved."
        && quietRuns.first?.tools[1].failed == true && quietRuns.first?.refused == 1,
        "each tool call keeps its input and result, a refused card marked")
 expect(quietRuns.first?.left.first(where: { $0.count > 0 })?.count == 1 && quietRuns.first?.reads.contains(where: { $0.hasPrefix("Why you woke") }) == true
@@ -1481,7 +1492,7 @@ let runMode = (try? FileManager.default.attributesOfItem(atPath: runFile.path)[.
 expect(runMode == 0o600 && recorder.runPrompt(quietRuns[0].id, day: today)?.contains("[Why you woke]") == true,
        "the record and its prompt are the user's alone (0600)")
 expect((recorder.remoteActivity(day: nil)["runs"] as? [[String: Any]])?.count == 1
-       && (recorder.remoteRunDetail(quietRuns[0].id, day: today)?["calls"] as? [[String: Any]])?.count == 2
+       && (recorder.remoteRunDetail(quietRuns[0].id, day: today)?["calls"] as? [[String: Any]])?.count == 4
        && recorder.remoteRunDetail("../../facts", day: today) == nil && recorder.remoteRunDetail(quietRuns[0].id, day: "../x") == nil,
        "the iPhone reads the day and one record by id, nothing outside runs/")
 runAnswer = "**Min** moved to 10:00."
@@ -1539,6 +1550,19 @@ func digestRun(_ facts: [String], at: Double) -> AssistantRun {
 }
 expect(AssistantCenter.flips([digestRun(["Today: day off"], at: 1), digestRun(["today : not a day off"], at: 2), digestRun(["Today: day off"], at: 3),
                               digestRun(["Lunch: 12:00"], at: 4)]) == 2, "the same subject saved differently is counted (판단 바뀜)")
+// The orange ⚠ only when outside writing held something back: a quiet mail wake is outside but not marked.
+func outsideRun(held: [String]? = nil, tools: [String] = []) -> AssistantRun {
+    var json: [String: Any] = ["id": UUID().uuidString, "kind": "turn", "started": 1.0, "trigger": "event", "reason": "", "tainted": true,
+                               "reads": [], "tools": tools.map { ["name": $0, "at": 1.0, "seconds": 0.1, "input": "{}", "output": "", "failed": false] },
+                               "outcome": "quiet"]
+    if let held { json["held"] = held }
+    return try! JSONDecoder().decode(AssistantRun.self, from: JSONSerialization.data(withJSONObject: json))
+}
+let quietMail = outsideRun(tools: ["assistant_self_note"]), heldMail = outsideRun(held: ["mail__send"])
+expect(quietMail.outside && !quietMail.outsideHeld && heldMail.outsideHeld
+       && AssistantCenter.remoteRun(quietMail, detail: false)["held"] as? Bool == false && AssistantCenter.remoteRun(heldMail, detail: false)["held"] as? Bool == true
+       && AssistantCenter.remoteRun(quietMail, detail: false)["outside"] as? Bool == true,
+       "outside writing is a warning only when a card was made or a call held; the iPhone gets both")
 
 // Pictures: the user's message keeps them shrunk beside the lane, the turn gets them as images, the prompt says so (and
 // the lane later only marks them), the iPhone lists them, other Macs get them with the copy, forgetting deletes them.

@@ -41,6 +41,7 @@ public struct AssistantRun: Codable, Identifiable, Equatable {
     public var asked: UUID? = nil            // the user's message it answered
     public var changes: [String]? = nil      // a digest's changed lines
     public var facts: [String]? = nil        // a digest's saved facts ("subject: text")
+    public var held: [String]? = nil         // after outside writing: calls held (a card, a refusal) and cards the turn made
 
     static func capped(_ text: String, _ limit: Int = cap) -> String {
         text.count <= limit ? text : String(text.prefix(limit)) + "\n… (" + L("잘림", "cut") + ")"
@@ -48,6 +49,11 @@ public struct AssistantRun: Codable, Identifiable, Equatable {
     public var seconds: Double? { ended.map { $0.timeIntervalSince(started) } }
     public var outside: Bool { tainted || tools.contains { AssistantPolicy.readsOutside($0.name) } }
     public var lane: Bool { message != nil }
+    // Outside writing that changed something: a card was made or a call held or refused. Only this is marked orange; a turn
+    // that read a mail and ended quietly keeps `outside` (the detail's grey tag) but no warning on its row.
+    static let cardTools: Set<String> = ["assistant_propose_plan", "assistant_propose_rule", "assistant_settings_set", "assistant_request_access"]
+    // held is filled only once the turn had outside writing (AssistantCenter.heldLocked), also writing a search brought in.
+    public var outsideHeld: Bool { !(held ?? []).isEmpty }
 
     // What the turn left behind, by its successful tool calls (a digest: its facts).
     public var left: [(label: String, count: Int)] {
@@ -154,12 +160,28 @@ extension AssistantCenter {
         run.engine = engine.map(Self.label)
         run.attempts = earlier?.attempts
         run.tools = earlier?.tools ?? []
+        run.held = earlier?.held
         run.tainted = trigger.tainted
         run.reads = AssistantRun.sections(prompt)
         run.promptBytes = prompt.utf8.count
         run.asked = trigger.message
         store.saveRun(run, prompt: prompt)
         return run
+    }
+
+    // A call the gateway answered without running it (a card, a refusal): kept only once outside writing is in the turn,
+    // so a card made before the mail was read does not mark the row.
+    public func recordHeld(_ name: String, for room: UUID) {
+        lock.lock()
+        let live = heldLocked(name, room)
+        lock.unlock()
+        if let live { DispatchQueue.main.async { if self.liveRun?.id == live.id { self.liveRun = live } } }
+    }
+    private func heldLocked(_ name: String, _ room: UUID) -> AssistantRun? {
+        guard rooms[room]?.outside == true || rooms[room]?.profile == .tainted,
+              let held = rooms[room]?.run.map({ ($0.held ?? []) + [name] }) else { return nil }
+        rooms[room]?.run?.held = held
+        return rooms[room]?.run
     }
 
     // Every tool call of an assistant turn, from the App's gateway (any thread): its input and result, capped.
@@ -170,6 +192,7 @@ extension AssistantCenter {
                                      output: AssistantRun.capped(output), failed: result["isError"] as? Bool == true)
         lock.lock()
         rooms[room]?.run?.tools.append(tool)
+        if AssistantRun.cardTools.contains(name) { _ = heldLocked(name, room) }
         // What the next engine needs to tell a done change from one to retry: the call, its target and its result.
         rooms[room]?.called.append("\(name) \(input.prefix(300)) → " + (tool.failed ? "failed: " : "ok: ") + String(output.prefix(200)))
         // A private read's text, for the clean run's goal check (what only it holds stays out of the goal).
@@ -277,7 +300,8 @@ extension AssistantCenter {
         let iso = ISO8601DateFormatter()
         var row: [String: Any] = ["id": run.id, "kind": run.kind.rawValue, "at": iso.string(from: run.started), "trigger": run.trigger,
                                   "reason": run.reason, "outcome": run.outcome.rawValue, "engine": run.engine ?? "", "outside": run.outside,
-                                  "tools": run.tools.count, "seconds": run.seconds ?? 0, "refused": run.refused, "lane": run.lane]
+                                  "tools": run.tools.count, "seconds": run.seconds ?? 0, "refused": run.refused, "lane": run.lane,
+                                  "held": run.outsideHeld]
         if let answer = run.answer { row["answer"] = String(answer.prefix(detail ? AssistantRun.cap + 40 : 160)) }
         if let why = run.why { row["why"] = why }
         guard detail else { return row }

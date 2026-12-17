@@ -87,7 +87,7 @@ public enum RemotePage {
             "act_noFacts": L("저장한 사실 없음", "No facts saved"),
             "act_left": L("남긴 것", "Left behind"), "act_seeAnswer": L("대화에서 이 답 보기 ›", "See this answer in the lane ›"),
             "act_fold": L("백그라운드 작업 {n}개", "{n} background tasks"), "act_checks": L("확인 {n}", "{n} checks"),
-            "act_outside": L("⚠ 외부 입력", "⚠ Outside input"), "act_attempt": L("먼저 실패: ", "Failed first: "),
+            "act_outside": L("⚠ 외부 입력", "⚠ Outside input"), "act_outside_read": L("외부 글 읽음", "Read outside writing"), "act_attempt": L("먼저 실패: ", "Failed first: "),
             "act_toolN": L("도구 {n}", "{n} tools"), "act_refused": L("거절 {n}", "{n} refused"),
             "act_sec": L("초", " s"), "act_min": L("분", " min"), "act_more": L("펼치기 ({n})", "More ({n})"),
             "act_where": L("기록은 비서가 돈 Mac에 있어 · 읽기 전용", "Kept on the Mac that ran it · read only"),
@@ -2908,7 +2908,7 @@ function activityList() {
       return '<button class="arow' + (actMarked.has(r.id) ? ' mark' : '') + '" data-act-run="' + esc(r.id) + '"><span class="adot" style="background:' +
         (live || r.outcome !== 'running' ? ACT_COLOR[r.outcome] || '#8e8e93' : '#8e8e93') + '"></span><span class="atime">' + esc(actTime(r.at)) + '</span><span class="amain"><b' +
         (r.outcome === 'failed' ? ' style="color:#ff453a"' : '') + '>' + esc(title) + '</b><small>' + esc(sub) +
-        (r.outside ? ' <i>' + esc(S.act_outside) + '</i>' : '') + (r.refused ? ' <i>' + esc(S.act_refused.replace('{n}', r.refused)) + '</i>' : '') + '</small></span></button>';
+        (r.held ? ' <i>' + esc(S.act_outside) + '</i>' : '') + (r.refused ? ' <i>' + esc(S.act_refused.replace('{n}', r.refused)) + '</i>' : '') + '</small></span></button>';
     }).join('') : '<div class="note">' + esc(S.act_empty) + '</div>';
   }
   sheetMenu = null; sheetItem = null;
@@ -2942,7 +2942,7 @@ async function activityRun(id, day) {
   const left = (r.left || []).map(x => x.label + ' ' + x.count).join(' · ');
   $('sheetBody').innerHTML = '<button class="actback" data-act-back="' + esc(day || '') + '">‹ ' + esc(S.assistantActivity) + '</button>' +
     '<h3>' + esc(actTime(r.at) + ' ' + (S['act_' + r.trigger] || r.trigger) + ' → ' + label) + '</h3><div class="ssub">' +
-    esc([r.engine, actDur(r.seconds)].filter(Boolean).join(' · ')) + (r.outside ? ' · <span style="color:var(--warn)">' + esc(S.act_outside) + '</span>' : '') + '</div>' +
+    esc([r.engine, actDur(r.seconds)].filter(Boolean).join(' · ')) + (r.held ? ' · <span style="color:var(--warn)">' + esc(S.act_outside) + '</span>' : r.outside ? ' · ' + esc(S.act_outside_read) : '') + '</div>' +
     '<div class="asteps">' + step('#bf5af2', '1 ' + S.act_woke, woke) + step('#64d2ff', '2 ' + S.act_read, read) +
     step('#30d158', '3 ' + S.act_tools + ' (' + (r.calls || []).length + ')', tools) + step(ACT_COLOR[r.outcome] || '#8e8e93', '4 ' + S.act_result + ' · ' + label, result) + '</div>' +
     '<div class="actfoot">' + (left ? esc(S.act_left + ': ' + left) + '<br>' : '') + esc(S.act_where) + '</div>';

@@ -710,7 +710,8 @@ mark { background:rgba(255,214,10,.45); color:inherit; border-radius:3px; paddin
 }
 
 /* The message box: one rounded card, text on top, + on the left and send on the right (the Mac's composer). */
-footer { position:relative; padding:6px 10px calc(env(safe-area-inset-bottom) + 8px); background:var(--bg); }
+footer { position:relative; padding:6px 10px max(10px, calc(env(safe-area-inset-bottom) - 6px)); background:var(--bg); }
+body.kbd footer { padding-bottom:6px; }
 .box { border-radius:22px; border:1px solid var(--line); background:var(--box); box-shadow:0 3px 12px rgba(0,0,0,.07); padding:10px 10px 8px 14px; }
 .box textarea { display:block; width:100%; resize:none; border:0; outline:0; background:none; color:var(--text); padding:2px 0 6px;
   font:16px/1.4 -apple-system, system-ui; max-height:160px; }
@@ -2239,6 +2240,24 @@ $('toBottom').addEventListener('click', () => $('chatScroll').scrollTo({ top: 1e
 function grow() { const t = $('text'); t.style.height = 'auto'; t.style.height = Math.min(t.scrollHeight, 160) + 'px'; canSend(); }
 function canSend() { $('send').disabled = sending || (!$('text').value.trim() && !photos.length); }
 $('text').addEventListener('input', () => { grow(); menuUpdate(); });
+
+const composerViewport = window.visualViewport;
+if (composerViewport && navigator.maxTouchPoints > 0) {
+  let width = window.innerWidth, fullHeight = window.innerHeight;
+  const updateKeyboard = () => {
+    // resizes-content can shrink innerHeight too. Keep the largest height at this width and reset it on rotation.
+    const nextWidth = window.innerWidth, height = window.innerHeight;
+    fullHeight = nextWidth === width ? Math.max(fullHeight, height) : height;
+    width = nextWidth;
+    const visibleHeight = composerViewport.height * composerViewport.scale;
+    document.body.classList.toggle('kbd', document.activeElement === $('text') &&
+      visibleHeight > 0 && fullHeight - visibleHeight > 150);
+  };
+  composerViewport.addEventListener('resize', updateKeyboard);
+  window.addEventListener('resize', updateKeyboard);
+  $('text').addEventListener('focus', updateKeyboard);
+  $('text').addEventListener('blur', () => document.body.classList.remove('kbd'));
+}
 
 // The Mac message box's @ and "/" lists (RemoteChats.picks). @ (at the start or after a space, at most 24 letters back,
 // on this line) lists the accounts this chat may call, narrowed as the Mac narrows (mentionMatches); a first "/" lists

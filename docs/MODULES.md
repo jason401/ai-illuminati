@@ -1560,7 +1560,10 @@ answer, a TODO's answer, Your call, Done, Request changes, Stop and Done without
 `decide(_:id:allow:scope:always:split:)` (2026-12-05: `POST /api/approval/<id>`, a card's Allow buttons from the page including Always
 Allow for an outside tool and Allow during this split for a sub-room's command) and `rename(_:room:title:)`, `pin(_:room:pinned:)`,
 `delete(_:room:)` (2026-12-06: `POST /api/chat/<id>/rename`, `/pin`, `/delete`, a chat row's swipe on the page, the Mac's right-click
-Rename, Pin and Delete without a window on the Mac: the page asks before deleting; a chat answering, or with a job running, is refused). `InboxLogin` and `InboxOutside` (`shared`, `logins`,
+Rename, Pin and Delete without a window on the Mac: the page asks before deleting; a chat answering, or with a job running, is refused).
+`stop(_:room:)` and `sendQueued(_:room:)` (2026-12-16: `POST /api/chat/<id>/stop` and `/flush`, the message box's Stop and "Send now"
+for any chat of this Mac, through the run's own token like the Mac's buttons; a chat that already finished is no error; `chat` returns
+"stopping" and "queued"). `InboxLogin` and `InboxOutside` (`shared`, `logins`,
 `signIn`; 2026-12-05): an outside MCP server that stopped for its sign-in lives in AIIntegrations, which AIChat may not import, so the
 App hands the servers to the inbox and its Sign In button back. `InboxLogin.account` and `InboxOutside.accounts`, `signInAccount`,
 `dismissAccount` (2026-12-11): the same for an AI account whose login expired (the usage readings and the login live in the App).

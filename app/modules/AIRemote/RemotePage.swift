@@ -148,6 +148,11 @@ public enum RemotePage {
             "tapRetry": L("탭해서 다시 받기", "Tap to load again"),
             "readOnly": L("회의 기록 · 읽기 전용", "Meeting record · read only"),
             "queued": L("대기 중", "Waiting"),
+            "stop": L("멈추기", "Stop"),
+            "stopping": L("멈추는 중…", "Stopping…"),
+            "sendNow": L("지금 보내기", "Send now"),
+            "stopSendNow": L("멈추고 지금 보내기", "Stop and send now"),
+            "queuedCount": L("대기 {n}개", "{n} waiting"),
             "justStarted": L("· 방금 시작", "· just started"),
             "minutes": L("· {n}분째", "· {n} min"),
             "toBottom": L("맨 아래로", "Scroll to bottom"),
@@ -343,8 +348,10 @@ body.instant .view, body.instant #shade, body.dragging .view, body.dragging #sha
 .tool:active { background:var(--press); }
 .back { border:0; background:none; color:var(--accent); display:flex; align-items:center; gap:2px; height:44px; padding:0 8px 0 4px; font-size:17px; }
 .spacer { flex:1; }
-.scroll { flex:1; overflow-y:auto; -webkit-overflow-scrolling:touch; overscroll-behavior-y:contain;
-  padding:calc(env(safe-area-inset-top) + 48px) 0 0; }
+.scroll { flex:1; overflow-y:auto; -webkit-overflow-scrolling:touch; overscroll-behavior-y:contain; }
+/* Room under the bar as a spacer, not padding: WebKit measures sticky tops from inside the padding, which put code-card heads
+   a bar's height too low. */
+.scroll::before { content:''; display:block; height:calc(env(safe-area-inset-top) + 48px); }
 
 /* The list, like the Mac sidebar: a big title, the search field, small section names, flat rows with rounded presses. */
 #list { padding:0 10px calc(env(safe-area-inset-bottom) + 24px); }
@@ -714,6 +721,15 @@ footer { position:relative; padding:6px 10px calc(env(safe-area-inset-bottom) + 
 #pick { border:1px solid var(--line); background:none; color:var(--dim); }
 #send { border:0; background:var(--accent); color:#fff; }
 #send:disabled { background:var(--fill); color:var(--dim); }
+/* Stop (the Mac's gray ■): a 44 pt touch area around the 32 pt circle, kept apart from send so a tap does not miss. */
+#stop { position:relative; margin-right:6px; border:0; background:var(--fill); color:var(--text); }
+#stop::before { content:''; position:absolute; inset:-6px; }
+#stop:disabled { color:var(--dim); }
+/* Messages waiting after a Stop (or behind the answer): the Mac's "Send now" above the box. */
+.queuebar { display:flex; align-items:center; gap:10px; margin:0 4px 6px; color:var(--dim); font-size:13px; }
+.queuebar span { flex:1; }
+.queuebar button { border:0; border-radius:15px; min-height:30px; padding:0 14px; background:var(--accent); color:#fff; font-size:14px; }
+.queuebar button:disabled { opacity:.5; }
 #thumbs { display:flex; gap:8px; overflow-x:auto; }
 #thumbs:not(:empty) { margin:2px 0 8px; padding-top:6px; }
 .thumb { position:relative; flex:none; }
@@ -864,6 +880,7 @@ body.ndrag #notes, body.ndrag #notesShade, body.ninstant #notes, body.ninstant #
     <div class="readonly hidden" id="readOnly"></div>
     <div class="picker hidden" id="picker" role="listbox"></div>
     <div class="picker hidden" id="chipMenu" role="listbox"></div>
+    <div class="queuebar hidden" id="queueBar"><span id="queueText"></span><button id="sendNow"></button></div>
     <div class="box" id="box">
       <div id="thumbs"></div>
       <textarea id="text" rows="1"></textarea>
@@ -872,6 +889,7 @@ body.ndrag #notes, body.ndrag #notesShade, body.ninstant #notes, body.ninstant #
         <span class="hint" id="hint"></span>
         <div id="chips" class="hidden"></div>
         <div class="spacer"></div>
+        <button class="round hidden" id="stop"><svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><rect x="1" y="1" width="10" height="10" rx="2" fill="currentColor"/></svg></button>
         <button class="round" id="send" aria-label="send" disabled><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20V4M5 11l7-7 7 7"/></svg></button>
       </div>
     </div>
@@ -1130,7 +1148,7 @@ function route() {
     $('chatSub').textContent = chatSub(id ? (known && known.detail || '') : (project && projects[project] || ''));
     $('footer').classList.remove('hidden'); $('readOnly').classList.add('hidden'); $('box').classList.remove('hidden');
     grow();   // after the box shows again: measured while hidden (the update screen), it would shrink to nothing
-    $('hint').textContent = '';
+    $('hint').textContent = ''; $('stop').classList.add('hidden'); $('queueBar').classList.add('hidden');
     if (id && cache[id]) renderChat(cache[id], true);
     else if (!id) $('turns').innerHTML = '<div class="note">' + esc(S.askAnything) + '</div>';
     $('pick').hidden = false;
@@ -1959,7 +1977,8 @@ function renderChat(data, first) {
   $('box').classList.toggle('hidden', !!data.readOnly);
   $('readOnly').classList.toggle('hidden', !data.readOnly);
   $('readOnly').textContent = S.readOnly;
-  $('hint').textContent = data.working ? S.answering : '';
+  $('hint').textContent = data.working ? (data.stopping ? S.stopping : S.answering) : '';
+  setStop(data);
   const list = $('turns');
   if (!data.turns.length) { list.innerHTML = '<div class="note">' + esc(S.askAnything) + '</div>'; }
   else {
@@ -3003,6 +3022,32 @@ $('turns').addEventListener('click', async e => {
     button.disabled = false;
   }
 });
+// Stop and "Send now", as the Mac's message box has them (POST /api/chat/<id>/stop and /flush). No question first, like the
+// Mac: the button only shows while the chat answers. Assistant chats stop on their own lane chip.
+let stopBusy = false;
+function setStop(data) {
+  const live = !data.readOnly && chatId === data.id, queued = live ? data.queued || 0 : 0;
+  $('stop').classList.toggle('hidden', !live || !data.working);
+  $('stop').disabled = stopBusy || !!data.stopping;
+  $('queueBar').classList.toggle('hidden', !queued);
+  $('queueText').textContent = S.queuedCount.replace('{n}', queued);
+  $('sendNow').textContent = data.working ? S.stopSendNow : S.sendNow;
+  $('sendNow').disabled = stopBusy;
+}
+async function stopAction(what) {
+  const id = chatId;
+  if (!id || stopBusy) return;
+  stopBusy = true; $('stop').disabled = true; $('sendNow').disabled = true;
+  if (what === 'stop') $('hint').textContent = S.stopping;
+  try { await api('/api/chat/' + encodeURIComponent(id) + '/' + what, {}); }
+  catch (e) { alert(S.failed + ': ' + e.message); }
+  stopBusy = false; lastChat = '';
+  if (id === chatId && cache[id]) { const d = cache[id]; $('hint').textContent = d.working ? (d.stopping ? S.stopping : S.answering) : ''; setStop(d); }
+  poll();
+}
+$('stop').addEventListener('click', () => stopAction('stop'));
+$('sendNow').addEventListener('click', () => stopAction('flush'));
+
 // A new chat is made on the Mac only when its first message goes; the page then stays on it as `#c=<id>`.
 $('send').addEventListener('click', async () => {
   const key = current, text = $('text').value.trim();
@@ -3037,6 +3082,7 @@ $('q').placeholder = S.search;
 $('qCancel').textContent = S.cancel;
 $('pick').setAttribute('aria-label', S.photo);
 $('send').setAttribute('aria-label', S.send);
+$('stop').setAttribute('aria-label', S.stop);
 $('toBottom').setAttribute('aria-label', S.toBottom);
 $('compose').setAttribute('aria-label', S.newChat);
 $('notesTool').setAttribute('aria-label', S.notes);

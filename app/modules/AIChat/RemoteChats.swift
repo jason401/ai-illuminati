@@ -424,7 +424,8 @@ public enum RemoteChats {
             card(d, r).merging(["id": r.id.uuidString, "title": r.title]) { $1 }
         }
         var result: [String: Any] = ["id": room.uuidString, "title": chat.title, "working": working, "turns": turns, "approvals": approvals,
-                                     "readOnly": chat.meetingOf != nil]
+                                     "readOnly": chat.meetingOf != nil, "stopping": d.stoppingRooms.contains(room),
+                                     "queued": chat.queued?.count ?? 0]
         if let project = WorkingChats.projectName(chat, todo: TodoStore.shared.snapshot, names: ProjectInfoStore.shared.names) { result["project"] = project }
         result["notes"] = notes(room)
         let config = d.configuration(of: room)
@@ -743,6 +744,21 @@ public enum RemoteChats {
             for entry in turn.entries + (turn.moreAnswers ?? []) { all += entry.images ?? [] }
         }
         return all.first { $0.id == id }?.url
+    }
+
+    // The Mac's Stop and "Send now" for one chat. A chat that already finished (or the Mac stopped) is no failure, so taps
+    // from both devices at once never show an error. Returns why it did not work.
+    public static func stop(_ d: Discussion, room: UUID) -> String? {
+        if let reason = stoppable(d, room) { return reason }
+        return d.stoppingRooms.contains(room) ? nil : d.stop(room: room)
+    }
+    public static func sendQueued(_ d: Discussion, room: UUID) -> String? {
+        if let reason = stoppable(d, room) { return reason }
+        return d.sendQueueNow(room: room)
+    }
+    static func stoppable(_ d: Discussion, _ room: UUID) -> String? {
+        guard d.host == nil, let chat = d.conversations.first(where: { $0.id == room }) else { return L("대화를 찾지 못했어요.", "Chat not found.") }
+        return chat.meetingOf == nil ? nil : L("회의 기록은 멈출 수 없어요.", "A meeting record cannot be stopped.")
     }
 
     // Sent from the phone like the message box sends (send()): into the queue while the chat answers, to its TODO,

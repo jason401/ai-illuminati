@@ -548,6 +548,46 @@ func testPhoneServer() {
     expect(call("POST", "/api/chat/\(UUID().uuidString)/send", ["text": "x"]).0 == 409, "phone server: an unknown chat is refused")
     expect(call("POST", "/api/chat/\(room.uuidString)/send", ["text": "  "]).0 == 409, "phone server: nothing to send is refused")
     expect(call("GET", "/api/nothing").0 == 404, "phone server: unknown paths")
+    // Stop and "Send now" from the phone, as the Mac's message box has them: Stop leaves the queue waiting, Send now sends it.
+    let gate = DispatchSemaphore(value: 0), keptAnswer = chat.answer
+    chat.answer = { _, _, _ in _ = gate.wait(timeout: .now() + 5); return .success("held answer") }
+    func running() -> Bool {
+        let deadline = Date().addingTimeInterval(3)
+        while !chat.runningRooms.contains(room) && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        return chat.runningRooms.contains(room)
+    }
+    let stopBase = chat.conversation(room).turns.count, stopPath = "/api/chat/\(room.uuidString)/"
+    expect(call("POST", stopPath + "send", ["text": "a long answer"]).0 == 200 && running()
+           && call("POST", stopPath + "send", ["text": "next one"]).0 == 200 && chat.conversation(room).queued?.count == 1,
+           "phone stop: an answer runs and a second message waits")
+    expect(call("POST", stopPath + "stop", [:]).0 == 200 && chat.stoppingRooms.contains(room) && chat.runToken(room)?.isCancelled == true,
+           "phone stop: Stop cancels the chat's run like the Mac's button")
+    let stoppingNow = call("GET", stopPath.dropLast().description).1
+    expect(stoppingNow["stopping"] as? Bool == true && stoppingNow["queued"] as? Int == 1 && call("POST", stopPath + "stop", [:]).0 == 200,
+           "phone stop: the chat reads as stopping with one waiting, and a second tap is no error")
+    gate.signal(); settle()
+    expect(!chat.runningRooms.contains(room) && chat.conversation(room).queued?.count == 1 && call("POST", stopPath + "stop", [:]).0 == 200,
+           "phone stop: after Stop the queue waits, and Stop of a finished chat is no error")
+    gate.signal(); expect(call("POST", stopPath + "flush", [:]).0 == 200, "phone stop: Send now"); settle()
+    expect(chat.conversation(room).queued == nil && chat.conversation(room).turns.count == stopBase + 2
+           && chat.conversation(room).turns.last?.question == "next one", "phone stop: Send now sends the waiting message")
+    expect(call("POST", stopPath + "send", ["text": "again long"]).0 == 200 && running()
+           && call("POST", stopPath + "flush", [:]).0 == 200 && !chat.stoppingRooms.contains(room),
+           "phone stop: Send now with nothing waiting leaves the answer alone")
+    expect(call("POST", stopPath + "send", ["text": "right after"]).0 == 200 && call("POST", stopPath + "flush", [:]).0 == 200
+           && chat.stoppingRooms.contains(room), "phone stop: Send now while answering stops the answer")
+    gate.signal(); gate.signal(); settle(); settle()
+    expect(chat.conversation(room).queued == nil && chat.conversation(room).turns.last?.question == "right after",
+           "phone stop: the stopped answer's queue goes at once")
+    expect(call("POST", "/api/chat/\(UUID().uuidString)/stop", [:]).0 == 409 && call("POST", "/api/chat/nope/flush", [:]).0 == 400,
+           "phone stop: an unknown chat is refused")
+    chat.answer = keptAnswer
+    // The search below expects the chat's first turn as its best match: take these turns out again.
+    if let at = chat.conversations.firstIndex(where: { $0.id == room }) { chat.conversations[at].turns.removeSubrange(stopBase...) }
+    let stopPage = String(decoding: RemotePage.html(), as: UTF8.self)
+    expect(stopPage.contains("id=\"stop\"") && stopPage.contains("id=\"sendNow\"") && stopPage.contains("stopAction('flush')")
+           && stopPage.contains(".scroll::before") && !stopPage.contains("overscroll-behavior-y:contain;\n  padding:"),
+           "phone page: Stop and Send now in the message box; the room under the bar is a spacer, so code heads stick right under it")
     expect(turns.allSatisfy { ($0["key"] as? String).map { !$0.isEmpty } ?? false } && Set(turns.compactMap { $0["key"] as? String }).count == turns.count,
            "phone server: every message has its own key, so the page redraws only what changed")
     expect(turns[0]["time"] as? String != nil && turns[0]["day"] as? String != nil, "phone server: my message has its time and the day line")

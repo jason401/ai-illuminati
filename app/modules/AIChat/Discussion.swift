@@ -857,6 +857,21 @@ public final class Discussion: ObservableObject {
             attachmentError = flushQueue(room)
         }
     }
+    // The same two for any chat of this Mac by its id (the iPhone page), which need not be open. Return why nothing happened.
+    func stop(room: UUID) -> String? {
+        guard host == nil, runningRooms.contains(room) else { return nil }   // already finished: nothing to stop
+        guard let token = runToken(room) else { return L("이 답은 멈출 수 없어요.", "This answer cannot be stopped.") }
+        stoppingRooms.insert(room); token.cancel()
+        return nil
+    }
+    func sendQueueNow(room: UUID) -> String? {
+        guard runningRooms.contains(room) else { return flushQueue(room) }
+        // Nothing waits any more (sent or removed since the phone looked): the answer goes on.
+        guard conversations.first(where: { $0.id == room })?.queued?.isEmpty == false else { return nil }
+        if let reason = stop(room: room) { return reason }
+        sendAfterStop.insert(room)
+        return nil
+    }
 
     // A queued message back into the message box (to change it), or away.
     func editQueued(_ id: UUID) {

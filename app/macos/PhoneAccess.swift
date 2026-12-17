@@ -515,6 +515,10 @@ final class PhoneServer: ObservableObject {
             if let reason = RemoteChats.send(discussion, room: room, text: (body["text"] as? String) ?? "", photos: photos,
                                              mentions: (body["mentions"] as? [String]) ?? []) { return .error(409, reason) }
             return .json(["ok": true])
+        case ("POST", "chat", 4) where ["stop", "flush"].contains(parts[3]):
+            guard let room = UUID(uuidString: parts[2]) else { return .error(400, "bad request") }
+            let why = parts[3] == "stop" ? RemoteChats.stop(discussion, room: room) : RemoteChats.sendQueued(discussion, room: room)
+            return why.map { .error(409, $0) } ?? .json(["ok": true])
         case ("POST", "chat", 4) where parts[3] == "pictures":
             // "Load again" under an answer's missing pictures: the Mac looks for them again (the page sees them on its next poll).
             guard let room = UUID(uuidString: parts[2]), let turn = (request.json?["turn"] as? String).flatMap(UUID.init(uuidString:)) else { return .error(400, "bad request") }

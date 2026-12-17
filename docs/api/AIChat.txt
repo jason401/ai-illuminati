@@ -583,6 +583,8 @@ RemoteChats.restoreRequest(_:room:) | static func restoreRequest(_ d: Discussion
 RemoteChats.saveNotes(_:room:text:) | static func saveNotes(_ d: Discussion, room: UUID, text: String) -> String?
 RemoteChats.search(_:_:) | static func search(_ d: Discussion, _ query: String) -> [[String : Any]]
 RemoteChats.send(_:room:text:photos:mentions:) | static func send(_ d: Discussion, room: UUID, text: String, photos: [Data], mentions: [String] = []) -> String?
+RemoteChats.sendQueued(_:room:) | static func sendQueued(_ d: Discussion, room: UUID) -> String?
+RemoteChats.stop(_:room:) | static func stop(_ d: Discussion, room: UUID) -> String?
 RemoteConnection | struct RemoteConnection
 RemoteConnection.init(address:host:app:writtenAt:) | init(address: String, host: String, app: String, writtenAt: Date = Date())
 RemoteConnection.init(from:) | init(from decoder: any Decoder) throws

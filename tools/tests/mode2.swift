@@ -1371,8 +1371,9 @@ do {
     chat.draft = "하나 더"; chat.send(); waitFor(chat)
     turn = chat.current.turns[1]
     expect(!makers.contains("maker-p-codex") && !makers.contains("maker-w-codex"), "a personal maker or another organization's never draws in an Enterprise chat")
-    expect(turn.finalImages == nil && (turn.final?.contains("[그림을 만들지 못했어요]") == true || turn.final?.contains("[The picture could not be made]") == true) && turn.final?.contains("> A lens") == true,
-           "a picture no maker could make keeps its request")
+    expect(turn.finalImages == nil && (turn.final?.contains("[그림을 만들지 못했어요: ") == true || turn.final?.contains("[The picture could not be made: ") == true)
+           && (turn.final?.contains("could not draw it") == true || turn.final?.contains("그리지 못했어요") == true) && turn.final?.contains("> A lens") == true,
+           "a picture no maker could make keeps its request and says who could not: \(turn.final ?? "nil")")
 
     m.pictureMakersOff = ["maker-s-codex", "maker-s-codex2"]; makers.removeAll(); writerPrompts.removeAll()
     chat.draft = "또"; chat.send(); waitFor(chat)
@@ -3736,6 +3737,15 @@ func testImageEngine() {
     _ = chat.collectPictures("```picture\nthe sign in snow\nfrom: image 1\nstrength: 0.8\n```\n```picture\nA red barn\n```", account: claude, since: Date(), id: room)
     expect(makerCalls == 1 && asked.count == 2 && asked[0].contains("the sign in snow"),
            "a redraw of a chat picture is drawn here only; the next picture still goes to the maker first: \(makerCalls) \(asked)")
+    let localAlias = ImageEngine.chosen!.alias
+    expect(delegateRule.contains("model: \(localAlias)") && delegateRule.contains("local picture model"),
+           "with a maker first, the AI is told how to send a picture to this Mac: \(delegateRule)")
+    makerCalls = 0; asked = []
+    let localOnly = chat.collectPictures("```picture\nA red barn\nmodel: \(localAlias)\n```", account: claude, since: Date(), id: room)
+    expect(makerCalls == 0 && asked.count == 1 && localOnly.images.count == 1 && !localOnly.text.contains("ChatGPT"),
+           "a block naming a picture model of this Mac is drawn here only, no maker asked: \(makerCalls) \(localOnly.text)")
+    expect(Pictures.localModel("a cat\nmodel: \(localAlias)")?.alias == localAlias && Pictures.localModel("a cat\nmodel: dall-e") == nil
+           && Pictures.localModel("a cat") == nil, "only a model of this Mac counts")
     var low = ample; low.fiveHour = UsageWindow(usedPercent: 97, resetsAt: nil)
     m.latestUsage = ["img-codex": low]
     expect(chat.pictureDrawers(for: claude, chat: room).map { $0?.id ?? "mac" } == ["mac", "img-codex"], "a maker running low comes after this Mac")
@@ -3751,6 +3761,13 @@ func testImageEngine() {
     expect(chat.pictureDrawers(for: codex, chat: room).isEmpty, "Last: a maker paints itself")
     m.localEnabled = false
     expect(chat.pictureDrawers(for: claude, chat: room).map { $0?.id ?? "mac" } == ["img-codex"], "Illuminati off: no picture from this Mac")
+    expect(!chat.pictureRule(claude, chat: room).contains("local picture model"), "Illuminati off: no local line for the AI")
+    let makerFailed = chat.collectPictures("```picture\nA red barn\n```\n```picture\nA blue barn\n```", account: claude, since: Date(), id: room)
+    expect(makerFailed.text.components(separatedBy: "ChatGPT could not draw it").count + makerFailed.text.components(separatedBy: "ChatGPT가 그리지 못했어요").count == 4,
+           "every picture nobody drew says who could not, also after the maker is left out: \(makerFailed.text)")
+    let localOff = chat.collectPictures("```picture\nA red barn\nmodel: \(localAlias)\n```", account: claude, since: Date(), id: room)
+    expect(localOff.images.isEmpty && (localOff.text.contains("Settings by AI") || localOff.text.contains("AI별 설정")),
+           "a local picture with this Mac not drawing for the AIs says where to turn it on: \(localOff.text)")
     m.localEnabled = true
     chat.debateAnswer = savedDebate
     m.accounts = []; m.latestUsage = [:]

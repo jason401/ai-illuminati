@@ -191,6 +191,7 @@ public final class Discussion: ObservableObject {
         var failures: [String?] = []
         var made: [PictureMade?] = []
         var stoodIn: [String] = []   // the cloud makers this Mac drew for (out of usage or failed)
+        var failedMakers: [String] = []   // the makers that could not draw an earlier picture of this reply (now excluded)
         if !requests.isEmpty, !pictureDrawers(for: account, chat: id).isEmpty {
             let token = cancellation ?? DebateCancellation()
             var excluded: Set<String> = []
@@ -198,7 +199,8 @@ public final class Discussion: ObservableObject {
                 // `skipped`: this request only (a maker that cannot see its starting picture, this Mac failing on it);
                 // a maker out of usage or failing stays out for the reply's other pictures (`excluded`).
                 var files: [Data]?, why: String?, picture: PictureMade?, tried: [String] = [], skipped: Set<String> = []
-                let here = ImageEngine.startingPicture(block.request) != nil
+                // Drawn only here: it starts from a chat picture, or names a picture model of this Mac (the user asked for a local one).
+                let here = ImageEngine.startingPicture(block.request) != nil || Pictures.localModel(block.request) != nil
                 let first = pictureDrawers(for: account, chat: id, excluded: excluded)
                 while files == nil, !token.isCancelled, let next = pictureDrawers(for: account, chat: id, excluded: excluded.union(skipped)).first {
                     guard let maker = next else {
@@ -227,6 +229,16 @@ public final class Discussion: ObservableObject {
                         excluded.insert(maker.id); tried.append(label(maker))
                     }
                 }
+                // Not drawn and this Mac never said why: say who could not, so an empty "could not be made" does not hide it.
+                if files == nil, why == nil {
+                    if token.isCancelled { why = L("멈춰서 그리지 않았어요", "Stopped before it was drawn") }
+                    else if !tried.isEmpty || !failedMakers.isEmpty {
+                        let names = (tried.isEmpty ? failedMakers : tried).joined(separator: ", ")
+                        why = L("\(names)가 그리지 못했어요", "\(names) could not draw it")
+                    }
+                    else if here { why = L("이 Mac 그림 모델이 AI 그림을 맡지 않아요 (AI별 설정 → Illuminati)", "This Mac's picture model does not draw for the AIs (Settings by AI → Illuminati)") }
+                }
+                failedMakers += tried.filter { !failedMakers.contains($0) }
                 drawn.append(files); failures.append(files == nil ? why : nil); made.append(picture)
             }
         }

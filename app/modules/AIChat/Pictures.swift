@@ -52,7 +52,7 @@ enum Pictures {
             the whole resulting picture, not as an instruction; it keeps the layout and colors, and cannot add one object to one spot. \
             A picture model on this Mac draws it (one to three minutes) and the picture replaces the block. It cannot write legible text: put no words, letters, labels or \
             numbers in the request. Exception: charts of real data and diagrams whose labels, numbers or arrows must be exact. \
-            \(svg)\(editLine())\(modelsLine())
+            \(svg)\(editLine())\(modelsLine())\(localLine())
             """
             : delegate
             ? """
@@ -65,7 +65,7 @@ enum Pictures {
             The ratio line is one of 1:1, 4:3, 3:4, 16:9, 9:16, 3:2, 2:3. \
             A picture maker AI\(maker.map { " (\($0), not this Mac)" } ?? "") draws it and the picture replaces the block\
             \(macLast ? "; when it cannot, a picture model on this Mac draws it and may leave the words out" : ""). Exception: charts of real data and diagrams whose \
-            numbers, labels or arrows must be exact. \(how)
+            numbers, labels or arrows must be exact. \(how)\(macLast ? localLine() : "")
             """
             : "Pictures: only when the user asks for a picture, drawing, diagram, chart, logo or other visual, include one. \(how)"
         // Claude's result is only the text after its last tool call (Answerer.wholeAnswer keeps the earlier text, too).
@@ -103,6 +103,27 @@ enum Pictures {
             line += ". \(qwen.alias) can write a few short words in a picture: for a sign, title or label of a few words put \"model: \(qwen.alias)\" and the exact words in quotes"
         }
         return line + "."
+    }
+
+    // How the AI keeps a picture on this Mac when the user asks for a local model: a block naming one of them is drawn
+    // here only (Discussion.collectPictures), never handed to a picture maker.
+    static func localLine() -> String {
+        let models = ImageEngine.installed().filter(\.supported)
+        guard let standard = ImageEngine.chosen ?? models.first else { return "" }
+        let names = models.map { $0.alias + ($0.repo == standard.repo && models.count > 1 ? " (default)" : "") }.joined(separator: ", ")
+        let writer = models.first { $0.repo.lowercased().contains("qwen") }
+        return """
+        \nWhen the user asks for this Mac's or a local picture model (로컬), add the line "model: <name>" to the block with the \
+        model they name, else "model: \(standard.alias)" (models here: \(names)): only this Mac draws that picture, no picture \
+        maker AI, in one to three minutes. Do not run image tools or commands for it yourself.\(writer.map { " Only \($0.alias) writes a few short words in a picture; the others none." } ?? "")
+        """
+    }
+
+    // The picture model of this Mac a request names ("model: qwen"), nil when it names none or one not here.
+    static func localModel(_ request: String) -> ImageEngine.Model? {
+        guard let line = request.range(of: #"(?im)^\s*model\s*:\s*\S+\s*$"#, options: .regularExpression) else { return nil }
+        let name = request[line].split(separator: ":", maxSplits: 1).last.map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
+        return ImageEngine.model(named: name)
     }
 
     // What a picture maker is asked to do for another AI's ```picture request. `paints`: with its image tool, else as SVG.

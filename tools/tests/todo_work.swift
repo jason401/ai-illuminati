@@ -587,7 +587,6 @@ func testTodoSplitTool() {
         TodoStore.shared = saved
         UserDefaults.app.set(wasOn, forKey: TaskLink.splitEnabledKey)
     }
-    ProjectCenter.shared.resume()
     func names(_ context: ToolContext) -> Set<String> { Set(TaskLink.shared.tools(context: context).compactMap { $0["name"] as? String }) }
     func call(_ name: String, _ args: [String: Any], _ context: ToolContext) -> (ok: Bool, text: String) {
         let reply = TaskLink.shared.call(name, args, context: context)

@@ -128,7 +128,6 @@ private func seedShellCredentials(in folder: URL) -> () -> Void {
 // command runs outside the CLI's sandbox only after the card; the approval timer (AutoApproval) allows an undoable card
 // after its grace when the user does not answer, never a user-only command or an undoable-not question.
 func testAskUser() {
-    ProjectCenter.shared.resume()
     let folder = URL(fileURLWithPath: AccountStore.home).appendingPathComponent("ask-user")
     try! FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     let room = UUID()
@@ -462,7 +461,6 @@ func testAskUser() {
 // whole process group, its end comes as a line for the chat; the per-AI switch takes the tools away; a restarted app
 // finds a job still running again and marks one gone without a status as lost.
 func testJobs() {
-    ProjectCenter.shared.resume()
     AutoApproval.stop()
     let folder = URL(fileURLWithPath: AccountStore.home).appendingPathComponent("jobs-folder")
     try! FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

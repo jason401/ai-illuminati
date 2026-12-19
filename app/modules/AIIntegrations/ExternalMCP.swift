@@ -1099,11 +1099,24 @@ public final class ExternalMCP: ObservableObject {
     }
     public var slowTools: [String] { lock.locked { Array(routes.keys) } }
 
+    /// How an "ask" card ended (the app's approval card answers it): each gets its own words, so the AI does not take
+    /// a refusal for a timeout or the other way round.
+    public enum Approval: Equatable { case allowed, refused, timedOut, unavailable }
+    /// What the AI is told when `answer` is not `.allowed`.
+    public static func notAllowed(_ name: String, _ answer: Approval) -> String {
+        switch answer {
+        case .allowed: return ""
+        case .refused: return "The user refused \(name) this time. Do not retry it unless the user asks."
+        case .timedOut: return "No answer to the approval card for \(name) in \(Int(approvalWait)) seconds; treated as refused. Do not retry now: continue without it and list it at the end of your reply for the user."
+        case .unavailable: return "No approval card could be shown for \(name), so it did not run. Do not retry it unless the user asks."
+        }
+    }
+
     /// One call by its offered name. `approve` is asked for a tool whose rule is "ask" (server, its own tool name);
     /// it may take up to `approvalWait`, counted in the call's two minutes.
     /// `readOnly` (Enterprise chats): a tool that is not a read tool is refused before anything is sent.
     public func call(_ name: String, _ arguments: [String: Any], account: Account? = nil, readOnly: Bool = false,
-                     approve: (String, String) -> Bool) -> [String: Any] {
+                     approve: (String, String) -> Approval) -> [String: Any] {
         let (route, session, tool) = lock.locked { () -> ((server: String, tool: String)?, MCPConnection?, [String: Any]?) in
             let route = routes[name]
             return (route, route.flatMap { sessions[$0.server] }, route.flatMap { r in lists[r.server]?.first { $0["name"] as? String == r.tool } })
@@ -1118,9 +1131,8 @@ public final class ExternalMCP: ObservableObject {
         switch MCPPermissions.rule(route.server, tool) {
         case .block: return mcpFailure("The user blocked this tool: " + name)
         case .ask:
-            guard approve(route.server, route.tool) else {
-                return mcpFailure("The user did not allow \(name) this time (refused or no answer in \(Int(Self.approvalWait)) seconds). Do not retry it unless the user asks.")
-            }
+            let answer = approve(route.server, route.tool)
+            guard answer == .allowed else { return mcpFailure(Self.notAllowed(name, answer)) }
         case .allow: break
         }
         // The card may have waited: the switches could have changed meanwhile.

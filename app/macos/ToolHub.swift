@@ -232,8 +232,9 @@ final class ToolHub {
                 case .ask:
                     // A tool whose own rule asks shows its card from inside the call; the rest get it here.
                     if rule.general == .ask { askInside = true }
-                    else if !Self.askAssistant(name, arguments, context) {
-                        return Self.failure("The user did not allow \(name) this time (refused or no answer in \(Int(ExternalMCP.approvalWait)) seconds). Do not retry it unless the user asks.")
+                    else {
+                        let answer = Self.askAssistant(name, arguments, context)
+                        if answer != .allowed { return Self.failure(ExternalMCP.notAllowed(name, answer)) }
                     }
                 case .allow:
                     // Allowed by a grant: it is taken before the call, so two calls cannot share one "this once".
@@ -247,7 +248,7 @@ final class ToolHub {
             let started = Date()
             let result: [String: Any]
             if assistant != nil && provider === ExternalMCP.shared {
-                result = ExternalMCP.shared.call(name, arguments, account: nil) { _, _ in askInside ? Self.askAssistant(name, arguments, context) : true }
+                result = ExternalMCP.shared.call(name, arguments, account: nil) { _, _ in askInside ? Self.askAssistant(name, arguments, context) : .allowed }
             } else {
                 result = provider === ScreenTools.shared ? ScreenTools.shared.call(name, arguments, context: context, scope: scope)
                     : provider.call(name, arguments, context: context)
@@ -268,12 +269,20 @@ final class ToolHub {
     }
 
     /// The approval card for an assistant call while the user is there (60 seconds). Tests replace it.
-    static var askAssistant: (String, [String: Any], ToolContext) -> Bool = { name, arguments, context in
+    static var askAssistant: (String, [String: Any], ToolContext) -> ExternalMCP.Approval = { name, arguments, context in
         let detail = (try? JSONSerialization.data(withJSONObject: arguments, options: [.prettyPrinted, .sortedKeys])).map { String(decoding: $0, as: UTF8.self) } ?? ""
-        guard detail.count <= 4000 else { return false }   // the card shows every value it approves, or it is not asked
+        guard detail.count <= 4000 else { return .unavailable }   // the card shows every value it approves, or it is not asked
         var request = ProjectApproval(room: context.room, run: UUID(), title: L("비서 도구 사용: \(name)", "Assistant tool: \(name)"), detail: detail)
         if let route = ExternalMCP.shared.route(name) { request.alwaysAllow = { ExternalMCP.shared.setRule(route.server, route.tool, .allow) } }
-        return ProjectCenter.shared.approve(request, token: DebateCancellation(), deadline: Date().addingTimeInterval(ExternalMCP.approvalWait))
+        return approval(ProjectCenter.shared.decision(request, token: DebateCancellation(), deadline: Date().addingTimeInterval(ExternalMCP.approvalWait)))
+    }
+    /// An approval card's end as an outside tool's answer (AIIntegrations cannot see AIProjects' type).
+    static func approval(_ outcome: AskLink.Outcome) -> ExternalMCP.Approval {
+        switch outcome {
+        case .allowed, .autoAllowed: return .allowed
+        case .refused: return .refused
+        case .timedOut: return .timedOut
+        }
     }
 
     /// An exact-call card the user approved (AssistantApp): the same table, checked again now, without its "ask"; an outside
@@ -286,7 +295,7 @@ final class ToolHub {
             guard route.identity == check else {
                 return Self.failure(L("카드를 만든 뒤 서버나 도구가 바뀌어서 실행하지 않았어요: ", "The server or tool changed since the card was made; not run: ") + name)
             }
-            return ExternalMCP.shared.call(name, arguments, account: nil) { _, _ in true }
+            return ExternalMCP.shared.call(name, arguments, account: nil) { _, _ in .allowed }
         }
         let context = ToolContext(room: UUID(), roots: [], origin: .consulted)
         guard let provider = providers.first(where: { $0.active && $0.tools(context: context).contains { $0["name"] as? String == name } }) else {

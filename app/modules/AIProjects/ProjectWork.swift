@@ -187,9 +187,6 @@ public final class ProjectCenter: ObservableObject {
     private let lock = NSLock()
     private var decisions: [UUID: Bool] = [:]
     private var scopes: [UUID: ApprovalScope] = [:]
-    private var accepting = true
-    private var approvalEpoch = 0
-    public func resume() { lock.lock(); accepting = true; lock.unlock() }
     // scope: one of the card's own scopes (another is taken as a plain Allow).
     public func decide(_ id: UUID, allow: Bool, scope: ApprovalScope? = nil) {
         guard let request = requests.first(where: { $0.id == id }) else { return }
@@ -210,22 +207,20 @@ public final class ProjectCenter: ObservableObject {
     }
     // The decision and, when the user allowed it with one of the card's scopes, that scope.
     func settle(_ request: ProjectApproval, token: DebateCancellation, deadline: Date) -> (AskLink.Outcome, ApprovalScope?) {
-        lock.lock(); let enabled = accepting, epoch = approvalEpoch, given = preapproved; lock.unlock()
-        guard enabled else { return (.refused, nil) }
+        // No app-wide off switch: a card waits whether or not a chat window is open, since the approval window, the menu
+        // bar, the inbox, the notification and the iPhone all show it.
+        lock.lock(); let given = preapproved; lock.unlock()
         if let given, given(request) { return (.allowed, nil) }
         var request = request
         request.deadline = deadline
-        DispatchQueue.main.async {
-            self.lock.lock(); let current = self.accepting && self.approvalEpoch == epoch; self.lock.unlock()
-            if current { self.expired.removeAll { $0.room == request.room }; self.requests.append(request) }
-        }
+        DispatchQueue.main.async { self.expired.removeAll { $0.room == request.room }; self.requests.append(request) }
         defer {
             lock.lock(); decisions.removeValue(forKey: request.id); scopes.removeValue(forKey: request.id); lock.unlock()
             DispatchQueue.main.async { self.requests.removeAll { $0.id == request.id } }
         }
         while !token.isCancelled && Date() < deadline {
-            lock.lock(); let answer = decisions[request.id], scope = scopes[request.id], current = accepting && approvalEpoch == epoch; lock.unlock()
-            if !current || request.stillWanted?() == false { return (.refused, nil) }
+            lock.lock(); let answer = decisions[request.id], scope = scopes[request.id]; lock.unlock()
+            if request.stillWanted?() == false { return (.refused, nil) }
             if let answer { return answer ? (.allowed, scope) : (.refused, nil) }
             if let at = AutoApproval.at(request), Date() >= at {
                 DispatchQueue.main.async { self.autoApproved = Array(([request] + self.autoApproved).prefix(30)) }
@@ -233,20 +228,19 @@ public final class ProjectCenter: ObservableObject {
             }
             Thread.sleep(forTimeInterval: 0.1)
         }
+        // An answer given in the last tenth of a second still counts, before any timeout.
+        lock.lock(); let late = decisions[request.id], lateScope = scopes[request.id]; lock.unlock()
+        if let late { return late ? (.allowed, lateScope) : (.refused, nil) }
         if !token.isCancelled {
-            DispatchQueue.main.async {
-                self.lock.lock(); let current = self.accepting && self.approvalEpoch == epoch; self.lock.unlock()
-                if current { self.expired.append(request) }
-            }
+            DispatchQueue.main.async { self.expired.append(request) }
             return (.timedOut, nil)
         }
         return (.refused, nil)
     }
-    public func cancel(room: UUID? = nil) {
-        if room == nil { lock.lock(); accepting = false; approvalEpoch += 1; lock.unlock() }
-        let selected = requests.filter { room == nil || $0.room == room }
-        for request in selected { decide(request.id, allow: false) }
-        expired.removeAll { room == nil || $0.room == room }
+    // One chat's cards only, refused: there is no way to turn approvals off for the whole app.
+    public func cancel(room: UUID) {
+        for request in requests where request.room == room { decide(request.id, allow: false) }
+        expired.removeAll { $0.room == room }
     }
 }
 

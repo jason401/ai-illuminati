@@ -65,7 +65,9 @@ Pushover (paid, third party), a native iOS app + APNs ($99/year, a new app).
 Ideas to weigh when this comes back; pick the smallest set that keeps it useful:
 - Off by default; only "needs you" (approvals, TODO decisions, `<needs-you>`) at first, never every answer.
 - "Finished" only when asked: a per-chat or per-TODO "알림 받기" bell, not for all chats.
-- Never while the user is at the Mac (recent input) or has that chat open on a phone.
+- Never while the user is at the Mac (input within 2 minutes, screen not locked) or has that chat open on a phone.
+  An approval card held back that way is looked at again every 15 s while it waits and goes once the user is away
+  (2026-12-19, `PhoneServer.pushPlan`); other items seen at the Mac are not sent later.
 - Bundle: several events within a few minutes become one alert ("3 chats finished"); one alert per chat until read.
 - Quiet hours, and iOS Focus already applies.
 - Per device on/off and kinds in the Mac's iPhone window.

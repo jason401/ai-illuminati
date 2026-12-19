@@ -35,12 +35,12 @@ extension ExternalMCP: @retroactive ToolProvider {
     }
 
     /// The chat's approval card; "Always allow" there saves the rule. Tests replace it.
-    static var approve: (String, String, [String: Any], ToolContext) -> Bool = { server, tool, arguments, context in
+    static var approve: (String, String, [String: Any], ToolContext) -> ExternalMCP.Approval = { server, tool, arguments, context in
         let detail = (try? JSONSerialization.data(withJSONObject: arguments, options: [.prettyPrinted, .sortedKeys])).map { String(decoding: $0, as: UTF8.self) } ?? ""
         var request = ProjectApproval(room: context.room, run: context.projectRun ?? UUID(),
                                       title: L("\(server) 도구 사용: \(tool)", "Use \(server) tool: \(tool)"), detail: String(detail.prefix(4000)))
         request.alwaysAllow = { ExternalMCP.shared.setRule(server, tool, .allow) }
-        return ProjectCenter.shared.approve(request, token: DebateCancellation(), deadline: Date().addingTimeInterval(ExternalMCP.approvalWait))
+        return ToolHub.approval(ProjectCenter.shared.decision(request, token: DebateCancellation(), deadline: Date().addingTimeInterval(ExternalMCP.approvalWait)))
     }
 }
 

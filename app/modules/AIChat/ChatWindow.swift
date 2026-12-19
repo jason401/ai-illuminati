@@ -3237,7 +3237,7 @@ public final class ChatWindow {
             w.center()
             window = w
             closing = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: w, queue: .main) { [weak self] _ in
-                ProjectCenter.shared.cancel()
+                // Waiting approval cards stay: the approval window, menu bar, inbox and iPhone still answer them.
                 NSApp.setActivationPolicy(.accessory)
                 // Reopened later, the chat starts again from its latest turns.
                 discussion.showLatestTurns()
@@ -3248,7 +3248,6 @@ public final class ChatWindow {
                 }
             }
         }
-        ProjectCenter.shared.resume()
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)

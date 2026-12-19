@@ -102,7 +102,6 @@ func testMacHands() {
 
     // "Ask": the chat's approval card with "Allow for this answer", in the 🔴 list; no answer in time = no, kept as timed out.
     _ = ToolHub.shared
-    ProjectCenter.shared.resume()
     let wait = MacControl.approvalWait
     defer { MacControl.approvalWait = wait }
     MacControl.approvalWait = 1.5
@@ -142,7 +141,6 @@ func testMacHands() {
 // Review fixes: a card ends with its answer, typed text is never on the card or in the log.
 func testMacHandsReview() {
     _ = ToolHub.shared
-    ProjectCenter.shared.resume()
     let wait = MacControl.approvalWait
     defer { MacControl.approvalWait = wait }
     MacControl.approvalWait = 30

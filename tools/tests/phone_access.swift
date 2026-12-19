@@ -121,6 +121,25 @@ func testPhoneAccess() {
     expect(idle.state == .stopped && idle.served == nil && !idle.https && idle.phones.isEmpty, "phone access: stopped, nothing served")
     expect(TailnetStatus.parse(status: nil, serve: nil).state == .missing, "phone access: no CLI output means not installed")
     expect(TailnetStatus.qr("https://mac.tail1.ts.net/") != nil, "phone access: the QR is drawn")
+
+    // iPhone alerts: at this Mac an approval card still waiting is looked at again (not dropped), other items are not;
+    // once away everything still in the inbox goes, and an item already gone never does.
+    let at = PhoneServer.pushPlan(["card", "todo", "gone"], still: ["card", "todo"], away: false, approvals: ["card", "gone"])
+    expect(at.now.isEmpty && at.again == ["card"], "phone push: at the Mac only the waiting approval card is kept for later: \(at)")
+    let left = PhoneServer.pushPlan(["card", "todo", "gone"], still: ["card", "todo"], away: true, approvals: ["card"])
+    expect(left.now == ["card", "todo"] && left.again.isEmpty, "phone push: away, what is still there goes now: \(left)")
+    let ended = PhoneServer.pushPlan(["card"], still: ["card"], away: true, approvals: [], recheck: true)
+    expect(ended.now.isEmpty && ended.again.isEmpty, "phone push: a held card that timed out (its note keeps the id) is not sent once away: \(ended)")
+    let waiting = PhoneServer.pushPlan(["card"], still: ["card"], away: true, approvals: ["card"], recheck: true)
+    expect(waiting.now == ["card"], "phone push: a held card still waiting goes once away")
+    let server = PhoneServer(enabled: false), savedIdle = server.idleSeconds
+    server.idleSeconds = { 10 }; server.screenLocked = { true }
+    expect(server.away, "phone push: a locked screen counts as away even right after input")
+    server.screenLocked = { false }
+    expect(!server.away, "phone push: recent input and an unlocked screen is at the Mac")
+    server.idleSeconds = { PhoneServer.atMac }
+    expect(server.away, "phone push: no input for atMac is away")
+    server.idleSeconds = savedIdle
 }
 
 /// The phone page's /api/ (PhoneServer.handle → Discussion.remote*): a message with a photo sent from the phone starts a

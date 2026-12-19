@@ -11,10 +11,16 @@ final class MendeleyTools: ToolProvider {
     static let checkName = Mendeley.checkTool, saveName = Mendeley.saveTool
     static let referenceCheckName = Mendeley.referenceCheckTool, referenceAddName = Mendeley.referenceAddTool
     /// The chat's approval card (tests replace it); unanswered for approvalWait is no.
-    static var approve: (ProjectApproval) -> Bool = { request in
-        ProjectCenter.shared.approve(request, token: DebateCancellation(), deadline: Date().addingTimeInterval(approvalWait))
+    static var approve: (ProjectApproval) -> AskLink.Outcome = { request in
+        ProjectCenter.shared.decision(request, token: DebateCancellation(), deadline: Date().addingTimeInterval(approvalWait))
     }
     static var approvalWait: TimeInterval = 300
+    static func allowed(_ answer: AskLink.Outcome) -> Bool { answer == .allowed || answer == .autoAllowed }
+    // A card that did not allow: a refusal keeps its own words, a timeout says nobody answered.
+    static func notApproved(_ answer: AskLink.Outcome, refused: String) -> String {
+        answer == .timedOut ? L("\(Int(approvalWait))초 안에 승인 카드에 답이 없어서 하지 않았어요. 아무것도 바꾸지 않았어요.",
+                                "No answer to the approval card in \(Int(approvalWait)) seconds, so nothing was done or changed.") : refused
+    }
 
     // busy: a call holds it (card open or writing); a second call with the same id is turned away.
     private struct Pending { let plan: MendeleyPlan; let room: UUID; let asker: String?; let made: Date; var tries = 0, busy = false }
@@ -65,8 +71,9 @@ final class MendeleyTools: ToolProvider {
                 .map { String(decoding: $0, as: UTF8.self) } ?? ""
             let request = Self.approvalRequest(name, kind: tool.kind, context: context,
                                                title: L("Mendeley 도구 사용: \(name)", "Use Mendeley tool: \(name)"), details: [String(detail.prefix(4000))])
-            guard Self.approve(request) else {
-                return ToolHub.failure(L("사용자가 \(name) 사용을 승인하지 않았어요.", "The user did not approve \(name)."))
+            let answer = Self.approve(request)
+            guard Self.allowed(answer) else {
+                return ToolHub.failure(Self.notApproved(answer, refused: L("사용자가 \(name) 사용을 승인하지 않았어요.", "The user did not approve \(name).")))
             }
             guard available(name, context) != nil else { return ToolHub.failure(unavailable) }
         }
@@ -176,8 +183,9 @@ final class MendeleyTools: ToolProvider {
         let needsApproval = Mendeley.rule(name) == .ask
         if needsApproval {
             let request = Self.approvalRequest(name, kind: tool.kind, context: context, title: title, details: [preview])
-            guard Self.approve(request) else {
-                return ["content": [["type": "text", "text": L("사용자가 승인하지 않았어요. 아무것도 바꾸지 않았어요.", "The user did not approve. Nothing was changed.")]]]
+            let answer = Self.approve(request)
+            guard Self.allowed(answer) else {
+                return ["content": [["type": "text", "text": Self.notApproved(answer, refused: L("사용자가 승인하지 않았어요. 아무것도 바꾸지 않았어요.", "The user did not approve. Nothing was changed."))]]]
             }
         }
         return apply { [self] in
@@ -217,9 +225,10 @@ final class MendeleyTools: ToolProvider {
             let title = entry.tries == 0 ? L("Mendeley에 PDF 저장", "Save the PDF to Mendeley") : L("Mendeley 저장 다시 시도", "Try the Mendeley save again")
             let request = Self.approvalRequest(tool.name, kind: tool.kind, context: context, title: title,
                                                details: [entry.plan.preview], allowLabel: L("저장", "Save"))
-            guard Self.approve(request) else {
+            let answer = Self.approve(request)
+            guard Self.allowed(answer) else {
                 drop()
-                return ["content": [["type": "text", "text": L("사용자가 저장을 취소했어요. 아무것도 쓰지 않았어요.", "The user cancelled the save. Nothing was written.")]]]
+                return ["content": [["type": "text", "text": Self.notApproved(answer, refused: L("사용자가 저장을 취소했어요. 아무것도 쓰지 않았어요.", "The user cancelled the save. Nothing was written."))]]]
             }
         }
         // The card may have been open a while: everything is looked at again right before the first write.
@@ -323,9 +332,10 @@ final class MendeleyTools: ToolProvider {
         if needsApproval {
             let title = entry.tries == 0 ? L("Mendeley에 서지 등록", "Add the record to Mendeley") : L("Mendeley 서지 등록 다시 시도", "Try adding the record again")
             let request = Self.approvalRequest(tool.name, kind: tool.kind, context: context, title: title, details: [entry.plan.preview], allowLabel: L("등록", "Add"))
-            guard Self.approve(request) else {
+            let answer = Self.approve(request)
+            guard Self.allowed(answer) else {
                 drop()
-                return ["content": [["type": "text", "text": L("사용자가 등록을 취소했어요. 아무것도 쓰지 않았어요.", "The user cancelled. Nothing was written.")]]]
+                return ["content": [["type": "text", "text": Self.notApproved(answer, refused: L("사용자가 등록을 취소했어요. 아무것도 쓰지 않았어요.", "The user cancelled. Nothing was written."))]]]
             }
         }
         if let why = changed() { drop(); return ToolHub.failure(why + again) }

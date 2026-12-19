@@ -3,6 +3,11 @@ CodexMCP.off(_:) | static func off(_ account: Account) -> [String]
 DriveCleanup | enum DriveCleanup
 DriveCleanup.start() | static func start()
 ExternalMCP | final class ExternalMCP
+ExternalMCP.Approval | enum Approval
+ExternalMCP.Approval.allowed | case allowed
+ExternalMCP.Approval.refused | case refused
+ExternalMCP.Approval.timedOut | case timedOut
+ExternalMCP.Approval.unavailable | case unavailable
 ExternalMCP.State | enum State
 ExternalMCP.State.connected | case connected
 ExternalMCP.State.connecting | case connecting
@@ -31,7 +36,7 @@ ExternalMCP.acknowledgeChanges(_:) | func acknowledgeChanges(_ server: String)
 ExternalMCP.active | var active: Bool { get }
 ExternalMCP.allowAsking(_:) | @discardableResult func allowAsking(_ server: String) -> Int
 ExternalMCP.approvalWait | static var approvalWait: TimeInterval
-ExternalMCP.call(_:_:account:readOnly:approve:) | func call(_ name: String, _ arguments: [String : Any], account: Account? = nil, readOnly: Bool = false, approve: (String, String) -> Bool) -> [String : Any]
+ExternalMCP.call(_:_:account:readOnly:approve:) | func call(_ name: String, _ arguments: [String : Any], account: Account? = nil, readOnly: Bool = false, approve: (String, String) -> ExternalMCP.Approval) -> [String : Any]
 ExternalMCP.claudeDesktopServers(existing:) | static func claudeDesktopServers(existing: [MCPServerEntry]) -> [MCPServerEntry]
 ExternalMCP.importClaudeDesktop() | func importClaudeDesktop() -> Int
 ExternalMCP.isOn(_:) | static func isOn(_ name: String) -> Bool
@@ -42,6 +47,7 @@ ExternalMCP.knows(_:) | static func knows(_ name: String) -> Bool
 ExternalMCP.loadError | @Published var loadError: String? { get set }
 ExternalMCP.marksOutside(_:) | static func marksOutside(_ name: String) -> Bool
 ExternalMCP.moveSolo(_:from:to:) | static func moveSolo(_ tools: Set<String>, from old: String, to new: String)
+ExternalMCP.notAllowed(_:_:) | static func notAllowed(_ name: String, _ answer: ExternalMCP.Approval) -> String
 ExternalMCP.quietWaiting(_:) | func quietWaiting(_ name: String)
 ExternalMCP.reconnect(_:) | func reconnect(_ name: String)
 ExternalMCP.refresh(force:) | func refresh(force: Set<String> = [])

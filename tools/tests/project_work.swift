@@ -115,6 +115,20 @@ func testProjectWork() {
     while twice.wait(timeout: .now()) != .success && Date() < twiceAt { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
     RunLoop.main.run(until: Date().addingTimeInterval(0.1))
     expect(twiceAnswer == false && ProjectCenter.shared.requests.isEmpty && ProjectCenter.shared.expired.isEmpty, "first decision wins; a second click is ignored")
+    // No app-wide off switch (closing the chat window once refused every card unseen): another chat's stop leaves this card
+    // waiting for the approval window, inbox and iPhone; only its own chat's stop refuses it.
+    let kept = DispatchSemaphore(value: 0); var keptAnswer: AskLink.Outcome?
+    DispatchQueue.global().async { keptAnswer = ProjectCenter.shared.decision(ProjectApproval(room: run.room, run: run.id, title: "Kept", detail: "fixture"), token: run.attempt, deadline: Date().addingTimeInterval(10)); kept.signal() }
+    var keptAt = Date().addingTimeInterval(5)
+    while !ProjectCenter.shared.requests.contains(where: { $0.title == "Kept" }) && Date() < keptAt { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+    ProjectCenter.shared.cancel(room: UUID())
+    RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+    expect(kept.wait(timeout: .now()) == .timedOut && ProjectCenter.shared.requests.contains { $0.title == "Kept" }, "a card waits in the list; another chat's stop leaves it")
+    ProjectCenter.shared.cancel(room: run.room)
+    keptAt = Date().addingTimeInterval(5)
+    while kept.wait(timeout: .now()) != .success && Date() < keptAt { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+    RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+    expect(keptAnswer == .refused && ProjectCenter.shared.requests.isEmpty && ProjectCenter.shared.expired.isEmpty, "its own chat's stop refuses it")
     // Exceed the ordinary bridge limit (15 s in production, 1 s only in this bridge child).
     write(".ai-illuminati.json", #"{"version":1,"commands":{"delayed":{"executable":"/usr/bin/python3","args":["-c","import time; time.sleep(2); print('long command fixture')"]}}}"#)
     let capability = ToolHub.shared.register(room: run.room, roots: binding.roots, projectRun: run.id, generation: run.generation)
@@ -1070,7 +1084,6 @@ func testProjectCreate() {
     expect(link.tools().isEmpty && link.tools(context: ToolContext(room: room.id, roots: [])).isEmpty, "no tool without a known AI")
     expect(link.tools(context: ToolContext(room: locked.id, roots: [], asker: account)).isEmpty, "no tool in an Enterprise chat")
     expect(link.tools(context: context).first?["name"] as? String == "create_project", "offered in an open chat")
-    ProjectCenter.shared.resume()
     func create(_ args: [String: Any], allow: Bool?) -> [String: Any] {
         let done = DispatchSemaphore(value: 0); var output: [String: Any] = [:]; var acted = false
         DispatchQueue.global().async { output = link.call("create_project", args, context: context); done.signal() }

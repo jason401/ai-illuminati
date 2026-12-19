@@ -133,14 +133,13 @@ ProjectApproval.title | var title: String
 ProjectCenter | final class ProjectCenter
 ProjectCenter.approve(_:token:deadline:) | func approve(_ request: ProjectApproval, token: DebateCancellation, deadline: Date) -> Bool
 ProjectCenter.autoApproved | @Published var autoApproved: [ProjectApproval] { get set }
-ProjectCenter.cancel(room:) | func cancel(room: UUID? = nil)
+ProjectCenter.cancel(room:) | func cancel(room: UUID)
 ProjectCenter.decide(_:allow:scope:) | func decide(_ id: UUID, allow: Bool, scope: ApprovalScope? = nil)
 ProjectCenter.decision(_:token:deadline:) | func decision(_ request: ProjectApproval, token: DebateCancellation, deadline: Date) -> AskLink.Outcome
 ProjectCenter.dismiss(_:) | func dismiss(_ id: UUID)
 ProjectCenter.expired | @Published var expired: [ProjectApproval] { get set }
 ProjectCenter.preapproved | var preapproved: ((ProjectApproval) -> Bool)?
 ProjectCenter.requests | @Published var requests: [ProjectApproval] { get set }
-ProjectCenter.resume() | func resume()
 ProjectCenter.shared | static let shared: ProjectCenter
 ProjectChatSummary | struct ProjectChatSummary
 ProjectChatSummary.init(id:updatedAt:project:lock:enterprise:openTurn:) | init(id: UUID, updatedAt: Date, project: ProjectBinding?, lock: EnterpriseLock?, enterprise: Bool, openTurn: UUID?)

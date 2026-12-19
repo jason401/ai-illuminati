@@ -243,9 +243,15 @@ final class PhoneServer: ObservableObject {
     @Published private(set) var pushDevices: [RemotePush.Device] = []
     static let pushWait: TimeInterval = 5
     static let atMac: TimeInterval = 120   // input on this Mac this recently: the Mac's own banner says it, no iPhone alert
+    static let pushRecheck: TimeInterval = 15   // an approval card held back while the user was here is looked at this often
     var idleSeconds: () -> TimeInterval = {
         CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
     }
+    var screenLocked: () -> Bool = {
+        (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool == true
+    }
+    // Away from this Mac (the one the app runs on): its screen is locked or nobody touched it for `atMac`.
+    var away: Bool { screenLocked() || idleSeconds() >= Self.atMac }
 
     init(enabled: Bool = UserDefaults.app.bool(forKey: PhoneServer.enabledKey)) {
         self.enabled = enabled
@@ -335,21 +341,35 @@ final class PhoneServer: ObservableObject {
     // New inbox items to every phone that is on: each as it is (the same item again replaces its alert), more than three
     // as one. Not while the user is at this Mac, nor for an item already gone (an approval the timer allowed).
     func notify(_ items: [InboxWatch.Item], count: Int) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.pushWait) { [weak self] in
-            guard let self, self.running, self.idleSeconds() >= Self.atMac else { return }
-            let still = InboxWatch.shared.ids, left = items.filter { still.contains($0.id) }
-            guard !left.isEmpty else { return }
-            if left.count > 3 {
-                self.push.send(title: L("알림함 \(left.count)건", "\(left.count) in the inbox"), body: left.map(\.title).joined(separator: " · "),
-                               tag: "inbox", open: "#inbox", badge: still.count)
-            } else {
-                for item in left { self.push.send(title: item.title, body: item.body, tag: item.id, open: item.open, badge: still.count) }
-            }
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.pushWait) { [weak self] in self?.send(items) }
+    }
+
+    // Which items go now and which are looked at again: while the user is at this Mac an approval card still waiting
+    // (it has a deadline and needs an answer) waits for them to leave; anything else they saw here is not sent later.
+    // A held card (`recheck`) goes only while it still waits: once timed out, its Ask-again note keeps the same id.
+    static func pushPlan(_ ids: [String], still: Set<String>, away: Bool, approvals: Set<String>, recheck: Bool = false) -> (now: Set<String>, again: Set<String>) {
+        var left = Set(ids).intersection(still)
+        if recheck { left.formIntersection(approvals) }
+        return away ? (left, []) : ([], left.intersection(approvals))
+    }
+
+    private func send(_ items: [InboxWatch.Item], recheck: Bool = false) {
+        guard running else { return }
+        let still = InboxWatch.shared.ids, approvals = Set(ProjectCenter.shared.requests.map(\.id.uuidString))
+        let plan = Self.pushPlan(items.map(\.id), still: still, away: away, approvals: approvals, recheck: recheck)
+        let left = items.filter { plan.now.contains($0.id) }, again = items.filter { plan.again.contains($0.id) }
+        if !again.isEmpty { DispatchQueue.main.asyncAfter(deadline: .now() + Self.pushRecheck) { [weak self] in self?.send(again, recheck: true) } }
+        guard !left.isEmpty else { return }
+        if left.count > 3 {
+            push.send(title: L("알림함 \(left.count)건", "\(left.count) in the inbox"), body: left.map(\.title).joined(separator: " · "),
+                      tag: "inbox", open: "#inbox", badge: still.count)
+        } else {
+            for item in left { push.send(title: item.title, body: item.body, tag: item.id, open: item.open, badge: still.count) }
         }
     }
 
     func notifyAssistant(title: String, body: String) {
-        guard running, idleSeconds() >= Self.atMac else { return }
+        guard running, away else { return }
         push.send(title: title, body: L("비서 통로에 새 메시지가 있어.", "There is a new message from your assistant."),
                   tag: "assistant", open: "#assistant", badge: InboxWatch.shared.ids.count + AssistantCenter.shared.unseen)
     }

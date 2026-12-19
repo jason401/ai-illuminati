@@ -117,6 +117,7 @@
     "test-image-engine": {"executable": "/usr/bin/env", "args": ["AI_ILLUMINATI_TEST_JOBS=1", "AI_ILLUMINATI_TEST_ONLY=testImageEngine", "/bin/zsh", "tools/tests/run_mode2.sh"]},
     "test-mlx-image": {"executable": "/bin/zsh", "args": ["tools/mlx_image_check.sh"]},
     "test-affected-mlx-stream": {"executable": "/bin/zsh", "args": ["tools/tests/run_mode2.sh", "--affected", "app/resources/mlx_cluster.py", "app/resources/mlx_stream.py", "app/modules/AIRuntime/LocalServer.swift", "app/modules/AIRuntime/Local.swift", "app/modules/AIRuntime/LocalHands.swift", "app/modules/AIRuntime/ImageEngine.swift", "app/modules/AIRuntime/MLXCluster.swift", "app/macos/MLXModels.swift", "app/macos/Settings.swift"]},
-    "test-affected-remote-page": {"executable": "/bin/zsh", "args": ["tools/tests/run_mode2.sh", "--affected", "app/modules/AIRemote/RemotePage.swift", "tools/tests/remote_contract.swift"]}
+    "test-affected-remote-page": {"executable": "/bin/zsh", "args": ["tools/tests/run_mode2.sh", "--affected", "app/modules/AIRemote/RemotePage.swift", "tools/tests/remote_contract.swift"]},
+    "test-affected-approvals": {"executable": "/bin/zsh", "args": ["tools/tests/run_mode2.sh", "--affected", "app/modules/AIProjects/ProjectWork.swift", "app/modules/AIChat/ChatWindow.swift", "app/modules/AIIntegrations/ExternalMCP.swift", "app/macos/ExternalMCPTools.swift", "app/macos/ToolHub.swift", "app/macos/MendeleyTools.swift", "app/macos/PhoneAccess.swift", "app/macos/AssistantApp.swift"]}
   }
 }

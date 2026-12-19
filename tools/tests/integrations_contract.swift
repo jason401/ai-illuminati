@@ -59,7 +59,7 @@ do {
 
 do {
     var asked = false
-    let reply = ExternalMCP.shared.call("nothing__tool", [:]) { _, _ in asked = true; return true }
+    let reply = ExternalMCP.shared.call("nothing__tool", [:]) { _, _ in asked = true; return .allowed }
     expect(reply["isError"] as? Bool == true && !asked && ExternalMCP.shared.tools().isEmpty && !ExternalMCP.shared.active,
            "an unknown outside tool is refused without asking")
 }

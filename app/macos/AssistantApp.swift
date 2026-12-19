@@ -508,7 +508,7 @@ enum AssistantApp {
         guard let arguments = feed.argumentObject else { return .failure(.failed(L("인자를 읽지 못했어.", "Could not read the arguments."))) }
         // The name the gateway offers it by (ExternalMCP keeps letters, digits, _ and - of the server's own name).
         let offered = feed.server + "__" + String(feed.tool.map { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-") ? $0 : "_" })
-        let reply = ExternalMCP.shared.call(offered, arguments, readOnly: true, approve: { server, tool in server == feed.server && tool == feed.tool })
+        let reply = ExternalMCP.shared.call(offered, arguments, readOnly: true, approve: { server, tool in server == feed.server && tool == feed.tool ? .allowed : .refused })
         let text = (reply["content"] as? [[String: Any]] ?? []).compactMap { $0["text"] as? String }.joined(separator: "\n")
         return reply["isError"] as? Bool == true ? .failure(.failed(String(text.prefix(200)))) : .success(text)
     }

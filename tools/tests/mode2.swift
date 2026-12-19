@@ -5126,7 +5126,7 @@ func testExternalMCP() {
            "and only that AI may call them")
     // Switched off for that AI while its approval card waits: the approved call is still refused.
     mcp.setRule("fake", "echo", .ask)
-    let lateOff = mcp.call("fake__echo", [:], account: one) { _, _ in mcp.setUsed("fake", by: one, false); return true }
+    let lateOff = mcp.call("fake__echo", [:], account: one) { _, _ in mcp.setUsed("fake", by: one, false); return .allowed }
     expect(lateOff["isError"] as? Bool == true && !ExternalMCP.usedBy("fake", one), "turned off for the AI while the card waits: refused")
     mcp.setUsed("fake", by: one, true); mcp.setRule("fake", "echo", nil)
     let twoSession = ToolHub.shared.register(room: UUID(), roots: [], asker: two)
@@ -5230,7 +5230,7 @@ func testRemoteMCP() {
     func text(_ result: [String: Any]) -> String { ((result["content"] as? [[String: Any]])?.map { $0["text"] as? String ?? "" } ?? []).joined(separator: "\n") }
     let context = ToolContext(room: UUID(), roots: [])
     let approve = ExternalMCP.approve
-    var asked: [String] = [], answer = false
+    var asked: [String] = [], answer = ExternalMCP.Approval.refused
     ExternalMCP.approve = { server, tool, _, _ in asked.append(server + "/" + tool); return answer }
     defer { ExternalMCP.approve = approve }
 
@@ -5253,19 +5253,27 @@ func testRemoteMCP() {
     expect(asked.isEmpty, "read-only tools run without asking")
     let refused = mcp.call("modern__write", [:], context: context)
     expect(refused["isError"] as? Bool == true && asked == ["modern/write"], "a write tool asks first; no answer is no")
-    answer = true
+    // Each way a card ends has its own words, so a refusal is never read as a timeout.
+    expect(text(refused).contains("The user refused modern__write") && !text(refused).contains("seconds"), "refused says refused: \(text(refused))")
+    answer = .timedOut
+    let late = text(mcp.call("modern__write", [:], context: context))
+    expect(late.contains("No answer to the approval card for modern__write in \(Int(ExternalMCP.approvalWait)) seconds") && !late.contains("refused modern"), "a timeout says no answer: \(late)")
+    answer = .unavailable
+    let unshown = text(mcp.call("modern__write", [:], context: context))
+    expect(unshown.contains("No approval card could be shown for modern__write"), "a card that could not be shown says so: \(unshown)")
+    answer = .allowed
     expect(text(mcp.call("modern__write", [:], context: context)).contains("write:"), "and runs once allowed")
     mcp.setRule("modern", "write", .allow); asked = []
     _ = mcp.call("modern__write", [:], context: context)
     expect(asked.isEmpty, "always allow is kept")
     // The server asks "Allow?" in the call (Google's elicitation): after the app's gate it is answered allow once, never "always".
-    asked = []; answer = false
+    asked = []; answer = .refused
     expect(mcp.call("modern__confirm", [:], context: context)["isError"] as? Bool == true && asked == ["modern/confirm"], "a confirm tool asks the card first; no answer is no")
-    answer = true
+    answer = .allowed
     let confirmed = text(mcp.call("modern__confirm", [:], context: context))
     expect(confirmed.contains("confirmed:ALLOW_ONCE") && confirmed.contains("answered ALLOW_ONCE") && confirmed.contains("Trash 1 thread"),
            "the card's yes answers the server's question once, and the result says so: \(confirmed)")
-    mcp.setRule("modern", "confirm", .allow); asked = []; answer = false
+    mcp.setRule("modern", "confirm", .allow); asked = []; answer = .refused
     expect(text(mcp.call("modern__confirm", [:], context: context)).contains("confirmed:ALLOW_ONCE") && asked.isEmpty, "Always allow answers it with no card")
     let freeText = mcp.call("modern__confirm", ["ask": "name"], context: context)
     expect(freeText["isError"] as? Bool == true && text(freeText).contains("cannot answer") && text(freeText).contains("Trash 1 thread"),
@@ -5273,7 +5281,7 @@ func testRemoteMCP() {
     let retries = records().filter { $0["path"] as? String == "/modern" && $0["method"] as? String == "tools/call"
         && ($0["headers"] as? [String: String])?["mcp-name"] == "confirm" }.count
     expect(retries == 5, "each confirmation is one retry, the free-text question none: \(retries)")
-    mcp.setRule("modern", "confirm", nil); answer = true
+    mcp.setRule("modern", "confirm", nil); answer = .allowed
     mcp.setRule("modern", "search", .block)
     expect(!mcp.tools().contains { $0["name"] as? String == "modern__search" } && mcp.call("modern__search", [:], context: context)["isError"] as? Bool == true, "a blocked tool is not offered")
     mcp.setRule("modern", "search", nil)
@@ -5312,7 +5320,7 @@ func testRemoteMCP() {
     expect(mcp.status["legacy"]?.state == .connected && mcp.tools().contains { $0["name"] as? String == "legacy__old" }, "older server through initialize")
     expect(text(mcp.call("legacy__old", [:], context: context)).contains("old in s-1"), "calls carry its session")
     post("/expire", method: "PUT")
-    answer = true
+    answer = .allowed
     expect(text(mcp.call("legacy__old", [:], context: context)).contains("old in s-2"), "an expired session (404) starts again once")
 
     // An API key server: shown as needing a key, then the key works.
@@ -5617,14 +5625,18 @@ func testMendeley() {
 
     // Each tool's rule (Settings → MCP → mendeley → Tools…): Block hides and refuses it, Ask shows a card whose Always allow saves the rule.
     let approve = MendeleyTools.approve
-    var asked: [ProjectApproval] = [], yes = false
-    MendeleyTools.approve = { asked.append($0); return yes }
+    var asked: [ProjectApproval] = [], yes = false, late = false
+    MendeleyTools.approve = { asked.append($0); return late ? .timedOut : yes ? .allowed : .refused }
     mendeley.setRule("mendeley_folders", .block)
     expect(!mendeley.tools(for: nil).contains { $0["name"] as? String == "mendeley_folders" } && mendeley.tools(for: nil).count == 8
            && text("mendeley_folders").hasPrefix("ERROR") && asked.isEmpty, "a blocked tool is hidden and refused")
     mendeley.setRule("mendeley_folders", .ask)
     expect(text("mendeley_folders").hasPrefix("ERROR") && asked.count == 1 && asked[0].title.contains("mendeley_folders") && asked[0].alwaysAllow != nil,
            "Ask: a card with Always allow; no is refused")
+    let refusedWords = text("mendeley_folders"); late = true
+    let lateWords = text("mendeley_folders"); late = false; asked.removeLast(2)
+    expect(refusedWords.contains(L("승인하지 않았어요", "did not approve")) && lateWords.contains(L("승인 카드에 답이 없어서", "No answer to the approval card"))
+           && !lateWords.contains(L("승인하지 않았어요", "did not approve")), "a timeout says nobody answered, not that the user refused: \(lateWords)")
     yes = true
     expect(text("mendeley_folders").contains("fo-1 · LW paper") && asked.count == 2, "Ask: yes runs it")
     asked[1].alwaysAllow?()
@@ -6781,7 +6793,7 @@ func testMendeleySave() {
         text.range(of: "save_id: [0-9a-f]{8}", options: .regularExpression).map { String(text[$0].dropFirst("save_id: ".count)) }
     }
     var cards: [ProjectApproval] = [], answer = true
-    MendeleyTools.approve = { request in cards.append(request); return answer }
+    MendeleyTools.approve = { request in cards.append(request); return answer ? .allowed : .refused }
     ExternalMCP.isEnterprise = { _ in false }
 
     mendeley.disconnect()
@@ -6866,10 +6878,10 @@ func testMendeleySave() {
     MendeleyTools.approve = { request in
         cards.append(request)
         lock.locked { libraries["t-a"]!.folders["fo-1"]?.removeAll { $0 == "d-other" } }
-        return true
+        return .allowed
     }
     start = mark(); result = call(MendeleyTools.saveName, ["save_id": saveID(shown) ?? ""], session: key)
-    MendeleyTools.approve = { request in cards.append(request); return answer }
+    MendeleyTools.approve = { request in cards.append(request); return answer ? .allowed : .refused }
     let savedLibrary = library()
     expect(!result.error && posts(start) == ["/files"] && cards.count == 4 && cards.last?.detail.contains(alreadyInFolder) == true
            && savedLibrary.files.filter { $0["document_id"] as? String == "d-other" }.count == 2
@@ -6940,10 +6952,10 @@ func testMendeleySave() {
     expect(result.error && cards.count == 6 && posts(start).isEmpty && library("t-b").docs.isEmpty, "another account: check again, no card: \(result.text)")
     try? mendeley.keep(.init(access: "t-a", refresh: nil, expires: 9999999999))
     id = saveID(call(MendeleyTools.checkName, [:], session: key).text) ?? ""
-    MendeleyTools.approve = { request in cards.append(request); mendeley.setRule(Mendeley.saveTool, .block); return true }   // blocked while the card was open
+    MendeleyTools.approve = { request in cards.append(request); mendeley.setRule(Mendeley.saveTool, .block); return .allowed }   // blocked while the card was open
     start = mark(); result = call(MendeleyTools.saveName, ["save_id": id], session: key)
     expect(result.error && cards.count == 7 && posts(start).isEmpty, "switched off during the card: nothing written: \(result.text)")
-    MendeleyTools.approve = { request in cards.append(request); return answer }
+    MendeleyTools.approve = { request in cards.append(request); return answer ? .allowed : .refused }
 
     // Review fixes. One call per save id: a second call while the card is open gets no card of its own.
     mendeley.setRule(Mendeley.saveTool, .ask)
@@ -6958,7 +6970,7 @@ func testMendeleySave() {
         while signal.wait(timeout: .now()) == .timedOut { guard Date() < until else { return false }; RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
         return true
     }
-    MendeleyTools.approve = { request in cards.append(request); opened.signal(); answered.wait(); return false }
+    MendeleyTools.approve = { request in cards.append(request); opened.signal(); answered.wait(); return .refused }
     var held: (text: String, error: Bool)?
     let heldDone = DispatchSemaphore(value: 0)
     DispatchQueue.global().async { [key] in held = call(MendeleyTools.saveName, ["save_id": id], session: key); heldDone.signal() }
@@ -6968,7 +6980,7 @@ func testMendeleySave() {
     answered.signal()
     expect(pump(heldDone) && held?.error == false && posts(start).isEmpty, "the card's cancel writes nothing, for either call")
     expect(call(MendeleyTools.saveName, ["save_id": id], session: key).error && cards.count == 8, "and the id is gone")
-    MendeleyTools.approve = { request in cards.append(request); return answer }
+    MendeleyTools.approve = { request in cards.append(request); return answer ? .allowed : .refused }
 
     // The chat locked after the item was made: the PDF and the folder are not sent; the chat says what is in the library.
     id = saveID(call(MendeleyTools.checkName, ["folder": "fo-1"], session: key).text) ?? ""
@@ -7018,7 +7030,6 @@ func testMendeleySave() {
     MendeleyTools.approve = approve
     let wait = MendeleyTools.approvalWait
     MendeleyTools.approvalWait = 30
-    ProjectCenter.shared.resume()
     func throughCard(allow: Bool) -> (card: ProjectApproval?, result: (text: String, error: Bool)?) {
         let id = saveID(viaChat(MendeleyTools.checkName).text) ?? ""
         var result: (text: String, error: Bool)?
@@ -7045,7 +7056,7 @@ func testMendeleySave() {
            && (through.result?.text.contains("저장 완료") == true || through.result?.text.contains("Saved to Mendeley") == true),
            "the chat's card, Save: written: \(String(describing: through.result)) \(posts(start))")
     MendeleyTools.approvalWait = wait
-    MendeleyTools.approve = { request in cards.append(request); return answer }
+    MendeleyTools.approve = { request in cards.append(request); return answer ? .allowed : .refused }
     ProjectCenter.shared.cancel(room: chat.currentID)
 
     // Always allow: the save runs without a card. A blocked check hides the save too.
@@ -7169,7 +7180,7 @@ func testMendeleyFolders() {
 
     let account = Account(id: "mendeley-folders-ai", provider: .claude, name: "Claude")
     var cards: [ProjectApproval] = [], answer = true, atCard = 0, onCard: (() -> Void)?   // onCard: a change while the card is open
-    MendeleyTools.approve = { request in cards.append(request); atCard = mark(); onCard?(); onCard = nil; return answer }
+    MendeleyTools.approve = { request in cards.append(request); atCard = mark(); onCard?(); onCard = nil; return answer ? .allowed : .refused }
     ExternalMCP.isEnterprise = { _ in false }
     mendeley.disconnect()
     try? mendeley.keep(.init(access: "t-f", refresh: nil, expires: 9999999999))
@@ -7422,7 +7433,7 @@ func testMendeleyDocuments() {
 
     let account = Account(id: "mendeley-documents-ai", provider: .claude, name: "Claude")
     var cards: [ProjectApproval] = [], answer = true, atCard = 0, onCard: (() -> Void)?
-    MendeleyTools.approve = { request in cards.append(request); atCard = mark(); onCard?(); onCard = nil; return answer }
+    MendeleyTools.approve = { request in cards.append(request); atCard = mark(); onCard?(); onCard = nil; return answer ? .allowed : .refused }
     ExternalMCP.isEnterprise = { _ in false }
     mendeley.disconnect()
     try? mendeley.keep(.init(access: "t-d", refresh: nil, expires: 9999999999))
@@ -7695,7 +7706,7 @@ func testMendeleyAnnotations() {
 
     let account = Account(id: "mendeley-annotations-ai", provider: .claude, name: "Claude")
     var cards: [ProjectApproval] = [], answer = true, atCard = 0, onCard: (() -> Void)?
-    MendeleyTools.approve = { request in cards.append(request); atCard = mark(); onCard?(); onCard = nil; return answer }
+    MendeleyTools.approve = { request in cards.append(request); atCard = mark(); onCard?(); onCard = nil; return answer ? .allowed : .refused }
     ExternalMCP.isEnterprise = { _ in false }
     mendeley.disconnect()
     try? mendeley.keep(.init(access: "t-a", refresh: nil, expires: 9999999999))
@@ -7982,7 +7993,7 @@ func testMendeleyReference() {
         text.range(of: "save_id: [0-9a-f]{8}", options: .regularExpression).map { String(text[$0].dropFirst("save_id: ".count)) }
     }
     var cards: [ProjectApproval] = [], answer = true
-    MendeleyTools.approve = { request in cards.append(request); return answer }
+    MendeleyTools.approve = { request in cards.append(request); return answer ? .allowed : .refused }
     ExternalMCP.isEnterprise = { _ in false }
     mendeley.disconnect()
     try? mendeley.keep(.init(access: "t-a", refresh: nil, expires: 9999999999))

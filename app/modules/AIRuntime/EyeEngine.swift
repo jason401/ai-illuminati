@@ -1,0 +1,194 @@
+import Foundation
+import CoreGraphics
+import AIAccounts
+import AILocalization
+
+// Eye of Providence's model: a small vision model on this Mac (app resources `mlx_eye`, run by mlx_cluster.py
+// `serve --engine eye` in its own eye venv) that keeps one conversation about the screen. The app sends a keyframe of
+// the whole screen, then only the parts that changed, and asks for one action at a time (POST /eye/…, mlx_eye/server.py).
+// Its server is a local server entry like an MLX model (LocalServer.swift): while it is on it holds this Mac's local
+// model place, so other local models are refused with LocalServer.pairBlock's words (a TODO waits instead of failing),
+// and only its own Off, moving the model folder and quitting stop it (LocalServer.stopAll keeps it otherwise).
+// It decides nothing about permissions: the app runs every action through MacControl's checks and cards.
+public enum EyeEngine {
+    static var port = 8091                     // tests move it
+    static var address: String { "http://127.0.0.1:\(port)" }
+    // What tools/eye_bench.py measured on an M3 Pro (2026-12-21): 2B pointed right 10 of 10 on a whole screen in ~0.3 s
+    // a decision, but could not point inside a change (0 of 4); 4B did 3 of 4 there, 6 of 10 on the whole screen, ~0.5 s.
+    public static let models = ["mlx-community/Qwen3.5-2B-4bit", "mlx-community/Qwen3.5-4B-4bit", "mlx-community/Qwen3.5-0.8B-4bit"]
+    public static var model: String {
+        get { UserDefaults.app.string(forKey: "eyeModel").flatMap { MLXCluster.validRepo($0) ? $0 : nil } ?? models[0] }
+        set { UserDefaults.app.set(newValue, forKey: "eyeModel") }
+    }
+    // A model that cannot point inside a change gets a new keyframe before it decides once the screen changed this much
+    // (share of the screen's area since the last keyframe); one that can, only after big changes.
+    public static func rekeyShare(_ repo: String) -> Double {
+        repo.contains("4B") || repo.contains("8B") || repo.contains("9B") ? 0.35 : 0.004
+    }
+
+    private static let lock = NSLock()
+    private static var running = false
+    /// On: the server holds the local model place (from start until stop).
+    public static var isOn: Bool { lock.withLock { running } }
+    static func mark(_ on: Bool) { lock.withLock { running = on } }
+
+    /// The eye venv is ready (mlx_cluster.py eye-setup).
+    public static var engineReady: Bool {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: MLXCluster.home)) ?? []
+        return names.contains { $0.hasPrefix("eye-venv-") && FileManager.default.fileExists(atPath: MLXCluster.home + "/" + $0 + "/.ready") }
+    }
+    /// The model's files are in the Hugging Face cache (a finished download has a snapshot).
+    public static func modelReady(_ repo: String) -> Bool {
+        let folder = MLXCluster.hub + "/models--" + repo.replacingOccurrences(of: "/", with: "--") + "/snapshots"
+        return !((try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []).filter { !$0.hasPrefix(".") }.isEmpty
+    }
+
+    /// Makes the eye venv (mlx-vlm, a few minutes and about 1.5 GB the first time). nil when done, else why not.
+    public static func install(progress: @escaping (String) -> Void) -> String? {
+        let result = MLXCluster.run(["eye-setup"], timeout: 3600) { line in
+            switch line["step"] as? String {
+            case "venv"?: progress(L("venv 만드는 중", "Making the venv"))
+            case "pip"?: progress(L("mlx-vlm 받는 중 (몇 분)", "Downloading mlx-vlm (a few minutes)"))
+            case "test"?: progress(L("자가 시험 중", "Self test"))
+            default: break
+            }
+        }
+        if let why = result.last?["here_error"] as? String { return why }
+        return result.last?["here"] is String ? nil : result.error ?? L("설치하지 못했어요.", "Could not install.")
+    }
+
+    public static func pull(_ repo: String, cancellation: DebateCancellation, progress: @escaping (Double?) -> Void) -> String? {
+        MLXCluster.pull(repo, revision: nil, pair: false, cancellation: cancellation) { _, fraction in progress(fraction) }
+    }
+
+    static func command(repo: String) -> String {
+        let quoted = "'" + repo.replacingOccurrences(of: "'", with: "") + "'"
+        return "exec \"$AI_ILLUMINATI_PYTHON\" \"$AI_ILLUMINATI_MLX\" serve --engine eye --model \(quoted) --port \(port)"
+    }
+    static func account(_ repo: String) -> Account {
+        var account = LocalServer.account(title: "Eye · " + LocalServer.title(for: repo), address: address, model: repo, command: command(repo: repo))
+        account.id = "mlx-eye-" + repo.replacingOccurrences(of: "/", with: "--")   // also the log file's name
+        return account
+    }
+    static func owns(_ account: Account?) -> Bool { account?.server.flatMap(LocalServer.address) == address }
+
+    /// Starts the server with `model` (other local models leave memory first) and keeps it until `stop`. nil when it
+    /// answers, else why not.
+    public static func start(cancellation: DebateCancellation?, progress: ((String) -> Void)?) -> String? {
+        guard LocalModel.enabled else {
+            return L("내 Mac 모델이 꺼져 있어요. 메뉴 막대나 설정에서 켤 수 있어요.", "Models on this Mac are turned off. Turn them on from the menu bar or Settings.")
+        }
+        guard engineReady else { return L("Eye 엔진이 아직 없어요. 설정 › Eye of Providence에서 [엔진 설치]를 눌러 주세요.", "The Eye engine is not installed. Press Install Engine in Settings › Eye of Providence.") }
+        let repo = model
+        guard modelReady(repo) else { return L("\(repo) 모델이 이 Mac에 없어요. 설정 › Eye of Providence에서 받아 주세요.", "\(repo) is not on this Mac. Get it in Settings › Eye of Providence.") }
+        // The local model's turn: an answer of another chat finishes first.
+        let deadline = Date().addingTimeInterval(LocalServer.startTimeout)
+        while LocalModel.gate.wait(timeout: .now() + 0.2) == .timedOut {
+            if cancellation?.isCancelled == true { return "Cancelled" }
+            if Date() > deadline { return L("다른 대화의 로컬 모델이 끝나지 않았어요.", "The local model did not finish another chat.") }
+        }
+        defer { LocalModel.gate.signal() }
+        let account = account(repo)
+        if let why = LocalServer.pairBlock(for: account) { return why }
+        LocalModel.unloadOllama()
+        LocalServer.stopAll(except: address)
+        progress?(L("Eye 모델을 켜는 중", "Starting the Eye model"))
+        if let why = LocalServer.ensure(account, cancellation: cancellation, deadline: deadline, progress: { p in
+            if case .activity(let text) = p { progress?(text) }
+        }) { return why }
+        guard let info = server(), info["id"] as? String == repo else {
+            LocalServer.stop(address)
+            return L("\(port)번 포트에 Eye 서버가 아닌 다른 서버가 있어요.", "Another server, not the Eye server, answers on port \(port).")
+        }
+        LocalServer.holdOn(address)
+        mark(true)
+        return nil
+    }
+
+    /// Ends the server and gives the local model place back.
+    public static func stop() {
+        mark(false)
+        LocalServer.stop(address)
+    }
+
+    static func server() -> [String: Any]? {
+        guard let url = URL(string: address + "/v1/models"), let data = LocalModel.fetch(URLRequest(url: url), timeout: 3),
+              let list = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["data"] as? [[String: Any]] else { return nil }
+        return list.first { $0["kind"] as? String == "eye" }
+    }
+
+    // MARK: Steps
+
+    public struct Failure: Error, Equatable { public let message: String }
+
+    /// What a keyframe or a change cost.
+    public struct Fed: Equatable {
+        public let tokens: Int                 // the conversation's length now
+        public let visionMS: Int, prefillMS: Int
+        public let unitPoints: Double?         // keyframe: points per image token side (changes snap to it)
+    }
+
+    /// One decision. x, y: 0…1000 across and down the screen; point: the same in screen points.
+    public struct Answer: Equatable {
+        public let action: String              // click, double_click, right_click, scroll, type, key, wait, done, ask
+        public let x: Double?, y: Double?
+        public let point: CGPoint?
+        public let direction: String?
+        public let text: String?
+        public let valid: Bool                 // false: the model's answer did not fit and counts as wait
+        public let raw: String
+        public let totalMS: Int
+        public let needKeyframe: Bool          // the conversation is near its limit
+        static func from(_ json: [String: Any]) -> Answer {
+            let action = json["action"] as? [String: Any] ?? [:]
+            let point = (json["point"] as? [NSNumber]).flatMap { $0.count == 2 ? CGPoint(x: $0[0].doubleValue, y: $0[1].doubleValue) : nil }
+            return Answer(action: action["do"] as? String ?? "wait", x: (action["x"] as? NSNumber)?.doubleValue, y: (action["y"] as? NSNumber)?.doubleValue,
+                          point: point, direction: action["dir"] as? String, text: action["text"] as? String, valid: json["valid"] as? Bool ?? false,
+                          raw: json["text"] as? String ?? "", totalMS: (json["total_ms"] as? NSNumber)?.intValue ?? 0,
+                          needKeyframe: json["need_keyframe"] as? Bool ?? false)
+        }
+    }
+
+    /// The whole screen (a PNG at points, `screen` its size): the conversation starts again from it.
+    public static func keyframe(png: Data, screen: CGSize, note: String = "", budget: Int = 1280) -> Result<Fed, Failure> {
+        post("/eye/keyframe", ["image": png.base64EncodedString(), "screen": [screen.width, screen.height], "note": note, "budget": budget],
+             timeout: 60).map(fed)
+    }
+    /// Parts that changed (PNGs at points and their rectangles on the screen, top-left origin).
+    public static func delta(_ crops: [(png: Data, rect: CGRect)], note: String = "") -> Result<Fed, Failure> {
+        let list = crops.map { ["image": $0.png.base64EncodedString(), "rect": [$0.rect.minX, $0.rect.minY, $0.rect.width, $0.rect.height]] as [String: Any] }
+        return post("/eye/delta", ["crops": list, "note": note], timeout: 30).map(fed)
+    }
+    public static func decide(goal: String?, note: String = "") -> Result<Answer, Failure> {
+        post("/eye/decide", ["goal": goal ?? "", "note": note], timeout: 30).map(Answer.from)
+    }
+    public static func reset() { _ = post("/eye/reset", [:], timeout: 5) }
+
+    static func fed(_ json: [String: Any]) -> Fed {
+        Fed(tokens: (json["tokens"] as? NSNumber)?.intValue ?? 0, visionMS: (json["vision_ms"] as? NSNumber)?.intValue ?? 0,
+            prefillMS: (json["prefill_ms"] as? NSNumber)?.intValue ?? 0, unitPoints: (json["unit_pt"] as? NSNumber)?.doubleValue)
+    }
+
+    static func post(_ path: String, _ body: [String: Any], timeout: TimeInterval) -> Result<[String: Any], Failure> {
+        guard let url = URL(string: address + path), let data = try? JSONSerialization.data(withJSONObject: body) else {
+            return .failure(Failure(message: "bad request"))
+        }
+        var request = URLRequest(url: url, timeoutInterval: timeout)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = data
+        let done = DispatchSemaphore(value: 0)
+        var result: Result<[String: Any], Failure> = .failure(Failure(message: L("Eye 서버가 답하지 않았어요.", "The Eye server did not answer.")))
+        let task = URLSession(configuration: .ephemeral).dataTask(with: request) { data, response, error in
+            defer { done.signal() }
+            let json = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            if status == 200, let json { result = .success(json); return }
+            let message = (json?["error"] as? [String: Any])?["message"] as? String ?? error?.localizedDescription
+            result = .failure(Failure(message: message ?? "HTTP \(status)"))
+        }
+        task.resume()
+        if done.wait(timeout: .now() + timeout + 1) == .timedOut { task.cancel(); done.wait() }   // a cancel calls back at once
+        return result
+    }
+}

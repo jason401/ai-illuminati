@@ -611,7 +611,8 @@ public enum LocalStorage {
     }
 
     private static func stopAllLocalEngines(stopOllamaApp: (() -> Bool)?) -> String? {
-        LocalServer.stopAll()
+        if EyeEngine.isOn { EyeEngine.stop() }   // its model files move too
+        LocalServer.stopAll(eye: true)
         MLXCluster.stop()
         if isRealHome {
             LocalModel.unload()

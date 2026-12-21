@@ -245,8 +245,10 @@ public enum LocalServer {
 
     // Ends every server this app started, but `keep`. `quitting`: the app is about to end (see stop). `keepPair`: a
     // two-Mac model stays (closing the chat window: it follows its own keep time, and an iPhone may go on with it).
-    public static func stopAll(except keep: String? = nil, quitting: Bool = false, keepPair: Bool = false) {
-        lock.lock(); let addresses = started.filter { $0.key != keep && !(keepPair && $0.value.pair) }.map(\.key); lock.unlock()
+    // Eye of Providence's server stays while it is on (it has its own Off) unless quitting or `eye` (the model folder moves).
+    public static func stopAll(except keep: String? = nil, quitting: Bool = false, keepPair: Bool = false, eye: Bool = false) {
+        let keepEye = EyeEngine.isOn && !quitting && !eye
+        lock.lock(); let addresses = started.filter { $0.key != keep && !(keepPair && $0.value.pair) && !(keepEye && $0.key == EyeEngine.address) }.map(\.key); lock.unlock()
         addresses.forEach { stop($0, quitting: quitting) }
     }
 
@@ -254,6 +256,10 @@ public enum LocalServer {
     // other one waits instead. Also this Mac lending its memory to the other Mac's two-Mac model (its rank 1). Why not,
     // or nil when `account` may run (the same two-Mac model, or nothing in the way). The user's own Unload frees it.
     static func pairBlock(for account: Account?) -> String? {
+        if EyeEngine.isOn, !EyeEngine.owns(account) {
+            return L("Eye of Providence가 이 Mac의 로컬 모델 자리를 쓰고 있어서 \(pairBlocked[0]) 메뉴에서 Eye of Providence를 끄면 쓸 수 있어요.",
+                     "Eye of Providence holds this Mac's local model, so \(pairBlocked[1]) Turn Eye of Providence off in the menu first.")
+        }
         if let by = MLXCluster.lentTo {
             return L("이 Mac은 지금 다른 Mac\(by.isEmpty ? "" : "(\(by))")의 두 대 모델에 메모리를 빌려주고 있어서 \(pairBlocked[0]) 그 Mac에서 모델을 내리면 쓸 수 있어요.",
                      "This Mac lends its memory to the other Mac\(by.isEmpty ? "" : " (\(by))")'s two-Mac model, so \(pairBlocked[1]) Unload it on that Mac first.")

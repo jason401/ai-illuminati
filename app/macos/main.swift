@@ -197,6 +197,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PhoneUsage {
         }
         TokenStatsModel.shared.start(model)
         model.refreshLoginItemStatus()
+        EyeController.shared.installHotKey()   // ⌥⌘E: Eye of Providence's panel
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -209,6 +210,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PhoneUsage {
         discussion.cancelAll()
         discussion.saveDrafts()   // unsent message boxes and their pictures wait for the next launch
         ExternalMCP.shared.stopAll()
+        if EyeEngine.isOn { EyeEngine.stop() }   // also ends with stopAll below; first so the menu and panel agree
         LocalServer.stopAll(quitting: true)   // a local server the app started (it would also stop itself within 2 s)
         SearXNG.stop()   // the SearXNG (or its install) the app started; the helper's --parent watch is the fallback
         UsageLog.shared.flush()   // skill and memory uses still waiting for the minute's save

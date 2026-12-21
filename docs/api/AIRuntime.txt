@@ -76,6 +76,39 @@ DebateCancellation.detach(_:) | func detach(_ process: Process)
 DebateCancellation.end(_:) | static func end(_ process: Process)
 DebateCancellation.init() | init()
 DebateCancellation.isCancelled | var isCancelled: Bool { get }
+EyeEngine | enum EyeEngine
+EyeEngine.Answer | struct Answer
+EyeEngine.Answer.action | let action: String
+EyeEngine.Answer.direction | let direction: String?
+EyeEngine.Answer.needKeyframe | let needKeyframe: Bool
+EyeEngine.Answer.point | let point: CGPoint?
+EyeEngine.Answer.raw | let raw: String
+EyeEngine.Answer.text | let text: String?
+EyeEngine.Answer.totalMS | let totalMS: Int
+EyeEngine.Answer.valid | let valid: Bool
+EyeEngine.Answer.x | let x: Double?
+EyeEngine.Answer.y | let y: Double?
+EyeEngine.Failure | struct Failure
+EyeEngine.Failure.message | let message: String
+EyeEngine.Fed | struct Fed
+EyeEngine.Fed.prefillMS | let prefillMS: Int
+EyeEngine.Fed.tokens | let tokens: Int
+EyeEngine.Fed.unitPoints | let unitPoints: Double?
+EyeEngine.Fed.visionMS | let visionMS: Int
+EyeEngine.decide(goal:note:) | static func decide(goal: String?, note: String = "") -> Result<EyeEngine.Answer, EyeEngine.Failure>
+EyeEngine.delta(_:note:) | static func delta(_ crops: [(png: Data, rect: CGRect)], note: String = "") -> Result<EyeEngine.Fed, EyeEngine.Failure>
+EyeEngine.engineReady | static var engineReady: Bool { get }
+EyeEngine.install(progress:) | static func install(progress: @escaping (String) -> Void) -> String?
+EyeEngine.isOn | static var isOn: Bool { get }
+EyeEngine.keyframe(png:screen:note:budget:) | static func keyframe(png: Data, screen: CGSize, note: String = "", budget: Int = 1280) -> Result<EyeEngine.Fed, EyeEngine.Failure>
+EyeEngine.model | static var model: String { get set }
+EyeEngine.modelReady(_:) | static func modelReady(_ repo: String) -> Bool
+EyeEngine.models | static let models: [String]
+EyeEngine.pull(_:cancellation:progress:) | static func pull(_ repo: String, cancellation: DebateCancellation, progress: @escaping (Double?) -> Void) -> String?
+EyeEngine.rekeyShare(_:) | static func rekeyShare(_ repo: String) -> Double
+EyeEngine.reset() | static func reset()
+EyeEngine.start(cancellation:progress:) | static func start(cancellation: DebateCancellation?, progress: ((String) -> Void)?) -> String?
+EyeEngine.stop() | static func stop()
 GeminiLinks | enum GeminiLinks
 GeminiLinks.toolNote | static let toolNote: String
 GeminiUsage | enum GeminiUsage
@@ -369,7 +402,7 @@ LocalServer.isServer(_:) | static func isServer(_ account: Account) -> Bool
 LocalServer.lastSpeed | static var lastSpeed: LocalServer.Speed? { get }
 LocalServer.models(_:timeout:) | static func models(_ address: String, timeout: TimeInterval = 2) -> [String]?
 LocalServer.presets | static var presets: [LocalServer.Preset] { get }
-LocalServer.stopAll(except:quitting:keepPair:) | static func stopAll(except keep: String? = nil, quitting: Bool = false, keepPair: Bool = false)
+LocalServer.stopAll(except:quitting:keepPair:eye:) | static func stopAll(except keep: String? = nil, quitting: Bool = false, keepPair: Bool = false, eye: Bool = false)
 LocalServer.title(for:) | static func title(for model: String) -> String
 LocalStats | struct LocalStats
 LocalStats.details | var details: String { get }

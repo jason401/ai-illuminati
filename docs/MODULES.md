@@ -485,7 +485,7 @@ Public names and why (everything else stays internal: `SpaceCheck`, `SpaceRules`
   `makeCoordinator`, `Coordinator`), `SpaceMigrator.run` (an enum: the page behind it and its WebKit delegate methods
   stay inside).
 
-### AIRuntime (`app/modules/AIRuntime/`: Answerer, CodexAppServer, Cancellation, NativeSessions, Local, LocalServer, LocalAgent, LocalAgentTools, LocalWeb, MLXCluster, ImageEngine, LocalGauge, Usage, TokenUsage, TokenSync, Zstd, CloudModels, CloudModelCatalog)
+### AIRuntime (`app/modules/AIRuntime/`: Answerer, CodexAppServer, Cancellation, NativeSessions, Local, LocalServer, LocalAgent, LocalAgentTools, LocalWeb, MLXCluster, ImageEngine, EyeEngine, LocalGauge, Usage, TokenUsage, TokenSync, Zstd, CloudModels, CloudModelCatalog)
 Runs one AI's command line tool for one prompt and hands back its answer; keeps its sessions; runs the local model
 (Ollama); reads usage. Depends on `AIAccounts` (accounts, their environment and folders, `AccountStore.home`) and
 `AILocalization`; it cannot import Workspace, Projects, Chat, Face or ToolHub (they are app files, not modules), and it
@@ -671,6 +671,14 @@ streams `LocalStream`/`PullStream`, `LocalModel.ask` and the Ollama requests):
   `PictureMade.repo`/`edit` (kept with the picture: its Copy names the model and the edit).
   2026-12-15, one way to the picture models: `Order`/`order` (Settings by AI → Illuminati's picture maker, off/last/first:
   where this Mac's picture model stands among the cloud picture makers; read by AIChat's pictureDrawers, set by the App's grid).
+- `EyeEngine` (2026-12-21, Eye of Providence's model, `app/resources/mlx_eye`, run by the helper's `serve --engine eye`
+  in its own eye venv): `models`/`model` (the panel's model menu), `rekeyShare` (how much of the screen may change before
+  the app sends a keyframe instead of parts: the 2B model cannot point inside parts), `isOn` (the panel's state; while on,
+  `LocalServer.pairBlock` refuses other local models with its words, so a TODO waits, and `stopAll` keeps it unless
+  quitting or `eye: true`, the model folder moving), `engineReady`/`modelReady`/`install`/`pull` (the panel's setup
+  buttons), `start`/`stop`, and the steps `keyframe`/`delta`/`decide`/`reset` with `Fed`, `Answer` and `Failure` (the App
+  loop sends pictures and turns an answer into an action for AIIntegrations' `EyeHands`). Its port, start command, account
+  and HTTP stay internal. `LocalServer.stopAll(eye:)`: LocalStorage stops it before moving the model folder.
 - `LocalStorage` (2026-12-05, `LocalStorage.swift`: `Kind`, `State`, `Entry`, `Backup`, `Status`, `Progress`, `MoveResult`,
   `status`, `ollamaMissingReason`, `hasOllamaManifests`, `ollamaOnDisk`, `usesVolume`, `restartOllamaIfNeeded`, `move`, `returnToInternal`,
   `deleteBackups`, `formatBytes`; `ollamaOnDisk` 2026-12-15: Settings → Accounts' installed list reads Ollama's models and sizes from
@@ -1291,7 +1299,7 @@ Internal (boundary): `CollabLog.maxBytes`, `CollabLog.file`, the `Summary` count
 prompt and settings it used (AIRuntime's `PictureMade`), so the line under it, its Copy and the AIs' next turn know its seed.
 Optional, so older records read as before (nil) and write nothing new for other pictures.
 
-### AIIntegrations (`app/modules/AIIntegrations/`: ExternalMCP, RemoteMCP, GoogleMCP, Mendeley, MendeleyCheck, MendeleyLookup, MendeleyRegister, MendeleySavePlan, MendeleyFolders, MendeleyDocuments, MendeleyAnnotations, MendeleyReference, PaperFetch, MCPFiles, OAuthLoopback, CodexMCP, MacControl, Failure), step I (2026-11-12)
+### AIIntegrations (`app/modules/AIIntegrations/`: ExternalMCP, RemoteMCP, GoogleMCP, Mendeley, MendeleyCheck, MendeleyLookup, MendeleyRegister, MendeleySavePlan, MendeleyFolders, MendeleyDocuments, MendeleyAnnotations, MendeleyReference, PaperFetch, MCPFiles, OAuthLoopback, CodexMCP, MacControl, EyeScreen, EyeHands, Failure), step I (2026-11-12)
 Google Drive (GoogleAuth, DriveLink, DriveMCP, GoogleMCP and the app's DriveUI/DriveTools) was removed on 2026-11-25, to be
 made again; what the remote MCP sign-in shared with it (the `/usr/bin/security` runner, form encoding, the loopback callback)
 stayed as `OAuthLoopback.swift`, internal. Made again on 2026-11-25 as `GoogleDrive.swift` (docs/GOOGLE_MCP_PLAN.md): Google's
@@ -1348,6 +1356,15 @@ the card is the chat's `ProjectCenter.approve` (AIProjects, which this module ca
 replace it. `ProjectApproval.allowLabel` makes that card say "Allow for this answer". The rules themselves (always refused:
 AI Illuminati's own windows, password fields; always asked: settings, keychain, terminals, IDEs), the coordinate
 mapping, the lock, the band, Esc and the pause while the user moves stay internal (`testMacHands`, mac_hands.swift).
+
+Eye of Providence (2026-12-21): `EyeScreen` (macOS 14+) streams the main display at 1x points with ScreenCaptureKit, AI
+Illuminati's own windows left out, and counts a 16-point tile as changed only when its pixels differ; `versions`,
+`changed(at:since:)`, `share(since:)`, `rects(since:unit:)` and `png` give the App loop what changed since the model last
+looked and the pictures to send. `EyeTiles` (public, pure) is that bookkeeping, tested in mode2 testEye. `EyeHands` runs an
+action (`Action`) through `MacControl.perform` with a Session of its own per goal (`begin`/`finish`, account `accountID`,
+"Eye of Providence"), so every rule and card of the AIs' Mac hands applies; `MacControl.enabled` lets that account in like
+Illuminati. `MacControl.Session.recheck` (asked before every event and after every card: Eye refuses when the screen changed
+where the model looked) and `riskyReturn` (Return alone asks too) are public so `EyeHands`' sessions set them.
 
 Injected so tests need no real Keychain, network or socket (the defaults do what the app always did):
 - Keychain: `MCPKeychain(run:)`, the `/usr/bin/security` runner (`SecurityTool`).

@@ -23,7 +23,7 @@ public enum MacControl {
     /// Any Mac tool for this account: viewing (on), or hands (ask or on). Of the models on this Mac only Illuminati (by its
     /// switches, off until turned on); an entry of the old kind has none.
     public static func enabled(_ account: Account?) -> Bool {
-        guard let account, account.provider != .ollama || account.id == "illuminati-ai" else { return false }
+        guard let account, account.provider != .ollama || account.id == "illuminati-ai" || account.id == EyeHands.accountID else { return false }
         return AICapabilities.rule(account, .screen) == .on || AICapabilities.rule(account, .input) != .off
             || AICapabilities.rule(account, .apps) != .off
     }
@@ -239,6 +239,11 @@ extension MacControl {
         var allowedApps: Set<String> = []   // bundle IDs allowed on a card in this answer
         var refusedApps: Set<String> = []   // refused or unanswered: not asked again in this answer
         let ui = UIMemory()                 // mac_ui numbers and the newest list of this answer
+        /// Asked right before every event (and after every card): a reason not to act now, e.g. Eye of Providence's
+        /// "the screen changed where the model looked". Main actor only.
+        public var recheck: (() -> String?)?
+        /// Return and Enter alone ask too (Eye of Providence: a small model's Return may send a form).
+        public var riskyReturn = false
         // Read from any thread too: a card waiting off the main thread ends when the answer stops.
         private let flag = NSLock()
         private var ended = false
@@ -566,7 +571,8 @@ extension MacControl {
             let target = try await permit(session, capability: .input, action: action,
                                           verb: { L(subject(say) + " \($0)에서 키를 누르려고 해요", "\(say) wants to press keys in \($0)") },
                                           detail: windowDetail(NSWorkspace.shared.frontmostApplication), typing: true,
-                                          risky: riskyKeys(keys) ? keys.lowercased() : nil, resolve: { self.target(NSWorkspace.shared.frontmostApplication) })
+                                          risky: riskyKeys(keys) || (session.riskyReturn && ["return", "enter"].contains(keys.lowercased().trimmingCharacters(in: .whitespaces)))
+                                              ? keys.lowercased() : nil, resolve: { self.target(NSWorkspace.shared.frontmostApplication) })
             try Hands.shared.check(session)
             Hands.press(combo.key, flags: combo.flags)
             session.note(action + " · " + target.name)
@@ -678,6 +684,7 @@ extension MacControl {
 
     func check(_ session: MacControl.Session) throws {
         if session.stopped || lock.holder !== session { throw MacControl.HandError(message: L("사용자가 멈췄어요.", "The user stopped it.")) }
+        if let why = session.recheck?() { throw MacControl.HandError(message: why) }
     }
 
     // Pauses while the user moves the mouse or types, until 1.5 seconds pass without it (at most 30 seconds).

@@ -239,6 +239,7 @@ extension MacControl {
         var allowedApps: Set<String> = []   // bundle IDs allowed on a card in this answer
         var refusedApps: Set<String> = []   // refused or unanswered: not asked again in this answer
         let ui = UIMemory()                 // mac_ui numbers and the newest list of this answer
+        var eyeMarks: EyeMarkSnapshot?      // Eye of Providence's newest numbered marks (W4)
         /// Asked right before every event (and after every card): a reason not to act now, e.g. Eye of Providence's
         /// "the screen changed where the model looked". Main actor only.
         var eyeCard: ((Bool) -> Void)?
@@ -515,7 +516,9 @@ extension MacControl {
             }
             let at = try point(arguments, "x", "y", session)
             let action = kind + " (\(Int(at.x)), \(Int(at.y)))"
-            let asked = right ? nil : labels(at: at).lazy.compactMap(risky).first
+            let unverified = arguments["unverified"] as? Bool == true
+            let asked = (right ? nil : labels(at: at).lazy.compactMap(risky).first)
+                ?? (unverified ? L("확인 안 된 좌표 클릭", "Unverified coordinate click") : nil)
             let target = try await permit(session, capability: .input, action: action,
                                           verb: { L(subject(say) + " \($0)에서 클릭하려고 해요", "\(say) wants to click in \($0)") },
                                           detail: windowDetail(app(at: at)), typing: false, risky: asked, resolve: { self.target(app(at: at)) })

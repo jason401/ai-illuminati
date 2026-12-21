@@ -30,9 +30,13 @@ SYSTEM = (
     "parts that changed, each with its box on the screen, and replace the older view there. Every position is on the "
     "whole screen, 0 to 1000 across and down.\n"
     "Answer each turn with one JSON object and nothing else, one of:\n"
+    '{"action": "click", "mark": 7}\n'
+    '{"action": "double_click", "mark": 7}\n'
+    '{"action": "right_click", "mark": 7}\n'
     '{"action": "click", "point_2d": [x, y]}\n'
     '{"action": "double_click", "point_2d": [x, y]}\n'
     '{"action": "right_click", "point_2d": [x, y]}\n'
+    "When a numbered control list is given, prefer mark over point_2d; use point_2d only for unnumbered icons.\n"
     '{"action": "scroll", "point_2d": [x, y], "direction": "down"}\n'
     '{"action": "type", "text": "..."}\n'
     '{"action": "open_app", "app": "Calculator"}\n'

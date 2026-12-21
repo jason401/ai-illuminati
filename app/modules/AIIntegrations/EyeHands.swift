@@ -15,12 +15,28 @@ public enum EyeHands {
 
     public enum Action: Equatable {
         case click(CGPoint, right: Bool, double: Bool)
+        case unverifiedClick(CGPoint, right: Bool, double: Bool)
+        case mark(Int, label: String, right: Bool, double: Bool)
         case scroll(CGPoint, up: Bool)
         case drag(CGPoint, to: CGPoint)
         case openApp(String)
         case openURL(String)
         case type(String)
         case key(String)
+    }
+
+    /// Registers a numbered mark snapshot on the session so `.mark(N, ...)` resolves live AX elements and runs AXPress
+    /// through MacControl's standard permission checks.
+    @MainActor public static func registerMarks(_ snapshot: EyeMarkSnapshot, scope: UUID) {
+        guard let session = MacControl.session(scope) else { return }
+        session.eyeMarks = snapshot
+        session.ui.shown = [:]
+        session.ui.elements = [:]
+        session.ui.place = snapshot.appBundle
+        for m in snapshot.marks {
+            session.ui.shown[m.number] = MacControl.UIItem(role: m.role, label: m.label, value: m.value)
+            if let el = m.element { session.ui.elements[m.number] = el }
+        }
     }
 
     /// What the rules do with one intent: an action, a clarifying question, a refusal and why, or `look` (the vision model decides).
@@ -229,11 +245,29 @@ public enum EyeHands {
                 return NSWorkspace.shared.frontmostApplication?.processIdentifier == front ? nil : stale
             }
             return session.recheck?()
+        case .mark(let number, _, _, _):
+            guard let session = MacControl.session(scope), let front = seen.front, AXIsProcessTrusted(),
+                  let snapshot = session.eyeMarks, let m = snapshot.mark(number) else { return stale }
+            guard snapshot.appPID == front, snapshot.appPID != ProcessInfo.processInfo.processIdentifier else { return stale }
+            if let el = m.element {
+                var pid: pid_t = 0
+                guard AXUIElementGetPid(el, &pid) == .success, pid == front else { return stale }
+                guard let box = MacControl.frame(el), hypot(box.midX - m.box.midX, box.midY - m.box.midY) <= 24 else { return stale }
+                session.eyeCard = card
+                session.recheck = {
+                    if let why = check() { return why }
+                    guard NSWorkspace.shared.frontmostApplication?.processIdentifier == front else { return stale }
+                    guard let nowBox = MacControl.frame(el), hypot(nowBox.midX - m.box.midX, nowBox.midY - m.box.midY) <= 24 else { return stale }
+                    return nil
+                }
+                return session.recheck?()
+            }
+            point = CGPoint(x: m.box.midX, y: m.box.midY)
         case .drag(let from, let to):
             guard from != to, seen.display.contains(to) else { return stale }
             point = from
             destination = to
-        case .click(let p, _, _), .scroll(let p, _): point = p
+        case .click(let p, _, _), .unverifiedClick(let p, _, _), .scroll(let p, _): point = p
         case .key, .type: point = nil
         }
         guard let session = MacControl.session(scope), let front = seen.front, AXIsProcessTrusted() else {
@@ -313,6 +347,25 @@ public enum EyeHands {
             if right { arguments["button"] = "right" }
             if double { arguments["double"] = true }
             result = await MacControl.perform("mac_click", arguments, scope: scope)
+        case .unverifiedClick(let point, let right, let double):
+            var arguments: [String: Any] = ["x": Double(point.x), "y": Double(point.y), "unverified": true]
+            if right { arguments["button"] = "right" }
+            if double { arguments["double"] = true }
+            result = await MacControl.perform("mac_click", arguments, scope: scope)
+        case .mark(let number, _, let right, let double):
+            if let session = MacControl.session(scope), session.ui.elements[number] != nil {
+                var arguments: [String: Any] = ["element": number]
+                if right { arguments["button"] = "right" }
+                if double { arguments["double"] = true }
+                result = await MacControl.perform("mac_click", arguments, scope: scope)
+            } else if let m = MacControl.session(scope)?.eyeMarks?.mark(number) {
+                var arguments: [String: Any] = ["x": Double(m.box.midX), "y": Double(m.box.midY), "unverified": true]
+                if right { arguments["button"] = "right" }
+                if double { arguments["double"] = true }
+                result = await MacControl.perform("mac_click", arguments, scope: scope)
+            } else {
+                return (false, L("#\(number) 대상을 찾지 못했어요.", "Could not find target #\(number)."))
+            }
         case .openApp(let bundleOrName):
             let bundle: String
             if bundleOrName.contains("."), NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleOrName) != nil {

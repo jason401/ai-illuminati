@@ -21,14 +21,18 @@ import json
 START = '{"action": "'         # the engine writes this itself; the model picks the action from there
 POINT = ("click", "double_click", "right_click")
 MAX_TEXT = 200
-INT, STR = object(), object()
+INT, MARK, STR = object(), object(), object()
 
 
 def _point(verb):
     return [START + verb + '", "point_2d": [', INT, ", ", INT, "]}"]
 
 
-TEMPLATES = [_point(v) for v in POINT] + [
+def _mark(verb):
+    return [START + verb + '", "mark": ', MARK, "}"]
+
+
+TEMPLATES = [_mark(v) for v in POINT] + [_point(v) for v in POINT] + [
     [START + 'scroll", "point_2d": [', INT, ", ", INT, '], "direction": "', ("up", "down"), '"}'],
     [START + 'drag", "point_2d": [', INT, ", ", INT, '], "to": [', INT, ", ", INT, "]}"],
     [START + 'open_app", "app": "', STR, '"}'],
@@ -45,12 +49,18 @@ def _match(template, text):
     for part in template:
         if text == "":
             return "prefix"
-        if part is INT:
+        if part is INT or part is MARK:
             n = 0
-            while n < len(text) and n < 5 and "0" <= text[n] <= "9":
+            limit = 2 if part is MARK else 4
+            while n < len(text) and n < limit + 1 and "0" <= text[n] <= "9":
                 n += 1
             digits = text[:n]
-            if not digits or (len(digits) > 1 and digits[0] == "0") or len(digits) > 4 or int(digits) > 1000:
+            if not digits or (len(digits) > 1 and digits[0] == "0") or len(digits) > limit:
+                return None
+            val = int(digits)
+            if part is MARK and not (1 <= val <= 99):
+                return None
+            if part is INT and val > 1000:
                 return None
             text = text[n:]
         elif part is STR:
@@ -93,6 +103,8 @@ def parse(text):
     value = json.loads(text)
     verb = value["action"]
     out = {"do": verb}
+    if "mark" in value:
+        out["mark"] = value["mark"]
     if "point_2d" in value:
         out["x"], out["y"] = value["point_2d"]
     if verb == "drag":

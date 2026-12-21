@@ -127,6 +127,8 @@ struct EyeLagRow: Encodable {
     private static func name(_ action: EyeHands.Action) -> String {
         switch action {
         case .click(_, let right, let twice): return right ? "right_click" : twice ? "double_click" : "click"
+        case .unverifiedClick(_, let right, let twice): return right ? "right_click" : twice ? "double_click" : "click_unverified"
+        case .mark(let n, _, let right, let twice): return (right ? "right_click" : twice ? "double_click" : "click") + " #\(n)"
         case .drag: return "drag"
         case .openApp(let name): return "open_app " + name
         case .openURL: return "open_url"
@@ -548,7 +550,11 @@ struct EyeLagRow: Encodable {
             let label = EyeApps.shared.name(for: bundle)
             return L("\(label) 열기", "Open \(label)")
         case .openURL(let address): return L("열기 ", "Open ") + (URL(string: address)?.host ?? address)
-        case .click(_, let right, let twice): return right ? L("오른쪽 클릭", "Right-click") : twice ? L("두 번 클릭", "Double-click") : L("누르기", "Click")
+        case .click(_, let right, let twice), .unverifiedClick(_, let right, let twice):
+            return right ? L("오른쪽 클릭", "Right-click") : twice ? L("두 번 클릭", "Double-click") : L("누르기", "Click")
+        case .mark(let n, let label, let right, let twice):
+            let kind = right ? L("오른쪽 클릭", "Right-click") : twice ? L("두 번 클릭", "Double-click") : L("누르기", "Click")
+            return kind + " #\(n)" + (label.isEmpty ? "" : " \"\(label.prefix(24))\"")
         case .drag: return L("끌기", "Drag")
         case .scroll(_, let up): return up ? L("위로 스크롤", "Scroll up") : L("아래로 스크롤", "Scroll down")
         case .type(let text): return L("입력", "Type") + " \"" + String(text.prefix(24)) + "\""
@@ -601,19 +607,32 @@ struct EyeLagRow: Encodable {
                 continue
             }
             var direct: EyeHands.Action?
+            var currentMarks: EyeMarkSnapshot?
             if step < ruled {
                 turns.mark(scope, step: step, .doing)
-                switch EyeHands.plan(steps[step].intent, display: eyes.screen) {
-                case .act(let a): direct = a
-                case .ask(let question): turns.mark(scope, step: step, .cancelled); return .asked(question)
-                case .refuse(let why): turns.mark(scope, step: step, .failed); return .failed(why)
-                case .look:
-                    // A rule step the rules could not place (no unique label): the model does it and what follows.
-                    goal = steps[step...].map(\.text).joined(separator: " ")
-                    let kept = turns.turn(scope)?.understood.prefix(step) ?? []
-                    turns.understood(scope, Array(kept) + [EyeStep(Self.describe(.model(goal)), .doing)])
-                    ruled = step
-                    modelled = true
+                // W4: for named clicks, try numbered AX marks (off-main 0.4s read, loose non-risky match) before the model.
+                if case .click(let label) = steps[step].intent {
+                    if let snap = await EyeMarks.collect(display: eyes.screen, goal: steps[step].text, png: eyes.png()) {
+                        currentMarks = snap
+                        EyeHands.registerMarks(snap, scope: hands)
+                        if let hit = EyeMarks.directMatch(label: label, in: snap.marks) {
+                            direct = .mark(hit.number, label: hit.label, right: false, double: false)
+                        }
+                    }
+                }
+                if direct == nil {
+                    switch EyeHands.plan(steps[step].intent, display: eyes.screen) {
+                    case .act(let a): direct = a
+                    case .ask(let question): turns.mark(scope, step: step, .cancelled); return .asked(question)
+                    case .refuse(let why): turns.mark(scope, step: step, .failed); return .failed(why)
+                    case .look:
+                        // A rule step the rules could not place (no unique label): the model does it and what follows.
+                        goal = steps[step...].map(\.text).joined(separator: " ")
+                        let kept = turns.turn(scope)?.understood.prefix(step) ?? []
+                        turns.understood(scope, Array(kept) + [EyeStep(Self.describe(.model(goal)), .doing)])
+                        ruled = step
+                        modelled = true
+                    }
                 }
             }
             if let direct {
@@ -630,9 +649,15 @@ struct EyeLagRow: Encodable {
                 }
                 previousTick = looked
                 if !hearing.isEmpty || lastUserInput > looked { keySeen = []; continue }
+                if currentMarks == nil {
+                    currentMarks = await EyeMarks.collect(display: eyes.screen, goal: goal, png: eyes.png())
+                    guard live else { return gone }
+                    if let currentMarks { EyeHands.registerMarks(currentMarks, scope: hands) }
+                }
+                let markNote = currentMarks.map { EyeMarks.promptLines($0) }.flatMap { $0.isEmpty ? nil : $0 + "\n" } ?? ""
                 say(L("판단하는 중", "Deciding"))
                 let fresh = fed == .keyframe
-                let told = (fresh ? context + (done.isEmpty ? "" : "Done so far: " + done.joined(separator: "; ") + "\n") : "") + note
+                let told = (fresh ? context + (done.isEmpty ? "" : "Done so far: " + done.joined(separator: "; ") + "\n") : "") + markNote + note
                 let answer = await Task.detached { EyeEngine.decide(goal: goal, note: told) }.value
                 guard live else { return gone }
                 if !hearing.isEmpty || lastUserInput > looked { keySeen = []; continue }
@@ -670,12 +695,15 @@ struct EyeLagRow: Encodable {
                     continue
                 default: break
                 }
-                guard a.valid, let proposed = self.action(a, eyes) else {
+                guard a.valid, let proposed = self.action(a, eyes, marks: currentMarks) else {
                     timing.write()
                     return .failed(L("모델이 고른 행동을 할 수 없어: ", "The model's action cannot be done: ") + String(a.raw.prefix(80)))
                 }
                 let global = verified.map { CGPoint(x: eyes.screen.minX + $0.x, y: eyes.screen.minY + $0.y) }
-                if let global, let label, EyeHands.matchesLabel(label, at: global) {
+                if case .mark = proposed {
+                    action = proposed
+                    summary = Self.name(action)
+                } else if let global, let label, EyeHands.matchesLabel(label, at: global) {
                     action = .click(global, right: false, double: false)
                     summary = Self.name(action)
                 } else if !fresh, a.point != nil {
@@ -711,7 +739,9 @@ struct EyeLagRow: Encodable {
             let points: [CGPoint]
             switch action {
             case .drag(let p, let q): points = [p, q]
-            case .click(let p, _, _), .scroll(let p, _): points = [p]
+            case .click(let p, _, _), .unverifiedClick(let p, _, _), .scroll(let p, _): points = [p]
+            case .mark(let n, _, _, _):
+                if let box = currentMarks?.mark(n)?.box { points = [CGPoint(x: box.midX, y: box.midY)] } else { points = [] }
             default: points = []
             }
             let local = points.map { CGPoint(x: $0.x - eyes.screen.minX, y: $0.y - eyes.screen.minY) }
@@ -786,15 +816,23 @@ struct EyeLagRow: Encodable {
         return gone
     }
 
-    private func action(_ a: EyeEngine.Answer, _ eyes: AnyObject) -> EyeHands.Action? {
+    private func action(_ a: EyeEngine.Answer, _ eyes: AnyObject, marks: EyeMarkSnapshot? = nil) -> EyeHands.Action? {
         guard #available(macOS 14.0, *), let eyes = eyes as? EyeScreen else { return nil }
+        if let n = a.mark, let hit = marks?.mark(n) {
+            switch a.action {
+            case "click": return .mark(n, label: hit.label, right: false, double: false)
+            case "double_click": return .mark(n, label: hit.label, right: false, double: true)
+            case "right_click": return .mark(n, label: hit.label, right: true, double: false)
+            default: return nil
+            }
+        }
         if let p = a.point {
             guard CGRect(origin: .zero, size: eyes.screen.size).contains(p) else { return nil }
             let global = CGPoint(x: eyes.screen.minX + p.x, y: eyes.screen.minY + p.y)
             switch a.action {
-            case "click": return .click(global, right: false, double: false)
-            case "double_click": return .click(global, right: false, double: true)
-            case "right_click": return .click(global, right: true, double: false)
+            case "click": return .unverifiedClick(global, right: false, double: false)
+            case "double_click": return .unverifiedClick(global, right: false, double: true)
+            case "right_click": return .unverifiedClick(global, right: true, double: false)
             case "drag":
                 guard let end = a.destination, CGRect(origin: .zero, size: eyes.screen.size).contains(end) else { return nil }
                 return .drag(global, to: CGPoint(x: end.x + eyes.screen.minX, y: end.y + eyes.screen.minY))

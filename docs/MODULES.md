@@ -1368,7 +1368,8 @@ local history room for MacControl approval cards and a separate turn per goal. N
 `EyeHands.clickLabel(_:)` and `matchesLabel(_:at:)` let the App require a unique enabled AX control for named clicks.
 `EyeHands.isPosting(_:)` tells the App when typing or dragging can invalidate its own source pixels.
 `EyeTiles.context(_:in:)` lets the App request padded, integral display crops for the 2B preset.
-The App needs `EyeEngine.Answer.destination` to translate the second drag point to the selected display.
+The App needs `EyeEngine.Answer.destination` to translate the second drag point to the selected display, and
+`EyeEngine.Answer.mark` (W4) to select a numbered target from `EyeMarks` without coordinate guessing.
 `EyeHands.Action.drag` and `.openApp` route that gesture and named launches through MacControl permissions.
 AIRuntime exposes `EyeEngine.Answer.prefillMS` and `decodeMS` for the App's content-free timing log.
 AIIntegrations exposes `EyeScreen.start(displayID:)` for Settings' selected display and `needsUpdate(since:)`
@@ -1389,6 +1390,12 @@ Eye apps (2026-12-22, W3): `EyeApps` (`shared`, `all`, `refresh`, `match`, `app(
 `askChoices`, `decompose`, `jamoDistance`), `EyeAppInfo` and `EyeAppMatch` index all installed macOS GUI apps with
 Korean/English localized names, aliases and Jamo edit distance, removing the 5-app whitelist while asking on ambiguous
 stems (`EyeHands.Plan.ask`); tested in mode2 `testEye`.
+Eye marks (2026-12-22, W4): `EyeMarks` (`collect`, `select`, `promptLines`, `directMatch`, `newestRow`, `parseDateRank`,
+`maxCount`, `readBudget`), `EyeMark` and `EyeMarkSnapshot` collect interactive AX targets off the main thread (0.4 s
+budget, OCR fallback when AX is empty), cap and number up to 25 marks as text lines with 0..1000 boxes, match unique
+spoken labels directly (forbidding loose match on risky/ambiguous controls) and route `EyeHands.Action.mark` through
+`EyeHands.registerMarks` and MacControl's `AXPress` + permission checks while `.unverifiedClick` always asks; tested in
+mode2 `testEye`.
 
 Eye of Providence (2026-12-21): `EyeScreen` (macOS 14+) streams the main display at 1x points with ScreenCaptureKit, AI
 Illuminati's own windows left out, and counts a 16-point tile as changed only when its pixels differ; `versions`,

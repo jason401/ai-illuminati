@@ -110,10 +110,12 @@ EyeHands.Action | enum Action
 EyeHands.Action.click(_:right:double:) | case click(CGPoint, right: Bool, double: Bool)
 EyeHands.Action.drag(_:to:) | case drag(CGPoint, to: CGPoint)
 EyeHands.Action.key(_:) | case key(String)
+EyeHands.Action.mark(_:label:right:double:) | case mark(Int, label: String, right: Bool, double: Bool)
 EyeHands.Action.openApp(_:) | case openApp(String)
 EyeHands.Action.openURL(_:) | case openURL(String)
 EyeHands.Action.scroll(_:up:) | case scroll(CGPoint, up: Bool)
 EyeHands.Action.type(_:) | case type(String)
+EyeHands.Action.unverifiedClick(_:right:double:) | case unverifiedClick(CGPoint, right: Bool, double: Bool)
 EyeHands.Observation | struct Observation
 EyeHands.Plan | enum Plan
 EyeHands.Plan.act(_:) | case act(EyeHands.Action)
@@ -136,6 +138,7 @@ EyeHands.namedPoint(_:png:rect:) | static func namedPoint(_ goal: String, png: D
 EyeHands.observe(display:) | @MainActor static func observe(display: CGRect) -> EyeHands.Observation
 EyeHands.perform(_:scope:) | @MainActor static func perform(_ action: EyeHands.Action, scope: UUID) async -> (done: Bool, message: String)
 EyeHands.plan(_:display:) | @MainActor static func plan(_ intent: EyeIntent, display: CGRect) -> EyeHands.Plan
+EyeHands.registerMarks(_:scope:) | @MainActor static func registerMarks(_ snapshot: EyeMarkSnapshot, scope: UUID)
 EyeHands.resumeAfter | static let resumeAfter: TimeInterval
 EyeHands.setRecheck(_:_:) | @MainActor static func setRecheck(_ scope: UUID, _ check: @escaping () -> String?)
 EyeHands.systemTakesControlSpace(_:) | static func systemTakesControlSpace(_ hotKeys: [String : Any]?) -> Bool
@@ -175,6 +178,35 @@ EyeLag.init() | init()
 EyeLag.max | var max: Double { get }
 EyeLag.percentile(_:) | func percentile(_ p: Double) -> Double
 EyeLag.samples | var samples: [Double] { get }
+EyeMark | struct EyeMark
+EyeMark.==(_:_:) | static func == (lhs: EyeMark, rhs: EyeMark) -> Bool
+EyeMark.Source | enum Source
+EyeMark.Source.ax | case ax
+EyeMark.Source.ocr | case ocr
+EyeMark.box | let box: CGRect
+EyeMark.dateRank | let dateRank: Double?
+EyeMark.init(number:role:label:value:box:source:dateRank:) | init(number: Int, role: String, label: String, value: String? = nil, box: CGRect, source: EyeMark.Source = .ax, dateRank: Double? = nil)
+EyeMark.label | let label: String
+EyeMark.number | let number: Int
+EyeMark.role | let role: String
+EyeMark.source | let source: EyeMark.Source
+EyeMark.value | let value: String?
+EyeMarkSnapshot | struct EyeMarkSnapshot
+EyeMarkSnapshot.appBundle | let appBundle: String
+EyeMarkSnapshot.appPID | let appPID: pid_t
+EyeMarkSnapshot.display | let display: CGRect
+EyeMarkSnapshot.init(appBundle:appPID:display:marks:) | init(appBundle: String, appPID: pid_t, display: CGRect, marks: [EyeMark])
+EyeMarkSnapshot.mark(_:) | func mark(_ number: Int) -> EyeMark?
+EyeMarkSnapshot.marks | let marks: [EyeMark]
+EyeMarks | enum EyeMarks
+EyeMarks.collect(display:goal:png:) | static func collect(display: CGRect, goal: String = "", png: Data? = nil) async -> EyeMarkSnapshot?
+EyeMarks.directMatch(label:in:) | static func directMatch(label: String, in marks: [EyeMark]) -> EyeMark?
+EyeMarks.maxCount | static let maxCount: Int
+EyeMarks.newestRow(in:) | static func newestRow(in marks: [EyeMark]) -> EyeMark?
+EyeMarks.parseDateRank(_:now:) | static func parseDateRank(_ text: String, now: Date = Date()) -> Double?
+EyeMarks.promptLines(_:) | static func promptLines(_ snapshot: EyeMarkSnapshot) -> String
+EyeMarks.readBudget | static let readBudget: TimeInterval
+EyeMarks.select(_:goal:display:limit:) | static func select(_ candidates: [EyeMark], goal: String, display: CGRect, limit: Int = maxCount) -> [EyeMark]
 EyeOutcome | enum EyeOutcome
 EyeOutcome.answered(_:) | case answered(String)
 EyeOutcome.asked(_:) | case asked(String)

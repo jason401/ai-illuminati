@@ -127,9 +127,10 @@ public enum EyeEngine {
         public let unitPoints: Double?         // keyframe: points per image token side (changes snap to it)
     }
 
-    /// One decision. x, y: 0…1000 across and down the screen; point: the same in screen points.
+    /// One decision. mark: numbered screen target (#1..#25); x, y: 0…1000 across and down the screen; point: screen points.
     public struct Answer: Equatable {
         public let action: String              // click, double_click, right_click, scroll, type, key, wait, done, ask
+        public let mark: Int?
         public let x: Double?, y: Double?
         public let point: CGPoint?
         public let destination: CGPoint?
@@ -144,7 +145,8 @@ public enum EyeEngine {
             let action = json["action"] as? [String: Any] ?? [:]
             let point = (json["point"] as? [NSNumber]).flatMap { $0.count == 2 ? CGPoint(x: $0[0].doubleValue, y: $0[1].doubleValue) : nil }
             let destination = (json["destination"] as? [NSNumber]).flatMap { $0.count == 2 ? CGPoint(x: $0[0].doubleValue, y: $0[1].doubleValue) : nil }
-            return Answer(action: action["do"] as? String ?? "wait", x: (action["x"] as? NSNumber)?.doubleValue, y: (action["y"] as? NSNumber)?.doubleValue,
+            return Answer(action: action["do"] as? String ?? "wait", mark: (action["mark"] as? NSNumber)?.intValue,
+                          x: (action["x"] as? NSNumber)?.doubleValue, y: (action["y"] as? NSNumber)?.doubleValue,
                           point: point, destination: destination, direction: action["dir"] as? String, text: action["text"] as? String, valid: json["valid"] as? Bool ?? false,
                           raw: json["text"] as? String ?? "", prefillMS: (json["prefill_ms"] as? NSNumber)?.intValue ?? 0,
                           decodeMS: (json["decode_ms"] as? NSNumber)?.intValue ?? 0, totalMS: (json["total_ms"] as? NSNumber)?.intValue ?? 0,

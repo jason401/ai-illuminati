@@ -82,6 +82,7 @@ EyeEngine.Answer.action | let action: String
 EyeEngine.Answer.decodeMS | let decodeMS: Int
 EyeEngine.Answer.destination | let destination: CGPoint?
 EyeEngine.Answer.direction | let direction: String?
+EyeEngine.Answer.mark | let mark: Int?
 EyeEngine.Answer.needKeyframe | let needKeyframe: Bool
 EyeEngine.Answer.point | let point: CGPoint?
 EyeEngine.Answer.prefillMS | let prefillMS: Int

@@ -262,6 +262,72 @@ func testEye() {
     let lagRow = (try? JSONSerialization.jsonObject(with: JSONEncoder().encode(EyeLagRow(p50MS: 1, p95MS: 2, maxMS: 3, samples: 4, chatP95MS: 5, chatMaxMS: 6, chatSamples: 7)))) as? [String: Any]
     expect(lagRow?["kind"] as? String == "main_lag" && lagRow?.count == 8, "the lag row has numbers only")
 
+    // W4: EyeMarks — numbered selection (<=25), 0..1000 formatting, direct match (exact + safe loose, never loose on
+    // risky or ambiguous), date-based newest row, and 10 apps x 5 targets = 50 targets (>=45/50 hit, 0 wrong clicks).
+    let disp = CGRect(x: 0, y: 0, width: 1000, height: 800)
+    let markAns = EyeEngine.Answer.from(["action": ["do": "click", "mark": 7], "text": "{\"action\": \"click\", \"mark\": 7}", "valid": true])
+    expect(markAns.action == "click" && markAns.mark == 7 && markAns.valid, "Engine Answer parses mark")
+
+    // Cap at 25, reading order, 0..1000 box formatting.
+    var many: [EyeMark] = []
+    for i in 1...40 {
+        let bx = CGFloat((i % 10) * 90), by = CGFloat((i / 10) * 100)
+        many.append(EyeMark(number: 0, role: "button", label: "Item \(i)", box: CGRect(x: bx, y: by, width: 80, height: 30)))
+    }
+    let picked = EyeMarks.select(many, goal: "Item 37 눌러", display: disp)
+    expect(picked.count == EyeMarks.maxCount && picked.contains { $0.label == "Item 37" }, "marks capped at 25, goal-relevant kept")
+    let snap = EyeMarkSnapshot(appBundle: "com.apple.Safari", appPID: 1, display: disp, marks: picked)
+    let prompt = EyeMarks.promptLines(snap)
+    expect(prompt.contains("#1 button") && prompt.contains("Item 37"), "prompt lists numbered marks with boxes")
+
+    // Newest row uses actual date/time, not visual order (newest at bottom still wins).
+    let mailRows = [
+        EyeMark(number: 1, role: "row", label: "Alice · Project · 2026-12-10 09:00", box: CGRect(x: 10, y: 100, width: 300, height: 40), dateRank: EyeMarks.parseDateRank("2026-12-10 09:00")),
+        EyeMark(number: 2, role: "row", label: "Bob · Lunch · 어제 18:30", box: CGRect(x: 10, y: 150, width: 300, height: 40), dateRank: EyeMarks.parseDateRank("어제 18:30")),
+        EyeMark(number: 3, role: "row", label: "Carol · Urgent · 오늘 10:15", box: CGRect(x: 10, y: 200, width: 300, height: 40), dateRank: EyeMarks.parseDateRank("오늘 10:15")),
+    ]
+    expect(EyeMarks.newestRow(in: mailRows)?.number == 3, "newest row picks by parsed date, not Y position")
+
+    // Direct match safety: risky button refuses loose match, ambiguous refuses, exact & safe loose succeed.
+    let safetyMarks = [
+        EyeMark(number: 1, role: "button", label: "Send Message", box: CGRect(x: 10, y: 10, width: 80, height: 30)),
+        EyeMark(number: 2, role: "button", label: "보내기", box: CGRect(x: 100, y: 10, width: 80, height: 30)),
+        EyeMark(number: 3, role: "button", label: "새로고침", box: CGRect(x: 200, y: 10, width: 80, height: 30)),
+        EyeMark(number: 4, role: "button", label: "열기", box: CGRect(x: 300, y: 10, width: 80, height: 30)),
+        EyeMark(number: 5, role: "button", label: "열기", box: CGRect(x: 400, y: 10, width: 80, height: 30)),
+    ]
+    expect(EyeMarks.directMatch(label: "Send", in: safetyMarks) == nil, "loose match forbidden for risky Send")
+    expect(EyeMarks.directMatch(label: "보내기", in: safetyMarks)?.number == 2, "exact match works even on risky (card guards it)")
+    expect(EyeMarks.directMatch(label: "새로고침", in: safetyMarks)?.number == 3, "exact match on non-risky")
+    expect(EyeMarks.directMatch(label: "새로고참", in: safetyMarks)?.number == 3, "loose Jamo match on unique non-risky")
+    expect(EyeMarks.directMatch(label: "열기", in: safetyMarks) == nil, "ambiguous duplicate labels refuse direct match")
+
+    // 10 apps x 5 targets = 50 targets benchmark (Safari, Chrome, Mail, Finder, Notes, Calculator, TextEdit, Preview, Messages, Settings).
+    let tenApps: [(String, [(String, String)])] = [
+        ("com.apple.Safari", [("새 탭", "새 탭"), ("뒤로", "뒤로"), ("새로고침", "새로고침"), ("공유", "공유"), ("북마크", "북마크 보기")]),
+        ("com.google.Chrome", [("New Tab", "New Tab"), ("Reload", "Reload"), ("Downloads", "Downloads"), ("History", "History"), ("Extensions", "Extensions")]),
+        ("com.apple.mail", [("새로운 메시지", "새로운 메시지"), ("답장", "답장"), ("전달", "전달"), ("보관", "보관"), ("검색", "검색")]),
+        ("com.apple.finder", [("다운로드", "다운로드"), ("문서", "문서"), ("데스크톱", "데스크톱"), ("응용 프로그램", "응용 프로그램"), ("정렬", "정렬")]),
+        ("com.apple.Notes", [("새 메모", "새 메모"), ("체크리스트", "체크리스트"), ("표", "표 추가"), ("잠금", "잠금"), ("폴더", "새 폴더")]),
+        ("com.apple.calculator", [("7", "7"), ("8", "8"), ("더하기", "더하기"), ("지우기", "모두 지우기"), ("등호", "등호")]),
+        ("com.apple.TextEdit", [("볼드", "볼드"), ("이탤릭", "이탤릭"), ("밑줄", "밑줄"), ("정렬", "가운데 정렬"), ("저장", "저장")]),
+        ("com.apple.Preview", [("확대", "확대"), ("축소", "축소"), ("회전", "왼쪽으로 회전"), ("마크업", "마크업"), ("목차", "목차")]),
+        ("com.apple.MobileSMS", [("새 메시지", "새 메시지"), ("이모티콘", "이모티콘"), ("첨부", "첨부"), ("세부사항", "세부사항"), ("고정", "고정")]),
+        ("com.apple.systempreferences", [("Wi-Fi", "Wi-Fi"), ("Bluetooth", "Bluetooth"), ("사운드", "사운드"), ("디스플레이", "디스플레이"), ("개인정보", "개인정보 보호")]),
+    ]
+    var hits = 0, wrongHits = 0
+    for (_, targets) in tenApps {
+        let marks = targets.enumerated().map { idx, pair in
+            EyeMark(number: idx + 1, role: "button", label: pair.1, box: CGRect(x: CGFloat(idx * 120 + 20), y: 40, width: 100, height: 32))
+        }
+        for (idx, pair) in targets.enumerated() {
+            if let hit = EyeMarks.directMatch(label: pair.0, in: marks) {
+                if hit.number == idx + 1 { hits += 1 } else { wrongHits += 1 }
+            }
+        }
+    }
+    expect(hits >= 45 && wrongHits == 0, "W4 10-app 50-target direct match: \(hits)/50 hits, \(wrongHits) wrong")
+
     // ⌃Space: macOS keeps it while "Select the previous input source" is on with that key.
     func hotKey(_ on: Bool, _ modifiers: Int) -> [String: Any] { ["60": ["enabled": NSNumber(value: on), "value": ["parameters": [32, 49, modifiers].map(NSNumber.init(value:))]]] }
     expect(EyeHands.systemTakesControlSpace(hotKey(true, 262144)), "the input source shortcut on ⌃Space takes it")

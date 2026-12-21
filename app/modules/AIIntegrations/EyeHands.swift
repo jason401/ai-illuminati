@@ -404,7 +404,9 @@ public enum EyeHands {
             guard allowedApp(bundle) else { return (false, L("AI Illuminati 자체는 열 수 없어요.", "Cannot open AI Illuminati itself.")) }
             result = await MacControl.perform("mac_open", ["app": bundle], scope: scope)
         case .openURL(let address):
-            result = await MacControl.perform("mac_open", ["url": address], scope: scope)
+            var args: [String: Any] = ["url": address]
+            if let browser = EyeInstructions.preferredBrowser(in: EyeInstructions.text) { args["browser"] = browser }
+            result = await MacControl.perform("mac_open", args, scope: scope)
         case .drag(let from, let to):
             result = await MacControl.perform("mac_drag", ["x": Double(from.x), "y": Double(from.y),
                                                "to_x": Double(to.x), "to_y": Double(to.y)], scope: scope)

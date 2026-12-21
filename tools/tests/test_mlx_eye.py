@@ -84,6 +84,14 @@ class Grammar(unittest.TestCase):
                          {"do": "scroll", "x": 1, "y": 2, "dir": "down"})
         self.assertEqual(grammar.parse('{"action": "type", "text": "안녕 hello"}'), {"do": "type", "text": "안녕 hello"})
         self.assertEqual(grammar.parse('{"action": "key", "keys": "cmd+l"}'), {"do": "key", "text": "cmd+l"})
+        self.assertEqual(grammar.parse('{"action": "click_type", "mark": 7, "text": "apple.com"}'),
+                         {"do": "click_type", "mark": 7, "text": "apple.com"})
+        self.assertEqual(grammar.parse('{"action": "key_type", "keys": "cmd+l", "text": "apple.com"}'),
+                         {"do": "key_type", "keys": "cmd+l", "text": "apple.com"})
+        self.assertEqual(grammar.parse('{"action": "key_type", "keys": "cmd+f", "text": "hello"}'),
+                         {"do": "key_type", "keys": "cmd+f", "text": "hello"})
+        self.assertIsNone(grammar.parse('{"action": "key_type", "keys": "cmd+q", "text": "x"}'))
+        self.assertIsNone(grammar.parse('{"action": "key_type", "keys": "return", "text": "x"}'))
         self.assertEqual(grammar.parse('{"action": "wait"}'), {"do": "wait"})
         for bad in ('{"action": "click", "point_2d": [1001, 2]}', '{"action": "click", "point_2d": [1,2]}',
                     '{"action": "type", "text": ""}', '{"action": "type", "text": "a\\nb"}', '{"action": "wait"}}',
@@ -236,6 +244,12 @@ class SessionTurns(unittest.TestCase):
         self.assertEqual(len(d["pictures"]), 2)
         self.assertIsNone(s.focus)
 
+    def test_custom_instructions_in_keyframe_system_prompt(self):
+        backend, s = self.session('{"action": "wait"}')
+        s.keyframe(PNG, [1000, 600], instructions="Keep answers concise.")
+        self.assertIn("Keep answers concise.", backend.fed[0][0])
+        self.assertIn("You operate this Mac", backend.fed[0][0])
+
 
 class Replay(unittest.TestCase):
     def test_drag_requires_both_boxes(self):
@@ -299,8 +313,9 @@ class Server(unittest.TestCase):
         image = base64.b64encode(PNG).decode()
         self.assertEqual(self.call("/eye/keyframe", {"image": image, "screen": [0, 10]})[0], 400)
         self.assertEqual(self.call("/eye/keyframe", {"image": base64.b64encode(b"GIF89a").decode(), "screen": [10, 10]})[0], 400)
-        code, k = self.call("/eye/keyframe", {"image": image, "screen": [1000, 500]})
+        code, k = self.call("/eye/keyframe", {"image": image, "screen": [1000, 500], "instructions": "Answer in Korean."})
         self.assertEqual((code, k["pictures"]), (200, [1]))
+        self.assertIn("Answer in Korean.", self.backend.fed[0][0])
         self.assertEqual(self.call("/eye/delta", {"crops": [{"image": image, "rect": [0, 0, 0, 5]}]})[0], 400)
         self.assertEqual(self.call("/eye/delta", {"crops": [{"image": image, "rect": [10, 10, 64, 32]}]})[1]["pictures"], [2])
         code, d = self.call("/eye/decide", {"goal": "Open the dock item"})

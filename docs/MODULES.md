@@ -1427,6 +1427,13 @@ Korean/English SpeechAnalyzer confusions ("서 애플 닷컴", "내일 열어", 
 visible labels (`EyeVoice.setContextWords`), English transliteration and Jamo edit distance without touching quoted text;
 `EyeTurn.corrected` / `EyeTurns.corrected(_:_:at:)` display "→ 고침: …" on line 1; tested on a 40-sentence table in
 mode2 `testEye`.
+Eye custom instructions and multi-step verification (2026-12-22, W12+W13): `EyeInstructions` (`maxLength`, `text`,
+`preferredBrowser(in:)`, `promptSuffix(for:)`) persists user preferences (rule-level browser preference + keyframe
+system-prompt suffix via `EyeEngine.keyframe(..., instructions:)` and `EyeEngine.Answer.keys`) without ever weakening
+MacControl cards or blocks; `EyeStepState`, `EyeStepOutcome`, `EyeStepCheck` (`timeout`, `verify`, `capture`,
+`failureLine`) check post-step app/title/focus/value/screen signals within 1.5 s and number step failures on line 3;
+`EyeBundle.validate(_:)` permits only same-target 2-step bundles (`click/mark+type`, `cmd+l/cmd+f+type`) while keeping
+per-substep AX focus and `guardAction` checks; tested in mode2 `testEye` and `test_mlx_eye.py`.
 
 Eye of Providence (2026-12-21): `EyeScreen` (macOS 14+) streams the main display at 1x points with ScreenCaptureKit, AI
 Illuminati's own windows left out, and counts a 16-point tile as changed only when its pixels differ; `versions`,

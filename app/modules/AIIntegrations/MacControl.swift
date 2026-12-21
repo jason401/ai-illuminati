@@ -624,7 +624,8 @@ extension MacControl {
             guard let url = URL(string: address), ["http", "https"].contains(url.scheme?.lowercased() ?? ""), url.host != nil else {
                 throw HandError(message: L("http 또는 https 주소만 열 수 있어요.", "Only http or https addresses can be opened."))
             }
-            guard let handler = workspace.urlForApplication(toOpen: url) else { throw HandError(message: L("이 주소를 열 앱이 없어요.", "No app opens this address.")) }
+            let preferred = (arguments["browser"] as? String).flatMap { EyeHands.browsers.contains($0) ? workspace.urlForApplication(withBundleIdentifier: $0) : nil }
+            guard let handler = preferred ?? workspace.urlForApplication(toOpen: url) else { throw HandError(message: L("이 주소를 열 앱이 없어요.", "No app opens this address.")) }
             let bundle = Bundle(url: handler)?.bundleIdentifier ?? handler.lastPathComponent
             let name = FileManager.default.displayName(atPath: handler.path).replacingOccurrences(of: ".app", with: "")
             let action = L("주소 열기", "Open address") + " " + String(address.prefix(120))
@@ -634,7 +635,14 @@ extension MacControl {
                 Target(app: nil, bundle: bundle, name: name, own: bundle == Bundle.main.bundleIdentifier)
             })
             try Hands.shared.check(session)
-            guard workspace.open(url) else { throw HandError(message: L("주소를 열지 못했어요.", "Could not open the address.")) }
+            if let preferred {
+                let cfg = NSWorkspace.OpenConfiguration()
+                cfg.activates = true
+                do { _ = try await workspace.open([url], withApplicationAt: preferred, configuration: cfg) }
+                catch { throw HandError(message: L("주소를 열지 못했어요.", "Could not open the address.")) }
+            } else {
+                guard workspace.open(url) else { throw HandError(message: L("주소를 열지 못했어요.", "Could not open the address.")) }
+            }
             session.note(action + " · " + target.name)
             return done(action + " · " + target.name)
         }

@@ -734,15 +734,61 @@ private struct SettingsAction: View {
 @MainActor private struct EyeSettingsTab: View {
     @ObservedObject var eye = EyeController.shared
 
+    private let colorChoices: [(id: String, title: String)] = [
+        ("yellow", L("노랑", "Yellow")), ("blue", L("파랑", "Blue")), ("green", L("초록", "Green")),
+        ("orange", L("주황", "Orange")), ("purple", L("보라", "Purple")), ("red", L("빨강", "Red")),
+        ("white", L("흰색", "White")), ("black", L("검정", "Black")),
+    ]
+
     var body: some View {
         SettingsPage {
             SettingsCard(title: "Eye of Providence") {
                 SettingsRow(title: L("손", "Hands")) {
-                    Toggle(L("마우스·키보드 · 확인 카드 후 실행", "Mouse and keyboard · acts after a card"),
-                           isOn: Binding(get: { eye.handsOn }, set: { eye.setHands($0) })).disabled(eye.state == .working)
+                    Toggle(L("마우스·키보드 조작 켜기", "Enable mouse and keyboard control"),
+                           isOn: Binding(get: { eye.handsOn }, set: { eye.setHands($0, askAlways: eye.handsAskAlways) })).disabled(eye.state == .working)
+                }
+                if eye.handsOn {
+                    SettingsRow(title: L("카드 정책", "Card policy")) {
+                        Picker("", selection: Binding(get: { eye.handsAskAlways }, set: { eye.setHands(true, askAlways: $0) })) {
+                            Text(L("일반 자동 · 위험만 카드", "General auto · risky only")).tag(false)
+                            Text(L("모든 조작 매번 카드", "Ask on every action")).tag(true)
+                        }.labelsHidden().disabled(eye.state == .working)
+                    }
+                }
+                SettingsRow(title: L("동작 속도", "Action speed")) {
+                    Picker("", selection: $eye.speed) {
+                        ForEach(EyeSpeed.allCases, id: \.self) { Text($0.title).tag($0) }
+                    }.labelsHidden()
                 }
                 SettingsRow(title: L("효과음", "Sound")) {
                     Toggle(L("결과가 나오면 짧은 소리", "A short sound for each result"), isOn: $eye.sound)
+                }
+                SettingsRow(title: L("음성 답변", "Voice answers")) {
+                    Toggle(L("말로 물으면 음성으로 답하기", "Speak answers to spoken questions"), isOn: $eye.speakAnswers)
+                }
+                SettingsRow(title: L("최소화 중 듣기", "Listen minimized")) {
+                    Toggle(L("알약으로 접혀 있어도 명령 듣기", "Listen for commands while minimized"), isOn: $eye.listenWhenMinimized)
+                }
+                SettingsRow(title: L("오버레이 색", "Overlay colors")) {
+                    Picker(L("배경", "Background"), selection: Binding(
+                        get: { EyeOverlay.shared.style.bgName },
+                        set: { v in
+                            var st = EyeOverlay.shared.style; st.bgName = v
+                            EyeOverlay.shared.setStyle(st); eye.objectWillChange.send()
+                        }
+                    )) {
+                        ForEach(colorChoices, id: \.id) { Text($0.title).tag($0.id) }
+                    }
+                    Picker(L("글자", "Text"), selection: Binding(
+                        get: { EyeOverlay.shared.style.fgName },
+                        set: { v in
+                            var st = EyeOverlay.shared.style; st.fgName = v
+                            EyeOverlay.shared.setStyle(st); eye.objectWillChange.send()
+                        }
+                    )) {
+                        ForEach(colorChoices, id: \.id) { Text($0.title).tag($0.id) }
+                    }
+                    Button(L("모두 지우기", "Clear All")) { _ = EyeOverlay.shared.clearAll() }
                 }
                 SettingsRow(title: L("모델", "Model")) {
                     Picker("", selection: Binding(get: { EyeEngine.model }, set: {
@@ -782,8 +828,17 @@ private struct SettingsAction: View {
                     Button(L("패널 열기", "Open Panel")) { eye.panel.show(focus: true) }
                 }
             }
-            Text(L("모델과 화면은 Eye를 끈 상태에서 바꿔요. 지금은 Safari, Chrome, TextEdit, 계산기, 미리보기에서 실행해요. 말하거나 쓴 일마다 패널에 들은 말 · 이해한 것 · 결과가 남고, 이 Mac의 Eye 채팅에도 남아요. 화면과 오디오는 저장하지 않아요.",
-                   "Turn Eye off to change model or display. For now Eye acts in Safari, Chrome, TextEdit, Calculator and Preview. Every request shows what was heard, understood and the result in the panel and in the Eye chat on this Mac. Screen images and audio are never recorded."))
+            SettingsCard(title: L("Eye에게 하는 지시", "Instructions for Eye")) {
+                TextEditor(text: $eye.instructions)
+                    .font(.system(size: 12))
+                    .frame(minHeight: 68, maxHeight: 110)
+                    .overlay(RoundedRectangle(cornerRadius: 5).stroke(Color.primary.opacity(0.12)))
+                Text(L("예: 브라우저는 Chrome을 써, 답은 짧게. 다음 화면 갱신부터 적용돼요. 위험 카드와 차단 규칙은 지시로 끄지 못해요.",
+                       "Example: Use Chrome as default browser, keep answers short. Applies from the next screen refresh. Instructions never weaken safety cards or blocks."))
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            Text(L("모델과 화면은 Eye를 끈 상태에서 바꿔요. 설치된 Mac 앱에서 작동하며, 민감한 앱·보내기·삭제·결제·미확인 클릭은 항상 카드로 확인해요. 말하거나 쓴 일마다 패널에 들은 말 · 이해한 것 · 결과가 남고 이 Mac의 Eye 채팅에도 남아요. 화면과 오디오는 저장하지 않아요.",
+                   "Turn Eye off to change model or display. Eye works across installed Mac apps and always asks with a card for sensitive apps, sending, deleting, paying, or unverified clicks. Every request shows what was heard, understood and the result in the panel and in the Eye chat on this Mac. Screen images and audio are never recorded."))
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)) { _ in eye.objectWillChange.send() }

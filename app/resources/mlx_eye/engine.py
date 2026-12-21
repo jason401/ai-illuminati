@@ -42,6 +42,8 @@ SYSTEM = (
     '{"action": "open_app", "app": "Calculator"}\n'
     '{"action": "drag", "point_2d": [x, y], "to": [x2, y2]}\n'
     '{"action": "key", "keys": "cmd+l"}\n'
+    '{"action": "click_type", "mark": 7, "text": "..."}\n'
+    '{"action": "key_type", "keys": "cmd+l", "text": "..."}\n'
     '{"action": "point", "mark": 7, "text": "Here"}\n'
     '{"action": "say", "text": "..."}\n'
     '{"action": "wait"}\n'
@@ -160,12 +162,14 @@ class Session:
         t.pop("_logits", None)
         return t
 
-    def keyframe(self, png, screen, note="", budget=1280):
+    def keyframe(self, png, screen, note="", budget=1280, instructions=""):
         """Starts again from the whole screen (`screen`: its width and height in points); the old memory goes."""
         self.reset()
         self.screen = [float(screen[0]), float(screen[1])]
         self.pictures = 1
-        head = "<|im_start|>system\n%s<|im_end|>\n<|im_start|>user\nPicture 1, the whole screen:\n" % self.system
+        extra = (instructions or "").strip()
+        sys_prompt = self.system + ("\n" + extra if extra else "")
+        head = "<|im_start|>system\n%s<|im_end|>\n<|im_start|>user\nPicture 1, the whole screen:\n" % sys_prompt
         image = self.key_image(png, budget)
         t = self._feed([head, image, "\n" + (note.strip() + "\n" if note.strip() else "")])
         self.started = True

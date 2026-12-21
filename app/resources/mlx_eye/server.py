@@ -129,7 +129,8 @@ class Handler(BaseHTTPRequestHandler):
                 if not 256 <= budget <= 2048:
                     raise ValueError("budget must be between 256 and 2048")
                 image = png(req.get("image"))
-                job = lambda s: s.keyframe(image, [float(v) for v in screen], note=note, budget=budget)
+                instructions = str(req.get("instructions") or "")[:1500]
+                job = lambda s: s.keyframe(image, [float(v) for v in screen], note=note, budget=budget, instructions=instructions)
             elif route == "/eye/delta":
                 crops = req.get("crops") or []
                 if not isinstance(crops, list) or len(crops) > MAX_CROPS:

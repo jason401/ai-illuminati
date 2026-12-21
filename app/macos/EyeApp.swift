@@ -87,12 +87,20 @@ struct EyeLagRow: Encodable {
     /// Eye's hands: its account's mouse-and-keyboard and apps rules in AI Settings; `.on` lets verified general actions run
     /// without a card while sensitive apps, risky buttons/keys/Return and unverified clicks still ask (W9).
     var handsOn: Bool { AICapabilities.rule(EyeHands.account, .input) != .off }
+    var handsAskAlways: Bool { AICapabilities.rule(EyeHands.account, .input) == .ask }
     func setHands(_ on: Bool, askAlways: Bool = false) {
         let rule: CapabilityRule = on ? (askAlways ? .ask : .on) : .off
         AICapabilities.set(rule, for: EyeHands.account, .apps)
         AICapabilities.set(rule, for: EyeHands.account, .input)
         objectWillChange.send()
         panel.refresh()
+    }
+    /// W12: user custom instructions appended to the system prompt on the next keyframe (never weakens safety rules).
+    @Published var instructions: String = EyeInstructions.text {
+        didSet {
+            EyeInstructions.text = instructions
+            rekeyOnChange = true
+        }
     }
     @Published var speed: EyeSpeed = EyeSpeed(rawValue: UserDefaults.app.string(forKey: "eyeSpeed") ?? "") ?? .balanced {
         didSet { UserDefaults.app.set(speed.rawValue, forKey: "eyeSpeed"); panel.refresh() }
@@ -477,7 +485,8 @@ struct EyeLagRow: Encodable {
             guard let png = eyes.png() else { return }
             let size = eyes.screen.size
             let budget = EyeEngine.model == EyeEngine.models[0] ? 960 : 1280
-            let r = await Task.detached { EyeEngine.keyframe(png: png, screen: size, budget: budget, priority: priority) }.value
+            let instr = EyeInstructions.promptSuffix(for: self.instructions)
+            let r = await Task.detached { EyeEngine.keyframe(png: png, screen: size, budget: budget, priority: priority, instructions: instr) }.value
             guard !Task.isCancelled, self.eyes === eyes, !branchDirty else { return }
             if case .success(let fed) = r, !fed.skipped {
                 unit = fed.unitPoints ?? unit
@@ -878,6 +887,7 @@ struct EyeLagRow: Encodable {
                 continue
             }
             var direct: EyeHands.Action?
+            var bundledSecond: EyeHands.Action?
             var currentMarks: EyeMarkSnapshot?
             // Pull in any mid-flight appended clauses ("그리고 새 탭도").
             if !appendedClauses.isEmpty {
@@ -1079,6 +1089,9 @@ struct EyeLagRow: Encodable {
                     timing.write()
                     return .failed(L("모델이 고른 행동을 할 수 없어: ", "The model's action cannot be done: ") + String(a.raw.prefix(80)))
                 }
+                if let bundle = self.bundle(a, eyes, marks: currentMarks), bundle.actions.count == 2 {
+                    bundledSecond = bundle.actions[1]
+                }
                 let global = verified.map { CGPoint(x: eyes.screen.minX + $0.x, y: eyes.screen.minY + $0.y) }
                 if case .mark = proposed {
                     action = proposed
@@ -1161,37 +1174,77 @@ struct EyeLagRow: Encodable {
                     continue
                 }
                 turns.mark(scope, step: index, .failed)
-                return .failed(reason)
+                return .failed(EyeStepCheck.failureLine(stepIndex: index, label: Self.describe(action), why: reason))
             }
+            let beforeState = EyeStepCheck.capture(screenChanged: false)
             let result = await EyeHands.perform(action, scope: hands)
             guard self.scope == scope else { return gone }
             timing.approvalMS = Int(cardTime * 1000)
             timing.executed = result.done
             if result.done { timing.executionMS = Int(Date().timeIntervalSince(since) * 1000) - timing.approvalMS }
             turns.mark(scope, step: index, result.done ? .done : .failed)
+            // W13: verify expected post-step signal (app/title/focus/value/screen) within 1.5 s.
+            var stepVerificationNote = ""
+            if result.done {
+                let verified = await verifyStep(action, before: beforeState, sinceVersions: before, eyes: eyes)
+                if case .unconfirmed = verified {
+                    stepVerificationNote = L(" (확인 못 함)", " (unconfirmed)")
+                    currentMarks = nil
+                }
+            }
             // Wait for the UI to settle before another decision.
             lastChange = Date()
-            log(result.message + ms)
-            say(result.message)
+            log(result.message + stepVerificationNote + ms)
+            say(result.message + stepVerificationNote)
             if result.done {
                 recent = (String(goal.prefix(160)), name, Date())
                 lastDoneSummaries.append(summary)
+                // W13: if this action was the first half of a validated same-target bundle (click/mark+type or cmd+l/cmd+f+type),
+                // re-observe fresh AX focus and run full guardAction + perform on sub-step 2 without weakening any safety check.
+                if let second = bundledSecond {
+                    try? await Task.sleep(nanoseconds: 120_000_000)
+                    guard live else { return gone }
+                    let secondIdx = turns.turn(scope)?.understood.count ?? (index + 1)
+                    turns.add(scope, EyeStep(Self.describe(second), .doing))
+                    let freshObs = EyeHands.observe(display: eyes.screen)
+                    let beforeSecond = eyes.versions()
+                    let beforeSecondState = EyeStepCheck.capture(screenChanged: false)
+                    if let why2 = EyeHands.guardAction(second, scope: hands, seen: freshObs, check: { [weak self] in
+                        guard let self, self.scope == scope, self.eyes === eyes, !self.locked, self.hearing.isEmpty else { return stale }
+                        return nil
+                    }, card: { [weak self] open in
+                        guard let self, self.scope == scope else { return }
+                        self.cardOpen = open
+                    }) {
+                        turns.mark(scope, step: secondIdx, .failed)
+                        return .failed(EyeStepCheck.failureLine(stepIndex: secondIdx, label: Self.describe(second), why: why2))
+                    }
+                    let res2 = await EyeHands.perform(second, scope: hands)
+                    guard self.scope == scope else { return gone }
+                    turns.mark(scope, step: secondIdx, res2.done ? .done : .failed)
+                    if !res2.done {
+                        return .failed(EyeStepCheck.failureLine(stepIndex: secondIdx, label: Self.describe(second), why: res2.message))
+                    }
+                    _ = await verifyStep(second, before: beforeSecondState, sinceVersions: beforeSecond, eyes: eyes)
+                    lastDoneSummaries.append(Self.name(second))
+                    done.append(Self.name(second))
+                }
                 if direct != nil {
                     step += 1
                     if step >= ruled && !modelled && appendedClauses.isEmpty { return .done(result.message) }
                     if case .openApp(let app) = action { await waitForFront(app) }
-                    done.append(summary)
-                    note = "Done: " + result.message
+                    done.append(summary + stepVerificationNote)
+                    note = "Done: " + result.message + stepVerificationNote
                     continue
                 }
                 if EyeHands.clickLabel(goal) != nil && appendedClauses.isEmpty { return .done(result.message) }
             }
-            done = Array((done + [summary + (result.done ? "" : " (not done)")]).suffix(6))
+            done = Array((done + [summary + (result.done ? stepVerificationNote : " (not done)")]).suffix(6))
             // The model hears what happened; a refusal by the user or Esc ends the goal.
-            note = (result.done ? "Done: " : "Not done: ") + result.message
+            note = (result.done ? "Done: " : "Not done: ") + result.message + stepVerificationNote
             if !result.done {
                 if result.message == stale, direct == nil, name != "type", name != "drag" { keySeen = []; continue }
-                return .failed(result.message)
+                return .failed(EyeStepCheck.failureLine(stepIndex: index, label: Self.describe(action), why: result.message))
             }
         }
         return gone
@@ -1222,6 +1275,11 @@ struct EyeLagRow: Encodable {
             }
         }
         switch a.action {
+        case "click_type":
+            guard let n = a.mark, let hit = marks?.mark(n) else { return nil }
+            return .mark(n, label: hit.label, right: false, double: false)
+        case "key_type":
+            return a.keys.map { .key($0) }
         case "open_app":
             guard let said = a.text, case .one(let info) = EyeApps.shared.match(said) else { return nil }
             return .openApp(info.bundleID)
@@ -1229,6 +1287,34 @@ struct EyeLagRow: Encodable {
         case "key": return a.text.map { .key($0) }
         default: return nil
         }
+    }
+
+    /// W13: validates a short same-target bundle (`click_type` or `key_type`) from a model answer.
+    private func bundle(_ a: EyeEngine.Answer, _ eyes: AnyObject, marks: EyeMarkSnapshot? = nil) -> EyeBundle? {
+        guard let text = a.text, !text.isEmpty else { return nil }
+        switch a.action {
+        case "click_type":
+            guard let n = a.mark, let hit = marks?.mark(n) else { return nil }
+            return EyeBundle.validate([.mark(n, label: hit.label, right: false, double: false), .type(text)])
+        case "key_type":
+            guard let keys = a.keys else { return nil }
+            return EyeBundle.validate([.key(keys), .type(text)])
+        default: return nil
+        }
+    }
+
+    /// W13: polls up to 1.5 s after a step for the expected signal (front app, window title, AX focus/value, or screen).
+    @available(macOS 14.0, *)
+    private func verifyStep(_ action: EyeHands.Action, before: EyeStepState, sinceVersions: [Int], eyes: EyeScreen) async -> EyeStepOutcome {
+        let deadline = Date().addingTimeInterval(EyeStepCheck.timeout)
+        while Date() < deadline && !Task.isCancelled {
+            let after = EyeStepCheck.capture(screenChanged: eyes.needsUpdate(since: sinceVersions))
+            let outcome = EyeStepCheck.verify(action: action, before: before, after: after)
+            if case .verified = outcome { return outcome }
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        let final = EyeStepCheck.capture(screenChanged: eyes.needsUpdate(since: sinceVersions))
+        return EyeStepCheck.verify(action: action, before: before, after: final)
     }
 
     // MARK: The user's mouse
@@ -1451,7 +1537,8 @@ struct EyeLagRow: Encodable {
             lastCrop = (png, CGRect(origin: .zero, size: size))
             // The 2B fixture retained 10/10 at 960 px, then fell to 5/10 at 768.
             let budget = EyeEngine.model == EyeEngine.models[0] ? 960 : 1280
-            let r = await Task.detached { EyeEngine.keyframe(png: png, screen: size, budget: budget, priority: .preAction) }.value
+            let instr = EyeInstructions.promptSuffix(for: self.instructions)
+            let r = await Task.detached { EyeEngine.keyframe(png: png, screen: size, budget: budget, priority: .preAction, instructions: instr) }.value
             guard !Task.isCancelled, self.eyes === eyes else { return nil }
             switch r {
             case .success(let fed):

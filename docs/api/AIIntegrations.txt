@@ -105,6 +105,9 @@ EyeApps.match(_:in:) | static func match(_ said: String, in apps: [EyeAppInfo]) 
 EyeApps.name(for:) | func name(for bundleID: String) -> String
 EyeApps.refresh() | func refresh()
 EyeApps.shared | static let shared: EyeApps
+EyeBundle | struct EyeBundle
+EyeBundle.actions | let actions: [EyeHands.Action]
+EyeBundle.validate(_:) | static func validate(_ actions: [EyeHands.Action]) -> EyeBundle?
 EyeDockEdge | enum EyeDockEdge
 EyeDockEdge.center | case center
 EyeDockEdge.init(rawValue:) | init?(rawValue: String)
@@ -164,6 +167,11 @@ EyeHearingResult | enum EyeHearingResult
 EyeHearingResult.ask(question:candidate:) | case ask(question: String, candidate: String)
 EyeHearingResult.corrected(text:changes:) | case corrected(text: String, changes: [EyeHearingChange])
 EyeHearingResult.unchanged(_:) | case unchanged(String)
+EyeInstructions | enum EyeInstructions
+EyeInstructions.maxLength | static let maxLength: Int
+EyeInstructions.preferredBrowser(in:) | static func preferredBrowser(in instructions: String) -> String?
+EyeInstructions.promptSuffix(for:) | static func promptSuffix(for instructions: String) -> String
+EyeInstructions.text | static var text: String { get set }
 EyeIntent | enum EyeIntent
 EyeIntent.ask(_:) | case ask(String)
 EyeIntent.back | case back
@@ -297,6 +305,21 @@ EyeStep.State.waiting | case waiting
 EyeStep.init(_:_:) | init(_ text: String, _ state: EyeStep.State = .waiting)
 EyeStep.state | var state: EyeStep.State
 EyeStep.text | var text: String
+EyeStepCheck | enum EyeStepCheck
+EyeStepCheck.capture(screenChanged:) | @MainActor static func capture(screenChanged: Bool) -> EyeStepState
+EyeStepCheck.failureLine(stepIndex:label:why:) | static func failureLine(stepIndex: Int, label: String, why: String) -> String
+EyeStepCheck.timeout | static let timeout: TimeInterval
+EyeStepCheck.verify(action:before:after:) | static func verify(action: EyeHands.Action, before: EyeStepState, after: EyeStepState) -> EyeStepOutcome
+EyeStepOutcome | enum EyeStepOutcome
+EyeStepOutcome.unconfirmed | case unconfirmed
+EyeStepOutcome.verified(signal:) | case verified(signal: String)
+EyeStepState | struct EyeStepState
+EyeStepState.focusedRole | let focusedRole: String?
+EyeStepState.focusedValue | let focusedValue: String?
+EyeStepState.frontBundle | let frontBundle: String?
+EyeStepState.init(frontBundle:windowTitle:focusedRole:focusedValue:screenChanged:) | init(frontBundle: String?, windowTitle: String?, focusedRole: String?, focusedValue: String?, screenChanged: Bool)
+EyeStepState.screenChanged | let screenChanged: Bool
+EyeStepState.windowTitle | let windowTitle: String?
 EyeTiles | struct EyeTiles
 EyeTiles.changed(near:since:radius:) | func changed(near point: CGPoint, since seen: [Int], radius: CGFloat) -> Bool
 EyeTiles.columns | let columns: Int

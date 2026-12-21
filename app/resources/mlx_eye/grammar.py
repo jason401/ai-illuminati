@@ -42,6 +42,8 @@ TEMPLATES = [_mark(v) for v in POINT] + [_point(v) for v in POINT] + [
     [START + 'open_app", "app": "', STR, '"}'],
     [START + 'type", "text": "', STR, '"}'],
     [START + 'key", "keys": "', STR, '"}'],
+    [START + 'click_type", "mark": ', MARK, ', "text": "', STR, '"}'],
+    [START + 'key_type", "keys": "', ("cmd+l", "cmd+f"), '", "text": "', STR, '"}'],
     [START + 'wait"}'],
     [START + 'done", "text": "', STR, '"}'],
     [START + 'ask", "text": "', STR, '"}'],
@@ -143,9 +145,13 @@ def parse(text):
         out["text"] = value["app"]
     if verb == "scroll":
         out["dir"] = value["direction"]
-    for key in ("text", "keys"):
-        if key in value:
-            out["text"] = value[key]
+    if verb == "key_type":
+        out["keys"] = value["keys"]
+        out["text"] = value["text"]
+    else:
+        for key in ("text", "keys"):
+            if key in value:
+                out["text"] = value[key]
     return out
 
 

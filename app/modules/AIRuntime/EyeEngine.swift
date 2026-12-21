@@ -141,6 +141,7 @@ public enum EyeEngine {
         public let point: CGPoint?
         public let destination: CGPoint?
         public let direction: String?
+        public let keys: String?
         public let text: String?
         public let valid: Bool                 // false: the model's answer did not fit and counts as wait
         public let raw: String
@@ -153,7 +154,8 @@ public enum EyeEngine {
             let destination = (json["destination"] as? [NSNumber]).flatMap { $0.count == 2 ? CGPoint(x: $0[0].doubleValue, y: $0[1].doubleValue) : nil }
             return Answer(action: action["do"] as? String ?? "wait", mark: (action["mark"] as? NSNumber)?.intValue,
                           x: (action["x"] as? NSNumber)?.doubleValue, y: (action["y"] as? NSNumber)?.doubleValue,
-                          point: point, destination: destination, direction: action["dir"] as? String, text: action["text"] as? String, valid: json["valid"] as? Bool ?? false,
+                          point: point, destination: destination, direction: action["dir"] as? String,
+                          keys: action["keys"] as? String, text: action["text"] as? String, valid: json["valid"] as? Bool ?? false,
                           raw: json["text"] as? String ?? "", prefillMS: (json["prefill_ms"] as? NSNumber)?.intValue ?? 0,
                           decodeMS: (json["decode_ms"] as? NSNumber)?.intValue ?? 0, totalMS: (json["total_ms"] as? NSNumber)?.intValue ?? 0,
                           needKeyframe: json["need_keyframe"] as? Bool ?? false)
@@ -161,10 +163,12 @@ public enum EyeEngine {
     }
 
     /// The whole screen (a PNG at points, `screen` its size): the conversation starts again from it.
-    public static func keyframe(png: Data, screen: CGSize, note: String = "", budget: Int = 1280, priority: Priority = .normal) -> Result<Fed, Failure> {
-        post("/eye/keyframe", ["image": png.base64EncodedString(), "screen": [screen.width, screen.height],
-                               "note": note, "budget": budget, "priority": priority.rawValue],
-             timeout: 60).map(fed)
+    public static func keyframe(png: Data, screen: CGSize, note: String = "", budget: Int = 1280,
+                                priority: Priority = .normal, instructions: String = "") -> Result<Fed, Failure> {
+        var body: [String: Any] = ["image": png.base64EncodedString(), "screen": [screen.width, screen.height],
+                                   "note": note, "budget": budget, "priority": priority.rawValue]
+        if !instructions.isEmpty { body["instructions"] = instructions }
+        return post("/eye/keyframe", body, timeout: 60).map(fed)
     }
     /// Parts that changed (PNGs at points and their rectangles on the screen, top-left origin).
     public static func delta(_ crops: [(png: Data, rect: CGRect)], note: String = "",

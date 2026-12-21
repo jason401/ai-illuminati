@@ -100,6 +100,9 @@ struct EyeLagRow: Encodable {
     @Published var sound = UserDefaults.app.object(forKey: "eyeSound") as? Bool ?? true {
         didSet { UserDefaults.app.set(sound, forKey: "eyeSound") }
     }
+    @Published var speakAnswers = UserDefaults.app.object(forKey: "eyeSpeakAnswers") as? Bool ?? true {
+        didSet { UserDefaults.app.set(speakAnswers, forKey: "eyeSpeakAnswers") }
+    }
     @Published var listenWhenMinimized = UserDefaults.app.object(forKey: "eyeListenMinimized") as? Bool ?? true {
         didSet { UserDefaults.app.set(listenWhenMinimized, forKey: "eyeListenMinimized"); updateEars() }
     }
@@ -644,6 +647,7 @@ struct EyeLagRow: Encodable {
         case .locate(let label): return L("가리키기 ", "Point at ") + "\"" + label + "\""
         case .ask: return L("답하기", "Answer")
         case .clear: return L("지우기", "Clear")
+        case .styleOverlay: return L("표시 색 변경", "Change overlay color")
         case .stop: return L("멈추기", "Stop")
         case .declined: return L("안 함", "Not doing it")
         case .model(let text): return L("화면 보고: ", "From the screen: ") + String(text.prefix(40))
@@ -678,7 +682,14 @@ struct EyeLagRow: Encodable {
         if let only = clauses.first, clauses.count == 1 {
             switch only.intent {
             case .declined: return finish(scope, .answered(L("알았어, 안 할게.", "OK, not doing it.")))
-            case .clear: return finish(scope, .answered(L("지울 표시가 없어.", "Nothing to clear.")))
+            case .clear:
+                let n = EyeOverlay.shared.clearAll()
+                return finish(scope, n > 0 ? .done(L("표시 \(n)개를 지웠어.", "Cleared \(n) overlay(s).")) : .answered(L("지울 표시가 없어.", "Nothing to clear.")))
+            case .styleOverlay(let text):
+                if EyeOverlay.shared.applyStyle(from: text) {
+                    return finish(scope, .done(L("오버레이 색을 바꿨어.", "Updated overlay color.")))
+                }
+                return finish(scope, .failed(L("알아볼 수 있는 색 이름이 없어.", "Could not find a recognized color name.")))
             default: break
             }
         }
@@ -692,7 +703,7 @@ struct EyeLagRow: Encodable {
         pendingSince = nil
         say(earlyNote + L("화면 보는 중", "Looking at the screen"))
         hands = EyeHands.begin(room: room, speed: speed, cursorMove: { pt in
-            Task { @MainActor in EyeCursorDot.shared.show(at: pt) }
+            Task { @MainActor in EyeOverlay.shared.showCursor(at: pt) }
         }, stop: { Task { @MainActor in
             let c = EyeController.shared
             if c.scope == scope { c.stopGoal(L("사용자가 멈춤", "Stopped by the user")) }
@@ -753,7 +764,7 @@ struct EyeLagRow: Encodable {
         appendedClauses = []
         if let hands { EyeHands.finish(hands) }
         hands = nil
-        EyeCursorDot.shared.hide()
+        EyeOverlay.shared.hideCursor()
         cardOpen = false
         self.scope = nil
         lastCrop = nil
@@ -803,6 +814,9 @@ struct EyeLagRow: Encodable {
         } ?? "")
         var note = "", waits = 0, actions = 0, done: [String] = []
         var goalBranched = false
+        var askingMode = false
+        var pointingMode = false
+        let voiceTurn = turns.turn(scope)?.voice == true
         var live: Bool { self.scope == scope && self.generation == gen && !Task.isCancelled }
         var paused: TimeInterval = 0
         var previousTick = Date.distantPast
@@ -847,8 +861,47 @@ struct EyeLagRow: Encodable {
             }
             if step < ruled {
                 turns.mark(scope, step: stepOffset + step, .doing)
+                // W5: guidance ("어디 있어 / 보여줘") points with an overlay and NEVER clicks.
+                if case .locate(let label) = steps[step].intent {
+                    if let snap = await EyeMarks.collect(display: eyes.screen, goal: steps[step].text, png: eyes.png()) {
+                        currentMarks = snap
+                        if let hit = EyeMarks.directMatch(label: label, in: snap.marks) {
+                            EyeOverlay.shared.showPointer(rect: hit.box, text: hit.label, mark: hit)
+                            turns.mark(scope, step: stepOffset + step, .done)
+                            return .shown(hit.label)
+                        }
+                    }
+                    pointingMode = true
+                    goal = "Point (do not click) at: \(label). Answer with {\"action\": \"point\", ...}."
+                    ruled = step; modelled = true
+                }
+                // W6: questions about the screen ("뭐야 / 요약해 / 읽어줘") gather AX/OCR context and ask 2B for `say`.
+                else if case .ask(let question) = steps[step].intent {
+                    askingMode = true
+                    goal = "Answer this question strictly from what is visible on screen or the text below (if unsure, say you could not find it on screen). Use {\"action\": \"say\", \"text\": \"...\"}. Question: \(question)"
+                    ruled = step; modelled = true
+                }
+                // W5: "그거 눌러" acts on the last pointed target through normal EyeHands checks.
+                else if case .click(let label) = steps[step].intent, label == "__pointed__" {
+                    if let pointed = EyeOverlay.shared.lastPointed {
+                        if let m = pointed.mark, let snap = await EyeMarks.collect(display: eyes.screen, goal: m.label, png: eyes.png()) {
+                            currentMarks = snap
+                            EyeHands.registerMarks(snap, scope: hands)
+                            if let liveMark = EyeMarks.directMatch(label: m.label, in: snap.marks) {
+                                direct = .mark(liveMark.number, label: liveMark.label, right: false, double: false)
+                            } else {
+                                direct = .unverifiedClick(pointed.point, right: false, double: false)
+                            }
+                        } else {
+                            direct = .unverifiedClick(pointed.point, right: false, double: false)
+                        }
+                    } else {
+                        turns.mark(scope, step: stepOffset + step, .failed)
+                        return .failed(L("아직 가리킨 대상이 없어.", "Nothing has been pointed at yet."))
+                    }
+                }
                 // W4: for named clicks, try numbered AX marks (off-main 0.4s read, loose non-risky match) before the model.
-                if case .click(let label) = steps[step].intent {
+                else if case .click(let label) = steps[step].intent {
                     if let snap = await EyeMarks.collect(display: eyes.screen, goal: steps[step].text, png: eyes.png()) {
                         currentMarks = snap
                         EyeHands.registerMarks(snap, scope: hands)
@@ -857,7 +910,7 @@ struct EyeLagRow: Encodable {
                         }
                     }
                 }
-                if direct == nil {
+                if direct == nil && step < ruled {
                     switch EyeHands.plan(steps[step].intent, display: eyes.screen) {
                     case .act(let a): direct = a
                     case .ask(let question): turns.mark(scope, step: stepOffset + step, .cancelled); return .asked(question)
@@ -918,7 +971,8 @@ struct EyeLagRow: Encodable {
                     let useClean = !goalBranched && hasCleanCheckpoint
                     branchDirty = true
                     goalBranched = true
-                    let answer = await Task.detached { EyeEngine.decide(goal: goal, note: told, fromCheckpoint: useClean ? "clean" : nil) }.value
+                    let maxTok = askingMode ? 120 : 64
+                    let answer = await Task.detached { EyeEngine.decide(goal: goal, note: told, maxTokens: maxTok, fromCheckpoint: useClean ? "clean" : nil) }.value
                     guard live else { return gone }
                     if !hearing.isEmpty || lastUserInput > looked { continue }
                     switch answer {
@@ -941,9 +995,34 @@ struct EyeLagRow: Encodable {
                                    tokens: cost?.tokens ?? 0, decisionMS: decision)
                 rekeyOnChange = a.needKeyframe
                 switch a.action {
+                case "point":
+                    timing.write()
+                    let caption = a.text.flatMap { $0.isEmpty ? nil : $0 } ?? L("여기", "Here")
+                    if let n = a.mark, let hit = currentMarks?.mark(n) {
+                        EyeOverlay.shared.showPointer(rect: hit.box, text: caption, mark: hit)
+                        return .shown(hit.label)
+                    }
+                    if let p = a.point {
+                        let global = CGPoint(x: eyes.screen.minX + p.x, y: eyes.screen.minY + p.y)
+                        EyeOverlay.shared.showPointer(rect: CGRect(x: global.x - 24, y: global.y - 24, width: 48, height: 48), text: caption)
+                        return .shown(caption)
+                    }
+                    return .failed(L("화면에 표시할 위치를 찾지 못했어.", "Could not find where to point on screen."))
+                case "say":
+                    timing.write()
+                    let text = a.text.flatMap { $0.isEmpty ? nil : $0 } ?? L("화면에서 확실히 못 찾았어.", "I could not find that clearly on screen.")
+                    EyeOverlay.shared.showBubble(text: text, on: eyes.screen)
+                    if voiceTurn && speakAnswers { speakAnswer(text) }
+                    return .answered(text)
                 case "done":
                     timing.write()
-                    return .done(a.text ?? "")
+                    let text = a.text ?? ""
+                    if askingMode && !text.isEmpty {
+                        EyeOverlay.shared.showBubble(text: text, on: eyes.screen)
+                        if voiceTurn && speakAnswers { speakAnswer(text) }
+                        return .answered(text)
+                    }
+                    return .done(text)
                 case "ask":
                     timing.write()
                     return .asked(a.text.flatMap { $0.isEmpty ? nil : $0 } ?? L("무엇을 할까?", "What should I do?"))
@@ -956,6 +1035,10 @@ struct EyeLagRow: Encodable {
                     note = ""
                     continue
                 default: break
+                }
+                if pointingMode {
+                    timing.write()
+                    return .failed(L("안내 요청에서는 누르지 않아. 위치를 찾지 못했어.", "Guidance never clicks; could not locate the target."))
                 }
                 guard a.valid, let proposed = self.action(a, eyes, marks: currentMarks) else {
                     timing.write()
@@ -1287,6 +1370,15 @@ struct EyeLagRow: Encodable {
             guard !Task.isCancelled, self.state == .idle, case .success(let value) = ans else { return }
             self.speculative = (turnID, text, value, snap)
         }
+    }
+
+    // W6: speaks an answer via EyeVoice's AEC-enabled audio engine; warns if device lacks AEC.
+    private func speakAnswer(_ text: String) {
+        guard #available(macOS 26.0, *), let voice = ears as? EyeVoice else { return }
+        if !voice.aecActive {
+            say(L("에코 제거 미지원 장치 · 말하는 중 받아쓰기 일시 차단", "No AEC on this audio device · mic paused while speaking"))
+        }
+        voice.speak(text)
     }
 
     // After opening an app the next step waits for it in front (at most 3 s), then for its window to be drawn.
@@ -1708,35 +1800,4 @@ private final class EyeWindow: NSPanel {
         }
         return false
     }
-}
-
-// Minimal click-through Eye cursor dot (W9; expanded by EyeOverlay in W5).
-@MainActor final class EyeCursorDot {
-    static let shared = EyeCursorDot()
-    private var panel: NSPanel?
-    func show(at cgPoint: CGPoint) {
-        guard let mainHeight = NSScreen.screens.first?.frame.height else { return }
-        if panel == nil {
-            let p = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 18, height: 18), styleMask: [.borderless, .nonactivatingPanel],
-                            backing: .buffered, defer: false)
-            p.level = .screenSaver
-            p.isOpaque = false
-            p.backgroundColor = .clear
-            p.ignoresMouseEvents = true
-            p.hasShadow = false
-            p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
-            let dot = NSView(frame: NSRect(x: 0, y: 0, width: 18, height: 18))
-            dot.wantsLayer = true
-            dot.layer?.cornerRadius = 9
-            dot.layer?.backgroundColor = NSColor.systemBlue.withAlphaComponent(0.65).cgColor
-            dot.layer?.borderColor = NSColor.white.cgColor
-            dot.layer?.borderWidth = 2
-            p.contentView = dot
-            panel = p
-        }
-        let cocoaY = mainHeight - cgPoint.y - 9
-        panel?.setFrameOrigin(NSPoint(x: cgPoint.x - 9, y: cocoaY))
-        panel?.orderFrontRegardless()
-    }
-    func hide() { panel?.orderOut(nil) }
 }

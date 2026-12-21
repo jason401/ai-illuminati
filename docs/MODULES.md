@@ -1417,6 +1417,11 @@ connecting / 0.8 s default), `EyeSpeech.earlyAction(clause:isApp:)` (positive re
 `EyeVoice.paused`, `EyeVoice.currentTurnID` (cancellable timers replacing 200 ms polling), and `EyeSteer` (`classify`,
 `droppingEarly`) for mid-flight correction/append/replace and speculative `decide` on clean checkpoint C; tested in mode2
 `testEye`.
+Eye guidance overlays and voice answers (2026-12-22, W5+W6): `EyeIntent.styleOverlay` (voice color changes) and
+`EyeSpeech.BargeIn` / `bargeInAction(speaking:aecActive:text:)` plus `EyeVoice.speak(_:)`, `stopSpeaking()`, `isSpeaking`,
+`aecActive` (Voice Processing AEC playback via `AVSpeechSynthesizer.write` -> `AVAudioPlayerNode` on the listening
+`AVAudioEngine` for <0.3 s barge-in, dropping mic audio while speaking when AEC is unavailable); persistent overlays live
+in App `EyeOverlay.swift`; tested in mode2 `testEye`.
 
 Eye of Providence (2026-12-21): `EyeScreen` (macOS 14+) streams the main display at 1x points with ScreenCaptureKit, AI
 Illuminati's own windows left out, and counts a 16-point tile as changed only when its pixels differ; `versions`,

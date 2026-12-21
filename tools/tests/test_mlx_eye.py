@@ -72,6 +72,11 @@ class Grammar(unittest.TestCase):
         self.assertEqual(grammar.parse('{"action": "click", "mark": 7}'), {"do": "click", "mark": 7})
         self.assertEqual(grammar.parse('{"action": "double_click", "mark": 12}'), {"do": "double_click", "mark": 12})
         self.assertEqual(grammar.parse('{"action": "right_click", "mark": 1}'), {"do": "right_click", "mark": 1})
+        self.assertEqual(grammar.parse('{"action": "point", "mark": 4, "text": "여기"}'), {"do": "point", "mark": 4, "text": "여기"})
+        self.assertEqual(grammar.parse('{"action": "point", "point_2d": [200, 300], "text": "Here"}'), {"do": "point", "x": 200, "y": 300, "text": "Here"})
+        self.assertEqual(grammar.parse('{"action": "say", "text": "제목은 \\"회의록\\"\\n2줄 요약"}'), {"do": "say", "text": "제목은 \"회의록\"\n2줄 요약"})
+        self.assertTrue(grammar.prefix_ok('{"action": "say", "text": "안녕\\'))
+        self.assertIsNone(grammar.parse('{"action": "say", "text": ""}'))
         for bad_mark in ('{"action": "click", "mark": 0}', '{"action": "click", "mark": 01}', '{"action": "click", "mark": 100}'):
             self.assertIsNone(grammar.parse(bad_mark), bad_mark)
         self.assertEqual(grammar.parse('{"action": "click", "point_2d": [854, 291]}'), {"do": "click", "x": 854, "y": 291})

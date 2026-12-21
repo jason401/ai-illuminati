@@ -174,6 +174,7 @@ EyeIntent.reload | case reload
 EyeIntent.scroll(up:edge:) | case scroll(up: Bool, edge: Bool)
 EyeIntent.search(_:) | case search(String)
 EyeIntent.stop | case stop
+EyeIntent.styleOverlay(_:) | case styleOverlay(String)
 EyeIntent.switchTo(_:) | case switchTo(String)
 EyeIntent.type(_:) | case type(String)
 EyeIntent.url(_:) | case url(String)
@@ -248,12 +249,17 @@ EyeScreen.stream(_:didOutputSampleBuffer:of:) | func stream(_ stream: SCStream, 
 EyeScreen.stream(_:didStopWithError:) | func stream(_ stream: SCStream, didStopWithError error: any Error)
 EyeScreen.versions() | func versions() -> [Int]
 EyeSpeech | enum EyeSpeech
+EyeSpeech.BargeIn | enum BargeIn
+EyeSpeech.BargeIn.dropWhileSpeaking | case dropWhileSpeaking
+EyeSpeech.BargeIn.normal | case normal
+EyeSpeech.BargeIn.stopTTSAndListen | case stopTTSAndListen
 EyeSpeech.Heard | enum Heard
 EyeSpeech.Heard.goal(_:) | case goal(String)
 EyeSpeech.Heard.nothing | case nothing
 EyeSpeech.Heard.reply(_:) | case reply(String)
 EyeSpeech.Heard.stop | case stop
 EyeSpeech.Heard.unclear(_:) | case unclear(String)
+EyeSpeech.bargeInAction(speaking:aecActive:text:) | static func bargeInAction(speaking: Bool, aecActive: Bool, text: String) -> EyeSpeech.BargeIn
 EyeSpeech.earlyAction(clause:isApp:) | static func earlyAction(clause: String, isApp: (String) -> Bool) -> EyeIntent?
 EyeSpeech.heard(_:) | static func heard(_ text: String) -> EyeSpeech.Heard
 EyeSpeech.pauseDuration(for:) | static func pauseDuration(for text: String) -> TimeInterval
@@ -325,16 +331,20 @@ EyeTurns.silent(now:) | func silent(now: Date) -> Bool
 EyeTurns.turn(_:) | func turn(_ id: UUID) -> EyeTurn?
 EyeTurns.understood(_:_:at:) | mutating func understood(_ id: UUID, _ steps: [EyeStep], at now: Date = Date())
 EyeVoice | @MainActor final class EyeVoice
+EyeVoice.aecActive | @MainActor var aecActive: Bool { get }
 EyeVoice.clause | @MainActor var clause: ((UUID, String) -> Void)?
 EyeVoice.currentTurnID | @MainActor var currentTurnID: UUID { get }
 EyeVoice.failed | @MainActor var failed: ((String) -> Void)?
 EyeVoice.heard | @MainActor var heard: ((EyeSpeech.Heard) -> Void)?
 EyeVoice.hearing | @MainActor var hearing: ((String) -> Void)?
 EyeVoice.init() | @MainActor init()
+EyeVoice.isSpeaking | @MainActor var isSpeaking: Bool { get }
 EyeVoice.paused | @MainActor var paused: ((UUID, String) -> Void)?
 EyeVoice.said | @MainActor var said: ((String) -> Void)?
+EyeVoice.speak(_:) | @MainActor func speak(_ text: String)
 EyeVoice.start() | @MainActor func start() async
 EyeVoice.stop() | @MainActor func stop()
+EyeVoice.stopSpeaking() | @MainActor func stopSpeaking()
 FetchFailure | enum FetchFailure
 FetchFailure.blockedAddress | case blockedAddress
 FetchFailure.blockedByPublisher | case blockedByPublisher

@@ -13,6 +13,17 @@ public enum EyeSpeech {
     /// mid-sentence; the panel says so instead of staying silent.
     public enum Heard: Equatable { case stop, goal(String), reply(String), unclear(String), nothing }
 
+    /// W6 TTS barge-in / echo policy (pure, tested):
+    /// - When AEC is active on the shared AVAudioEngine, any incoming speech stops TTS (<0.3 s) and proceeds.
+    /// - When AEC is unavailable (some Bluetooth headsets), incoming speech while TTS plays is dropped to prevent echo commands.
+    public enum BargeIn: Equatable { case stopTTSAndListen, dropWhileSpeaking, normal }
+
+    public static func bargeInAction(speaking: Bool, aecActive: Bool, text: String) -> BargeIn {
+        guard speaking else { return .normal }
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return .normal }
+        return aecActive ? .stopTTSAndListen : .dropWhileSpeaking
+    }
+
     // A whole sentence of only these stops at once and never reaches the model; "음악 멈춰" is a goal.
     static let stopWords: Set<String> = ["멈춰", "멈춰요", "멈춰줘", "멈춰봐", "그만", "그만해", "그만해요", "그만해줘", "정지", "스톱", "stop", "stopit", "stopnow"]
 
@@ -166,10 +177,16 @@ public enum EyeSpeech {
     public var failed: ((String) -> Void)?
     /// Current utterance's turn ID.
     public var currentTurnID: UUID { phrase.turnID }
+    /// W6: whether on-device TTS is currently speaking and whether Voice Processing AEC is active on this audio device.
+    public private(set) var isSpeaking = false
+    public private(set) var aecActive = false
     private(set) var listening = false
 
     private var generation = 0
     private var engine: AVAudioEngine?
+    private var player: AVAudioPlayerNode?
+    private var synthesizer: AVSpeechSynthesizer?
+    private var ttsID = 0
     private var analyzer: SpeechAnalyzer?
     private var input: AsyncStream<AnalyzerInput>.Continuation?
     private var tasks: [Task<Void, Never>] = []
@@ -226,6 +243,16 @@ public enum EyeSpeech {
             })
             let engine = AVAudioEngine()
             let node = engine.inputNode
+            // W6: enable Voice Processing AEC so TTS played through this same engine is cancelled from the mic.
+            do {
+                try node.setVoiceProcessingEnabled(true)
+                aecActive = node.isVoiceProcessingEnabled
+            } catch {
+                aecActive = false
+            }
+            let player = AVAudioPlayerNode()
+            engine.attach(player)
+            engine.connect(player, to: engine.mainMixerNode, format: nil)
             let natural = node.outputFormat(forBus: 0)
             guard natural.sampleRate > 0, let converter = AVAudioConverter(from: natural, to: format) else {
                 throw Why(L("마이크를 찾지 못했어요.", "No microphone found."))
@@ -236,6 +263,7 @@ public enum EyeSpeech {
             engine.prepare()
             try engine.start()
             self.engine = engine
+            self.player = player
         } catch {
             guard live else { return }
             fail((error as? Why)?.text ?? error.localizedDescription)
@@ -245,12 +273,15 @@ public enum EyeSpeech {
     public func stop() {
         generation += 1
         listening = false
+        stopSpeaking()
         pauseTimer?.cancel(); pauseTimer = nil
         stallTimer?.cancel(); stallTimer = nil
         specTimer?.cancel(); specTimer = nil
         engine?.inputNode.removeTap(onBus: 0)
         engine?.stop()
         engine = nil
+        player = nil
+        aecActive = false
         input?.finish()
         input = nil
         if let analyzer { Task { await analyzer.cancelAndFinishNow() } }
@@ -261,7 +292,79 @@ public enum EyeSpeech {
         hearing?("")
     }
 
+    /// W6: speaks an answer through the shared voice-processing AVAudioEngine (write(_:toBufferCallback:) -> player node)
+    /// so macOS AEC cancels it from the mic and user speech barges in within < 0.3 s.
+    public func speak(_ text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        stopSpeaking()
+        ttsID += 1
+        let myID = ttsID
+        isSpeaking = true
+        let utterance = AVSpeechUtterance(string: trimmed)
+        utterance.voice = AVSpeechSynthesisVoice(language: trimmed.unicodeScalars.contains { (0xAC00...0xD7A3).contains($0.value) } ? "ko-KR" : "en-US")
+        let synth = AVSpeechSynthesizer()
+        synthesizer = synth
+        if let engine, let player, engine.isRunning {
+            let outFormat = engine.mainMixerNode.outputFormat(forBus: 0)
+            var pendingBuffers = 0
+            var writeEnded = false
+            synth.write(utterance) { [weak self] buffer in
+                guard let pcm = buffer as? AVAudioPCMBuffer else { return }
+                Task { @MainActor [weak self] in
+                    guard let self, self.ttsID == myID, let player = self.player else { return }
+                    if pcm.frameLength == 0 {
+                        writeEnded = true
+                        if pendingBuffers == 0 { self.isSpeaking = false }
+                        return
+                    }
+                    let playBuf: AVAudioPCMBuffer
+                    if pcm.format == outFormat {
+                        playBuf = pcm
+                    } else if let conv = AVAudioConverter(from: pcm.format, to: outFormat),
+                              let converted = Self.convert(pcm, conv, to: outFormat) {
+                        playBuf = converted
+                    } else {
+                        return
+                    }
+                    pendingBuffers += 1
+                    if !player.isPlaying { player.play() }
+                    player.scheduleBuffer(playBuf) {
+                        Task { @MainActor [weak self] in
+                            guard let self, self.ttsID == myID else { return }
+                            pendingBuffers = max(0, pendingBuffers - 1)
+                            if writeEnded && pendingBuffers == 0 { self.isSpeaking = false }
+                        }
+                    }
+                }
+            }
+        } else {
+            // Listening engine is off (e.g. muted): fall back to direct AVSpeechSynthesizer.
+            synth.speak(utterance)
+            Task { [weak self] in
+                while synth.isSpeaking { try? await Task.sleep(nanoseconds: 150_000_000) }
+                if let self, self.ttsID == myID { self.isSpeaking = false }
+            }
+        }
+    }
+
+    public func stopSpeaking() {
+        ttsID += 1
+        isSpeaking = false
+        player?.stop()
+        synthesizer?.stopSpeaking(at: .immediate)
+        synthesizer = nil
+    }
+
     private func take(_ text: String, final: Bool) {
+        switch EyeSpeech.bargeInAction(speaking: isSpeaking, aecActive: aecActive, text: text) {
+        case .dropWhileSpeaking:
+            return
+        case .stopTTSAndListen:
+            stopSpeaking()
+        case .normal:
+            break
+        }
         let now = Date()
         var early: String? = nil
         let stop = phrase.heard(text, final: final, at: now, earlyClause: &early)

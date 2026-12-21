@@ -21,7 +21,8 @@ import json
 START = '{"action": "'         # the engine writes this itself; the model picks the action from there
 POINT = ("click", "double_click", "right_click")
 MAX_TEXT = 200
-INT, MARK, STR = object(), object(), object()
+MAX_SAY = 600
+INT, MARK, STR, SAY_STR = object(), object(), object(), object()
 
 
 def _point(verb):
@@ -33,6 +34,9 @@ def _mark(verb):
 
 
 TEMPLATES = [_mark(v) for v in POINT] + [_point(v) for v in POINT] + [
+    [START + 'point", "mark": ', MARK, ', "text": "', STR, '"}'],
+    [START + 'point", "point_2d": [', INT, ", ", INT, '], "text": "', STR, '"}'],
+    [START + 'say", "text": "', SAY_STR, '"}'],
     [START + 'scroll", "point_2d": [', INT, ", ", INT, '], "direction": "', ("up", "down"), '"}'],
     [START + 'drag", "point_2d": [', INT, ", ", INT, '], "to": [', INT, ", ", INT, "]}"],
     [START + 'open_app", "app": "', STR, '"}'],
@@ -73,6 +77,32 @@ def _match(template, text):
             if end == 0:
                 return None
             text = text[end:]
+        elif part is SAY_STR:
+            # JSON string allowing escaped quotes (\\") and newlines (\\n) up to MAX_SAY chars (W6).
+            i, n = 0, len(text)
+            closed = False
+            while i < n:
+                ch = text[i]
+                if ord(ch) < 32:
+                    return None
+                if ch == "\\":
+                    if i + 1 >= n:
+                        return "prefix" if i <= MAX_SAY else None
+                    if text[i + 1] not in ('"', "\\", "n", "t", "/"):
+                        return None
+                    i += 2
+                    continue
+                if ch == '"':
+                    if i == 0:
+                        return None
+                    closed = True
+                    break
+                i += 1
+                if i > MAX_SAY:
+                    return None
+            if not closed:
+                return "prefix" if i <= MAX_SAY else None
+            text = text[i:]
         else:
             options = part if isinstance(part, tuple) else (part,)
             hit = next((o for o in options if text.startswith(o)), None)

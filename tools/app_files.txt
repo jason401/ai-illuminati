@@ -35,3 +35,4 @@ AssistantActivity.swift screen: the assistant lane's activity panel and a record
 AssistantSettingsWindow.swift screen: the assistant settings window and its Accounts card (the values and checks are AIAssistant's)
 AssistantRoutinesView.swift screen: the assistant window's Routines and Sources lists and their editors (rows, checks and schedules are AIAssistant's)
 EyeApp.swift connecting modules: Eye of Providence's goal loop (AIRuntime EyeEngine + AIIntegrations EyeScreen/EyeHands/EyeVoice) and its panel, ⌃Space or ⌥⌘E
+EyeOverlay.swift screen: Eye of Providence's persistent click-through guidance overlays (pointer, box, note, speech bubble, cursor) and clickable X dismiss buttons

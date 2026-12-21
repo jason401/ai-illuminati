@@ -455,6 +455,29 @@ func testEye() {
     let dropped = EyeSteer.droppingEarly([("사파리 열어", .open("사파리")), ("애플 닷컴 들어가", .url("https://apple.com"))], early: [.open("사파리")])
     expect(dropped.count == 1 && dropped[0].intent.code == "url:https://apple.com", "W7: early-done clause dropped from final utterance")
 
+    // W5 + W6: Persistent overlay (pointer/bubble/clear/X-dismiss/colors/lastPointed) and TTS AEC barge-in policy.
+    expect(EyeIntents.intent("그거 눌러") == .click("__pointed__") && EyeIntents.intent("click that") == .click("__pointed__"),
+           "W5: '그거 눌러' / 'click that' targets last pointed overlay")
+    if case .styleOverlay = EyeIntents.intent("메모 배경 노랗게") {} else { expect(false, "W5: overlay color voice command") }
+    var st = EyeOverlayStyle(bgName: "yellow", fgName: "black")
+    st = EyeOverlayStyle.applying("메모 배경 파랗게", to: st) ?? st
+    expect(st.bgName == "파랗게" && st.fgName == "black", "W5: background color updated")
+    st = EyeOverlayStyle.applying("글자 색 흰색으로", to: st) ?? st
+    expect(st.fgName == "흰색", "W5: text color updated")
+    MainActor.assumeIsolated {
+        let ov = EyeOverlay.shared
+        _ = ov.clearAll()
+        let pID = ov.showPointer(rect: CGRect(x: 100, y: 120, width: 80, height: 30), text: "보내기")
+        let bID = ov.showBubble(text: "이 페이지는 설정 화면이야.")
+        expect(ov.items.count == 2 && ov.lastPointed?.point == CGPoint(x: 140, y: 135), "W5/W6: overlay persists pointer & bubble and remembers lastPointed")
+        ov.remove(pID)
+        expect(ov.items.count == 1 && ov.items[0].id == bID, "W5: X dismiss removes single annotation")
+        expect(ov.clearAll() == 1 && ov.items.isEmpty && ov.lastPointed == nil, "W5: clearAll removes everything")
+    }
+    expect(EyeSpeech.bargeInAction(speaking: true, aecActive: true, text: "잠깐") == .stopTTSAndListen, "W6: AEC barge-in stops TTS immediately")
+    expect(EyeSpeech.bargeInAction(speaking: true, aecActive: false, text: "사파리 열어") == .dropWhileSpeaking, "W6: non-AEC drops TTS audio so 0 commands execute")
+    expect(EyeSpeech.bargeInAction(speaking: false, aecActive: false, text: "사파리 열어") == .normal, "W6: normal speech when not speaking")
+
     // ⌃Space: macOS keeps it while "Select the previous input source" is on with that key.
     func hotKey(_ on: Bool, _ modifiers: Int) -> [String: Any] { ["60": ["enabled": NSNumber(value: on), "value": ["parameters": [32, 49, modifiers].map(NSNumber.init(value:))]]] }
     expect(EyeHands.systemTakesControlSpace(hotKey(true, 262144)), "the input source shortcut on ⌃Space takes it")

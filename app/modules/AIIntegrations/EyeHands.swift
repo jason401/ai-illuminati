@@ -81,9 +81,8 @@ public enum EyeHands {
         case .key(let keys): return allowedKey(keys) ? .act(.key(keys)) : .refuse(L("그 키는 아직 못 눌러: ", "That key is not allowed yet: ") + keys)
         case .closeWindow: return .act(.key("cmd+w"))
         case .quit: return .refuse(L("앱 끄기는 아직 못 해 (확인 카드가 먼저 필요해).", "Quitting apps is not available yet (it needs a card first)."))
-        case .locate: return .refuse(L("화면에서 가리키기는 아직 못 해.", "Pointing on screen is not available yet."))
-        case .ask: return .refuse(L("화면에 대한 질문에 답하기는 아직 못 해.", "Answering questions about the screen is not available yet."))
-        case .clear: return .refuse(L("지울 표시가 없어.", "Nothing to clear."))
+        case .locate, .ask: return .look
+        case .clear, .styleOverlay: return .refuse("")
         case .stop, .declined: return .refuse(L("안 할게.", "OK, not doing it."))
         case .model(let text): return text.lowercased().hasPrefix("drag ") ? nil : .look
         case .newTab, .back, .forward, .reload, .scroll, .click: return nil

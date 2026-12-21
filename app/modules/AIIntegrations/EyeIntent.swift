@@ -20,6 +20,7 @@ public enum EyeIntent: Equatable {
     case locate(String)             // "where is …": point, never press
     case ask(String)                // a question about the screen
     case clear                      // remove what Eye drew
+    case styleOverlay(String)       // W5: change overlay text/background color by voice
     case stop
     case declined(String)           // negated: nothing to do
     case model(String)              // for the vision model
@@ -44,6 +45,7 @@ public enum EyeIntent: Equatable {
         case .locate(let s): return "locate:" + s
         case .ask: return "ask"
         case .clear: return "clear"
+        case .styleOverlay(let s): return "style:" + s
         case .stop: return "stop"
         case .declined: return "declined"
         case .model: return "model"
@@ -157,6 +159,17 @@ public enum EyeIntents {
         let c = compact(original)
         if stopWords.contains(c) { return .stop }
         if clearWords.contains(c) { return .clear }
+
+        // W5: "그거 눌러" / "저거 눌러" / "click that" acts on the last pointed guidance target.
+        if ["그거눌러", "저거눌러", "그거클릭", "그거클릭해", "방금가리킨거눌러", "clickthat", "pressthat", "tapthat"].contains(c) {
+            return .click("__pointed__")
+        }
+        // W5: overlay color changes ("메모 배경 노랗게", "오버레이 글자 색 검정으로").
+        if (c.contains("메모배경") || c.contains("오버레이") || c.contains("표시색") || c.contains("글자색") || lower.contains("overlay color"))
+            && ["노랑", "노랗", "노란", "파랑", "파랗", "파란", "초록", "녹색", "빨강", "빨갛", "빨간", "주황", "보라", "하양", "흰", "검정", "검은",
+                "yellow", "blue", "green", "red", "orange", "purple", "white", "black"].contains(where: { c.contains($0) }) {
+            return .styleOverlay(original)
+        }
 
         // Quoted text to type is read before anything else: its words never count as commands.
         if let text = typed(original) { return .type(text) }

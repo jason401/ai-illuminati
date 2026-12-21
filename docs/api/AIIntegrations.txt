@@ -82,6 +82,29 @@ ExternalMCP.tools() | func tools() -> [[String : Any]]
 ExternalMCP.tools(for:readOnly:) | func tools(for account: Account?, readOnly: Bool = false) -> [[String : Any]]
 ExternalMCP.usedBy(_:_:) | static func usedBy(_ name: String, _ account: Account) -> Bool
 ExternalMCP.usedByAssistant(_:) | static func usedByAssistant(_ name: String) -> Bool
+EyeAppInfo | struct EyeAppInfo
+EyeAppInfo.bundleID | let bundleID: String
+EyeAppInfo.init(bundleID:name:names:path:) | init(bundleID: String, name: String, names: [String], path: String = "")
+EyeAppInfo.name | let name: String
+EyeAppInfo.names | let names: [String]
+EyeAppInfo.path | let path: String
+EyeAppMatch | enum EyeAppMatch
+EyeAppMatch.ambiguous(_:) | case ambiguous([EyeAppInfo])
+EyeAppMatch.none | case none
+EyeAppMatch.one(_:) | case one(EyeAppInfo)
+EyeApps | final class EyeApps
+EyeApps.all | var all: [EyeAppInfo] { get }
+EyeApps.app(bundleID:) | func app(bundleID: String) -> EyeAppInfo?
+EyeApps.askChoices(_:) | static func askChoices(_ choices: [EyeAppInfo]) -> String
+EyeApps.decompose(_:) | static func decompose(_ text: String) -> [Character]
+EyeApps.init() | init()
+EyeApps.jamoDistance(_:_:) | static func jamoDistance(_ a: String, _ b: String) -> Int
+EyeApps.knows(_:) | func knows(_ said: String) -> Bool
+EyeApps.match(_:) | func match(_ said: String) -> EyeAppMatch
+EyeApps.match(_:in:) | static func match(_ said: String, in apps: [EyeAppInfo]) -> EyeAppMatch
+EyeApps.name(for:) | func name(for bundleID: String) -> String
+EyeApps.refresh() | func refresh()
+EyeApps.shared | static let shared: EyeApps
 EyeHands | enum EyeHands
 EyeHands.Action | enum Action
 EyeHands.Action.click(_:right:double:) | case click(CGPoint, right: Bool, double: Bool)
@@ -94,6 +117,7 @@ EyeHands.Action.type(_:) | case type(String)
 EyeHands.Observation | struct Observation
 EyeHands.Plan | enum Plan
 EyeHands.Plan.act(_:) | case act(EyeHands.Action)
+EyeHands.Plan.ask(_:) | case ask(String)
 EyeHands.Plan.look | case look
 EyeHands.Plan.refuse(_:) | case refuse(String)
 EyeHands.account | static var account: Account { get }
@@ -104,7 +128,7 @@ EyeHands.begin(room:stop:note:) | static func begin(room: UUID?, stop: @escaping
 EyeHands.clickLabel(_:) | static func clickLabel(_ words: String) -> String?
 EyeHands.finish(_:) | static func finish(_ scope: UUID)
 EyeHands.guardAction(_:scope:seen:check:card:) | @MainActor static func guardAction(_ action: EyeHands.Action, scope: UUID, seen: EyeHands.Observation, check: @escaping () -> String?, card: @escaping (Bool) -> Void) -> String?
-EyeHands.isFront(_:) | @MainActor static func isFront(_ app: String) -> Bool
+EyeHands.isFront(_:) | @MainActor static func isFront(_ bundleOrName: String) -> Bool
 EyeHands.isOwn(_:) | static func isOwn(_ event: NSEvent) -> Bool
 EyeHands.isPosting(_:) | @MainActor static func isPosting(_ scope: UUID) -> Bool
 EyeHands.matchesLabel(_:at:) | @MainActor static func matchesLabel(_ label: String, at point: CGPoint) -> Bool

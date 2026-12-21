@@ -75,7 +75,9 @@ class Grammar(unittest.TestCase):
 
     def test_drag_and_launch(self):
         self.assertEqual(grammar.parse('{"action": "open_app", "app": "Safari"}'), {"do": "open_app", "text": "Safari"})
-        for app in ("Mail", "Terminal", "https://example.com", "Safari.app", "Calculator\\n"):
+        self.assertEqual(grammar.parse('{"action": "open_app", "app": "Mail"}'), {"do": "open_app", "text": "Mail"})
+        self.assertEqual(grammar.parse('{"action": "open_app", "app": "Visual Studio Code"}'), {"do": "open_app", "text": "Visual Studio Code"})
+        for app in ("", "Calculator\\n", "a\tb"):
             self.assertIsNone(grammar.parse(json.dumps({"action": "open_app", "app": app})))
         for x in ("-1", "01", "²", "1001"):
             self.assertIsNone(grammar.parse('{"action": "drag", "point_2d": [1, 2], "to": [' + x + ', 3]}'))

@@ -23,15 +23,21 @@ public enum EyeHands {
         case key(String)
     }
 
-    /// What the rules do with one intent: an action, a refusal and why, or `look` (the vision model decides).
-    public enum Plan: Equatable { case act(Action), refuse(String), look }
+    /// What the rules do with one intent: an action, a clarifying question, a refusal and why, or `look` (the vision model decides).
+    public enum Plan: Equatable { case act(Action), ask(String), refuse(String), look }
 
-    static let browsers: Set<String> = ["com.apple.Safari", "com.google.Chrome"]
+    static let browsers: Set<String> = ["com.apple.Safari", "com.google.Chrome", "company.thebrowser.Browser",
+                                        "org.mozilla.firefox", "com.brave.Browser", "com.microsoft.edgemac", "com.kagi.kagimacOS"]
 
     /// The part that needs no screen; nil when it does (browser keys, scrolling, a named click).
     static func plain(_ intent: EyeIntent) -> Plan? {
         switch intent {
-        case .open(let name), .switchTo(let name): return app(named: name).map { .act(.openApp($0)) } ?? .look
+        case .open(let name), .switchTo(let name):
+            switch EyeApps.shared.match(name) {
+            case .one(let app): return .act(.openApp(app.bundleID))
+            case .ambiguous(let list): return .ask(EyeApps.askChoices(list))
+            case .none: return .look
+            }
         case .url(let address): return .act(.openURL(address))
         case .search(let words):
             var query = CharacterSet.urlQueryAllowed
@@ -77,22 +83,21 @@ public enum EyeHands {
         }
     }
 
-    @MainActor public static func isFront(_ app: String) -> Bool {
-        applications[app].map { $0 == NSWorkspace.shared.frontmostApplication?.bundleIdentifier } ?? false
+    @MainActor public static func isFront(_ bundleOrName: String) -> Bool {
+        guard let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier else { return false }
+        if front == bundleOrName { return true }
+        if case .one(let app) = EyeApps.shared.match(bundleOrName) { return front == app.bundleID }
+        return false
     }
 
-    /// The Eye name of an app as said ("사파리", "텍스트 편집", "safari"), or nil when Eye cannot open it.
+    /// Bundle ID of an installed app as said ("사파리", "메일", "텍스트 편집"), or nil when unknown or ambiguous.
     public static func app(named said: String) -> String? {
-        let key = said.lowercased().filter { !$0.isWhitespace }
-        return openNames[key] ?? applications.keys.first { $0.lowercased() == key }
+        if case .one(let info) = EyeApps.shared.match(said) { return info.bundleID }
+        return nil
     }
-
-    static let openNames = ["사파리": "Safari", "safari": "Safari", "크롬": "Chrome", "chrome": "Chrome", "구글크롬": "Chrome", "googlechrome": "Chrome",
-                            "계산기": "Calculator", "calculator": "Calculator", "텍스트편집기": "TextEdit", "텍스트편집": "TextEdit",
-                            "텍스트에디트": "TextEdit", "textedit": "TextEdit", "미리보기": "Preview", "preview": "Preview"]
 
     @MainActor private static func locate(_ words: String, compact: String, display: CGRect) -> Action? {
-        guard let app = NSWorkspace.shared.frontmostApplication, supported(app.bundleIdentifier), AXIsProcessTrusted() else { return nil }
+        guard let app = NSWorkspace.shared.frontmostApplication, allowedApp(app.bundleIdentifier), AXIsProcessTrusted() else { return nil }
         let up = ["scrollup", "위로스크롤해", "위로스크롤"].contains(compact)
         if up || ["scrolldown", "아래로스크롤해", "아래로스크롤"].contains(compact) {
             guard let window = MacControl.window(app), let frame = MacControl.frame(window) else { return nil }
@@ -138,7 +143,7 @@ public enum EyeHands {
     }
 
     @MainActor public static func matchesLabel(_ label: String, at point: CGPoint) -> Bool {
-        guard let app = NSWorkspace.shared.frontmostApplication, supported(app.bundleIdentifier),
+        guard let app = NSWorkspace.shared.frontmostApplication, allowedApp(app.bundleIdentifier),
               let snapshot = MacControl.readWindow(app), snapshot.complete else { return false }
         let matches = zip(snapshot.items, snapshot.elements).filter { item, _ in
             item.label.lowercased() == label && !item.state.contains("disabled") && MacControl.pressRoles.contains(item.role)
@@ -153,13 +158,10 @@ public enum EyeHands {
                                     "cmd+n", "cmd+s", "cmd+return", "cmd+shift+t", "cmd+tab", "cmd+[", "cmd+]", "cmd+r"]
     public static func allowedKey(_ keys: String) -> Bool { Self.keys.contains(keys.lowercased().replacingOccurrences(of: " ", with: "")) }
 
-    static let applications = ["Safari": "com.apple.Safari", "Chrome": "com.google.Chrome",
-                               "TextEdit": "com.apple.TextEdit", "Calculator": "com.apple.calculator",
-                               "Preview": "com.apple.Preview"]
-
-    static func supported(_ bundle: String?) -> Bool {
-        guard let bundle else { return false }
-        return applications.values.contains(bundle)
+    /// Any installed app except AI Illuminati itself (W3 removed the 5-app whitelist; MacControl still guards sensitive apps).
+    static func allowedApp(_ bundle: String?) -> Bool {
+        guard let bundle, !bundle.isEmpty else { return false }
+        return bundle != Bundle.main.bundleIdentifier
     }
 
     // Retain the actual AX object. Two fields in the same app can have identical labels.
@@ -213,7 +215,12 @@ public enum EyeHands {
         var destination: CGPoint?
         switch action {
         case .openApp, .openURL:
-            if case .openApp(let name) = action, applications[name] == nil { return stale }
+            if case .openApp(let bundle) = action {
+                if !allowedApp(bundle) { return covered }
+                guard NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundle) != nil else {
+                    return L("'\(bundle)' 앱을 찾지 못했어요.", "Could not find app '\(bundle)'.")
+                }
+            }
             guard let session = MacControl.session(scope), AXIsProcessTrusted(),
                   let front = seen.front else { return stale }
             session.eyeCard = card
@@ -235,8 +242,8 @@ public enum EyeHands {
         let original = point == nil ? seen.field : target(point)
         guard let original else { return L("손쉬운 사용으로 대상을 확인하지 못했어요.", "Could not verify the Accessibility target.") }
         if original.pid == ProcessInfo.processInfo.processIdentifier { return covered }
-        guard let app = NSRunningApplication(processIdentifier: original.pid), supported(app.bundleIdentifier) else {
-            return L("Eye는 아직 이 앱을 못 다뤄요 (Safari, Chrome, TextEdit, 계산기, 미리보기만).", "Eye cannot use this app yet (only Safari, Chrome, TextEdit, Calculator, Preview).")
+        guard let app = NSRunningApplication(processIdentifier: original.pid), allowedApp(app.bundleIdentifier) else {
+            return covered
         }
         guard original.pid == front, point.map({ seen.display.contains($0) }) ?? true else { return stale }
         let drop = destination.flatMap { target($0) }
@@ -306,10 +313,16 @@ public enum EyeHands {
             if right { arguments["button"] = "right" }
             if double { arguments["double"] = true }
             result = await MacControl.perform("mac_click", arguments, scope: scope)
-        case .openApp(let name):
-            guard let bundle = applications[name] else {
-                return (false, L("허용하지 않은 앱이에요.", "This app is not allowed."))
+        case .openApp(let bundleOrName):
+            let bundle: String
+            if bundleOrName.contains("."), NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleOrName) != nil {
+                bundle = bundleOrName
+            } else if case .one(let info) = EyeApps.shared.match(bundleOrName) {
+                bundle = info.bundleID
+            } else {
+                return (false, L("'\(bundleOrName)' 앱을 찾지 못했어요.", "Could not find app '\(bundleOrName)'."))
             }
+            guard allowedApp(bundle) else { return (false, L("AI Illuminati 자체는 열 수 없어요.", "Cannot open AI Illuminati itself.")) }
             result = await MacControl.perform("mac_open", ["app": bundle], scope: scope)
         case .openURL(let address):
             result = await MacControl.perform("mac_open", ["url": address], scope: scope)

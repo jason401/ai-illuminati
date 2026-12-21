@@ -449,7 +449,9 @@ struct EyeLagRow: Encodable {
     /// A clause's words for the panel's second line, before it runs.
     static func describe(_ intent: EyeIntent) -> String {
         switch intent {
-        case .open(let name), .switchTo(let name): return L("\(EyeHands.app(named: name) ?? name) 열기", "Open \(EyeHands.app(named: name) ?? name)")
+        case .open(let name), .switchTo(let name):
+            let label = EyeHands.app(named: name).map { EyeApps.shared.name(for: $0) } ?? name
+            return L("\(label) 열기", "Open \(label)")
         case .url(let address): return L("열기 ", "Open ") + (URL(string: address)?.host ?? address)
         case .search(let words): return L("검색 ", "Search ") + "\"" + words + "\""
         case .type(let text): return L("입력", "Type") + " \"" + String(text.prefix(24)) + "\""
@@ -472,7 +474,7 @@ struct EyeLagRow: Encodable {
     }
 
     private func run(_ goal: String, turn scope: UUID, context: String) {
-        let clauses = EyeIntents.parse(goal, isApp: { EyeHands.app(named: $0) != nil })
+        let clauses = EyeIntents.parse(goal, isApp: { EyeApps.shared.knows($0) })
         turns.understood(scope, clauses.map { EyeStep(Self.describe($0.intent)) })
         if let only = clauses.first, clauses.count == 1 {
             switch only.intent {
@@ -542,7 +544,9 @@ struct EyeLagRow: Encodable {
     /// What the panel's second line calls an action.
     static func describe(_ action: EyeHands.Action) -> String {
         switch action {
-        case .openApp(let name): return L("\(name) 열기", "Open \(name)")
+        case .openApp(let bundle):
+            let label = EyeApps.shared.name(for: bundle)
+            return L("\(label) 열기", "Open \(label)")
         case .openURL(let address): return L("열기 ", "Open ") + (URL(string: address)?.host ?? address)
         case .click(_, let right, let twice): return right ? L("오른쪽 클릭", "Right-click") : twice ? L("두 번 클릭", "Double-click") : L("누르기", "Click")
         case .drag: return L("끌기", "Drag")
@@ -601,6 +605,7 @@ struct EyeLagRow: Encodable {
                 turns.mark(scope, step: step, .doing)
                 switch EyeHands.plan(steps[step].intent, display: eyes.screen) {
                 case .act(let a): direct = a
+                case .ask(let question): turns.mark(scope, step: step, .cancelled); return .asked(question)
                 case .refuse(let why): turns.mark(scope, step: step, .failed); return .failed(why)
                 case .look:
                     // A rule step the rules could not place (no unique label): the model does it and what follows.
@@ -798,7 +803,9 @@ struct EyeLagRow: Encodable {
             }
         }
         switch a.action {
-        case "open_app": return a.text.map { .openApp($0) }
+        case "open_app":
+            guard let said = a.text, case .one(let info) = EyeApps.shared.match(said) else { return nil }
+            return .openApp(info.bundleID)
         case "type": return a.text.map { .type($0) }
         case "key": return a.text.map { .key($0) }
         default: return nil
@@ -1040,6 +1047,7 @@ private final class EyeWindow: NSPanel {
 
     func show(focus: Bool) {
         if window == nil { make() }
+        EyeApps.shared.refresh()
         controller.checkControlSpace()
         refresh()
         place()

@@ -31,7 +31,7 @@ def _point(verb):
 TEMPLATES = [_point(v) for v in POINT] + [
     [START + 'scroll", "point_2d": [', INT, ", ", INT, '], "direction": "', ("up", "down"), '"}'],
     [START + 'drag", "point_2d": [', INT, ", ", INT, '], "to": [', INT, ", ", INT, "]}"],
-    [START + 'open_app", "app": "', ("Safari", "Chrome", "TextEdit", "Calculator", "Preview"), '"}'],
+    [START + 'open_app", "app": "', STR, '"}'],
     [START + 'type", "text": "', STR, '"}'],
     [START + 'key", "keys": "', STR, '"}'],
     [START + 'wait"}'],

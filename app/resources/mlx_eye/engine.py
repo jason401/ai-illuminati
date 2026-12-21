@@ -36,7 +36,6 @@ SYSTEM = (
     '{"action": "scroll", "point_2d": [x, y], "direction": "down"}\n'
     '{"action": "type", "text": "..."}\n'
     '{"action": "open_app", "app": "Calculator"}\n'
-    'Apps: Safari, Chrome, TextEdit, Calculator, Preview.\n'
     '{"action": "drag", "point_2d": [x, y], "to": [x2, y2]}\n'
     '{"action": "key", "keys": "cmd+l"}\n'
     '{"action": "wait"}\n'

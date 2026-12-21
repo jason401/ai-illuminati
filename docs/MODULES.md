@@ -1383,8 +1383,12 @@ and goal loop keep one result per said or typed request (a second end is refused
 so typed requests are read like said ones, and `Heard.reply`/`.unclear` carry short answers and stalled sentences.
 Eye intent (2026-12-22, W2): `EyeIntent` (`code`, `byRule`) and `EyeIntents` (`parse`, `split`, `compact`, `intent`,
 `clickLabel`) are pure values turning spoken/typed clauses into intents before `EyeHands.plan(_:display:)` (`Plan`,
-`Action.openURL`, `app(named:)`, `isFront(_:)`) maps rule clauses to actions or refusals while passing screen-dependent
-clauses to the vision model; tested by mode2 `testEyeIntent` (120-sentence table).
+`Action.openURL`, `app(named:)`, `isFront(_:)`) maps rule clauses to actions, clarifying questions or refusals while
+passing screen-dependent clauses to the vision model; tested by mode2 `testEyeIntent` (120-sentence table).
+Eye apps (2026-12-22, W3): `EyeApps` (`shared`, `all`, `refresh`, `match`, `app(bundleID:)`, `name(for:)`, `knows`,
+`askChoices`, `decompose`, `jamoDistance`), `EyeAppInfo` and `EyeAppMatch` index all installed macOS GUI apps with
+Korean/English localized names, aliases and Jamo edit distance, removing the 5-app whitelist while asking on ambiguous
+stems (`EyeHands.Plan.ask`); tested in mode2 `testEye`.
 
 Eye of Providence (2026-12-21): `EyeScreen` (macOS 14+) streams the main display at 1x points with ScreenCaptureKit, AI
 Illuminati's own windows left out, and counts a 16-point tile as changed only when its pixels differ; `versions`,

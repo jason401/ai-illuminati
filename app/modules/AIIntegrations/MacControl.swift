@@ -456,9 +456,6 @@ extension MacControl {
         var target = resolve()
         var asked = false, confirmed = risky == nil
         while true {
-            if session.account.id == EyeHands.accountID, !EyeHands.supported(target.bundle) {
-                throw HandError(message: L("Eye는 아직 이 앱을 못 다뤄요 (Safari, Chrome, TextEdit, 계산기, 미리보기만).", "Eye cannot use this app yet (only Safari, Chrome, TextEdit, Calculator, Preview)."))
-            }
             let rule = AICapabilities.rule(session.account, capability)
             let decision = verdict(rule: rule, bundle: target.bundle, own: target.own, secure: typing && secureFocus(),
                                    allowed: session.allowedApps, refused: session.refusedApps)

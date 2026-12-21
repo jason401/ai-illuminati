@@ -18,9 +18,9 @@ func testEye() {
     motion.note([7], at: 0.5)
     motion.note([7], at: 1)
     expect(motion.moving(7, at: 1.5) && !motion.moving(8, at: 1.5) && !motion.moving(7, at: 2.3), "animation settles without masking other tiles")
-    expect(EyeHands.supported("com.apple.Safari") && !EyeHands.supported("com.apple.finder") &&
-           !EyeHands.supported("com.apple.mail") && !EyeHands.supported("com.apple.systempreferences") &&
-           !EyeHands.supported(nil), "execution is restricted to known apps")
+    expect(EyeHands.allowedApp("com.apple.Safari") && EyeHands.allowedApp("com.apple.finder") &&
+           EyeHands.allowedApp("com.apple.mail") && EyeHands.allowedApp("com.apple.systempreferences") &&
+           !EyeHands.allowedApp(nil) && !EyeHands.allowedApp(""), "W3: any installed app except empty/own is allowed")
     let chat = Discussion(model: AppModel())
     let first = UUID(), second = UUID()
     let room = chat.recordEye(first, goal: "observe", line: "proposed")
@@ -76,14 +76,14 @@ func testEye() {
     expect(answer.action == "click" && answer.x == 854 && answer.point == CGPoint(x: 1291.2, y: 285.8) && answer.valid, "a click answer")
     // The rules' actions for one request (no screen needed): EyeIntents reads it, EyeHands.plain acts.
     func literal(_ said: String) -> EyeHands.Action? {
-        let clauses = EyeIntents.parse(said, isApp: { EyeHands.app(named: $0) != nil })
+        let clauses = EyeIntents.parse(said, isApp: { EyeApps.shared.knows($0) })
         guard clauses.count == 1, case .act(let action)? = EyeHands.plain(clauses[0].intent) else { return nil }
         return action
     }
-    expect(literal("계산기 열어") == .openApp("Calculator") && literal("Open TextEdit") == .openApp("TextEdit"),
-           "launch commands name one supported application")
-    expect(literal("open Terminal") == nil && literal("Open Safari then type Hello") == nil,
-           "unsupported or compound requests cannot take the launch shortcut")
+    expect(literal("계산기 열어") == .openApp("com.apple.calculator") && literal("Open TextEdit") == .openApp("com.apple.TextEdit"),
+           "launch commands resolve to bundle IDs")
+    expect(literal("open Terminal") == .openApp("com.apple.Terminal") && literal("메일 열어") == .openApp("com.apple.mail")
+           && literal("Open Safari then type Hello") == nil, "all installed apps launch; compound requests split")
     expect(literal("open https://example.com") == .openURL("https://example.com") && literal("애플 닷컴 들어가") == .openURL("https://apple.com"),
            "an address opens as a web page")
     expect(literal("날씨 검색해") == .openURL("https://www.google.com/search?q=%EB%82%A0%EC%94%A8")
@@ -94,7 +94,32 @@ func testEye() {
            && EyeHands.plain(.model("가장 최신 메일 열어")) == .look && EyeHands.plain(.newTab) == nil, "a refusal says why; the model looks")
     let drag = EyeEngine.Answer.from(["action": ["do": "drag"], "point": [10, 11], "destination": [72, 73], "valid": true])
     expect(drag.point == CGPoint(x: 10, y: 11) && drag.destination == CGPoint(x: 72, y: 73), "drag endpoints are separate")
-    expect(!EyeHands.supported("com.apple.Terminal") && EyeHands.applications.count == 5, "only the five named apps")
+    // W3: EyeApps pure matching (exact, alias, Jamo typo, ambiguous prefix) and live Mac scan.
+    let fakeApps = [
+        EyeAppInfo(bundleID: "com.apple.Preview", name: "미리보기", names: ["Preview", "미리보기", "프리뷰"]),
+        EyeAppInfo(bundleID: "com.apple.reminders", name: "미리 알림", names: ["Reminders", "미리 알림", "리마인더"]),
+        EyeAppInfo(bundleID: "com.apple.Safari", name: "Safari", names: ["Safari", "사파리"]),
+        EyeAppInfo(bundleID: "com.google.Chrome", name: "Google Chrome", names: ["Google Chrome", "Chrome", "크롬"]),
+        EyeAppInfo(bundleID: "com.kakao.KakaoTalkMac", name: "KakaoTalk", names: ["KakaoTalk", "카카오톡", "카톡"]),
+    ]
+    expect(EyeApps.match("사파리", in: fakeApps) == .one(fakeApps[2]) && EyeApps.match("카톡", in: fakeApps) == .one(fakeApps[4])
+           && EyeApps.match("구글 크롬", in: fakeApps) == .one(fakeApps[3]), "exact and alias matches")
+    expect(EyeApps.match("사파라", in: fakeApps) == .one(fakeApps[2]), "small Jamo edit distance finds the unique app")
+    if case .ambiguous(let list) = EyeApps.match("미리", in: fakeApps) {
+        expect(list.count == 2 && EyeApps.askChoices(list).contains("①") && EyeApps.askChoices(list).contains("②"), "ambiguous stem asks")
+    } else { expect(false, "미리 must be ambiguous between Preview and Reminders") }
+    expect(EyeApps.match("없는앱이름xyz", in: fakeApps) == .none, "unknown app returns none")
+    let installed = EyeApps.shared.all
+    expect(installed.count >= 10, "live Mac scan finds installed GUI apps (\(installed.count))")
+    for (said, bundle) in [("사파리", "com.apple.Safari"), ("Safari", "com.apple.Safari"), ("파인더", "com.apple.finder"),
+                           ("계산기", "com.apple.calculator"), ("메모", "com.apple.Notes"), ("메일", "com.apple.mail"),
+                           ("터미널", "com.apple.Terminal"), ("미리보기", "com.apple.Preview"), ("텍스트 편집", "com.apple.TextEdit")] {
+        if case .one(let info) = EyeApps.shared.match(said) {
+            expect(info.bundleID == bundle, "live match \(said) → \(bundle), got \(info.bundleID)")
+        } else {
+            expect(false, "live match failed for \(said)")
+        }
+    }
     expect(EyeHands.clickLabel("Click the Refresh button") == "refresh" && EyeHands.clickLabel("검색 버튼 눌러") == "검색",
            "click commands extract literal labels")
     expect(EyeEngine.rekeyShare(EyeEngine.models[2]) == 0.004, "0.8B is not 8B")
@@ -163,13 +188,14 @@ func testEye() {
     expect(stalled.stalled(now: t0.addingTimeInterval(EyeSpeech.Phrase.stall)) == .unclear("사파리 열") && stalled.shown.isEmpty
            && stalled.stalled(now: t0.addingTimeInterval(20)) == nil, "a stalled sentence is reported once")
 
-    // Opening an app, said in many ways (W1: the open variants).
-    for said in ["사파리 열어", "사파리 좀 열어줘", "사파리를 열어봐", "Safari 열어주세요", "크롬 띄워", "크롬 띄워봐", "계산기 켜줘", "계산기 실행해",
-                 "텍스트 편집 열어", "텍스트 편집기 실행시켜", "미리 보기 열어", "open safari", "Open Chrome.", "launch calculator"] {
+    // Opening an app, said in many ways (W1/W3: open variants across all installed apps).
+    for said in ["사파리 열어", "사파리 좀 열어줘", "사파리를 열어봐", "Safari 열어주세요", "계산기 켜줘", "계산기 실행해",
+                 "텍스트 편집 열어", "텍스트 편집기 실행시켜", "미리 보기 열어", "메일 열어", "메모 열어줘", "파인더 띄워",
+                 "open safari", "launch calculator"] {
         expect(literal(said).map { if case .openApp = $0 { return true }; return false } == true, "opens an app: " + said)
     }
-    expect(literal("크롬 열어") == .openApp("Chrome") && literal("텍스트 편집 열어") == .openApp("TextEdit"), "the right app")
-    for said in ["사파리 열지 마", "사파리 열고 애플 검색해", "사파리에서 열어", "터미널 열어"] {
+    expect(literal("사파리 열어") == .openApp("com.apple.Safari") && literal("텍스트 편집 열어") == .openApp("com.apple.TextEdit"), "the right app")
+    for said in ["사파리 열지 마", "사파리 열고 애플 검색해", "사파리에서 열어", "없는앱12345 열어"] {
         expect(literal(said) == nil, "not a plain launch: " + said)
     }
 

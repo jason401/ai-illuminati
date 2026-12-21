@@ -111,11 +111,11 @@ EyeEngine.Priority.preAction | case preAction
 EyeEngine.Priority.speechStart | case speechStart
 EyeEngine.checkpoint(_:) | static func checkpoint(_ name: String = "clean") -> Result<Int, EyeEngine.Failure>
 EyeEngine.decide(goal:note:maxTokens:fromCheckpoint:restoreAfter:) | static func decide(goal: String?, note: String = "", maxTokens: Int = 64, fromCheckpoint: String? = nil, restoreAfter: Bool = false) -> Result<EyeEngine.Answer, EyeEngine.Failure>
-EyeEngine.delta(_:note:priority:budget:allowMulti:) | static func delta(_ crops: [(png: Data, rect: CGRect)], note: String = "", priority: EyeEngine.Priority = .normal, budget: Int = 640, allowMulti: Bool = false) -> Result<EyeEngine.Fed, EyeEngine.Failure>
+EyeEngine.delta(_:note:priority:budget:allowMulti:saveCheckpoint:) | static func delta(_ crops: [(png: Data, rect: CGRect)], note: String = "", priority: EyeEngine.Priority = .normal, budget: Int = 640, allowMulti: Bool = false, saveCheckpoint: String? = nil) -> Result<EyeEngine.Fed, EyeEngine.Failure>
 EyeEngine.engineReady | static var engineReady: Bool { get }
 EyeEngine.install(progress:) | static func install(progress: @escaping (String) -> Void) -> String?
 EyeEngine.isOn | static var isOn: Bool { get }
-EyeEngine.keyframe(png:screen:note:budget:priority:instructions:) | static func keyframe(png: Data, screen: CGSize, note: String = "", budget: Int = 1280, priority: EyeEngine.Priority = .normal, instructions: String = "") -> Result<EyeEngine.Fed, EyeEngine.Failure>
+EyeEngine.keyframe(png:screen:note:budget:priority:instructions:saveCheckpoint:) | static func keyframe(png: Data, screen: CGSize, note: String = "", budget: Int = 1280, priority: EyeEngine.Priority = .normal, instructions: String = "", saveCheckpoint: String? = nil) -> Result<EyeEngine.Fed, EyeEngine.Failure>
 EyeEngine.model | static var model: String { get set }
 EyeEngine.modelReady(_:) | static func modelReady(_ repo: String) -> Bool
 EyeEngine.models | static let models: [String]

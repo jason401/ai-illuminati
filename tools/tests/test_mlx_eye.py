@@ -239,10 +239,16 @@ class SessionTurns(unittest.TestCase):
         self.assertGreater(s.length, clean_len)
         s.restore("clean")
         self.assertEqual(s.length, clean_len)
-        # Multi-crop background delta allowed when allow_multi=True
-        d = s.delta([(PNG, [0, 0, 100, 100]), (PNG, [200, 200, 100, 100])], allow_multi=True)
+        # Multi-crop background delta allowed when allow_multi=True, and atomic save_checkpoint updates C in one step
+        d = s.delta([(PNG, [0, 0, 100, 100]), (PNG, [200, 200, 100, 100])], allow_multi=True, save_checkpoint="clean")
         self.assertEqual(len(d["pictures"]), 2)
         self.assertIsNone(s.focus)
+        updated_clean = s.length
+        # Mid-goal keyframe without save_checkpoint must preserve existing clean checkpoint C
+        s.keyframe(PNG, [1000, 600], note="mid-goal refresh")
+        self.assertTrue(s.has_checkpoint("clean"))
+        s.restore("clean")
+        self.assertEqual(s.length, updated_clean)
 
     def test_custom_instructions_in_keyframe_system_prompt(self):
         backend, s = self.session('{"action": "wait"}')

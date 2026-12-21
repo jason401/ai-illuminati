@@ -156,8 +156,10 @@ struct EyeLagRow: Encodable {
     private var generation = 0                  // W7: bumps on stop/replace/correction so stale inference is dropped
     private var appendedClauses: [(text: String, intent: EyeIntent)] = []   // W7: mid-flight "그리고 ..." additions
     private var lastDoneSummaries: [String] = []                            // W7: completed steps carried on steer
-    private var earlyDone: (turnID: UUID, intents: [EyeIntent], labels: [String])? // W7: executed mid-speech
-    private var speculative: (turnID: UUID, text: String, answer: EyeEngine.Answer, marks: EyeMarkSnapshot?)?
+    private var earlyDone: (turnID: UUID, intents: [EyeIntent], labels: [String], at: Date)? // W7: executed mid-speech
+    private var earlyTask: Task<Void, Never>?                                                // W7: in-flight early execution
+    private var activeVoiceTurnID: UUID?                                                     // W7: current voice turn ID
+    private var speculative: (turnID: UUID, text: String, answer: EyeEngine.Answer, marks: EyeMarkSnapshot?, at: Date)?
     private var specTask: Task<Void, Never>?
     private var recent: (goal: String, action: String, at: Date)?
     private static func name(_ action: EyeHands.Action) -> String {
@@ -467,18 +469,15 @@ struct EyeLagRow: Encodable {
         let needsKey = !hasCleanCheckpoint || share >= EyeEngine.rekeyShare(EyeEngine.model) || rects.count > Self.maxCrops
         if needsKey {
             if !allowKeyframe {
-                // During speech, avoid a slow full keyframe: send a single merged bounding box crop if anything changed.
+                // During speech, avoid a slow full keyframe: send a single merged bounding box crop and save C atomically.
                 let rawRects = eyes.rects(since: shown, unit: unit)
                 guard let merged = rawRects.reduce(nil as CGRect?, { acc, r in acc.map { $0.union(r) } ?? r }),
                       let png = eyes.png(merged.integral) else { return }
-                let r = await Task.detached { EyeEngine.delta([(png: png, rect: merged.integral)], priority: priority, budget: 384, allowMulti: true) }.value
+                let r = await Task.detached { EyeEngine.delta([(png: png, rect: merged.integral)], priority: priority, budget: 384, allowMulti: true, saveCheckpoint: "clean") }.value
                 guard !Task.isCancelled, self.eyes === eyes, !branchDirty else { return }
                 if case .success(let fed) = r, !fed.skipped {
                     rekeyOnChange = fed.needKeyframe
-                    shown = versions
-                    if case .success = await Task.detached(operation: { EyeEngine.checkpoint("clean") }).value {
-                        hasCleanCheckpoint = true; cleanShown = versions
-                    }
+                    shown = versions; hasCleanCheckpoint = true; cleanShown = versions
                 }
                 return
             }
@@ -486,14 +485,12 @@ struct EyeLagRow: Encodable {
             let size = eyes.screen.size
             let budget = EyeEngine.model == EyeEngine.models[0] ? 960 : 1280
             let instr = EyeInstructions.promptSuffix(for: self.instructions)
-            let r = await Task.detached { EyeEngine.keyframe(png: png, screen: size, budget: budget, priority: priority, instructions: instr) }.value
+            let r = await Task.detached { EyeEngine.keyframe(png: png, screen: size, budget: budget, priority: priority, instructions: instr, saveCheckpoint: "clean") }.value
             guard !Task.isCancelled, self.eyes === eyes, !branchDirty else { return }
             if case .success(let fed) = r, !fed.skipped {
                 unit = fed.unitPoints ?? unit
                 keySeen = versions; shown = versions; rekeyOnChange = false; lastBgFeed = Date()
-                if case .success = await Task.detached(operation: { EyeEngine.checkpoint("clean") }).value {
-                    hasCleanCheckpoint = true; cleanShown = versions
-                }
+                hasCleanCheckpoint = true; cleanShown = versions
             }
             return
         }
@@ -504,14 +501,12 @@ struct EyeLagRow: Encodable {
             return eyes.png(rect).map { (png: $0, rect: rect) }
         }
         guard !crops.isEmpty else { return }
-        let r = await Task.detached { EyeEngine.delta(crops, priority: priority, budget: budget, allowMulti: true) }.value
+        let r = await Task.detached { EyeEngine.delta(crops, priority: priority, budget: budget, allowMulti: true, saveCheckpoint: "clean") }.value
         guard !Task.isCancelled, self.eyes === eyes, !branchDirty else { return }
         if case .success(let fed) = r, !fed.skipped {
             rekeyOnChange = fed.needKeyframe
             shown = versions; lastBgFeed = Date()
-            if case .success = await Task.detached(operation: { EyeEngine.checkpoint("clean") }).value {
-                hasCleanCheckpoint = true; cleanShown = versions
-            }
+            hasCleanCheckpoint = true; cleanShown = versions
         }
     }
 
@@ -544,21 +539,28 @@ struct EyeLagRow: Encodable {
     func submit(_ text: String, voice: Bool, as given: EyeSpeech.Heard? = nil) -> UUID? {
         let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let heard = given ?? EyeSpeech.heard(words)
-        if case .nothing = heard, voice || words.isEmpty { return nil }
+        let voiceTurnID = voice ? activeVoiceTurnID : nil
+        activeVoiceTurnID = nil
+        if !voice { earlyTask?.cancel(); earlyTask = nil; earlyDone = nil; speculative = nil }
+        if case .nothing = heard, voice || words.isEmpty { earlyDone = nil; speculative = nil; return nil }
         let id = turns.begin(words, voice: voice)
         room = record?(id, words, voice ? "🎙" : "⌨︎") ?? room
         panel.refresh()
         switch heard {
         case .nothing:
+            earlyDone = nil; speculative = nil
             finish(id, .failed(L("무슨 뜻인지 모르겠어. 할 일을 써줘.", "I did not get that. Type a goal.")))
         case .unclear:
+            earlyDone = nil; speculative = nil
             finish(id, .failed(L("잘 안 들렸어. 다시 말해줘.", "I could not hear that well. Say it again.")))
         case .stop:
+            earlyTask?.cancel(); earlyTask = nil; earlyDone = nil; speculative = nil
             turns.understood(id, [EyeStep(L("멈추기", "Stop"), .done)])
             if scope == nil { finish(id, .answered(L("멈출 일이 없어.", "Nothing to stop."))); break }
             stopGoal(voice ? L("말로 멈춤", "Stopped by voice") : L("사용자가 멈춤", "Stopped by the user"))
             finish(id, .stopped(""))
         case .reply(let answer):
+            earlyDone = nil; speculative = nil
             // W10: yes/no reply to an ambiguous hearing confirmation ("Safari 말이야?").
             if let ph = pendingHearing, Date().timeIntervalSince(ph.at) < 120 {
                 pendingHearing = nil
@@ -566,7 +568,7 @@ struct EyeLagRow: Encodable {
                 let isYes = ["응", "어응", "네", "예", "넵", "넹", "ㅇㅇ", "그래", "맞아", "ok", "okay", "yes", "yeah", "yep"].contains(lower)
                 if isYes {
                     turns.corrected(id, ph.candidate)
-                    start(ph.candidate, turn: id, context: "")
+                    start(ph.candidate, turn: id, context: "", voiceTurnID: nil)
                 } else {
                     finish(id, .answered(L("알았어, 취소할게. 다시 말해줘.", "OK, cancelled. Say it again.")))
                 }
@@ -577,7 +579,7 @@ struct EyeLagRow: Encodable {
                 break
             }
             asked = nil
-            start(q.goal, turn: id, context: "You asked: \(q.question)\nThe user answered: \(answer)\n")
+            start(q.goal, turn: id, context: "You asked: \(q.question)\nThe user answered: \(answer)\n", voiceTurnID: nil)
         case .goal(let rawGoal):
             var goal = rawGoal
             // W10: correct spoken mishearings using installed apps & visible UI labels, showing "→ 고침: ..." on line 1.
@@ -589,6 +591,7 @@ struct EyeLagRow: Encodable {
                     turns.corrected(id, fixed)
                     panel.refresh()
                 case .ask(let question, let candidate):
+                    earlyDone = nil; speculative = nil
                     pendingHearing = (candidate, Date())
                     finish(id, .asked(question))
                     return id
@@ -600,16 +603,17 @@ struct EyeLagRow: Encodable {
                 context = "Earlier request: \(q.goal)\nYou asked: \(q.question)\nThis may be the user's answer.\n"
             }
             asked = nil
-            start(goal, turn: id, context: context)
+            start(goal, turn: id, context: context, voiceTurnID: voiceTurnID)
         }
         return id
     }
 
-    private func start(_ goal: String, turn id: UUID, context: String) {
+    private func start(_ goal: String, turn id: UUID, context: String, voiceTurnID: UUID? = nil) {
         if state == .idle, !EyeEngine.isOn { turnOff(why: L("Eye 모델이 꺼졌어요.", "The Eye model stopped.")) }
-        if let why = cannotStart() { return finish(id, .failed(why)) }
+        if let why = cannotStart() { earlyDone = nil; speculative = nil; return finish(id, .failed(why)) }
         // W7: classify mid-flight steering (correct / append / replace) when a goal is already running.
         if let activeScope = scope {
+            earlyDone = nil; speculative = nil
             let steer = EyeSteer.classify(goal, running: true)
             switch steer {
             case .append(let extra):
@@ -622,16 +626,16 @@ struct EyeLagRow: Encodable {
             case .correct(let fixed):
                 let prefix = lastDoneSummaries.isEmpty ? "" : "Already completed (do not repeat): " + lastDoneSummaries.joined(separator: "; ") + "\n"
                 stopGoal(L("방향 수정으로 바꿈", "Redirected by correction"))
-                run(fixed, turn: id, context: prefix + context)
+                run(fixed, turn: id, context: prefix + context, voiceTurnID: nil)
                 return
             case .replace:
                 let prefix = lastDoneSummaries.isEmpty ? "" : "Earlier completed steps (reference only): " + lastDoneSummaries.joined(separator: "; ") + "\n"
                 stopGoal(L("새 말로 바꿈", "Replaced by a new request"))
-                run(goal, turn: id, context: prefix + context)
+                run(goal, turn: id, context: prefix + context, voiceTurnID: nil)
                 return
             }
         }
-        run(goal, turn: id, context: context)
+        run(goal, turn: id, context: context, voiceTurnID: voiceTurnID)
     }
 
     /// Why a goal cannot start now, in the panel's words; nil when it can.
@@ -694,38 +698,22 @@ struct EyeLagRow: Encodable {
         }
     }
 
-    private func run(_ goal: String, turn scope: UUID, context: String) {
-        var clauses = EyeIntents.parse(goal, isApp: { EyeApps.shared.knows($0) })
-        var earlySteps: [EyeStep] = []
-        var earlyNote = ""
-        if let early = earlyDone {
-            earlyDone = nil
-            // If the user corrected right after an early-started app, explain clearly without closing it.
-            if case .correct(let fixed) = EyeSteer.classify(goal, running: true) {
-                earlyNote = early.labels.joined(separator: ", ") + L("는 이미 열었어 → ", " already opened → ")
-                clauses = EyeIntents.parse(fixed, isApp: { EyeApps.shared.knows($0) })
-            } else {
-                let remaining = EyeSteer.droppingEarly(clauses, early: early.intents)
-                let droppedCount = clauses.count - remaining.count
-                if droppedCount > 0 {
-                    earlySteps = early.labels.prefix(droppedCount).map {
-                        EyeStep($0 + L("(말하는 중 실행)", " (ran while speaking)"), .done)
-                    }
-                    clauses = remaining
-                }
-            }
-        }
-        turns.understood(scope, earlySteps + clauses.map { EyeStep(Self.describe($0.intent)) })
-        if clauses.isEmpty && !earlySteps.isEmpty {
-            return finish(scope, .done(earlySteps.map(\.text).joined(separator: ", ")))
-        }
-        if let only = clauses.first, clauses.count == 1 {
+    private func run(_ goal: String, turn scope: UUID, context: String, voiceTurnID: UUID? = nil) {
+        let initialClauses = EyeIntents.parse(goal, isApp: { EyeApps.shared.knows($0) })
+        if let only = initialClauses.first, initialClauses.count == 1 {
             switch only.intent {
-            case .declined: return finish(scope, .answered(L("알았어, 안 할게.", "OK, not doing it.")))
+            case .declined:
+                earlyDone = nil; speculative = nil
+                turns.understood(scope, [EyeStep(Self.describe(only.intent))])
+                return finish(scope, .answered(L("알았어, 안 할게.", "OK, not doing it.")))
             case .clear:
+                earlyDone = nil; speculative = nil
+                turns.understood(scope, [EyeStep(Self.describe(only.intent))])
                 let n = EyeOverlay.shared.clearAll()
                 return finish(scope, n > 0 ? .done(L("표시 \(n)개를 지웠어.", "Cleared \(n) overlay(s).")) : .answered(L("지울 표시가 없어.", "Nothing to clear.")))
             case .styleOverlay(let text):
+                earlyDone = nil; speculative = nil
+                turns.understood(scope, [EyeStep(Self.describe(only.intent))])
                 if EyeOverlay.shared.applyStyle(from: text) {
                     return finish(scope, .done(L("오버레이 색을 바꿨어.", "Updated overlay color.")))
                 }
@@ -733,6 +721,7 @@ struct EyeLagRow: Encodable {
             default: break
             }
         }
+        turns.understood(scope, initialClauses.map { EyeStep(Self.describe($0.intent)) })
         generation += 1
         let gen = generation
         appendedClauses = []
@@ -741,16 +730,11 @@ struct EyeLagRow: Encodable {
         self.scope = scope
         goalText = goal
         pendingSince = nil
-        say(earlyNote + L("화면 보는 중", "Looking at the screen"))
-        hands = EyeHands.begin(room: room, speed: speed, cursorMove: { pt in
-            Task { @MainActor in EyeOverlay.shared.showCursor(at: pt) }
-        }, stop: { Task { @MainActor in
-            let c = EyeController.shared
-            if c.scope == scope { c.stopGoal(L("사용자가 멈춤", "Stopped by the user")) }
-        } }, note: { line in Task { @MainActor in
-            let c = EyeController.shared
-            if c.scope == scope { c.say(line) }
-        } })
+        say(L("화면 보는 중", "Looking at the screen"))
+        // Wait for any in-flight early clause execution BEFORE starting the goal's MacControl session so two sessions never overlap.
+        let pending = draining
+        let inFlightEarly = earlyTask
+        earlyTask = nil
         // Esc twice within 1.0 s stops the goal from the start (W8: single Esc never stops Eye).
         escGuard.reset()
         let esc: (NSEvent) -> Void = { event in
@@ -765,15 +749,48 @@ struct EyeLagRow: Encodable {
         }
         if let global = NSEvent.addGlobalMonitorForEvents(matching: .keyDown, handler: esc) { escWatch.append(global) }
         if let local = NSEvent.addLocalMonitorForEvents(matching: .keyDown, handler: { esc($0); return $0 }) { escWatch.append(local) }
-        // A replaced goal's last request to the engine finishes first, so the two never mix in the model's conversation.
         restoreTask?.cancel(); restoreTask = nil
-        let pending = draining
         goalTask = Task {
             await pending?.value
+            await inFlightEarly?.value
             guard self.scope == scope, !Task.isCancelled else { return }
             self.draining = nil
+            // Reconcile early-started clauses strictly matching this voice turnID and within 15 s; always clear earlyDone.
+            var clauses = initialClauses
+            var earlySteps: [EyeStep] = []
+            if let early = self.earlyDone {
+                self.earlyDone = nil
+                if let vid = voiceTurnID, early.turnID == vid, Date().timeIntervalSince(early.at) < 15 {
+                    if case .correct(let fixed) = EyeSteer.classify(goal, running: true) {
+                        self.say(early.labels.joined(separator: ", ") + L("는 이미 열었어 → ", " already opened → "))
+                        clauses = EyeIntents.parse(fixed, isApp: { EyeApps.shared.knows($0) })
+                    } else {
+                        let remaining = EyeSteer.droppingEarly(clauses, early: early.intents)
+                        let droppedCount = clauses.count - remaining.count
+                        if droppedCount > 0 {
+                            earlySteps = early.labels.prefix(droppedCount).map {
+                                EyeStep($0 + L("(말하는 중 실행)", " (ran while speaking)"), .done)
+                            }
+                            clauses = remaining
+                        }
+                    }
+                    self.turns.understood(scope, earlySteps + clauses.map { EyeStep(Self.describe($0.intent)) })
+                    if clauses.isEmpty && !earlySteps.isEmpty {
+                        self.end(scope, .done(earlySteps.map(\.text).joined(separator: ", ")))
+                        return
+                    }
+                }
+            }
+            self.hands = EyeHands.begin(room: self.room, speed: self.speed, cursorMove: { pt in
+                Task { @MainActor in EyeOverlay.shared.showCursor(at: pt) }
+            }, stop: { Task { @MainActor in
+                let c = EyeController.shared
+                if c.scope == scope { c.stopGoal(L("사용자가 멈춤", "Stopped by the user")) }
+            } }, note: { line in Task { @MainActor in
+                let c = EyeController.shared
+                if c.scope == scope { c.say(line) }
+            } })
             // W11: keep warm screen memory C instead of resetting keySeen/shown on every goal.
-            // If an earlier goal dirtied the branch, rewind cleanly to C before starting.
             if self.branchDirty && self.hasCleanCheckpoint {
                 if case .success = await Task.detached(operation: { EyeEngine.restore("clean") }).value {
                     self.shown = self.cleanShown
@@ -782,7 +799,7 @@ struct EyeLagRow: Encodable {
                     self.hasCleanCheckpoint = false; self.keySeen = []; self.shown = []; self.branchDirty = false
                 }
             }
-            let outcome = await self.loop(clauses, scope: scope, generation: gen, stepOffset: earlySteps.count, context: context)
+            let outcome = await self.loop(clauses, scope: scope, generation: gen, stepOffset: earlySteps.count, context: context, voiceTurnID: voiceTurnID)
             self.end(scope, outcome)
         }
     }
@@ -838,7 +855,7 @@ struct EyeLagRow: Encodable {
     // Every way out returns the turn's result; `gone` only when the goal already ended elsewhere (Esc, a new request, Off).
     // The rule steps run first, in order, through the same checks as the model's; from the first step only the model
     // can do, the model gets the rest of the request as its goal (EyeIntents.parse).
-    private func loop(_ initialSteps: [(text: String, intent: EyeIntent)], scope: UUID, generation gen: Int, stepOffset: Int = 0, context extra: String) async -> EyeOutcome {
+    private func loop(_ initialSteps: [(text: String, intent: EyeIntent)], scope: UUID, generation gen: Int, stepOffset: Int = 0, context extra: String, voiceTurnID: UUID? = nil) async -> EyeOutcome {
         let gone = EyeOutcome.stopped("")
         var steps = initialSteps
         var step = 0                                  // the next rule step
@@ -972,11 +989,16 @@ struct EyeLagRow: Encodable {
                 timing = EyeTiming(kind: "direct", visionMS: 0, prefillMS: 0, decodeMS: 0, tokens: 0,
                                    decisionMS: Int(Date().timeIntervalSince(since) * 1000))
             } else {
-                // W7: reuse a matching speculative decide result if the screen hasn't changed since clean C.
+                // W7: reuse a matching speculative decide ONLY for the same voice turn, empty context, fresh (<10s), unchanged screen.
                 let specHit: (answer: EyeEngine.Answer, marks: EyeMarkSnapshot?)?
-                if !goalBranched, let spec = speculative, spec.text == goal, !eyes.needsUpdate(since: cleanShown) {
-                    specHit = (spec.answer, spec.marks)
+                if !goalBranched, let spec = speculative {
                     speculative = nil
+                    if voiceTurn, context.isEmpty, let vid = voiceTurnID, spec.turnID == vid,
+                       Date().timeIntervalSince(spec.at) < 10, spec.text == goal, !eyes.needsUpdate(since: cleanShown) {
+                        specHit = (spec.answer, spec.marks)
+                    } else {
+                        specHit = nil
+                    }
                 } else {
                     specHit = nil
                 }
@@ -1084,6 +1106,10 @@ struct EyeLagRow: Encodable {
                 if pointingMode {
                     timing.write()
                     return .failed(L("안내 요청에서는 누르지 않아. 위치를 찾지 못했어.", "Guidance never clicks; could not locate the target."))
+                }
+                if askingMode {
+                    timing.write()
+                    return .failed(L("질문 답하기에서는 화면을 조작하지 않아. 화면에서 확실히 못 찾았어.", "Questions never interact with the screen; could not find the answer clearly."))
                 }
                 guard a.valid, let proposed = self.action(a, eyes, marks: currentMarks) else {
                     timing.write()
@@ -1204,23 +1230,37 @@ struct EyeLagRow: Encodable {
                 if let second = bundledSecond {
                     try? await Task.sleep(nanoseconds: 120_000_000)
                     guard live else { return gone }
+                    let secondLooked = Date()
                     let secondIdx = turns.turn(scope)?.understood.count ?? (index + 1)
                     turns.add(scope, EyeStep(Self.describe(second), .doing))
                     let freshObs = EyeHands.observe(display: eyes.screen)
                     let beforeSecond = eyes.versions()
                     let beforeSecondState = EyeStepCheck.capture(screenChanged: false)
-                    if let why2 = EyeHands.guardAction(second, scope: hands, seen: freshObs, check: { [weak self] in
-                        guard let self, self.scope == scope, self.eyes === eyes, !self.locked, self.hearing.isEmpty else { return stale }
-                        return nil
-                    }, card: { [weak self] open in
+                    var card2Start: Date?
+                    var card2Time: TimeInterval = 0
+                    let secondCheck: () -> String? = { [weak self] in
+                        guard let self, self.scope == scope, self.eyes === eyes, !self.locked,
+                              self.hearing.isEmpty, self.lastUserInput <= secondLooked,
+                              Date().timeIntervalSince(started) - paused < Self.goalTime else { return stale }
+                        if EyeHands.isPosting(hands) { return nil }
+                        return eyes.share(since: beforeSecond) > 0.02 ? stale : nil
+                    }
+                    if let why2 = EyeHands.guardAction(second, scope: hands, seen: freshObs, check: secondCheck, card: { [weak self] open in
                         guard let self, self.scope == scope else { return }
                         self.cardOpen = open
+                        if open {
+                            card2Start = Date()
+                            self.log(L("승인 요청", "Approval requested") + " · " + Self.name(second))
+                            self.turns.progress(scope, .card(Self.describe(second)))
+                            self.panel.refresh()
+                        } else if let card2Start { card2Time += Date().timeIntervalSince(card2Start) }
                     }) {
                         turns.mark(scope, step: secondIdx, .failed)
                         return .failed(EyeStepCheck.failureLine(stepIndex: secondIdx, label: Self.describe(second), why: why2))
                     }
                     let res2 = await EyeHands.perform(second, scope: hands)
                     guard self.scope == scope else { return gone }
+                    timing.approvalMS += Int(card2Time * 1000)
                     turns.mark(scope, step: secondIdx, res2.done ? .done : .failed)
                     if !res2.done {
                         return .failed(EyeStepCheck.failureLine(stepIndex: secondIdx, label: Self.describe(second), why: res2.message))
@@ -1447,17 +1487,32 @@ struct EyeLagRow: Encodable {
         panel.giveBackKeyboard()
     }
 
-    // W7: mid-speech early execution of positive, reversible connecting clauses ("사파리 열고 ...") when W9 card-free
-    // mode is on and the user did not type in the last 2 seconds.
+    // W7: mid-speech early execution of positive, reversible connecting clauses ("사파리 열고 ...") ONLY when card-free
+    // (never triggers an approval card mid-speech for sensitive apps) and the user did not type in the last 2 seconds.
     private func handleEarlyClause(turnID: UUID, text: String) {
-        guard #available(macOS 14.0, *), state == .idle, !locked, let eyes,
+        activeVoiceTurnID = turnID
+        guard #available(macOS 14.0, *), state == .idle, !locked, earlyTask == nil, let eyes,
               AICapabilities.rule(EyeHands.account, .apps) == .on,
               Date().timeIntervalSince(lastUserInput) >= 2.0 else { return }
         guard let intent = EyeSpeech.earlyAction(clause: text, isApp: { EyeApps.shared.knows($0) }) else { return }
         if let prev = earlyDone, prev.turnID == turnID, prev.intents.contains(intent) { return }
         guard case .act(let act) = EyeHands.plan(intent, display: eyes.screen) else { return }
+        // Never trigger a mid-speech approval card: skip sensitive/blocked apps or non-card-free actions.
+        if case .openApp(let bundle) = act {
+            guard MacControl.verdict(rule: AICapabilities.rule(EyeHands.account, .apps), bundle: bundle,
+                                     own: bundle == Bundle.main.bundleIdentifier, secure: false,
+                                     allowed: [], refused: [], reaskSensitive: true) == .allow else { return }
+        } else if case .scroll = act {
+            let frontBundle = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? ""
+            guard MacControl.verdict(rule: AICapabilities.rule(EyeHands.account, .input), bundle: frontBundle,
+                                     own: frontBundle == Bundle.main.bundleIdentifier, secure: false,
+                                     allowed: [], refused: [], reaskSensitive: true) == .allow else { return }
+        } else {
+            return
+        }
         let label = Self.describe(intent)
-        Task { [weak self] in
+        earlyTask = Task { [weak self] in
+            defer { Task { @MainActor in self?.earlyTask = nil } }
             guard let self, self.state == .idle else { return }
             let earlyScope = EyeHands.begin(room: self.room, speed: self.speed, stop: {}, note: { _ in })
             defer { EyeHands.finish(earlyScope) }
@@ -1466,9 +1521,9 @@ struct EyeLagRow: Encodable {
             let res = await EyeHands.perform(act, scope: earlyScope)
             guard res.done else { return }
             if var prev = self.earlyDone, prev.turnID == turnID {
-                prev.intents.append(intent); prev.labels.append(label); self.earlyDone = prev
+                prev.intents.append(intent); prev.labels.append(label); prev.at = Date(); self.earlyDone = prev
             } else {
-                self.earlyDone = (turnID, [intent], [label])
+                self.earlyDone = (turnID, [intent], [label], Date())
             }
             if case .openApp(let app) = act { await self.waitForFront(app); self.triggerVision(priority: .appChange) }
         }
@@ -1476,6 +1531,7 @@ struct EyeLagRow: Encodable {
 
     // W7: speculative decide on clean checkpoint C (restore_after=true, never executes) when speech pauses briefly.
     private func startSpeculativeDecide(turnID: UUID, text: String) {
+        activeVoiceTurnID = turnID
         guard #available(macOS 14.0, *), state == .idle, hasCleanCheckpoint, !branchDirty, !locked, let eyes else { return }
         let clauses = EyeIntents.parse(text, isApp: { EyeApps.shared.knows($0) })
         guard clauses.contains(where: { if case .model = $0.intent { return true }; return false }) else { return }
@@ -1489,7 +1545,7 @@ struct EyeLagRow: Encodable {
                 EyeEngine.decide(goal: text, note: markNote, fromCheckpoint: "clean", restoreAfter: true)
             }.value
             guard !Task.isCancelled, self.state == .idle, case .success(let value) = ans else { return }
-            self.speculative = (turnID, text, value, snap)
+            self.speculative = (turnID, text, value, snap, Date())
         }
     }
 
@@ -1538,14 +1594,13 @@ struct EyeLagRow: Encodable {
             // The 2B fixture retained 10/10 at 960 px, then fell to 5/10 at 768.
             let budget = EyeEngine.model == EyeEngine.models[0] ? 960 : 1280
             let instr = EyeInstructions.promptSuffix(for: self.instructions)
-            let r = await Task.detached { EyeEngine.keyframe(png: png, screen: size, budget: budget, priority: .preAction, instructions: instr) }.value
+            let saveCP = saveClean ? "clean" : nil
+            let r = await Task.detached { EyeEngine.keyframe(png: png, screen: size, budget: budget, priority: .preAction, instructions: instr, saveCheckpoint: saveCP) }.value
             guard !Task.isCancelled, self.eyes === eyes else { return nil }
             switch r {
             case .success(let fed):
                 unit = fed.unitPoints ?? unit; keySeen = versions; shown = versions; rekeyOnChange = false
-                if saveClean, case .success = await Task.detached(operation: { EyeEngine.checkpoint("clean") }).value {
-                    hasCleanCheckpoint = true; cleanShown = versions
-                }
+                if saveClean { hasCleanCheckpoint = true; cleanShown = versions }
                 return (.keyframe, fed)
             case .failure(let f): say(L("Eye 서버: ", "Eye server: ") + f.message); return nil
             }
@@ -1556,7 +1611,8 @@ struct EyeLagRow: Encodable {
             return eyes.png(rect).map { (png: $0, rect: rect) }
         }
         guard crops.count == rects.count else { keySeen = []; return (.nothing, nil) }
-        let r = await Task.detached { EyeEngine.delta(crops, priority: .preAction, allowMulti: crops.count > 1) }.value
+        let saveCP = saveClean ? "clean" : nil
+        let r = await Task.detached { EyeEngine.delta(crops, priority: .preAction, allowMulti: crops.count > 1, saveCheckpoint: saveCP) }.value
         guard !Task.isCancelled, self.eyes === eyes else { return nil }
         switch r {
         case .failure(let f): say(L("Eye 서버: ", "Eye server: ") + f.message); return nil
@@ -1564,9 +1620,7 @@ struct EyeLagRow: Encodable {
             lastCrop = crops.first
             shown = versions
             rekeyOnChange = fed.needKeyframe
-            if saveClean, case .success = await Task.detached(operation: { EyeEngine.checkpoint("clean") }).value {
-                hasCleanCheckpoint = true; cleanShown = versions
-            }
+            if saveClean { hasCleanCheckpoint = true; cleanShown = versions }
             return (.changes, fed)
         }
     }

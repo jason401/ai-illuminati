@@ -164,18 +164,23 @@ public enum EyeEngine {
 
     /// The whole screen (a PNG at points, `screen` its size): the conversation starts again from it.
     public static func keyframe(png: Data, screen: CGSize, note: String = "", budget: Int = 1280,
-                                priority: Priority = .normal, instructions: String = "") -> Result<Fed, Failure> {
+                                priority: Priority = .normal, instructions: String = "",
+                                saveCheckpoint: String? = nil) -> Result<Fed, Failure> {
         var body: [String: Any] = ["image": png.base64EncodedString(), "screen": [screen.width, screen.height],
                                    "note": note, "budget": budget, "priority": priority.rawValue]
         if !instructions.isEmpty { body["instructions"] = instructions }
+        if let saveCheckpoint { body["save_checkpoint"] = saveCheckpoint }
         return post("/eye/keyframe", body, timeout: 60).map(fed)
     }
     /// Parts that changed (PNGs at points and their rectangles on the screen, top-left origin).
     public static func delta(_ crops: [(png: Data, rect: CGRect)], note: String = "",
-                             priority: Priority = .normal, budget: Int = 640, allowMulti: Bool = false) -> Result<Fed, Failure> {
+                             priority: Priority = .normal, budget: Int = 640, allowMulti: Bool = false,
+                             saveCheckpoint: String? = nil) -> Result<Fed, Failure> {
         let list = crops.map { ["image": $0.png.base64EncodedString(), "rect": [$0.rect.minX, $0.rect.minY, $0.rect.width, $0.rect.height]] as [String: Any] }
-        return post("/eye/delta", ["crops": list, "note": note, "priority": priority.rawValue,
-                                   "budget": budget, "allow_multi": allowMulti], timeout: 30).map(fed)
+        var body: [String: Any] = ["crops": list, "note": note, "priority": priority.rawValue,
+                                   "budget": budget, "allow_multi": allowMulti]
+        if let saveCheckpoint { body["save_checkpoint"] = saveCheckpoint }
+        return post("/eye/delta", body, timeout: 30).map(fed)
     }
     public static func decide(goal: String?, note: String = "", maxTokens: Int = 64,
                               fromCheckpoint: String? = nil, restoreAfter: Bool = false) -> Result<Answer, Failure> {

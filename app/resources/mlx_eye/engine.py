@@ -117,11 +117,14 @@ class Session:
         self.unit_pt = None         # points per image token side on the keyframe
         self.reset()
 
-    def reset(self):
+    def _clear_state(self):
         self.backend.reset()
         self.pictures = 0
         self.focus = None
         self.started = False
+
+    def reset(self):
+        self._clear_state()
         self._checkpoints = {}
 
     def checkpoint(self, name="clean"):
@@ -162,9 +165,10 @@ class Session:
         t.pop("_logits", None)
         return t
 
-    def keyframe(self, png, screen, note="", budget=1280, instructions=""):
-        """Starts again from the whole screen (`screen`: its width and height in points); the old memory goes."""
-        self.reset()
+    def keyframe(self, png, screen, note="", budget=1280, instructions="", save_checkpoint=None):
+        """Starts again from the whole screen (`screen`: its width and height in points); keeps saved checkpoints intact
+        until explicitly reset or overwritten so mid-goal keyframes never wipe clean memory C."""
+        self._clear_state()
         self.screen = [float(screen[0]), float(screen[1])]
         self.pictures = 1
         extra = (instructions or "").strip()
@@ -173,6 +177,8 @@ class Session:
         image = self.key_image(png, budget)
         t = self._feed([head, image, "\n" + (note.strip() + "\n" if note.strip() else "")])
         self.started = True
+        if save_checkpoint:
+            self.checkpoint(save_checkpoint)
         return dict(t, pictures=[1], tokens=self.length, unit_pt=round(self.unit_pt, 3))
 
     def key_image(self, png, budget):
@@ -190,7 +196,7 @@ class Session:
         size = (max(1, int(round(w / u))) * self.backend.unit, max(1, int(round(h / u))) * self.backend.unit)
         return dict(self.backend.image(png, budget, size=size), anchor=(int(round(y / u)), int(round(x / u))))
 
-    def delta(self, crops, note="", budget=640, thumbnail=None, allow_multi=False):
+    def delta(self, crops, note="", budget=640, thumbnail=None, allow_multi=False, save_checkpoint=None):
         """crops: [(png, rect in points)], parts of the screen that changed since the last picture of them."""
         if not self.started:
             raise ValueError("send a keyframe first")
@@ -222,6 +228,8 @@ class Session:
         if note.strip():
             parts.append(note.strip() + "\n")
         t = self._feed(parts) if parts else {"vision_ms": 0, "prefill_ms": 0, "new_tokens": 0}
+        if save_checkpoint:
+            self.checkpoint(save_checkpoint)
         return dict(t, pictures=numbers, tokens=self.length, need_keyframe=self.length > self.max_context - 2000)
 
     def decide(self, goal=None, note="", max_tokens=MAX_ACTION_TOKENS, from_checkpoint=None, restore_after=False):

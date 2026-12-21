@@ -130,7 +130,9 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("budget must be between 256 and 2048")
                 image = png(req.get("image"))
                 instructions = str(req.get("instructions") or "")[:1500]
-                job = lambda s: s.keyframe(image, [float(v) for v in screen], note=note, budget=budget, instructions=instructions)
+                save_cp = str(req["save_checkpoint"])[:64] if req.get("save_checkpoint") else None
+                job = lambda s: s.keyframe(image, [float(v) for v in screen], note=note, budget=budget,
+                                           instructions=instructions, save_checkpoint=save_cp)
             elif route == "/eye/delta":
                 crops = req.get("crops") or []
                 if not isinstance(crops, list) or len(crops) > MAX_CROPS:
@@ -141,7 +143,9 @@ class Handler(BaseHTTPRequestHandler):
                 if not 128 <= budget <= 1280:
                     raise ValueError("budget must be between 128 and 1280")
                 allow_multi = bool(req.get("allow_multi"))
-                job = lambda s: s.delta(parsed, note=note, budget=budget, thumbnail=thumb, allow_multi=allow_multi)
+                save_cp = str(req["save_checkpoint"])[:64] if req.get("save_checkpoint") else None
+                job = lambda s: s.delta(parsed, note=note, budget=budget, thumbnail=thumb,
+                                        allow_multi=allow_multi, save_checkpoint=save_cp)
             elif route == "/eye/decide":
                 goal = str(req.get("goal") or "")[:2000]
                 max_tokens = int(req.get("max_tokens") or engine.MAX_ACTION_TOKENS)

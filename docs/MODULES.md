@@ -1429,7 +1429,8 @@ visible labels (`EyeVoice.setContextWords`), English transliteration and Jamo ed
 mode2 `testEye`.
 Eye custom instructions and multi-step verification (2026-12-22, W12+W13): `EyeInstructions` (`maxLength`, `text`,
 `preferredBrowser(in:)`, `promptSuffix(for:)`) persists user preferences (rule-level browser preference + keyframe
-system-prompt suffix via `EyeEngine.keyframe(..., instructions:)` and `EyeEngine.Answer.keys`) without ever weakening
+system-prompt suffix via `EyeEngine.keyframe(..., instructions:saveCheckpoint:)`, `EyeEngine.delta(..., saveCheckpoint:)`
+and `EyeEngine.Answer.keys`) without ever weakening
 MacControl cards or blocks; `EyeStepState`, `EyeStepOutcome`, `EyeStepCheck` (`timeout`, `verify`, `capture`,
 `failureLine`) check post-step app/title/focus/value/screen signals within 1.5 s and number step failures on line 3;
 `EyeBundle.validate(_:)` permits only same-target 2-step bundles (`click/mark+type`, `cmd+l/cmd+f+type`) while keeping

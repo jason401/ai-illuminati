@@ -129,6 +129,7 @@ struct EyeLagRow: Encodable {
         case .click(_, let right, let twice): return right ? "right_click" : twice ? "double_click" : "click"
         case .drag: return "drag"
         case .openApp(let name): return "open_app " + name
+        case .openURL: return "open_url"
         case .scroll(_, let up): return up ? "scroll up" : "scroll down"
         case .type: return "type"
         case .key(let keys): return "key " + keys
@@ -445,7 +446,41 @@ struct EyeLagRow: Encodable {
 
     // MARK: A goal
 
+    /// A clause's words for the panel's second line, before it runs.
+    static func describe(_ intent: EyeIntent) -> String {
+        switch intent {
+        case .open(let name), .switchTo(let name): return L("\(EyeHands.app(named: name) ?? name) 열기", "Open \(EyeHands.app(named: name) ?? name)")
+        case .url(let address): return L("열기 ", "Open ") + (URL(string: address)?.host ?? address)
+        case .search(let words): return L("검색 ", "Search ") + "\"" + words + "\""
+        case .type(let text): return L("입력", "Type") + " \"" + String(text.prefix(24)) + "\""
+        case .key(let keys): return L("키 ", "Key ") + keys
+        case .closeWindow: return L("창 닫기", "Close window")
+        case .quit(let name): return L("끄기", "Quit") + (name.map { " " + $0 } ?? "")
+        case .newTab: return L("새 탭", "New tab")
+        case .back: return L("뒤로", "Back")
+        case .forward: return L("앞으로", "Forward")
+        case .reload: return L("새로고침", "Reload")
+        case .scroll(let up, let edge): return edge ? (up ? L("맨 위로", "To the top") : L("맨 아래로", "To the bottom")) : up ? L("위로 스크롤", "Scroll up") : L("아래로 스크롤", "Scroll down")
+        case .click(let label): return L("누르기 ", "Click ") + "\"" + label + "\""
+        case .locate(let label): return L("가리키기 ", "Point at ") + "\"" + label + "\""
+        case .ask: return L("답하기", "Answer")
+        case .clear: return L("지우기", "Clear")
+        case .stop: return L("멈추기", "Stop")
+        case .declined: return L("안 함", "Not doing it")
+        case .model(let text): return L("화면 보고: ", "From the screen: ") + String(text.prefix(40))
+        }
+    }
+
     private func run(_ goal: String, turn scope: UUID, context: String) {
+        let clauses = EyeIntents.parse(goal, isApp: { EyeHands.app(named: $0) != nil })
+        turns.understood(scope, clauses.map { EyeStep(Self.describe($0.intent)) })
+        if let only = clauses.first, clauses.count == 1 {
+            switch only.intent {
+            case .declined: return finish(scope, .answered(L("알았어, 안 할게.", "OK, not doing it.")))
+            case .clear: return finish(scope, .answered(L("지울 표시가 없어.", "Nothing to clear.")))
+            default: break
+            }
+        }
         state = .working
         self.scope = scope
         goalText = goal
@@ -475,7 +510,7 @@ struct EyeLagRow: Encodable {
             self.keySeen = []
             self.shown = []
             self.rekeyOnChange = false
-            let outcome = await self.loop(goal, scope: scope, context: context)
+            let outcome = await self.loop(clauses, scope: scope, context: context)
             self.end(scope, outcome)
         }
     }
@@ -508,6 +543,7 @@ struct EyeLagRow: Encodable {
     static func describe(_ action: EyeHands.Action) -> String {
         switch action {
         case .openApp(let name): return L("\(name) 열기", "Open \(name)")
+        case .openURL(let address): return L("열기 ", "Open ") + (URL(string: address)?.host ?? address)
         case .click(_, let right, let twice): return right ? L("오른쪽 클릭", "Right-click") : twice ? L("두 번 클릭", "Double-click") : L("누르기", "Click")
         case .drag: return L("끌기", "Drag")
         case .scroll(_, let up): return up ? L("위로 스크롤", "Scroll up") : L("아래로 스크롤", "Scroll down")
@@ -517,8 +553,14 @@ struct EyeLagRow: Encodable {
     }
 
     // Every way out returns the turn's result; `gone` only when the goal already ended elsewhere (Esc, a new request, Off).
-    private func loop(_ goal: String, scope: UUID, context extra: String) async -> EyeOutcome {
+    // The rule steps run first, in order, through the same checks as the model's; from the first step only the model
+    // can do, the model gets the rest of the request as its goal (EyeIntents.parse).
+    private func loop(_ steps: [(text: String, intent: EyeIntent)], scope: UUID, context extra: String) async -> EyeOutcome {
         let gone = EyeOutcome.stopped("")
+        var step = 0                                  // the next rule step
+        var ruled = steps.prefix { if case .model = $0.intent { return false }; return true }.count
+        var goal: String = steps.last.flatMap { if case .model(let rest) = $0.intent { return rest }; return nil } ?? goalText
+        var modelled = ruled < steps.count
         guard #available(macOS 14.0, *), let eyes else { return .failed(L("화면을 아직 못 받았어.", "No screen yet.")) }
         guard let hands else { return .failed(L("Mac 조작을 시작하지 못했어.", "Mac control did not start.")) }
         let started = Date()
@@ -554,7 +596,21 @@ struct EyeLagRow: Encodable {
                 try? await Task.sleep(nanoseconds: 50_000_000)
                 continue
             }
-            let direct = actions == 0 ? EyeHands.direct(goal, display: eyes.screen) : nil
+            var direct: EyeHands.Action?
+            if step < ruled {
+                turns.mark(scope, step: step, .doing)
+                switch EyeHands.plan(steps[step].intent, display: eyes.screen) {
+                case .act(let a): direct = a
+                case .refuse(let why): turns.mark(scope, step: step, .failed); return .failed(why)
+                case .look:
+                    // A rule step the rules could not place (no unique label): the model does it and what follows.
+                    goal = steps[step...].map(\.text).joined(separator: " ")
+                    let kept = turns.turn(scope)?.understood.prefix(step) ?? []
+                    turns.understood(scope, Array(kept) + [EyeStep(Self.describe(.model(goal)), .doing)])
+                    ruled = step
+                    modelled = true
+                }
+            }
             if let direct {
                 action = direct
                 summary = Self.name(action)
@@ -643,7 +699,9 @@ struct EyeLagRow: Encodable {
             }
             previousAction = action
             actions += 1
-            turns.add(scope, EyeStep(Self.describe(action), .doing))
+            // A rule step is already on the second line; the model's actions add theirs.
+            let index = direct != nil ? step : (turns.turn(scope)?.understood.count ?? 0)
+            if direct == nil { turns.add(scope, EyeStep(Self.describe(action), .doing)) }
             say(Self.describe(action))
             let points: [CGPoint]
             switch action {
@@ -668,7 +726,7 @@ struct EyeLagRow: Encodable {
                     }
                 }
                 if !local.isEmpty { return local.contains { eyes.changed(at: $0, since: versions) } ? stale : nil }
-                if case .openApp = action { return nil }
+                switch action { case .openApp, .openURL: return nil; default: break }
                 return eyes.share(since: versions) > 0.02 ? stale : nil
             }
             if let reason = EyeHands.guardAction(action, scope: hands, seen: observed, check: check, card: { [weak self] open in
@@ -682,12 +740,12 @@ struct EyeLagRow: Encodable {
                 } else if let cardStart { cardTime += Date().timeIntervalSince(cardStart) }
             }) {
                 if reason == stale {
-                    turns.mark(scope, last: .cancelled)
+                    turns.mark(scope, step: index, .cancelled)
                     if direct != nil { return .failed(L("화면이 바뀌어 입력을 취소했어.", "Screen changed. Input cancelled.")) }
                     keySeen = []
                     continue
                 }
-                turns.mark(scope, last: .failed)
+                turns.mark(scope, step: index, .failed)
                 return .failed(reason)
             }
             let result = await EyeHands.perform(action, scope: hands)
@@ -695,14 +753,22 @@ struct EyeLagRow: Encodable {
             timing.approvalMS = Int(cardTime * 1000)
             timing.executed = result.done
             if result.done { timing.executionMS = Int(Date().timeIntervalSince(since) * 1000) - timing.approvalMS }
-            turns.mark(scope, last: result.done ? .done : .failed)
+            turns.mark(scope, step: index, result.done ? .done : .failed)
             // Wait for the UI to settle before another decision.
             lastChange = Date()
             log(result.message + ms)
             say(result.message)
             if result.done {
                 recent = (String(goal.prefix(160)), name, Date())
-                if direct != nil || EyeHands.clickLabel(goal) != nil { return .done(result.message) }
+                if direct != nil {
+                    step += 1
+                    if step >= ruled && !modelled { return .done(result.message) }
+                    if case .openApp(let app) = action { await waitForFront(app) }
+                    done.append(summary)
+                    note = "Done: " + result.message
+                    continue
+                }
+                if EyeHands.clickLabel(goal) != nil { return .done(result.message) }
             }
             done = Array((done + [summary + (result.done ? "" : " (not done)")]).suffix(6))
             // The model hears what happened; a refusal by the user or Esc ends the goal.
@@ -839,6 +905,14 @@ struct EyeLagRow: Encodable {
         case .goal(let text), .reply(let text), .unclear(let text): submit(text, voice: true, as: heard)
         }
         panel.giveBackKeyboard()
+    }
+
+    // After opening an app the next step waits for it in front (at most 3 s), then for its window to be drawn.
+    private func waitForFront(_ app: String) async {
+        let until = Date().addingTimeInterval(3)
+        while Date() < until, !Task.isCancelled, !EyeHands.isFront(app) { try? await Task.sleep(nanoseconds: 100_000_000) }
+        let drawn = Date().addingTimeInterval(1.5)
+        while Date() < drawn, !Task.isCancelled, Date().timeIntervalSince(lastChange) < 0.3 { try? await Task.sleep(nanoseconds: 50_000_000) }
     }
 
     // Briefly settle (at most one capture interval): an action's result is shown once, not half-drawn.

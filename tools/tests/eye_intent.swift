@@ -1,0 +1,85 @@
+import Foundation
+@testable import AIIntegrations
+
+// Eye of Providence's intent reader (AIIntegrations' EyeIntents) against a fixed table of 120 clean spoken or typed
+// requests: Korean, English and mixed, with spacing, polite endings, negation, quotes and several clauses. Written before
+// the reader and not changed to fit it. Passing: at least 95% read right and none read as another rule intent (a
+// sentence the rules do not know may go to the model, never to the wrong rule). Misheard sentences are W10's table.
+let eyeIntentTable: [(String, String)] = [
+    // open, many ways
+    ("사파리 열어", "open:사파리"), ("사파리 좀 열어 주세요", "open:사파리"), ("사파리를 열어봐", "open:사파리"),
+    ("Safari 열어", "open:safari"), ("크롬 띄워", "open:크롬"), ("계산기 켜줘", "open:계산기"), ("계산기 실행해", "open:계산기"), ("텍스트 편집 열어", "open:텍스트 편집"), ("미리보기 열어줘", "open:미리보기"),
+    ("메일 열어", "open:메일"), ("메모 앱 열어", "open:메모"), ("캘린더 좀 띄워봐", "open:캘린더"), ("Finder 열어", "open:finder"),
+    ("open Safari", "open:safari"), ("Open Chrome.", "open:chrome"), ("launch Calculator", "open:calculator"), ("open Visual Studio Code", "open:visual studio code"),
+    ("슬랙 실행시켜줘", "open:슬랙"), ("노션 시작해", "open:노션"), ("카톡 열어줘", "open:카톡"), ("시스템 설정 열어", "open:시스템 설정"),
+    // switch, quit, close
+    ("크롬으로 가", "switch:크롬"), ("사파리로 전환해", "switch:사파리"), ("switch to Safari", "switch:safari"),
+    ("사파리 꺼", "quit:사파리"), ("크롬 종료해", "quit:크롬"), ("quit TextEdit", "quit:textedit"), ("창 닫아", "close"), ("close tab", "close"),
+    // addresses and search
+    ("apple.com 들어가", "url:https://apple.com"), ("애플 닷컴 들어가 줘", "url:https://apple.com"), ("네이버 닷컴 열어", "url:https://naver.com"),
+    ("유튜브 닷컴으로 가", "url:https://youtube.com"), ("go to github.com", "url:https://github.com"), ("https://example.org/docs 열어", "url:https://example.org/docs"),
+    ("openai.com 접속해", "url:https://openai.com"), ("날씨 검색해", "search:날씨"), ("오늘 날씨 검색해줘", "search:오늘 날씨"), ("애플 찾아와봐", "search:애플"),
+    ("search for cat videos", "search:cat videos"), ("google swift concurrency", "search:swift concurrency"), 
+    ("스탠포드 셔틀 시간표 검색", "search:스탠포드 셔틀 시간표"),
+    // browser moves
+    ("새 탭", "newtab"), ("새 탭 열어", "newtab"), ("new tab", "newtab"), ("뒤로 가", "back"), ("go back", "back"),
+    ("앞으로 가", "forward"), ("새로고침", "reload"), ("refresh", "reload"),
+    // typing
+    ("\"안녕하세요\"라고 써", "type:안녕하세요"), ("안녕하세요라고 입력해", "type:안녕하세요"), ("hello world라고 써줘", "type:hello world"),
+    ("type Hello World", "type:Hello World"), ("'사파리 열어'라고 입력해", "type:사파리 열어"), ("“그리고 저녁 먹자”라고 써", "type:그리고 저녁 먹자"),
+    ("회의 7시로 바꿔줘라고 써", "type:회의 7시로 바꿔줘"),
+    // keys
+    ("엔터", "key:return"), ("엔터 쳐", "key:return"), ("enter", "key:return"), ("탭 키 눌러", "key:tab"), ("복사해", "key:cmd+c"), ("붙여넣기", "key:cmd+v"), ("붙여 넣어", "key:cmd+v"), ("paste", "key:cmd+v"), ("잘라내기", "key:cmd+x"), ("실행 취소", "key:cmd+z"), ("되돌려줘", "key:cmd+z"),
+    ("undo", "key:cmd+z"), ("전체 선택", "key:cmd+a"), ("select all", "key:cmd+a"), ("저장해", "key:cmd+s"), ("주소창 선택", "key:cmd+l"), ("esc", "key:escape"),
+    // scrolling
+    ("내려", "scroll:down"), ("아래로 스크롤해", "scroll:down"), ("스크롤 내려줘", "scroll:down"), ("scroll down", "scroll:down"), ("위로 스크롤", "scroll:up"), ("맨 위로", "scroll:top"), ("맨 아래로 가", "scroll:bottom"),
+    // named clicks
+    ("저장 버튼 눌러", "click:저장"), ("보내기 눌러줘", "click:보내기"), ("확인 클릭해", "click:확인"), ("로그인 버튼을 눌러", "click:로그인"),
+    ("Click the Refresh button", "click:refresh"), ("click Send", "click:send"),
+    // guidance and questions
+    ("보내기 버튼 어디 있어", "locate:보내기"), ("설정 어디야", "locate:설정"), ("저장 버튼 어딨어?", "locate:저장"), ("where is the send button", "locate:send"),
+    ("이 페이지 뭐에 대한 거야?", "ask"), ("이거 요약해줘", "ask"), ("지금 몇 시야", "ask"), ("what is this page about", "ask"), ("이 메일 읽어줘", "ask"),
+    // stop and clear
+    ("멈춰", "stop"), ("stop", "stop"), ("취소", "stop"), ("지워", "clear"), ("clear", "clear"),
+    // negation
+    ("사파리 열지 마", "declined"), ("크롬 띄우지 마", "declined"), ("don't open Safari", "declined"), ("메일 말고 사파리 열어", "open:사파리"),
+    ("크롬 말고 사파리로 가", "switch:사파리"),
+    // several clauses
+    ("사파리 열고 애플 닷컴 들어가 줘", "open:사파리 | url:https://apple.com"), ("크롬 열어서 날씨 검색해", "open:크롬 | search:날씨"),
+    ("새 탭 열고 유튜브 닷컴 들어가", "newtab | url:https://youtube.com"), ("텍스트 편집 열고 \"회의록\"이라고 써", "open:텍스트 편집 | type:회의록"),
+    ("전체 선택하고 복사해", "key:cmd+a | key:cmd+c"), ("open Safari and go to apple.com", "open:safari | url:https://apple.com"),
+    ("계산기 켜고 그리고 메모 열어", "open:계산기 | open:메모"), ("스크롤 내리고 저장 버튼 눌러", "scroll:down | click:저장"),
+    ("사파리 열고 그 다음에 새로고침", "open:사파리 | reload"), ("메일 열고 가장 최신 메일 열어", "open:메일 | model"),
+    // for the model
+    ("가장 최신 메일 열어", "model"), ("이 사진을 바탕화면으로 옮겨", "model"), ("다음 슬라이드로 넘겨", "model"), ("아까 보던 문서 찾아서 열어", "model"),
+]
+
+// The apps the table's sentences name (AIIntegrations' app index answers this in the app).
+let eyeIntentApps: Set<String> = ["사파리", "safari", "크롬", "chrome", "계산기", "calculator", "텍스트 편집", "미리보기", "메일", "메모", "캘린더",
+                                  "finder", "visual studio code", "슬랙", "노션", "카톡", "시스템 설정", "textedit"]
+
+func testEyeIntent() {
+    expect(eyeIntentTable.count == 120, "the table has 120 sentences, has \(eyeIntentTable.count)")
+    var right = 0, wrongRule = 0
+    let isApp: (String) -> Bool = { eyeIntentApps.contains($0.lowercased()) }
+    for (said, want) in eyeIntentTable {
+        let got = EyeIntents.parse(said, isApp: isApp).map(\.intent.code).joined(separator: " | ")
+        if got == want { right += 1; continue }
+        // Wrong in a way that acts: a rule intent other than the one wanted (the model or "declined" would not act wrongly).
+        let acts = EyeIntents.parse(said, isApp: isApp).contains { $0.intent.byRule && !["declined", "model"].contains($0.intent.code) && !want.contains($0.intent.code) }
+        if acts { wrongRule += 1 }
+        print("  eye intent: \(said) → \(got) (want \(want))\(acts ? " WRONG RULE" : "")")
+    }
+    expect(Double(right) / Double(eyeIntentTable.count) >= 0.95, "intents read right: \(right)/\(eyeIntentTable.count)")
+    expect(wrongRule == 0, "no sentence becomes another rule intent: \(wrongRule)")
+
+    // Clauses: quotes are never split, connectors and joined verbs are.
+    expect(EyeIntents.split("\"사파리 열고 크롬 열어\"라고 써") == ["\"사파리 열고 크롬 열어\"라고 써"], "quoted text stays one clause")
+    expect(EyeIntents.split("사파리 열고 크롬 열어") == ["사파리 열어", "크롬 열어"], "a joined verb ends a clause in its plain form")
+    expect(EyeIntents.parse("가장 최신 메일 열어", isApp: isApp).map(\.intent.code) == ["model"], "opening what is not an app is for the model")
+    expect(EyeIntents.parse("메일 열고 최신 메일 찾아서 답장 눌러", isApp: isApp).map(\.intent.code) == ["open:메일", "model"],
+           "from the first clause the rules do not know, the model gets the rest")
+    expect(EyeIntents.compact("사파리 좀 열어 주세요.") == "사파리열어", "spacing and polite endings")
+    expect(EyeIntents.clickLabel("Click the Refresh button") == "refresh" && EyeIntents.clickLabel("검색 버튼 눌러") == "검색"
+           && EyeIntents.clickLabel("로그인 버튼을 눌러줘") == "로그인" && EyeIntents.clickLabel("사파리 열어") == nil, "click labels")
+}

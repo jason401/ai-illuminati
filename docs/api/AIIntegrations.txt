@@ -88,26 +88,62 @@ EyeHands.Action.click(_:right:double:) | case click(CGPoint, right: Bool, double
 EyeHands.Action.drag(_:to:) | case drag(CGPoint, to: CGPoint)
 EyeHands.Action.key(_:) | case key(String)
 EyeHands.Action.openApp(_:) | case openApp(String)
+EyeHands.Action.openURL(_:) | case openURL(String)
 EyeHands.Action.scroll(_:up:) | case scroll(CGPoint, up: Bool)
 EyeHands.Action.type(_:) | case type(String)
 EyeHands.Observation | struct Observation
+EyeHands.Plan | enum Plan
+EyeHands.Plan.act(_:) | case act(EyeHands.Action)
+EyeHands.Plan.look | case look
+EyeHands.Plan.refuse(_:) | case refuse(String)
 EyeHands.account | static var account: Account { get }
 EyeHands.accountID | static let accountID: String
 EyeHands.allowedKey(_:) | static func allowedKey(_ keys: String) -> Bool
+EyeHands.app(named:) | static func app(named said: String) -> String?
 EyeHands.begin(room:stop:note:) | static func begin(room: UUID?, stop: @escaping () -> Void, note: @escaping (String) -> Void) -> UUID
 EyeHands.clickLabel(_:) | static func clickLabel(_ words: String) -> String?
-EyeHands.direct(_:display:) | @MainActor static func direct(_ goal: String, display: CGRect) -> EyeHands.Action?
 EyeHands.finish(_:) | static func finish(_ scope: UUID)
 EyeHands.guardAction(_:scope:seen:check:card:) | @MainActor static func guardAction(_ action: EyeHands.Action, scope: UUID, seen: EyeHands.Observation, check: @escaping () -> String?, card: @escaping (Bool) -> Void) -> String?
+EyeHands.isFront(_:) | @MainActor static func isFront(_ app: String) -> Bool
 EyeHands.isOwn(_:) | static func isOwn(_ event: NSEvent) -> Bool
 EyeHands.isPosting(_:) | @MainActor static func isPosting(_ scope: UUID) -> Bool
 EyeHands.matchesLabel(_:at:) | @MainActor static func matchesLabel(_ label: String, at point: CGPoint) -> Bool
 EyeHands.namedPoint(_:png:rect:) | static func namedPoint(_ goal: String, png: Data, rect: CGRect) async -> CGPoint?
 EyeHands.observe(display:) | @MainActor static func observe(display: CGRect) -> EyeHands.Observation
 EyeHands.perform(_:scope:) | @MainActor static func perform(_ action: EyeHands.Action, scope: UUID) async -> (done: Bool, message: String)
+EyeHands.plan(_:display:) | @MainActor static func plan(_ intent: EyeIntent, display: CGRect) -> EyeHands.Plan
 EyeHands.resumeAfter | static let resumeAfter: TimeInterval
 EyeHands.setRecheck(_:_:) | @MainActor static func setRecheck(_ scope: UUID, _ check: @escaping () -> String?)
 EyeHands.systemTakesControlSpace(_:) | static func systemTakesControlSpace(_ hotKeys: [String : Any]?) -> Bool
+EyeIntent | enum EyeIntent
+EyeIntent.ask(_:) | case ask(String)
+EyeIntent.back | case back
+EyeIntent.byRule | var byRule: Bool { get }
+EyeIntent.clear | case clear
+EyeIntent.click(_:) | case click(String)
+EyeIntent.closeWindow | case closeWindow
+EyeIntent.code | var code: String { get }
+EyeIntent.declined(_:) | case declined(String)
+EyeIntent.forward | case forward
+EyeIntent.key(_:) | case key(String)
+EyeIntent.locate(_:) | case locate(String)
+EyeIntent.model(_:) | case model(String)
+EyeIntent.newTab | case newTab
+EyeIntent.open(_:) | case open(String)
+EyeIntent.quit(_:) | case quit(String?)
+EyeIntent.reload | case reload
+EyeIntent.scroll(up:edge:) | case scroll(up: Bool, edge: Bool)
+EyeIntent.search(_:) | case search(String)
+EyeIntent.stop | case stop
+EyeIntent.switchTo(_:) | case switchTo(String)
+EyeIntent.type(_:) | case type(String)
+EyeIntent.url(_:) | case url(String)
+EyeIntents | enum EyeIntents
+EyeIntents.clickLabel(_:) | static func clickLabel(_ words: String) -> String?
+EyeIntents.compact(_:) | static func compact(_ text: String) -> String
+EyeIntents.intent(_:) | static func intent(_ clause: String) -> EyeIntent
+EyeIntents.parse(_:isApp:) | static func parse(_ text: String, isApp: (String) -> Bool) -> [(text: String, intent: EyeIntent)]
+EyeIntents.split(_:) | static func split(_ text: String) -> [String]
 EyeLag | struct EyeLag
 EyeLag.add(_:) | mutating func add(_ ms: Double)
 EyeLag.count | var count: Int { get }
@@ -195,6 +231,7 @@ EyeTurns.finish(_:_:at:) | @discardableResult mutating func finish(_ id: UUID, _
 EyeTurns.init() | init()
 EyeTurns.last | var last: EyeTurn? { get }
 EyeTurns.mark(_:last:at:) | mutating func mark(_ id: UUID, last state: EyeStep.State, at now: Date = Date())
+EyeTurns.mark(_:step:_:at:) | mutating func mark(_ id: UUID, step index: Int, _ state: EyeStep.State, at now: Date = Date())
 EyeTurns.open | var open: [EyeTurn] { get }
 EyeTurns.progress(_:_:at:) | mutating func progress(_ id: UUID, _ outcome: EyeOutcome, at now: Date = Date())
 EyeTurns.quiet | static let quiet: TimeInterval

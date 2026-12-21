@@ -18,49 +18,78 @@ public enum EyeHands {
         case scroll(CGPoint, up: Bool)
         case drag(CGPoint, to: CGPoint)
         case openApp(String)
+        case openURL(String)
         case type(String)
         case key(String)
     }
 
-    // Only whole, unambiguous commands can skip vision inference. No URLs, shell commands or fuzzy app names.
-    @MainActor public static func direct(_ goal: String, display: CGRect) -> Action? {
-        let words = goal.trimmingCharacters(in: .whitespacesAndNewlines)
-        let compact = words.lowercased().filter { !$0.isWhitespace }
-        if let request = literal(words) { return request }
-        return locate(words, compact: compact, display: display)
+    /// What the rules do with one intent: an action, a refusal and why, or `look` (the vision model decides).
+    public enum Plan: Equatable { case act(Action), refuse(String), look }
+
+    static let browsers: Set<String> = ["com.apple.Safari", "com.google.Chrome"]
+
+    /// The part that needs no screen; nil when it does (browser keys, scrolling, a named click).
+    static func plain(_ intent: EyeIntent) -> Plan? {
+        switch intent {
+        case .open(let name), .switchTo(let name): return app(named: name).map { .act(.openApp($0)) } ?? .look
+        case .url(let address): return .act(.openURL(address))
+        case .search(let words):
+            var query = CharacterSet.urlQueryAllowed
+            query.remove(charactersIn: "&+=?#")
+            return .act(.openURL("https://www.google.com/search?q=" + (words.addingPercentEncoding(withAllowedCharacters: query) ?? words)))
+        case .type(let text): return .act(.type(text))
+        case .key(let keys): return allowedKey(keys) ? .act(.key(keys)) : .refuse(L("그 키는 아직 못 눌러: ", "That key is not allowed yet: ") + keys)
+        case .closeWindow: return .act(.key("cmd+w"))
+        case .quit: return .refuse(L("앱 끄기는 아직 못 해 (확인 카드가 먼저 필요해).", "Quitting apps is not available yet (it needs a card first)."))
+        case .locate: return .refuse(L("화면에서 가리키기는 아직 못 해.", "Pointing on screen is not available yet."))
+        case .ask: return .refuse(L("화면에 대한 질문에 답하기는 아직 못 해.", "Answering questions about the screen is not available yet."))
+        case .clear: return .refuse(L("지울 표시가 없어.", "Nothing to clear."))
+        case .stop, .declined: return .refuse(L("안 할게.", "OK, not doing it."))
+        case .model(let text): return text.lowercased().hasPrefix("drag ") ? nil : .look
+        case .newTab, .back, .forward, .reload, .scroll, .click: return nil
+        }
     }
 
-    // Saying how to open varies ("사파리 좀 열어줘", "크롬 띄워봐", "open Safari"): the app's name, then particles, then one
-    // of these verbs, nothing else.
-    static let openVerbs: Set<String> = ["열어", "열어줘", "열어봐", "열어줘봐", "열어주세요", "열어요", "열기", "켜", "켜줘", "켜봐", "켜줘봐",
-                                         "켜주세요", "띄워", "띄워줘", "띄워봐", "띄워주세요", "실행", "실행해", "실행해줘", "실행해봐",
-                                         "실행해주세요", "실행시켜", "실행시켜줘", "시작해", "시작해줘", "open", "launch", "start"]
+    /// One intent's action from the rules, checking the front app and Accessibility where it must.
+    @MainActor public static func plan(_ intent: EyeIntent, display: CGRect) -> Plan {
+        if let plan = plain(intent) { return plan }
+        let front = NSWorkspace.shared.frontmostApplication
+        switch intent {
+        case .newTab, .back, .forward, .reload:
+            // ⌘T is a font panel in TextEdit: browser keys only where the front app is a known browser.
+            guard browsers.contains(front?.bundleIdentifier ?? "") else {
+                return .refuse(L("앞에 있는 앱이 브라우저가 아니야.", "The front app is not a browser."))
+            }
+            switch intent {
+            case .newTab: return .act(.key("cmd+t"))
+            case .back: return .act(.key("cmd+["))
+            case .forward: return .act(.key("cmd+]"))
+            default: return .act(.key("cmd+r"))
+            }
+        case .scroll(let up, let edge):
+            if edge { return .act(.key(up ? "home" : "end")) }
+            return locate(up ? "scrollup" : "scrolldown", compact: up ? "scrollup" : "scrolldown", display: display).map { .act($0) } ?? .look
+        case .click(let label):
+            return locate("click " + label, compact: "", display: display).map { .act($0) } ?? .look
+        case .model(let text):   // "drag A to B" with two unique labels
+            return locate(text, compact: "", display: display).map { .act($0) } ?? .look
+        default: return .look
+        }
+    }
+
+    @MainActor public static func isFront(_ app: String) -> Bool {
+        applications[app].map { $0 == NSWorkspace.shared.frontmostApplication?.bundleIdentifier } ?? false
+    }
+
+    /// The Eye name of an app as said ("사파리", "텍스트 편집", "safari"), or nil when Eye cannot open it.
+    public static func app(named said: String) -> String? {
+        let key = said.lowercased().filter { !$0.isWhitespace }
+        return openNames[key] ?? applications.keys.first { $0.lowercased() == key }
+    }
+
     static let openNames = ["사파리": "Safari", "safari": "Safari", "크롬": "Chrome", "chrome": "Chrome", "구글크롬": "Chrome", "googlechrome": "Chrome",
                             "계산기": "Calculator", "calculator": "Calculator", "텍스트편집기": "TextEdit", "텍스트편집": "TextEdit",
                             "텍스트에디트": "TextEdit", "textedit": "TextEdit", "미리보기": "Preview", "preview": "Preview"]
-
-    static func literal(_ words: String) -> Action? {
-        let compact = words.lowercased().filter { !$0.isWhitespace && !$0.isPunctuation }
-        for (key, name) in openNames.sorted(by: { $0.key.count > $1.key.count }) {
-            for verb in ["open", "launch", "start"] where compact == verb + key { return .openApp(name) }
-            guard compact.hasPrefix(key) else { continue }
-            var rest = Substring(compact.dropFirst(key.count))
-            while let particle = ["을", "를", "좀", "한번", "앱"].first(where: { rest.hasPrefix($0) }) { rest = rest.dropFirst(particle.count) }
-            if openVerbs.contains(String(rest)) { return .openApp(name) }
-        }
-        if ["새탭열어", "newtab"].contains(compact) { return .key("cmd+t") }
-        if ["주소창선택", "주소창클릭해", "commandl눌러"].contains(compact) { return .key("cmd+l") }
-        let text: String
-        if words.lowercased().hasPrefix("type ") {
-            text = String(words.dropFirst(5))
-        } else if let suffix = ["이라고 입력해", "라고 입력해"].first(where: { words.hasSuffix($0) }) {
-            text = String(words.dropLast(suffix.count))
-        } else { return nil }
-        if !text.isEmpty && text.count <= 200 && text.rangeOfCharacter(from: .controlCharacters.union(.newlines)) == nil {
-            return .type(text)
-        }
-        return nil
-    }
 
     @MainActor private static func locate(_ words: String, compact: String, display: CGRect) -> Action? {
         guard let app = NSWorkspace.shared.frontmostApplication, supported(app.bundleIdentifier), AXIsProcessTrusted() else { return nil }
@@ -89,19 +118,7 @@ public enum EyeHands {
         return nil
     }
 
-    public static func clickLabel(_ words: String) -> String? {
-        var text = words.lowercased()
-        if text.hasPrefix("click ") {
-            text.removeFirst(6)
-            if text.hasPrefix("the ") { text.removeFirst(4) }
-            if text.hasSuffix(" in the popup") { text.removeLast(" in the popup".count) }
-            if text.hasSuffix(" button") { text.removeLast(7) }
-        } else if let suffix = [" 클릭해", " 눌러", " 클릭"].first(where: { text.hasSuffix($0) }) {
-            text.removeLast(suffix.count)
-            if text.hasSuffix(" 버튼") { text.removeLast(3) }
-        } else { return nil }
-        return text.isEmpty ? nil : text
-    }
+    public static func clickLabel(_ words: String) -> String? { EyeIntents.clickLabel(words) }
 
     /// A single visible label can locate a click even when the model points at an older image.
     public static func namedPoint(_ goal: String, png: Data, rect: CGRect) async -> CGPoint? {
@@ -133,7 +150,7 @@ public enum EyeHands {
     // and the like still go through MacControl's card for hard-to-undo actions.
     static let keys: Set<String> = ["return", "enter", "escape", "tab", "shift+tab", "space", "up", "down", "left", "right", "pageup", "pagedown",
                                     "home", "end", "delete", "cmd+a", "cmd+c", "cmd+v", "cmd+x", "cmd+z", "cmd+f", "cmd+l", "cmd+t", "cmd+w",
-                                    "cmd+n", "cmd+s", "cmd+return", "cmd+shift+t", "cmd+tab"]
+                                    "cmd+n", "cmd+s", "cmd+return", "cmd+shift+t", "cmd+tab", "cmd+[", "cmd+]", "cmd+r"]
     public static func allowedKey(_ keys: String) -> Bool { Self.keys.contains(keys.lowercased().replacingOccurrences(of: " ", with: "")) }
 
     static let applications = ["Safari": "com.apple.Safari", "Chrome": "com.google.Chrome",
@@ -195,8 +212,9 @@ public enum EyeHands {
         let point: CGPoint?
         var destination: CGPoint?
         switch action {
-        case .openApp(let name):
-            guard applications[name] != nil, let session = MacControl.session(scope), AXIsProcessTrusted(),
+        case .openApp, .openURL:
+            if case .openApp(let name) = action, applications[name] == nil { return stale }
+            guard let session = MacControl.session(scope), AXIsProcessTrusted(),
                   let front = seen.front else { return stale }
             session.eyeCard = card
             session.recheck = {
@@ -293,6 +311,8 @@ public enum EyeHands {
                 return (false, L("허용하지 않은 앱이에요.", "This app is not allowed."))
             }
             result = await MacControl.perform("mac_open", ["app": bundle], scope: scope)
+        case .openURL(let address):
+            result = await MacControl.perform("mac_open", ["url": address], scope: scope)
         case .drag(let from, let to):
             result = await MacControl.perform("mac_drag", ["x": Double(from.x), "y": Double(from.y),
                                                "to_x": Double(to.x), "to_y": Double(to.y)], scope: scope)

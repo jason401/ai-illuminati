@@ -99,6 +99,9 @@ public struct EyeTurns {
     public mutating func mark(_ id: UUID, last state: EyeStep.State, at now: Date = Date()) {
         change(id, at: now) { if !$0.understood.isEmpty { $0.understood[$0.understood.count - 1].state = state } }
     }
+    public mutating func mark(_ id: UUID, step index: Int, _ state: EyeStep.State, at now: Date = Date()) {
+        change(id, at: now) { if $0.understood.indices.contains(index) { $0.understood[index].state = state } }
+    }
     /// What the turn is doing now; ignored once it ended.
     public mutating func progress(_ id: UUID, _ outcome: EyeOutcome, at now: Date = Date()) {
         guard !outcome.terminal else { return }

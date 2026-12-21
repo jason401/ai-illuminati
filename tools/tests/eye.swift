@@ -74,12 +74,24 @@ func testEye() {
     let answer = EyeEngine.Answer.from(["action": ["do": "click", "x": 854, "y": 291], "point": [1291.2, 285.8], "text": "{…}", "valid": true,
                                         "total_ms": 253, "need_keyframe": false])
     expect(answer.action == "click" && answer.x == 854 && answer.point == CGPoint(x: 1291.2, y: 285.8) && answer.valid, "a click answer")
-    expect(EyeHands.literal("계산기 열어") == .openApp("Calculator") && EyeHands.literal("Open TextEdit") == .openApp("TextEdit"),
+    // The rules' actions for one request (no screen needed): EyeIntents reads it, EyeHands.plain acts.
+    func literal(_ said: String) -> EyeHands.Action? {
+        let clauses = EyeIntents.parse(said, isApp: { EyeHands.app(named: $0) != nil })
+        guard clauses.count == 1, case .act(let action)? = EyeHands.plain(clauses[0].intent) else { return nil }
+        return action
+    }
+    expect(literal("계산기 열어") == .openApp("Calculator") && literal("Open TextEdit") == .openApp("TextEdit"),
            "launch commands name one supported application")
-    expect(EyeHands.literal("open Terminal") == nil && EyeHands.literal("Open Safari then type Hello") == nil &&
-           EyeHands.literal("open https://example.com") == nil, "unsupported or compound requests cannot take the launch shortcut")
-    expect(EyeHands.literal("type Hello World") == .type("Hello World") && EyeHands.literal("한글이라고 입력해") == .type("한글"),
+    expect(literal("open Terminal") == nil && literal("Open Safari then type Hello") == nil,
+           "unsupported or compound requests cannot take the launch shortcut")
+    expect(literal("open https://example.com") == .openURL("https://example.com") && literal("애플 닷컴 들어가") == .openURL("https://apple.com"),
+           "an address opens as a web page")
+    expect(literal("날씨 검색해") == .openURL("https://www.google.com/search?q=%EB%82%A0%EC%94%A8")
+           && literal("search a&b") == .openURL("https://www.google.com/search?q=a%26b"), "a search is a search page, its words escaped")
+    expect(literal("type Hello World") == .type("Hello World") && literal("한글이라고 입력해") == .type("한글"),
            "literal typing preserves case and spacing")
+    expect(EyeHands.plain(.quit("Safari")).map { if case .refuse = $0 { return true }; return false } == true
+           && EyeHands.plain(.model("가장 최신 메일 열어")) == .look && EyeHands.plain(.newTab) == nil, "a refusal says why; the model looks")
     let drag = EyeEngine.Answer.from(["action": ["do": "drag"], "point": [10, 11], "destination": [72, 73], "valid": true])
     expect(drag.point == CGPoint(x: 10, y: 11) && drag.destination == CGPoint(x: 72, y: 73), "drag endpoints are separate")
     expect(!EyeHands.supported("com.apple.Terminal") && EyeHands.applications.count == 5, "only the five named apps")
@@ -154,11 +166,11 @@ func testEye() {
     // Opening an app, said in many ways (W1: the open variants).
     for said in ["사파리 열어", "사파리 좀 열어줘", "사파리를 열어봐", "Safari 열어주세요", "크롬 띄워", "크롬 띄워봐", "계산기 켜줘", "계산기 실행해",
                  "텍스트 편집 열어", "텍스트 편집기 실행시켜", "미리 보기 열어", "open safari", "Open Chrome.", "launch calculator"] {
-        expect(EyeHands.literal(said).map { if case .openApp = $0 { return true }; return false } == true, "opens an app: " + said)
+        expect(literal(said).map { if case .openApp = $0 { return true }; return false } == true, "opens an app: " + said)
     }
-    expect(EyeHands.literal("크롬 열어") == .openApp("Chrome") && EyeHands.literal("텍스트 편집 열어") == .openApp("TextEdit"), "the right app")
+    expect(literal("크롬 열어") == .openApp("Chrome") && literal("텍스트 편집 열어") == .openApp("TextEdit"), "the right app")
     for said in ["사파리 열지 마", "사파리 열고 애플 검색해", "사파리에서 열어", "터미널 열어"] {
-        expect(EyeHands.literal(said) == nil, "not a plain launch: " + said)
+        expect(literal(said) == nil, "not a plain launch: " + said)
     }
 
     // Turns: one result each, never a second; progress after the end is ignored; ledger never ended are listed.

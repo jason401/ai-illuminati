@@ -1,5 +1,6 @@
 import AppKit
 import AIAccounts
+import AILocalization
 @testable import AIChat
 @testable import AIRuntime
 @testable import AIIntegrations
@@ -140,6 +141,88 @@ func testEye() {
     own.setIntegerValueField(.eventSourceUserData, value: 0x4149_4C4C)
     let user = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: .zero, mouseButton: .left)!
     expect(NSEvent(cgEvent: own).map(EyeHands.isOwn) == true && NSEvent(cgEvent: user).map(EyeHands.isOwn) == false, "Eye's own mouse is told from the user's")
+
+    // Short replies answer Eye's question; a transcriber stalled mid-sentence says so instead of staying silent.
+    expect(EyeSpeech.heard("응") == .reply("응") && EyeSpeech.heard("네.") == .reply("네") && EyeSpeech.heard("OK") == .reply("OK")
+           && EyeSpeech.heard("아니") == .reply("아니"), "short replies are kept, not dropped as a sound")
+    var stalled = EyeSpeech.Phrase()
+    _ = stalled.heard("사파리 열", final: false, at: t0)
+    expect(stalled.stalled(now: t0.addingTimeInterval(4)) == nil, "still within the stall time")
+    expect(stalled.stalled(now: t0.addingTimeInterval(EyeSpeech.Phrase.stall)) == .unclear("사파리 열") && stalled.shown.isEmpty
+           && stalled.stalled(now: t0.addingTimeInterval(20)) == nil, "a stalled sentence is reported once")
+
+    // Opening an app, said in many ways (W1: the open variants).
+    for said in ["사파리 열어", "사파리 좀 열어줘", "사파리를 열어봐", "Safari 열어주세요", "크롬 띄워", "크롬 띄워봐", "계산기 켜줘", "계산기 실행해",
+                 "텍스트 편집 열어", "텍스트 편집기 실행시켜", "미리 보기 열어", "open safari", "Open Chrome.", "launch calculator"] {
+        expect(EyeHands.literal(said).map { if case .openApp = $0 { return true }; return false } == true, "opens an app: " + said)
+    }
+    expect(EyeHands.literal("크롬 열어") == .openApp("Chrome") && EyeHands.literal("텍스트 편집 열어") == .openApp("TextEdit"), "the right app")
+    for said in ["사파리 열지 마", "사파리 열고 애플 검색해", "사파리에서 열어", "터미널 열어"] {
+        expect(EyeHands.literal(said) == nil, "not a plain launch: " + said)
+    }
+
+    // Turns: one result each, never a second; progress after the end is ignored; ledger never ended are listed.
+    var ledger = EyeTurns()
+    let a = ledger.begin("사파리 열어", voice: true, at: t0)
+    expect(ledger.open.map(\.id) == [a] && !ledger.silent(now: t0.addingTimeInterval(1)) && ledger.silent(now: t0.addingTimeInterval(EyeTurns.quiet)),
+           "an open turn; silent after the quiet time")
+    ledger.add(a, EyeStep("Safari 열기", .doing), at: t0.addingTimeInterval(0.5))
+    ledger.progress(a, .card("Safari 열기"))
+    expect(ledger.turn(a)?.outcome == .card("Safari 열기") && ledger.turn(a)?.steps == "① Safari 열기 …", "a card is not an end")
+    expect(ledger.finish(a, .done("Safari")) && !ledger.finish(a, .failed("late")), "the first result counts, a late one is refused")
+    ledger.progress(a, .working("again"))
+    expect(ledger.turn(a)?.outcome == .done("Safari") && ledger.turn(a)?.steps == "① Safari 열기 ✓" && ledger.open.isEmpty, "an ended turn stays ended")
+    expect(!ledger.finish(a, .working("x")) && !ledger.finish(UUID(), .done("")), "progress is no result; an unknown turn has none")
+    let b = ledger.begin("메일 열고", voice: true, at: t0)
+    ledger.add(b, EyeStep("Mail 열기", .doing))
+    ledger.finish(b, .stopped("사용자가 멈춤"))
+    expect(ledger.turn(b)?.understood.first?.state == .cancelled, "a stopped turn's running step is cancelled")
+    for _ in 0..<60 { let id = ledger.begin("x", voice: false); ledger.finish(id, .answered("y")) }
+    expect(ledger.all.count == EyeTurns.kept, "ledger kept are bounded")
+    expect(EyeOutcome.failed("이유").line.contains("이유") && EyeOutcome.done("").terminal && !EyeOutcome.working("").terminal, "result lines")
+
+    // The panel's three lines draw what the turn says.
+    var shown = EyeTurns()
+    let c = shown.begin("계산기 켜줘", voice: true)
+    var lines = EyePanel.lines(shown.turn(c), hearing: "", silent: false)
+    expect(lines.heard == "🎙 계산기 켜줘" && lines.understood.hasPrefix("→") && lines.result == EyeOutcome.working("").line, "a new turn shows at once")
+    lines = EyePanel.lines(shown.turn(c), hearing: "", silent: true)
+    expect(lines.result.hasSuffix(L("생각하는 중", "still thinking")), "a quiet turn says it is still thinking")
+    shown.add(c, EyeStep("Calculator 열기", .doing))
+    shown.finish(c, .done("열림"))
+    lines = EyePanel.lines(shown.turn(c), hearing: "메일", silent: false)
+    expect(lines.heard == "🎙 메일" && lines.understood == "① Calculator 열기 ✓" && lines.result == EyeOutcome.done("열림").line,
+           "a finished turn keeps its lines; what is being heard shows on top")
+
+    // Every request gets a result, also when Eye is off (it is off in tests): no silent path.
+    MainActor.assumeIsolated {
+        let eye = EyeController.shared
+        eye.record = { _, _, _ in UUID() }
+        let off = eye.submit("사파리 열어", voice: true)
+        expect(off.flatMap { eye.turns.turn($0) }.map { if case .failed(let why) = $0.outcome { return why.contains(L("꺼져", "off")) }; return false } == true,
+               "off: the turn says Eye is off")
+        let nothing = eye.submit("멈춰", voice: true)
+        expect(nothing.flatMap { eye.turns.turn($0)?.outcome } == .answered(L("멈출 일이 없어.", "Nothing to stop.")), "stop with nothing running answers")
+        let yes = eye.submit("응", voice: true)
+        expect(yes.flatMap { eye.turns.turn($0) }.map { if case .failed = $0.outcome { return true }; return false } == true, "a reply to no question is answered")
+        expect(eye.submit("음", voice: true) == nil && eye.submit("  ", voice: false) == nil, "a sound or an empty Enter is no request")
+        let typed = eye.submit("a", voice: false)
+        expect(typed.flatMap { eye.turns.turn($0) }.map { if case .failed = $0.outcome { return true }; return false } == true, "one typed letter is answered")
+        let unclear = eye.submit("사파리 열", voice: true, as: .unclear("사파리 열"))
+        expect(unclear.flatMap { eye.turns.turn($0) }.map { if case .failed = $0.outcome { return true }; return false } == true, "an unclear sentence is answered")
+        expect(eye.turns.open.isEmpty, "no request is left without a result")
+        eye.record = nil
+    }
+
+    // Main-thread lag percentiles.
+    var lag = EyeLag()
+    expect(lag.percentile(0.95) == 0, "no samples")
+    for ms in 1...100 { lag.add(Double(ms)) }
+    expect(lag.percentile(0.5) == 50 && lag.percentile(0.95) == 95 && lag.max == 100 && lag.count == 100, "p50 and p95")
+    for _ in 0..<2000 { lag.add(1) }
+    expect(lag.count == EyeLag.kept, "lag samples are bounded")
+    let lagRow = (try? JSONSerialization.jsonObject(with: JSONEncoder().encode(EyeLagRow(p50MS: 1, p95MS: 2, maxMS: 3, samples: 4, chatP95MS: 5, chatMaxMS: 6, chatSamples: 7)))) as? [String: Any]
+    expect(lagRow?["kind"] as? String == "main_lag" && lagRow?.count == 8, "the lag row has numbers only")
 
     // ⌃Space: macOS keeps it while "Select the previous input source" is on with that key.
     func hotKey(_ on: Bool, _ modifiers: Int) -> [String: Any] { ["60": ["enabled": NSNumber(value: on), "value": ["parameters": [32, 49, modifiers].map(NSNumber.init(value:))]]] }

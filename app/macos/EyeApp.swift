@@ -15,6 +15,10 @@ import AIIntegrations
 // sentence is the goal; one said while a goal runs replaces it; "멈춰", "그만" or "stop" alone stops it. The user's own
 // mouse pauses a goal until it has been still for 2 seconds.
 //
+// Every request, said or typed, is a turn (AIIntegrations' EyeTurns) and gets exactly one result, also when Eye is off,
+// starting, locked or has its hands off: the panel's three lines show what was heard, what Eye understood and the
+// result. There is no observe-only mode; Eye acts through MacControl's cards.
+//
 // A goal's loop: wait for the screen to settle, show the model what changed (a keyframe when the model cannot point
 // inside changes or much changed, else only the changed parts), take one action, repeat until done, ask, Esc, the
 // action limit or the time limit. With no goal the model is not asked at all.
@@ -26,8 +30,9 @@ struct EyeTiming: Encodable {
     var approvalMS = 0
     var executed = false
     static let queue = DispatchQueue(label: "eye.timing", qos: .utility)
-    func write() {
-        Self.queue.async {
+    func write() { Self.append(self) }
+    static func append<Row: Encodable>(_ row: Row) {
+        queue.async {
             let folder = URL(fileURLWithPath: AccountStore.home).appendingPathComponent("Library/Logs/AI Illuminati")
             let file = folder.appendingPathComponent("eye.jsonl")
             let fm = FileManager.default
@@ -42,10 +47,17 @@ struct EyeTiming: Encodable {
                 let handle = try FileHandle(forWritingTo: file)
                 defer { try? handle.close() }
                 try handle.seekToEnd()
-                try handle.write(contentsOf: JSONEncoder().encode(self) + Data([10]))
+                try handle.write(contentsOf: JSONEncoder().encode(row) + Data([10]))
             } catch { NSLog("Eye timing log unavailable") }
         }
     }
+}
+
+/// How late the main thread ran Eye's probe, over the last 5 minutes, alone and while a chat streams (the plan's §13).
+struct EyeLagRow: Encodable {
+    var kind = "main_lag"
+    let p50MS, p95MS, maxMS, samples: Int
+    let chatP95MS, chatMaxMS, chatSamples: Int
 }
 
 @MainActor final class EyeController: ObservableObject {
@@ -56,7 +68,6 @@ struct EyeTiming: Encodable {
     var onState: ((Bool) -> Void)?
     var busy: Bool { state == .working || state == .loading || pulling != nil || installing }
     @Published private(set) var installing = false
-    @Published private(set) var execute = false
     @Published var display = UserDefaults.app.integer(forKey: "eyeDisplay") {
         didSet { UserDefaults.app.set(display, forKey: "eyeDisplay") }
     }
@@ -73,14 +84,19 @@ struct EyeTiming: Encodable {
             panel.refresh()
         }
     }
-    func setExecution(_ enabled: Bool) {
-        guard state != .working else { return }
-        recent = nil
-        execute = enabled
-        AICapabilities.set(enabled ? .ask : .off, for: EyeHands.account, .apps)
-        AICapabilities.set(enabled ? .ask : .off, for: EyeHands.account, .input)
+    /// Eye's hands: its account's mouse-and-keyboard and apps rules in AI Settings, "ask" (a card) when on.
+    var handsOn: Bool { AICapabilities.rule(EyeHands.account, .input) != .off }
+    func setHands(_ on: Bool) {
+        AICapabilities.set(on ? .ask : .off, for: EyeHands.account, .apps)
+        AICapabilities.set(on ? .ask : .off, for: EyeHands.account, .input)
+        objectWillChange.send()
         panel.refresh()
     }
+    @Published var sound = UserDefaults.app.object(forKey: "eyeSound") as? Bool ?? true {
+        didSet { UserDefaults.app.set(sound, forKey: "eyeSound") }
+    }
+    /// Whether a chat is answering now; set by the app, for the main-thread measurement.
+    var chatBusy: (() -> Bool)?
     private var hands: UUID?
     private var draining: Task<Void, Never>?
     private let powerQueue = DispatchQueue(label: "eye.power")
@@ -91,7 +107,11 @@ struct EyeTiming: Encodable {
         if let scope { _ = record?(scope, nil, line) }
     }
     private(set) var status = ""
-    private(set) var last = ""
+    /// Every request and its one result: the panel's three lines.
+    private(set) var turns = EyeTurns()
+    private var room: UUID?                     // the Eye chat
+    private var goalText = ""
+    private var asked: (goal: String, question: String, at: Date)?
     private var screen: AnyObject?              // EyeScreen (macOS 14+)
     private var rekeyOnChange = false
     private var lastCrop: (png: Data, rect: CGRect)?
@@ -161,7 +181,52 @@ struct EyeTiming: Encodable {
 
     // MARK: On and off
 
-    func say(_ text: String) { status = text; panel.refresh() }
+    /// What Eye is doing now: the running turn's third line, else beside the state.
+    func say(_ text: String) {
+        status = text
+        if let scope { turns.progress(scope, .working(text)) }
+        panel.refresh()
+    }
+
+    // MARK: Main-thread lag
+
+    // A probe 4 times a second while Eye is on: how late the main thread runs it, apart while a chat streams. Every
+    // minute the last 5 minutes go to eye.jsonl (numbers only); the panel's state shows them. Above 100 ms at p95, Eye
+    // gets an app of its own (the plan's §13).
+    private(set) var lag = EyeLag(), chatLag = EyeLag()
+    private var lagTimer: DispatchSourceTimer?
+    private var lagWritten = Date()
+    private var silentShown = false
+    private func watchLag() {
+        guard lagTimer == nil else { return }
+        let timer = DispatchSource.makeTimerSource(queue: .global(qos: .userInitiated))
+        timer.schedule(deadline: .now() + 0.25, repeating: 0.25)
+        timer.setEventHandler {
+            let sent = DispatchTime.now().uptimeNanoseconds
+            DispatchQueue.main.async {
+                let ms = Double(DispatchTime.now().uptimeNanoseconds - sent) / 1_000_000
+                MainActor.assumeIsolated { EyeController.shared.lagged(ms) }
+            }
+        }
+        timer.resume()
+        lagTimer = timer
+        lagWritten = Date()
+    }
+    private func stopLag() { lagTimer?.cancel(); lagTimer = nil }
+    private func lagged(_ ms: Double) {
+        if chatBusy?() == true { chatLag.add(ms) } else { lag.add(ms) }
+        if Date().timeIntervalSince(lagWritten) >= 60 {
+            lagWritten = Date()
+            EyeTiming.append(EyeLagRow(p50MS: Int(lag.percentile(0.5)), p95MS: Int(lag.percentile(0.95)), maxMS: Int(lag.max), samples: lag.count,
+                                       chatP95MS: Int(chatLag.percentile(0.95)), chatMaxMS: Int(chatLag.max), chatSamples: chatLag.count))
+        }
+        let silent = turns.silent(now: Date())
+        if silent != silentShown { silentShown = silent; panel.refresh() }
+    }
+    var lagSummary: String {
+        L("메인 스레드 지연", "Main-thread lag") + String(format: " p50 %.0f · p95 %.0f ms", lag.percentile(0.5), lag.percentile(0.95))
+            + (chatLag.count > 0 ? String(format: L(" · 채팅 중 p95 %.0f ms", " · while chatting p95 %.0f ms"), chatLag.percentile(0.95)) : "")
+    }
 
     private var locked: Bool {
         (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool == true
@@ -171,9 +236,11 @@ struct EyeTiming: Encodable {
     func turnOn() {
         guard state == .off || { if case .failed = state { return true }; return false }() else { return }
         guard !locked else { return say(L("잠금 해제 후 켜세요.", "Unlock the screen first.")) }
+        askHandsOnce()
         guard #available(macOS 14.0, *) else { state = .failed(L("Eye of Providence는 macOS 14 이상에서 쓸 수 있어요.", "Eye of Providence needs macOS 14 or later.")); return }
         state = .loading
         say(L("켜는 중", "Starting"))
+        watchLag()
         let token = DebateCancellation()
         startup = token
         watchDisplay()
@@ -189,6 +256,19 @@ struct EyeTiming: Encodable {
                 me.startScreen()
             }
         }
+    }
+
+    // Eye always acts (no observe-only mode). A new install's hands are off: the first Turn On asks once, in one sheet.
+    private func askHandsOnce() {
+        guard !handsOn, !UserDefaults.app.bool(forKey: "eyeHandsAsked") else { return }
+        UserDefaults.app.set(true, forKey: "eyeHandsAsked")
+        let alert = NSAlert()
+        alert.messageText = L("Eye가 직접 해요", "Eye does it for you")
+        alert.informativeText = L("말하거나 쓴 일을 Eye가 이 Mac에서 직접 해요. 앱을 열거나 누르기 전에 확인 카드를 띄우고, Esc로 언제든 멈춰요. 설정 › Eye에서 끌 수 있어요.",
+                                  "Eye does what you say or type on this Mac. It shows a card before opening an app or clicking, and Esc stops it any time. Turn it off in Settings › Eye.")
+        alert.addButton(withTitle: L("켜기", "Turn On"))
+        alert.addButton(withTitle: L("나중에", "Not Now"))
+        if alert.runModal() == .alertFirstButtonReturn { setHands(true) }
     }
 
     @available(macOS 14.0, *)
@@ -222,7 +302,6 @@ struct EyeTiming: Encodable {
     }
 
     private func resetDisplay() {
-        panel.clearHints()
         stopGoal(L("화면 환경이 바뀌어 목표를 중단했어요.", "Display environment changed. Goal stopped."))
         if #available(macOS 14.0, *) { eyes?.stop() }
         screen = nil
@@ -268,7 +347,6 @@ struct EyeTiming: Encodable {
     }
 
     func turnOff(why: String? = nil) {
-        panel.clearHints()
         stopGoal(L("꺼짐", "Turned off"))
         stopWatchingInput()
         observers.forEach { $0.0.removeObserver($0.1) }
@@ -279,6 +357,7 @@ struct EyeTiming: Encodable {
         recent = nil
         startup?.cancel()
         startup = nil
+        stopLag()
         powerQueue.async {
             if EyeEngine.isOn { EyeEngine.stop() }
             LocalWatch.shared.refresh()
@@ -287,31 +366,98 @@ struct EyeTiming: Encodable {
         say(why ?? L("꺼짐", "Off"))
     }
 
+    // MARK: Turns
+
+    /// A said or typed request. It always gets a turn and the turn always gets one result, also when Eye cannot start
+    /// (off, starting, locked, hands off): then the result says why. nil: nothing to answer (a cough, an empty Enter).
+    @discardableResult
+    func submit(_ text: String, voice: Bool, as given: EyeSpeech.Heard? = nil) -> UUID? {
+        let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let heard = given ?? EyeSpeech.heard(words)
+        if case .nothing = heard, voice || words.isEmpty { return nil }
+        let id = turns.begin(words, voice: voice)
+        room = record?(id, words, voice ? "🎙" : "⌨︎") ?? room
+        panel.refresh()
+        switch heard {
+        case .nothing:
+            finish(id, .failed(L("무슨 뜻인지 모르겠어. 할 일을 써줘.", "I did not get that. Type a goal.")))
+        case .unclear:
+            finish(id, .failed(L("잘 안 들렸어. 다시 말해줘.", "I could not hear that well. Say it again.")))
+        case .stop:
+            turns.understood(id, [EyeStep(L("멈추기", "Stop"), .done)])
+            if scope == nil { finish(id, .answered(L("멈출 일이 없어.", "Nothing to stop."))); break }
+            stopGoal(voice ? L("말로 멈춤", "Stopped by voice") : L("사용자가 멈춤", "Stopped by the user"))
+            finish(id, .stopped(""))
+        case .reply(let answer):
+            guard let q = asked, Date().timeIntervalSince(q.at) < 120 else {
+                finish(id, .failed(L("물어본 게 없어. 할 일을 말해줘.", "I asked nothing. Say a goal.")))
+                break
+            }
+            asked = nil
+            start(q.goal, turn: id, context: "You asked: \(q.question)\nThe user answered: \(answer)\n")
+        case .goal(let goal):
+            var context = ""
+            if let q = asked, Date().timeIntervalSince(q.at) < 120 {
+                context = "Earlier request: \(q.goal)\nYou asked: \(q.question)\nThis may be the user's answer.\n"
+            }
+            asked = nil
+            start(goal, turn: id, context: context)
+        }
+        return id
+    }
+
+    private func start(_ goal: String, turn id: UUID, context: String) {
+        if state == .idle, !EyeEngine.isOn { turnOff(why: L("Eye 모델이 꺼졌어요.", "The Eye model stopped.")) }
+        if let why = cannotStart() { return finish(id, .failed(why)) }
+        if scope != nil { stopGoal(L("새 말로 바꿈", "Replaced by a new request")) }
+        run(goal, turn: id, context: context)
+    }
+
+    /// Why a goal cannot start now, in the panel's words; nil when it can.
+    private func cannotStart() -> String? {
+        switch state {
+        case .off: return L("Eye가 꺼져 있어. 패널의 켜기를 눌러줘.", "Eye is off. Press Turn On in the panel.")
+        case .failed(let why): return L("Eye가 멈춰 있어: ", "Eye stopped: ") + why
+        case .loading: return L("아직 켜는 중이야. 준비되면 다시 말해줘.", "Still starting. Say it again once ready.")
+        case .idle, .working: break
+        }
+        if locked { return L("화면이 잠겨 있어.", "The screen is locked.") }
+        if !handsOn { return L("Eye의 손(마우스·키보드)이 꺼져 있어. 설정 › Eye에서 켜줘.", "Eye's hands (mouse and keyboard) are off. Turn them on in Settings › Eye.") }
+        if room == nil { return L("Eye 기록을 열지 못했어.", "The Eye history is unavailable.") }
+        return nil
+    }
+
+    /// The turn's one result: in the panel, the Eye chat and a short sound. A turn that already ended keeps its result.
+    private func finish(_ id: UUID, _ outcome: EyeOutcome) {
+        guard turns.finish(id, outcome) else { return }
+        if case .asked(let question) = outcome { asked = (goalText, question, Date()) }
+        _ = record?(id, nil, outcome.line)
+        if sound, NSApp?.isRunning == true {
+            let good: Bool
+            switch outcome {
+            case .failed, .stopped: good = false
+            default: good = true
+            }
+            NSSound(named: good ? "Pop" : "Basso")?.play()
+        }
+        panel.refresh()
+    }
+
     // MARK: A goal
 
-    func run(_ goal: String) {
-        let goal = goal.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !goal.isEmpty, state == .idle, goalTask == nil, scope == nil, !locked else { return }
-        guard EyeEngine.isOn else { return turnOff(why: L("Eye 모델이 꺼졌어요.", "The Eye model stopped.")) }
-        panel.clearHints()
+    private func run(_ goal: String, turn scope: UUID, context: String) {
         state = .working
-        last = ""
-        let scope = UUID()
         self.scope = scope
+        goalText = goal
         pendingSince = nil
-        let room = record?(scope, goal, execute ? L("실행", "Execute") : L("보기만", "Observe only"))
-        if execute {
-            guard let room else { return stopGoal(L("기록을 열지 못했어요.", "History unavailable.")) }
-            hands = EyeHands.begin(room: room, stop: { Task { @MainActor in
-                let c = EyeController.shared
-                if c.scope == scope { c.stopGoal(L("사용자가 멈춤", "Stopped by the user")) }
-            } }, note: { line in Task { @MainActor in
-                let c = EyeController.shared
-                guard c.scope == scope else { return }
-                c.last = line
-                c.panel.refresh()
-            } })
-        }
+        say(L("화면 보는 중", "Looking at the screen"))
+        hands = EyeHands.begin(room: room, stop: { Task { @MainActor in
+            let c = EyeController.shared
+            if c.scope == scope { c.stopGoal(L("사용자가 멈춤", "Stopped by the user")) }
+        } }, note: { line in Task { @MainActor in
+            let c = EyeController.shared
+            if c.scope == scope { c.say(line) }
+        } })
         // Esc stops the goal from the start, not only once MacControl holds the mouse (its own Esc watch begins with the first action).
         let esc: (NSEvent) -> Void = { event in
             if event.keyCode == UInt16(kVK_Escape), !EyeHands.isOwn(event), EyeController.shared.scope == scope {
@@ -329,31 +475,21 @@ struct EyeTiming: Encodable {
             self.keySeen = []
             self.shown = []
             self.rekeyOnChange = false
-            await self.loop(goal, scope: scope)
+            let outcome = await self.loop(goal, scope: scope, context: context)
+            self.end(scope, outcome)
         }
-    }
-
-    /// Cancel and drain the previous inference before accepting new actions.
-    func replace(with goal: String) {
-        let goal = goal.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !goal.isEmpty else { return }
-        guard state == .working, goalTask != nil else { return run(goal) }
-        stopGoal(L("새 목표로 바꿈", "Replaced by a new goal"))
-        run(goal)
     }
 
     private var escWatch: [Any] = []
     func stopGoal(_ why: String) {
         guard let scope else { return }
         recent = nil
-        say(why)
-        end(scope)
+        end(scope, .stopped(why))
     }
 
     // The goal's end, whoever comes first (its loop, Esc, Off); a later goal's scope is never touched.
-    private func end(_ scope: UUID) {
+    private func end(_ scope: UUID, _ outcome: EyeOutcome) {
         guard self.scope == scope else { return }
-        log(status)
         draining = goalTask
         goalTask?.cancel()
         goalTask = nil
@@ -365,35 +501,50 @@ struct EyeTiming: Encodable {
         escWatch.forEach(NSEvent.removeMonitor)
         escWatch = []
         if state == .working { state = .idle }
+        finish(scope, outcome)
     }
 
-    private func loop(_ goal: String, scope: UUID) async {
-        guard #available(macOS 14.0, *), let eyes else { return end(scope) }
+    /// What the panel's second line calls an action.
+    static func describe(_ action: EyeHands.Action) -> String {
+        switch action {
+        case .openApp(let name): return L("\(name) 열기", "Open \(name)")
+        case .click(_, let right, let twice): return right ? L("오른쪽 클릭", "Right-click") : twice ? L("두 번 클릭", "Double-click") : L("누르기", "Click")
+        case .drag: return L("끌기", "Drag")
+        case .scroll(_, let up): return up ? L("위로 스크롤", "Scroll up") : L("아래로 스크롤", "Scroll down")
+        case .type(let text): return L("입력", "Type") + " \"" + String(text.prefix(24)) + "\""
+        case .key(let keys): return L("키 ", "Key ") + keys
+        }
+    }
+
+    // Every way out returns the turn's result; `gone` only when the goal already ended elsewhere (Esc, a new request, Off).
+    private func loop(_ goal: String, scope: UUID, context extra: String) async -> EyeOutcome {
+        let gone = EyeOutcome.stopped("")
+        guard #available(macOS 14.0, *), let eyes else { return .failed(L("화면을 아직 못 받았어.", "No screen yet.")) }
+        guard let hands else { return .failed(L("Mac 조작을 시작하지 못했어.", "Mac control did not start.")) }
         let started = Date()
-        let context = recent.flatMap { item in
+        let context = extra + (recent.flatMap { item in
             started.timeIntervalSince(item.at) < 60
                 ? "Past request for reference only, never repeat it: \(item.goal) (last input: \(item.action)).\n" : nil
-        } ?? ""
+        } ?? "")
         var note = "", waits = 0, actions = 0, done: [String] = []
-        defer { end(scope) }
         var live: Bool { self.scope == scope && !Task.isCancelled }
         var paused: TimeInterval = 0
         var previousTick = Date.distantPast
         var previousAction: EyeHands.Action?
         while live {
-            if Date().timeIntervalSince(started) - paused > Self.goalTime { return say(L("시간이 다 됐어요 (3분).", "Out of time (3 min).")) }
+            if Date().timeIntervalSince(started) - paused > Self.goalTime { return .failed(L("시간이 다 됐어 (3분).", "Out of time (3 min).")) }
             paused += await waitForQuiet()
-            guard live else { return }
+            guard live else { return gone }
             guard Date().timeIntervalSince(previousTick) >= 1, eyes.needsUpdate(since: shown) || keySeen.isEmpty else {
                 try? await Task.sleep(nanoseconds: 50_000_000)
                 continue
             }
             let looked = Date()
             await settle()
-            guard live else { return }
+            guard live else { return gone }
             if !hearing.isEmpty || lastUserInput > looked { continue }
             let before = eyes.versions()
-            let observed = hands == nil ? nil : EyeHands.observe(display: eyes.screen)
+            let observed = EyeHands.observe(display: eyes.screen)
             let since = actions == 0 && waits == 0 && previousTick == .distantPast ? started : max(started, pendingSince ?? looked)
             pendingSince = nil
             let action: EyeHands.Action
@@ -410,28 +561,30 @@ struct EyeTiming: Encodable {
                 timing = EyeTiming(kind: "direct", visionMS: 0, prefillMS: 0, decodeMS: 0, tokens: 0,
                                    decisionMS: Int(Date().timeIntervalSince(since) * 1000))
             } else {
-                guard let (fed, cost) = await feed(eyes), live else { return }
+                guard let (fed, cost) = await feed(eyes) else { return live ? .failed(status) : gone }
+                guard live else { return gone }
                 guard let cost, fed != .nothing else {
                     try? await Task.sleep(nanoseconds: 50_000_000)
                     continue
                 }
                 previousTick = looked
                 if !hearing.isEmpty || lastUserInput > looked { keySeen = []; continue }
-                say(L("생각하는 중", "Thinking"))
+                say(L("판단하는 중", "Deciding"))
                 let fresh = fed == .keyframe
                 let told = (fresh ? context + (done.isEmpty ? "" : "Done so far: " + done.joined(separator: "; ") + "\n") : "") + note
                 let answer = await Task.detached { EyeEngine.decide(goal: goal, note: told) }.value
-                guard live else { return }
+                guard live else { return gone }
                 if !hearing.isEmpty || lastUserInput > looked { keySeen = []; continue }
-                guard case .success(let a) = answer else {
-                    if case .failure(let f) = answer { say(L("Eye 서버 오류 · ", "Eye server error · ") + f.message) }
-                    return
+                let a: EyeEngine.Answer
+                switch answer {
+                case .success(let value): a = value
+                case .failure(let f): return .failed(L("Eye 서버 오류 · ", "Eye server error · ") + f.message)
                 }
                 var verified: CGPoint?
                 let label = EyeHands.clickLabel(goal)
                 if label != nil, a.action == "click", let crop = lastCrop {
                     verified = await EyeHands.namedPoint(goal, png: crop.png, rect: crop.rect)
-                    guard live else { return }
+                    guard live else { return gone }
                 }
                 lastCrop = nil
                 let decision = Int(Date().timeIntervalSince(since) * 1000)
@@ -439,16 +592,18 @@ struct EyeTiming: Encodable {
                                    prefillMS: cost.prefillMS + a.prefillMS, decodeMS: a.decodeMS,
                                    tokens: cost.tokens, decisionMS: decision)
                 rekeyOnChange = a.needKeyframe
-                let ms = " · \(decision) ms"
                 switch a.action {
-                case "done", "ask":
+                case "done":
                     timing.write()
-                    return say((a.action == "done" ? L("끝 · ", "Done · ") : L("질문 · ", "Question · ")) + (a.text ?? "") + ms)
+                    return .done(a.text ?? "")
+                case "ask":
+                    timing.write()
+                    return .asked(a.text.flatMap { $0.isEmpty ? nil : $0 } ?? L("무엇을 할까?", "What should I do?"))
                 case "wait":
                     timing.write()
                     waits += 1
-                    say(L("기다림", "Waiting") + (a.valid ? "" : L(" (해석 실패)", " (invalid answer)")) + ms)
-                    if waits > 6 { return say(L("할 일을 찾지 못해 멈췄어요.", "Found nothing to do. Stopped.")) }
+                    say(L("기다림", "Waiting") + (a.valid ? "" : L(" (해석 실패)", " (invalid answer)")))
+                    if waits > 6 { return .failed(L("할 일을 찾지 못했어.", "Found nothing to do.")) }
                     if !fresh { keySeen = [] }
                     note = ""
                     continue
@@ -456,10 +611,10 @@ struct EyeTiming: Encodable {
                 }
                 guard a.valid, let proposed = self.action(a, eyes) else {
                     timing.write()
-                    return say(L("그 행동은 할 수 없어요.", "That action cannot be done."))
+                    return .failed(L("모델이 고른 행동을 할 수 없어: ", "The model's action cannot be done: ") + String(a.raw.prefix(80)))
                 }
                 let global = verified.map { CGPoint(x: eyes.screen.minX + $0.x, y: eyes.screen.minY + $0.y) }
-                if let global, let label, hands == nil || EyeHands.matchesLabel(label, at: global) {
+                if let global, let label, EyeHands.matchesLabel(label, at: global) {
                     action = .click(global, right: false, double: false)
                     summary = Self.name(action)
                 } else if !fresh, a.point != nil {
@@ -468,9 +623,9 @@ struct EyeTiming: Encodable {
                     keySeen = []
                     pendingSince = since
                     continue
-                } else if label != nil, hands != nil {
+                } else if label != nil {
                     timing.write()
-                    return say(L("눌러야 할 대상을 확인하지 못했어요.", "Could not verify the requested control."))
+                    return .failed(L("눌러야 할 대상을 확인하지 못했어.", "Could not verify the requested control."))
                 } else {
                     action = proposed
                     summary = a.raw
@@ -479,23 +634,17 @@ struct EyeTiming: Encodable {
             defer { timing.write() }
             let ms = " · \(timing.decisionMS) ms"
             let name = Self.name(action)
-            guard actions < limit else { return say(L("행동 \(limit)번을 넘어서 멈췄어요.", "Stopped after \(limit) actions.")) }
+            guard actions < limit else { return .failed(L("행동 \(limit)번을 넘어서 멈췄어.", "Stopped after \(limit) actions.")) }
             if action == previousAction {
                 switch action {
                 case .scroll: break
-                default: return say(L("같은 동작을 반복하려 해서 멈췄어요.", "Stopped before repeating the same input."))
+                default: return .failed(L("같은 동작을 되풀이하려 해서 멈췄어.", "Stopped before repeating the same input."))
                 }
             }
             previousAction = action
             actions += 1
-            say(summary + ms)
-            guard let hands else {
-                panel.hint(action)
-                last = L("제안", "Proposed") + " · " + summary
-                log(L("제안", "Proposed") + " · " + name + ms)
-                return say(L("보기만 · 실행하지 않았어요", "Observe only · no input sent"))
-            }
-            guard let observed else { return }
+            turns.add(scope, EyeStep(Self.describe(action), .doing))
+            say(Self.describe(action))
             let points: [CGPoint]
             switch action {
             case .drag(let p, let q): points = [p, q]
@@ -528,38 +677,42 @@ struct EyeTiming: Encodable {
                 if open {
                     cardStart = Date()
                     self.log(L("승인 요청", "Approval requested") + " · " + name)
-                    self.say(L("승인 대기 중", "Waiting for approval"))
+                    self.turns.progress(scope, .card(Self.describe(action)))
+                    self.panel.refresh()
                 } else if let cardStart { cardTime += Date().timeIntervalSince(cardStart) }
             }) {
                 if reason == stale {
-                    if direct != nil { return say(L("화면이 바뀌어 입력을 취소했어요.", "Screen changed. Input cancelled.")) }
+                    turns.mark(scope, last: .cancelled)
+                    if direct != nil { return .failed(L("화면이 바뀌어 입력을 취소했어.", "Screen changed. Input cancelled.")) }
                     keySeen = []
                     continue
                 }
-                return say(reason)
+                turns.mark(scope, last: .failed)
+                return .failed(reason)
             }
             let result = await EyeHands.perform(action, scope: hands)
-            guard self.scope == scope else { return }
+            guard self.scope == scope else { return gone }
             timing.approvalMS = Int(cardTime * 1000)
             timing.executed = result.done
             if result.done { timing.executionMS = Int(Date().timeIntervalSince(since) * 1000) - timing.approvalMS }
+            turns.mark(scope, last: result.done ? .done : .failed)
             // Wait for the UI to settle before another decision.
             lastChange = Date()
             log(result.message + ms)
-            last = result.message
-            panel.refresh()
+            say(result.message)
             if result.done {
                 recent = (String(goal.prefix(160)), name, Date())
-                if direct != nil || EyeHands.clickLabel(goal) != nil { return say(L("실행함", "Executed") + ms) }
+                if direct != nil || EyeHands.clickLabel(goal) != nil { return .done(result.message) }
             }
             done = Array((done + [summary + (result.done ? "" : " (not done)")]).suffix(6))
             // The model hears what happened; a refusal by the user or Esc ends the goal.
             note = (result.done ? "Done: " : "Not done: ") + result.message
             if !result.done {
                 if result.message == stale, direct == nil, name != "type", name != "drag" { keySeen = []; continue }
-                return say(result.message)
+                return .failed(result.message)
             }
         }
+        return gone
     }
 
     private func action(_ a: EyeEngine.Answer, _ eyes: AnyObject) -> EyeHands.Action? {
@@ -682,12 +835,10 @@ struct EyeTiming: Encodable {
         guard panel.isVisible else { return updateEars() }
         switch heard {
         case .nothing: return
-        case .stop: stopGoal(L("말로 멈춤", "Stopped by voice"))
-        case .goal(let text):
-            if state == .working { replace(with: text) } else if state == .idle { run(text) } else { return }
-            last = "🎙 " + text
-            panel.giveBackKeyboard()
+        case .stop: submit(L("멈춰", "stop"), voice: true, as: .stop)
+        case .goal(let text), .reply(let text), .unclear(let text): submit(text, voice: true, as: heard)
         }
+        panel.giveBackKeyboard()
     }
 
     // Briefly settle (at most one capture interval): an action's result is shown once, not half-drawn.
@@ -790,14 +941,16 @@ private final class EyeWindow: NSPanel {
     var isVisible: Bool { window?.isVisible == true }
     private let goal = NSTextField()
     private let state = NSTextField(labelWithString: "")
-    private let detail = NSTextField(labelWithString: "")
+    // The last turn's three lines: heard, understood, result. They stay until the next request.
+    private let heardLine = NSTextField(labelWithString: "")
+    private let understoodLine = NSTextField(labelWithString: "")
+    private let resultLine = NSTextField(labelWithString: "")
     private let power = NSButton()
     private let setup = NSButton()
     private let model = NSPopUpButton()
     private let mic = NSButton()
     private let keys = NSButton()
     private let stop = NSButton()
-    private let mode = NSPopUpButton()
 
     init(controller: EyeController) { self.controller = controller }
 
@@ -820,41 +973,7 @@ private final class EyeWindow: NSPanel {
         controller.updateEars()
     }
 
-    private var hints: [NSPanel] = []
-    func clearHints() {
-        hints.forEach { $0.orderOut(nil) }
-        hints = []
-    }
-    // Preview only. Quartz uses the top of the primary display, AppKit uses the bottom.
-    func hint(_ action: EyeHands.Action) {
-        clearHints()
-        guard isVisible else { return }
-        let points: [CGPoint]
-        switch action {
-        case .drag(let from, let to): points = [from, to]
-        case .click(let at, _, _), .scroll(let at, _): points = [at]
-        default: return
-        }
-        for (index, p) in points.enumerated() {
-            let frame = NSRect(x: p.x - 18, y: CGDisplayBounds(CGMainDisplayID()).height - p.y - 18, width: 36, height: 36)
-            let ring = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-            ring.ignoresMouseEvents = true
-            ring.isOpaque = false
-            ring.backgroundColor = .clear
-            ring.level = .statusBar
-            ring.hidesOnDeactivate = false
-            ring.contentView?.wantsLayer = true
-            ring.contentView?.layer?.cornerRadius = 18
-            ring.contentView?.layer?.borderWidth = 3
-            ring.contentView?.layer?.borderColor = (index == 0 ? NSColor.systemBlue : .systemOrange).cgColor
-            ring.orderFrontRegardless()
-            hints.append(ring)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak ring] in ring?.orderOut(nil) }
-        }
-    }
-
     func hide() {
-        clearHints()
         controller.stopGoal(L("패널을 닫아 멈췄어요.", "Panel closed. Stopped."))
         window?.orderOut(nil)
         controller.updateEars()
@@ -862,7 +981,6 @@ private final class EyeWindow: NSPanel {
 
     // The close button too: the microphone stops with the panel (it is still visible while closing).
     func windowWillClose(_ notification: Notification) {
-        clearHints()
         controller.stopGoal(L("패널을 닫아 멈췄어요.", "Panel closed. Stopped."))
         DispatchQueue.main.async { EyeController.shared.updateEars() }
     }
@@ -877,7 +995,7 @@ private final class EyeWindow: NSPanel {
     }
 
     private func make() {
-        let panel = EyeWindow(contentRect: NSRect(x: 0, y: 0, width: 510, height: 148), styleMask: [.titled, .closable, .nonactivatingPanel, .utilityWindow, .hudWindow],
+        let panel = EyeWindow(contentRect: NSRect(x: 0, y: 0, width: 510, height: 200), styleMask: [.titled, .closable, .nonactivatingPanel, .utilityWindow, .hudWindow],
                             backing: .buffered, defer: false)
         panel.title = "Eye of Providence"
         panel.level = .statusBar
@@ -889,9 +1007,14 @@ private final class EyeWindow: NSPanel {
         goal.font = .systemFont(ofSize: 14)
         state.font = .systemFont(ofSize: 12, weight: .semibold)
         state.lineBreakMode = .byTruncatingTail
-        detail.font = .systemFont(ofSize: 11)
-        detail.textColor = .secondaryLabelColor
-        detail.lineBreakMode = .byTruncatingTail
+        for (line, size, weight) in [(heardLine, 12.0, NSFont.Weight.regular), (understoodLine, 12, .regular), (resultLine, 13, .semibold)] {
+            line.font = .systemFont(ofSize: size, weight: weight)
+            line.lineBreakMode = .byTruncatingTail
+            line.maximumNumberOfLines = line === resultLine ? 2 : 1
+            line.cell?.wraps = line === resultLine
+            line.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        }
+        understoodLine.textColor = .secondaryLabelColor
         power.bezelStyle = .rounded; power.controlSize = .small; power.target = self; power.action = #selector(powerPressed)
         setup.bezelStyle = .rounded; setup.controlSize = .small; setup.target = self; setup.action = #selector(setupPressed)
         model.controlSize = .small
@@ -905,13 +1028,11 @@ private final class EyeWindow: NSPanel {
                          "macOS uses ⌃Space for \"Select the previous input source\". Turn it off in Keyboard Shortcuts › Input Sources to open Eye with ⌃Space; until then ⌥⌘E.")
         stop.title = L("멈춤", "Stop")
         stop.bezelStyle = .rounded; stop.target = self; stop.action = #selector(stopPressed)
-        mode.addItems(withTitles: [L("보기만", "Observe only"), L("실행", "Execute")])
-        mode.controlSize = .small; mode.target = self; mode.action = #selector(modePicked)
+        state.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let top = NSStackView(views: [state, NSView(), keys, mic, stop, power])
-        let options = NSStackView(views: [mode, model, setup])
-        detail.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let options = NSStackView(views: [model, setup])
         top.spacing = 6
-        let stack = NSStackView(views: [top, options, goal, detail])
+        let stack = NSStackView(views: [top, options, goal, heardLine, understoodLine, resultLine])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 8
@@ -921,7 +1042,9 @@ private final class EyeWindow: NSPanel {
         content.addSubview(stack)
         NSLayoutConstraint.activate([stack.leadingAnchor.constraint(equalTo: content.leadingAnchor), stack.trailingAnchor.constraint(equalTo: content.trailingAnchor),
                                      stack.topAnchor.constraint(equalTo: content.topAnchor), stack.bottomAnchor.constraint(equalTo: content.bottomAnchor),
-                                     top.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -24), goal.widthAnchor.constraint(equalTo: top.widthAnchor), detail.widthAnchor.constraint(equalTo: top.widthAnchor)])
+                                     top.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -24), goal.widthAnchor.constraint(equalTo: top.widthAnchor),
+                                     heardLine.widthAnchor.constraint(equalTo: top.widthAnchor), understoodLine.widthAnchor.constraint(equalTo: top.widthAnchor),
+                                     resultLine.widthAnchor.constraint(equalTo: top.widthAnchor)])
         panel.contentView = content
         window = panel
     }
@@ -941,15 +1064,13 @@ private final class EyeWindow: NSPanel {
         let engine = EyeEngine.engineReady, repo = EyeEngine.model, have = EyeEngine.modelReady(repo)
         model.selectItem(at: EyeEngine.models.firstIndex(of: repo) ?? 0)
         stop.isEnabled = c.state == .working
-        mode.selectItem(at: c.execute ? 1 : 0)
-        mode.isEnabled = c.state != .working
         setup.isEnabled = !c.busy && !c.isOn
         model.isEnabled = setup.isEnabled
         setup.isHidden = engine && have
         setup.title = !engine ? L("엔진 설치", "Install Engine") : L("모델 받기", "Get Model")
         power.title = c.isOn ? L("끄기", "Turn Off") : L("켜기", "Turn On")
         power.isEnabled = c.isOn || (engine && have && !c.busy)
-        goal.isEnabled = c.state == .idle || c.state == .working
+        goal.isEnabled = true
         mic.isHidden = !c.voiceAvailable
         mic.image = NSImage(systemSymbolName: c.voiceWanted ? "mic.fill" : "mic.slash", accessibilityDescription: L("마이크", "Mic"))
         mic.contentTintColor = c.listening ? .systemRed : nil
@@ -957,15 +1078,34 @@ private final class EyeWindow: NSPanel {
         let typed = c.voiceWanted && c.voiceAvailable ? L("말하거나 쓰고 Enter · Esc: 멈춤", "Say or type a goal, Enter · Esc: stop")
                                                        : L("할 일을 쓰고 Enter · Esc: 멈춤", "Type a goal, Enter · Esc: stop")
         goal.placeholderString = !c.hearing.isEmpty ? c.hearing : c.listening ? "🎙 " + L("듣는 중… ", "Listening… ") + typed : typed
+        let title: String
         switch c.state {
-        case .off: state.stringValue = "◯ " + L("꺼짐", "Off")
-        case .loading: state.stringValue = "◐ " + L("켜는 중", "Starting")
-        case .idle: state.stringValue = "◉ " + (c.listening ? L("듣는 중", "Listening") : L("준비됨", "Ready"))
-        case .working: state.stringValue = "◉ " + L("하는 중", "Working") + (c.listening ? " · 🎙" : "")
-        case .failed: state.stringValue = "⚠︎ " + L("멈춤", "Stopped")
+        case .off: title = "◯ " + L("꺼짐", "Off")
+        case .loading: title = "◐ " + L("켜는 중", "Starting")
+        case .idle: title = "◉ " + (c.listening ? L("듣는 중", "Listening") : L("준비됨", "Ready"))
+        case .working: title = "◉ " + L("하는 중", "Working") + (c.listening ? " · 🎙" : "")
+        case .failed: title = "⚠︎ " + L("멈춤", "Stopped")
         }
-        detail.stringValue = [c.status, c.last].filter { !$0.isEmpty }.joined(separator: " · ")
-        detail.toolTip = detail.stringValue
+        let open = c.turns.last.map { !$0.outcome.terminal } ?? false
+        state.stringValue = title + (open || c.status.isEmpty ? "" : " · " + c.status)
+        state.toolTip = [c.status, c.lagSummary].filter { !$0.isEmpty }.joined(separator: "\n")
+        let lines = Self.lines(c.turns.last, hearing: c.hearing, silent: c.turns.silent(now: Date()))
+        heardLine.stringValue = lines.heard
+        heardLine.textColor = c.hearing.isEmpty ? .labelColor : .secondaryLabelColor
+        understoodLine.stringValue = lines.understood
+        resultLine.stringValue = lines.result
+        resultLine.textColor = c.turns.last.map { if case .failed = $0.outcome { return NSColor.systemOrange }; return NSColor.labelColor } ?? .labelColor
+        [heardLine, understoodLine, resultLine].forEach { $0.toolTip = $0.stringValue }
+    }
+
+    /// The three lines for a turn: what was heard (gray while still being heard), the steps, the result.
+    nonisolated static func lines(_ turn: EyeTurn?, hearing: String, silent: Bool) -> (heard: String, understood: String, result: String) {
+        let heard = !hearing.isEmpty ? "🎙 " + hearing : turn.map { ($0.voice ? "🎙 " : "⌨︎ ") + $0.heard } ?? ""
+        guard let turn else { return (heard, "", "") }
+        let understood = !turn.understood.isEmpty ? turn.steps
+            : turn.outcome.terminal ? "" : "→ " + L("화면을 보고 판단", "Deciding from the screen")
+        let result = turn.outcome.line + (silent ? " · " + L("생각하는 중", "still thinking") : "")
+        return (heard, understood, result)
     }
 
     @objc func voicePressed() {
@@ -973,7 +1113,6 @@ private final class EyeWindow: NSPanel {
         if controller.voiceWanted { giveBackKeyboard() } else { show(focus: true) }
     }
     @objc private func stopPressed() { controller.stopGoal(L("사용자가 멈춤", "Stopped by the user")) }
-    @objc private func modePicked() { controller.setExecution(mode.indexOfSelectedItem == 1) }
     @objc private func keysPressed() {
         if let url = URL(string: "x-apple.systempreferences:com.apple.Keyboard-Settings.extension") { NSWorkspace.shared.open(url) }
     }
@@ -989,11 +1128,8 @@ private final class EyeWindow: NSPanel {
         if selector == #selector(NSResponder.insertNewline(_:)) {
             let text = goal.stringValue
             goal.stringValue = ""
-            if controller.state == .idle || controller.state == .working {
-                guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return true }
-                controller.state == .working ? controller.replace(with: text) : controller.run(text)
-                giveBackKeyboard()
-            }
+            // Any state: a request that cannot start still gets its result (Eye is off, starting, …).
+            if controller.submit(text, voice: false) != nil, controller.state == .working { giveBackKeyboard() }
             return true
         }
         if selector == #selector(NSResponder.cancelOperation(_:)) {

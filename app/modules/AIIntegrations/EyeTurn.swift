@@ -1,0 +1,148 @@
+import Foundation
+import AILocalization
+
+// Eye of Providence's turns: one said or typed request and what came of it, as the panel's three lines show it: what was
+// heard, what Eye understood (its steps), and the result. Skydive never leaves a request unanswered and neither may Eye:
+// every turn ends with exactly one result. `EyeTurns` refuses a second end (a late failure never overwrites a done) and
+// `open` lists turns that never ended, which a test fails on. Pure values, tested in mode2 testEye.
+public enum EyeOutcome: Equatable {
+    case working(String)        // not an end: what Eye is doing now
+    case card(String)           // not an end: waiting for the user's approval
+    case done(String)
+    case failed(String)         // could not, and why
+    case answered(String)
+    case asked(String)          // Eye asks the user; a short reply answers it
+    case shown(String)
+    case stopped(String)
+
+    public var terminal: Bool {
+        switch self {
+        case .working, .card: return false
+        default: return true
+        }
+    }
+
+    /// The panel's third line.
+    public var line: String {
+        switch self {
+        case .working(let s): return L("하는 중", "Working") + (s.isEmpty ? "" : " · " + s)
+        case .card(let s): return L("카드 대기", "Waiting for approval") + (s.isEmpty ? "" : " · " + s)
+        case .done(let s): return L("했음 ✓", "Done ✓") + (s.isEmpty ? "" : " " + s)
+        case .failed(let s): return L("못 함", "Could not") + (s.isEmpty ? "" : " · " + s)
+        case .answered(let s): return s
+        case .asked(let s): return L("질문 · ", "Question · ") + s
+        case .shown(let s): return L("가리킴 · ", "Shown · ") + s
+        case .stopped(let s): return L("멈춤", "Stopped") + (s.isEmpty ? "" : " · " + s)
+        }
+    }
+}
+
+public struct EyeStep: Equatable {
+    public enum State: Equatable { case waiting, doing, done, failed, cancelled }
+    public var text: String
+    public var state: State
+    public init(_ text: String, _ state: State = .waiting) { self.text = text; self.state = state }
+}
+
+public struct EyeTurn: Equatable, Identifiable {
+    public let id: UUID
+    public var heard: String
+    public let voice: Bool
+    public var understood: [EyeStep] = []
+    public var outcome: EyeOutcome
+    public let started: Date
+    public var changed: Date
+    public var ended: Date?
+
+    /// The panel's second line: ① Safari 열기 ✓ ② …
+    public var steps: String {
+        let marks = ["①", "②", "③", "④", "⑤", "⑥", "⑦", "⑧", "⑨", "⑩", "⑪", "⑫", "⑬", "⑭", "⑮"]
+        return understood.enumerated().map { i, step in
+            let mark: String
+            switch step.state {
+            case .done: mark = " ✓"
+            case .failed: mark = " ✗"
+            case .cancelled: mark = " –"
+            case .doing: mark = " …"
+            case .waiting: mark = ""
+            }
+            return (i < marks.count ? marks[i] : "\(i + 1).") + " " + step.text + mark
+        }.joined(separator: "  ")
+    }
+}
+
+public struct EyeTurns {
+    public private(set) var all: [EyeTurn] = []
+    /// The panel says "thinking" when a turn has shown nothing new for this long.
+    public static let quiet: TimeInterval = 2
+    static let kept = 50
+    public init() {}
+
+    public mutating func begin(_ heard: String, voice: Bool, id: UUID = UUID(), at now: Date = Date()) -> UUID {
+        all.append(EyeTurn(id: id, heard: heard, voice: voice, outcome: .working(""), started: now, changed: now))
+        if all.count > Self.kept { all.removeFirst(all.count - Self.kept) }
+        return id
+    }
+
+    public func turn(_ id: UUID) -> EyeTurn? { all.last { $0.id == id } }
+    public var last: EyeTurn? { all.last }
+    public var open: [EyeTurn] { all.filter { !$0.outcome.terminal } }
+
+    private mutating func change(_ id: UUID, at now: Date, _ body: (inout EyeTurn) -> Void) {
+        guard let i = all.lastIndex(where: { $0.id == id }), !all[i].outcome.terminal else { return }
+        body(&all[i])
+        all[i].changed = now
+    }
+
+    public mutating func understood(_ id: UUID, _ steps: [EyeStep], at now: Date = Date()) { change(id, at: now) { $0.understood = steps } }
+    public mutating func add(_ id: UUID, _ step: EyeStep, at now: Date = Date()) { change(id, at: now) { $0.understood.append(step) } }
+    public mutating func mark(_ id: UUID, last state: EyeStep.State, at now: Date = Date()) {
+        change(id, at: now) { if !$0.understood.isEmpty { $0.understood[$0.understood.count - 1].state = state } }
+    }
+    /// What the turn is doing now; ignored once it ended.
+    public mutating func progress(_ id: UUID, _ outcome: EyeOutcome, at now: Date = Date()) {
+        guard !outcome.terminal else { return }
+        change(id, at: now) { $0.outcome = outcome }
+    }
+
+    /// The turn's one result: false, and nothing changes, when it already ended. Steps still running end with it.
+    @discardableResult
+    public mutating func finish(_ id: UUID, _ outcome: EyeOutcome, at now: Date = Date()) -> Bool {
+        guard outcome.terminal, let i = all.lastIndex(where: { $0.id == id }), !all[i].outcome.terminal else { return false }
+        all[i].outcome = outcome
+        all[i].ended = now
+        all[i].changed = now
+        let ok: Bool
+        if case .done = outcome { ok = true } else { ok = false }
+        for s in all[i].understood.indices where all[i].understood[s].state == .doing || all[i].understood[s].state == .waiting {
+            all[i].understood[s].state = ok ? .done : .cancelled
+        }
+        return true
+    }
+
+    /// The last turn has shown nothing new for `quiet` while working: the panel adds that Eye is still thinking.
+    public func silent(now: Date) -> Bool {
+        guard let last, !last.outcome.terminal else { return false }
+        return now.timeIntervalSince(last.changed) >= Self.quiet
+    }
+}
+
+/// How late the main thread runs what Eye hands it, in milliseconds (the measurement that decides whether Eye moves to an
+/// app of its own; see the plan's §13). Kept apart for while a chat is streaming.
+public struct EyeLag {
+    public private(set) var samples: [Double] = []
+    static let kept = 1200
+    public init() {}
+    public mutating func add(_ ms: Double) {
+        samples.append(ms)
+        if samples.count > Self.kept { samples.removeFirst(samples.count - Self.kept) }
+    }
+    /// p in 0...1; 0 when empty.
+    public func percentile(_ p: Double) -> Double {
+        guard !samples.isEmpty else { return 0 }
+        let sorted = samples.sorted()
+        return sorted[Swift.min(sorted.count - 1, Swift.max(0, Int((Double(sorted.count) * p).rounded(.up)) - 1))]
+    }
+    public var count: Int { samples.count }
+    public var max: Double { samples.max() ?? 0 }
+}

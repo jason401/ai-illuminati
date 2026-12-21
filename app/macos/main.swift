@@ -200,6 +200,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PhoneUsage {
         EyeController.shared.record = { [weak self] turn, goal, line in
             self?.discussion.recordEye(turn, goal: goal, line: line)
         }
+        EyeController.shared.chatBusy = { [weak self] in !(self?.discussion.runningRooms.isEmpty ?? true) }
         EyeController.shared.onState = { [weak self] on in
             self?.panel.content.eyeOn = on
             LocalWatch.shared.refresh()

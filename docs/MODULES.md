@@ -1375,7 +1375,11 @@ AIIntegrations exposes `EyeScreen.start(displayID:)` for Settings' selected disp
 to wake the App loop independently of raw safety versions. `EyeHands.observe(display:)` returns an opaque
 `Observation` so the App can carry the original focus/front process across inference into
 `guardAction(_:scope:seen:check:card:)`, which pins the target, rechecks it through MacControl and reports card waits.
-The App owns the selected mode, lifecycle and goal cancellation. testEye covers the policies, test_mlx_eye.py replay.
+The App owns the lifecycle and goal cancellation. testEye covers the policies, test_mlx_eye.py replay.
+Eye turns (2026-12-22): `EyeTurns`, `EyeTurn`, `EyeStep` and `EyeOutcome` are public pure values so the App's panel
+and goal loop keep one result per said or typed request (a second end is refused, `open` lists turns never ended);
+`EyeLag` is the App's main-thread lag measurement (whether Eye needs its own app). `EyeSpeech.heard(_:)` is public
+so typed requests are read like said ones, and `Heard.reply`/`.unclear` carry short answers and stalled sentences.
 
 Eye of Providence (2026-12-21): `EyeScreen` (macOS 14+) streams the main display at 1x points with ScreenCaptureKit, AI
 Illuminati's own windows left out, and counts a 16-point tile as changed only when its pixels differ; `versions`,

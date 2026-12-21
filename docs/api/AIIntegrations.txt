@@ -108,6 +108,24 @@ EyeHands.perform(_:scope:) | @MainActor static func perform(_ action: EyeHands.A
 EyeHands.resumeAfter | static let resumeAfter: TimeInterval
 EyeHands.setRecheck(_:_:) | @MainActor static func setRecheck(_ scope: UUID, _ check: @escaping () -> String?)
 EyeHands.systemTakesControlSpace(_:) | static func systemTakesControlSpace(_ hotKeys: [String : Any]?) -> Bool
+EyeLag | struct EyeLag
+EyeLag.add(_:) | mutating func add(_ ms: Double)
+EyeLag.count | var count: Int { get }
+EyeLag.init() | init()
+EyeLag.max | var max: Double { get }
+EyeLag.percentile(_:) | func percentile(_ p: Double) -> Double
+EyeLag.samples | var samples: [Double] { get }
+EyeOutcome | enum EyeOutcome
+EyeOutcome.answered(_:) | case answered(String)
+EyeOutcome.asked(_:) | case asked(String)
+EyeOutcome.card(_:) | case card(String)
+EyeOutcome.done(_:) | case done(String)
+EyeOutcome.failed(_:) | case failed(String)
+EyeOutcome.line | var line: String { get }
+EyeOutcome.shown(_:) | case shown(String)
+EyeOutcome.stopped(_:) | case stopped(String)
+EyeOutcome.terminal | var terminal: Bool { get }
+EyeOutcome.working(_:) | case working(String)
 EyeScreen | final class EyeScreen
 EyeScreen.changed | var changed: (([CGRect]) -> Void)?
 EyeScreen.changed(at:since:radius:) | func changed(at point: CGPoint, since seen: [Int], radius: CGFloat = 24) -> Bool
@@ -127,7 +145,20 @@ EyeSpeech | enum EyeSpeech
 EyeSpeech.Heard | enum Heard
 EyeSpeech.Heard.goal(_:) | case goal(String)
 EyeSpeech.Heard.nothing | case nothing
+EyeSpeech.Heard.reply(_:) | case reply(String)
 EyeSpeech.Heard.stop | case stop
+EyeSpeech.Heard.unclear(_:) | case unclear(String)
+EyeSpeech.heard(_:) | static func heard(_ text: String) -> EyeSpeech.Heard
+EyeStep | struct EyeStep
+EyeStep.State | enum State
+EyeStep.State.cancelled | case cancelled
+EyeStep.State.doing | case doing
+EyeStep.State.done | case done
+EyeStep.State.failed | case failed
+EyeStep.State.waiting | case waiting
+EyeStep.init(_:_:) | init(_ text: String, _ state: EyeStep.State = .waiting)
+EyeStep.state | var state: EyeStep.State
+EyeStep.text | var text: String
 EyeTiles | struct EyeTiles
 EyeTiles.changed(near:since:radius:) | func changed(near point: CGPoint, since seen: [Int], radius: CGFloat) -> Bool
 EyeTiles.columns | let columns: Int
@@ -146,6 +177,30 @@ EyeTiles.side | static let side: CGFloat
 EyeTiles.snap(_:unit:in:) | static func snap(_ rect: CGRect, unit: Double, in bounds: CGRect) -> CGRect
 EyeTiles.versions | var versions: [Int] { get }
 EyeTiles.width | let width: CGFloat
+EyeTurn | struct EyeTurn
+EyeTurn.changed | var changed: Date
+EyeTurn.ended | var ended: Date?
+EyeTurn.heard | var heard: String
+EyeTurn.id | let id: UUID
+EyeTurn.outcome | var outcome: EyeOutcome
+EyeTurn.started | let started: Date
+EyeTurn.steps | var steps: String { get }
+EyeTurn.understood | var understood: [EyeStep]
+EyeTurn.voice | let voice: Bool
+EyeTurns | struct EyeTurns
+EyeTurns.add(_:_:at:) | mutating func add(_ id: UUID, _ step: EyeStep, at now: Date = Date())
+EyeTurns.all | var all: [EyeTurn] { get }
+EyeTurns.begin(_:voice:id:at:) | mutating func begin(_ heard: String, voice: Bool, id: UUID = UUID(), at now: Date = Date()) -> UUID
+EyeTurns.finish(_:_:at:) | @discardableResult mutating func finish(_ id: UUID, _ outcome: EyeOutcome, at now: Date = Date()) -> Bool
+EyeTurns.init() | init()
+EyeTurns.last | var last: EyeTurn? { get }
+EyeTurns.mark(_:last:at:) | mutating func mark(_ id: UUID, last state: EyeStep.State, at now: Date = Date())
+EyeTurns.open | var open: [EyeTurn] { get }
+EyeTurns.progress(_:_:at:) | mutating func progress(_ id: UUID, _ outcome: EyeOutcome, at now: Date = Date())
+EyeTurns.quiet | static let quiet: TimeInterval
+EyeTurns.silent(now:) | func silent(now: Date) -> Bool
+EyeTurns.turn(_:) | func turn(_ id: UUID) -> EyeTurn?
+EyeTurns.understood(_:_:at:) | mutating func understood(_ id: UUID, _ steps: [EyeStep], at now: Date = Date())
 EyeVoice | @MainActor final class EyeVoice
 EyeVoice.failed | @MainActor var failed: ((String) -> Void)?
 EyeVoice.heard | @MainActor var heard: ((EyeSpeech.Heard) -> Void)?

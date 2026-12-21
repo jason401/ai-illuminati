@@ -9,15 +9,21 @@ import AILocalization
 //
 // `EyeSpeech` is the pure part (which words stop, when a sentence is finished), tested in mode2 testEye.
 public enum EyeSpeech {
-    public enum Heard: Equatable { case stop, goal(String), nothing }
+    /// reply: a short yes or no ("응", "네", "ok"), an answer only when Eye has just asked. unclear: the transcriber stalled
+    /// mid-sentence; the panel says so instead of staying silent.
+    public enum Heard: Equatable { case stop, goal(String), reply(String), unclear(String), nothing }
 
     // A whole sentence of only these stops at once and never reaches the model; "음악 멈춰" is a goal.
     static let stopWords: Set<String> = ["멈춰", "멈춰요", "멈춰줘", "멈춰봐", "그만", "그만해", "그만해요", "그만해줘", "정지", "스톱", "stop", "stopit", "stopnow"]
 
-    static func heard(_ text: String) -> Heard {
+    static let replies: Set<String> = ["응", "어응", "네", "예", "넵", "넹", "ㅇㅇ", "그래", "맞아", "아니", "아니요", "아니오", "아뇨",
+                                       "ok", "okay", "yes", "yeah", "yep", "no", "nope"]
+
+    public static func heard(_ text: String) -> Heard {
         let trimmed = text.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters))
         let key = String(trimmed.lowercased().filter { !$0.isWhitespace && !$0.isPunctuation })
         if stopWords.contains(key) { return .stop }
+        if replies.contains(key) { return .reply(trimmed) }
         return key.count < 2 ? .nothing : .goal(trimmed)   // "음", "어", a cough
     }
 
@@ -25,6 +31,8 @@ public enum EyeSpeech {
     /// with nothing new being heard; a stop word alone stops at once.
     struct Phrase {
         static let pause: TimeInterval = 0.8
+        /// Words heard but never finished for this long: the panel asks to say it again.
+        static let stall: TimeInterval = 5
         private(set) var pending = ""
         private(set) var volatile = ""
         private var lastHeard = Date.distantPast
@@ -47,6 +55,13 @@ public enum EyeSpeech {
             guard !pending.isEmpty, volatile.isEmpty, now.timeIntervalSince(lastHeard) >= Self.pause else { return nil }
             defer { pending = "" }
             return EyeSpeech.heard(pending)
+        }
+
+        /// What was heard when the transcriber stopped mid-sentence for `stall`, once; else nil.
+        mutating func stalled(now: Date) -> Heard? {
+            guard !volatile.isEmpty, now.timeIntervalSince(lastHeard) >= Self.stall else { return nil }
+            defer { clear() }
+            return .unclear(shown)
         }
 
         mutating func clear() { pending = ""; volatile = "" }
@@ -124,7 +139,7 @@ public enum EyeSpeech {
                 while !Task.isCancelled {
                     try? await Task.sleep(nanoseconds: 200_000_000)
                     guard let self, self.generation == mine else { return }
-                    if let heard = self.phrase.take(now: Date()) { self.hearing?(self.phrase.shown); self.heard?(heard) }
+                    if let heard = self.phrase.take(now: Date()) ?? self.phrase.stalled(now: Date()) { self.hearing?(self.phrase.shown); self.heard?(heard) }
                 }
             })
             let engine = AVAudioEngine()

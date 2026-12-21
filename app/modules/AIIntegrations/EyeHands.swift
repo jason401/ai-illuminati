@@ -30,14 +30,23 @@ public enum EyeHands {
         return locate(words, compact: compact, display: display)
     }
 
+    // Saying how to open varies ("사파리 좀 열어줘", "크롬 띄워봐", "open Safari"): the app's name, then particles, then one
+    // of these verbs, nothing else.
+    static let openVerbs: Set<String> = ["열어", "열어줘", "열어봐", "열어줘봐", "열어주세요", "열어요", "열기", "켜", "켜줘", "켜봐", "켜줘봐",
+                                         "켜주세요", "띄워", "띄워줘", "띄워봐", "띄워주세요", "실행", "실행해", "실행해줘", "실행해봐",
+                                         "실행해주세요", "실행시켜", "실행시켜줘", "시작해", "시작해줘", "open", "launch", "start"]
+    static let openNames = ["사파리": "Safari", "safari": "Safari", "크롬": "Chrome", "chrome": "Chrome", "구글크롬": "Chrome", "googlechrome": "Chrome",
+                            "계산기": "Calculator", "calculator": "Calculator", "텍스트편집기": "TextEdit", "텍스트편집": "TextEdit",
+                            "텍스트에디트": "TextEdit", "textedit": "TextEdit", "미리보기": "Preview", "preview": "Preview"]
+
     static func literal(_ words: String) -> Action? {
-        let compact = words.lowercased().filter { !$0.isWhitespace }
-        let aliases = ["사파리": "Safari", "크롬": "Chrome", "계산기": "Calculator", "텍스트편집기": "TextEdit", "미리보기": "Preview"]
-        for (key, name) in aliases {
-            for app in [key, name.lowercased()] {
-                if ["열어", "열어줘", "실행", "실행해", "켜줘"].contains(where: { compact == app + $0 })
-                    || compact == "open" + app || compact == "launch" + app { return .openApp(name) }
-            }
+        let compact = words.lowercased().filter { !$0.isWhitespace && !$0.isPunctuation }
+        for (key, name) in openNames.sorted(by: { $0.key.count > $1.key.count }) {
+            for verb in ["open", "launch", "start"] where compact == verb + key { return .openApp(name) }
+            guard compact.hasPrefix(key) else { continue }
+            var rest = Substring(compact.dropFirst(key.count))
+            while let particle = ["을", "를", "좀", "한번", "앱"].first(where: { rest.hasPrefix($0) }) { rest = rest.dropFirst(particle.count) }
+            if openVerbs.contains(String(rest)) { return .openApp(name) }
         }
         if ["새탭열어", "newtab"].contains(compact) { return .key("cmd+t") }
         if ["주소창선택", "주소창클릭해", "commandl눌러"].contains(compact) { return .key("cmd+l") }
@@ -209,7 +218,7 @@ public enum EyeHands {
         guard let original else { return L("손쉬운 사용으로 대상을 확인하지 못했어요.", "Could not verify the Accessibility target.") }
         if original.pid == ProcessInfo.processInfo.processIdentifier { return covered }
         guard let app = NSRunningApplication(processIdentifier: original.pid), supported(app.bundleIdentifier) else {
-            return L("이 앱에서는 보기만 가능해요.", "Only observation is available in this app.")
+            return L("Eye는 아직 이 앱을 못 다뤄요 (Safari, Chrome, TextEdit, 계산기, 미리보기만).", "Eye cannot use this app yet (only Safari, Chrome, TextEdit, Calculator, Preview).")
         }
         guard original.pid == front, point.map({ seen.display.contains($0) }) ?? true else { return stale }
         let drop = destination.flatMap { target($0) }

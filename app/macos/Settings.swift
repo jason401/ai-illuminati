@@ -737,11 +737,12 @@ private struct SettingsAction: View {
     var body: some View {
         SettingsPage {
             SettingsCard(title: "Eye of Providence") {
-                SettingsRow(title: L("동작", "Mode")) {
-                    Picker("", selection: Binding(get: { eye.execute }, set: { eye.setExecution($0) })) {
-                        Text(L("보기만", "Observe only")).tag(false)
-                        Text(L("실행 · 앱마다 확인", "Execute · ask per app")).tag(true)
-                    }.labelsHidden().disabled(eye.state == .working)
+                SettingsRow(title: L("손", "Hands")) {
+                    Toggle(L("마우스·키보드 · 확인 카드 후 실행", "Mouse and keyboard · acts after a card"),
+                           isOn: Binding(get: { eye.handsOn }, set: { eye.setHands($0) })).disabled(eye.state == .working)
+                }
+                SettingsRow(title: L("효과음", "Sound")) {
+                    Toggle(L("결과가 나오면 짧은 소리", "A short sound for each result"), isOn: $eye.sound)
                 }
                 SettingsRow(title: L("모델", "Model")) {
                     Picker("", selection: Binding(get: { EyeEngine.model }, set: {
@@ -781,8 +782,8 @@ private struct SettingsAction: View {
                     Button(L("패널 열기", "Open Panel")) { eye.panel.show(focus: true) }
                 }
             }
-            Text(L("모델과 화면은 Eye를 끈 상태에서 바꿔요. 실행은 Safari, Chrome, TextEdit, 계산기, 미리보기에서만 가능해요. 목표와 행동 결과는 이 Mac의 Eye 채팅에 남아요. 화면과 오디오는 저장하지 않아요.",
-                   "Turn Eye off to change model or display. Execution is limited to Safari, Chrome, TextEdit, Calculator and Preview. Goals and results appear in the Eye chat on this Mac. Screen images and audio are never recorded."))
+            Text(L("모델과 화면은 Eye를 끈 상태에서 바꿔요. 지금은 Safari, Chrome, TextEdit, 계산기, 미리보기에서 실행해요. 말하거나 쓴 일마다 패널에 들은 말 · 이해한 것 · 결과가 남고, 이 Mac의 Eye 채팅에도 남아요. 화면과 오디오는 저장하지 않아요.",
+                   "Turn Eye off to change model or display. For now Eye acts in Safari, Chrome, TextEdit, Calculator and Preview. Every request shows what was heard, understood and the result in the panel and in the Eye chat on this Mac. Screen images and audio are never recorded."))
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)) { _ in eye.objectWillChange.send() }

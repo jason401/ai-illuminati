@@ -1,0 +1,234 @@
+"""Eye of Providence's engine without MLX (app/resources/mlx_eye): the answer grammar, mRoPE positions of appended
+pieces, the session's turns with a fake model, and the HTTP server. The real model is checked by tools/eye_bench.py."""
+import base64, json, os, pathlib, sys, tempfile, threading, unittest, urllib.error, urllib.request
+
+ROOT = pathlib.Path(__file__).parents[2]
+sys.path.insert(0, str(ROOT / "app/resources"))
+os.environ["MLX_CLUSTER_HOME"] = tempfile.mkdtemp()   # never the real ~/.ai-illuminati/mlx
+from mlx_eye import engine, grammar, server
+import mlx_cluster
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"\0" * 16
+IMAGE = 900_000
+
+
+class FakeBackend:
+    """Characters are tokens (id = code point, 0 ends the turn). It answers `script`, but ranks a wrong token first
+    each step, so only the grammar keeps the answer whole."""
+    merge, unit = 2, 32
+
+    def __init__(self, script):
+        self.script, self.fed, self.closed = script, [], []
+        self.reset()
+
+    def reset(self):
+        self.length, self.at = 0, 0
+        self.fed = []
+
+    def image(self, png, budget, size=None):
+        w, h = size or (budget, budget * 2 // 3)
+        return {"grid": [1, h // 16, w // 16], "tokens": (h // 32) * (w // 32), "anchor": None, "key": False}
+
+    def feed(self, parts):
+        n = sum(len(p) if isinstance(p, str) else p["tokens"] + 2 for p in parts)
+        self.length += n
+        self.fed.append(parts)
+        return {"vision_ms": 1, "prefill_ms": 2, "new_tokens": n, "_logits": None}
+
+    def prompt(self, text):
+        self.at = len(grammar.START)
+        self.feed([text])
+        return self.at, {"prefill_ms": 3}
+
+    def top(self, at, k):
+        want = self.script[at] if at < len(self.script) else None
+        return [ord("\n"), ord("X")] + ([ord(want)] if want else [0])
+
+    def piece(self, token):
+        return None if token == 0 else chr(token)
+
+    def step(self, token):
+        self.length += 1
+        self.at += 1
+        return self.at
+
+    def text(self, ids):
+        return "".join(chr(i) for i in ids)
+
+    def close(self, tail, text):
+        self.closed.append((list(tail), text))
+        self.length += len(tail) + len(text)
+
+
+class Grammar(unittest.TestCase):
+    def test_answers(self):
+        self.assertEqual(grammar.parse('{"action": "click", "point_2d": [854, 291]}'), {"do": "click", "x": 854, "y": 291})
+        self.assertEqual(grammar.parse('{"action": "scroll", "point_2d": [1, 2], "direction": "down"}'),
+                         {"do": "scroll", "x": 1, "y": 2, "dir": "down"})
+        self.assertEqual(grammar.parse('{"action": "type", "text": "안녕 hello"}'), {"do": "type", "text": "안녕 hello"})
+        self.assertEqual(grammar.parse('{"action": "key", "keys": "cmd+l"}'), {"do": "key", "text": "cmd+l"})
+        self.assertEqual(grammar.parse('{"action": "wait"}'), {"do": "wait"})
+        for bad in ('{"action": "click", "point_2d": [1001, 2]}', '{"action": "click", "point_2d": [1,2]}',
+                    '{"action": "type", "text": ""}', '{"action": "type", "text": "a\\nb"}', '{"action": "wait"}}',
+                    '{"action": "open", "app": "Mail"}', 'click 1 2 3'):
+            self.assertIsNone(grammar.parse(bad), bad)
+
+    def test_prefix(self):
+        self.assertTrue(grammar.prefix_ok(grammar.START))
+        self.assertTrue(grammar.prefix_ok('{"action": "cl'))
+        self.assertTrue(grammar.prefix_ok('{"action": "click", "point_2d": [85'))
+        self.assertTrue(grammar.prefix_ok('{"action": "type", "text": "half'))
+        self.assertFalse(grammar.prefix_ok('{"action": "click", "point_2d": [12345'))
+        self.assertFalse(grammar.prefix_ok('{"action": "type", "text": "a\n'))
+        self.assertFalse(grammar.prefix_ok('{"action": "wait"}x'))
+        self.assertFalse(grammar.prefix_ok('{"action": "type", "text": "' + "a" * 201))
+        self.assertTrue(grammar.finished('{"action": "wait"}'))
+
+    def test_pick_skips_what_cannot_follow(self):
+        piece = lambda t: None if t == 0 else chr(t)
+        self.assertEqual(grammar.pick([ord("\n"), ord("w")], grammar.START, piece), ord("w"))
+        self.assertIsNone(grammar.pick([0], grammar.START, piece))          # the end only once the answer is whole
+        self.assertEqual(grammar.pick([0], '{"action": "wait"}', piece), 0)
+
+
+class Positions(unittest.TestCase):
+    IMG, MERGE = 9, 2
+
+    def piece(self, n_text, grid):
+        return [1] * n_text + [self.IMG] * (grid[1] // 2 * grid[2] // 2)
+
+    def test_pieces_equal_one_pass(self):
+        a, b = self.piece(5, (1, 4, 6)), self.piece(3, (1, 2, 2)) + [1, 1]
+        whole, end, _ = engine.positions(a + b, [((1, 4, 6), None, False), ((1, 2, 2), None, False)], self.IMG, self.MERGE, 0)
+        first, mid, _ = engine.positions(a, [((1, 4, 6), None, False)], self.IMG, self.MERGE, 0)
+        second, end2, _ = engine.positions(b, [((1, 2, 2), None, False)], self.IMG, self.MERGE, mid)
+        self.assertEqual([r1 + r2 for r1, r2 in zip(first, second)], whole)
+        self.assertEqual(end, end2)
+        # Qwen3-VL's rule: text before an image counts up, the image's rows and columns start where the text ended,
+        # and the next text starts past the largest position.
+        self.assertEqual(whole[0][:5], [0, 1, 2, 3, 4])
+        self.assertEqual((whole[1][5], whole[2][5]), (5, 5))
+        self.assertEqual((whole[1][5 + 5], whole[2][5 + 5]), (6, 7))      # row 1, column 2 of a 2 x 3 grid
+        self.assertEqual(mid, 5 + 3)
+
+    def test_anchored_change_takes_the_keyframes_rows_and_columns(self):
+        key = self.piece(2, (1, 8, 8))
+        _, after_key, base = engine.positions(key, [((1, 8, 8), None, True)], self.IMG, self.MERGE, 0)
+        self.assertEqual(base, 2)
+        change = [1] + [self.IMG] * 2                                       # one row of two tokens at row 3, column 1
+        pos, nxt, _ = engine.positions(change, [((1, 2, 4), (3, 1), False)], self.IMG, self.MERGE, after_key, base)
+        t0 = after_key + 1
+        self.assertEqual([pos[0][1], pos[1][1], pos[2][1]], [t0, base + 3, base + 1])
+        self.assertEqual([pos[0][2], pos[1][2], pos[2][2]], [t0, base + 3, base + 2])
+        self.assertEqual(nxt, t0 + 1)                                       # time moves on; text continues after it
+
+
+class SessionTurns(unittest.TestCase):
+    def session(self, answer, **kw):
+        backend = FakeBackend(answer)
+        return backend, engine.Session(backend, **kw)
+
+    def test_click_on_the_screen(self):
+        backend, s = self.session('{"action": "click", "point_2d": [500, 250]}')
+        with self.assertRaises(ValueError):
+            s.decide("x")
+        k = s.keyframe(PNG, [1000, 600])
+        self.assertEqual(k["pictures"], [1])
+        self.assertEqual(k["unit_pt"], 1000 / 40)                         # 1280 wide: 40 tokens across
+        r = s.decide("Open Mail")
+        self.assertTrue(r["valid"])
+        self.assertEqual(r["action"], {"do": "click", "x": 500, "y": 250})
+        self.assertEqual(r["point"], [500.0, 150.0])
+        # The goal closes the user's turn and the answer starts inside the assistant's (thinking off)
+        self.assertIn("Goal: Open Mail\n<|im_end|>\n<|im_start|>assistant\n" + engine.THINK_OFF + grammar.START, backend.fed[-1][0])
+        # The closing "}" was never fed to the model: it goes with the end of the turn
+        self.assertEqual(backend.closed[-1], ([ord("}")], "<|im_end|>\n<|im_start|>user\n"))
+
+    def test_change_is_placed_on_the_keyframe_grid(self):
+        backend, s = self.session('{"action": "wait"}')
+        s.keyframe(PNG, [1280, 832])                                       # 32 points per token
+        d = s.delta([(PNG, [320, 64, 100, 60])])
+        self.assertEqual(d["pictures"], [2])
+        text, image = backend.fed[-1][0], backend.fed[-1][1]
+        self.assertEqual(text, "Change: picture 2, box [250, 77, 328, 149]:\n")
+        self.assertEqual(image["anchor"], (2, 10))
+        self.assertEqual(image["grid"], [1, 4, 6])                         # 3 x 2 tokens: 100 x 60 points rounded
+        self.assertEqual(s.decide()["action"], {"do": "wait"})
+        plain = engine.Session(FakeBackend("x"), anchored=False)
+        plain.keyframe(PNG, [1280, 832])
+        plain.delta([(PNG, [320, 64, 100, 60])])
+        self.assertIsNone(plain.backend.fed[-1][1]["anchor"])
+
+    def test_an_answer_that_never_fits_is_a_wait(self):
+        backend, s = self.session('{"action": "fly"}')
+        s.keyframe(PNG, [100, 100])
+        r = s.decide("go")
+        self.assertFalse(r["valid"])
+        self.assertEqual(r["action"], {"do": "wait"})
+        self.assertEqual(backend.closed[-1][0], [])                         # everything chosen was fed already
+
+    def test_full_memory_asks_for_a_keyframe(self):
+        backend, s = self.session('{"action": "wait"}', max_context=500)
+        s.keyframe(PNG, [100, 100])
+        r = s.decide()
+        self.assertTrue(r["need_keyframe"])
+        s.keyframe(PNG, [100, 100])                                         # the old memory goes
+        self.assertLess(s.length, r["tokens"])
+
+
+class Server(unittest.TestCase):
+    def setUp(self):
+        self.backend = FakeBackend('{"action": "click", "point_2d": [100, 900]}')
+        self.srv = server.Server(0, engine.Session(self.backend), "fake/eye")
+        self.port = self.srv.server_address[1]
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+    def tearDown(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+
+    def call(self, path, body=None):
+        req = urllib.request.Request("http://127.0.0.1:%d%s" % (self.port, path), data=None if body is None else json.dumps(body).encode())
+        try:
+            with urllib.request.urlopen(req, timeout=5) as r:
+                return r.status, json.load(r)
+        except urllib.error.HTTPError as e:
+            return e.code, json.load(e)
+
+    def test_protocol(self):
+        self.assertEqual(self.call("/v1/models")[1]["data"][0]["kind"], "eye")
+        self.assertEqual(self.call("/eye/decide", {"goal": "x"})[0], 409)
+        image = base64.b64encode(PNG).decode()
+        self.assertEqual(self.call("/eye/keyframe", {"image": image, "screen": [0, 10]})[0], 400)
+        self.assertEqual(self.call("/eye/keyframe", {"image": base64.b64encode(b"GIF89a").decode(), "screen": [10, 10]})[0], 400)
+        code, k = self.call("/eye/keyframe", {"image": image, "screen": [1000, 500]})
+        self.assertEqual((code, k["pictures"]), (200, [1]))
+        self.assertEqual(self.call("/eye/delta", {"crops": [{"image": image, "rect": [0, 0, 0, 5]}]})[0], 400)
+        self.assertEqual(self.call("/eye/delta", {"crops": [{"image": image, "rect": [10, 10, 64, 32]}]})[1]["pictures"], [2])
+        code, d = self.call("/eye/decide", {"goal": "Open the dock item"})
+        self.assertEqual((code, d["action"]["do"], d["point"]), (200, "click", [100.0, 450.0]))
+        self.assertTrue(self.call("/health")[1]["started"])
+        self.assertEqual(self.call("/eye/reset", {})[1], {"ok": True})
+        self.assertFalse(self.call("/health")[1]["started"])
+
+
+class Helper(unittest.TestCase):
+    def test_eye_server_is_one_of_ours(self):
+        home = os.path.realpath(mlx_cluster.HOME)
+        line = "%s/eye-venv-0.8.5/bin/python3.15 -m mlx_eye.server --model m --port 8091" % home
+        self.assertTrue(mlx_cluster.SERVER.search(line))
+        self.assertFalse(mlx_cluster.SERVER.search("/elsewhere/eye-venv-0.8.5/bin/python -m mlx_eye.server"))
+
+    def test_eye_venvs_are_apart_from_the_mlx_lm_venvs(self):
+        home = mlx_cluster.HOME
+        for name, ready in (("eye-venv-0.8.5", {"mlx_vlm": "0.8.5"}), ("eye-venv-0.9.0", {"mlx_vlm": "0.9.0"}),
+                            ("venv-1-2", {"mlx": "1", "mlx_lm": "2"})):
+            os.makedirs(os.path.join(home, name), exist_ok=True)
+            with open(os.path.join(home, name, ".ready"), "w") as f:
+                json.dump(ready, f)
+        self.assertEqual([v["name"] for v in mlx_cluster.eye_venvs()], ["eye-venv-0.9.0", "eye-venv-0.8.5"])
+        self.assertEqual([v["name"] for v in mlx_cluster.venvs()], ["venv-1-2"])
+
+
+if __name__ == "__main__":
+    unittest.main()

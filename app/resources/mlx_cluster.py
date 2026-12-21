@@ -26,6 +26,8 @@ Commands (JSON on stdout with --json; progress as one JSON object per line):
   rm REPO [--pair]
   serve --model REPO [--port 8080] [--pair [--pipeline]] [--local-ranks N] [--push]   --push: picked by hand (check_memory)
   serve --engine image --model REPO [--port 8090]   the picture server of mlx_image (this Mac only for now)
+  serve --engine eye --model REPO [--port 8091]     Eye of Providence's screen model (mlx_eye, in its eye venv)
+  eye-setup                the eye venv: mlx-vlm EYE_VLM beside the mlx-lm venvs, self test
   stop [--wait S] | cleanup   ends what serve started on both Macs (also orphans of a crash)
   facts | prep | rank | release | usage   asked by the other Mac (usage: memory used, the model's part, pressure)
 
@@ -78,6 +80,10 @@ IMAGE_SMALL = ("model_index.json", "scheduler/*", "processor/*", "*/config.json"
 IMAGE_FORMAT = 1                                 # the same as mlx_image/weights.py FORMAT
 IMAGE_FILES = ("*.json", "*.safetensors", "*.txt", "tokenizer/*")   # what conversion reads; no sample pictures
 IMAGE_GB = float(os.environ.get("MLX_CLUSTER_IMAGE_GB") or 2.5)      # work memory over the weights (1024x1024: 2.1 GB measured)
+# Eye of Providence (mlx_eye/) runs on mlx-vlm, which pins a newer transformers and pulls much more than mlx-lm: its own
+# venv, so the mlx-lm venvs (and the version both Macs share) never change for it. The version tools/eye_bench.py ran.
+EYE_VLM = os.environ.get("MLX_CLUSTER_EYE_VLM") or "0.8.5"
+EYE_GB = float(os.environ.get("MLX_CLUSTER_EYE_GB") or 2.0)          # KV, DeltaNet state and the vision tower (3.5 GB peak with 2B, measured)
 KO = (os.environ.get("AI_ILLUMINATI_LANG") or "ko") != "en"
 RESERVE_GB = float(os.environ.get("MLX_CLUSTER_RESERVE_GB") or 1.5)   # left for macOS and other apps (tests set 0)
 KV_GB = float(os.environ.get("MLX_CLUSTER_KV_GB") or 1.0)             # KV cache and activations for an ordinary context
@@ -104,7 +110,7 @@ PUSH_CACHE = ["--prompt-cache-size", "2", "--prompt-cache-bytes", "%dM" % int(KV
 # Mac's part of one piece stays well under macOS's ~5 s GPU limit (the hook below is the fix; this keeps a margin).
 PAIR_PREFILL = ["--prefill-step-size", "256"]
 SERVER = re.compile("(?:%s|%s)" % (re.escape(os.path.realpath(HOME)), re.escape(os.path.abspath(HOME)))
-                    + r"/venv-[^ ]*/bin/python[0-9.]* -m (?:mlx_lm server|mlx_image\.server)")
+                    + r"/(?:eye-)?venv-[^ ]*/bin/python[0-9.]* -m (?:mlx_lm server|mlx_image\.server|mlx_eye\.server)")
 
 
 def say(ko, en):
@@ -316,6 +322,21 @@ def venvs():
         if info and info.get("mlx") and info.get("mlx_lm"):
             found.append({"name": name, "path": os.path.join(HOME, name), "mlx": info["mlx"], "mlx_lm": info["mlx_lm"]})
     found.sort(key=lambda v: (version_key(v["mlx"]), version_key(v["mlx_lm"])), reverse=True)
+    return found
+
+
+def eye_venvs():
+    """Ready eye venvs, newest first: [{name, path, mlx_vlm}]."""
+    found = []
+    try:
+        names = os.listdir(HOME)
+    except OSError:
+        names = []
+    for name in names:
+        info = read_json(os.path.join(HOME, name, ".ready")) if name.startswith("eye-venv-") else None
+        if info and info.get("mlx_vlm"):
+            found.append({"name": name, "path": os.path.join(HOME, name), "mlx_vlm": info["mlx_vlm"]})
+    found.sort(key=lambda v: version_key(v["mlx_vlm"]), reverse=True)
     return found
 
 
@@ -565,7 +586,7 @@ def busy():
 
 
 def server_pids():
-    out = run(["/usr/bin/pgrep", "-lf", "mlx_lm|mlx_image"]).stdout   # pgrep: ps may be off limits in a sandbox
+    out = run(["/usr/bin/pgrep", "-lf", "mlx_lm|mlx_image|mlx_eye"]).stdout   # pgrep: ps may be off limits in a sandbox
     pids = []
     for line in out.splitlines():
         parts = line.strip().split(None, 1)
@@ -621,6 +642,7 @@ def facts():
     return {"venvs": [{k: v[k] for k in ("name", "mlx", "mlx_lm")} for v in venvs()], "memory": memory(),
             "disk_free_gb": disk_free_gb(HUB), "models": models(), "busy": lent, "running": running(),
             "python": base_python(), "hub_ok": not hub_missing(), "proto": PROTO,
+            "eye": [{k: v[k] for k in ("name", "mlx_vlm")} for v in eye_venvs()], "eye_wanted": EYE_VLM,
             "stream": STREAM_V if os.path.exists(STREAM_SOURCE) else 0}
 
 
@@ -1392,6 +1414,57 @@ def build_venv(name, mlx, lm, progress):
     write_json(os.path.join(path, ".ready"), {"mlx": mlx, "mlx_lm": lm, "python": python, "made": int(time.time())})
     progress(step="ready", name=name, mlx=mlx, mlx_lm=lm, changed=True)
     return name
+
+
+def build_eye_venv(progress):
+    """eye-venv-EYE_VLM: mlx-vlm and what it pins, tested by importing mlx_eye the way the server does."""
+    name = "eye-venv-" + EYE_VLM
+    path = os.path.join(HOME, name)
+    if read_json(os.path.join(path, ".ready")):
+        progress(step="ready", name=name, mlx_vlm=EYE_VLM, changed=False)
+        return name
+    python = base_python()
+    if not python:
+        raise Refused(say("Python 3.10 이상이 없어요. 터미널에서 `brew install python`으로 설치해 주세요.",
+                          "No Python 3.10 or newer. Install it in Terminal with `brew install python`."))
+    shutil.rmtree(path, ignore_errors=True)
+    os.makedirs(HOME, exist_ok=True)
+    progress(step="venv", name=name, mlx_vlm=EYE_VLM)
+    out = run([python, "-m", "venv", path], timeout=300)
+    if out.returncode != 0:
+        shutil.rmtree(path, ignore_errors=True)
+        raise Refused(say("venv를 만들지 못했어요: ", "Could not make the venv: ") + out.stderr[-400:])
+    progress(step="pip", name=name)
+    out = run([os.path.join(path, "bin", "python"), "-m", "pip", "install", "-q", "--disable-pip-version-check", "mlx-vlm==" + EYE_VLM], timeout=3600)
+    if out.returncode != 0:
+        shutil.rmtree(path, ignore_errors=True)
+        raise Refused(say("설치하지 못했어요: ", "Could not install: ") + (out.stderr or out.stdout)[-400:])
+    progress(step="test", name=name)
+    test = ("import mlx_eye.engine, mlx_eye.server, mlx_vlm, mlx.core as mx, importlib.metadata as m; a = mx.array([1, 2]) + 1; "
+            "mx.eval(a); assert a.tolist() == [2, 3]; print(m.version('mlx-vlm'))")
+    out = run([os.path.join(path, "bin", "python"), "-c", test], timeout=300, env=dict(os.environ, PYTHONPATH=ENGINE, PYTHONDONTWRITEBYTECODE="1"))
+    if out.returncode != 0 or out.stdout.split() != [EYE_VLM]:
+        shutil.rmtree(path, ignore_errors=True)
+        raise Refused(say("Eye 엔진이 자가 시험을 통과하지 못했어요: ", "The Eye engine failed its self test: ") + (out.stderr or out.stdout)[-400:])
+    write_json(os.path.join(path, ".ready"), {"mlx_vlm": EYE_VLM, "python": python, "made": int(time.time())})
+    progress(step="ready", name=name, mlx_vlm=EYE_VLM, changed=True)
+    # The older eye venvs go, but the one a run uses.
+    now = running()
+    for v in eye_venvs():
+        if v["name"] != name and v["path"] != (now or {}).get("venv"):
+            shutil.rmtree(v["path"], ignore_errors=True)
+    return name
+
+
+def cmd_eye_setup(args):
+    os.makedirs(HOME, exist_ok=True)
+    with open(os.path.join(HOME, "update.lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            return {"here": build_eye_venv(lambda **f: emit(side="here", **f))}
+        except Refused as e:
+            emit(side="here", step="failed", error=str(e))
+            return {"here_error": str(e)}
 
 
 def prune(keep=2, also=()):
@@ -2372,9 +2445,11 @@ def cmd_serve(args):
     retry_pending()
     pair = args.pair or args.local_ranks > 1
     ranks = 2 if args.pair else max(1, args.local_ranks)
-    image = args.engine == "image"
+    image, eye = args.engine == "image", args.engine == "eye"
     if image and pair:
         raise Refused(say("그림 모델은 아직 이 Mac 한 대로만 켤 수 있어요.", "Picture models run on this Mac alone for now."))
+    if eye and pair:
+        raise Refused(say("Eye of Providence는 이 Mac 한 대로만 켤 수 있어요.", "Eye of Providence runs on this Mac alone."))
     cfg = config()
     check_hub()   # before models(): a missing disk would read as "not on this Mac"
     have = [m for m in (image_models() if image else models()) if m["repo"] == args.model and m["complete"]]
@@ -2386,9 +2461,11 @@ def cmd_serve(args):
     if image and have and not have[0]["supported"]:
         raise Refused(say("이 그림 모델은 새 앱이 받은 형식이에요. 앱을 업데이트해 주세요.",
                           "This picture model was converted by a newer app. Update the app."))
-    here = venvs()
+    here = eye_venvs() if eye else venvs()
     if not here:
-        raise Refused(say("MLX가 아직 없어요. [MLX 설치]를 눌러 주세요.", "MLX is not installed yet. Press Install MLX."))
+        raise Refused(say("Eye 엔진이 아직 없어요. Eye of Providence 설정에서 [엔진 설치]를 눌러 주세요.",
+                          "The Eye engine is not installed yet. Press Install Engine in the Eye of Providence settings.") if eye
+                      else say("MLX가 아직 없어요. [MLX 설치]를 눌러 주세요.", "MLX is not installed yet. Press Install MLX."))
     venv = here[0]
     via_ssh = bool(cfg.get("peer"))
     target = peer_target()
@@ -2437,7 +2514,7 @@ def cmd_serve(args):
             write_json(RUN, info)
         unload_ollama()
         share = have[0]["gb"] * 1e9 / (1 << 30) / (ranks if args.pair else 1)   # ranks on this Mac alone share its memory
-        work = IMAGE_GB if image else KV_GB
+        work = IMAGE_GB if image else EYE_GB if eye else KV_GB
         if image and have[0].get("resident_gb"):
             # A text encoder loaded only to read the prompt (Qwen-Image 2.1) is gone before the picture's work memory is needed.
             share = have[0]["resident_gb"] * 1e9 / (1 << 30)
@@ -2455,6 +2532,9 @@ def cmd_serve(args):
         if image:   # binds 127.0.0.1 itself and ends with this serve (--parent)
             server = ["-m", "mlx_image.server", "--model", image_folder(args.model), "--port", str(args.port),
                       "--parent", str(os.getpid())]
+            env.update(PYTHONPATH=ENGINE, PYTHONDONTWRITEBYTECODE="1")
+        if eye:     # the same way: 127.0.0.1 and --parent
+            server = ["-m", "mlx_eye.server", "--model", args.model, "--port", str(args.port), "--parent", str(os.getpid())]
             env.update(PYTHONPATH=ENGINE, PYTHONDONTWRITEBYTECODE="1")
         if pair:
             env = hooked(env)
@@ -2660,9 +2740,10 @@ def main():
     p.add_argument("--model", required=True); p.add_argument("--port", type=int, default=8080)
     p.add_argument("--pair", action="store_true"); p.add_argument("--pipeline", action="store_true")
     p.add_argument("--push", action="store_true", help="picked by hand: start whenever it fits physically (check_memory)")
-    p.add_argument("--local-ranks", type=int, default=1); p.add_argument("--engine", choices=("lm", "image"), default="lm")
+    p.add_argument("--local-ranks", type=int, default=1); p.add_argument("--engine", choices=("lm", "image", "eye"), default="lm")
     p.add_argument("extra", nargs=argparse.REMAINDER)
     p.set_defaults(go=cmd_serve)
+    p = sub.add_parser("eye-setup"); p.set_defaults(go=cmd_eye_setup)
     p = sub.add_parser("stop"); p.add_argument("--wait", type=float); p.set_defaults(go=cmd_stop)
     p = sub.add_parser("cleanup"); p.set_defaults(go=cmd_cleanup)
     p = sub.add_parser("prep")

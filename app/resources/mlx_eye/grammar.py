@@ -1,0 +1,113 @@
+"""The one answer Eye of Providence's model may give each tick, and the check that keeps decoding inside it.
+
+The answer is the JSON Qwen3-VL and Qwen3.5 already write for pointing ({"point_2d": [x, y]}, 0..1000 across and down
+the whole screen); a short line of our own ("click 2 512 300") made the 2B model point far worse on a real screen
+(2 of 10 against 9 of 10, 2026-12-21). One spelling only, so a prefix check is enough:
+
+    {"action": "click", "point_2d": [X, Y]}            also double_click, right_click
+    {"action": "scroll", "point_2d": [X, Y], "direction": "up"}    or "down"
+    {"action": "type", "text": "TEXT"}                 no quote or newline inside: Return is a key
+    {"action": "key", "keys": "cmd+l"}                 the app allows a short list
+    {"action": "wait"}
+    {"action": "done", "text": "SUMMARY"}
+    {"action": "ask", "text": "QUESTION"}
+
+Only the standard library: the tests run it without MLX.
+"""
+import json
+
+START = '{"action": "'         # the engine writes this itself; the model picks the action from there
+POINT = ("click", "double_click", "right_click")
+MAX_TEXT = 200
+INT, STR = object(), object()
+
+
+def _point(verb):
+    return [START + verb + '", "point_2d": [', INT, ", ", INT, "]}"]
+
+
+TEMPLATES = [_point(v) for v in POINT] + [
+    [START + 'scroll", "point_2d": [', INT, ", ", INT, '], "direction": "', ("up", "down"), '"}'],
+    [START + 'type", "text": "', STR, '"}'],
+    [START + 'key", "keys": "', STR, '"}'],
+    [START + 'wait"}'],
+    [START + 'done", "text": "', STR, '"}'],
+    [START + 'ask", "text": "', STR, '"}'],
+]
+
+
+def _match(template, text):
+    """'full', 'prefix' or None for `text` against one template."""
+    for part in template:
+        if text == "":
+            return "prefix"
+        if part is INT:
+            n = 0
+            while n < len(text) and n < 5 and text[n].isdigit():
+                n += 1
+            digits = text[:n]
+            if not digits or len(digits) > 4 or int(digits) > 1000:
+                return None
+            text = text[n:]
+        elif part is STR:
+            end = text.find('"')
+            body = text if end < 0 else text[:end]
+            if "\n" in body or "\\" in body or len(body) > MAX_TEXT:
+                return None
+            if end < 0:
+                return "prefix"
+            if end == 0:
+                return None
+            text = text[end:]
+        else:
+            options = part if isinstance(part, tuple) else (part,)
+            hit = next((o for o in options if text.startswith(o)), None)
+            if hit is None:
+                return "prefix" if any(o.startswith(text) for o in options) else None
+            text = text[len(hit):]
+    return "full" if text == "" else None
+
+
+def prefix_ok(text):
+    """True when `text` can still grow into an answer (or is one). Decoding keeps only tokens for which it holds."""
+    return any(_match(t, text) for t in TEMPLATES)
+
+
+def complete(text):
+    return any(_match(t, text) == "full" for t in TEMPLATES)
+
+
+def finished(text):
+    """Whole, and nothing more can follow (every answer ends with "}")."""
+    return complete(text)
+
+
+def parse(text):
+    """{"do": action, "x", "y" (0..1000 of the screen), "dir", "text"} for a whole answer, else None."""
+    if not complete(text.strip()):
+        return None
+    value = json.loads(text)
+    verb = value["action"]
+    out = {"do": verb}
+    if "point_2d" in value:
+        out["x"], out["y"] = value["point_2d"]
+    if verb == "scroll":
+        out["dir"] = value["direction"]
+    for key in ("text", "keys"):
+        if key in value:
+            out["text"] = value[key]
+    return out
+
+
+def pick(candidates, produced, decode):
+    """The first of `candidates` (token ids, best first) whose text keeps `produced` a valid prefix, or None.
+    `decode(id)` gives a token's text, None for the end of the turn (fine only once the answer is whole)."""
+    for token in candidates:
+        piece = decode(token)
+        if piece is None:
+            if complete(produced):
+                return token
+            continue
+        if piece and prefix_ok(produced + piece):
+            return token
+    return None

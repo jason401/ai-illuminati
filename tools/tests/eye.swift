@@ -18,6 +18,18 @@ func testEye() {
     motion.note([7], at: 0.5)
     motion.note([7], at: 1)
     expect(motion.moving(7, at: 1.5) && !motion.moving(8, at: 1.5) && !motion.moving(7, at: 2.3), "animation settles without masking other tiles")
+    // W11: moving-tile suppression expires after 10 s and is excluded from share/rects while raw safety checks keep it.
+    var longMotion = EyeMotion()
+    for t in stride(from: 0.0, through: 10.0, by: 0.5) { longMotion.note([3], at: t) }
+    expect(!longMotion.moving(3, at: 10.2), "moving suppression expires after 10 s")
+    var mTiles = EyeTiles(width: 64, height: 32)
+    let mBase = mTiles.versions
+    _ = mTiles.mark([0, 1])
+    expect(mTiles.share(since: mBase, excluding: [0, 1]) == 0 && mTiles.rects(since: mBase, unit: 0, excluding: [0, 1]).isEmpty
+           && mTiles.changed(near: CGPoint(x: 4, y: 4), since: mBase, radius: 2),
+           "W11: moving tiles excluded from rects/share while raw changed(near:) stays strict")
+    let fedFlag = EyeEngine.fed(["tokens": 500, "vision_ms": 10, "prefill_ms": 20, "need_keyframe": true, "skipped": true])
+    expect(fedFlag.needKeyframe && fedFlag.skipped && EyeController.maxCrops == 3, "W11: Fed flags and maxCrops=3")
     expect(EyeHands.allowedApp("com.apple.Safari") && EyeHands.allowedApp("com.apple.finder") &&
            EyeHands.allowedApp("com.apple.mail") && EyeHands.allowedApp("com.apple.systempreferences") &&
            !EyeHands.allowedApp(nil) && !EyeHands.allowedApp(""), "W3: any installed app except empty/own is allowed")

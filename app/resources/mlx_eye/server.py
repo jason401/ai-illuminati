@@ -6,19 +6,21 @@ Every POST needs the header X-Eye-Token with the token this server wrote to --to
 page can reach 127.0.0.1 too, and a custom header is what a browser will not send for it, so no page can put pictures
 into the model's memory or ask it anything.
 
-GET  /v1/models      {"data": [{"id", "kind": "eye", "context"}]} (also what the app waits for)
-GET  /health         {"ok", "busy", "tokens", "started"}
-POST /eye/keyframe   {"image": base64 PNG of the whole screen, "screen": [w, h] in points, "note"?, "budget"?}
-                     → {"pictures": [1], "tokens", "unit_pt", "vision_ms", "prefill_ms"}; the old memory goes
-POST /eye/delta      {"crops": [{"image": base64 PNG, "rect": [x, y, w, h] in points}], "thumbnail"?, "note"?} (one crop)
-                     → {"pictures": [n, …], "tokens", "vision_ms", "prefill_ms"}
-POST /eye/decide     {"goal"?, "note"?} → {"action": {"do", "x"?, "y"?, "dir"?, "text"?}, "point"?: [x, y] in points, "destination"?: [x2, y2],
-                     "text", "valid", "tokens", "prefill_ms", "decode_ms", "total_ms", "need_keyframe"}
-POST /eye/reset      {} → {"ok": true}
-One request at a time (the model's memory is one conversation); a second waits for the first.
+GET  /v1/models       {"data": [{"id", "kind": "eye", "context"}]} (also what the app waits for)
+GET  /health          {"ok", "busy", "tokens", "started", "has_clean"}
+POST /eye/keyframe    {"image": base64 PNG, "screen": [w, h], "note"?, "budget"?, "priority"?}
+POST /eye/delta       {"crops": [{"image", "rect"}], "thumbnail"?, "note"?, "budget"?, "allow_multi"?, "priority"?}
+POST /eye/decide      {"goal"?, "note"?, "max_tokens"?, "from_checkpoint"?, "restore_after"?}
+POST /eye/checkpoint  {"name"?: "clean"} → {"ok": true, "name", "tokens"}
+POST /eye/restore     {"name"?: "clean"} → {"ok": true, "name", "tokens"}
+POST /eye/reset       {} → {"ok": true}
+
+Requests run on one worker thread through a priority queue: decide (0) > checkpoint/restore/reset (1) >
+pre_action/speech_start delta (2) > normal keyframe/delta (3) > background updates (4, coalesced).
 """
 import argparse
 import base64
+import heapq
 import hmac
 import json
 import os
@@ -32,6 +34,7 @@ from . import engine
 
 MAX_BODY = 32 << 20             # a 3024x1964 PNG is about 1 MB; changes are smaller
 MAX_CROPS = 16
+POST_ROUTES = ("/eye/keyframe", "/eye/delta", "/eye/decide", "/eye/reset", "/eye/checkpoint", "/eye/restore")
 
 
 def png(value):
@@ -48,6 +51,34 @@ def rect(value):
     if w <= 0 or h <= 0:
         raise ValueError("rect must have a size")
     return [x, y, w, h]
+
+
+def _priority(route, req_priority):
+    if route == "/eye/decide":
+        return 0
+    if route in ("/eye/checkpoint", "/eye/restore", "/eye/reset"):
+        return 1
+    p = str(req_priority or "normal")
+    if p in ("pre_action", "speech_start", "app_change"):
+        return 2
+    if p == "background":
+        return 4
+    return 3
+
+
+class _Job:
+    def __init__(self, priority, seq, background, fn):
+        self.priority = priority
+        self.seq = seq
+        self.background = background
+        self.fn = fn
+        self.cancelled = False
+        self.done = threading.Event()
+        self.result = None
+        self.error = None
+
+    def __lt__(self, other):
+        return (self.priority, self.seq) < (other.priority, other.seq)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -70,12 +101,13 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.rstrip("/") in ("/v1/models", "/models"):
             return self.reply(200, {"object": "list", "data": [{"id": s.model, "object": "model", "kind": "eye", "context": s.session.max_context}]})
         if self.path == "/health":
-            return self.reply(200, {"ok": True, "busy": s.busy, "tokens": s.session.length, "started": s.session.started})
+            return self.reply(200, {"ok": True, "busy": s.busy, "tokens": s.session.length, "started": s.session.started,
+                                    "has_clean": s.session.has_checkpoint("clean")})
         self.reply(404, {"error": {"message": "not found"}})
 
     def do_POST(self):
         route = self.path.rstrip("/")
-        if route not in ("/eye/keyframe", "/eye/delta", "/eye/decide", "/eye/reset"):
+        if route not in POST_ROUTES:
             return self.reply(404, {"error": {"message": "not found"}})
         if self.server.token and not hmac.compare_digest(self.headers.get("X-Eye-Token") or "", self.server.token):
             return self.reply(403, {"error": {"message": "wrong or missing X-Eye-Token"}})
@@ -86,7 +118,9 @@ class Handler(BaseHTTPRequestHandler):
             req = json.loads(self.rfile.read(n) or b"{}")
             if not isinstance(req, dict):
                 raise ValueError("body must be a JSON object")
-            note = str(req.get("note") or "")[:2000]
+            note = str(req.get("note") or "")[:4000]
+            req_priority = req.get("priority")
+            prio = _priority(route, req_priority)
             if route == "/eye/keyframe":
                 screen = req.get("screen")
                 if not isinstance(screen, list) or len(screen) != 2 or min(float(v) for v in screen) <= 0:
@@ -102,25 +136,36 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("crops must be a list of at most %d" % MAX_CROPS)
                 parsed = [(png(c.get("image")), rect(c.get("rect"))) for c in crops]
                 thumb = png(req["thumbnail"]) if req.get("thumbnail") else None
-                job = lambda s: s.delta(parsed, note=note, thumbnail=thumb)
+                budget = int(req.get("budget") or 640)
+                if not 128 <= budget <= 1280:
+                    raise ValueError("budget must be between 128 and 1280")
+                allow_multi = bool(req.get("allow_multi"))
+                job = lambda s: s.delta(parsed, note=note, budget=budget, thumbnail=thumb, allow_multi=allow_multi)
             elif route == "/eye/decide":
                 goal = str(req.get("goal") or "")[:2000]
-                job = lambda s: s.decide(goal or None, note=note)
+                max_tokens = int(req.get("max_tokens") or engine.MAX_ACTION_TOKENS)
+                if not 16 <= max_tokens <= 256:
+                    raise ValueError("max_tokens must be between 16 and 256")
+                from_cp = str(req["from_checkpoint"]) if req.get("from_checkpoint") else None
+                restore_after = bool(req.get("restore_after"))
+                job = lambda s: s.decide(goal or None, note=note, max_tokens=max_tokens,
+                                         from_checkpoint=from_cp, restore_after=restore_after)
+            elif route == "/eye/checkpoint":
+                name = str(req.get("name") or "clean")[:64]
+                job = lambda s: s.checkpoint(name)
+            elif route == "/eye/restore":
+                name = str(req.get("name") or "clean")[:64]
+                job = lambda s: s.restore(name)
             else:
                 job = lambda s: (s.reset(), {"ok": True})[1]
         except (ValueError, TypeError, AttributeError) as e:
             return self.reply(400, {"error": {"message": str(e)}})
-        with self.server.lock:
-            self.server.busy = True
-            try:
-                result = job(self.server.session)
-            except ValueError as e:         # a decision or change before any keyframe
-                return self.reply(409, {"error": {"message": str(e)}})
-            except Exception as e:          # the next request must still work
-                self.log_message("failed: %r", e)
-                return self.reply(500, {"error": {"message": "%s: %s" % (type(e).__name__, e)}})
-            finally:
-                self.server.busy = False
+        result, err = self.server.submit(prio, req_priority == "background", job)
+        if err is not None:
+            if isinstance(err, ValueError):
+                return self.reply(409, {"error": {"message": str(err)}})
+            self.log_message("failed: %r", err)
+            return self.reply(500, {"error": {"message": "%s: %s" % (type(err).__name__, err)}})
         self.reply(200, result)
 
 
@@ -129,7 +174,55 @@ class Server(ThreadingHTTPServer):
 
     def __init__(self, port, session, model, token=None):
         super().__init__(("127.0.0.1", port), Handler)
-        self.session, self.model, self.lock, self.busy, self.token = session, model, threading.Lock(), False, token
+        self.session, self.model, self.busy, self.token = session, model, False, token
+        self._cond = threading.Condition()
+        self._heap = []
+        self._seq = 0
+        self._stop = False
+        self._worker = threading.Thread(target=self._run, daemon=True)
+        self._worker.start()
+
+    def submit(self, priority, background, fn):
+        with self._cond:
+            if background:
+                # Coalesce queued background updates: only the latest pending background job runs.
+                for old in self._heap:
+                    if old.background and not old.cancelled:
+                        old.cancelled = True
+                        old.result = {"skipped": True, "tokens": self.session.length, "vision_ms": 0, "prefill_ms": 0}
+                        old.done.set()
+            self._seq += 1
+            job = _Job(priority, self._seq, background, fn)
+            heapq.heappush(self._heap, job)
+            self._cond.notify()
+        job.done.wait()
+        return job.result, job.error
+
+    def _run(self):
+        while True:
+            with self._cond:
+                while not self._heap and not self._stop:
+                    self._cond.wait()
+                if self._stop:
+                    return
+                job = heapq.heappop(self._heap)
+                if job.cancelled:
+                    continue
+                self.busy = True
+            try:
+                job.result = job.fn(self.session)
+            except Exception as e:
+                job.error = e
+            finally:
+                with self._cond:
+                    self.busy = False
+                job.done.set()
+
+    def shutdown(self):
+        with self._cond:
+            self._stop = True
+            self._cond.notify_all()
+        super().shutdown()
 
 
 def watch_parent(pid):

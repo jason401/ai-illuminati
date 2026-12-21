@@ -95,22 +95,33 @@ EyeEngine.Answer.y | let y: Double?
 EyeEngine.Failure | struct Failure
 EyeEngine.Failure.message | let message: String
 EyeEngine.Fed | struct Fed
+EyeEngine.Fed.needKeyframe | let needKeyframe: Bool
 EyeEngine.Fed.prefillMS | let prefillMS: Int
+EyeEngine.Fed.skipped | let skipped: Bool
 EyeEngine.Fed.tokens | let tokens: Int
 EyeEngine.Fed.unitPoints | let unitPoints: Double?
 EyeEngine.Fed.visionMS | let visionMS: Int
-EyeEngine.decide(goal:note:) | static func decide(goal: String?, note: String = "") -> Result<EyeEngine.Answer, EyeEngine.Failure>
-EyeEngine.delta(_:note:) | static func delta(_ crops: [(png: Data, rect: CGRect)], note: String = "") -> Result<EyeEngine.Fed, EyeEngine.Failure>
+EyeEngine.Priority | enum Priority
+EyeEngine.Priority.appChange | case appChange
+EyeEngine.Priority.background | case background
+EyeEngine.Priority.init(rawValue:) | init?(rawValue: String)
+EyeEngine.Priority.normal | case normal
+EyeEngine.Priority.preAction | case preAction
+EyeEngine.Priority.speechStart | case speechStart
+EyeEngine.checkpoint(_:) | static func checkpoint(_ name: String = "clean") -> Result<Int, EyeEngine.Failure>
+EyeEngine.decide(goal:note:maxTokens:fromCheckpoint:restoreAfter:) | static func decide(goal: String?, note: String = "", maxTokens: Int = 64, fromCheckpoint: String? = nil, restoreAfter: Bool = false) -> Result<EyeEngine.Answer, EyeEngine.Failure>
+EyeEngine.delta(_:note:priority:budget:allowMulti:) | static func delta(_ crops: [(png: Data, rect: CGRect)], note: String = "", priority: EyeEngine.Priority = .normal, budget: Int = 640, allowMulti: Bool = false) -> Result<EyeEngine.Fed, EyeEngine.Failure>
 EyeEngine.engineReady | static var engineReady: Bool { get }
 EyeEngine.install(progress:) | static func install(progress: @escaping (String) -> Void) -> String?
 EyeEngine.isOn | static var isOn: Bool { get }
-EyeEngine.keyframe(png:screen:note:budget:) | static func keyframe(png: Data, screen: CGSize, note: String = "", budget: Int = 1280) -> Result<EyeEngine.Fed, EyeEngine.Failure>
+EyeEngine.keyframe(png:screen:note:budget:priority:) | static func keyframe(png: Data, screen: CGSize, note: String = "", budget: Int = 1280, priority: EyeEngine.Priority = .normal) -> Result<EyeEngine.Fed, EyeEngine.Failure>
 EyeEngine.model | static var model: String { get set }
 EyeEngine.modelReady(_:) | static func modelReady(_ repo: String) -> Bool
 EyeEngine.models | static let models: [String]
 EyeEngine.pull(_:cancellation:progress:) | static func pull(_ repo: String, cancellation: DebateCancellation, progress: @escaping (Double?) -> Void) -> String?
 EyeEngine.rekeyShare(_:) | static func rekeyShare(_ repo: String) -> Double
 EyeEngine.reset() | static func reset()
+EyeEngine.restore(_:) | static func restore(_ name: String = "clean") -> Result<Int, EyeEngine.Failure>
 EyeEngine.start(cancellation:progress:) | static func start(cancellation: DebateCancellation?, progress: ((String) -> Void)?) -> String?
 EyeEngine.stop() | static func stop()
 GeminiLinks | enum GeminiLinks

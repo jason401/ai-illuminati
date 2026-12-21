@@ -116,6 +116,35 @@ class Session:
         self.pictures = 0
         self.focus = None
         self.started = False
+        self._checkpoints = {}
+
+    def checkpoint(self, name="clean"):
+        if not self.started:
+            raise ValueError("send a keyframe first")
+        self._checkpoints[name] = {
+            "backend": self.backend.checkpoint(),
+            "pictures": self.pictures,
+            "focus": self.focus,
+            "started": self.started,
+            "screen": list(self.screen) if self.screen is not None else None,
+            "unit_pt": self.unit_pt,
+        }
+        return {"ok": True, "name": name, "tokens": self.length}
+
+    def restore(self, name="clean"):
+        if name not in self._checkpoints:
+            raise ValueError("no checkpoint named %s" % name)
+        cp = self._checkpoints[name]
+        self.backend.restore(cp["backend"])
+        self.pictures = cp["pictures"]
+        self.focus = cp["focus"]
+        self.started = cp["started"]
+        self.screen = list(cp["screen"]) if cp["screen"] is not None else None
+        self.unit_pt = cp["unit_pt"]
+        return {"ok": True, "name": name, "tokens": self.length}
+
+    def has_checkpoint(self, name="clean"):
+        return name in self._checkpoints
 
     @property
     def length(self):
@@ -153,36 +182,48 @@ class Session:
         size = (max(1, int(round(w / u))) * self.backend.unit, max(1, int(round(h / u))) * self.backend.unit)
         return dict(self.backend.image(png, budget, size=size), anchor=(int(round(y / u)), int(round(x / u))))
 
-    def delta(self, crops, note="", budget=640, thumbnail=None):
+    def delta(self, crops, note="", budget=640, thumbnail=None, allow_multi=False):
         """crops: [(png, rect in points)], parts of the screen that changed since the last picture of them."""
         if not self.started:
             raise ValueError("send a keyframe first")
+        # Reserve ~2000 tokens for decide before feeding more crops (W11).
+        if self.length > self.max_context - 2000:
+            return {"vision_ms": 0, "prefill_ms": 0, "new_tokens": 0, "pictures": [], "tokens": self.length, "need_keyframe": True}
         parts, numbers = [], []
+        use_local_focus = self.local and crops and (len(crops) == 1)
         if self.local and crops:
-            if len(crops) != 1:
+            if len(crops) != 1 and not allow_multi:
                 raise ValueError("local coordinates need one crop")
-            x, y, w, h = crops[0][1]
-            if not (all(map(math.isfinite, (x, y, w, h))) and x >= 0 and y >= 0 and w > 0 and h > 0
-                    and x + w <= self.screen[0] and y + h <= self.screen[1]):
-                raise ValueError("crop outside screen")
-            self.focus = (x, y, w, h)
-            if thumbnail:
-                parts += ["Overview for context only:\n", self.backend.image(thumbnail, 384), "\n"]
+            for _, r in crops:
+                x, y, w, h = r
+                if not (all(map(math.isfinite, (x, y, w, h))) and x >= 0 and y >= 0 and w > 0 and h > 0
+                        and x + w <= self.screen[0] and y + h <= self.screen[1]):
+                    raise ValueError("crop outside screen")
+            if use_local_focus:
+                self.focus = tuple(crops[0][1])
+                if thumbnail:
+                    parts += ["Overview for context only:\n", self.backend.image(thumbnail, 384), "\n"]
+            else:
+                self.focus = None
         for png, rect in crops:
             self.pictures += 1
             numbers.append(self.pictures)
-            label = "Current view (use only this image for coordinates):\n" if self.local else (
+            label = "Current view (use only this image for coordinates):\n" if use_local_focus else (
                 "Change: picture %d, box %s:\n" % (self.pictures, box(rect, self.screen)))
             parts += [label, self.change_image(png, rect, budget), "\n"]
         if note.strip():
             parts.append(note.strip() + "\n")
         t = self._feed(parts) if parts else {"vision_ms": 0, "prefill_ms": 0, "new_tokens": 0}
-        return dict(t, pictures=numbers, tokens=self.length)
+        return dict(t, pictures=numbers, tokens=self.length, need_keyframe=self.length > self.max_context - 2000)
 
-    def decide(self, goal=None, note="", max_tokens=MAX_ACTION_TOKENS):
+    def decide(self, goal=None, note="", max_tokens=MAX_ACTION_TOKENS, from_checkpoint=None, restore_after=False):
         """One answer for the goal; the turn is closed and the next one opened in the same pass."""
+        if from_checkpoint:
+            self.restore(from_checkpoint)
         if not self.started:
             raise ValueError("send a keyframe first")
+        restore_cp = self.backend.checkpoint() if restore_after else None
+        restore_meta = (self.pictures, self.focus, self.started, list(self.screen) if self.screen else None, self.unit_pt) if restore_after else None
         text = (note.strip() + "\n" if note.strip() else "") + ("Goal: " + goal.strip() + "\n" if goal and goal.strip() else "")
         t0 = time.time()
         logits, timing = self.backend.prompt(text + "<|im_end|>\n<|im_start|>assistant\n" + THINK_OFF + grammar.START)
@@ -200,8 +241,12 @@ class Session:
             logits = self.backend.step(token)
         produced = grammar.START + (self.backend.text(ids) if ids else "")
         action = grammar.parse(produced)
-        # The last token and the closing words go in together: the memory holds the whole answer either way.
-        self.backend.close([unfed] if unfed is not None else [], "<|im_end|>\n<|im_start|>user\n")
+        if restore_cp is not None:
+            self.backend.restore(restore_cp)
+            self.pictures, self.focus, self.started, self.screen, self.unit_pt = restore_meta
+        else:
+            # The last token and the closing words go in together: the memory holds the whole answer either way.
+            self.backend.close([unfed] if unfed is not None else [], "<|im_end|>\n<|im_start|>user\n")
         out = {"action": action or {"do": "wait"}, "text": produced, "valid": action is not None, "tokens": self.length,
                "prefill_ms": timing.get("prefill_ms", 0), "decode_ms": int((time.time() - decode_t) * 1000),
                "total_ms": int((time.time() - t0) * 1000), "need_keyframe": self.length > self.max_context}
@@ -249,6 +294,33 @@ class MLXBackend:
         self.length = 0
         self.last = None
         self.mx.clear_cache()
+
+    def checkpoint(self):
+        """Captures KVCache (keys, values, offset) and ArraysCache (shallow list copy of immutable MLX arrays) plus
+        mRoPE positions; verified bit-exact (max logit diff 0.0 over 20 trials crossing 256-token KV step)."""
+        layers = []
+        for c in self.cache:
+            if hasattr(c, "keys") and hasattr(c, "offset"):
+                layers.append(("kv", c.keys, c.values, c.offset))
+            elif hasattr(c, "cache"):
+                layers.append(("arr", list(c.cache)))
+            else:
+                layers.append(("other", c.state))
+        return {"layers": layers, "next_pos": self.next_pos, "key_base": self.key_base, "length": self.length, "last": self.last}
+
+    def restore(self, cp):
+        for c, saved in zip(self.cache, cp["layers"]):
+            kind = saved[0]
+            if kind == "kv":
+                c.keys, c.values, c.offset = saved[1], saved[2], saved[3]
+            elif kind == "arr":
+                c.cache = list(saved[1])
+            else:
+                c.state = saved[1]
+        self.next_pos = cp["next_pos"]
+        self.key_base = cp["key_base"]
+        self.length = cp["length"]
+        self.last = cp["last"]
 
     def image(self, png, budget, size=None):
         """A picture scaled so its longer side is at most `budget` pixels, both sides multiples of 32 (or to `size`)."""

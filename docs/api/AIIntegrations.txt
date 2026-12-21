@@ -225,9 +225,9 @@ EyeScreen.ended | var ended: ((String) -> Void)?
 EyeScreen.init() | override init()
 EyeScreen.needsUpdate(since:) | func needsUpdate(since seen: [Int]) -> Bool
 EyeScreen.png(_:) | func png(_ rect: CGRect? = nil) -> Data?
-EyeScreen.rects(since:unit:) | func rects(since seen: [Int], unit: Double) -> [CGRect]
+EyeScreen.rects(since:unit:includeMoving:) | func rects(since seen: [Int], unit: Double, includeMoving: Bool = false) -> [CGRect]
 EyeScreen.screen | var screen: CGRect { get }
-EyeScreen.share(since:) | func share(since seen: [Int]) -> Double
+EyeScreen.share(since:includeMoving:) | func share(since seen: [Int], includeMoving: Bool = false) -> Double
 EyeScreen.start(displayID:) | func start(displayID: CGDirectDisplayID = CGMainDisplayID()) async throws
 EyeScreen.stop() | func stop()
 EyeScreen.stream(_:didOutputSampleBuffer:of:) | func stream(_ stream: SCStream, didOutputSampleBuffer buffer: CMSampleBuffer, of type: SCStreamOutputType)
@@ -262,9 +262,9 @@ EyeTiles.init(width:height:) | init(width: Int, height: Int)
 EyeTiles.mark(_:) | mutating func mark(_ indices: [Int]) -> [CGRect]
 EyeTiles.merge(_:gap:) | static func merge(_ rects: [CGRect], gap: CGFloat) -> [CGRect]
 EyeTiles.rect(_:) | func rect(_ index: Int) -> CGRect
-EyeTiles.rects(since:unit:) | func rects(since seen: [Int], unit: Double) -> [CGRect]
+EyeTiles.rects(since:unit:excluding:) | func rects(since seen: [Int], unit: Double, excluding: Set<Int> = []) -> [CGRect]
 EyeTiles.rows | let rows: Int
-EyeTiles.share(since:) | func share(since seen: [Int]) -> Double
+EyeTiles.share(since:excluding:) | func share(since seen: [Int], excluding: Set<Int> = []) -> Double
 EyeTiles.side | static let side: CGFloat
 EyeTiles.snap(_:unit:in:) | static func snap(_ rect: CGRect, unit: Double, in bounds: CGRect) -> CGRect
 EyeTiles.versions | var versions: [Int] { get }

@@ -1370,6 +1370,9 @@ local history room for MacControl approval cards and a separate turn per goal. N
 `EyeTiles.context(_:in:)` lets the App request padded, integral display crops for the 2B preset.
 The App needs `EyeEngine.Answer.destination` to translate the second drag point to the selected display, and
 `EyeEngine.Answer.mark` (W4) to select a numbered target from `EyeMarks` without coordinate guessing.
+W11 always-on vision adds `EyeEngine.Priority`, `checkpoint(_:)`, `restore(_:)`, `Fed.needKeyframe`/`skipped`, and
+`priority`/`budget`/`allowMulti`/`maxTokens`/`fromCheckpoint`/`restoreAfter` options so the App keeps clean screen
+memory C and branches goals without resetting vision.
 `EyeHands.Action.drag` and `.openApp` route that gesture and named launches through MacControl permissions.
 AIRuntime exposes `EyeEngine.Answer.prefillMS` and `decodeMS` for the App's content-free timing log.
 AIIntegrations exposes `EyeScreen.start(displayID:)` for Settings' selected display and `needsUpdate(since:)`
@@ -1390,6 +1393,9 @@ Eye apps (2026-12-22, W3): `EyeApps` (`shared`, `all`, `refresh`, `match`, `app(
 `askChoices`, `decompose`, `jamoDistance`), `EyeAppInfo` and `EyeAppMatch` index all installed macOS GUI apps with
 Korean/English localized names, aliases and Jamo edit distance, removing the 5-app whitelist while asking on ambiguous
 stems (`EyeHands.Plan.ask`); tested in mode2 `testEye`.
+`EyeScreen` (`share(since:includeMoving:)`, `rects(since:unit:includeMoving:)`) and `EyeTiles`
+(`share(since:excluding:)`, `rects(since:unit:excluding:)`) exclude moving tiles (10 s expiry) from background feeds
+while keeping `changed(at:since:radius:)` raw for safety (W11).
 Eye marks (2026-12-22, W4): `EyeMarks` (`collect`, `select`, `promptLines`, `directMatch`, `newestRow`, `parseDateRank`,
 `maxCount`, `readBudget`), `EyeMark` and `EyeMarkSnapshot` collect interactive AX targets off the main thread (0.4 s
 budget, OCR fallback when AX is empty), cap and number up to 25 marks as text lines with 0..1000 boxes, match unique

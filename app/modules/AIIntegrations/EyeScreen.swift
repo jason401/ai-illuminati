@@ -175,24 +175,46 @@ public final class EyeScreen: NSObject, SCStreamOutput, SCStreamDelegate, @unche
     public func changed(at point: CGPoint, since seen: [Int], radius: CGFloat = 24) -> Bool {
         lock.withLock { tiles.changed(near: point, since: seen, radius: radius) }
     }
-    /// Share of the screen's area changed since `seen` (0…1).
-    public func share(since seen: [Int]) -> Double { lock.withLock { tiles.share(since: seen) } }
-    /// Changed places since `seen`, merged, snapped to `unit` points and cut to the screen.
-    public func rects(since seen: [Int], unit: Double) -> [CGRect] { lock.withLock { tiles.rects(since: seen, unit: unit) } }
+    /// Share of the screen's area changed since `seen` (0…1). Moving tiles (video, spinner, clock) are excluded unless `includeMoving`.
+    public func share(since seen: [Int], includeMoving: Bool = false) -> Double {
+        lock.withLock {
+            let skip = includeMoving ? Set<Int>() : motion.movingIndices(at: ProcessInfo.processInfo.systemUptime)
+            return tiles.share(since: seen, excluding: skip)
+        }
+    }
+    /// Changed places since `seen`, merged, snapped to `unit` points and cut to the screen. Moving tiles excluded unless `includeMoving`.
+    public func rects(since seen: [Int], unit: Double, includeMoving: Bool = false) -> [CGRect] {
+        lock.withLock {
+            let skip = includeMoving ? Set<Int>() : motion.movingIndices(at: ProcessInfo.processInfo.systemUptime)
+            return tiles.rects(since: seen, unit: unit, excluding: skip)
+        }
+    }
 }
 
-// Ignore repeating motion (caret, spinner, video) until it settles, then deliver its final frame.
+// Ignore repeating motion (caret, spinner, video) until it settles or expires after 10 s, then deliver its final frame.
 struct EyeMotion {
-    private var recent: [Int: (at: TimeInterval, count: Int)] = [:]
+    static let maxSuppress: TimeInterval = 10
+    private var recent: [Int: (at: TimeInterval, count: Int, since: TimeInterval)] = [:]
     mutating func note(_ indices: [Int], at now: TimeInterval) {
         for i in indices {
-            let old = recent[i] ?? (-10, 0)
-            recent[i] = (now, now - old.0 < 1.2 ? old.1 + 1 : 1)
+            if let old = recent[i], now - old.at < 1.2 {
+                // Expire suppression after 10 seconds so long-running video areas still refresh periodically.
+                if old.count >= 3 && now - old.since >= Self.maxSuppress {
+                    recent[i] = (now, 1, now)
+                } else {
+                    recent[i] = (now, old.count + 1, old.since)
+                }
+            } else {
+                recent[i] = (now, 1, now)
+            }
         }
     }
     func moving(_ i: Int, at now: TimeInterval) -> Bool {
         guard let old = recent[i] else { return false }
-        return old.count >= 3 && now - old.at < 1.2
+        return old.count >= 3 && now - old.at < 1.2 && now - old.since < Self.maxSuppress
+    }
+    func movingIndices(at now: TimeInterval) -> Set<Int> {
+        Set(recent.compactMap { i, old in (old.count >= 3 && now - old.at < 1.2 && now - old.since < Self.maxSuppress) ? i : nil })
     }
 }
 
@@ -238,12 +260,15 @@ public struct EyeTiles: Equatable {
         let near = Set(indices(in: CGRect(x: point.x - radius, y: point.y - radius, width: radius * 2, height: radius * 2)))
         return changedIndices(since: seen).contains(where: near.contains) || seen.count != versions.count
     }
-    public func share(since seen: [Int]) -> Double {
-        versions.isEmpty ? 0 : Double(changedIndices(since: seen).count) / Double(versions.count)
+    public func share(since seen: [Int], excluding: Set<Int> = []) -> Double {
+        if versions.isEmpty { return 0 }
+        let changed = excluding.isEmpty ? changedIndices(since: seen) : changedIndices(since: seen).filter { !excluding.contains($0) }
+        return Double(changed.count) / Double(versions.count)
     }
-    public func rects(since seen: [Int], unit: Double) -> [CGRect] {
+    public func rects(since seen: [Int], unit: Double, excluding: Set<Int> = []) -> [CGRect] {
         let bounds = CGRect(x: 0, y: 0, width: width, height: height)
-        let changed = changedIndices(since: seen)
+        let rawChanged = changedIndices(since: seen)
+        let changed = excluding.isEmpty ? rawChanged : rawChanged.filter { !excluding.contains($0) }
         // Coalesce adjacent runs before the 2D merge, which otherwise repeatedly shifts thousands of tiles.
         var runs: [CGRect] = []
         for index in changed {

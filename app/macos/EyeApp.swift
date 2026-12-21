@@ -117,6 +117,12 @@ struct EyeLagRow: Encodable {
     private var lastCrop: (png: Data, rect: CGRect)?
     private var keySeen: [Int] = []             // tile versions at the last keyframe
     private var shown: [Int] = []               // tile versions of what the model has seen
+    private var hasCleanCheckpoint = false      // W11: clean screen-only memory C exists on the server
+    private var branchDirty = false             // W11: a goal branch is active; pause background updates until C restores
+    private var cleanShown: [Int] = []          // tile versions stored inside clean checkpoint C
+    private var visionTask: Task<Void, Never>?  // W11: always-on background vision loop (<= 0.2 Hz + events)
+    private var restoreTask: Task<Void, Never>? // W11: restores clean C 2 s after a goal ends
+    private var lastBgFeed = Date.distantPast
     private var unit: Double = 32               // points per model token side (keyframe)
     private var pendingSince: Date?
     private var cardOpen = false
@@ -302,14 +308,25 @@ struct EyeLagRow: Encodable {
         watch(ws, NSWorkspace.sessionDidBecomeActiveNotification, "session")
         watch(distributed, .init("com.apple.screenIsLocked"), "lock", true)
         watch(distributed, .init("com.apple.screenIsUnlocked"), "lock")
+        // W11: front app switch triggers a fast clean-memory screen update (without resetting the session).
+        let appToken = ws.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.isOn, self.state == .idle, !self.branchDirty else { return }
+                self.triggerVision(priority: .appChange)
+            }
+        }
+        observers.append((ws, appToken))
     }
 
     private func resetDisplay() {
         stopGoal(L("화면 환경이 바뀌어 목표를 중단했어요.", "Display environment changed. Goal stopped."))
+        stopVision()
         if #available(macOS 14.0, *) { eyes?.stop() }
         screen = nil
         recent = nil
-        shown = []; keySeen = []
+        shown = []; keySeen = []; cleanShown = []
+        hasCleanCheckpoint = false; branchDirty = false
+        Task.detached { EyeEngine.reset() }
         state = .loading
         guard suspended.isEmpty else { return say(L("화면을 기다리는 중", "Waiting for display")) }
         if startup == nil { startScreen() }
@@ -337,10 +354,12 @@ struct EyeLagRow: Encodable {
                 let id = display == 0 ? CGMainDisplayID() : CGDirectDisplayID(clamping: display)
                 try await eyes.start(displayID: id)
                 guard self.eyes === eyes else { eyes.stop(); return }
-                keySeen = []; shown = []; pendingSince = nil
+                keySeen = []; shown = []; cleanShown = []; pendingSince = nil
+                hasCleanCheckpoint = false; branchDirty = false
                 watchInput()
                 state = .idle
                 panel.place()
+                startVision()
                 say(L("준비됨 · 할 일을 말하거나 쓰세요", "Ready · say or type a goal"))
             } catch {
                 guard self.eyes === eyes else { return }
@@ -351,6 +370,7 @@ struct EyeLagRow: Encodable {
 
     func turnOff(why: String? = nil) {
         stopGoal(L("꺼짐", "Turned off"))
+        stopVision()
         stopWatchingInput()
         observers.forEach { $0.0.removeObserver($0.1) }
         observers.removeAll()
@@ -358,6 +378,8 @@ struct EyeLagRow: Encodable {
         if #available(macOS 14.0, *) { eyes?.stop() }
         screen = nil
         recent = nil
+        shown = []; keySeen = []; cleanShown = []
+        hasCleanCheckpoint = false; branchDirty = false
         startup?.cancel()
         startup = nil
         stopLag()
@@ -367,6 +389,120 @@ struct EyeLagRow: Encodable {
         }
         state = why.map { .failed($0) } ?? .off
         say(why ?? L("꺼짐", "Off"))
+    }
+
+    // MARK: Always-on Vision Scheduler (W11)
+
+    private func startVision() {
+        stopVision()
+        guard #available(macOS 14.0, *) else { return }
+        visionTask = Task { [weak self] in
+            // Wait briefly for the first SCStream frame, then warm clean screen memory C immediately.
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            while !Task.isCancelled {
+                guard let self, self.isOn, let eyes = self.eyes else { break }
+                if self.state == .idle && !self.branchDirty && !self.locked && self.hearing.isEmpty {
+                    let due = !self.hasCleanCheckpoint || (eyes.needsUpdate(since: self.shown) && Date().timeIntervalSince(self.lastBgFeed) >= 5)
+                    if due {
+                        await self.syncClean(eyes, priority: .background, allowKeyframe: true)
+                    }
+                }
+                try? await Task.sleep(nanoseconds: 500_000_000)
+            }
+        }
+    }
+
+    private func stopVision() {
+        visionTask?.cancel(); visionTask = nil
+        restoreTask?.cancel(); restoreTask = nil
+    }
+
+    /// Event-driven clean screen update (speech start or front app change) while idle.
+    private func triggerVision(priority: EyeEngine.Priority) {
+        guard #available(macOS 14.0, *), isOn, state == .idle, !branchDirty, !locked, let eyes else { return }
+        Task { [weak self] in
+            guard let self, self.isOn, self.state == .idle, !self.branchDirty, self.eyes === eyes else { return }
+            let allowKey = priority != .speechStart || !self.hasCleanCheckpoint
+            await self.syncClean(eyes, priority: priority, allowKeyframe: allowKey)
+        }
+    }
+
+    /// Updates clean screen memory C with changed crops (or keyframe when needed) and saves checkpoint "clean".
+    @available(macOS 14.0, *)
+    private func syncClean(_ eyes: EyeScreen, priority: EyeEngine.Priority, allowKeyframe: Bool) async {
+        guard !branchDirty, eyes.needsUpdate(since: []) else { return }
+        let versions = eyes.versions()
+        let share = keySeen.isEmpty || rekeyOnChange ? 1.0 : eyes.share(since: keySeen)
+        let rects = share >= EyeEngine.rekeyShare(EyeEngine.model) ? [] : eyes.rects(since: shown, unit: unit)
+        let needsKey = !hasCleanCheckpoint || share >= EyeEngine.rekeyShare(EyeEngine.model) || rects.count > Self.maxCrops
+        if needsKey {
+            if !allowKeyframe {
+                // During speech, avoid a slow full keyframe: send a single merged bounding box crop if anything changed.
+                let rawRects = eyes.rects(since: shown, unit: unit)
+                guard let merged = rawRects.reduce(nil as CGRect?, { acc, r in acc.map { $0.union(r) } ?? r }),
+                      let png = eyes.png(merged.integral) else { return }
+                let r = await Task.detached { EyeEngine.delta([(png: png, rect: merged.integral)], priority: priority, budget: 384, allowMulti: true) }.value
+                guard !Task.isCancelled, self.eyes === eyes, !branchDirty else { return }
+                if case .success(let fed) = r, !fed.skipped {
+                    rekeyOnChange = fed.needKeyframe
+                    shown = versions
+                    if case .success = await Task.detached(operation: { EyeEngine.checkpoint("clean") }).value {
+                        hasCleanCheckpoint = true; cleanShown = versions
+                    }
+                }
+                return
+            }
+            guard let png = eyes.png() else { return }
+            let size = eyes.screen.size
+            let budget = EyeEngine.model == EyeEngine.models[0] ? 960 : 1280
+            let r = await Task.detached { EyeEngine.keyframe(png: png, screen: size, budget: budget, priority: priority) }.value
+            guard !Task.isCancelled, self.eyes === eyes, !branchDirty else { return }
+            if case .success(let fed) = r, !fed.skipped {
+                unit = fed.unitPoints ?? unit
+                keySeen = versions; shown = versions; rekeyOnChange = false; lastBgFeed = Date()
+                if case .success = await Task.detached(operation: { EyeEngine.checkpoint("clean") }).value {
+                    hasCleanCheckpoint = true; cleanShown = versions
+                }
+            }
+            return
+        }
+        guard !rects.isEmpty else { return }
+        let budget = priority == .background ? 384 : 640
+        let crops = rects.compactMap { raw -> (png: Data, rect: CGRect)? in
+            let rect = EyeEngine.model == EyeEngine.models[0] ? EyeTiles.context(raw, in: eyes.screen.size) : raw.integral
+            return eyes.png(rect).map { (png: $0, rect: rect) }
+        }
+        guard !crops.isEmpty else { return }
+        let r = await Task.detached { EyeEngine.delta(crops, priority: priority, budget: budget, allowMulti: true) }.value
+        guard !Task.isCancelled, self.eyes === eyes, !branchDirty else { return }
+        if case .success(let fed) = r, !fed.skipped {
+            rekeyOnChange = fed.needKeyframe
+            shown = versions; lastBgFeed = Date()
+            if case .success = await Task.detached(operation: { EyeEngine.checkpoint("clean") }).value {
+                hasCleanCheckpoint = true; cleanShown = versions
+            }
+        }
+    }
+
+    /// After a goal ends and the user is quiet for 2 s, rewind the branch back to clean C and feed changes since C.
+    private func scheduleCleanRestore() {
+        restoreTask?.cancel()
+        guard branchDirty else { return }
+        restoreTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            guard !Task.isCancelled, let self, self.isOn, self.state == .idle else { return }
+            if self.hasCleanCheckpoint {
+                if case .success = await Task.detached(operation: { EyeEngine.restore("clean") }).value {
+                    self.shown = self.cleanShown
+                } else {
+                    self.hasCleanCheckpoint = false; self.keySeen = []; self.shown = []
+                }
+            }
+            self.branchDirty = false
+            if #available(macOS 14.0, *), let eyes = self.eyes, eyes.needsUpdate(since: self.shown) {
+                await self.syncClean(eyes, priority: .background, allowKeyframe: true)
+            }
+        }
     }
 
     // MARK: Turns
@@ -506,14 +642,22 @@ struct EyeLagRow: Encodable {
         if let global = NSEvent.addGlobalMonitorForEvents(matching: .keyDown, handler: esc) { escWatch.append(global) }
         if let local = NSEvent.addLocalMonitorForEvents(matching: .keyDown, handler: { esc($0); return $0 }) { escWatch.append(local) }
         // A replaced goal's last request to the engine finishes first, so the two never mix in the model's conversation.
+        restoreTask?.cancel(); restoreTask = nil
         let pending = draining
         goalTask = Task {
             await pending?.value
             guard self.scope == scope, !Task.isCancelled else { return }
             self.draining = nil
-            self.keySeen = []
-            self.shown = []
-            self.rekeyOnChange = false
+            // W11: keep warm screen memory C instead of resetting keySeen/shown on every goal.
+            // If an earlier goal dirtied the branch, rewind cleanly to C before starting.
+            if self.branchDirty && self.hasCleanCheckpoint {
+                if case .success = await Task.detached(operation: { EyeEngine.restore("clean") }).value {
+                    self.shown = self.cleanShown
+                    self.branchDirty = false
+                } else {
+                    self.hasCleanCheckpoint = false; self.keySeen = []; self.shown = []; self.branchDirty = false
+                }
+            }
             let outcome = await self.loop(clauses, scope: scope, context: context)
             self.end(scope, outcome)
         }
@@ -541,6 +685,7 @@ struct EyeLagRow: Encodable {
         escWatch = []
         if state == .working { state = .idle }
         finish(scope, outcome)
+        scheduleCleanRestore()
     }
 
     /// What the panel's second line calls an action.
@@ -579,6 +724,7 @@ struct EyeLagRow: Encodable {
                 ? "Past request for reference only, never repeat it: \(item.goal) (last input: \(item.action)).\n" : nil
         } ?? "")
         var note = "", waits = 0, actions = 0, done: [String] = []
+        var goalBranched = false
         var live: Bool { self.scope == scope && !Task.isCancelled }
         var paused: TimeInterval = 0
         var previousTick = Date.distantPast
@@ -587,7 +733,9 @@ struct EyeLagRow: Encodable {
             if Date().timeIntervalSince(started) - paused > Self.goalTime { return .failed(L("시간이 다 됐어 (3분).", "Out of time (3 min).")) }
             paused += await waitForQuiet()
             guard live else { return gone }
-            guard Date().timeIntervalSince(previousTick) >= 1, eyes.needsUpdate(since: shown) || keySeen.isEmpty else {
+            // W11: a brand-new goal (or rule step) decides immediately on warm screen memory even if nothing changed.
+            let firstDecision = actions == 0 && waits == 0 && previousTick == .distantPast
+            guard firstDecision || step < ruled || (Date().timeIntervalSince(previousTick) >= 1 && (eyes.needsUpdate(since: shown) || keySeen.isEmpty)) else {
                 try? await Task.sleep(nanoseconds: 50_000_000)
                 continue
             }
@@ -641,14 +789,15 @@ struct EyeLagRow: Encodable {
                 timing = EyeTiming(kind: "direct", visionMS: 0, prefillMS: 0, decodeMS: 0, tokens: 0,
                                    decisionMS: Int(Date().timeIntervalSince(since) * 1000))
             } else {
-                guard let (fed, cost) = await feed(eyes) else { return live ? .failed(status) : gone }
+                guard let (fed, cost) = await feed(eyes, saveClean: !goalBranched) else { return live ? .failed(status) : gone }
                 guard live else { return gone }
-                guard let cost, fed != .nothing else {
+                guard fed != .nothing || hasCleanCheckpoint else {
                     try? await Task.sleep(nanoseconds: 50_000_000)
                     continue
                 }
                 previousTick = looked
-                if !hearing.isEmpty || lastUserInput > looked { keySeen = []; continue }
+                // W11: never throw away screen memory while speaking — only defer the decision.
+                if !hearing.isEmpty || lastUserInput > looked { continue }
                 if currentMarks == nil {
                     currentMarks = await EyeMarks.collect(display: eyes.screen, goal: goal, png: eyes.png())
                     guard live else { return gone }
@@ -657,10 +806,13 @@ struct EyeLagRow: Encodable {
                 let markNote = currentMarks.map { EyeMarks.promptLines($0) }.flatMap { $0.isEmpty ? nil : $0 + "\n" } ?? ""
                 say(L("판단하는 중", "Deciding"))
                 let fresh = fed == .keyframe
-                let told = (fresh ? context + (done.isEmpty ? "" : "Done so far: " + done.joined(separator: "; ") + "\n") : "") + markNote + note
-                let answer = await Task.detached { EyeEngine.decide(goal: goal, note: told) }.value
+                let told = ((fresh || !goalBranched) ? context + (done.isEmpty ? "" : "Done so far: " + done.joined(separator: "; ") + "\n") : "") + markNote + note
+                let useClean = !goalBranched && hasCleanCheckpoint
+                branchDirty = true
+                goalBranched = true
+                let answer = await Task.detached { EyeEngine.decide(goal: goal, note: told, fromCheckpoint: useClean ? "clean" : nil) }.value
                 guard live else { return gone }
-                if !hearing.isEmpty || lastUserInput > looked { keySeen = []; continue }
+                if !hearing.isEmpty || lastUserInput > looked { continue }
                 let a: EyeEngine.Answer
                 switch answer {
                 case .success(let value): a = value
@@ -674,9 +826,10 @@ struct EyeLagRow: Encodable {
                 }
                 lastCrop = nil
                 let decision = Int(Date().timeIntervalSince(since) * 1000)
-                timing = EyeTiming(kind: fresh ? "keyframe" : "delta", visionMS: cost.visionMS,
-                                   prefillMS: cost.prefillMS + a.prefillMS, decodeMS: a.decodeMS,
-                                   tokens: cost.tokens, decisionMS: decision)
+                timing = EyeTiming(kind: fresh ? "keyframe" : fed == .changes ? "delta" : "warm",
+                                   visionMS: cost?.visionMS ?? 0,
+                                   prefillMS: (cost?.prefillMS ?? 0) + a.prefillMS, decodeMS: a.decodeMS,
+                                   tokens: cost?.tokens ?? 0, decisionMS: decision)
                 rekeyOnChange = a.needKeyframe
                 switch a.action {
                 case "done":
@@ -914,8 +1067,12 @@ struct EyeLagRow: Encodable {
             let voice = EyeVoice()
             voice.hearing = { [weak voice] text in
                 guard let voice, EyeController.shared.ears === voice else { return }
-                EyeController.shared.hearing = text
-                EyeController.shared.panel.refresh()
+                let me = EyeController.shared
+                let startedSpeaking = me.hearing.isEmpty && !text.isEmpty
+                me.hearing = text
+                me.panel.refresh()
+                // W11: on the first volatile words, update clean screen memory so vision finishes while the user speaks.
+                if startedSpeaking { me.triggerVision(priority: .speechStart) }
             }
             voice.heard = { [weak voice] heard in
                 guard let voice, EyeController.shared.ears === voice else { return }
@@ -969,12 +1126,12 @@ struct EyeLagRow: Encodable {
     }
 
     enum Fed { case keyframe, changes, nothing }
-    static let maxCrops = 1
+    static let maxCrops = 3
 
     // A keyframe when there is none, the conversation is full, more changed than the model can follow in parts, or more
     // parts than one change message takes; else the changed parts only. nil: it failed (said in the panel).
     @available(macOS 14.0, *)
-    private func feed(_ eyes: EyeScreen) async -> (Fed, EyeEngine.Fed?)? {
+    private func feed(_ eyes: EyeScreen, saveClean: Bool = false) async -> (Fed, EyeEngine.Fed?)? {
         guard eyes.needsUpdate(since: []) else { return (.nothing, nil) }
         lastCrop = nil
         let versions = eyes.versions()
@@ -987,10 +1144,15 @@ struct EyeLagRow: Encodable {
             lastCrop = (png, CGRect(origin: .zero, size: size))
             // The 2B fixture retained 10/10 at 960 px, then fell to 5/10 at 768.
             let budget = EyeEngine.model == EyeEngine.models[0] ? 960 : 1280
-            let r = await Task.detached { EyeEngine.keyframe(png: png, screen: size, budget: budget) }.value
+            let r = await Task.detached { EyeEngine.keyframe(png: png, screen: size, budget: budget, priority: .preAction) }.value
             guard !Task.isCancelled, self.eyes === eyes else { return nil }
             switch r {
-            case .success(let fed): unit = fed.unitPoints ?? unit; keySeen = versions; shown = versions; return (.keyframe, fed)
+            case .success(let fed):
+                unit = fed.unitPoints ?? unit; keySeen = versions; shown = versions; rekeyOnChange = false
+                if saveClean, case .success = await Task.detached(operation: { EyeEngine.checkpoint("clean") }).value {
+                    hasCleanCheckpoint = true; cleanShown = versions
+                }
+                return (.keyframe, fed)
             case .failure(let f): say(L("Eye 서버: ", "Eye server: ") + f.message); return nil
             }
         }
@@ -1000,12 +1162,19 @@ struct EyeLagRow: Encodable {
             return eyes.png(rect).map { (png: $0, rect: rect) }
         }
         guard crops.count == rects.count else { keySeen = []; return (.nothing, nil) }
-        let r = await Task.detached { EyeEngine.delta(crops) }.value
+        let r = await Task.detached { EyeEngine.delta(crops, priority: .preAction, allowMulti: crops.count > 1) }.value
         guard !Task.isCancelled, self.eyes === eyes else { return nil }
-        if case .failure(let f) = r { say(L("Eye 서버: ", "Eye server: ") + f.message); return nil }
-        lastCrop = crops.first
-        shown = versions
-        return (.changes, try? r.get())
+        switch r {
+        case .failure(let f): say(L("Eye 서버: ", "Eye server: ") + f.message); return nil
+        case .success(let fed):
+            lastCrop = crops.first
+            shown = versions
+            rekeyOnChange = fed.needKeyframe
+            if saveClean, case .success = await Task.detached(operation: { EyeEngine.checkpoint("clean") }).value {
+                hasCleanCheckpoint = true; cleanShown = versions
+            }
+            return (.changes, fed)
+        }
     }
 
     // MARK: Setup from the panel

@@ -125,6 +125,12 @@ public enum EyeEngine {
         public let tokens: Int                 // the conversation's length now
         public let visionMS: Int, prefillMS: Int
         public let unitPoints: Double?         // keyframe: points per image token side (changes snap to it)
+        public let needKeyframe: Bool          // pre-feed context guard: near max_context - 2000
+        public let skipped: Bool               // coalesced background update superseded by a newer one
+    }
+
+    public enum Priority: String {
+        case normal, speechStart = "speech_start", preAction = "pre_action", appChange = "app_change", background
     }
 
     /// One decision. mark: numbered screen target (#1..#25); x, y: 0…1000 across and down the screen; point: screen points.
@@ -155,23 +161,36 @@ public enum EyeEngine {
     }
 
     /// The whole screen (a PNG at points, `screen` its size): the conversation starts again from it.
-    public static func keyframe(png: Data, screen: CGSize, note: String = "", budget: Int = 1280) -> Result<Fed, Failure> {
-        post("/eye/keyframe", ["image": png.base64EncodedString(), "screen": [screen.width, screen.height], "note": note, "budget": budget],
+    public static func keyframe(png: Data, screen: CGSize, note: String = "", budget: Int = 1280, priority: Priority = .normal) -> Result<Fed, Failure> {
+        post("/eye/keyframe", ["image": png.base64EncodedString(), "screen": [screen.width, screen.height],
+                               "note": note, "budget": budget, "priority": priority.rawValue],
              timeout: 60).map(fed)
     }
     /// Parts that changed (PNGs at points and their rectangles on the screen, top-left origin).
-    public static func delta(_ crops: [(png: Data, rect: CGRect)], note: String = "") -> Result<Fed, Failure> {
+    public static func delta(_ crops: [(png: Data, rect: CGRect)], note: String = "",
+                             priority: Priority = .normal, budget: Int = 640, allowMulti: Bool = false) -> Result<Fed, Failure> {
         let list = crops.map { ["image": $0.png.base64EncodedString(), "rect": [$0.rect.minX, $0.rect.minY, $0.rect.width, $0.rect.height]] as [String: Any] }
-        return post("/eye/delta", ["crops": list, "note": note], timeout: 30).map(fed)
+        return post("/eye/delta", ["crops": list, "note": note, "priority": priority.rawValue,
+                                   "budget": budget, "allow_multi": allowMulti], timeout: 30).map(fed)
     }
-    public static func decide(goal: String?, note: String = "") -> Result<Answer, Failure> {
-        post("/eye/decide", ["goal": goal ?? "", "note": note], timeout: 30).map(Answer.from)
+    public static func decide(goal: String?, note: String = "", maxTokens: Int = 64,
+                              fromCheckpoint: String? = nil, restoreAfter: Bool = false) -> Result<Answer, Failure> {
+        var body: [String: Any] = ["goal": goal ?? "", "note": note, "max_tokens": maxTokens, "restore_after": restoreAfter]
+        if let fromCheckpoint { body["from_checkpoint"] = fromCheckpoint }
+        return post("/eye/decide", body, timeout: 30).map(Answer.from)
+    }
+    public static func checkpoint(_ name: String = "clean") -> Result<Int, Failure> {
+        post("/eye/checkpoint", ["name": name], timeout: 10).map { ($0["tokens"] as? NSNumber)?.intValue ?? 0 }
+    }
+    public static func restore(_ name: String = "clean") -> Result<Int, Failure> {
+        post("/eye/restore", ["name": name], timeout: 10).map { ($0["tokens"] as? NSNumber)?.intValue ?? 0 }
     }
     public static func reset() { _ = post("/eye/reset", [:], timeout: 5) }
 
     static func fed(_ json: [String: Any]) -> Fed {
         Fed(tokens: (json["tokens"] as? NSNumber)?.intValue ?? 0, visionMS: (json["vision_ms"] as? NSNumber)?.intValue ?? 0,
-            prefillMS: (json["prefill_ms"] as? NSNumber)?.intValue ?? 0, unitPoints: (json["unit_pt"] as? NSNumber)?.doubleValue)
+            prefillMS: (json["prefill_ms"] as? NSNumber)?.intValue ?? 0, unitPoints: (json["unit_pt"] as? NSNumber)?.doubleValue,
+            needKeyframe: json["need_keyframe"] as? Bool ?? false, skipped: json["skipped"] as? Bool ?? false)
     }
 
     static func post(_ path: String, _ body: [String: Any], timeout: TimeInterval) -> Result<[String: Any], Failure> {

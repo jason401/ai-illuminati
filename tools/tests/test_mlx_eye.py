@@ -1,6 +1,6 @@
 """Eye of Providence's engine without MLX (app/resources/mlx_eye): the answer grammar, mRoPE positions of appended
 pieces, the session's turns with a fake model, and the HTTP server. The real model is checked by tools/eye_bench.py."""
-import base64, json, os, pathlib, sys, tempfile, threading, unittest, urllib.error, urllib.request
+import base64, json, os, pathlib, sys, tempfile, threading, time, unittest, urllib.error, urllib.request
 
 ROOT = pathlib.Path(__file__).parents[2]
 sys.path.insert(0, str(ROOT / "app/resources"))
@@ -24,6 +24,13 @@ class FakeBackend:
     def reset(self):
         self.length, self.at = 0, 0
         self.fed = []
+
+    def checkpoint(self):
+        return {"length": self.length, "at": self.at, "fed_len": len(self.fed)}
+
+    def restore(self, cp):
+        self.length, self.at = cp["length"], cp["at"]
+        self.fed = self.fed[:cp["fed_len"]]
 
     def image(self, png, budget, size=None):
         w, h = size or (budget, budget * 2 // 3)
@@ -204,6 +211,26 @@ class SessionTurns(unittest.TestCase):
         s.keyframe(PNG, [100, 100])                                         # the old memory goes
         self.assertLess(s.length, r["tokens"])
 
+    def test_checkpoint_restore_and_branching(self):
+        backend, s = self.session('{"action": "click", "mark": 2}', local=True)
+        s.keyframe(PNG, [1000, 600])
+        cp = s.checkpoint("clean")
+        self.assertTrue(cp["ok"])
+        clean_len = s.length
+        # Speculative decide restores immediately
+        r1 = s.decide("open safari", from_checkpoint="clean", restore_after=True)
+        self.assertEqual(r1["action"], {"do": "click", "mark": 2})
+        self.assertEqual(s.length, clean_len)
+        # Normal decide advances branch, then restore brings back clean C
+        r2 = s.decide("open safari", from_checkpoint="clean")
+        self.assertGreater(s.length, clean_len)
+        s.restore("clean")
+        self.assertEqual(s.length, clean_len)
+        # Multi-crop background delta allowed when allow_multi=True
+        d = s.delta([(PNG, [0, 0, 100, 100]), (PNG, [200, 200, 100, 100])], allow_multi=True)
+        self.assertEqual(len(d["pictures"]), 2)
+        self.assertIsNone(s.focus)
+
 
 class Replay(unittest.TestCase):
     def test_drag_requires_both_boxes(self):
@@ -274,8 +301,39 @@ class Server(unittest.TestCase):
         code, d = self.call("/eye/decide", {"goal": "Open the dock item"})
         self.assertEqual((code, d["action"]["do"], d["point"]), (200, "click", [100.0, 450.0]))
         self.assertTrue(self.call("/health")[1]["started"])
+        # Checkpoint, restore and speculative decide over HTTP
+        self.assertEqual(self.call("/eye/checkpoint", {"name": "clean"})[0], 200)
+        self.assertTrue(self.call("/health")[1]["has_clean"])
+        c_tokens = self.call("/health")[1]["tokens"]
+        code, spec = self.call("/eye/decide", {"goal": "speculative", "from_checkpoint": "clean", "restore_after": True})
+        self.assertEqual(code, 200)
+        self.assertEqual(self.call("/health")[1]["tokens"], c_tokens)
+        self.assertEqual(self.call("/eye/restore", {"name": "clean"})[0], 200)
         self.assertEqual(self.call("/eye/reset", {})[1], {"ok": True})
         self.assertFalse(self.call("/health")[1]["started"])
+
+    def test_priority_and_background_coalescing(self):
+        order = []
+        gate = threading.Event()
+        started = threading.Event()
+        t_block = threading.Thread(target=lambda: self.srv.submit(1, False, lambda s: (started.set(), gate.wait(2), order.append("block"))[2]))
+        t_block.start()
+        started.wait(2)
+        bg1_res = {}
+        t_bg1 = threading.Thread(target=lambda: bg1_res.update(self.srv.submit(4, True, lambda s: (order.append("bg1"), {"ok": 1})[1])[0]))
+        t_bg2 = threading.Thread(target=lambda: self.srv.submit(4, True, lambda s: (order.append("bg2"), {"ok": 2})[1]))
+        t_dec = threading.Thread(target=lambda: self.srv.submit(0, False, lambda s: (order.append("decide"), {"ok": 0})[1]))
+        t_bg1.start()
+        time.sleep(0.02)
+        t_bg2.start()
+        time.sleep(0.02)
+        t_dec.start()
+        time.sleep(0.02)
+        gate.set()
+        for t in (t_block, t_bg1, t_bg2, t_dec):
+            t.join(2)
+        self.assertTrue(bg1_res.get("skipped"))
+        self.assertEqual(order, ["block", "decide", "bg2"])
 
 
 class Helper(unittest.TestCase):

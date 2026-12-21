@@ -179,7 +179,8 @@ class SessionTurns(unittest.TestCase):
 class Server(unittest.TestCase):
     def setUp(self):
         self.backend = FakeBackend('{"action": "click", "point_2d": [100, 900]}')
-        self.srv = server.Server(0, engine.Session(self.backend), "fake/eye")
+        self.token_file = os.path.join(tempfile.mkdtemp(), "eye.token")
+        self.srv = server.Server(0, engine.Session(self.backend), "fake/eye", server.write_token(self.token_file))
         self.port = self.srv.server_address[1]
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
 
@@ -187,8 +188,10 @@ class Server(unittest.TestCase):
         self.srv.shutdown()
         self.srv.server_close()
 
-    def call(self, path, body=None):
+    def call(self, path, body=None, token=True):
         req = urllib.request.Request("http://127.0.0.1:%d%s" % (self.port, path), data=None if body is None else json.dumps(body).encode())
+        if token:
+            req.add_header("X-Eye-Token", open(self.token_file).read())
         try:
             with urllib.request.urlopen(req, timeout=5) as r:
                 return r.status, json.load(r)
@@ -196,7 +199,9 @@ class Server(unittest.TestCase):
             return e.code, json.load(e)
 
     def test_protocol(self):
-        self.assertEqual(self.call("/v1/models")[1]["data"][0]["kind"], "eye")
+        self.assertEqual(self.call("/v1/models", token=False)[1]["data"][0]["kind"], "eye")
+        self.assertEqual(oct(os.stat(self.token_file).st_mode & 0o777), "0o600")
+        self.assertEqual(self.call("/eye/reset", {}, token=False)[0], 403)          # a web page cannot send the header
         self.assertEqual(self.call("/eye/decide", {"goal": "x"})[0], 409)
         image = base64.b64encode(PNG).decode()
         self.assertEqual(self.call("/eye/keyframe", {"image": image, "screen": [0, 10]})[0], 400)

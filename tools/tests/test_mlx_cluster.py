@@ -1353,7 +1353,8 @@ class ClusterTests(unittest.TestCase):
         watch.check(now=140); self.assertEqual(watch.critical_for(now=150), 40)   # still critical: counted from the first
         watch.check(now=150); self.assertEqual(watch.critical_for(now=160), 0)    # warn only: the count starts over
         # A run whose weights come over the cable is loaded only when the rank says ready, not when the port answers.
-        server = socket.socket(); server.bind(("127.0.0.1", 0)); server.listen(1)
+        # Room for both connections: nothing accepts them, and with a backlog of 1 macOS 27 times the second out.
+        server = socket.socket(); server.bind(("127.0.0.1", 0)); server.listen(8)
         try:
             ready, started = [False], {"up": False}
             helper.pressure = lambda: 1

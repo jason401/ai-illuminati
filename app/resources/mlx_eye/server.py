@@ -1,6 +1,10 @@
 """Eye of Providence's model server on 127.0.0.1, started by `mlx_cluster.py serve --engine eye`.
 
-    python -m mlx_eye.server --model REPO_OR_FOLDER [--port 8091] [--parent PID] [--context 24000]
+    python -m mlx_eye.server --model REPO_OR_FOLDER [--port 8091] [--parent PID] [--context 24000] [--token-file PATH]
+
+Every POST needs the header X-Eye-Token with the token this server wrote to --token-file (0600) when it started: a web
+page can reach 127.0.0.1 too, and a custom header is what a browser will not send for it, so no page can put pictures
+into the model's memory or ask it anything.
 
 GET  /v1/models      {"data": [{"id", "kind": "eye", "context"}]} (also what the app waits for)
 GET  /health         {"ok", "busy", "tokens", "started"}
@@ -15,8 +19,10 @@ One request at a time (the model's memory is one conversation); a second waits f
 """
 import argparse
 import base64
+import hmac
 import json
 import os
+import secrets
 import sys
 import threading
 import time
@@ -71,6 +77,8 @@ class Handler(BaseHTTPRequestHandler):
         route = self.path.rstrip("/")
         if route not in ("/eye/keyframe", "/eye/delta", "/eye/decide", "/eye/reset"):
             return self.reply(404, {"error": {"message": "not found"}})
+        if self.server.token and not hmac.compare_digest(self.headers.get("X-Eye-Token") or "", self.server.token):
+            return self.reply(403, {"error": {"message": "wrong or missing X-Eye-Token"}})
         try:
             n = int(self.headers.get("Content-Length") or 0)
             if n < 0 or n > MAX_BODY:
@@ -118,9 +126,9 @@ class Handler(BaseHTTPRequestHandler):
 class Server(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, port, session, model):
+    def __init__(self, port, session, model, token=None):
         super().__init__(("127.0.0.1", port), Handler)
-        self.session, self.model, self.lock, self.busy = session, model, threading.Lock(), False
+        self.session, self.model, self.lock, self.busy, self.token = session, model, threading.Lock(), False, token
 
 
 def watch_parent(pid):
@@ -133,15 +141,27 @@ def watch_parent(pid):
             os._exit(0)
 
 
+def write_token(path):
+    """A new token in a file only this user reads, written before the port opens (the app reads it once it answers)."""
+    token = secrets.token_hex(24)
+    tmp = path + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(token)
+    os.replace(tmp, path)
+    return token
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", required=True)
     ap.add_argument("--port", type=int, default=8091)
     ap.add_argument("--parent", type=int)
     ap.add_argument("--context", type=int, default=24000)
+    ap.add_argument("--token-file")
     a = ap.parse_args(argv)
     session = engine.Session(engine.MLXBackend(a.model), max_context=a.context)
-    server = Server(a.port, session, a.model)
+    server = Server(a.port, session, a.model, write_token(a.token_file) if a.token_file else None)
     if a.parent:
         threading.Thread(target=watch_parent, args=(a.parent,), daemon=True).start()
     sys.stderr.write("ready on 127.0.0.1:%d\n" % a.port)

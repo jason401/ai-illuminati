@@ -12,7 +12,7 @@ func testEye() {
     var tiles = EyeTiles(width: 100, height: 40)
     expect(tiles.columns == 7 && tiles.rows == 3 && tiles.count == 21, "tiles cover the screen, the last ones cut")
     expect(tiles.indices(in: CGRect(x: 15, y: 0, width: 2, height: 2)) == [0, 1], "a rectangle on a tile edge touches both tiles")
-    expect(tiles.indices(in: CGRect(x: 90, y: 30, width: 50, height: 50)) == [20], "a rectangle past the screen is cut to it")
+    expect(tiles.indices(in: CGRect(x: 90, y: 30, width: 50, height: 50)) == [12, 13, 19, 20], "a rectangle past the screen is cut to it")
     expect(tiles.rect(6) == CGRect(x: 96, y: 0, width: 4, height: 16), "the last column is cut to the screen")
 
     // Versions: what the model saw against now.
@@ -28,8 +28,8 @@ func testEye() {
     expect(tiles.rects(since: now, unit: 0) == [CGRect(x: 96, y: 32, width: 4, height: 8)], "only what changed since the last picture is sent")
 
     // Merging and snapping to the model's grid.
-    expect(EyeTiles.merge([CGRect(x: 0, y: 0, width: 10, height: 10), CGRect(x: 30, y: 0, width: 10, height: 10)], gap: 16).count == 1,
-           "rectangles within the gap join")
+    expect(EyeTiles.merge([CGRect(x: 0, y: 0, width: 10, height: 10), CGRect(x: 30, y: 0, width: 10, height: 10)], gap: 24).count == 1,
+           "rectangles 20 points apart join with a gap of 24")
     expect(EyeTiles.merge([CGRect(x: 0, y: 0, width: 10, height: 10), CGRect(x: 30, y: 0, width: 10, height: 10)], gap: 0).count == 2,
            "rectangles apart stay apart")
     expect(EyeTiles.snap(CGRect(x: 40, y: 10, width: 30, height: 20), unit: 32, in: CGRect(x: 0, y: 0, width: 1000, height: 1000))

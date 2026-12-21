@@ -176,6 +176,9 @@ public enum EyeEngine {
         var request = URLRequest(url: url, timeoutInterval: timeout)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        // The token the server wrote when it started (mlx_eye/server.py): no web page can drive it.
+        request.setValue((try? String(contentsOfFile: MLXCluster.home + "/eye.token", encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "",
+                         forHTTPHeaderField: "X-Eye-Token")
         request.httpBody = data
         let done = DispatchSemaphore(value: 0)
         var result: Result<[String: Any], Failure> = .failure(Failure(message: L("Eye 서버가 답하지 않았어요.", "The Eye server did not answer.")))

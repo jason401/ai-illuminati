@@ -101,45 +101,75 @@ import AIIntegrations
 
     func run(_ goal: String) {
         let goal = goal.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !goal.isEmpty, state == .idle, goalTask == nil else { return }
+        guard !goal.isEmpty, state == .idle, goalTask == nil, scope == nil else { return }
         guard EyeEngine.isOn else { return turnOff(why: L("Eye 모델이 꺼졌어요.", "The Eye model stopped.")) }
         state = .working
         last = ""
         let scope = EyeHands.begin(room: nil, stop: { Task { @MainActor in EyeController.shared.stopGoal(L("사용자가 멈춤", "Stopped by the user")) } },
                                    note: { line in Task { @MainActor in EyeController.shared.last = line; EyeController.shared.panel.refresh() } })
         self.scope = scope
+        // Before every event, also after a card: a click's place must look as the model saw it; typing and keys need the
+        // same front app and a screen that did not change meanwhile (another field may have the focus now).
         EyeHands.setRecheck(scope) { [weak self] in
-            guard #available(macOS 14.0, *), let self, let point = self.lastPoint, let eyes = self.eyes else { return nil }
-            return eyes.changed(at: point, since: self.shown)
-                ? L("Eye가 본 뒤 그 자리 화면이 바뀌었어요. 다시 보고 정해요.", "The screen changed there after Eye looked. Look again.") : nil
+            guard #available(macOS 14.0, *), let self, let eyes = self.eyes else { return nil }
+            if let point = self.lastPoint {
+                return eyes.changed(at: point, since: self.shown) ? L("Eye가 본 뒤 그 자리 화면이 바뀌었어요. 다시 보고 정해요.", "The screen changed there after Eye looked. Look again.") : nil
+            }
+            if NSWorkspace.shared.frontmostApplication?.processIdentifier != self.decidedApp || eyes.share(since: self.shown) > 0.02 {
+                return L("Eye가 본 뒤 화면이나 앞의 앱이 바뀌었어요. 다시 보고 정해요.", "The screen or the front app changed after Eye looked. Look again.")
+            }
+            return nil
         }
+        // Esc stops the goal from the start, not only once MacControl holds the mouse (its own Esc watch begins with the first action).
+        let esc: (NSEvent) -> Void = { event in
+            if event.keyCode == UInt16(kVK_Escape) { Task { @MainActor in EyeController.shared.stopGoal(L("사용자가 멈춤", "Stopped by the user")) } }
+        }
+        escWatch = [NSEvent.addGlobalMonitorForEvents(matching: .keyDown, handler: esc) as Any,
+                    NSEvent.addLocalMonitorForEvents(matching: .keyDown) { esc($0); return $0 } as Any]
         goalTask = Task { await self.loop(goal, scope: scope) }
     }
 
+    private var escWatch: [Any] = []
+    private var decidedApp: pid_t?             // the front app when the model decided (typing and keys go there)
+
     func stopGoal(_ why: String) {
+        guard let scope else { return }
+        end(scope)
+        say(why)
+    }
+
+    // The goal's end, whoever comes first (its loop, Esc, Off); a later goal's scope is never touched.
+    private func end(_ scope: UUID) {
+        guard self.scope == scope else { return }
         goalTask?.cancel()
         goalTask = nil
-        if let scope { EyeHands.finish(scope) }
-        scope = nil
+        EyeHands.finish(scope)
+        self.scope = nil
         lastPoint = nil
-        if state == .working { state = .idle; say(why) }
+        escWatch.forEach(NSEvent.removeMonitor)
+        escWatch = []
+        if state == .working { state = .idle }
     }
 
     private func loop(_ goal: String, scope: UUID) async {
-        guard #available(macOS 14.0, *), let eyes else { return }
+        guard #available(macOS 14.0, *), let eyes else { return end(scope) }
         let started = Date()
-        var note = "", waits = 0, actions = 0
-        defer { if goalTask != nil { goalTask = nil; EyeHands.finish(scope); self.scope = nil; lastPoint = nil; if state == .working { state = .idle } } }
-        while !Task.isCancelled {
+        var note = "", waits = 0, actions = 0, done: [String] = []
+        defer { end(scope) }
+        var live: Bool { self.scope == scope && !Task.isCancelled }
+        while live {
             if Date().timeIntervalSince(started) > Self.goalTime { return say(L("시간이 다 됐어요 (3분).", "Out of time (3 min).")) }
             await settle()
-            if Task.isCancelled { return }
-            let fedOK = await feed(eyes, first: actions == 0 && waits == 0)
-            guard fedOK else { return }
+            guard live else { return }
+            guard let fed = await feed(eyes), live else { return }
             say(L("생각하는 중", "Thinking"))
-            let asked = actions == 0 && waits == 0 ? goal : nil, told = note
+            // A keyframe starts the model's conversation again: the goal and what was done so far go with it.
+            let fresh = fed == .keyframe
+            let asked = fresh || (actions == 0 && waits == 0) ? goal : nil
+            let told = (fresh && !done.isEmpty ? "Done so far: " + done.joined(separator: "; ") + "\n" : "") + note
+            decidedApp = NSWorkspace.shared.frontmostApplication?.processIdentifier
             let answer = await Task.detached { EyeEngine.decide(goal: asked, note: told) }.value
-            if Task.isCancelled { return }
+            guard live else { return }
             guard case .success(let a) = answer else {
                 if case .failure(let f) = answer { say(L("Eye 서버: ", "Eye server: ") + f.message) }
                 return
@@ -166,9 +196,13 @@ import AIIntegrations
             actions += 1
             say(a.raw + ms)
             let result = await EyeHands.perform(action, scope: scope)
+            guard self.scope == scope else { return }
+            // Its result is drawn in a frame that may come up to half a second later (2 frames a second): settle waits for it.
+            lastChange = Date().addingTimeInterval(0.3)
             last = result.message
             panel.refresh()
             lastPoint = nil
+            done = Array((done + [a.raw + (result.done ? "" : " (not done)")]).suffix(6))
             // The model hears what happened; a refusal by the user or Esc ends the goal.
             note = (result.done ? "Done: " : "Not done: ") + result.message
             if !result.done, result.message.contains(L("허락", "allow")) || result.message.contains(L("멈췄", "stopped")) { return say(result.message) }
@@ -203,29 +237,32 @@ import AIIntegrations
         }
     }
 
-    // A keyframe when there is none, the conversation is full, or more changed than the model can follow in parts;
-    // else the changed parts only.
+    enum Fed { case keyframe, changes, nothing }
+    static let maxCrops = 8
+
+    // A keyframe when there is none, the conversation is full, more changed than the model can follow in parts, or more
+    // parts than one change message takes; else the changed parts only. nil: it failed (said in the panel).
     @available(macOS 14.0, *)
-    private func feed(_ eyes: EyeScreen, first: Bool) async -> Bool {
+    private func feed(_ eyes: EyeScreen) async -> Fed? {
         let versions = eyes.versions()
         let share = keySeen.isEmpty ? 1 : eyes.share(since: keySeen)
-        if share >= EyeEngine.rekeyShare(EyeEngine.model) || (first && share > 0) {
-            guard let png = eyes.png() else { say(L("화면을 아직 못 받았어요.", "No screen frame yet.")); return false }
+        let rects = share >= EyeEngine.rekeyShare(EyeEngine.model) ? [] : eyes.rects(since: shown, unit: unit)
+        if share >= EyeEngine.rekeyShare(EyeEngine.model) || rects.count > Self.maxCrops {
+            guard let png = eyes.png() else { say(L("화면을 아직 못 받았어요.", "No screen frame yet.")); return nil }
             say(L("화면 전체를 보는 중", "Looking at the whole screen"))
             let size = eyes.screen.size
             let r = await Task.detached { EyeEngine.keyframe(png: png, screen: size) }.value
             switch r {
-            case .success(let fed): unit = fed.unitPoints ?? unit; keySeen = versions; shown = versions; return true
-            case .failure(let f): say(L("Eye 서버: ", "Eye server: ") + f.message); return false
+            case .success(let fed): unit = fed.unitPoints ?? unit; keySeen = versions; shown = versions; return .keyframe
+            case .failure(let f): say(L("Eye 서버: ", "Eye server: ") + f.message); return nil
             }
         }
-        let rects = eyes.rects(since: shown, unit: unit).prefix(8)
-        guard !rects.isEmpty else { return true }
+        guard !rects.isEmpty else { return .nothing }
         let crops = rects.compactMap { rect in eyes.png(rect).map { (png: $0, rect: rect) } }
-        let r = await Task.detached { EyeEngine.delta(Array(crops)) }.value
-        if case .failure(let f) = r { say(L("Eye 서버: ", "Eye server: ") + f.message); return false }
+        let r = await Task.detached { EyeEngine.delta(crops) }.value
+        if case .failure(let f) = r { say(L("Eye 서버: ", "Eye server: ") + f.message); return nil }
         shown = versions
-        return true
+        return .changes
     }
 
     // MARK: Setup from the panel

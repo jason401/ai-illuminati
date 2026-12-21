@@ -2534,7 +2534,8 @@ def cmd_serve(args):
                       "--parent", str(os.getpid())]
             env.update(PYTHONPATH=ENGINE, PYTHONDONTWRITEBYTECODE="1")
         if eye:     # the same way: 127.0.0.1 and --parent
-            server = ["-m", "mlx_eye.server", "--model", args.model, "--port", str(args.port), "--parent", str(os.getpid())]
+            server = ["-m", "mlx_eye.server", "--model", args.model, "--port", str(args.port), "--parent", str(os.getpid()),
+                      "--token-file", os.path.join(HOME, "eye.token")]   # the app sends it back (mlx_eye/server.py)
             env.update(PYTHONPATH=ENGINE, PYTHONDONTWRITEBYTECODE="1")
         if pair:
             env = hooked(env)

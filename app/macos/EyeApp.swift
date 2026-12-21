@@ -1498,18 +1498,7 @@ struct EyeLagRow: Encodable {
         if let prev = earlyDone, prev.turnID == turnID, prev.intents.contains(intent) { return }
         guard case .act(let act) = EyeHands.plan(intent, display: eyes.screen) else { return }
         // Never trigger a mid-speech approval card: skip sensitive/blocked apps or non-card-free actions.
-        if case .openApp(let bundle) = act {
-            guard MacControl.verdict(rule: AICapabilities.rule(EyeHands.account, .apps), bundle: bundle,
-                                     own: bundle == Bundle.main.bundleIdentifier, secure: false,
-                                     allowed: [], refused: [], reaskSensitive: true) == .allow else { return }
-        } else if case .scroll = act {
-            let frontBundle = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? ""
-            guard MacControl.verdict(rule: AICapabilities.rule(EyeHands.account, .input), bundle: frontBundle,
-                                     own: frontBundle == Bundle.main.bundleIdentifier, secure: false,
-                                     allowed: [], refused: [], reaskSensitive: true) == .allow else { return }
-        } else {
-            return
-        }
+        guard EyeHands.isCardFreeEarly(act) else { return }
         let label = Self.describe(intent)
         earlyTask = Task { [weak self] in
             defer { Task { @MainActor in self?.earlyTask = nil } }

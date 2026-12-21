@@ -1434,7 +1434,8 @@ and `EyeEngine.Answer.keys`) without ever weakening
 MacControl cards or blocks; `EyeStepState`, `EyeStepOutcome`, `EyeStepCheck` (`timeout`, `verify`, `capture`,
 `failureLine`) check post-step app/title/focus/value/screen signals within 1.5 s and number step failures on line 3;
 `EyeBundle.validate(_:)` permits only same-target 2-step bundles (`click/mark+type`, `cmd+l/cmd+f+type`) while keeping
-per-substep AX focus and `guardAction` checks; tested in mode2 `testEye` and `test_mlx_eye.py`.
+per-substep AX focus and `guardAction` checks; `EyeHands.isCardFreeEarly(_:)` guards mid-speech early execution so
+sensitive apps never pop approval cards during speech; tested in mode2 `testEye` and `test_mlx_eye.py`.
 
 Eye of Providence (2026-12-21): `EyeScreen` (macOS 14+) streams the main display at 1x points with ScreenCaptureKit, AI
 Illuminati's own windows left out, and counts a 16-point tile as changed only when its pixels differ; `versions`,

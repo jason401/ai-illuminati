@@ -145,6 +145,7 @@ EyeHands.begin(room:speed:cursorMove:stop:note:) | static func begin(room: UUID?
 EyeHands.clickLabel(_:) | static func clickLabel(_ words: String) -> String?
 EyeHands.finish(_:) | static func finish(_ scope: UUID)
 EyeHands.guardAction(_:scope:seen:check:card:) | @MainActor static func guardAction(_ action: EyeHands.Action, scope: UUID, seen: EyeHands.Observation, check: @escaping () -> String?, card: @escaping (Bool) -> Void) -> String?
+EyeHands.isCardFreeEarly(_:) | @MainActor static func isCardFreeEarly(_ action: EyeHands.Action) -> Bool
 EyeHands.isFront(_:) | @MainActor static func isFront(_ bundleOrName: String) -> Bool
 EyeHands.isOwn(_:) | static func isOwn(_ event: NSEvent) -> Bool
 EyeHands.isPosting(_:) | @MainActor static func isPosting(_ scope: UUID) -> Bool

@@ -193,6 +193,24 @@ public enum EyeHands {
                                     "opt+left", "opt+right", "option+left", "option+right", "cmd+left", "cmd+right", "cmd+up", "cmd+down"]
     public static func allowedKey(_ keys: String) -> Bool { Self.keys.contains(keys.lowercased().replacingOccurrences(of: " ", with: "")) }
 
+    /// Whether an early mid-speech action (`.openApp` or `.scroll`) can run strictly card-free without asking
+    /// (excludes sensitive/blocked apps so a mid-speech approval card never pops up).
+    @MainActor public static func isCardFreeEarly(_ action: Action) -> Bool {
+        switch action {
+        case .openApp(let bundle):
+            return MacControl.verdict(rule: AICapabilities.rule(account, .apps), bundle: bundle,
+                                      own: bundle == Bundle.main.bundleIdentifier, secure: false,
+                                      allowed: [], refused: [], reaskSensitive: true) == .allow
+        case .scroll:
+            let frontBundle = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? ""
+            return MacControl.verdict(rule: AICapabilities.rule(account, .input), bundle: frontBundle,
+                                      own: frontBundle == Bundle.main.bundleIdentifier, secure: false,
+                                      allowed: [], refused: [], reaskSensitive: true) == .allow
+        default:
+            return false
+        }
+    }
+
     /// Any installed app except AI Illuminati itself (W3 removed the 5-app whitelist; MacControl still guards sensitive apps).
     static func allowedApp(_ bundle: String?) -> Bool {
         guard let bundle, !bundle.isEmpty else { return false }

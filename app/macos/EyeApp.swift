@@ -100,14 +100,20 @@ struct EyeLagRow: Encodable {
     @Published var sound = UserDefaults.app.object(forKey: "eyeSound") as? Bool ?? true {
         didSet { UserDefaults.app.set(sound, forKey: "eyeSound") }
     }
+    @Published var listenWhenMinimized = UserDefaults.app.object(forKey: "eyeListenMinimized") as? Bool ?? true {
+        didSet { UserDefaults.app.set(listenWhenMinimized, forKey: "eyeListenMinimized"); updateEars() }
+    }
+    @Published var dockEdge: EyeDockEdge = EyeDockEdge(rawValue: UserDefaults.app.string(forKey: "eyeDockEdge") ?? "") ?? .center {
+        didSet { UserDefaults.app.set(dockEdge.rawValue, forKey: "eyeDockEdge") }
+    }
     /// Whether a chat is answering now; set by the app, for the main-thread measurement.
     var chatBusy: (() -> Bool)?
     private var hands: UUID?
     private var draining: Task<Void, Never>?
     private let powerQueue = DispatchQueue(label: "eye.power")
     private var startup: DebateCancellation?
-    private var micKey: EventHotKeyRef?
     private var handler: EventHandlerRef?
+    private var escGuard = EyeEscGuard()
     private func log(_ line: String) {
         if let scope { _ = record?(scope, nil, line) }
     }
@@ -640,10 +646,16 @@ struct EyeLagRow: Encodable {
             let c = EyeController.shared
             if c.scope == scope { c.say(line) }
         } })
-        // Esc stops the goal from the start, not only once MacControl holds the mouse (its own Esc watch begins with the first action).
+        // Esc twice within 1.0 s stops the goal from the start (W8: single Esc never stops Eye).
+        escGuard.reset()
         let esc: (NSEvent) -> Void = { event in
             if event.keyCode == UInt16(kVK_Escape), !EyeHands.isOwn(event), EyeController.shared.scope == scope {
-                EyeController.shared.stopGoal(L("사용자가 멈춤", "Stopped by the user"))
+                let c = EyeController.shared
+                if c.escGuard.press(at: Date()) {
+                    c.stopGoal(L("사용자가 멈춤", "Stopped by the user"))
+                } else {
+                    c.say(L("Esc를 한 번 더 누르면 멈춰요", "Press Esc again to stop"))
+                }
             }
         }
         if let global = NSEvent.addGlobalMonitorForEvents(matching: .keyDown, handler: esc) { escWatch.append(global) }
@@ -691,6 +703,7 @@ struct EyeLagRow: Encodable {
         lastCrop = nil
         escWatch.forEach(NSEvent.removeMonitor)
         escWatch = []
+        escGuard.reset()
         if state == .working { state = .idle }
         finish(scope, outcome)
         scheduleCleanRestore()
@@ -1060,17 +1073,12 @@ struct EyeLagRow: Encodable {
         say(voiceWanted ? L("듣는 중", "Listening") : L("마이크 끔 · 할 일을 쓰세요", "Mic off · type a goal"))
     }
 
-    // Listen exactly while the panel is up, Eye is on and the mic is not muted; nothing is heard otherwise.
+    // Listen while expanded (or minimized when listenWhenMinimized is on), Eye is on and mic is not muted.
+    // ⌘D is handled ONLY by EyeWindow.performKeyEquivalent when the panel is key window — never globally (W8).
     func updateEars() {
         guard #available(macOS 26.0, *) else { return }
-        if panel.isVisible && isOn, micKey == nil {
-            RegisterEventHotKey(UInt32(kVK_ANSI_D), UInt32(cmdKey), EventHotKeyID(signature: 0x4559_4550, id: 4),
-                                GetApplicationEventTarget(), 0, &micKey)
-        } else if (!panel.isVisible || !isOn), let micKey {
-            UnregisterEventHotKey(micKey)
-            self.micKey = nil
-        }
-        let want = voiceWanted && panel.isVisible && (state == .idle || state == .working)
+        let shown = panel.isVisible || (panel.isMinimized && listenWhenMinimized)
+        let want = voiceWanted && shown && (state == .idle || state == .working)
         if want, ears == nil {
             let voice = EyeVoice()
             voice.hearing = { [weak voice] text in
@@ -1108,7 +1116,25 @@ struct EyeLagRow: Encodable {
     }
 
     private func heard(_ heard: EyeSpeech.Heard) {
-        guard panel.isVisible else { return updateEars() }
+        let active = panel.isVisible || (panel.isMinimized && listenWhenMinimized)
+        guard active else { return updateEars() }
+        // W8: while minimized, ambient chatter never goes to the model; only explicit stop or parsed commands execute.
+        if panel.isMinimized {
+            switch heard {
+            case .nothing: return
+            case .stop:
+                submit(L("멈춰", "stop"), voice: true, as: .stop)
+            case .goal(let text):
+                if EyeMinimizedFilter.allow(text, isApp: { EyeApps.shared.knows($0) }) {
+                    submit(text, voice: true, as: .goal(text))
+                } else {
+                    panel.showPillNote("🎙 \(text) · " + L("명령 아님", "Not a command"))
+                }
+            case .reply(let text), .unclear(let text):
+                panel.showPillNote("🎙 \(text) · " + L("명령 아님", "Not a command"))
+            }
+            return
+        }
         switch heard {
         case .nothing: return
         case .stop: submit(L("멈춰", "stop"), voice: true, as: .stop)
@@ -1234,7 +1260,14 @@ private final class EyeWindow: NSPanel {
 @MainActor final class EyePanel: NSObject, NSTextFieldDelegate, NSWindowDelegate {
     private unowned let controller: EyeController
     private var window: NSPanel?
+    private var pill: NSPanel?
+    private let pillDot = NSTextField(labelWithString: "◉")
+    private let pillMic = NSButton()
+    private let pillText = NSTextField(labelWithString: "")
+    private var pillNote: String?
+    private var snapping = false
     var isVisible: Bool { window?.isVisible == true }
+    var isMinimized: Bool { pill?.isVisible == true }
     private let goal = NSTextField()
     private let state = NSTextField(labelWithString: "")
     // The last turn's three lines: heard, understood, result. They stay until the next request.
@@ -1257,12 +1290,14 @@ private final class EyeWindow: NSPanel {
     }
 
     func toggle() {
-        if isVisible { return hide() }
+        if isVisible { return minimize() }
         show(focus: true)
     }
 
     func show(focus: Bool) {
         if window == nil { make() }
+        pill?.orderOut(nil)
+        pillNote = nil
         EyeApps.shared.refresh()
         controller.checkControlSpace()
         refresh()
@@ -1271,16 +1306,40 @@ private final class EyeWindow: NSPanel {
         controller.updateEars()
     }
 
-    func hide() {
-        controller.stopGoal(L("패널을 닫아 멈췄어요.", "Panel closed. Stopped."))
+    /// W8: minimizes to a compact top pill while keeping any active goal and (if allowed) listening running.
+    func minimize() {
         window?.orderOut(nil)
+        if pill == nil { makePill() }
+        refresh()
+        placePill()
+        pill?.orderFrontRegardless()
         controller.updateEars()
     }
 
-    // The close button too: the microphone stops with the panel (it is still visible while closing).
-    func windowWillClose(_ notification: Notification) {
-        controller.stopGoal(L("패널을 닫아 멈췄어요.", "Panel closed. Stopped."))
-        DispatchQueue.main.async { EyeController.shared.updateEars() }
+    /// Fully hides both panel and pill (used when turning Eye off).
+    func hide() {
+        window?.orderOut(nil)
+        pill?.orderOut(nil)
+        pillNote = nil
+        controller.updateEars()
+    }
+
+    func showPillNote(_ text: String) {
+        pillNote = text
+        refresh()
+    }
+
+    // W8: clicking the close button (X) minimizes to the pill instead of stopping Eye.
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        minimize()
+        return false
+    }
+
+    // W8: dragging snaps the panel to top-left / top-center / top-right and remembers the edge.
+    func windowDidMove(_ notification: Notification) {
+        guard !snapping, let window, window.isVisible, let screen = window.screen ?? NSScreen.screens.first else { return }
+        let edge = EyeDockEdge.snap(panelMidX: window.frame.midX, screenMinX: screen.visibleFrame.minX, screenWidth: screen.visibleFrame.width)
+        if edge != controller.dockEdge { controller.dockEdge = edge }
     }
 
     /// Back to the app in front once a goal starts: Eye's typing and keys must go there, not into this panel.
@@ -1351,13 +1410,58 @@ private final class EyeWindow: NSPanel {
         window = panel
     }
 
-    // Top center as Skydive's, under the band MacControl shows there while Eye acts.
-    func place() {
-        guard let window, let screen = NSScreen.screens.first(where: {
+    private func makePill() {
+        let p = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 290, height: 32), styleMask: [.borderless, .nonactivatingPanel],
+                        backing: .buffered, defer: false)
+        p.level = .statusBar
+        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        p.isOpaque = false
+        p.backgroundColor = .clear
+        p.hasShadow = true
+        p.hidesOnDeactivate = false
+        let bg = NSVisualEffectView()
+        bg.material = .hudWindow
+        bg.state = .active
+        bg.wantsLayer = true
+        bg.layer?.cornerRadius = 16
+        pillDot.font = .systemFont(ofSize: 12, weight: .semibold)
+        pillMic.bezelStyle = .inline; pillMic.isBordered = false; pillMic.target = self; pillMic.action = #selector(voicePressed)
+        pillMic.toolTip = L("마이크 켜기·끄기", "Toggle mic")
+        pillText.font = .systemFont(ofSize: 12, weight: .medium)
+        pillText.lineBreakMode = .byTruncatingTail
+        pillText.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let expand = NSButton(title: L("열기", "Open"), target: self, action: #selector(expandPressed))
+        expand.bezelStyle = .rounded; expand.controlSize = .mini
+        let row = NSStackView(views: [pillDot, pillMic, pillText, expand])
+        row.spacing = 6
+        row.edgeInsets = NSEdgeInsets(top: 4, left: 10, bottom: 4, right: 8)
+        row.translatesAutoresizingMaskIntoConstraints = false
+        bg.addSubview(row)
+        NSLayoutConstraint.activate([row.leadingAnchor.constraint(equalTo: bg.leadingAnchor), row.trailingAnchor.constraint(equalTo: bg.trailingAnchor),
+                                     row.topAnchor.constraint(equalTo: bg.topAnchor), row.bottomAnchor.constraint(equalTo: bg.bottomAnchor)])
+        p.contentView = bg
+        pill = p
+    }
+
+    private func targetScreen() -> (NSScreen, EyeDockEdge)? {
+        if let saved = NSScreen.screens.first(where: {
             ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.intValue == controller.display
-        }) ?? NSScreen.screens.first else { return }
-        let frame = screen.visibleFrame
-        window.setFrameOrigin(NSPoint(x: frame.midX - window.frame.width / 2, y: frame.maxY - window.frame.height - 46))
+        }) { return (saved, controller.dockEdge) }
+        guard let primary = NSScreen.screens.first else { return nil }
+        return (primary, controller.display == 0 ? controller.dockEdge : .center)
+    }
+
+    // Top left / center / right as remembered (falls back to primary top center when display disappears).
+    func place() {
+        guard let window, let (screen, edge) = targetScreen() else { return }
+        snapping = true
+        window.setFrameOrigin(edge.origin(panelSize: window.frame.size, visibleFrame: screen.visibleFrame))
+        snapping = false
+    }
+
+    private func placePill() {
+        guard let pill, let (screen, edge) = targetScreen() else { return }
+        pill.setFrameOrigin(edge.origin(panelSize: pill.frame.size, visibleFrame: screen.visibleFrame))
     }
 
     func refresh() {
@@ -1378,8 +1482,8 @@ private final class EyeWindow: NSPanel {
         mic.image = NSImage(systemSymbolName: c.voiceWanted ? "mic.fill" : "mic.slash", accessibilityDescription: L("마이크", "Mic"))
         mic.contentTintColor = c.listening ? .systemRed : nil
         keys.isHidden = !c.controlSpaceTaken
-        let typed = c.voiceWanted && c.voiceAvailable ? L("말하거나 쓰고 Enter · Esc: 멈춤", "Say or type a goal, Enter · Esc: stop")
-                                                       : L("할 일을 쓰고 Enter · Esc: 멈춤", "Type a goal, Enter · Esc: stop")
+        let typed = c.voiceWanted && c.voiceAvailable ? L("말하거나 쓰고 Enter · Esc×2: 멈춤", "Say or type a goal, Enter · Esc×2: stop")
+                                                       : L("할 일을 쓰고 Enter · Esc×2: 멈춤", "Type a goal, Enter · Esc×2: stop")
         goal.placeholderString = !c.hearing.isEmpty ? c.hearing : c.listening ? "🎙 " + L("듣는 중… ", "Listening… ") + typed : typed
         let title: String
         switch c.state {
@@ -1399,6 +1503,15 @@ private final class EyeWindow: NSPanel {
         resultLine.stringValue = lines.result
         resultLine.textColor = c.turns.last.map { if case .failed = $0.outcome { return NSColor.systemOrange }; return NSColor.labelColor } ?? .labelColor
         [heardLine, understoodLine, resultLine].forEach { $0.toolTip = $0.stringValue }
+        if pill != nil {
+            pillDot.textColor = c.state == .working ? .systemBlue : c.isOn ? .systemGreen : .secondaryLabelColor
+            pillMic.isHidden = !c.voiceAvailable
+            pillMic.image = NSImage(systemSymbolName: c.voiceWanted ? "mic.fill" : "mic.slash", accessibilityDescription: L("마이크", "Mic"))
+            pillMic.contentTintColor = c.listening ? .systemRed : nil
+            let summary = pillNote ?? (!c.hearing.isEmpty ? "🎙 " + c.hearing : (!lines.result.isEmpty ? lines.result : title))
+            pillText.stringValue = summary
+            pillText.toolTip = summary
+        }
     }
 
     /// The three lines for a turn: what was heard (gray while still being heard), the steps, the result.
@@ -1413,8 +1526,11 @@ private final class EyeWindow: NSPanel {
 
     @objc func voicePressed() {
         controller.toggleVoice()
-        if controller.voiceWanted { giveBackKeyboard() } else { show(focus: true) }
+        if !isMinimized {
+            if controller.voiceWanted { giveBackKeyboard() } else { show(focus: true) }
+        }
     }
+    @objc private func expandPressed() { show(focus: true) }
     @objc private func stopPressed() { controller.stopGoal(L("사용자가 멈춤", "Stopped by the user")) }
     @objc private func keysPressed() {
         if let url = URL(string: "x-apple.systempreferences:com.apple.Keyboard-Settings.extension") { NSWorkspace.shared.open(url) }
@@ -1440,7 +1556,8 @@ private final class EyeWindow: NSPanel {
             return true
         }
         if selector == #selector(NSResponder.cancelOperation(_:)) {
-            controller.state == .working ? controller.stopGoal(L("사용자가 멈춤", "Stopped by the user")) : hide()
+            // W8: Esc in input clears draft first; if empty, minimizes (never stops a goal on one Esc).
+            if !goal.stringValue.isEmpty { goal.stringValue = "" } else { minimize() }
             return true
         }
         return false

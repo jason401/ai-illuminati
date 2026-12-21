@@ -251,6 +251,8 @@ extension MacControl {
         public var reaskSensitive = false
         /// Never fail after 30 s when the user keeps using mouse/keyboard: stay paused until quiet (Eye sessions).
         public var infiniteUserPause = false
+        /// Require Esc twice within 1.0 s to stop instead of single Esc (Eye sessions only; other AIs stay single Esc).
+        public var doubleEscStop = false
         /// Action pacing for Eye cursor movement and typing (seconds; 0 = instant for non-Eye AIs).
         public var moveDuration: TimeInterval = 0
         public var typeInterval: TimeInterval = 0.008
@@ -688,12 +690,16 @@ extension MacControl {
     private var band: NSPanel?
     private var label: NSTextField?
     private var lastUserInput = Date.distantPast
+    private var escGuard = EyeEscGuard()
 
     func show(_ session: MacControl.Session) {
         guard lock.holder === session else { return }
+        escGuard.reset()
         if monitors.isEmpty { watch() }
         if band == nil { makeBand() }
-        label?.stringValue = L(MacControl.subject(session.speaker) + " 화면을 쓰는 중 · Esc로 멈추기", "\(session.speaker) is using the screen · Esc to stop")
+        let escHint = session.doubleEscStop ? L("Esc 두 번으로 멈추기", "Press Esc twice to stop") : L("Esc로 멈추기", "Esc to stop")
+        label?.stringValue = L(MacControl.subject(session.speaker) + " 화면을 쓰는 중 · " + escHint,
+                               "\(session.speaker) is using the screen · " + escHint)
         place()
         band?.orderFrontRegardless()
     }
@@ -701,6 +707,7 @@ extension MacControl {
     func release(_ session: MacControl.Session) {
         guard lock.holder === session else { return }
         lock.release(session)
+        escGuard.reset()
         band?.orderOut(nil)
         monitors.forEach(NSEvent.removeMonitor)
         monitors = []
@@ -740,7 +747,14 @@ extension MacControl {
         let seen: (NSEvent) -> Void = { [weak self] event in
             guard event.cgEvent?.getIntegerValueField(.eventSourceUserData) != Hands.marker else { return }
             self?.lastUserInput = Date()
-            if event.type == .keyDown && event.keyCode == UInt16(kVK_Escape) { self?.stopCurrent() }
+            if event.type == .keyDown && event.keyCode == UInt16(kVK_Escape) {
+                guard let self else { return }
+                if self.lock.holder?.doubleEscStop == true {
+                    if self.escGuard.press(at: Date()) { self.stopCurrent() }
+                } else {
+                    self.stopCurrent()
+                }
+            }
         }
         if let global = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: seen) { monitors.append(global) }
         if let local = NSEvent.addLocalMonitorForEvents(matching: mask, handler: { seen($0); return $0 }) { monitors.append(local) }

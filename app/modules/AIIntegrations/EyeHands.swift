@@ -337,6 +337,7 @@ public enum EyeHands {
         session.riskyReturn = true
         session.reaskSensitive = true
         session.infiniteUserPause = true
+        session.doubleEscStop = true
         session.moveDuration = speed.moveDuration
         session.typeInterval = speed.typeInterval
         session.cursorMove = cursorMove

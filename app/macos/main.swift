@@ -275,10 +275,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PhoneUsage {
             case .eye:
                 Task { @MainActor in
                     let eye = EyeController.shared
-                    if eye.isOn { eye.turnOff() }
+                    if eye.isOn && eye.panel.isVisible { eye.turnOff() }
                     else {
                         eye.panel.show(focus: true)
-                        if EyeEngine.engineReady && EyeEngine.modelReady(EyeEngine.model) { eye.turnOn() }
+                        if !eye.isOn && EyeEngine.engineReady && EyeEngine.modelReady(EyeEngine.model) { eye.turnOn() }
                     }
                 }
             case .chat: openChat()

@@ -1408,6 +1408,10 @@ Eye speed and card policy (2026-12-22, W9): `EyeSpeed` (`deliberate`, `balanced`
 sensitive apps re-ask every action, alert/sheet confirm buttons and icon send/trash buttons ask, Return is card-free only
 in verified search/browser-address fields, and Eye sessions stay paused past 30 s while the user uses mouse/keyboard;
 tested in mode2 `testEye`.
+Eye window, minimize and Esc×2 (2026-12-22, W8): `EyeEscGuard` (two Esc presses within 1.0 s), `EyeDockEdge` (left/center/
+right top snap & remembered origin), `EyeMinimizedFilter` (executes only parsed commands/stop while minimized, ignoring
+ambient speech), and `MacControl.Session.doubleEscStop` (Eye sessions only; other AIs stay single-Esc); ⌘D is key-window
+only (`EyeWindow.performKeyEquivalent`), never global; tested in mode2 `testEye`.
 
 Eye of Providence (2026-12-21): `EyeScreen` (macOS 14+) streams the main display at 1x points with ScreenCaptureKit, AI
 Illuminati's own windows left out, and counts a 16-point tile as changed only when its pixels differ; `versions`,

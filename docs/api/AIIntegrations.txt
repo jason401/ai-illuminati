@@ -105,6 +105,18 @@ EyeApps.match(_:in:) | static func match(_ said: String, in apps: [EyeAppInfo]) 
 EyeApps.name(for:) | func name(for bundleID: String) -> String
 EyeApps.refresh() | func refresh()
 EyeApps.shared | static let shared: EyeApps
+EyeDockEdge | enum EyeDockEdge
+EyeDockEdge.center | case center
+EyeDockEdge.init(rawValue:) | init?(rawValue: String)
+EyeDockEdge.left | case left
+EyeDockEdge.origin(panelSize:visibleFrame:topMargin:sideMargin:) | func origin(panelSize: CGSize, visibleFrame: CGRect, topMargin: CGFloat = 46, sideMargin: CGFloat = 16) -> CGPoint
+EyeDockEdge.right | case right
+EyeDockEdge.snap(panelMidX:screenMinX:screenWidth:) | static func snap(panelMidX: CGFloat, screenMinX: CGFloat, screenWidth: CGFloat) -> EyeDockEdge
+EyeEscGuard | struct EyeEscGuard
+EyeEscGuard.init() | init()
+EyeEscGuard.press(at:) | mutating func press(at now: Date = Date()) -> Bool
+EyeEscGuard.reset() | mutating func reset()
+EyeEscGuard.window | static let window: TimeInterval
 EyeHands | enum EyeHands
 EyeHands.Action | enum Action
 EyeHands.Action.click(_:right:double:) | case click(CGPoint, right: Bool, double: Bool)
@@ -207,6 +219,8 @@ EyeMarks.parseDateRank(_:now:) | static func parseDateRank(_ text: String, now: 
 EyeMarks.promptLines(_:) | static func promptLines(_ snapshot: EyeMarkSnapshot) -> String
 EyeMarks.readBudget | static let readBudget: TimeInterval
 EyeMarks.select(_:goal:display:limit:) | static func select(_ candidates: [EyeMark], goal: String, display: CGRect, limit: Int = maxCount) -> [EyeMark]
+EyeMinimizedFilter | enum EyeMinimizedFilter
+EyeMinimizedFilter.allow(_:isApp:) | static func allow(_ text: String, isApp: (String) -> Bool) -> Bool
 EyeOutcome | enum EyeOutcome
 EyeOutcome.answered(_:) | case answered(String)
 EyeOutcome.asked(_:) | case asked(String)
@@ -401,6 +415,7 @@ MacControl.Approval.room | let room: UUID?
 MacControl.Approval.title | let title: String
 MacControl.Session | final class Session
 MacControl.Session.cursorMove | var cursorMove: ((CGPoint) -> Void)?
+MacControl.Session.doubleEscStop | var doubleEscStop: Bool
 MacControl.Session.infiniteUserPause | var infiniteUserPause: Bool
 MacControl.Session.init(account:room:speaker:stop:note:) | init(account: Account, room: UUID?, speaker: String, stop: @escaping () -> Void = {}, note: @escaping (String) -> Void = { _ in })
 MacControl.Session.moveDuration | var moveDuration: TimeInterval

@@ -149,3 +149,65 @@ public struct EyeLag {
     public var count: Int { samples.count }
     public var max: Double { samples.max() ?? 0 }
 }
+
+/// Eye of Providence's Esc-twice-within-1-second stop detector (W8). Pure value so tests verify 1-press, <=1.0s 2-press,
+/// and >1.0s 2-press deterministically.
+public struct EyeEscGuard {
+    public static let window: TimeInterval = 1.0
+    private var last: Date?
+    public init() {}
+
+    /// Returns true only when pressed twice within `window` (1.0 s), resetting on trigger.
+    public mutating func press(at now: Date = Date()) -> Bool {
+        if let prev = last, now.timeIntervalSince(prev) <= Self.window {
+            last = nil
+            return true
+        }
+        last = now
+        return false
+    }
+
+    public mutating func reset() { last = nil }
+}
+
+/// Top edge slot where the Eye panel snaps and remembers its position (W8: top left / center / right).
+public enum EyeDockEdge: String, CaseIterable, Sendable {
+    case left, center, right
+
+    public static func snap(panelMidX: CGFloat, screenMinX: CGFloat, screenWidth: CGFloat) -> EyeDockEdge {
+        guard screenWidth > 0 else { return .center }
+        let ratio = (panelMidX - screenMinX) / screenWidth
+        if ratio < 1.0 / 3.0 { return .left }
+        if ratio > 2.0 / 3.0 { return .right }
+        return .center
+    }
+
+    public func origin(panelSize: CGSize, visibleFrame: CGRect, topMargin: CGFloat = 46, sideMargin: CGFloat = 16) -> CGPoint {
+        let x: CGFloat
+        switch self {
+        case .left: x = visibleFrame.minX + sideMargin
+        case .center: x = visibleFrame.midX - panelSize.width / 2
+        case .right: x = visibleFrame.maxX - panelSize.width - sideMargin
+        }
+        return CGPoint(x: x, y: visibleFrame.maxY - panelSize.height - topMargin)
+    }
+}
+
+/// Minimized-mode voice guard (W8): while minimized, ambient speech (TV, calls) must not trigger free-form model actions.
+/// Only explicit stop words or concrete recognized intents (non-`.model` first clause) pass.
+public enum EyeMinimizedFilter {
+    public static func allow(_ text: String, isApp: (String) -> Bool) -> Bool {
+        let heard = EyeSpeech.heard(text)
+        switch heard {
+        case .stop: return true
+        case .goal(let g):
+            let clauses = EyeIntents.parse(g, isApp: isApp)
+            guard let first = clauses.first else { return false }
+            switch first.intent {
+            case .model, .declined: return false
+            default: return true
+            }
+        default: return false
+        }
+    }
+}

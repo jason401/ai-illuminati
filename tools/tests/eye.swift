@@ -387,6 +387,28 @@ func testEye() {
     ]
     expect(normalChecks.count == 15 && normalChecks.allSatisfy(\.1), "W9: all 15 normal cases need no card: \(normalChecks.filter { !$0.1 }.map(\.0))")
 
+    // W8: Double-Esc within 1.0 s, panel edge snapping (3 slots), and minimized voice command filter.
+    var esc = EyeEscGuard()
+    let e0 = Date(timeIntervalSince1970: 5000)
+    expect(!esc.press(at: e0), "W8: single Esc does not stop")
+    expect(esc.press(at: e0.addingTimeInterval(0.6)), "W8: second Esc within 1.0 s stops")
+    expect(!esc.press(at: e0.addingTimeInterval(0.7)), "W8: reset after stopping")
+    expect(!esc.press(at: e0.addingTimeInterval(1.9)), "W8: 1.2 s gap does not stop")
+    expect(esc.press(at: e0.addingTimeInterval(2.5)), "W8: second Esc within 1.0 s of previous stops")
+    let vf = CGRect(x: 0, y: 0, width: 1500, height: 900)
+    expect(EyeDockEdge.snap(panelMidX: 200, screenMinX: 0, screenWidth: 1500) == .left
+           && EyeDockEdge.snap(panelMidX: 750, screenMinX: 0, screenWidth: 1500) == .center
+           && EyeDockEdge.snap(panelMidX: 1300, screenMinX: 0, screenWidth: 1500) == .right, "W8: top 3 edge slots")
+    expect(EyeDockEdge.left.origin(panelSize: CGSize(width: 500, height: 200), visibleFrame: vf).x == 16
+           && EyeDockEdge.center.origin(panelSize: CGSize(width: 500, height: 200), visibleFrame: vf).x == 500
+           && EyeDockEdge.right.origin(panelSize: CGSize(width: 500, height: 200), visibleFrame: vf).x == 984, "W8: edge origins")
+    let minApps: (String) -> Bool = { ["사파리", "safari", "계산기"].contains($0.lowercased()) }
+    expect(EyeMinimizedFilter.allow("사파리 열어", isApp: minApps) && EyeMinimizedFilter.allow("멈춰", isApp: minApps)
+           && EyeMinimizedFilter.allow("스크롤 내려", isApp: minApps) && EyeMinimizedFilter.allow("apple.com 들어가", isApp: minApps),
+           "W8: minimized mode executes concrete commands and stop")
+    expect(!EyeMinimizedFilter.allow("오늘 저녁에 파스타 먹을까", isApp: minApps) && !EyeMinimizedFilter.allow("뉴스에서 그러는데", isApp: minApps)
+           && !EyeMinimizedFilter.allow("사파리 열지 마", isApp: minApps), "W8: minimized mode ignores ambient speech and negations")
+
     // ⌃Space: macOS keeps it while "Select the previous input source" is on with that key.
     func hotKey(_ on: Bool, _ modifiers: Int) -> [String: Any] { ["60": ["enabled": NSNumber(value: on), "value": ["parameters": [32, 49, modifiers].map(NSNumber.init(value:))]]] }
     expect(EyeHands.systemTakesControlSpace(hotKey(true, 262144)), "the input source shortcut on ⌃Space takes it")

@@ -20,13 +20,14 @@ enum UsagePanelRow: Hashable {
 }
 
 enum UsagePanelAction {
-    case approvals, chat, unloadLocal, installUpdate, settings, refresh, quit
+    case approvals, eye, chat, unloadLocal, installUpdate, settings, refresh, quit
     case color(Account.Provider)
     case login(String)   // an account id: Settings' Sign in… (for local models, its models or server)
 }
 
 /// What the panel shows; AppDelegate fills it whenever readings, approvals or updates change.
 final class UsagePanelContent: ObservableObject {
+    @Published var eyeOn = false
     @Published var pending = 0
     @Published var checking = false
     @Published var shown: [AIUsage] = []
@@ -83,10 +84,11 @@ struct UsagePanelView: View {
                     }
                 }
             }
+            PanelLine(icon: "eye", text: content.eyeOn ? L("Eye of Providence 끄기", "Turn Off Eye of Providence") : L("Eye of Providence 켜기", "Turn On Eye of Providence")) { content.act(.eye) }
             if let local = content.local {
                 Divider().padding(.vertical, 4)
                 LocalFooterView(footer: local)
-                PanelLine(icon: "eject", text: L("로컬 모델 지금 내리기", "Unload Local Model Now")) { content.act(.unloadLocal) }
+                if !content.eyeOn { PanelLine(icon: "eject", text: L("로컬 모델 지금 내리기", "Unload Local Model Now")) { content.act(.unloadLocal) } }
             }
             Divider().padding(.vertical, 6)
             if content.updateProgress != nil || content.updateOffer {

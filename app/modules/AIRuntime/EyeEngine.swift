@@ -137,6 +137,7 @@ public enum EyeEngine {
         public let text: String?
         public let valid: Bool                 // false: the model's answer did not fit and counts as wait
         public let raw: String
+        public let prefillMS: Int, decodeMS: Int
         public let totalMS: Int
         public let needKeyframe: Bool          // the conversation is near its limit
         static func from(_ json: [String: Any]) -> Answer {
@@ -144,7 +145,8 @@ public enum EyeEngine {
             let point = (json["point"] as? [NSNumber]).flatMap { $0.count == 2 ? CGPoint(x: $0[0].doubleValue, y: $0[1].doubleValue) : nil }
             return Answer(action: action["do"] as? String ?? "wait", x: (action["x"] as? NSNumber)?.doubleValue, y: (action["y"] as? NSNumber)?.doubleValue,
                           point: point, direction: action["dir"] as? String, text: action["text"] as? String, valid: json["valid"] as? Bool ?? false,
-                          raw: json["text"] as? String ?? "", totalMS: (json["total_ms"] as? NSNumber)?.intValue ?? 0,
+                          raw: json["text"] as? String ?? "", prefillMS: (json["prefill_ms"] as? NSNumber)?.intValue ?? 0,
+                          decodeMS: (json["decode_ms"] as? NSNumber)?.intValue ?? 0, totalMS: (json["total_ms"] as? NSNumber)?.intValue ?? 0,
                           needKeyframe: json["need_keyframe"] as? Bool ?? false)
         }
     }

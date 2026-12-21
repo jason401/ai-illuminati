@@ -79,9 +79,11 @@ DebateCancellation.isCancelled | var isCancelled: Bool { get }
 EyeEngine | enum EyeEngine
 EyeEngine.Answer | struct Answer
 EyeEngine.Answer.action | let action: String
+EyeEngine.Answer.decodeMS | let decodeMS: Int
 EyeEngine.Answer.direction | let direction: String?
 EyeEngine.Answer.needKeyframe | let needKeyframe: Bool
 EyeEngine.Answer.point | let point: CGPoint?
+EyeEngine.Answer.prefillMS | let prefillMS: Int
 EyeEngine.Answer.raw | let raw: String
 EyeEngine.Answer.text | let text: String?
 EyeEngine.Answer.totalMS | let totalMS: Int

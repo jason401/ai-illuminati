@@ -1176,7 +1176,7 @@ public enum KnowledgeReviewLink {
                 guard folder == global, row.kind == .memory, memoryOn else { return nil }
                 return .init(row: row, project: nil, inProject: false)
             }
-            guard let chat = chats[row.chatID], chat.enterpriseLock == nil, row.kind == .skill || memoryOn else { return nil }
+            guard row.chatID != Discussion.eyeRoom, let chat = chats[row.chatID], chat.enterpriseLock == nil, row.kind == .skill || memoryOn else { return nil }
             if folder == global {
                 let project = chat.workspace?.project.map(SidebarProjects.key)
                 guard row.kind == .memory || project.map(open) ?? true else { return nil }

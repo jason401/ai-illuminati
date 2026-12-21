@@ -274,7 +274,10 @@ public enum LocalModel {
 
     // The model in memory now (one at most: Ollama's, or a local server the app started), how big, and until when.
     // nil when none.
-    public static func loaded(timeout: TimeInterval = 0.7) -> Loaded? { loadedModels(timeout: timeout).first ?? LocalServer.loaded() }
+    public static func loaded(timeout: TimeInterval = 0.7) -> Loaded? {
+        if EyeEngine.isOn { return LocalServer.loaded() }
+        return loadedModels(timeout: timeout).first ?? LocalServer.loaded()
+    }
 
     // Every model Ollama has in memory (GET /api/ps).
     public static func loadedModels(timeout: TimeInterval = 0.7) -> [Loaded] {

@@ -176,6 +176,26 @@ class SessionTurns(unittest.TestCase):
         self.assertLess(s.length, r["tokens"])
 
 
+class Replay(unittest.TestCase):
+    def test_both_paths_skip_idle_and_score_the_same_targets(self):
+        sys.path.insert(0, str(ROOT / "tools"))
+        try:
+            import live_replay as replay
+        finally:
+            sys.path.pop(0)
+        frames = [{"png": PNG, "size": [1000, 600], "goal": "click", "expected": {"do": "click", "box": [490, 149, 510, 151]}},
+                  {"crops": []},
+                  {"png": PNG, "size": [1000, 600], "crops": [(PNG, [0, 0, 50, 50])], "expected": {"do": "click", "box": [0, 0, 10, 10]}}]
+        for full in (False, True):
+            session = engine.Session(FakeBackend('{"action": "click", "point_2d": [500, 250]}'))
+            rows = replay.compare(session, frames, full)
+            self.assertEqual([r["kind"] for r in rows], ["keyframe", "keyframe" if full else "delta"])
+            self.assertEqual(replay.summary(rows)["accuracy"], .5)
+            self.assertEqual(rows[0]["prefill_ms"], 5)
+        self.assertIsNone(replay.summary([])["accuracy"])
+        self.assertFalse(replay.score({"action": {"do": "wait"}, "valid": False}, {"do": "wait"}))
+
+
 class Server(unittest.TestCase):
     def setUp(self):
         self.backend = FakeBackend('{"action": "click", "point_2d": [100, 900]}')

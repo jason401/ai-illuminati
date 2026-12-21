@@ -17,6 +17,7 @@ public final class EyeScreen: NSObject, SCStreamOutput, SCStreamDelegate, @unche
     private let lock = NSLock()
     private var stream: SCStream?
     private var tiles = EyeTiles(width: 0, height: 0)
+    private var motion = EyeMotion()
     private var hashes: [UInt64] = []
     private var pixels: [UInt8] = []
     private var bytesPerRow = 0
@@ -32,13 +33,13 @@ public final class EyeScreen: NSObject, SCStreamOutput, SCStreamDelegate, @unche
     /// The display's size in points and its origin among all displays.
     public var screen: CGRect { lock.withLock { CGRect(origin: origin, size: size) } }
 
-    public func start() async throws {
+    public func start(displayID: CGDirectDisplayID = CGMainDisplayID()) async throws {
         guard CGPreflightScreenCaptureAccess() else {
             throw MacControl.HandError(message: L("화면 기록 권한이 꺼져 있어요: AI별 설정에서 켜 주세요", "Screen Recording access is off. Use AI Settings to turn it on."))
         }
         let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
-        guard let display = content.displays.first(where: { $0.displayID == CGMainDisplayID() }) else {
-            throw MacControl.HandError(message: L("기본 화면을 찾을 수 없어요.", "The primary display is unavailable."))
+        guard let display = content.displays.first(where: { $0.displayID == displayID }) else {
+            throw MacControl.HandError(message: L("선택한 화면을 찾을 수 없어요.", "The selected display is unavailable."))
         }
         let own = content.applications.filter { $0.processID == ProcessInfo.processInfo.processIdentifier }
         let filter = SCContentFilter(display: display, excludingApplications: own, exceptingWindows: [])
@@ -51,25 +52,28 @@ public final class EyeScreen: NSObject, SCStreamOutput, SCStreamDelegate, @unche
         config.queueDepth = 4
         lock.withLock {
             size = CGSize(width: display.width, height: display.height)
-            origin = display.frame.origin
+            origin = CGDisplayBounds(displayID).origin
             tiles = EyeTiles(width: display.width, height: display.height)
             hashes = []
+            motion = EyeMotion()
             pixels = []
         }
         let stream = SCStream(filter: filter, configuration: config, delegate: self)
         try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
         try await stream.startCapture()
-        self.stream = stream
+        lock.withLock { self.stream = stream }
     }
 
     public func stop() {
-        let stream = self.stream
-        self.stream = nil
+        let stream = lock.withLock { () -> SCStream? in
+            defer { self.stream = nil }
+            return self.stream
+        }
         Task { try? await stream?.stopCapture() }
     }
 
     public func stream(_ stream: SCStream, didStopWithError error: Error) {
-        self.stream = nil
+        lock.withLock { self.stream = nil }
         ended?(error.localizedDescription)
     }
 
@@ -85,6 +89,7 @@ public final class EyeScreen: NSObject, SCStreamOutput, SCStreamDelegate, @unche
         let width = CVPixelBufferGetWidth(image), height = CVPixelBufferGetHeight(image), row = CVPixelBufferGetBytesPerRow(image)
         var news: [CGRect] = []
         lock.withLock {
+            guard width == Int(size.width), height == Int(size.height) else { return }
             let first = pixels.isEmpty || bytesPerRow != row || pixels.count != row * height
             if first {
                 pixels = [UInt8](repeating: 0, count: row * height)
@@ -99,7 +104,10 @@ public final class EyeScreen: NSObject, SCStreamOutput, SCStreamDelegate, @unche
                 let hash = tileHash(index, width: width, height: height)
                 if hash != hashes[index] { hashes[index] = hash; touched.append(index) }
             }
-            if !first, !touched.isEmpty { news = tiles.mark(touched) }
+            if !first, !touched.isEmpty {
+                motion.note(touched, at: ProcessInfo.processInfo.systemUptime)
+                news = tiles.mark(touched.sorted())
+            }
         }
         if !news.isEmpty { changed?(news) }
     }
@@ -146,6 +154,21 @@ public final class EyeScreen: NSObject, SCStreamOutput, SCStreamDelegate, @unche
         }
     }
 
+    /// Suppress only wakeups. Every pixel change still invalidates pending input.
+    public func needsUpdate(since seen: [Int]) -> Bool {
+        lock.withLock {
+            guard !pixels.isEmpty else { return false }
+            if seen.count != tiles.count { return true }
+            let now = ProcessInfo.processInfo.systemUptime
+            return tiles.versions.indices.contains { i in
+                guard tiles.versions[i] != seen[i] else { return false }
+                let r = tiles.rect(i)
+                if r.minY < 24 && r.maxX > tiles.width - 116 { return false }
+                return !motion.moving(i, at: now)
+            }
+        }
+    }
+
     /// The tiles' versions now: keep them with what the model was shown, compare before acting.
     public func versions() -> [Int] { lock.withLock { tiles.versions } }
     /// Changed tiles since `seen` within `radius` points of `point` (display points): the model's picture is out of date there.
@@ -156,6 +179,21 @@ public final class EyeScreen: NSObject, SCStreamOutput, SCStreamDelegate, @unche
     public func share(since seen: [Int]) -> Double { lock.withLock { tiles.share(since: seen) } }
     /// Changed places since `seen`, merged, snapped to `unit` points and cut to the screen.
     public func rects(since seen: [Int], unit: Double) -> [CGRect] { lock.withLock { tiles.rects(since: seen, unit: unit) } }
+}
+
+// Ignore repeating motion (caret, spinner, video) until it settles, then deliver its final frame.
+struct EyeMotion {
+    private var recent: [Int: (at: TimeInterval, count: Int)] = [:]
+    mutating func note(_ indices: [Int], at now: TimeInterval) {
+        for i in indices {
+            let old = recent[i] ?? (-10, 0)
+            recent[i] = (now, now - old.0 < 1.2 ? old.1 + 1 : 1)
+        }
+    }
+    func moving(_ i: Int, at now: TimeInterval) -> Bool {
+        guard let old = recent[i] else { return false }
+        return old.count >= 3 && now - old.at < 1.2
+    }
 }
 
 // The pure part (tested): tiles, versions, merging and snapping.
@@ -189,6 +227,7 @@ public struct EyeTiles: Equatable {
     public mutating func mark(_ indices: [Int]) -> [CGRect] {
         clock += 1
         for i in indices where i >= 0 && i < versions.count { versions[i] = clock }
+        if indices.count > 256 { return [CGRect(x: 0, y: 0, width: width, height: height)] }
         return Self.merge(indices.map(rect), gap: Self.side)
     }
     func changedIndices(since seen: [Int]) -> [Int] {
@@ -204,7 +243,15 @@ public struct EyeTiles: Equatable {
     }
     public func rects(since seen: [Int], unit: Double) -> [CGRect] {
         let bounds = CGRect(x: 0, y: 0, width: width, height: height)
-        let snapped = Self.merge(changedIndices(since: seen).map(rect), gap: Self.side).map { Self.snap($0, unit: unit, in: bounds) }
+        let changed = changedIndices(since: seen)
+        // Coalesce adjacent runs before the 2D merge, which otherwise repeatedly shifts thousands of tiles.
+        var runs: [CGRect] = []
+        for index in changed {
+            let r = rect(index)
+            if let last = runs.last, last.minY == r.minY, last.maxX == r.minX { runs[runs.count - 1] = last.union(r) }
+            else { runs.append(r) }
+        }
+        let snapped = Self.merge(runs, gap: Self.side).map { Self.snap($0, unit: unit, in: bounds) }
         return Self.merge(snapped, gap: 0)
     }
 

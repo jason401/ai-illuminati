@@ -241,6 +241,7 @@ extension MacControl {
         let ui = UIMemory()                 // mac_ui numbers and the newest list of this answer
         /// Asked right before every event (and after every card): a reason not to act now, e.g. Eye of Providence's
         /// "the screen changed where the model looked". Main actor only.
+        var eyeCard: ((Bool) -> Void)?
         public var recheck: (() -> String?)?
         /// Return and Enter alone ask too (Eye of Providence: a small model's Return may send a form).
         public var riskyReturn = false
@@ -433,7 +434,8 @@ extension MacControl {
 
     @MainActor private static func point(_ arguments: [String: Any], _ x: String, _ y: String, _ session: Session) throws -> CGPoint {
         guard let px = number(arguments, x), let py = number(arguments, y),
-              let point = screenPoint(px, py, session.mapping) else {
+              px.isFinite, py.isFinite,
+              let point = (session.account.id == EyeHands.accountID ? CGPoint(x: px, y: py) : screenPoint(px, py, session.mapping)) else {
             throw HandError(message: L("좌표가 최근 스크린샷 밖이에요. mac_screenshot을 다시 찍고 그 그림의 픽셀로 주세요.",
                                        "The point is outside the newest screenshot. Take mac_screenshot again and use its pixels."))
         }
@@ -453,6 +455,9 @@ extension MacControl {
         var target = resolve()
         var asked = false, confirmed = risky == nil
         while true {
+            if session.account.id == EyeHands.accountID, !EyeHands.supported(target.bundle) {
+                throw HandError(message: L("이 앱에서는 보기만 가능해요.", "Only observation is available in this app."))
+            }
             let rule = AICapabilities.rule(session.account, capability)
             let decision = verdict(rule: rule, bundle: target.bundle, own: target.own, secure: typing && secureFocus(),
                                    allowed: session.allowedApps, refused: session.refusedApps)
@@ -491,6 +496,8 @@ extension MacControl {
 
     // One card; the user's answer (no answer in approvalWait = no). The card leaves as soon as the answer stops.
     @MainActor private static func card(_ session: Session, title: String, detail: String) async -> Bool {
+        session.eyeCard?(true)
+        defer { session.eyeCard?(false) }
         var card = Approval(room: session.room, title: title, detail: detail)
         card.ended = { [session] in session.stopped }
         return await withCheckedContinuation { done in

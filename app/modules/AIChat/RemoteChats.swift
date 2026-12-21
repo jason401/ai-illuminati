@@ -424,7 +424,7 @@ public enum RemoteChats {
             card(d, r).merging(["id": r.id.uuidString, "title": r.title]) { $1 }
         }
         var result: [String: Any] = ["id": room.uuidString, "title": chat.title, "working": working, "turns": turns, "approvals": approvals,
-                                     "readOnly": chat.meetingOf != nil, "stopping": d.stoppingRooms.contains(room),
+                                     "readOnly": chat.meetingOf != nil || room == Discussion.eyeRoom, "stopping": d.stoppingRooms.contains(room),
                                      "queued": chat.queued?.count ?? 0]
         if let project = WorkingChats.projectName(chat, todo: TodoStore.shared.snapshot, names: ProjectInfoStore.shared.names) { result["project"] = project }
         result["notes"] = notes(room)
@@ -767,6 +767,7 @@ public enum RemoteChats {
     // Returns why it was not sent.
     public static func send(_ d: Discussion, room: UUID, text: String, photos: [Data], mentions: [String] = []) -> String? {
         guard d.host == nil, let chat = d.conversations.first(where: { $0.id == room }) else { return L("대화를 찾지 못했어요.", "Chat not found.") }
+        guard room != Discussion.eyeRoom else { return L("Eye 기록은 읽기 전용이에요.", "Eye history is read only.") }
         guard chat.meetingOf == nil else { return L("회의 기록에는 보낼 수 없어요.", "A meeting record cannot take messages.") }
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty || !photos.isEmpty else { return L("보낼 내용이 없어요.", "Nothing to send.") }

@@ -961,6 +961,29 @@ public final class Discussion: ObservableObject {
         restoreDraft()
     }
 
+    // Each goal owns one turn even if an old approval finishes later.
+    static let eyeRoom = UUID(uuidString: "6F39DE90-B571-41CC-AE94-65952035EB51")!
+    public func recordEye(_ turn: UUID, goal: String?, line: String) -> UUID {
+        let room = Self.eyeRoom
+        if let goal {
+            if !conversations.contains(where: { $0.id == room }) {
+                conversations.append(Conversation(id: room, title: "Eye of Providence", shareToDevices: false))
+            }
+            if let i = conversations.firstIndex(where: { $0.id == room }) {
+                conversations[i].turns.append(ChatTurn(id: turn, question: goal, finalBy: "Eye of Providence", mode: 0, modeVersion: 2, askedAt: Date()))
+            }
+        }
+        guard let i = conversations.firstIndex(where: { $0.id == room }),
+              let j = conversations[i].turns.lastIndex(where: { $0.id == turn }) else { return room }
+        var chat = conversations[i]
+        chat.turns[j].final = [chat.turns[j].final ?? "", line].filter { !$0.isEmpty }.joined(separator: "\n\n")
+        chat.updatedAt = Date()
+        chat.turns[j].answeredAt = chat.updatedAt
+        conversations[i] = chat
+        ChatStore.save(chat)
+        return room
+    }
+
     public func open(_ id: UUID) {
         viewingAssistant = false
         guard !importingMaterials else { return }
@@ -1363,7 +1386,7 @@ public final class Discussion: ObservableObject {
     }
 
     func send() {
-        guard canSend else { return }
+        guard currentID != Self.eyeRoom, canSend else { return }
         // Plain chat: "@Name" picked from the list, or typed ("@지피", "@ㅋㄹㄷ"), sends this one message to those accounts;
         // "/work " at the start picks the way for this message, like the chip in the message box (prepare).
         let message = QueuedMessage(text: draft, images: pendingImages.isEmpty ? nil : pendingImages,
@@ -1407,6 +1430,7 @@ public final class Discussion: ObservableObject {
     func startTurn(room id: UUID, question: String, mentioned: [String] = [], images: [ChatImage] = [],
                    forced: RouteChoice? = nil, extra: String = "") -> String? {
         guard host == nil, conversations.contains(where: { $0.id == id }) else { return L("대화를 찾지 못했어요.", "Chat not found.") }
+        guard id != Self.eyeRoom else { return L("Eye 기록은 읽기 전용이에요.", "Eye history is read only.") }
         if runningRooms.contains(id) { return L("이 대화는 아직 답하는 중이에요.", "This chat is still answering.") }
         // Places kept for approved sub-rooms count for every other chat; a sub-room only needs a free place.
         let kept = conversation(id).subOf == nil ? subWaiting.count : 0

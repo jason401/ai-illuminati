@@ -346,6 +346,7 @@ Discussion.noCrew(_:lock:) | func noCrew(_ allowed: [String], lock: EnterpriseLo
 Discussion.open(_:) | func open(_ id: UUID)
 Discussion.openBoard(project:tab:) | func openBoard(project: String?, tab: BoardTab? = nil)
 Discussion.openTurn(_:turn:) | @discardableResult func openTurn(_ room: UUID, turn: UUID?) -> Bool
+Discussion.recordEye(_:goal:line:) | func recordEye(_ turn: UUID, goal: String?, line: String) -> UUID
 Discussion.reloadPictures(_:turn:done:) | func reloadPictures(_ room: UUID, turn: UUID, done: (() -> Void)? = nil)
 Discussion.removeWorkFolder(_:path:) | func removeWorkFolder(_ key: String, path: String) throws
 Discussion.runningRooms | @Published var runningRooms: Set<UUID> { get set }

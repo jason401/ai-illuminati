@@ -225,7 +225,7 @@ public final class DeviceSync: ObservableObject {
 
     func shares(_ conversation: Conversation) -> Bool {
         // A meeting's hidden chat stays on this Mac (Meeting.swift).
-        guard settings.enabled, conversation.hasContent, !conversation.turns.isEmpty, conversation.meetingOf == nil else { return false }
+        guard conversation.id != Discussion.eyeRoom, settings.enabled, conversation.hasContent, !conversation.turns.isEmpty, conversation.meetingOf == nil else { return false }
         if !settings.shareAll && conversation.shareToDevices != true { return false }
         if !settings.includeSchool && Self.isSchool(conversation) { return false }
         return true

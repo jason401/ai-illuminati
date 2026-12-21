@@ -98,7 +98,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PhoneUsage {
         model.updater.activeWork = { [weak self] in
             guard let self else { return 0 }
             let d = self.discussion
-            return Updater.blockingWork(d.runningRooms) { d.conversation($0).meetingOf?.room } + (d.importingMaterials ? 1 : 0)
+            return Updater.blockingWork(d.runningRooms) { d.conversation($0).meetingOf?.room } + (d.importingMaterials ? 1 : 0) + (EyeController.shared.busy ? 1 : 0)
         }
         model.updater.isBusy = { [weak self] in (self?.model.updater.activeWork() ?? 0) > 0 }
         // Published values arrive before assignment; deliver on the main queue to read the new state.
@@ -174,7 +174,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PhoneUsage {
         ExternalMCPInbox.start()
         AccountInbox.start(model: model)   // AI accounts that need a sign-in
         // The model on this Mac in memory and its memory, for the panel and the chat (LocalHUD.swift).
-        LocalWatch.shared.enabled = { [weak self] in self.map { $0.model.hasLocal && $0.model.localEnabled } ?? false }
+        LocalWatch.shared.enabled = { [weak self] in self.map { EyeEngine.isOn || ($0.model.hasLocal && $0.model.localEnabled) } ?? false }
         localObservation = LocalWatch.shared.objectWillChange.receive(on: DispatchQueue.main)
             .sink { [weak self] in self?.updatePanel() }
         LocalWatch.shared.start()
@@ -197,6 +197,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PhoneUsage {
         }
         TokenStatsModel.shared.start(model)
         model.refreshLoginItemStatus()
+        EyeController.shared.record = { [weak self] turn, goal, line in
+            self?.discussion.recordEye(turn, goal: goal, line: line)
+        }
+        EyeController.shared.onState = { [weak self] on in
+            self?.panel.content.eyeOn = on
+            LocalWatch.shared.refresh()
+            self?.model.updater.resumeWhenIdle()
+        }
         EyeController.shared.installHotKey()   // ⌃Space (or ⌥⌘E): Eye of Providence's panel
     }
 
@@ -263,6 +271,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PhoneUsage {
             panel.hide()
             switch action {
             case .approvals: openApprovals()
+            case .eye:
+                Task { @MainActor in
+                    let eye = EyeController.shared
+                    if eye.isOn { eye.turnOff() }
+                    else {
+                        eye.panel.show(focus: true)
+                        if EyeEngine.engineReady && EyeEngine.modelReady(EyeEngine.model) { eye.turnOn() }
+                    }
+                }
             case .chat: openChat()
             case .settings: openSettings()
             case .installUpdate: installUpdate()
@@ -480,11 +497,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PhoneUsage {
         // The model on this Mac, only while it is in memory: its memory on each Mac and until when, with Unload now.
         // (Its on/off switch is also in Settings by AI.)
         let watch = LocalWatch.shared
-        let loaded = model.hasLocal && !unloading ? watch.loaded : nil
-        let entry = loaded.flatMap { loaded in accounts.first { loaded.isFor($0) } }
+        let loaded = (model.hasLocal || EyeEngine.isOn) && !unloading ? watch.loaded : nil
+        let entry = EyeEngine.isOn ? nil : loaded.flatMap { loaded in accounts.first { loaded.isFor($0) } }
         content.localLoaded = entry?.id
         content.local = loaded.map { loaded in
-            LocalFooter(title: entry.map(LocalModel.shortName) ?? loaded.title, engine: entry.map(LocalModel.engine) ?? loaded.engine,
+            LocalFooter(title: EyeEngine.isOn ? "Eye · " + LocalServer.title(for: EyeEngine.model) : (entry.map(LocalModel.shortName) ?? loaded.title), engine: entry.map(LocalModel.engine) ?? loaded.engine,
                         answering: watch.answering, minutes: watch.answering ? nil : LocalGauge.minutesLeft(loaded.until),
                         here: watch.memory, pair: loaded.pair, peer: watch.peer, peerFailed: watch.peerFailed, peerName: loaded.pair ? MLXCluster.peerName : "")
         }

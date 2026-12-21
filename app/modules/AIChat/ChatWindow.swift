@@ -1471,7 +1471,9 @@ struct ChatView<Model: ChatSettings>: View {
     // The message box: text on top, then + on the left and who answers and send on the right. A meeting's own chat
     // is read only: a bar back to the chat it was held for instead.
     @ViewBuilder private var composer: some View {
-        if let link = discussion.current.meetingOf { meetingBar(link) } else { messageBox }
+        if discussion.currentID == Discussion.eyeRoom {
+            Text(L("Eye 기록 · 읽기 전용", "Eye history · read only")).foregroundColor(.secondary).padding()
+        } else if let link = discussion.current.meetingOf { meetingBar(link) } else { messageBox }
     }
 
     private func meetingBar(_ link: MeetingLink) -> some View {

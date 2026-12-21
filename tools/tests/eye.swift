@@ -1,5 +1,6 @@
 import AppKit
 import AIAccounts
+@testable import AIChat
 @testable import AIRuntime
 @testable import AIIntegrations
 
@@ -10,6 +11,30 @@ import AIAccounts
 // The stream itself, the model, the microphone and real clicks need Screen Recording, MLX, a microphone and Accessibility:
 // tools/eye_bench.py and by hand.
 func testEye() {
+    expect(EyeController.actionLimit(-1) == 15 && EyeController.actionLimit(3) == 3 && EyeController.actionLimit(100) == 15, "action limit is bounded")
+    var motion = EyeMotion()
+    motion.note([7], at: 0)
+    motion.note([7], at: 0.5)
+    motion.note([7], at: 1)
+    expect(motion.moving(7, at: 1.5) && !motion.moving(8, at: 1.5) && !motion.moving(7, at: 2.3), "animation settles without masking other tiles")
+    expect(EyeHands.supported("com.apple.Safari") && !EyeHands.supported("com.apple.finder") &&
+           !EyeHands.supported("com.apple.mail") && !EyeHands.supported("com.apple.systempreferences") &&
+           !EyeHands.supported(nil), "execution is restricted to known apps")
+    let chat = Discussion(model: AppModel())
+    let first = UUID(), second = UUID()
+    let room = chat.recordEye(first, goal: "observe", line: "proposed")
+    expect(room == chat.recordEye(second, goal: "execute", line: "approved"), "one history for Eye")
+    _ = chat.recordEye(first, goal: nil, line: "late")
+    let turns = chat.conversation(room).turns.suffix(2)
+    expect(turns.first?.final == "proposed\n\nlate" && turns.last?.final == "approved", "late events stay with their own goal")
+    expect(RemoteChats.send(chat, room: room, text: "no", photos: []) != nil, "Eye history is read only remotely")
+    let timing = EyeEngine.Answer.from(["decode_ms": 14, "prefill_ms": 9])
+    expect(timing.decodeMS == 14 && timing.prefillMS == 9, "decision timings are separate")
+    let row = EyeTiming(kind: "delta", visionMS: 3, prefillMS: 7, decodeMS: 5, tokens: 100, decisionMS: 17)
+    let data = (try? JSONEncoder().encode(row)) ?? Data()
+    let fields = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+    expect(Set(fields?.keys.map { $0 } ?? []) == Set(["kind","visionMS","prefillMS","decodeMS","tokens","decisionMS","approvalMS","executed"]), "timing has no content")
+
     // Tiles: 16-point squares; a rectangle covers the tiles it touches, cut to the screen.
     var tiles = EyeTiles(width: 100, height: 40)
     expect(tiles.columns == 7 && tiles.rows == 3 && tiles.count == 21, "tiles cover the screen, the last ones cut")

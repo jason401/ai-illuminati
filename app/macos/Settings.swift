@@ -731,6 +731,64 @@ private struct SettingsAction: View {
     }
 }
 
+@MainActor private struct EyeSettingsTab: View {
+    @ObservedObject var eye = EyeController.shared
+
+    var body: some View {
+        SettingsPage {
+            SettingsCard(title: "Eye of Providence") {
+                SettingsRow(title: L("동작", "Mode")) {
+                    Picker("", selection: Binding(get: { eye.execute }, set: { eye.setExecution($0) })) {
+                        Text(L("보기만", "Observe only")).tag(false)
+                        Text(L("실행 · 앱마다 확인", "Execute · ask per app")).tag(true)
+                    }.labelsHidden().disabled(eye.state == .working)
+                }
+                SettingsRow(title: L("모델", "Model")) {
+                    Picker("", selection: Binding(get: { EyeEngine.model }, set: {
+                        eye.objectWillChange.send()
+                        EyeEngine.model = $0
+                        eye.panel.refresh()
+                    })) {
+                        ForEach(EyeEngine.models, id: \.self) { Text(LocalServer.title(for: $0)).tag($0) }
+                    }.labelsHidden().disabled(eye.isOn || eye.busy)
+                    if !EyeEngine.engineReady {
+                        Button(L("엔진 설치", "Install Engine")) { eye.panel.show(focus: false); eye.install() }.disabled(eye.busy)
+                    } else if !EyeEngine.modelReady(EyeEngine.model) {
+                        Button(L("모델 받기", "Get Model")) { eye.panel.show(focus: false); eye.pullModel() }.disabled(eye.busy)
+                    }
+                }
+                SettingsRow(title: L("패널 단축키", "Panel shortcut")) {
+                    Picker("", selection: $eye.shortcut) {
+                        Text("⌃Space").tag(0)
+                        Text("⌥⌘E").tag(1)
+                        Text("⌃⌥Space").tag(2)
+                    }.labelsHidden()
+                    Text(L("⌥⌘E도 사용 가능", "⌥⌘E always available")).foregroundStyle(.secondary)
+                }
+                SettingsRow(title: L("대상 화면", "Display")) {
+                    Picker("", selection: $eye.display) {
+                        Text(L("주 화면", "Primary display")).tag(0)
+                        ForEach(NSScreen.screens, id: \.self) { screen in
+                            if let id = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber {
+                                Text(screen.localizedName + " · \(id)").tag(id.intValue)
+                            }
+                        }
+                    }.labelsHidden().disabled(eye.isOn)
+                }
+                SettingsRow(title: L("목표당 행동 수", "Actions per goal")) {
+                    Stepper("\(eye.limit)", value: $eye.limit, in: 1...15).disabled(eye.state == .working)
+                    Spacer()
+                    Button(L("패널 열기", "Open Panel")) { eye.panel.show(focus: true) }
+                }
+            }
+            Text(L("모델과 화면은 Eye를 끈 상태에서 바꿔요. 실행은 Safari, Chrome, TextEdit, 계산기, 미리보기에서만 가능해요. 목표와 행동 결과는 이 Mac의 Eye 채팅에 남아요. 화면과 오디오는 저장하지 않아요.",
+                   "Turn Eye off to change model or display. Execution is limited to Safari, Chrome, TextEdit, Calculator and Preview. Goals and results appear in the Eye chat on this Mac. Screen images and audio are never recorded."))
+                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)) { _ in eye.objectWillChange.send() }
+    }
+}
+
 // The same General tab as AI Face and Cats in Menubar (docs/SETTINGS_GENERAL.md):
 // App, Updates, Permissions, Folders, About, in that order. The language follows macOS.
 struct GeneralSettingsTab: View {
@@ -3399,8 +3457,8 @@ final class SettingsWindow {
     }
 
     func updateLanguage() {
-        guard let items = tabs?.tabViewItems, items.count == 5 else { return }
-        for (item, title) in zip(items, [L("일반", "General"), L("모양", "Appearance"), L("계정", "Accounts"), L("채팅", "Chat"), "MCP"]) {
+        guard let items = tabs?.tabViewItems, items.count == 6 else { return }
+        for (item, title) in zip(items, [L("일반", "General"), L("모양", "Appearance"), L("계정", "Accounts"), L("채팅", "Chat"), "MCP", "Eye"]) {
             item.label = title
             item.viewController?.title = title
         }
@@ -3416,6 +3474,7 @@ final class SettingsWindow {
             t.addTabViewItem(tab(AccountsSettingsTab(model: model), symbol: "person.2"))
             t.addTabViewItem(tab(ChatSettingsTab(model: model, discussion: discussion), symbol: "bubble.left.and.bubble.right"))
             t.addTabViewItem(tab(MCPSettingsTab(model: model), symbol: "puzzlepiece.extension"))
+            MainActor.assumeIsolated { t.addTabViewItem(tab(EyeSettingsTab(), symbol: "eye")) }
             tabs = t
             let w = NSWindow(contentViewController: t)
             w.styleMask = [.titled, .closable, .miniaturizable]

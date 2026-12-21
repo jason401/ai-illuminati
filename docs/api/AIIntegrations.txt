@@ -88,12 +88,15 @@ EyeHands.Action.click(_:right:double:) | case click(CGPoint, right: Bool, double
 EyeHands.Action.key(_:) | case key(String)
 EyeHands.Action.scroll(_:up:) | case scroll(CGPoint, up: Bool)
 EyeHands.Action.type(_:) | case type(String)
+EyeHands.Observation | struct Observation
 EyeHands.account | static var account: Account { get }
 EyeHands.accountID | static let accountID: String
 EyeHands.allowedKey(_:) | static func allowedKey(_ keys: String) -> Bool
 EyeHands.begin(room:stop:note:) | static func begin(room: UUID?, stop: @escaping () -> Void, note: @escaping (String) -> Void) -> UUID
 EyeHands.finish(_:) | static func finish(_ scope: UUID)
+EyeHands.guardAction(_:scope:seen:check:card:) | @MainActor static func guardAction(_ action: EyeHands.Action, scope: UUID, seen: EyeHands.Observation, check: @escaping () -> String?, card: @escaping (Bool) -> Void) -> String?
 EyeHands.isOwn(_:) | static func isOwn(_ event: NSEvent) -> Bool
+EyeHands.observe(display:) | @MainActor static func observe(display: CGRect) -> EyeHands.Observation
 EyeHands.perform(_:scope:) | @MainActor static func perform(_ action: EyeHands.Action, scope: UUID) async -> (done: Bool, message: String)
 EyeHands.resumeAfter | static let resumeAfter: TimeInterval
 EyeHands.setRecheck(_:_:) | @MainActor static func setRecheck(_ scope: UUID, _ check: @escaping () -> String?)
@@ -103,11 +106,12 @@ EyeScreen.changed | var changed: (([CGRect]) -> Void)?
 EyeScreen.changed(at:since:radius:) | func changed(at point: CGPoint, since seen: [Int], radius: CGFloat = 24) -> Bool
 EyeScreen.ended | var ended: ((String) -> Void)?
 EyeScreen.init() | override init()
+EyeScreen.needsUpdate(since:) | func needsUpdate(since seen: [Int]) -> Bool
 EyeScreen.png(_:) | func png(_ rect: CGRect? = nil) -> Data?
 EyeScreen.rects(since:unit:) | func rects(since seen: [Int], unit: Double) -> [CGRect]
 EyeScreen.screen | var screen: CGRect { get }
 EyeScreen.share(since:) | func share(since seen: [Int]) -> Double
-EyeScreen.start() | func start() async throws
+EyeScreen.start(displayID:) | func start(displayID: CGDirectDisplayID = CGMainDisplayID()) async throws
 EyeScreen.stop() | func stop()
 EyeScreen.stream(_:didOutputSampleBuffer:of:) | func stream(_ stream: SCStream, didOutputSampleBuffer buffer: CMSampleBuffer, of type: SCStreamOutputType)
 EyeScreen.stream(_:didStopWithError:) | func stream(_ stream: SCStream, didStopWithError error: any Error)

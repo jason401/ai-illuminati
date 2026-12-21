@@ -650,7 +650,7 @@ extension MacControl {
     static let shared = Hands()
     let lock = MacControl.InputLock()
     // Our own events carry this, so watching the user's input never sees them.
-    static let marker: Int64 = 0x4149_4C4C
+    nonisolated static let marker: Int64 = 0x4149_4C4C
     private var monitors: [Any] = []
     private var band: NSPanel?
     private var label: NSTextField?

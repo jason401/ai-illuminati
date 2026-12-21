@@ -93,8 +93,11 @@ EyeHands.accountID | static let accountID: String
 EyeHands.allowedKey(_:) | static func allowedKey(_ keys: String) -> Bool
 EyeHands.begin(room:stop:note:) | static func begin(room: UUID?, stop: @escaping () -> Void, note: @escaping (String) -> Void) -> UUID
 EyeHands.finish(_:) | static func finish(_ scope: UUID)
+EyeHands.isOwn(_:) | static func isOwn(_ event: NSEvent) -> Bool
 EyeHands.perform(_:scope:) | @MainActor static func perform(_ action: EyeHands.Action, scope: UUID) async -> (done: Bool, message: String)
+EyeHands.resumeAfter | static let resumeAfter: TimeInterval
 EyeHands.setRecheck(_:_:) | @MainActor static func setRecheck(_ scope: UUID, _ check: @escaping () -> String?)
+EyeHands.systemTakesControlSpace(_:) | static func systemTakesControlSpace(_ hotKeys: [String : Any]?) -> Bool
 EyeScreen | final class EyeScreen
 EyeScreen.changed | var changed: (([CGRect]) -> Void)?
 EyeScreen.changed(at:since:radius:) | func changed(at point: CGPoint, since seen: [Int], radius: CGFloat = 24) -> Bool
@@ -109,6 +112,11 @@ EyeScreen.stop() | func stop()
 EyeScreen.stream(_:didOutputSampleBuffer:of:) | func stream(_ stream: SCStream, didOutputSampleBuffer buffer: CMSampleBuffer, of type: SCStreamOutputType)
 EyeScreen.stream(_:didStopWithError:) | func stream(_ stream: SCStream, didStopWithError error: any Error)
 EyeScreen.versions() | func versions() -> [Int]
+EyeSpeech | enum EyeSpeech
+EyeSpeech.Heard | enum Heard
+EyeSpeech.Heard.goal(_:) | case goal(String)
+EyeSpeech.Heard.nothing | case nothing
+EyeSpeech.Heard.stop | case stop
 EyeTiles | struct EyeTiles
 EyeTiles.changed(near:since:radius:) | func changed(near point: CGPoint, since seen: [Int], radius: CGFloat) -> Bool
 EyeTiles.columns | let columns: Int
@@ -126,6 +134,14 @@ EyeTiles.side | static let side: CGFloat
 EyeTiles.snap(_:unit:in:) | static func snap(_ rect: CGRect, unit: Double, in bounds: CGRect) -> CGRect
 EyeTiles.versions | var versions: [Int] { get }
 EyeTiles.width | let width: CGFloat
+EyeVoice | @MainActor final class EyeVoice
+EyeVoice.failed | @MainActor var failed: ((String) -> Void)?
+EyeVoice.heard | @MainActor var heard: ((EyeSpeech.Heard) -> Void)?
+EyeVoice.hearing | @MainActor var hearing: ((String) -> Void)?
+EyeVoice.init() | @MainActor init()
+EyeVoice.said | @MainActor var said: ((String) -> Void)?
+EyeVoice.start() | @MainActor func start() async
+EyeVoice.stop() | @MainActor func stop()
 FetchFailure | enum FetchFailure
 FetchFailure.blockedAddress | case blockedAddress
 FetchFailure.blockedByPublisher | case blockedByPublisher

@@ -1365,6 +1365,12 @@ action (`Action`) through `MacControl.perform` with a Session of its own per goa
 "Eye of Providence"), so every rule and card of the AIs' Mac hands applies; `MacControl.enabled` lets that account in like
 Illuminati. `MacControl.Session.recheck` (asked before every event and after every card: Eye refuses when the screen changed
 where the model looked) and `riskyReturn` (Return alone asks too) are public so `EyeHands`' sessions set them.
+Eye's voice and the user's mouse (2026-12-21, S3): `EyeVoice` (macOS 26+) is the microphone and Apple's on-device
+SpeechAnalyzer (ko_KR), started and stopped by the App while the panel is up and Eye is on; `hearing` (gray text), `heard`
+(a finished sentence or a stop word, `EyeSpeech.Heard`), `said` and `failed` are how it reports. `EyeSpeech` keeps the pure
+part (stop words, the pause that ends a sentence) internal for testEye. `EyeHands.isOwn` tells MacControl's own events (its
+marker stays internal) from the user's, so the App's loop pauses on the user's mouse for `resumeAfter`;
+`systemTakesControlSpace` reads macOS's input-source shortcut so the panel can say ⌃Space is taken.
 
 Injected so tests need no real Keychain, network or socket (the defaults do what the app always did):
 - Keychain: `MCPKeychain(run:)`, the `/usr/bin/security` runner (`SecurityTool`).

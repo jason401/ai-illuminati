@@ -1,12 +1,14 @@
-import Foundation
+import AppKit
 import AIAccounts
 @testable import AIRuntime
 @testable import AIIntegrations
 
 // Eye of Providence: which screen tiles count as changed and how they become pictures for the model (merged, snapped to
 // its token grid), the versions that tell whether the place an action points at is still what the model saw, the
-// engine's answer and start command, its hold on the local model place, and the account MacControl checks for it.
-// The stream itself, the model and real clicks need Screen Recording, MLX and Accessibility: tools/eye_bench.py and by hand.
+// engine's answer and start command, its hold on the local model place, the account MacControl checks for it, and voice:
+// stop words, when a said sentence is finished, its own events against the user's mouse, and who holds ⌃Space.
+// The stream itself, the model, the microphone and real clicks need Screen Recording, MLX, a microphone and Accessibility:
+// tools/eye_bench.py and by hand.
 func testEye() {
     // Tiles: 16-point squares; a rectangle covers the tiles it touches, cut to the screen.
     var tiles = EyeTiles(width: 100, height: 40)
@@ -65,4 +67,42 @@ func testEye() {
     AICapabilities.set(.off, for: account, .input)
     expect(EyeHands.allowedKey("cmd+L") && EyeHands.allowedKey("return") && !EyeHands.allowedKey("cmd+q") && !EyeHands.allowedKey("cmd+option+esc"),
            "keys come from a short list")
+
+    // Voice: a stop word said alone stops at once; with more words it is a goal ("음악 멈춰" pauses music).
+    expect(EyeSpeech.heard("멈춰.") == .stop && EyeSpeech.heard("그만 해") == .stop && EyeSpeech.heard("Stop!") == .stop && EyeSpeech.heard("stop it") == .stop,
+           "stop words, with spaces, case and punctuation")
+    expect(EyeSpeech.heard("음악 멈춰") == .goal("음악 멈춰") && EyeSpeech.heard("Safari 열어서 유튜브 검색해.") == .goal("Safari 열어서 유튜브 검색해"),
+           "a longer sentence is a goal, its end mark dropped")
+    expect(EyeSpeech.heard("음") == .nothing && EyeSpeech.heard(" . ") == .nothing, "a sound or nothing is no goal")
+
+    // A sentence: shown while heard, given only after a pause with nothing new; pieces join.
+    let t0 = Date(timeIntervalSince1970: 1000)
+    var phrase = EyeSpeech.Phrase()
+    expect(phrase.heard("사파리", final: false, at: t0) == nil && phrase.shown == "사파리", "what is being heard is shown")
+    expect(phrase.take(now: t0.addingTimeInterval(5)) == nil, "a half sentence never becomes a goal")
+    _ = phrase.heard("사파리 열고", final: true, at: t0.addingTimeInterval(1))
+    expect(phrase.take(now: t0.addingTimeInterval(1.5)) == nil, "not yet: the speaker may go on")
+    _ = phrase.heard("유튜브", final: false, at: t0.addingTimeInterval(1.6))
+    expect(phrase.shown == "사파리 열고 유튜브" && phrase.take(now: t0.addingTimeInterval(9)) == nil, "still speaking: nothing given")
+    _ = phrase.heard("유튜브 검색해", final: true, at: t0.addingTimeInterval(2))
+    expect(phrase.take(now: t0.addingTimeInterval(2.05 + EyeSpeech.Phrase.pause)) == .goal("사파리 열고 유튜브 검색해"), "after the pause: one sentence")
+    expect(phrase.take(now: t0.addingTimeInterval(20)) == nil && phrase.shown.isEmpty, "given once")
+    expect(phrase.heard("그만", final: true, at: t0.addingTimeInterval(21)) == .stop && phrase.take(now: t0.addingTimeInterval(30)) == nil,
+           "a stop word alone stops at once, not after the pause")
+    _ = phrase.heard("메일 열고", final: true, at: t0.addingTimeInterval(31))
+    expect(phrase.heard("그만", final: true, at: t0.addingTimeInterval(31.2)) == nil
+           && phrase.take(now: t0.addingTimeInterval(33)) == .goal("메일 열고 그만"), "inside a sentence it is part of the goal")
+
+    // The user's mouse pauses a goal; MacControl's own events (its marker) do not.
+    let own = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: .zero, mouseButton: .left)!
+    own.setIntegerValueField(.eventSourceUserData, value: 0x4149_4C4C)
+    let user = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: .zero, mouseButton: .left)!
+    expect(NSEvent(cgEvent: own).map(EyeHands.isOwn) == true && NSEvent(cgEvent: user).map(EyeHands.isOwn) == false, "Eye's own mouse is told from the user's")
+
+    // ⌃Space: macOS keeps it while "Select the previous input source" is on with that key.
+    func hotKey(_ on: Bool, _ modifiers: Int) -> [String: Any] { ["60": ["enabled": NSNumber(value: on), "value": ["parameters": [32, 49, modifiers].map(NSNumber.init(value:))]]] }
+    expect(EyeHands.systemTakesControlSpace(hotKey(true, 262144)), "the input source shortcut on ⌃Space takes it")
+    expect(!EyeHands.systemTakesControlSpace(hotKey(false, 262144)), "turned off: ⌃Space is free")
+    expect(!EyeHands.systemTakesControlSpace(hotKey(true, 786432)), "moved to ⌃⌥Space: free")
+    expect(EyeHands.systemTakesControlSpace([:]) && !EyeHands.systemTakesControlSpace(nil), "never changed: on by default; not readable: no warning")
 }

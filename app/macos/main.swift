@@ -197,7 +197,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PhoneUsage {
         }
         TokenStatsModel.shared.start(model)
         model.refreshLoginItemStatus()
-        EyeController.shared.installHotKey()   // ⌥⌘E: Eye of Providence's panel
+        EyeController.shared.installHotKey()   // ⌃Space (or ⌥⌘E): Eye of Providence's panel
     }
 
     func applicationWillTerminate(_ notification: Notification) {

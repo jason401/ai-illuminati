@@ -110,6 +110,8 @@ cat > "$OUT/Contents/Info.plist" <<PLIST
 <key>CFBundleLocalizations</key><array><string>en</string><string>ko</string></array>
 <key>LSMinimumSystemVersion</key><string>13.0</string>
 <key>LSUIElement</key><true/>
+<key>NSMicrophoneUsageDescription</key><string>Eye of Providence writes down a goal you say, on this Mac only. Eye of Providence가 말로 받은 할 일을 이 Mac 안에서 받아 적어요.</string>
+<key>NSSpeechRecognitionUsageDescription</key><string>Eye of Providence turns what you say into a goal with Apple's on-device transcription. Eye of Providence가 Mac 안의 받아쓰기로 말을 할 일로 바꿔요.</string>
 <key>NSLocalNetworkUsageDescription</key><string>Two Macs joined by a Thunderbolt cable run one MLX model together. 두 Mac을 Thunderbolt 케이블로 이어 MLX 모델 하나를 같이 돌려요.</string>
 </dict></plist>
 PLIST

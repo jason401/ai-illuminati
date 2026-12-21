@@ -4,6 +4,7 @@
 // Calendar, Mail and Messages are an outside MCP server's (AI Face's), which holds those permissions itself.
 import AppKit
 import ApplicationServices
+import AVFoundation
 import CoreGraphics
 import UserNotifications
 import AILocalization
@@ -31,15 +32,25 @@ enum PermissionState: Equatable {
         @unknown default: return .other(L("확인 못 함", "Can't check"))
         }
     }
+
+    static func microphone(_ status: AVAuthorizationStatus) -> PermissionState {
+        switch status {
+        case .authorized: return .allowed
+        case .denied, .restricted: return .denied
+        case .notDetermined: return .notAsked
+        @unknown default: return .other(L("확인 못 함", "Can't check"))
+        }
+    }
 }
 
 enum Permission: CaseIterable {
-    case screen, accessibility, notifications, files
+    case screen, accessibility, microphone, notifications, files
 
     var title: String {
         switch self {
         case .screen: return L("화면 기록", "Screen recording")
         case .accessibility: return L("손쉬운 사용", "Accessibility")
+        case .microphone: return L("마이크", "Microphone")
         case .notifications: return L("알림", "Notifications")
         case .files: return L("파일 및 폴더", "Files & Folders")
         }
@@ -50,6 +61,7 @@ enum Permission: CaseIterable {
         switch self {
         case .screen: return Permissions.privacy + "?Privacy_ScreenCapture"
         case .accessibility: return Permissions.privacy + "?Privacy_Accessibility"
+        case .microphone: return Permissions.privacy + "?Privacy_Microphone"
         case .notifications: return "com.apple.Notifications-Settings.extension?id=" + (Bundle.main.bundleIdentifier ?? "")
         case .files: return Permissions.privacy + "?Privacy_FilesAndFolders"
         }
@@ -62,6 +74,7 @@ enum Permission: CaseIterable {
             return major >= 15 ? L("개인정보 보호 및 보안 › 화면 및 시스템 오디오 녹음", "Privacy & Security › Screen & System Audio Recording")
                                : L("개인정보 보호 및 보안 › 화면 기록", "Privacy & Security › Screen Recording")
         case .accessibility: return L("개인정보 보호 및 보안 › 손쉬운 사용", "Privacy & Security › Accessibility")
+        case .microphone: return L("개인정보 보호 및 보안 › 마이크", "Privacy & Security › Microphone")
         case .notifications: return L("알림 › AI Illuminati", "Notifications › AI Illuminati")
         case .files: return L("개인정보 보호 및 보안 › 파일 및 폴더", "Privacy & Security › Files & Folders")
         }
@@ -74,6 +87,8 @@ enum Permission: CaseIterable {
                                "Lets an AI capture the screen or a window on this Mac. Captures are not saved; they go only to that AI's account.")
         case .accessibility: return L("AI가 이 Mac에서 마우스와 키보드를 써요: 클릭·드래그·스크롤, 글자 입력, 단축키.",
                                       "Lets an AI use the mouse and keyboard on this Mac: click, drag, scroll, type and press shortcuts.")
+        case .microphone: return L("Eye of Providence가 말로 받은 할 일을 이 Mac 안에서 받아 적어요. 소리는 보내거나 저장하지 않아요.",
+                                   "Lets Eye of Providence write down a goal you say, on this Mac only. Sound is neither sent nor saved.")
         case .notifications: return L("AI Illuminati가 macOS 알림을 띄워요.", "Lets AI Illuminati show macOS notifications.")
         case .files: return L("문서·데스크탑·다운로드·iCloud Drive 같은 보호된 위치를 열어요. macOS가 위치마다 따로 묻고, 상태는 시스템 설정에서만 보여요.",
                               "Lets the app open protected locations such as Documents, Desktop, Downloads and iCloud Drive. macOS asks for each location, and shows the state only in System Settings.")
@@ -85,6 +100,7 @@ enum Permission: CaseIterable {
         switch self {
         case .screen: return [(L("AI별 설정 › 화면 보기", "Settings by AI › View screen"), L("AI가 화면·창을 보고 다음 동작을 정하기", "let the AI see the screen or a window"))]
         case .accessibility: return [(L("AI별 설정 › 마우스·키보드", "Settings by AI › Mouse & keyboard"), L("AI가 직접 클릭하고 입력하기 (mac_click 등 5개)", "let the AI click and type itself (mac_click and 4 more)"))]
+        case .microphone: return [("Eye of Providence", L("⌃Space 패널이 떠 있는 동안 말로 할 일 주기 (마이크 버튼·⌘D로 끔)", "say a goal while the ⌃Space panel is up (off with the mic button or ⌘D)"))]
         case .notifications: return [
             (L("허가 요청", "Approval requests"), L("AI가 허가를 기다릴 때 (설정 › 채팅에서 켜고 끔)", "when an AI waits for your approval (on or off in Settings › Chat)")),
             ("TODO", L("결과 확인이나 내 결정이 필요할 때", "when a result waits to be checked or needs your decision")),
@@ -106,7 +122,7 @@ enum Permission: CaseIterable {
     func asks(_ state: PermissionState) -> Bool {
         switch self {
         case .screen, .accessibility: return state != .allowed
-        case .notifications: return state == .notAsked
+        case .microphone, .notifications: return state == .notAsked
         case .files: return false
         }
     }
@@ -127,6 +143,7 @@ final class Permissions: ObservableObject {
 
     @Published var screen = PermissionState.other("…")
     @Published var accessibility = PermissionState.other("…")
+    @Published var microphone = PermissionState.other("…")
     @Published var notifications = PermissionState.other("…")
     /// Preview renders set fixed states and must not read this Mac's.
     var fixed = false
@@ -135,6 +152,7 @@ final class Permissions: ObservableObject {
         switch permission {
         case .screen: return screen
         case .accessibility: return accessibility
+        case .microphone: return microphone
         case .notifications: return notifications
         case .files: return .other(L("설정에서", "In Settings"))
         }
@@ -146,6 +164,8 @@ final class Permissions: ObservableObject {
         let accessibility: PermissionState = AXIsProcessTrusted() ? .allowed : .denied
         if self.screen != screen { self.screen = screen }
         if self.accessibility != accessibility { self.accessibility = accessibility }
+        let microphone = PermissionState.microphone(AVCaptureDevice.authorizationStatus(for: .audio))
+        if self.microphone != microphone { self.microphone = microphone }
         UNUserNotificationCenter.current().getNotificationSettings { settings in
             let state = PermissionState.notifications(settings.authorizationStatus)
             DispatchQueue.main.async { if self.notifications != state { self.notifications = state } }
@@ -164,6 +184,8 @@ final class Permissions: ObservableObject {
         case .accessibility:
             _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
             open(permission.pane)
+        case .microphone:
+            AVCaptureDevice.requestAccess(for: .audio) { _ in DispatchQueue.main.async { self.refresh() } }
         case .notifications:
             UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in
                 DispatchQueue.main.async { self.refresh() }

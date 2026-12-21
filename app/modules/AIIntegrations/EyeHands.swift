@@ -34,6 +34,21 @@ public enum EyeHands {
         MacControl.begin(scope, session)
         return scope
     }
+    /// The user's own mouse pauses a goal (Skydive does the same): Eye waits until it has been still this long.
+    public static let resumeAfter: TimeInterval = 2
+    /// An event MacControl posted itself (its marker), which never counts as the user's.
+    public static func isOwn(_ event: NSEvent) -> Bool { event.cgEvent?.getIntegerValueField(.eventSourceUserData) == Hands.marker }
+
+    /// Whether macOS keeps ⌃Space for itself: "Select the previous input source" (symbolic hot key 60) on with that key.
+    /// `hotKeys`: com.apple.symbolichotkeys' AppleSymbolicHotKeys.
+    public static func systemTakesControlSpace(_ hotKeys: [String: Any]?) -> Bool {
+        guard let hotKeys else { return false }                                   // could not read: do not warn
+        guard let entry = hotKeys["60"] as? [String: Any] else { return true }    // never changed: on by default
+        guard (entry["enabled"] as? NSNumber)?.boolValue == true else { return false }
+        let parameters = ((entry["value"] as? [String: Any])?["parameters"] as? [NSNumber])?.map(\.intValue) ?? []
+        return parameters.count < 3 || (parameters[1] == 49 && parameters[2] == 0x40000)
+    }
+
     @MainActor public static func setRecheck(_ scope: UUID, _ check: @escaping () -> String?) { MacControl.session(scope)?.recheck = check }
     public static func finish(_ scope: UUID) { MacControl.end(scope) }
 

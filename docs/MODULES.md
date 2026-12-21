@@ -1402,6 +1402,12 @@ budget, OCR fallback when AX is empty), cap and number up to 25 marks as text li
 spoken labels directly (forbidding loose match on risky/ambiguous controls) and route `EyeHands.Action.mark` through
 `EyeHands.registerMarks` and MacControl's `AXPress` + permission checks while `.unverifiedClick` always asks; tested in
 mode2 `testEye`.
+Eye speed and card policy (2026-12-22, W9): `EyeSpeed` (`deliberate`, `balanced`, `fast`, `moveDuration`, `typeInterval`,
+`title`) configures cursor pacing and typing cadence on `MacControl.Session` (`moveDuration`, `typeInterval`, `cursorMove`,
+`reaskSensitive`, `infiniteUserPause`) via `EyeHands.begin(room:speed:cursorMove:stop:note:)`; password managers and
+sensitive apps re-ask every action, alert/sheet confirm buttons and icon send/trash buttons ask, Return is card-free only
+in verified search/browser-address fields, and Eye sessions stay paused past 30 s while the user uses mouse/keyboard;
+tested in mode2 `testEye`.
 
 Eye of Providence (2026-12-21): `EyeScreen` (macOS 14+) streams the main display at 1x points with ScreenCaptureKit, AI
 Illuminati's own windows left out, and counts a 16-point tile as changed only when its pixels differ; `versions`,

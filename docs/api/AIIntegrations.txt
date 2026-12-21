@@ -126,7 +126,7 @@ EyeHands.account | static var account: Account { get }
 EyeHands.accountID | static let accountID: String
 EyeHands.allowedKey(_:) | static func allowedKey(_ keys: String) -> Bool
 EyeHands.app(named:) | static func app(named said: String) -> String?
-EyeHands.begin(room:stop:note:) | static func begin(room: UUID?, stop: @escaping () -> Void, note: @escaping (String) -> Void) -> UUID
+EyeHands.begin(room:speed:cursorMove:stop:note:) | static func begin(room: UUID?, speed: EyeSpeed = .balanced, cursorMove: ((CGPoint) -> Void)? = nil, stop: @escaping () -> Void, note: @escaping (String) -> Void) -> UUID
 EyeHands.clickLabel(_:) | static func clickLabel(_ words: String) -> String?
 EyeHands.finish(_:) | static func finish(_ scope: UUID)
 EyeHands.guardAction(_:scope:seen:check:card:) | @MainActor static func guardAction(_ action: EyeHands.Action, scope: UUID, seen: EyeHands.Observation, check: @escaping () -> String?, card: @escaping (Bool) -> Void) -> String?
@@ -241,6 +241,14 @@ EyeSpeech.Heard.reply(_:) | case reply(String)
 EyeSpeech.Heard.stop | case stop
 EyeSpeech.Heard.unclear(_:) | case unclear(String)
 EyeSpeech.heard(_:) | static func heard(_ text: String) -> EyeSpeech.Heard
+EyeSpeed | enum EyeSpeed
+EyeSpeed.balanced | case balanced
+EyeSpeed.deliberate | case deliberate
+EyeSpeed.fast | case fast
+EyeSpeed.init(rawValue:) | init?(rawValue: String)
+EyeSpeed.moveDuration | var moveDuration: TimeInterval { get }
+EyeSpeed.title | var title: String { get }
+EyeSpeed.typeInterval | var typeInterval: TimeInterval { get }
 EyeStep | struct EyeStep
 EyeStep.State | enum State
 EyeStep.State.cancelled | case cancelled
@@ -392,9 +400,14 @@ MacControl.Approval.ended | var ended: @Sendable () -> Bool
 MacControl.Approval.room | let room: UUID?
 MacControl.Approval.title | let title: String
 MacControl.Session | final class Session
+MacControl.Session.cursorMove | var cursorMove: ((CGPoint) -> Void)?
+MacControl.Session.infiniteUserPause | var infiniteUserPause: Bool
 MacControl.Session.init(account:room:speaker:stop:note:) | init(account: Account, room: UUID?, speaker: String, stop: @escaping () -> Void = {}, note: @escaping (String) -> Void = { _ in })
+MacControl.Session.moveDuration | var moveDuration: TimeInterval
+MacControl.Session.reaskSensitive | var reaskSensitive: Bool
 MacControl.Session.recheck | var recheck: (() -> String?)?
 MacControl.Session.riskyReturn | var riskyReturn: Bool
+MacControl.Session.typeInterval | var typeInterval: TimeInterval
 MacControl.approvalWait | static var approvalWait: TimeInterval
 MacControl.approve | static var approve: (MacControl.Approval) -> Bool
 MacControl.begin(_:_:) | static func begin(_ scope: UUID, _ session: MacControl.Session)

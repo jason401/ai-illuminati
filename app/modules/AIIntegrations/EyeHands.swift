@@ -8,6 +8,24 @@ import AILocalization
 // fields refused, the app's card, the card for sending, deleting or paying). On top of them: Return alone asks too,
 // keys come from a short list, and `recheck` (asked before every event, also after a card) refuses when the screen
 // changed where the model looked. One Session per goal, so an Esc or a refused app ends that goal only.
+/// Skydive-style action pacing (W9): independent of model inference speed.
+public enum EyeSpeed: String, CaseIterable, Sendable {
+    case deliberate, balanced, fast
+    public var moveDuration: TimeInterval {
+        switch self { case .deliberate: return 0.60; case .balanced: return 0.25; case .fast: return 0.0 }
+    }
+    public var typeInterval: TimeInterval {
+        switch self { case .deliberate: return 0.040; case .balanced: return 0.015; case .fast: return 0.0 }
+    }
+    public var title: String {
+        switch self {
+        case .deliberate: return L("천천히", "Deliberate")
+        case .balanced: return L("보통", "Balanced")
+        case .fast: return L("빠르게", "Fast")
+        }
+    }
+}
+
 public enum EyeHands {
     public static let accountID = "eye-of-providence"
     /// The account MacControl checks: its own rules in AI Settings' terms (input, apps), "ask" until the user changes it.
@@ -167,11 +185,13 @@ public enum EyeHands {
         return matches.count == 1 && MacControl.hits(matches[0].1, at: point)
     }
 
-    // Keys a small model may press: moving, editing, closing a menu, and common shortcuts. cmd+return, delete with cmd
-    // and the like still go through MacControl's card for hard-to-undo actions.
+    // Keys a small model may press: moving, editing, closing a menu, tab switching, and common shortcuts (W9).
+    // cmd+return, delete with cmd, cmd+q, cmd+option+esc still go through MacControl's card for hard-to-undo actions.
     static let keys: Set<String> = ["return", "enter", "escape", "tab", "shift+tab", "space", "up", "down", "left", "right", "pageup", "pagedown",
                                     "home", "end", "delete", "cmd+a", "cmd+c", "cmd+v", "cmd+x", "cmd+z", "cmd+f", "cmd+l", "cmd+t", "cmd+w",
-                                    "cmd+n", "cmd+s", "cmd+return", "cmd+shift+t", "cmd+tab", "cmd+[", "cmd+]", "cmd+r"]
+                                    "cmd+n", "cmd+s", "cmd+return", "cmd+shift+t", "cmd+shift+n", "cmd+tab", "cmd+[", "cmd+]", "cmd+r",
+                                    "cmd+1", "cmd+2", "cmd+3", "cmd+4", "cmd+5", "cmd+6", "cmd+7", "cmd+8", "cmd+9",
+                                    "opt+left", "opt+right", "option+left", "option+right", "cmd+left", "cmd+right", "cmd+up", "cmd+down"]
     public static func allowedKey(_ keys: String) -> Bool { Self.keys.contains(keys.lowercased().replacingOccurrences(of: " ", with: "")) }
 
     /// Any installed app except AI Illuminati itself (W3 removed the 5-app whitelist; MacControl still guards sensitive apps).
@@ -310,15 +330,21 @@ public enum EyeHands {
     }
 
     /// One goal's use of the Mac; end it with `finish`. `stop`: Esc or the band's Stop.
-    public static func begin(room: UUID?, stop: @escaping () -> Void, note: @escaping (String) -> Void) -> UUID {
+    public static func begin(room: UUID?, speed: EyeSpeed = .balanced, cursorMove: ((CGPoint) -> Void)? = nil,
+                             stop: @escaping () -> Void, note: @escaping (String) -> Void) -> UUID {
         let scope = UUID()
         let session = MacControl.Session(account: account, room: room, speaker: "Eye of Providence", stop: stop, note: note)
         session.riskyReturn = true
+        session.reaskSensitive = true
+        session.infiniteUserPause = true
+        session.moveDuration = speed.moveDuration
+        session.typeInterval = speed.typeInterval
+        session.cursorMove = cursorMove
         MacControl.begin(scope, session)
         return scope
     }
-    /// The user's own mouse pauses a goal (Skydive does the same): Eye waits until it has been still this long.
-    public static let resumeAfter: TimeInterval = 2
+    /// The user's own mouse pauses a goal (unified with MacControl's 1.5 s quiet threshold).
+    public static let resumeAfter: TimeInterval = 1.5
     /// An event MacControl posted itself (its marker), which never counts as the user's.
     public static func isOwn(_ event: NSEvent) -> Bool { event.cgEvent?.getIntegerValueField(.eventSourceUserData) == Hands.marker }
 

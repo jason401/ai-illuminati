@@ -131,12 +131,13 @@ extension MacControl {
     }
 
     // Card ④: words on a button whose action is hard to undo. English by whole word ("Unsend" is not "send");
-    // Korean by part of the word ("보내기 예약"), minus exports ("내보내기").
-    static let riskyWords: Set<String> = ["send", "delete", "remove", "erase", "trash", "discard", "pay", "purchase", "buy", "checkout",
+    // Korean by part of the word ("보내기 예약"), minus exports ("내보내기"). Also icon-only send/trash identifiers.
+    static let riskyWords: Set<String> = ["send", "delete", "remove", "erase", "trash", "bin", "discard", "pay", "purchase", "buy", "checkout",
                                           "order", "submit", "transfer", "publish", "post", "subscribe", "donate", "sell", "withdraw",
-                                          "uninstall", "reset", "overwrite"]
+                                          "uninstall", "reset", "overwrite", "paperplane"]
     static let riskyKorean = ["전송", "발송", "삭제", "지우기", "제거", "휴지통", "버리기", "결제", "구매", "구입", "주문",
                               "제출", "송금", "이체", "게시하기", "발행", "구독", "기부", "판매", "탈퇴", "초기화", "덮어쓰기", "영구"]
+    static let alertConfirmWords: Set<String> = ["ok", "confirm", "continue", "allow", "done", "yes", "확인", "완료", "계속", "허용", "예"]
 
     /// The label itself when pressing it is hard to undo, else nil.
     static func risky(_ label: String) -> String? {
@@ -148,12 +149,81 @@ extension MacControl {
         return nil
     }
 
-    /// Shortcuts that send or delete: cmd with return, enter or delete, and Mail's cmd+shift+d.
+    /// Alert/sheet default buttons ("확인", "OK", "완료") also require a card when inside an alert/sheet dialog (W9).
+    static func riskyAlertButton(_ label: String, inAlert: Bool) -> String? {
+        if let r = risky(label) { return r }
+        guard inAlert else { return nil }
+        let key = label.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return alertConfirmWords.contains(key) ? label : nil
+    }
+
+    /// Shortcuts that send, delete or quit/force-quit: cmd+return/enter/delete/q, cmd+shift+d/delete, cmd+option+esc.
     static func riskyKeys(_ keys: String) -> Bool {
         let parts = Set(keys.lowercased().split(separator: "+").map { $0.trimmingCharacters(in: .whitespaces) })
         guard parts.contains("cmd") || parts.contains("command") || parts.contains("⌘") else { return false }
-        return !parts.isDisjoint(with: ["return", "enter", "delete", "backspace", "forwarddelete"])
-            || (parts.contains("d") && (parts.contains("shift") || parts.contains("⇧")))
+        if !parts.isDisjoint(with: ["return", "enter", "delete", "backspace", "forwarddelete", "q"]) { return true }
+        if parts.contains("d") && (parts.contains("shift") || parts.contains("⇧")) { return true }
+        if !parts.isDisjoint(with: ["esc", "escape"]) && !parts.isDisjoint(with: ["opt", "option", "alt", "⌥"]) { return true }
+        return false
+    }
+
+    /// Return without a card ONLY when focus is a confirmed search field or browser address/URL bar (W9).
+    static func isSafeReturnFocus(role: String?, subrole: String?, label: String?, bundle: String?) -> Bool {
+        if subrole == "AXSearchField" { return true }
+        guard let bundle, EyeHands.browsers.contains(bundle), role == "AXTextField" else { return false }
+        let l = (label ?? "").lowercased()
+        return ["address", "url", "search", "location", "주소", "검색"].contains { l.contains($0) }
+    }
+
+    @MainActor static func isSafeReturnFocusNow() -> Bool {
+        let bundle = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+        let system = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(system, 0.3)
+        var focused: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(system, kAXFocusedUIElementAttribute as CFString, &focused) == .success,
+              let el = focused, CFGetTypeID(el) == AXUIElementGetTypeID() else { return false }
+        let m = attributes(el as! AXUIElement)
+        let role = m[kAXRoleAttribute] as? String
+        let subrole = m[kAXSubroleAttribute] as? String
+        let label = [m[kAXTitleAttribute], m[kAXDescriptionAttribute], m["AXPlaceholderValue"], m[kAXHelpAttribute]]
+            .compactMap { $0 as? String }.joined(separator: " ")
+        return isSafeReturnFocus(role: role, subrole: subrole, label: label, bundle: bundle)
+    }
+
+    @MainActor static func isInAlert(_ element: AXUIElement) -> Bool {
+        var cur = element
+        for _ in 0..<8 {
+            let m = attributes(cur)
+            let role = m[kAXRoleAttribute] as? String ?? ""
+            let subrole = m[kAXSubroleAttribute] as? String ?? ""
+            if role == "AXSheet" || subrole == "AXDialog" || subrole == "AXSystemDialog" || subrole == "AXStandardAlert" { return true }
+            var parent: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(cur, kAXParentAttribute as CFString, &parent) == .success, let parent,
+                  CFGetTypeID(parent) == AXUIElementGetTypeID() else { break }
+            cur = parent as! AXUIElement
+        }
+        return false
+    }
+
+    @MainActor static func riskyAt(_ point: CGPoint) -> String? {
+        let system = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(system, 0.4)
+        var hit: AXUIElement?
+        if AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &hit) == .success, let hit {
+            let alert = isInAlert(hit)
+            var el = hit
+            for _ in 0..<3 {
+                let m = attributes(el)
+                for key in [kAXTitleAttribute, kAXDescriptionAttribute, kAXHelpAttribute, kAXValueAttribute, "AXIdentifier"] {
+                    if let s = m[key] as? String, !s.isEmpty, let r = riskyAlertButton(s, inAlert: alert) { return r }
+                }
+                var parent: CFTypeRef?
+                guard AXUIElementCopyAttributeValue(el, kAXParentAttribute as CFString, &parent) == .success, let parent,
+                      CFGetTypeID(parent) == AXUIElementGetTypeID() else { break }
+                el = parent as! AXUIElement
+            }
+        }
+        return labels(at: point).lazy.compactMap(risky).first
     }
 
     static func riskyTitle(_ speaker: String, _ app: String, _ label: String) -> String {
@@ -422,23 +492,30 @@ extension MacControl {
         let (element, item, app) = try live(number, session)
         let say = session.speaker
         let action = kind + " " + uiLine(number, UIItem(role: item.role, label: item.label))
-        let asked = right ? nil : risky(item.label)
+        let alert = isInAlert(element)
+        let asked = right ? nil : (riskyAlertButton(item.label, inAlert: alert) ?? currentLabels(element).lazy.compactMap { riskyAlertButton($0, inAlert: alert) }.first)
         let target = try await permit(session, capability: .input, action: action,
                                       verb: { L(subject(say) + " \($0)에서 클릭하려고 해요", "\(say) wants to click in \($0)") },
                                       detail: windowDetail(app), typing: false, risky: asked, resolve: { self.target(app) })
         try Hands.shared.check(session)
         // The button may have changed since the list (or while the card waited): what it says now must not need a card it did not get.
-        if !right, asked == nil, currentLabels(element).contains(where: { risky($0) != nil }) {
+        if !right, asked == nil, currentLabels(element).contains(where: { riskyAlertButton($0, inAlert: alert) != nil }) {
             throw HandError(message: L("#\(number) 요소가 바뀌었어요. mac_ui로 다시 보세요.", "#\(number) has changed. Look again with mac_ui."))
         }
         // A button's own action needs no mouse and works behind other windows; anything else gets a real click at its center.
         var names: CFArray?
         if !right, !twice, pressRoles.contains(item.role), AXUIElementCopyActionNames(element, &names) == .success,
-           (names as? [String])?.contains(kAXPressAction) == true, AXUIElementPerformAction(element, kAXPressAction as CFString) == .success {
-            session.note(action + " · " + target.name)
-            return done(action + " · " + target.name)
+           (names as? [String])?.contains(kAXPressAction) == true {
+            if session.moveDuration > 0, let box = frame(element) {
+                try await Hands.moveCursor(to: CGPoint(x: box.midX, y: box.midY), session)
+            }
+            if AXUIElementPerformAction(element, kAXPressAction as CFString) == .success {
+                session.note(action + " · " + target.name)
+                return done(action + " · " + target.name)
+            }
         }
         let point = try await center(number, element, app, session)
+        try await Hands.moveCursor(to: point, session)
         Hands.click(point, right: right, count: twice ? 2 : 1)
         session.note(action + " · " + target.name)
         return done(action + " · " + target.name)

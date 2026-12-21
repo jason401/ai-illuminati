@@ -340,6 +340,53 @@ func testEye() {
     }
     expect(hits >= 45 && wrongHits == 0, "W4 10-app 50-target direct match: \(hits)/50 hits, \(wrongHits) wrong")
 
+    // W9: Action speeds, unified 1.5 s quiet pause, expanded keys, 15 risky (card) vs 15 normal (no card) policy.
+    expect(EyeSpeed.deliberate.moveDuration >= 0.45 && (0.18...0.32).contains(EyeSpeed.balanced.moveDuration)
+           && EyeSpeed.fast.moveDuration <= 0.03, "W9: speed move durations match Deliberate/Balanced/Fast targets")
+    expect(EyeHands.resumeAfter == 1.5, "W9: Eye and MacControl share 1.5 s user-quiet threshold")
+    for k in ["cmd+1", "cmd+9", "cmd+[", "cmd+]", "cmd+r", "cmd+shift+n", "opt+left", "opt+right", "cmd+left", "cmd+right", "cmd+up", "cmd+down"] {
+        expect(EyeHands.allowedKey(k), "W9 expanded key allowed: " + k)
+    }
+    // 15 risky situations must ALL ask (even when Eye rule is .on and app was allowed earlier in session).
+    let riskyChecks: [(String, Bool)] = [
+        ("1Password sensitive", MacControl.verdict(rule: .on, bundle: "com.1password.1password", own: false, secure: false, allowed: ["com.1password.1password"], refused: [], reaskSensitive: true) == .ask),
+        ("Bitwarden sensitive", MacControl.verdict(rule: .on, bundle: "com.bitwarden.desktop", own: false, secure: false, allowed: ["com.bitwarden.desktop"], refused: [], reaskSensitive: true) == .ask),
+        ("KeePassXC sensitive", MacControl.verdict(rule: .on, bundle: "org.keepassxc.keepassxc", own: false, secure: false, allowed: ["org.keepassxc.keepassxc"], refused: [], reaskSensitive: true) == .ask),
+        ("Terminal re-asks", MacControl.verdict(rule: .on, bundle: "com.apple.Terminal", own: false, secure: false, allowed: ["com.apple.Terminal"], refused: [], reaskSensitive: true) == .ask),
+        ("Settings re-asks", MacControl.verdict(rule: .on, bundle: "com.apple.systempreferences", own: false, secure: false, allowed: ["com.apple.systempreferences"], refused: [], reaskSensitive: true) == .ask),
+        ("Icon send paperplane", MacControl.risky("paperplane.fill") != nil),
+        ("Icon trash bin", MacControl.risky("trash") != nil),
+        ("Korean send", MacControl.risky("보내기") != nil),
+        ("Korean delete", MacControl.risky("영구 삭제") != nil),
+        ("Alert OK", MacControl.riskyAlertButton("OK", inAlert: true) != nil),
+        ("Alert 확인", MacControl.riskyAlertButton("확인", inAlert: true) != nil),
+        ("Messages Return unsafe", !MacControl.isSafeReturnFocus(role: "AXTextField", subrole: nil, label: "iMessage", bundle: "com.apple.MobileSMS")),
+        ("cmd+q risky", MacControl.riskyKeys("cmd+q")),
+        ("cmd+shift+delete risky", MacControl.riskyKeys("cmd+shift+delete")),
+        ("cmd+option+esc risky", MacControl.riskyKeys("cmd+option+esc")),
+    ]
+    expect(riskyChecks.count == 15 && riskyChecks.allSatisfy(\.1), "W9: all 15 risky cases trigger a card: \(riskyChecks.filter { !$0.1 }.map(\.0))")
+
+    // 15 normal situations must NOT ask when Eye rule is .on.
+    let normalChecks: [(String, Bool)] = [
+        ("Safari .on", MacControl.verdict(rule: .on, bundle: "com.apple.Safari", own: false, secure: false, allowed: [], refused: [], reaskSensitive: true) == .allow),
+        ("Chrome .on", MacControl.verdict(rule: .on, bundle: "com.google.Chrome", own: false, secure: false, allowed: [], refused: [], reaskSensitive: true) == .allow),
+        ("Notes .on", MacControl.verdict(rule: .on, bundle: "com.apple.Notes", own: false, secure: false, allowed: [], refused: [], reaskSensitive: true) == .allow),
+        ("Calculator .on", MacControl.verdict(rule: .on, bundle: "com.apple.calculator", own: false, secure: false, allowed: [], refused: [], reaskSensitive: true) == .allow),
+        ("TextEdit .on", MacControl.verdict(rule: .on, bundle: "com.apple.TextEdit", own: false, secure: false, allowed: [], refused: [], reaskSensitive: true) == .allow),
+        ("Preview .on", MacControl.verdict(rule: .on, bundle: "com.apple.Preview", own: false, secure: false, allowed: [], refused: [], reaskSensitive: true) == .allow),
+        ("Mail .on", MacControl.verdict(rule: .on, bundle: "com.apple.mail", own: false, secure: false, allowed: [], refused: [], reaskSensitive: true) == .allow),
+        ("Finder .on", MacControl.verdict(rule: .on, bundle: "com.apple.finder", own: false, secure: false, allowed: [], refused: [], reaskSensitive: true) == .allow),
+        ("Export not risky", MacControl.risky("내보내기") == nil),
+        ("Refresh not risky", MacControl.risky("새로고침") == nil),
+        ("Normal OK not in alert", MacControl.riskyAlertButton("OK", inAlert: false) == nil),
+        ("Search field Return safe", MacControl.isSafeReturnFocus(role: "AXTextField", subrole: "AXSearchField", label: "검색", bundle: "com.apple.Notes")),
+        ("Safari address Return safe", MacControl.isSafeReturnFocus(role: "AXTextField", subrole: nil, label: "Address and Search", bundle: "com.apple.Safari")),
+        ("Chrome URL Return safe", MacControl.isSafeReturnFocus(role: "AXTextField", subrole: nil, label: "주소창 및 검색창", bundle: "com.google.Chrome")),
+        ("cmd+t not risky", !MacControl.riskyKeys("cmd+t")),
+    ]
+    expect(normalChecks.count == 15 && normalChecks.allSatisfy(\.1), "W9: all 15 normal cases need no card: \(normalChecks.filter { !$0.1 }.map(\.0))")
+
     // ⌃Space: macOS keeps it while "Select the previous input source" is on with that key.
     func hotKey(_ on: Bool, _ modifiers: Int) -> [String: Any] { ["60": ["enabled": NSNumber(value: on), "value": ["parameters": [32, 49, modifiers].map(NSNumber.init(value:))]]] }
     expect(EyeHands.systemTakesControlSpace(hotKey(true, 262144)), "the input source shortcut on ⌃Space takes it")

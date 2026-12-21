@@ -245,8 +245,17 @@ extension MacControl {
         var eyeCard: ((Bool) -> Void)?
         var posting = false   // after the first character or mouse-down, until the gesture ends
         public var recheck: (() -> String?)?
-        /// Return and Enter alone ask too (Eye of Providence: a small model's Return may send a form).
+        /// Return and Enter alone ask too unless focus is a confirmed search/address field (Eye of Providence).
         public var riskyReturn = false
+        /// Re-ask sensitive apps (Terminal, Settings, Keychain, password managers) on every action even if allowed once.
+        public var reaskSensitive = false
+        /// Never fail after 30 s when the user keeps using mouse/keyboard: stay paused until quiet (Eye sessions).
+        public var infiniteUserPause = false
+        /// Action pacing for Eye cursor movement and typing (seconds; 0 = instant for non-Eye AIs).
+        public var moveDuration: TimeInterval = 0
+        public var typeInterval: TimeInterval = 0.008
+        /// Optional callback to show Eye's cursor moving toward a point.
+        public var cursorMove: ((CGPoint) -> Void)?
         // Read from any thread too: a card waiting off the main thread ends when the answer stops.
         private let flag = NSLock()
         private var ended = false
@@ -301,9 +310,11 @@ extension MacControl {
 
     enum Verdict: Equatable { case allow, ask, block(String) }
 
-    // Asked every answer even when the rule is On: settings, the keychain, terminals and IDEs.
+    // Asked every answer even when the rule is On: settings, the keychain, password managers, terminals and IDEs.
     static let alwaysAsk: Set<String> = [
         "com.apple.systempreferences", "com.apple.Settings", "com.apple.keychainaccess", "com.apple.Passwords",
+        "com.1password.1password", "com.agilebits.onepassword7", "com.bitwarden.desktop", "org.keepassxc.keepassxc",
+        "com.lastpass.LastPass", "com.dashlane.Dashlane",
         "com.apple.Terminal", "com.googlecode.iterm2", "dev.warp.Warp-Stable", "com.mitchellh.ghostty", "net.kovidgoyal.kitty",
         "org.alacritty", "io.alacritty", "co.zeit.hyper", "com.github.wez.wezterm", "com.apple.dt.Xcode", "com.microsoft.VSCode",
         "com.microsoft.VSCodeInsiders", "com.todesktop.230313mzl4w4u92", "com.exafunction.windsurf", "dev.zed.Zed", "com.sublimetext.4",
@@ -313,7 +324,8 @@ extension MacControl {
     }
 
     /// What one action may do. own: the target is AI Illuminati; secure: typing would go into a password field.
-    static func verdict(rule: CapabilityRule, bundle: String, own: Bool, secure: Bool, allowed: Set<String>, refused: Set<String>) -> Verdict {
+    static func verdict(rule: CapabilityRule, bundle: String, own: Bool, secure: Bool, allowed: Set<String>, refused: Set<String>,
+                        reaskSensitive: Bool = false) -> Verdict {
         if rule == .off { return .block(L("이 AI는 이 기능이 꺼져 있어요(AI별 설정).", "This AI has this feature off (AI Settings).")) }
         if own {
             return .block(L("AI Illuminati 자기 창은 누르거나 입력할 수 없어요. 다른 앱을 쓰세요.",
@@ -325,6 +337,7 @@ extension MacControl {
             return .block(L("이 답에서 사용자가 이 앱 사용을 허락하지 않았어요. 다시 시도하지 말고 결과에 남기세요.",
                             "The user did not allow this app in this answer. Do not retry; say so in your result."))
         }
+        if reaskSensitive && asksAlways(bundle) { return .ask }
         if allowed.contains(bundle) { return .allow }
         return rule == .ask || asksAlways(bundle) ? .ask : .allow
     }
@@ -459,12 +472,12 @@ extension MacControl {
         while true {
             let rule = AICapabilities.rule(session.account, capability)
             let decision = verdict(rule: rule, bundle: target.bundle, own: target.own, secure: typing && secureFocus(),
-                                   allowed: session.allowedApps, refused: session.refusedApps)
+                                   allowed: session.allowedApps, refused: session.refusedApps, reaskSensitive: session.reaskSensitive)
             if case .block(let why) = decision {
                 session.note(L("막음 · ", "Refused · ") + action + " · " + target.name)
                 throw HandError(message: why)
             }
-            if decision == .allow && confirmed { return target }
+            if (decision == .allow || (asked && session.reaskSensitive && asksAlways(target.bundle))) && confirmed { return target }
             let appCard = decision == .ask
             guard !(appCard && asked) else { throw HandError(message: L("허락을 받지 못했어요.", "Not allowed.")) }
             if appCard { asked = true }
@@ -517,15 +530,16 @@ extension MacControl {
             let at = try point(arguments, "x", "y", session)
             let action = kind + " (\(Int(at.x)), \(Int(at.y)))"
             let unverified = arguments["unverified"] as? Bool == true
-            let asked = (right ? nil : labels(at: at).lazy.compactMap(risky).first)
+            let asked = (right ? nil : riskyAt(at))
                 ?? (unverified ? L("확인 안 된 좌표 클릭", "Unverified coordinate click") : nil)
             let target = try await permit(session, capability: .input, action: action,
                                           verb: { L(subject(say) + " \($0)에서 클릭하려고 해요", "\(say) wants to click in \($0)") },
                                           detail: windowDetail(app(at: at)), typing: false, risky: asked, resolve: { self.target(app(at: at)) })
             // The screen may have changed while waiting: what is under the point now must not need a card it did not get.
-            if !right, asked == nil, labels(at: at).contains(where: { risky($0) != nil }) {
+            if !right, asked == nil, riskyAt(at) != nil {
                 throw HandError(message: L("그 자리의 버튼이 바뀌었어요. 화면을 다시 보세요.", "What is at that point has changed. Look at the screen again."))
             }
+            try await Hands.moveCursor(to: at, session)
             try Hands.shared.check(session)
             Hands.click(at, right: right, count: twice ? 2 : 1)
             session.note(action + " · " + target.name)
@@ -535,8 +549,13 @@ extension MacControl {
             let action = L("끌기", "Drag") + " (\(Int(from.x)), \(Int(from.y))) → (\(Int(to.x)), \(Int(to.y)))"
             // Both ends count: the app it starts in and the app it drops onto are each checked (and asked) on their own.
             let verb: (String) -> String = { L(subject(say) + " \($0)에서 끌어 옮기려고 해요", "\(say) wants to drag in \($0)") }
-            // Eye also checks labels at both ends, even for an already permitted app.
-            let risk = session.account.id == EyeHands.accountID ? (labels(at: from) + labels(at: to)).compactMap(risky).first : nil
+            // Eye also checks labels at both ends (and Finder drag to Trash), even for an already permitted app.
+            let dropLabels = labels(at: to)
+            let finderTrash = (app(at: from)?.bundleIdentifier == "com.apple.finder" || app(at: to)?.bundleIdentifier == "com.apple.finder")
+                && dropLabels.contains { $0.lowercased().contains("trash") || $0.contains("휴지통") }
+            let risk = session.account.id == EyeHands.accountID
+                ? ((labels(at: from) + dropLabels).compactMap(risky).first ?? (finderTrash ? L("휴지통으로 끌기", "Drag to Trash") : nil))
+                : nil
             let target = try await permit(session, capability: .input, action: action, verb: verb, detail: "", typing: false,
                                           risky: risk, resolve: { self.target(app(at: from)) })
             let drop = try await permit(session, capability: .input, action: action, verb: verb, detail: L("놓는 곳", "Drop target"), typing: false,
@@ -578,11 +597,14 @@ extension MacControl {
                 throw HandError(message: L("모르는 키예요. 예: return, escape, tab, cmd+s, cmd+shift+t, down", "Unknown key. Examples: return, escape, tab, cmd+s, cmd+shift+t, down"))
             }
             let action = L("키", "Key") + " " + keys.lowercased()
+            let normalizedKey = keys.lowercased().trimmingCharacters(in: .whitespaces)
+            let isReturn = ["return", "enter"].contains(normalizedKey)
+            let returnNeedsCard = session.riskyReturn && isReturn && !isSafeReturnFocusNow()
             let target = try await permit(session, capability: .input, action: action,
                                           verb: { L(subject(say) + " \($0)에서 키를 누르려고 해요", "\(say) wants to press keys in \($0)") },
                                           detail: windowDetail(NSWorkspace.shared.frontmostApplication), typing: true,
-                                          risky: riskyKeys(keys) || (session.riskyReturn && ["return", "enter"].contains(keys.lowercased().trimmingCharacters(in: .whitespaces)))
-                                              ? keys.lowercased() : nil, resolve: { self.target(NSWorkspace.shared.frontmostApplication) })
+                                          risky: riskyKeys(keys) || returnNeedsCard ? normalizedKey : nil,
+                                          resolve: { self.target(NSWorkspace.shared.frontmostApplication) })
             try Hands.shared.check(session)
             Hands.press(combo.key, flags: combo.flags)
             session.note(action + " · " + target.name)
@@ -698,12 +720,12 @@ extension MacControl {
         if let why = session.recheck?() { throw MacControl.HandError(message: why) }
     }
 
-    // Pauses while the user moves the mouse or types, until 1.5 seconds pass without it (at most 30 seconds).
+    // Pauses while the user moves the mouse or types, until 1.5 seconds pass without it (at most 30 s unless infiniteUserPause).
     func waitForQuiet(_ session: MacControl.Session) async throws {
         let started = Date()
         while Date().timeIntervalSince(lastUserInput) < 1.5 {
             try check(session)
-            if Date().timeIntervalSince(started) > 30 {
+            if !session.infiniteUserPause && Date().timeIntervalSince(started) > 30 {
                 throw MacControl.HandError(message: L("사용자가 마우스·키보드를 계속 쓰고 있어 기다리다 멈췄어요. 잠시 뒤 다시 시도하세요.",
                                                       "The user kept using the mouse or keyboard. Try again a little later."))
             }
@@ -776,6 +798,25 @@ extension MacControl {
         event.post(tap: .cghidEventTap)
     }
 
+    static func moveCursor(to target: CGPoint, _ session: MacControl.Session) async throws {
+        let dur = session.moveDuration
+        guard dur > 0.01 else {
+            session.cursorMove?(target)
+            return
+        }
+        let start = CGEvent(source: nil)?.location ?? target
+        let steps = max(4, min(24, Int((dur / 0.025).rounded())))
+        let stepNS = UInt64((dur / Double(steps)) * 1_000_000_000)
+        for i in 1...steps {
+            try shared.check(session)
+            let t = CGFloat(i) / CGFloat(steps)
+            let p = CGPoint(x: start.x + (target.x - start.x) * t, y: start.y + (target.y - start.y) * t)
+            post(CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: p, mouseButton: .left))
+            session.cursorMove?(p)
+            try await Task.sleep(nanoseconds: stepNS)
+        }
+    }
+
     static func click(_ point: CGPoint, right: Bool, count: Int) {
         post(CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left))
         let button: CGMouseButton = right ? .right : .left
@@ -842,7 +883,8 @@ extension MacControl {
                 }
             }
             session.posting = true
-            try await Task.sleep(nanoseconds: 8_000_000)
+            let pause = session.typeInterval
+            if pause > 0 { try await Task.sleep(nanoseconds: UInt64(pause * 1_000_000_000)) }
         }
     }
 

@@ -84,13 +84,18 @@ struct EyeLagRow: Encodable {
             panel.refresh()
         }
     }
-    /// Eye's hands: its account's mouse-and-keyboard and apps rules in AI Settings, "ask" (a card) when on.
+    /// Eye's hands: its account's mouse-and-keyboard and apps rules in AI Settings; `.on` lets verified general actions run
+    /// without a card while sensitive apps, risky buttons/keys/Return and unverified clicks still ask (W9).
     var handsOn: Bool { AICapabilities.rule(EyeHands.account, .input) != .off }
-    func setHands(_ on: Bool) {
-        AICapabilities.set(on ? .ask : .off, for: EyeHands.account, .apps)
-        AICapabilities.set(on ? .ask : .off, for: EyeHands.account, .input)
+    func setHands(_ on: Bool, askAlways: Bool = false) {
+        let rule: CapabilityRule = on ? (askAlways ? .ask : .on) : .off
+        AICapabilities.set(rule, for: EyeHands.account, .apps)
+        AICapabilities.set(rule, for: EyeHands.account, .input)
         objectWillChange.send()
         panel.refresh()
+    }
+    @Published var speed: EyeSpeed = EyeSpeed(rawValue: UserDefaults.app.string(forKey: "eyeSpeed") ?? "") ?? .balanced {
+        didSet { UserDefaults.app.set(speed.rawValue, forKey: "eyeSpeed"); panel.refresh() }
     }
     @Published var sound = UserDefaults.app.object(forKey: "eyeSound") as? Bool ?? true {
         didSet { UserDefaults.app.set(sound, forKey: "eyeSound") }
@@ -273,8 +278,8 @@ struct EyeLagRow: Encodable {
         UserDefaults.app.set(true, forKey: "eyeHandsAsked")
         let alert = NSAlert()
         alert.messageText = L("Eye가 직접 해요", "Eye does it for you")
-        alert.informativeText = L("말하거나 쓴 일을 Eye가 이 Mac에서 직접 해요. 앱을 열거나 누르기 전에 확인 카드를 띄우고, Esc로 언제든 멈춰요. 설정 › Eye에서 끌 수 있어요.",
-                                  "Eye does what you say or type on this Mac. It shows a card before opening an app or clicking, and Esc stops it any time. Turn it off in Settings › Eye.")
+        alert.informativeText = L("일반 앱 열기·확인된 버튼 누르기는 바로 하고, 보내기·삭제·결제·알림 확인·Return·민감한 앱(설정·터미널·암호 관리자)·미확인 좌표는 매번 카드로 물어요. 설정 › AI별 권한에서 '묻기'로 바꿀 수 있어요.",
+                                  "Verified general actions run right away. Sending, deleting, paying, alert confirmations, Return, sensitive apps (Settings, Terminal, password managers) and unverified coordinates always show an approval card. Change to Ask in AI Settings any time.")
         alert.addButton(withTitle: L("켜기", "Turn On"))
         alert.addButton(withTitle: L("나중에", "Not Now"))
         if alert.runModal() == .alertFirstButtonReturn { setHands(true) }
@@ -626,7 +631,9 @@ struct EyeLagRow: Encodable {
         goalText = goal
         pendingSince = nil
         say(L("화면 보는 중", "Looking at the screen"))
-        hands = EyeHands.begin(room: room, stop: { Task { @MainActor in
+        hands = EyeHands.begin(room: room, speed: speed, cursorMove: { pt in
+            Task { @MainActor in EyeCursorDot.shared.show(at: pt) }
+        }, stop: { Task { @MainActor in
             let c = EyeController.shared
             if c.scope == scope { c.stopGoal(L("사용자가 멈춤", "Stopped by the user")) }
         } }, note: { line in Task { @MainActor in
@@ -678,6 +685,7 @@ struct EyeLagRow: Encodable {
         goalTask = nil
         if let hands { EyeHands.finish(hands) }
         hands = nil
+        EyeCursorDot.shared.hide()
         cardOpen = false
         self.scope = nil
         lastCrop = nil
@@ -1236,6 +1244,7 @@ private final class EyeWindow: NSPanel {
     private let power = NSButton()
     private let setup = NSButton()
     private let model = NSPopUpButton()
+    private let speedPicker = NSPopUpButton()
     private let mic = NSButton()
     private let keys = NSButton()
     private let stop = NSButton()
@@ -1309,6 +1318,10 @@ private final class EyeWindow: NSPanel {
         model.controlSize = .small
         model.addItems(withTitles: EyeEngine.models.map { LocalServer.title(for: $0) })
         model.target = self; model.action = #selector(modelPicked)
+        speedPicker.controlSize = .small
+        speedPicker.addItems(withTitles: EyeSpeed.allCases.map(\.title))
+        speedPicker.target = self; speedPicker.action = #selector(speedPicked)
+        speedPicker.toolTip = L("동작 속도 (천천히 / 보통 / 빠르게)", "Action speed (Deliberate / Balanced / Fast)")
         mic.bezelStyle = .rounded; mic.controlSize = .small; mic.target = self; mic.action = #selector(voicePressed)
         mic.toolTip = L("마이크 켜기·끄기 (⌘D)", "Mic on or off (⌘D)")
         keys.bezelStyle = .rounded; keys.controlSize = .small; keys.target = self; keys.action = #selector(keysPressed)
@@ -1319,7 +1332,7 @@ private final class EyeWindow: NSPanel {
         stop.bezelStyle = .rounded; stop.target = self; stop.action = #selector(stopPressed)
         state.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let top = NSStackView(views: [state, NSView(), keys, mic, stop, power])
-        let options = NSStackView(views: [model, setup])
+        let options = NSStackView(views: [model, speedPicker, setup])
         top.spacing = 6
         let stack = NSStackView(views: [top, options, goal, heardLine, understoodLine, resultLine])
         stack.orientation = .vertical
@@ -1352,6 +1365,7 @@ private final class EyeWindow: NSPanel {
         let c = controller
         let engine = EyeEngine.engineReady, repo = EyeEngine.model, have = EyeEngine.modelReady(repo)
         model.selectItem(at: EyeEngine.models.firstIndex(of: repo) ?? 0)
+        speedPicker.selectItem(at: EyeSpeed.allCases.firstIndex(of: c.speed) ?? 1)
         stop.isEnabled = c.state == .working
         setup.isEnabled = !c.busy && !c.isOn
         model.isEnabled = setup.isEnabled
@@ -1412,6 +1426,10 @@ private final class EyeWindow: NSPanel {
         if EyeEngine.models.indices.contains(i) { controller.objectWillChange.send(); EyeEngine.model = EyeEngine.models[i] }
         refresh()
     }
+    @objc private func speedPicked() {
+        let i = speedPicker.indexOfSelectedItem
+        if EyeSpeed.allCases.indices.contains(i) { controller.speed = EyeSpeed.allCases[i] }
+    }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
         if selector == #selector(NSResponder.insertNewline(_:)) {
@@ -1427,4 +1445,35 @@ private final class EyeWindow: NSPanel {
         }
         return false
     }
+}
+
+// Minimal click-through Eye cursor dot (W9; expanded by EyeOverlay in W5).
+@MainActor final class EyeCursorDot {
+    static let shared = EyeCursorDot()
+    private var panel: NSPanel?
+    func show(at cgPoint: CGPoint) {
+        guard let mainHeight = NSScreen.screens.first?.frame.height else { return }
+        if panel == nil {
+            let p = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 18, height: 18), styleMask: [.borderless, .nonactivatingPanel],
+                            backing: .buffered, defer: false)
+            p.level = .screenSaver
+            p.isOpaque = false
+            p.backgroundColor = .clear
+            p.ignoresMouseEvents = true
+            p.hasShadow = false
+            p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+            let dot = NSView(frame: NSRect(x: 0, y: 0, width: 18, height: 18))
+            dot.wantsLayer = true
+            dot.layer?.cornerRadius = 9
+            dot.layer?.backgroundColor = NSColor.systemBlue.withAlphaComponent(0.65).cgColor
+            dot.layer?.borderColor = NSColor.white.cgColor
+            dot.layer?.borderWidth = 2
+            p.contentView = dot
+            panel = p
+        }
+        let cocoaY = mainHeight - cgPoint.y - 9
+        panel?.setFrameOrigin(NSPoint(x: cgPoint.x - 9, y: cocoaY))
+        panel?.orderFrontRegardless()
+    }
+    func hide() { panel?.orderOut(nil) }
 }

@@ -114,7 +114,8 @@ enum Route {
         #"^(좋[네아다요]*|ㅇㅋ|오케이|ok|굿|ㄳ|고마워|감사)+(이제)?(다된듯|된듯|됐네)?\??$"#)
     static let offer = try! NSRegularExpression(pattern:
         #"(가자|ㄱㄱ|진행|해 ?줘|해 ?봐)["'”’」]?\s*(라고|하시면|해 주세요)|(고칠|구현할|수정할|바꿀|올릴|배포할|진행할|시작할|넣을)게요"#)
-    static let go: Set<String> = ["가자", "ㄱㄱ", "고고", "해줘", "해봐", "진행해", "그걸로하자", "그렇게하자", "그거로하자", "goahead", "go"]
+    static let go: Set<String> = ["가자", "ㄱㄱ", "고고", "해줘", "해봐", "진행해", "그걸로하자", "그렇게하자", "그거로하자", "goahead", "go",
+                                  "수정ㄱㄱ", "작업ㄱㄱ", "구현ㄱㄱ", "시작해", "시작하자", "다해놔", "다해줘", "계속해", "이어서해", "마저해"]
 
     // Asks the AIs to hold a meeting: "회의해줘", "미팅 좀 해봐", "다 같이 회의하자", "hold a meeting". Not the user's own
     // meetings ("미팅 노트 정리해줘", "오늘 회의했던 거", "회의록"); quoted lines are not orders.
@@ -161,10 +162,13 @@ enum Route {
     }
 
     // Decided without a judge: plain agreement, or a bare "가자" right after an answer that offered a change.
-    static func rule(question: String, previous: ChatTurn?) -> RouteChoice? {
+    // With the chat's goal open (ChatGoal.swift) a bare "ㄱㄱ" or "다 해놔" is work too, without an offer in the last answer.
+    static func rule(question: String, previous: ChatTurn?, goalOpen: Bool = false) -> RouteChoice? {
         let key = key(question)
         if found(agreement, key) || asksSpace(question) || !SpaceStore.named(in: question).isEmpty { return .one }
-        if !forbidsChanges(question), go.contains(key), let answer = previous?.final, found(offer, String(answer.suffix(400))) { return .work }
+        guard !forbidsChanges(question), go.contains(key) else { return nil }
+        if goalOpen { return .work }
+        if let answer = previous?.final, found(offer, String(answer.suffix(400))) { return .work }
         return nil
     }
 
@@ -247,8 +251,15 @@ enum Route {
         """
         [Work mode] The app judged that this message asks you to change the project, so you may edit it now. The app can be
         wrong: if the message only asks for an explanation, a plan, a summary or your view, answer it and change nothing.
+        A "do not change anything" in an earlier message held for that message only; this message decides.
         """
     }
+
+    // Work that waited for another chat or TODO to let the project go (Discussion.acquireWaiting).
+    static let waitedNote = """
+    [Waited] Another job changed this project while this message waited. Read git status and git log first and build on what it did.
+
+    """
 
     // What the members see in opinion mode: every folder read only except the chat's own, no project tools.
     static func opinionView(_ binding: WorkspaceBinding, chatFolder: String) -> WorkspaceBinding { binding.opinion(chatFolder: chatFolder) }
@@ -390,7 +401,7 @@ extension Discussion {
     // The app's own sorter for one message (tests replace the judge with `routeJudge`; the fixed rules still apply).
     // busy: another chat or TODO is changing the project, so the judge picks between one and all only.
     func decideRoute(question: String, history: [ChatTurn], judges: [Account], busy: Bool = false, cancellation: DebateCancellation) -> (route: RouteChoice, by: String?) {
-        if let route = Route.rule(question: question, previous: history.last) { return (busy ? Route.withoutWork(route, question: question) : route, L("규칙", "rule")) }
+        if let route = Route.rule(question: question, previous: history.last, goalOpen: conversation(currentID).goal?.live == true) { return (busy ? Route.withoutWork(route, question: question) : route, L("규칙", "rule")) }
         let prompt = Route.prompt(question: question, history: history, busy: busy)
         let (route, by): (RouteChoice, String?)
         if let routeJudge { (route, by) = routeJudge(prompt) } else {

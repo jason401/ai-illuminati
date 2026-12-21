@@ -96,6 +96,49 @@ ChatConfiguration.soloAccountID | var soloAccountID: String?
 ChatConfiguration.speechLength | var speechLength: Int?
 ChatConfiguration.turnsPerAI | var turnsPerAI: Int?
 ChatConfiguration.voteSkippedIDs | var voteSkippedIDs: [String]?
+ChatGoal | struct ChatGoal
+ChatGoal.Item | struct Item
+ChatGoal.Item.State | enum State
+ChatGoal.Item.State.blocked | case blocked
+ChatGoal.Item.State.doing | case doing
+ChatGoal.Item.State.done | case done
+ChatGoal.Item.State.init(rawValue:) | init?(rawValue: String)
+ChatGoal.Item.State.skipped | case skipped
+ChatGoal.Item.State.todo | case todo
+ChatGoal.Item.by | var by: String?
+ChatGoal.Item.doneWhen | var doneWhen: String?
+ChatGoal.Item.evidence | var evidence: String?
+ChatGoal.Item.id | var id: Int
+ChatGoal.Item.init(from:) | init(from decoder: any Decoder) throws
+ChatGoal.Item.init(id:text:doneWhen:state:) | init(id: Int, text: String, doneWhen: String? = nil, state: ChatGoal.Item.State = .todo)
+ChatGoal.Item.reason | var reason: String?
+ChatGoal.Item.state | var state: ChatGoal.Item.State
+ChatGoal.Item.text | var text: String
+ChatGoal.Item.updatedAt | var updatedAt: Date?
+ChatGoal.active | var active: Bool { get }
+ChatGoal.blocked | var blocked: [ChatGoal.Item] { get }
+ChatGoal.counts | var counts: String { get }
+ChatGoal.createdAt | var createdAt: Date
+ChatGoal.createdBy | var createdBy: String?
+ChatGoal.doneCount | var doneCount: Int { get }
+ChatGoal.fingerprint(head:) | func fingerprint(head: String?) -> String
+ChatGoal.finishedAt | var finishedAt: Date?
+ChatGoal.id | var id: UUID
+ChatGoal.init(from:) | init(from decoder: any Decoder) throws
+ChatGoal.init(title:items:by:) | init(title: String, items: [ChatGoal.Item], by: String? = nil)
+ChatGoal.items | var items: [ChatGoal.Item]
+ChatGoal.listing | var listing: String { get }
+ChatGoal.live | var live: Bool { get }
+ChatGoal.open | var open: [ChatGoal.Item] { get }
+ChatGoal.pauseReason | var pauseReason: String?
+ChatGoal.pausedBy | var pausedBy: String?
+ChatGoal.resumeAt | var resumeAt: Date?
+ChatGoal.resumeMark | static let resumeMark: String
+ChatGoal.resumes | var resumes: Int?
+ChatGoal.settle(now:) | mutating func settle(now: Date = Date())
+ChatGoal.stale | var stale: Int?
+ChatGoal.title | var title: String
+ChatGoal.turnMoved | var turnMoved: Bool?
 ChatLink | final class ChatLink
 ChatLink.active | var active: Bool { get }
 ChatLink.call(_:_:context:) | func call(_ name: String, _ arguments: [String : Any], context: ToolContext) -> [String : Any]
@@ -214,6 +257,7 @@ ChatTurn.sessionTranscript | var sessionTranscript: String?
 ChatTurn.spaceDraft | var spaceDraft: SpaceDraftNote?
 ChatTurn.spaceEdits | var spaceEdits: [SpaceSyncNote]?
 ChatTurn.status | var status: String
+ChatTurn.stoppedBy | var stoppedBy: String?
 ChatTurn.tasks | var tasks: [CollaborationTask]?
 ChatTurn.turnsPerAI | var turnsPerAI: Int?
 ChatTurn.undone | var undone: Bool?
@@ -239,6 +283,7 @@ Conversation.configuration | var configuration: ChatConfiguration?
 Conversation.createdAt | var createdAt: Date
 Conversation.documents | var documents: [RoomDocument]?
 Conversation.enterpriseLock | var enterpriseLock: EnterpriseLock?
+Conversation.goal | var goal: ChatGoal?
 Conversation.hasContent | var hasContent: Bool { get }
 Conversation.id | var id: UUID
 Conversation.init(from:) | init(from decoder: any Decoder) throws
@@ -380,6 +425,12 @@ FolderSources | final class FolderSources
 FolderSources.counts | @Published var counts: [String : Int] { get set }
 FolderSources.list | @Published var list: [FolderSource] { get set }
 FolderSources.shared | static let shared: FolderSources
+GoalLink | final class GoalLink
+GoalLink.active | var active: Bool { get }
+GoalLink.call(_:_:context:) | func call(_ name: String, _ arguments: [String : Any], context: ToolContext) -> [String : Any]
+GoalLink.shared | static let shared: GoalLink
+GoalLink.tools() | func tools() -> [[String : Any]]
+GoalLink.tools(context:) | func tools(context: ToolContext) -> [[String : Any]]
 InboxLogin | struct InboxLogin
 InboxLogin.account | let account: String?
 InboxLogin.at | let at: Date

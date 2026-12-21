@@ -668,24 +668,38 @@ func testPeerReview() {
     expect(everyone?.question == "Does the README still say Third?" && everyone?.routeChoice == .all && everyone?.moreAnswers?.first?.text.contains("Plan is fine") == true
            && everyone?.images?.map(\.id) == [photo.id] && chat.pendingImages.isEmpty, "ask the others too: everyone answers the same message, with its pictures")
 
-    // Another chat or TODO is changing the project: judged work becomes an opinion (the judge is told), /w still says busy.
+    // Another chat or TODO is changing the project: judged work waits for it, says so, and works once it is free (끝까지
+    // 일하기 0단계: no read-only answer instead); the judge is not told. Opinions still answer at once; /w waits too.
     let writing = chat.soloBinding(chat.currentID), held = try! ProjectWork.acquire(writing)
     expect(!held.isEmpty && ProjectWork.busy(writing), "a held project is seen as busy")
-    nextRoute = .work
+    nextRoute = .work; step = 7
     let busyHead = git(["rev-parse", "HEAD"]), busyJudged = judged.count, busyViews = opinionViews.count
-    send("Change README to six.")
-    let rerouted = chat.current.turns.last
-    expect(judged.count == busyJudged + 1 && judged.last?.contains("cannot be work") == true && rerouted?.routeChoice == .one && rerouted?.error == nil
-           && rerouted?.final == "Claude's view: keep it short." && rerouted?.routeNote?.contains(L("작업 중", "is working")) == true
-           && opinionViews.count == busyViews + 1 && git(["rev-parse", "HEAD"]) == busyHead, "busy project: judged work answers as one, read only, with a note")
+    func waitsThenWorks(_ text: String, _ locks: [String]) -> Bool {
+        chat.draft = text; chat.send()
+        var waiting = false
+        let until = Date().addingTimeInterval(10)
+        while Date() < until && !waiting {
+            waiting = chat.current.turns.last?.status.contains(L("기다리는 중", "this waits")) == true
+            RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+        }
+        ProjectWork.release(locks)
+        let done = Date().addingTimeInterval(30)
+        while Date() < done && (chat.anyRunning || (chat.current.turns.last?.final == nil && chat.current.turns.last?.error == nil)) { RunLoop.main.run(until: Date().addingTimeInterval(0.03)) }
+        return waiting
+    }
+    let waited = waitsThenWorks("Change README to six.", held)
+    let afterWait = chat.current.turns.last
+    expect(waited && judged.count == busyJudged + 1 && judged.last?.contains("cannot be work") == false && afterWait?.route == .work && afterWait?.error == nil
+           && afterWait?.final?.contains("Done 7.") == true && opinionViews.count == busyViews && git(["rev-parse", "HEAD"]) != busyHead
+           && prompts.last { !$0.contains("[Review of the changes") }?.contains("[Waited]") == true,
+           "busy project: judged work waits, then works and is told to read what changed: \(afterWait?.final ?? afterWait?.error ?? "-")")
     nextRoute = .all
+    let heldAgain = try! ProjectWork.acquire(writing)
     send("Should the README be split while that runs?")
     expect(chat.current.turns.last?.routeChoice == .all && chat.current.turns.last?.error == nil, "busy project: opinions still work")
-    chat.draft = "/w Change README to six."; chat.send()
-    let busyDeadline = Date().addingTimeInterval(30)
-    while Date() < busyDeadline && (chat.anyRunning || (chat.current.turns.last?.final == nil && chat.current.turns.last?.error == nil)) { RunLoop.main.run(until: Date().addingTimeInterval(0.03)) }
-    expect(chat.current.turns.last.map { ProjectWork.isBusy($0.error ?? "") } == true && git(["rev-parse", "HEAD"]) == busyHead, "busy project: work picked with /w says it is busy")
-    ProjectWork.release(held)
+    step = 8
+    expect(waitsThenWorks("/w Change README to eight.", heldAgain) && chat.current.turns.last?.error == nil && chat.current.turns.last?.final?.contains("Done 8.") == true,
+           "busy project: work picked with /w waits too, then works")
     expect(!ProjectWork.busy(writing), "free again after release")
     nextRoute = .one
 
@@ -727,21 +741,17 @@ func testPeerReview() {
     let alone = chat.current.turns.last
     expect(alone?.routeChoice == .one && alone?.error == nil && alone?.final == "Claude's view: keep it short." && opinionViews.count == aloneViews + 1
            && git(["rev-parse", "HEAD"]) == aloneHead && peerPrompts.count == before, "opinions again with one member left: it answers alone, read only")
-    // One member, another writer holds the project: that member answers read only instead of failing as busy.
-    let aloneHeld = try! ProjectWork.acquire(chat.soloBinding(chat.currentID)), aloneBusyViews = opinionViews.count
-    send("Change README to seven.")
-    let aloneBusy = chat.current.turns.last
-    expect(aloneBusy?.routeChoice == .one && aloneBusy?.error == nil && aloneBusy?.routeNote?.contains(L("작업 중", "is working")) == true
-           && opinionViews.count == aloneBusyViews + 1 && opinionViews.last?.project == nil && git(["rev-parse", "HEAD"]) == aloneHead,
-           "one member, busy project: it answers read only with a note")
-    // One AI picked with @ while the project is busy: it answers read only too, not an error.
-    chat.draftMentions = [claude.id]
-    send("@\(chat.label(claude)) Change README to eight.")
-    let pickedBusy = chat.current.turns.last
-    expect(pickedBusy?.routeChoice == .one && pickedBusy?.error == nil && opinionViews.count == aloneBusyViews + 2
-           && opinionViews.last?.project == nil && git(["rev-parse", "HEAD"]) == aloneHead,
-           "@ one, busy project: that AI answers read only instead of failing as busy")
-    ProjectWork.release(aloneHeld)
+    // One member, another writer holds the project: that member waits and then works instead of answering read only.
+    let aloneBusyViews = opinionViews.count
+    step = 9
+    expect(waitsThenWorks("Change README to seven.", try! ProjectWork.acquire(chat.soloBinding(chat.currentID))) && chat.current.turns.last?.error == nil
+           && chat.current.turns.last?.final == "Done 9." && opinionViews.count == aloneBusyViews && git(["rev-parse", "HEAD"]) != aloneHead,
+           "one member, busy project: it waits, then works")
+    // One AI picked with @ while the project is busy: it waits too.
+    chat.draftMentions = [claude.id]; step = 10
+    expect(waitsThenWorks("@\(chat.label(claude)) Change README to eight.", try! ProjectWork.acquire(chat.soloBinding(chat.currentID)))
+           && chat.current.turns.last?.error == nil && chat.current.turns.last?.final == "Done 10." && opinionViews.count == aloneBusyViews,
+           "@ one, busy project: that AI waits, then works")
     // No members checked: like a TODO, the app picks the reviewer (another kind than the AI that worked); a question is not reviewed.
     expect(Discussion.autoReviewers([claude, codex], usage: [:], picks: [codex.id: false]) { _ in true } == [claude.id]
            && Discussion.autoReviewers([claude, codex], usage: [codex.id: { var u = AIUsage(name: "x"); u.needsLogin = true; return u }()], picks: [:]) { _ in true } == [claude.id]
@@ -876,6 +886,11 @@ func testRoute() {
            "long texts keep their start and end; quotes are marked")
     expect(Route.rule(question: "가자", previous: offered) == .work && Route.rule(question: "가자", previous: ChatTurn(question: "q")) == nil
            && Route.rule(question: "좋네!", previous: offered) == .one && Route.rule(question: "버튼 고쳐줘", previous: offered) == nil, "fixed rules: go after an offer, plain agreement")
+    // With the chat's goal open (ChatGoal.swift) a bare go word is work even without an offer; "don't change" still wins.
+    expect(Route.rule(question: "수정 ㄱㄱ", previous: offered) == .work && Route.rule(question: "다 해놔", previous: ChatTurn(question: "q")) == nil
+           && Route.rule(question: "다 해놔", previous: ChatTurn(question: "q"), goalOpen: true) == .work
+           && Route.rule(question: "시작해", previous: nil, goalOpen: true) == .work && Route.rule(question: "고쳐줘", previous: nil, goalOpen: true) == nil,
+           "fixed rules: go words with the goal open")
     expect(Route.adjust(.work, question: "읽어만 봐") == .one && Route.adjust(.one, question: "어떻게 생각해?") == .all && Route.adjust(.work, question: "고쳐줘") == .work,
            "after the judge: no work when told not to change, views for everyone")
     let claude = Account(id: "route-claude", provider: .claude, name: "C")
@@ -2807,4 +2822,195 @@ func testPaperProject() {
     // The test home is shared: a chat left waiting on the user would show in later tests' Inbox checks.
     chat.removeChats([chat.current]); chat2.removeChats([chat2.current])
     print("PASS: paper project (report counts, scaffold once, check after a changed manuscript, one fix round, nothing for other files, errors left are kept and carried, old checks read, link card, a folder made a paper, PAPER.md brief, paper state, [해석] approve/reject, inbox and phone rows)")
+}
+
+// A chat goal (ChatGoal.swift, 끝까지 일하기): the checklist's rules, then a project chat that does not end its work while an
+// item is open: the same AI is sent back, another AI takes over when nothing moved, an item that still does not move waits as
+// blocked, every AI out of usage resumes at the reset, Stop pauses, a failure that moved nothing waits, and a restart goes on.
+func testChatGoal() {
+    let real: (String) -> Bool = { $0 == "abc1234" }
+    var goal = ChatGoal(title: "t", items: ChatGoal.parseItems([["text": "a"], ["text": "b", "done_when": "tests pass"], ["text": "c"]])!)
+    func refused(_ args: [String: Any], user: String = "") -> String? { goal.apply(args, by: "x", userText: user, commitExists: real) }
+    expect(goal.items.map(\.id) == [1, 2, 3] && goal.items[1].doneWhen == "tests pass" && goal.active && ChatGoal.parseItems([]) == nil, "goal_set's checklist")
+    expect(refused(["updates": [["id": 1, "state": "done"]]]) != nil && goal.items[0].state == .todo, "done without evidence is refused")
+    expect(refused(["updates": [["id": 1, "state": "done", "evidence": "commit dead123 made"]]])?.contains("not in this repository") == true, "a made-up commit is refused")
+    expect(refused(["updates": [["id": 1, "state": "done", "evidence": "commit abc1234, tests pass"]]]) == nil && goal.items[0].state == .done, "done with a real commit")
+    expect(refused(["updates": [["id": 2, "state": "skipped", "user_quote": "b는 빼줘"]]]) != nil, "a turn the app started cannot skip")
+    expect(refused(["updates": [["id": 2, "state": "skipped", "user_quote": "b는 빼줘"]]], user: "다 해놔") != nil, "skipping needs the user's own words")
+    expect(refused(["updates": [["id": 2, "state": "skipped", "user_quote": "b는 빼줘"]]], user: "그럼 b는 빼 줘. 나머지는 해") == nil && goal.items[1].state == .skipped, "the user dropped it")
+    expect(refused(["updates": [["id": 3, "state": "blocked"]]]) != nil, "blocked needs what the user must do")
+    expect(refused(["updates": [["id": 3, "state": "blocked", "reason": "마이크 권한 승인이 필요해"]]]) == nil && goal.pausedBy == "blocked" && goal.finishedAt == nil
+           && !goal.active && goal.live, "only the user's item left: it waits for the user")
+    expect(refused(["add": [["text": "d"]]]) == nil && goal.items.last?.id == 4 && goal.active && goal.pausedBy == nil, "a new item opens it again; nothing is dropped")
+    expect(refused(["updates": [["id": 9, "state": "done", "evidence": "file x.md written"]]])?.contains("Unknown item") == true, "an unknown item is refused")
+    expect(ChatGoal.hashes(in: "commit 1a2b3c4d and deadbeef, 12345678 (5f0e2aa1b)") == ["1a2b3c4d", "5f0e2aa1b"], "commit hashes in evidence")
+    // Every AI out of usage: when the first can work again (a weekly limit outlasts the 5-hour one; signed out never comes back).
+    func reading(five: Double, _ fiveReset: TimeInterval?, week: Double = 50, _ weekReset: TimeInterval? = nil, login: Bool = false, at t0: Date) -> AIUsage {
+        var u = AIUsage(name: "u"); u.needsLogin = login
+        u.fiveHour = UsageWindow(usedPercent: 100 - five, resetsAt: fiveReset.map { t0.addingTimeInterval($0) })
+        u.weekly = UsageWindow(usedPercent: 100 - week, resetsAt: weekReset.map { t0.addingTimeInterval($0) }); return u
+    }
+    let t0 = Date(), ua = Account(id: "ua", provider: .claude, name: "A"), ub = Account(id: "ub", provider: .codex, name: "B")
+    expect(Discussion.usableAgain([ua], usage: ["ua": reading(five: 0, 600, week: 0, 86400, at: t0)], now: t0) == t0.addingTimeInterval(86400)
+           && Discussion.usableAgain([ua, ub], usage: ["ua": reading(five: 0, 600, at: t0), "ub": reading(five: 0, 60, login: true, at: t0)], now: t0) == t0.addingTimeInterval(600)
+           && Discussion.usableAgain([ua], usage: ["ua": reading(five: 0, 600, login: true, at: t0)], now: t0) == nil
+           && Discussion.usableAgain([ua], usage: [:], now: t0) == t0.addingTimeInterval(1800), "when the goal can go on after every AI ran out")
+    var saved = Conversation(); saved.goal = goal
+    let loaded = try? JSONDecoder().decode(Conversation.self, from: JSONEncoder().encode(saved))
+    let older = try? JSONDecoder().decode(Conversation.self, from: JSONEncoder().encode(Conversation()))
+    expect(loaded?.goal == goal && older != nil && older?.goal == nil, "the goal is saved with the chat; chats without one still load")
+
+    let root = URL(fileURLWithPath: AccountStore.home).appendingPathComponent("goal-project-" + UUID().uuidString)
+    try! FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    func git(_ args: [String]) -> String { try! ProjectProcess.git(args, root: root.path) }
+    _ = git(["init", "-b", "main"]); _ = git(["config", "user.name", "Fixture"]); _ = git(["config", "user.email", "fixture@example.invalid"])
+    _ = git(["remote", "add", "origin", root.path + "/unused-origin"])
+    try! "Baseline\n".write(to: root.appendingPathComponent("README.md"), atomically: true, encoding: .utf8)
+    _ = git(["add", "README.md"]); _ = git(["commit", "-m", "Initial"])
+    let claude = Account(id: "goal-claude", provider: .claude, name: "GC"), codex = Account(id: "goal-codex", provider: .codex, name: "GX")
+    let model = AppModel()
+    model.accounts = [claude, codex]
+    let chat = Discussion(model: model)
+    chat.configure { $0.mode = 0; $0.soloAccountID = claude.id }
+    chat.change(chat.currentID) { $0.workspace = WorkspaceBinding(roots: [WorkspaceRoot(path: root.path, directory: true)], project: try! ProjectProcess.inspect(root.path)) }
+    let room = chat.currentID
+    let delays = (Discussion.goalResumeDelay, Discussion.goalResetMargin, Discussion.goalLaunchDelay)
+    Discussion.goalResumeDelay = 0.05; Discussion.goalResetMargin = 0; Discussion.goalLaunchDelay = 0.05
+    defer { (Discussion.goalResumeDelay, Discussion.goalResetMargin, Discussion.goalLaunchDelay) = delays }
+    var calls: [String] = [], prompts: [String] = [], n = 0
+    var handler: (Account, String, ToolContext, DebateCancellation) -> Result<String, Answerer.Failure> = { _, _, _, _ in .success("x") }
+    let answer: (Account, String, WorkspaceBinding, DebateCancellation, ((AnswerProgress) -> Void)?) -> Result<String, Answerer.Failure> = { account, prompt, binding, token, _ in
+        if prompt.hasPrefix("[REVIEW]") { return .success("No issues.") }
+        calls.append(account.id); prompts.append(prompt); n += 1
+        return handler(account, prompt, ToolContext(room: room, roots: binding.roots, projectRun: binding.projectRunID, projectGeneration: binding.projectGeneration, asker: account), token)
+    }
+    chat.workspaceAnswer = answer
+    func tool(_ name: String, _ args: [String: Any], _ context: ToolContext) -> Bool { GoalLink.shared.call(name, args, context: context)["isError"] as? Bool == false }
+    var made = 0
+    func commit() -> String {
+        made += 1
+        try! "Change \(made)\n".write(to: root.appendingPathComponent("README.md"), atomically: true, encoding: .utf8)
+        _ = git(["commit", "-am", "Change \(made)"]); return String(git(["rev-parse", "HEAD"]).prefix(9))
+    }
+    func settle(_ seconds: TimeInterval = 30, until done: () -> Bool) {
+        let end = Date().addingTimeInterval(seconds)
+        while Date() < end && !done() { RunLoop.main.run(until: Date().addingTimeInterval(0.03)) }
+    }
+    func idle() -> Bool { !chat.anyRunning && (chat.current.turns.last.map { $0.final != nil || $0.error != nil } ?? false) }
+
+    // An answer that says "all done" with items open is sent back; the review and the end come once the checklist is through.
+    handler = { _, prompt, context, _ in
+        if n == 1 {
+            expect(prompt.contains("call goal_set") && !prompt.contains("[Goal: "), "with no goal the AI is told to set one first")
+            expect(tool("goal_set", ["title": "README", "items": [["text": "one"], ["text": "two"], ["text": "three"]]], context), "goal_set")
+            expect(tool("goal_update", ["updates": [["id": 1, "state": "done", "evidence": "commit " + commit()]]], context), "item one done")
+            expect(!tool("goal_set", ["title": "smaller", "items": [["text": "one"]]], context), "plan lock: no new goal while one is open")
+            return .success("Did one. All done!")
+        }
+        expect(prompt.contains("Goal not finished") && prompt.contains("#2 [todo] two") && prompt.contains("Did one. All done!"), "sent back with the open items and its last reply")
+        let sha = commit()
+        _ = tool("goal_update", ["updates": [["id": 2, "state": "done", "evidence": "commit " + sha], ["id": 3, "state": "done", "evidence": "commit \(sha), tests pass"]]], context)
+        return .success("Did two and three.")
+    }
+    chat.draft = "계획대로 다 해놔"; chat.send()
+    settle { idle() }
+    settle(0.3) { false }
+    expect(calls == [claude.id, claude.id] && chat.current.goal?.finishedAt != nil && chat.current.goal?.doneCount == 3 && chat.current.turns.count == 1
+           && chat.current.turns.last?.final?.contains("Did one. All done!") == true && chat.current.turns.last?.final?.contains("Did two and three.") == true,
+           "an early 'done' is sent back once, the goal ends finished, no turn starts by itself: \(calls) \(chat.current.turns.last?.error ?? "-")")
+    expect(GoalLink.shared.tools(context: ToolContext(room: room, roots: [])).isEmpty, "goal tools only during the work")
+
+    // Nothing moved: another AI takes over; nothing moved again: that item waits as blocked and the rest is finished.
+    calls = []; n = 0
+    handler = { _, _, context, _ in
+        switch n {
+        case 1: _ = tool("goal_set", ["title": "Two", "items": [["text": "stuck"], ["text": "easy"]]], context); return .success("Started.")
+        case 4: _ = tool("goal_update", ["updates": [["id": 2, "state": "done", "evidence": "commit " + commit()]]], context); return .success("Easy one done.")
+        default: return .success("Thinking about it.")
+        }
+    }
+    chat.draft = "다음 계획 시작해"; chat.send()
+    settle { idle() }
+    settle(0.3) { false }
+    let stuck = chat.current.goal
+    expect(calls == [claude.id, claude.id, codex.id, codex.id] && stuck?.items[0].state == .blocked && stuck?.items[0].by == "app"
+           && stuck?.items[1].state == .done && stuck?.pausedBy == "blocked" && chat.current.turns.count == 2,
+           "no progress: another AI, then blocked; only the user's item left waits for the user: \(calls) \(String(describing: stuck?.items.map(\.state)))")
+    expect(chat.current.turns.last?.final?.contains("Easy one done.") == true, "the last answer is shown")
+
+    // Every AI out of usage: the next turn starts by itself at the first reset.
+    chat.dropGoal(room)
+    var limited = AIUsage(name: "u"); limited.fiveHour = UsageWindow(usedPercent: 100, resetsAt: Date().addingTimeInterval(1.5)); limited.weekly = UsageWindow(usedPercent: 10, resetsAt: nil)
+    model.latestUsage = [claude.id: limited]
+    calls = []; n = 0
+    handler = { _, prompt, context, _ in
+        if n == 1 { _ = tool("goal_set", ["title": "Quota", "items": [["text": "only"]]], context); return .failure(.failed("usage limit reached (429)")) }
+        if n == 2 { return .failure(.failed("usage limit reached (429)")) }
+        expect(prompt.contains("[Goal resumed by the app]") && prompt.contains("#1 [todo] only"), "the resumed turn knows why it started")
+        _ = tool("goal_update", ["updates": [["id": 1, "state": "done", "evidence": "commit " + commit()]]], context)
+        return .success("Resumed and done.")
+    }
+    chat.draft = "이것도 해놔"; chat.send()
+    settle { chat.current.goal?.resumeAt != nil && !chat.anyRunning }
+    expect(chat.current.turns.last?.error?.contains(L("자동으로 이어서", "goes on by itself")) == true && chat.current.goal?.active == true, "out of usage: it says when it goes on")
+    settle(15) { chat.current.goal?.finishedAt != nil && idle() }
+    expect(calls == [claude.id, codex.id, claude.id] && chat.current.turns.count == 4 && chat.current.turns.last?.question.hasPrefix(ChatGoal.resumeMark) == true
+           && chat.current.goal?.resumes == 1 && chat.current.turns.last?.final == "Resumed and done.", "at the reset the goal's next turn starts by itself: \(calls)")
+    model.latestUsage = [:]
+
+    // Pause pressed while the goal's turn runs: the AI is not sent back, and the turn's own saves keep the pause.
+    calls = []; n = 0
+    var pressed = false
+    handler = { _, _, context, _ in
+        guard n == 1 else { return .success("Sent back anyway.") }
+        _ = tool("goal_set", ["title": "Pause", "items": [["text": "long"], ["text": "longer"]]], context)
+        while !pressed { Thread.sleep(forTimeInterval: 0.02) }
+        _ = tool("goal_update", ["updates": [["id": 1, "state": "doing"]]], context)
+        return .success("Paused midway.")
+    }
+    chat.draft = "길게 해놔"; chat.send()
+    settle { chat.current.goal?.title == "Pause" }
+    chat.pauseGoal(room); pressed = true
+    settle { idle() }
+    settle(0.3) { false }
+    expect(calls.count == 1 && chat.current.goal?.pausedBy == "user" && chat.current.goal?.items[0].state == .doing && chat.current.turns.count == 5
+           && !chat.anyRunning, "Pause during the turn: not sent back, the pause stays: \(calls) \(chat.current.goal?.pausedBy ?? "-")")
+
+    // The user's own message wakes the paused goal (the checklist stays; no new goal_set); Stop pauses it again.
+    calls = []; n = 0
+    handler = { _, prompt, context, token in
+        expect(prompt.contains("[Goal: Pause]") && !tool("goal_set", ["title": "Other", "items": [["text": "x"]]], context), "the paused goal is woken, not replaced")
+        while !token.isCancelled { Thread.sleep(forTimeInterval: 0.02) }
+        return .failure(.failed("stopped"))
+    }
+    chat.draft = "이어서 해"; chat.send()
+    settle { chat.anyRunning && chat.current.goal?.pausedBy == nil && n == 1 }
+    expect(chat.stop(room: room) == nil, "Stop")
+    settle { !chat.anyRunning }
+    settle(0.3) { false }
+    expect(chat.current.goal?.pausedBy == "user" && chat.current.turns.last?.stoppedBy == "user" && chat.current.turns.count == 6 && calls.count == 1,
+           "Stop pauses the goal; nothing starts by itself: \(chat.current.goal?.pausedBy ?? "-") \(chat.current.turns.last?.stoppedBy ?? "-")")
+
+    // Go on (the strip's button): a turn that fails without moving anything pauses it with the error.
+    calls = []; n = 0
+    handler = { _, _, _, _ in .failure(.failed("socket closed")) }
+    chat.continueGoal(room)
+    settle { chat.current.goal?.pausedBy == "error" && !chat.anyRunning }
+    expect(chat.current.goal?.pausedBy == "error" && chat.current.goal?.pauseReason?.contains("socket closed") == true && chat.current.turns.count == 7,
+           "a failure that moved nothing waits for the user: \(chat.current.goal?.pausedBy ?? "-")")
+
+    // The app starts again with the goal open: it goes on by itself.
+    chat.change(room, save: true) { $0.goal?.pausedBy = nil; $0.goal?.pauseReason = nil }
+    let again = Discussion(model: model)
+    again.workspaceAnswer = answer
+    calls = []; n = 0
+    handler = { _, _, context, _ in
+        _ = tool("goal_update", ["updates": [["id": 1, "state": "done", "evidence": "commit " + commit()], ["id": 2, "state": "blocked", "reason": "실기기에서 확인해야 해"]]], context)
+        return .success("After the restart.")
+    }
+    settle { again.conversation(room).goal?.pausedBy == "blocked" && !again.anyRunning }
+    expect(again.conversation(room).turns.last?.question.hasPrefix(ChatGoal.resumeMark) == true && again.conversation(room).turns.last?.final == "After the restart."
+           && again.conversation(room).goal?.items.map(\.state) == [.done, .blocked], "after a restart the open goal goes on by itself")
+    again.dropGoal(room); chat.dropGoal(room)
+    print("PASS: chat goal (checklist rules, sent back while open, another AI then blocked, usage reset, Stop pauses, failure waits, restart goes on)")
 }

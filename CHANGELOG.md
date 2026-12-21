@@ -21,6 +21,7 @@ The `stable` branch has everything below except the items marked **(Beta)**, whi
 - Team modes (discussion, debate, collaboration, vote) and the poker game were removed; old chats still open.
 
 ### Projects and TODOs
+- **(Beta)** Chat goals: project work keeps going until the checklist you agreed on is done (each item with a commit, test or file) or waits on you; an early "done" is sent back, another AI takes over when nothing moves, and the next turn starts by itself after the time limit, a usage reset or a restart. Work no longer turns into a read-only answer while another chat uses the project: it waits and starts. Pause, go on or end a goal from the strip above the chat.
 - New project from a chat or the + menu: folder, Git, GitHub repository and linked chat; documents-only projects.
 - Project info: the rules files the AIs read, links, folders, and shared project memory.
 - Review by another kind of AI (`ask_peer` before complex work, a review after changes); the final result is pushed once after the review and its fixes.

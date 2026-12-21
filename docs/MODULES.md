@@ -283,21 +283,22 @@ in an isolated test is seen. The list is never dynamically registered or sorted 
 
 1. GitLink
 2. PlanLink
-3. PeerLink
-4. ConveneLink
-5. DelegateLink (sub-room P2: delegate_*, git_merge_sub, sub_report, sub_blocked; left out for consulted AIs like Peer and Convene)
-6. ChatLink
-7. MemoryLink
-8. ProjectMakerLink
-9. TaskLink
-10. TodoAddLink
-11. StorageLink
-12. PictureLink (show_image, 2026-12-01: an answering AI shows an image file from its folders; not for consulted AIs)
-13. ExternalMCP
-14. MendeleyTools
-15. SkillLink
-16. AskLink (2026-12-04: ask_user and run_outside_sandbox, the approval card for any answering AI; left out for consulted AIs)
-17. JobLink (2026-12-04: job_start, job_status, job_stop, long commands the app keeps running after the answer; left out for consulted AIs)
+3. GoalLink (2026-12-21: goal_set, goal_update, a project chat's goal checklist; only for the live attempt of a project turn, like PlanLink)
+4. PeerLink
+5. ConveneLink
+6. DelegateLink (sub-room P2: delegate_*, git_merge_sub, sub_report, sub_blocked; left out for consulted AIs like Peer and Convene)
+7. ChatLink
+8. MemoryLink
+9. ProjectMakerLink
+10. TaskLink
+11. TodoAddLink
+12. StorageLink
+13. PictureLink (show_image, 2026-12-01: an answering AI shows an image file from its folders; not for consulted AIs)
+14. ExternalMCP
+15. MendeleyTools
+16. SkillLink
+17. AskLink (2026-12-04: ask_user and run_outside_sandbox, the approval card for any answering AI; left out for consulted AIs)
+18. JobLink (2026-12-04: job_start, job_status, job_stop, long commands the app keeps running after the answer; left out for consulted AIs)
 
 `shared` alone connects ProjectWork.revokeTools; a fixture hub cannot overwrite that hook.
 The clock defaults to Date(); tests inject time without waiting two hours. `available(context:)` holds the
@@ -1208,8 +1209,11 @@ everything else, Discussion's state above all, stays internal):
   the same confirmation as the sidebar's ⋯); `TodoChats` (P0's seam, all its members);
   `Discussion.meets`/`autoPicked` (Settings' team picks); `reloadPictures(_:turn:done:)` (2026-12-01: the phone page's
   "Load picture again" under an answer's missing pictures, PhoneAccess; the Mac's card calls it inside the module).
-- ToolHub lists AIChat’s eight providers (`shared`, `active`, `tools`, `call`; `MemoryLink.newestTurn` binds session tools to a turn). `SkillLink` exposes `skill_read` to active member and side answers. `SkillLink.assistantSkills()`, `assistantRead(_:)` and `assistantPropose(_:evidence:turn:question:outside:)` (2026-12-06, memory plan 3-5, 3-6; `outside` from assistant memory 3/4: a candidate from a turn that read outside writing is marked `tainted` and goes straight to the Inbox, never a review meeting) are what the App hands the assistant, which has no chat for SkillLink's own gate: global skills only (a project may be an Enterprise one), and a memory candidate from source `assistant` under the same switches as `memory_propose`, one per turn and three a day; tested by `testKnowledgeCandidates`. The app also calls it for Ollama through `RunConditions.readSkill`, which lets AIRuntime replay a read-only skill request without a CLI. `RunConditions.editSkill` lets the app route an Ollama skill write through the same live-turn gate.
+- ToolHub lists AIChat’s nine providers (`shared`, `active`, `tools`, `call`; `MemoryLink.newestTurn` binds session tools to a turn). `SkillLink` exposes `skill_read` to active member and side answers. `SkillLink.assistantSkills()`, `assistantRead(_:)` and `assistantPropose(_:evidence:turn:question:outside:)` (2026-12-06, memory plan 3-5, 3-6; `outside` from assistant memory 3/4: a candidate from a turn that read outside writing is marked `tainted` and goes straight to the Inbox, never a review meeting) are what the App hands the assistant, which has no chat for SkillLink's own gate: global skills only (a project may be an Enterprise one), and a memory candidate from source `assistant` under the same switches as `memory_propose`, one per turn and three a day; tested by `testKnowledgeCandidates`. The app also calls it for Ollama through `RunConditions.readSkill`, which lets AIRuntime replay a read-only skill request without a CLI. `RunConditions.editSkill` lets the app route an Ollama skill write through the same live-turn gate.
   `DelegateLink.enabledKey`/`enabled`: Settings ▸ Chat's "Split into sub-rooms" switch (off by default) writes the key the module reads.
+- `Conversation.goal`, `ChatGoal` (fields, `Item` and its `State`, inits, `open`/`blocked`/`doneCount`/`active`/`live`, `settle`, `fingerprint`,
+  `counts`, `listing`, `resumeMark`) and `GoalLink` (2026-12-21, 끝까지 일하기): the goal is part of the chat's saved record, so its type is
+  public like the record's other values; `GoalLink` is the ninth provider ToolHub lists. `ChatTurn.stoppedBy` is a saved field (who stopped a run).
 - `Conversation.subOf` and `SubRoomLink` (`room`, `split`, `n`, one public init): a sub-room's chat record says which split it works
   for, so it is saved with the chat like `meetingOf` (the chat window and synced copies read the record type).
 - `Conversation.agentOf` and `AgentRoomLink` (`room`, `turn`, `toolUseID`, `description`, `type`, `running`, `failed`,

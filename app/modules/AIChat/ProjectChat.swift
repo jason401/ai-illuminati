@@ -584,6 +584,36 @@ extension Discussion {
         let saidLock = NSLock()
         var said = ""
         let offersRequest = canRequestInput(id)
+        // The chat's goal (ChatGoal.swift): goal_set/goal_update during this run, saved with the chat on every change. Not for a
+        // sub-room, a TODO's own run (task_done ends it) or a model on this Mac picked by hand (a cloud AI checks its work).
+        let goalOn = sub == nil && pickedLocal == nil && !TodoStore.shared.current.items.contains { $0.room == id && $0.state == .running }
+        let owner = host ?? self
+        let readGoal = { owner.conversation(id).goal }
+        var goalStart = goalOn ? (Thread.isMainThread ? readGoal() : DispatchQueue.main.sync(execute: readGoal)) : nil
+        // The user's own work message wakes a goal paused by Pause, Stop or an error: they are steering it again.
+        if !ChatGoal.isResume(question), var paused = goalStart, paused.finishedAt == nil, paused.pausedBy == "user" || paused.pausedBy == "error" {
+            paused.pausedBy = nil; paused.pauseReason = nil; paused.stale = 0
+            goalStart = paused
+            change(id, save: true) { $0.goal = paused }
+        }
+        if goalOn {
+            GoalLink.shared.open(run: run.id, room: id, userText: ChatGoal.isResume(question) ? "" : question,
+                                 root: selected.isDocuments || selected.isFolderless ? nil : selected.root, goal: goalStart) { [weak self] goal in
+                self?.change(id, save: true) { $0.goal = GoalLink.merged($0.goal, goal) }
+            }
+        }
+        defer { if goalOn { GoalLink.shared.close(run: run.id) } }
+        func head() -> String? { selected.isDocuments || selected.isFolderless ? nil : try? ProjectProcess.git(["rev-parse", "HEAD"], root: selected.root) }
+        let turnStart = goalStart?.fingerprint(head: head())
+        // Whether this turn moved the goal (GoalRun decides from it whether the next turn starts by itself after a failure).
+        defer {
+            if goalOn, let goal = GoalLink.shared.goal(run: run.id) {
+                let moved = goal.fingerprint(head: head()) != turnStart
+                GoalLink.shared.change(run: run.id) { $0.turnMoved = moved }
+            }
+        }
+        // Replies of the answers before a goal continuation: shown above the last one, and read by the next AI.
+        var goalShown = "", goalRead = "", goalLast = turnStart, goalSetAside = Set<String>()
         // Before the work starts: what the project looks like, so the review covers only this answer's changes
         // (also when another AI took over after a usage limit).
         let reviewRoot = selected.isFolderless ? Self.chatFolder(id).path : selected.root
@@ -646,6 +676,14 @@ extension Discussion {
             let account = pickedLocal ?? preferred.flatMap { wanted in eligible.first { $0.id == wanted } }
                 ?? AutoPick.choose(workers == nil ? eligible.filter { !autoOff.contains($0.id) } : eligible, usage: model.latestUsage, lock: chatLock, current: config.lastSoloAccountID)
             guard let account else {
+                // Every AI out of usage with the goal open: the next turn starts by itself at the first reset (GoalRun).
+                if goalOn, lastError == nil, GoalLink.shared.goal(run: run.id)?.active == true,
+                   let soon = Self.usableAgain(model.accounts.filter { [.claude, .codex, .gemini].contains($0.provider) && Enterprise.permits($0, lock: chatLock)
+                                                && (workers?.contains($0.id) ?? true) && (workers != nil || !autoOff.contains($0.id)) }, usage: model.latestUsage) {
+                    GoalLink.shared.change(run: run.id) { $0.resumeAt = soon }
+                    end(L("모든 AI의 사용량이 떨어졌어요. Goal은 \(ChatTime.stamp(soon))에 자동으로 이어서 해요. 파일 변경은 보존했어요.",
+                          "Every AI is out of usage. The goal goes on by itself at \(ChatTime.stamp(soon)). Changes are preserved.")); return
+                }
                 // After a failure that nobody could take over: that failure, as before (a TODO's retry reads it).
                 end(lastError ?? (workers != nil
                     ? L("이 TODO에 고른 AI 중 이어서 작업할 계정이 없어요. 파일 변경은 보존했어요.", "None of the AIs picked for this TODO can continue. Changes are preserved.")
@@ -678,6 +716,7 @@ extension Discussion {
                 if !extraNote.isEmpty { instruction += "\n" + extraNote }
                 if account.provider == .ollama { instruction += "\n" + Self.localWorkNote }
                 if keepState { instruction += "\n" + Self.stateRule(current: Self.loadState(id)) }
+                if goalOn { instruction += "\n" + ChatGoal.note(GoalLink.shared.goal(run: run.id), fullAuto: fullAuto) }
                 instruction += "\n[Verified app checkpoint; do not repeat completed operations blindly]\n" + checkpoint + extra
                 let brief = self.briefPrompt(account, chat: id, history: history, question: question).map { account.provider == .ollama ? $0 + "\n\n" + Self.localWorkNote : $0 }
                 let prompt = brief ?? Self.soloContext(rules: rules, transcript: transcript) + "\n[SOLO TURN]\n" + instruction
@@ -712,7 +751,7 @@ extension Discussion {
             let started = Date()
             let ran = AnswerModel()
             saidLock.lock(); said = ""; saidLock.unlock()
-            let result = attempt("", transcript: transcript, fresh: fresh, ran: ran)
+            let result = attempt("", transcript: transcript + goalRead, fresh: fresh.map { $0 + goalRead }, ran: ran)
             run.endAttempt() // All app commands and CLI descendants finish before another AI can write.
             if cancellation.isCancelled { break }
             let splitThisTurn = run.todoWasSplit
@@ -733,8 +772,9 @@ extension Discussion {
                 }
                 let harvest = collectPictures(kept, account: account, since: started, id: id, index: index, cancellation: cancellation, ran: ran)
                 let text = harvest.text
+                let whole = goalShown.isEmpty ? text : goalShown + "\n\n---\n\n**" + L("Goal 이어서", "Goal continues") + " · " + speaker + "**\n\n" + text
                 changeTurn(id, index, save: true) {
-                    $0.final = text; $0.finalBy = speaker; $0.finalModel = ran.name; $0.partial = nil; $0.activity = nil; $0.status = ""
+                    $0.final = whole; $0.finalBy = speaker; $0.finalModel = ran.name; $0.partial = nil; $0.activity = nil; $0.status = ""
                     $0.finalImages = harvest.images.isEmpty ? nil : harvest.images
                     $0.inputRequest = offersRequest && !splitThisTurn ? request : nil
                 }
@@ -744,6 +784,52 @@ extension Discussion {
                     conversation.configuration = saved
                 }
                 if splitThisTurn { end(); return }
+                // The goal (ChatGoal.swift): an answer with items still open is not the end. The same AI goes on; when nothing
+                // moved since the last check (the checklist, HEAD) another AI takes over; when that did not move it either, the
+                // first open item waits as blocked and the rest goes on. The review and the push below run once, at the end.
+                if goalOn, let goal = GoalLink.shared.goal(run: run.id), goal.active, !cancellation.isCancelled {
+                    let now = goal.fingerprint(head: head()), moved = now != goalLast
+                    goalLast = now
+                    // Something moved: the AIs set aside for making no progress may work again.
+                    if moved { excluded.subtract(goalSetAside); goalSetAside = [] }
+                    let stale = moved ? 0 : (goal.stale ?? 0) + 1
+                    var why = "Goal not finished (\(goal.counts)). Continue with the open items; do not redo finished ones."
+                    if stale >= 2, let first = goal.open.first {
+                        GoalLink.shared.change(run: run.id) { g in
+                            guard let i = g.items.firstIndex(where: { $0.id == first.id }) else { return }
+                            g.items[i].state = .blocked; g.items[i].by = "app"; g.items[i].updatedAt = Date()
+                            g.items[i].reason = L("AI를 바꿔 이어서 해도 진전이 없었어요", "No progress, also after another AI took over")
+                            g.stale = 0; g.settle()
+                        }
+                        goalLast = GoalLink.shared.goal(run: run.id)?.fingerprint(head: head())
+                        run.note(L("Goal #\(first.id) 진전 없음 → blocked, 나머지 계속", "Goal #\(first.id) made no progress → blocked, the rest goes on"))
+                        why = "Item #\(first.id) made no progress, also after another AI took over, and now waits as blocked. Continue with the other open items."
+                        preferred = account.id
+                    } else if stale == 1 {
+                        // Another AI takes over when one can; with nobody else the same one gets one more go.
+                        let others = eligible.filter { $0.id != account.id }
+                        if AutoPick.choose(workers == nil ? others.filter { !autoOff.contains($0.id) } : others, usage: model.latestUsage, lock: chatLock, current: nil) != nil {
+                            excluded.insert(account.id); goalSetAside.insert(account.id); preferred = nil
+                            why = "\(speaker) ended its answer with the goal open and nothing moved (no item changed, no commit). Take over the open items."
+                            run.note(L("Goal 진전 없음 → 다른 AI로 교체", "Goal made no progress → another AI takes over"))
+                        } else {
+                            preferred = account.id
+                            why = "Your last answer ended with the goal open and nothing moved (no item changed, no commit). Work on the open items now."
+                        }
+                        GoalLink.shared.change(run: run.id) { $0.stale = 1 }
+                    } else {
+                        preferred = account.id
+                        if goal.stale != 0 { GoalLink.shared.change(run: run.id) { $0.stale = 0 } }
+                    }
+                    if let left = GoalLink.shared.goal(run: run.id), left.active {
+                        goalShown = whole
+                        goalRead = String((goalRead + "\n[" + speaker + "]\n" + text).suffix(8000))
+                        handedFrom = nil
+                        checkpoint = run.checkpoint(why) + "\n[Goal checklist]\n" + left.listing + paperLeft
+                        changeTurn(id, index) { $0.status = L("Goal 이어서 · ", "Goal continues · ") + left.counts; $0.lastActivityAt = Date() }
+                        continue
+                    }
+                }
                 // A model on this Mac made the change and did not commit it (stage 6): a cloud reviewer reads the
                 // diff, fixes what is wrong, runs the tests, commits and reports, in the same turn and with the same backup.
                 if account.provider == .ollama {
@@ -792,8 +878,9 @@ extension Discussion {
                     run.endAttempt()
                     run.nextAttempt()
                     var reviewer: String?, reviewOK = false
+                    let checklist = goalOn ? GoalLink.shared.goal(run: run.id).map { "\n[Goal checklist this work had to finish: check each item marked done against the changes]\n" + $0.listing } ?? "" : ""
                     let findings = reviewChanges(id: id, index: index, worker: account, reviewers: reviewers, binding: workspace,
-                                                 root: reviewRoot, start: start, question: question, reply: text, token: run.attempt) { peer in
+                                                 root: reviewRoot, start: start, question: question + checklist, reply: text, token: run.attempt) { peer in
                         reviewer = self.label(peer); run.setAppStep(0, L("검토: \(self.label(peer))", "Review: \(self.label(peer))"), .doing)
                     } reviewed: { reviewOK = $0 }
                     // A review that could not be done is advice missed, not a failure: the work still pushes (the card says why).
@@ -821,7 +908,7 @@ extension Discussion {
                                 run.setAppStep(1, L("검토 반영", "Apply the review"), .done)
                                 let (shown, counts) = Peer.tally(reply, points: findings.points)
                                 markReview(id: id, index: index, findings, counts: counts)
-                                let combined = text + "\n\n---\n\n**" + L("검수 반영", "After the review") + "**\n\n" + shown
+                                let combined = whole + "\n\n---\n\n**" + L("검수 반영", "After the review") + "**\n\n" + shown
                                 changeTurn(id, index, save: true) {
                                     $0.final = combined; $0.partial = nil; $0.activity = nil; $0.status = ""
                                     $0.inputRequest = offersRequest ? request : nil
@@ -929,7 +1016,27 @@ extension Discussion {
             case .failure(let failure): end(Self.describe(failure)); return
             }
         }
+        // The turn's time is up with the goal open: the next turn goes on by itself (GoalRun), the changes stay.
+        if goalOn, !cancellation.isCancelled, GoalLink.shared.goal(run: run.id)?.active == true {
+            end(L("이 턴의 시간 한도가 지나서 여기서 끊었어요. Goal은 다음 턴에서 자동으로 이어서 해요. 변경은 보존했어요.",
+                  "This turn's time is up. The goal goes on by itself in the next turn. Changes are preserved.")); return
+        }
         end(L("프로젝트 작업을 중지했습니다. 변경은 보존했어요.", "Project work stopped. Changes are preserved."))
+    }
+
+    // When the first of these accounts can work again: one past its limit once every window under AutoPick's bar has reset (a
+    // weekly limit outlasts a 5-hour one); one whose reset is not known (no reading, a limit its reading does not show) in 30
+    // minutes. Signed-out accounts never come back by waiting: with none signed in, nil (the turn fails as before).
+    static func usableAgain(_ accounts: [Account], usage: [String: AIUsage], now: Date = Date()) -> Date? {
+        let signedIn = accounts.filter { usage[$0.id]?.needsLogin != true }
+        guard !signedIn.isEmpty else { return nil }
+        let later = now.addingTimeInterval(1800)
+        return signedIn.map { account -> Date in
+            guard let read = usage[account.id] else { return later }
+            let low = [read.fiveHour, read.weekly].compactMap { $0 }.filter { $0.left(now: now) < AutoPick.threshold }
+            let resets = low.compactMap(\.resetsAt)
+            return low.isEmpty || resets.count < low.count ? later : resets.max() ?? later
+        }.min()
     }
 
     static let deferredPushNote = """

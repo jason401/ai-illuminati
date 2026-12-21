@@ -629,6 +629,8 @@ public final class Discussion: ObservableObject {
         SidebarFold.shared.adoptPins(conversations)
         // Paper projects' [해석] sentences waiting for the author (PaperInbox).
         PaperInbox.shared.start(conversations)
+        // Goals left open when the app quit (ChatGoal.swift) go on once the accounts' usage is known.
+        resumeGoalsAtLaunch()
         // Splits left from before (Delegate.swift): checked against Git and shown as cards, never continued by themselves.
         watchSplits()
         if !SplitStore.shared.rooms().isEmpty {
@@ -667,6 +669,13 @@ public final class Discussion: ObservableObject {
     private func runFinished(_ room: UUID) {
         let stopped = stoppingRooms.contains(room)
         let cancelled = workers[room]?.runCancellation?.isCancelled == true   // also a TODO's stop, which marks no stopping
+        // Who stopped it, kept with the turn (an unexplained stop was a guess before): the user, or the app (a TODO's stop).
+        if stopped || cancelled {
+            change(room, save: true) { c in
+                if let i = c.turns.indices.last, c.turns[i].stoppedBy == nil { c.turns[i].stoppedBy = stopped ? "user" : "app" }
+            }
+        }
+        goalAfterRun(room, stopped: stopped && !sendAfterStop.contains(room))
         runningRooms.remove(room)
         stoppingRooms.remove(room)
         workers[room] = nil
@@ -903,6 +912,7 @@ public final class Discussion: ObservableObject {
     // The app is quitting: every answer stops, and what each answering chat holds now (the reply so far) is saved at once,
     // before the app ends; the next launch finds the turn unfinished (recoverInterrupted).
     public func cancelAll() {
+        for room in runningRooms { change(room) { c in if let i = c.turns.indices.last { c.turns[i].stoppedBy = "quit" } } }
         for worker in workers.values { worker.runCancellation?.cancel() }
         for room in runningRooms { if let chat = conversations.first(where: { $0.id == room }) { ChatStore.save(chat) } }
     }
@@ -1610,9 +1620,9 @@ public final class Discussion: ObservableObject {
         stoppingRooms.remove(id)
         let usage = model.latestUsage
         let rules = model.chatRules.trimmingCharacters(in: .whitespacesAndNewlines)
-        // One member (or one AI picked with @) in a project chat, no way picked, not a TODO's own run: while another chat or
-        // TODO is changing the project, that AI answers read only instead of failing as busy. Only /work still says busy.
-        let rerouteBusy = project && forced == nil && !TodoStore.shared.current.items.contains { $0.room == id && $0.state == .running }
+        // Work in a project chat while another chat or TODO is changing the project waits for it and then starts (acquireWaiting),
+        // instead of answering read only. A TODO's own run still fails as busy: its scheduler tries again without counting.
+        let waitBusy = project && !todoRun
         let debateLeader = Self.modernModes && !team.isEmpty && !team.contains(where: { $0.provider == config.leader }) ? team[0].provider : config.leader
         worker.work.async {
             // Only work that may write takes the repository lock, once its route is known: meetings, opinions and
@@ -1640,19 +1650,18 @@ public final class Discussion: ObservableObject {
                                extra: Route.opinionNote(project: binding.project?.root ?? "", alone: false))
                 worker.endPeer(peer)
             } else if solo && sorting {
-                var route = forced ?? (autoViews ? .all : .work), by: String? = autoViews ? L("규칙", "rule") : nil, busy = false
+                var route = forced ?? (autoViews ? .all : .work), by: String? = autoViews ? L("규칙", "rule") : nil, waited = false
                 if forced == nil && !autoViews {
-                    // Another chat or TODO is changing the project: the judge picks between one and all, so this chat still answers.
-                    busy = ProjectWork.busy(worker.activeWorkspace)
                     worker.changeTurn(id, index) { $0.status = L("한 명이 답할지, 모두 답할지, 작업할지 판정하는 중…", "Deciding: one answer, everyone, or work…") }
-                    (route, by) = worker.decideRoute(question: question, history: history, judges: judges, busy: busy, cancellation: cancellation)
+                    (route, by) = worker.decideRoute(question: question, history: history, judges: judges, cancellation: cancellation)
                     if cancellation.isCancelled { return worker.endSolo(id, index, stopped: true) }
                 }
-                // Judged work but another writer started meanwhile: an opinion instead. Work the user picked (/w) still says it is busy.
+                // Work while another writer holds the project: it waits for its turn and then starts.
                 if route == .work {
-                    do { projectLocks = try ProjectWork.acquire(worker.activeWorkspace) }
-                    catch let error where forced == nil && ProjectWork.isBusy(error.localizedDescription) { busy = true; route = Route.withoutWork(route, question: question) }
-                    catch { return worker.finish(id, index, error: error.localizedDescription) }
+                    do {
+                        guard let got = try worker.acquireWaiting(id, index, wait: waitBusy, cancellation: cancellation) else { return worker.endSolo(id, index, stopped: true) }
+                        projectLocks = got.locks; waited = got.waited
+                    } catch { return worker.finish(id, index, error: error.localizedDescription) }
                 }
                 let name = { (accountID: String) in worker.model.accounts.first { $0.id == accountID }.map(worker.label) ?? accountID }
                 // Opinions never fall back to work: with fewer than two members ready (or picked by the app), the lead answers alone.
@@ -1676,7 +1685,7 @@ public final class Discussion: ObservableObject {
                 let note = route == .work
                     ? localNote ?? Self.routeNote(.work, by: by, names: doers.isEmpty ? team.map(worker.label) : doers.map(name),
                                                   reviewers: autoReview && !checkers.isEmpty ? [L("자동으로 고른 AI가", "an AI the app picks")] : checkers.map(name), forced: forced != nil)
-                    : Self.routeNote(route, by: by, names: answering.map(name), forced: forced != nil, busy: busy)
+                    : Self.routeNote(route, by: by, names: answering.map(name), forced: forced != nil)
                 worker.changeTurn(id, index, save: true) { $0.route = route.route; $0.routeOne = route == .one ? true : nil; $0.routeNote = note }
                 let binding = worker.activeWorkspace ?? worker.soloBinding(id)
                 if route != .work {
@@ -1685,37 +1694,28 @@ public final class Discussion: ObservableObject {
                     let peer = worker.beginPeer(id: id, index: index, question: question, binding: worker.activeWorkspace ?? binding, cancellation: cancellation)
                     worker.runSolo(question: question, history: history, rules: rules, config: config, mentions: answering,
                                    cancellation: cancellation, id: id, index: index,
-                                   extra: Route.opinionNote(project: binding.project?.root ?? "", alone: answering.count == 1, busy: busy))
+                                   extra: Route.opinionNote(project: binding.project?.root ?? "", alone: answering.count == 1))
                     worker.endPeer(peer)
                 } else {
                     let peer = worker.beginPeer(id: id, index: index, question: question, reviewers: checkers, binding: binding, cancellation: cancellation)
                     worker.runSolo(question: question, history: history, rules: rules, config: config, mentions: doers,
-                                   reviewers: checkers, cancellation: cancellation, id: id, index: index, extra: (forced == nil ? Route.workNote() : "") + extra)
+                                   reviewers: checkers, cancellation: cancellation, id: id, index: index,
+                                   extra: (waited ? Route.waitedNote : "") + (forced == nil ? Route.workNote() : "") + extra)
                     worker.endPeer(peer)
                 }
             } else if solo {
-                do { projectLocks = try ProjectWork.acquire(worker.activeWorkspace) }
-                catch let error where rerouteBusy && ProjectWork.isBusy(error.localizedDescription) {
-                    let name = { (accountID: String) in worker.model.accounts.first { $0.id == accountID }.map(worker.label) ?? accountID }
-                    let answering = Array((called.isEmpty ? team.map(\.id) : called).prefix(1))
-                    let note = Self.routeNote(.one, by: L("앱", "the app"), names: answering.map(name), busy: true)
-                    worker.changeTurn(id, index, save: true) { $0.route = RouteChoice.one.route; $0.routeOne = true; $0.routeNote = note }
-                    let binding = worker.activeWorkspace ?? worker.soloBinding(id)
-                    worker.activeWorkspace = Route.opinionView(binding, chatFolder: Self.chatFolder(id).path)
-                    let peer = worker.beginPeer(id: id, index: index, question: question, binding: worker.activeWorkspace ?? binding, cancellation: cancellation)
-                    defer { worker.endPeer(peer) }
-                    return worker.runSolo(question: question, history: history, rules: rules, config: config, mentions: answering,
-                                          cancellation: cancellation, id: id, index: index,
-                                          extra: Route.opinionNote(project: binding.project?.root ?? "", alone: true, busy: true))
-                }
-                catch { return worker.finish(id, index, error: error.localizedDescription) }
+                var waited = false
+                do {
+                    guard let got = try worker.acquireWaiting(id, index, wait: waitBusy, cancellation: cancellation) else { return worker.endSolo(id, index, stopped: true) }
+                    projectLocks = got.locks; waited = got.waited
+                } catch { return worker.finish(id, index, error: error.localizedDescription) }
                 // ask_ai during the answer (Peer.swift); with reviewers (a project chat with two or more members, or none checked) also
                 // a review of what changed, and the lead fixes what is right.
                 let binding = worker.activeWorkspace ?? worker.soloBinding(id)
                 if let localNote { worker.changeTurn(id, index, save: true) { $0.route = RouteChoice.work.route; $0.routeNote = localNote } }
                 let peer = worker.beginPeer(id: id, index: index, question: question, reviewers: reviewers, binding: binding, cancellation: cancellation)
                 worker.runSolo(question: question, history: history, rules: rules, config: config, mentions: called,
-                             reviewers: reviewers, cancellation: cancellation, id: id, index: index, extra: extra)
+                             reviewers: reviewers, cancellation: cancellation, id: id, index: index, extra: (waited ? Route.waitedNote : "") + extra)
                 worker.endPeer(peer)
             } else if !lock() {
                 return

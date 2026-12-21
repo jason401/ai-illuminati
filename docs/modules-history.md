@@ -445,6 +445,7 @@ module is that module's public function now; the block keeps only the chat's par
 | Attachments:48 | a | pictures in the message box, `canSend`, `request`/`requestDebate` (the Enterprise gate before each send) | — |
 | Attachments:209 | a | `setWorkspaceLevel` (session reset + the chat's binding) | — |
 | Attachments:219 | a | `undoWorkspace`: the turn's Undo state; the restore itself is already `WorkspaceBackup` (AIWorkspace) | — |
+| ChatGoal:276 | a | chat goals (2026-12-21, 끝까지 일하기): work waits for a busy project, the goal's next turn after a turn, at a usage reset and after a restart, the strip's pause / go on / end | the lock is `ProjectWork.acquire` (AIProjects); the checklist and its tools are Chat's own (`ChatGoal`, `GoalLink`) |
 | ChatFind:58 | a | find in a chat (jump, step, close) | `ChatFindBar` (a view) shares the file: C1 decides views |
 | ChatSearch:150 | a | open a search result | — |
 | ChatTools:154 | a | `linkChatTools`: sets `ProjectChats.list` (P0 injection) | — |

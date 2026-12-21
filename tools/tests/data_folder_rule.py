@@ -16,7 +16,7 @@ assert hooked == [], hooked
 # C0: every `extension Discussion` is classified in docs/modules-history.md ("Chat, step C0"): a = Chat takes it whole, b = a shell
 # whose logic is another module's public function. A new block fails here until it gets its row (and the table).
 import glob, re
-expected = {'AgentRooms': 'a', 'Attachments': 'aaa', 'ChatFind': 'a', 'ChatSearch': 'a', 'ChatTools': 'a', 'Collaboration': 'a', 'Debate': 'a', 'Delegate': 'b',
+expected = {'AgentRooms': 'a', 'Attachments': 'aaa', 'ChatFind': 'a', 'ChatGoal': 'a', 'ChatSearch': 'a', 'ChatTools': 'a', 'Collaboration': 'a', 'Debate': 'a', 'Delegate': 'b',
             'DeviceSync': 'a', 'Enterprise': 'ab', 'Meeting': 'ba', 'Peer': 'b', 'ProjectChat': 'b', 'ProjectCreate': 'b',
             'RoomDocuments': 'a', 'Route': 'a', 'SidebarProjects': 'a', 'Solo': 'aa', 'SpaceView': 'b', 'SubRoomViews': 'a', 'TodoChatsApp': 'a', 'Vote': 'a'}
 def blocks(text):
@@ -33,7 +33,7 @@ assert not [f for f in glob.glob('app/macos/*.swift') if blocks(Path(f).read_tex
 found = {Path(f).stem: blocks(Path(f).read_text()) for f in sorted(glob.glob('app/modules/AIChat/*.swift'))}
 found = {k: v for k, v in found.items() if v}
 assert {k: len(v) for k, v in found.items()} == {k: len(v) for k, v in expected.items()}, ({k: len(v) for k, v in found.items()}, 'classify new extension Discussion blocks in docs/MODULES.md')
-assert sum(len(v) for v in found.values()) == 27, 'the C0 table has 27 rows'
+assert sum(len(v) for v in found.values()) == 28, 'the C0 table has 28 rows'
 # The chat side calls none of these by name: the app connects them (ChatLinksApp.swift) or the module reads them.
 direct = re.compile(r'PlanLink|DeviceSync\b(?!\.swift)|NativeSessions\.purgeRoom|WorkspaceBackup\.purgeRoom|RoomDocuments\.directory')
 chat = Path('app/modules/AIChat/Discussion.swift').read_text()
@@ -53,10 +53,10 @@ assert [f for f in glob.glob('app/modules/*/*.swift') if re.search(r'^import AII
 assert 'extension ExternalMCP: @retroactive ToolProvider' in Path('app/macos/ExternalMCPTools.swift').read_text(), 'the app makes the outside servers a provider'
 # AI Face is one of the outside servers (the user adds it), started after the bridge's socket; no link or socket of its own.
 assert s.find('ToolHub.shared.start()') < s.find('ExternalMCP.shared.start()') and 'FaceLink' not in s and not Path('app/modules/AIIntegrations/FaceLink.swift').exists()
-# The tool providers in their order (first(where:) picks by it): the app lists them, eight are AIChat's.
+# The tool providers in their order (first(where:) picks by it): the app lists them, nine are AIChat's.
 hub = Path('app/macos/ToolHub.swift').read_text()
 order = re.search(r'static var appProviders: \[ToolProvider\] \{ \[(.*?)\] \}', hub).group(1).replace(' ', '').split(',')
-assert order == ['GitLink.shared', 'PlanLink.shared', 'PeerLink.shared', 'ConveneLink.shared', 'DelegateLink.shared', 'ChatLink.shared',
+assert order == ['GitLink.shared', 'PlanLink.shared', 'GoalLink.shared', 'PeerLink.shared', 'ConveneLink.shared', 'DelegateLink.shared', 'ChatLink.shared',
                  'MemoryLink.shared', 'ProjectMakerLink.shared', 'TaskLink.shared', 'TodoAddLink.shared', 'StorageLink.shared', 'PictureLink.shared', 'ExternalMCP.shared', 'MendeleyTools.shared', 'SkillLink.shared', 'AskLink.shared', 'JobLink.shared', 'AssistantTools.shared', 'AssistantFiles.shared'], order
 # Settings stay in UserDefaults.app (the throwaway home's suite outside the app): no .standard writes in tools, no @AppStorage
 # without store:, and a test suite is a path in a temp folder, since a plain name leaves a plist in ~/Library/Preferences.

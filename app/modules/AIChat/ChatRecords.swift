@@ -111,6 +111,7 @@ public struct ChatTurn: Identifiable, Codable, Equatable {
     public var spaceEdits: [SpaceSyncNote]?  // Spaces this answer changed in the Spaces folder, as checked after it (SpaceLibrary.sync)
     public var followUps: [String]?          // messages sent while it answered that the AI read in this answer (steering)
     public var cutOff: Bool?                 // `final` is a reply cut off before its end (the CLI failed, the app quit): Try again continues it
+    public var stoppedBy: String?            // why a run that did not finish stopped: "user" (Stop), "app" (a TODO's stop, an app cancel), "quit"
     public init(id: UUID = UUID(), question: String, images: [ChatImage]? = nil, status: String = "", entries: [Entry] = [], final: String? = nil, finalImages: [ChatImage]? = nil, finalBy: String? = nil, error: String? = nil, mode: Int? = nil, orderNote: String? = nil, endReason: String? = nil, modeVersion: Int? = nil, tasks: [CollaborationTask]? = nil, artifact: String? = nil, projectCommitted: Bool? = nil, projectPushed: Bool? = nil, backupPath: String? = nil, workspaceChanges: [WorkspaceChange]? = nil, projectLog: [String]? = nil, undone: Bool? = nil, sessionTranscript: String? = nil, debateFocus: String? = nil, maxTurns: Int? = nil, turnsPerAI: Int? = nil, mentions: [String]? = nil, moreAnswers: [Entry]? = nil, partial: String? = nil, partialBy: String? = nil, answerOrder: [String]? = nil, answerNames: [String]? = nil, partials: [String: String]? = nil, finalAccountID: String? = nil, activity: String? = nil, voteOptions: [String]? = nil, votes: [VoteBallot]? = nil, askedAt: Date? = nil, answeredAt: Date? = nil, peerNotes: [Entry]? = nil, peerFolded: Bool? = nil, route: ChatRoute? = nil, routeNote: String? = nil, routeOne: Bool? = nil, meetingRoom: UUID? = nil, plan: [WorkStep]? = nil, planNote: String? = nil, lastActivityAt: Date? = nil, waitingApproval: Bool? = nil, spaceDraft: SpaceDraftNote? = nil, spaceEdits: [SpaceSyncNote]? = nil) {
         self.id = id
         self.question = question
@@ -327,6 +328,8 @@ public struct Conversation: Identifiable, Codable {
     public var agentOf: AgentRoomLink?
     // Messages sent while it answered, waiting for the answer to end (Discussion.flushQueue sends them together).
     public var queued: [QueuedMessage]?
+    // What the user asked this project chat to finish (ChatGoal.swift): the work goes on until every item is done or blocked.
+    public var goal: ChatGoal?
 
     // Something worth keeping: messages, materials or a linked folder. A chat with only settings is
     // "blank": it is not kept in the list once you leave it.

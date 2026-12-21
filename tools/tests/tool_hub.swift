@@ -29,7 +29,7 @@ func testToolHub() {
            "a tool's JSON is found past brackets in the text around it")
     expect((AssistantApp.jsonPart("```json\n[{\"b\": 2}]\n```") as? [[String: Any]])?.first?["b"] as? Int == 2, "fenced JSON is found")
     expect(AssistantApp.jsonPart("no json [here]") == nil, "text without JSON gives nil")
-    let expected: [ToolProvider] = [GitLink.shared, PlanLink.shared, PeerLink.shared,
+    let expected: [ToolProvider] = [GitLink.shared, PlanLink.shared, GoalLink.shared, PeerLink.shared,
         ConveneLink.shared, DelegateLink.shared, ChatLink.shared, MemoryLink.shared, ProjectMakerLink.shared, TaskLink.shared,
         TodoAddLink.shared, StorageLink.shared, PictureLink.shared, ExternalMCP.shared, MendeleyTools.shared, SkillLink.shared, AskLink.shared, JobLink.shared, AssistantTools.shared, AssistantFiles.shared]
     let actual = ToolHub.appProviders

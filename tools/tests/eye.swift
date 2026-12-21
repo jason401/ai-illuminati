@@ -409,6 +409,52 @@ func testEye() {
     expect(!EyeMinimizedFilter.allow("오늘 저녁에 파스타 먹을까", isApp: minApps) && !EyeMinimizedFilter.allow("뉴스에서 그러는데", isApp: minApps)
            && !EyeMinimizedFilter.allow("사파리 열지 마", isApp: minApps), "W8: minimized mode ignores ambient speech and negations")
 
+    // W7: Adaptive pause (0.45 / 0.8 / 1.0 s), mid-sentence pause protection, early reversible actions, and steering.
+    for completed in ["사파리 열어줘", "스크롤 내려", "보내기 버튼 어디 있어?", "open Safari", "새로고침해"] {
+        expect(EyeSpeech.pauseDuration(for: completed) == 0.45, "W7 completed pause 0.45s: " + completed)
+    }
+    let midPauses = ["사파리 열고", "크롬 열어서", "메일 켜고", "메모 띄우고", "스크롤 내리고",
+                     "전체 선택하고", "주소창 클릭하고", "사파리 열고 그리고", "open Safari and", "메일 열고 다음에"]
+    var cutCount = 0
+    for mid in midPauses {
+        if EyeSpeech.pauseDuration(for: mid) < 0.95 { cutCount += 1 }
+        var p = EyeSpeech.Phrase()
+        let t = Date(timeIntervalSince1970: 8000)
+        _ = p.heard(mid, final: true, at: t)
+        if p.take(now: t.addingTimeInterval(0.85)) != nil { cutCount += 1 }
+    }
+    expect(cutCount == 0, "W7: 0/10 mid-sentence pauses (0.85s) cut early")
+
+    // Early start: 10 positive reversible clauses start early; 5 negated/quoted/click/type never start early.
+    let w7Apps: (String) -> Bool = { ["사파리", "safari", "크롬", "chrome", "메일", "계산기", "메모", "파인더"].contains($0.lowercased()) }
+    let earlyOK = ["사파리 열고", "크롬 열어서", "메일 켜고", "계산기 띄우고", "메모 열고",
+                   "파인더 열어서", "사파리로 가서", "스크롤 내리고", "스크롤 올리고", "open Safari"]
+    expect(earlyOK.filter { EyeSpeech.earlyAction(clause: $0, isApp: w7Apps) != nil }.count == 10, "W7: 10/10 early reversible clauses")
+    let earlyNo = ["사파리 열지 말고", "\"사파리 열고\"라고 써", "보내기 버튼 누르고", "안녕하세요라고 쓰고", "메일 말고"]
+    expect(earlyNo.filter { EyeSpeech.earlyAction(clause: $0, isApp: w7Apps) != nil }.isEmpty, "W7: 0/5 unsafe/negated clauses start early")
+
+    // Steering: 15 correction / append / replace cases.
+    let steerCases: [(String, String)] = [
+        ("아니 크롬으로 열어", "correct"), ("그거 말고 메일로 가", "correct"), ("말고 사파리 열어", "correct"),
+        ("대신 계산기 켜줘", "correct"), ("no open Chrome", "correct"), ("사파리 말고 크롬 열어", "correct"),
+        ("그리고 새 탭 열어", "append"), ("그 다음에 새로고침", "append"), ("또 스크롤 내려", "append"),
+        ("also open Mail", "append"), ("and then scroll down", "append"),
+        ("메모 열어줘", "replace"), ("오늘 날씨 검색해", "replace"), ("보내기 버튼 어디 있어", "replace"), ("창 닫아", "replace"),
+    ]
+    var steerRight = 0
+    for (said, want) in steerCases {
+        let got: String
+        switch EyeSteer.classify(said, running: true) {
+        case .correct: got = "correct"
+        case .append: got = "append"
+        case .replace: got = "replace"
+        }
+        if got == want { steerRight += 1 }
+    }
+    expect(steerRight == 15, "W7: steering classification \(steerRight)/15")
+    let dropped = EyeSteer.droppingEarly([("사파리 열어", .open("사파리")), ("애플 닷컴 들어가", .url("https://apple.com"))], early: [.open("사파리")])
+    expect(dropped.count == 1 && dropped[0].intent.code == "url:https://apple.com", "W7: early-done clause dropped from final utterance")
+
     // ⌃Space: macOS keeps it while "Select the previous input source" is on with that key.
     func hotKey(_ on: Bool, _ modifiers: Int) -> [String: Any] { ["60": ["enabled": NSNumber(value: on), "value": ["parameters": [32, 49, modifiers].map(NSNumber.init(value:))]]] }
     expect(EyeHands.systemTakesControlSpace(hotKey(true, 262144)), "the input source shortcut on ⌃Space takes it")

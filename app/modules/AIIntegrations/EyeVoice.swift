@@ -27,33 +27,114 @@ public enum EyeSpeech {
         return key.count < 2 ? .nothing : .goal(trimmed)   // "음", "어", a cough
     }
 
-    /// The transcriber's pieces joined into one sentence: final pieces wait until the speaker has paused for `pause`
-    /// with nothing new being heard; a stop word alone stops at once.
+    /// Adaptive end-of-utterance silence threshold (W7): avoids cutting Korean mid-sentence pauses while staying fast
+    /// on completed requests.
+    /// - Completed ending (줘/해/봐/요/라/자/./?/! or complete English verb): 0.45 s
+    /// - Connecting ending (고/해서/하고/그리고/다음에/면서/and/then): 1.0 s
+    /// - Otherwise: 0.8 s
+    public static func pauseDuration(for text: String) -> TimeInterval {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return 0.8 }
+        let lower = trimmed.lowercased()
+        let noPunct = trimmed.trimmingCharacters(in: CharacterSet(charactersIn: ","))
+        let lastWord = lower.split(whereSeparator: \.isWhitespace).last.map { String($0).trimmingCharacters(in: .punctuationCharacters) } ?? ""
+        let connectingWords: Set<String> = ["그리고", "그다음", "그다음에", "다음에", "그리고나서", "그러고", "and", "then", "after", "or"]
+        if connectingWords.contains(lastWord) { return 1.0 }
+        let connectingSuffixes = ["열고", "켜고", "띄우고", "들어가고", "가고", "검색하고", "찾고", "누르고", "클릭하고", "쓰고", "입력하고", "치고",
+                                  "닫고", "내리고", "올리고", "선택하고", "복사하고", "붙여넣고", "저장하고", "실행하고",
+                                  "열어서", "켜서", "띄워서", "들어가서", "가서", "검색해서", "찾아서", "눌러서", "클릭해서", "선택해서",
+                                  "복사해서", "실행해서", "이동해서", "이동하고", "접속해서", "접속하고", "하고", "해서", "면서", "말고"]
+        if connectingSuffixes.contains(where: { noPunct.hasSuffix($0) }) { return 1.0 }
+        if [".", "?", "!"].contains(where: { trimmed.hasSuffix($0) }) { return 0.45 }
+        let doneSuffixes = ["줘", "해", "봐", "요", "라", "자", "까", "어", "야", "지", "닫아", "내려", "올려", "켜", "꺼", "써", "쳐", "눌러", "열어", "지워", "멈춰"]
+        if doneSuffixes.contains(where: { noPunct.hasSuffix($0) }) { return 0.45 }
+        let englishLeads = ["open ", "launch ", "switch to ", "go to ", "scroll ", "click ", "press ", "type ", "search ", "close ", "new tab", "refresh", "reload", "undo", "copy", "paste", "save"]
+        if englishLeads.contains(where: { lower.hasPrefix($0) || lower == $0 }) && !connectingWords.contains(lastWord) { return 0.45 }
+        return 0.8
+    }
+
+    /// W7 early start: extracts a reversible, unambiguous, non-negated action from a finalized connecting clause while
+    /// the speaker is still finishing the sentence. Only app open/switch and scroll may run early.
+    public static func earlyAction(clause: String, isApp: (String) -> Bool) -> EyeIntent? {
+        let trimmed = clause.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.contains("\""), !trimmed.contains("'"), !trimmed.contains("“"), !trimmed.contains("‘") else { return nil }
+        let lower = trimmed.lowercased()
+        if ["말고", "지마", "지 마", "안 ", "don't", "dont", "never", "not "].contains(where: { lower.contains($0) }) { return nil }
+        let parts = EyeIntents.parse(trimmed, isApp: isApp)
+        guard let first = parts.first else { return nil }
+        switch first.intent {
+        case .open, .switchTo, .scroll: return first.intent
+        default: return nil
+        }
+    }
+
+    /// The transcriber's pieces joined into one sentence: tracks turnID, adaptive pause (0.45 / 0.8 / 1.0 s) counted
+    /// from the last text change (not finalization arrival), early finalized connecting clauses, and stall detection.
     struct Phrase {
         static let pause: TimeInterval = 0.8
         /// Words heard but never finished for this long: the panel asks to say it again.
         static let stall: TimeInterval = 5
+        private(set) var turnID = UUID()
         private(set) var pending = ""
         private(set) var volatile = ""
+        private(set) var emittedClauses: [String] = []
         private var lastHeard = Date.distantPast
+        private var lastTextChange = Date.distantPast
         /// What the panel shows in gray.
         var shown: String { [pending, volatile].filter { !$0.isEmpty }.joined(separator: " ") }
+        var currentPause: TimeInterval { EyeSpeech.pauseDuration(for: pending.isEmpty ? volatile : shown) }
 
         /// `.stop` at once for a stop word said alone, else nil (the sentence comes from `take`).
-        mutating func heard(_ text: String, final: Bool, at now: Date) -> Heard? {
+        /// Also returns a newly finalized connecting clause (deduplicated per turn) in `earlyClause` when available.
+        mutating func heard(_ text: String, final: Bool, at now: Date, earlyClause: inout String?) -> Heard? {
             let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let beforeShown = shown
+            if beforeShown.isEmpty && !text.isEmpty {
+                turnID = UUID()
+                emittedClauses = []
+            }
             lastHeard = now
-            guard final else { volatile = text; return nil }
+            if !final {
+                if text != volatile { volatile = text; lastTextChange = now }
+                return nil
+            }
             volatile = ""
-            if pending.isEmpty, EyeSpeech.heard(text) == .stop { return .stop }
-            if !text.isEmpty { pending = pending.isEmpty ? text : pending + " " + text }
+            if pending.isEmpty, EyeSpeech.heard(text) == .stop {
+                clear()
+                return .stop
+            }
+            if !text.isEmpty {
+                let nextPending = pending.isEmpty ? text : pending + " " + text
+                if nextPending != beforeShown { lastTextChange = now }
+                pending = nextPending
+                // Check if this finalized piece ended a connecting clause ("사파리 열고", "크롬 열어서", ...).
+                let splitClauses = EyeIntents.split(pending)
+                if let candidate = splitClauses.first, !emittedClauses.contains(candidate),
+                   EyeSpeech.pauseDuration(for: pending) >= 1.0 || splitClauses.count > 1 {
+                    emittedClauses.append(candidate)
+                    earlyClause = candidate
+                }
+            }
             return nil
         }
 
-        /// The finished sentence once the speaker has paused, else nil.
+        mutating func heard(_ text: String, final: Bool, at now: Date) -> Heard? {
+            var ignored: String? = nil
+            return heard(text, final: final, at: now, earlyClause: &ignored)
+        }
+
+        /// Remaining delay until `take` should fire, or nil when nothing is pending.
+        func remainingPause(now: Date) -> TimeInterval? {
+            guard !pending.isEmpty, volatile.isEmpty else { return nil }
+            let elapsed = now.timeIntervalSince(lastTextChange)
+            return max(0, EyeSpeech.pauseDuration(for: pending) - elapsed)
+        }
+
+        /// The finished sentence once the speaker has paused for `pauseDuration(for: pending)`, else nil.
         mutating func take(now: Date) -> Heard? {
-            guard !pending.isEmpty, volatile.isEmpty, now.timeIntervalSince(lastHeard) >= Self.pause else { return nil }
-            defer { pending = "" }
+            let need = EyeSpeech.pauseDuration(for: pending)
+            guard !pending.isEmpty, volatile.isEmpty, now.timeIntervalSince(lastTextChange) >= need else { return nil }
+            defer { clear() }
             return EyeSpeech.heard(pending)
         }
 
@@ -64,7 +145,7 @@ public enum EyeSpeech {
             return .unclear(shown)
         }
 
-        mutating func clear() { pending = ""; volatile = "" }
+        mutating func clear() { pending = ""; volatile = ""; emittedClauses = []; turnID = UUID() }
     }
 }
 
@@ -73,12 +154,18 @@ public enum EyeSpeech {
 @MainActor public final class EyeVoice {
     /// What is being heard (gray in the panel); "" when nothing.
     public var hearing: ((String) -> Void)?
-    /// A finished sentence or a stop word.
+    /// A finished sentence or a stop word, with its turn ID.
     public var heard: ((EyeSpeech.Heard) -> Void)?
+    /// W7: a finalized connecting clause emitted mid-utterance with the current turn ID for early reversible start.
+    public var clause: ((UUID, String) -> Void)?
+    /// W7: fired briefly after volatile text pauses (~0.2 s) so the app may run a speculative decide on clean checkpoint C.
+    public var paused: ((UUID, String) -> Void)?
     /// A step while starting (the first download of the Korean transcriber).
     public var said: ((String) -> Void)?
     /// Why listening stopped by itself: no permission, no transcriber, the microphone went away.
     public var failed: ((String) -> Void)?
+    /// Current utterance's turn ID.
+    public var currentTurnID: UUID { phrase.turnID }
     private(set) var listening = false
 
     private var generation = 0
@@ -86,6 +173,9 @@ public enum EyeSpeech {
     private var analyzer: SpeechAnalyzer?
     private var input: AsyncStream<AnalyzerInput>.Continuation?
     private var tasks: [Task<Void, Never>] = []
+    private var pauseTimer: Task<Void, Never>?
+    private var stallTimer: Task<Void, Never>?
+    private var specTimer: Task<Void, Never>?
     private var phrase = EyeSpeech.Phrase()
 
     public init() {}
@@ -134,14 +224,6 @@ public enum EyeSpeech {
                     self.fail(L("받아쓰기가 멈췄어요: ", "Transcription stopped: ") + error.localizedDescription)
                 }
             })
-            // Finished sentences come out once the speaker pauses, also when nothing new is heard.
-            tasks.append(Task { [weak self] in
-                while !Task.isCancelled {
-                    try? await Task.sleep(nanoseconds: 200_000_000)
-                    guard let self, self.generation == mine else { return }
-                    if let heard = self.phrase.take(now: Date()) ?? self.phrase.stalled(now: Date()) { self.hearing?(self.phrase.shown); self.heard?(heard) }
-                }
-            })
             let engine = AVAudioEngine()
             let node = engine.inputNode
             let natural = node.outputFormat(forBus: 0)
@@ -163,6 +245,9 @@ public enum EyeSpeech {
     public func stop() {
         generation += 1
         listening = false
+        pauseTimer?.cancel(); pauseTimer = nil
+        stallTimer?.cancel(); stallTimer = nil
+        specTimer?.cancel(); specTimer = nil
         engine?.inputNode.removeTap(onBus: 0)
         engine?.stop()
         engine = nil
@@ -177,9 +262,55 @@ public enum EyeSpeech {
     }
 
     private func take(_ text: String, final: Bool) {
-        let stop = phrase.heard(text, final: final, at: Date())
-        hearing?(phrase.shown)
-        if let stop { heard?(stop) }
+        let now = Date()
+        var early: String? = nil
+        let stop = phrase.heard(text, final: final, at: now, earlyClause: &early)
+        let tid = phrase.turnID
+        let shown = phrase.shown
+        hearing?(shown)
+        if let stop {
+            pauseTimer?.cancel(); stallTimer?.cancel(); specTimer?.cancel()
+            heard?(stop)
+            return
+        }
+        if let early { clause?(tid, early) }
+        rescheduleTimers(mine: generation, turnID: tid, shown: shown, now: now)
+    }
+
+    // W7: exact cancellable timers replacing the 200 ms polling loop.
+    private func rescheduleTimers(mine: Int, turnID: UUID, shown: String, now: Date) {
+        pauseTimer?.cancel(); pauseTimer = nil
+        stallTimer?.cancel(); stallTimer = nil
+        specTimer?.cancel(); specTimer = nil
+
+        if let wait = phrase.remainingPause(now: now) {
+            pauseTimer = Task { [weak self] in
+                if wait > 0 { try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000)) }
+                guard !Task.isCancelled, let self, self.generation == mine else { return }
+                if let done = self.phrase.take(now: Date()) {
+                    self.hearing?(self.phrase.shown)
+                    self.heard?(done)
+                }
+            }
+        }
+        if !phrase.volatile.isEmpty {
+            let stallDelay = EyeSpeech.Phrase.stall
+            stallTimer = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64(stallDelay * 1_000_000_000))
+                guard !Task.isCancelled, let self, self.generation == mine else { return }
+                if let stalled = self.phrase.stalled(now: Date()) {
+                    self.hearing?(self.phrase.shown)
+                    self.heard?(stalled)
+                }
+            }
+        }
+        if !shown.isEmpty {
+            specTimer = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 200_000_000)
+                guard !Task.isCancelled, let self, self.generation == mine, self.phrase.shown == shown else { return }
+                self.paused?(turnID, shown)
+            }
+        }
     }
 
     private func fail(_ why: String) {

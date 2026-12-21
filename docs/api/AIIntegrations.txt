@@ -254,7 +254,9 @@ EyeSpeech.Heard.nothing | case nothing
 EyeSpeech.Heard.reply(_:) | case reply(String)
 EyeSpeech.Heard.stop | case stop
 EyeSpeech.Heard.unclear(_:) | case unclear(String)
+EyeSpeech.earlyAction(clause:isApp:) | static func earlyAction(clause: String, isApp: (String) -> Bool) -> EyeIntent?
 EyeSpeech.heard(_:) | static func heard(_ text: String) -> EyeSpeech.Heard
+EyeSpeech.pauseDuration(for:) | static func pauseDuration(for text: String) -> TimeInterval
 EyeSpeed | enum EyeSpeed
 EyeSpeed.balanced | case balanced
 EyeSpeed.deliberate | case deliberate
@@ -263,6 +265,12 @@ EyeSpeed.init(rawValue:) | init?(rawValue: String)
 EyeSpeed.moveDuration | var moveDuration: TimeInterval { get }
 EyeSpeed.title | var title: String { get }
 EyeSpeed.typeInterval | var typeInterval: TimeInterval { get }
+EyeSteer | enum EyeSteer
+EyeSteer.append(_:) | case append(String)
+EyeSteer.classify(_:running:) | static func classify(_ text: String, running: Bool) -> EyeSteer
+EyeSteer.correct(_:) | case correct(String)
+EyeSteer.droppingEarly(_:early:) | static func droppingEarly(_ clauses: [(text: String, intent: EyeIntent)], early: [EyeIntent]) -> [(text: String, intent: EyeIntent)]
+EyeSteer.replace(_:) | case replace(String)
 EyeStep | struct EyeStep
 EyeStep.State | enum State
 EyeStep.State.cancelled | case cancelled
@@ -317,10 +325,13 @@ EyeTurns.silent(now:) | func silent(now: Date) -> Bool
 EyeTurns.turn(_:) | func turn(_ id: UUID) -> EyeTurn?
 EyeTurns.understood(_:_:at:) | mutating func understood(_ id: UUID, _ steps: [EyeStep], at now: Date = Date())
 EyeVoice | @MainActor final class EyeVoice
+EyeVoice.clause | @MainActor var clause: ((UUID, String) -> Void)?
+EyeVoice.currentTurnID | @MainActor var currentTurnID: UUID { get }
 EyeVoice.failed | @MainActor var failed: ((String) -> Void)?
 EyeVoice.heard | @MainActor var heard: ((EyeSpeech.Heard) -> Void)?
 EyeVoice.hearing | @MainActor var hearing: ((String) -> Void)?
 EyeVoice.init() | @MainActor init()
+EyeVoice.paused | @MainActor var paused: ((UUID, String) -> Void)?
 EyeVoice.said | @MainActor var said: ((String) -> Void)?
 EyeVoice.start() | @MainActor func start() async
 EyeVoice.stop() | @MainActor func stop()

@@ -211,3 +211,45 @@ public enum EyeMinimizedFilter {
         }
     }
 }
+
+/// W7 mid-flight steering classifier: while Eye is working, distinguishes correcting remaining steps ("아니 구글로"),
+/// appending extra steps ("그리고 새 탭도"), and replacing with a new goal.
+public enum EyeSteer: Equatable {
+    case correct(String)
+    case append(String)
+    case replace(String)
+
+    public static func classify(_ text: String, running: Bool) -> EyeSteer {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard running else { return .replace(trimmed) }
+        let lower = trimmed.lowercased()
+        let correctionLeads = ["아니야 ", "아니요 ", "아니 ", "그거 말고 ", "그거말고 ", "말고 ", "대신 ", "취소하고 ", "아니다 ",
+                               "no ", "no, ", "nope ", "wait ", "instead ", "not that ", "actually "]
+        for lead in correctionLeads where lower.hasPrefix(lead) {
+            let rest = String(trimmed.dropFirst(lead.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !rest.isEmpty { return .correct(rest) }
+        }
+        if let r = trimmed.range(of: " 말고 ") {
+            let rest = String(trimmed[r.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !rest.isEmpty { return .correct(rest) }
+        }
+        let appendLeads = ["그리고 ", "그 다음에 ", "그다음에 ", "그 다음 ", "그다음 ", "다음에 ", "또 ", "추가로 ", "거기에 ",
+                           "and then ", "then ", "and ", "also ", "plus "]
+        for lead in appendLeads where lower.hasPrefix(lead) {
+            let rest = String(trimmed.dropFirst(lead.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !rest.isEmpty { return .append(rest) }
+        }
+        return .replace(trimmed)
+    }
+
+    /// Removes an already-early-executed leading clause from the final utterance's parsed clauses so it never runs twice.
+    public static func droppingEarly(_ clauses: [(text: String, intent: EyeIntent)], early: [EyeIntent]) -> [(text: String, intent: EyeIntent)] {
+        guard !early.isEmpty else { return clauses }
+        var remaining = clauses
+        for doneIntent in early {
+            guard let first = remaining.first, first.intent.code == doneIntent.code else { break }
+            remaining.removeFirst()
+        }
+        return remaining
+    }
+}

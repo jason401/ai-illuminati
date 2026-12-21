@@ -1412,6 +1412,11 @@ Eye window, minimize and Esc×2 (2026-12-22, W8): `EyeEscGuard` (two Esc presses
 right top snap & remembered origin), `EyeMinimizedFilter` (executes only parsed commands/stop while minimized, ignoring
 ambient speech), and `MacControl.Session.doubleEscStop` (Eye sessions only; other AIs stay single-Esc); ⌘D is key-window
 only (`EyeWindow.performKeyEquivalent`), never global; tested in mode2 `testEye`.
+Eye voice timing, early start and steering (2026-12-22, W7): `EyeSpeech.pauseDuration(for:)` (0.45 s completed / 1.0 s
+connecting / 0.8 s default), `EyeSpeech.earlyAction(clause:isApp:)` (positive reversible clauses only), `EyeVoice.clause`,
+`EyeVoice.paused`, `EyeVoice.currentTurnID` (cancellable timers replacing 200 ms polling), and `EyeSteer` (`classify`,
+`droppingEarly`) for mid-flight correction/append/replace and speculative `decide` on clean checkpoint C; tested in mode2
+`testEye`.
 
 Eye of Providence (2026-12-21): `EyeScreen` (macOS 14+) streams the main display at 1x points with ScreenCaptureKit, AI
 Illuminati's own windows left out, and counts a 16-point tile as changed only when its pixels differ; `versions`,

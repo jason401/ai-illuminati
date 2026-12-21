@@ -1,13 +1,15 @@
 """The one answer Eye of Providence's model may give each tick, and the check that keeps decoding inside it.
 
 The answer is the JSON Qwen3-VL and Qwen3.5 already write for pointing ({"point_2d": [x, y]}, 0..1000 across and down
-the whole screen); a short line of our own ("click 2 512 300") made the 2B model point far worse on a real screen
+the current image); a short line of our own ("click 2 512 300") made the 2B model point far worse on a real screen
 (2 of 10 against 9 of 10, 2026-12-21). One spelling only, so a prefix check is enough:
 
     {"action": "click", "point_2d": [X, Y]}            also double_click, right_click
     {"action": "scroll", "point_2d": [X, Y], "direction": "up"}    or "down"
     {"action": "type", "text": "TEXT"}                 no quote or newline inside: Return is a key
     {"action": "key", "keys": "cmd+l"}                 the app allows a short list
+    {"action": "drag", "point_2d": [X, Y], "to": [X2, Y2]}
+    {"action": "open_app", "app": "Calculator"}
     {"action": "wait"}
     {"action": "done", "text": "SUMMARY"}
     {"action": "ask", "text": "QUESTION"}
@@ -28,6 +30,8 @@ def _point(verb):
 
 TEMPLATES = [_point(v) for v in POINT] + [
     [START + 'scroll", "point_2d": [', INT, ", ", INT, '], "direction": "', ("up", "down"), '"}'],
+    [START + 'drag", "point_2d": [', INT, ", ", INT, '], "to": [', INT, ", ", INT, "]}"],
+    [START + 'open_app", "app": "', ("Safari", "Chrome", "TextEdit", "Calculator", "Preview"), '"}'],
     [START + 'type", "text": "', STR, '"}'],
     [START + 'key", "keys": "', STR, '"}'],
     [START + 'wait"}'],
@@ -43,16 +47,16 @@ def _match(template, text):
             return "prefix"
         if part is INT:
             n = 0
-            while n < len(text) and n < 5 and text[n].isdigit():
+            while n < len(text) and n < 5 and "0" <= text[n] <= "9":
                 n += 1
             digits = text[:n]
-            if not digits or len(digits) > 4 or int(digits) > 1000:
+            if not digits or (len(digits) > 1 and digits[0] == "0") or len(digits) > 4 or int(digits) > 1000:
                 return None
             text = text[n:]
         elif part is STR:
             end = text.find('"')
             body = text if end < 0 else text[:end]
-            if "\n" in body or "\\" in body or len(body) > MAX_TEXT:
+            if any(ord(c) < 32 for c in body) or "\\" in body or len(body) > MAX_TEXT:
                 return None
             if end < 0:
                 return "prefix"
@@ -83,7 +87,7 @@ def finished(text):
 
 
 def parse(text):
-    """{"do": action, "x", "y" (0..1000 of the screen), "dir", "text"} for a whole answer, else None."""
+    """{"do": action, "x", "y" (0..1000 of the image), "dir", "text"} for a whole answer, else None."""
     if not complete(text.strip()):
         return None
     value = json.loads(text)
@@ -91,6 +95,10 @@ def parse(text):
     out = {"do": verb}
     if "point_2d" in value:
         out["x"], out["y"] = value["point_2d"]
+    if verb == "drag":
+        out["to"] = value["to"]
+    if verb == "open_app":
+        out["text"] = value["app"]
     if verb == "scroll":
         out["dir"] = value["direction"]
     for key in ("text", "keys"):

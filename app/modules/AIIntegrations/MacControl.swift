@@ -242,6 +242,7 @@ extension MacControl {
         /// Asked right before every event (and after every card): a reason not to act now, e.g. Eye of Providence's
         /// "the screen changed where the model looked". Main actor only.
         var eyeCard: ((Bool) -> Void)?
+        var posting = false   // after the first character or mouse-down, until the gesture ends
         public var recheck: (() -> String?)?
         /// Return and Enter alone ask too (Eye of Providence: a small model's Return may send a form).
         public var riskyReturn = false
@@ -534,8 +535,10 @@ extension MacControl {
             let action = L("끌기", "Drag") + " (\(Int(from.x)), \(Int(from.y))) → (\(Int(to.x)), \(Int(to.y)))"
             // Both ends count: the app it starts in and the app it drops onto are each checked (and asked) on their own.
             let verb: (String) -> String = { L(subject(say) + " \($0)에서 끌어 옮기려고 해요", "\(say) wants to drag in \($0)") }
+            // Eye also checks labels at both ends, even for an already permitted app.
+            let risk = session.account.id == EyeHands.accountID ? (labels(at: from) + labels(at: to)).compactMap(risky).first : nil
             let target = try await permit(session, capability: .input, action: action, verb: verb, detail: "", typing: false,
-                                          resolve: { self.target(app(at: from)) })
+                                          risky: risk, resolve: { self.target(app(at: from)) })
             let drop = try await permit(session, capability: .input, action: action, verb: verb, detail: L("놓는 곳", "Drop target"), typing: false,
                                         resolve: { self.target(app(at: to)) })
             let apps = target.bundle == drop.bundle ? target.name : target.name + " → " + drop.name
@@ -614,7 +617,8 @@ extension MacControl {
         guard let wanted = (arguments["app"] as? String)?.trimmingCharacters(in: .whitespaces), !wanted.isEmpty else {
             throw HandError(message: L("app이나 url 중 하나를 주세요.", "Give app or url."))
         }
-        guard let location = application(wanted) else {
+        guard let location = application(wanted),
+              session.account.id != EyeHands.accountID || Bundle(url: location)?.bundleIdentifier == wanted else {
             throw HandError(message: L("'\(wanted)' 앱을 찾지 못했어요. mac_windows로 이름을 확인하세요.", "Could not find the app '\(wanted)'. Check its name with mac_windows."))
         }
         let bundle = Bundle(url: location)?.bundleIdentifier ?? location.lastPathComponent
@@ -788,8 +792,10 @@ extension MacControl {
         post(CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: from, mouseButton: .left))
         post(CGEvent(mouseEventSource: source, mouseType: .leftMouseDown, mouseCursorPosition: from, mouseButton: .left))
         // Stopped halfway: back to where it started and let go there, so nothing is dropped on the way.
+        session.posting = true
         var finished = false
         defer {
+            session.posting = false
             let end = finished ? to : from
             if !finished { post(CGEvent(mouseEventSource: source, mouseType: .leftMouseDragged, mouseCursorPosition: from, mouseButton: .left)) }
             post(CGEvent(mouseEventSource: source, mouseType: .leftMouseUp, mouseCursorPosition: end, mouseButton: .left))
@@ -816,6 +822,7 @@ extension MacControl {
     // Character by character, checking Stop, the user's input and the target between them.
     static func type(_ text: String, _ session: MacControl.Session) async throws {
         let wanted = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        defer { session.posting = false }
         for character in text {
             try shared.check(session)
             if Date().timeIntervalSince(shared.lastUserInput) < 1.5 { try await shared.waitForQuiet(session) }
@@ -834,6 +841,7 @@ extension MacControl {
                     post(event)
                 }
             }
+            session.posting = true
             try await Task.sleep(nanoseconds: 8_000_000)
         }
     }

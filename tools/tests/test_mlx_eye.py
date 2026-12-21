@@ -73,6 +73,13 @@ class Grammar(unittest.TestCase):
                     '{"action": "open", "app": "Mail"}', 'click 1 2 3'):
             self.assertIsNone(grammar.parse(bad), bad)
 
+    def test_drag_and_launch(self):
+        self.assertEqual(grammar.parse('{"action": "open_app", "app": "Safari"}'), {"do": "open_app", "text": "Safari"})
+        for app in ("Mail", "Terminal", "https://example.com", "Safari.app", "Calculator\\n"):
+            self.assertIsNone(grammar.parse(json.dumps({"action": "open_app", "app": app})))
+        for x in ("-1", "01", "²", "1001"):
+            self.assertIsNone(grammar.parse('{"action": "drag", "point_2d": [1, 2], "to": [' + x + ', 3]}'))
+
     def test_prefix(self):
         self.assertTrue(grammar.prefix_ok(grammar.START))
         self.assertTrue(grammar.prefix_ok('{"action": "cl'))
@@ -159,6 +166,21 @@ class SessionTurns(unittest.TestCase):
         plain.delta([(PNG, [320, 64, 100, 60])])
         self.assertIsNone(plain.backend.fed[-1][1]["anchor"])
 
+    def test_crop_points_are_absolute_and_reset(self):
+        _, s = self.session('{"action": "drag", "point_2d": [500, 250], "to": [250, 750]}', local=True)
+        s.keyframe(PNG, [1000, 500])
+        crop = (PNG, [300, 100, 200, 80])
+        for crops in ([crop, crop], [(PNG, [-1, 0, 10, 10])], [(PNG, [0, 490, 10, 11])]):
+            with self.assertRaises(ValueError):
+                s.delta(crops)
+        s.delta([crop], thumbnail=PNG)
+        r = s.decide("drag")
+        self.assertEqual(r["point"], [400, 120])
+        self.assertEqual(r["destination"], [350, 160])
+        self.assertEqual(r["action"], {"do": "drag", "x": 400, "y": 240, "to": [350, 320]})
+        s.keyframe(PNG, [1000, 500])
+        self.assertEqual(s.decide("drag")["destination"], [250, 375])
+
     def test_an_answer_that_never_fits_is_a_wait(self):
         backend, s = self.session('{"action": "fly"}')
         s.keyframe(PNG, [100, 100])
@@ -177,6 +199,18 @@ class SessionTurns(unittest.TestCase):
 
 
 class Replay(unittest.TestCase):
+    def test_drag_requires_both_boxes(self):
+        sys.path.insert(0, str(ROOT / "tools"))
+        try:
+            import live_replay as replay
+        finally:
+            sys.path.pop(0)
+        answer = {"action": {"do": "drag"}, "valid": True, "point": [11, 13]}
+        expected = {"do": "drag", "box": [10, 10, 16, 16], "drop_box": [80, 80, 95, 95]}
+        self.assertFalse(replay.score(answer, expected))
+        self.assertFalse(replay.score(dict(answer, destination=[95, 90]), expected))
+        self.assertTrue(replay.score(dict(answer, destination=[94, 90]), expected))
+
     def test_both_paths_skip_idle_and_score_the_same_targets(self):
         sys.path.insert(0, str(ROOT / "tools"))
         try:

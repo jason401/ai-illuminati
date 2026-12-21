@@ -85,7 +85,9 @@ ExternalMCP.usedByAssistant(_:) | static func usedByAssistant(_ name: String) ->
 EyeHands | enum EyeHands
 EyeHands.Action | enum Action
 EyeHands.Action.click(_:right:double:) | case click(CGPoint, right: Bool, double: Bool)
+EyeHands.Action.drag(_:to:) | case drag(CGPoint, to: CGPoint)
 EyeHands.Action.key(_:) | case key(String)
+EyeHands.Action.openApp(_:) | case openApp(String)
 EyeHands.Action.scroll(_:up:) | case scroll(CGPoint, up: Bool)
 EyeHands.Action.type(_:) | case type(String)
 EyeHands.Observation | struct Observation
@@ -93,9 +95,14 @@ EyeHands.account | static var account: Account { get }
 EyeHands.accountID | static let accountID: String
 EyeHands.allowedKey(_:) | static func allowedKey(_ keys: String) -> Bool
 EyeHands.begin(room:stop:note:) | static func begin(room: UUID?, stop: @escaping () -> Void, note: @escaping (String) -> Void) -> UUID
+EyeHands.clickLabel(_:) | static func clickLabel(_ words: String) -> String?
+EyeHands.direct(_:display:) | @MainActor static func direct(_ goal: String, display: CGRect) -> EyeHands.Action?
 EyeHands.finish(_:) | static func finish(_ scope: UUID)
 EyeHands.guardAction(_:scope:seen:check:card:) | @MainActor static func guardAction(_ action: EyeHands.Action, scope: UUID, seen: EyeHands.Observation, check: @escaping () -> String?, card: @escaping (Bool) -> Void) -> String?
 EyeHands.isOwn(_:) | static func isOwn(_ event: NSEvent) -> Bool
+EyeHands.isPosting(_:) | @MainActor static func isPosting(_ scope: UUID) -> Bool
+EyeHands.matchesLabel(_:at:) | @MainActor static func matchesLabel(_ label: String, at point: CGPoint) -> Bool
+EyeHands.namedPoint(_:png:rect:) | static func namedPoint(_ goal: String, png: Data, rect: CGRect) async -> CGPoint?
 EyeHands.observe(display:) | @MainActor static func observe(display: CGRect) -> EyeHands.Observation
 EyeHands.perform(_:scope:) | @MainActor static func perform(_ action: EyeHands.Action, scope: UUID) async -> (done: Bool, message: String)
 EyeHands.resumeAfter | static let resumeAfter: TimeInterval
@@ -124,6 +131,7 @@ EyeSpeech.Heard.stop | case stop
 EyeTiles | struct EyeTiles
 EyeTiles.changed(near:since:radius:) | func changed(near point: CGPoint, since seen: [Int], radius: CGFloat) -> Bool
 EyeTiles.columns | let columns: Int
+EyeTiles.context(_:in:) | static func context(_ rect: CGRect, in size: CGSize) -> CGRect
 EyeTiles.count | var count: Int { get }
 EyeTiles.height | let height: CGFloat
 EyeTiles.indices(in:) | func indices(in rect: CGRect) -> [Int]

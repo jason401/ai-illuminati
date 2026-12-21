@@ -1,4 +1,5 @@
 import AppKit
+import ImageIO
 import AIAccounts
 import AILocalization
 
@@ -15,8 +16,108 @@ public enum EyeHands {
     public enum Action: Equatable {
         case click(CGPoint, right: Bool, double: Bool)
         case scroll(CGPoint, up: Bool)
+        case drag(CGPoint, to: CGPoint)
+        case openApp(String)
         case type(String)
         case key(String)
+    }
+
+    // Only whole, unambiguous commands can skip vision inference. No URLs, shell commands or fuzzy app names.
+    @MainActor public static func direct(_ goal: String, display: CGRect) -> Action? {
+        let words = goal.trimmingCharacters(in: .whitespacesAndNewlines)
+        let compact = words.lowercased().filter { !$0.isWhitespace }
+        if let request = literal(words) { return request }
+        return locate(words, compact: compact, display: display)
+    }
+
+    static func literal(_ words: String) -> Action? {
+        let compact = words.lowercased().filter { !$0.isWhitespace }
+        let aliases = ["사파리": "Safari", "크롬": "Chrome", "계산기": "Calculator", "텍스트편집기": "TextEdit", "미리보기": "Preview"]
+        for (key, name) in aliases {
+            for app in [key, name.lowercased()] {
+                if ["열어", "열어줘", "실행", "실행해", "켜줘"].contains(where: { compact == app + $0 })
+                    || compact == "open" + app || compact == "launch" + app { return .openApp(name) }
+            }
+        }
+        if ["새탭열어", "newtab"].contains(compact) { return .key("cmd+t") }
+        if ["주소창선택", "주소창클릭해", "commandl눌러"].contains(compact) { return .key("cmd+l") }
+        let text: String
+        if words.lowercased().hasPrefix("type ") {
+            text = String(words.dropFirst(5))
+        } else if let suffix = ["이라고 입력해", "라고 입력해"].first(where: { words.hasSuffix($0) }) {
+            text = String(words.dropLast(suffix.count))
+        } else { return nil }
+        if !text.isEmpty && text.count <= 200 && text.rangeOfCharacter(from: .controlCharacters.union(.newlines)) == nil {
+            return .type(text)
+        }
+        return nil
+    }
+
+    @MainActor private static func locate(_ words: String, compact: String, display: CGRect) -> Action? {
+        guard let app = NSWorkspace.shared.frontmostApplication, supported(app.bundleIdentifier), AXIsProcessTrusted() else { return nil }
+        let up = ["scrollup", "위로스크롤해", "위로스크롤"].contains(compact)
+        if up || ["scrolldown", "아래로스크롤해", "아래로스크롤"].contains(compact) {
+            guard let window = MacControl.window(app), let frame = MacControl.frame(window) else { return nil }
+            let center = CGPoint(x: frame.midX, y: frame.midY)
+            guard display.contains(center), target(center)?.pid == app.processIdentifier else { return nil }
+            return .scroll(center, up: up)
+        }
+        let drag = words.lowercased().hasPrefix("drag ") ? words.lowercased().dropFirst(5).components(separatedBy: " to ") : []
+        let click = clickLabel(words)
+        guard click != nil || drag.count == 2, let snapshot = MacControl.readWindow(app), snapshot.complete else { return nil }
+        func unique(_ label: String) -> CGPoint? {
+            let hits = zip(snapshot.items, snapshot.elements).filter { item, _ in
+                !item.state.contains("disabled") && (MacControl.pressRoles.contains(item.role)
+                    || ["searchfield", "textfield", "combobox", "slider"].contains(item.role)) && item.label.lowercased() == label
+            }
+            guard !label.isEmpty, hits.count == 1, let element = hits.first?.1, let box = MacControl.frame(element) else { return nil }
+            let center = CGPoint(x: box.midX, y: box.midY)
+            guard display.contains(center), MacControl.hits(element, at: center) else { return nil }
+            return center
+        }
+        if let click, !words.lowercased().hasSuffix(" in the popup"), let center = unique(click) { return .click(center, right: false, double: false) }
+        if drag.count == 2, let from = unique(drag[0]), let to = unique(drag[1]) { return .drag(from, to: to) }
+        return nil
+    }
+
+    public static func clickLabel(_ words: String) -> String? {
+        var text = words.lowercased()
+        if text.hasPrefix("click ") {
+            text.removeFirst(6)
+            if text.hasPrefix("the ") { text.removeFirst(4) }
+            if text.hasSuffix(" in the popup") { text.removeLast(" in the popup".count) }
+            if text.hasSuffix(" button") { text.removeLast(7) }
+        } else if let suffix = [" 클릭해", " 눌러", " 클릭"].first(where: { text.hasSuffix($0) }) {
+            text.removeLast(suffix.count)
+            if text.hasSuffix(" 버튼") { text.removeLast(3) }
+        } else { return nil }
+        return text.isEmpty ? nil : text
+    }
+
+    /// A single visible label can locate a click even when the model points at an older image.
+    public static func namedPoint(_ goal: String, png: Data, rect: CGRect) async -> CGPoint? {
+        guard let label = clickLabel(goal), !rect.isEmpty,
+              let source = CGImageSourceCreateWithData(png as CFData, nil),
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
+              let lines = try? await MacControl.recognizeText(image) else { return nil }
+        // Vision often reads an icon as a single character. This only proposes a location.
+        // Execution still needs the unique, enabled AX control with the exact label at this point.
+        let hits = lines.filter {
+            let text = $0.text.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+            return text == label || (text.count == label.count + 2 && text.hasSuffix(" " + label))
+        }
+        guard hits.count == 1, let box = hits.first?.box else { return nil }
+        return CGPoint(x: rect.minX + box.midX * rect.width / CGFloat(image.width),
+                       y: rect.minY + box.midY * rect.height / CGFloat(image.height))
+    }
+
+    @MainActor public static func matchesLabel(_ label: String, at point: CGPoint) -> Bool {
+        guard let app = NSWorkspace.shared.frontmostApplication, supported(app.bundleIdentifier),
+              let snapshot = MacControl.readWindow(app), snapshot.complete else { return false }
+        let matches = zip(snapshot.items, snapshot.elements).filter { item, _ in
+            item.label.lowercased() == label && !item.state.contains("disabled") && MacControl.pressRoles.contains(item.role)
+        }
+        return matches.count == 1 && MacControl.hits(matches[0].1, at: point)
     }
 
     // Keys a small model may press: moving, editing, closing a menu, and common shortcuts. cmd+return, delete with cmd
@@ -26,10 +127,13 @@ public enum EyeHands {
                                     "cmd+n", "cmd+s", "cmd+return", "cmd+shift+t", "cmd+tab"]
     public static func allowedKey(_ keys: String) -> Bool { Self.keys.contains(keys.lowercased().replacingOccurrences(of: " ", with: "")) }
 
+    static let applications = ["Safari": "com.apple.Safari", "Chrome": "com.google.Chrome",
+                               "TextEdit": "com.apple.TextEdit", "Calculator": "com.apple.calculator",
+                               "Preview": "com.apple.Preview"]
+
     static func supported(_ bundle: String?) -> Bool {
         guard let bundle else { return false }
-        return ["com.apple.Safari", "com.google.Chrome", "com.apple.TextEdit",
-                "com.apple.calculator", "com.apple.Preview"].contains(bundle)
+        return applications.values.contains(bundle)
     }
 
     // Retain the actual AX object. Two fields in the same app can have identical labels.
@@ -37,9 +141,10 @@ public enum EyeHands {
         let element: AXUIElement
         let pid: pid_t
         let labels: [String]
+        let enabled: Bool?
         func matches(_ other: Target?) -> Bool {
             guard let other else { return false }
-            return pid == other.pid && CFEqual(element, other.element) && labels == other.labels
+            return pid == other.pid && CFEqual(element, other.element) && labels == other.labels && enabled == other.enabled && enabled != false
         }
     }
 
@@ -58,7 +163,9 @@ public enum EyeHands {
         var pid: pid_t = 0
         guard let hit, AXUIElementGetPid(hit, &pid) == .success else { return nil }
         // Do not compare the field's value: typing itself changes it.
-        return Target(element: hit, pid: pid, labels: point.map { MacControl.labels(at: $0) } ?? [])
+        var enabled: CFTypeRef?
+        AXUIElementCopyAttributeValue(hit, kAXEnabledAttribute as CFString, &enabled)
+        return Target(element: hit, pid: pid, labels: point.map { MacControl.labels(at: $0) } ?? [], enabled: enabled as? Bool)
     }
 
     public struct Observation {
@@ -77,7 +184,21 @@ public enum EyeHands {
         let stale = L("앱이나 조작 대상이 바뀌었어요.", "The app or target changed.")
         let covered = L("AI Illuminati 창이 대상을 가리고 있어요.", "An AI Illuminati window covers the target.")
         let point: CGPoint?
+        var destination: CGPoint?
         switch action {
+        case .openApp(let name):
+            guard applications[name] != nil, let session = MacControl.session(scope), AXIsProcessTrusted(),
+                  let front = seen.front else { return stale }
+            session.eyeCard = card
+            session.recheck = {
+                if let why = check() { return why }
+                return NSWorkspace.shared.frontmostApplication?.processIdentifier == front ? nil : stale
+            }
+            return session.recheck?()
+        case .drag(let from, let to):
+            guard from != to, seen.display.contains(to) else { return stale }
+            point = from
+            destination = to
         case .click(let p, _, _), .scroll(let p, _): point = p
         case .key, .type: point = nil
         }
@@ -90,7 +211,13 @@ public enum EyeHands {
         guard let app = NSRunningApplication(processIdentifier: original.pid), supported(app.bundleIdentifier) else {
             return L("이 앱에서는 보기만 가능해요.", "Only observation is available in this app.")
         }
-        guard point.map({ seen.display.contains($0) }) ?? (original.pid == front) else { return stale }
+        guard original.pid == front, point.map({ seen.display.contains($0) }) ?? true else { return stale }
+        let drop = destination.flatMap { target($0) }
+        if destination != nil {
+            guard let drop, drop.pid == original.pid, original.pid == front else {
+                return L("앞에 있는 앱 안에서만 드래그할 수 있어요.", "Drag within the front app only.")
+            }
+        }
         session.eyeCard = card
         session.recheck = {
             if let why = check() { return why }
@@ -98,6 +225,7 @@ public enum EyeHands {
             let now = target(point)
             if now?.pid == ProcessInfo.processInfo.processIdentifier { return covered }
             guard original.matches(now) else { return stale }
+            if let destination, drop?.matches(target(destination)) != true { return stale }
             if point == nil {
                 guard !MacControl.secureFocus(), let field = now?.element else { return stale }
                 var position: CFTypeRef?
@@ -136,6 +264,9 @@ public enum EyeHands {
         return parameters.count < 3 || (parameters[1] == 49 && parameters[2] == 0x40000)
     }
 
+    /// AX identity, secure focus, the destination and user takeover remain guarded throughout input.
+    @MainActor public static func isPosting(_ scope: UUID) -> Bool { MacControl.session(scope)?.posting == true }
+
     @MainActor public static func setRecheck(_ scope: UUID, _ check: @escaping () -> String?) { MacControl.session(scope)?.recheck = check }
     public static func finish(_ scope: UUID) { MacControl.end(scope) }
 
@@ -148,6 +279,14 @@ public enum EyeHands {
             if right { arguments["button"] = "right" }
             if double { arguments["double"] = true }
             result = await MacControl.perform("mac_click", arguments, scope: scope)
+        case .openApp(let name):
+            guard let bundle = applications[name] else {
+                return (false, L("허용하지 않은 앱이에요.", "This app is not allowed."))
+            }
+            result = await MacControl.perform("mac_open", ["app": bundle], scope: scope)
+        case .drag(let from, let to):
+            result = await MacControl.perform("mac_drag", ["x": Double(from.x), "y": Double(from.y),
+                                               "to_x": Double(to.x), "to_y": Double(to.y)], scope: scope)
         case .scroll(let point, let up):
             result = await MacControl.perform("mac_scroll", ["x": Double(point.x), "y": Double(point.y), "direction": up ? "up" : "down", "amount": 3], scope: scope)
         case .type(let text):

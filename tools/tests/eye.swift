@@ -64,15 +64,32 @@ func testEye() {
     expect(EyeTiles.snap(CGRect(x: 990, y: 10, width: 9, height: 9), unit: 32, in: CGRect(x: 0, y: 0, width: 1000, height: 1000)).maxX == 1000,
            "snapping stays on the screen")
 
+    expect(EyeTiles.context(CGRect(x: 1008, y: 0, width: 404, height: 353), in: CGSize(width: 1512, height: 982))
+           == CGRect(x: 816, y: 0, width: 696, height: 545), "a context crop stays inside the display")
+    expect(EyeTiles.context(CGRect(x: 100.5, y: 100.5, width: 16, height: 16), in: CGSize(width: 1000, height: 982))
+           == CGRect(x: 68, y: 68, width: 81, height: 81), "a small change has bounded padding and integral edges")
+
     // The engine's answer, as the server writes it.
     let answer = EyeEngine.Answer.from(["action": ["do": "click", "x": 854, "y": 291], "point": [1291.2, 285.8], "text": "{…}", "valid": true,
                                         "total_ms": 253, "need_keyframe": false])
     expect(answer.action == "click" && answer.x == 854 && answer.point == CGPoint(x: 1291.2, y: 285.8) && answer.valid, "a click answer")
+    expect(EyeHands.literal("계산기 열어") == .openApp("Calculator") && EyeHands.literal("Open TextEdit") == .openApp("TextEdit"),
+           "launch commands name one supported application")
+    expect(EyeHands.literal("open Terminal") == nil && EyeHands.literal("Open Safari then type Hello") == nil &&
+           EyeHands.literal("open https://example.com") == nil, "unsupported or compound requests cannot take the launch shortcut")
+    expect(EyeHands.literal("type Hello World") == .type("Hello World") && EyeHands.literal("한글이라고 입력해") == .type("한글"),
+           "literal typing preserves case and spacing")
+    let drag = EyeEngine.Answer.from(["action": ["do": "drag"], "point": [10, 11], "destination": [72, 73], "valid": true])
+    expect(drag.point == CGPoint(x: 10, y: 11) && drag.destination == CGPoint(x: 72, y: 73), "drag endpoints are separate")
+    expect(!EyeHands.supported("com.apple.Terminal") && EyeHands.applications.count == 5, "only the five named apps")
+    expect(EyeHands.clickLabel("Click the Refresh button") == "refresh" && EyeHands.clickLabel("검색 버튼 눌러") == "검색",
+           "click commands extract literal labels")
+    expect(EyeEngine.rekeyShare(EyeEngine.models[2]) == 0.004, "0.8B is not 8B")
     let bad = EyeEngine.Answer.from(["action": ["do": "wait"], "valid": false])
     expect(bad.action == "wait" && !bad.valid && bad.point == nil, "an answer that did not fit is a wait")
     expect(EyeEngine.command(repo: "a/b'c").hasSuffix("serve --engine eye --model 'a/bc' --port \(EyeEngine.port)"), "the start command quotes the repo")
-    expect(EyeEngine.rekeyShare("mlx-community/Qwen3.5-2B-4bit") < 0.01 && EyeEngine.rekeyShare("mlx-community/Qwen3.5-4B-4bit") > 0.3,
-           "a model that cannot point inside changes gets keyframes after small changes")
+    expect(EyeEngine.rekeyShare("mlx-community/Qwen3.5-2B-4bit") == 0.35 && EyeEngine.rekeyShare("mlx-community/Qwen3.5-4B-4bit") > 0.3,
+           "2B and 4B use guarded incremental views")
 
     // While Eye is on it holds the local model place: other local models are refused with the words a TODO waits on.
     EyeEngine.mark(true)

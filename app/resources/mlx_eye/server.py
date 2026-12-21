@@ -10,9 +10,9 @@ GET  /v1/models      {"data": [{"id", "kind": "eye", "context"}]} (also what the
 GET  /health         {"ok", "busy", "tokens", "started"}
 POST /eye/keyframe   {"image": base64 PNG of the whole screen, "screen": [w, h] in points, "note"?, "budget"?}
                      → {"pictures": [1], "tokens", "unit_pt", "vision_ms", "prefill_ms"}; the old memory goes
-POST /eye/delta      {"crops": [{"image": base64 PNG, "rect": [x, y, w, h] in points}], "note"?}
+POST /eye/delta      {"crops": [{"image": base64 PNG, "rect": [x, y, w, h] in points}], "thumbnail"?, "note"?} (one crop)
                      → {"pictures": [n, …], "tokens", "vision_ms", "prefill_ms"}
-POST /eye/decide     {"goal"?, "note"?} → {"action": {"do", "x"?, "y"?, "dir"?, "text"?}, "point"?: [x, y] in points,
+POST /eye/decide     {"goal"?, "note"?} → {"action": {"do", "x"?, "y"?, "dir"?, "text"?}, "point"?: [x, y] in points, "destination"?: [x2, y2],
                      "text", "valid", "tokens", "prefill_ms", "decode_ms", "total_ms", "need_keyframe"}
 POST /eye/reset      {} → {"ok": true}
 One request at a time (the model's memory is one conversation); a second waits for the first.
@@ -101,7 +101,8 @@ class Handler(BaseHTTPRequestHandler):
                 if not isinstance(crops, list) or len(crops) > MAX_CROPS:
                     raise ValueError("crops must be a list of at most %d" % MAX_CROPS)
                 parsed = [(png(c.get("image")), rect(c.get("rect"))) for c in crops]
-                job = lambda s: s.delta(parsed, note=note)
+                thumb = png(req["thumbnail"]) if req.get("thumbnail") else None
+                job = lambda s: s.delta(parsed, note=note, thumbnail=thumb)
             elif route == "/eye/decide":
                 goal = str(req.get("goal") or "")[:2000]
                 job = lambda s: s.decide(goal or None, note=note)
@@ -160,7 +161,7 @@ def main(argv=None):
     ap.add_argument("--context", type=int, default=24000)
     ap.add_argument("--token-file")
     a = ap.parse_args(argv)
-    session = engine.Session(engine.MLXBackend(a.model), max_context=a.context)
+    session = engine.Session(engine.MLXBackend(a.model), max_context=a.context, local=True)
     server = Server(a.port, session, a.model, write_token(a.token_file) if a.token_file else None)
     if a.parent:
         threading.Thread(target=watch_parent, args=(a.parent,), daemon=True).start()

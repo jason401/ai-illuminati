@@ -1359,6 +1359,13 @@ mapping, the lock, the band, Esc and the pause while the user moves stay interna
 
 Eye integration (2026-12-21): AIChat's public `Discussion.recordEye(_:goal:line:)` gives the App one stable
 local history room for MacControl approval cards and a separate turn per goal. No picture or audio attachments.
+`EyeHands.direct(_:display:)` lets the App resolve single explicit commands through the same guarded action path.
+`EyeHands.namedPoint(_:png:rect:)` lets the App verify a literal click label in a specific capture using local Vision.
+`EyeHands.clickLabel(_:)` and `matchesLabel(_:at:)` let the App require a unique enabled AX control for named clicks.
+`EyeHands.isPosting(_:)` tells the App when typing or dragging can invalidate its own source pixels.
+`EyeTiles.context(_:in:)` lets the App request padded, integral display crops for the 2B preset.
+The App needs `EyeEngine.Answer.destination` to translate the second drag point to the selected display.
+`EyeHands.Action.drag` and `.openApp` route that gesture and named launches through MacControl permissions.
 AIRuntime exposes `EyeEngine.Answer.prefillMS` and `decodeMS` for the App's content-free timing log.
 AIIntegrations exposes `EyeScreen.start(displayID:)` for Settings' selected display and `needsUpdate(since:)`
 to wake the App loop independently of raw safety versions. `EyeHands.observe(display:)` returns an opaque

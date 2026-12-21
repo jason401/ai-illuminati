@@ -6,7 +6,7 @@ import ScreenCaptureKit
 import UniformTypeIdentifiers
 import AILocalization
 
-// Eye of Providence's eyes: the main display as a stream (ScreenCaptureKit, 1x points, 2 frames a second, AI Illuminati's
+// Eye of Providence's eyes: the main display as a stream (ScreenCaptureKit, 1x points, 8 frames a second, AI Illuminati's
 // own windows left out so its HUD and cards never count as changes), and which parts of it really changed.
 // A frame's dirty rectangles say where macOS redrew; a tile of `EyeTiles.side` points counts as changed only when its
 // pixels differ from the last frame (a redraw of the same pixels, a blinking caret in another tile, are not changes).
@@ -46,7 +46,7 @@ public final class EyeScreen: NSObject, SCStreamOutput, SCStreamDelegate, @unche
         let config = SCStreamConfiguration()
         config.width = display.width            // points: what the model and the clicks use
         config.height = display.height
-        config.minimumFrameInterval = CMTime(value: 1, timescale: 2)
+        config.minimumFrameInterval = CMTime(value: 1, timescale: 8)
         config.pixelFormat = kCVPixelFormatType_32BGRA
         config.showsCursor = false
         config.queueDepth = 4
@@ -270,6 +270,12 @@ public struct EyeTiles: Equatable {
         }
         return out.sorted { ($0.minY, $0.minX) < ($1.minY, $1.minX) }
     }
+    /// Give a changed control its neighbors without turning caret-sized changes into large images.
+    public static func context(_ rect: CGRect, in size: CGSize) -> CGRect {
+        let margin = min(192, max(32, min(rect.width, rect.height)))
+        return rect.insetBy(dx: -margin, dy: -margin).integral.intersection(CGRect(origin: .zero, size: size))
+    }
+
     /// Out to whole multiples of `unit` (the model's token side in points), inside `bounds`.
     public static func snap(_ rect: CGRect, unit: Double, in bounds: CGRect) -> CGRect {
         guard unit > 0 else { return rect.intersection(bounds) }

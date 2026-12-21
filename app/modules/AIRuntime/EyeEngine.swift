@@ -13,17 +13,16 @@ import AILocalization
 public enum EyeEngine {
     static var port = 8091                     // tests move it
     static var address: String { "http://127.0.0.1:\(port)" }
-    // What tools/eye_bench.py measured on an M3 Pro (2026-12-21): 2B pointed right 10 of 10 on a whole screen in ~0.3 s
-    // a decision, but could not point inside a change (0 of 4); 4B did 3 of 4 there, 6 of 10 on the whole screen, ~0.5 s.
+    // The default is the best full-screen pointer on the M3 Pro fixture. A crop requires independent verification.
     public static let models = ["mlx-community/Qwen3.5-2B-4bit", "mlx-community/Qwen3.5-4B-4bit", "mlx-community/Qwen3.5-0.8B-4bit"]
     public static var model: String {
         get { UserDefaults.app.string(forKey: "eyeModel").flatMap { MLXCluster.validRepo($0) ? $0 : nil } ?? models[0] }
         set { UserDefaults.app.set(newValue, forKey: "eyeModel") }
     }
-    // A model that cannot point inside a change gets a new keyframe before it decides once the screen changed this much
-    // (share of the screen's area since the last keyframe); one that can, only after big changes.
+    // Share of changed tiles since the last keyframe. The app verifies local clicks and reacquires
+    // the full display for unverified coordinates. Match entire model-size components (0.8B != 8B).
     public static func rekeyShare(_ repo: String) -> Double {
-        repo.contains("4B") || repo.contains("8B") || repo.contains("9B") ? 0.35 : 0.004
+        !Set(repo.split(separator: "-")).isDisjoint(with: ["2B", "4B", "8B", "9B"]) ? 0.35 : 0.004
     }
 
     private static let lock = NSLock()
@@ -133,6 +132,7 @@ public enum EyeEngine {
         public let action: String              // click, double_click, right_click, scroll, type, key, wait, done, ask
         public let x: Double?, y: Double?
         public let point: CGPoint?
+        public let destination: CGPoint?
         public let direction: String?
         public let text: String?
         public let valid: Bool                 // false: the model's answer did not fit and counts as wait
@@ -143,8 +143,9 @@ public enum EyeEngine {
         static func from(_ json: [String: Any]) -> Answer {
             let action = json["action"] as? [String: Any] ?? [:]
             let point = (json["point"] as? [NSNumber]).flatMap { $0.count == 2 ? CGPoint(x: $0[0].doubleValue, y: $0[1].doubleValue) : nil }
+            let destination = (json["destination"] as? [NSNumber]).flatMap { $0.count == 2 ? CGPoint(x: $0[0].doubleValue, y: $0[1].doubleValue) : nil }
             return Answer(action: action["do"] as? String ?? "wait", x: (action["x"] as? NSNumber)?.doubleValue, y: (action["y"] as? NSNumber)?.doubleValue,
-                          point: point, direction: action["dir"] as? String, text: action["text"] as? String, valid: json["valid"] as? Bool ?? false,
+                          point: point, destination: destination, direction: action["dir"] as? String, text: action["text"] as? String, valid: json["valid"] as? Bool ?? false,
                           raw: json["text"] as? String ?? "", prefillMS: (json["prefill_ms"] as? NSNumber)?.intValue ?? 0,
                           decodeMS: (json["decode_ms"] as? NSNumber)?.intValue ?? 0, totalMS: (json["total_ms"] as? NSNumber)?.intValue ?? 0,
                           needKeyframe: json["need_keyframe"] as? Bool ?? false)

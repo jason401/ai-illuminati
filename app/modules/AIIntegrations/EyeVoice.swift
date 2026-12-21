@@ -177,6 +177,9 @@ public enum EyeSpeech {
     public var failed: ((String) -> Void)?
     /// Current utterance's turn ID.
     public var currentTurnID: UUID { phrase.turnID }
+    /// Visible UI labels supplied as context words for hearing correction and transcriber hints (W10).
+    public private(set) var contextWords: [String] = []
+    public func setContextWords(_ words: [String]) { contextWords = Array(words.prefix(40)) }
     /// W6: whether on-device TTS is currently speaking and whether Voice Processing AEC is active on this audio device.
     public private(set) var isSpeaking = false
     public private(set) var aecActive = false
@@ -305,7 +308,7 @@ public enum EyeSpeech {
         utterance.voice = AVSpeechSynthesisVoice(language: trimmed.unicodeScalars.contains { (0xAC00...0xD7A3).contains($0.value) } ? "ko-KR" : "en-US")
         let synth = AVSpeechSynthesizer()
         synthesizer = synth
-        if let engine, let player, engine.isRunning {
+        if let engine, player != nil, engine.isRunning {
             let outFormat = engine.mainMixerNode.outputFormat(forBus: 0)
             var pendingBuffers = 0
             var writeEnded = false

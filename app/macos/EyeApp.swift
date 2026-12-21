@@ -126,6 +126,8 @@ struct EyeLagRow: Encodable {
     private var room: UUID?                     // the Eye chat
     private var goalText = ""
     private var asked: (goal: String, question: String, at: Date)?
+    private var pendingHearing: (candidate: String, at: Date)?   // W10: ambiguous hearing confirmation ("Safari 말이야?")
+    private var lastVisibleLabels: [String] = []                 // W10: latest AX/OCR labels for hearing correction
     private var screen: AnyObject?              // EyeScreen (macOS 14+)
     private var rekeyOnChange = false
     private var lastCrop: (png: Data, rect: CGRect)?
@@ -548,13 +550,42 @@ struct EyeLagRow: Encodable {
             stopGoal(voice ? L("말로 멈춤", "Stopped by voice") : L("사용자가 멈춤", "Stopped by the user"))
             finish(id, .stopped(""))
         case .reply(let answer):
+            // W10: yes/no reply to an ambiguous hearing confirmation ("Safari 말이야?").
+            if let ph = pendingHearing, Date().timeIntervalSince(ph.at) < 120 {
+                pendingHearing = nil
+                let lower = answer.lowercased()
+                let isYes = ["응", "어응", "네", "예", "넵", "넹", "ㅇㅇ", "그래", "맞아", "ok", "okay", "yes", "yeah", "yep"].contains(lower)
+                if isYes {
+                    turns.corrected(id, ph.candidate)
+                    start(ph.candidate, turn: id, context: "")
+                } else {
+                    finish(id, .answered(L("알았어, 취소할게. 다시 말해줘.", "OK, cancelled. Say it again.")))
+                }
+                break
+            }
             guard let q = asked, Date().timeIntervalSince(q.at) < 120 else {
                 finish(id, .failed(L("물어본 게 없어. 할 일을 말해줘.", "I asked nothing. Say a goal.")))
                 break
             }
             asked = nil
             start(q.goal, turn: id, context: "You asked: \(q.question)\nThe user answered: \(answer)\n")
-        case .goal(let goal):
+        case .goal(let rawGoal):
+            var goal = rawGoal
+            // W10: correct spoken mishearings using installed apps & visible UI labels, showing "→ 고침: ..." on line 1.
+            if voice {
+                switch EyeHearing.correct(rawGoal, apps: EyeApps.shared.all, visibleLabels: lastVisibleLabels) {
+                case .unchanged: break
+                case .corrected(let fixed, _):
+                    goal = fixed
+                    turns.corrected(id, fixed)
+                    panel.refresh()
+                case .ask(let question, let candidate):
+                    pendingHearing = (candidate, Date())
+                    finish(id, .asked(question))
+                    return id
+                }
+            }
+            pendingHearing = nil
             var context = ""
             if let q = asked, Date().timeIntervalSince(q.at) < 120 {
                 context = "Earlier request: \(q.goal)\nYou asked: \(q.question)\nThis may be the user's answer.\n"
@@ -962,7 +993,11 @@ struct EyeLagRow: Encodable {
                     if currentMarks == nil {
                         currentMarks = await EyeMarks.collect(display: eyes.screen, goal: goal, png: eyes.png())
                         guard live else { return gone }
-                        if let currentMarks { EyeHands.registerMarks(currentMarks, scope: hands) }
+                        if let currentMarks {
+                            EyeHands.registerMarks(currentMarks, scope: hands)
+                            lastVisibleLabels = currentMarks.marks.map(\.label)
+                            if #available(macOS 26.0, *), let v = ears as? EyeVoice { v.setContextWords(lastVisibleLabels) }
+                        }
                     }
                     let markNote = currentMarks.map { EyeMarks.promptLines($0) }.flatMap { $0.isEmpty ? nil : $0 + "\n" } ?? ""
                     say(L("판단하는 중", "Deciding"))
@@ -1752,9 +1787,17 @@ private final class EyeWindow: NSPanel {
         }
     }
 
-    /// The three lines for a turn: what was heard (gray while still being heard), the steps, the result.
+    /// The three lines for a turn: what was heard (with W10 correction if any; gray while live), the steps, the result.
     nonisolated static func lines(_ turn: EyeTurn?, hearing: String, silent: Bool) -> (heard: String, understood: String, result: String) {
-        let heard = !hearing.isEmpty ? "🎙 " + hearing : turn.map { ($0.voice ? "🎙 " : "⌨︎ ") + $0.heard } ?? ""
+        let heard: String
+        if !hearing.isEmpty {
+            heard = "🎙 " + hearing
+        } else if let turn {
+            let base = (turn.voice ? "🎙 " : "⌨︎ ") + turn.heard
+            heard = turn.corrected.map { base + " → " + L("고침: ", "corrected: ") + $0 } ?? base
+        } else {
+            heard = ""
+        }
         guard let turn else { return (heard, "", "") }
         let understood = !turn.understood.isEmpty ? turn.steps
             : turn.outcome.terminal ? "" : "→ " + L("화면을 보고 판단", "Deciding from the screen")

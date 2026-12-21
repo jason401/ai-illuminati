@@ -478,6 +478,67 @@ func testEye() {
     expect(EyeSpeech.bargeInAction(speaking: true, aecActive: false, text: "사파리 열어") == .dropWhileSpeaking, "W6: non-AEC drops TTS audio so 0 commands execute")
     expect(EyeSpeech.bargeInAction(speaking: false, aecActive: false, text: "사파리 열어") == .normal, "W6: normal speech when not speaking")
 
+    // W10: EyeHearing — 40-sentence misheard + clean voice benchmark (>=85% intent accuracy, <=2 false corrections).
+    let w10Apps: [EyeAppInfo] = [
+        EyeAppInfo(bundleID: "com.apple.Safari", name: "Safari", names: ["Safari", "사파리"]),
+        EyeAppInfo(bundleID: "com.google.Chrome", name: "Chrome", names: ["Chrome", "크롬", "구글 크롬"]),
+        EyeAppInfo(bundleID: "com.apple.mail", name: "Mail", names: ["Mail", "메일"]),
+        EyeAppInfo(bundleID: "com.apple.calculator", name: "Calculator", names: ["Calculator", "계산기"]),
+        EyeAppInfo(bundleID: "com.apple.finder", name: "Finder", names: ["Finder", "파인더"]),
+        EyeAppInfo(bundleID: "com.apple.Terminal", name: "Terminal", names: ["Terminal", "터미널"]),
+        EyeAppInfo(bundleID: "com.tinyspeck.slackmacgap", name: "Slack", names: ["Slack", "슬랙"]),
+        EyeAppInfo(bundleID: "notion.id", name: "Notion", names: ["Notion", "노션"]),
+        EyeAppInfo(bundleID: "com.apple.iCal", name: "Calendar", names: ["Calendar", "캘린더"]),
+        EyeAppInfo(bundleID: "com.apple.MobileSMS", name: "Messages", names: ["Messages", "메시지"]),
+        EyeAppInfo(bundleID: "com.apple.systempreferences", name: "System Settings", names: ["Settings", "설정", "시스템 설정"]),
+        EyeAppInfo(bundleID: "com.apple.Preview", name: "Preview", names: ["Preview", "미리보기"]),
+        EyeAppInfo(bundleID: "com.apple.Notes", name: "Notes", names: ["Notes", "메모"]),
+        EyeAppInfo(bundleID: "com.kakao.KakaoTalkMac", name: "KakaoTalk", names: ["KakaoTalk", "카카오톡", "카톡"]),
+    ]
+    let w10Visible = ["Send", "Refresh", "저장", "확인", "북마크"]
+    let w10IsApp: (String) -> Bool = { if case .one = EyeApps.match($0, in: w10Apps) { return true }; return false }
+    // 25 misheard sentences + 15 clean/quoted sentences = 40 total.
+    let w10Table: [(said: String, wantCode: String, mustNotChange: Bool)] = [
+        ("서 애플 닷컴 들어가", "open:사파리 | url:https://apple.com", false),
+        ("서파리 열어", "open:사파리", false), ("사파라 띄워", "open:사파리", false),
+        ("내일 열어", "open:메일", false), ("매일 열어줘", "open:메일", false),
+        ("크룸 띄워", "open:크롬", false), ("구름 열어줘", "open:크롬", false),
+        ("게산기 켜줘", "open:계산기", false), ("계산귀 실행해", "open:계산기", false),
+        ("화인더 열어", "open:파인더", false), ("토미널 열어", "open:터미널", false),
+        ("스랙 열어", "open:슬랙", false), ("노선 띄워", "open:노션", false),
+        ("켈린더 열어", "open:캘린더", false), ("메세지 열어줘", "open:메시지", false),
+        ("설장 열어", "open:설정", false), ("프리부 열어", "open:미리보기", false),
+        ("네모 열어줘", "open:메모", false), ("가톡 열어", "open:카카오톡", false),
+        ("유투브 닷컴 들어가", "url:https://youtube.com", false), ("에플 닷컴 열어", "url:https://apple.com", false),
+        ("내이버 닷컴 들어가", "url:https://naver.com", false), ("샌드 버튼 눌러", "click:send", false),
+        ("리프레시 눌러줘", "click:refresh", false), ("스클롤 내려", "scroll:down", false),
+        // 15 clean / quoted sentences that must NOT be falsely rewritten:
+        ("사파리 열어", "open:사파리", true), ("크롬 열어줘", "open:크롬", true), ("메일 열어", "open:메일", true),
+        ("계산기 켜줘", "open:계산기", true), ("새 탭 열어", "newtab", true), ("뒤로 가", "back", true),
+        ("스크롤 내려", "scroll:down", true), ("복사해", "key:cmd+c", true), ("저장해", "key:cmd+s", true),
+        ("멈춰", "stop", true), ("지워", "clear", true), ("\"내일 만나자\"라고 써", "type:내일 만나자", true),
+        ("\"구름 예쁘다\"라고 입력해", "type:구름 예쁘다", true), ("내일 날씨 검색해", "search:내일 날씨", true),
+        ("구름 사진 찾아와", "search:구름 사진", true),
+    ]
+    var w10Right = 0, w10FalseCorrections = 0
+    for row in w10Table {
+        let res = EyeHearing.correct(row.said, apps: w10Apps, visibleLabels: w10Visible)
+        let finalStr: String
+        switch res {
+        case .unchanged(let s): finalStr = s
+        case .corrected(let s, _):
+            finalStr = s
+            if row.mustNotChange { w10FalseCorrections += 1 }
+        case .ask(_, let cand):
+            finalStr = cand
+            if row.mustNotChange { w10FalseCorrections += 1 }
+        }
+        let got = EyeIntents.parse(finalStr, isApp: w10IsApp).map(\.intent.code).joined(separator: " | ")
+        if got == row.wantCode { w10Right += 1 }
+    }
+    expect(Double(w10Right) / Double(w10Table.count) >= 0.85 && w10FalseCorrections <= 2,
+           "W10 40-sentence voice correction: \(w10Right)/40 right, \(w10FalseCorrections) false corrections")
+
     // ⌃Space: macOS keeps it while "Select the previous input source" is on with that key.
     func hotKey(_ on: Bool, _ modifiers: Int) -> [String: Any] { ["60": ["enabled": NSNumber(value: on), "value": ["parameters": [32, 49, modifiers].map(NSNumber.init(value:))]]] }
     expect(EyeHands.systemTakesControlSpace(hotKey(true, 262144)), "the input source shortcut on ⌃Space takes it")

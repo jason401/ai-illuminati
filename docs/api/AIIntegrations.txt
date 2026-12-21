@@ -154,6 +154,16 @@ EyeHands.registerMarks(_:scope:) | @MainActor static func registerMarks(_ snapsh
 EyeHands.resumeAfter | static let resumeAfter: TimeInterval
 EyeHands.setRecheck(_:_:) | @MainActor static func setRecheck(_ scope: UUID, _ check: @escaping () -> String?)
 EyeHands.systemTakesControlSpace(_:) | static func systemTakesControlSpace(_ hotKeys: [String : Any]?) -> Bool
+EyeHearing | enum EyeHearing
+EyeHearing.correct(_:apps:visibleLabels:) | static func correct(_ text: String, apps: [EyeAppInfo], visibleLabels: [String] = []) -> EyeHearingResult
+EyeHearingChange | struct EyeHearingChange
+EyeHearingChange.from | let from: String
+EyeHearingChange.init(from:to:) | init(from: String, to: String)
+EyeHearingChange.to | let to: String
+EyeHearingResult | enum EyeHearingResult
+EyeHearingResult.ask(question:candidate:) | case ask(question: String, candidate: String)
+EyeHearingResult.corrected(text:changes:) | case corrected(text: String, changes: [EyeHearingChange])
+EyeHearingResult.unchanged(_:) | case unchanged(String)
 EyeIntent | enum EyeIntent
 EyeIntent.ask(_:) | case ask(String)
 EyeIntent.back | case back
@@ -307,6 +317,7 @@ EyeTiles.versions | var versions: [Int] { get }
 EyeTiles.width | let width: CGFloat
 EyeTurn | struct EyeTurn
 EyeTurn.changed | var changed: Date
+EyeTurn.corrected | var corrected: String?
 EyeTurn.ended | var ended: Date?
 EyeTurn.heard | var heard: String
 EyeTurn.id | let id: UUID
@@ -319,6 +330,7 @@ EyeTurns | struct EyeTurns
 EyeTurns.add(_:_:at:) | mutating func add(_ id: UUID, _ step: EyeStep, at now: Date = Date())
 EyeTurns.all | var all: [EyeTurn] { get }
 EyeTurns.begin(_:voice:id:at:) | mutating func begin(_ heard: String, voice: Bool, id: UUID = UUID(), at now: Date = Date()) -> UUID
+EyeTurns.corrected(_:_:at:) | mutating func corrected(_ id: UUID, _ text: String, at now: Date = Date())
 EyeTurns.finish(_:_:at:) | @discardableResult mutating func finish(_ id: UUID, _ outcome: EyeOutcome, at now: Date = Date()) -> Bool
 EyeTurns.init() | init()
 EyeTurns.last | var last: EyeTurn? { get }
@@ -333,6 +345,7 @@ EyeTurns.understood(_:_:at:) | mutating func understood(_ id: UUID, _ steps: [Ey
 EyeVoice | @MainActor final class EyeVoice
 EyeVoice.aecActive | @MainActor var aecActive: Bool { get }
 EyeVoice.clause | @MainActor var clause: ((UUID, String) -> Void)?
+EyeVoice.contextWords | @MainActor var contextWords: [String] { get }
 EyeVoice.currentTurnID | @MainActor var currentTurnID: UUID { get }
 EyeVoice.failed | @MainActor var failed: ((String) -> Void)?
 EyeVoice.heard | @MainActor var heard: ((EyeSpeech.Heard) -> Void)?
@@ -341,6 +354,7 @@ EyeVoice.init() | @MainActor init()
 EyeVoice.isSpeaking | @MainActor var isSpeaking: Bool { get }
 EyeVoice.paused | @MainActor var paused: ((UUID, String) -> Void)?
 EyeVoice.said | @MainActor var said: ((String) -> Void)?
+EyeVoice.setContextWords(_:) | @MainActor func setContextWords(_ words: [String])
 EyeVoice.speak(_:) | @MainActor func speak(_ text: String)
 EyeVoice.start() | @MainActor func start() async
 EyeVoice.stop() | @MainActor func stop()

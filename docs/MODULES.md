@@ -1422,6 +1422,11 @@ Eye guidance overlays and voice answers (2026-12-22, W5+W6): `EyeIntent.styleOve
 `aecActive` (Voice Processing AEC playback via `AVSpeechSynthesizer.write` -> `AVAudioPlayerNode` on the listening
 `AVAudioEngine` for <0.3 s barge-in, dropping mic audio while speaking when AEC is unavailable); persistent overlays live
 in App `EyeOverlay.swift`; tested in mode2 `testEye`.
+Eye voice correction (2026-12-22, W10): `EyeHearing.correct(_:apps:visibleLabels:)`, `EyeHearingResult` and `EyeHearingChange` fix common
+Korean/English SpeechAnalyzer confusions ("서 애플 닷컴", "내일 열어", "샌드 버튼", "리프레시") using installed apps,
+visible labels (`EyeVoice.setContextWords`), English transliteration and Jamo edit distance without touching quoted text;
+`EyeTurn.corrected` / `EyeTurns.corrected(_:_:at:)` display "→ 고침: …" on line 1; tested on a 40-sentence table in
+mode2 `testEye`.
 
 Eye of Providence (2026-12-21): `EyeScreen` (macOS 14+) streams the main display at 1x points with ScreenCaptureKit, AI
 Illuminati's own windows left out, and counts a 16-point tile as changed only when its pixels differ; `versions`,

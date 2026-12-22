@@ -541,9 +541,19 @@ func testPeerReview() {
     var prompts: [String] = [], peerPrompts: [String] = [], peerViews: [WorkspaceBinding] = [], replies: [String] = []
     var step = 0, verdict = "1. README.md:1 says Second; the user asked for Third."
     var judged: [String] = [], nextRoute = RouteChoice.work, opinionViews: [WorkspaceBinding] = [], busyAsked = 0
+    var busyWrites: [String] = [], busyWrote: [String: Any]?   // titles the busy answer adds with todo_add, and the tool's reply
     chat.routeJudge = { prompt in judged.append(prompt); return (nextRoute, "Judge") }
     chat.workspaceAnswer = { account, prompt, binding, _, _ in
-        if prompt.contains("[Project busy]") { busyAsked += 1 }
+        if prompt.contains("[Project busy]") {
+            busyAsked += 1
+            // The user asked for TODOs: the AI writes them itself while the project is busy.
+            if !busyWrites.isEmpty {
+                let turn = Thread.isMainThread ? chat.current.turns.last?.id : DispatchQueue.main.sync { chat.current.turns.last?.id }
+                let context = ToolContext(room: room, roots: binding.roots, asker: account, turn: turn)
+                for title in busyWrites { busyWrote = TodoAddLink.shared.call("todo_add", ["title": title], context: context) }
+                return .success("Added \(busyWrites.count) TODOs.")
+            }
+        }
         if prompt.contains("[VIEWS SUMMARY]") { return .success("Summary of the views.") }   // the digest: testOpinionDigest
         if prompt.contains("[Opinion mode]") && account.id == claude.id { opinionViews.append(binding); return .success("Claude's view: keep it short.") }
         if account.id == codex.id {
@@ -726,6 +736,26 @@ func testPeerReview() {
     send("/w Change README to eight.")
     expect(chat.current.turns.last?.busyChoice?.state == .pending && busyAsked == slashAsked + 1 && chat.current.turns.last?.error == nil,
            "busy project: work picked with /w gets the plan and the card too")
+    // Asked for TODOs while busy: the AI adds them itself (the board is not the work tree), and no card offers the answer again.
+    let busyNote = Route.busyNote(holder: "chat 'x'"), viewNote = Route.opinionNote(project: root.path, alone: true)
+    expect(busyNote.contains("todo_add") && busyNote.contains("cannot edit its files") && busyNote.contains("shows no card")
+           && busyNote.contains("do not call todo_add") && viewNote.contains("TODO board is not the project") && viewNote.contains("Do not try to edit files")
+           && Route.opinionNote(project: root.path).contains("Leave the TODO board") && !Route.opinionNote(project: root.path).contains("todo_add"),
+           "the busy and opinion notes allow the TODO tools and still keep files and Git read only")
+    let boardBefore = busyTodos.current.items.count
+    busyWrites = ["README 9", "README 10"]; step = 11; nextRoute = .work
+    send("TODO로 README 9, 10 추가해")
+    busyWrites = []
+    let wroteTurn = chat.current.turns.last
+    let added = busyTodos.current.items.filter { ["README 9", "README 10"].contains($0.title) }
+    expect(busyWrote?["isError"] as? Bool == false && added.count == 2 && busyTodos.current.items.count == boardBefore + 2 && added.allSatisfy { $0.state == .draft }
+           && wroteTurn?.busyChoice == nil && wroteTurn?.inputRequest == nil && wroteTurn?.routeNote?.contains(L("TODO 2개 반영", "2 TODOs written")) == true
+           && ProjectWork.busy(writing),
+           "busy project, TODOs asked for: written by the AI, no card, no inbox ask: \(String(describing: busyWrote)) \(wroteTurn?.routeNote ?? "-")")
+    step = 12
+    send("/w Change README to twelve.")
+    expect(chat.current.turns.last?.busyChoice?.state == .pending && chat.current.turns.last?.inputRequest == Discussion.busyAsk
+           && busyTodos.current.items.count == boardBefore + 2, "busy project, the plan only: the card still comes")
     ProjectWork.release(heldAgain)
     expect(!ProjectWork.busy(writing), "free again after release")
     nextRoute = .one

@@ -336,19 +336,31 @@ enum Route {
         for views, not changes: \(who) and the project is read only for this answer.
         Read the files as needed and answer about them. Do not try to edit files or run Git writes; if the user seems to
         want changes, say what you would change — they can say "가자" (go) or press "Run as work" to have it done.
-        """
+        """ + (alone ? """
+
+        The TODO board is not the project: when the user asks to add, change, reorder, make ready or cancel TODOs, do it
+        with todo_list, todo_add and todo_edit (a running TODO stays locked).
+        """ : """
+
+        Leave the TODO board as it is too: several AIs answer at once and would write the same TODOs; say what you would add.
+        """)
     }
 
     // Work the user wants while another job is writing the project (Discussion.answerBusy): this answer is the plan, and the
-    // card under it asks the user whether it goes to the TODO list or waits for them.
+    // card under it asks the user whether it goes to the TODO list or waits for them. The lock guards the work tree only:
+    // the TODO board is the app's data (TodoStore keeps a running TODO locked), so TODOs the user asks for are written here,
+    // and then no card is shown.
     static func busyNote(holder: String) -> String {
         """
 
         [Project busy] The app judged that this message asks for changes, but \(holder) is changing this project right now,
-        so you cannot edit it in this answer and nothing waits for it. Answer with the plan instead: what you would change,
-        in which files and why, and how to check it is done, short enough to hand over as a TODO. Do not call todo_add or
-        any other tool that creates or starts work: under your answer the app asks the user whether to put it on the TODO
-        list or to wait and ask again later, and does what they pick.
+        so you cannot edit its files, run Git writes or start work in this answer, and nothing waits for it.
+        If the user asks to add, change, reorder, make ready or cancel TODOs (or to put this work on the TODO list), do it
+        now with todo_list, todo_add and todo_edit (split it and set the order with after when it is large; a running TODO
+        stays locked) and say in your answer which TODOs you added or changed; the app then shows no card.
+        Otherwise answer with the plan: what you would change, in which files and why, and how to check it is done, short
+        enough to hand over as a TODO, and do not call todo_add or any tool that starts work: under your answer the app asks
+        the user whether to put it on the TODO list or to wait and ask again later, and does what they pick.
         """
     }
 }
@@ -529,8 +541,15 @@ extension Discussion {
                 id: id, index: index, extra: Route.opinionNote(project: binding.project?.root ?? "", alone: true) + Route.busyNote(holder: holder))
         endPeer(peer)
         guard !cancellation.isCancelled else { return }
+        // The AI wrote the TODOs the user asked for (todo_add/todo_edit): the card would add the whole answer once more.
+        let turns = conversation(id).turns
+        let written = turns.indices.contains(index) ? TodoAddLink.shared.written(room: id, turn: turns[index].id) : []
         changeTurn(id, index, save: true) { t in
             guard t.error == nil, let plan = t.final, !plan.isEmpty else { return }
+            if !written.isEmpty {
+                t.routeNote = shown + L(" · TODO \(written.count)개 반영", " · \(written.count) TODO\(written.count == 1 ? "" : "s") written")
+                return
+            }
             t.busyChoice = Self.busyChoice(holder: holder, question: question, plan: plan, room: id)
             t.inputRequest = Self.busyAsk
         }

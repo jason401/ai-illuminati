@@ -625,6 +625,7 @@ TodoAddLink.call(_:_:context:) | func call(_ name: String, _ arguments: [String 
 TodoAddLink.shared | static let shared: TodoAddLink
 TodoAddLink.tools() | func tools() -> [[String : Any]]
 TodoAddLink.tools(context:) | func tools(context: ToolContext) -> [[String : Any]]
+TodoAddLink.written(room:turn:) | func written(room: UUID, turn: UUID) -> [UUID]
 TodoAttachment | struct TodoAttachment
 TodoAttachment.id | var id: UUID
 TodoAttachment.image | var image: Bool

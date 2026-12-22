@@ -1144,6 +1144,9 @@ Public names and why (everything else stays internal: `ProjectError`, `ProjectTo
   chat no longer names `PlanLink`), `TodoStore.lockProject` (a locked project's TODO lists).
 - The five providers (`shared`, `ToolProvider`'s members; `GitLink.pushDeferred` for the one push at the end of a project turn, after the review and its fixes; `ProjectMakerLink.cancellation`/`addChat`, `TodoAddLink.store`/
   `names` as before): ToolHub lists them in its order.
+- `TodoAddLink.written(room:turn:)`: the TODOs a chat's open answer added or changed with todo_add/todo_edit. AIChat's
+  busy answer (`Discussion.answerBusy`) reads it so the busy card does not offer to add that answer again; the TODO board
+  is app data, not the work tree, so the project lock does not hold the tools back. Tests: testTodoEditTool, testPeerReview.
 - Stable publish screen API: `GitLink.publishStable(_:room:onWaiting:)` is public so the App project screen can publish without an AI turn. It acquires the existing repository lock and reuses the Git tool's exact-SHA approval path; its waiting callback updates the screen. The shared publish path fetches first, preserves publishing the exact local main SHA, rejects divergent stable, and supports the first stable publish. `projects_contract` checks approval, refusal, exact SHA and lock release against a temporary local remote.
 - Pull main screen API: `GitLink.pullMain(_:)` is public so the App project screen can pull main when its refresh finds main behind origin/main. It holds the repository lock (no pull in the middle of an AI's work) and keeps `git_pull`'s rules: main checked out, clean tree, `pull --ff-only`, never stash/reset. `projects_contract` checks dirty, other branch, busy lock, fast-forward and diverged cases against a temporary local remote. No graph change.
 - TODO split execution (AIChat): `ProjectRun.noPush` skips step reviews and deferred pushes, `isTodoPiece` omits

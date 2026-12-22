@@ -2194,7 +2194,28 @@ func testTodoEditTool() {
     expect((try? store.markDone(schoolDraft.id, organization: .some(nil))) == nil && store.current.item(schoolDraft.id)?.state == .draft, "the store checks the lock too")
     expect(run(locked, "todo_edit", ["id": schoolDraft.id.uuidString, "state": "done"]).ok && store.current.item(schoolDraft.id)?.state == .done,
            "its organization's chat can")
-    print("PASS: todo_list/todo_edit (board order and states, draft and ready text, state/before, running refused, others only move, Enterprise apart, long details whole, offset, done from any state)")
+    // state "cancelled": the user's word removes any TODO that is not running or done; it goes alone.
+    let drop = try! store.add(title: "지울 것", project: app, projectName: "App", fromAI: true)
+    expect(editHelp.contains("\"cancelled\" only when the user asks"), "cancelled is only for the user's word")
+    expect(!run(work, "todo_edit", ["id": drop.id.uuidString, "state": "cancelled", "title": "x"]).ok && store.current.item(drop.id)?.state == .draft, "cancelled goes alone")
+    for state in [TodoItem.State.draft, .ready, .review, .needsYou] {
+        try! store.change(drop.id) { $0.state = state }
+        let r = run(work, "todo_edit", ["id": drop.id.uuidString, "state": "cancelled"])
+        expect(r.ok && store.current.item(drop.id)?.state == .cancelled, "\(state): todo_edit cancels it: \(r.text)")
+    }
+    expect(run(work, "todo_edit", ["id": drop.id.uuidString, "state": "cancelled"]).text.contains("already cancelled"), "already cancelled: nothing changes")
+    try! store.change(drop.id) { $0.state = .running; $0.room = UUID() }
+    let busyDrop = run(work, "todo_edit", ["id": drop.id.uuidString, "state": "cancelled"])
+    expect(!busyDrop.ok && busyDrop.text.contains("running") && store.current.item(drop.id)?.state == .running, "a running TODO is not cancelled: \(busyDrop.text)")
+    try! store.change(drop.id) { $0.state = .done }
+    expect(!run(work, "todo_edit", ["id": drop.id.uuidString, "state": "cancelled"]).ok && store.current.item(drop.id)?.state == .done, "a done TODO is not cancelled")
+    expect(!run(work, "todo_edit", ["id": schoolDraft.id.uuidString, "state": "cancelled"]).ok, "a personal chat cannot cancel an Enterprise TODO")
+    // What this answer wrote is kept for its turn (the busy card is left out over it), and only for that turn.
+    let writtenNow = link.written(room: work.id, turn: work.turns.last!.id)
+    expect(writtenNow.contains(drop.id) && writtenNow.contains(draft.id) && !writtenNow.contains(schoolDraft.id)
+           && link.written(room: work.id, turn: UUID()).isEmpty && link.written(room: UUID(), turn: work.turns.last!.id).isEmpty,
+           "the TODOs this answer changed are listed for its turn only")
+    print("PASS: todo_list/todo_edit (board order and states, draft and ready text, state/before, running refused, others only move, Enterprise apart, long details whole, offset, done from any state, cancel)")
 }
 
 // The chat side for testTodoMarkDone: chats answer until stopped; a stopped chat's turn ended with an error.

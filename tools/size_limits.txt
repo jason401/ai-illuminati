@@ -13,6 +13,6 @@ file	app/macos/Settings.swift	3503	AppModel and every Settings tab; split per ta
 file	app/modules/AIChat/ChatWindow.swift	4963	the chat window's views, state and actions; file split before any module split (docs/aichat-split-measure.md)
 file	app/modules/AIChat/Discussion.swift	2439	the chat run core every collaboration run extends; see docs/aichat-split-measure.md
 file	app/modules/AIProjects/Skills.swift	1822	SKILL.md format, the skill store, history and undo shared by project and global skills
-file	app/modules/AIProjects/Todo.swift	2277	TODO values, board store, scheduler and run modes in one file; split the scheduler out
+file	app/modules/AIProjects/Todo.swift	2077	TODO values, board store, scheduler and run modes in one file; split the scheduler out
 file	app/modules/AIRemote/RemotePage.swift	3355	the iPhone page's HTML, CSS and script as one string; split into parts the page joins
 module	AIChat	36.8	chats, Discussion, meetings, knowledge and sync; the three split candidates are NO-GO (docs/aichat-split-measure.md)

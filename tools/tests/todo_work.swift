@@ -22,6 +22,16 @@ private func todoProject(_ name: String) -> ProjectBinding {
     git(["add", "README.md"]); git(["commit", "-m", "Initial"])
     return try! ProjectProcess.inspect(root.path)
 }
+// A TODO's task_done waits for its goal (TODO Goal 2/4). These fixtures have no steps in their detail, so they set a one-item
+// goal (kept by the TODO's next attempts, which add the change requests) and finish every open item first, as the AI would.
+private func todoDone(_ arguments: [String: Any], context: ToolContext) -> [String: Any] {
+    _ = GoalLink.shared.call("goal_set", ["title": "fixture", "items": [["text": "the TODO"]]], context: context)
+    let open = ProjectWork.run(for: context).flatMap { GoalLink.shared.goal(run: $0.id) }?.open ?? []
+    if !open.isEmpty {
+        _ = GoalLink.shared.call("goal_update", ["updates": open.map { ["id": $0.id, "state": "done", "evidence": "fixture test passed"] }], context: context)
+    }
+    return TaskLink.shared.call("task_done", arguments, context: context)
+}
 private func todoStoreFile(_ name: String) -> URL {
     let url = URL(fileURLWithPath: AccountStore.home).appendingPathComponent("todo-tests/\(name).json")
     try? FileManager.default.removeItem(at: url)
@@ -397,7 +407,7 @@ func testTodoSplitExecution() {
         let context = ToolContext(room: item.room!, roots: binding.roots, projectRun: binding.projectRunID, projectGeneration: binding.projectGeneration)
         let run = ProjectWork.run(for: context)!
         func tool(_ name: String, _ args: [String: Any] = [:]) -> [String: Any] { GitLink.shared.call(name, args, context: context) }
-        func done(_ summary: String) -> [String: Any] { TaskLink.shared.call("task_done", ["summary": summary], context: context) }
+        func done(_ summary: String) -> [String: Any] { todoDone(["summary": summary], context: context) }
         if item.piece == nil {
             expect(!run.todoSplitFullAuto && !binding.isFullAuto && !run.fullAuto && !binding.fullAccessActive && prompt.contains("ask with task_ask what is unclear"),
                    "the chat's full auto off reaches both the split decision and the TODO's own run")
@@ -817,12 +827,12 @@ func testTodoScheduler() {
         let current = prompt.components(separatedBy: "[User]\n").last ?? ""
         if current.hasPrefix("TODO: first") {
             expect(prompt.contains("[TODO work]") && prompt.contains("Never publish stable") && prompt.contains("reasonable assumption"), "the TODO instructions are sent")
-            let r = TaskLink.shared.call("task_done", ["summary": "Did the first", "assumptions": ["kept the API"], "files": ["a.swift"]], context: context)
+            let r = todoDone(["summary": "Did the first", "assumptions": ["kept the API"], "files": ["a.swift"]], context: context)
             expect(r["isError"] as? Bool == false, "task_done is accepted: \(r)")
             return .success("First done.")
         }
         if current.hasPrefix("TODO: second") {
-            if current.contains("Answer: use B") { _ = TaskLink.shared.call("task_done", ["summary": "Used B"], context: context); return .success("Second done.") }
+            if current.contains("Answer: use B") { _ = todoDone(["summary": "Used B"], context: context); return .success("Second done.") }
             expect(prompt.contains("ask with task_ask what is unclear"), "ask first: the AI asks before changing anything")
             let tooMany = TaskLink.shared.call("task_ask", ["kind": "question", "reason": "r", "questions": [["text": "1"], ["text": "2"], ["text": "3"], ["text": "4"]]], context: context)
             expect(tooMany["isError"] as? Bool == true, "more than 3 questions are refused")
@@ -831,12 +841,12 @@ func testTodoScheduler() {
         }
         if current.hasPrefix("TODO: late") {
             // Reported, then the rest of the attempt (the review, the fixes) fails: not waiting for the check.
-            _ = TaskLink.shared.call("task_done", ["summary": "Too early"], context: context)
+            _ = todoDone(["summary": "Too early"], context: context)
             let now = store.current.items.first { $0.room == room }
             expect(now?.state == .running && now?.report?.summary == "Too early" && toolsSeen.contains("task_ask"), "task_done keeps the TODO running until the attempt is over")
             return .failure(.failed("review broke"))
         }
-        if current.hasPrefix("TODO: secret") { _ = TaskLink.shared.call("task_done", ["summary": "Kept inside"], context: context); return .success("Done.") }
+        if current.hasPrefix("TODO: secret") { _ = todoDone(["summary": "Kept inside"], context: context); return .success("Done.") }
         if current.hasPrefix("TODO: flaky") { return asked.filter { $0 == account.id }.count < 99 ? .failure(.failed("network down")) : .success("") }
         return .success("Ended without a report.")
     }
@@ -976,7 +986,7 @@ func testTodoOrder() {
         // First another app instance holds the repository (not the TODO's fault), then a real error.
         if title == "A" && !failures.isEmpty { return .failure(.failed(failures.removeFirst())) }
         if title == "B" { events.append("A was " + (store.current.item(a.id)?.state.rawValue ?? "-")) }
-        _ = TaskLink.shared.call("task_done", ["summary": "did " + title], context: context)
+        _ = todoDone(["summary": "did " + title], context: context)
         return .success("Done " + title + ".")
     }
     scheduler.start()
@@ -2687,7 +2697,7 @@ func testTodoChatMessage() {
         guard current.contains("TODO: chatty") else { return .success("You're welcome.") }
         let room = store.current.items.first { $0.state == .running }?.room ?? UUID()
         let context = ToolContext(room: room, roots: binding.roots, projectRun: binding.projectRunID, projectGeneration: binding.projectGeneration)
-        func done(_ summary: String) -> Result<String, Answerer.Failure> { _ = TaskLink.shared.call("task_done", ["summary": summary], context: context); return .success(summary) }
+        func done(_ summary: String) -> Result<String, Answerer.Failure> { _ = todoDone(["summary": summary], context: context); return .success(summary) }
         if current.hasPrefix("and docs") { return done("Docs too") }
         if current.hasPrefix("add docs") { return done("Docs") }
         if current.hasPrefix("TODO: chatty") && current.contains("later please") { return done("Later") }

@@ -585,11 +585,19 @@ extension Discussion {
         var said = ""
         let offersRequest = canRequestInput(id)
         // The chat's goal (ChatGoal.swift): goal_set/goal_update during this run, saved with the chat on every change. Not for a
-        // sub-room, a TODO's own run (task_done ends it) or a model on this Mac picked by hand (a cloud AI checks its work).
-        let goalOn = sub == nil && pickedLocal == nil && !TodoStore.shared.current.items.contains { $0.room == id && $0.state == .running }
+        // sub-room or a model on this Mac picked by hand (also a TODO it leads: a cloud AI checks and commits its work).
+        let goalOn = sub == nil && pickedLocal == nil
+        // A TODO's run (TODO Goal 2/4): the app's checklist from its detail, kept across its attempts; task_done waits for it.
+        let todo = goalOn ? TodoStore.shared.current.items.first(where: { $0.room == id && $0.state == .running }) : nil
         let owner = host ?? self
         let readGoal = { owner.conversation(id).goal }
         var goalStart = goalOn ? (Thread.isMainThread ? readGoal() : DispatchQueue.main.sync(execute: readGoal)) : nil
+        if let todo {
+            // The TODO's chat is the TODO's: its goal replaces another (an older chat goal, another TODO's).
+            let saved = goalStart
+            goalStart = ChatGoal.forTodoRun(saved: saved, todo: todo)
+            if goalStart != saved { let next = goalStart; change(id, save: true) { $0.goal = next } }
+        }
         // The user's own work message wakes a goal paused by Pause, Stop or an error: they are steering it again.
         if !ChatGoal.isResume(question), var paused = goalStart, paused.finishedAt == nil, paused.pausedBy == "user" || paused.pausedBy == "error" {
             paused.pausedBy = nil; paused.pauseReason = nil; paused.stale = 0
@@ -604,8 +612,10 @@ extension Discussion {
         let goalLine = ChatGoal.TurnLine(start: goalBase)
         if goalOn {
             if let goalBase { let line = goalLine.line(goalBase); changeTurn(id, index, save: true) { $0.goalNote = line } }
-            GoalLink.shared.open(run: run.id, room: id, userText: ChatGoal.isResume(question) ? "" : question,
-                                 root: selected.isDocuments || selected.isFolderless ? nil : selected.root, goal: goalStart) { [weak self] goal in
+            // skipped quotes only the user's own words: in a TODO's run its answers and change requests, not the detail or another AI's.
+            let userText = todo.map(ChatGoal.todoUserText) ?? (ChatGoal.isResume(question) ? "" : question)
+            GoalLink.shared.open(run: run.id, room: id, userText: userText, root: selected.isDocuments || selected.isFolderless ? nil : selected.root,
+                                 todoKey: todo.map(ChatGoal.todoKey), goal: goalStart) { [weak self] goal in
                 let line = goalTurn(goal) ? goalLine.line(goal) : nil
                 self?.change(id, save: true) { c in
                     c.goal = GoalLink.merged(c.goal, goal)
@@ -614,6 +624,10 @@ extension Discussion {
             }
         }
         defer { if goalOn { GoalLink.shared.close(run: run.id) } }
+        // What the reviewer checks the items marked done against (the review after the answer, or request_review's during it).
+        func goalChecklist() -> String {
+            goalOn ? GoalLink.shared.goal(run: run.id).map { "\n[Goal checklist this work had to finish: check each item marked done against the changes]\n" + $0.listing } ?? "" : ""
+        }
         func head() -> String? { selected.isDocuments || selected.isFolderless ? nil : try? ProjectProcess.git(["rev-parse", "HEAD"], root: selected.root) }
         let turnStart = goalStart?.fingerprint(head: head())
         // Whether this turn moved the goal (GoalRun decides from it whether the next turn starts by itself after a failure).
@@ -676,7 +690,7 @@ extension Discussion {
             PeerLink.shared.offerReview(session) { [weak self] asker, summary in
                 guard let self, let asker, [.claude, .codex, .gemini].contains(asker.provider) else { return "No review runs for this AI. Go on." }
                 return self.requestedReview(requested, id: id, index: index, worker: asker, reviewers: reviewers, binding: workspace, root: reviewRoot,
-                                            start: snapshot, question: question, summary: summary, token: cancellation) { text, status in
+                                            start: snapshot, question: question + goalChecklist(), summary: summary, token: cancellation) { text, status in
                     run.setAppStep(0, text, status)
                 }
             }
@@ -727,7 +741,7 @@ extension Discussion {
                 if !extraNote.isEmpty { instruction += "\n" + extraNote }
                 if account.provider == .ollama { instruction += "\n" + Self.localWorkNote }
                 if keepState { instruction += "\n" + Self.stateRule(current: Self.loadState(id)) }
-                if goalOn { instruction += "\n" + ChatGoal.note(GoalLink.shared.goal(run: run.id), fullAuto: fullAuto) }
+                if goalOn { instruction += "\n" + ChatGoal.note(GoalLink.shared.goal(run: run.id), fullAuto: fullAuto, todo: todo != nil) }
                 instruction += "\n[Verified app checkpoint; do not repeat completed operations blindly]\n" + checkpoint + extra
                 let brief = self.briefPrompt(account, chat: id, history: history, question: question).map { account.provider == .ollama ? $0 + "\n\n" + Self.localWorkNote : $0 }
                 let prompt = brief ?? Self.soloContext(rules: rules, transcript: transcript) + "\n[SOLO TURN]\n" + instruction
@@ -798,7 +812,9 @@ extension Discussion {
                 // The goal (ChatGoal.swift): an answer with items still open is not the end. The same AI goes on; when nothing
                 // moved since the last check (the checklist, HEAD) another AI takes over; when that did not move it either, the
                 // first open item waits as blocked and the rest goes on. The review and the push below run once, at the end.
-                if goalOn, let goal = GoalLink.shared.goal(run: run.id), goal.active, !cancellation.isCancelled {
+                // A TODO's question (task_ask) ends its attempt: the user decides before the work goes on.
+                let todoAsked = todo.map { TodoStore.shared.current.item($0.id)?.report?.question != nil } ?? false
+                if goalOn, let goal = GoalLink.shared.goal(run: run.id), goal.active, !cancellation.isCancelled, !todoAsked {
                     let now = goal.fingerprint(head: head()), moved = now != goalLast
                     goalLast = now
                     // Something moved: the AIs set aside for making no progress may work again.
@@ -889,9 +905,8 @@ extension Discussion {
                     run.endAttempt()
                     run.nextAttempt()
                     var reviewer: String?, reviewOK = false
-                    let checklist = goalOn ? GoalLink.shared.goal(run: run.id).map { "\n[Goal checklist this work had to finish: check each item marked done against the changes]\n" + $0.listing } ?? "" : ""
                     let findings = reviewChanges(id: id, index: index, worker: account, reviewers: reviewers, binding: workspace,
-                                                 root: reviewRoot, start: start, question: question + checklist, reply: text, token: run.attempt) { peer in
+                                                 root: reviewRoot, start: start, question: question + goalChecklist(), reply: text, token: run.attempt) { peer in
                         reviewer = self.label(peer); run.setAppStep(0, L("검토: \(self.label(peer))", "Review: \(self.label(peer))"), .doing)
                     } reviewed: { reviewOK = $0 }
                     // A review that could not be done is advice missed, not a failure: the work still pushes (the card says why).

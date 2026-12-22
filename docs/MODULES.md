@@ -969,6 +969,9 @@ Public names and why (everything else stays internal: `ProjectError`, `ProjectTo
   local-ok TODO (todo_add/todo_edit `local_ok`, saved only when set) may be led by a model on this Mac with hands; the
   chat side picks it (AIRuntime's `LocalHands.enabled`) with the cloud crew's lead as its reviewer, who checks the diff
   and commits (ProjectChat). Without such a model the usual crew does it.
+- `TodoItem.pieceName`/`finishPlan` and `TaskLink.doneGate` (2026-12-22, TODO Goal 2/4): a TODO's run keeps AIChat's goal; the
+  chat side reads which piece runs and the finish's own plan to make its checklist, and sets the gate that refuses task_done
+  while the goal has items todo or doing (AIProjects cannot see the goal).
 - `ProjectChatSummary`, `ProjectChats.list`: what project code may read of a chat (id, time, project, lock, the open turn);
   `TodoProject` (`all`, its fields): the board's and todo_add's project list.
 - `ProjectWork` (`acquire`, `release`, `busy`, `isBusy`, `isHeld`, `busyKorean`/`busyEnglish`, `register`, `finish`, `active`,

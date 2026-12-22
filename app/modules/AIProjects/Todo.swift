@@ -149,6 +149,11 @@ public struct TodoItem: Codable, Identifiable, Equatable {
     public var startedAt: Date?            // first went running
     public var finishedAt: Date?           // became done or cancelled
 
+    // What a TODO run's goal is made from (AIChat's ChatGoal.forTodo): the piece that runs ("step", "finish"; nil: the whole
+    // TODO) and, on the finish, what task_split planned for it and its done line.
+    public var pieceName: String? { piece?.rawValue }
+    public var finishPlan: (detail: String?, done: String?) { (splitRecord?.finishDetail, splitRecord?.finishDone) }
+
     public init(listID: UUID, title: String, detail: String = "", askFirst: Bool = false, after: [UUID] = [], originRoom: UUID? = nil) {
         self.listID = listID; self.title = title; self.detail = detail; self.askFirst = askFirst; self.after = after; self.originRoom = originRoom
     }
@@ -1116,6 +1121,8 @@ public final class TaskLink: ToolProvider {
     public static let shared = TaskLink()
     public var active: Bool { ProjectWork.active }
     public func tools() -> [[String: Any]] { [] }
+    // Set by AIChat (GoalLink): why task_done may not be recorded yet (the goal's items still open), nil when it may.
+    public var doneGate: ((ToolContext) -> String?)?
     func live(_ context: ToolContext) -> TodoItem? {
         guard let run = ProjectWork.run(for: context), let attempt = run.todoAttempt,
               let item = run.todoStore.current.item(attempt.id), item.matchesAttempt(attempt) else { return nil }
@@ -1190,6 +1197,7 @@ public final class TaskLink: ToolProvider {
         case "task_done":
             let summary = text("summary")
             guard !summary.isEmpty else { return ProjectTools.failure("summary is required.") }
+            if let refused = doneGate?(context) { return ProjectTools.failure(refused) }
             // A step's changes reach the push only through its commits: what it left uncommitted would be lost to the finish.
             if run.noPush, let left = run.uncommittedStepChanges(), !left.isEmpty {
                 return ProjectTools.failure("Commit this step's changes before task_done (the finish pushes only commits): " + left.prefix(20).joined(separator: ", "))
@@ -2197,6 +2205,7 @@ public final class TodoScheduler: ObservableObject {
         return """
         [TODO work] This is a TODO from the user's board, done while the user may be away. \(usual)
         When it is finished and \(documents ? "checked" : "tested"), call task_done with a summary, the assumptions you made and the files you changed\(documents ? " (and any steps left for the user)" : ""), then end with a short report.
+        Keep the goal checklist current with goal_update as you go.
         If you cannot go on (missing information, a decision or an approval only the user can give, contradicting requirements), call task_ask and stop.
         \(item.askFirst ? "Before changing anything, ask with task_ask what is unclear (at most 3 questions, with options and your recommendation). If nothing is unclear, go ahead."
                        : "Where something is unclear, make a reasonable assumption, go on, and list it in task_done.")\(previousAnswers)

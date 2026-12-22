@@ -228,6 +228,30 @@ public struct ChatGoal: Codable, Equatable {
         return next
     }
 
+    // A TODO run's goal (TODO Goal 2/4): the saved one when this TODO (and piece) made it, so retries, restarts and answers keep
+    // the checklist; otherwise a new one from its detail (nil: none there, the AI's goal_set). Then the user's own change requests
+    // as items, and items blocked on the user open again when the user answered after the goal last changed (as Go on does).
+    static func forTodoRun(saved: ChatGoal?, todo: TodoItem, now: Date = Date()) -> ChatGoal? {
+        guard var goal = saved?.todoKey == todoKey(todo) ? saved : forTodo(id: todo.id, piece: todo.pieceName, title: todo.title, detail: todo.detail,
+                                                                 finishDone: todo.finishPlan.done, finishDetail: todo.finishPlan.detail) else { return nil }
+        let mine = todo.notes.filter { $0.by == nil }
+        goal = noteItems(goal, notes: mine.filter { $0.kind == .feedback }.map { ($0.at, $0.text) })
+        let changed = goal.items.compactMap(\.updatedAt).max() ?? goal.createdAt
+        if goal.finishedAt == nil, mine.contains(where: { $0.kind == .answer && $0.at > changed }) {
+            for i in goal.items.indices where goal.items[i].state == .blocked {
+                goal.items[i].move(to: .todo, now: now); goal.items[i].reason = nil; goal.items[i].by = "app"; goal.items[i].updatedAt = now
+            }
+            if goal.pausedBy == "blocked" { goal.pausedBy = nil; goal.pauseReason = nil }
+            goal.stale = 0
+        }
+        return goal
+    }
+    static func todoKey(_ todo: TodoItem) -> String { todo.id.uuidString + "#" + (todo.pieceName ?? "whole") }
+    // What a TODO run quotes for skipped: the user's own answers and change requests, not the detail or another AI's answer.
+    static func todoUserText(_ todo: TodoItem) -> String {
+        todo.notes.filter { $0.by == nil && ($0.kind == .answer || $0.kind == .feedback) }.map(\.text).joined(separator: "\n")
+    }
+
     // goal_update: states with their reasons, checked against the rules; new items may be added, none dropped or reworded.
     // `userText`: the user's own message this turn ("" in a turn the app started); `commitExists`: a hash in evidence is real.
     mutating func apply(_ arguments: [String: Any], by: String, userText: String, commitExists: (String) -> Bool, now: Date = Date()) -> String? {
@@ -288,8 +312,9 @@ public struct ChatGoal: Codable, Equatable {
     }
     static func isResume(_ question: String) -> Bool { question.hasPrefix(resumeMark) }
 
-    // What every project work turn reads about the goal: the checklist and its rules, or how to start one.
-    static func note(_ goal: ChatGoal?, fullAuto: Bool) -> String {
+    // What every project work turn reads about the goal: the checklist and its rules, or how to start one. `todo`: a TODO's run,
+    // whose checklist the app made and whose task_done waits for it.
+    static func note(_ goal: ChatGoal?, fullAuto: Bool, todo: Bool = false) -> String {
         if let goal, goal.live {
             return """
             [Goal: \(goal.title)] The checklist the user agreed to. The app ends this work only when every item is done (with evidence) or blocked;
@@ -301,6 +326,19 @@ public struct ChatGoal: Codable, Equatable {
             on with the other items; ask your questions once, at the end, after every other item is done or blocked.
             The goal list above is what the user sees; work_plan is only a detailed log under the current goal item. Keep goal_update current; do not restate the goal items as work_plan steps.
             """ + (fullAuto ? "\n[Goal + full auto] Where the rules above say to report and ask or to stop, record the item as blocked instead and continue with the rest." : "")
+                + (todo ? """
+
+                This checklist was made by the app from the TODO's steps and done-when lines (and the user's change requests). goal_set is not available. \
+                Call task_done only after every item is done with evidence or blocked; task_done is refused while any item is todo or doing. \
+                Items blocked on the user are asked once by the app after the run; do not call task_ask for them.
+                """ : "")
+        }
+        if todo, let goal, goal.finishedAt != nil {
+            let ended = goal.open.isEmpty ? "Every item of this TODO's checklist is finished" : "The user ended this TODO's checklist; its open items are left"
+            return "[Goal: \(goal.title)] \(ended):\n\(goal.listing)\nFinish what is left of the work and call task_done."
+        }
+        if todo {
+            return "[Goal] Before you change anything, call goal_set with every numbered step and every done-when line of the TODO above, in order, without merging or shrinking them. task_done is refused without a goal."
         }
         return """
         [Goal] Before you change anything, call goal_set with the checklist of what this message asks you to finish. When it follows a plan agreed
@@ -318,19 +356,37 @@ public final class GoalLink: ToolProvider {
         let room: UUID
         let userText: String
         let root: String?
+        let todoKey: String?   // a TODO's run: the goal the AI sets is that TODO's, kept by its next attempts
         var goal: ChatGoal?
         let save: (ChatGoal) -> Void
-        init(room: UUID, userText: String, root: String?, goal: ChatGoal?, save: @escaping (ChatGoal) -> Void) {
-            self.room = room; self.userText = userText; self.root = root; self.goal = goal; self.save = save
+        init(room: UUID, userText: String, root: String?, todoKey: String?, goal: ChatGoal?, save: @escaping (ChatGoal) -> Void) {
+            self.room = room; self.userText = userText; self.root = root; self.todoKey = todoKey; self.goal = goal; self.save = save
         }
     }
     private let lock = NSLock()
     private var sessions: [UUID: Session] = [:]   // by project run id
     public var active: Bool { lock.lock(); defer { lock.unlock() }; return !sessions.isEmpty }
     public func tools() -> [[String: Any]] { [] }
+    // task_done waits for the goal (TODO Goal 2/4). AIProjects cannot see the goal, so it asks here; set before any session opens.
+    init() { TaskLink.shared.doneGate = { [unowned self] in self.doneRefusal($0) } }
 
-    func open(run: UUID, room: UUID, userText: String, root: String?, goal: ChatGoal?, save: @escaping (ChatGoal) -> Void) {
-        lock.lock(); sessions[run] = Session(room: room, userText: userText, root: root, goal: goal, save: save); lock.unlock()
+    func open(run: UUID, room: UUID, userText: String, root: String?, todoKey: String? = nil, goal: ChatGoal?, save: @escaping (ChatGoal) -> Void) {
+        lock.lock(); sessions[run] = Session(room: room, userText: userText, root: root, todoKey: todoKey, goal: goal, save: save); lock.unlock()
+    }
+    // Why task_done may not be recorded: no goal yet, or items still todo or doing. Items blocked on the user do not hold it (the
+    // app asks them after the run). A run without a goal session (a model on this Mac leads, a sub-room) as before.
+    func doneRefusal(_ context: ToolContext) -> String? {
+        guard let run = ProjectWork.run(for: context) else { return nil }
+        lock.lock(); defer { lock.unlock() }
+        guard let session = sessions[run.id], session.room == context.room else { return nil }
+        guard let goal = session.goal else {
+            return "Call goal_set first with every step and done-when line of this TODO, then work through it. task_done is refused without a goal."
+        }
+        // Ended by the user (the goal card's End): what is left is not the AI's to finish.
+        let open = goal.open
+        guard goal.finishedAt == nil, !open.isEmpty else { return nil }
+        return "Not finished: " + open.map { "#\($0.id) \($0.text)" }.joined(separator: "; ")
+            + ". Finish them (goal_update done with evidence) or mark what only the user can do as blocked, then call task_done again."
     }
     func close(run: UUID) { lock.lock(); sessions[run] = nil; lock.unlock() }
     func goal(run: UUID) -> ChatGoal? { lock.lock(); defer { lock.unlock() }; return sessions[run]?.goal }
@@ -397,6 +453,7 @@ public final class GoalLink: ToolProvider {
             } else if let items = ChatGoal.parseItems(arguments["items"]) {
                 let title = (arguments["title"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 goal = ChatGoal(title: title.isEmpty ? String(items[0].text.prefix(60)) : String(title.prefix(120)), items: items, by: by); error = nil
+                goal?.todoKey = session.todoKey
             } else { error = "items must be 1-\(ChatGoal.maxItems) entries of {text, done_when}." }
         case "goal_update":
             if var current = goal, current.finishedAt == nil {
@@ -467,15 +524,20 @@ extension Discussion {
             change(room, save: true) { $0.goal = goal }
             return
         }
-        guard goal.active else { return }
+        guard goal.active, !todoHolds(room) else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.goalResumeDelay) { [weak self] in self?.resumeGoal(room) }
+    }
+    // A TODO's chat while its TODO is not done or cancelled: its next attempt is the scheduler's to start, never the goal's, so the
+    // two never open turns in the same chat.
+    func todoHolds(_ room: UUID) -> Bool {
+        TodoStore.shared.current.items.contains { $0.room == room && $0.state != .done && $0.state != .cancelled }
     }
 
     // The goal's next turn, when nothing else runs or waits in this chat: a message the user sent meanwhile goes first, and
     // the goal goes on after it. `fresh` (Go on, app start): no look back at the last turn.
     func resumeGoal(_ room: UUID, fresh: Bool = false) {
         guard host == nil, conversations.contains(where: { $0.id == room }), !runningRooms.contains(room),
-              conversation(room).queued?.isEmpty != false else { return }
+              conversation(room).queued?.isEmpty != false, !todoHolds(room) else { return }
         let chat = conversation(room)
         guard var goal = chat.goal, goal.active, chat.workspace?.project != nil, chat.meetingOf == nil, chat.subOf == nil,
               Self.modernModes, configuration(of: room).mode == 0 else { return }
@@ -511,7 +573,7 @@ extension Discussion {
         guard host == nil, conversations.contains(where: { $0.goal?.active == true }) else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.goalLaunchDelay) { [weak self] in
             guard let self else { return }
-            for chat in self.conversations where chat.goal?.active == true { self.resumeGoal(chat.id, fresh: true) }
+            for chat in self.conversations where chat.goal?.active == true && !self.todoHolds(chat.id) { self.resumeGoal(chat.id, fresh: true) }
         }
     }
 

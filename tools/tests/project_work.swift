@@ -3529,3 +3529,204 @@ func testChatGoal() {
     again.dropGoal(room); chat.dropGoal(room)
     print("PASS: chat goal (checklist rules, sent back while open, another AI then blocked, usage reset, Stop pauses, failure waits, restart goes on)")
 }
+
+// TODO Goal 2/4: a TODO's run works through the app's checklist from its detail with the chat goal's engine. task_done waits
+// while an item is todo or doing, the work loop sends the AI back in the same turn, the next attempt keeps the checklist, the
+// user's change request adds an item, and the goal never starts a turn in a TODO's chat (the scheduler does).
+func testTodoGoal() {
+    // The goal a run starts from (pure): kept by the same TODO and piece, new for another; answers and requests by the user only.
+    let listID = UUID()
+    var unit = TodoItem(listID: listID, title: "unit", detail: "할 일\n1. 첫째\n2. 둘째\n\n완료 기준\n- 테스트 통과")
+    let made = ChatGoal.forTodoRun(saved: nil, todo: unit)!
+    expect(made.items.map(\.text) == ["첫째", "둘째", L("완료 기준: ", "Done when: ") + "테스트 통과"] && made.todoKey == unit.id.uuidString + "#whole"
+           && made.createdBy == "app" && made.items.allSatisfy { $0.origin == "todo" }, "a TODO run's goal is the app's checklist from its detail")
+    var blockedGoal = made
+    let t0 = Date().addingTimeInterval(-60)
+    blockedGoal.items[0].move(to: .blocked, now: t0); blockedGoal.items[0].reason = "실기기가 필요해요"; blockedGoal.items[0].updatedAt = t0
+    blockedGoal.items[1].move(to: .done, now: t0); blockedGoal.items[1].evidence = "fixture test passed"; blockedGoal.items[1].updatedAt = t0
+    blockedGoal.items[2].move(to: .done, now: t0); blockedGoal.items[2].evidence = "fixture test passed"; blockedGoal.items[2].updatedAt = t0
+    blockedGoal.settle(now: t0)
+    expect(ChatGoal.forTodoRun(saved: blockedGoal, todo: unit) == blockedGoal, "the same TODO keeps its goal as it was")
+    var other = TodoItem(listID: listID, title: "other", detail: "할 일\n1. 다른 일")
+    expect(ChatGoal.forTodoRun(saved: blockedGoal, todo: other)?.items.map(\.text) == ["다른 일"], "another TODO in the same chat gets a new goal")
+    other.detail = "그냥 고쳐줘"
+    expect(ChatGoal.forTodoRun(saved: blockedGoal, todo: other) == nil, "no steps in the detail: no goal (the AI's goal_set)")
+    unit.notes = [TodoNote(at: t0.addingTimeInterval(-10), kind: .answer, text: "예전 답")]
+    unit.notes.append(TodoNote(at: Date(), kind: .answer, text: "그냥 빼", by: "Gemini"))
+    expect(ChatGoal.forTodoRun(saved: blockedGoal, todo: unit)?.items[0].state == .blocked, "an answer from before, or another AI's, opens nothing")
+    unit.notes.append(TodoNote(at: Date(), kind: .answer, text: "기기 연결했어"))
+    let reopened = ChatGoal.forTodoRun(saved: blockedGoal, todo: unit)
+    expect(reopened?.items[0].state == .todo && reopened?.items[0].reason == nil && reopened?.pausedBy == nil && reopened?.active == true
+           && ChatGoal.todoUserText(unit) == "예전 답\n기기 연결했어", "the user's own answer after the goal last moved opens its blocked items again")
+    var finished = made
+    for i in finished.items.indices { finished.items[i].move(to: .done); finished.items[i].evidence = "fixture test passed" }
+    finished.settle()
+    unit.notes = [TodoNote(kind: .feedback, text: "버튼 색을 바꿔줘")]
+    let asked = ChatGoal.forTodoRun(saved: finished, todo: unit)
+    expect(asked?.finishedAt == nil && asked?.items.last?.text == L("수정 요청: ", "Change request: ") + "버튼 색을 바꿔줘" && asked?.items.count == 4
+           && asked?.items.last?.origin?.hasPrefix("note:") == true, "the user's change request is an item and opens the finished goal again")
+    expect(ChatGoal.note(made, fullAuto: false, todo: true).contains("goal_set is not available") && ChatGoal.note(nil, fullAuto: false, todo: true).contains("task_done is refused without a goal")
+           && !ChatGoal.note(made, fullAuto: false).contains("goal_set is not available") && TodoScheduler.instruction(unit).contains("Keep the goal checklist current"),
+           "the prompt says how a TODO's goal works")
+
+    // Through the scheduler: a TODO's own chat, fake answers.
+    let root = URL(fileURLWithPath: AccountStore.home).appendingPathComponent("todo-goal-project-" + UUID().uuidString)
+    try! FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    func git(_ args: [String]) { _ = try! ProjectProcess.git(args, root: root.path) }
+    git(["init", "-b", "main"]); git(["config", "user.name", "Fixture"]); git(["config", "user.email", "fixture@example.invalid"])
+    git(["remote", "add", "origin", root.path + "/unused-origin"])
+    try! "Baseline\n".write(to: root.appendingPathComponent("README.md"), atomically: true, encoding: .utf8)
+    git(["add", "README.md"]); git(["commit", "-m", "Initial"])
+    let project = try! ProjectProcess.inspect(root.path)
+    let saved = TodoStore.shared
+    let storeURL = URL(fileURLWithPath: AccountStore.home).appendingPathComponent("todo-tests/goal-\(UUID().uuidString).json")
+    let store = TodoStore(url: storeURL)
+    TodoStore.shared = store
+    defer { TodoStore.shared = saved }
+    let claude = Account(id: "tgoal-claude", provider: .claude, name: "TG Claude"), codex = Account(id: "tgoal-codex", provider: .codex, name: "TG Codex")
+    let model = AppModel()
+    model.accounts = [claude, codex]
+    var usage = AIUsage(name: "x"); usage.fiveHour = UsageWindow(usedPercent: 20, resetsAt: nil); usage.weekly = UsageWindow(usedPercent: 30, resetsAt: nil)
+    model.latestUsage = [claude.id: usage, codex.id: usage]
+    let chat = Discussion(model: model)
+    let scheduler = TodoScheduler(discussion: chat, store: store)
+    var calls: [String] = [], n = 0, reviews: [String] = []
+    var handler: (String, ToolContext) -> Result<String, Answerer.Failure> = { _, _ in .success("x") }
+    chat.workspaceAnswer = { account, prompt, binding, _, _ in
+        if prompt.hasPrefix("[REVIEW]") { reviews.append(prompt); return .success("No issues.") }
+        calls.append(account.id); n += 1
+        let room = store.current.items.first { $0.state == .running }?.room ?? UUID()
+        return handler(prompt, ToolContext(room: room, roots: binding.roots, projectRun: binding.projectRunID, projectGeneration: binding.projectGeneration, asker: account))
+    }
+    func goalTool(_ name: String, _ args: [String: Any], _ context: ToolContext) -> Bool { GoalLink.shared.call(name, args, context: context)["isError"] as? Bool == false }
+    func done(_ context: ToolContext) -> (ok: Bool, text: String) {
+        let r = TaskLink.shared.call("task_done", ["summary": "fixture"], context: context)
+        return (r["isError"] as? Bool == false, ((r["content"] as? [[String: Any]])?.first?["text"] as? String) ?? "")
+    }
+    func live(_ context: ToolContext) -> ChatGoal? { ProjectWork.run(for: context).flatMap { GoalLink.shared.goal(run: $0.id) } }
+    func settle(_ until: () -> Bool) {
+        let deadline = Date().addingTimeInterval(30)
+        while Date() < deadline && (!until() || chat.anyRunning) { RunLoop.main.run(until: Date().addingTimeInterval(0.03)); scheduler.tick() }
+    }
+    let evidence = "fixture test passed"
+
+    // The first attempt: the app's checklist, no goal_set; task_done refused while items are open; the AI is sent back in the
+    // same turn; blocked items alone let task_done through.
+    let a = try! store.add(title: "goal-a", detail: "목표와 이유\n체크리스트 확인\n\n할 일\n1. 첫째 파일\n2. 둘째 파일\n3. 셋째 파일\n\n완료 기준\n- 실기기에서 확인",
+                           project: project, projectName: "P")
+    handler = { prompt, context in
+        if n == 1 {
+            let goal = live(context)
+            expect(goal.map { $0.items.count >= 3 && $0.createdBy == "app" && $0.items.allSatisfy { $0.origin == "todo" } && $0.todoKey == a.id.uuidString + "#whole" } == true
+                   && prompt.contains("goal_set is not available") && prompt.contains("#3 [todo] 셋째 파일"), "the TODO starts with the app's checklist")
+            expect(!goalTool("goal_set", ["title": "smaller", "items": [["text": "one"]]], context), "goal_set is refused in a TODO with its checklist")
+            let early = done(context)
+            expect(!early.ok && early.text.hasPrefix("Not finished: #1 첫째 파일") && early.text.contains("#4"), "task_done with open items fails and lists them: \(early.text)")
+            // A real change, so the review after the work runs.
+            try! "One\n".write(to: root.appendingPathComponent("One.txt"), atomically: true, encoding: .utf8)
+            git(["add", "One.txt"]); git(["commit", "-m", "One"])
+            expect(goalTool("goal_update", ["updates": [["id": 1, "state": "done", "evidence": evidence]]], context), "item one done")
+            return .success("Did one.")
+        }
+        expect(prompt.contains("Goal not finished") && prompt.contains("#2 [todo] 둘째 파일"), "sent back in the same turn with the open items")
+        _ = goalTool("goal_update", ["updates": [["id": 2, "state": "done", "evidence": evidence], ["id": 3, "state": "done", "evidence": evidence]]], context)
+        let still = done(context)
+        expect(!still.ok && still.text.contains("#4") && !still.text.contains("#1"), "only the open items are listed: \(still.text)")
+        _ = goalTool("goal_update", ["updates": [["id": 4, "state": "blocked", "reason": "실기기에서 사용자가 확인해야 해요"]]], context)
+        expect(done(context).ok, "only blocked items left: task_done goes through")
+        return .success("Blocked one left.")
+    }
+    store.startDrafts()
+    settle { store.current.item(a.id)?.state == .review }
+    let roomA = store.current.item(a.id)!.room!
+    let goalA = chat.conversation(roomA).goal
+    expect(calls.count == 2 && chat.conversation(roomA).turns.count == 1 && store.current.item(a.id)?.state == .review
+           && goalA?.items.map(\.state) == [.done, .done, .done, .blocked] && goalA?.pausedBy == "blocked",
+           "one item per answer: the work loop goes on in the same turn: \(calls) \(String(describing: goalA?.items.map(\.state)))")
+    expect(reviews.count == 1 && reviews[0].contains("[Goal checklist this work had to finish") && reviews[0].contains("#4 [blocked]"),
+           "the review checks the TODO's checklist: \(reviews.count)")
+
+    // The goal never starts a turn in a TODO's chat: the scheduler opens its next attempt.
+    chat.change(roomA) { $0.goal?.items[3].move(to: .todo); $0.goal?.pausedBy = nil }
+    let turnsBefore = chat.conversation(roomA).turns.count
+    chat.goalAfterRun(roomA, stopped: false); chat.resumeGoal(roomA, fresh: true)
+    RunLoop.main.run(until: Date().addingTimeInterval(Discussion.goalResumeDelay + 0.3))
+    expect(chat.todoHolds(roomA) && !chat.anyRunning && chat.conversation(roomA).turns.count == turnsBefore, "a TODO's chat: no goal turn starts by itself")
+    chat.change(roomA) { $0.goal = goalA }
+
+    // The second attempt (a change request) in the same chat: the checklist kept with its done items, the request added; another
+    // AI's answer in the user's place is no quote for skipped.
+    try! store.change(a.id) { $0.notes.append(TodoNote(kind: .answer, text: "실기기는 빼도 돼", by: "Gemini")) }
+    store.requestChanges(a.id, "버튼 색을 바꿔줘")
+    calls = []; n = 0
+    handler = { prompt, context in
+        let goal = live(context)
+        expect(goal?.items.prefix(3).allSatisfy { $0.state == .done } == true && goal?.items.count == 5 && goal?.items[4].text == L("수정 요청: ", "Change request: ") + "버튼 색을 바꿔줘"
+               && prompt.contains("#5 [todo]"), "the same TODO keeps its checklist and adds the change request: \(goal?.listing ?? "nil")")
+        expect(!goalTool("goal_update", ["updates": [["id": 4, "state": "skipped", "user_quote": "실기기는 빼도 돼"]]], context), "skipped quoting another AI's answer is refused")
+        _ = goalTool("goal_update", ["updates": [["id": 5, "state": "done", "evidence": evidence]]], context)
+        expect(done(context).ok, "task_done after the request is done")
+        return .success("Color changed.")
+    }
+    settle { store.current.item(a.id)?.state == .review && n > 0 }
+    expect(store.current.item(a.id)?.room == roomA && calls.count == 1 && chat.conversation(roomA).goal?.items[4].state == .done
+           && chat.conversation(roomA).goal?.items[3].state == .blocked, "the second attempt finished the request in the same chat")
+
+    // A TODO without steps in its detail: no goal until the AI sets one; task_done says so; the AI's goal is the TODO's.
+    let b = try! store.add(title: "goal-b", detail: "README 오타를 고쳐줘", project: project, projectName: "P")
+    calls = []; n = 0
+    handler = { prompt, context in
+        expect(live(context) == nil && prompt.contains("call goal_set with every numbered step"), "no checklist in the detail: the AI is told to set one")
+        let refused = done(context)
+        expect(!refused.ok && refused.text.contains("goal_set first"), "task_done without a goal: \(refused.text)")
+        expect(goalTool("goal_set", ["title": "README", "items": [["text": "오타 수정"]]], context), "goal_set when the TODO has none")
+        _ = goalTool("goal_update", ["updates": [["id": 1, "state": "done", "evidence": evidence]]], context)
+        expect(done(context).ok, "task_done once the AI's goal is done")
+        return .success("Fixed.")
+    }
+    store.startDrafts()
+    settle { store.current.item(b.id)?.state == .review }
+    let roomB = store.current.item(b.id)!.room!
+    expect(calls.count == 1 && chat.conversation(roomB).goal?.todoKey == b.id.uuidString + "#whole" && chat.conversation(roomB).goal?.finishedAt != nil,
+           "the AI's goal in a TODO run is that TODO's")
+
+    // No progress: another AI takes over; again none: that item alone waits as blocked and task_done goes through.
+    let stuck = try! store.add(title: "goal-stuck", detail: "할 일\n1. 막히는 일\n2. 쉬운 일", project: project, projectName: "P")
+    calls = []; n = 0
+    handler = { _, context in
+        guard n == 3 else { return .success("Thinking about it.") }
+        _ = goalTool("goal_update", ["updates": [["id": 2, "state": "done", "evidence": evidence]]], context)
+        expect(done(context).ok, "task_done with the app's blocked item left")
+        return .success("Easy one done.")
+    }
+    store.startDrafts()
+    settle { store.current.item(stuck.id)?.state == .review }
+    let stuckGoal = store.current.item(stuck.id)?.room.flatMap { chat.conversation($0).goal }
+    expect(calls.count == 3 && calls[0] != calls[1] && calls[1] == calls[2] && stuckGoal?.items[0].state == .blocked && stuckGoal?.items[0].by == "app"
+           && stuckGoal?.items[1].state == .done, "a TODO's run: no progress, another AI, then that item blocked: \(calls) \(String(describing: stuckGoal?.items.map(\.state)))")
+
+    // task_ask ends the attempt though items are open: the user decides first. The user ends the goal; the next attempt's
+    // task_done goes through with the open items left.
+    let ask = try! store.add(title: "goal-ask", detail: "할 일\n1. 결정이 필요한 일", project: project, projectName: "P")
+    calls = []; n = 0
+    handler = { _, context in
+        _ = TaskLink.shared.call("task_ask", ["kind": "question", "reason": "Which way?", "questions": [["text": "A or B?", "options": ["A", "B"]]]], context: context)
+        return .success("I need your decision.")
+    }
+    store.startDrafts()
+    settle { store.current.item(ask.id)?.state == .needsYou }
+    let roomAsk = store.current.item(ask.id)!.room!
+    expect(calls.count == 1 && chat.conversation(roomAsk).goal?.active == true, "task_ask ends the attempt; the goal is not sent back: \(calls)")
+    chat.dropGoal(roomAsk)
+    calls = []; n = 0
+    handler = { prompt, context in
+        expect(prompt.contains("The user ended this TODO's checklist") && done(context).ok, "a goal the user ended does not hold task_done")
+        return .success("Left as asked.")
+    }
+    store.answer(ask.id, "그만해도 돼")
+    settle { store.current.item(ask.id)?.state == .review }
+    expect(calls.count == 1 && store.current.item(ask.id)?.result == "fixture", "the attempt after the user ended the goal reports: \(calls)")
+    for id in [a.id, b.id, stuck.id, ask.id] { store.accept(id) }
+    expect(!chat.todoHolds(roomA), "a done TODO no longer holds its chat")
+    print("PASS: TODO goal (app checklist, goal_set refused, task_done waits for open items, sent back in the turn, kept across attempts, change request item, no stand-in quote, no goal turns in a TODO chat, no-steps TODO sets its own, review checklist, no progress then blocked, task_ask ends, ended goal)")
+}

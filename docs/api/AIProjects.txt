@@ -614,6 +614,7 @@ SubWork.resync(_:_:token:) | static func resync(_ binding: ProjectBinding, _ tre
 TaskLink | final class TaskLink
 TaskLink.active | var active: Bool { get }
 TaskLink.call(_:_:context:) | func call(_ name: String, _ arguments: [String : Any], context: ToolContext) -> [String : Any]
+TaskLink.doneGate | var doneGate: ((ToolContext) -> String?)?
 TaskLink.shared | static let shared: TaskLink
 TaskLink.splitEnabledKey | static let splitEnabledKey: String
 TaskLink.tools() | func tools() -> [[String : Any]]
@@ -684,6 +685,7 @@ TodoItem.delegated | var delegated: Int
 TodoItem.detail | var detail: String
 TodoItem.encode(to:) | func encode(to encoder: any Encoder) throws
 TodoItem.files | var files: [String]
+TodoItem.finishPlan | var finishPlan: (detail: String?, done: String?) { get }
 TodoItem.finishedAt | var finishedAt: Date?
 TodoItem.id | var id: UUID
 TodoItem.init(from:) | init(from decoder: any Decoder) throws
@@ -696,6 +698,7 @@ TodoItem.localOK | var localOK: Bool
 TodoItem.notes | var notes: [TodoNote]
 TodoItem.originRoom | var originRoom: UUID?
 TodoItem.parked | var parked: TodoPark?
+TodoItem.pieceName | var pieceName: String? { get }
 TodoItem.question | var question: TodoQuestion?
 TodoItem.report | var report: TodoReport?
 TodoItem.result | var result: String?

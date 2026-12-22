@@ -4082,8 +4082,8 @@ private struct ParallelAnswers: View {
     }
 }
 
-// Several views summed up by one AI (Route.swift, digestOpinions): the summary reads like a plain answer, under who wrote it, and
-// "Show each answer (4)" unfolds the answers as they were. Folded by default; the choice is kept with the turn, and a
+// Several views summed up by one AI (Route.swift, digestOpinions): the summary reads like a plain answer, under who wrote it, then
+// one chip per AI (DigestChips), and "Show all" unfolds the answers as they were. Folded by default; the choice is kept with the turn, and a
 // synced copy (read only) keeps it for as long as it is open. ⌘F words found in an answer keep them unfolded, also after a fold by hand.
 private final class DigestFold: ObservableObject { @Published var open: Bool?   /* nil: as saved */ }
 private struct DigestedAnswers: View {
@@ -4119,12 +4119,58 @@ private struct DigestedAnswers: View {
                     if let answeredTime { Text(answeredTime).font(.system(size: 11)).foregroundColor(.secondary) }
                 }
             }
-            DisclosureGroup(isExpanded: open) {
-                ParallelAnswers(turn: turn, order: order, highlight: highlight, answeredTime: answeredTime, reload: discussion.pictureReload(turn.id)).padding(.top, 6)
-            } label: {
-                Text(L("개별 답변 보기 (\(order.count))", "Show each answer (\(order.count))")).font(.system(size: 12)).foregroundColor(.secondary)
+            DigestChips(turn: turn, order: order, discussion: discussion, open: open)
+            if open.wrappedValue {
+                ParallelAnswers(turn: turn, order: order, highlight: highlight, answeredTime: answeredTime, reload: discussion.pictureReload(turn.id))
             }
         }
+    }
+}
+
+// Under a summary, one chip per AI in the order they answered: its color, name and the stance the summary gave it
+// (turn.digestStances; none: the name). A chip shows that answer in the right panel (Discussion.showAnswer); a failed one
+// shows its error there. "Show all" unfolds every answer below, as before. Too many chips for the width scroll sideways.
+private struct DigestChips: View {
+    let turn: ChatTurn
+    let order: [String]
+    @ObservedObject var discussion: Discussion   // the selected chip follows discussion.answersPanel
+    let open: Binding<Bool>
+
+    var body: some View {
+        let columns = turn.columns(order)
+        HStack(spacing: 8) {
+            ViewThatFits(in: .horizontal) {
+                row(columns)
+                ScrollView(.horizontal, showsIndicators: false) { row(columns).padding(.vertical, 1) }
+            }
+            Spacer(minLength: 0)
+            Button(open.wrappedValue ? L("접기", "Fold") : L("모두 펼치기", "Show all")) { open.wrappedValue.toggle() }
+                .buttonStyle(.link).font(.system(size: 12)).fixedSize()
+                .help(open.wrappedValue ? L("아래에 펼친 답들을 접어요", "Folds the answers below") : L("모든 AI의 답을 이 아래에 펼쳐요", "Shows every AI's answer below"))
+        }
+    }
+
+    private func row(_ columns: [ChatTurn.Column]) -> some View {
+        HStack(spacing: 6) { ForEach(columns) { chip($0) } }.fixedSize()
+    }
+
+    private func chip(_ column: ChatTurn.Column) -> some View {
+        let stance = column.failed ? L("실패", "failed") : turn.digestStances?[column.name]
+        let selected = discussion.answersPanel?.turnID == turn.id && discussion.answersPanel?.speaker == column.name
+        return Button(action: { discussion.showAnswer(turn: turn.id, speaker: column.name) }) {
+            HStack(spacing: 5) {
+                Circle().fill(Account.Provider.of(speaker: column.name)?.color ?? .secondary).frame(width: 7, height: 7)
+                Text(stance.map { "\(column.name) \($0)" } ?? column.name)
+                    .font(.system(size: 12)).foregroundColor(column.failed ? .secondary : .primary).lineLimit(1)
+            }
+            .padding(.horizontal, 9).padding(.vertical, 4)
+            .background(Color.primary.opacity(0.06), in: Capsule())
+            .overlay(Capsule().strokeBorder(Color.accentColor, lineWidth: 1.5).opacity(selected ? 1 : 0))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .help(L("오른쪽에 이 AI의 답을 열어요", "Opens this AI's answer on the right"))
     }
 }
 

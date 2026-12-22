@@ -27,10 +27,18 @@ public final class Discussion: ObservableObject {
         // Coming back to a chat starts again from its latest turns.
         didSet {
             if currentID != oldValue {
-                notesPanelOpened = false
+                notesPanelOpened = false; answersPanel = nil
                 closeFind(); showLatestTurns(); pickedRoute = nil; splitSeen(currentID)
             }
         }
+    }
+    // The answer shown in the right "Answers" panel: a summed-up turn's chip (ChatWindow.swift DigestChips). Not saved.
+    struct AnswersPanelTarget: Equatable { let turnID: UUID; var speaker: String }
+    @Published var answersPanel: AnswersPanelTarget?
+    // The same chip again closes it; another chip shows that answer instead.
+    func showAnswer(turn: UUID, speaker: String) {
+        let target = AnswersPanelTarget(turnID: turn, speaker: speaker)
+        answersPanel = answersPanel == target ? nil : target
     }
     func showLatestTurns() {
         shownTurns = Self.turnPage; reachedBottom = false; loadingEarlier = false; earlierRowInView = false

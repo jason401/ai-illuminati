@@ -74,6 +74,21 @@ import AIWorkspace
             if !CommandLine.arguments.contains("--three") { turn.answerOrder = ["c", "g"]; turn.moreAnswers = nil }
             UserDefaults.app.set(ProcessInfo.processInfo.environment["CHAT_STACKED"] != "1", forKey: "answersSideBySide")
         }
+        if CommandLine.arguments.contains("--digest") {
+            // Views summed up: the summary, one chip per AI with its stance (one failed, one without a stance), one chip picked.
+            // CHAT_DIGEST_OPEN=1: "Show all" pressed, the answers below.
+            turn.question = "Should the transducer paper go to TUFFC or JASA?"
+            turn.answerOrder = ["c", "g", "x", "m"]; turn.answerNames = ["Claude (School)", "ChatGPT (School)", "Gemini", "Gemma 4 E4B"]
+            turn.final = "**TUFFC**: the device is the contribution, and the readers build transducers."
+            turn.finalBy = "Claude (School)"; turn.finalAccountID = "c"
+            turn.moreAnswers = [ChatTurn.Entry(round: 1, speaker: "ChatGPT (School)", text: "TUFFC, but only with the array results added.", failed: false, accountID: "g"),
+                                ChatTurn.Entry(round: 1, speaker: "Gemini", text: "JASA reaches the neuromodulation readers.", failed: false, accountID: "x"),
+                                ChatTurn.Entry(round: 1, speaker: "Gemma 4 E4B", text: "Ollama is not running.", failed: true, accountID: "m")]
+            turn.digest = "**Conclusion:** TUFFC fits better; two of three views point there.\n\n**Split:** Gemini prefers JASA for its audience."
+            turn.digestBy = "ChatGPT (School)"
+            turn.digestStances = ["Claude (School)": "TUFFC", "ChatGPT (School)": "TUFFC, conditional"]
+            turn.answersOpen = ProcessInfo.processInfo.environment["CHAT_DIGEST_OPEN"] == "1" ? true : nil
+        }
         if CommandLine.arguments.contains("--progress") {
             // Project work under way: 12 minutes in, quiet for 3, a plan with a step added after a failing test.
             turn.question = "Add the progress display from the plan."
@@ -88,6 +103,7 @@ import AIWorkspace
         }
         conversation.turns = [turn]
         chat.conversations = [conversation]; chat.currentID = conversation.id
+        if CommandLine.arguments.contains("--digest") { chat.showAnswer(turn: turn.id, speaker: "ChatGPT (School)") }
         // --picks: the message box's account, model and thinking picked by hand (else all Auto).
         if CommandLine.arguments.contains("--picks") {
             model.accounts = [Account(id: "preview-claude", provider: .claude, name: "Claude (학교)")]

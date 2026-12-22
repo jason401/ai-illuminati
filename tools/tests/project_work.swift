@@ -2268,7 +2268,30 @@ func testOpinionDigest() {
     expect(copy?.digest == two?.digest && copy?.digestBy == two?.digestBy && copy?.answersOpen == true && copy?.digestStances == two?.digestStances,
            "the summary, its stances and the fold travel with the turn")
     testSplitStances()
+    testAnswersPanel(chat, turn: turnID, names: two?.answerNames ?? [])
     print("PASS: opinion digest (most usage left sums up, answers kept and folded, summary in the context, stances off the text, one answer / failure / stances only / off / members: as before, older turns, synced copy)")
+}
+
+// A summary's chips (ChatWindow.swift DigestChips) pick the answer the right panel shows: the same chip again closes it,
+// another chip shows that one instead, and another chat starts with no panel.
+func testAnswersPanel(_ chat: Discussion, turn: UUID, names: [String]) {
+    expect(names.count == 2, "answers panel: two answerers \(names)")
+    guard names.count == 2 else { return }
+    chat.answersPanel = nil
+    chat.showAnswer(turn: turn, speaker: names[0])
+    expect(chat.answersPanel == Discussion.AnswersPanelTarget(turnID: turn, speaker: names[0]), "answers panel: a chip opens its answer")
+    chat.showAnswer(turn: turn, speaker: names[1])
+    expect(chat.answersPanel == Discussion.AnswersPanelTarget(turnID: turn, speaker: names[1]), "answers panel: another chip shows that one instead")
+    chat.showAnswer(turn: turn, speaker: names[1])
+    expect(chat.answersPanel == nil, "answers panel: the same chip again closes it")
+    let other = UUID()
+    chat.showAnswer(turn: turn, speaker: names[0]); chat.showAnswer(turn: other, speaker: names[0])
+    expect(chat.answersPanel?.turnID == other, "answers panel: the same AI in another turn is another answer")
+    let room = chat.currentID
+    chat.newConversation()
+    expect(chat.currentID != room && chat.answersPanel == nil, "answers panel: another chat starts with none")
+    chat.showAnswer(turn: turn, speaker: names[0]); chat.open(room)
+    expect(chat.answersPanel == nil, "answers panel: coming back to a chat starts with none too")
 }
 
 // The summary's "[stances]" block (Route.swift, splitStances): cut off the text, only known names, spaces evened out.

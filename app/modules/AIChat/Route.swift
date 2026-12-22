@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import AIAccounts
 import AIChatRecords
 import AILocalization
@@ -7,19 +8,21 @@ import AIRuntime
 import AIWorkspace
 import AIProjects
 
-// A project chat with two or more members decides per message how to answer, before anyone starts:
+// A project chat decides per message how to answer, before anyone starts:
 // one — the lead answers alone, the project read only (facts, checks, explanations, short follow-ups);
-// all — every member answers at the same time, the project read only (views, design choices, ideas);
-// work — the lead works and the others review its changes (Peer.swift).
-// A model on this Mac may judge (Settings → Chat: off, the default, Gemma 4 E4B or Strands Decider; it
-// answers only when downloaded). Without it, the checked member with the most usage left judges without tools. If
-// nobody can judge, all: a wrong opinion changes no file, and several answers lose less than one. Fixed rules come
-// first and last (plain agreement is one, "가자" after an offer is work, "수정하지 마" is never work), whoever judges.
-// Missing work costs most (the user asked and nothing happened), so the work answer is told to change nothing when
-// the message turns out not to ask for a change. Checked on 100 real messages: route-check in the project chat.
+// all — every member (or AIs the app picks) answers at the same time, the project read only (views, design choices);
+// work — the lead works and the others review its changes (Peer.swift);
+// meeting — the AIs discuss and bring back one result (Meeting.swift).
+// Clear orders are fixed rules and decide at once (the chip or "/work", plain agreement is one, "가자" after an offer is
+// work, "회의해줘" and "2명 의견 줘" in Discussion.startTurn). The rest is judged by the cheapest model of a connected
+// account (RouteJudge.pick: Claude Haiku, then a small ChatGPT model, then Gemini Flash-Lite) and, offline, by the
+// local model that answers when it is large. No judge, or no clear verdict: the regular expressions (Route.regexRoute).
+// When it is unclear whether the user wants changes now, one: an answer offers the change and "가자" or "Run as work"
+// does it, while needless work writes files and holds the project. "수정하지 마" is never work, whoever judges.
+// Whether another job holds the project is not the judge's business: the app looks after the verdict (Discussion.answerBusy).
 // Saved on the turn as `route` (opinion or work, as older builds read it) plus `routeOne` for one and `meetingRoom`
-// for a meeting (Meeting.swift). The user can also pick the way before sending (the chip in the message box, or
-// "/work " at the start of the message): that one message skips the sorter.
+// for a meeting (Meeting.swift). A way the user picks before sending (the chip in the message box, or "/work " at the
+// start of the message) is not judged.
 enum RouteChoice: String, Hashable, CaseIterable {   // raw: kept with a queued message (QueuedMessage.route)
     case work, one, all, meeting
     var route: ChatRoute { self == .work ? .work : .opinion }
@@ -51,37 +54,56 @@ extension ChatTurn {
 }
 
 enum Route {
-    static let localTimeout: TimeInterval = 10   // Gemma: "a few seconds", cold start included
-    static let memberTimeout: TimeInterval = 60
+    static let judgeTimeout: TimeInterval = 12        // Haiku answered in about 3 seconds, a small ChatGPT in 4 to 8 (2026-12)
+    static let localJudgeTimeout: TimeInterval = 60   // its loading counts: the answer needs it loaded anyway
 
-    static let instructions = """
-        You sort one chat message in a coding project chat with several AIs. Reply with exactly one word: WORK, ONE or ALL.
-        Decide in this order and stop at the first that fits:
-        1. WORK — the user tells the AI to change the project now (edit, fix, implement, build, test, commit, push, deploy),
-           or approves a concrete change the last answer offered to make ("가자", "수정 ㄱㄱ", "문제 없으면 다 하자", "그걸로 하자").
-           Not WORK: asking for text in the chat (정리해줘, 설명해줘, 보여줘, 알려줘, 조사해봐, 찾아봐), even with 해줘;
-           plain agreement or praise ("좋네", "ㅇㅋ", "다 된듯?", "드디어 됐네"); telling what someone else is doing;
-           deciding to wait or leave it ("그냥 기다리자", "놔두자"); asking whether something is possible or hard;
-           describing how a feature should work while a plan is still being made; approving a plan for a plan.
-           Lines marked (quoted) are old text the user is quoting, not orders.
-        2. ALL — the user asks for views where different AIs would answer differently: what they think of an idea or plan,
-           which option is better, pros and cons, agreement ("어떻게 생각해?", "어느 쪽이 나아?", "동의함?", "~하는 게 나으려나?", "다들").
-        3. ONE — everything else: facts, explanations, summaries ("정리해봐"), plans ("계획 세워보자", even "어떻게 하는 게 좋을까? 계획만 세워보자"), investigations,
-           research, reading code, status, short follow-ups, thanks.
-        If unsure, ONE.
-        Examples: "좋네" ONE · "ㅇㅋ 이제 다 된듯?" ONE · "계획만 세워보자" ONE · "다시 정리해보자" ONE · "좋아 그렇게 정리해줘" ONE · "표로 보여줘" ONE · "고마워" ONE ·
-        "어느 쪽이 나아?" ALL · "이거 추가하는 거 어떻게 생각해?" ALL · "이 버그 고쳐줘" WORK · "push 해봐" WORK.
-        """
+    // What each way means for the judge; only the ways the chat offers for this message are listed.
+    static let meanings: [RouteChoice: String] = [
+        .work: """
+            WORK — the user tells the AI to change the project now (edit, fix, implement, build, test, commit, push, deploy),
+               or approves a concrete change the last answer offered to make ("가자", "수정 ㄱㄱ", "문제 없으면 다 하자", "그걸로 하자").
+               Not WORK: asking for text in the chat (정리해줘, 설명해줘, 보여줘, 알려줘, 조사해봐, 찾아봐), even with 해줘;
+               plain agreement or praise ("좋네", "ㅇㅋ", "다 된듯?", "드디어 됐네"); telling what someone else is doing;
+               deciding to wait or leave it ("그냥 기다리자", "놔두자"); asking whether something is possible or hard;
+               describing how a feature should work while a plan is still being made; approving a plan for a plan.
+               Lines marked (quoted) are old text the user is quoting, not orders.
+            """,
+        .meeting: """
+            MEETING — the user wants the AIs to discuss it with each other and bring back one conclusion together
+               ("서로 토론해서 정해줘", "Gemini랑 ChatGPT 의견 비교해서 결론 내줘"). Not a plain request for views.
+            """,
+        .all: """
+            ALL — the user asks for views where different AIs would answer differently: which option is better, pros and cons,
+               agreement, asking all of them ("어느 쪽이 나아?", "동의함?", "~하는 게 나으려나?", "다들").
+            """,
+        .one: """
+            ONE — everything else: facts, explanations, summaries ("정리해봐"), plans ("계획 세워보자", even "어떻게 하는 게 좋을까?
+               계획만 세워보자"), what one AI thinks ("어떻게 생각해?"), investigations, research, reading code, status,
+               short follow-ups, thanks.
+            """]
+
+    static func instructions(_ offered: [RouteChoice]) -> String {
+        let order: [RouteChoice] = [.work, .meeting, .all, .one]
+        let ways = order.filter { offered.contains($0) || $0 == .one }
+        let words = ways.map { $0.rawValue.uppercased() }
+        return "You sort one chat message in a coding project chat. Reply with exactly one word: "
+            + words.dropLast().joined(separator: ", ") + (words.count > 1 ? " or " : "") + words.last! + ".\n"
+            + "Decide in this order and stop at the first that fits:\n"
+            + ways.enumerated().map { "\($0.offset + 1). " + meanings[$0.element]! }.joined(separator: "\n") + "\n"
+            + "If it is unclear whether the user wants changes now, ONE. If unsure, ONE.\n"
+            + "Examples: \"좋네\" ONE · \"이게 뭔말이야\" ONE · \"계획만 세워보자\" ONE · \"표로 보여줘\" ONE · \"어떻게 생각해?\" ONE · "
+            + (ways.contains(.all) ? "\"어느 쪽이 나아?\" ALL · " : "") + (ways.contains(.work) ? "\"이 버그 고쳐줘\" WORK · \"push 해봐\" WORK." : "")
+    }
 
     // The start and the end of a long text: an answer's offer ("가자라고 하시면…") is at its end.
     static func cut(_ text: String, _ limit: Int, head: Int, tail: Int) -> String {
         text.count <= limit ? text : String(text.prefix(head)) + "\n…\n" + String(text.suffix(tail))
     }
 
-    // The message with the two user messages before it and the last answer; quoted lines (">") are marked as quotes.
-    static func context(question: String, history: [ChatTurn], answer: Int = 3000, message: Int = 4000) -> String {
+    // The message with the user messages before it and the last answer; quoted lines (">") are marked as quotes.
+    static func context(question: String, history: [ChatTurn], earlierCount: Int = 3, answer: Int = 3000, message: Int = 4000) -> String {
         var text = ""
-        let earlier = history.suffix(2).map(\.question)
+        let earlier = history.suffix(earlierCount).map(\.question)
         if !earlier.isEmpty {
             text += "[Earlier user messages, oldest first]\n" + earlier.map { "- " + cut($0, 500, head: 300, tail: 200) }.joined(separator: "\n") + "\n"
         }
@@ -98,10 +120,32 @@ enum Route {
             .joined(separator: "\n")
     }
 
-    static func prompt(question: String, history: [ChatTurn], busy: Bool = false) -> String {
-        let forbid = forbidsChanges(question) ? "\nThe message forbids changes: reply ONE or ALL only.\n"
-            : busy ? "\nAnother AI is changing this project now, so this message cannot be work: reply ONE or ALL only.\n" : ""
-        return instructions + "\n" + forbid + "\n" + context(question: question, history: history)
+    // `offered`: the ways this message may take; `short` (a model on this Mac): less of the chat, its prefill sets the wait.
+    static func prompt(question: String, history: [ChatTurn], offered: [RouteChoice] = [.one, .all, .work, .meeting],
+                       goalOpen: Bool = false, short: Bool = false) -> String {
+        let ways = forbidsChanges(question) ? offered.filter { $0 != .work } : offered
+        let forbid = ways.count < offered.count ? "\nThe message forbids changes: never WORK.\n" : ""
+        let last = history.last?.routeChoice.map { "\n[Chat] The last message was answered as \($0.rawValue.uppercased())." } ?? ""
+        let goal = goalOpen ? "\n[Chat] The user set a goal in this chat that is still open." : ""
+        let context = short ? context(question: question, history: history, earlierCount: 1, answer: 400, message: 800)
+            : context(question: question, history: history)
+        return instructions(ways) + "\n" + forbid + last + goal + "\n" + context
+    }
+
+    // The user sent a judged message again another way ("Run as work", "Ask the others too"): one line in
+    // route-corrections.jsonl, on this Mac only (never synced), the newest 1,000 kept. The set a changed prompt is
+    // checked against, and what shows whether a smaller local model could judge.
+    static var correctionsFile: URL { URL(fileURLWithPath: AccountStore.supportDir).appendingPathComponent("route-corrections.jsonl") }
+    static let correctionsKept = 1000
+    static func recordCorrection(text: String, judged: RouteChoice, note: String, fixed: RouteChoice, project: Bool, members: Int,
+                                 at: Date = Date(), file: URL = correctionsFile) {
+        let line: [String: Any] = ["at": ISO8601DateFormatter().string(from: at), "text": String(text.prefix(300)), "judged": judged.rawValue,
+                                   "note": note, "fixed": fixed.rawValue, "project": project, "members": members]
+        guard let data = try? JSONSerialization.data(withJSONObject: line, options: [.sortedKeys]) else { return }
+        let old = (try? String(contentsOf: file, encoding: .utf8))?.split(separator: "\n").map(String.init) ?? []
+        let kept = (old + [String(decoding: data, as: UTF8.self)]).suffix(correctionsKept)
+        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? (kept.joined(separator: "\n") + "\n").write(to: file, atomically: true, encoding: .utf8)
     }
 
     // MARK: Fixed rules, the same for every judge
@@ -172,16 +216,29 @@ enum Route {
         return nil
     }
 
-    // After the judge: never work when the message says not to change anything; asked for views, everyone answers.
-    // While another chat or TODO is changing the project: the way that answers without writing (views → all, else one).
-    static func withoutWork(_ route: RouteChoice, question: String) -> RouteChoice {
-        route != .work ? route : found(asksViews, question) ? .all : .one
+    // After a model judged: never work when the message says not to change anything. Its reading of the chat stands
+    // otherwise: the expressions below do not turn its ONE into views.
+    static func adjust(_ route: RouteChoice, question: String) -> RouteChoice {
+        route == .work && forbidsChanges(question) ? .one : route
     }
 
-    static func adjust(_ route: RouteChoice, question: String) -> RouteChoice {
-        if route == .work && forbidsChanges(question) { return .one }
-        if route == .one && found(asksViews, question) { return .all }
-        return route
+    // Tells the AI to change the project now: "고쳐줘", "수정해 줘", "이거 바꿔", "구현해봐", "커밋하고 push 해", "테스트 돌려줘",
+    // "Fix the bug" (English only as a sentence's first word). Not asking for text ("정리해줘", "설명해줘", "Explain the last
+    // commit"), not a question about it ("고칠 수 있어?"), not quoted lines.
+    static let changeAsk = try! NSRegularExpression(pattern:
+        #"(고쳐|수정해|바꿔|구현해|추가해|지워|삭제해|빌드해|커밋해|적용해|반영해|넣어|빼|올려)\s*(줘|봐|주세요|줄래|라|ㄱㄱ|놔|두|[.!]|$)|(테스트|빌드)\s*(를|좀)?\s*돌려|(commit|push|커밋|푸시|배포)\s*(를|좀)?\s*(해|하자|ㄱㄱ)(?!\s*(도|야|할까|해도|했))|(^|[.!\n]\s*)(please\s+)?(fix|implement|refactor|commit|push|deploy|change|update|add|remove|rename)\b(?![^\n]{0,40}\?)"#,
+        options: [.caseInsensitive])
+    static func asksChange(_ question: String) -> Bool {
+        let text = question.components(separatedBy: "\n").filter { !$0.hasPrefix(">") }.joined(separator: "\n")
+        return found(changeAsk, text) && !forbidsChanges(question)
+    }
+
+    // Without a model's verdict (no judge, it failed or said nothing clear): asked for views → all, told to change the
+    // project → work, else one, the answer that can do least harm (it offers the change; "Run as work" does it).
+    static func regexRoute(_ question: String, offered: [RouteChoice]) -> RouteChoice {
+        if offered.contains(.all) && found(asksViews, question) { return .all }
+        if offered.contains(.work) && asksChange(question) { return .work }
+        return .one
     }
 
     // "/work " (or /one, /all, /meet, their short forms and the Korean words) at the start of a message picks the way
@@ -225,7 +282,7 @@ enum Route {
         return (route, String(trimmed[end...]).trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
-    // WORK, ONE or ALL in the reply (OPINION, the older word, is ALL); nil when it says none or more than one.
+    // WORK, ONE, ALL or MEETING in the reply (OPINION, the older word, is ALL); nil when it says none or more than one.
     static func parse(_ text: String) -> RouteChoice? {
         let words = Set(text.uppercased().split { !$0.isLetter }.map(String.init))
         let found = Set(words.compactMap { word -> RouteChoice? in
@@ -233,18 +290,20 @@ enum Route {
             case "WORK": return .work
             case "ONE": return .one
             case "ALL", "OPINION": return .all
+            case "MEETING": return .meeting
             default: return nil
             }
         })
         return found.count == 1 ? found.first : nil
     }
 
-    // The model on this Mac first, then the member with the most usage left; the name of whoever judged (nil: nobody could).
-    static func decide(local: () -> RouteChoice?, localName: String, judge: Account?, ask: (Account) -> String?, label: (Account) -> String)
-        -> (route: RouteChoice, by: String?) {
-        if let route = local() { return (route, localName) }
-        if let judge, let reply = ask(judge), let route = parse(reply) { return (route, label(judge)) }
-        return (.all, nil)
+    // The judge's verdict when it gives one of the ways offered, with the name of who judged; else the expressions (by nil).
+    static func decide(question: String, offered: [RouteChoice], judge: RouteJudge?, ask: (RouteJudge) -> String?,
+                       label: (RouteJudge) -> String) -> (route: RouteChoice, by: String?) {
+        if let judge, let reply = ask(judge), let route = parse(reply), offered.contains(route) || route == .one {
+            return (adjust(route, question: question), label(judge))
+        }
+        return (regexRoute(question, offered: offered), nil)
     }
 
     static func workNote() -> String {
@@ -264,7 +323,7 @@ enum Route {
     // What the members see in opinion mode: every folder read only except the chat's own, no project tools.
     static func opinionView(_ binding: WorkspaceBinding, chatFolder: String) -> WorkspaceBinding { binding.opinion(chatFolder: chatFolder) }
 
-    static func opinionNote(project: String, alone: Bool = false, busy: Bool = false) -> String {
+    static func opinionNote(project: String, alone: Bool = false) -> String {
         let who = alone ? "one answer is enough: you answer it alone, other members stay quiet unless the user asks them,"
             : "every member answers it at the same time,"
         if project.isEmpty {
@@ -278,150 +337,148 @@ enum Route {
         for views, not changes: \(who) and the project is read only for this answer.
         Read the files as needed and answer about them. Do not try to edit files or run Git writes; if the user seems to
         want changes, say what you would change — they can say "가자" (go) or press "Run as work" to have it done.
-        """ + (busy ? """
+        """
+    }
 
-        Another chat or TODO is changing this project right now, so this message could not be work. If it asks for
-        changes, say so briefly and help without editing; the user can ask again for the work when the other one finishes.
-        """ : "")
+    // Work the user wants while another job is writing the project (Discussion.answerBusy): this answer is the plan, and the
+    // card under it asks the user whether it goes to the TODO list or waits for them.
+    static func busyNote(holder: String) -> String {
+        """
+
+        [Project busy] The app judged that this message asks for changes, but \(holder) is changing this project right now,
+        so you cannot edit it in this answer and nothing waits for it. Answer with the plan instead: what you would change,
+        in which files and why, and how to check it is done, short enough to hand over as a TODO. Do not call todo_add or
+        any other tool that creates or starts work: under your answer the app asks the user whether to put it on the TODO
+        list or to wait and ask again later, and does what they pick.
+        """
     }
 }
 
-// Which model on this Mac sorts messages (Settings → Chat). Off by default: not every Mac can run a local model,
-// so a member AI judges.
-public enum RouteSorter: String, CaseIterable {
-    case off, gemma, decider
-    public static var current: RouteSorter { UserDefaults.app.string(forKey: "routeSorter").flatMap(RouteSorter.init) ?? .off }
-    public var variant: LocalModel.Variant? {
-        switch self {
-        case .off: return nil
-        case .gemma: return LocalModel.legacy[0]
-        case .decider: return LocalModel.Variant(id: "ollama:strands-decider:latest", model: "strands-decider:latest", title: "Strands Decider")
-        }
-    }
-    public var title: String { variant?.title ?? L("안 씀", "Off") }
-    // The Ollama that has the decision API (/v1/systemone); https://ollama.com/library/strands-decider
-    public var minimumOllama: String? { self == .decider ? "0.40.0" : nil }
-    public var downloadGB: Double {
-        guard let variant else { return 0 }
-        return LocalModel.catalog.first { LocalModel.same($0.name, variant.model) }?.sizeGB ?? (self == .decider ? 1.98 : 6.58)
+// The model that judges a message (the top of this file): an account, and the model and effort it judges with.
+struct RouteJudge {
+    let account: Account
+    let model: String?
+    let effort: String?
+    var local: Bool { account.provider == .ollama }
+
+    // Name words of small, cheap models, the cheapest kinds first ("gpt-6-luna", "gemini-3-flash-lite").
+    static let smallWords = ["nano", "mini", "lite", "luna", "flash"]
+    // The smallest model a catalog lists (of that kind the first: catalogs list the newest first); nil: none looks small,
+    // and the account's own model judges, with low effort. Whole parts of the name only: "gemini" holds "mini".
+    static func smallModel(_ ids: [String]) -> String? {
+        func parts(_ id: String) -> [String] { id.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init) }
+        for word in smallWords { if let id = ids.first(where: { parts($0).contains(word) }) { return id } }
+        return nil
     }
 
-    // Whether the chosen model can sort now, and what to do if not (the line under the menu in Settings → Chat).
-    public enum State: Equatable {
-        case off, checking, ready, missing, downloading(String, Double?), failed(String)
-        case noOllama, ollamaOff, outdated(String), localOff
-    }
-    // `installed` nil: Ollama did not answer; `checked` false: not asked yet.
-    public func state(checked: Bool, hasBinary: Bool, enabled: Bool, installed: [String]?, version: String?,
-               pull: (String, Double?)?, failure: String?) -> State {
-        guard let variant else { return .off }
-        if let pull { return .downloading(pull.0, pull.1) }
-        guard checked else { return .checking }
-        guard let installed else { return hasBinary ? .ollamaOff : .noOllama }
-        if let minimumOllama, let version, !LocalModel.atLeast(version, minimumOllama) { return .outdated(version) }
-        guard LocalModel.hasModel(installed, variant) else { return failure.map(State.failed) ?? .missing }
-        return enabled ? .ready : .localOff
-    }
-    public var summary: String {
-        switch self {
-        case .off: return L("기본 · 참여한 Claude나 ChatGPT 중 사용량이 더 남은 쪽이 판정해요", "Default · the member Claude or ChatGPT with more usage left judges")
-        case .gemma: return L("100문제 중 91개 맞힘 · 메모리 많이 씀", "91 of 100 right · more memory")
-        case .decider: return L("가벼움 · 빠름 · 169문제 중 140개 · 시키지 않은 작업이 조금 더 많아요", "Light · fast · 140 of 169 · a few more needless work runs")
+    // Who judges, from every connected account (not only the chat's members), each allowed in the chat (its company lock),
+    // signed in and with usage left, of a kind the one with the most left: Claude with Haiku, else ChatGPT with its smallest
+    // model, else Gemini with its smallest, only while Google answers (agy opens a browser sign-in when its login cannot
+    // renew). Offline, or none of them: the local model that answers this message, when it is large (it loads for the answer
+    // anyway; a small or medium one has not been shown to judge better than the expressions). nil: the expressions decide.
+    static func pick(_ accounts: [Account], usage: [String: AIUsage], online: Bool, allowed: (Account) -> Bool,
+                     models: (Account) -> [String], googleReachable: () -> Bool,
+                     answerer: Account?, tier: (Account) -> LocalModel.Tier) -> RouteJudge? {
+        func left(_ account: Account) -> Double { usage[account.id]?.leftNow ?? 50 }
+        if online {
+            for provider in [Account.Provider.claude, .codex, .gemini] {
+                let ready = accounts.filter { $0.provider == provider && allowed($0) && usage[$0.id]?.needsLogin != true && left($0) > 0 }
+                guard let best = ready.enumerated().max(by: { left($0.element) != left($1.element) ? left($0.element) < left($1.element) : $0.offset > $1.offset })?.element else { continue }
+                switch provider {
+                case .claude: return RouteJudge(account: best, model: "haiku", effort: "low")
+                case .codex: return RouteJudge(account: best, model: smallModel(models(best)), effort: "low")
+                default: if googleReachable() { return RouteJudge(account: best, model: smallModel(models(best)), effort: nil) }
+                }
+            }
         }
+        if let answerer, answerer.provider == .ollama, allowed(answerer), tier(answerer) == .large {
+            return RouteJudge(account: answerer, model: nil, effort: nil)
+        }
+        return nil
     }
+
+    // Whether this Mac has a network path now, so an offline Mac goes straight to its local judge instead of waiting out
+    // a cloud judge's time. Until the first report, online.
+    static var online: Bool { _ = monitor; pathLock.lock(); defer { pathLock.unlock() }; return reachable }
+    private static let pathLock = NSLock()
+    private static var reachable = true
+    private static let monitor: NWPathMonitor = {
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { path in pathLock.lock(); reachable = path.status == .satisfied; pathLock.unlock() }
+        monitor.start(queue: DispatchQueue(label: "AIIlluminati.routeNetwork"))
+        return monitor
+    }()
 }
 
-extension LocalModel {
-    // The chosen sorter's answer for one message, or nil: local models off, Ollama not running (it is not started for
-    // this), the model not downloaded, another chat using the local model, or no clear reply within `timeout`.
-    // A model that was not in memory leaves it right after (keep_alive 0); one already loaded keeps its time.
-    // Another model in memory (a chat's Ollama model or a local/MLX server waiting for its next question) stays:
-    // sorting never pushes it out, and a member AI sorts instead.
-    static func judge(question: String, history: [ChatTurn], sorter: RouteSorter = .current, busy: Bool = false, timeout: TimeInterval = Route.localTimeout) -> RouteChoice? {
-        guard let variant = sorter.variant, enabled, let names = installedModels(timeout: 1.5), hasModel(names, variant) else { return nil }
-        guard gate.wait(timeout: .now() + 0.5) == .success else { return nil }
-        defer { gate.signal() }
-        let loaded = loadedModels()
-        let warm = loaded.contains { matches($0.name, variant.model) }
-        if loaded.contains(where: { !matches($0.name, variant.model) }) || (loaded.isEmpty && Self.loaded() != nil) { return nil }
-        let keep: Any = warm ? "\(max(keepAlive, 1))m" : 0
-        switch sorter {
-        case .off:
-            return nil
-        case .gemma:
-            // 8K: the message (up to 4,000 characters) and the last answer (3,000) fit; Ollama's default 4K does not.
-            let body: [String: Any] = ["model": variant.model, "stream": false, "think": false, "keep_alive": keep,
-                                       "messages": [["role": "user", "content": Route.prompt(question: question, history: history, busy: busy)]],
-                                       "options": ["num_predict": 8, "temperature": 0, "num_ctx": 8192]]
-            let json = post("api/chat", body, timeout: timeout)
-            return ((json?["message"] as? [String: Any])?["content"] as? String).flatMap(Route.parse)
-        case .decider:
-            // A decision model answers yes/no questions with a probability (https://docs.ollama.com/capabilities/decision).
-            // The message alone: with earlier messages and the last answer it mixed in the AI's own "수정할게요".
-            // Korean questions with what true and false mean; examples in the work question made it worse.
-            // On 169 messages: 140 right, 4 missed work, 17 needless work (route-check in the project chat).
-            let questions: [String: Any] = [
-                "work": ["type": "noul", "instructions": "사용자가 AI에게 말로 답하는 것 말고 지금 작업을 하라고 시키나요?",
-                         "criteria": ["true": "사용자가 AI에게 지금 무언가를 실행하라고 시켜요: 수정, 구현, 빌드, 실행, 테스트, 돌려서 비교, 커밋, 배포.",
-                                      "false": "사용자는 말로 된 답만 원해요: 설명, 의견, 정리, 계획, 상태 확인, 감사, 동의."]],
-                "all": ["type": "noul", "instructions": "사용자가 AI들의 의견을 묻나요?",
-                        "criteria": ["true": "의견, 어느 쪽이 나은지, 찬반, 동의하는지를 물어요. 예: 어떻게 생각해?, 어때?, 뭐가 나아?",
-                                     "false": "작업, 사실, 설명, 정리를 원하거나 그냥 반응해요."]],
-            ]
-            let body: [String: Any] = ["model": variant.model, "keep_alive": keep, "questions": questions,
-                                       "state": Route.marked(Route.cut(question, 2500, head: 1800, tail: 700))]
-            guard let answers = post("v1/systemone", body, timeout: timeout)?["answers"] as? [String: Any],
-                  let work = (answers["work"] as? [String: Any])?["noul"] as? Double,
-                  let all = (answers["all"] as? [String: Any])?["noul"] as? Double else { return nil }
-            // Work above 0.85 would miss 9 instead of 4: missing work costs most.
-            return work > 0.75 && !busy ? .work : all > 0.70 ? .all : .one
-        }
-    }
+// For Settings → Chat (Message sorting): the choice of judging by the rules alone, and the line that says who judges now.
+public enum RouteJudging {
+    public static let rulesOnlyKey = "routeRulesOnly"
+    static var rulesOnly: Bool { UserDefaults.app.bool(forKey: rulesOnlyKey) }
 
-    private static func post(_ path: String, _ body: [String: Any], timeout: TimeInterval) -> [String: Any]? {
-        var request = URLRequest(url: server.appendingPathComponent(path))
-        request.httpMethod = "POST"
-        request.timeoutInterval = timeout
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try? JSONSerialization.data(withJSONObject: body)
-        let done = DispatchSemaphore(value: 0)
-        var reply: [String: Any]?
-        let task = URLSession.shared.dataTask(with: request) { data, response, _ in
-            defer { done.signal() }
-            guard (response as? HTTPURLResponse)?.statusCode == 200, let data else { return }
-            reply = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+    // Without a chat's company lock and without asking Google (the main thread): Gemini is named as "when it answers".
+    public static func status(_ accounts: [Account], usage: [String: AIUsage]) -> String {
+        let judge = RouteJudge.pick(accounts, usage: usage, online: RouteJudge.online, allowed: { $0.provider != .ollama },
+                                    models: { CloudModels.choices($0).map(\.id) }, googleReachable: { true }, answerer: nil, tier: { _ in .small })
+        guard let judge else {
+            return L("판정할 AI가 없어요 · 규칙으로 정해요(로컬 모델이 답할 땐 16B 이상이면 그 모델이 판정)",
+                     "No AI to judge · the rules decide (a local model of 16B or more judges the messages it answers)")
         }
-        task.resume()
-        if done.wait(timeout: .now() + timeout) == .timedOut { task.cancel(); return nil }
-        return reply
+        let model = judge.model.map { model in CloudModels.choices(judge.account).first { $0.id == model }?.title ?? model } ?? L("기본 모델", "its default model")
+        let who = judge.account.name.hasPrefix(judge.account.provider.title) ? judge.account.name : "\(judge.account.provider.title) (\(judge.account.name))"
+        return L("지금 판정: \(who) · \(model)", "Judging now: \(who) · \(model)")
+            + (judge.account.provider == .gemini ? L(" · Google에 연결될 때만", " · only while Google answers") : "")
     }
 }
 
 extension Discussion {
-    // The app's own sorter for one message (tests replace the judge with `routeJudge`; the fixed rules still apply).
-    // busy: another chat or TODO is changing the project, so the judge picks between one and all only.
-    func decideRoute(question: String, history: [ChatTurn], judges: [Account], busy: Bool = false, cancellation: DebateCancellation) -> (route: RouteChoice, by: String?) {
-        if let route = Route.rule(question: question, previous: history.last, goalOpen: conversation(currentID).goal?.live == true) { return (busy ? Route.withoutWork(route, question: question) : route, L("규칙", "rule")) }
-        let prompt = Route.prompt(question: question, history: history, busy: busy)
-        let (route, by): (RouteChoice, String?)
-        if let routeJudge { (route, by) = routeJudge(prompt) } else {
-            let judge = AutoPick.choose(judges, usage: model.latestUsage, lock: lock(of: currentID), current: nil)
-            let sorter = RouteSorter.current
-            (route, by) = Route.decide(local: { LocalModel.judge(question: question, history: history, sorter: sorter, busy: busy) }, localName: sorter.title, judge: judge, ask: { account in
-                if cancellation.isCancelled { return nil }
-                guard self.permits(account, room: self.currentID) else { return nil }
-                // No workspace and no web: the judge has no tools at all.
-                guard case .success(let text) = Answerer.ask(account, prompt: prompt, timeout: Route.memberTimeout, cancellation: cancellation, run: .app(account).tagged("routing")) else { return nil }
-                return text
-            }, label: label)
-        }
-        let adjusted = by == nil ? route : Route.adjust(route, question: question)
-        return (busy ? Route.withoutWork(adjusted, question: question) : adjusted, by)
+    // The judge for a message in chat `room` (RouteJudge.pick with this app's accounts); `answerer`: who answers it.
+    // Settings' "Rules only": none, and the rules decide.
+    func routeJudgeFor(room: UUID, answerer: Account?) -> RouteJudge? {
+        if RouteJudging.rulesOnly { return nil }
+        return RouteJudge.pick(model.accounts, usage: model.latestUsage, online: RouteJudge.online,
+                        allowed: { self.permits($0, room: room) && ($0.provider != .ollama || self.model.localEnabled) },
+                        models: { CloudModels.choices($0).map(\.id) }, googleReachable: GeminiUsage.googleReachable,
+                        answerer: answerer, tier: { LocalModel.tier($0) })
     }
 
-    static func routeNote(_ route: RouteChoice, by: String?, names: [String], reviewers: [String] = [], forced: Bool = false, busy: Bool = false) -> String {
-        let judged = forced ? L("직접 고름", "picked by you") : by.map { L("\($0) 판정", "judged by \($0)") } ?? L("판정 못 함 → 의견", "could not judge → opinion")
-        let how = busy ? judged + L(" · 다른 AI가 작업 중이라 작업은 빼고", " · another AI is working, so no work") : judged
+    func judgeName(_ judge: RouteJudge) -> String {
+        label(judge.account) + (judge.model.map { model in " · " + (CloudModels.choices(judge.account).first { $0.id == model }?.title ?? model) } ?? "")
+    }
+
+    // The way for one message: the fixed rules, then the judge (tests replace it with `routeJudge`, which gets the prompt),
+    // then the expressions. A model on this Mac, or no judge while offline, picks between one and work only: on a single
+    // loaded model several views or a meeting would load models in turn, so those come only when asked for in so many words.
+    // `pick`: the judge, picked only when no rule decided (Gemini's pick asks Google first); `picked` hears who it is.
+    func decideRoute(question: String, history: [ChatTurn], offered: [RouteChoice], pick: () -> RouteJudge?, room: UUID,
+                     picked: (RouteJudge?) -> Void = { _ in }, cancellation: DebateCancellation) -> (route: RouteChoice, by: String?) {
+        let goalOpen = conversation(room).goal?.live == true
+        if let route = Route.rule(question: question, previous: history.last, goalOpen: goalOpen), offered.contains(route) || route == .one {
+            return (route, L("규칙", "rule"))
+        }
+        let judge = routeJudge == nil ? pick() : nil
+        picked(judge)
+        // Offline with no cloud judge: one or work only. "Rules only" online keeps every way (several AIs can still answer).
+        let local = routeJudge == nil && (judge?.local == true || (judge == nil && !RouteJudge.online))
+        let ways = local ? offered.filter { $0 == .one || $0 == .work } : offered
+        let prompt = Route.prompt(question: question, history: history, offered: ways, goalOpen: goalOpen, short: judge?.local == true)
+        if let routeJudge {
+            let (route, by) = routeJudge(prompt)
+            return by == nil ? (route, nil) : (Route.adjust(route, question: question), by)
+        }
+        return Route.decide(question: question, offered: ways, judge: judge, ask: { judge in
+            guard !cancellation.isCancelled else { return nil }
+            if let reply = Self.judgeReplyForTests { return reply(judge, prompt) }
+            // No workspace and no web: the judge has no tools at all.
+            let run = RunConditions.app(judge.account).tagged("routing").picking(model: judge.model, effort: judge.effort)
+            guard case .success(let text) = Answerer.ask(judge.account, prompt: prompt, timeout: judge.local ? Route.localJudgeTimeout : Route.judgeTimeout,
+                                                         cancellation: cancellation, run: run) else { return nil }
+            return text
+        }, label: judgeName)
+    }
+
+    // `by` nil: no judge, or no clear verdict, and the expressions decided (Route.regexRoute).
+    static func routeNote(_ route: RouteChoice, by: String?, names: [String], reviewers: [String] = [], forced: Bool = false) -> String {
+        let how = forced ? L("직접 고름", "picked by you") : by.map { L("\($0) 판정", "judged by \($0)") } ?? L("AI 판정 없음 → 규칙", "no AI verdict → rules")
         switch route {
         case .one:
             return L("의견 · ", "Opinion · ") + (names.first.map { L("\($0) 혼자", "\($0) alone") } ?? L("한 명", "one AI")) + " · " + how
@@ -436,9 +493,139 @@ extension Discussion {
         }
     }
 
+    // MARK: Work while another job writes the project
+
+    // Who holds the project of chat `room`, as the busy card names it: a running TODO of the project, else another chat
+    // answering in it, else "another job". On the main thread.
+    func busyHolder(room: UUID) -> String {
+        guard let root = conversation(room).workspace?.project?.root else { return L("다른 작업", "another job") }
+        let data = TodoStore.shared.current
+        if let todo = data.items.first(where: { item in item.state == .running && data.lists.contains { $0.id == item.listID && $0.project?.root == root } }) {
+            return L("TODO \"\(Self.oneLine(todo.title, 40))\"", "TODO \"\(Self.oneLine(todo.title, 40))\"")
+        }
+        if let chat = conversations.first(where: { $0.id != room && $0.meetingOf == nil && runningRooms.contains($0.id) && $0.workspace?.project?.root == root }) {
+            return L("채팅 '\(Self.oneLine(chat.title, 30))'", "chat '\(Self.oneLine(chat.title, 30))'")
+        }
+        return L("다른 작업", "another job")
+    }
+
+    static func oneLine(_ text: String, _ limit: Int) -> String {
+        let line = text.split(whereSeparator: \.isNewline).first.map(String.init)?.trimmingCharacters(in: .whitespaces) ?? ""
+        return line.count <= limit ? line : String(line.prefix(limit - 1)) + "…"
+    }
+
+    // The TODO the card would make: the asked work as its title, the message, the plan and the chat it came from as detail,
+    // so an AI that never saw the chat can start it.
+    static func busyChoice(holder: String, question: String, plan: String?, room: UUID) -> BusyChoice {
+        let detail = "[Asked in chat \(room.uuidString)]\n" + question
+            + (plan.map { "\n\n[Plan answered in the chat while the project was busy]\n" + $0 } ?? "")
+        return BusyChoice(holder: holder, title: oneLine(question, 60), detail: detail)
+    }
+    static let busyAsk = L("다른 작업이 프로젝트를 쓰는 중이라 이 작업을 TODO에 넣을지, 나중에 다시 말할지 골라 주세요.",
+                           "Another job is using the project: put this work on the TODO list, or ask again later.")
+
+    // Work asked while another job writes the project (on the worker's queue): nothing waits for it. With a plan already
+    // answered (a "가자" after an offer, "Run as work" on an answer) only the card; else the same AI answers the plan read
+    // only and the card goes under it. The card does nothing until the user picks (busyToTodo, busyLater, busyRunNow).
+    func answerBusy(question: String, history: [ChatTurn], rules: String, config: ChatConfiguration, holder: String, note: String,
+                    planned: Bool, answering: [String], cancellation: DebateCancellation, id: UUID, index: Int) {
+        let shown = note + L(" · \(holder) 작업 중이라 계획만", " · \(holder) is working, so the plan only")
+        if planned || answering.isEmpty {
+            // The plan is the last answer: "가자" hands over what it offered, "Run as work" the answer it is pressed on.
+            let source = history.last
+            let ask = history.last?.question == question ? question : source?.question ?? question
+            changeTurn(id, index, save: true) { t in
+                t.route = RouteChoice.one.route; t.routeOne = true; t.routeNote = shown
+                t.final = L("\(holder)이(가) 이 프로젝트를 쓰는 중이라 작업을 시작하지 않았어요. 위 계획대로 할지 아래에서 골라 주세요.",
+                            "\(holder) is using this project, so the work did not start. Pick below what to do with the plan above.")
+                t.finalBy = "AI Illuminati"
+                // Several views summed up: the summary is the plan (the answers fold under it).
+                t.busyChoice = Self.busyChoice(holder: holder, question: ask, plan: source?.digest ?? source?.final, room: id)
+                t.inputRequest = Self.busyAsk
+            }
+            return endSolo(id, index, stopped: false)
+        }
+        changeTurn(id, index, save: true) { $0.route = RouteChoice.one.route; $0.routeOne = true; $0.routeNote = shown }
+        let binding = activeWorkspace ?? soloBinding(id)
+        activeWorkspace = Route.opinionView(binding, chatFolder: Self.chatFolder(id).path)
+        let peer = beginPeer(id: id, index: index, question: question, binding: activeWorkspace ?? binding, cancellation: cancellation)
+        runSolo(question: question, history: history, rules: rules, config: config, mentions: answering, cancellation: cancellation,
+                id: id, index: index, extra: Route.opinionNote(project: binding.project?.root ?? "", alone: true) + Route.busyNote(holder: holder))
+        endPeer(peer)
+        guard !cancellation.isCancelled else { return }
+        changeTurn(id, index, save: true) { t in
+            guard t.error == nil, let plan = t.final, !plan.isEmpty else { return }
+            t.busyChoice = Self.busyChoice(holder: holder, question: question, plan: plan, room: id)
+            t.inputRequest = Self.busyAsk
+        }
+    }
+
+    // The card's buttons (main thread). [TODO에 넣기]: the TODO goes right after the project's running one, ready: the
+    // user picked it, so it needs no Start. nil when done, else why not.
+    @discardableResult
+    func busyToTodo(room: UUID, turn turnID: UUID) -> String? {
+        guard let c = conversations.firstIndex(where: { $0.id == room }), let i = conversations[c].turns.firstIndex(where: { $0.id == turnID }),
+              var choice = conversations[c].turns[i].busyChoice, choice.state == .pending || choice.state == .later else { return L("카드를 찾지 못했어요.", "Card not found.") }
+        guard let project = conversations[c].workspace?.project else { return L("이 채팅에 연결된 프로젝트가 없어요.", "This chat has no project.") }
+        let data = TodoStore.shared.current
+        let running = data.items.filter { item in item.state == .running && data.lists.contains { $0.id == item.listID && $0.project?.root == project.root } }.map(\.id)
+        do {
+            let item = try TodoStore.shared.add(title: choice.title, detail: choice.detail, project: project,
+                                                projectName: data.lists.first { $0.project?.root == project.root }?.title ?? URL(fileURLWithPath: project.root).lastPathComponent,
+                                                after: running, originRoom: room, lock: conversations[c].enterpriseLock)
+            // Picked by the user, so it is queued even when no TODO of the list runs now (it would start as a draft).
+            if item.state == .draft { try? TodoStore.shared.setReady(item.id, true) }
+            choice.state = .todo; choice.todo = item.id
+        } catch { return error.localizedDescription }
+        conversations[c].turns[i].busyChoice = choice
+        conversations[c].turns[i].inputRequest = nil
+        ChatStore.save(conversations[c])
+        return nil
+    }
+
+    // [나중에 내가 다시 말할게]: nothing happens; the plan stays in the chat and the card offers [지금 실행] once the project is free.
+    func busyLater(room: UUID, turn turnID: UUID) { setBusyChoice(room: room, turn: turnID) { $0.state = .later } }
+
+    // [지금 실행], once the project is free: this chat does the work now (never by itself).
+    @discardableResult
+    func busyRunNow(room: UUID, turn turnID: UUID) -> String? {
+        guard let chat = conversations.first(where: { $0.id == room }), let turn = chat.turns.first(where: { $0.id == turnID }),
+              let choice = turn.busyChoice, choice.state == .pending || choice.state == .later else { return L("카드를 찾지 못했어요.", "Card not found.") }
+        // The plan goes along: a bare "가자" sent again after other messages would go with the newest answer instead.
+        let last = chat.turns.last?.id == turnID
+        let note = "\n\n[Run now] The user pressed Run now on work that waited while the project was busy. Do this work now:\n"
+            + choice.detail + "\n[End of the work]\n"
+        if let why = startTurn(room: room, question: last ? turn.question : choice.title, mentioned: turn.mentions ?? [], images: turn.images ?? [],
+                               forced: .work, extra: note) { return why }
+        setBusyChoice(room: room, turn: turnID) { $0.state = .started }
+        return nil
+    }
+
+    // The TODO made from the card, cancelled before it started: the card asks again.
+    func busyCancelTodo(room: UUID, turn turnID: UUID) {
+        guard let turn = conversations.first(where: { $0.id == room })?.turns.first(where: { $0.id == turnID }),
+              let id = turn.busyChoice?.todo, (try? TodoStore.shared.cancel(id)) != nil else { return }
+        setBusyChoice(room: room, turn: turnID) { $0.state = .pending; $0.todo = nil }
+    }
+
+    private func setBusyChoice(room: UUID, turn turnID: UUID, _ edit: (inout BusyChoice) -> Void) {
+        guard let c = conversations.firstIndex(where: { $0.id == room }), let i = conversations[c].turns.firstIndex(where: { $0.id == turnID }),
+              var choice = conversations[c].turns[i].busyChoice else { return }
+        edit(&choice)
+        conversations[c].turns[i].busyChoice = choice
+        conversations[c].turns[i].inputRequest = nil
+        ChatStore.save(conversations[c])
+    }
+
     // Sends the last message again in another mode, as a new turn, with its pictures. Files the first run changed stay changed.
+    // A way that differs from the one a model judged is kept as a correction (Route.recordCorrection); not a way picked by
+    // hand, a rule's, nor work answered as a plan while the project was busy.
     func rerun(_ turn: ChatTurn, as route: RouteChoice) {
         guard !anyRunning, current.turns.last?.id == turn.id else { return }
+        if turn.routeJudged == true, turn.busyChoice == nil, let judged = turn.routeChoice, judged != route, let note = turn.routeNote {
+            Route.recordCorrection(text: turn.question, judged: judged, note: note, fixed: route,
+                                   project: current.workspace?.project != nil, members: memberIDs(room: currentID).count)
+        }
         // What the user is writing now (text, @ names, attached pictures) stays in the message box.
         let saved = draft, savedMentions = draftMentions, savedImages = pendingImages
         draft = turn.question; draftMentions = []; pendingImages = turn.images ?? []

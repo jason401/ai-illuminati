@@ -142,10 +142,11 @@ extension Discussion {
     }
 
     // The chat's worker holds the meeting in the hidden chat `room` and puts the result on turn `index` of chat `id`.
+    // `by`: who judged that the message asks for a meeting (Route.swift); nil when it was asked for.
     func runMeeting(question: String, history: [ChatTurn], rules: String, team: [Account], room: UUID,
-                    cancellation: DebateCancellation, id: UUID, index: Int) {
+                    cancellation: DebateCancellation, id: UUID, index: Int, by: String? = nil) {
         let names = team.map(label)
-        let note = Self.routeNote(.meeting, by: nil, names: names, forced: true)
+        let note = Self.routeNote(.meeting, by: by, names: names, forced: by == nil)
         changeTurn(id, index, save: true) { t in
             t.route = RouteChoice.meeting.route; t.meetingRoom = room; t.routeNote = note
             t.status = L("회의 중… (\(names.joined(separator: ", "))) · 아래 \"회의 과정 보기\"에서 볼 수 있어요",

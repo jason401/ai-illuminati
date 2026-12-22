@@ -540,9 +540,10 @@ func testPeerReview() {
     let room = chat.currentID
     var prompts: [String] = [], peerPrompts: [String] = [], peerViews: [WorkspaceBinding] = [], replies: [String] = []
     var step = 0, verdict = "1. README.md:1 says Second; the user asked for Third."
-    var judged: [String] = [], nextRoute = RouteChoice.work, opinionViews: [WorkspaceBinding] = []
+    var judged: [String] = [], nextRoute = RouteChoice.work, opinionViews: [WorkspaceBinding] = [], busyAsked = 0
     chat.routeJudge = { prompt in judged.append(prompt); return (nextRoute, "Judge") }
     chat.workspaceAnswer = { account, prompt, binding, _, _ in
+        if prompt.contains("[Project busy]") { busyAsked += 1 }
         if prompt.contains("[VIEWS SUMMARY]") { return .success("Summary of the views.") }   // the digest: testOpinionDigest
         if prompt.contains("[Opinion mode]") && account.id == claude.id { opinionViews.append(binding); return .success("Claude's view: keep it short.") }
         if account.id == codex.id {
@@ -669,38 +670,63 @@ func testPeerReview() {
     expect(everyone?.question == "Does the README still say Third?" && everyone?.routeChoice == .all && everyone?.moreAnswers?.first?.text.contains("Plan is fine") == true
            && everyone?.images?.map(\.id) == [photo.id] && chat.pendingImages.isEmpty, "ask the others too: everyone answers the same message, with its pictures")
 
-    // Another chat or TODO is changing the project: judged work waits for it, says so, and works once it is free (끝까지
-    // 일하기 0단계: no read-only answer instead); the judge is not told. Opinions still answer at once; /w waits too.
+    // Another chat or TODO is changing the project: nothing waits. Judged work gets the plan, read only, and a card that
+    // asks the user (TODO or later) and does nothing until they pick; the judge is not told. Opinions still answer at once;
+    // "Run as work" on an answer hands over that answer with the card alone; work picked with /w gets the plan and the card.
+    let savedTodos = TodoStore.shared
+    let busyTodos = TodoStore(url: URL(fileURLWithPath: AccountStore.home).appendingPathComponent("busy-todos-\(UUID().uuidString).json"))
+    TodoStore.shared = busyTodos
+    defer { TodoStore.shared = savedTodos }
     let writing = chat.soloBinding(chat.currentID), held = try! ProjectWork.acquire(writing)
     expect(!held.isEmpty && ProjectWork.busy(writing), "a held project is seen as busy")
     nextRoute = .work; step = 7
     let busyHead = git(["rev-parse", "HEAD"]), busyJudged = judged.count, busyViews = opinionViews.count
-    func waitsThenWorks(_ text: String, _ locks: [String]) -> Bool {
-        chat.draft = text; chat.send()
-        var waiting = false
-        let until = Date().addingTimeInterval(10)
-        while Date() < until && !waiting {
-            waiting = chat.current.turns.last?.status.contains(L("기다리는 중", "this waits")) == true
-            RunLoop.main.run(until: Date().addingTimeInterval(0.03))
-        }
-        ProjectWork.release(locks)
-        let done = Date().addingTimeInterval(30)
-        while Date() < done && (chat.anyRunning || (chat.current.turns.last?.final == nil && chat.current.turns.last?.error == nil)) { RunLoop.main.run(until: Date().addingTimeInterval(0.03)) }
-        return waiting
-    }
-    let waited = waitsThenWorks("Change README to six.", held)
-    let afterWait = chat.current.turns.last
-    expect(waited && judged.count == busyJudged + 1 && judged.last?.contains("cannot be work") == false && afterWait?.route == .work && afterWait?.error == nil
-           && afterWait?.final?.contains("Done 7.") == true && opinionViews.count == busyViews && git(["rev-parse", "HEAD"]) != busyHead
-           && prompts.last { !$0.contains("[Review of the changes") }?.contains("[Waited]") == true,
-           "busy project: judged work waits, then works and is told to read what changed: \(afterWait?.final ?? afterWait?.error ?? "-")")
+    let started = Date()
+    send("Change README to six.")
+    let planned = chat.current.turns.last
+    expect(judged.count == busyJudged + 1 && judged.last?.contains("busy") == false && planned?.route == .opinion && planned?.routeOne == true
+           && planned?.final == "Claude's view: keep it short." && busyAsked == 1 && opinionViews.count == busyViews + 1 && opinionViews.last?.project == nil
+           && planned?.busyChoice?.state == .pending && planned?.busyChoice?.holder.isEmpty == false && planned?.inputRequest == Discussion.busyAsk
+           && planned?.busyChoice?.detail.contains("Claude's view") == true && planned?.busyChoice?.title == "Change README to six."
+           && git(["rev-parse", "HEAD"]) == busyHead && Date().timeIntervalSince(started) < 10 && ProjectWork.busy(writing)
+           && planned?.routeNote?.contains(L("계획만", "plan only")) == true,
+           "busy project: judged work answers the plan read only at once, with the card: \(planned?.final ?? planned?.error ?? "-")")
+    let plannedID = planned?.id ?? UUID()
+    chat.busyLater(room: room, turn: plannedID)
+    expect(chat.current.turns.last?.busyChoice?.state == .later && chat.current.turns.last?.inputRequest == nil && busyTodos.current.items.isEmpty,
+           "later: nothing happens, no TODO")
+    expect(chat.busyToTodo(room: room, turn: plannedID) == nil, "put on the TODO list")
+    let made = busyTodos.current.items.first
+    expect(busyTodos.current.items.count == 1 && made?.state == .ready && made?.originRoom == room && made?.title == "Change README to six."
+           && made?.detail.contains("Claude's view") == true && chat.current.turns.last?.busyChoice?.state == .todo
+           && chat.current.turns.last?.busyChoice?.todo == made?.id, "TODO: one, ready without Start, from this chat, with the plan")
+    chat.busyCancelTodo(room: room, turn: plannedID)
+    expect(busyTodos.current.items.first?.state == .cancelled && chat.current.turns.last?.busyChoice?.state == .pending, "the TODO cancelled: the card asks again")
     nextRoute = .all
-    let heldAgain = try! ProjectWork.acquire(writing)
     send("Should the README be split while that runs?")
-    expect(chat.current.turns.last?.routeChoice == .all && chat.current.turns.last?.error == nil, "busy project: opinions still work")
+    let splitTurn = chat.current.turns.last
+    expect(splitTurn?.routeChoice == .all && splitTurn?.error == nil && splitTurn?.busyChoice == nil, "busy project: opinions still work")
+    let cardViews = opinionViews.count, cardAsked = busyAsked
+    if let splitTurn { chat.rerun(splitTurn, as: .work) }
+    let cardDeadline = Date().addingTimeInterval(30)
+    while Date() < cardDeadline && (chat.anyRunning || chat.current.turns.last?.final == nil) { RunLoop.main.run(until: Date().addingTimeInterval(0.03)) }
+    let cardOnly = chat.current.turns.last
+    expect(cardOnly?.busyChoice?.state == .pending && cardOnly?.finalBy == "AI Illuminati" && opinionViews.count == cardViews && busyAsked == cardAsked
+           && cardOnly?.busyChoice?.detail.contains("Summary of the views.") == true, "Run as work while busy: the answer it was pressed on goes to the card, no AI asked")
+    ProjectWork.release(held)
+    expect(chat.busyRunNow(room: room, turn: plannedID) == nil, "run now once the project is free")
+    let runDeadline = Date().addingTimeInterval(30)
+    while Date() < runDeadline && (chat.anyRunning || chat.current.turns.last?.final == nil) { RunLoop.main.run(until: Date().addingTimeInterval(0.03)) }
+    let ran = chat.current.turns.last
+    expect(ran?.route == .work && ran?.question == "Change README to six." && ran?.final?.contains("Done 7.") == true && git(["rev-parse", "HEAD"]) != busyHead
+           && chat.current.turns.first { $0.id == plannedID }?.busyChoice?.state == .started, "run now: the work is done here, the card says it started")
+    let heldAgain = try! ProjectWork.acquire(writing)
     step = 8
-    expect(waitsThenWorks("/w Change README to eight.", heldAgain) && chat.current.turns.last?.error == nil && chat.current.turns.last?.final?.contains("Done 8.") == true,
-           "busy project: work picked with /w waits too, then works")
+    let slashAsked = busyAsked
+    send("/w Change README to eight.")
+    expect(chat.current.turns.last?.busyChoice?.state == .pending && busyAsked == slashAsked + 1 && chat.current.turns.last?.error == nil,
+           "busy project: work picked with /w gets the plan and the card too")
+    ProjectWork.release(heldAgain)
     expect(!ProjectWork.busy(writing), "free again after release")
     nextRoute = .one
 
@@ -722,10 +748,10 @@ func testPeerReview() {
     expect(judged.count == pickedJudged && chat.current.turns.last?.route == nil && chat.current.turns.last?.final == "Done 5."
            && git(["log", "-1", "--format=%s"]) == "Second", "@ one: that AI works, not judged")
 
-    // One member left: no review.
+    // One member left: no review, and the message is still judged (Route.swift).
     let judgedAlone = judged.count
     chat.toggleMember(codex.id)
-    step = 3
+    step = 3; nextRoute = .work
     let before = peerPrompts.count
     send("Change README once more.")
     let closing = Date().addingTimeInterval(5)   // the worker closes ask_ai just after the answer is shown
@@ -733,7 +759,7 @@ func testPeerReview() {
     expect(prompts.last?.contains("[Review is on]") == false && prompts.last?.contains("ask_ai") == true && peerPrompts.count == before
            && PeerLink.shared.tools(context: ToolContext(room: room, roots: [])).isEmpty,
            "one member: no reviews, but ask_ai still reaches the other AI on this Mac")
-    expect(judged.count == judgedAlone && chat.current.turns.last?.route == nil, "one member: nothing to sort")
+    expect(judged.count == judgedAlone + 1 && chat.current.turns.last?.route == .work && !judged.last!.contains("ALL —"), "one member: judged too, never offered several views")
     // Ask for opinions again with one member left: that member answers alone, read only, instead of failing.
     let aloneHead = git(["rev-parse", "HEAD"]), aloneViews = opinionViews.count
     if let aloneTurn = chat.current.turns.last { chat.rerun(aloneTurn, as: .all) }
@@ -742,17 +768,17 @@ func testPeerReview() {
     let alone = chat.current.turns.last
     expect(alone?.routeChoice == .one && alone?.error == nil && alone?.final == "Claude's view: keep it short." && opinionViews.count == aloneViews + 1
            && git(["rev-parse", "HEAD"]) == aloneHead && peerPrompts.count == before, "opinions again with one member left: it answers alone, read only")
-    // One member, another writer holds the project: that member waits and then works instead of answering read only.
-    let aloneBusyViews = opinionViews.count
+    // One member, another writer holds the project: no waiting, the plan read only and the card; @ one AI too.
+    let aloneBusyViews = opinionViews.count, aloneLocks = try! ProjectWork.acquire(chat.soloBinding(chat.currentID))
     step = 9
-    expect(waitsThenWorks("Change README to seven.", try! ProjectWork.acquire(chat.soloBinding(chat.currentID))) && chat.current.turns.last?.error == nil
-           && chat.current.turns.last?.final == "Done 9." && opinionViews.count == aloneBusyViews && git(["rev-parse", "HEAD"]) != aloneHead,
-           "one member, busy project: it waits, then works")
-    // One AI picked with @ while the project is busy: it waits too.
+    send("Change README to seven.")
+    expect(chat.current.turns.last?.busyChoice?.state == .pending && chat.current.turns.last?.error == nil && opinionViews.count == aloneBusyViews + 1
+           && git(["rev-parse", "HEAD"]) == aloneHead, "one member, busy project: the plan and the card, nothing waits")
     chat.draftMentions = [claude.id]; step = 10
-    expect(waitsThenWorks("@\(chat.label(claude)) Change README to eight.", try! ProjectWork.acquire(chat.soloBinding(chat.currentID)))
-           && chat.current.turns.last?.error == nil && chat.current.turns.last?.final == "Done 10." && opinionViews.count == aloneBusyViews,
-           "@ one, busy project: that AI waits, then works")
+    send("@\(chat.label(claude)) Change README to eight.")
+    expect(chat.current.turns.last?.busyChoice?.state == .pending && chat.current.turns.last?.error == nil && opinionViews.count == aloneBusyViews + 2
+           && git(["rev-parse", "HEAD"]) == aloneHead, "@ one, busy project: the plan and the card too")
+    ProjectWork.release(aloneLocks)
     // No members checked: like a TODO, the app picks the reviewer (another kind than the AI that worked); a question is not reviewed.
     expect(Discussion.autoReviewers([claude, codex], usage: [:], picks: [codex.id: false]) { _ in true } == [claude.id]
            && Discussion.autoReviewers([claude, codex], usage: [codex.id: { var u = AIUsage(name: "x"); u.needsLogin = true; return u }()], picks: [:]) { _ in true } == [claude.id]
@@ -875,15 +901,64 @@ func testRequestReview() {
     print("PASS: request_review (findings in the same answer, next member after a failure, late or failed reviews never stop the work)")
 }
 
+// A project chat with one member is judged too (Route.swift): a question is answered read only, without the project's
+// lock; an order to change is work. The judge is offered only the ways this chat can take. No AI judges here: no clear
+// verdict, so the expressions decide, as when no AI can judge.
+func testRouteJudged() {
+    let claude = Account(id: "judged-claude", provider: .claude, name: "C")
+    let root = URL(fileURLWithPath: AccountStore.home).appendingPathComponent("judged-project-" + UUID().uuidString)
+    try! FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    func git(_ args: [String]) -> String { try! ProjectProcess.git(args, root: root.path) }
+    _ = git(["init", "-b", "main"]); _ = git(["config", "user.name", "Fixture"]); _ = git(["config", "user.email", "fixture@example.invalid"])
+    _ = git(["remote", "add", "origin", root.path + "/unused-origin"])
+    try! "Baseline\n".write(to: root.appendingPathComponent("README.md"), atomically: true, encoding: .utf8)
+    _ = git(["add", "README.md"]); _ = git(["commit", "-m", "Initial"])
+    let model = AppModel()
+    model.accounts = [claude]
+    let chat = Discussion(model: model)
+    chat.configure { $0.mode = 0; $0.leadID = claude.id }
+    chat.toggleMember(claude.id)
+    chat.change(chat.currentID) { $0.workspace = WorkspaceBinding(roots: [WorkspaceRoot(path: root.path, directory: true)], project: try! ProjectProcess.inspect(root.path)) }
+    var asked: [String] = [], views: [WorkspaceBinding] = [], heldWhileAnswering: [Bool] = []
+    Discussion.judgeReplyForTests = { judge, prompt in asked.append(prompt); expect(judge.model == "haiku" && judge.effort == "low", "Claude judges with Haiku"); return nil }
+    defer { Discussion.judgeReplyForTests = { _, _ in "WORK" } }
+    chat.workspaceAnswer = { _, prompt, binding, _, _ in
+        views.append(binding)
+        heldWhileAnswering.append(ProjectWork.busy(chat.soloBinding(chat.currentID)))
+        if !prompt.contains("[Opinion mode]") {
+            try! "Fixed\n".write(to: root.appendingPathComponent("README.md"), atomically: true, encoding: .utf8)
+            _ = git(["commit", "-am", "Fix"])
+        }
+        return .success("ok")
+    }
+    func send(_ text: String) {
+        chat.draft = text; chat.send()
+        let deadline = Date().addingTimeInterval(30)
+        while Date() < deadline && (chat.anyRunning || chat.current.turns.last?.final == nil) { RunLoop.main.run(until: Date().addingTimeInterval(0.03)) }
+    }
+    send("이게 뭔말이야")
+    let question = chat.current.turns.last
+    expect(asked.count == 1 && question?.routeChoice == .one && question?.routeOne == true && views.last?.project == nil && heldWhileAnswering.last == false
+           && question?.routeNote?.contains(L("규칙", "rules")) == true, "one member, a question: one, read only, the project not held")
+    expect(asked[0].contains("WORK —") && asked[0].contains("MEETING —") && !asked[0].contains("ALL —") && asked[0].contains("이게 뭔말이야"),
+           "one member: the judge is not offered several views")
+    send("이 버그 고쳐줘")
+    let fix = chat.current.turns.last
+    expect(asked.count == 2 && fix?.route == .work && views.last?.project != nil && git(["log", "-1", "--format=%s"]) == "Fix", "one member, an order to change: work")
+    send("좋네!")
+    expect(asked.count == 2 && chat.current.turns.last?.routeChoice == .one, "a fixed rule (plain agreement) needs no judge")
+    print("PASS: one-member project chats are judged (question → one without the lock, change → work)")
+}
+
 func testRoute() {
     expect(Route.parse("WORK") == .work && Route.parse(" one.") == .one && Route.parse("ALL") == .all && Route.parse("Opinion") == .all
            && Route.parse("ONE, not ALL") == nil && Route.parse("NONE") == nil && Route.parse("음") == nil, "the sorter's word is read, whole words only")
     let prompt = Route.prompt(question: "수정하지 말고 의견만", history: [])
-    expect(prompt.contains("수정하지 말고 의견만") && prompt.contains("ONE") && prompt.contains("ALL") && prompt.contains("가자") && !prompt.contains("[Last answer]")
-           && prompt.contains("forbids changes"), "the sorter gets the message and the rules")
+    expect(prompt.contains("수정하지 말고 의견만") && prompt.contains("ONE") && prompt.contains("ALL") && !prompt.contains("WORK —") && !prompt.contains("[Last answer]")
+           && prompt.contains("forbids changes"), "the sorter gets the message and the rules; told not to change, it is not offered work")
     var offered = ChatTurn(question: "버튼 고칠 수 있어?"); offered.final = String(repeating: "설명. ", count: 1000) + "괜찮으시면 \"가자\"라고 해 주세요."
     let long = Route.prompt(question: String(repeating: "가", count: 5000) + "끝\n> 예전 지시", history: [ChatTurn(question: "첫 질문"), offered])
-    expect(long.contains("- 첫 질문") && long.contains("가자\"라고 해 주세요.") && long.contains("끝") && long.contains("(quoted) 예전 지시") && long.count < 9000,
+    expect(long.contains("- 첫 질문") && long.contains("가자\"라고 해 주세요.") && long.contains("끝") && long.contains("(quoted) 예전 지시") && long.count < 9600,
            "long texts keep their start and end; quotes are marked")
     expect(Route.rule(question: "가자", previous: offered) == .work && Route.rule(question: "가자", previous: ChatTurn(question: "q")) == nil
            && Route.rule(question: "좋네!", previous: offered) == .one && Route.rule(question: "버튼 고쳐줘", previous: offered) == nil, "fixed rules: go after an offer, plain agreement")
@@ -892,19 +967,78 @@ func testRoute() {
            && Route.rule(question: "다 해놔", previous: ChatTurn(question: "q"), goalOpen: true) == .work
            && Route.rule(question: "시작해", previous: nil, goalOpen: true) == .work && Route.rule(question: "고쳐줘", previous: nil, goalOpen: true) == nil,
            "fixed rules: go words with the goal open")
-    expect(Route.adjust(.work, question: "읽어만 봐") == .one && Route.adjust(.one, question: "어떻게 생각해?") == .all && Route.adjust(.work, question: "고쳐줘") == .work,
-           "after the judge: no work when told not to change, views for everyone")
+    expect(Route.adjust(.work, question: "읽어만 봐") == .one && Route.adjust(.one, question: "어떻게 생각해?") == .one && Route.adjust(.work, question: "고쳐줘") == .work,
+           "after a model judged: no work when told not to change; its ONE stands")
+    // Without a model's verdict: views → all, an order to change → work, else one (the answer that does least harm).
+    let every: [RouteChoice] = [.one, .all, .work, .meeting]
+    expect(Route.regexRoute("어느 쪽이 나아?", offered: every) == .all && Route.regexRoute("어느 쪽이 나아?", offered: [.one, .work]) == .one
+           && Route.regexRoute("이 버그 고쳐줘", offered: every) == .work && Route.regexRoute("테스트 돌려줘", offered: every) == .work
+           && Route.regexRoute("커밋하고 push 해", offered: every) == .work && Route.regexRoute("fallback을 one으로 바꿔줘", offered: every) == .work,
+           "the expressions: views and orders to change")
+    expect(Route.regexRoute("이게 뭔말이야", offered: every) == .one && Route.regexRoute("자, 예시 들어서 정리해보자", offered: every) == .one
+           && Route.regexRoute("고칠 수 있어?", offered: every) == .one && Route.regexRoute("수정하지 말고 고쳐야 할 곳만 알려줘", offered: every) == .one
+           && Route.regexRoute("> 이거 고쳐줘\n이게 무슨 뜻이야", offered: every) == .one && Route.regexRoute("이 버그 고쳐줘", offered: [.one]) == .one,
+           "the expressions: questions, plans, quotes and forbidden changes are one")
+    expect(Route.regexRoute("Fix the login bug.", offered: every) == .work && Route.regexRoute("Thanks. Please update the README", offered: every) == .work
+           && Route.regexRoute("Explain the last commit", offered: every) == .one && Route.regexRoute("git push 사용법 설명해줘", offered: every) == .one
+           && Route.regexRoute("Should we push this?", offered: every) == .one, "English orders only as a sentence's first word")
+    expect(Route.parse("MEETING") == .meeting && Route.parse("meeting.") == .meeting && Route.parse("ONE or MEETING") == nil, "MEETING is read")
+    let four = Route.prompt(question: "q", history: []), two = Route.prompt(question: "q", history: [], offered: [.one, .work], short: true)
+    expect(four.contains("MEETING —") && four.contains("ALL —") && !two.contains("MEETING —") && !two.contains("ALL —") && two.contains("WORK —")
+           && two.contains("WORK or ONE") && four.contains("unclear whether the user wants changes now, ONE"), "the prompt lists only the ways offered")
     let claude = Account(id: "route-claude", provider: .claude, name: "C")
     var asked = 0
-    func decide(_ local: String?, _ member: String?, judge: Account? = claude) -> (RouteChoice, String?) {
-        let r = Route.decide(local: { local.flatMap(Route.parse) }, localName: "Gemma", judge: judge, ask: { _ in asked += 1; return member }, label: { $0.name })
+    func decide(_ reply: String?, judge: RouteJudge? = RouteJudge(account: claude, model: "haiku", effort: "low"), offered: [RouteChoice] = every,
+                question: String = "q") -> (RouteChoice, String?) {
+        let r = Route.decide(question: question, offered: offered, judge: judge, ask: { _ in asked += 1; return reply }, label: { $0.account.name })
         return (r.route, r.by)
     }
-    expect(decide("WORK", "ALL") == (.work, "Gemma") && asked == 0, "Gemma judges first; no AI is asked")
-    expect(decide(nil, "ONE") == (.one, "C") && asked == 1, "no Gemma: the member judges")
-    expect(decide("maybe", "ALL") == (.all, "C"), "Gemma's unclear reply: the member judges")
-    expect(decide(nil, nil) == (.all, nil) && decide(nil, "WORK", judge: nil) == (.all, nil), "nobody can judge: everyone answers")
-    expect(Discussion.routeNote(.one, by: "Gemma", names: ["Claude"]).contains("Claude") && Discussion.routeNote(.all, by: nil, names: ["A", "B"]).contains("2"), "the label says who answers")
+    expect(decide("WORK") == (.work, "C") && asked == 1, "the judge's word decides")
+    expect(decide("maybe") == (.one, nil) && decide(nil, question: "이 버그 고쳐줘") == (.work, nil), "no clear verdict: the expressions, never everyone")
+    expect(decide(nil, judge: nil, question: "어느 쪽이 나아?") == (.all, nil) && asked == 3, "no judge: nobody is asked")
+    expect(decide("MEETING", offered: [.one, .work]) == (.one, nil) && decide("WORK", question: "읽어만 봐") == (.one, "C"),
+           "a way not offered is not taken; never work when told not to change")
+    expect(Discussion.routeNote(.one, by: "Claude · Haiku", names: ["Claude"]).contains("Haiku") && Discussion.routeNote(.all, by: nil, names: ["A", "B"]).contains("2")
+           && Discussion.routeNote(.one, by: nil, names: ["A"]).contains(L("규칙", "rules")), "the label says who answers and who judged")
+
+    // Who judges: Claude with Haiku, then ChatGPT's smallest with low effort, then Gemini's smallest while Google answers,
+    // each signed in, with usage left and allowed in the chat; offline or none, a large local model that answers.
+    let c1 = Account(id: "j-c1", provider: .claude, name: "C1"), c2 = Account(id: "j-c2", provider: .claude, name: "C2")
+    let x = Account(id: "j-x", provider: .codex, name: "X"), g = Account(id: "j-g", provider: .gemini, name: "G")
+    let big = Account(id: "j-big", provider: .ollama, name: "Big"), small = Account(id: "j-small", provider: .ollama, name: "Small")
+    func usage(_ left: Double, login: Bool = false) -> AIUsage {
+        var u = AIUsage(name: "u"); u.needsLogin = login
+        u.fiveHour = UsageWindow(usedPercent: 100 - left, resetsAt: nil); return u
+    }
+    func pick(_ accounts: [Account], usage: [String: AIUsage] = [:], online: Bool = true, allowed: @escaping (Account) -> Bool = { _ in true },
+              google: Bool = true, answerer: Account? = nil) -> RouteJudge? {
+        RouteJudge.pick(accounts, usage: usage, online: online, allowed: allowed,
+                        models: { $0.provider == .codex ? ["gpt-6.3-astra", "gpt-6-luna", "gpt-5.6-luna"] : ["gemini-3-pro", "gemini-3-flash", "gemini-3-flash-lite"] },
+                        googleReachable: { google }, answerer: answerer, tier: { $0.id == "j-big" ? .large : .medium })
+    }
+    let first = pick([x, g, c1])
+    expect(first?.account.id == "j-c1" && first?.model == "haiku" && first?.effort == "low", "Claude Haiku first")
+    expect(pick([c1, c2], usage: ["j-c1": usage(10), "j-c2": usage(70)])?.account.id == "j-c2", "of a kind, the one with the most usage left")
+    let codex = pick([c1, x, g], usage: ["j-c1": usage(0)])
+    expect(codex?.account.id == "j-x" && codex?.model == "gpt-6-luna" && codex?.effort == "low", "Claude out of usage: ChatGPT's smallest, low effort")
+    expect(pick([c1, x, g], usage: ["j-c1": usage(50, login: true), "j-x": usage(0)])?.model == "gemini-3-flash-lite", "then Gemini's smallest")
+    expect(pick([g], google: false) == nil && pick([c1, x], allowed: { $0.id != "j-c1" && $0.id != "j-x" }) == nil, "Gemini only while Google answers; the chat's lock")
+    expect(RouteJudge.smallModel(["gpt-6.3-astra", "gpt-6.2-sol"]) == nil && pick([x])?.effort == "low", "no small model listed: the account's own, low effort")
+    expect(RouteJudge.smallModel(["gemini-3-pro", "gemini-3-flash"]) == "gemini-3-flash" && RouteJudge.smallModel(["gpt-6", "gpt-6-mini"]) == "gpt-6-mini",
+           "whole parts of the name: \"gemini\" is not \"mini\"")
+    expect(pick([c1], online: false, answerer: big)?.account.id == "j-big" && pick([c1], online: false, answerer: small) == nil
+           && pick([], answerer: big)?.local == true && pick([c1], online: false, answerer: big) != nil, "offline: only a large local model that answers judges")
+    expect(pick([], answerer: c1) == nil && pick([c1], online: true, answerer: big)?.account.id == "j-c1", "a cloud judge comes before the local one")
+
+    // A judged message sent again another way is kept, on this Mac only, the newest 1,000.
+    let corrections = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("route-corrections-\(UUID().uuidString).jsonl")
+    Route.recordCorrection(text: "이게 뭔말이야", judged: .one, note: "Opinion · judged by C", fixed: .work, project: true, members: 0, file: corrections)
+    let saved = (try? String(contentsOf: corrections, encoding: .utf8)) ?? ""
+    expect(saved.contains("\"judged\":\"one\"") && saved.contains("\"fixed\":\"work\"") && saved.contains("이게 뭔말이야") && saved.hasSuffix("\n"), "a correction is one line")
+    for k in 0..<(Route.correctionsKept + 5) { Route.recordCorrection(text: "m\(k)", judged: .one, note: "n", fixed: .all, project: true, members: 2, file: corrections) }
+    let lines = ((try? String(contentsOf: corrections, encoding: .utf8)) ?? "").split(separator: "\n")
+    expect(lines.count == Route.correctionsKept && lines.last?.contains("m\(Route.correctionsKept + 4)") == true, "the newest 1,000 kept")
+    try? FileManager.default.removeItem(at: corrections)
     let chatFolder = "/chat/files"
     let binding = WorkspaceBinding(roots: [WorkspaceRoot(path: chatFolder, directory: true, writable: true), WorkspaceRoot(path: "/repo", directory: true, writable: true)],
                                    level: .execute, project: nil, face: true)
@@ -918,7 +1052,10 @@ func testRoute() {
     let savedOne = try? JSONDecoder().decode(ChatTurn.self, from: JSONEncoder().encode(single))
     expect(again?.route == .opinion && again?.routeNote == "Opinion" && again?.routeChoice == .all && older != nil && older?.route == nil && older?.routeChoice == nil
            && savedOne?.routeChoice == .one && savedOne?.route == .opinion, "the route is saved with the turn (one as opinion plus routeOne); turns without one still load")
-    print("PASS: route (one, all or work; Gemma first, then the member, else all; opinion view read only)")
+    var carded = ChatTurn(question: "q"); carded.busyChoice = BusyChoice(holder: "TODO \"x\"", title: "q", detail: "d"); carded.busyChoice?.state = .later
+    let savedCard = try? JSONDecoder().decode(ChatTurn.self, from: JSONEncoder().encode(carded))
+    expect(savedCard?.busyChoice == carded.busyChoice && older?.busyChoice == nil, "the busy card is saved with the turn; older turns have none")
+    print("PASS: route (rules, then the cheapest connected model, else the expressions; one, all, work or meeting; opinion view read only)")
 }
 
 // The review sees a user's uncommitted change that the answer put back to HEAD.

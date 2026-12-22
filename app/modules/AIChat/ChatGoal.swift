@@ -289,7 +289,8 @@ public final class GoalLink: ToolProvider {
 extension Discussion {
     // Work waits while another chat or TODO holds the project (the chat says so) and starts when it is free. nil: stopped
     // while waiting. `wait` false (a TODO's own run): the busy error as before.
-    func acquireWaiting(_ id: UUID, _ index: Int, wait: Bool, cancellation: DebateCancellation) throws -> (locks: [String], waited: Bool)? {
+    // `holder`: who holds the project, named in the status while it waits.
+    func acquireWaiting(_ id: UUID, _ index: Int, wait: Bool, holder: String = "", cancellation: DebateCancellation) throws -> (locks: [String], waited: Bool)? {
         var waited = false
         while true {
             if wait && cancellation.isCancelled { return nil }
@@ -299,8 +300,11 @@ extension Discussion {
                 if !waited {
                     waited = true
                     changeTurn(id, index) {
-                        $0.status = L("다른 작업이 이 프로젝트를 쓰는 중이라 기다리는 중이에요. 끝나면 자동으로 시작해요.",
-                                      "Another job is using this project, so this waits. The work starts by itself when it ends.")
+                        $0.status = holder.isEmpty
+                            ? L("다른 작업이 이 프로젝트를 쓰는 중이라 목표가 기다리는 중이에요. 끝나면 자동으로 시작해요. 멈추려면 중지를 누르세요.",
+                                "Another job is using this project, so the goal waits. It starts by itself when that ends; press Stop to stop it.")
+                            : L("\(holder)이(가) 이 프로젝트를 쓰는 중이라 목표가 기다리는 중이에요. 끝나면 자동으로 시작해요. 멈추려면 중지를 누르세요.",
+                                "\(holder) is using this project, so the goal waits. It starts by itself when that ends; press Stop to stop it.")
                         $0.lastActivityAt = Date()
                     }
                 }

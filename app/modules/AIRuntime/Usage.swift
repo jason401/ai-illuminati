@@ -475,7 +475,7 @@ public enum GeminiUsage {
 
     // Whether agy could renew its login: any HTTPS reply from Google's token server. Offline and a captive Wi-Fi
     // (wrong certificate) both fail here in a few seconds, without starting agy.
-    static func googleReachable() -> Bool {
+    public static func googleReachable() -> Bool {
         var request = URLRequest(url: URL(string: "https://oauth2.googleapis.com/")!)
         request.httpMethod = "HEAD"
         request.timeoutInterval = 5

@@ -45,6 +45,20 @@ BoardTab | enum BoardTab
 BoardTab.info | case info
 BoardTab.init(rawValue:) | init?(rawValue: String)
 BoardTab.todo | case todo
+BusyChoice | struct BusyChoice
+BusyChoice.State | enum State
+BusyChoice.State.init(rawValue:) | init?(rawValue: String)
+BusyChoice.State.later | case later
+BusyChoice.State.pending | case pending
+BusyChoice.State.started | case started
+BusyChoice.State.todo | case todo
+BusyChoice.detail | var detail: String
+BusyChoice.holder | var holder: String
+BusyChoice.init(from:) | init(from decoder: any Decoder) throws
+BusyChoice.init(holder:title:detail:) | init(holder: String, title: String, detail: String)
+BusyChoice.state | var state: BusyChoice.State
+BusyChoice.title | var title: String
+BusyChoice.todo | var todo: UUID?
 ChatApp | enum ChatApp
 ChatApp.ScreenAnswer | struct ScreenAnswer
 ChatApp.ScreenAnswer.note | let note: (String) -> Void
@@ -209,6 +223,7 @@ ChatTurn.answersOpen | var answersOpen: Bool?
 ChatTurn.artifact | var artifact: String?
 ChatTurn.askedAt | var askedAt: Date?
 ChatTurn.backupPath | var backupPath: String?
+ChatTurn.busyChoice | var busyChoice: BusyChoice?
 ChatTurn.cutOff | var cutOff: Bool?
 ChatTurn.debateFocus | var debateFocus: String?
 ChatTurn.digest | var digest: String?
@@ -646,29 +661,9 @@ RemoteDevice.assistantConnection | var assistantConnection: URL? { get }
 RemoteDevice.assistantName | var assistantName: String { get }
 RemoteDevice.id | var id: String
 RemoteViewing | struct RemoteViewing
-RouteSorter | enum RouteSorter
-RouteSorter.State | enum State
-RouteSorter.State.checking | case checking
-RouteSorter.State.downloading(_:_:) | case downloading(String, Double?)
-RouteSorter.State.failed(_:) | case failed(String)
-RouteSorter.State.localOff | case localOff
-RouteSorter.State.missing | case missing
-RouteSorter.State.noOllama | case noOllama
-RouteSorter.State.off | case off
-RouteSorter.State.ollamaOff | case ollamaOff
-RouteSorter.State.outdated(_:) | case outdated(String)
-RouteSorter.State.ready | case ready
-RouteSorter.current | static var current: RouteSorter { get }
-RouteSorter.decider | case decider
-RouteSorter.downloadGB | var downloadGB: Double { get }
-RouteSorter.gemma | case gemma
-RouteSorter.init(rawValue:) | init?(rawValue: String)
-RouteSorter.minimumOllama | var minimumOllama: String? { get }
-RouteSorter.off | case off
-RouteSorter.state(checked:hasBinary:enabled:installed:version:pull:failure:) | func state(checked: Bool, hasBinary: Bool, enabled: Bool, installed: [String]?, version: String?, pull: (String, Double?)?, failure: String?) -> RouteSorter.State
-RouteSorter.summary | var summary: String { get }
-RouteSorter.title | var title: String { get }
-RouteSorter.variant | var variant: LocalModel.Variant? { get }
+RouteJudging | enum RouteJudging
+RouteJudging.rulesOnlyKey | static let rulesOnlyKey: String
+RouteJudging.status(_:usage:) | static func status(_ accounts: [Account], usage: [String : AIUsage]) -> String
 SidebarFold | final class SidebarFold
 SidebarFold.isFolded(_:) | func isFolded(_ key: String) -> Bool
 SidebarFold.projectPage | var projectPage: Int { get set }

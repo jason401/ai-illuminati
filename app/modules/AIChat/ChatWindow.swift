@@ -3085,6 +3085,7 @@ private struct TurnView: View, Equatable {
             }
             if let project = discussion.linkedProject(discussion.currentID).map(SidebarProjects.key) { ProjectRememberedLine(turnID: turn.id, project: project) }
             if let note = turn.spaceDraft { SpaceDraftCard(note: note, turn: turn, discussion: discussion, busy: busy) }
+            if turn.mode == 0, let choice = turn.busyChoice { BusyChoiceCard(choice: choice, turn: turn, discussion: discussion) }
             if let edits = turn.spaceEdits, !edits.isEmpty { SpaceEditsView(notes: edits, discussion: discussion) }
             ForEach(turn.mode == 0 && (turn.answerOrder?.count ?? 0) < 2 ? (turn.moreAnswers ?? []) : []) { answer in
                 // A second (third…) AI called with @, which answered at the same time without seeing the others.
@@ -4140,6 +4141,92 @@ struct RunningRing: View {
 // Several AIs answering one message at once (Solo.swift): one column each, in the order they were called, with
 // its reply as it is written, then the finished reply (or the error in red). Two fit side by side; three or more
 // scroll sideways; a narrow window, or "one under the other" (remembered), stacks them.
+private final class BusyCardState: ObservableObject {
+    @Published var free = false
+    @Published var failure: String?
+}
+
+// Under the plan answered for work that could not start while another job wrote the project (Discussion.answerBusy):
+// put it on the TODO list, or leave it for the user to ask again. Once the project is free, [지금 실행] does it here; the
+// app never starts it by itself. A TODO made from it shows how it goes, its result when it is done.
+private struct BusyChoiceCard: View {
+    let choice: BusyChoice
+    let turn: ChatTurn
+    let discussion: Discussion
+    @ObservedObject private var todos = TodoStore.shared
+    @StateObject private var seen = BusyCardState()   // no @State, as above
+    private var free: Bool { seen.free }
+
+    var body: some View {
+        let room = discussion.currentID
+        VStack(alignment: .leading, spacing: 8) {
+            switch choice.state {
+            case .pending, .later:
+                Label(choice.state == .later ? L("보류함 · 계획은 위에 남아 있어요", "Left for later · the plan stays above")
+                      : free ? L("이제 프로젝트가 비었어요. 위 계획대로 하려면:", "The project is free now. To do the plan above:")
+                      : L("지금은 \(choice.holder)이(가) 이 프로젝트를 쓰고 있어요. 위 계획대로 하려면:", "\(choice.holder) is using this project now. To do the plan above:"),
+                      systemImage: free ? "checkmark.circle" : "hourglass")
+                    .font(.system(size: 12)).foregroundColor(free ? .green : .orange)
+                HStack(spacing: 8) {
+                    if free {
+                        Button(L("지금 실행", "Run now")) { seen.failure = discussion.busyRunNow(room: room, turn: turn.id) }
+                            .help(L("이 채팅에서 바로 작업해요", "Does the work in this chat now"))
+                    }
+                    Button(L("TODO에 넣기", "Put on TODO list")) { seen.failure = discussion.busyToTodo(room: room, turn: turn.id) }
+                        .help(L("실행 중인 TODO 바로 뒤에 넣어요. 시작 버튼을 다시 누를 필요 없어요.", "Goes right after the running TODO; no need to press Start."))
+                    if choice.state == .pending {
+                        Button(L("나중에 내가 다시 말할게", "I'll ask again later")) { discussion.busyLater(room: room, turn: turn.id) }
+                    }
+                }
+                .controlSize(.small)
+            case .todo:
+                let item = choice.todo.flatMap { id in todos.snapshot.items.first { $0.id == id } }
+                HStack(spacing: 8) {
+                    Label(Self.todoLine(item), systemImage: item?.state == .done ? "checkmark.circle.fill" : "checklist")
+                        .font(.system(size: 12)).foregroundColor(item?.state == .done ? .green : .secondary)
+                    if let item, [.draft, .ready].contains(item.state) {
+                        Button(L("취소", "Cancel")) { discussion.busyCancelTodo(room: room, turn: turn.id) }.buttonStyle(.link).font(.system(size: 12))
+                    }
+                }
+                if let result = item?.result, item?.state == .done, !result.isEmpty {
+                    Text(Discussion.oneLine(result, 160)).font(.system(size: 12)).foregroundColor(.secondary).textSelection(.enabled)
+                }
+            case .started:
+                Label(L("이 채팅에서 작업을 시작했어요", "The work started in this chat"), systemImage: "hammer")
+                    .font(.system(size: 12)).foregroundColor(.secondary)
+            }
+            if let failure = seen.failure { Text(failure).font(.system(size: 11)).foregroundColor(.orange) }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 12).fill(Color.orange.opacity(choice.state == .pending ? 0.08 : 0.03)))
+        .onAppear(perform: check)
+        .onReceive(NotificationCenter.default.publisher(for: .projectReleased)) { _ in check() }
+        .onChange(of: todos.snapshot) { _ in check() }
+    }
+
+    static func todoLine(_ item: TodoItem?) -> String {
+        switch item?.state {
+        case .done?: return L("TODO가 끝났어요", "The TODO is done")
+        case .running?, .review?: return L("TODO로 넣었어 · 지금 실행 중", "On the TODO list · running now")
+        case .cancelled?: return L("TODO를 취소했어요", "The TODO was cancelled")
+        case .needsYou?: return L("TODO가 너를 기다려요 · 보드에서 확인해 주세요", "The TODO waits for you · see the board")
+        case nil: return L("TODO를 찾지 못했어요", "TODO not found")
+        default: return L("TODO로 넣었어 (실행 중인 TODO 바로 뒤)", "On the TODO list (right after the running TODO)")
+        }
+    }
+
+    // Whether the project is free now, tried off the main thread (it runs Git): [지금 실행] shows only then.
+    private func check() {
+        guard choice.state == .pending || choice.state == .later else { return }
+        let binding = discussion.soloBinding(discussion.currentID), seen = seen
+        DispatchQueue.global(qos: .userInitiated).async {
+            let isFree = !ProjectWork.busy(binding)
+            DispatchQueue.main.async { seen.free = isFree }
+        }
+    }
+}
+
 private struct ParallelAnswers: View {
     let turn: ChatTurn
     let order: [String]

@@ -56,7 +56,7 @@ struct LocalInstalledRow: Equatable, Identifiable {
                      loaded: LocalModel.Loaded?, running: String?, images: [ImageEngine.Model] = []) -> [LocalInstalledRow] {
         var rows = (ollama ?? []).map { item in
             LocalInstalledRow(id: "ollama/" + item.name, title: LocalModel.title(for: item.name), engine: "Ollama", gb: Double(item.bytes) / 1e9,
-                              note: LocalModel.sortOnly(item.name) ? L("메시지 판정용", "Sorts messages") : nil,
+                              note: LocalModel.sortOnly(item.name) ? L("더 이상 안 씀 · 지워도 돼요", "No longer used · safe to delete") : nil,
                               loaded: loaded.map { !$0.server && LocalModel.matches(item.name, $0.name) } ?? false, tab: .ollama)
         }
         let catalog = MLXCluster.catalog
@@ -625,8 +625,8 @@ struct LocalModelsView: View {
                         Image(systemName: "circle.fill").font(.system(size: 7)).foregroundStyle(.green).help(L("지금 메모리에 있어요", "In memory now"))
                     }
                     if LocalModel.sortOnly(item.name) {
-                        Text(L("메시지 판정용", "Sorts messages")).font(.system(size: 11)).foregroundStyle(.secondary)
-                            .help(L("설정 → 채팅 → AI별 설정의 메시지 판정에서 써요", "Used in Message sorting, Settings → Chat → Settings by AI"))
+                        Text(L("더 이상 안 씀 · 지워도 돼요", "No longer used · safe to delete")).font(.system(size: 11)).foregroundStyle(.secondary)
+                            .help(L("메시지 판정은 이제 연결된 AI의 싼 모델이 해요", "Messages are now judged by a cheap model of a connected AI"))
                     } else if model.hasLocal(item.name) {
                         Image(systemName: "checkmark").foregroundStyle(.green).help(L("계정 목록에 있어요", "In the account list"))
                     } else {

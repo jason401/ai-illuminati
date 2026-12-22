@@ -197,6 +197,9 @@ hiddenDefault.change(hiddenDefault.currentID) { $0.configuration = nil }
 expect(hiddenDefault.configuration.participants.contains(.gemini) && hiddenDefault.useGemini, "Gemini takes part by default in new chats")
 Discussion.modernModes = false
 Discussion.availableModes = [1, 2, 3]
+// No real AI judges a message in tests: the judge says work, as a project chat with fewer than two members did before it
+// was judged; the route tests replace this (testRouteJudged) or give a chat its own `routeJudge`.
+Discussion.judgeReplyForTests = { _, _ in "WORK" }
 let model = AppModel()
 model.accounts = Account.Provider.allCases.map {
     Account(id: "test-" + $0.rawValue, provider: $0, name: $0.title, dir: nil)
@@ -1533,48 +1536,29 @@ do {
     print("PASS: menu bar 5-hour / weekly choice")
 }
 
-// Menu bar accounts: all shown by default, hidden ones left out; message sorting off by default and off asks no local model.
+// Menu bar accounts: all shown by default, hidden ones left out; messages judged by AI unless "Rules only" is picked.
 do {
     let m = AppModel(persist: false)
     m.accounts = [Account(id: "t-a", provider: .claude, name: "a", dir: nil), Account(id: "t-b", provider: .codex, name: "b", dir: nil)]
     expect(m.menuBarAccounts.map(\.name) == ["a", "b"], "every account shown by default")
     m.menuBarHidden.insert(m.accounts[0].id)
     expect(m.menuBarAccounts.map(\.name) == ["b"], "hidden account left out of the menu bar")
-    expect(m.routeSorter == .off && RouteSorter.off.variant == nil, "message sorting model off by default")
-    expect(LocalModel.judge(question: "이 버그 고쳐줘", history: [], sorter: .off) == nil, "off asks no local model")
-    let saved = UserDefaults.app.string(forKey: "routeSorter")
-    UserDefaults.app.removeObject(forKey: "routeSorter")
-    expect(RouteSorter.current == .off, "no saved choice is off")
-    if let saved { UserDefaults.app.set(saved, forKey: "routeSorter") }
-    print("PASS: menu bar accounts and message sorting off")
+    expect(!m.routeRulesOnly, "messages judged by AI by default")
+    print("PASS: menu bar accounts and message sorting by AI")
 }
 
-// Message-sorting model status (Settings → Chat): the one step missing, in order; Decider never becomes a chat account.
+// The old message-sorting model (Strands Decider) never becomes a chat account; it no longer sorts (Route.swift).
 do {
-    let d = RouteSorter.decider, g = RouteSorter.gemma
-    func st(_ s: RouteSorter = .decider, checked: Bool = true, binary: Bool = true, enabled: Bool = true, installed: [String]? = ["strands-decider:latest"],
-            version: String? = "0.40.14", pull: (String, Double?)? = nil, failure: String? = nil) -> RouteSorter.State {
-        s.state(checked: checked, hasBinary: binary, enabled: enabled, installed: installed, version: version, pull: pull, failure: failure)
-    }
-    expect(st(.off) == .off && st() == .ready, "off, and ready when downloaded")
-    expect(st(checked: false, installed: nil) == .checking, "not asked yet is not 'Ollama off'")
-    expect(st(binary: false, installed: nil) == .noOllama && st(installed: nil) == .ollamaOff, "no Ollama, Ollama off")
-    expect(st(binary: false) == .ready, "a running Ollama without a CLI found still counts")
-    expect(st(version: "0.39.9") == .outdated("0.39.9") && st(g, installed: ["gemma4:e4b"], version: "0.12.0") == .ready, "Decider alone needs 0.40")
-    expect(st(installed: ["gemma4:e4b"]) == .missing && st(installed: [], failure: "net") == .failed("net"), "missing, failed")
-    expect(st(installed: [], pull: ("받는 중", 0.5)) == .downloading("받는 중", 0.5), "downloading comes first")
-    expect(st(enabled: false) == .localOff && st(enabled: false, installed: []) == .missing, "Ollama models off shows once downloaded")
     expect(LocalModel.atLeast("0.40.14", "0.40.0") && LocalModel.atLeast("0.40", "0.40.0") && LocalModel.atLeast("1.0.0-rc1", "0.40.0")
            && !LocalModel.atLeast("0.39.12", "0.40.0") && !LocalModel.atLeast("0.4.0", "0.40.0"), "version compare by number")
     expect(LocalModel.sortOnly("strands-decider") && LocalModel.sortOnly("strands-decider:latest") && LocalModel.sortOnly("strands-decider:small")
            && !LocalModel.sortOnly("strands-decider-x") && !LocalModel.sortOnly("gemma4:e4b"), "Decider is sort-only by name")
-    expect(d.downloadGB > 1 && d.downloadGB < 3 && g.downloadGB > 5 && RouteSorter.off.downloadGB == 0, "download sizes")
     let m = AppModel(persist: false)
     m.accounts = []
     m.addInstalled("strands-decider:latest")
     m.addInstalled("qwen3:8b")
     expect(m.localEntries.map(\.model) == ["qwen3:8b"] && m.accounts.map(\.id) == [Illuminati.id], "Add to List skips Decider")
-    print("PASS: message sorting model status")
+    print("PASS: old sorting model stays out of the list")
 }
 
 // Mode 4 vote: listed choices kept as written, one independent ballot per AI, app-side count,
@@ -2842,9 +2826,6 @@ do {
     expect(LocalModel.loadedModels().map(\.title) == [e4b.title], "E4B in memory")
     _ = LocalModel.ask(big, prompt: "hi", images: [], timeout: 20, cancellation: nil, progress: nil)
     expect(LocalModel.loadedModels().map(\.title) == [big.title], "asking 12B unloads E4B first")
-    // Sorting a message never pushes a chat's model out: with 12B in memory the sorter (E4B) is not asked.
-    expect(LocalModel.judge(question: "이 버그 고쳐줘", history: [], sorter: .gemma) == nil && LocalModel.loadedModels().map(\.title) == [big.title],
-           "the sorter leaves the chat's model in memory")
     let both = DispatchGroup()
     var waited = false
     for v in [e4b, big] {
@@ -3291,8 +3272,8 @@ func testLocalModelLists() {
     var rows = LocalInstalledRow.rows(ollama: ollama, mlx: mlx, peer: nil, entries: entries, loaded: loaded, running: nil)
     expect(rows.map(\.engine) == ["Ollama", "Ollama", "MLX", "MLX ×2", L("서버", "Server")] && rows.map(\.tab) == [.ollama, .ollama, .mlx, .mlx, .servers],
            "Ollama, MLX (one Mac and two) and the servers in one list; a half download is not installed; each opens its tab")
-    expect(rows[0].loaded && !rows[1].loaded && rows[1].note == L("메시지 판정용", "Sorts messages") && rows[0].gb == 9.5 && rows[4].gb == nil,
-           "the model in memory is marked; the sorting model says what it is for")
+    expect(rows[0].loaded && !rows[1].loaded && rows[1].note == L("더 이상 안 씀 · 지워도 돼요", "No longer used · safe to delete") && rows[0].gb == 9.5 && rows[4].gb == nil,
+           "the model in memory is marked; the old sorting model says it is no longer used")
     expect(rows[3].note == nil && !rows[3].warn, "a two-Mac model says nothing of the other Mac before it was asked")
     rows = LocalInstalledRow.rows(ollama: nil, mlx: mlx, peer: [MLXCluster.Model(repo: "org/Big-4bit", gb: 16.1, complete: false)], entries: entries,
                                   loaded: nil, running: "org/Big-4bit")
@@ -4978,6 +4959,7 @@ runTest("testProjectSnapshot", testProjectSnapshot)
 runTest("testFullAuto", testFullAuto)
 runTest("testWorkTiming", testWorkTiming)
 runTest("testPeerReview", testPeerReview)
+runTest("testRouteJudged", testRouteJudged)
 runTest("testRequestReview", testRequestReview)
 runTest("testPickedRoute", testPickedRoute)
 runTest("testLocalLeadPicked", testLocalLeadPicked)

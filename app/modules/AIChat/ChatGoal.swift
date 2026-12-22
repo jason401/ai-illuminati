@@ -25,6 +25,9 @@ public struct ChatGoal: Codable, Equatable {
         // skipped. Older chats: nil, no time shown.
         public var started: Date?
         public var ended: Date?
+        // Who made the item: "todo" (the app, from the TODO's detail), "note:<epoch s>" (the app, from the user's change
+        // request at that time), nil (the AI's goal_set/add). Older chats: nil.
+        public var origin: String?
         public init(id: Int, text: String, doneWhen: String? = nil, state: State = .todo) {
             self.id = id; self.text = text; self.doneWhen = doneWhen; self.state = state
         }
@@ -51,6 +54,7 @@ public struct ChatGoal: Codable, Equatable {
     public var resumeAt: Date?           // every AI out of usage: the next turn starts then
     public var turnMoved: Bool?          // the last turn moved the checklist or HEAD
     public var resumes: Int?             // turns the app started by itself (shown, never a limit)
+    public var todoKey: String?          // the TODO that made it, "<TodoItem.id>#<piece or whole>"; nil: a chat goal
     public init(title: String, items: [Item], by: String? = nil) {
         self.title = title; self.items = items; self.createdBy = by
     }
@@ -129,6 +133,99 @@ public struct ChatGoal: Codable, Equatable {
             items.append(Item(id: first + k, text: String(text.prefix(300)), doneWhen: when.flatMap { $0.isEmpty ? nil : String($0.prefix(300)) }))
         }
         return items
+    }
+
+    // A TODO's checklist (TODO Goal 1/4), made by the app from its detail so the AI cannot start with a shorter plan: the
+    // steps section's numbered lines at the line's start (indented and "-" lines under them are dropped: too long), then the
+    // done section's list lines, marked as such. nil when neither section is there or both are empty (the AI's goal_set then).
+    static let stepHeads = ["할 일", "할일", "steps", "what to do", "to do"]
+    static let doneHeads = ["완료 기준", "완료 조건", "끝 조건", "done when", "definition of done"]
+    static let otherHeads = ["정해진 결정", "결정 사항", "건드리지 말 것", "확인한 코드", "이미 있는 것", "참고", "목표와 이유"]
+
+    static func todoItems(detail: String) -> [Item]? {
+        var steps: [String] = [], dones: [String] = [], section = "", fenced = false
+        for line in detail.components(separatedBy: .newlines) {
+            let body = line.drop { $0.isWhitespace }
+            if body.hasPrefix("```") { fenced.toggle(); continue }
+            if fenced { continue }
+            if let head = Self.head(line) {
+                section = stepHeads.contains(head.key) ? "steps" : doneHeads.contains(head.key) ? "done" : ""
+                if section == "done", !head.inline.isEmpty { dones.append(head.inline) }
+            } else if section == "steps", let text = Self.numbered(Substring(line)) {
+                steps.append(text)
+            } else if section == "done", let text = Self.bullet(body) ?? Self.numbered(body) {
+                dones.append(text)   // every check counts, sub-points too
+            }
+        }
+        let texts = steps.map { String($0.prefix(300)) } + dones.map { String((L("완료 기준: ", "Done when: ") + $0).prefix(300)) }
+        guard !texts.isEmpty else { return nil }
+        return texts.prefix(maxItems).enumerated().map { k, text in
+            var item = Item(id: k + 1, text: text)
+            item.origin = "todo"
+            return item
+        }
+    }
+    // A section's head line, "## 완료 기준 (확인 방법):", "**Steps**", "할 일 — 구현", "Done when: swift test 통과" (inline: what
+    // follows ":", kept as written). After the head word only a few words of its own, so "To do this, read X." is not one.
+    private static func head(_ line: String) -> (key: String, inline: String)? {
+        var t = line.drop { $0 == "#" || $0.isWhitespace }
+        if t.hasPrefix("**") { t = t.dropFirst(2) }
+        let lower = t.lowercased()
+        guard let key = (stepHeads + doneHeads + otherHeads).first(where: { lower.hasPrefix($0) }) else { return nil }
+        let marks = CharacterSet(charactersIn: "*").union(.whitespaces)
+        var rest = t.dropFirst(key.count)
+        let gap = rest.first
+        rest = rest.drop { $0.isWhitespace || $0 == "*" }
+        if rest.hasPrefix("("), let close = rest.firstIndex(of: ")") { rest = rest[rest.index(after: close)...] }
+        let colon = rest.firstIndex { $0 == ":" || $0 == "：" }
+        let words = (colon.map { rest[..<$0] } ?? rest).trimmingCharacters(in: marks)
+        if !words.isEmpty {
+            guard let gap, gap.isWhitespace || "—–-/·(".contains(gap), words.count <= 20,
+                  !words.contains(where: { ".,;!?".contains($0) }), !words.hasSuffix("다"), !words.hasSuffix("요") else { return nil }
+        }
+        return (key, colon.map { rest[rest.index(after: $0)...].trimmingCharacters(in: marks) } ?? "")
+    }
+    // "1. text", "2) text", "3/ text" → text.
+    private static func numbered(_ line: Substring) -> String? {
+        let digits = line.prefix { $0.isASCII && $0.isNumber }
+        guard (1...3).contains(digits.count), let mark = line.dropFirst(digits.count).first, ".)/".contains(mark) else { return nil }
+        let after = line.dropFirst(digits.count + 1)
+        guard after.first?.isWhitespace ?? true else { return nil }
+        let text = after.trimmingCharacters(in: .whitespaces)
+        return text.isEmpty ? nil : text
+    }
+    // "- text", "• text", "* text" → text.
+    private static func bullet(_ line: Substring) -> String? {
+        guard let mark = line.first, "-•*".contains(mark), line.dropFirst().first?.isWhitespace == true else { return nil }
+        let text = line.dropFirst().trimmingCharacters(in: .whitespaces)
+        return text.isEmpty ? nil : text
+    }
+
+    // The goal a TODO run starts with: a split's finish checks its own plan and done line (none saved: nil, not the whole TODO's
+    // steps the pieces did), every other run its detail.
+    static func forTodo(id: UUID, piece: String?, title: String, detail: String, finishDone: String?, finishDetail: String?) -> ChatGoal? {
+        let source = piece == "finish" ? (finishDetail ?? "") + (finishDone.map { "\nDone when: " + $0 } ?? "") : detail
+        guard let items = todoItems(detail: source) else { return nil }
+        var goal = ChatGoal(title: String(title.prefix(120)), items: items, by: "app")
+        goal.todoKey = id.uuidString + "#" + (piece ?? "whole")
+        return goal
+    }
+
+    // The user's change requests on the TODO become items at the end, once each (by the note's time); a new one opens a finished
+    // or paused goal again. Plain (time, text) pairs: TodoNote is AIProjects' type.
+    static func noteItems(_ goal: ChatGoal, notes: [(at: Date, text: String)]) -> ChatGoal {
+        var next = goal, added = false
+        for note in notes {
+            let origin = "note:\(Int(note.at.timeIntervalSince1970))"
+            let line = note.text.trimmingCharacters(in: .whitespacesAndNewlines).components(separatedBy: .newlines).first ?? ""
+            guard !line.isEmpty, next.items.count < maxItems, !next.items.contains(where: { $0.origin == origin }) else { continue }
+            var item = Item(id: (next.items.map(\.id).max() ?? 0) + 1, text: L("수정 요청: ", "Change request: ") + String(line.prefix(280)))
+            item.origin = origin
+            next.items.append(item)
+            added = true
+        }
+        if added { next.finishedAt = nil; next.pausedBy = nil; next.pauseReason = nil }
+        return next
     }
 
     // goal_update: states with their reasons, checked against the rules; new items may be added, none dropped or reworded.

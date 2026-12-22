@@ -3083,6 +3083,132 @@ func testPaperProject() {
     print("PASS: paper project (report counts, scaffold once, check after a changed manuscript, one fix round, nothing for other files, errors left are kept and carried, old checks read, link card, a folder made a paper, PAPER.md brief, paper state, [해석] approve/reject, inbox and phone rows)")
 }
 
+// A TODO's goal (ChatGoal.todoItems, TODO Goal 1/4): the app reads the checklist from the detail, the steps' numbered lines then
+// the done list, never the decisions' or the checked code's lines; the user's change requests come at the end, once each.
+func testTodoGoalItems() {
+    let done = L("완료 기준: ", "Done when: ")
+    // Two real details from the board (Goal 카드 1/3, 의견 요약 칩 1/4).
+    let card = #"""
+    목표와 이유
+    채팅 Goal(8058872, app/modules/AIChat/ChatGoal.swift)이 지금은 헤더 아래 GoalStrip으로 떠 있다. 사용자와 정한 안은 C다.
+
+    확인한 코드 (2026-12-22, HEAD 4d0d467)
+    - GoalStrip: ChatGoal.swift:402–453. 헤더 아래에 붙어 있다(ChatWindow.swift:1094–1097).
+    - 버튼 동작: pauseGoal / continueGoal / dropGoal (ChatGoal.swift:374–395). 이 동작은 바꾸지 않는다.
+
+    할 일
+    1. ChatGoal.Item에 started: Date?, ended: Date?를 추가한다. Codable이므로 예전 채팅은 nil로 읽혀야 한다.
+    2. GoalStrip 자리에 GoalDock을 새로 만든다(같은 파일 ChatGoal.swift). 표시 조건은 기존과 같다: goal != nil && finishedAt == nil.
+       - 접힘(기본): 한 줄로 [target 아이콘] "Goal d/N" · 진행 중 항목 "#n 짧은 제목" · 경과 시간 · [chevron] [Pause 또는 계속] [… 메뉴].
+       - 펼침: 첫 줄은 "Goal d/N · 제목"과 버튼. 항목이 6줄을 넘으면 ScrollView로 높이를 제한한다.
+       - ✕는 … 메뉴 안 "Goal 끝내기 (남은 항목은 하지 않아요)"로 옮긴다(dropGoal).
+    3. 배치: 헤더 아래 GoalStrip 호출(ChatWindow.swift:1094–1097)을 지운다. GoalDock은 composer 바로 앞에 넣는다.
+    4. 진행 줄(sub): Goal 항목에는 sub가 없다. 데이터 연결 필드(step→항목 번호)는 만들지 않는다.
+
+    정해진 결정 (다시 묻지 말 것)
+    - 안은 C로 확정. 목록은 하나(Goal 항목), 계층형 아님.
+    - ✕는 … 메뉴 안. 기본은 접힘. iPhone은 이번에 하지 않는다.
+
+    건드리지 말 것
+    - Goal 엔진 동작(ProjectChat.swift 루프, goal_set/goal_update 규칙, 진전 판정, 자동 재개).
+    - iPhone 쪽 코드.
+
+    완료 기준 (확인 방법)
+    - Goal이 있는 채팅에서 카드가 입력창 바로 위에 있고, 폭이 입력창과 같으며(760), 헤더 아래에는 아무것도 없다.
+    - 접힘/펼침 전환, Pause/계속, … 메뉴의 끝내기가 기존 함수로 동작한다.
+    - 예전 채팅 JSON(started/ended 없음)이 그대로 열린다. 디코딩 테스트를 testChatGoal에 추가한다.
+    - 상태 전환 시 started/ended가 기록되는지 단위 테스트한다(doing→done, blocked→todo로 돌아가면 ended 지움).
+    - AGENTS.md에 등록된 테스트·빌드 명령이 통과한다.
+    - commit과 push까지 한다. CHANGELOG Beta에 한 줄을 추가한다.
+
+    참고: 시안 그림과 결정 과정은 chat:A5C3F631-55DE-4DE6-80AD-311AB9CC3FB9(이 채팅)의 마지막 몇 답에 있다.
+    """#
+    let chips = #"""
+    목표와 이유
+    Opinion 모드에서 여러 AI가 답하고 요약(digest)이 붙으면, 지금은 요약 아래 각 AI 답이 접혀 있다. UI는 바꾸지 않는다.
+
+    이미 있는 것(확인함)
+    - app/modules/AIChat/Route.swift:480-540: digestTimeout, digestWriter, digestPrompt(question:answers:rules:), digestOpinions(...).
+    - 테스트: tools/tests/project_work.swift:637, 2194, 2206 근처에 opinion digest 테스트가 있다.
+
+    할 일
+    1. digestPrompt 끝에 지시 추가: 요약 본문 뒤 마지막에 정확히 아래 형식의 블록을 붙이게 한다.
+       [stances]
+       <답 제목에 쓴 이름 그대로>=<입장 1~3단어, 사용자 메시지 언어>
+       (답한 AI마다 한 줄. 예: Claude (학교)=찬성, Gemini=반대, ChatGPT (개인)=조건부 찬성.)
+    2. Route.swift에 static func splitStances(_ raw: String, names: [String]) -> (text: String, stances: [String: String]?)를 만든다. 규칙:
+       - 마지막 "[stances]" 줄 이후를 블록으로 본다(대소문자 무시, 앞뒤 공백 허용).
+       - 받은 줄이 하나도 없으면 stances = nil. 블록이 없으면 text 그대로, stances nil.
+    3. ChatTurn에 public var digestStances: [String: String]? 추가. Codable 기본 동작으로 옛 기록은 nil.
+    4. digestOpinions: extractState 뒤의 text에 splitStances를 적용하고, t.digest에는 블록을 뺀 text를 저장한다.
+    5. 키 이름 일치 확인: digestPrompt에 넘기는 이름과 DigestedAnswers가 받는 order가 같은 문자열인지 코드에서 확인한다.
+    6. 테스트 추가(project_work.swift의 기존 opinion digest 테스트 옆): 정상 블록, 블록 없음, 모르는 이름 섞임.
+    7. 테스트: zsh tools/tests/run_mode2.sh --affected <바꾼 파일들>, 통과 후 commit·push.
+
+    결정 사항(묻지 말고 이대로)
+    - 형식이 깨지면 조용히 nil로 둔다(에러 표시 없음). 칩은 이름만 보이게 된다.
+
+    건드리지 말 것
+    - digestWriter 선택 로직, digestTimeout, opinionDigest 설정, ChatWindow UI, NotesPanel.
+
+    완료 기준
+    - 새 테스트 포함 --affected 테스트 통과, digest 텍스트에 [stances] 블록이 남지 않고 digestStances에 저장됨이 테스트로 확인됨, commit·push 완료.
+    """#
+    let a = ChatGoal.todoItems(detail: card), b = ChatGoal.todoItems(detail: chips)
+    expect(a?.count == 10 && a?.first?.text.hasPrefix("ChatGoal.Item에 started: Date?, ended: Date?를 추가한다.") == true
+           && a?[3].text.hasPrefix("진행 줄(sub):") == true && a?[4].text == done + "Goal이 있는 채팅에서 카드가 입력창 바로 위에 있고, 폭이 입력창과 같으며(760), 헤더 아래에는 아무것도 없다."
+           && a?.last?.text == done + "commit과 push까지 한다. CHANGELOG Beta에 한 줄을 추가한다.", "Goal 카드 1/3: four steps, then six done lines")
+    expect(a?.map(\.id) == Array(1...10) && a?.allSatisfy({ $0.origin == "todo" && $0.state == .todo }) == true
+           && a?.contains(where: { $0.text.contains("접힘(기본)") || $0.text.contains("안은 C로") || $0.text.contains("GoalStrip: ") }) == false,
+           "sub-points, decisions and checked code are not items")
+    expect(b?.count == 8 && b?.first?.text == "digestPrompt 끝에 지시 추가: 요약 본문 뒤 마지막에 정확히 아래 형식의 블록을 붙이게 한다."
+           && b?[6].text == "테스트: zsh tools/tests/run_mode2.sh --affected <바꾼 파일들>, 통과 후 commit·push."
+           && b?.last?.text == done + "새 테스트 포함 --affected 테스트 통과, digest 텍스트에 [stances] 블록이 남지 않고 digestStances에 저장됨이 테스트로 확인됨, commit·push 완료."
+           && b?.contains(where: { $0.text.contains("[stances]") && !$0.text.hasPrefix(done) }) == false, "의견 요약 칩 1/4: seven steps and one done line")
+    // A split piece's detail (Todo.swift: "…\n\nDone when: X\nFiles: a").
+    expect(ChatGoal.todoItems(detail: "Parse the detail.\n\nDone when: swift test passes\nFiles: a.swift, b.swift")?.map(\.text) == [done + "swift test passes"],
+           "a split piece: its done line is the one item")
+    expect(ChatGoal.todoItems(detail: "그냥 고쳐줘.\n1. 섹션 밖의 번호 줄\n- 섹션 밖의 줄") == nil && ChatGoal.todoItems(detail: "할 일\n\n완료 기준\n") == nil
+           && ChatGoal.todoItems(detail: "") == nil, "no section or an empty one: nil (the AI's goal_set)")
+    expect(ChatGoal.todoItems(detail: "할 일\n1. a\n   - sub\n  2. indented\n   3) deeper\n2. b\n정해진 결정\n- not an item\n3. not a step\n완료 기준\n- c\n  - c's sub\n- d")?.map(\.text)
+           == ["a", "b", done + "c", done + "c's sub", done + "d"], "indented steps and the decisions' lines are dropped; every done line counts")
+    expect(ChatGoal.todoItems(detail: "할 일 — 구현\n1. a\n할 일은 이렇게 정했다.\n2. b\n완료 기준 및 검증 방법\n- c\nDone when: src/**/*.swift 검사\n**Done when:** d")?.map(\.text)
+           == ["a", "b", done + "c", done + "src/**/*.swift 검사", done + "d"], "a head with a few words of its own; a sentence is not one; the inline line is kept as written")
+    expect(ChatGoal.todoItems(detail: "## Steps\n1) a\n2/ b\nTo do this right, read X first.\n3. c\n1.5 GB is not a step\n**Definition of done (checks):**\n* d\n• e\n```\n1. code\n```")?.map(\.text)
+           == ["a", "b", "c", done + "d", done + "e"], "English heads, other numberings, a sentence that starts like a head, code blocks")
+    let many = ChatGoal.todoItems(detail: "할 일\n" + (1...45).map { "\($0). step \($0)" }.joined(separator: "\n") + "\n완료 기준\n- tests pass")
+    expect(many?.count == ChatGoal.maxItems && many?.last?.id == 40 && many?.last?.text == "step 40", "over 40: the first 40")
+    // The goal a run starts with: the TODO's key, the app as maker; a split's finish reads its own plan and done line.
+    let id = UUID()
+    let whole = ChatGoal.forTodo(id: id, piece: nil, title: String(repeating: "제", count: 200), detail: chips, finishDone: nil, finishDetail: nil)
+    expect(whole?.todoKey == id.uuidString + "#whole" && whole?.createdBy == "app" && whole?.title.count == 120 && whole?.items == b && whole?.active == true,
+           "a whole TODO's goal")
+    let finish = ChatGoal.forTodo(id: id, piece: "finish", title: "t", detail: chips, finishDone: "swift test 통과", finishDetail: "할 일\n1. 조각 합치기")
+    expect(finish?.todoKey == id.uuidString + "#finish" && finish?.items.map(\.text) == ["조각 합치기", done + "swift test 통과"], "a split's finish")
+    expect(ChatGoal.forTodo(id: id, piece: "step", title: "t", detail: "Parse.\n\nDone when: X\nFiles: a", finishDone: "Y", finishDetail: nil)?.items.map(\.text) == [done + "X"]
+           && ChatGoal.forTodo(id: id, piece: nil, title: "t", detail: "그냥 고쳐줘", finishDone: nil, finishDetail: nil) == nil
+           && ChatGoal.forTodo(id: id, piece: "finish", title: "t", detail: chips, finishDone: nil, finishDetail: nil) == nil,
+           "a step reads its detail; no checklist, or a finish with no plan saved: nil")
+    // Change requests: once each, at the end; a new one opens a finished or paused goal again.
+    var ended = whole!
+    for i in ended.items.indices { ended.items[i].move(to: .done) }
+    ended.settle()
+    let t = Date(timeIntervalSince1970: 1_800_000_000)
+    let noted = ChatGoal.noteItems(ended, notes: [(at: t, text: "\n버튼 색을 바꿔 줘\n둘째 줄"), (at: t.addingTimeInterval(60), text: "  ")])
+    expect(ended.finishedAt != nil && noted.finishedAt == nil && noted.pausedBy == nil && noted.active && noted.items.count == 9
+           && noted.items.last?.id == 9 && noted.items.last?.origin == "note:1800000000" && noted.items.last?.text == L("수정 요청: ", "Change request: ") + "버튼 색을 바꿔 줘",
+           "a change request is a new item and opens the goal")
+    var settled = noted
+    settled.items[8].move(to: .done); settled.settle()
+    let again = ChatGoal.noteItems(settled, notes: [(at: t, text: "버튼 색을 바꿔 줘")])
+    expect(again == settled && again.finishedAt != nil, "the same request is not added twice")
+    let full = ChatGoal.noteItems(ChatGoal(title: "t", items: many!), notes: [(at: t, text: "x")])
+    expect(full.items.count == ChatGoal.maxItems, "no request past 40")
+    // Saved with the chat; a goal saved before these fields (testChatGoal's old JSON) still decodes.
+    var keyed = whole!; keyed = ChatGoal.noteItems(keyed, notes: [(at: t, text: "x")])
+    expect((try? JSONDecoder().decode(ChatGoal.self, from: JSONEncoder().encode(keyed))) == keyed, "todoKey and origin are saved")
+}
+
 // A chat goal (ChatGoal.swift, 끝까지 일하기): the checklist's rules, then a project chat that does not end its work while an
 // item is open: the same AI is sent back, another AI takes over when nothing moved, an item that still does not move waits as
 // blocked, every AI out of usage resumes at the reset, Stop pauses, a failure that moved nothing waits, and a restart goes on.
@@ -3139,6 +3265,8 @@ func testChatGoal() {
     let decodedOld = try? JSONDecoder().decode(ChatGoal.self, from: Data(oldGoal.utf8))
     expect(decodedOld?.items.count == 2 && decodedOld?.items[0].state == .done && decodedOld?.items.allSatisfy({ $0.started == nil && $0.ended == nil }) == true
            && GoalDock.duration(decodedOld!.items[1], now: Date(), running: true) == nil, "an older goal without times decodes")
+    expect(decodedOld?.todoKey == nil && decodedOld?.items.allSatisfy({ $0.origin == nil }) == true, "an older goal is a chat goal with the AI's items")
+    testTodoGoalItems()
     // A Goal turn's line (ChatTurn.goalNote): only the items that moved since the turn began; a goal made in the turn starts from nothing.
     var before = ChatGoal(title: "t", items: ChatGoal.parseItems([["text": "a"], ["text": "b"], ["text": "c"], ["text": "d"]])!)
     before.items[3].move(to: .done)

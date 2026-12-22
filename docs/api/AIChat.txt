@@ -126,6 +126,7 @@ ChatGoal.Item.evidence | var evidence: String?
 ChatGoal.Item.id | var id: Int
 ChatGoal.Item.init(from:) | init(from decoder: any Decoder) throws
 ChatGoal.Item.init(id:text:doneWhen:state:) | init(id: Int, text: String, doneWhen: String? = nil, state: ChatGoal.Item.State = .todo)
+ChatGoal.Item.origin | var origin: String?
 ChatGoal.Item.reason | var reason: String?
 ChatGoal.Item.started | var started: Date?
 ChatGoal.Item.state | var state: ChatGoal.Item.State
@@ -154,6 +155,7 @@ ChatGoal.resumes | var resumes: Int?
 ChatGoal.settle(now:) | mutating func settle(now: Date = Date())
 ChatGoal.stale | var stale: Int?
 ChatGoal.title | var title: String
+ChatGoal.todoKey | var todoKey: String?
 ChatGoal.turnMoved | var turnMoved: Bool?
 ChatLink | final class ChatLink
 ChatLink.active | var active: Bool { get }

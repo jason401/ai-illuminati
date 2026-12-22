@@ -1,7 +1,6 @@
 # App files (G3): every app/macos/*.swift, with why it is App work (screens, settings, app start, connecting modules).
 # A new App file needs a line here with its reason; first check whether a module owns the work (AGENTS.md "Module rules").
-# baseline-lines: 7054
-# (S3 warns when app/macos grows over 10% above the baseline; raise it only when the growth is App work.)
+# File sizes are tools/size_limits.txt's (S3: a cap per file and per module, ceilings that only go down).
 main.swift app start: menu, AppDelegate, the real data folder, connects the modules
 Settings.swift AppModel and the Settings window (account list, options)
 Permissions.swift settings: the macOS permissions the app uses, read for General's Permissions card

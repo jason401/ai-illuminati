@@ -9,11 +9,10 @@
 # here (a higher ceiling, a new exception, a cap) is a guard change and needs the user's approval.
 cap	file-lines	1500	a file past this mixes views, state and actions; the plan's file signal (app-scaling-strategy.md "4") is 2,000
 cap	module-share	25.0	one module over a quarter of all module lines becomes the place everything drifts into
-file	app/macos/EyeApp.swift	2248	Eye's goal loop, ears and panel in one file; the Eye cleanup (plan step E) splits it
-file	app/macos/Settings.swift	3506	AppModel and every Settings tab; split per tab (plan step G "App layer diet")
+file	app/macos/Settings.swift	3503	AppModel and every Settings tab; split per tab (plan step G "App layer diet")
 file	app/modules/AIChat/ChatWindow.swift	4963	the chat window's views, state and actions; file split before any module split (docs/aichat-split-measure.md)
 file	app/modules/AIChat/Discussion.swift	2439	the chat run core every collaboration run extends; see docs/aichat-split-measure.md
 file	app/modules/AIProjects/Skills.swift	1822	SKILL.md format, the skill store, history and undo shared by project and global skills
 file	app/modules/AIProjects/Todo.swift	2277	TODO values, board store, scheduler and run modes in one file; split the scheduler out
 file	app/modules/AIRemote/RemotePage.swift	3355	the iPhone page's HTML, CSS and script as one string; split into parts the page joins
-module	AIChat	37.6	chats, Discussion, meetings, knowledge and sync; the three split candidates are NO-GO (docs/aichat-split-measure.md)
+module	AIChat	36.8	chats, Discussion, meetings, knowledge and sync; the three split candidates are NO-GO (docs/aichat-split-measure.md)

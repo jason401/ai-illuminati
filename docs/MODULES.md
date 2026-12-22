@@ -459,7 +459,8 @@ the disk, so models added or removed outside the app (`ollama rm`, `hf`) keep th
 Public: `ModelRecord` (its `Engine`, `Task`, `Status`, fields, init, `id`, `shortTitle`) and `ModelRole` (`id`, `task`,
 `engines`, `title`, `fits`, the four roles, `all`): what the window shows and the engines fill. `ModelChoices` (its fields
 and init: the saved file; the window reads pins and last use). `ModelStore`: `file`, `unusedDays`, `choices`, `change`
-(one locked edit and save), `model(for:)`/`set` (roles), `migrate`, `touch`, `pin`, `usedBy`, `unused`, `register`/
+(one locked edit and save), `model(for:)`/`set` (roles), `migrate`, `touch`, `pin`, `usedBy`, `accounts(using:in:)` (the entries a
+delete removes), `unused`, `register`/
 `sourceNames`/`scan` (the list), `add`/`forget`/`markVerified`/`setProfile` (added models), `candidates` (a role's menu).
 Internal: `touchEvery` (a use is written once a minute), `uses` (which account runs a record), the cache and encoders.
 
@@ -718,6 +719,13 @@ streams `LocalStream`/`PullStream`, `LocalModel.ask` and the Ollama requests):
   engines' venvs, Apple's speech recognition). Each reads files only (no helper run, nothing started); the readers and
   the use notes (`touch` from `LocalServer.ask`, Ollama's `ask`, `ImageEngine.draw`, `EyeEngine.start`) stay internal.
   Tested in testModelSources (models_app.swift).
+  2026-12-22 (models window): `ModelSources.remove` (deletes a record's files the engine's own way: Ollama, `hf cache rm`,
+  the picture folder, `MLXCluster.removeVenv` for an engine folder; refuses Eye's model while Eye runs on it),
+  `MLXCluster.removeVenv` (mlx_cluster.py `venv-remove`: keeps the newest venv of each kind and one a server runs from),
+  `EyeEngine.start(repo:)` (another model than the role's, for the check). `EyeCheck` (`Box`, `Goal`, `Fixture`, `Result`,
+  `fixture`, `run`): the Eye tab's Check of an added model on the drawn screen of `mlx_eye/check.json` (the App draws it at
+  points); 4 of 5 clicks in their boxes (12 pt margin) mark it verified in AIModels. Scoring is internal (`point`, `hit`).
+  Tested in testModelSources.
 - `CloudPick` (2026-12-22, `CloudPick.swift`: `Pick` (`account`, `model`, `effort`, init), `smallWords`, `smallModel`,
   `best`, `online`, `title`): the cheapest connected cloud model of each kind in the caller's order (Claude Haiku, a small
   ChatGPT model, Gemini Flash-Lite only while Google answers), moved down from AIChat's RouteJudge so Eye of Providence's
@@ -1696,6 +1704,17 @@ App edits besides imports: main.swift opens ToolHub's socket before `ExternalMCP
 the provider extension (`@retroactive`: the conformance is the app's on purpose). Previews import the module.
 
 I falsification table: `docs/modules-history.md`.
+
+Eye loop moved down (2026-12-22, plan step E, `EyeRun.swift`, `EyeBrain.swift`): the goal loop, screen updates, timing and
+limits left `app/macos/EyeApp.swift` (2,248 → 929 lines) for AIIntegrations, which still imports no AIRuntime. Public:
+`EyeBrain` (the App supplies the local engine's start/stop, screen memory and decisions; `LocalEyeBrain` adapts
+EyeEngine), `EyeProfile` (the current model's budget, contextCrop and rekeyShare from `EyeEngine.profile`), `EyePriority`
+(background, app change, speech and pre-action feeds), `EyeFeed` (tokens, timing, tile scale, skip and re-key flags),
+`EyeAnswer` (the proposed action, target, validity and timings for the existing checks), `EyeFailure` (the model's error
+words), `EyeRun` and `EyeRun.State` (runs a goal; the phase and failure the panel and settings show), `EyeRunHost` (live App
+settings, chat, voice, UI events and the cloud calls) and `EyeRunOverlay` (App-owned overlay windows and the last pointed
+target). The cloud brain stays an App call per step (account choice and CLI cancellation, no checkpoints). These seams are
+where a later Eye helper app would cut. Tested in testEye, testEyeIntent, testMacHands, testMacElements.
 
 ### AIRemote (`app/modules/AIRemote/`: AIRemote, RemotePage, RemotePush), 2026-11-17
 The iPhone page (Settings → Chat → Connect iPhone, `app/macos/PhoneAccess.swift`): a small HTTP/1.1 server on 127.0.0.1 only

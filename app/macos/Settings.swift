@@ -790,20 +790,14 @@ private struct SettingsAction: View {
                     Button(L("모두 지우기", "Clear All")) { _ = EyeOverlay.shared.clearAll() }
                 }
                 SettingsRow(title: eye.brainMode == .auto ? L("로컬 모델 (오프라인)", "Local model (offline)") : L("로컬 모델", "Local model")) {
-                    Picker("", selection: Binding(get: { EyeEngine.model }, set: {
-                        eye.objectWillChange.send()
-                        EyeEngine.model = $0
-                        eye.panel.refresh()
-                    })) {
-                        ForEach(EyeEngine.choices, id: \.self) { Text(LocalServer.title(for: $0)).tag($0) }
-                    }.labelsHidden().disabled(eye.isOn || eye.busy)
+                    // The eye.pointer role: picked in the models window (Roles), where every model and an added one's check are.
+                    Text(LocalServer.title(for: EyeEngine.model)).foregroundStyle(.secondary)
                     if !EyeEngine.engineReady {
                         Button(L("엔진 설치", "Install Engine")) { eye.panel.show(focus: false); eye.install() }.disabled(eye.busy)
                     } else if !EyeEngine.modelReady(EyeEngine.model) {
                         Button(L("모델 받기", "Get Model")) { eye.panel.show(focus: false); eye.pullModel() }.disabled(eye.busy)
                     }
-                    // Every model, the ones added for Eye and their check: the models window (one place for all models).
-                    Button(L("모델 관리…", "Manage Models…")) { LocalModelsWindow.shared.show(model: model, tab: .eye) }
+                    Button(L("모델 고르기…", "Choose Model…")) { LocalModelsWindow.shared.show(model: model, tab: .roles) }.disabled(eye.isOn || eye.busy)
                 }
                 SettingsRow(title: L("패널 단축키", "Panel shortcut")) {
                     Picker("", selection: $eye.shortcut) {

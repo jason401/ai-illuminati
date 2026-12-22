@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 
 /// The local model's screen memory and next action. Startup and shutdown are serialized by the App.
 /// Frame and decision calls block, so EyeRun makes them off the main actor.
@@ -57,4 +57,49 @@ public struct EyeAnswer: Sendable {
         self.direction = direction; self.keys = keys; self.text = text; self.valid = valid; self.raw = raw
         self.prefillMS = prefillMS; self.decodeMS = decodeMS; self.needKeyframe = needKeyframe
     }
+}
+
+/// Live settings and App callbacks. Cloud steps are stateless and use the App's account and CLI cancellation.
+@MainActor public protocol EyeRunHost: AnyObject {
+    var state: EyeRun.State { get set }
+    var isOn: Bool { get }
+    var display: Int { get }
+    var limit: Int { get }
+    var handsOn: Bool { get }
+    var instructions: String { get }
+    var speed: EyeSpeed { get }
+    var sound: Bool { get }
+    var speakAnswers: Bool { get }
+    var hearing: String { get }
+    var record: ((UUID, String?, String) -> UUID?)? { get }
+    var chatBusy: (() -> Bool)? { get }
+    func turnOff(why: String?)
+    func refreshPanel()
+    func placePanel()
+    func isSubmitting(_ event: NSEvent) -> Bool
+    func watchEscape(scope: UUID)
+    func stopWatchingEscape()
+    func setContextWords(_ labels: [String])
+    func speakAnswer(_ text: String)
+    var overlay: any EyeRunOverlay { get }
+
+    var usingCloud: Bool { get }
+    var cloudMarks: Int { get }
+    var cloudOnline: Bool { get }
+    var cloudTitle: String? { get }
+    func selectCloud() -> String?
+    func decideCloud(png: Data, screen: CGSize, goal: String, note: String) async -> Result<EyeAnswer, EyeFailure>?
+    func cancelCloud()
+    func fallBackToLocal(_ why: String) -> String
+}
+
+/// The App owns the overlay windows and the last target they displayed.
+@MainActor public protocol EyeRunOverlay: AnyObject {
+    var lastPointed: (mark: EyeMark?, point: CGPoint)? { get }
+    func clearAll() -> Int
+    func applyStyle(from text: String) -> Bool
+    func showCursor(at point: CGPoint)
+    func hideCursor()
+    @discardableResult func showPointer(rect: CGRect, text: String, mark: EyeMark?) -> UUID
+    @discardableResult func showBubble(text: String, on display: CGRect?) -> UUID
 }

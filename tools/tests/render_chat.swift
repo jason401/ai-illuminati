@@ -88,6 +88,14 @@ import AIWorkspace
             turn.digestBy = "ChatGPT (School)"
             turn.digestStances = ["Claude (School)": "TUFFC", "ChatGPT (School)": "TUFFC, conditional"]
             turn.answersOpen = ProcessInfo.processInfo.environment["CHAT_DIGEST_OPEN"] == "1" ? true : nil
+            if CommandLine.arguments.contains("--answers-panel") {
+                turn.question = "어느 학술지에 투고할까?\n두 곳의 독자층도 비교해 줘."
+                turn.digest = "**결론**  세 명 중 두 명이 TUFFC를 추천했어.\n\n**갈린 점**  Gemini는 독자층을 고려해 JASA를 골랐어."
+                turn.digestStances = ["Claude (School)": "TUFFC", "ChatGPT (School)": "조건부 TUFFC"]
+                turn.moreAnswers?[0].text = "**TUFFC**를 추천해. 소자 설계와 측정 결과가 논문의 핵심이라면 이쪽 독자에게 더 잘 맞아.\n\n다만 투고 전에 두 가지를 확인해 봐.\n\n- 기존 소자와 같은 조건에서 비교했는지\n- 측정 오차를 함께 제시했는지"
+                turn.moreAnswers?[0].model = "GPT-5"
+                turn.answeredAt = Date()
+            }
         }
         if CommandLine.arguments.contains("--progress") {
             // Project work under way: 12 minutes in, quiet for 3, a plan with a step added after a failing test.
@@ -103,6 +111,7 @@ import AIWorkspace
         }
         conversation.turns = [turn]
         chat.conversations = [conversation]; chat.currentID = conversation.id
+        if CommandLine.arguments.contains("--answers-panel") { chat.notesPanelOpened = true }
         if CommandLine.arguments.contains("--digest") { chat.showAnswer(turn: turn.id, speaker: "ChatGPT (School)") }
         // --picks: the message box's account, model and thinking picked by hand (else all Auto).
         if CommandLine.arguments.contains("--picks") {

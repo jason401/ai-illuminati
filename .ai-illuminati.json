@@ -3,6 +3,8 @@
   "commands": {
     "test": {"executable": "/bin/zsh", "args": ["tools/tests/run_mode2.sh"]},
     "build": {"executable": "/bin/zsh", "args": ["tools/build_app.sh", "--stage"]},
+    "render-answers-panel": {"executable": "/bin/zsh", "args": ["tools/tests/render_chat.sh", "/tmp/ai-chat-answers-previews", "--answers-panel"]},
+    "test-affected-answers-panel": {"executable": "/bin/zsh", "args": ["tools/tests/run_mode2.sh", "--affected", ".ai-illuminati.json", "app/modules/AIChat/ChatWindow.swift", "tools/tests/project_work.swift", "tools/tests/render_chat.sh", "tools/tests/render_chat.swift"]},
     "test-affected-digest-stances": {"executable": "/bin/zsh", "args": ["tools/tests/run_mode2.sh", "--affected", "app/modules/AIChat/Route.swift", "app/modules/AIChat/ChatRecords.swift", "tools/tests/project_work.swift"]},
     "test-only-opinion-digest": {"executable": "/usr/bin/env", "args": ["AI_ILLUMINATI_TEST_ONLY=testOpinionDigest", "/bin/zsh", "tools/tests/run_mode2.sh"]},
     "test-affected-digest-chips": {"executable": "/bin/zsh", "args": ["tools/tests/run_mode2.sh", "--affected", "app/modules/AIChat/Discussion.swift", "app/modules/AIChat/ChatWindow.swift", "tools/tests/project_work.swift", "tools/tests/render_chat.swift"]},

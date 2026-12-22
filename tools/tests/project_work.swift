@@ -2278,12 +2278,33 @@ func testAnswersPanel(_ chat: Discussion, turn: UUID, names: [String]) {
     expect(names.count == 2, "answers panel: two answerers \(names)")
     guard names.count == 2 else { return }
     chat.answersPanel = nil
+    func panel(available: Bool = true, showingChat: Bool = true, opened: Bool = false, fits: Bool = true, closed: Bool = false) -> ChatPanelVisibility.ChatPanel {
+        ChatPanelVisibility.chat(available: available, showingChat: showingChat, hasAnswer: chat.answersPanel != nil,
+                                 notesOpened: opened, fits: fits, notesClosed: closed)
+    }
+    expect(panel() == .notes && panel(opened: true, fits: false) == .notes, "notes before picking a chip")
     chat.showAnswer(turn: turn, speaker: names[0])
     expect(chat.answersPanel == Discussion.AnswersPanelTarget(turnID: turn, speaker: names[0]), "answers panel: a chip opens its answer")
+    expect(panel() == .answers && panel(opened: true, fits: false) == .answers && panel(closed: true) == .answers,
+           "answers replace automatic and manual notes, and open even when notes were closed")
+    expect(panel(available: false) == .none && panel(showingChat: false) == .none, "Inbox, Mac or leaving the chat hides both panels")
+    if let target = chat.answersPanel {
+        let answer = PanelAnswer(target, in: chat.current)
+        expect(answer?.columns.map(\.name) == names && answer?.selected.name == names[0] && answer?.selected.text != nil,
+               "answers panel: resolve the name in the original turn's account order")
+        var room = chat.current
+        room.turns.removeAll { $0.id == turn }
+        expect(PanelAnswer(target, in: room) == nil, "a deleted turn cannot open a panel")
+        var missing = target
+        missing.speaker = "missing"
+        expect(PanelAnswer(missing, in: chat.current) == nil, "a speaker outside the order cannot open a panel")
+    }
     chat.showAnswer(turn: turn, speaker: names[1])
     expect(chat.answersPanel == Discussion.AnswersPanelTarget(turnID: turn, speaker: names[1]), "answers panel: another chip shows that one instead")
     chat.showAnswer(turn: turn, speaker: names[1])
     expect(chat.answersPanel == nil, "answers panel: the same chip again closes it")
+    expect(panel() == .notes && panel(opened: true, fits: false) == .notes && panel(closed: true) == .none && panel(fits: false) == .none,
+           "closing answers restores notes only where they were visible")
     let other = UUID()
     chat.showAnswer(turn: turn, speaker: names[0]); chat.showAnswer(turn: other, speaker: names[0])
     expect(chat.answersPanel?.turnID == other, "answers panel: the same AI in another turn is another answer")

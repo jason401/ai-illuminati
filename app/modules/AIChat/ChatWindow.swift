@@ -36,6 +36,44 @@ enum ChatPanelVisibility {
     static func shows(manuallyOpened: Bool, automatic: Bool, fits: Bool, wasClosed: Bool) -> Bool {
         manuallyOpened || (automatic && fits && !wasClosed)
     }
+
+    enum ChatPanel { case none, notes, answers }
+
+    static func chat(available: Bool, showingChat: Bool, hasAnswer: Bool, notesOpened: Bool, fits: Bool, notesClosed: Bool) -> ChatPanel {
+        guard available && showingChat else { return .none }
+        if hasAnswer { return .answers }
+        return shows(manuallyOpened: notesOpened, automatic: true, fits: fits, wasClosed: notesClosed) ? .notes : .none
+    }
+}
+
+// Chip targets use speaker names, while the turn's order contains account IDs.
+struct PanelAnswer {
+    let turn: ChatTurn
+    let columns: [ChatTurn.Column]
+    let selected: ChatTurn.Column
+    let answeredTime: String?
+
+    init?(_ target: Discussion.AnswersPanelTarget, in room: Conversation) {
+        guard let turn = room.turns.first(where: { $0.id == target.turnID }), let order = turn.answerOrder else { return nil }
+        let columns = turn.columns(order)
+        guard let selected = columns.first(where: { $0.name == target.speaker }) else { return nil }
+        self.turn = turn
+        self.columns = columns
+        self.selected = selected
+        let last = room.turns.last?.id == turn.id
+        answeredTime = (turn.answeredAt ?? (last && turn.askedAt == nil && turn.final != nil ? room.updatedAt : nil)).map { ChatTime.stamp($0) }
+    }
+}
+
+private enum AnswersAvailable: EnvironmentKey {
+    static let defaultValue = false
+}
+
+private extension EnvironmentValues {
+    var answersAvailable: Bool {
+        get { self[AnswersAvailable.self] }
+        set { self[AnswersAvailable.self] = newValue }
+    }
 }
 
 struct ChatView<Model: ChatSettings>: View {
@@ -81,9 +119,12 @@ struct ChatView<Model: ChatSettings>: View {
         }
         let room = discussion.currentID
         let showingChat = discussion.showingChat
-        let notesShown = panelAvailable && ChatPanelVisibility.shows(manuallyOpened: showingChat && discussion.notesPanelOpened,
-                                                                    automatic: showingChat, fits: notesInline,
-                                                                    wasClosed: discussion.notesPanelClosedRooms.contains(room))
+        let answersAvailable = panelAvailable && showingChat
+        let answer = discussion.answersPanel.flatMap { PanelAnswer($0, in: discussion.current) }
+        let stale = answer == nil ? discussion.answersPanel : nil
+        let panel = ChatPanelVisibility.chat(available: panelAvailable, showingChat: showingChat, hasAnswer: answer != nil,
+                                             notesOpened: discussion.notesPanelOpened, fits: notesInline,
+                                             notesClosed: discussion.notesPanelClosedRooms.contains(room))
         // A clicked photo is shown large over the whole window until it is closed.
         let photoShown = photo.image != nil && !discussion.viewingBoard && discussion.viewingSpace == nil
         Group {
@@ -97,12 +138,12 @@ struct ChatView<Model: ChatSettings>: View {
                     // Never wider than what is left: something too wide is cut on the right, the sidebar stays whole.
                     Group {
                         if discussion.viewingAssistant { ChatApp.screens.assistant(discussion) }
-                        else { chat(sidebarShown: inline, wide: wide, notesShown: notesShown, todoShown: todoProject != nil) }
+                        else { chat(sidebarShown: inline, wide: wide, notesShown: panel == .notes, todoShown: todoProject != nil) }
                     }
                         .frame(minWidth: 0, maxWidth: .infinity).clipped()
-                    if notesShown && notesInline {
+                    if panel != .none && notesInline {
                         Divider().opacity(0.5)
-                        NotesPanel(room: room) { discussion.showNotesPanel(false, room: room) }
+                        chatPanel(room: room, answer: answer)
                     }
                     if let macShown, macInline {
                         Divider().opacity(0.5)
@@ -141,10 +182,10 @@ struct ChatView<Model: ChatSettings>: View {
                             .shadow(color: .black.opacity(0.25), radius: 12)
                     }
                 }
-                if notesShown && !notesInline {
+                if panel != .none && !notesInline {
                     HStack(spacing: 0) {
                         Spacer(minLength: 0)
-                        NotesPanel(room: room) { discussion.showNotesPanel(false, room: room) }
+                        chatPanel(room: room, answer: answer)
                             .background(Color(nsColor: .windowBackgroundColor))
                             .shadow(color: .black.opacity(0.25), radius: 12)
                     }
@@ -177,6 +218,13 @@ struct ChatView<Model: ChatSettings>: View {
         .onAppear {
             let chats = discussion
             PhotoViewer.shared.chatTitle = { [weak chats] id in chats?.conversations.first { $0.id == id }?.title }
+        }
+        .environment(\.answersAvailable, answersAvailable)
+        .onChange(of: answersAvailable) { if !$0 { discussion.answersPanel = nil } }
+        .task(id: stale) {
+            if let stale, discussion.answersPanel == stale, PanelAnswer(stale, in: discussion.current) == nil {
+                discussion.answersPanel = nil
+            }
         }
         .onChange(of: discussion.currentID) { _ in discussion.viewingAssistant = false; discussion.sidebarOverlay = false; photo.image = nil }
         .onChange(of: discussion.viewingAssistant) {
@@ -1048,6 +1096,14 @@ struct ChatView<Model: ChatSettings>: View {
         .onHover { inside in discussion.hover("remote." + chat.id, inside) }
         .help(chat.updatedAt.map { L("내용 ", "Changed ") + DeviceSync.ago($0) } ?? "")
         .disabled(discussion.importingMaterials)
+    }
+
+    @ViewBuilder private func chatPanel(room: UUID, answer: PanelAnswer?) -> some View {
+        if let answer {
+            AnswersPanel(discussion: discussion, target: answer) { discussion.answersPanel = nil }
+        } else {
+            NotesPanel(room: room) { discussion.showNotesPanel(false, room: room) }
+        }
     }
 
     private func chat(sidebarShown: Bool, wide: Bool, notesShown: Bool, todoShown: Bool) -> some View {
@@ -2179,7 +2235,10 @@ struct ChatView<Model: ChatSettings>: View {
                       ? L("이 대화에 연결한 폴더: AI가 읽고 쓰고 지울 수 있어요 (답하기 전에 자동 백업)", "Folders linked to this chat: its AI may read, edit and delete (backed up before each answer)")
                       : L("이 대화에 연결한 폴더: 권한은 모드 설정(입력창 오른쪽)에서 정해요", "Folders linked to this chat: set access in the mode settings (right of the message box)"))
             }
-            Button(action: { discussion.showNotesPanel(!notesShown, room: room) }) {
+            Button(action: {
+                discussion.answersPanel = nil
+                discussion.showNotesPanel(!notesShown, room: room)
+            }) {
                 Image(systemName: "note.text").frame(width: 24, height: 24)
             }
             .buttonStyle(.plainHit)
@@ -3474,6 +3533,74 @@ public struct CopyButton: View {
     }
 }
 
+private struct AnswersPanel: View {
+    @ObservedObject var discussion: Discussion
+    let target: PanelAnswer
+    let close: () -> Void
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        let turn = target.turn
+        let firstLine = turn.question.prefix { !$0.isNewline }
+        let highlight = discussion.findOpen ? FindHighlight(words: discussion.findText, current: turn.id == discussion.jumpTurn) : FindHighlight()
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 6) {
+                Text(L("답변", "Answers")).font(.system(size: 13, weight: .semibold))
+                WindowDragRegion().frame(maxWidth: .infinity, maxHeight: .infinity)
+                Button(action: close) { Image(systemName: "xmark").font(.system(size: 11)).frame(width: 22, height: 22) }
+                    .buttonStyle(.plainHit).foregroundColor(.secondary)
+                    .help(L("답변 닫기", "Close answers"))
+            }
+            .padding(.horizontal, 14).frame(height: 40)
+            tabs
+            Divider()
+            Text(L("질문: \(firstLine)", "Question: \(firstLine)"))
+                .font(.system(size: 12)).foregroundColor(.secondary).lineLimit(1).truncationMode(.tail)
+                .padding(.horizontal, 14).padding(.vertical, 10)
+            ScrollView {
+                AnswerColumnView(turn: turn, column: target.selected, highlight: highlight, answeredTime: target.answeredTime,
+                                 reload: discussion.pictureReload(turn.id), allowsColorMenu: false)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 14).padding(.bottom, 12)
+            }
+            .id(target.selected.id)
+            .focusable()
+            .focused($focused)
+            .simultaneousGesture(TapGesture().onEnded { focused = true })
+        }
+        .id(turn.id)
+        .frame(width: ChatViewSize.panelWidth)
+        .frame(maxHeight: .infinity)
+        .background(Color.primary.opacity(0.035))
+        .onExitCommand(perform: close)
+    }
+
+    private var tabs: some View {
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 14) {
+                    ForEach(target.columns) { column in
+                        let selected = column.id == target.selected.id
+                        Button(action: { discussion.answersPanel?.speaker = column.name }) {
+                            HStack(spacing: 5) {
+                                Circle().fill(Account.Provider.of(speaker: column.name)?.color ?? .secondary).frame(width: 7, height: 7)
+                                Text(column.name).font(.system(size: 12, weight: selected ? .semibold : .regular))
+                            }
+                            .padding(.vertical, 7).contentShape(Rectangle())
+                            .overlay(alignment: .bottom) { if selected { Color.accentColor.frame(height: 2) } }
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                    }
+                }
+                .padding(.horizontal, 14)
+            }
+            .onAppear { proxy.scrollTo(target.selected.id) }
+            .onChange(of: target.selected.id) { proxy.scrollTo($0) }
+        }
+    }
+}
+
 // The chat's notes on the right: only the user edits them; each answer reads them (see ChatNotes).
 private struct NotesPanel: View {
     let room: UUID
@@ -4050,13 +4177,26 @@ private struct ParallelAnswers: View {
     }
 
     private func content(_ column: Column) -> some View {
+        AnswerColumnView(turn: turn, column: column, highlight: highlight, answeredTime: answeredTime, reload: reload)
+    }
+}
+
+private struct AnswerColumnView: View {
+    let turn: ChatTurn
+    let column: ChatTurn.Column
+    let highlight: FindHighlight
+    let answeredTime: String?
+    let reload: ChatMarkdown.Reload?
+    var allowsColorMenu = true
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 Circle().fill(Account.Provider.of(speaker: column.name)?.color ?? .secondary).frame(width: 7, height: 7)
                 TurnView.named(Text(column.name).font(.system(size: 12, weight: .medium)).foregroundColor(.secondary), model: column.failed ? nil : column.model)
                 if column.writing { ProgressView().controlSize(.mini) }
             }
-            .aiColorMenu(Account.Provider.of(speaker: column.name))
+            .aiColorMenu(allowsColorMenu ? Account.Provider.of(speaker: column.name) : nil)
             if let text = column.text {
                 let pictures = column.final ? TurnView.finalPictures(turn, final: text) : column.images
                 Group {
@@ -4131,6 +4271,7 @@ private struct DigestedAnswers: View {
 // (turn.digestStances; none: the name). A chip shows that answer in the right panel (Discussion.showAnswer); a failed one
 // shows its error there. "Show all" unfolds every answer below, as before. Too many chips for the width scroll sideways.
 private struct DigestChips: View {
+    @Environment(\.answersAvailable) private var answersAvailable
     let turn: ChatTurn
     let order: [String]
     @ObservedObject var discussion: Discussion   // the selected chip follows discussion.answersPanel
@@ -4156,7 +4297,7 @@ private struct DigestChips: View {
 
     private func chip(_ column: ChatTurn.Column) -> some View {
         let stance = column.failed ? L("실패", "failed") : turn.digestStances?[column.name]
-        let selected = discussion.answersPanel?.turnID == turn.id && discussion.answersPanel?.speaker == column.name
+        let selected = answersAvailable && discussion.answersPanel?.turnID == turn.id && discussion.answersPanel?.speaker == column.name
         return Button(action: { discussion.showAnswer(turn: turn.id, speaker: column.name) }) {
             HStack(spacing: 5) {
                 Circle().fill(Account.Provider.of(speaker: column.name)?.color ?? .secondary).frame(width: 7, height: 7)
@@ -4169,8 +4310,10 @@ private struct DigestChips: View {
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
+        .disabled(!answersAvailable)
         .accessibilityAddTraits(selected ? .isSelected : [])
-        .help(L("오른쪽에 이 AI의 답을 열어요", "Opens this AI's answer on the right"))
+        .help(answersAvailable ? L("오른쪽에 이 AI의 답을 열어요", "Opens this AI's answer on the right")
+              : L("모두 펼치기로 아래에서 답을 볼 수 있어요", "Use Show all to read the answers below"))
     }
 }
 

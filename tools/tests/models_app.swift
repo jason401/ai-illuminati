@@ -25,6 +25,10 @@ func testModelSources() {
     snapshot("mlx-community/Qwen3.5-2B-4bit")
     snapshot("mlx-community/Qwen3-8B-4bit")
     snapshot("someone/Half-4bit", blob: "b.incomplete")
+    snapshot("mlx-community/Qwen3.5-0.8B-4bit", blob: "c.incomplete")   // an Eye download stopped half way
+    let server = Account(id: "srv-1", provider: .ollama, name: "My server", model: "my-model", server: "http://127.0.0.1:8123")
+    _ = Illuminati.add(Illuminati.spec(server))
+    defer { _ = Illuminati.remove(server.id) }
     write(hub + "/models--no-config/snapshots/abc/readme", "")
     write(images + "/Tongyi-MAI--Z-Image-Turbo/manifest.json",
           #"{"format": 1, "family": "z-image", "bytes": 5800000000, "source": {"repo": "Tongyi-MAI/Z-Image-Turbo"}, "can": ["draw", "img2img"]}"#)
@@ -40,6 +44,9 @@ func testModelSources() {
            "an Eye model of the list is an eye record with its profile")
     expect(one("eye:mlx-community/Qwen3.5-4B-4bit").map { !$0.installed } == true, "Eye models not on disk are listed for the role to get")
     expect(one("mlx:mlx-community/Qwen3.5-2B-4bit") == nil, "a repo shows once")
+    expect(one("eye:mlx-community/Qwen3.5-0.8B-4bit").map { !$0.installed } == true && !EyeEngine.modelReady("mlx-community/Qwen3.5-0.8B-4bit"),
+           "a stopped Eye download is not installed (Get stays)")
+    expect(one("server:my-model").map { $0.installed && !$0.removable && $0.tasks == [.chat] } == true, "a local server the user added is listed, never deleted")
     expect(one("mlx:mlx-community/Qwen3-8B-4bit").map { $0.installed && $0.status == .verified && ($0.bytes ?? 0) > 0 } == true, "an MLX text model of the list")
     expect(one("mlx:someone/Half-4bit").map { !$0.installed && $0.status == .experimental } == true, "a stopped download is not installed")
     expect(!list.contains { $0.name == "no-config" || $0.name.hasPrefix("no/") }, "a cache folder without a config is no model")
@@ -57,6 +64,10 @@ func testModelSources() {
     expect(ModelStore.choices.lastUsed["mlx:mlx-community/Qwen3-8B-4bit"] != nil, "an MLX answer is a use of its model")
     expect(ModelStore.usedBy(one("mlx:mlx-community/Qwen3-8B-4bit")!, accounts: [mlx]) == [mlx.name], "the MLX account uses its model")
 
+    let eyeChat = MLXCluster.account(repo: "mlx-community/Qwen3.5-2B-4bit", title: "Qwen3.5 2B", pair: false, pipeline: false)
+    expect(ModelStore.accounts(using: one("eye:mlx-community/Qwen3.5-2B-4bit")!, in: [eyeChat]).count == 1, "an MLX account chatting with an Eye model's files uses it")
+    expect(ModelStore.unused(list, accounts: [], keep: ["image:Tongyi-MAI/Z-Image-Turbo"], now: Date().addingTimeInterval(40 * 86_400))
+        .allSatisfy { $0.id != "image:Tongyi-MAI/Z-Image-Turbo" }, "a model in effect without a saved role is never a clean-up candidate")
     let legacy = Account(id: "ollama-local", provider: .ollama, name: "Gemma", model: "GEMMA4:E4B")
     expect(ModelStore.accounts(using: one("ollama:gemma4:e4b")!, in: [legacy, mlx]).map(\.id) == ["ollama-local"], "Ollama names match by Ollama's rule (case, :latest)")
 

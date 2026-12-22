@@ -193,11 +193,7 @@ struct ModelsEnginesTab: View {
 
     private var venvs: [ModelRecord] { list.records.filter { $0.engine == .venv } }
     // The newest ready one of each kind runs (mlx_cluster.py venvs()/eye_venvs()); the helper refuses to delete it.
-    private var current: Set<String> {
-        let ready = venvs.filter(\.installed)
-        let kinds = Dictionary(grouping: ready) { $0.name.hasPrefix("eye-") }
-        return Set(kinds.values.compactMap { $0.max { $0.name.localizedStandardCompare($1.name) == .orderedAscending }?.name })
-    }
+    private var current: Set<String> { ModelListStore.currentVenvs(list.records) }
 
     var body: some View {
         ScrollView {

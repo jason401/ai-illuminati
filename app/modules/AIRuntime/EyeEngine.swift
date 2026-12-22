@@ -88,10 +88,12 @@ public enum EyeEngine {
         let names = (try? FileManager.default.contentsOfDirectory(atPath: MLXCluster.home)) ?? []
         return names.contains { $0.hasPrefix("eye-venv-") && FileManager.default.fileExists(atPath: MLXCluster.home + "/" + $0 + "/.ready") }
     }
-    /// The model's files are in the Hugging Face cache (a finished download has a snapshot).
+    /// The model's files are in the Hugging Face cache: a snapshot, and no `.incomplete` blob a stopped download leaves.
     public static func modelReady(_ repo: String) -> Bool {
-        let folder = MLXCluster.hub + "/models--" + repo.replacingOccurrences(of: "/", with: "--") + "/snapshots"
-        return !((try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []).filter { !$0.hasPrefix(".") }.isEmpty
+        let folder = MLXCluster.hub + "/models--" + repo.replacingOccurrences(of: "/", with: "--")
+        let fm = FileManager.default
+        return !((try? fm.contentsOfDirectory(atPath: folder + "/snapshots")) ?? []).filter { !$0.hasPrefix(".") }.isEmpty
+            && !((try? fm.contentsOfDirectory(atPath: folder + "/blobs")) ?? []).contains { $0.hasSuffix(".incomplete") }
     }
 
     /// Makes the eye venv (mlx-vlm, a few minutes and about 1.5 GB the first time). nil when done, else why not.

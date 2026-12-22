@@ -82,6 +82,6 @@ ModelStore.set(_:to:) | static func set(_ role: ModelRole, to modelID: String?)
 ModelStore.setProfile(_:_:) | static func setProfile(_ modelID: String, _ profile: [String : Double]?)
 ModelStore.sourceNames | static var sourceNames: [String] { get }
 ModelStore.touch(_:now:) | static func touch(_ modelID: String, now: Date = Date())
-ModelStore.unused(_:accounts:now:) | static func unused(_ records: [ModelRecord], accounts: [Account], now: Date = Date()) -> [ModelRecord]
+ModelStore.unused(_:accounts:keep:now:) | static func unused(_ records: [ModelRecord], accounts: [Account], keep: Set<String> = [], now: Date = Date()) -> [ModelRecord]
 ModelStore.unusedDays | static let unusedDays: Int
 ModelStore.usedBy(_:accounts:) | static func usedBy(_ record: ModelRecord, accounts: [Account]) -> [String]

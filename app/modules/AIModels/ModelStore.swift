@@ -124,18 +124,21 @@ public enum ModelStore {
             // Ollama's own rule: "qwen3" is "qwen3:latest", any case.
             func tag(_ s: String) -> String { let l = s.lowercased(); return l.contains(":") ? l : l + ":latest" }
             return account.server == nil && tag(model) == tag(record.name)
-        case .mlx, .server: return account.server != nil && model == record.name
+        // An Eye model is a Hugging Face repo too: an MLX account may chat with the same files.
+        case .mlx, .server, .eye: return account.server != nil && model == record.name
         default: return false
         }
     }
 
     /// Clean-up candidates: installed, deletable, not pinned, not used, and not used for `unusedDays` (a model never
     /// used since the list began counts from the first scan that saw it, so a new list suggests nothing at once).
-    public static func unused(_ records: [ModelRecord], accounts: [Account], now: Date = Date()) -> [ModelRecord] {
+    /// `keep`: models in effect without a saved role (an automatic default, the engine that runs), never suggested.
+    public static func unused(_ records: [ModelRecord], accounts: [Account], keep: Set<String> = [], now: Date = Date()) -> [ModelRecord] {
         let c = choices
         let limit = now.addingTimeInterval(-Double(unusedDays) * 86_400)
         return records.filter { r in
-            guard r.installed, r.removable, r.engine != .system, !c.pinned.contains(r.id), usedBy(r, accounts: accounts).isEmpty else { return false }
+            guard r.installed, r.removable, r.engine != .system, !c.pinned.contains(r.id), !keep.contains(r.id),
+                  usedBy(r, accounts: accounts).isEmpty else { return false }
             return (c.lastUsed[r.id] ?? .distantFuture) < limit
         }
     }
@@ -206,6 +209,6 @@ public enum ModelStore {
 
     /// The models that can fill a role, installed ones first.
     public static func candidates(for role: ModelRole, in records: [ModelRecord]) -> [ModelRecord] {
-        records.filter(role.fits).sorted { ($0.installed ? 0 : 1) < ($1.installed ? 0 : 1) }
+        records.filter { role.fits($0) && $0.status != .unsupported }.sorted { ($0.installed ? 0 : 1) < ($1.installed ? 0 : 1) }
     }
 }

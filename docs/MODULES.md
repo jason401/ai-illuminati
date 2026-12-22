@@ -454,7 +454,7 @@ the disk, so models added or removed outside the app (`ollama rm`, `hf`) keep th
 | `models.json` in `AccountStore.supportDir` (test home in tests), pretty and sorted; unknown keys ignored, missing ones empty; an unreadable file is set aside | ModelsWindow, EyeEngine, ImageEngine | contract | testModelSources (models_app.swift) |
 | Roles: a pick survives; an old setting (`eyeModel`, `pictureModel`) moves in once, never over a pick, and stays for older apps | EyeEngine.model, ImageEngine.preferred/preferredEdit, ModelsWindow | contract | testEye, testImageEngine |
 | `scan`: each source's records once, added models not on disk as not installed, saved status/profile/last use joined | ModelsWindow, EyeEngine (choices) | contract | testModelSources |
-| `usedBy`/`unused`: roles and local accounts are uses; clean-up = installed, deletable, unpinned, unused 30 days | ModelsWindow (delete check, clean-up list) | contract | testModelSources |
+| `usedBy`/`unused`: roles and local accounts (an Eye repo an MLX account chats with too) are uses; clean-up = installed, deletable, unpinned, not in effect (`keep`: automatic defaults, the running venv), unused 30 days | ModelsWindow (delete check, clean-up list) | contract | testModelSources |
 
 Public: `ModelRecord` (its `Engine`, `Task`, `Status`, fields, init, `id`, `shortTitle`) and `ModelRole` (`id`, `task`,
 `engines`, `title`, `fits`, the four roles, `all`): what the window shows and the engines fill. `ModelChoices` (its fields
@@ -716,7 +716,7 @@ streams `LocalStream`/`PullStream`, `LocalModel.ask` and the Ollama requests):
   and HTTP stay internal. `LocalServer.stopAll(eye:)`: LocalStorage stops it before moving the model folder.
 - `ModelSources` (2026-12-22, `ModelSources.swift`: `registerAll`): the App registers AIRuntime's readers of the disk with
   AIModels' list at start (Ollama manifests, the Hugging Face cache as Eye and MLX records, picture manifests, the
-  engines' venvs, Apple's speech recognition). Each reads files only (no helper run, nothing started); the readers and
+  user's local servers (listed, never deleted), the engines' venvs, Apple's speech recognition). Each reads files only (no helper run, nothing started); the readers and
   the use notes (`touch` from `LocalServer.ask`, Ollama's `ask`, `ImageEngine.draw`, `EyeEngine.start`) stay internal.
   Tested in testModelSources (models_app.swift).
   2026-12-22 (models window): `ModelSources.remove` (deletes a record's files the engine's own way: Ollama, `hf cache rm`,

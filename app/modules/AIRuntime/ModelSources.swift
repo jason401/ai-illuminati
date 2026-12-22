@@ -11,6 +11,7 @@ public enum ModelSources {
         ModelStore.register("ollama", ollama)
         ModelStore.register("mlx", huggingFace)
         ModelStore.register("image", images)
+        ModelStore.register("server", servers)
         ModelStore.register("venv", venvs)
         ModelStore.register("system", system)
     }
@@ -71,6 +72,15 @@ public enum ModelSources {
             return ModelRecord(engine: .image, name: m.repo, title: m.title, tasks: tasks, bytes: Int64(m.gb * 1e9),
                                path: ImageEngine.folder + "/" + m.repo.replacingOccurrences(of: "/", with: "--"), installed: true,
                                status: m.supported ? .verified : .unsupported)
+        }
+    }
+
+    /// Local servers the user added to Illuminati (not MLX): their files are the server's own, so they are listed with
+    /// what uses them and never deleted here.
+    static func servers() -> [ModelRecord] {
+        var seen = Set<String>()
+        return Illuminati.models.filter { $0.server != nil && !MLXCluster.isMLX(Illuminati.resolved($0)) && seen.insert($0.model).inserted }.map { spec in
+            ModelRecord(engine: .server, name: spec.model, title: spec.title, tasks: [.chat], path: spec.server, installed: true, removable: false)
         }
     }
 

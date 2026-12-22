@@ -71,19 +71,21 @@ final class ModelListStore: ObservableObject {
         alert.addButton(withTitle: users.isEmpty ? L("지우기", "Delete") : L("바꾸고 지우기", "Replace and Delete"))
         alert.addButton(withTitle: L("취소", "Cancel"))
         guard alert.runModal() == .alertFirstButtonReturn else { return }
-        if let menu, replacements.indices.contains(menu.indexOfSelectedItem) {
-            for role in roles { pick(role, replacements[menu.indexOfSelectedItem]) }
-        } else {
-            for role in roles where role != .eyePointer { pick(role, nil) }
-        }
+        let replacement = menu.flatMap { replacements.indices.contains($0.indexOfSelectedItem) ? replacements[$0.indexOfSelectedItem] : nil }
         let ids = Set(entries.map(\.id))
-        if !ids.isEmpty { model.removeLocalEntries { ids.contains($0.id) } }
         busy = record.id
+        // Roles and entries change only once the files are gone: a refused delete (Ollama off, Eye running on it) keeps them.
         DispatchQueue.global(qos: .userInitiated).async {
             let why = ModelSources.remove(record)
             DispatchQueue.main.async {
                 self.busy = nil
-                self.message = why.map { L("\(record.title): ", "\(record.title): ") + $0 }
+                if let why { self.message = L("\(record.title): ", "\(record.title): ") + why; return self.refresh() }
+                self.message = nil
+                // Each role takes the replacement only if it fits that role (an edit role needs a model that edits).
+                for role in roles where role != .eyePointer || replacement != nil {
+                    self.pick(role, replacement.flatMap { role.fits($0) ? $0 : nil })
+                }
+                if !ids.isEmpty { model.removeLocalEntries { ids.contains($0.id) } }
                 self.refresh()
             }
         }
@@ -111,6 +113,20 @@ final class ModelListStore: ObservableObject {
         }
     }
     func cancel() { token?.cancel() }
+
+    // Models in effect though no role names them: the automatic Eye and picture models and the venv of each kind that runs
+    // (the newest ready one, as mlx_cluster.py picks it). Never clean-up candidates.
+    var inEffect: Set<String> {
+        var keep = Set(ModelRole.all.compactMap(picked))
+        if let edit = ImageEngine.model(for: .init(edit: true)).model { keep.insert(ModelRecord.id(.image, edit.repo)) }
+        keep.formUnion(Self.currentVenvs(records).map { ModelRecord.id(.venv, $0) })
+        return keep
+    }
+    static func currentVenvs(_ records: [ModelRecord]) -> Set<String> {
+        let ready = records.filter { $0.engine == .venv && $0.installed }
+        let kinds = Dictionary(grouping: ready) { $0.name.hasPrefix("eye-") }
+        return Set(kinds.values.compactMap { $0.max { $0.name.localizedStandardCompare($1.name) == .orderedAscending }?.name })
+    }
 
     // Illuminati's models as entries (AppModel.localEntries), an Ollama entry with the name it runs (the first two Gemma
     // entries have none; their ids say), so AIModels can tell which entry uses which model.
@@ -152,7 +168,7 @@ struct ModelsRolesTab: View {
     @ObservedObject var model: AppModel
 
     private var installed: [ModelRecord] { list.records.filter(\.installed) }
-    private var unused: [ModelRecord] { ModelStore.unused(list.records, accounts: ModelListStore.entries(model)) }
+    private var unused: [ModelRecord] { ModelStore.unused(list.records, accounts: ModelListStore.entries(model), keep: list.inEffect) }
 
     var body: some View {
         ScrollView {

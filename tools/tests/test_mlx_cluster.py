@@ -854,6 +854,18 @@ class ClusterTests(unittest.TestCase):
         self.assertEqual(self.mlx("stop", "--wait", "10")[1][-1], {"stopped": True})   # the usual case: done in time
         self.assertFalse(self.peer_file("busy.json").exists())
 
+    def test_venv_remove(self):
+        # The models window's engines tab: an old venv goes, the newest of its kind (the one in use) and odd names stay.
+        self.venv("here", "venv-8.0.0-8.0.1", ("8.0.0", "8.0.1"))
+        home = self.root / "here/.ai-illuminati/mlx"
+        self.assertIn("in use", self.mlx("venv-remove", "venv-9.0.0-9.0.1")[1][-1]["here_error"])
+        self.assertIn("here_error", self.mlx("venv-remove", "../x")[1][-1])
+        self.assertIn("here_error", self.mlx("venv-remove", "models")[1][-1])
+        self.assertEqual(self.mlx("venv-remove", "venv-8.0.0-8.0.1")[1][-1], {"here": "ok"})
+        self.assertFalse((home / "venv-8.0.0-8.0.1").exists())
+        self.assertTrue((home / "venv-9.0.0-9.0.1").exists())
+        self.assertEqual(self.mlx("venv-remove", "venv-8.0.0-8.0.1")[1][-1], {"here": "gone"})
+
     def test_rm_refused_here_leaves_the_other_mac(self):
         self.connect()
         self.pull("fake/model", "--pair")

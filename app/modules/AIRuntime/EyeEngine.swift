@@ -125,12 +125,13 @@ public enum EyeEngine {
 
     /// Starts the server with `model` (other local models leave memory first) and keeps it until `stop`. nil when it
     /// answers, else why not.
-    public static func start(cancellation: DebateCancellation?, progress: ((String) -> Void)?) -> String? {
+    /// `repo`: another model than the role's (the models window's check of an added model).
+    public static func start(repo picked: String? = nil, cancellation: DebateCancellation?, progress: ((String) -> Void)?) -> String? {
         guard LocalModel.enabled else {
             return L("내 Mac 모델이 꺼져 있어요. 메뉴 막대나 설정에서 켤 수 있어요.", "Models on this Mac are turned off. Turn them on from the menu bar or Settings.")
         }
         guard engineReady else { return L("Eye 엔진이 아직 없어요. 설정 › Eye of Providence에서 [엔진 설치]를 눌러 주세요.", "The Eye engine is not installed. Press Install Engine in Settings › Eye of Providence.") }
-        let repo = model
+        let repo = picked ?? model
         guard modelReady(repo) else { return L("\(repo) 모델이 이 Mac에 없어요. 설정 › Eye of Providence에서 받아 주세요.", "\(repo) is not on this Mac. Get it in Settings › Eye of Providence.") }
         // The local model's turn: an answer of another chat finishes first.
         let deadline = Date().addingTimeInterval(LocalServer.startTimeout)

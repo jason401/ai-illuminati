@@ -1,0 +1,23 @@
+{
+  "about": "The models window's check of an Eye model (EyeCheck): a drawn window at points, one keyframe, then each goal from the same checkpoint. A goal hits when the answer's point lands in its rectangle (12 pt margin). Passing: 4 of 5. Rectangles are top-left origin.",
+  "screen": [1280, 800],
+  "boxes": [
+    {"label": "File", "rect": [20, 8, 44, 22], "kind": "menu"},
+    {"label": "Edit", "rect": [76, 8, 44, 22], "kind": "menu"},
+    {"label": "View", "rect": [132, 8, 48, 22], "kind": "menu"},
+    {"label": "Search", "rect": [880, 70, 300, 30], "kind": "field"},
+    {"label": "New Note", "rect": [60, 70, 120, 32], "kind": "button"},
+    {"label": "Share", "rect": [1196, 70, 70, 32], "kind": "button"},
+    {"label": "Settings", "rect": [40, 700, 120, 32], "kind": "button"},
+    {"label": "Cancel", "rect": [900, 700, 140, 36], "kind": "button"},
+    {"label": "Save", "rect": [1060, 700, 140, 36], "kind": "button"},
+    {"label": "Trash", "rect": [40, 640, 120, 32], "kind": "button"}
+  ],
+  "goals": [
+    {"goal": "Click the Save button", "target": "Save"},
+    {"goal": "Click the Cancel button", "target": "Cancel"},
+    {"goal": "Open the Edit menu", "target": "Edit"},
+    {"goal": "Click the search field", "target": "Search"},
+    {"goal": "Open Settings", "target": "Settings"}
+  ]
+}

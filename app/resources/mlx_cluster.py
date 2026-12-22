@@ -1783,6 +1783,31 @@ def hub_rm(repo, venv):
     remove(pull_mark(repo))
 
 
+def venv_users(name):
+    """Commands of this helper's servers started from the venv `name` (pgrep, as server_pids)."""
+    out = run(["/usr/bin/pgrep", "-lf", "mlx_lm|mlx_image|mlx_eye"]).stdout
+    paths = {os.path.join(os.path.realpath(HOME), name) + "/", os.path.join(os.path.abspath(HOME), name) + "/"}
+    return [l for l in out.splitlines() if SERVER.search(l) and any(p in l for p in paths)]
+
+
+def cmd_venv_remove(args):
+    """Deletes an engine folder the models window lists (venv-*, eye-venv-*). The newest ready one of its kind is the
+    one the engine runs, and one a running server started from, stay."""
+    name = args.name
+    if not re.fullmatch(r"(?:eye-)?venv-[A-Za-z0-9._+-]+", name) or ".." in name:
+        return {"here_error": say("엔진 폴더 이름이 아니에요.", "Not an engine folder name.")}
+    path = os.path.join(HOME, name)
+    if not os.path.isdir(path):
+        return {"here": "gone"}
+    newest = (eye_venvs() if name.startswith("eye-") else venvs())[:1]
+    if [v["name"] for v in newest] == [name]:
+        return {"here_error": say("지금 쓰는 엔진이라 지울 수 없어요.", "This is the engine in use; it cannot be deleted.")}
+    if venv_users(name):
+        return {"here_error": say("켜진 모델이 이 엔진으로 돌고 있어요. 먼저 꺼 주세요.", "A running model uses this engine; stop it first.")}
+    shutil.rmtree(path, ignore_errors=True)
+    return {"here": "ok"} if not os.path.exists(path) else {"here_error": say("다 지우지 못했어요.", "Could not delete all of it.")}
+
+
 def cmd_rm(args):
     result = {}
     try:
@@ -2737,6 +2762,7 @@ def main():
     p = sub.add_parser("models"); p.set_defaults(go=cmd_models)
     p = sub.add_parser("pull"); p.add_argument("repo"); p.add_argument("--revision"); p.add_argument("--pair", action="store_true"); p.set_defaults(go=cmd_pull)
     p = sub.add_parser("rm"); p.add_argument("repo"); p.add_argument("--pair", action="store_true"); p.set_defaults(go=cmd_rm)
+    p = sub.add_parser("venv-remove"); p.add_argument("name"); p.set_defaults(go=cmd_venv_remove)
     p = sub.add_parser("serve")
     p.add_argument("--model", required=True); p.add_argument("--port", type=int, default=8080)
     p.add_argument("--pair", action="store_true"); p.add_argument("--pipeline", action="store_true")

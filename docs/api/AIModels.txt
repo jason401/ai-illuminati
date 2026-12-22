@@ -65,6 +65,7 @@ ModelRole.musicGen | static let musicGen: ModelRole
 ModelRole.task | let task: ModelRecord.Task
 ModelRole.title | var title: String { get }
 ModelStore | enum ModelStore
+ModelStore.accounts(using:in:) | static func accounts(using record: ModelRecord, in accounts: [Account]) -> [Account]
 ModelStore.add(_:) | static func add(_ record: ModelRecord)
 ModelStore.candidates(for:in:) | static func candidates(for role: ModelRole, in records: [ModelRecord]) -> [ModelRecord]
 ModelStore.change(_:) | @discardableResult static func change(_ edit: (inout ModelChoices) -> Void) -> Bool

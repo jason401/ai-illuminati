@@ -1,4 +1,5 @@
 import Foundation
+import AppKit
 import AIAccounts
 import AIModels
 @testable import AIRuntime
@@ -55,4 +56,25 @@ func testModelSources() {
     ModelSources.touch(mlx)
     expect(ModelStore.choices.lastUsed["mlx:mlx-community/Qwen3-8B-4bit"] != nil, "an MLX answer is a use of its model")
     expect(ModelStore.usedBy(one("mlx:mlx-community/Qwen3-8B-4bit")!, accounts: [mlx]) == [mlx.name], "the MLX account uses its model")
+
+    let legacy = Account(id: "ollama-local", provider: .ollama, name: "Gemma", model: "GEMMA4:E4B")
+    expect(ModelStore.accounts(using: one("ollama:gemma4:e4b")!, in: [legacy, mlx]).map(\.id) == ["ollama-local"], "Ollama names match by Ollama's rule (case, :latest)")
+
+    // The Eye check (M6b): the bundled screen, drawn at points; a hit is a click in the target's rectangle (12 pt margin).
+    guard let fixture = EyeCheck.fixture else { return expect(false, "app resources have mlx_eye/check.json") }
+    expect(fixture.goals.count == 5 && fixture.goals.allSatisfy { g in fixture.boxes.contains { $0.label == g.target } }, "every goal names a drawn box")
+    let png = EyeModelsStore.picture(fixture)
+    let image = png.flatMap { NSBitmapImageRep(data: $0) }
+    expect(image?.pixelsWide == 1280 && image?.pixelsHigh == 800, "the check's screen is drawn at points")
+    let save = fixture.boxes.first { $0.label == "Save" }!
+    func answer(_ action: String, point: CGPoint? = nil, x: Double? = nil, y: Double? = nil) -> EyeEngine.Answer {
+        EyeEngine.Answer(action: action, mark: nil, x: x, y: y, point: point, destination: nil, direction: nil, keys: nil, text: nil, valid: true,
+                         raw: "", prefillMS: 0, decodeMS: 0, totalMS: 0, needKeyframe: false)
+    }
+    expect(EyeCheck.hit(answer("click", point: CGPoint(x: save.frame.midX, y: save.frame.midY)), save, screen: fixture.size), "a click on the box hits")
+    expect(EyeCheck.hit(answer("click", point: CGPoint(x: save.frame.maxX + 10, y: save.frame.midY)), save, screen: fixture.size), "within the margin hits")
+    expect(!EyeCheck.hit(answer("click", point: CGPoint(x: save.frame.maxX + 20, y: save.frame.midY)), save, screen: fixture.size), "beyond the margin misses")
+    expect(!EyeCheck.hit(answer("wait", point: CGPoint(x: save.frame.midX, y: save.frame.midY)), save, screen: fixture.size), "a wait never hits")
+    expect(EyeCheck.hit(answer("click", x: Double(save.frame.midX) / 1.28, y: Double(save.frame.midY) / 0.8), save, screen: fixture.size), "0…1000 positions are scaled to the screen")
+    expect(EyeCheck.Result(hits: 4, total: 5, misses: ["Edit"]).passed && !EyeCheck.Result(hits: 3, total: 5, misses: []).passed, "4 of 5 passes")
 }

@@ -85,7 +85,7 @@ final class LocalModelStore: ObservableObject {
     static let shared = LocalModelStore()
 
     struct Pull { var status: String; var fraction: Double?; let cancellation: DebateCancellation }
-    enum Tab: String { case ollama, mlx, servers }
+    enum Tab: String { case roles, ollama, mlx, servers, eye, engines }   // roles, eye, engines: ModelsRoles/ModelsEngines.swift
 
     @Published var tab = Tab.ollama
 
@@ -434,7 +434,7 @@ final class LocalModelsWindow {
 
     func show(model: AppModel, tab: LocalModelStore.Tab? = nil) {
         if window == nil {
-            let host = NSHostingController(rootView: LocalModelsView(store: .shared, mlx: .shared, model: model).frame(width: 480, height: 640))
+            let host = NSHostingController(rootView: LocalModelsView(store: .shared, mlx: .shared, model: model).frame(width: 600, height: 660))
             let w = NSWindow(contentViewController: host)
             w.styleMask = [.titled, .closable, .miniaturizable]
             w.title = L("내 Mac 모델", "Models on This Mac")
@@ -444,6 +444,7 @@ final class LocalModelsWindow {
         }
         if let tab { LocalModelStore.shared.tab = tab }
         LocalModelStore.shared.refresh()
+        ModelListStore.shared.refresh()
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
         MLXStore.shared.start()
@@ -548,6 +549,7 @@ struct LocalModelsView: View {
     @ObservedObject var mlx: MLXStore
     @ObservedObject var model: AppModel
     @ObservedObject private var watch = LocalWatch.shared
+    @ObservedObject private var list = ModelListStore.shared
 
     private var memory: Double { LocalModel.memoryGB }
     private var filter: String { store.query.trimmingCharacters(in: .whitespaces).lowercased() }
@@ -557,9 +559,12 @@ struct LocalModelsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Picker("", selection: $store.tab) {
+                Text(L("용도", "Roles")).tag(LocalModelStore.Tab.roles)
                 Text("Ollama" + (store.installed.map { " \($0.count)" } ?? "")).tag(LocalModelStore.Tab.ollama)
                 Text("MLX \(mlx.installed.filter(\.complete).count)").tag(LocalModelStore.Tab.mlx)
                 Text(L("로컬 서버", "Local Servers") + " \(servers.count)").tag(LocalModelStore.Tab.servers)
+                Text("Eye").tag(LocalModelStore.Tab.eye)
+                Text(L("엔진", "Engines")).tag(LocalModelStore.Tab.engines)
             }
             .pickerStyle(.segmented).labelsHidden().frame(maxWidth: .infinity)
             if let message = store.message {
@@ -573,11 +578,18 @@ struct LocalModelsView: View {
             case .ollama: ollamaTab
             case .mlx: MLXTab(store: mlx, local: store, model: model)
             case .servers: serversTab
+            case .roles: ModelsRolesTab(list: .shared, model: model)
+            case .eye: ModelsEyeTab(list: .shared, eye: .shared, model: model)
+            case .engines: ModelsEnginesTab(list: .shared, model: model)
+            }
+            if let message = list.message, [.roles, .eye, .engines].contains(store.tab) {
+                Text(message).font(.system(size: 11)).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             }
             storageLine
         }
         .padding(14)
         .sheet(item: $store.serverDraft) { draft in LocalServerEditor(store: store, model: model, draft: draft) }
+        .onChange(of: store.tab) { tab in if [.roles, .eye, .engines].contains(tab) { list.refresh() } }
     }
 
     // MARK: Ollama

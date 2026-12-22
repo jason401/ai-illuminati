@@ -409,6 +409,12 @@ public enum MLXCluster {
         return result.last?["here_error"] as? String ?? result.last?["peer_error"] as? String ?? result.error
     }
 
+    // Deletes an old engine folder (venv-*, eye-venv-*); the helper keeps the newest of each kind and one a server runs from.
+    public static func removeVenv(_ name: String) -> String? {
+        let result = run(["venv-remove", name], timeout: 120)
+        return result.last?["here_error"] as? String ?? result.error
+    }
+
     // Ends the run on both Macs and frees their memory (before the cable is pulled, Unload). `wait` (quitting): asks
     // the run to end and waits that many seconds at most; the helper finishes on its own, the next start does the rest.
     public static func stop(wait: TimeInterval? = nil) {

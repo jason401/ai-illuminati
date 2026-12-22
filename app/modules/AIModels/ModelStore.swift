@@ -112,13 +112,18 @@ public enum ModelStore {
     public static func usedBy(_ record: ModelRecord, accounts: [Account]) -> [String] {
         let c = choices
         var users = ModelRole.all.filter { c.roles[$0.id] == record.id }.map(\.title)
-        users += accounts.filter { uses($0, record) }.map(\.name)
+        users += self.accounts(using: record, in: accounts).map(\.name)
         return users
     }
+    /// The local accounts that run a model (their entries go when its files do).
+    public static func accounts(using record: ModelRecord, in accounts: [Account]) -> [Account] { accounts.filter { uses($0, record) } }
     static func uses(_ account: Account, _ record: ModelRecord) -> Bool {
         guard account.provider == .ollama, let model = account.model else { return false }
         switch record.engine {
-        case .ollama: return account.server == nil && model == record.name
+        case .ollama:
+            // Ollama's own rule: "qwen3" is "qwen3:latest", any case.
+            func tag(_ s: String) -> String { let l = s.lowercased(); return l.contains(":") ? l : l + ":latest" }
+            return account.server == nil && tag(model) == tag(record.name)
         case .mlx, .server: return account.server != nil && model == record.name
         default: return false
         }

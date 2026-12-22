@@ -22,6 +22,21 @@ public enum ModelSources {
         else if MLXCluster.isMLX(account) { ModelStore.touch(ModelRecord.id(.mlx, model)) }
     }
 
+    /// Deletes a model's files with its engine's own way (Ollama, `hf cache rm`, the picture folder, the venv helper).
+    /// nil when gone, else why not. The list entry stays for a model the user added (it can be got again).
+    public static func remove(_ record: ModelRecord) -> String? {
+        switch record.engine {
+        case .ollama: return LocalModel.delete(record.name) ? nil : L("Ollama가 지우지 못했어요. Ollama가 켜져 있는지 확인해 주세요.", "Ollama could not delete it. Check that Ollama is running.")
+        case .mlx: return MLXCluster.remove(record.name, pair: false)
+        case .eye:
+            if EyeEngine.isOn && EyeEngine.model == record.name { return L("Eye가 이 모델로 켜져 있어요. 먼저 꺼 주세요.", "Eye is on with this model; turn it off first.") }
+            return MLXCluster.remove(record.name, pair: false)
+        case .image: return ImageEngine.remove(record.name)
+        case .venv: return MLXCluster.removeVenv(record.name)
+        case .server, .system, .audio: return L("이 앱이 지우는 모델이 아니에요.", "This app does not delete this model.")
+        }
+    }
+
     static func ollama() -> [ModelRecord] {
         (LocalStorage.ollamaOnDisk() ?? []).map { m in
             let vision = m.capabilities?.contains("vision") ?? LocalModel.catalog.first { LocalModel.same($0.name, m.name) }?.vision ?? false

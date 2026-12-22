@@ -708,6 +708,7 @@ private struct SettingsAction: View {
 }
 
 @MainActor private struct EyeSettingsTab: View {
+    let model: AppModel
     @ObservedObject var eye = EyeController.shared
 
     private let colorChoices: [(id: String, title: String)] = [
@@ -801,6 +802,8 @@ private struct SettingsAction: View {
                     } else if !EyeEngine.modelReady(EyeEngine.model) {
                         Button(L("모델 받기", "Get Model")) { eye.panel.show(focus: false); eye.pullModel() }.disabled(eye.busy)
                     }
+                    // Every model, the ones added for Eye and their check: the models window (one place for all models).
+                    Button(L("모델 관리…", "Manage Models…")) { LocalModelsWindow.shared.show(model: model, tab: .eye) }
                 }
                 SettingsRow(title: L("패널 단축키", "Panel shortcut")) {
                     Picker("", selection: $eye.shortcut) {
@@ -3455,7 +3458,7 @@ final class SettingsWindow {
             t.addTabViewItem(tab(AccountsSettingsTab(model: model), symbol: "person.2"))
             t.addTabViewItem(tab(ChatSettingsTab(model: model, discussion: discussion), symbol: "bubble.left.and.bubble.right"))
             t.addTabViewItem(tab(MCPSettingsTab(model: model), symbol: "puzzlepiece.extension"))
-            MainActor.assumeIsolated { t.addTabViewItem(tab(EyeSettingsTab(), symbol: "eye")) }
+            MainActor.assumeIsolated { t.addTabViewItem(tab(EyeSettingsTab(model: model), symbol: "eye")) }
             tabs = t
             let w = NSWindow(contentViewController: t)
             w.styleMask = [.titled, .closable, .miniaturizable]

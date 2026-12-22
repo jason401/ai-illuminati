@@ -88,6 +88,30 @@ DebateCancellation.detach(_:) | func detach(_ process: Process)
 DebateCancellation.end(_:) | static func end(_ process: Process)
 DebateCancellation.init() | init()
 DebateCancellation.isCancelled | var isCancelled: Bool { get }
+EyeCheck | enum EyeCheck
+EyeCheck.Box | struct Box
+EyeCheck.Box.frame | var frame: CGRect { get }
+EyeCheck.Box.init(from:) | init(from decoder: any Decoder) throws
+EyeCheck.Box.kind | let kind: String
+EyeCheck.Box.label | let label: String
+EyeCheck.Box.rect | let rect: [Double]
+EyeCheck.Fixture | struct Fixture
+EyeCheck.Fixture.boxes | let boxes: [EyeCheck.Box]
+EyeCheck.Fixture.goals | let goals: [EyeCheck.Goal]
+EyeCheck.Fixture.init(from:) | init(from decoder: any Decoder) throws
+EyeCheck.Fixture.screen | let screen: [Double]
+EyeCheck.Fixture.size | var size: CGSize { get }
+EyeCheck.Goal | struct Goal
+EyeCheck.Goal.goal | let goal: String
+EyeCheck.Goal.init(from:) | init(from decoder: any Decoder) throws
+EyeCheck.Goal.target | let target: String
+EyeCheck.Result | struct Result
+EyeCheck.Result.hits | let hits: Int
+EyeCheck.Result.misses | let misses: [String]
+EyeCheck.Result.passed | var passed: Bool { get }
+EyeCheck.Result.total | let total: Int
+EyeCheck.fixture | static var fixture: EyeCheck.Fixture? { get }
+EyeCheck.run(repo:png:fixture:cancellation:progress:) | static func run(repo: String, png: Data, fixture: EyeCheck.Fixture, cancellation: DebateCancellation?, progress: @escaping (String) -> Void) -> Result<EyeCheck.Result, EyeEngine.Failure>
 EyeCloud | enum EyeCloud
 EyeCloud.allowed(_:) | static func allowed(_ account: Account) -> Bool
 EyeCloud.decide(_:png:screen:goal:note:instructions:run:cancellation:) | static func decide(_ pick: CloudPick.Pick, png: Data, screen: CGSize, goal: String, note: String, instructions: String, run: RunConditions, cancellation: DebateCancellation) -> Result<EyeEngine.Answer, EyeEngine.Failure>
@@ -158,7 +182,7 @@ EyeEngine.pull(_:cancellation:progress:) | static func pull(_ repo: String, canc
 EyeEngine.rekeyShare(_:) | static func rekeyShare(_ repo: String) -> Double
 EyeEngine.reset() | static func reset()
 EyeEngine.restore(_:) | static func restore(_ name: String = "clean") -> Result<Int, EyeEngine.Failure>
-EyeEngine.start(cancellation:progress:) | static func start(cancellation: DebateCancellation?, progress: ((String) -> Void)?) -> String?
+EyeEngine.start(repo:cancellation:progress:) | static func start(repo picked: String? = nil, cancellation: DebateCancellation?, progress: ((String) -> Void)?) -> String?
 EyeEngine.stop() | static func stop()
 GeminiLinks | enum GeminiLinks
 GeminiLinks.toolNote | static let toolNote: String
@@ -648,6 +672,7 @@ MLXCluster.pull(_:revision:pair:cancellation:progress:) | static func pull(_ rep
 MLXCluster.refreshPeer(done:) | static func refreshPeer(done: @escaping () -> Void)
 MLXCluster.releaseHere() | static func releaseHere()
 MLXCluster.remove(_:pair:) | static func remove(_ repo: String, pair: Bool) -> String?
+MLXCluster.removeVenv(_:) | static func removeVenv(_ name: String) -> String?
 MLXCluster.search(_:timeout:) | static func search(_ text: String, timeout: TimeInterval = 8) -> [MLXCluster.Found]?
 MLXCluster.settings() | static func settings() -> (peer: String, myIP: String, peerIP: String)
 MLXCluster.status(deep:after:) | static func status(deep: Bool, after previous: MLXCluster.Status? = nil) -> MLXCluster.Status?
@@ -658,6 +683,7 @@ MLXCluster.validRepo(_:) | static func validRepo(_ repo: String) -> Bool
 MLXCluster.versionName(_:) | static func versionName(_ venv: String) -> String
 ModelSources | enum ModelSources
 ModelSources.registerAll() | static func registerAll()
+ModelSources.remove(_:) | static func remove(_ record: ModelRecord) -> String?
 NativePermission | struct NativePermission
 NativePermission.blockedPath | let blockedPath: String?
 NativePermission.call | let call: String

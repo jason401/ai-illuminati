@@ -14,6 +14,8 @@ LocalHUD.swift screen: the local model's memory in the usage panel, the engine t
 Icon.swift screen: the menu bar icon and its animation
 Login.swift app start: Terminal login and install scripts for each CLI (later move candidate: LocalModel.install)
 LocalModels.swift screen: the Ollama models window
+ModelsRoles.swift screen: the models window's Roles tab (which model each feature uses, every model, clean-up)
+ModelsEngines.swift screen: the models window's Eye and Engines tabs (Eye models, adding and checking one, venvs)
 MLXModels.swift screen: the models window's MLX section (MLX install and update, the two-Mac link card, MLX models; the work is AIRuntime's MLXCluster)
 TokenStats.swift screen: the Usage window (token sums by period, account, model, project, chat, Mac; chat names from AIChat, sums from AIRuntime)
 Updater.swift app start: the update channel and the app-owned checkout

@@ -661,4 +661,37 @@ func testEye() {
     expect(!EyeHands.systemTakesControlSpace(hotKey(false, 262144)), "turned off: ⌃Space is free")
     expect(!EyeHands.systemTakesControlSpace(hotKey(true, 786432)), "moved to ⌃⌥Space: free")
     expect(EyeHands.systemTakesControlSpace([:]) && !EyeHands.systemTakesControlSpace(nil), "never changed: on by default; not readable: no warning")
+
+    // Minimized pill lifecycle: never minimize to a stale "Off" pill when Eye is off and idle; pill status has no duplicate icons.
+    expect(!EyePanel.shouldMinimize(isOn: false, busy: false) && EyePanel.shouldMinimize(isOn: true, busy: false)
+           && EyePanel.shouldMinimize(isOn: false, busy: true) && EyePanel.shouldMinimize(isOn: true, busy: true),
+           "panel only minimizes to pill while Eye is on or busy")
+    expect(EyePanel.nextMode(from: .expanded, isOn: false, busy: false, event: .minimize) == .hidden
+           && EyePanel.nextMode(from: .expanded, isOn: true, busy: false, event: .minimize) == .minimized
+           && EyePanel.nextMode(from: .expanded, isOn: false, busy: true, event: .minimize) == .minimized,
+           "closing/minimizing hides when off and minimizes only when on or busy")
+    expect(EyePanel.nextMode(from: .minimized, isOn: false, busy: false, event: .turnedOff) == .hidden
+           && EyePanel.nextMode(from: .expanded, isOn: false, busy: false, event: .turnedOff) == .expanded
+           && EyePanel.nextMode(from: .minimized, isOn: false, busy: false, event: .failed) == .expanded
+           && EyePanel.nextMode(from: .minimized, isOn: false, busy: false, event: .refresh) == .hidden
+           && EyePanel.nextMode(from: .minimized, isOn: false, busy: true, event: .refresh) == .minimized
+           && EyePanel.nextMode(from: .expanded, isOn: false, busy: false, event: .refresh) == .expanded,
+           "minimized pill auto-hides on turnOff or busy-finish, expands on error, while expanded panel stays open on turnOff")
+    for s in [EyeController.State.off, .loading, .idle, .working, .failed("err")] {
+        for l in [false, true] {
+            let t = EyePanel.pillTitle(state: s, listening: l)
+            expect(!t.isEmpty && !t.contains("◉") && !t.contains("◯") && !t.contains("◐") && !t.contains("⚠︎") && !t.contains("🎙"),
+                   "pillTitle has no duplicate status symbols: \(t)")
+        }
+    }
+    MainActor.assumeIsolated {
+        // Headless check (no desktop NSPanel shown): off-state minimize stays hidden and turnOff clears overlays.
+        let eye = EyeController.shared
+        eye.panel.minimize()
+        expect(!eye.panel.isMinimized && !eye.panel.isVisible, "closing/minimizing while Eye is off hides completely with no Off pill")
+        _ = EyeOverlay.shared.showNote(at: CGPoint(x: 10, y: 10), text: "tmp")
+        eye.turnOff()
+        expect(!eye.panel.isMinimized && !eye.panel.isVisible && EyeOverlay.shared.items.isEmpty,
+               "explicit turnOff clears overlays and never leaves a pill")
+    }
 }

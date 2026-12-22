@@ -419,8 +419,16 @@ struct EyeLagRow: Encodable {
             if EyeEngine.isOn { EyeEngine.stop() }
             LocalWatch.shared.refresh()
         }
+        let before: EyePanel.Mode = panel.isVisible ? .expanded : panel.isMinimized ? .minimized : .hidden
+        EyeOverlay.shared.hideCursor()
         state = why.map { .failed($0) } ?? .off
         say(why ?? L("꺼짐", "Off"))
+        if why == nil { _ = EyeOverlay.shared.clearAll() }
+        switch EyePanel.nextMode(from: before, isOn: isOn, busy: busy, event: why == nil ? .turnedOff : .failed) {
+        case .hidden where before != .hidden: panel.hide()
+        case .expanded where before != .expanded: panel.show(focus: false)
+        case .hidden, .expanded, .minimized: break
+        }
     }
 
     // MARK: Always-on Vision Scheduler (W11)
@@ -1709,8 +1717,43 @@ private final class EyeWindow: NSPanel {
         controller.updateEars()
     }
 
+    enum Mode: Equatable { case hidden, expanded, minimized }
+    enum Event { case show, minimize, hide, refresh, turnedOff, failed }
+
+    /// Minimizing to the top pill only makes sense while Eye is on or busy; when off, closing hides everything.
+    nonisolated static func shouldMinimize(isOn: Bool, busy: Bool) -> Bool { isOn || busy }
+
+    /// Panel/pill visibility transitions: never leave a minimized pill on screen once Eye is off and idle.
+    nonisolated static func nextMode(from current: Mode, isOn: Bool, busy: Bool, event: Event) -> Mode {
+        switch event {
+        case .show: return .expanded
+        case .hide: return .hidden
+        case .minimize: return shouldMinimize(isOn: isOn, busy: busy) ? .minimized : .hidden
+        case .refresh: return current == .minimized && !shouldMinimize(isOn: isOn, busy: busy) ? .hidden : current
+        case .turnedOff: return current == .minimized ? .hidden : current
+        case .failed: return current == .minimized ? .expanded : current
+        }
+    }
+
+    /// Compact pill status without repeating the leading dot or mic icon already shown beside it.
+    nonisolated static func pillTitle(state: EyeController.State, listening: Bool) -> String {
+        switch state {
+        case .off: return L("꺼짐", "Off")
+        case .loading: return L("켜는 중", "Starting")
+        case .idle: return listening ? L("듣는 중", "Listening") : L("준비됨", "Ready")
+        case .working: return L("하는 중", "Working")
+        case .failed: return L("멈춤", "Stopped")
+        }
+    }
+
     /// W8: minimizes to a compact top pill while keeping any active goal and (if allowed) listening running.
+    /// When Eye is off and idle, hides both panel and pill so no stale "Off" pill remains on screen.
     func minimize() {
+        let before: Mode = isVisible ? .expanded : isMinimized ? .minimized : .hidden
+        guard Self.nextMode(from: before, isOn: controller.isOn, busy: controller.busy, event: .minimize) == .minimized else {
+            hide()
+            return
+        }
         window?.orderOut(nil)
         if pill == nil { makePill() }
         refresh()
@@ -1828,13 +1871,18 @@ private final class EyeWindow: NSPanel {
         bg.wantsLayer = true
         bg.layer?.cornerRadius = 16
         pillDot.font = .systemFont(ofSize: 12, weight: .semibold)
+        pillDot.setContentHuggingPriority(.required, for: .horizontal)
         pillMic.bezelStyle = .inline; pillMic.isBordered = false; pillMic.target = self; pillMic.action = #selector(voicePressed)
         pillMic.toolTip = L("마이크 켜기·끄기", "Toggle mic")
+        pillMic.setContentHuggingPriority(.required, for: .horizontal)
         pillText.font = .systemFont(ofSize: 12, weight: .medium)
         pillText.lineBreakMode = .byTruncatingTail
         pillText.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        pillText.setContentHuggingPriority(.init(10), for: .horizontal)
         let expand = NSButton(title: L("열기", "Open"), target: self, action: #selector(expandPressed))
         expand.bezelStyle = .rounded; expand.controlSize = .mini
+        expand.setContentHuggingPriority(.required, for: .horizontal)
+        expand.setContentCompressionResistancePriority(.required, for: .horizontal)
         let row = NSStackView(views: [pillDot, pillMic, pillText, expand])
         row.spacing = 6
         row.edgeInsets = NSEdgeInsets(top: 4, left: 10, bottom: 4, right: 8)
@@ -1868,8 +1916,13 @@ private final class EyeWindow: NSPanel {
     }
 
     func refresh() {
-        guard window != nil else { return }
         let c = controller
+        let mode: Mode = isVisible ? .expanded : isMinimized ? .minimized : .hidden
+        if Self.nextMode(from: mode, isOn: c.isOn, busy: c.busy, event: .refresh) == .hidden, isMinimized {
+            hide()
+            return
+        }
+        guard window != nil else { return }
         let engine = EyeEngine.engineReady, repo = EyeEngine.model, have = EyeEngine.modelReady(repo)
         model.selectItem(at: EyeEngine.models.firstIndex(of: repo) ?? 0)
         speedPicker.selectItem(at: EyeSpeed.allCases.firstIndex(of: c.speed) ?? 1)
@@ -1911,7 +1964,7 @@ private final class EyeWindow: NSPanel {
             pillMic.isHidden = !c.voiceAvailable
             pillMic.image = NSImage(systemSymbolName: c.voiceWanted ? "mic.fill" : "mic.slash", accessibilityDescription: L("마이크", "Mic"))
             pillMic.contentTintColor = c.listening ? .systemRed : nil
-            let summary = pillNote ?? (!c.hearing.isEmpty ? "🎙 " + c.hearing : (!lines.result.isEmpty ? lines.result : title))
+            let summary = pillNote ?? (!c.hearing.isEmpty ? "🎙 " + c.hearing : (!lines.result.isEmpty ? lines.result : Self.pillTitle(state: c.state, listening: c.listening)))
             pillText.stringValue = summary
             pillText.toolTip = summary
         }

@@ -121,11 +121,13 @@ ChatGoal.Item.State.skipped | case skipped
 ChatGoal.Item.State.todo | case todo
 ChatGoal.Item.by | var by: String?
 ChatGoal.Item.doneWhen | var doneWhen: String?
+ChatGoal.Item.ended | var ended: Date?
 ChatGoal.Item.evidence | var evidence: String?
 ChatGoal.Item.id | var id: Int
 ChatGoal.Item.init(from:) | init(from decoder: any Decoder) throws
 ChatGoal.Item.init(id:text:doneWhen:state:) | init(id: Int, text: String, doneWhen: String? = nil, state: ChatGoal.Item.State = .todo)
 ChatGoal.Item.reason | var reason: String?
+ChatGoal.Item.started | var started: Date?
 ChatGoal.Item.state | var state: ChatGoal.Item.State
 ChatGoal.Item.text | var text: String
 ChatGoal.Item.updatedAt | var updatedAt: Date?

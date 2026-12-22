@@ -17,6 +17,14 @@ if [[ ${2-} == --answers-panel ]]; then
     AI_ILLUMINATI_TEST_HOME="$PREVIEW_DIR/answers-$WIDTH" CHAT_WIDTH="$WIDTH" CHAT_SIDEBAR=0 CHAT_LANGUAGE=ko \
       "$PREVIEW_DIR/render" "$OUTPUT_DIR/answers-$WIDTH" --digest --answers-panel
   done
+elif [[ ${2-} == --goal ]]; then
+  # The goal card above the message box, folded and unfolded, working and paused (one build for all four).
+  for OPEN in 0 1; do
+    for PAUSED in 0 1; do
+      AI_ILLUMINATI_TEST_HOME="$PREVIEW_DIR/goal-$OPEN-$PAUSED" CHAT_GOAL_OPEN="$OPEN" CHAT_GOAL_PAUSED="$PAUSED" \
+        "$PREVIEW_DIR/render" "$OUTPUT_DIR/goal-open$OPEN-paused$PAUSED" --progress --goal
+    done
+  done
 elif [[ ${2-} == --side-panels ]]; then
   for WIDTH in 1040 1300; do
     for SIDEBAR in 0 1; do

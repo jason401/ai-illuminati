@@ -3118,6 +3118,34 @@ func testChatGoal() {
     let loaded = try? JSONDecoder().decode(Conversation.self, from: JSONEncoder().encode(saved))
     let older = try? JSONDecoder().decode(Conversation.self, from: JSONEncoder().encode(Conversation()))
     expect(loaded?.goal == goal && older != nil && older?.goal == nil, "the goal is saved with the chat; chats without one still load")
+    // The card's times, set by the app: doing starts the clock once, done/blocked/skipped end it, open again clears the end.
+    var timed = ChatGoal(title: "t", items: ChatGoal.parseItems([["text": "a"], ["text": "b"]])!)
+    let t1 = Date(timeIntervalSince1970: 1_000), t2 = t1.addingTimeInterval(90), t3 = t2.addingTimeInterval(30)
+    expect(timed.apply(["updates": [["id": 1, "state": "doing"]]], by: "x", userText: "", commitExists: real, now: t1) == nil
+           && timed.items[0].started == t1 && timed.items[0].ended == nil, "doing starts the item's clock")
+    _ = timed.apply(["updates": [["id": 1, "state": "doing"]]], by: "x", userText: "", commitExists: real, now: t2)
+    expect(timed.items[0].started == t1, "doing again keeps the first start")
+    expect(timed.apply(["updates": [["id": 1, "state": "done", "evidence": "commit abc1234"]]], by: "x", userText: "", commitExists: real, now: t3) == nil
+           && timed.items[0].started == t1 && timed.items[0].ended == t3 && GoalDock.duration(timed.items[0], now: t3, running: false) == "2:00", "done ends it")
+    _ = timed.apply(["updates": [["id": 2, "state": "blocked", "reason": "마이크 권한 승인이 필요해"]]], by: "x", userText: "", commitExists: real, now: t2)
+    expect(timed.items[1].started == nil && timed.items[1].ended == t2 && GoalDock.duration(timed.items[1], now: t3, running: true) == nil, "blocked without a start: no time")
+    timed.items[1].move(to: .todo, now: t3)
+    expect(timed.items[1].state == .todo && timed.items[1].ended == nil, "back to todo (Go on) clears the end")
+    timed.items[1].move(to: .doing, now: t1)
+    expect(GoalDock.duration(timed.items[1], now: t2, running: true) == "1:30" && GoalDock.duration(timed.items[1], now: t2, running: false) == nil,
+           "doing counts up only while a turn runs")
+    // A chat saved before the times existed still opens.
+    let oldGoal = #"{"id":"6F1C2D3E-0000-4000-8000-000000000001","title":"old","createdAt":700000000,"items":[{"id":1,"text":"a","state":"done","evidence":"commit abc1234","by":"x","updatedAt":700000100},{"id":2,"text":"b","state":"doing"}]}"#
+    let decodedOld = try? JSONDecoder().decode(ChatGoal.self, from: Data(oldGoal.utf8))
+    expect(decodedOld?.items.count == 2 && decodedOld?.items[0].state == .done && decodedOld?.items.allSatisfy({ $0.started == nil && $0.ended == nil }) == true
+           && GoalDock.duration(decodedOld!.items[1], now: Date(), running: true) == nil, "an older goal without times decodes")
+    // What runs in the item now: the running turn's step in progress, its project_run line first; the app's step (review) comes last.
+    var step = WorkStep(text: "Run the tests", status: .doing); step.started = t1
+    expect(GoalDock.sub([WorkStep(text: "Read", status: .done), step])?.text == "Run the tests" && GoalDock.sub([step])?.since == t1, "the step itself")
+    step.sub = "[2/5] swift tests"; step.subStarted = t2
+    expect(GoalDock.sub([step])?.text == "[2/5] swift tests" && GoalDock.sub([step])?.since == t2, "its project_run line")
+    expect(GoalDock.sub([step, WorkStep(text: "Review: B", status: .doing)])?.text == "Review: B" && GoalDock.sub([WorkStep(text: "x", status: .done)]) == nil
+           && GoalDock.sub(nil) == nil, "an app step in progress; nothing in progress: no line")
 
     let root = URL(fileURLWithPath: AccountStore.home).appendingPathComponent("goal-project-" + UUID().uuidString)
     try! FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -3193,7 +3221,7 @@ func testChatGoal() {
     settle(0.3) { false }
     let stuck = chat.current.goal
     expect(calls == [claude.id, claude.id, codex.id, codex.id] && stuck?.items[0].state == .blocked && stuck?.items[0].by == "app"
-           && stuck?.items[1].state == .done && stuck?.pausedBy == "blocked" && chat.current.turns.count == 2,
+           && stuck?.items[1].state == .done && stuck?.items[0].ended != nil && stuck?.pausedBy == "blocked" && chat.current.turns.count == 2,
            "no progress: another AI, then blocked; only the user's item left waits for the user: \(calls) \(String(describing: stuck?.items.map(\.state)))")
     expect(chat.current.turns.last?.final?.contains("Easy one done.") == true, "the last answer is shown")
 

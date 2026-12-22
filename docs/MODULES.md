@@ -1219,6 +1219,7 @@ everything else, Discussion's state above all, stays internal):
 - `Conversation.goal`, `ChatGoal` (fields, `Item` and its `State`, inits, `open`/`blocked`/`doneCount`/`active`/`live`, `settle`, `fingerprint`,
   `counts`, `listing`, `resumeMark`) and `GoalLink` (2026-12-21, 끝까지 일하기): the goal is part of the chat's saved record, so its type is
   public like the record's other values; `GoalLink` is the ninth provider ToolHub lists. `ChatTurn.stoppedBy` is a saved field (who stopped a run).
+  `ChatGoal.Item.started`/`ended` (2026-12-22, Goal card 1/3): saved fields the app sets on each state change, for the goal card's times.
 - `Conversation.subOf` and `SubRoomLink` (`room`, `split`, `n`, one public init): a sub-room's chat record says which split it works
   for, so it is saved with the chat like `meetingOf` (the chat window and synced copies read the record type).
 - `Conversation.agentOf` and `AgentRoomLink` (`room`, `turn`, `toolUseID`, `description`, `type`, `running`, `failed`,

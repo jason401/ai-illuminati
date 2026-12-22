@@ -21,8 +21,22 @@ public struct ChatGoal: Codable, Equatable {
         public var reason: String?       // blocked: what the user must do; skipped: the user's words
         public var by: String?
         public var updatedAt: Date?
+        // Set by the app, not the AI (the goal card's times): when it first became doing and when it was done, blocked or
+        // skipped. Older chats: nil, no time shown.
+        public var started: Date?
+        public var ended: Date?
         public init(id: Int, text: String, doneWhen: String? = nil, state: State = .todo) {
             self.id = id; self.text = text; self.doneWhen = doneWhen; self.state = state
+        }
+        // Every state change goes through here so the times follow: open again (Go on, a new try) clears the end.
+        mutating func move(to next: State, now: Date = Date()) {
+            let was = state
+            state = next
+            switch next {
+            case .doing: if started == nil { started = now }; ended = nil
+            case .todo: ended = nil
+            case .done, .blocked, .skipped: if was != next || ended == nil { ended = now }
+            }
         }
     }
     public var id = UUID()
@@ -31,7 +45,7 @@ public struct ChatGoal: Codable, Equatable {
     public var createdAt = Date()
     public var createdBy: String?
     public var finishedAt: Date?
-    public var pausedBy: String?         // "user" (Stop or the strip's button), "blocked" (only the user's items left), "error"
+    public var pausedBy: String?         // "user" (Stop or the goal card's button), "blocked" (only the user's items left), "error"
     public var pauseReason: String?
     public var stale: Int?               // goal checks in a row where nothing moved (the checklist, HEAD)
     public var resumeAt: Date?           // every AI out of usage: the next turn starts then
@@ -115,7 +129,7 @@ public struct ChatGoal: Codable, Equatable {
                 }
             case .todo, .doing: break
             }
-            next.items[i].state = state
+            next.items[i].move(to: state, now: now)
             next.items[i].evidence = state == .done ? String(evidence.prefix(400)) : nil
             next.items[i].reason = state == .blocked || state == .skipped ? String((state == .skipped ? (update["user_quote"] as? String ?? reason) : reason).prefix(300)) : nil
             next.items[i].by = by; next.items[i].updatedAt = now
@@ -201,7 +215,7 @@ public final class GoalLink: ToolProvider {
         edit(&goal); session.goal = goal
         session.save(goal)
     }
-    // The strip's Pause and ✕ while the goal's turn runs: the live copy changes too, so the work loop and the turn's last save
+    // The goal card's Pause and End while the goal's turn runs: the live copy changes too, so the work loop and the turn's last save
     // keep the user's choice. Main thread; the chat itself is changed by the caller.
     func userChange(room: UUID, _ edit: (inout ChatGoal) -> Void) {
         lock.lock(); defer { lock.unlock() }
@@ -374,7 +388,7 @@ extension Discussion {
         }
     }
 
-    // The strip's buttons: pause (no turn starts by itself) or go on again.
+    // The goal card's buttons: pause (no turn starts by itself) or go on again.
     func pauseGoal(_ room: UUID) {
         guard var goal = conversation(room).goal, goal.finishedAt == nil else { return }
         let why = L("네가 멈췄어요", "You paused it")
@@ -385,12 +399,12 @@ extension Discussion {
     func continueGoal(_ room: UUID) {
         guard var goal = conversation(room).goal, goal.finishedAt == nil else { return }
         // Items the user was asked about go back to work: the user answered by pressing it.
-        if goal.open.isEmpty { for i in goal.items.indices where goal.items[i].state == .blocked { goal.items[i].state = .todo } }
+        if goal.open.isEmpty { for i in goal.items.indices where goal.items[i].state == .blocked { goal.items[i].move(to: .todo) } }
         goal.pausedBy = nil; goal.pauseReason = nil; goal.resumeAt = nil; goal.stale = 0; goal.turnMoved = nil
         change(room, save: true) { $0.goal = goal }
         resumeGoal(room, fresh: true)
     }
-    // Ends the goal for good (the strip's ✕): kept in the chat file as finished, nothing starts again.
+    // Ends the goal for good (the goal card's … menu): kept in the chat file as finished, nothing starts again.
     func dropGoal(_ room: UUID) {
         guard var goal = conversation(room).goal, goal.finishedAt == nil else { return }
         let now = Date(), why = L("네가 끝냈어요", "You ended it")
@@ -400,49 +414,129 @@ extension Discussion {
     }
 }
 
-// Above the open chat while its goal is not finished: the checklist's count, why it waits, and pause / go on / end.
+// Right above the message box, outside the scroll, while the chat's goal is not finished: one list (the goal's items), the item in
+// progress with what runs in it now, and pause / go on; ending it is in the … menu. Folded by default.
 // (Unfolded in an ObservableObject: this Mac's Command Line Tools cannot build SwiftUI's @State macro.)
-private final class GoalFold: ObservableObject { @Published var unfolded = false }
-struct GoalStrip: View {
+private final class GoalFold: ObservableObject { @Published var unfolded = GoalDock.startsUnfolded }
+struct GoalDock: View {
     @ObservedObject var discussion: Discussion
     @StateObject private var fold = GoalFold()
+    static var startsUnfolded = false   // previews
+    static let shownRows = 6
+
     var body: some View {
-        let room = discussion.currentID
-        if let goal = discussion.current.goal, goal.finishedAt == nil {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 8) {
-                    Image(systemName: "target").foregroundStyle(goal.pausedBy == nil ? Color.accentColor : Color.orange)
-                    Button { fold.unfolded.toggle() } label: {
-                        Text("Goal · " + goal.title).font(.system(size: 12, weight: .semibold)).lineLimit(1)
-                    }.buttonStyle(.plain).help(L("체크리스트 보기", "Show the checklist"))
-                    Text(goal.counts + (Self.state(goal).map { " · " + $0 } ?? "")).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1)
-                    Spacer(minLength: 4)
-                    if goal.pausedBy == nil {
-                        Button(L("멈추기", "Pause")) { discussion.pauseGoal(room) }
-                            .help(L("다음 턴이 저절로 시작되지 않아요. 지금 답하는 중이면 Stop도 눌러 주세요.", "No turn starts by itself. Press Stop too if it is answering now."))
-                    } else {
-                        Button(L("계속", "Go on")) { discussion.continueGoal(room) }.buttonStyle(.borderedProminent)
-                            .disabled(discussion.runningRooms.contains(room))
-                    }
-                    Button { discussion.dropGoal(room) } label: { Image(systemName: "xmark") }
-                        .buttonStyle(.borderless).help(L("Goal 끝내기 (남은 항목은 하지 않아요)", "End the goal (the open items are left)"))
-                }
-                if fold.unfolded {
-                    ForEach(goal.items) { item in
-                        HStack(alignment: .firstTextBaseline, spacing: 6) {
-                            Text(Self.mark(item.state)).font(.system(size: 11))
-                            Text("#\(item.id) " + item.text).font(.system(size: 11)).strikethrough(item.state == .skipped)
-                            if let more = item.evidence ?? item.reason {
-                                Text(more).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
-                            }
-                        }
-                    }
-                }
+        let chat = discussion.current
+        if let goal = chat.goal, goal.finishedAt == nil {
+            // Only a turn still running has live steps; times count up only then (like the turn's Steps card).
+            let turn = chat.turns.last.flatMap { $0.status.isEmpty ? nil : $0 }
+            TimelineView(.periodic(from: .now, by: turn != nil ? 1 : 3600)) { context in
+                card(goal, sub: Self.sub(turn?.plan), running: turn != nil, now: context.date)
             }
-            .padding(8).background(Color.accentColor.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
-            .padding(.horizontal, 28).padding(.bottom, 4)
         }
     }
+
+    private func card(_ goal: ChatGoal, sub: (text: String, since: Date?)?, running: Bool, now: Date) -> some View {
+        let doing = goal.items.first { $0.state == .doing }
+        let count = "Goal \(goal.doneCount)/\(goal.items.count)"
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                // The whole line folds and unfolds (the chevron alone is too small to hit); a button keeps keyboard and VoiceOver.
+                Button { withAnimation(.easeInOut(duration: 0.15)) { fold.unfolded.toggle() } } label: { HStack(spacing: 8) {
+                    Image(systemName: "target").foregroundStyle(goal.pausedBy == nil ? Color.accentColor : Color.orange)
+                    if fold.unfolded {
+                        Text(count + " · " + goal.title).font(.system(size: 12, weight: .semibold)).lineLimit(1)
+                    } else {
+                        Text(count).font(.system(size: 12, weight: .semibold)).fixedSize()
+                        // Paused, or waiting for a usage reset: why it waits, not an item that looks in progress.
+                        if let state = Self.state(goal) {
+                            Text(state).foregroundStyle(.secondary).lineLimit(1)
+                        } else {
+                            if let doing { Text("#\(doing.id) " + doing.text).lineLimit(1) }
+                            if let sub { Text("· " + sub.text).foregroundStyle(.secondary).lineLimit(1) }
+                        }
+                    }
+                    Spacer(minLength: 4)
+                    if !fold.unfolded, let doing, let time = Self.duration(doing, now: now, running: running) {
+                        Text(time).foregroundStyle(.secondary).monospacedDigit()
+                    }
+                    Image(systemName: fold.unfolded ? "chevron.down" : "chevron.up").font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
+                }.contentShape(Rectangle()) }
+                .buttonStyle(.plain)
+                .help(fold.unfolded ? L("접기", "Fold") : L("체크리스트 보기", "Show the checklist"))
+                buttons(goal)
+            }
+            .font(.system(size: 12))
+            if fold.unfolded {
+                let rows = VStack(alignment: .leading, spacing: 4) {
+                    // Several items may be doing at once: what runs now goes under the first, as in the folded line.
+                    ForEach(goal.items) { item in row(item, sub: item.id == doing?.id ? sub : nil, running: running, now: now) }
+                }
+                if goal.items.count > Self.shownRows {
+                    // Six rows, and the line of what runs now under the item in progress.
+                    ScrollView { rows.frame(maxWidth: .infinity, alignment: .leading) }
+                        .frame(height: CGFloat(Self.shownRows) * 19 + (running && doing != nil && sub != nil ? 18 : 0))
+                } else { rows }
+            }
+        }
+        .padding(.horizontal, 10).padding(.vertical, 6)
+        .background(Color.accentColor.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
+        .padding(.bottom, 2)
+    }
+
+    private func buttons(_ goal: ChatGoal) -> some View {
+        let room = discussion.currentID
+        return HStack(spacing: 6) {
+            if goal.pausedBy == nil {
+                Button(L("멈추기", "Pause")) { discussion.pauseGoal(room) }
+                    .help(L("다음 턴이 저절로 시작되지 않아요. 지금 답하는 중이면 Stop도 눌러 주세요.", "No turn starts by itself. Press Stop too if it is answering now."))
+            } else {
+                Button(L("계속", "Go on")) { discussion.continueGoal(room) }.buttonStyle(.borderedProminent)
+                    .disabled(discussion.runningRooms.contains(room))
+            }
+            // Ending is for good: kept out of reach of the Pause button.
+            Menu {
+                Button(L("Goal 끝내기 (남은 항목은 하지 않아요)", "End the goal (the open items are left)")) { discussion.dropGoal(room) }
+            } label: { Image(systemName: "ellipsis") }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help(L("더 보기", "More"))
+        }
+        .controlSize(.small)
+    }
+
+    private func row(_ item: ChatGoal.Item, sub: (text: String, since: Date?)?, running: Bool, now: Date) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Self.mark(item.state).frame(width: 14)
+                Text("#\(item.id) " + item.text).strikethrough(item.state == .skipped)
+                    .foregroundStyle(item.state == .done || item.state == .skipped ? .secondary : .primary).lineLimit(1).layoutPriority(1)
+                if item.state == .blocked {
+                    Text(L("네가 할 일", "for you")).font(.system(size: 10, weight: .semibold)).foregroundStyle(.orange).fixedSize()
+                    if let reason = item.reason { Text(reason).foregroundStyle(.secondary).lineLimit(1) }
+                } else if item.state == .done, let evidence = item.evidence {
+                    Text(L("· 근거 ", "· evidence ") + evidence).foregroundStyle(.secondary).lineLimit(1)
+                }
+                Spacer(minLength: 8)
+                if let time = Self.duration(item, now: now, running: running) { Text(time).foregroundStyle(.secondary).monospacedDigit() }
+            }
+            if running, let sub {
+                HStack(spacing: 6) {
+                    Text(sub.text).foregroundStyle(.secondary).lineLimit(1)
+                    Spacer(minLength: 8)
+                    if let since = sub.since { Text(Self.clock(now.timeIntervalSince(since))).foregroundStyle(.secondary).monospacedDigit() }
+                }
+                .font(.system(size: 11)).padding(.leading, 20)
+            }
+        }
+        .font(.system(size: 12))
+    }
+
+    // What runs now in the item in progress: the running turn's step in progress (an app step such as the review comes last
+    // in the plan, so it wins), its project_run line when it has one. Goal items and steps are not linked (one list, not a tree).
+    static func sub(_ plan: [WorkStep]?) -> (text: String, since: Date?)? {
+        guard let step = plan?.last(where: { $0.status == .doing }) else { return nil }
+        if let line = step.sub { return (line, step.subStarted) }
+        return (step.text, step.started)
+    }
+
     static func state(_ goal: ChatGoal) -> String? {
         switch goal.pausedBy {
         case "user": return L("멈춤", "paused")
@@ -451,7 +545,26 @@ struct GoalStrip: View {
         default: return goal.resumeAt.map { L("\(ChatTime.stamp($0))에 이어서", "goes on at \(ChatTime.stamp($0))") }
         }
     }
-    static func mark(_ state: ChatGoal.Item.State) -> String {
-        switch state { case .todo: return "○"; case .doing: return "◐"; case .done: return "●"; case .blocked: return "⏸"; case .skipped: return "–" }
+    static func mark(_ state: ChatGoal.Item.State) -> some View {
+        let (symbol, color): (String, Color) = {
+            switch state {
+            case .done: return ("checkmark", .green)
+            case .doing: return ("circle.dashed", .accentColor)
+            case .todo: return ("circle", .secondary)
+            case .blocked: return ("pause.circle", .orange)
+            case .skipped: return ("minus", .secondary)
+            }
+        }()
+        return Image(systemName: symbol).font(.system(size: 11, weight: state == .done ? .bold : .regular)).foregroundStyle(color)
+    }
+    // Done, blocked or skipped: how long it took. Doing: so far, only while a turn runs. No start time (older chats): nothing.
+    static func duration(_ item: ChatGoal.Item, now: Date, running: Bool) -> String? {
+        guard let started = item.started else { return nil }
+        if let ended = item.ended { return clock(ended.timeIntervalSince(started)) }
+        return running && item.state == .doing ? clock(now.timeIntervalSince(started)) : nil
+    }
+    static func clock(_ seconds: TimeInterval) -> String {
+        let s = max(0, Int(seconds))
+        return s >= 3600 ? String(format: "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60) : String(format: "%d:%02d", s / 60, s % 60)
     }
 }

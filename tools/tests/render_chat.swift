@@ -114,6 +114,29 @@ import AIWorkspace
             turn.planNote = "a test failed, added a fix step"
             turn.waitingApproval = CommandLine.arguments.contains("--waiting") ? true : nil
         }
+        if CommandLine.arguments.contains("--goal") {
+            // The goal card above the message box: 7 items in every state, one in progress with a project_run line in its step.
+            // CHAT_GOAL_OPEN=1: unfolded; CHAT_GOAL_PAUSED=1: paused by an error.
+            var goal = ChatGoal(title: "Goal card above the message box", items: ChatGoal.parseItems([
+                ["text": "Add started/ended to goal items"], ["text": "Make the GoalDock card"], ["text": "Move it above the message box"],
+                ["text": "Microphone permission on the real Mac"], ["text": "Old iPhone layout"], ["text": "Render previews"], ["text": "Commit and push"]])!)
+            let now = Date()
+            func set(_ i: Int, _ state: ChatGoal.Item.State, started: TimeInterval?, ended: TimeInterval? = nil) {
+                if let started { goal.items[i].move(to: .doing, now: now.addingTimeInterval(-started)) }
+                goal.items[i].move(to: state, now: ended.map { now.addingTimeInterval(-$0) } ?? now)
+            }
+            set(0, .done, started: 1500, ended: 1260); goal.items[0].evidence = "commit 4d0d467, testChatGoal passes"
+            set(1, .done, started: 1250, ended: 400); goal.items[1].evidence = "commit 9a1b2c3"
+            set(2, .doing, started: 380)
+            set(3, .blocked, started: nil); goal.items[3].reason = "Grant the microphone permission in System Settings"
+            set(4, .skipped, started: nil); goal.items[4].reason = "iPhone는 이번에 빼"
+            if ProcessInfo.processInfo.environment["CHAT_GOAL_PAUSED"] == "1" { goal.pausedBy = "error"; goal.pauseReason = "socket closed" }
+            conversation.goal = goal
+            if var plan = turn.plan, let i = plan.firstIndex(where: { $0.status == .doing }) {
+                plan[i].sub = "[3/7] swift tests"; plan[i].subStarted = now.addingTimeInterval(-47); turn.plan = plan
+            }
+            GoalDock.startsUnfolded = ProcessInfo.processInfo.environment["CHAT_GOAL_OPEN"] == "1"
+        }
         conversation.turns = [turn]
         chat.conversations = [conversation]; chat.currentID = conversation.id
         if CommandLine.arguments.contains("--answers-panel") { chat.notesPanelOpened = true }

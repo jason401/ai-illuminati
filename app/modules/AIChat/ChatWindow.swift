@@ -1154,10 +1154,6 @@ struct ChatView<Model: ChatSettings>: View {
             .padding(.leading, 12).padding(.trailing, 18).frame(height: 40)
             // Another chat waits for approval: say so here, whichever chat is open.
             ApprovalBanner(discussion: discussion)
-            // This chat's goal (ChatGoal.swift): how far it is and pause / go on / end.
-            if discussion.viewingRemote == nil && !discussion.viewingBoard && !discussion.viewingAssistant && discussion.viewingSpace == nil {
-                GoalStrip(discussion: discussion)
-            }
             if discussion.findOpen && discussion.viewingRemote == nil && !discussion.viewingBoard && !discussion.viewingAssistant && discussion.viewingSpace == nil && !discussion.current.turns.isEmpty {
                 ChatFindBar(discussion: discussion).padding(.horizontal, 28).padding(.bottom, 4)
             }
@@ -1183,6 +1179,7 @@ struct ChatView<Model: ChatSettings>: View {
                     // A TODO's chat can be empty when its run stopped before the first message: its card still shows.
                     VStack(spacing: 4) {
                         ChatApp.screens.cards(discussion.currentID, discussion)
+                        if goalDockShown { GoalDock(discussion: discussion) }
                         composer
                     }
                     Text(Self.greetingNote(discussion.configuration.mode))
@@ -1209,12 +1206,23 @@ struct ChatView<Model: ChatSettings>: View {
                     .frame(maxWidth: 760)
                     .padding(.horizontal, 28)
                     .frame(maxWidth: .infinity)
+                // This chat's goal (ChatGoal.swift), right above the message box and outside the scroll: how far it is, pause / go on.
+                if goalDockShown {
+                    GoalDock(discussion: discussion)
+                        .frame(maxWidth: 760)
+                        .padding(.horizontal, 28)
+                        .frame(maxWidth: .infinity)
+                }
                 composer
                     .frame(maxWidth: 760)
                     .padding(.horizontal, 28).padding(.top, 4).padding(.bottom, 18)
                     .frame(maxWidth: .infinity)
             }
         }
+    }
+
+    private var goalDockShown: Bool {
+        discussion.viewingRemote == nil && !discussion.viewingBoard && !discussion.viewingAssistant && discussion.viewingSpace == nil
     }
 
     static func greeting(_ mode: Int) -> String {

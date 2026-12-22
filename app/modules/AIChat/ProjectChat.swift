@@ -797,7 +797,7 @@ extension Discussion {
                     if stale >= 2, let first = goal.open.first {
                         GoalLink.shared.change(run: run.id) { g in
                             guard let i = g.items.firstIndex(where: { $0.id == first.id }) else { return }
-                            g.items[i].state = .blocked; g.items[i].by = "app"; g.items[i].updatedAt = Date()
+                            let now = Date(); g.items[i].move(to: .blocked, now: now); g.items[i].by = "app"; g.items[i].updatedAt = now
                             g.items[i].reason = L("AI를 바꿔 이어서 해도 진전이 없었어요", "No progress, also after another AI took over")
                             g.stale = 0; g.settle()
                         }

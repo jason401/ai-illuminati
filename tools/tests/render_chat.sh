@@ -17,6 +17,15 @@ if [[ ${2-} == --answers-panel ]]; then
     AI_ILLUMINATI_TEST_HOME="$PREVIEW_DIR/answers-$WIDTH" CHAT_WIDTH="$WIDTH" CHAT_SIDEBAR=0 CHAT_LANGUAGE=ko \
       "$PREVIEW_DIR/render" "$OUTPUT_DIR/answers-$WIDTH" --digest --answers-panel
   done
+elif [[ ${2-} == --todo-goal ]]; then
+  for CASE in board review blocked dock legacy; do
+    AI_ILLUMINATI_TEST_HOME="$PREVIEW_DIR/todo-$CASE" CHAT_TODO_GOAL="$CASE" CHAT_WIDTH=840 CHAT_SIDEBAR=0 CHAT_LANGUAGE=ko \
+      "$PREVIEW_DIR/render" "$OUTPUT_DIR/$CASE"
+  done
+  AI_ILLUMINATI_TEST_HOME="$PREVIEW_DIR/todo-narrow" CHAT_TODO_GOAL=board CHAT_WIDTH=560 CHAT_SIDEBAR=0 CHAT_LANGUAGE=ko \
+    "$PREVIEW_DIR/render" "$OUTPUT_DIR/narrow"
+  AI_ILLUMINATI_TEST_HOME="$PREVIEW_DIR/chat-dock" CHAT_WIDTH=840 CHAT_SIDEBAR=0 CHAT_LANGUAGE=ko \
+    "$PREVIEW_DIR/render" "$OUTPUT_DIR/ordinary" --progress --goal
 elif [[ ${2-} == --goal ]]; then
   # The goal card above the message box and the Goal turns' one-line steps (one build for all): working folded and unfolded, waiting
   # for the user (unfolds by itself), with an approval card (folds by itself), stopped by an error, unfolded in a 480pt window.

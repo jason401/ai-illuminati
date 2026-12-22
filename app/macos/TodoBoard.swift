@@ -103,6 +103,23 @@ final class TodoDraft: ObservableObject {
     }
     @Published var replies: [UUID: String] = [:]   // a card's answer or change request, by TODO
     @Published var resultsOpen: Set<UUID> = []   // results read whole in the inbox (cut to three lines there first)
+    // Keep overrides only for this report. A new attempt can return to review with the same result.
+    struct GoalToggle: Hashable {
+        let id: UUID, state: TodoItem.State, since: Date?, question: UUID?
+        init(_ item: TodoItem) {
+            id = item.id; state = item.state; since = item.stateSince; question = item.question?.id
+        }
+    }
+    @Published private(set) var goalOpen: Set<GoalToggle> = []
+    func showsGoal(_ item: TodoItem) -> Bool {
+        (item.state == .review || item.state == .needsYou) != goalOpen.contains(GoalToggle(item))
+    }
+    func toggleGoal(_ item: TodoItem) {
+        let key = GoalToggle(item)
+        var next = goalOpen.filter { $0.id != item.id }
+        if !goalOpen.contains(key) { next.insert(key) }
+        goalOpen = next
+    }
     // A chat card folded to one line, with what it showed then: a new state, question or result opens it again.
     struct Fold: Equatable { var state: TodoItem.State; var question: UUID?; var result: String? }
     static func fold(_ item: TodoItem) -> Fold { Fold(state: item.state, question: item.question?.id, result: item.result) }
@@ -336,6 +353,7 @@ struct TodoBoardView: View {
                     Label(retry.label, systemImage: "arrow.clockwise").font(.system(size: 11)).foregroundColor(.orange).lineLimit(1).help(retry.why)
                 }
                 if !item.after.isEmpty { linkDropdown(item) }
+                if let goal = item.goal { TodoGoalChip(goal: goal) }
                 let status = item.state.title + (item.state == .running ? runner(item) : "") + (item.state == .ready && data.stopped(item) ? L(" · 멈춤", " · paused") : "")
                 if item.state == .draft || item.state == .ready {
                     // One click: draft ↔ ready (the ⋯ menu has the same).
@@ -749,6 +767,7 @@ struct ProjectTodoPanel: View {
                                 HStack(spacing: 6) {
                                     Text(item.title).font(.system(size: 12, weight: .semibold)).lineLimit(2)
                                     Spacer(minLength: 4)
+                                    if let goal = item.goal { TodoGoalChip(goal: goal) }
                                     Text(item.state.title).font(.system(size: 11, weight: .medium)).foregroundColor(item.state.color)
                                 }
                                 TodoCard(item: item, discussion: discussion, compact: true, panel: true)
@@ -817,6 +836,7 @@ struct ProjectTodoPanel: View {
                 Text(item.title).font(.system(size: 12)).foregroundColor(item.state == .draft ? .secondary : .primary).lineLimit(2)
                     .multilineTextAlignment(.leading)
                 Spacer(minLength: 4)
+                if let goal = item.goal { TodoGoalChip(goal: goal) }
                 Text(status).font(.system(size: 11, weight: .medium)).foregroundColor(item.state.color).lineLimit(1)
             }
             .padding(.horizontal, 10).padding(.vertical, 6).frame(minHeight: 30)
@@ -1096,6 +1116,83 @@ struct TodoBoardHeader: View {
 private final class StandInBox: ObservableObject { @Published var on = false }
 private final class HeightBox: ObservableObject { @Published var height: CGFloat = 0 }
 
+private struct TodoGoalChip: View {
+    let goal: TodoGoalSnapshot
+    var body: some View {
+        let count = "\(goal.done)/\(goal.total)", blocked = goal.blocked.count
+        let extra = blocked == 0 ? "" : L(" · 네가 할 일 \(blocked)", " · \(blocked) for you")
+        return ViewThatFits(in: .horizontal) {
+            Text("Goal \(count)\(Text(extra).foregroundColor(.orange))").fixedSize()
+            Text(count).fixedSize()
+        }
+        .font(.system(size: 11, weight: .medium).monospacedDigit()).foregroundColor(.secondary)
+        .padding(.horizontal, 6).frame(minHeight: 18)
+        .background(Color.primary.opacity(0.06), in: Capsule())
+        .help("Goal " + count + extra)
+    }
+}
+
+private struct TodoChecklist: View {
+    let item: TodoItem
+    let goal: TodoGoalSnapshot
+    @ObservedObject private var draft = TodoDraft.shared
+
+    var body: some View {
+        let open = draft.showsGoal(item)
+        VStack(alignment: .leading, spacing: 5) {
+            Button { draft.toggleGoal(item) } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: open ? "chevron.down" : "chevron.right").font(.system(size: 10)).frame(width: 12)
+                    Text(L("체크리스트", "Checklist") + " \(goal.done)/\(goal.total)").fontWeight(.semibold)
+                }.frame(minHeight: 20).contentShape(Rectangle())
+            }.buttonStyle(.plainHit)
+            if open {
+                ForEach(goal.lines, id: \.id) { line in
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        mark(line.state).frame(width: 12)
+                        label(line).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+        }.font(.system(size: 12))
+    }
+
+    private func mark(_ state: String) -> some View {
+        let symbol: String, color: Color
+        switch state {
+        case "done": (symbol, color) = ("checkmark", .green)
+        case "doing": (symbol, color) = ("circle.dashed", .accentColor)
+        case "blocked": (symbol, color) = ("pause.fill", .orange)
+        case "skipped": (symbol, color) = ("minus", .secondary)
+        default: (symbol, color) = ("circle", .secondary)
+        }
+        return Image(systemName: symbol).foregroundColor(color)
+    }
+
+    private func label(_ line: TodoGoalSnapshot.Line) -> Text {
+        let title = Text("#\(line.id) " + line.text)
+        switch line.state {
+        case "done":
+            guard let evidence = line.evidence else { return title }
+            let snippet = String(evidence.prefix(80))
+            var detail = AttributedString(snippet)
+            for match in snippet.matches(of: #/\b[0-9a-fA-F]{7,40}\b/#)
+                where match.output.contains(where: \.isNumber) && match.output.contains(where: \.isLetter) {
+                if let range = Range(match.range, in: detail) { detail[range].font = .system(size: 11, design: .monospaced) }
+            }
+            let proof = Text("\(L(" · 근거 ", " · Evidence "))\(Text(detail))").foregroundColor(.secondary)
+            return Text("\(title)\(proof)")
+        case "blocked":
+            let reason = Text(line.reason.map { " · " + $0 } ?? "").foregroundColor(.orange)
+            return Text("\(title)\(reason)")
+        case "skipped":
+            let quote = line.reason.map { " · “\($0)”" } ?? ""
+            return Text("\(title.strikethrough())\(quote)").foregroundColor(.secondary)
+        default: return title
+        }
+    }
+}
+
 // The report card: what the AI did and [Done] / [Request changes], or its questions with an answer box, [Stop] and [Done].
 struct TodoCard: View {
     let item: TodoItem
@@ -1167,7 +1264,8 @@ struct TodoCard: View {
     // The result, assumptions and errors; in the chat card they scroll inside a capped height so the chat stays visible.
     @ViewBuilder private var reviewBody: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if let result = item.result {
+            if let goal = item.goal { TodoChecklist(item: item, goal: goal) }
+            if item.state == .review, let result = item.result {
                 let whole = draft.resultsOpen.contains(item.id)
                 Text(result).font(.system(size: 12)).textSelection(.enabled).lineLimit(compact && !whole ? 3 : nil)
                 // The inbox checks a result in place, so a long one opens there in full (the board's row links its chat).
@@ -1178,11 +1276,11 @@ struct TodoCard: View {
                     .buttonStyle(.plainHit).font(.system(size: 11)).foregroundColor(.accentColor).frame(minHeight: 22)
                 }
             }
-            if !item.assumptions.isEmpty {
+            if item.state == .review, !item.assumptions.isEmpty {
                 Text(L("가정: ", "Assumed: ") + item.assumptions.joined(separator: " · ")).font(.system(size: 11)).foregroundColor(.secondary)
                     .textSelection(.enabled)
             }
-            if let error = item.lastError { Text(error).font(.system(size: 11)).foregroundColor(.orange) }
+            if item.state == .review, let error = item.lastError { Text(error).font(.system(size: 11)).foregroundColor(.orange) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -1193,7 +1291,7 @@ struct TodoCard: View {
     private var card: some View {
         VStack(alignment: .leading, spacing: 8) {
             if !compact { header }
-            if item.state == .review {
+            if item.state == .review || item.goal != nil {
                 if compact { reviewBody } else {
                     // A ScrollView's own ideal height is not its content's: measured, so short text is not cut and long text scrolls.
                     ScrollView {
@@ -1203,6 +1301,8 @@ struct TodoCard: View {
                     }
                     .frame(height: min(reviewHeight.height, 180))
                 }
+            }
+            if item.state == .review {
                 if item.room.map({ discussion.conversation($0).configuration?.memberIDs?.count ?? 0 }) == 1 {
                     Text(L("리뷰 없음 (리뷰할 계정이 없었어요)", "No review (no account was free to review)")).font(.system(size: 11)).foregroundColor(.orange)
                 }
@@ -1332,6 +1432,7 @@ struct TodoChip: View {
                 Circle().fill(item.state == .needsYou ? Color.red : Color.yellow).frame(width: 8, height: 8)
                 Text("TODO '\(item.title)'").font(.system(size: 12, weight: .medium)).lineLimit(1).truncationMode(.tail).layoutPriority(1)
                 Text("· " + status).font(.system(size: 12)).foregroundColor(item.state.color).lineLimit(1)
+                if let goal = item.goal { TodoGoalChip(goal: goal) }
                 Spacer(minLength: 4)
                 Text(L("열기", "Open")).font(.system(size: 12, weight: .medium)).foregroundColor(.accentColor)
                 Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundColor(.accentColor)

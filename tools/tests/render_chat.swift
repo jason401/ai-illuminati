@@ -363,6 +363,9 @@ import AIWorkspace
                 ProjectCenter.shared.requests = [request]
             }
         }
+        if let scene = ProcessInfo.processInfo.environment["CHAT_TODO_GOAL"] {
+            try todoGoal(scene, chat: chat)
+        }
         for appearance in [NSAppearance.Name.darkAqua, .aqua] {
             let host = NSHostingController(rootView: ChatView(discussion: chat, model: model).environment(\.colorScheme, appearance == .darkAqua ? .dark : .light))
             host.sizingOptions = []
@@ -399,6 +402,65 @@ import AIWorkspace
                 panel.frame.size = panel.fittingSize
                 panel.layoutSubtreeIfNeeded()
                 try writeBitmap(panel, to: output.appendingPathComponent("chat-jobs-\(theme).png"))
+            }
+        }
+    }
+
+    private static func todoGoal(_ scene: String, chat: Discussion) throws {
+        let store = TodoStore.shared
+        let repo = ProjectBinding(root: "/tmp/preview/Audio", common: "/tmp/preview/Audio/.git", remote: "origin", remoteURL: "")
+        var room = Conversation()
+        room.title = "TODO · 녹음 상태 표시"
+        var turn = ChatTurn(question: "녹음 상태와 권한 안내를 추가해 줘.")
+        turn.mode = 0; turn.finalBy = "Preview AI"
+        turn.final = "녹음 상태 표시와 권한 안내를 추가했어."
+        room.turns = [turn]
+        let item = try store.add(title: "녹음 상태 표시", project: repo, projectName: "Audio")
+        var goal = ChatGoal(title: item.title, items: [
+            .init(id: 1, text: "메뉴 막대에 녹음 상태 표시", state: .done),
+            .init(id: 2, text: "수정 요청: 권한 안내 추가", state: .done),
+            .init(id: 3, text: "iPhone 화면 변경", state: .skipped),
+            .init(id: 4, text: "완료 기준: 마이크 권한 확인"),
+            .init(id: 5, text: "완료 기준: 입력 장치 확인")])
+        goal.items[0].evidence = "commit 4d0d467 · 녹음 표시 추가"
+        goal.items[1].evidence = "testPermissions 통과"
+        goal.items[2].reason = "iPhone은 이번에 빼 줘"
+        if scene == "board" || scene == "blocked" {
+            goal.items[3].state = .blocked; goal.items[3].reason = "시스템 설정에서 마이크 접근을 허용해 줘"
+            if scene == "blocked" {
+                goal.items[4].state = .blocked; goal.items[4].reason = "외장 마이크를 연결해 줘"
+            }
+        } else if scene == "dock" {
+            goal.items[3].move(to: .doing)
+            goal.todoKey = item.id.uuidString + "#whole"
+            room.goal = goal; GoalDock.startsUnfolded = true
+        } else {
+            goal.items[3].state = .done; goal.items[3].evidence = "권한 허용 및 거부 테스트 통과"
+            goal.items[4].state = .done; goal.items[4].evidence = "기본 입력 장치 테스트 통과"
+        }
+        let lines = goal.items.map { TodoGoalSnapshot.Line(id: $0.id, text: $0.text, state: $0.state.rawValue, evidence: $0.evidence, reason: $0.reason) }
+        let snapshot = TodoGoalSnapshot(total: lines.count, done: goal.doneCount, lines: lines, moved: true)
+        chat.conversations = [room]; chat.currentID = room.id
+        if scene == "board" {
+            try store.change(item.id) { $0.state = .running }
+            try store.split(item.id, steps: [.init(title: "녹음 상태 및 권한 안내", detail: "Done when: testPermissions 통과", files: [])],
+                            estimatedMinutes: 60, reason: "녹음 상태와 설정 분리", finishFiles: [])
+            let step = store.current.items.first { $0.piece == .step }!
+            try store.change(step.id) { $0.state = .running; $0.room = room.id; $0.goal = snapshot }
+            chat.openBoard(project: SidebarProjects.key(repo), tab: .todo)
+            return
+        }
+        try store.change(item.id) { todo in
+            todo.room = room.id
+            if scene != "legacy" { todo.goal = snapshot }
+            if scene == "blocked" {
+                todo.state = .needsYou
+                todo.question = TodoQuestion(kind: .approval, reason: "나머지는 끝났고, 네가 해야 할 항목만 남았어요",
+                                             items: snapshot.blocked.map { .init(text: $0.label, recommended: $0.reason) })
+            } else if scene == "dock" {
+                todo.state = .running
+            } else {
+                todo.state = .review; todo.result = "녹음 상태와 권한 안내를 추가하고 마이크 입력 테스트를 마쳤어."
             }
         }
     }

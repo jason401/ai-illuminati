@@ -21,6 +21,7 @@ The `stable` branch has everything below except the items marked **(Beta)**, whi
 - Team modes (discussion, debate, collaboration, vote) and the poker game were removed; old chats still open.
 
 ### Projects and TODOs
+- **(Beta)** TODO도 Goal 체크리스트로 끝까지: detail의 할 일·완료 기준을 앱이 체크리스트로 만들고, 남은 항목이 있으면 끝내지 않음. 사용자만 할 수 있는 항목은 끝에 한 번 물음.
 - **(Beta)** Chat goals: project work keeps going until the checklist you agreed on is done (each item with a commit, test or file) or waits on you; an early "done" is sent back, another AI takes over when nothing moves, and the next turn starts by itself after the time limit, a usage reset or a restart. Work no longer turns into a read-only answer while another chat uses the project: it waits and starts.
 - **(Beta)** The chat goal is one card right above the message box, as wide as it and outside the scroll: folded to the item in progress, what runs in it now and its time, or why it waits (a usage reset, your part, an error, paused); unfolded, every item with its evidence and how long it took (three rows in a short window). It unfolds by itself when the goal stops or needs you and folds when an approval, TODO or waiting message shows above it; a Goal turn's steps fold into one line of what it did to the goal. Pause and go on are on the card, ending it in its … menu.
 - New project from a chat or the + menu: folder, Git, GitHub repository and linked chat; documents-only projects.

@@ -530,7 +530,10 @@ extension Discussion {
     // A TODO's chat while its TODO is not done or cancelled: its next attempt is the scheduler's to start, never the goal's, so the
     // two never open turns in the same chat.
     func todoHolds(_ room: UUID) -> Bool {
-        TodoStore.shared.current.items.contains { $0.room == room && $0.state != .done && $0.state != .cancelled }
+        holdingTodo(room) != nil
+    }
+    fileprivate func holdingTodo(_ room: UUID) -> TodoItem? {
+        TodoStore.shared.current.items.first { $0.room == room && $0.state != .done && $0.state != .cancelled }
     }
 
     // The goal's next turn, when nothing else runs or waits in this chat: a message the user sent meanwhile goes first, and
@@ -711,7 +714,13 @@ struct GoalDock: View {
                 }.contentShape(Rectangle()) }
                 .buttonStyle(.plain)
                 .help(unfolded ? L("접기", "Fold") : (goal.pauseReason.map { $0 + "\n" } ?? "") + L("체크리스트 보기", "Show the checklist"))
-                buttons(goal)
+                if let item = discussion.holdingTodo(discussion.currentID) {
+                    Text(L("TODO 체크리스트", "TODO checklist")).foregroundStyle(.secondary).fixedSize()
+                    Button(L("보드 열기", "Open board")) {
+                        let project = todos.snapshot.lists.first { $0.id == item.listID }?.project
+                        discussion.openBoard(project: project.map(SidebarProjects.key), tab: .todo)
+                    }.buttonStyle(.link).fixedSize()
+                } else { buttons(goal) }
             }
             .font(.system(size: 12))
             if unfolded {

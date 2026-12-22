@@ -46,14 +46,33 @@ import AIProjects
     draft.showMoreDone(list); draft.showDone = false; draft.showDone = true
     precondition(draft.doneLimits.isEmpty && draft.doneLimit(list) == 10)
     print("PASS: TODO finished rows page by recency and preserve board order")
+    for item in active {
+        let initial = item.state == .review || item.state == .needsYou
+        precondition(draft.showsGoal(item) == initial)
+        draft.toggleGoal(item)
+        precondition(draft.showsGoal(item) != initial && !draft.resultsOpen.contains(item.id))
+        var next = item
+        next.state = .running
+        if initial { precondition(!draft.showsGoal(next)) }
+        next.state = .review; next.stateSince = Date()
+        precondition(draft.showsGoal(next))
+        draft.toggleGoal(item)
+        precondition(draft.showsGoal(item) == initial)
+    }
+    print("PASS: TODO checklist defaults and toggles independently of the result")
     let app = NSApplication.shared
     app.setActivationPolicy(.prohibited)
     func cpu() -> Double { var u = rusage(); getrusage(RUSAGE_SELF, &u); return Double(u.ru_utime.tv_sec) + Double(u.ru_utime.tv_usec) / 1e6 }
     let discussion = Discussion(model: AppModel())
-    for state in [TodoItem.State.review, .needsYou] {
+    for (state, withGoal) in [(TodoItem.State.review, false), (.needsYou, false), (.review, true), (.needsYou, true)] {
         var item = TodoItem(listID: UUID(), title: "Check")
         item.state = state
         item.result = "Done"
+        if withGoal {
+            var lines = (1...12).map { TodoGoalSnapshot.Line(id: $0, text: "Check", state: "done", evidence: "commit 4d0d467") }
+            if state == .needsYou { lines.append(.init(id: 13, text: "Access", state: "blocked", reason: "Grant access")) }
+            item.goal = TodoGoalSnapshot(total: lines.count, done: 12, lines: lines, moved: true)
+        }
         let host = NSHostingView(rootView: TodoCard(item: item, discussion: discussion).frame(width: 700, height: 300))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 300), styleMask: [.borderless], backing: .buffered, defer: false)
         window.contentView = host

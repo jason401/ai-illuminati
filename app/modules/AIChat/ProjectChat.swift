@@ -596,10 +596,21 @@ extension Discussion {
             goalStart = paused
             change(id, save: true) { $0.goal = paused }
         }
+        // The turn's goal line (ChatTurn.goalNote): item states at the start, kept up on every goal change; the turn-end save below
+        // (turnMoved) writes it once more. A goal set in this turn starts from nothing; a goal finished before this turn makes no line.
+        let goalBase = goalStart.flatMap { $0.live ? $0 : nil }
+        let goalStartID = goalStart?.id
+        let goalTurn = { (goal: ChatGoal) in goalBase != nil || goal.id != goalStartID }
+        let goalLine = ChatGoal.TurnLine(start: goalBase)
         if goalOn {
+            if let goalBase { let line = goalLine.line(goalBase); changeTurn(id, index, save: true) { $0.goalNote = line } }
             GoalLink.shared.open(run: run.id, room: id, userText: ChatGoal.isResume(question) ? "" : question,
                                  root: selected.isDocuments || selected.isFolderless ? nil : selected.root, goal: goalStart) { [weak self] goal in
-                self?.change(id, save: true) { $0.goal = GoalLink.merged($0.goal, goal) }
+                let line = goalTurn(goal) ? goalLine.line(goal) : nil
+                self?.change(id, save: true) { c in
+                    c.goal = GoalLink.merged(c.goal, goal)
+                    if let line, c.turns.indices.contains(index) { c.turns[index].goalNote = line }
+                }
             }
         }
         defer { if goalOn { GoalLink.shared.close(run: run.id) } }

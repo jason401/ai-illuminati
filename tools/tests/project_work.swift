@@ -3139,6 +3139,29 @@ func testChatGoal() {
     let decodedOld = try? JSONDecoder().decode(ChatGoal.self, from: Data(oldGoal.utf8))
     expect(decodedOld?.items.count == 2 && decodedOld?.items[0].state == .done && decodedOld?.items.allSatisfy({ $0.started == nil && $0.ended == nil }) == true
            && GoalDock.duration(decodedOld!.items[1], now: Date(), running: true) == nil, "an older goal without times decodes")
+    // A Goal turn's line (ChatTurn.goalNote): only the items that moved since the turn began; a goal made in the turn starts from nothing.
+    var before = ChatGoal(title: "t", items: ChatGoal.parseItems([["text": "a"], ["text": "b"], ["text": "c"], ["text": "d"]])!)
+    before.items[3].move(to: .done)
+    var after = before
+    after.items[0].move(to: .done); after.items[1].move(to: .doing)
+    expect(ChatGoal.turnNote(from: before, to: after) == L("#1 완료 · #2 진행 중", "#1 done · #2 in progress"), "the items this turn moved")
+    expect(ChatGoal.turnNote(from: before, to: before) == L("변화 없음", "no change"), "nothing moved: still a Goal turn")
+    after.items[2].move(to: .blocked); after.items[3].move(to: .skipped)
+    expect(ChatGoal.turnNote(from: before, to: after) == L("#1 완료 · #2 진행 중 · #3 네가 할 일 · #4 뺌", "#1 done · #2 in progress · #3 for you · #4 dropped"), "every state word")
+    let fresh = ChatGoal(title: "new", items: after.items)
+    expect(ChatGoal.turnNote(from: nil, to: fresh) == ChatGoal.turnNote(from: before, to: fresh)
+           && ChatGoal.turnNote(from: nil, to: fresh) == L("#1 완료 · #2 진행 중 · #3 네가 할 일 · #4 뺌", "#1 done · #2 in progress · #3 for you · #4 dropped"),
+           "a goal set this turn starts from nothing")
+    // A goal finished and another set in the same turn: the first one's line stays before the new one's.
+    let turnLine = ChatGoal.TurnLine(start: before)
+    var newer = ChatGoal(title: "next", items: ChatGoal.parseItems([["text": "x"], ["text": "y"]])!)
+    _ = turnLine.line(after)
+    newer.items[0].move(to: .doing)
+    expect(turnLine.line(newer) == L("#1 완료 · #2 진행 중 · #3 네가 할 일 · #4 뺌 · 새 Goal: #1 진행 중", "#1 done · #2 in progress · #3 for you · #4 dropped · new goal: #1 in progress")
+           && ChatGoal.TurnLine(start: nil).line(fresh) == ChatGoal.turnNote(from: nil, to: fresh), "two goals in one turn keep both lines")
+    let oldTurn = #"{"id":"6F1C2D3E-0000-4000-8000-000000000002","question":"q","status":"","entries":[],"plan":[{"text":"a","status":"done"}]}"#
+    let decodedTurn = try? JSONDecoder().decode(ChatTurn.self, from: Data(oldTurn.utf8))
+    expect(decodedTurn != nil && decodedTurn?.goalNote == nil && decodedTurn?.plan?.count == 1, "an older turn without goalNote decodes (its Steps card stays)")
     // What runs in the item now: the running turn's step in progress, its project_run line first; the app's step (review) comes last.
     var step = WorkStep(text: "Run the tests", status: .doing); step.started = t1
     expect(GoalDock.sub([WorkStep(text: "Read", status: .done), step])?.text == "Run the tests" && GoalDock.sub([step])?.since == t1, "the step itself")
@@ -3206,6 +3229,17 @@ func testChatGoal() {
            && chat.current.turns.last?.final?.contains("Did one. All done!") == true && chat.current.turns.last?.final?.contains("Did two and three.") == true,
            "an early 'done' is sent back once, the goal ends finished, no turn starts by itself: \(calls) \(chat.current.turns.last?.error ?? "-")")
     expect(GoalLink.shared.tools(context: ToolContext(room: room, roots: [])).isEmpty, "goal tools only during the work")
+    expect(chat.current.turns.last?.goalNote == L("#1 완료 · #2 완료 · #3 완료", "#1 done · #2 done · #3 done"),
+           "the turn records what it did to the goal: \(chat.current.turns.last?.goalNote ?? "nil")")
+
+    // The goal finished before this turn and no new one: not a Goal turn, the Steps card stays.
+    calls = []; n = 0
+    handler = { _, _, _, _ in .success("Nothing to change.") }
+    chat.draft = "상태만 봐줘"; chat.send()
+    settle { idle() && chat.current.turns.count == 2 }
+    settle(0.3) { false }
+    expect(chat.current.turns.count == 2 && chat.current.turns.last?.final == "Nothing to change." && chat.current.turns.last?.goalNote == nil,
+           "a turn without a live goal has no goal line: \(chat.current.turns.last?.goalNote ?? "nil")")
 
     // Nothing moved: another AI takes over; nothing moved again: that item waits as blocked and the rest is finished.
     calls = []; n = 0
@@ -3221,9 +3255,10 @@ func testChatGoal() {
     settle(0.3) { false }
     let stuck = chat.current.goal
     expect(calls == [claude.id, claude.id, codex.id, codex.id] && stuck?.items[0].state == .blocked && stuck?.items[0].by == "app"
-           && stuck?.items[1].state == .done && stuck?.items[0].ended != nil && stuck?.pausedBy == "blocked" && chat.current.turns.count == 2,
+           && stuck?.items[1].state == .done && stuck?.items[0].ended != nil && stuck?.pausedBy == "blocked" && chat.current.turns.count == 3,
            "no progress: another AI, then blocked; only the user's item left waits for the user: \(calls) \(String(describing: stuck?.items.map(\.state)))")
     expect(chat.current.turns.last?.final?.contains("Easy one done.") == true, "the last answer is shown")
+    expect(chat.current.turns.last?.goalNote == L("#1 네가 할 일 · #2 완료", "#1 for you · #2 done"), "the app's blocked item is in the line too")
 
     // Every AI out of usage: the next turn starts by itself at the first reset.
     chat.dropGoal(room)
@@ -3241,7 +3276,7 @@ func testChatGoal() {
     settle { chat.current.goal?.resumeAt != nil && !chat.anyRunning }
     expect(chat.current.turns.last?.error?.contains(L("자동으로 이어서", "goes on by itself")) == true && chat.current.goal?.active == true, "out of usage: it says when it goes on")
     settle(15) { chat.current.goal?.finishedAt != nil && idle() }
-    expect(calls == [claude.id, codex.id, claude.id] && chat.current.turns.count == 4 && chat.current.turns.last?.question.hasPrefix(ChatGoal.resumeMark) == true
+    expect(calls == [claude.id, codex.id, claude.id] && chat.current.turns.count == 5 && chat.current.turns.last?.question.hasPrefix(ChatGoal.resumeMark) == true
            && chat.current.goal?.resumes == 1 && chat.current.turns.last?.final == "Resumed and done.", "at the reset the goal's next turn starts by itself: \(calls)")
     model.latestUsage = [:]
 
@@ -3260,8 +3295,8 @@ func testChatGoal() {
     chat.pauseGoal(room); pressed = true
     settle { idle() }
     settle(0.3) { false }
-    expect(calls.count == 1 && chat.current.goal?.pausedBy == "user" && chat.current.goal?.items[0].state == .doing && chat.current.turns.count == 5
-           && !chat.anyRunning, "Pause during the turn: not sent back, the pause stays: \(calls) \(chat.current.goal?.pausedBy ?? "-")")
+    expect(calls.count == 1 && chat.current.goal?.pausedBy == "user" && chat.current.goal?.items[0].state == .doing && chat.current.turns.count == 6
+           && !chat.anyRunning && chat.current.turns.last?.goalNote == L("#1 진행 중", "#1 in progress"), "Pause during the turn: not sent back, the pause stays: \(calls) \(chat.current.goal?.pausedBy ?? "-")")
 
     // The user's own message wakes the paused goal (the checklist stays; no new goal_set); Stop pauses it again.
     calls = []; n = 0
@@ -3275,7 +3310,8 @@ func testChatGoal() {
     expect(chat.stop(room: room) == nil, "Stop")
     settle { !chat.anyRunning }
     settle(0.3) { false }
-    expect(chat.current.goal?.pausedBy == "user" && chat.current.turns.last?.stoppedBy == "user" && chat.current.turns.count == 6 && calls.count == 1,
+    expect(chat.current.goal?.pausedBy == "user" && chat.current.turns.last?.stoppedBy == "user" && chat.current.turns.count == 7 && calls.count == 1
+           && chat.current.turns.last?.goalNote == L("변화 없음", "no change"),
            "Stop pauses the goal; nothing starts by itself: \(chat.current.goal?.pausedBy ?? "-") \(chat.current.turns.last?.stoppedBy ?? "-")")
 
     // Go on (the strip's button): a turn that fails without moving anything pauses it with the error.
@@ -3283,7 +3319,7 @@ func testChatGoal() {
     handler = { _, _, _, _ in .failure(.failed("socket closed")) }
     chat.continueGoal(room)
     settle { chat.current.goal?.pausedBy == "error" && !chat.anyRunning }
-    expect(chat.current.goal?.pausedBy == "error" && chat.current.goal?.pauseReason?.contains("socket closed") == true && chat.current.turns.count == 7,
+    expect(chat.current.goal?.pausedBy == "error" && chat.current.goal?.pauseReason?.contains("socket closed") == true && chat.current.turns.count == 8,
            "a failure that moved nothing waits for the user: \(chat.current.goal?.pausedBy ?? "-")")
 
     // The app starts again with the goal open: it goes on by itself.

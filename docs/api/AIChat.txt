@@ -243,6 +243,7 @@ ChatTurn.finalImages | var finalImages: [ChatImage]?
 ChatTurn.finalModel | var finalModel: String?
 ChatTurn.finalStats | var finalStats: LocalStats?
 ChatTurn.followUps | var followUps: [String]?
+ChatTurn.goalNote | var goalNote: String?
 ChatTurn.id | var id: UUID
 ChatTurn.images | var images: [ChatImage]?
 ChatTurn.init(from:) | init(from decoder: any Decoder) throws

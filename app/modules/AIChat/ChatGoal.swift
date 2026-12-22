@@ -87,6 +87,35 @@ public struct ChatGoal: Codable, Equatable {
         }.joined(separator: "\n")
     }
 
+    // A turn's line (ChatTurn.goalNote): the items whose state moved since `start`, "#1 완료 · #2 진행 중". A goal made in this
+    // turn (no start, or another goal) starts from nothing; an item not there before counts as todo.
+    static func turnNote(from start: ChatGoal?, to goal: ChatGoal) -> String {
+        let before = Dictionary((start?.id == goal.id ? start?.items ?? [] : []).map { ($0.id, $0.state) }, uniquingKeysWith: { a, _ in a })
+        let moved = goal.items.filter { $0.state != (before[$0.id] ?? .todo) }.map { "#\($0.id) " + Self.word($0.state) }
+        return moved.isEmpty ? L("변화 없음", "no change") : moved.joined(separator: " · ")
+    }
+    // One turn's line across goals: a goal finished and another set in the same turn keep the first one's line before it.
+    // Called under GoalLink's lock (every save is), so one at a time.
+    final class TurnLine {
+        private var start: ChatGoal?, earlier: [String] = [], last: (id: UUID, line: String)?
+        init(start: ChatGoal?) { self.start = start }
+        func line(_ goal: ChatGoal) -> String {
+            if let last, last.id != goal.id { earlier.append(last.line); start = nil }
+            let line = ChatGoal.turnNote(from: start, to: goal)
+            last = (goal.id, line)
+            return (earlier + [line]).joined(separator: L(" · 새 Goal: ", " · new goal: "))
+        }
+    }
+    static func word(_ state: Item.State) -> String {
+        switch state {
+        case .done: return L("완료", "done")
+        case .doing: return L("진행 중", "in progress")
+        case .blocked: return L("네가 할 일", "for you")
+        case .skipped: return L("뺌", "dropped")
+        case .todo: return L("할 일", "to do")
+        }
+    }
+
     static let maxItems = 40
 
     // goal_set's checklist: 1-40 items, each with its text (and what done means).
@@ -173,6 +202,7 @@ public struct ChatGoal: Codable, Equatable {
             Items cannot be removed or reworded; add new ones with goal_update add. skipped only when the user said so this turn (quote them).
             blocked only for what only the user can do (OS permission, real device, secret, outside decision): mark it blocked with the reason and go
             on with the other items; ask your questions once, at the end, after every other item is done or blocked.
+            The goal list above is what the user sees; work_plan is only a detailed log under the current goal item. Keep goal_update current; do not restate the goal items as work_plan steps.
             """ + (fullAuto ? "\n[Goal + full auto] Where the rules above say to report and ask or to stop, record the item as blocked instead and continue with the rest." : "")
         }
         return """

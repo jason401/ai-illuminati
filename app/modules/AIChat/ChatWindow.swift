@@ -2928,7 +2928,10 @@ private struct TurnView: View, Equatable {
                     Text(latest).font(.system(size: 11)).foregroundColor(.secondary).lineLimit(2)
                 }
             }
-            if let plan = turn.plan, !plan.isEmpty {
+            // A Goal turn: the goal card above the message box is the list, so the steps fold into what this turn did to it.
+            if let note = turn.goalNote {
+                GoalTurnLine(note: note, plan: turn.plan ?? [], planNote: turn.planNote, running: !turn.status.isEmpty)
+            } else if let plan = turn.plan, !plan.isEmpty {
                 WorkPlanView(steps: plan, note: turn.planNote, running: !turn.status.isEmpty)
             }
             // A paper project: the app's paper_check after this answer (errors left: the work is not done).
@@ -4443,12 +4446,20 @@ private struct DigestChips: View {
 // The project AI's steps: folded, one line ("3/5 · 테스트 실행 · test [7/9] Compile app tests"); unfolded, every step
 // with its state and how long it took (the current one counts up), and under it the test/build stage it is in.
 // (Folded state in an ObservableObject: this Mac's Command Line Tools cannot build SwiftUI's @State macro.)
-private final class WorkPlanFold: ObservableObject { @Published var expanded = false }
+private final class WorkPlanFold: ObservableObject {
+    @Published var expanded: Bool
+    init(_ expanded: Bool) { self.expanded = expanded }
+}
 private struct WorkPlanView: View {
     let steps: [WorkStep]
     let note: String?
     let running: Bool
-    @StateObject private var fold = WorkPlanFold()
+    @StateObject private var fold: WorkPlanFold
+    // `expanded`: opened from a Goal turn's line (GoalTurnLine), whose click already asked for the steps.
+    init(steps: [WorkStep], note: String?, running: Bool, expanded: Bool = false) {
+        self.steps = steps; self.note = note; self.running = running
+        _fold = StateObject(wrappedValue: WorkPlanFold(expanded))
+    }
 
     var body: some View {
         // Times count up only while the work runs; a saved or interrupted turn shows no live time.
@@ -4519,6 +4530,38 @@ private struct WorkPlanView: View {
         case .doing: return .accentColor
         case .blocked: return .orange
         case .todo: return .secondary
+        }
+    }
+}
+
+// A Goal turn's steps (ChatTurn.goalNote): one line, "› 이 턴: #1 완료 · #2 진행 중 (작업 기록 5개)"; clicked, the Steps card
+// under it as before. Folded by default, per turn (no @State, as above).
+private final class GoalTurnFold: ObservableObject { @Published var unfolded = GoalTurnLine.startsUnfolded }
+struct GoalTurnLine: View {
+    let note: String
+    let plan: [WorkStep]
+    let planNote: String?
+    let running: Bool
+    @StateObject private var fold = GoalTurnFold()
+    static var startsUnfolded = false   // previews
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button { withAnimation(.easeInOut(duration: 0.15)) { fold.unfolded.toggle() } } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
+                        .rotationEffect(.degrees(fold.unfolded && !plan.isEmpty ? 90 : 0))
+                    Text(L("이 턴: ", "This turn: ") + note).lineLimit(1)
+                    // The count stays whole when a long line is cut.
+                    if !plan.isEmpty { Text(L("(작업 기록 \(plan.count)개)", "(\(plan.count) logged steps)")).fixedSize() }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(plan.isEmpty)
+            .font(.system(size: 11.5)).foregroundColor(.secondary)
+            .help(L("작업 기록 펼치기/접기", "Show or hide the work log"))
+            if fold.unfolded, !plan.isEmpty { WorkPlanView(steps: plan, note: planNote, running: running, expanded: true) }
         }
     }
 }

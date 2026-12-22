@@ -18,10 +18,10 @@ if [[ ${2-} == --answers-panel ]]; then
       "$PREVIEW_DIR/render" "$OUTPUT_DIR/answers-$WIDTH" --digest --answers-panel
   done
 elif [[ ${2-} == --goal ]]; then
-  # The goal card above the message box, folded and unfolded, working and paused (one build for all four).
+  # The goal card above the message box and the Goal turns' one-line steps, folded and unfolded, working and paused (one build for all four).
   for OPEN in 0 1; do
     for PAUSED in 0 1; do
-      AI_ILLUMINATI_TEST_HOME="$PREVIEW_DIR/goal-$OPEN-$PAUSED" CHAT_GOAL_OPEN="$OPEN" CHAT_GOAL_PAUSED="$PAUSED" \
+      AI_ILLUMINATI_TEST_HOME="$PREVIEW_DIR/goal-$OPEN-$PAUSED" CHAT_GOAL_OPEN="$OPEN" CHAT_GOAL_TURN_OPEN="$OPEN" CHAT_GOAL_PAUSED="$PAUSED" \
         "$PREVIEW_DIR/render" "$OUTPUT_DIR/goal-open$OPEN-paused$PAUSED" --progress --goal
     done
   done

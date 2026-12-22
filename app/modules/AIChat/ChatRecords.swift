@@ -120,6 +120,7 @@ public struct ChatTurn: Identifiable, Codable, Equatable {
     // did something (the chat says "last activity 4 min ago", never "stuck") and whether an approval card waits.
     public var plan: [WorkStep]?
     public var planNote: String?
+    public var goalNote: String?             // Goal 턴: 이 턴에서 Goal 항목이 어떻게 바뀌었는지 한 줄 (nil: Goal 없는 턴)
     public var lastActivityAt: Date?
     public var waitingApproval: Bool?
     public var spaceDraft: SpaceDraftNote?   // the Space this answer made: a preview card under it (SpaceView.swift)

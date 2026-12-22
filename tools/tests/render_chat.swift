@@ -136,8 +136,20 @@ import AIWorkspace
                 plan[i].sub = "[3/7] swift tests"; plan[i].subStarted = now.addingTimeInterval(-47); turn.plan = plan
             }
             GoalDock.startsUnfolded = ProcessInfo.processInfo.environment["CHAT_GOAL_OPEN"] == "1"
+            // Goal turns (ChatTurn.goalNote): their steps fold into one line; CHAT_GOAL_TURN_OPEN=1 unfolds them.
+            turn.goalNote = "#3 " + L("진행 중", "in progress")
+            GoalTurnLine.startsUnfolded = ProcessInfo.processInfo.environment["CHAT_GOAL_TURN_OPEN"] == "1"
         }
         conversation.turns = [turn]
+        if CommandLine.arguments.contains("--goal") {
+            var earlier = ChatTurn(question: "Goal 카드 1/3 해줘")
+            earlier.final = "Done: the goal items keep their times and the GoalDock card is above the message box."
+            earlier.finalBy = "Claude (School)"
+            earlier.goalNote = "#1 " + L("완료", "done") + " · #2 " + L("완료", "done") + " · #4 " + L("네가 할 일", "for you")
+            earlier.plan = [WorkStep(text: "Read ChatGoal and the composer", status: .done), WorkStep(text: "Add started/ended", status: .done),
+                            WorkStep(text: "Make GoalDock", status: .done), WorkStep(text: "Review: ChatGPT (School)", status: .done)]
+            conversation.turns = [earlier, turn]
+        }
         chat.conversations = [conversation]; chat.currentID = conversation.id
         if CommandLine.arguments.contains("--answers-panel") { chat.notesPanelOpened = true }
         if CommandLine.arguments.contains("--find-answer") {

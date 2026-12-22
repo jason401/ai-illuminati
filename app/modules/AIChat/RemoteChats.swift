@@ -393,27 +393,58 @@ public enum RemoteChats {
             if answers.isEmpty, last, working {
                 answers.append(["name": turn.partialBy ?? (turn.status.isEmpty ? "AI" : turn.status), "text": "", "waiting": true])
             }
-            if let error = turn.error {
+            let order = turn.answerOrder ?? []
+            let summary = turn.mode == 0 && order.count > 1 ? turn.digest : nil
+            if summary == nil, let error = turn.error {
                 if answers.isEmpty { answers.append(["name": "AI", "text": ""]) }
                 answers[answers.count - 1]["error"] = error
             }
             // Each answer: who wrote it in that AI's colors (light, dark), when it finished, and what it does now.
             let answered = (turn.answeredAt ?? (last && turn.askedAt == nil && turn.final != nil ? chat.updatedAt : nil)).map { ChatTime.stamp($0) }
-            for (n, answer) in answers.enumerated() {
+            func addStatus(_ row: inout [String: Any]) {
+                guard last, working, !turn.status.isEmpty else { return }
+                row["status"] = turn.waitingApproval == true ? L("승인 대기 중 · 아래 카드에서 허용하거나 거절하세요", "Waiting for your approval · allow or deny below")
+                    : turn.activity ?? turn.status
+                if turn.waitingApproval == true { row["approval"] = true }
+                if let asked = turn.askedAt { row["since"] = Int(asked.timeIntervalSince1970) }
+            }
+            let rows = answers.enumerated().map { n, answer in
                 var row = answer.merging(["mine": false, "key": turn.id.uuidString + ".a\(n)"]) { a, _ in a }
                 if let name = answer["name"] as? String, let c = colors(name) { row["color"] = c }
                 if n == 0, turn.final != nil, case let model = [turn.finalModel, turn.finalStats?.line].compactMap({ $0 }).joined(separator: " · "), !model.isEmpty { row["model"] = model }
                 if n == answers.count - 1 {
                     if let answered, answer["waiting"] == nil { row["time"] = answered }
-                    if last, working, !turn.status.isEmpty {
-                        row["status"] = turn.waitingApproval == true ? L("승인 대기 중 · 아래 카드에서 허용하거나 거절하세요", "Waiting for your approval · allow or deny below")
-                            : turn.activity ?? turn.status
-                        if turn.waitingApproval == true { row["approval"] = true }
-                        if let asked = turn.askedAt { row["since"] = Int(asked.timeIntervalSince1970) }
-                    }
+                    if summary == nil { addStatus(&row) }
                 }
                 if n == 0, let line = day { row["day"] = line }   // a turn with no message of its own
+                return row
+            }
+            // Keep the original answer rows (including picture links and keys) for the phone's answer sheet.
+            if let text = summary {
+                let name = turn.digestBy ?? "AI"
+                var digest: [String: Any] = ["name": name, "text": text, "stances": turn.digestStances ?? [:]]
+                digest["model"] = turn.digestModel
+                digest["color"] = colors(name)
+                var row: [String: Any] = ["key": turn.id.uuidString + ".digest", "mine": false, "digest": digest, "answers": rows]
+                // The Mac's chips use the names at call time. Answers arrive in completion order.
+                if turn.answerNames?.count == order.count {
+                    row["chips"] = turn.columns(order).map { column in
+                        var chip: [String: Any] = ["name": column.name, "failed": column.failed]
+                        chip["color"] = colors(column.name)
+                        if column.final { chip["answer"] = 0 }
+                        else if let i = turn.moreAnswers?.firstIndex(where: { $0.accountID == column.id || ($0.accountID == nil && $0.speaker == column.name) }) {
+                            chip["answer"] = i + (turn.final == nil ? 0 : 1)
+                        }
+                        return chip
+                    }
+                }
+                row["day"] = day
+                row["time"] = answered
+                row["error"] = turn.error
+                addStatus(&row)
                 turns.append(row)
+            } else {
+                turns.append(contentsOf: rows)
             }
         }
         for (n, queued) in (chat.queued ?? []).enumerated() {

@@ -20,6 +20,10 @@ public enum RemotePage {
             "message": L("메시지를 입력하세요…", "Write a message…"),
             "askAnything": L("무엇이든 물어보세요", "How can I help you today?"),
             "failed": L("보내지 못했어요", "Could not send"),
+            "opinionSummary": L("의견 정리", "summary of the views"),
+            "opinionFailed": L("실패", "failed"),
+            "opinionMissing": L("답변이 없어요.", "No answer available."),
+            "opinionClose": L("닫기", "Close"),
             "details": L("자세히", "Details"),
             "inbox": L("알림함", "Inbox"),
             "review": L("검토", "Review"),
@@ -477,6 +481,20 @@ mark { background:rgba(255,214,10,.45); color:inherit; border-radius:3px; paddin
 .who { display:flex; align-items:center; gap:6px; color:var(--dim); font-size:13px; font-weight:500; margin:0 0 6px; }
 .who .model { font-weight:400; opacity:.8; }
 .aidot { width:7px; height:7px; border-radius:50%; background:var(--c, var(--dim)); flex:none; }
+.opinions { display:flex; flex-wrap:wrap; gap:6px; max-width:100%; margin-top:10px; }
+.opinionChip, .opinionTabs button { display:flex; align-items:center; gap:6px; max-width:100%; min-height:38px; padding:6px 12px;
+  border:0; border-radius:20px; background:var(--fill); color:var(--text); font:14px -apple-system, system-ui; overflow-wrap:anywhere; }
+.opinionChip:active, .opinionTabs button:active { background:var(--press); }
+.opinionChip .stance { color:var(--dim); }
+.opinionHead { position:sticky; top:-6px; z-index:2; background:var(--box); padding:6px 0 10px; }
+.opinionBar, .opinionTabs { display:flex; align-items:center; gap:6px; }
+.opinionTabs { overflow-x:auto; flex:1; }
+.opinionTabs button { flex:none; }
+.opinionTabs button[aria-pressed=true] { box-shadow:inset 0 0 0 1.5px var(--accent); color:var(--accent); }
+.opinionClose { min-height:44px; padding:0 4px; border:0; background:none; color:var(--accent); font-size:16px; }
+.opinionQuestion { margin-top:6px; color:var(--dim); font-size:14px; white-space:nowrap; text-overflow:ellipsis; overflow:hidden; }
+#sheet .turn { margin:0; overflow-wrap:anywhere; }
+#sheet .who { max-width:100%; }
 .meta { display:flex; align-items:center; gap:4px; color:var(--dim); font-size:12px; margin-top:4px; min-height:26px; }
 .meta button { border:0; background:none; color:var(--dim); display:flex; align-items:center; gap:3px; padding:4px 6px; border-radius:8px; font-size:12px; }
 .meta button:active { background:var(--press); }
@@ -1139,7 +1157,7 @@ function route() {
   const animate = navAnimate; navAnimate = false;
   if (current !== null) { drafts[current] = $('text').value; draftPicked[current] = picked; }
   if (!key) pushed = false;
-  if (key !== current) notesLeave();
+  if (key !== current) { notesLeave(); if (opinion) sheetShow(false); }
   if (key && key !== current) {
     chatId = id; newProject = project; opened = false; lastChat = ''; photos = []; renderThumbs();
     $('text').value = drafts[key] || ''; picked = draftPicked[key] || []; drawReset(); menuClose(); setPicks(null); setConfig(null, false); toastHide();
@@ -1318,7 +1336,7 @@ function sheetShow(on) {
   sheetOpen = on; document.body.classList.toggle('sheet', on);
   $('sheet').setAttribute('aria-hidden', on ? 'false' : 'true');
   if (on) return;
-  sheetItem = null; sheetMenu = null;
+  sheetItem = null; sheetMenu = null; opinion = null;
   if (document.activeElement && $('sheet').contains(document.activeElement)) document.activeElement.blur();
 }
 function inboxSheet(i) {
@@ -1933,9 +1951,65 @@ $('q').addEventListener('blur', () => { if (!$('q').value) $('qCancel').classLis
 $('qClear').addEventListener('click', e => { e.preventDefault(); $('q').value = ''; $('q').dispatchEvent(new Event('input')); $('q').focus(); });
 $('qCancel').addEventListener('click', endSearch);
 
+// Only the summary is drawn in the chat. Keep the original rows for the sheet, including pictures and copy actions.
+let opinion = null;
+function opinionButton(a, stance) {
+  return '<span class="aidot"' + colorStyle(a.color) + '></span><span>' + esc(a.name) + '</span>' +
+    (stance ? '<span class="stance">' + esc(stance) + '</span>' : '');
+}
+function renderOpinion(t) {
+  const d = t.digest;
+  const el = renderTurn({ ...t, ...d, digest:null, name:d.name + ' · ' + S.opinionSummary });
+  el._answers = t.chips ? t.chips.map(c => ({
+    ...(t.answers[c.answer] || { text:S.opinionMissing }), name:c.name, color:c.color, failed:c.failed
+  })) : t.answers;
+  const chips = document.createElement('div');
+  chips.className = 'opinions';
+  chips.innerHTML = el._answers.map((a, i) => {
+    const failed = a.failed ?? (a.error != null);
+    const stance = failed ? S.opinionFailed : Object.prototype.hasOwnProperty.call(d.stances, a.name) ? d.stances[a.name] : '';
+    return '<button type="button" class="opinionChip" data-answer="' + i + '" aria-haspopup="dialog">' + opinionButton(a, stance) + '</button>';
+  }).join('');
+  chips.onclick = e => {
+    const b = e.target.closest('[data-answer]');
+    if (b) showOpinion(el, +b.dataset.answer);
+  };
+  el.append(chips);
+  return el;
+}
+function showOpinion(el, index, refresh = false) {
+  const answers = el._answers, a = answers[index], q = el.previousElementSibling;
+  if (!a) { sheetShow(false); return; }
+  const top = refresh ? $('sheet').scrollTop : 0;
+  opinion = { el, index };
+  sheetItem = null; sheetMenu = null;
+  const body = $('sheetBody');
+  body.innerHTML = '<div class="opinionHead"><div class="opinionBar"><div class="opinionTabs">' +
+    answers.map((answer, i) => '<button type="button" data-answer-tab="' + i + '" aria-pressed="' + (i === index) + '">' +
+      opinionButton(answer) + '</button>').join('') +
+    '</div><button type="button" class="opinionClose">' + esc(S.opinionClose) + '</button></div>' +
+    (q && q.dataset.key === el.dataset.key.replace(/\.digest$/, '.q') && q._text ? '<div class="opinionQuestion">' + esc(q._text) + '</div>' : '') + '</div>';
+  body.querySelector('.opinionClose').onclick = () => sheetShow(false);
+  const tabs = body.querySelector('.opinionTabs');
+  tabs.onclick = e => {
+    const b = e.target.closest('[data-answer-tab]');
+    if (b) showOpinion(el, +b.dataset.answerTab);
+  };
+  // A failed reply stores the same message in text and error. Show it once.
+  const reply = renderTurn({ ...a, day:null, text:a.error === a.text ? '' : a.text });
+  reply.addEventListener('click', turnClick);
+  body.append(reply);
+  sheetShow(true);
+  $('sheet').scrollTop = top;
+  const active = tabs.children[index];
+  tabs.scrollLeft = active.offsetLeft - tabs.offsetLeft - (tabs.clientWidth - active.offsetWidth) / 2;
+  if (!refresh) active.focus({ preventScroll:true });
+}
+
 // The chat: each message is drawn once and redrawn only when it changes (answers being written, a new status),
 // so pictures do not reload and the page does not flicker while an answer comes in.
 function renderTurn(t) {
+  if (t.digest) return renderOpinion(t);
   const el = document.createElement('div');
   el.className = 'turn' + (t.mine ? ' mine' : '') + (t.mine && t.waiting ? ' queued' : '');
   el.dataset.key = t.key || '';
@@ -1996,6 +2070,10 @@ function renderChat(data, first) {
       prev = el;
     }
     old.forEach(e => e.remove());
+  }
+  if (opinion && !opinion.el.isConnected) {
+    const el = [...list.children].find(e => e.dataset.key === opinion.el.dataset.key);
+    if (el) showOpinion(el, opinion.index, true); else sheetShow(false);
   }
   const cards = stable(data.approvals);
   if ($('approvals')._sig !== cards) {
@@ -2157,7 +2235,7 @@ function copyText(text, button) {
   if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(text).then(done, failed);
   else { const t = document.createElement('textarea'); t.value = text; document.body.appendChild(t); t.select(); const ok = document.execCommand('copy'); t.remove(); (ok ? done : failed)(); }
 }
-$('turns').addEventListener('click', e => {
+function turnClick(e) {
   const code = e.target.closest('.ccopy');
   if (code) { copyText(code.closest('.code').dataset.copy, code); return; }
   const madeCopy = e.target.closest('.mcopy');
@@ -2187,7 +2265,8 @@ $('turns').addEventListener('click', e => {
   const img = e.target.closest('.pics img');
   if (img && img.classList.contains('broken')) { picRetry(img, true); return; }
   if (img) showPicture(img);
-});
+}
+$('turns').addEventListener('click', turnClick);
 // The big view opens at once with the small picture already here and swaps in the original when it has come.
 function showPicture(img) {
   const big = $('viewer').querySelector('img'), full = picFull(img.src);
@@ -3250,8 +3329,8 @@ for (const el of ['notes', 'notesShade']) {
 // that scroll sideways.
 document.addEventListener('keydown', e => {
   if (e.key !== 'Escape' || e.isComposing || usagePanel.open) return;
-  if (sheetOpen) { sheetShow(false); return; }
   if (!$('viewer').classList.contains('hidden')) { $('viewer').classList.add('hidden'); return; }
+  if (sheetOpen) { sheetShow(false); return; }
   if (notesOpen) { notesShow(false); return; }
   if (current) { if (document.activeElement && document.activeElement.blur) document.activeElement.blur(); setOpen(false, true); back(); }
 });

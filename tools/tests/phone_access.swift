@@ -12,22 +12,30 @@ import AIWorkspace
 @testable import AIProjects
 @testable import AIChat
 
-private final class RemoteKeyProbe: NSObject, WKScriptMessageHandler {
+private final class RemotePageProbe: NSObject, WKScriptMessageHandler {
     var results: [Bool]?
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         results = message.body as? [Bool]
     }
 }
 
-private func testRemoteComposerKeys(_ html: String) {
+private func exerciseRemotePage(_ html: String, _ exercise: String) -> [Bool]? {
     let config = WKWebViewConfiguration()
     config.websiteDataStore = .nonPersistent()
-    let probe = RemoteKeyProbe()
-    config.userContentController.add(probe, name: "testKeys")
+    let probe = RemotePageProbe()
+    config.userContentController.add(probe, name: "testPage")
     config.userContentController.addUserScript(WKUserScript(source: """
         Object.defineProperty(window, 'localStorage', {value: {getItem: () => null, removeItem: () => {}}});
         """, injectionTime: .atDocumentStart, forMainFrameOnly: true))
-    let exercise = """
+    let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 400, height: 820), configuration: config)
+    view.loadHTMLString(html.replacingOccurrences(of: "route();\n</script>", with: exercise + "\n</script>"), baseURL: nil)
+    let deadline = Date().addingTimeInterval(8)
+    while probe.results == nil && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.03)) }
+    return probe.results
+}
+
+private func testRemoteComposerKeys(_ html: String) {
+    let results = exerciseRemotePage(html, """
         const box = $('text'), send = $('send');
         let clicks = 0;
         send.disabled = false;
@@ -42,13 +50,73 @@ private func testRemoteComposerKeys(_ html: String) {
         const combining = !press({isComposing: true}) && clicks === 1;
         send.disabled = true;
         const disabled = press() && clicks === 1;
-        window.webkit.messageHandlers.testKeys.postMessage([sent, newline, combining, disabled]);
-        """
-    let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 400, height: 820), configuration: config)
-    view.loadHTMLString(html.replacingOccurrences(of: "route();\n</script>", with: exercise + "\n</script>"), baseURL: nil)
-    let deadline = Date().addingTimeInterval(8)
-    while probe.results == nil && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.03)) }
-    expect(probe.results == [true, true, true, true], "Mac panel composer: Enter sends, Shift+Enter and IME keep their defaults, disabled Send stays disabled: \(String(describing: probe.results))")
+        window.webkit.messageHandlers.testPage.postMessage([sent, newline, combining, disabled]);
+        """)
+    expect(results == [true, true, true, true], "Mac panel composer: Enter sends, Shift+Enter and IME keep their defaults, disabled Send stays disabled: \(String(describing: results))")
+}
+
+private func testRemoteDigest(_ chat: Discussion, _ room: UUID, _ html: String) {
+    guard let at = chat.conversations.firstIndex(where: { $0.id == room }) else { fatalError("missing phone chat") }
+    let saved = chat.conversations[at].turns
+    defer { chat.conversations[at].turns = saved }
+    var turn = ChatTurn(question: "Which one?\nWhy?", final: "**Second**", finalBy: "Gemini", mode: 0,
+                        moreAnswers: [.init(round: 1, speaker: "Other", text: "Unavailable", failed: true),
+                                      .init(round: 1, speaker: "Renamed", text: "**First**", failed: false, accountID: "a")],
+                        answerOrder: ["a", "b", "c", "d"], answerNames: ["Claude", "Gemini", "Other", "Absent"], finalAccountID: "b")
+    func snapshot() -> [[String: Any]] {
+        chat.conversations[at].turns = [turn]
+        return RemoteChats.chat(chat, room, opened: false)?["turns"] as? [[String: Any]] ?? []
+    }
+    let plain = snapshot()
+    expect(plain.count == 4 && plain.allSatisfy { $0["digest"] == nil }, "phone: no digest keeps separate answers")
+    turn.digest = "**Summary**"; turn.digestBy = "Claude"; turn.digestModel = "Writer"
+    turn.digestStances = ["Claude": "Yes <ok>", "Other": "No"]
+    turn.error = "Turn error"; turn.status = "Finishing"; turn.waitingApproval = true; turn.askedAt = Date()
+    let wasRunning = chat.runningRooms.contains(room)
+    chat.runningRooms.insert(room)
+    let grouped = snapshot(), row = grouped.last ?? [:]
+    if !wasRunning { chat.runningRooms.remove(room) }
+    let digest = row["digest"] as? [String: Any] ?? [:], answers = row["answers"] as? [[String: Any]] ?? []
+    expect(grouped.count == 2 && digest["name"] as? String == turn.digestBy && digest["text"] as? String == turn.digest
+           && digest["model"] as? String == turn.digestModel && digest["stances"] as? [String: String] == turn.digestStances
+           && answers.compactMap { $0["text"] as? String } == ["**Second**", "Unavailable", "**First**"],
+           "phone: the summary includes its writer, model, stances and all answers")
+    expect(row["error"] as? String == turn.error && row["status"] != nil && row["approval"] as? Bool == true && row["since"] != nil
+           && answers.last?["error"] is NSNull, "phone: turn status and error stay on the summary, not the last speaker")
+    turn.mode = 1
+    expect(snapshot().allSatisfy { $0["digest"] == nil }, "phone: only Opinion has a digest")
+    turn.mode = 0; turn.answerOrder = ["a"]
+    expect(snapshot().allSatisfy { $0["digest"] == nil }, "phone: a single AI has no digest")
+
+    let json = String(decoding: try! JSONSerialization.data(withJSONObject: [plain, grouped]), as: UTF8.self)
+    let results = exerciseRemotePage(html, """
+        const [plainRows, digestRows] = \(json), list = $('turns'), panel = $('sheetBody');
+        const drawRows = turns => renderChat({turns, title: 'Test', approvals: []}, false);
+        drawRows(plainRows);
+        const flat = list.querySelectorAll('.md').length === 3;
+        drawRows(digestRows);
+        const chips = list.querySelectorAll('.opinionChip');
+        const summary = list.querySelector('.md b')?.textContent === 'Summary' && !list.textContent.includes('First')
+          && list.querySelector('.who').textContent.includes('Claude · ' + S.opinionSummary);
+        const labels = chips.length === 4 && chips[0].textContent.includes('Yes <ok>') && chips[1].textContent.trim() === 'Gemini'
+          && chips[2].textContent.includes(S.opinionFailed) && chips[3].textContent.trim() === 'Absent';
+        chips[1]?.click();
+        const answerOpened = sheetOpen && panel.querySelector('.md b')?.textContent === 'Second'
+          && panel.querySelector('.opinionQuestion')?.textContent.includes('Which one?');
+        panel.querySelector('[data-answer-tab="0"]')?.click();
+        const switched = panel.querySelector('.md b')?.textContent === 'First';
+        digestRows[1].answers[2].text += ' More text.'.repeat(1000);
+        drawRows(digestRows);
+        $('sheet').scrollTop = 120;
+        digestRows[1].digest.stances.Claude = 'Changed';
+        drawRows(digestRows);
+        const refreshed = $('sheet').scrollTop === 120 && list.textContent.includes('Changed');
+        panel.querySelector('[data-answer-tab="2"]')?.click();
+        const failedReply = panel.querySelector('.error')?.textContent === 'Unavailable';
+        panel.querySelector('.opinionClose')?.click();
+        window.webkit.messageHandlers.testPage.postMessage([flat, summary, labels, !!answerOpened, switched, failedReply, !sheetOpen, refreshed]);
+        """)
+    expect(results == Array(repeating: true, count: 8), "phone: flat → summary, chips, answer sheet, tabs, failure, close, stance refresh: \(String(describing: results))")
 }
 
 // The page's markdown() on the Mac's copy-card inputs (ChatCodeCards.cases): per card its classes, label, what Copy takes and
@@ -223,6 +291,7 @@ func testPhoneServer() {
     }
     let markdown = String(decoding: RemotePage.html(), as: UTF8.self)
     testRemoteComposerKeys(markdown)
+    testRemoteDigest(chat, room, markdown)
     testRemoteCodeCards(markdown)
     expect(markdown.contains("function pictureLine(l, places, made)") && markdown.contains("markdown(t.text, t.places, !!t.waiting, t.made)") && markdown.contains("PICS.test(l)"),
            "phone page: [Picture N] lines are drawn as their pictures, in place")

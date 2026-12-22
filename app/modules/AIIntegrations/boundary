@@ -4,3 +4,4 @@
 _ = CodexMCP.servers	servers
 _ = ExternalMCP.callTimeout	callTimeout
 _ = OAuthLoopback.make	OAuthLoopback	hidden
+_ = EyeTiming.self	EyeTiming	hidden

@@ -15,7 +15,7 @@ import AIModels
 // The stream itself, the model, the microphone and real clicks need Screen Recording, MLX, a microphone and Accessibility:
 // tools/eye_bench.py and by hand.
 func testEye() {
-    expect(EyeController.actionLimit(-1) == 15 && EyeController.actionLimit(3) == 3 && EyeController.actionLimit(100) == 15, "action limit is bounded")
+    expect(EyeRun.actionLimit(-1) == 15 && EyeRun.actionLimit(3) == 3 && EyeRun.actionLimit(100) == 15, "action limit is bounded")
     var motion = EyeMotion()
     motion.note([7], at: 0)
     motion.note([7], at: 0.5)
@@ -32,7 +32,7 @@ func testEye() {
            && mTiles.changed(near: CGPoint(x: 4, y: 4), since: mBase, radius: 2),
            "W11: moving tiles excluded from rects/share while raw changed(near:) stays strict")
     let fedFlag = EyeEngine.fed(["tokens": 500, "vision_ms": 10, "prefill_ms": 20, "need_keyframe": true, "skipped": true])
-    expect(fedFlag.needKeyframe && fedFlag.skipped && EyeController.maxCrops == 3, "W11: Fed flags and maxCrops=3")
+    expect(fedFlag.needKeyframe && fedFlag.skipped && EyeRun.maxCrops == 3, "W11: Fed flags and maxCrops=3")
     expect(EyeHands.allowedApp("com.apple.Safari") && EyeHands.allowedApp("com.apple.finder") &&
            EyeHands.allowedApp("com.apple.mail") && EyeHands.allowedApp("com.apple.systempreferences") &&
            !EyeHands.allowedApp(nil) && !EyeHands.allowedApp(""), "W3: any installed app except empty/own is allowed")
@@ -46,6 +46,8 @@ func testEye() {
     expect(RemoteChats.send(chat, room: room, text: "no", photos: []) != nil, "Eye history is read only remotely")
     let timing = EyeEngine.Answer.from(["decode_ms": 14, "prefill_ms": 9])
     expect(timing.decodeMS == 14 && timing.prefillMS == 9, "decision timings are separate")
+    let decision = LocalEyeBrain.answer(timing)
+    expect(decision.prefillMS == 9 && decision.decodeMS == 14 && !decision.valid, "the brain preserves decision timing and validity")
     let row = EyeTiming(kind: "delta", visionMS: 3, prefillMS: 7, decodeMS: 5, tokens: 100, decisionMS: 17)
     let data = (try? JSONEncoder().encode(row)) ?? Data()
     let fields = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
@@ -89,6 +91,8 @@ func testEye() {
     let answer = EyeEngine.Answer.from(["action": ["do": "click", "x": 854, "y": 291], "point": [1291.2, 285.8], "text": "{…}", "valid": true,
                                         "total_ms": 253, "need_keyframe": false])
     expect(answer.action == "click" && answer.x == 854 && answer.point == CGPoint(x: 1291.2, y: 285.8) && answer.valid, "a click answer")
+    let click = LocalEyeBrain.answer(answer)
+    expect(click.point == answer.point && click.action == "click" && click.valid && click.raw == answer.raw, "the brain keeps screen points and the original action")
     // The rules' actions for one request (no screen needed): EyeIntents reads it, EyeHands.plain acts.
     func literal(_ said: String) -> EyeHands.Action? {
         let clauses = EyeIntents.parse(said, isApp: { EyeApps.shared.knows($0) })
@@ -157,11 +161,16 @@ func testEye() {
     // The old `eyeModel` setting moves into the eye.pointer role once; the role wins after that.
     UserDefaults.app.set("mlx-community/Qwen3.5-4B-4bit", forKey: "eyeModel")
     expect(EyeEngine.model == "mlx-community/Qwen3.5-4B-4bit" && ModelStore.model(for: .eyePointer) == "eye:mlx-community/Qwen3.5-4B-4bit", "the old setting is moved into the role")
+    let brain: any EyeBrain = MainActor.assumeIsolated { LocalEyeBrain() }
+    expect(brain.profile.rekeyShare == 0.35, "the brain reads the selected 4B profile")
     EyeEngine.model = "mlx-community/Qwen3.5-0.8B-4bit"
+    expect(brain.profile.rekeyShare == 0.004, "the same brain follows a model change")
     expect(EyeEngine.model == "mlx-community/Qwen3.5-0.8B-4bit" && UserDefaults.app.string(forKey: "eyeModel") == "mlx-community/Qwen3.5-4B-4bit",
            "a pick goes to the role and leaves the old key for an older app")
     ModelStore.set(.eyePointer, to: nil)
     expect(EyeEngine.model == EyeEngine.choices[0], "no pick: the first of the list")
+    let profile = brain.profile
+    expect(profile.budget == 960 && profile.contextCrop && profile.rekeyShare == 0.35, "the brain uses the default 2B profile after clearing the pick")
     let bad = EyeEngine.Answer.from(["action": ["do": "wait"], "valid": false])
     expect(bad.action == "wait" && !bad.valid && bad.point == nil, "an answer that did not fit is a wait")
     expect(EyeEngine.command(repo: "a/b'c").hasSuffix("serve --engine eye --model 'a/bc' --port \(EyeEngine.port)"), "the start command quotes the repo")
@@ -793,8 +802,8 @@ private func testEyeCloud() {
     expect(EyeCloud.shrunk(little) == little, "a small screen goes unchanged")
 
     // Limits: a cloud goal at most 8 actions and 2 waits; the local one keeps 15 and 6.
-    expect(EyeController.goalLimits(cloud: true, limit: 15) == (8, 2) && EyeController.goalLimits(cloud: true, limit: 5) == (5, 2)
-           && EyeController.goalLimits(cloud: false, limit: 15) == (15, 6), "cloud goals have tighter limits")
+    expect(EyeRun.goalLimits(cloud: true, limit: 15) == (8, 2) && EyeRun.goalLimits(cloud: true, limit: 5) == (5, 2)
+           && EyeRun.goalLimits(cloud: false, limit: 15) == (15, 6), "cloud goals have tighter limits")
 
     // Marks: 60 for the cloud; a Korean goal ranks the English button; the screen's text is read when AX names nothing asked.
     var crowd: [EyeMark] = []

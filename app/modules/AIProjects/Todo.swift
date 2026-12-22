@@ -120,6 +120,7 @@ public struct TodoItem: Codable, Identifiable, Equatable {
     public var originRoom: UUID?           // the chat it was written from: a one-line chip there opens the TODO's chat
     public var notes: [TodoNote] = []      // the user's answers and change requests, retries; sent with the next attempt
     public var question: TodoQuestion?
+    public var goal: TodoGoalSnapshot?
     public var attempts = 0                // attempts that ended in an error since the user last answered
     public var lastError: String?
     public var result: String?
@@ -161,7 +162,7 @@ public struct TodoItem: Codable, Identifiable, Equatable {
     // Older or newer files: unknown fields are ignored, missing ones get their defaults. A field that is there but
     // cannot be read fails the whole file, which TodoStore then keeps as it is (no default silently saved over it).
     private enum Keys: String, CodingKey {
-        case id, listID, title, detail, attachments, askFirst, localOK, state, after, room, originRoom, notes, question, attempts, lastError, result, assumptions, files, report, workers, interrupted, unreported, standIns, delegated, aiHelped, parked, wasParked, createdAt, updatedAt,
+        case id, listID, title, detail, attachments, askFirst, localOK, state, after, room, originRoom, notes, question, goal, attempts, lastError, result, assumptions, files, report, workers, interrupted, unreported, standIns, delegated, aiHelped, parked, wasParked, createdAt, updatedAt,
              workSeconds, waitSeconds, stateSince, startedAt, finishedAt, group, piece, byAI, splitDeclined, splitRecord, pieceRuns
     }
     public init(from decoder: Decoder) throws {
@@ -183,6 +184,7 @@ public struct TodoItem: Codable, Identifiable, Equatable {
         originRoom = try c.decodeIfPresent(UUID.self, forKey: .originRoom)
         notes = (try c.decodeIfThere([TodoNote].self, forKey: .notes)) ?? []
         question = try c.decodeIfPresent(TodoQuestion.self, forKey: .question)
+        goal = try c.decodeIfPresent(TodoGoalSnapshot.self, forKey: .goal)
         attempts = (try c.decodeIfThere(Int.self, forKey: .attempts)) ?? 0
         lastError = try c.decodeIfPresent(String.self, forKey: .lastError)
         result = try c.decodeIfPresent(String.self, forKey: .result)
@@ -218,6 +220,7 @@ public struct TodoItem: Codable, Identifiable, Equatable {
         try c.encode(askFirst, forKey: .askFirst); try c.encode(state.rawValue, forKey: .state); try c.encode(after, forKey: .after)
         if localOK { try c.encode(localOK, forKey: .localOK) }
         try c.encodeIfPresent(room, forKey: .room); try c.encodeIfPresent(originRoom, forKey: .originRoom); try c.encode(notes, forKey: .notes)
+        try c.encodeIfPresent(goal, forKey: .goal)
         try c.encodeIfPresent(question, forKey: .question); try c.encode(attempts, forKey: .attempts); try c.encodeIfPresent(lastError, forKey: .lastError)
         try c.encodeIfPresent(result, forKey: .result); try c.encode(assumptions, forKey: .assumptions); try c.encode(files, forKey: .files)
         try c.encodeIfPresent(report, forKey: .report); try c.encodeIfPresent(workers, forKey: .workers)
@@ -1604,10 +1607,42 @@ public struct TodoPhoto: Equatable {
     public var name: String
     public var id: UUID
 }
+
+// The checklist at the end of a TODO turn. AIChat owns the live goal.
+public struct TodoGoalSnapshot: Codable, Equatable {
+    public struct Line: Codable, Equatable {
+        public let id: Int
+        public let text: String
+        public let state: String
+        public let evidence: String?
+        public let reason: String?
+        public init(id: Int, text: String, state: String, evidence: String? = nil, reason: String? = nil) {
+            self.id = id; self.text = text; self.state = state; self.evidence = evidence; self.reason = reason
+        }
+        var label: String { "#\(id) \(text)" }
+        var listing: String {
+            "#\(id) [\(state)] \(text)" + (evidence.map { " — " + $0 } ?? "") + (reason.map { " — " + $0 } ?? "")
+        }
+    }
+    public let total: Int
+    public let done: Int
+    public let lines: [Line]
+    public let moved: Bool
+    public init(total: Int, done: Int, lines: [Line], moved: Bool) {
+        self.total = total; self.done = done; self.lines = lines; self.moved = moved
+    }
+    public var open: [Line] { lines.filter { $0.state == "todo" || $0.state == "doing" } }
+    public var blocked: [Line] { lines.filter { $0.state == "blocked" } }
+    public var listing: String { lines.map(\.listing).joined(separator: "\n") }
+}
+
 public struct TodoTurnEnd: Equatable {
     var error: String?
     var unreviewed = false   // a review card failed without a headline: the review could not be done
-    public init(error: String? = nil, unreviewed: Bool = false) { self.error = error; self.unreviewed = unreviewed }
+    var goal: TodoGoalSnapshot?
+    public init(error: String? = nil, unreviewed: Bool = false, goal: TodoGoalSnapshot? = nil) {
+        self.error = error; self.unreviewed = unreviewed; self.goal = goal
+    }
 }
 
 // Picks and starts TODOs (main thread). Wakes on Start, every 30 minutes, when a chat finishes and when the board
@@ -1912,40 +1947,57 @@ public final class TodoScheduler: ObservableObject {
         return (paths, photos)
     }
 
-    // A TODO chat stopped answering while its TODO still runs: the AI did not report. Each change checks again that it
-    // still runs: todo_edit (the tool thread) may mark it done after the list was read.
+    private static func askBlocked(_ item: inout TodoItem, _ blocked: [TodoGoalSnapshot.Line]) {
+        // A delegated answer cannot unblock a user's item. Keep the spent delegation until the user answers.
+        item.state = .needsYou; item.unreported = true
+        if item.delegated == 0 { item.standIns = 0 }
+        item.question = TodoQuestion(kind: .approval, reason: L("나머지는 끝났고, 네가 해야 할 항목만 남았어요", "Everything else is done; only items for you are left"),
+                                     items: blocked.map { .init(text: $0.label, recommended: $0.reason) })
+    }
+
+    // A chat stopped answering. Recheck inside the write: todo_edit may have marked it done since we read the list.
     func settle() {
         for item in store.current.items where item.state == .running {
             guard let room = item.room, !chats.answering.contains(room) else { continue }
             let turn = chats.ended(room)
-            let report = item.report
-            if let error = turn.error {
-                // Another chat writing the repository is not the TODO's fault: try again later.
-                let busy = ProjectWork.isBusy(error)
-                // aiThenPark: failing again after another AI's fix is not retried; it waits (and is parked) at once.
-                let helpedAgain = !busy && item.aiHelped > 0 && store.current.mode(item) == .aiThenPark
-                try? store.change(item.id) { t in
-                    guard t.state == .running else { return }
-                    if !busy { t.attempts += 1 }
+            let goal = turn.goal
+            let open = goal?.open ?? [], blocked = goal?.blocked ?? []
+            let ids = open.map { "#\($0.id)" }.joined(separator: ", ")
+            // Resume interruptions only on real progress (state, evidence or HEAD changed), with no time or retry cap.
+            let continuing = !open.isEmpty && goal?.moved == true
+            let resume = L("Goal 이어서: 남은 \(ids)", "Continuing Goal: remaining \(ids)")
+            let mode = store.current.mode(item)
+            try? store.change(item.id) { t in
+                guard t.state == .running else { return }
+                let report = t.report
+                t.report = nil; t.goal = goal
+                if let error = turn.error {
                     t.lastError = error
-                    // It had reported, then the review or the fixes failed: the next attempt looks at what is there first.
+                    // It had reported, then the review or the fixes failed: check what is there first.
                     if report != nil { t.interrupted = true }
-                    t.report = nil
-                    if helpedAgain {
+                    if continuing {
+                        t.state = .ready
+                        t.notes.append(TodoNote(kind: .retry, text: resume + L(" (사유: \(error.prefix(200)))", " (reason: \(error.prefix(200)))")))
+                        return
+                    }
+                    let busy = ProjectWork.isBusy(error)
+                    if !busy { t.attempts += 1 }
+                    let helpedAgain = !busy && t.aiHelped > 0 && mode == .aiThenPark
+                    if helpedAgain || t.attempts > Self.maxAttempts {
+                        let why = helpedAgain ? L("AI가 도와준 뒤에도 다시 실패했어요: ", "It failed again after an AI's help: ")
+                            : L("\(Self.maxAttempts)번 다시 시도했지만 실패했어요: ", "Failed after \(Self.maxAttempts) retries: ")
+                        let left = (open + blocked).map(\.listing).joined(separator: "\n")
                         t.state = .needsYou; t.unreported = true
-                        t.question = TodoQuestion(kind: .failed, reason: L("AI가 도와준 뒤에도 다시 실패했어요: ", "It failed again after an AI's help: ") + String(error.prefix(600)))
-                    } else if t.attempts > Self.maxAttempts {
-                        t.state = .needsYou; t.unreported = true
-                        t.question = TodoQuestion(kind: .failed, reason: L("\(Self.maxAttempts)번 다시 시도했지만 실패했어요: ", "Failed after \(Self.maxAttempts) retries: ") + String(error.prefix(600)))
+                        t.question = TodoQuestion(kind: .failed, reason: why + String(error.prefix(600)) + (left.isEmpty ? "" : "\n\n" + left))
                     } else {
                         t.state = .ready
                         if !busy { t.notes.append(TodoNote(kind: .retry, text: L("오류로 다시 시도해요: ", "Retrying after an error: ") + String(error.prefix(300)))) }
                     }
-                }
-            } else if let question = report?.question {
-                try? store.change(item.id) { t in
-                    guard t.state == .running else { return }
-                    t.report = nil
+                } else if var question = report?.question {
+                    let extra = blocked.map { $0.label + ($0.reason.map { " — " + $0 } ?? "") }
+                    let space = max(0, 3 - question.items.count)
+                    question.items += extra.prefix(space).map { .init(text: $0) }
+                    if extra.count > space { question.reason += "\n\n" + extra.dropFirst(space).joined(separator: "\n") }
                     // Asked again right after the decision was handed to it: the recommended answers go on once, then it failed.
                     let recommended = question.items.compactMap { q in q.recommended.map { q.text + " → " + $0 } }
                     if t.delegated == 1, !recommended.isEmpty {
@@ -1956,23 +2008,30 @@ public final class TodoScheduler: ObservableObject {
                         t.state = .needsYou; t.unreported = true; t.delegated = 0
                         t.question = TodoQuestion(kind: .failed, reason: L("판단을 위임받고도 다시 물었어요: ", "It asked again after the decision was handed to it: ") + question.reason, items: question.items)
                     } else { t.state = .needsYou; t.question = question; t.unreported = true; t.standIns = 0 }   // each question its own two steps
-                }
-            } else if let report, let summary = report.summary {
-                // The review could not be done: advice missed, not an error (the full test was the gate); a note says so.
-                let unreviewed = turn.unreviewed
-                try? store.change(item.id) { t in
-                    guard t.state == .running else { return }
-                    t.state = t.piece == .step ? .done : .review
-                    t.result = summary; t.assumptions = report.assumptions; t.files = report.files; t.report = nil
-                    t.question = nil; t.unreported = t.state == .review; t.delegated = 0
-                    t.lastError = nil
-                    if unreviewed { t.notes.append(TodoNote(kind: .system, text: L("검토 없이 진행했어요. 이유는 채팅의 검토 카드에 있어요.", "Went on without a review. The chat's review card says why."))) }
-                }
-            } else {
-                try? store.change(item.id) { t in
-                    guard t.state == .running else { return }
-                    t.state = .needsYou; t.unreported = true; t.report = nil
-                    t.question = TodoQuestion(kind: .noReport, reason: L("AI가 결과 보고(task_done/task_ask) 없이 끝냈어요. 채팅을 보고 정해 주세요.", "The AI ended without reporting (task_done/task_ask). Check the chat and decide."))
+                } else if let report, let summary = report.summary {
+                    t.result = summary; t.assumptions = report.assumptions; t.files = report.files
+                    t.question = nil; t.lastError = nil
+                    if turn.unreviewed { t.notes.append(TodoNote(kind: .system, text: L("검토 없이 진행했어요. 이유는 채팅의 검토 카드에 있어요.", "Went on without a review. The chat's review card says why."))) }
+                    if !open.isEmpty {
+                        t.state = .ready
+                        t.notes.append(TodoNote(kind: .retry, text: L("Goal 미완료: 남은 \(ids)", "Goal incomplete: remaining \(ids)")))
+                    } else if !blocked.isEmpty {
+                        Self.askBlocked(&t, blocked)
+                    } else {
+                        t.delegated = 0
+                        t.state = t.piece == .step ? .done : .review
+                        t.unreported = t.state == .review
+                    }
+                } else if continuing {
+                    t.state = .ready
+                    t.notes.append(TodoNote(kind: .retry, text: resume))
+                } else if open.isEmpty && !blocked.isEmpty {
+                    Self.askBlocked(&t, blocked)
+                } else {
+                    t.state = .needsYou; t.unreported = true
+                    let why = L("AI가 결과 보고(task_done/task_ask) 없이 끝냈어요. 채팅을 보고 정해 주세요.", "The AI ended without reporting (task_done/task_ask). Check the chat and decide.")
+                    let listing = goal?.listing ?? ""
+                    t.question = TodoQuestion(kind: .noReport, reason: why + (listing.isEmpty ? "" : "\n\n" + listing.prefix(1200)))
                 }
             }
         }

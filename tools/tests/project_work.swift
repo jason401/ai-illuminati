@@ -3637,15 +3637,21 @@ func testTodoGoal() {
         return .success("Blocked one left.")
     }
     store.startDrafts()
-    settle { store.current.item(a.id)?.state == .review }
+    settle { store.current.item(a.id)?.state == .needsYou }
     let roomA = store.current.item(a.id)!.room!
     let goalA = chat.conversation(roomA).goal
-    expect(calls.count == 2 && chat.conversation(roomA).turns.count == 1 && store.current.item(a.id)?.state == .review
+    expect(calls.count == 2 && chat.conversation(roomA).turns.count == 1 && store.current.item(a.id)?.state == .needsYou
            && goalA?.items.map(\.state) == [.done, .done, .done, .blocked] && goalA?.pausedBy == "blocked",
            "one item per answer: the work loop goes on in the same turn: \(calls) \(String(describing: goalA?.items.map(\.state)))")
     expect(reviews.count == 1 && reviews[0].contains("[Goal checklist this work had to finish") && reviews[0].contains("#4 [blocked]"),
            "the review checks the TODO's checklist: \(reviews.count)")
 
+    let waiting = store.current.item(a.id)!
+    expect(waiting.question?.kind == .approval && waiting.question?.items.count == 1 && waiting.question?.items.first?.text.hasPrefix("#4 ") == true
+           && waiting.question?.items.first?.recommended == "실기기에서 사용자가 확인해야 해요" && waiting.result == "fixture",
+           "task_done keeps the report and asks once for the remaining item")
+    expect(waiting.goal?.total == 4 && waiting.goal?.done == 3 && waiting.goal?.moved == true && waiting.goal?.blocked.first?.id == 4
+           && waiting.goal?.lines.first?.evidence == evidence && chat.ended(roomA).goal == nil, "snapshot saved only for the running TODO")
     // The goal never starts a turn in a TODO's chat: the scheduler opens its next attempt.
     chat.change(roomA) { $0.goal?.items[3].move(to: .todo); $0.goal?.pausedBy = nil }
     let turnsBefore = chat.conversation(roomA).turns.count
@@ -3654,23 +3660,37 @@ func testTodoGoal() {
     expect(chat.todoHolds(roomA) && !chat.anyRunning && chat.conversation(roomA).turns.count == turnsBefore, "a TODO's chat: no goal turn starts by itself")
     chat.change(roomA) { $0.goal = goalA }
 
-    // The second attempt (a change request) in the same chat: the checklist kept with its done items, the request added; another
+    calls = []; n = 0
+    handler = { _, context in
+        let goal = live(context)
+        expect(goal?.open.map(\.id) == [4] && goal?.items.last?.state == .todo && goal?.items.last?.reason == nil && goal?.doneCount == 3,
+               "answering reopens just the blocked item on the next attempt")
+        _ = goalTool("goal_update", ["updates": [["id": 4, "state": "done", "evidence": evidence]]], context)
+        expect(done(context).ok, "the answered item can finish")
+        return .success("Checked.")
+    }
+    store.answer(a.id, "실기기를 연결했어")
+    expect(store.current.item(a.id)?.state == .ready && store.current.item(a.id)?.question == nil, "the answer makes the TODO ready")
+    settle { store.current.item(a.id)?.state == .review }
+    expect(calls.count == 1 && store.current.item(a.id)?.goal?.done == 4, "all done goes to review")
+
+    // A change request in the same chat: the checklist kept with its done items, the request added; another
     // AI's answer in the user's place is no quote for skipped.
     try! store.change(a.id) { $0.notes.append(TodoNote(kind: .answer, text: "실기기는 빼도 돼", by: "Gemini")) }
     store.requestChanges(a.id, "버튼 색을 바꿔줘")
     calls = []; n = 0
     handler = { prompt, context in
         let goal = live(context)
-        expect(goal?.items.prefix(3).allSatisfy { $0.state == .done } == true && goal?.items.count == 5 && goal?.items[4].text == L("수정 요청: ", "Change request: ") + "버튼 색을 바꿔줘"
+        expect(goal?.items.prefix(4).allSatisfy { $0.state == .done } == true && goal?.items.count == 5 && goal?.items[4].text == L("수정 요청: ", "Change request: ") + "버튼 색을 바꿔줘"
                && prompt.contains("#5 [todo]"), "the same TODO keeps its checklist and adds the change request: \(goal?.listing ?? "nil")")
-        expect(!goalTool("goal_update", ["updates": [["id": 4, "state": "skipped", "user_quote": "실기기는 빼도 돼"]]], context), "skipped quoting another AI's answer is refused")
+        expect(!goalTool("goal_update", ["updates": [["id": 5, "state": "skipped", "user_quote": "실기기는 빼도 돼"]]], context), "skipped quoting another AI's answer is refused")
         _ = goalTool("goal_update", ["updates": [["id": 5, "state": "done", "evidence": evidence]]], context)
         expect(done(context).ok, "task_done after the request is done")
         return .success("Color changed.")
     }
     settle { store.current.item(a.id)?.state == .review && n > 0 }
     expect(store.current.item(a.id)?.room == roomA && calls.count == 1 && chat.conversation(roomA).goal?.items[4].state == .done
-           && chat.conversation(roomA).goal?.items[3].state == .blocked, "the second attempt finished the request in the same chat")
+           && chat.conversation(roomA).goal?.items[3].state == .done, "the next attempt finished the request in the same chat")
 
     // A TODO without steps in its detail: no goal until the AI sets one; task_done says so; the AI's goal is the TODO's.
     let b = try! store.add(title: "goal-b", detail: "README 오타를 고쳐줘", project: project, projectName: "P")
@@ -3700,10 +3720,13 @@ func testTodoGoal() {
         return .success("Easy one done.")
     }
     store.startDrafts()
-    settle { store.current.item(stuck.id)?.state == .review }
+    settle { store.current.item(stuck.id)?.state == .needsYou }
     let stuckGoal = store.current.item(stuck.id)?.room.flatMap { chat.conversation($0).goal }
     expect(calls.count == 3 && calls[0] != calls[1] && calls[1] == calls[2] && stuckGoal?.items[0].state == .blocked && stuckGoal?.items[0].by == "app"
            && stuckGoal?.items[1].state == .done, "a TODO's run: no progress, another AI, then that item blocked: \(calls) \(String(describing: stuckGoal?.items.map(\.state)))")
+
+    expect(store.current.item(stuck.id)?.question?.kind == .approval, "an app-blocked item also needs the user")
+    try! store.cancel(stuck.id)
 
     // task_ask ends the attempt though items are open: the user decides first. The user ends the goal; the next attempt's
     // task_done goes through with the open items left.
@@ -3725,8 +3748,26 @@ func testTodoGoal() {
     }
     store.answer(ask.id, "그만해도 돼")
     settle { store.current.item(ask.id)?.state == .review }
-    expect(calls.count == 1 && store.current.item(ask.id)?.result == "fixture", "the attempt after the user ended the goal reports: \(calls)")
-    for id in [a.id, b.id, stuck.id, ask.id] { store.accept(id) }
+    expect(calls.count == 1 && store.current.item(ask.id)?.result == "fixture" && store.current.item(ask.id)?.goal == nil, "the attempt after the user ended the goal reports: \(calls)")
+    for id in [a.id, b.id, ask.id] { store.accept(id) }
     expect(!chat.todoHolds(roomA), "a done TODO no longer holds its chat")
+
+    // A goal saved in the chat may belong to a different TODO, or to a previous turn that did use the goal loop.
+    let probe = try! store.add(title: "probe", detail: unit.detail, project: project, projectName: "P")
+    let probeRoom = chat.addChat(project, title: "probe", lock: nil)
+    try! store.change(probe.id) { $0.state = .running; $0.room = probeRoom }
+    var turn = ChatTurn(question: "probe")
+    turn.goalNote = "progress"
+    chat.change(probeRoom) { $0.turns = [turn]; $0.goal = made; $0.goal?.turnMoved = true }
+    expect(chat.ended(probeRoom).goal == nil, "another TODO's checklist is ignored")
+    chat.change(probeRoom) { $0.goal?.todoKey = ChatGoal.todoKey(probe); $0.turns[0].goalNote = nil }
+    expect(chat.ended(probeRoom).goal == nil, "a turn without the goal loop cannot reuse earlier progress")
+    chat.change(probeRoom) { $0.turns[0].goalNote = "progress"; $0.turns[0].stoppedBy = "user" }
+    expect(chat.ended(probeRoom).goal?.moved == false, "Stop suppresses automatic goal continuation")
+    chat.change(probeRoom) { $0.turns[0].stoppedBy = nil }
+    chat.pauseGoal(probeRoom)
+    scheduler.settle()
+    expect(store.current.item(probe.id)?.question?.kind == .noReport, "a paused goal cannot resume on progress alone")
+    try! store.cancel(probe.id)
     print("PASS: TODO goal (app checklist, goal_set refused, task_done waits for open items, sent back in the turn, kept across attempts, change request item, no stand-in quote, no goal turns in a TODO chat, no-steps TODO sets its own, review checklist, no progress then blocked, task_ask ends, ended goal)")
 }

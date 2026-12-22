@@ -69,9 +69,19 @@ extension Discussion: TodoChats {
         return reason
     }
     public func ended(_ room: UUID) -> TodoTurnEnd {
-        let turn = conversation(room).turns.last
+        let chat = conversation(room), turn = chat.turns.last
+        var snapshot: TodoGoalSnapshot?
+        // ProjectChat records a line even for no change. Without one a live goal belongs to an earlier turn.
+        // End on the goal card leaves the old open items in history. They must not restart the TODO.
+        if let goal = chat.goal, !goal.live || turn?.goalNote != nil, !(goal.finishedAt != nil && goal.pausedBy == "user"),
+           let todo = TodoStore.shared.current.items.first(where: { $0.room == room && $0.state == .running }),
+           goal.todoKey == ChatGoal.todoKey(todo) {
+            let lines = goal.items.map { TodoGoalSnapshot.Line(id: $0.id, text: $0.text, state: $0.state.rawValue, evidence: $0.evidence, reason: $0.reason) }
+            let paused = goal.pausedBy == "user" || turn?.stoppedBy == "user"
+            snapshot = TodoGoalSnapshot(total: lines.count, done: goal.doneCount, lines: lines, moved: !paused && goal.turnMoved == true)
+        }
         // Set by the review itself: a failed first reviewer that the next one replaced does not count, a too slow one does.
-        return TodoTurnEnd(error: turn?.error, unreviewed: turn?.unreviewed == true)
+        return TodoTurnEnd(error: turn?.error, unreviewed: turn?.unreviewed == true, goal: snapshot)
     }
     public func stop(_ room: UUID) { runToken(room)?.cancel() }
 

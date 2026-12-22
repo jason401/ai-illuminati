@@ -796,7 +796,77 @@ func testTodoSplitTool() {
     print("PASS: TODO split tools (switch off, refusals, changed files, first run only, full auto without a card, no resplit, task_pieces, board lines, declined card)")
 }
 
+// Settle a single turn without tick starting the next attempt, or opening any repository.
+private func checkTodoGoalSettlement() {
+    let store = TodoStore(url: todoStoreFile("goal-settle"))
+    let chats = StandInChats(), scheduler = TodoScheduler(chats: chats, store: store)
+    let project = ProjectBinding(root: "/tmp/goal-settle", common: "", remote: "", remoteURL: "")
+    let item = try! store.add(title: "settle", project: project, projectName: "fixture")
+    typealias Line = TodoGoalSnapshot.Line
+    let complete = Line(id: 1, text: "Build", state: "done", evidence: "build passed")
+    let blocked = Line(id: 2, text: "Connect", state: "blocked", reason: "Need device")
+    let pending = [complete, blocked, Line(id: 3, text: "Test", state: "doing"), Line(id: 4, text: "Save", state: "todo")]
+    let done = TodoReport(summary: "built", assumptions: ["fixture"], files: ["a.swift"])
+    func run(_ lines: [Line], moved: Bool = false, error: String? = nil, report: TodoReport? = nil,
+             attempts: Int = 0, step: Bool = false) -> TodoItem {
+        chats.failing = error
+        chats.goal = TodoGoalSnapshot(total: lines.count, done: lines.filter { ["done", "skipped"].contains($0.state) }.count, lines: lines, moved: moved)
+        try! store.change(item.id) { t in
+            t = item; t.state = .running; t.room = UUID(); t.attempts = attempts; t.report = report
+            if step { t.piece = .step }
+        }
+        scheduler.settle()
+        return store.current.item(item.id)!
+    }
+    let limit = TodoScheduler.maxAttempts
+    let timeout = "Time limit " + String(repeating: "x", count: 200) + "tail"
+    var t = run(pending, moved: true, error: timeout, attempts: limit)
+    expect(t.state == .ready && t.attempts == limit && t.notes.last?.kind == .retry && t.notes.last?.text.contains("#3, #4") == true
+           && t.notes.last?.text.contains(timeout.prefix(200)) == true && t.notes.last?.text.contains("tail") == false, "progress at timeout costs no attempt")
+    expect(t.goal == chats.goal && TodoStore(url: store.url).current.item(item.id)?.goal == t.goal, "the full goal survives a store reload")
+    let legacy = try! JSONEncoder().encode(item)
+    let decoded = try! JSONDecoder().decode(TodoItem.self, from: legacy)
+    expect(!String(decoding: legacy, as: UTF8.self).contains("\"goal\"") && decoded.goal == nil, "a TODO saved without a goal still loads")
+    t = run(pending, error: timeout)
+    expect(t.state == .ready && t.attempts == 1, "no progress costs an attempt")
+    t = run(pending, error: timeout, attempts: limit)
+    expect(t.question?.kind == .failed && t.question?.reason.contains("#3 [doing] Test") == true && t.question?.reason.contains("#1 [done]") == false,
+           "failed retries list only remaining work")
+    t = run(pending, moved: true)
+    expect(t.state == .ready && t.attempts == 0 && t.notes.last?.text.contains("#3, #4") == true, "progress without a report continues before asking")
+    t = run(pending)
+    expect(t.question?.kind == .noReport && t.question?.reason.hasSuffix(chats.goal!.listing) == true, "no progress without a report shows where work stopped")
+    t = run(pending, report: done)
+    expect(t.state == .ready && t.report == nil && t.notes.last?.text.contains("#3, #4") == true && t.attempts == 0, "open work after task_done takes priority")
+    t = run([complete, blocked], report: done)
+    expect(t.state == .needsYou && t.question?.kind == .approval && t.question?.items == [.init(text: "#2 Connect", recommended: "Need device")]
+           && t.result == done.summary && t.assumptions == done.assumptions && t.files == done.files, "blocked after task_done keeps the report")
+    let another = Line(id: 5, text: "Allow", state: "blocked", reason: "Need permission")
+    t = run([complete, blocked, another], moved: true)
+    expect(t.state == .needsYou && t.question?.kind == .approval && t.question?.items.map(\.text) == ["#2 Connect", "#5 Allow"], "blocked without a report asks once")
+    // A stand-in or delegated answer does not reopen a blocked goal. Repeating it must not delegate in a loop.
+    try! store.setList(item.listID, mode: .auto)
+    for report in [done, nil] {
+        t = run([blocked], report: report)
+        store.now = { Date().addingTimeInterval(TodoScheduler.autoAnswerDelay + 1) }
+        scheduler.standIn()
+        expect(store.current.item(item.id)?.delegated == 1, "first approval uses the normal automatic delegation")
+        try! store.change(item.id) { $0.state = .running; $0.report = report }
+        scheduler.settle()
+        t = store.current.item(item.id)!
+        expect(t.question?.kind == .approval && store.current.autoAnswerDue(t) == nil && store.current.standInDue(t) == nil,
+               "the same blocker waits for the user after delegation")
+        store.now = { Date() }
+    }
+    let q = TodoQuestion(kind: .choice, reason: "Choose", items: [.init(text: "One?"), .init(text: "Two?")])
+    t = run(pending + [another], moved: true, report: TodoReport(question: q))
+    expect(t.question?.id == q.id && t.question?.kind == .choice && t.question?.items.map(\.text) == ["One?", "Two?", "#2 Connect — Need device"]
+           && t.question?.reason == "Choose\n\n#5 Allow — Need permission", "task_ask includes blocked items, overflow in the reason")
+    expect(run([complete], report: done).state == .review && run([complete], report: done, step: true).state == .done, "completed step skips review")
+}
+
 func testTodoScheduler() {
+    checkTodoGoalSettlement()
     let project = todoProject("todo-project")
     let saved = TodoStore.shared
     let store = TodoStore(url: todoStoreFile("scheduler"))
@@ -2266,7 +2336,8 @@ private final class StandInChats: TodoChats {
     func folder(_ room: UUID) -> URL { URL(fileURLWithPath: AccountStore.home).appendingPathComponent("todo-standin-chats/" + room.uuidString) }
     func sentPhotos(_ room: UUID) -> Set<UUID> { [] }
     func start(room: UUID, question: String, photos: [TodoPhoto], review: Bool, extra: String) -> String? { questions.append(question); return nil }
-    func ended(_ room: UUID) -> TodoTurnEnd { TodoTurnEnd(error: failing) }
+    var goal: TodoGoalSnapshot?
+    func ended(_ room: UUID) -> TodoTurnEnd { TodoTurnEnd(error: failing, goal: goal) }
     func stop(_ room: UUID) {}
     func userWrote(_ room: UUID, since: Date) -> Bool { wrote.contains(room) }
     func standIn(room: UUID, brief: String, token: DebateCancellation, done: @escaping (TodoStandInReply) -> Void) {

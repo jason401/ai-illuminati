@@ -971,7 +971,11 @@ Public names and why (everything else stays internal: `ProjectError`, `ProjectTo
   and commits (ProjectChat). Without such a model the usual crew does it.
 - `TodoItem.pieceName`/`finishPlan` and `TaskLink.doneGate` (2026-12-22, TODO Goal 2/4): a TODO's run keeps AIChat's goal; the
   chat side reads which piece runs and the finish's own plan to make its checklist, and sets the gate that refuses task_done
-  while the goal has items todo or doing (AIProjects cannot see the goal).
+  while the goal has items todo or doing (AIProjects cannot see the live goal).
+- `TodoGoalSnapshot` and `Line` (TODO Goal 3/4): AIChat passes the matching running TODO's checklist through
+  `TodoTurnEnd.init(error:unreviewed:goal:)`. The scheduler saves it as `TodoItem.goal` for the board. The initializers
+  and fields carry counts (`total`, `done`), `moved` and `lines` (`id`, `text`, `state`, `evidence`, `reason`).
+  `open`, `blocked` and `listing` let the board and scheduler show the same remaining work. Tested by `testTodoGoal` and `testTodoScheduler`.
 - `ProjectChatSummary`, `ProjectChats.list`: what project code may read of a chat (id, time, project, lock, the open turn);
   `TodoProject` (`all`, its fields): the board's and todo_add's project list.
 - `ProjectWork` (`acquire`, `release`, `busy`, `isBusy`, `isHeld`, `busyKorean`/`busyEnglish`, `register`, `finish`, `active`,

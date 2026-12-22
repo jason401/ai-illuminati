@@ -664,6 +664,24 @@ TodoData.splitLine(_:) | func splitLine(_ item: TodoItem) -> TodoSplitLine?
 TodoData.standInDue(_:) | func standInDue(_ item: TodoItem) -> Date?
 TodoData.stopped(_:) | func stopped(_ item: TodoItem) -> Bool
 TodoData.workers(room:) | func workers(room: UUID) -> [String]?
+TodoGoalSnapshot | struct TodoGoalSnapshot
+TodoGoalSnapshot.Line | struct Line
+TodoGoalSnapshot.Line.evidence | let evidence: String?
+TodoGoalSnapshot.Line.id | let id: Int
+TodoGoalSnapshot.Line.init(from:) | init(from decoder: any Decoder) throws
+TodoGoalSnapshot.Line.init(id:text:state:evidence:reason:) | init(id: Int, text: String, state: String, evidence: String? = nil, reason: String? = nil)
+TodoGoalSnapshot.Line.reason | let reason: String?
+TodoGoalSnapshot.Line.state | let state: String
+TodoGoalSnapshot.Line.text | let text: String
+TodoGoalSnapshot.blocked | var blocked: [TodoGoalSnapshot.Line] { get }
+TodoGoalSnapshot.done | let done: Int
+TodoGoalSnapshot.init(from:) | init(from decoder: any Decoder) throws
+TodoGoalSnapshot.init(total:done:lines:moved:) | init(total: Int, done: Int, lines: [TodoGoalSnapshot.Line], moved: Bool)
+TodoGoalSnapshot.lines | let lines: [TodoGoalSnapshot.Line]
+TodoGoalSnapshot.listing | var listing: String { get }
+TodoGoalSnapshot.moved | let moved: Bool
+TodoGoalSnapshot.open | var open: [TodoGoalSnapshot.Line] { get }
+TodoGoalSnapshot.total | let total: Int
 TodoItem | struct TodoItem
 TodoItem.State | enum State
 TodoItem.State.cancelled | case cancelled
@@ -687,6 +705,7 @@ TodoItem.encode(to:) | func encode(to encoder: any Encoder) throws
 TodoItem.files | var files: [String]
 TodoItem.finishPlan | var finishPlan: (detail: String?, done: String?) { get }
 TodoItem.finishedAt | var finishedAt: Date?
+TodoItem.goal | var goal: TodoGoalSnapshot?
 TodoItem.id | var id: UUID
 TodoItem.init(from:) | init(from decoder: any Decoder) throws
 TodoItem.init(listID:title:detail:askFirst:after:originRoom:) | init(listID: UUID, title: String, detail: String = "", askFirst: Bool = false, after: [UUID] = [], originRoom: UUID? = nil)
@@ -870,7 +889,7 @@ TodoStore.update(_:) | @discardableResult func update<T>(_ edit: (inout TodoData
 TodoStore.url | let url: URL
 TodoStore.waitingForUser | var waitingForUser: Int { get }
 TodoTurnEnd | struct TodoTurnEnd
-TodoTurnEnd.init(error:unreviewed:) | init(error: String? = nil, unreviewed: Bool = false)
+TodoTurnEnd.init(error:unreviewed:goal:) | init(error: String? = nil, unreviewed: Bool = false, goal: TodoGoalSnapshot? = nil)
 UsageEntry | struct UsageEntry
 UsageEntry.count | var count: Int
 UsageEntry.init(count:lastUsed:recentChats:) | init(count: Int = 0, lastUsed: Date, recentChats: [UUID] = [])

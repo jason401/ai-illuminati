@@ -97,6 +97,9 @@ public enum EyeStepCheck {
             if appChanged { return .verified(signal: "app") }
             if titleChanged { return .verified(signal: "title") }
             return .unconfirmed
+        case .quitApp:
+            if appChanged { return .verified(signal: "app") }
+            return .unconfirmed
         case .openURL:
             if appChanged { return .verified(signal: "app") }
             if titleChanged { return .verified(signal: "title") }

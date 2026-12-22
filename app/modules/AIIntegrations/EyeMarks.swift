@@ -5,8 +5,11 @@ import ImageIO
 import AILocalization
 
 // Eye of Providence's numbered screen targets (W4): reads interactive Accessibility elements from the front window off
-// the main thread (0.4 s budget, so the UI never stalls), falls back to Vision OCR only when AX exposes almost nothing,
-// ranks and trims to at most 25 numbered marks (#1..#25), and formats them as text lines with 0..1000 display boxes.
+// the main thread (0.4 s budget, so the UI never stalls), adds Vision OCR text when AX exposes almost nothing or nothing
+// the goal names (web pages and Electron apps often hide their controls from AX), ranks them by the goal's words and
+// their Korean/English UI synonyms, trims to at most `limit` numbered marks (25 for the local model, whose prompt grows
+// every step; 60 for a cloud model, which picks numbers far better than it points), and formats them as text lines with
+// 0..1000 display boxes.
 // No badges are drawn onto screenshots so W11's vision KV cache remains reusable.
 public struct EyeMark: Equatable {
     public enum Source: Equatable { case ax, ocr }
@@ -61,7 +64,9 @@ public enum EyeMarks {
 
     // MARK: Live collection (off main thread, 0.4 s cap)
 
-    public static func collect(display: CGRect, goal: String = "", png: Data? = nil) async -> EyeMarkSnapshot? {
+    /// `unnamed`: read the text too when no AX label has the goal's words (the cloud model's steps take seconds anyway;
+    /// the local model's take a quarter of one, so it reads text only when AX shows almost nothing).
+    public static func collect(display: CGRect, goal: String = "", png: Data? = nil, limit: Int = maxCount, unnamed: Bool = false) async -> EyeMarkSnapshot? {
         let info: (pid: pid_t, bundle: String)? = await MainActor.run {
             guard AXIsProcessTrusted(),
                   let front = NSWorkspace.shared.frontmostApplication,
@@ -72,8 +77,8 @@ public enum EyeMarks {
         var raw = await Task.detached(priority: .userInitiated) {
             Self.readAX(pid: info.pid, display: display, budget: Self.readBudget)
         }.value
-        // Fall back to Vision OCR only when AX exposes almost no interactive elements (e.g. canvas/game/Electron).
-        if raw.count < 3, let png,
+        // Vision OCR when AX exposes almost no interactive elements (canvas, game, Electron) or none the goal names.
+        if needsOCR(raw, goal: unnamed ? goal : ""), let png,
            let src = CGImageSourceCreateWithData(png as CFData, nil),
            let cg = CGImageSourceCreateImageAtIndex(src, 0, nil),
            let ocrLines = try? await MacControl.recognizeText(cg) {
@@ -92,7 +97,7 @@ public enum EyeMarks {
                 }
             }
         }
-        let chosen = select(raw, goal: goal, display: display, limit: maxCount)
+        let chosen = select(raw, goal: goal, display: display, limit: limit)
         return EyeMarkSnapshot(appBundle: info.bundle, appPID: info.pid, display: display, marks: chosen)
     }
 
@@ -211,11 +216,12 @@ public enum EyeMarks {
     /// and assigns #1..#N.
     public static func select(_ candidates: [EyeMark], goal: String, display: CGRect, limit: Int = maxCount) -> [EyeMark] {
         let visible = candidates.filter { !$0.label.isEmpty && $0.box.width > 1 && $0.box.height > 1 && display.intersects($0.box) }
-        let tokens = goal.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init).filter { $0.count >= 2 }
+        let tokens = words(goal)
+        let synonyms = Self.synonyms(goal)
         let wantsNewest = ["최신", "최근", "방금", "latest", "newest", "most recent"].contains { goal.lowercased().contains($0) }
         let ranked = visible.enumerated().sorted { a, b in
-            let sa = score(a.element, tokens: tokens, wantsNewest: wantsNewest)
-            let sb = score(b.element, tokens: tokens, wantsNewest: wantsNewest)
+            let sa = score(a.element, tokens: tokens, synonyms: synonyms, wantsNewest: wantsNewest)
+            let sb = score(b.element, tokens: tokens, synonyms: synonyms, wantsNewest: wantsNewest)
             if sa != sb { return sa > sb }
             return a.offset < b.offset
         }
@@ -229,15 +235,65 @@ public enum EyeMarks {
         }
     }
 
-    private static func score(_ mark: EyeMark, tokens: [String], wantsNewest: Bool) -> Double {
+    private static func score(_ mark: EyeMark, tokens: [String], synonyms: [String], wantsNewest: Bool) -> Double {
         var s: Double = mark.source == .ax ? 10 : 4
         if MacControl.pressRoles.contains(mark.role) { s += 5 }
         else if ["textfield", "textarea", "searchfield", "combobox"].contains(mark.role) { s += 4 }
         else if mark.role == "row" || mark.role == "cell" { s += 3 }
         let lower = mark.label.lowercased()
-        for t in tokens where lower.contains(t) { s += 20 }
+        var named = false
+        for t in tokens where lower.contains(t) { s += 20; named = true }
+        // "보내기 눌러" on an English "Send" button, "search" on "검색": the other language's word counts a little less.
+        if !named, synonyms.contains(where: { lower.contains($0) }) { s += 15 }
         if wantsNewest, let rank = mark.dateRank { s += 15 + rank / 1e12 }
         return s
+    }
+
+    // Words of a goal that can name a control: two letters or more, without the verbs and fillers of an order.
+    static let fillers: Set<String> = ["눌러", "눌러줘", "클릭", "클릭해", "클릭해줘", "선택", "선택해", "선택해줘", "열어", "열어줘", "해줘", "해",
+                                       "버튼", "좀", "그거", "저거", "이거", "click", "press", "tap", "open", "select", "the", "button", "please"]
+    static func words(_ goal: String) -> [String] {
+        goal.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init).filter { $0.count >= 2 && !fillers.contains($0) }
+    }
+
+    // Common UI words in Korean and English: a goal in one language ranks a control labeled in the other.
+    static let synonymGroups: [[String]] = [
+        ["보내기", "전송", "send"], ["검색", "찾기", "search", "find"], ["저장", "save"], ["닫기", "close"], ["열기", "open"],
+        ["새로고침", "refresh", "reload"], ["설정", "환경설정", "settings", "preferences"], ["취소", "cancel"], ["확인", "ok", "confirm"],
+        ["삭제", "지우기", "delete", "remove", "trash"], ["다음", "next"], ["이전", "previous", "prev"], ["뒤로", "back"], ["앞으로", "forward"],
+        ["복사", "copy"], ["붙여넣기", "paste"], ["잘라내기", "cut"], ["로그인", "sign in", "log in", "login"], ["로그아웃", "sign out", "log out"],
+        ["공유", "share"], ["답장", "reply"], ["전달", "forward"], ["새로 만들기", "새로만들기", "new"], ["추가", "add"], ["편집", "수정", "edit"],
+        ["다운로드", "download"], ["업로드", "upload"], ["재생", "play"], ["일시정지", "pause"], ["메뉴", "menu"], ["홈", "home"],
+        ["파일", "file"], ["보기", "view"], ["도움말", "help"], ["창", "window"], ["탭", "tab"], ["주소", "address", "url"],
+        ["받은편지함", "받은 편지함", "inbox"], ["보낸편지함", "sent"], ["첨부", "attach"], ["작성", "compose"], ["완료", "done"],
+        ["계속", "continue"], ["동의", "agree", "accept"], ["거부", "decline"], ["허용", "allow"], ["예", "yes"], ["아니요", "no"],
+        ["알림", "notifications"], ["프로필", "profile"], ["계정", "account"], ["목록", "list"], ["더보기", "more"], ["필터", "filter"],
+        ["정렬", "sort"], ["인쇄", "print"], ["실행 취소", "undo"], ["다시 실행", "redo"], ["즐겨찾기", "favorites", "bookmark"],
+    ]
+    /// The other-language words for the UI words the goal says (lowercased); empty when it says none.
+    static func synonyms(_ goal: String) -> [String] {
+        let lower = goal.lowercased()
+        let said = Set(lower.split { !$0.isLetter && !$0.isNumber }.map(String.init))
+        var out: [String] = []
+        for group in synonymGroups where group.contains(where: { word in
+            // English words whole ("tab" is not in "table"); Korean inside a word ("검색창에"), but one letter ("창", "예") whole.
+            word.contains(" ") ? lower.contains(word) : word.unicodeScalars.allSatisfy(\.isASCII) || word.count < 2 ? said.contains(word) : lower.contains(word)
+        }) {
+            out += group.filter { !lower.contains($0) }
+        }
+        return out
+    }
+
+    /// Whether to read the screen's text too: AX shows almost nothing, or the goal names a control and no AX label has
+    /// its words or their synonyms (a web page or an Electron app that hides it from AX).
+    static func needsOCR(_ raw: [EyeMark], goal: String) -> Bool {
+        if raw.count < 3 { return true }
+        let wanted = words(goal) + synonyms(goal)
+        guard !wanted.isEmpty else { return false }
+        return !raw.contains { mark in
+            let lower = (mark.label + " " + (mark.value ?? "")).lowercased()
+            return wanted.contains { lower.contains($0) }
+        }
     }
 
     /// Text lines for the model prompt: `#7 button "Send" [x1,y1,x2,y2]` (0..1000 of display).

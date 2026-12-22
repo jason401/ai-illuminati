@@ -30,6 +30,9 @@ public enum EyeSpeech {
     static let replies: Set<String> = ["응", "어응", "네", "예", "넵", "넹", "ㅇㅇ", "그래", "맞아", "아니", "아니요", "아니오", "아뇨",
                                        "ok", "okay", "yes", "yeah", "yep", "no", "nope"]
 
+    /// The languages Eye listens in (Settings › Eye): Apple's on-device transcriber hears one per listening.
+    public static let languages: [(id: String, title: String)] = [("ko-KR", "한국어"), ("en-US", "English")]
+
     public static func heard(_ text: String) -> Heard {
         let trimmed = text.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters))
         let key = String(trimmed.lowercased().filter { !$0.isWhitespace && !$0.isPunctuation })
@@ -178,15 +181,33 @@ public enum EyeSpeech {
     public var clause: ((UUID, String) -> Void)?
     /// W7: fired briefly after volatile text pauses (~0.2 s) so the app may run a speculative decide on clean checkpoint C.
     public var paused: ((UUID, String) -> Void)?
-    /// A step while starting (the first download of the Korean transcriber).
+    /// A step while starting (the first download of the language's transcriber).
     public var said: ((String) -> Void)?
     /// Why listening stopped by itself: no permission, no transcriber, the microphone went away.
     public var failed: ((String) -> Void)?
     /// Current utterance's turn ID.
     public var currentTurnID: UUID { phrase.turnID }
-    /// Visible UI labels supplied as context words for hearing correction and transcriber hints (W10).
+    /// Visible UI labels supplied as context words for hearing correction and transcriber hints (W10): the transcriber
+    /// gets them as contextual strings, so "Send" or "받은 편지함" on screen is heard as written.
     public private(set) var contextWords: [String] = []
-    public func setContextWords(_ words: [String]) { contextWords = Array(words.prefix(40)) }
+    public func setContextWords(_ words: [String]) {
+        var seen = Set<String>()
+        let next = Array(words.map { String($0.prefix(40)) }.filter { !$0.isEmpty && seen.insert($0).inserted }.prefix(40))
+        guard next != contextWords else { return }
+        contextWords = next
+        applyContext()
+    }
+    private func applyContext() {
+        guard let analyzer else { return }
+        let context = AnalysisContext()
+        context.contextualStrings[.general] = contextWords
+        Task { try? await analyzer.setContext(context) }
+    }
+    /// The language heard (Settings › Eye): one at a time, as Apple's transcriber hears one.
+    public let language: String
+    /// Voice Processing (echo cancelling) only when Eye speaks answers: it keeps Eye from hearing itself but makes the
+    /// microphone duller, so without spoken answers the plain microphone is used.
+    public let echo: Bool
     /// W6: whether on-device TTS is currently speaking and whether Voice Processing AEC is active on this audio device.
     public private(set) var isSpeaking = false
     public private(set) var aecActive = false
@@ -210,7 +231,10 @@ public enum EyeSpeech {
     private var specTimer: Task<Void, Never>?
     private var phrase = EyeSpeech.Phrase()
 
-    public init() {}
+    public init(language: String = EyeSpeech.languages[0].id, echo: Bool = true) {
+        self.language = EyeSpeech.languages.contains { $0.id == language } ? language : EyeSpeech.languages[0].id
+        self.echo = echo
+    }
 
     public func start() async {
         guard !listening else { return }
@@ -227,13 +251,17 @@ public enum EyeSpeech {
             default: throw Why(Self.noMicrophone)
             }
             guard live else { return }
+            let english = language.hasPrefix("en")
             guard SpeechTranscriber.isAvailable,
-                  let locale = await SpeechTranscriber.supportedLocale(equivalentTo: Locale(identifier: "ko-KR")) else {
-                throw Why(L("이 Mac에서는 한국어 받아쓰기를 쓸 수 없어요.", "Korean transcription is not available on this Mac."))
+                  let locale = await SpeechTranscriber.supportedLocale(equivalentTo: Locale(identifier: language)) else {
+                throw Why(english ? L("이 Mac에서는 영어 받아쓰기를 쓸 수 없어요.", "English transcription is not available on this Mac.")
+                                  : L("이 Mac에서는 한국어 받아쓰기를 쓸 수 없어요.", "Korean transcription is not available on this Mac."))
             }
-            let transcriber = SpeechTranscriber(locale: locale, transcriptionOptions: [], reportingOptions: [.volatileResults, .fastResults], attributeOptions: [])
+            // No fastResults: it trades accuracy for a little speed, and the sentence waits for a pause anyway.
+            let transcriber = SpeechTranscriber(locale: locale, transcriptionOptions: [], reportingOptions: [.volatileResults], attributeOptions: [])
             if let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
-                said?(L("한국어 받아쓰기 파일 받는 중 (처음 한 번)", "Getting Korean transcription (once)"))
+                said?(english ? L("영어 받아쓰기 파일 받는 중 (처음 한 번)", "Getting English transcription (once)")
+                              : L("한국어 받아쓰기 파일 받는 중 (처음 한 번)", "Getting Korean transcription (once)"))
                 try await request.downloadAndInstall()
             }
             guard live else { return }
@@ -245,6 +273,7 @@ public enum EyeSpeech {
             try await analyzer.start(inputSequence: stream)
             guard live else { await analyzer.cancelAndFinishNow(); return }
             self.analyzer = analyzer
+            if !contextWords.isEmpty { applyContext() }
             targetFormat = format
             input = continuation
             tasks.append(Task { [weak self] in
@@ -258,7 +287,7 @@ public enum EyeSpeech {
                     self.fail(L("받아쓰기가 멈췄어요: ", "Transcription stopped: ") + error.localizedDescription)
                 }
             })
-            try startAudioEngine(format: format, continuation: continuation, mine: mine, enableVP: true)
+            try startAudioEngine(format: format, continuation: continuation, mine: mine, enableVP: echo)
         } catch {
             guard live else { return }
             fail((error as? Why)?.text ?? error.localizedDescription)
@@ -343,7 +372,7 @@ public enum EyeSpeech {
             return
         }
         recentRestarts.append(now)
-        let preferVP = recentRestarts.count <= 3
+        let preferVP = echo && recentRestarts.count <= 3
         restartTask?.cancel()
         stopSpeaking()
         teardownAudioEngine()

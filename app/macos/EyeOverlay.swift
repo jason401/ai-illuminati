@@ -5,7 +5,8 @@ import AILocalization
 import AIIntegrations
 
 // Eye of Providence's persistent screen guidance overlays (W5) and answer speech bubbles (W6):
-// - One click-through transparent NSPanel per display (ignoresMouseEvents = true), excluded from EyeScreen's capture
+// - One click-through transparent NSPanel per display (ignoresMouseEvents = true), each drawing the marks on its own
+//   display (the selected display may be a second monitor), excluded from EyeScreen's capture
 //   automatically because it belongs to AI Illuminati's PID.
 // - Each annotation stays until cleared ("지워", Settings [모두 지우기], or clicking its own small clickable X window).
 // - Stores `lastPointed` so "그거 눌러" clicks the target Eye just pointed at.
@@ -71,8 +72,7 @@ struct EyeAnnotation: Identifiable, Equatable {
     private(set) var style = EyeOverlayStyle.load()
     private(set) var lastPointed: (mark: EyeMark?, point: CGPoint)?
 
-    private var canvas: NSPanel?
-    private var canvasView: EyeOverlayCanvas?
+    private var canvases: [(panel: NSPanel, view: EyeOverlayCanvas)] = []   // one per display, in NSScreen.screens' order
     private var dismissWindows: [UUID: NSPanel] = [:]
     private var cursorPanel: NSPanel?
 
@@ -152,7 +152,7 @@ struct EyeAnnotation: Identifiable, Equatable {
         lastPointed = nil
         dismissWindows.values.forEach { $0.orderOut(nil) }
         dismissWindows.removeAll()
-        canvas?.orderOut(nil)
+        canvases.forEach { $0.panel.orderOut(nil) }
         return n
     }
 
@@ -188,35 +188,49 @@ struct EyeAnnotation: Identifiable, Equatable {
     // MARK: Rendering (only when AppKit has a running screen)
 
     private func redraw() {
-        guard NSApp?.isRunning == true, let screen = NSScreen.screens.first else { return }
+        guard NSApp?.isRunning == true, let main = NSScreen.screens.first else { return }
         if items.isEmpty {
-            canvas?.orderOut(nil)
+            canvases.forEach { $0.panel.orderOut(nil) }
             dismissWindows.values.forEach { $0.orderOut(nil) }
             dismissWindows.removeAll()
             return
         }
-        let frame = screen.frame
-        if canvas == nil {
-            let p = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        // Every display gets its canvas (Eye may look at a second one), drawing only the marks that fall on it.
+        let screens = NSScreen.screens
+        while canvases.count < screens.count {
+            let p = NSPanel(contentRect: screens[canvases.count].frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
             p.level = .screenSaver
             p.isOpaque = false
             p.backgroundColor = .clear
             p.ignoresMouseEvents = true
             p.hasShadow = false
             p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
-            let v = EyeOverlayCanvas(frame: NSRect(origin: .zero, size: frame.size))
+            let v = EyeOverlayCanvas(frame: NSRect(origin: .zero, size: screens[canvases.count].frame.size))
             p.contentView = v
-            canvas = p
-            canvasView = v
+            canvases.append((p, v))
         }
-        canvas?.setFrame(frame, display: false)
-        canvasView?.frame = NSRect(origin: .zero, size: frame.size)
-        canvasView?.items = items
-        canvasView?.style = style
-        canvasView?.screenHeight = frame.height
-        canvasView?.needsDisplay = true
-        canvas?.orderFrontRegardless()
-        syncDismissButtons(screenHeight: frame.height)
+        for (i, canvas) in canvases.enumerated() {
+            guard i < screens.count else { canvas.panel.orderOut(nil); continue }
+            let frame = screens[i].frame
+            let mine = items.filter { Self.onDisplay($0.rect, frame: frame, mainHeight: main.frame.height) }
+            guard !mine.isEmpty else { canvas.panel.orderOut(nil); continue }
+            canvas.panel.setFrame(frame, display: false)
+            canvas.view.frame = NSRect(origin: .zero, size: frame.size)
+            canvas.view.items = mine
+            canvas.view.style = style
+            canvas.view.mainHeight = main.frame.height
+            canvas.view.origin = frame.origin
+            canvas.view.needsDisplay = true
+            canvas.panel.orderFrontRegardless()
+        }
+        syncDismissButtons(screenHeight: main.frame.height)
+    }
+
+    /// Whether a mark (global CG rectangle, top-left origin of the main display) shows on the display at Cocoa `frame`,
+    /// its label above it included.
+    nonisolated static func onDisplay(_ rect: CGRect, frame: CGRect, mainHeight: CGFloat) -> Bool {
+        let cocoa = CGRect(x: rect.minX, y: mainHeight - rect.maxY, width: rect.width, height: rect.height)
+        return cocoa.insetBy(dx: -12, dy: -40).intersects(frame)
     }
 
     // Each annotation gets its own tiny clickable X window at its top-left corner because the main overlay passes clicks through.
@@ -274,7 +288,8 @@ struct EyeAnnotation: Identifiable, Equatable {
 private final class EyeOverlayCanvas: NSView {
     var items: [EyeAnnotation] = []
     var style = EyeOverlayStyle.load()
-    var screenHeight: CGFloat = 900
+    var mainHeight: CGFloat = 900                // the main display's height: CG's top-left origin to Cocoa's
+    var origin: CGPoint = .zero                  // this canvas's display in Cocoa coordinates
 
     override func draw(_ dirtyRect: NSRect) {
         NSColor.clear.setFill()
@@ -283,7 +298,7 @@ private final class EyeOverlayCanvas: NSView {
         let fg = style.foregroundColor
         for item in items {
             let alpha: CGFloat = item.faded ? 0.35 : 0.95
-            let cocoaRect = NSRect(x: item.rect.minX, y: screenHeight - item.rect.maxY, width: item.rect.width, height: item.rect.height)
+            let cocoaRect = NSRect(x: item.rect.minX - origin.x, y: mainHeight - item.rect.maxY - origin.y, width: item.rect.width, height: item.rect.height)
             switch item.kind {
             case .circle:
                 let pad: CGFloat = 8

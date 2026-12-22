@@ -41,6 +41,7 @@ public enum EyeHands {
         case openURL(String)
         case type(String)
         case key(String)
+        case quitApp(String?)          // bundle ID; nil: the front app. Always a card (⌘Q is one of MacControl's risky keys).
     }
 
     /// Registers a numbered mark snapshot on the session so `.mark(N, ...)` resolves live AX elements and runs AXPress
@@ -80,7 +81,13 @@ public enum EyeHands {
         case .type(let text): return .act(.type(text))
         case .key(let keys): return allowedKey(keys) ? .act(.key(keys)) : .refuse(L("그 키는 아직 못 눌러: ", "That key is not allowed yet: ") + keys)
         case .closeWindow: return .act(.key("cmd+w"))
-        case .quit: return .refuse(L("앱 끄기는 아직 못 해 (확인 카드가 먼저 필요해).", "Quitting apps is not available yet (it needs a card first)."))
+        case .quit(let name):
+            guard let name else { return .act(.quitApp(nil)) }
+            switch EyeApps.shared.match(name) {
+            case .one(let app): return .act(.quitApp(app.bundleID))
+            case .ambiguous(let list): return .ask(EyeApps.askChoices(list))
+            case .none: return .look
+            }
         case .locate, .ask: return .look
         case .clear, .styleOverlay: return .refuse("")
         case .stop, .declined: return .refuse(L("안 할게.", "OK, not doing it."))
@@ -267,6 +274,15 @@ public enum EyeHands {
         let point: CGPoint?
         var destination: CGPoint?
         switch action {
+        case .quitApp(let bundle):
+            guard let session = MacControl.session(scope), AXIsProcessTrusted(), seen.front != nil else { return stale }
+            let running = bundle.map { NSRunningApplication.runningApplications(withBundleIdentifier: $0).first }
+                ?? NSWorkspace.shared.frontmostApplication
+            guard let app = running, !app.isTerminated else { return L("그 앱은 켜져 있지 않아요.", "That app is not running.") }
+            if !allowedApp(app.bundleIdentifier) { return covered }
+            session.eyeCard = card
+            session.recheck = { check() ?? (app.isTerminated ? stale : nil) }
+            return session.recheck?()
         case .openApp, .openURL:
             if case .openApp(let bundle) = action {
                 if !allowedApp(bundle) { return covered }
@@ -438,6 +454,20 @@ public enum EyeHands {
         case .key(let keys):
             guard allowedKey(keys) else { return (false, L("허용하지 않은 키예요: ", "That key is not allowed: ") + keys) }
             result = await MacControl.perform("mac_key", ["keys": keys.lowercased().replacingOccurrences(of: " ", with: "")], scope: scope)
+        case .quitApp(let bundle):
+            // To the front first (through the apps rule), then ⌘Q there: MacControl asks with a card for it every time.
+            if let bundle, NSWorkspace.shared.frontmostApplication?.bundleIdentifier != bundle {
+                let opened = await MacControl.perform("mac_open", ["app": bundle], scope: scope)
+                if opened["isError"] as? Bool == true { result = opened; break }
+                let until = Date().addingTimeInterval(3)
+                while Date() < until, NSWorkspace.shared.frontmostApplication?.bundleIdentifier != bundle {
+                    try? await Task.sleep(nanoseconds: 100_000_000)
+                }
+                guard NSWorkspace.shared.frontmostApplication?.bundleIdentifier == bundle else {
+                    return (false, L("앱을 앞으로 가져오지 못했어요.", "Could not bring the app to the front."))
+                }
+            }
+            result = await MacControl.perform("mac_key", ["keys": "cmd+q"], scope: scope)
         }
         let text = ((result["content"] as? [[String: Any]])?.first?["text"] as? String) ?? ""
         return (result["isError"] as? Bool != true, text)

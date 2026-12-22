@@ -1,5 +1,6 @@
 import AppKit
 import AVFoundation
+import ImageIO
 import AIAccounts
 import AILocalization
 @testable import AIChat
@@ -103,8 +104,13 @@ func testEye() {
            && literal("search a&b") == .openURL("https://www.google.com/search?q=a%26b"), "a search is a search page, its words escaped")
     expect(literal("type Hello World") == .type("Hello World") && literal("한글이라고 입력해") == .type("한글"),
            "literal typing preserves case and spacing")
-    expect(EyeHands.plain(.quit("Safari")).map { if case .refuse = $0 { return true }; return false } == true
-           && EyeHands.plain(.model("가장 최신 메일 열어")) == .look && EyeHands.plain(.newTab) == nil, "a refusal says why; the model looks")
+    expect(EyeHands.plain(.quit(nil)) == .act(.quitApp(nil)) && EyeHands.plain(.stop).map { if case .refuse = $0 { return true }; return false } == true
+           && EyeHands.plain(.model("가장 최신 메일 열어")) == .look && EyeHands.plain(.newTab) == nil,
+           "quitting the front app is ⌘Q's card; a refusal says why; the model looks")
+    if case .act(.quitApp(let bundle))? = EyeHands.plain(.quit("Safari")) { expect(bundle != nil, "a named app is quit by its bundle") }
+    let stQuit = EyeStepState(frontBundle: "com.apple.Safari", windowTitle: "Start", focusedRole: nil, focusedValue: nil, screenChanged: false)
+    expect(EyeStepCheck.verify(action: .quitApp(nil), before: stQuit, after: EyeStepState(frontBundle: "com.apple.finder", windowTitle: nil, focusedRole: nil, focusedValue: nil, screenChanged: true)) == .verified(signal: "app")
+           && EyeStepCheck.verify(action: .quitApp(nil), before: stQuit, after: stQuit) == .unconfirmed, "a quit is verified by the front app changing")
     let drag = EyeEngine.Answer.from(["action": ["do": "drag"], "point": [10, 11], "destination": [72, 73], "valid": true])
     expect(drag.point == CGPoint(x: 10, y: 11) && drag.destination == CGPoint(x: 72, y: 73), "drag endpoints are separate")
     // W3: EyeApps pure matching (exact, alias, Jamo typo, ambiguous prefix) and live Mac scan.
@@ -684,6 +690,7 @@ func testEye() {
                    "pillTitle has no duplicate status symbols: \(t)")
         }
     }
+    testEyeCloud()
     MainActor.assumeIsolated {
         // Headless check (no desktop NSPanel shown): off-state minimize stays hidden and turnOff clears overlays.
         let eye = EyeController.shared
@@ -694,4 +701,101 @@ func testEye() {
         expect(!eye.panel.isMinimized && !eye.panel.isVisible && EyeOverlay.shared.items.isEmpty,
                "explicit turnOff clears overlays and never leaves a pill")
     }
+}
+
+// Eye's Auto brain (EyeCloud, CloudPick), the cloud limits, the marks it gets and the overlay on a second display.
+private func testEyeCloud() {
+    // Who may see the screen: personal Claude or ChatGPT with its screen rule not off; never Enterprise, never Gemini.
+    let claude = Account(id: "eye-cloud-c-\(UUID().uuidString)", provider: .claude, name: "개인")
+    let school = Account(id: "eye-cloud-s-\(UUID().uuidString)", provider: .claude, name: "학교")
+    let codex = Account(id: "eye-cloud-x-\(UUID().uuidString)", provider: .codex, name: "개인")
+    let gemini = Account(id: "eye-cloud-g-\(UUID().uuidString)", provider: .gemini, name: "개인")
+    expect(!EyeCloud.allowed(claude), "the screen rule is off by default: no account sees the screen")
+    for a in [claude, school, codex, gemini] { AICapabilities.set(.ask, for: a, .screen) }
+    expect(EyeCloud.allowed(claude) && EyeCloud.allowed(codex) && !EyeCloud.allowed(school) && !EyeCloud.allowed(gemini),
+           "screen on (ask counts): personal Claude and ChatGPT; Enterprise and Gemini never")
+    let models: (Account) -> [String] = { _ in ["gpt-6.3-astra", "gpt-6-luna"] }
+    let first = EyeCloud.pick([gemini, school, codex, claude], usage: [:], online: true, models: models)
+    expect(first?.account.id == claude.id && first?.model == "haiku" && first?.effort == "low", "Claude Haiku first, low effort")
+    var out = AIUsage(name: "u"); out.fiveHour = UsageWindow(usedPercent: 100, resetsAt: nil)
+    let second = EyeCloud.pick([gemini, school, codex, claude], usage: [claude.id: out], online: true, models: models)
+    expect(second?.account.id == codex.id && second?.model == "gpt-6-luna" && second?.effort == "low",
+           "Claude out of usage: ChatGPT's smallest, never the school Claude")
+    expect(EyeCloud.pick([claude, codex], usage: [:], online: false, models: models) == nil
+           && EyeCloud.pick([school, gemini], usage: [:], online: true, models: models) == nil, "offline or nobody allowed: the local model")
+    AICapabilities.set(.off, for: claude, .screen)
+    expect(EyeCloud.pick([claude], usage: [:], online: true, models: models) == nil, "screen turned off again: never picked")
+    expect(CloudPick.title(CloudPick.Pick(account: codex, model: "gpt-6-luna", effort: "low")).hasPrefix("ChatGPT (개인) · "), "the panel names the account and model")
+
+    // The reply: the first JSON object, also in a fence; numbers as strings; positions 0…1000 of the screen to points.
+    let screen = CGSize(width: 1512, height: 982)
+    let fenced = EyeCloud.parse("Sure.\n```json\n{\"action\": \"click\", \"mark\": \"#12\"}\n```", screen: screen, ms: 3100)
+    expect(fenced.action == "click" && fenced.mark == 12 && fenced.valid && fenced.totalMS == 3100, "a fenced answer with a string mark")
+    let pointed = EyeCloud.parse("{\"action\": \"double_click\", \"point_2d\": [500, 250]}", screen: screen)
+    expect(pointed.point == CGPoint(x: 756, y: 245.5) && pointed.x == 500 && pointed.valid, "point_2d becomes screen points")
+    let clamped = EyeCloud.parse("{\"action\": \"scroll\", \"point_2d\": [1200, -5], \"direction\": \"up\"}", screen: screen)
+    expect(clamped.point == CGPoint(x: 1512, y: 0) && clamped.direction == "up", "positions stay on the screen")
+    let dragged = EyeCloud.parse("{\"action\": \"drag\", \"point_2d\": [100, 100], \"to\": [200, 300]}", screen: CGSize(width: 1000, height: 1000))
+    expect(dragged.destination == CGPoint(x: 200, y: 300), "a drag has its destination")
+    expect(EyeCloud.parse("{\"action\": \"key\", \"keys\": \"cmd+l\"}", screen: screen).text == "cmd+l"
+           && EyeCloud.parse("{\"action\": \"open_app\", \"app\": \"Safari\"}", screen: screen).text == "Safari",
+           "key and open_app carry their words where the local model's answer does")
+    let both = EyeCloud.parse("{\"action\": \"key_type\", \"keys\": \"cmd+l\", \"text\": \"apple.com\"}", screen: screen)
+    expect(both.keys == "cmd+l" && both.text == "apple.com" && both.valid, "key_type keeps keys and text apart")
+    let bundleText = EyeCloud.parse("{\"action\": \"click_type\", \"mark\": 3, \"text\": \"hello\"}", screen: screen)
+    expect(bundleText.mark == 3 && bundleText.text == "hello" && bundleText.valid, "click_type: one answer, two steps")
+    for bad in ["{\"action\": \"click\", \"mark\": 1e100}", "{\"action\": \"click\", \"mark\": \"NaN\"}", "{\"action\": \"click\", \"mark\": 2.5}",
+                "I would click the button.", "{\"action\": \"click\"}", "{\"action\": \"type\"}", "{\"action\": \"launch\"}", "{broken"] {
+        let a = EyeCloud.parse(bad, screen: screen)
+        expect(a.action == "wait" && !a.valid, "an answer that does not fit is an invalid wait: \(bad)")
+    }
+    expect(EyeCloud.parse("{\"action\": \"say\", \"text\": \"3개야\"}", screen: screen).text == "3개야", "say keeps its words")
+    let prompt = EyeCloud.prompt(goal: "보내기 눌러", note: "#1 button \"Send\" [1,2,3,4]", screen: screen, instructions: "Use Chrome")
+    expect(prompt.contains("1512×982") && prompt.contains("click_type") && prompt.contains("Goal: 보내기 눌러")
+           && prompt.contains("#1 button") && prompt.contains("Use Chrome") && prompt.contains("never an"), "the prompt has the rules, controls and goal")
+
+    // A big screen is shrunk before it leaves (positions are 0…1000 either way); a small one goes as it is.
+    func png(_ w: Int, _ h: Int) -> Data {
+        let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                            bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue)!
+        ctx.setFillColor(CGColor(red: 0.2, green: 0.4, blue: 0.6, alpha: 1)); ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+        let data = NSMutableData()
+        let out = CGImageDestinationCreateWithData(data, "public.png" as CFString, 1, nil)!
+        CGImageDestinationAddImage(out, ctx.makeImage()!, nil); CGImageDestinationFinalize(out)
+        return data as Data
+    }
+    func size(_ data: Data) -> CGSize {
+        let p = CGImageSourceCreateWithData(data as CFData, nil).flatMap { CGImageSourceCopyPropertiesAtIndex($0, 0, nil) } as? [CFString: Any]
+        return CGSize(width: p?[kCGImagePropertyPixelWidth] as? Int ?? 0, height: p?[kCGImagePropertyPixelHeight] as? Int ?? 0)
+    }
+    expect(size(EyeCloud.shrunk(png(2000, 1000))) == CGSize(width: 1280, height: 640), "a 2000-point screen goes at 1280")
+    let little = png(800, 500)
+    expect(EyeCloud.shrunk(little) == little, "a small screen goes unchanged")
+
+    // Limits: a cloud goal at most 8 actions and 2 waits; the local one keeps 15 and 6.
+    expect(EyeController.goalLimits(cloud: true, limit: 15) == (8, 2) && EyeController.goalLimits(cloud: true, limit: 5) == (5, 2)
+           && EyeController.goalLimits(cloud: false, limit: 15) == (15, 6), "cloud goals have tighter limits")
+
+    // Marks: 60 for the cloud; a Korean goal ranks the English button; the screen's text is read when AX names nothing asked.
+    var crowd: [EyeMark] = []
+    for i in 1...80 { crowd.append(EyeMark(number: 0, role: "button", label: "Item \(i)", box: CGRect(x: CGFloat(i % 10) * 90, y: CGFloat(i / 10) * 60, width: 80, height: 30))) }
+    let disp = CGRect(x: 0, y: 0, width: 1000, height: 800)
+    expect(EyeMarks.select(crowd, goal: "", display: disp, limit: EyeCloud.marks).count == 60, "the cloud gets 60 marks")
+    let send = EyeMark(number: 0, role: "link", label: "Send", box: CGRect(x: 900, y: 700, width: 60, height: 30))
+    let ranked = EyeMarks.select(crowd + [send], goal: "보내기 눌러", display: disp, limit: 25)
+    expect(ranked.contains { $0.label == "Send" }, "\"보내기\" keeps an English Send among 81 controls")
+    expect(EyeMarks.synonyms("검색창에 날씨 입력").contains("search") && EyeMarks.synonyms("click sign in").contains("로그인")
+           && EyeMarks.synonyms("날씨 알려줘").isEmpty, "UI synonyms both ways, none for plain words")
+    let few = Array(crowd.prefix(5))
+    expect(EyeMarks.needsOCR(Array(few.prefix(2)), goal: ""), "AX shows almost nothing: read the text")
+    expect(EyeMarks.needsOCR(few, goal: "로그인 눌러") && !EyeMarks.needsOCR(few + [EyeMark(number: 0, role: "button", label: "Sign in", box: .zero)], goal: "로그인 눌러")
+           && !EyeMarks.needsOCR(few, goal: "Item 3 눌러") && !EyeMarks.needsOCR(few, goal: "눌러줘"),
+           "the goal's control missing from AX (or only its synonym present): read the text only when needed")
+
+    // A second display's canvas draws the marks on it (global CG rectangles, Cocoa screen frames).
+    let mainFrame = CGRect(x: 0, y: 0, width: 1512, height: 982), right = CGRect(x: 1512, y: 0, width: 1920, height: 1080)
+    let onRight = CGRect(x: 2000, y: 300, width: 80, height: 30)
+    expect(EyeOverlay.onDisplay(onRight, frame: right, mainHeight: 982) && !EyeOverlay.onDisplay(onRight, frame: mainFrame, mainHeight: 982)
+           && EyeOverlay.onDisplay(CGRect(x: 100, y: 100, width: 50, height: 20), frame: mainFrame, mainHeight: 982),
+           "each display draws only its own marks")
 }

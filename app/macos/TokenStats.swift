@@ -275,6 +275,7 @@ final class TokenStatsModel: ObservableObject {
         case "picture"?: return L("그림", "Pictures")
         case "ask_ai"?: return L("다른 AI에게 묻기", "Ask another AI")
         case "space"?: return L("Spaces", "Spaces")
+        case "eye"?: return "Eye of Providence"
         default: return L("채팅", "Chat")
         }
     }

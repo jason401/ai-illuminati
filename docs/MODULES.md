@@ -486,7 +486,7 @@ Public names and why (everything else stays internal: `SpaceCheck`, `SpaceRules`
   `makeCoordinator`, `Coordinator`), `SpaceMigrator.run` (an enum: the page behind it and its WebKit delegate methods
   stay inside).
 
-### AIRuntime (`app/modules/AIRuntime/`: Answerer, CodexAppServer, Cancellation, NativeSessions, Local, LocalServer, LocalAgent, LocalAgentTools, LocalWeb, MLXCluster, ImageEngine, EyeEngine, LocalGauge, Usage, TokenUsage, TokenSync, Zstd, CloudModels, CloudModelCatalog)
+### AIRuntime (`app/modules/AIRuntime/`: Answerer, CodexAppServer, Cancellation, NativeSessions, Local, LocalServer, LocalAgent, LocalAgentTools, LocalWeb, MLXCluster, ImageEngine, EyeEngine, EyeCloud, CloudPick, LocalGauge, Usage, TokenUsage, TokenSync, Zstd, CloudModels, CloudModelCatalog)
 Runs one AI's command line tool for one prompt and hands back its answer; keeps its sessions; runs the local model
 (Ollama); reads usage. Depends on `AIAccounts` (accounts, their environment and folders, `AccountStore.home`) and
 `AILocalization`; it cannot import Workspace, Projects, Chat, Face or ToolHub (they are app files, not modules), and it
@@ -680,6 +680,18 @@ streams `LocalStream`/`PullStream`, `LocalModel.ask` and the Ollama requests):
   buttons), `start`/`stop`, and the steps `keyframe`/`delta`/`decide`/`reset` with `Fed`, `Answer` and `Failure` (the App
   loop sends pictures and turns an answer into an action for AIIntegrations' `EyeHands`). Its port, start command, account
   and HTTP stay internal. `LocalServer.stopAll(eye:)`: LocalStorage stops it before moving the model folder.
+- `CloudPick` (2026-12-22, `CloudPick.swift`: `Pick` (`account`, `model`, `effort`, init), `smallWords`, `smallModel`,
+  `best`, `online`, `title`): the cheapest connected cloud model of each kind in the caller's order (Claude Haiku, a small
+  ChatGPT model, Gemini Flash-Lite only while Google answers), moved down from AIChat's RouteJudge so Eye of Providence's
+  cloud brain (App) and the chat's message judge pick the same way; who is allowed stays with each caller. `online` is
+  the one NWPathMonitor both read. Tested in testRouteJudged (project_work.swift) and testEye.
+- `EyeCloud` (2026-12-22, `EyeCloud.swift`: `timeout`, `marks`, `allowed`, `pick`, `prompt`, `parse`, `decide`): Eye's
+  Auto brain. The App loop sends the whole screen of one step with its numbered controls and gets an `EyeEngine.Answer`
+  back, so every check and card after it is the local model's. `allowed` is the privacy rule the App and its settings
+  line share (personal Claude or Codex, the account's screen rule not off); `parse` reads the reply's JSON leniently
+  (fences, strings for numbers, missing fields: an invalid wait); `decide` writes a 0600 picture in a 0700 folder, calls
+  `Answerer.ask` without session or progress (Claude `--no-session-persistence`, Codex `--ephemeral`, usage kind `eye`)
+  and removes it. The picture shrinking and the prompt's wording stay inside. Tested in testEye.
 - `LocalStorage` (2026-12-05, `LocalStorage.swift`: `Kind`, `State`, `Entry`, `Backup`, `Status`, `Progress`, `MoveResult`,
   `status`, `ollamaMissingReason`, `hasOllamaManifests`, `ollamaOnDisk`, `usesVolume`, `restartOllamaIfNeeded`, `move`, `returnToInternal`,
   `deleteBackups`, `formatBytes`; `ollamaOnDisk` 2026-12-15: Settings → Accounts' installed list reads Ollama's models and sizes from
@@ -1445,6 +1457,13 @@ Korean/English SpeechAnalyzer confusions ("서 애플 닷컴", "내일 열어", 
 visible labels (`EyeVoice.setContextWords`), English transliteration and Jamo edit distance without touching quoted text;
 `EyeTurn.corrected` / `EyeTurns.corrected(_:_:at:)` display "→ 고침: …" on line 1; tested on a 40-sentence table in
 mode2 `testEye`.
+Eye cloud brain, marks and ears (2026-12-22): `EyeMarks.collect(display:goal:png:limit:unnamed:)` takes the mark count
+(25 local, `EyeCloud.marks` 60 cloud) and `unnamed` (also read the screen's text when no AX label has the goal's words or
+their Korean/English synonyms; the cloud's steps take seconds anyway); synonym ranking and the OCR rule stay internal
+(`synonyms`, `needsOCR`, tested in testEye). `EyeHands.Action.quitApp` ("사파리 꺼"): the app comes to the front through
+the apps rule, then ⌘Q, which MacControl always cards. `EyeSpeech.languages` and `EyeVoice.init(language:echo:)`,
+`language`, `echo`: Settings › Eye picks the transcriber's language (Korean or English) and turns Voice Processing on only
+with spoken answers; `EyeVoice.setContextWords` now gives the transcriber the visible labels as contextual strings.
 Eye custom instructions and multi-step verification (2026-12-22, W12+W13): `EyeInstructions` (`maxLength`, `text`,
 `preferredBrowser(in:)`, `promptSuffix(for:)`) persists user preferences (rule-level browser preference + keyframe
 system-prompt suffix via `EyeEngine.keyframe(..., instructions:saveCheckpoint:)`, `EyeEngine.delta(..., saveCheckpoint:)`

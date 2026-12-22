@@ -1,5 +1,4 @@
 import Foundation
-import Network
 import AIAccounts
 import AIChatRecords
 import AILocalization
@@ -361,15 +360,9 @@ struct RouteJudge {
     let effort: String?
     var local: Bool { account.provider == .ollama }
 
-    // Name words of small, cheap models, the cheapest kinds first ("gpt-6-luna", "gemini-3-flash-lite").
-    static let smallWords = ["nano", "mini", "lite", "luna", "flash"]
-    // The smallest model a catalog lists (of that kind the first: catalogs list the newest first); nil: none looks small,
-    // and the account's own model judges, with low effort. Whole parts of the name only: "gemini" holds "mini".
-    static func smallModel(_ ids: [String]) -> String? {
-        func parts(_ id: String) -> [String] { id.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init) }
-        for word in smallWords { if let id = ids.first(where: { parts($0).contains(word) }) { return id } }
-        return nil
-    }
+    // The small-model words and pick are AIRuntime's CloudPick, shared with Eye of Providence.
+    static var smallWords: [String] { CloudPick.smallWords }
+    static func smallModel(_ ids: [String]) -> String? { CloudPick.smallModel(ids) }
 
     // Who judges, from every connected account (not only the chat's members), each allowed in the chat (its company lock),
     // signed in and with usage left, of a kind the one with the most left: Claude with Haiku, else ChatGPT with its smallest
@@ -379,17 +372,9 @@ struct RouteJudge {
     static func pick(_ accounts: [Account], usage: [String: AIUsage], online: Bool, allowed: (Account) -> Bool,
                      models: (Account) -> [String], googleReachable: () -> Bool,
                      answerer: Account?, tier: (Account) -> LocalModel.Tier) -> RouteJudge? {
-        func left(_ account: Account) -> Double { usage[account.id]?.leftNow ?? 50 }
-        if online {
-            for provider in [Account.Provider.claude, .codex, .gemini] {
-                let ready = accounts.filter { $0.provider == provider && allowed($0) && usage[$0.id]?.needsLogin != true && left($0) > 0 }
-                guard let best = ready.enumerated().max(by: { left($0.element) != left($1.element) ? left($0.element) < left($1.element) : $0.offset > $1.offset })?.element else { continue }
-                switch provider {
-                case .claude: return RouteJudge(account: best, model: "haiku", effort: "low")
-                case .codex: return RouteJudge(account: best, model: smallModel(models(best)), effort: "low")
-                default: if googleReachable() { return RouteJudge(account: best, model: smallModel(models(best)), effort: nil) }
-                }
-            }
+        if online, let best = CloudPick.best(accounts, usage: usage, providers: [.claude, .codex, .gemini], allowed: allowed,
+                                             models: models, googleReachable: googleReachable) {
+            return RouteJudge(account: best.account, model: best.model, effort: best.effort)
         }
         if let answerer, answerer.provider == .ollama, allowed(answerer), tier(answerer) == .large {
             return RouteJudge(account: answerer, model: nil, effort: nil)
@@ -397,17 +382,8 @@ struct RouteJudge {
         return nil
     }
 
-    // Whether this Mac has a network path now, so an offline Mac goes straight to its local judge instead of waiting out
-    // a cloud judge's time. Until the first report, online.
-    static var online: Bool { _ = monitor; pathLock.lock(); defer { pathLock.unlock() }; return reachable }
-    private static let pathLock = NSLock()
-    private static var reachable = true
-    private static let monitor: NWPathMonitor = {
-        let monitor = NWPathMonitor()
-        monitor.pathUpdateHandler = { path in pathLock.lock(); reachable = path.status == .satisfied; pathLock.unlock() }
-        monitor.start(queue: DispatchQueue(label: "AIIlluminati.routeNetwork"))
-        return monitor
-    }()
+    // Whether this Mac has a network path now (CloudPick.online): an offline Mac goes straight to its local judge.
+    static var online: Bool { CloudPick.online }
 }
 
 // For Settings → Chat (Message sorting): the choice of judging by the rules alone, and the line that says who judges now.

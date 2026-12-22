@@ -7,9 +7,15 @@ import AILocalization
 import AIIntegrations
 
 // Eye of Providence: ⌃Space anywhere (⌥⌘E too) opens a small panel at the top of the screen, as Skydive does; a goal
-// said or typed there is done by the small vision model on this Mac (AIRuntime's EyeEngine) looking at the screen
-// (AIIntegrations' EyeScreen) and acting through MacControl's checks (EyeHands). This file only connects them: the
-// goal's loop, the ears (EyeVoice) and the panel.
+// said or typed there is done by a vision model looking at the screen (AIIntegrations' EyeScreen) and acting through
+// MacControl's checks (EyeHands). This file only connects them: the goal's loop, the ears (EyeVoice) and the panel.
+//
+// The brain (Settings › Eye, `EyeBrainMode`): Local only (the default) is the small model on this Mac (AIRuntime's
+// EyeEngine), which keeps a warm memory of the screen. Auto, after the user agreed once, sends the whole screen of each
+// step to the cheapest personal cloud model that may see the screen (AIRuntime's EyeCloud: Claude Haiku, then a small
+// ChatGPT model) and needs nothing installed; offline or with no such account it falls back to the local model. Rule
+// steps (EyeIntents: open an app, scroll, keys, a unique label) need no model in either. While the cloud brain is on the
+// panel says so and to whom the screen goes.
 //
 // Voice: while the panel is up and Eye is on, the microphone listens unless muted (the mic button, ⌘D). A finished
 // sentence is the goal; one said while a goal runs replaces it; "멈춰", "그만" or "stop" alone stops it. The user's own
@@ -60,6 +66,17 @@ struct EyeLagRow: Encodable {
     let chatP95MS, chatMaxMS, chatSamples: Int
 }
 
+/// Which model decides Eye's steps (Settings › Eye). Auto sends the screen out, so it starts only after the user agreed.
+enum EyeBrainMode: String, CaseIterable {
+    case local, auto
+    var title: String {
+        switch self {
+        case .local: return L("로컬만 (화면을 밖으로 보내지 않음)", "Local only (the screen stays on this Mac)")
+        case .auto: return L("자동 (경량 클라우드 우선 · 오프라인 시 로컬)", "Auto (small cloud model first · local when offline)")
+        }
+    }
+}
+
 @MainActor final class EyeController: ObservableObject {
     static let shared = EyeController()
     enum State: Equatable { case off, loading, idle, working, failed(String) }
@@ -75,6 +92,20 @@ struct EyeLagRow: Encodable {
         didSet { UserDefaults.app.set(limit, forKey: "eyeLimit") }
     }
     nonisolated static func actionLimit(_ n: Int) -> Int { (1...15).contains(n) ? n : 15 }
+    /// A cloud step costs seconds and quota: at most this many actions and 2 waits per goal (the local model 15 and 6).
+    nonisolated static let cloudLimit = 8, cloudWaits = 2, localWaits = 6
+    nonisolated static func goalLimits(cloud: Bool, limit: Int) -> (actions: Int, waits: Int) {
+        cloud ? (min(limit, cloudLimit), cloudWaits) : (limit, localWaits)
+    }
+    @Published private(set) var brainMode = EyeBrainMode(rawValue: UserDefaults.app.string(forKey: "eyeBrain") ?? "") ?? .local
+    /// The cloud model this session's steps go to; nil: the local model.
+    @Published private(set) var cloud: CloudPick.Pick?
+    /// The app's accounts and their usage, for the cloud pick (set by the app).
+    var cloudSource: (() -> (accounts: [Account], usage: [String: AIUsage]))?
+    private var cloudCancel: DebateCancellation?
+    @Published var voiceLanguage = UserDefaults.app.string(forKey: "eyeVoiceLanguage") ?? EyeSpeech.languages[0].id {
+        didSet { UserDefaults.app.set(voiceLanguage, forKey: "eyeVoiceLanguage"); restartEars() }
+    }
     @Published var shortcut = UserDefaults.app.integer(forKey: "eyeShortcut") {
         didSet {
             UserDefaults.app.set(shortcut, forKey: "eyeShortcut")
@@ -109,7 +140,7 @@ struct EyeLagRow: Encodable {
         didSet { UserDefaults.app.set(sound, forKey: "eyeSound") }
     }
     @Published var speakAnswers = UserDefaults.app.object(forKey: "eyeSpeakAnswers") as? Bool ?? true {
-        didSet { UserDefaults.app.set(speakAnswers, forKey: "eyeSpeakAnswers") }
+        didSet { UserDefaults.app.set(speakAnswers, forKey: "eyeSpeakAnswers"); restartEars() }   // echo cancelling follows it
     }
     @Published var listenWhenMinimized = UserDefaults.app.object(forKey: "eyeListenMinimized") as? Bool ?? true {
         didSet { UserDefaults.app.set(listenWhenMinimized, forKey: "eyeListenMinimized"); updateEars() }
@@ -173,6 +204,7 @@ struct EyeLagRow: Encodable {
         case .scroll(_, let up): return up ? "scroll up" : "scroll down"
         case .type: return "type"
         case .key(let keys): return "key " + keys
+        case .quitApp: return "quit_app"
         }
     }
     lazy var panel = EyePanel(controller: self)
@@ -279,12 +311,17 @@ struct EyeLagRow: Encodable {
         guard !locked else { return say(L("잠금 해제 후 켜세요.", "Unlock the screen first.")) }
         askHandsOnce()
         guard #available(macOS 14.0, *) else { state = .failed(L("Eye of Providence는 macOS 14 이상에서 쓸 수 있어요.", "Eye of Providence needs macOS 14 or later.")); return }
+        let pick = cloudPick()
+        if pick == nil, brainMode == .auto, !localReady { state = .failed(cloudMissing); say(cloudMissing); return }
+        cloud = pick
         state = .loading
         say(L("켜는 중", "Starting"))
         watchLag()
+        watchDisplay()
+        // The cloud brain needs nothing on this Mac: no engine, no model, no local model place.
+        if pick != nil { return startScreen() }
         let token = DebateCancellation()
         startup = token
-        watchDisplay()
         powerQueue.async {
             let why = EyeEngine.start(cancellation: token) { text in
                 Task { @MainActor in if EyeController.shared.startup === token { EyeController.shared.say(text) } }
@@ -295,6 +332,84 @@ struct EyeLagRow: Encodable {
                 me.startup = nil
                 if let why { me.turnOff(why: why); return }
                 me.startScreen()
+            }
+        }
+    }
+
+    // MARK: The brain
+
+    var localReady: Bool { EyeEngine.engineReady && EyeEngine.modelReady(EyeEngine.model) }
+    /// The cloud model Auto would use now; nil when Local only, offline or no account may see the screen.
+    func cloudPick() -> CloudPick.Pick? {
+        guard brainMode == .auto, let source = cloudSource?() else { return nil }
+        return EyeCloud.pick(source.accounts, usage: source.usage)
+    }
+    var canTurnOn: Bool { localReady || cloudPick() != nil }
+    /// Why Auto has no cloud model now.
+    var cloudMissing: String {
+        CloudPick.online ? L("화면을 볼 수 있는 개인 Claude·ChatGPT 계정이 없고 로컬 모델도 없어요. 설정 › AI별 권한에서 그 계정의 '화면'을 켜거나 설정 › Eye에서 로컬 모델을 받아 주세요.",
+                             "No personal Claude or ChatGPT account may see the screen, and no local model is installed. Turn on Screen for that account in AI Settings, or get the local model in Settings › Eye.")
+            : L("오프라인이고 로컬 모델이 없어요. 연결을 확인하거나 설정 › Eye에서 로컬 모델을 받아 주세요.",
+                "Offline, and no local model is installed. Check the connection or get the local model in Settings › Eye.")
+    }
+    /// The settings line: who decides now.
+    var brainLine: String {
+        if let cloud, isOn { return L("지금 사용: ", "Now: ") + CloudPick.title(cloud) + L(" · 화면을 이 계정으로 보내요", " · the screen goes to this account") }
+        if brainMode == .auto, let pick = cloudPick() { return L("켜면 사용: ", "When on: ") + CloudPick.title(pick) + L(" · 화면을 이 계정으로 보내요", " · the screen goes to this account") }
+        let local = L("로컬: ", "Local: ") + LocalServer.title(for: EyeEngine.model) + (localReady ? "" : L(" (받지 않음)", " (not installed)"))
+        return brainMode == .auto ? local + " · " + (CloudPick.online ? L("화면을 볼 수 있는 개인 계정이 없어요", "no personal account may see the screen") : L("오프라인", "offline")) : local
+    }
+    /// Auto sends the screen out: the first time it asks, and Auto stays off unless the user agrees.
+    func setBrainMode(_ mode: EyeBrainMode) {
+        guard mode != brainMode, !isOn, !busy else { return }
+        if mode == .auto, !UserDefaults.app.bool(forKey: "eyeCloudAgreed") {
+            let alert = NSAlert()
+            alert.messageText = L("화면을 클라우드 AI로 보낼까요?", "Send the screen to a cloud AI?")
+            alert.informativeText = L("자동에서는 모델이 필요한 단계마다 화면 전체(열려 있는 메일·메신저·문서 포함)와 화면의 버튼 이름을 개인 Claude 또는 ChatGPT 계정의 가장 작은 모델로 보내요. 학교·회사(Enterprise) 계정과 AI별 권한에서 '화면'이 꺼진 계정은 쓰지 않고, 기록을 남기지 않는 방식으로 부르며, 보낸 사진은 바로 지워요. 구독 사용량이 쓰여요. 오프라인이면 로컬 모델을 써요.",
+                                      "In Auto, each step that needs a model sends the whole screen (open mail, messages and documents included) and its button names to the smallest model of a personal Claude or ChatGPT account. Enterprise (school or work) accounts and accounts whose Screen permission is off are never used; the call keeps no session and the picture is deleted at once. It uses your subscription. Offline, the local model answers.")
+            alert.addButton(withTitle: L("동의하고 자동 사용", "Agree and use Auto"))
+            alert.addButton(withTitle: L("취소", "Cancel"))
+            guard alert.runModal() == .alertFirstButtonReturn else { objectWillChange.send(); return }
+            UserDefaults.app.set(true, forKey: "eyeCloudAgreed")
+        }
+        brainMode = mode
+        UserDefaults.app.set(mode.rawValue, forKey: "eyeBrain")
+        panel.refresh()
+    }
+    /// The run conditions of a cloud step: the app's plain ones (no folders, no Mac tools), and for Codex no shell and
+    /// no web either, so one answer is one model reply.
+    private static func cloudRun(_ account: Account) -> RunConditions {
+        var run = RunConditions.app(account)
+        if account.provider == .codex { run.prefix += ["-c", "features.shell_tool=false", "-c", "web_search=\"disabled\""] }
+        return run
+    }
+    /// The cloud brain cannot answer (offline, no account left): the local model takes over when installed. The words for
+    /// the turn's result.
+    private func fallBackToLocal(_ why: String) -> String {
+        // No local model: Auto stays, and the next request tries the cloud again (back online, usage reset).
+        guard localReady else { return why + " · " + cloudMissing }
+        cloud = nil
+        Task { @MainActor in EyeController.shared.startLocalEngine() }
+        return why + " · " + L("로컬 모델로 바꾸는 중이야. 준비되면 다시 말해줘.", "Switching to the local model. Say it again once ready.")
+    }
+    private func startLocalEngine() {
+        guard isOn, cloud == nil, !EyeEngine.isOn, startup == nil else { return }
+        state = .loading
+        let token = DebateCancellation()
+        startup = token
+        powerQueue.async {
+            let why = EyeEngine.start(cancellation: token) { text in
+                Task { @MainActor in if EyeController.shared.startup === token { EyeController.shared.say(text) } }
+            }
+            Task { @MainActor in
+                let me = EyeController.shared
+                guard me.startup === token else { return }
+                me.startup = nil
+                if let why { me.turnOff(why: why); return }
+                me.keySeen = []; me.shown = []; me.cleanShown = []; me.hasCleanCheckpoint = false; me.branchDirty = false
+                me.state = .idle
+                me.startVision()
+                me.say(L("로컬 모델로 준비됨", "Ready with the local model"))
             }
         }
     }
@@ -343,7 +458,9 @@ struct EyeLagRow: Encodable {
         // W11: front app switch triggers a fast clean-memory screen update (without resetting the session).
         let appToken = ws.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self, self.isOn, self.state == .idle, !self.branchDirty else { return }
+                guard let self, self.isOn else { return }
+                self.refreshHints()
+                guard self.state == .idle, !self.branchDirty else { return }
                 self.triggerVision(priority: .appChange)
             }
         }
@@ -358,7 +475,7 @@ struct EyeLagRow: Encodable {
         recent = nil
         shown = []; keySeen = []; cleanShown = []
         hasCleanCheckpoint = false; branchDirty = false
-        Task.detached { EyeEngine.reset() }
+        if cloud == nil { Task.detached { EyeEngine.reset() } }
         state = .loading
         guard suspended.isEmpty else { return say(L("화면을 기다리는 중", "Waiting for display")) }
         if startup == nil { startScreen() }
@@ -391,8 +508,13 @@ struct EyeLagRow: Encodable {
                 watchInput()
                 state = .idle
                 panel.place()
-                startVision()
-                say(L("준비됨 · 할 일을 말하거나 쓰세요", "Ready · say or type a goal"))
+                if let cloud {
+                    say(L("준비됨 · ☁︎ ", "Ready · ☁︎ ") + CloudPick.title(cloud))
+                } else {
+                    startVision()
+                    say(L("준비됨 · 할 일을 말하거나 쓰세요", "Ready · say or type a goal"))
+                }
+                refreshHints()
             } catch {
                 guard self.eyes === eyes else { return }
                 turnOff(why: (error as? LocalizedError)?.errorDescription ?? String(describing: error))
@@ -414,6 +536,8 @@ struct EyeLagRow: Encodable {
         hasCleanCheckpoint = false; branchDirty = false
         startup?.cancel()
         startup = nil
+        cloudCancel?.cancel(); cloudCancel = nil
+        cloud = nil
         stopLag()
         powerQueue.async {
             if EyeEngine.isOn { EyeEngine.stop() }
@@ -435,7 +559,7 @@ struct EyeLagRow: Encodable {
 
     private func startVision() {
         stopVision()
-        guard #available(macOS 14.0, *) else { return }
+        guard #available(macOS 14.0, *), cloud == nil else { return }   // the cloud brain keeps no screen memory
         visionTask = Task { [weak self] in
             // Wait briefly for the first SCStream frame, then warm clean screen memory C immediately.
             try? await Task.sleep(nanoseconds: 250_000_000)
@@ -459,7 +583,7 @@ struct EyeLagRow: Encodable {
 
     /// Event-driven clean screen update (speech start or front app change) while idle.
     private func triggerVision(priority: EyeEngine.Priority) {
-        guard #available(macOS 14.0, *), isOn, state == .idle, !branchDirty, !locked, let eyes else { return }
+        guard #available(macOS 14.0, *), isOn, cloud == nil, state == .idle, !branchDirty, !locked, let eyes else { return }
         Task { [weak self] in
             guard let self, self.isOn, self.state == .idle, !self.branchDirty, self.eyes === eyes else { return }
             let allowKey = priority != .speechStart || !self.hasCleanCheckpoint
@@ -617,7 +741,7 @@ struct EyeLagRow: Encodable {
     }
 
     private func start(_ goal: String, turn id: UUID, context: String, voiceTurnID: UUID? = nil) {
-        if state == .idle, !EyeEngine.isOn { turnOff(why: L("Eye 모델이 꺼졌어요.", "The Eye model stopped.")) }
+        if state == .idle, cloud == nil, !EyeEngine.isOn { turnOff(why: L("Eye 모델이 꺼졌어요.", "The Eye model stopped.")) }
         if let why = cannotStart() { earlyDone = nil; speculative = nil; return finish(id, .failed(why)) }
         // W7: classify mid-flight steering (correct / append / replace) when a goal is already running.
         if let activeScope = scope {
@@ -826,6 +950,7 @@ struct EyeLagRow: Encodable {
         draining = goalTask
         goalTask?.cancel()
         goalTask = nil
+        cloudCancel?.cancel(); cloudCancel = nil   // "멈춰", a new request or Off stops a cloud step's CLI at once
         appendedClauses = []
         if let hands { EyeHands.finish(hands) }
         hands = nil
@@ -857,6 +982,8 @@ struct EyeLagRow: Encodable {
         case .scroll(_, let up): return up ? L("위로 스크롤", "Scroll up") : L("아래로 스크롤", "Scroll down")
         case .type(let text): return L("입력", "Type") + " \"" + String(text.prefix(24)) + "\""
         case .key(let keys): return L("키 ", "Key ") + keys
+        case .quitApp(let bundle):
+            return L("끄기", "Quit") + (bundle.map { " " + EyeApps.shared.name(for: $0) } ?? "")
         }
     }
 
@@ -878,6 +1005,9 @@ struct EyeLagRow: Encodable {
                 ? "Past request for reference only, never repeat it: \(item.goal) (last input: \(item.action)).\n" : nil
         } ?? "")
         var note = "", waits = 0, actions = 0, done: [String] = []
+        var staleRetries = 0                          // a cloud step thrown away because the screen changed (paid each time)
+        func staleAgain() -> Bool { if cloud == nil { return false }; staleRetries += 1; return staleRetries > 2 }
+        let restless = L("화면이 계속 바뀌어 멈췄어.", "The screen kept changing, so I stopped.")
         var goalBranched = false
         var askingMode = false
         var pointingMode = false
@@ -892,7 +1022,9 @@ struct EyeLagRow: Encodable {
             guard live else { return gone }
             // W11: a brand-new goal (or rule step) decides immediately on warm screen memory even if nothing changed.
             let firstDecision = actions == 0 && waits == 0 && previousTick == .distantPast
-            guard firstDecision || step < ruled || (Date().timeIntervalSince(previousTick) >= 1 && (eyes.needsUpdate(since: shown) || keySeen.isEmpty)) else {
+            // A cloud step also looks again 3 s after the last look when nothing changed (a wait, an action with no visible effect).
+            let again = cloud != nil && Date().timeIntervalSince(previousTick) >= 3
+            guard firstDecision || step < ruled || (Date().timeIntervalSince(previousTick) >= 1 && (eyes.needsUpdate(since: shown) || keySeen.isEmpty || again)) else {
                 try? await Task.sleep(nanoseconds: 50_000_000)
                 continue
             }
@@ -1019,6 +1151,51 @@ struct EyeLagRow: Encodable {
                     if let currentMarks { EyeHands.registerMarks(currentMarks, scope: hands) }
                     a = specHit.answer
                     goalBranched = true
+                } else if cloud != nil {
+                    // C2: the cloud brain sees the whole screen each step and keeps no memory: none of the local model's
+                    // checkpoint, warm memory or speculation. keySeen and shown only mark what this look saw.
+                    previousTick = looked
+                    // Always its own 60 marks with the text read (a rule step's 25 were for a direct match).
+                    currentMarks = await EyeMarks.collect(display: eyes.screen, goal: goal, png: eyes.png(), limit: EyeCloud.marks, unnamed: true)
+                    guard live else { return gone }
+                    if let currentMarks {
+                        EyeHands.registerMarks(currentMarks, scope: hands)
+                        lastVisibleLabels = currentMarks.marks.map(\.label)
+                        if #available(macOS 26.0, *), let v = ears as? EyeVoice { v.setContextWords(lastVisibleLabels) }
+                    }
+                    let versions = eyes.versions()
+                    guard let png = eyes.png() else { return .failed(L("화면을 아직 못 받았어.", "No screen yet.")) }
+                    // Offline now, or the account ran out: the local model takes over (rule steps never needed either).
+                    guard let pick = cloudPick() else { return .failed(fallBackToLocal(L("클라우드 모델을 쓸 수 없어", "No cloud model now"))) }
+                    cloud = pick
+                    let size = eyes.screen.size
+                    lastCrop = (png, CGRect(origin: .zero, size: size))
+                    keySeen = versions; shown = versions
+                    fed = .keyframe; cost = nil
+                    let markNote = currentMarks.map { EyeMarks.promptLines($0) }.flatMap { $0.isEmpty ? nil : $0 + "\n" } ?? ""
+                    let told = context + (done.isEmpty ? "" : "Done so far: " + done.joined(separator: "; ") + "\n") + markNote + note
+                    say("☁︎ " + L("판단하는 중 · ", "Deciding · ") + CloudPick.title(pick))
+                    guard live else { return gone }
+                    if !hearing.isEmpty || userActed(since: looked) { continue }   // nothing paid yet: look again once quiet
+                    let token = DebateCancellation()
+                    cloudCancel = token
+                    let run = Self.cloudRun(pick.account), instr = EyeInstructions.promptSuffix(for: instructions)
+                    let answer = await Task.detached {
+                        EyeCloud.decide(pick, png: png, screen: size, goal: goal, note: told, instructions: instr, run: run, cancellation: token)
+                    }.value
+                    if cloudCancel === token { cloudCancel = nil }
+                    guard live, !token.isCancelled else { return gone }
+                    // B2: only a click, a key or a scroll of the user throws away a paid answer, not a hand resting on the mouse.
+                    if !hearing.isEmpty || userActed(since: looked) {
+                        if staleAgain() { return .failed(restless) }   // each thrown-away answer was paid for
+                        continue
+                    }
+                    switch answer {
+                    case .success(let value): a = value
+                    case .failure(let f):
+                        if !CloudPick.online { return .failed(fallBackToLocal(L("오프라인이 됐어", "Went offline"))) }
+                        return .failed(L("클라우드 오류 · ", "Cloud error · ") + f.message)
+                    }
                 } else {
                     guard let fedRes = await feed(eyes, saveClean: !goalBranched) else { return live ? .failed(status) : gone }
                     fed = fedRes.0; cost = fedRes.1
@@ -1064,7 +1241,7 @@ struct EyeLagRow: Encodable {
                 }
                 lastCrop = nil
                 let decision = Int(Date().timeIntervalSince(since) * 1000)
-                timing = EyeTiming(kind: fresh ? "keyframe" : fed == .changes ? "delta" : "warm",
+                timing = EyeTiming(kind: cloud != nil ? "cloud" : fresh ? "keyframe" : fed == .changes ? "delta" : "warm",
                                    visionMS: cost?.visionMS ?? 0,
                                    prefillMS: (cost?.prefillMS ?? 0) + a.prefillMS, decodeMS: a.decodeMS,
                                    tokens: cost?.tokens ?? 0, decisionMS: decision)
@@ -1105,7 +1282,7 @@ struct EyeLagRow: Encodable {
                     timing.write()
                     waits += 1
                     say(L("기다림", "Waiting") + (a.valid ? "" : L(" (해석 실패)", " (invalid answer)")))
-                    if waits > 6 { return .failed(L("할 일을 찾지 못했어.", "Found nothing to do.")) }
+                    if waits > Self.goalLimits(cloud: cloud != nil, limit: limit).waits { return .failed(L("할 일을 찾지 못했어.", "Found nothing to do.")) }
                     if !fresh { keySeen = [] }
                     note = ""
                     continue
@@ -1150,7 +1327,8 @@ struct EyeLagRow: Encodable {
             defer { timing.write() }
             let ms = " · \(timing.decisionMS) ms"
             let name = Self.name(action)
-            guard actions < limit else { return .failed(L("행동 \(limit)번을 넘어서 멈췄어.", "Stopped after \(limit) actions.")) }
+            let cap = Self.goalLimits(cloud: cloud != nil, limit: limit).actions
+            guard actions < cap else { return .failed(L("행동 \(cap)번을 넘어서 멈췄어.", "Stopped after \(cap) actions.")) }
             if action == previousAction {
                 switch action {
                 case .scroll: break
@@ -1178,7 +1356,7 @@ struct EyeLagRow: Encodable {
             var cardTime: TimeInterval = 0
             let check: () -> String? = { [weak self] in
                 guard let self, self.scope == scope, self.eyes === eyes, !self.locked,
-                      self.hearing.isEmpty, self.lastUserInput <= looked, Date().timeIntervalSince(started) - paused < Self.goalTime else { return stale }
+                      self.hearing.isEmpty, !self.userActed(since: looked), Date().timeIntervalSince(started) - paused < Self.goalTime else { return stale }
                 // The first keystroke changes the field. Mouse-down highlights the source.
                 // Continue checking AX identity at both points and the drop target's pixels.
                 if EyeHands.isPosting(hands) {
@@ -1188,7 +1366,7 @@ struct EyeLagRow: Encodable {
                     }
                 }
                 if !local.isEmpty { return local.contains { eyes.changed(at: $0, since: versions) } ? stale : nil }
-                switch action { case .openApp, .openURL: return nil; default: break }
+                switch action { case .openApp, .openURL, .quitApp: return nil; default: break }
                 return eyes.share(since: versions) > 0.02 ? stale : nil
             }
             if let reason = EyeHands.guardAction(action, scope: hands, seen: observed, check: check, card: { [weak self] open in
@@ -1204,6 +1382,7 @@ struct EyeLagRow: Encodable {
                 if reason == stale {
                     turns.mark(scope, step: index, .cancelled)
                     if direct != nil { return .failed(L("화면이 바뀌어 입력을 취소했어.", "Screen changed. Input cancelled.")) }
+                    if staleAgain() { return .failed(restless) }
                     keySeen = []
                     continue
                 }
@@ -1235,7 +1414,10 @@ struct EyeLagRow: Encodable {
                 lastDoneSummaries.append(summary)
                 // W13: if this action was the first half of a validated same-target bundle (click/mark+type or cmd+l/cmd+f+type),
                 // re-observe fresh AX focus and run full guardAction + perform on sub-step 2 without weakening any safety check.
-                if let second = bundledSecond {
+                // The second half only after the first was confirmed and the user took nothing over meanwhile; it counts
+                // as an action of its own.
+                if let second = bundledSecond, stepVerificationNote.isEmpty, !userActed(since: looked), actions < cap {
+                    actions += 1
                     try? await Task.sleep(nanoseconds: 120_000_000)
                     guard live else { return gone }
                     let secondLooked = Date()
@@ -1248,7 +1430,7 @@ struct EyeLagRow: Encodable {
                     var card2Time: TimeInterval = 0
                     let secondCheck: () -> String? = { [weak self] in
                         guard let self, self.scope == scope, self.eyes === eyes, !self.locked,
-                              self.hearing.isEmpty, self.lastUserInput <= secondLooked,
+                              self.hearing.isEmpty, !self.userActed(since: secondLooked),
                               Date().timeIntervalSince(started) - paused < Self.goalTime else { return stale }
                         if EyeHands.isPosting(hands) { return nil }
                         return eyes.share(since: beforeSecond) > 0.02 ? stale : nil
@@ -1291,7 +1473,10 @@ struct EyeLagRow: Encodable {
             // The model hears what happened; a refusal by the user or Esc ends the goal.
             note = (result.done ? "Done: " : "Not done: ") + result.message + stepVerificationNote
             if !result.done {
-                if result.message == stale, direct == nil, name != "type", name != "drag" { keySeen = []; continue }
+                if result.message == stale, direct == nil, name != "type", name != "drag" {
+                    if staleAgain() { return .failed(restless) }
+                    keySeen = []; continue
+                }
                 return .failed(EyeStepCheck.failureLine(stepIndex: index, label: Self.describe(action), why: result.message))
             }
         }
@@ -1370,6 +1555,10 @@ struct EyeLagRow: Encodable {
     // The user's own mouse pauses a goal; Eye's own events carry MacControl's marker and do not count.
     private var mouseWatch: [Any] = []
     private var lastUserInput = Date.distantPast
+    private var lastUserPress = Date.distantPast      // the same without plain mouse moves
+    /// Whether the user took over since `looked`: any input for the local model's quarter-second steps; for a cloud step
+    /// (seconds of waiting, paid) a click, a key or a scroll only (B2).
+    private func userActed(since looked: Date) -> Bool { (cloud != nil ? lastUserPress : lastUserInput) > looked }
     private func watchInput() {
         guard mouseWatch.isEmpty else { return }
         let mask: NSEvent.EventTypeMask = [.keyDown, .flagsChanged, .otherMouseDown, .mouseMoved, .leftMouseDown, .rightMouseDown, .leftMouseDragged, .rightMouseDragged, .scrollWheel]
@@ -1378,8 +1567,9 @@ struct EyeLagRow: Encodable {
             let c = EyeController.shared
             // A click in the app's approval window belongs to the card. Other apps' input still invalidates the action.
             if c.cardOpen && (local || event.type == .mouseMoved) { return }
-            if local, c.panel.isSubmitting(event) { c.lastUserInput = .distantPast; return }
+            if local, c.panel.isSubmitting(event) { c.lastUserInput = .distantPast; c.lastUserPress = .distantPast; return }
             c.lastUserInput = Date()
+            if event.type != .mouseMoved { c.lastUserPress = c.lastUserInput }
         }
         if let global = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: { seen($0, false) }) { mouseWatch.append(global) }
         if let local = NSEvent.addLocalMonitorForEvents(matching: mask, handler: { seen($0, true); return $0 }) { mouseWatch.append(local) }
@@ -1421,7 +1611,7 @@ struct EyeLagRow: Encodable {
         let shown = panel.isVisible || (panel.isMinimized && listenWhenMinimized)
         let want = voiceWanted && shown && (state == .idle || state == .working)
         if want, ears == nil {
-            let voice = EyeVoice()
+            let voice = EyeVoice(language: voiceLanguage, echo: speakAnswers)
             voice.hearing = { [weak voice] text in
                 guard let voice, EyeController.shared.ears === voice else { return }
                 let me = EyeController.shared
@@ -1457,6 +1647,7 @@ struct EyeLagRow: Encodable {
                 me.say(why)
             }
             ears = voice
+            if !lastVisibleLabels.isEmpty { voice.setContextWords(lastVisibleLabels) }
             Task { if self.ears === voice { await voice.start() } }
         } else if !want, let voice = ears as? EyeVoice {
             ears = nil
@@ -1464,6 +1655,25 @@ struct EyeLagRow: Encodable {
             hearing = ""
         }
         panel.refresh()
+    }
+
+    /// A new language or echo setting: listen again with it.
+    private func restartEars() {
+        guard #available(macOS 26.0, *), let voice = ears as? EyeVoice else { return }
+        ears = nil
+        voice.stop()
+        hearing = ""
+        updateEars()
+    }
+
+    /// The front window's control names as the transcriber's hints and hearing correction's words, also between goals.
+    private func refreshHints() {
+        guard #available(macOS 14.0, *), isOn, let eyes else { return }
+        Task { [weak self] in
+            guard let snap = await EyeMarks.collect(display: eyes.screen), let self, self.isOn else { return }
+            self.lastVisibleLabels = snap.marks.map(\.label)
+            if #available(macOS 26.0, *), let voice = self.ears as? EyeVoice { voice.setContextWords(self.lastVisibleLabels) }
+        }
     }
 
     private func heard(_ heard: EyeSpeech.Heard) {
@@ -1529,7 +1739,7 @@ struct EyeLagRow: Encodable {
     // W7: speculative decide on clean checkpoint C (restore_after=true, never executes) when speech pauses briefly.
     private func startSpeculativeDecide(turnID: UUID, text: String) {
         activeVoiceTurnID = turnID
-        guard #available(macOS 14.0, *), state == .idle, hasCleanCheckpoint, !branchDirty, !locked, let eyes else { return }
+        guard #available(macOS 14.0, *), cloud == nil, state == .idle, hasCleanCheckpoint, !branchDirty, !locked, let eyes else { return }
         let clauses = EyeIntents.parse(text, isApp: { EyeApps.shared.knows($0) })
         guard clauses.contains(where: { if case .model = $0.intent { return true }; return false }) else { return }
         specTask?.cancel()
@@ -1924,15 +2134,16 @@ private final class EyeWindow: NSPanel {
         }
         guard window != nil else { return }
         let engine = EyeEngine.engineReady, repo = EyeEngine.model, have = EyeEngine.modelReady(repo)
+        let cloudReady = c.cloud != nil || (!c.isOn && c.cloudPick() != nil)
         model.selectItem(at: EyeEngine.models.firstIndex(of: repo) ?? 0)
         speedPicker.selectItem(at: EyeSpeed.allCases.firstIndex(of: c.speed) ?? 1)
         stop.isEnabled = c.state == .working
         setup.isEnabled = !c.busy && !c.isOn
         model.isEnabled = setup.isEnabled
-        setup.isHidden = engine && have
+        setup.isHidden = (engine && have) || cloudReady   // the local model is then only the offline fallback
         setup.title = !engine ? L("엔진 설치", "Install Engine") : L("모델 받기", "Get Model")
         power.title = c.isOn ? L("끄기", "Turn Off") : L("켜기", "Turn On")
-        power.isEnabled = c.isOn || (engine && have && !c.busy)
+        power.isEnabled = c.isOn || ((engine && have) || cloudReady) && !c.busy
         goal.isEnabled = true
         mic.isHidden = !c.voiceAvailable
         mic.image = NSImage(systemSymbolName: c.voiceWanted ? "mic.fill" : "mic.slash", accessibilityDescription: L("마이크", "Mic"))
@@ -1950,8 +2161,10 @@ private final class EyeWindow: NSPanel {
         case .failed: title = "⚠︎ " + L("멈춤", "Stopped")
         }
         let open = c.turns.last.map { !$0.outcome.terminal } ?? false
-        state.stringValue = title + (open || c.status.isEmpty ? "" : " · " + c.status)
-        state.toolTip = [c.status, c.lagSummary].filter { !$0.isEmpty }.joined(separator: "\n")
+        // B1: while the cloud brain is on, the panel always says the screen leaves this Mac and to whom.
+        let sent = c.isOn ? c.cloud.map { "☁︎ " + L("외부 전송 · ", "Sent out · ") + CloudPick.title($0) } : nil
+        state.stringValue = title + (sent.map { " · " + $0 } ?? "") + (open || c.status.isEmpty ? "" : " · " + c.status)
+        state.toolTip = [sent ?? "", c.status, c.lagSummary].filter { !$0.isEmpty }.joined(separator: "\n")
         let lines = Self.lines(c.turns.last, hearing: c.hearing, silent: c.turns.silent(now: Date()))
         heardLine.stringValue = lines.heard
         heardLine.textColor = c.hearing.isEmpty ? .labelColor : .secondaryLabelColor
@@ -1964,9 +2177,9 @@ private final class EyeWindow: NSPanel {
             pillMic.isHidden = !c.voiceAvailable
             pillMic.image = NSImage(systemSymbolName: c.voiceWanted ? "mic.fill" : "mic.slash", accessibilityDescription: L("마이크", "Mic"))
             pillMic.contentTintColor = c.listening ? .systemRed : nil
-            let summary = pillNote ?? (!c.hearing.isEmpty ? "🎙 " + c.hearing : (!lines.result.isEmpty ? lines.result : Self.pillTitle(state: c.state, listening: c.listening)))
+            let summary = (sent == nil ? "" : "☁︎ " + L("외부 전송 · ", "Sent out · ")) + (pillNote ?? (!c.hearing.isEmpty ? "🎙 " + c.hearing : (!lines.result.isEmpty ? lines.result : Self.pillTitle(state: c.state, listening: c.listening))))
             pillText.stringValue = summary
-            pillText.toolTip = summary
+            pillText.toolTip = [sent ?? "", summary].filter { !$0.isEmpty }.joined(separator: "\n")
         }
     }
 

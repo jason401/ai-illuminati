@@ -128,6 +128,7 @@ EyeHands.Action.key(_:) | case key(String)
 EyeHands.Action.mark(_:label:right:double:) | case mark(Int, label: String, right: Bool, double: Bool)
 EyeHands.Action.openApp(_:) | case openApp(String)
 EyeHands.Action.openURL(_:) | case openURL(String)
+EyeHands.Action.quitApp(_:) | case quitApp(String?)
 EyeHands.Action.scroll(_:up:) | case scroll(CGPoint, up: Bool)
 EyeHands.Action.type(_:) | case type(String)
 EyeHands.Action.unverifiedClick(_:right:double:) | case unverifiedClick(CGPoint, right: Bool, double: Bool)
@@ -231,7 +232,7 @@ EyeMarkSnapshot.init(appBundle:appPID:display:marks:) | init(appBundle: String, 
 EyeMarkSnapshot.mark(_:) | func mark(_ number: Int) -> EyeMark?
 EyeMarkSnapshot.marks | let marks: [EyeMark]
 EyeMarks | enum EyeMarks
-EyeMarks.collect(display:goal:png:) | static func collect(display: CGRect, goal: String = "", png: Data? = nil) async -> EyeMarkSnapshot?
+EyeMarks.collect(display:goal:png:limit:unnamed:) | static func collect(display: CGRect, goal: String = "", png: Data? = nil, limit: Int = maxCount, unnamed: Bool = false) async -> EyeMarkSnapshot?
 EyeMarks.directMatch(label:in:) | static func directMatch(label: String, in marks: [EyeMark]) -> EyeMark?
 EyeMarks.maxCount | static let maxCount: Int
 EyeMarks.newestRow(in:) | static func newestRow(in marks: [EyeMark]) -> EyeMark?
@@ -281,6 +282,7 @@ EyeSpeech.Heard.unclear(_:) | case unclear(String)
 EyeSpeech.bargeInAction(speaking:aecActive:text:) | static func bargeInAction(speaking: Bool, aecActive: Bool, text: String) -> EyeSpeech.BargeIn
 EyeSpeech.earlyAction(clause:isApp:) | static func earlyAction(clause: String, isApp: (String) -> Bool) -> EyeIntent?
 EyeSpeech.heard(_:) | static func heard(_ text: String) -> EyeSpeech.Heard
+EyeSpeech.languages | static let languages: [(id: String, title: String)]
 EyeSpeech.pauseDuration(for:) | static func pauseDuration(for text: String) -> TimeInterval
 EyeSpeed | enum EyeSpeed
 EyeSpeed.balanced | case balanced
@@ -371,11 +373,13 @@ EyeVoice.aecActive | @MainActor var aecActive: Bool { get }
 EyeVoice.clause | @MainActor var clause: ((UUID, String) -> Void)?
 EyeVoice.contextWords | @MainActor var contextWords: [String] { get }
 EyeVoice.currentTurnID | @MainActor var currentTurnID: UUID { get }
+EyeVoice.echo | @MainActor let echo: Bool
 EyeVoice.failed | @MainActor var failed: ((String) -> Void)?
 EyeVoice.heard | @MainActor var heard: ((EyeSpeech.Heard) -> Void)?
 EyeVoice.hearing | @MainActor var hearing: ((String) -> Void)?
-EyeVoice.init() | @MainActor init()
+EyeVoice.init(language:echo:) | @MainActor init(language: String = EyeSpeech.languages[0].id, echo: Bool = true)
 EyeVoice.isSpeaking | @MainActor var isSpeaking: Bool { get }
+EyeVoice.language | @MainActor let language: String
 EyeVoice.paused | @MainActor var paused: ((UUID, String) -> Void)?
 EyeVoice.said | @MainActor var said: ((String) -> Void)?
 EyeVoice.setContextWords(_:) | @MainActor func setContextWords(_ words: [String])

@@ -718,6 +718,21 @@ private struct SettingsAction: View {
 
     var body: some View {
         SettingsPage {
+            SettingsCard(title: L("판단 모델", "Brain"),
+                         help: L("로컬만: 이 Mac의 작은 모델이 판단하고 화면은 밖으로 나가지 않아요. 자동: 모델이 필요한 단계마다 화면을 개인 Claude(Haiku) 또는 ChatGPT(작은 모델)로 보내요. 설치 없이 켜지고 판단이 더 좋지만 단계마다 몇 초 걸리고 구독 사용량을 써요. 학교·회사 계정과 AI별 권한에서 '화면'이 꺼진 계정은 쓰지 않고, 오프라인이면 로컬 모델을 써요. 앱 열기·스크롤·단축키 같은 규칙 단계는 어느 쪽이든 모델 없이 바로 해요.",
+                                 "Local only: the small model on this Mac decides and the screen never leaves it. Auto: each step that needs a model sends the screen to a personal Claude (Haiku) or ChatGPT (small model). Nothing to install and better judgment, but each step takes a few seconds and uses your subscription. Enterprise accounts and accounts whose Screen permission is off are never used; offline, the local model answers. Rule steps (opening apps, scrolling, shortcuts) need no model either way.")) {
+                SettingsRow(title: L("모드", "Mode")) {
+                    Picker("", selection: Binding(get: { eye.brainMode }, set: { eye.setBrainMode($0) })) {
+                        ForEach(EyeBrainMode.allCases, id: \.self) { Text($0.title).tag($0) }
+                    }.labelsHidden().disabled(eye.isOn || eye.busy)
+                }
+                Divider()
+                Text(eye.brainLine)
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 10).padding(.vertical, 6)
+            }
             SettingsCard(title: "Eye of Providence") {
                 SettingsRow(title: L("손", "Hands")) {
                     Toggle(L("마우스·키보드 조작 켜기", "Enable mouse and keyboard control"),
@@ -739,8 +754,15 @@ private struct SettingsAction: View {
                 SettingsRow(title: L("효과음", "Sound")) {
                     Toggle(L("결과가 나오면 짧은 소리", "A short sound for each result"), isOn: $eye.sound)
                 }
+                SettingsRow(title: L("듣는 언어", "Listening language")) {
+                    Picker("", selection: $eye.voiceLanguage) {
+                        ForEach(EyeSpeech.languages, id: \.id) { Text($0.title).tag($0.id) }
+                    }.labelsHidden()
+                }
                 SettingsRow(title: L("음성 답변", "Voice answers")) {
                     Toggle(L("말로 물으면 음성으로 답하기", "Speak answers to spoken questions"), isOn: $eye.speakAnswers)
+                        .help(L("켜면 Eye가 자기 목소리를 듣지 않도록 에코 제거를 써요(마이크 음질이 조금 낮아져요). 끄면 마이크를 그대로 써요.",
+                                "On: echo cancelling keeps Eye from hearing itself (the microphone sounds a little duller). Off: the plain microphone."))
                 }
                 SettingsRow(title: L("최소화 중 듣기", "Listen minimized")) {
                     Toggle(L("알약으로 접혀 있어도 명령 듣기", "Listen for commands while minimized"), isOn: $eye.listenWhenMinimized)
@@ -766,7 +788,7 @@ private struct SettingsAction: View {
                     }
                     Button(L("모두 지우기", "Clear All")) { _ = EyeOverlay.shared.clearAll() }
                 }
-                SettingsRow(title: L("모델", "Model")) {
+                SettingsRow(title: eye.brainMode == .auto ? L("로컬 모델 (오프라인)", "Local model (offline)") : L("로컬 모델", "Local model")) {
                     Picker("", selection: Binding(get: { EyeEngine.model }, set: {
                         eye.objectWillChange.send()
                         EyeEngine.model = $0
@@ -800,6 +822,9 @@ private struct SettingsAction: View {
                 }
                 SettingsRow(title: L("목표당 행동 수", "Actions per goal")) {
                     Stepper("\(eye.limit)", value: $eye.limit, in: 1...15).disabled(eye.state == .working)
+                    if eye.brainMode == .auto {
+                        Text(L("클라우드는 최대 \(EyeController.cloudLimit)", "cloud at most \(EyeController.cloudLimit)")).foregroundStyle(.secondary)
+                    }
                     Spacer()
                     Button(L("패널 열기", "Open Panel")) { eye.panel.show(focus: true) }
                 }
@@ -813,8 +838,8 @@ private struct SettingsAction: View {
                        "Example: Use Chrome as default browser, keep answers short. Applies from the next screen refresh. Instructions never weaken safety cards or blocks."))
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
-            Text(L("모델과 화면은 Eye를 끈 상태에서 바꿔요. 설치된 Mac 앱에서 작동하며, 민감한 앱·보내기·삭제·결제·미확인 클릭은 항상 카드로 확인해요. 말하거나 쓴 일마다 패널에 들은 말 · 이해한 것 · 결과가 남고 이 Mac의 Eye 채팅에도 남아요. 화면과 오디오는 저장하지 않아요.",
-                   "Turn Eye off to change model or display. Eye works across installed Mac apps and always asks with a card for sensitive apps, sending, deleting, paying, or unverified clicks. Every request shows what was heard, understood and the result in the panel and in the Eye chat on this Mac. Screen images and audio are never recorded."))
+            Text(L("판단 모델·로컬 모델·화면은 Eye를 끈 상태에서 바꿔요. 설치된 Mac 앱에서 작동하며, 민감한 앱·보내기·삭제·결제·앱 끄기·미확인 클릭은 항상 카드로 확인해요. 말하거나 쓴 일마다 패널에 들은 말 · 이해한 것 · 결과가 남고 이 Mac의 Eye 채팅에도 남아요. 화면과 오디오는 저장하지 않아요. 로컬만에서는 화면이 이 Mac 밖으로 나가지 않고, 자동에서는 단계마다 패널에 보내는 계정이 보여요.",
+                   "Turn Eye off to change the brain, the local model or the display. Eye works across installed Mac apps and always asks with a card for sensitive apps, sending, deleting, paying, quitting apps or unverified clicks. Every request shows what was heard, understood and the result in the panel and in the Eye chat on this Mac. Screen images and audio are never recorded. In Local only the screen never leaves this Mac; in Auto the panel shows the account it goes to."))
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)) { _ in eye.objectWillChange.send() }

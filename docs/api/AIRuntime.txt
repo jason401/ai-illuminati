@@ -64,6 +64,18 @@ CloudModels.model(_:picked:defaults:) | static func model(_ account: Account, pi
 CloudModels.refreshCatalog(_:force:) | static func refreshCatalog(_ account: Account, force: Bool = false)
 CloudModels.set(_:for:defaults:) | static func set(_ name: String?, for account: Account, defaults: UserDefaults = .app)
 CloudModels.valid(_:) | static func valid(_ name: String) -> Bool
+CloudPick | enum CloudPick
+CloudPick.Pick | struct Pick
+CloudPick.Pick.==(_:_:) | static func == (a: CloudPick.Pick, b: CloudPick.Pick) -> Bool
+CloudPick.Pick.account | let account: Account
+CloudPick.Pick.effort | let effort: String?
+CloudPick.Pick.init(account:model:effort:) | init(account: Account, model: String?, effort: String?)
+CloudPick.Pick.model | let model: String?
+CloudPick.best(_:usage:providers:allowed:models:googleReachable:) | static func best(_ accounts: [Account], usage: [String : AIUsage], providers: [Account.Provider], allowed: (Account) -> Bool, models: (Account) -> [String], googleReachable: () -> Bool = { false }) -> CloudPick.Pick?
+CloudPick.online | static var online: Bool { get }
+CloudPick.smallModel(_:) | static func smallModel(_ ids: [String]) -> String?
+CloudPick.smallWords | static let smallWords: [String]
+CloudPick.title(_:) | static func title(_ pick: CloudPick.Pick) -> String
 CodexUsage | enum CodexUsage
 CodexUsage.binary | static var binary: String? { get }
 CodexUsage.forget(_:) | static func forget(_ account: Account)
@@ -76,6 +88,14 @@ DebateCancellation.detach(_:) | func detach(_ process: Process)
 DebateCancellation.end(_:) | static func end(_ process: Process)
 DebateCancellation.init() | init()
 DebateCancellation.isCancelled | var isCancelled: Bool { get }
+EyeCloud | enum EyeCloud
+EyeCloud.allowed(_:) | static func allowed(_ account: Account) -> Bool
+EyeCloud.decide(_:png:screen:goal:note:instructions:run:cancellation:) | static func decide(_ pick: CloudPick.Pick, png: Data, screen: CGSize, goal: String, note: String, instructions: String, run: RunConditions, cancellation: DebateCancellation) -> Result<EyeEngine.Answer, EyeEngine.Failure>
+EyeCloud.marks | static let marks: Int
+EyeCloud.parse(_:screen:ms:) | static func parse(_ reply: String, screen: CGSize, ms: Int = 0) -> EyeEngine.Answer
+EyeCloud.pick(_:usage:online:models:) | static func pick(_ accounts: [Account], usage: [String : AIUsage], online: Bool = CloudPick.online, models: (Account) -> [String] = { CloudModels.choices($0).map(\.id) }) -> CloudPick.Pick?
+EyeCloud.prompt(goal:note:screen:instructions:) | static func prompt(goal: String, note: String, screen: CGSize, instructions: String = "") -> String
+EyeCloud.timeout | static let timeout: TimeInterval
 EyeEngine | enum EyeEngine
 EyeEngine.Answer | struct Answer
 EyeEngine.Answer.action | let action: String

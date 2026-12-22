@@ -90,6 +90,14 @@ It runs only on your Mac. The developer runs no server and collects no data from
   calls follow the same rules as the cloud AIs' (folders, approvals, Enterprise locks).
 - Mac control is off by default and set per AI (off, ask, on). Screenshots and screen contents it reads are sent to the
   AI service answering that chat.
+- Eye of Providence (⌃Space) listens with Apple's on-device transcriber (the audio does not leave the Mac) and, in
+  "Local only" (the default), decides with the model on this Mac: the screen does not leave it. In "Auto", which starts
+  only after you agree once in Settings › Eye, each step that needs a model sends a picture of the whole screen (open
+  mail, messages and documents included), the names of its buttons and your request to the smallest model of a personal
+  Claude or ChatGPT account whose Screen permission in AI Settings is not off (Enterprise accounts are never used). The
+  call keeps no session (`--no-session-persistence`, `--ephemeral`), and the picture is written to a private temporary
+  file that is deleted when the call ends. The panel shows "Sent out" and the account while Auto is on. Steps the rules
+  do (opening apps, scrolling, shortcuts) send nothing. Screen pictures and audio are never saved.
 
 ## Skills and memory
 
@@ -154,4 +162,5 @@ Questions: open an issue at https://github.com/jason401/ai-illuminati/issues .
 - 직접 추가한 MCP 서버: 토큰은 키체인에 저장돼요. AI가 도구를 쓰면 인자는 그 서버로, 결과는 답하는 AI로 가요.
 - iPhone 페이지(기본 꺼짐): 이 Mac의 `127.0.0.1`에서만 열리고 Tailscale이 내 tailnet으로 연결해요. QR 안의 키가 있어야 열리고, 채팅·사진·승인·사용량이 Tailscale을 거쳐 iPhone 브라우저로 가요.
 - 내 Mac 모델은 이 Mac 밖으로 보내지 않아요(MLX 두 대(Beta)는 ssh로 다른 Mac 사용). Mac 제어는 기본 꺼짐이고, 스크린샷은 답하는 AI로 보내져요.
+- Eye of Providence: 음성은 Apple 기기 내 받아쓰기로만 처리해요. "로컬만"(기본)에서는 화면이 이 Mac 밖으로 나가지 않아요. 설정 › Eye에서 한 번 동의해야 켜지는 "자동"에서는 모델이 필요한 단계마다 화면 전체 사진(열린 메일·메신저·문서 포함)·버튼 이름·요청이 AI별 권한에서 '화면'이 꺼지지 않은 개인 Claude 또는 ChatGPT 계정의 가장 작은 모델로 가요(Enterprise 계정은 안 씀). 세션을 남기지 않는 방식으로 부르고, 사진은 호출이 끝나면 지워요. 자동이 켜져 있는 동안 패널에 "외부 전송 · 계정"이 보여요.
 - 연결 끊기: 사이드바 공동 폴더의 Google Drive를 오른쪽 클릭 → 연결 끊기(Google에서도 취소돼요), 또는 https://myaccount.google.com/permissions

@@ -201,6 +201,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PhoneUsage {
             self?.discussion.recordEye(turn, goal: goal, line: line)
         }
         EyeController.shared.chatBusy = { [weak self] in !(self?.discussion.runningRooms.isEmpty ?? true) }
+        EyeController.shared.cloudSource = { [weak self] in (self?.model.accounts ?? [], self?.model.latestUsage ?? [:]) }
         EyeController.shared.onState = { [weak self] on in
             self?.panel.content.eyeOn = on
             LocalWatch.shared.refresh()
@@ -278,7 +279,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PhoneUsage {
                     if eye.isOn { eye.turnOff(); eye.panel.hide() }
                     else {
                         eye.panel.show(focus: true)
-                        if EyeEngine.engineReady && EyeEngine.modelReady(EyeEngine.model) { eye.turnOn() }
+                        if eye.canTurnOn { eye.turnOn() }
                     }
                 }
             case .chat: openChat()

@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Module guards (docs/MODULES.md "Rules"). Run through tools/check_modules.sh.
 
-fast                 G2-G7 from the files alone (no compiler); G1 is check_module_dependencies.py.
-slow MODULES TMP [CACHE]  S1 public API snapshots, S2 boundary files, S3 App size, on modules built by build_modules.sh;
+fast                 G2-G7 and S3 sizes from the files alone (no compiler); G1 is check_module_dependencies.py.
+slow MODULES TMP [CACHE]  S1 public API snapshots, S2 boundary files on modules built by build_modules.sh, and S3 again;
                      CACHE is the compiler module cache (default TMP/guard-cache; run_mode2 passes its shared one).
+sizes [--lower]      S3's file and module sizes against tools/size_limits.txt; --lower lowers its ceilings after code shrinks.
 snapshot MODULES     writes docs/api/<Module>.txt from built modules (after a reviewed public change).
 guard                prints the lines of tools/module_guard.sha256 for the current files.
 """
@@ -11,6 +12,7 @@ import difflib
 import glob
 import hashlib
 import json
+import math
 import re
 import subprocess
 import sys
@@ -27,7 +29,7 @@ GUARD = ROOT / "tools/module_guard.sha256"
 GUARDED = ["tools/check_modules.sh", "tools/check_modules.py", "tools/check_module_dependencies.py",
            "tools/tests/test_module_dependencies.py", "tools/module_graph.txt", "tools/module_extensions.txt",
            "tools/build_modules.sh", "tools/setup_dev.sh", ".githooks/pre-commit", ".githooks/pre-push",
-           "tools/affected_tests.py"]
+           "tools/affected_tests.py", "tools/size_limits.txt", "tools/tests/test_size_limits.py"]
 MODE2 = "tools/tests/run_mode2.sh"
 BLOCK = re.compile(r"^# >>> module checks.*?^# <<< module checks[^\n]*$", re.M | re.S)
 MODE2_BLOCKS = 2
@@ -240,13 +242,123 @@ def s2_boundaries(built, tmp, cache):
                             + "".join(f"  missing: {e}\n" for e in missing) + "".join(f"  other: {e}\n" for e in other))
 
 
-def s3_app_size():
-    baseline = re.search(r"^# baseline-lines: (\d+)", (ROOT / "tools/app_files.txt").read_text(), re.M)
-    lines = sum(len(Path(p).read_text().splitlines()) for p in glob.glob(str(ROOT / "app/macos/*.swift")))
-    if baseline and lines > int(baseline.group(1)) * 1.1:
-        warnings.append(f"S3 app/macos has {lines} lines, over 10% above the baseline {baseline.group(1)} "
-                        "(tools/app_files.txt): does new code belong in a module?")
-    return lines
+# S3 sizes (no compiler: runs in fast and slow). tools/size_limits.txt: caps, and ceilings that only go down.
+LIMITS = "tools/size_limits.txt"
+
+
+def read_limits(root):
+    caps, ceilings, problems = {}, {}, []
+    for line in rows(root / LIMITS):
+        parts = line.split("\t")
+        if len(parts) != 4 or parts[0] not in ("cap", "file", "module") or not parts[3].strip():
+            problems.append(f"S3 {LIMITS}: `{line}` needs cap|file|module<TAB>name<TAB>number<TAB>reason")
+            continue
+        try:
+            number = float(parts[2])
+        except ValueError:
+            problems.append(f"S3 {LIMITS}: `{line}`: {parts[2]} is not a number")
+            continue
+        table = caps if parts[0] == "cap" else ceilings
+        key = parts[1] if parts[0] == "cap" else (parts[0], parts[1])
+        if key in table:
+            problems.append(f"S3 {LIMITS}: {parts[1]} is listed twice")
+        table[key] = number
+    for name in ("file-lines", "module-share"):
+        if name not in caps:
+            problems.append(f"S3 {LIMITS}: no `cap<TAB>{name}` line")
+    return caps, ceilings, problems
+
+
+def measure_sizes(root):
+    files = {str(Path(p).relative_to(root)): len(Path(p).read_text().splitlines())
+             for p in glob.glob(str(root / "app/macos/*.swift")) + glob.glob(str(root / "app/modules/*/*.swift"))}
+    lines = {}
+    for rel, count in files.items():
+        if rel.startswith("app/modules/"):
+            lines[rel.split("/")[2]] = lines.get(rel.split("/")[2], 0) + count
+    total = sum(lines.values()) or 1
+    return files, {name: 100 * count / total for name, count in lines.items()}
+
+
+def size_problems(root):
+    """(failures, warnings) of S3 for the tree at root."""
+    caps, ceilings, failed = read_limits(root)
+    if failed:
+        return failed, []
+    files, shares = measure_sizes(root)
+    warned = []
+    lower = "python3 tools/check_modules.py sizes --lower"
+    for (kind, name), ceiling in sorted(ceilings.items()):
+        cap = caps["file-lines" if kind == "file" else "module-share"]
+        have = files.get(name) if kind == "file" else shares.get(name)
+        if have is None:
+            failed.append(f"S3 {LIMITS}: {name} is listed but missing (drop it: {lower})")
+        elif ceiling <= cap:
+            failed.append(f"S3 {LIMITS}: {name}'s ceiling {ceiling:g} is not over the cap {cap:g}; drop the line")
+        elif (have if kind == "file" else ceil_share(have)) < ceiling:
+            size = f"{have} lines" if kind == "file" else f"{have:.2f}%"
+            warned.append(f"S3 {name}: {size}, under its ceiling {ceiling:g}; lower the ceiling: {lower}")
+    for rel, have in sorted(files.items()):
+        limit = ceilings.get(("file", rel), caps["file-lines"])
+        if have > limit:
+            failed.append(f"S3 {rel}: {have} lines, over its {'ceiling' if ('file', rel) in ceilings else 'cap'} "
+                          f"{limit:g} ({LIMITS}): split the file or move the work to the module that owns it")
+    for name, have in sorted(shares.items()):
+        limit = ceilings.get(("module", name), caps["module-share"])
+        if have > limit:
+            failed.append(f"S3 {name}: {have:.2f}% of all module lines, over its "
+                          f"{'ceiling' if ('module', name) in ceilings else 'cap'} {limit:g}% ({LIMITS}): "
+                          "put new code in the module that owns it, or move code out of this one")
+    return failed, warned
+
+
+def ceil_share(share):
+    return math.ceil(round(share * 10, 6)) / 10
+
+
+def lowered_limits(root):
+    """size_limits.txt with every ceiling at most the current size; exceptions back under their cap or gone are dropped."""
+    caps, _, problems = read_limits(root)
+    if problems:
+        raise SystemExit("\n".join(problems))
+    files, shares = measure_sizes(root)
+    out = []
+    for line in (root / LIMITS).read_text().splitlines(True):
+        parts = line.rstrip("\n").split("\t")
+        if line.lstrip().startswith("#") or not line.strip() or parts[0] == "cap":
+            out.append(line)
+            continue
+        kind, name, ceiling = parts[0], parts[1], float(parts[2])
+        have = files.get(name) if kind == "file" else (ceil_share(shares[name]) if name in shares else None)
+        cap = caps["file-lines" if kind == "file" else "module-share"]
+        if have is None or have <= cap:
+            continue
+        if have < ceiling:
+            parts[2] = f"{have:g}" if kind == "file" else f"{have:.1f}"
+        out.append("\t".join(parts) + "\n")
+    return "".join(out)
+
+
+def s3_sizes():
+    failed, warned = size_problems(ROOT)
+    failures.extend(failed); warnings.extend(warned)
+    files, _ = measure_sizes(ROOT)
+    return sum(count for rel, count in files.items() if rel.startswith("app/macos/"))
+
+
+def lower_sizes():
+    """sizes --lower: only lowers, so it may rewrite size_limits.txt's own line in the guard hashes."""
+    rel = LIMITS
+    recorded = [line for line in GUARD.read_text().splitlines() if line.endswith("  " + rel)]
+    current = hashlib.sha256((ROOT / rel).read_bytes()).hexdigest()
+    if not recorded or recorded[0].split("  ")[0] != current:
+        raise SystemExit(f"{rel} differs from its line in {GUARD.relative_to(ROOT)}: that change needs the user's approval "
+                         "first (a guard change); --lower only lowers an approved file")
+    text = lowered_limits(ROOT)
+    (ROOT / rel).write_text(text)
+    digest = hashlib.sha256(text.encode()).hexdigest()
+    GUARD.write_text(GUARD.read_text().replace(recorded[0], f"{digest}  {rel}"))
+    print(f"lowered {rel} and its line in {GUARD.relative_to(ROOT)}")
 
 
 def report(label):
@@ -263,13 +375,23 @@ def report(label):
 if __name__ == "__main__":
     command = sys.argv[1] if len(sys.argv) > 1 else "fast"
     if command == "fast":
-        g2_required_files(); g3_app_files(); g4_extensions(); g5_testable(); g6_documents(); g7_guard()
-        report("module guards G2-G7 (required files, App files, extensions, @testable, documents, guard hashes)")
+        g2_required_files(); g3_app_files(); g4_extensions(); g5_testable(); g6_documents(); g7_guard(); s3_sizes()
+        report("module guards G2-G7 (required files, App files, extensions, @testable, documents, guard hashes), S3 sizes")
     elif command == "slow":
         built, tmp = sys.argv[2], sys.argv[3]
         cache = sys.argv[4] if len(sys.argv) > 4 else f"{tmp}/guard-cache"
-        s1_snapshots(built, tmp, cache); s2_boundaries(built, tmp, cache); lines = s3_app_size()
-        report(f"public API snapshots, boundary files, App size ({lines} lines)")
+        s1_snapshots(built, tmp, cache); s2_boundaries(built, tmp, cache); lines = s3_sizes()
+        report(f"public API snapshots, boundary files, sizes (App {lines} lines)")
+    elif command == "sizes":
+        if sys.argv[2:] == ["--lower"]:
+            lower_sizes()
+        files, shares = measure_sizes(ROOT)
+        caps, ceilings, _ = read_limits(ROOT)
+        for rel, have in sorted(files.items(), key=lambda item: -item[1])[:15]:
+            print(f"{have:6d}  {rel}  (limit {ceilings.get(('file', rel), caps.get('file-lines', 0)):g})")
+        for name, have in sorted(shares.items(), key=lambda item: -item[1]):
+            print(f"{have:6.2f}% {name}  (limit {ceilings.get(('module', name), caps.get('module-share', 0)):g}%)")
+        s3_sizes(); report("S3 sizes")
     elif command == "snapshot":
         built, tmp = sys.argv[2], sys.argv[3]
         (ROOT / "docs/api").mkdir(exist_ok=True)

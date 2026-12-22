@@ -33,12 +33,16 @@ public final class Discussion: ObservableObject {
         }
     }
     // The answer shown in the right "Answers" panel: a summed-up turn's chip (ChatWindow.swift DigestChips). Not saved.
-    struct AnswersPanelTarget: Equatable { let turnID: UUID; var speaker: String }
+    struct AnswersPanelTarget: Equatable {
+        let turnID: UUID
+        var speaker: String
+        var openedByFind = false
+    }
     @Published var answersPanel: AnswersPanelTarget?
     // The same chip again closes it; another chip shows that answer instead.
     func showAnswer(turn: UUID, speaker: String) {
         let target = AnswersPanelTarget(turnID: turn, speaker: speaker)
-        answersPanel = answersPanel == target ? nil : target
+        answersPanel = answersPanel?.turnID == turn && answersPanel?.speaker == speaker ? nil : target
     }
     func showLatestTurns() {
         shownTurns = Self.turnPage; reachedBottom = false; loadingEarlier = false; earlierRowInView = false
@@ -510,6 +514,7 @@ public final class Discussion: ObservableObject {
     @Published var findPosition = 0
     @Published var findFocus = 0
     var findFresh = true
+    var findSpeaker: String?
     @Published var jumpTurn: UUID?
     @Published var jumpCount = 0
     @Published public var hoverKey: String?

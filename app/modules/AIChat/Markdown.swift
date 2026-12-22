@@ -5,6 +5,9 @@ import AILocalization
 // Chat replies in Markdown: headings, tables, rules and code fences become their own pieces, the rest stays
 // inline text (bold, italics, code, links) with its line breaks.
 enum ChatMarkdown {
+    // A panel scrolls to a block, never to a table row or picture with the same integer offset.
+    struct BlockID: Hashable { let offset: Int }
+
     enum Block: Equatable {
         case text(String)
         case heading(level: Int, text: String)
@@ -315,8 +318,8 @@ public struct MarkdownText: View {
     public var body: some View {
         let blocks = ChatMarkdown.cachedBlocks(text)
         VStack(alignment: .leading, spacing: 8) {
-            ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
-                switch block {
+            ForEach(blocks.indices.map { ChatMarkdown.BlockID(offset: $0) }, id: \.self) { id in
+                switch blocks[id.offset] {
                 case .text(let body):
                     Text(highlight.apply(ChatMarkdown.inline(body))).frame(maxWidth: .infinity, alignment: .leading)
                 case .heading(let level, let body):

@@ -187,7 +187,12 @@ extension Discussion {
         guard currentID == result.id, let turn = result.turn else { return }
         if !result.words.isEmpty {
             findText = result.words; findOpen = true; findFresh = false
-            findPosition = ChatFind.hits(current, result.words).firstIndex { $0.turn == turn } ?? 0
+            let hits = findHits
+            if let index = hits.lastIndex(where: { $0.turn == turn }) {
+                selectFindHit(hits[index], at: index)
+                return
+            }
+            findPosition = 0
         }
         jump(to: turn)
     }

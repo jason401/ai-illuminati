@@ -1,13 +1,37 @@
 import SwiftUI
 import AILocalization
 
-// ⌘F in a chat: the turns whose message or answer contain the words, in order, and the words highlighted.
-// Moves go from turn to turn; the chat draws earlier turns first when the one to show is not drawn yet.
+// ⌘F moves by turn, with a separate stop for each matching answer hidden behind a summary.
 enum ChatFind {
-    // What is searched in a turn: what the chat shows open (the message, the answer and the other members'
-    // answers), not the folded discussion replies.
-    static func texts(_ turn: ChatTurn) -> [String] {
-        [turn.question] + [turn.digest, turn.final].compactMap { $0 } + (turn.moreAnswers ?? []).filter { !$0.failed }.map(\.text)
+    struct Hit {
+        let turn: UUID
+        let count: Int
+        var speaker: String? = nil
+    }
+
+    struct DigestMatches {
+        let answers: [Hit]
+        let panelAvailable: Bool
+        var expand: Bool { !panelAvailable && !answers.isEmpty }
+
+        // Return moves backwards. Visit the question/summary first, then the tabs in display order.
+        func hits(turn: UUID, totalCount: Int) -> [Hit] {
+            var hits = panelAvailable ? Array(answers.reversed()) : []
+            // Keep matches from older replies without a resolvable tab in the turn's count.
+            let count = totalCount - hits.reduce(0) { $0 + $1.count }
+            if count > 0 { hits.append(Hit(turn: turn, count: count)) }
+            return hits
+        }
+    }
+
+    static func digestMatches(_ turn: ChatTurn, order: [String], words: String, panelAvailable: Bool) -> DigestMatches {
+        var seen = Set<String>()   // PanelAnswer resolves a repeated name to its first column.
+        let answers: [Hit] = words.isEmpty ? [] : turn.columns(order).compactMap { column in
+            guard seen.insert(column.name).inserted, column.done, !column.failed, let text = column.text else { return nil }
+            let count = ranges(text, words).count
+            return count > 0 ? Hit(turn: turn.id, count: count, speaker: column.name) : nil
+        }
+        return DigestMatches(answers: answers, panelAvailable: panelAvailable)
     }
 
     static func ranges(_ text: String, _ query: String) -> [Range<String.Index>] {
@@ -21,14 +45,40 @@ enum ChatFind {
         return found
     }
 
-    // The turns with the words, oldest first, with how many times they appear.
-    static func hits(_ conversation: Conversation, _ query: String) -> [(turn: UUID, count: Int)] {
+    static func hits(_ conversation: Conversation, _ query: String, panelAvailable: Bool = true) -> [Hit] {
         let words = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !words.isEmpty else { return [] }
-        return conversation.turns.compactMap { turn in
-            let count = texts(turn).reduce(0) { $0 + ranges($1, words).count }
-            return count > 0 ? (turn.id, count) : nil
+        return conversation.turns.flatMap { turn -> [Hit] in
+            let body = ranges(turn.question, words).count + ranges(turn.digest ?? "", words).count
+            let count = (turn.moreAnswers ?? []).filter { !$0.failed }.reduce(body + ranges(turn.final ?? "", words).count) {
+                $0 + ranges($1.text, words).count
+            }
+            guard count > 0 else { return [] }
+            if turn.mode == 0, turn.digest != nil, let order = turn.answerOrder, order.count > 1 {
+                return digestMatches(turn, order: order, words: words, panelAvailable: panelAvailable)
+                    .hits(turn: turn.id, totalCount: count)
+            }
+            return [Hit(turn: turn.id, count: count)]
         }
+    }
+
+    // A paragraph or a code block can be taller than the panel. Approximate the vertical
+    // position within it by the fraction of the text preceding the first match.
+    static func firstBlock(_ text: String, _ query: String) -> (index: Int, fraction: CGFloat)? {
+        let words = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !words.isEmpty else { return nil }
+        for (index, block) in ChatMarkdown.cachedBlocks(text).enumerated() {
+            let body: String
+            switch block {
+            case .text(let value), .heading(_, let value), .code(_, _, let value, _): body = value
+            case .table(let header, let rows): body = (header + rows.flatMap { $0 }).joined(separator: "\n")
+            default: continue
+            }
+            if let range = body.range(of: words, options: .caseInsensitive) {
+                return (index, CGFloat(body.distance(from: body.startIndex, to: range.lowerBound)) / CGFloat(body.count))
+            }
+        }
+        return nil
     }
 
     // Marks the words in a drawn piece of text (the turn being shown in a stronger color).
@@ -73,20 +123,52 @@ extension Discussion {
         jumpCount += 1
     }
 
-    // The next (+1) or earlier (-1) turn with the words; a new search starts at the newest one.
+    var findHits: [ChatFind.Hit] {
+        ChatFind.hits(current, findText, panelAvailable: showingChat && !inboxShown && ChatPanelVisibility.shownMac == nil)
+    }
+
+    func findHighlight(turn: UUID, speaker: String? = nil) -> FindHighlight {
+        guard findOpen else { return FindHighlight() }
+        return FindHighlight(words: findText, current: jumpTurn == turn && findSpeaker == speaker)
+    }
+
+    // Merge or restore the tab stops without scrolling the transcript.
+    func findPanelChanged() {
+        guard findOpen, showingChat else { return }
+        let hits = findHits
+        guard let index = hits.lastIndex(where: { $0.turn == jumpTurn }) else { return }
+        selectFindHit(hits[index], at: index, scroll: false)
+    }
+
+    // Re-locate by turn and speaker, even if earlier turns or the space for tabs changed.
     func findStep(_ delta: Int) {
-        let hits = ChatFind.hits(current, findText)
-        guard !hits.isEmpty else { findPosition = 0; return }
-        if let at = hits.firstIndex(where: { $0.turn == jumpTurn }), findFresh == false {
-            findPosition = (at + delta + hits.count) % hits.count
-        } else {
-            findPosition = hits.count - 1
-        }
+        let hits = findHits
+        guard !hits.isEmpty else { findPosition = 0; clearFindAnswer(); return }
+        let at = hits.lastIndex { $0.turn == jumpTurn && $0.speaker == findSpeaker }
+            ?? hits.lastIndex { $0.turn == jumpTurn }
+        let index = (findFresh ? nil : at).map { ($0 + delta + hits.count) % hits.count } ?? (hits.count - 1)
+        selectFindHit(hits[index], at: index)
+    }
+
+    func selectFindHit(_ hit: ChatFind.Hit, at index: Int, scroll: Bool = true) {
+        findPosition = index
         findFresh = false
-        jump(to: hits[findPosition].turn)
+        if let speaker = hit.speaker {
+            findSpeaker = speaker
+            answersPanel = AnswersPanelTarget(turnID: hit.turn, speaker: speaker, openedByFind: answersPanel?.openedByFind ?? true)
+        } else {
+            clearFindAnswer()
+        }
+        if scroll { jump(to: hit.turn) }
+    }
+
+    private func clearFindAnswer() {
+        findSpeaker = nil
+        if answersPanel?.openedByFind == true { answersPanel = nil }
     }
 
     func closeFind() {
+        clearFindAnswer()
         findOpen = false; findText = ""; findPosition = 0; findFresh = true
     }
 }
@@ -97,7 +179,7 @@ struct ChatFindBar: View {
     @FocusState private var focused: Bool
 
     var body: some View {
-        let hits = ChatFind.hits(discussion.current, discussion.findText)
+        let hits = discussion.findHits
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass").foregroundColor(.secondary)
             TextField(L("이 대화에서 찾기", "Find in this chat"), text: $discussion.findText)
@@ -109,7 +191,7 @@ struct ChatFindBar: View {
             if !discussion.findText.trimmingCharacters(in: .whitespaces).isEmpty {
                 Text(hits.isEmpty ? L("없음", "No results") : "\(discussion.findPosition + 1) / \(hits.count)")
                     .font(.system(size: 11)).foregroundColor(.secondary).monospacedDigit()
-                    .help(L("찾은 말이 있는 턴", "Turns with the words"))
+                    .help(L("찾은 말이 있는 턴과 답변 탭", "Matching turns and answer tabs"))
             }
             Button(action: { discussion.findStep(-1) }) { Image(systemName: "chevron.up").frame(width: 20, height: 20) }
                 .buttonStyle(.plainHit).disabled(hits.isEmpty).help(L("이전 (Return)", "Previous (Return)"))

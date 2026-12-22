@@ -233,12 +233,81 @@ func testChatFind() {
     expect(marked.runs.filter { $0.backgroundColor != nil }.count == 2 && String(marked.characters) == "a 청룡영화제 b 청룡영화제", "the words are highlighted, the text unchanged")
     expect(FindHighlight().apply(AttributedString("x")) == AttributedString("x"), "no words: nothing changes")
 
+    testFindDigestAnswers(chat)
+
     // Another chat closes the search.
     var other = Conversation(); other.turns = [ChatTurn(question: "x")]
     chat.conversations.append(other)
     chat.open(other.id)
     expect(!chat.findOpen && chat.findText.isEmpty && chat.jumpTurn == nil, "opening another chat closes find")
     print("PASS: find in a chat (turns with the words, counts, newest first, earlier and next with wrap, earlier turns drawn, highlights, closed on another chat)")
+}
+
+private func testFindDigestAnswers(_ chat: Discussion) {
+    let order = ["a", "b", "c"]
+    var turn = ChatTurn(question: "question", final: "first shared", finalBy: "A", mode: 0,
+                        moreAnswers: [.init(round: 1, speaker: "B", text: "second shared second", failed: false, accountID: "b"),
+                                      .init(round: 1, speaker: "C", text: "error shared", failed: true, accountID: "c")],
+                        answerOrder: order, answerNames: ["A", "B", "C"], finalAccountID: "a")
+    turn.digest = "summary shared"
+    var room = Conversation()
+    room.turns = [ChatTurn(question: "older second"), turn]
+    func hits(_ words: String) -> [ChatFind.Hit] { ChatFind.hits(room, words) }
+    expect(hits("question").last?.speaker == nil && hits("summary").last?.speaker == nil, "question and summary stay in the transcript")
+    expect(hits("first").last?.speaker == "A" && hits(" SECOND ").last?.speaker == "B", "both final and other answers map to tabs")
+    expect(hits("error").isEmpty && hits("shared").count == 3, "failed answers are excluded")
+    var legacy = room
+    legacy.turns[1].moreAnswers?.append(.init(round: 1, speaker: "old", text: "archived", failed: false))
+    let unresolved = ChatFind.hits(legacy, "archived")
+    expect(unresolved.count == 1 && unresolved.first?.speaker == nil, "a reply outside the saved order still finds its turn")
+    let matches = ChatFind.digestMatches(turn, order: order, words: "shared", panelAvailable: true)
+    expect(!matches.expand && matches.answers.compactMap(\.speaker) == ["A", "B"], "mark just the matching chips and keep answers folded")
+    let inline = ChatFind.digestMatches(turn, order: order, words: "shared", panelAvailable: false)
+    let merged = ChatFind.hits(room, "shared", panelAvailable: false)
+    expect(inline.expand && merged.count == 1 && merged.first?.count == 3 && merged.first?.speaker == nil, "without a panel, expand and visit the turn once")
+    expect(!ChatFind.digestMatches(turn, order: order, words: "summary", panelAvailable: false).expand, "summary alone never unfolds answers")
+    expect(ChatFind.firstBlock("Intro\n## Details\nThe second answer", "SECOND")?.index == 2, "scroll to the matching Markdown block")
+
+    chat.conversations = [room]; chat.currentID = room.id
+    func search(_ words: String) {
+        chat.findOpen = true; chat.findText = words; chat.findFresh = true; chat.findStep(0)
+    }
+    search("shared")
+    expect(chat.jumpTurn == turn.id && chat.answersPanel == nil, "first visit the summary")
+    chat.findStep(-1)
+    expect(chat.answersPanel?.speaker == "A", "Return reaches the first matching tab")
+    chat.findStep(-1)
+    expect(chat.answersPanel?.speaker == "B" && chat.answersPanel?.openedByFind == true, "Return reaches the next matching tab")
+    chat.findStep(1)
+    expect(chat.answersPanel?.speaker == "A", "next reverses the order within a turn")
+    chat.closeFind()
+    expect(chat.answersPanel == nil, "closing find dismisses its panel")
+    search("second")
+    let selected = chat.answersPanel.flatMap { PanelAnswer($0, in: chat.current) }?.selected
+    let highlight = chat.findHighlight(turn: turn.id, speaker: "B")
+    expect(highlight.current && !chat.findHighlight(turn: turn.id).current && !chat.findHighlight(turn: turn.id, speaker: "A").current,
+           "only the current answer gets the strong highlight")
+    let marked = highlight.apply(AttributedString(selected?.text ?? ""))
+    expect(selected?.name == "B" && marked.runs.filter { $0.backgroundColor != nil }.count == 2 && chat.current.turns.last?.answersOpen != true,
+           "the matching tab highlights both occurrences without changing the fold")
+    chat.findStep(-1)
+    expect(chat.jumpTurn == room.turns.first?.id && chat.answersPanel == nil, "another turn dismisses the automatic panel")
+    chat.findStep(1); search("error")
+    expect(chat.answersPanel == nil, "no results dismiss the automatic panel")
+    chat.showAnswer(turn: turn.id, speaker: "A")
+    search("second"); chat.findStep(-1); chat.closeFind()
+    expect(chat.answersPanel?.speaker == "B", "a manual panel stays at the retargeted tab")
+    chat.answersPanel = nil
+    chat.inboxShown = true
+    search("second")
+    expect(chat.answersPanel == nil, "Inbox keeps the answer inline")
+    let jump = chat.jumpCount
+    chat.inboxShown = false; chat.findPanelChanged()
+    expect(chat.jumpCount == jump, "restoring answer tabs does not scroll the transcript")
+    expect(chat.answersPanel?.speaker == "B", "the panel takes over when available again")
+    chat.showAnswer(turn: turn.id, speaker: "A"); chat.closeFind()
+    expect(chat.answersPanel?.speaker == "A", "a chip picked during find remains open")
+    search("second")
 }
 
 // Search across chats: words with endings, title first, filters, the best turn and a line from it.

@@ -93,6 +93,11 @@ import AIWorkspace
                 turn.digest = "**결론**  세 명 중 두 명이 TUFFC를 추천했어.\n\n**갈린 점**  Gemini는 독자층을 고려해 JASA를 골랐어."
                 turn.digestStances = ["Claude (School)": "TUFFC", "ChatGPT (School)": "조건부 TUFFC"]
                 turn.moreAnswers?[0].text = "**TUFFC**를 추천해. 소자 설계와 측정 결과가 논문의 핵심이라면 이쪽 독자에게 더 잘 맞아.\n\n다만 투고 전에 두 가지를 확인해 봐.\n\n- 기존 소자와 같은 조건에서 비교했는지\n- 측정 오차를 함께 제시했는지"
+                if CommandLine.arguments.contains("--find-answer") {
+                    let sections = (1...8).map { "### 비교 항목 \($0)\n동일한 조건에서 소자의 특성과 반복 측정 결과를 비교해." }
+                    let table = "항목 | 조건\n--- | ---\n온도 | 실온\n\n"
+                    turn.moreAnswers?[0].text = table + sections.joined(separator: "\n\n") + "\n\n### 투고 전 확인\n측정 오차를 함께 제시해."
+                }
                 turn.moreAnswers?[0].model = "GPT-5"
                 turn.answeredAt = Date()
             }
@@ -112,7 +117,11 @@ import AIWorkspace
         conversation.turns = [turn]
         chat.conversations = [conversation]; chat.currentID = conversation.id
         if CommandLine.arguments.contains("--answers-panel") { chat.notesPanelOpened = true }
-        if CommandLine.arguments.contains("--digest") { chat.showAnswer(turn: turn.id, speaker: "ChatGPT (School)") }
+        if CommandLine.arguments.contains("--find-answer") {
+            chat.findOpen = true; chat.findText = "측정 오차"; chat.findStep(0)
+        } else if CommandLine.arguments.contains("--digest") {
+            chat.showAnswer(turn: turn.id, speaker: "ChatGPT (School)")
+        }
         // --picks: the message box's account, model and thinking picked by hand (else all Auto).
         if CommandLine.arguments.contains("--picks") {
             model.accounts = [Account(id: "preview-claude", provider: .claude, name: "Claude (학교)")]

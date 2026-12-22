@@ -33,6 +33,10 @@ enum ChatViewSize {
 }
 
 enum ChatPanelVisibility {
+    static var shownMac: RemoteDevice? {
+        MacConnect.shared.shown.flatMap { id in DeviceSync.shared.devices.first { $0.id == id } }
+    }
+
     static func shows(manuallyOpened: Bool, automatic: Bool, fits: Bool, wasClosed: Bool) -> Bool {
         manuallyOpened || (automatic && fits && !wasClosed)
     }
@@ -106,7 +110,7 @@ struct ChatView<Model: ChatSettings>: View {
         // The notes sit beside the chat when it keeps at least `wide` points, else they slide over it.
         let notesInline = inline ? layout.notesFit : layout.notesFitAlone
         let inboxShown = discussion.inboxShown
-        let macShown = inboxShown ? nil : connect.shown.flatMap { id in sync.devices.first { $0.id == id } }
+        let macShown = inboxShown ? nil : ChatPanelVisibility.shownMac
         let macInline = inline ? layout.macFit : layout.macFitAlone
         let panelAvailable = !inboxShown && macShown == nil
         let todoInline = inline ? layout.todoFit : layout.todoFitAlone
@@ -220,7 +224,10 @@ struct ChatView<Model: ChatSettings>: View {
             PhotoViewer.shared.chatTitle = { [weak chats] id in chats?.conversations.first { $0.id == id }?.title }
         }
         .environment(\.answersAvailable, answersAvailable)
-        .onChange(of: answersAvailable) { if !$0 { discussion.answersPanel = nil } }
+        .onChange(of: answersAvailable) { available in
+            if !available { discussion.answersPanel = nil }
+            discussion.findPanelChanged()
+        }
         .task(id: stale) {
             if let stale, discussion.answersPanel == stale, PanelAnswer(stale, in: discussion.current) == nil {
                 discussion.answersPanel = nil
@@ -1410,7 +1417,7 @@ struct ChatView<Model: ChatSettings>: View {
                                      askedTime: turn.askedAt.map { ChatTime.stamp($0) },
                                      answeredTime: (turn.answeredAt ?? (last && turn.askedAt == nil && turn.final != nil ? conversation.updatedAt : nil)).map { ChatTime.stamp($0) },
                                      last: last,
-                                     highlight: found.contains(turn.id) ? FindHighlight(words: discussion.findText, current: turn.id == discussion.jumpTurn) : FindHighlight())
+                                     highlight: found.contains(turn.id) ? discussion.findHighlight(turn: turn.id) : FindHighlight())
                                 .equatable()
                         }
                         .id(turn.id)
@@ -3542,7 +3549,7 @@ private struct AnswersPanel: View {
     var body: some View {
         let turn = target.turn
         let firstLine = turn.question.prefix { !$0.isNewline }
-        let highlight = discussion.findOpen ? FindHighlight(words: discussion.findText, current: turn.id == discussion.jumpTurn) : FindHighlight()
+        let highlight = discussion.findHighlight(turn: turn.id, speaker: target.selected.name)
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 6) {
                 Text(L("답변", "Answers")).font(.system(size: 13, weight: .semibold))
@@ -3557,11 +3564,15 @@ private struct AnswersPanel: View {
             Text(L("질문: \(firstLine)", "Question: \(firstLine)"))
                 .font(.system(size: 12)).foregroundColor(.secondary).lineLimit(1).truncationMode(.tail)
                 .padding(.horizontal, 14).padding(.vertical, 10)
-            ScrollView {
-                AnswerColumnView(turn: turn, column: target.selected, highlight: highlight, answeredTime: target.answeredTime,
-                                 reload: discussion.pictureReload(turn.id), allowsColorMenu: false)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 14).padding(.bottom, 12)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    AnswerColumnView(turn: turn, column: target.selected, highlight: highlight, answeredTime: target.answeredTime,
+                                     reload: discussion.pictureReload(turn.id), allowsColorMenu: false)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 14).padding(.bottom, 12)
+                }
+                .onAppear { scrollToMatch(proxy) }
+                .onChange(of: discussion.jumpCount) { _ in scrollToMatch(proxy) }
             }
             .id(target.selected.id)
             .focusable()
@@ -3575,13 +3586,26 @@ private struct AnswersPanel: View {
         .onExitCommand(perform: close)
     }
 
+    // Wait for the new tab to lay out and read the current query after the jump.
+    private func scrollToMatch(_ proxy: ScrollViewProxy) {
+        let jump = discussion.jumpCount
+        DispatchQueue.main.async {
+            guard discussion.jumpCount == jump, discussion.answersPanel?.turnID == target.turn.id,
+                  discussion.answersPanel?.speaker == target.selected.name,
+                  discussion.findHighlight(turn: target.turn.id, speaker: target.selected.name).current,
+                  !target.selected.failed, let text = target.selected.text,
+                  let match = ChatFind.firstBlock(text, discussion.findText) else { return }
+            proxy.scrollTo(ChatMarkdown.BlockID(offset: match.index), anchor: UnitPoint(x: 0, y: match.fraction))
+        }
+    }
+
     private var tabs: some View {
         ScrollViewReader { proxy in
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 14) {
                     ForEach(target.columns) { column in
                         let selected = column.id == target.selected.id
-                        Button(action: { discussion.answersPanel?.speaker = column.name }) {
+                        Button(action: { discussion.answersPanel = .init(turnID: target.turn.id, speaker: column.name) }) {
                             HStack(spacing: 5) {
                                 Circle().fill(Account.Provider.of(speaker: column.name)?.color ?? .secondary).frame(width: 7, height: 7)
                                 Text(column.name).font(.system(size: 12, weight: selected ? .semibold : .regular))
@@ -4224,9 +4248,10 @@ private struct AnswerColumnView: View {
 
 // Several views summed up by one AI (Route.swift, digestOpinions): the summary reads like a plain answer, under who wrote it, then
 // one chip per AI (DigestChips), and "Show all" unfolds the answers as they were. Folded by default; the choice is kept with the turn, and a
-// synced copy (read only) keeps it for as long as it is open. ⌘F words found in an answer keep them unfolded, also after a fold by hand.
+// synced copy (read only) keeps it for as long as it is open. ⌘F unfolds matching answers only when the panel is unavailable.
 private final class DigestFold: ObservableObject { @Published var open: Bool?   /* nil: as saved */ }
 private struct DigestedAnswers: View {
+    @Environment(\.answersAvailable) private var answersAvailable
     let turn: ChatTurn
     let order: [String]
     let digest: String
@@ -4236,9 +4261,9 @@ private struct DigestedAnswers: View {
     @StateObject private var fold = DigestFold()
 
     var body: some View {
-        let answers = [turn.final].compactMap { $0 } + (turn.moreAnswers ?? []).map(\.text)
-        let found = !highlight.words.isEmpty && answers.contains { !ChatFind.ranges($0, highlight.words).isEmpty }
-        let open = Binding(get: { found || (fold.open ?? (turn.answersOpen == true)) },
+        let words = highlight.words.trimmingCharacters(in: .whitespacesAndNewlines)
+        let matches = ChatFind.digestMatches(turn, order: order, words: words, panelAvailable: answersAvailable)
+        let open = Binding(get: { matches.expand || (fold.open ?? (turn.answersOpen == true)) },
                            set: { fold.open = $0; discussion.setAnswersOpen(turn.id, $0) })
         VStack(alignment: .leading, spacing: 10) {
             VStack(alignment: .leading, spacing: 8) {
@@ -4259,7 +4284,7 @@ private struct DigestedAnswers: View {
                     if let answeredTime { Text(answeredTime).font(.system(size: 11)).foregroundColor(.secondary) }
                 }
             }
-            DigestChips(turn: turn, order: order, discussion: discussion, open: open)
+            DigestChips(turn: turn, order: order, discussion: discussion, open: open, matching: Set(matches.answers.compactMap(\.speaker)))
             if open.wrappedValue {
                 ParallelAnswers(turn: turn, order: order, highlight: highlight, answeredTime: answeredTime, reload: discussion.pictureReload(turn.id))
             }
@@ -4276,6 +4301,7 @@ private struct DigestChips: View {
     let order: [String]
     @ObservedObject var discussion: Discussion   // the selected chip follows discussion.answersPanel
     let open: Binding<Bool>
+    let matching: Set<String>
 
     var body: some View {
         let columns = turn.columns(order)
@@ -4303,6 +4329,7 @@ private struct DigestChips: View {
                 Circle().fill(Account.Provider.of(speaker: column.name)?.color ?? .secondary).frame(width: 7, height: 7)
                 Text(stance.map { "\(column.name) \($0)" } ?? column.name)
                     .font(.system(size: 12)).foregroundColor(column.failed ? .secondary : .primary).lineLimit(1)
+                if !column.failed && matching.contains(column.name) { Circle().fill(Color.yellow).frame(width: 6, height: 6) }
             }
             .padding(.horizontal, 9).padding(.vertical, 4)
             .background(Color.primary.opacity(0.06), in: Capsule())

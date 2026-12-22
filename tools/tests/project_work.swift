@@ -634,7 +634,8 @@ func testPeerReview() {
     // "가자" after the opinions: work, and the lead reads both opinions.
     nextRoute = .work; step = 4
     send("가자")
-    expect(opinion?.digest == "Summary of the views." && opinion?.answersOpen == nil, "opinion: one summary, the answers folded under it")
+    expect(opinion?.digest == "Summary of the views." && opinion?.answersOpen == nil
+           && opinion?.routeNote?.contains(L("가 정리", " · summed up by ")) == true, "opinion: one summary, the answers folded under it")
     expect(chat.current.turns.last?.route == .work && prompts.last?.contains("Summary of the views.") == true && prompts.last?.contains("Plan is fine") == false,
            "go: the lead works with the opinions' summary in the transcript, not every answer")
 
@@ -2162,13 +2163,15 @@ func testOpinionDigest() {
     let chat = Discussion(model: model)
     chat.configure { $0.mode = 0 }
     var asked: [(String, String)] = [], digests: [(String, String, WorkspaceBinding)] = []
-    var failing: Set<String> = [], digestFails = false
+    var failing: Set<String> = [], digestFailure: Answerer.Failure?, stopDigest = false
     // The summary ends with the stances block the chips read (digestPrompt); one line names nobody who answered.
     var digestReply = "결론: B가 낫다.\n\n갈린 점: DC는 A, DX는 B.\n\n[stances]\n\(chat.label(c))=A\n\(chat.label(x)) = B\nNobody=C"
-    chat.workspaceAnswer = { account, prompt, view, _, _ in recording {
+    chat.workspaceAnswer = { account, prompt, view, token, _ in recording {
         if prompt.contains("[VIEWS SUMMARY]") {
             digests.append((account.id, prompt, view))
-            return digestFails ? .failure(.timedOut) : .success(digestReply)
+            if stopDigest { token.cancel() }
+            if let digestFailure { return .failure(digestFailure) }
+            return .success(digestReply)
         }
         asked.append((account.id, prompt))
         return failing.contains(account.id) ? .failure(.failed("down")) : .success("\(account.name) says \(account.id == c.id ? "A, because it is simpler" : "B, because it is faster").")
@@ -2183,6 +2186,7 @@ func testOpinionDigest() {
     }
 
     // Two good answers: one summary by the one with more usage left, the answers kept, folded.
+    let note = Discussion.routeNote(.all, by: L("규칙", "rule"), names: [chat.label(c), chat.label(x)])
     let two = hold("2명 의견 줘: A냐 B냐")
     expect(two?.routeChoice == .all && Set(asked.map(\.0)) == [c.id, x.id], "two AIs give views: \(asked.map(\.0))")
     expect(digests.count == 1 && digests[0].0 == x.id && two?.digest == "결론: B가 낫다.\n\n갈린 점: DC는 A, DX는 B." && two?.digestBy == chat.label(x)
@@ -2195,7 +2199,8 @@ func testOpinionDigest() {
            && prompt.contains("For you to decide") && prompt.contains("[stances]\n<name>="), "the summary gets the question and every answer by name")
     expect(digests.first?.2.roots.allSatisfy { $0.writable != true } == true && digests.first?.2.project == nil, "the summary only reads")
     expect(Set([two?.final ?? ""] + (two?.moreAnswers?.map(\.text) ?? [])) == ["DC says A, because it is simpler.", "DX says B, because it is faster."]
-           && two?.answersOpen == nil && two?.routeNote?.contains(chat.label(x)) == true, "the answers stay as they were, folded, and the note names who summed up")
+           && two?.answersOpen == nil && two?.routeNote == note + L(" · \(chat.label(x))가 정리", " · summed up by \(chat.label(x))"),
+           "the answers stay as they were, folded, and the note names who summed up")
 
     // The next message reads the summary instead of every answer.
     let context = Discussion.transcript([two!])
@@ -2217,22 +2222,54 @@ func testOpinionDigest() {
     // Only one good answer: nothing to sum up.
     failing = [c.id]; digests = []
     let one = hold("2명 의견 줘: C냐 D냐")
-    expect(digests.isEmpty && one?.digest == nil && one?.final == "DX says B, because it is faster." && one?.error == nil, "one answer: no summary")
+    expect(digests.isEmpty && one?.digest == nil && one?.final == "DX says B, because it is faster." && one?.error == nil
+           && one?.routeNote == note + L(" · 정리 안 함: 쓸 만한 답이 1개뿐", " · not summed up: only one usable answer"), "one usable answer")
     failing = []
 
-    // The summary fails: the answers as before, no error, no note.
-    digestFails = true; digests = []
+    // Test after the answers are in: auto-picking would skip accounts already out of usage.
+    func withoutWriter(_ answers: [(Account, String)], stopped: Bool = false) -> String? {
+        let token = DebateCancellation(), index = chat.current.turns.count
+        if stopped { token.cancel() }
+        chat.change(chat.currentID) { room in
+            var turn = ChatTurn(question: "A or B?"); turn.routeNote = note
+            room.turns.append(turn)
+        }
+        defer { chat.change(chat.currentID, save: true) { $0.turns.remove(at: index) } }
+        chat.digestOpinions(question: "A or B?", answers: answers, rules: "", binding: WorkspaceBinding(roots: []),
+                            cancellation: token, id: chat.currentID, index: index)
+        return chat.current.turns.last?.routeNote
+    }
+    let usage = model.latestUsage
+    model.latestUsage = [c.id: left(0), x.id: left(0)]
+    expect(withoutWriter([]) == note && withoutWriter([(c, "A")], stopped: true) == note, "no answers or already stopped: unchanged note")
+    expect(withoutWriter([(c, "A"), (x, "B")]) == note + L(" · 정리 안 함: 사용량 남은 AI 없음", " · not summed up: no AI with usage left")
+           && digests.isEmpty, "no eligible writer")
+    model.latestUsage = usage
+
+    // A timeout and a writer error keep the answers, with the reason in the note only.
+    digestFailure = .timedOut; digests = []
     let failed = hold("2명 의견 줘: E냐 F냐")
     expect(digests.count == 1 && failed?.digest == nil && failed?.error == nil && failed?.moreAnswers?.count == 1
-           && failed?.routeNote?.contains(chat.label(x)) == false && failed?.status == "", "a failed summary: the answers as before")
+           && failed?.routeNote == note + L(" · 정리 안 함: 시간 초과", " · not summed up: timed out") && failed?.status == "", "summary timeout")
     expect(Discussion.transcript([failed!]).contains("DC says A"), "no summary: the context keeps the answers")
-    digestFails = false
+    let failureNote = note + L(" · 정리 안 함: 정리하던 AI 오류", " · not summed up: the summarizing AI failed")
+    digestFailure = .failed("down")
+    let error = hold("2명 의견 줘: M냐 N냐")
+    expect(error?.routeNote == failureNote && error?.digest == nil && error?.error == nil && error?.status == "", "writer error")
+    stopDigest = true; digests = []
+    let stopped = hold("2명 의견 줘: O냐 P냐")
+    expect(digests.count == 1 && stopped?.routeNote == note && stopped?.digest == nil && stopped?.status == "", "Stop during summary overrides failure")
+    stopDigest = false; digestFailure = nil
+    digestReply = " \n "
+    let empty = hold("2명 의견 줘: Q냐 R냐")
+    expect(empty?.routeNote == failureNote && empty?.digest == nil && empty?.status == "", "empty summary")
 
     // Only the stances block, no summary: no summary at all, as before.
     digestReply = "[stances]\n\(chat.label(c))=A\n\(chat.label(x))=B"; digests = []
     let bare = hold("2명 의견 줘: I냐 J냐")
     expect(digests.count == 1 && bare?.digest == nil && bare?.digestStances == nil && bare?.error == nil && bare?.moreAnswers?.count == 1,
            "only a stances block: no summary")
+    expect(bare?.routeNote == failureNote && bare?.status == "", "only a stances block: empty summary after splitting")
     // No block (an older writer, a broken format): the summary as it came, no stances.
     digestReply = "결론: 그대로."; digests = []
     let plain = hold("2명 의견 줘: K냐 L냐")
@@ -2241,7 +2278,7 @@ func testOpinionDigest() {
     // Off in Settings → Chat: no summary.
     model.opinionDigest = false; digests = []
     let off = hold("2명 의견 줘: G냐 H냐")
-    expect(digests.isEmpty && off?.digest == nil && off?.moreAnswers?.count == 1, "setting off: no summary")
+    expect(digests.isEmpty && off?.digest == nil && off?.moreAnswers?.count == 1 && off?.routeNote == note, "setting off: unchanged note")
     model.opinionDigest = true
 
     // Several AIs that are not opinion mode (members answering every message): not summed up.
@@ -2269,7 +2306,7 @@ func testOpinionDigest() {
            "the summary, its stances and the fold travel with the turn")
     testSplitStances()
     testAnswersPanel(chat, turn: turnID, names: two?.answerNames ?? [])
-    print("PASS: opinion digest (most usage left sums up, answers kept and folded, summary in the context, stances off the text, one answer / failure / stances only / off / members: as before, older turns, synced copy)")
+    print("PASS: opinion digest (writer, folded answers, context, stances, skip reasons, Stop, off, members, older turns, synced copy)")
 }
 
 // A summary's chips (ChatWindow.swift DigestChips) pick the answer the right panel shows: the same chip again closes it,

@@ -480,8 +480,8 @@ extension Discussion {
     // Opinion mode, summed up: several AIs answered one message at the same time, each in its own column. With two or
     // more good answers, the one of them with the most usage left (the same pick as mode 1's final answer) sums them up; the
     // chat shows that summary first and folds the answers under it, and the next message's context carries the summary
-    // instead of every answer (Discussion.transcript). Anything short of a summary (off in Settings → Chat, one answer, nobody
-    // with usage left, a failure, a time-out, a stop) leaves the turn as it was, without an error.
+    // instead of every answer (Discussion.transcript). Without a summary the answers stay open. The route note says why
+    // unless summaries are off, no answers succeeded or the user stopped the turn.
     static let digestTimeout: TimeInterval = 300
 
     // The answerer with the most usage left; a model on this Mac and accounts signed out or out of usage do not sum up.
@@ -553,8 +553,17 @@ extension Discussion {
     // On the worker's queue after every answer is in; `answers` are the good ones in the order they were called.
     func digestOpinions(question: String, answers: [(Account, String)], rules: String, binding: WorkspaceBinding,
                         cancellation: DebateCancellation, id: UUID, index: Int) {
-        guard model.opinionDigest, answers.count >= 2, !cancellation.isCancelled,
-              let writer = Self.digestWriter(answers.map(\.0), usage: model.latestUsage) else { return }
+        guard model.opinionDigest, !answers.isEmpty, !cancellation.isCancelled else { return }
+        func skipped(_ reason: String) {
+            changeTurn(id, index, save: true) { t in
+                guard !cancellation.isCancelled, let note = t.routeNote else { return }
+                t.routeNote = note + L(" · 정리 안 함: \(reason)", " · not summed up: \(reason)")
+            }
+        }
+        guard answers.count >= 2 else { return skipped(L("쓸 만한 답이 1개뿐", "only one usable answer")) }
+        guard let writer = Self.digestWriter(answers.map(\.0), usage: model.latestUsage) else {
+            return skipped(L("사용량 남은 AI 없음", "no AI with usage left"))
+        }
         let name = label(writer)
         changeTurn(id, index) { $0.status = L("\(name)가 의견을 정리하는 중…", "\(name) is summing up the views…") }
         let names = answers.map { label($0.0) }
@@ -562,10 +571,13 @@ extension Discussion {
         let ran = AnswerModel()
         let result = peerAnswer(writer, prompt: prompt, view: Self.sideView(binding), room: id, timeout: Self.digestTimeout,
                                 token: cancellation, ran: ran)
-        guard !cancellation.isCancelled, case .success(let raw) = result else { return }
+        guard !cancellation.isCancelled else { return }
+        let failed = L("정리하던 AI 오류", "the summarizing AI failed")
+        if case .failure(.timedOut) = result { return skipped(L("시간 초과", "timed out")) }
+        guard case .success(let raw) = result else { return skipped(failed) }
         let split = Self.splitStances(Self.extractState(raw).reply, names: names)
         let text = split.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
+        guard !text.isEmpty else { return skipped(failed) }
         let model = ran.name
         let ids = answers.map(\.0.id)
         changeTurn(id, index, save: true) { t in

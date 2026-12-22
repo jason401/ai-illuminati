@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import AIAccounts
 import AILocalization
 @testable import AIChat
@@ -477,6 +478,52 @@ func testEye() {
     expect(EyeSpeech.bargeInAction(speaking: true, aecActive: true, text: "잠깐") == .stopTTSAndListen, "W6: AEC barge-in stops TTS immediately")
     expect(EyeSpeech.bargeInAction(speaking: true, aecActive: false, text: "사파리 열어") == .dropWhileSpeaking, "W6: non-AEC drops TTS audio so 0 commands execute")
     expect(EyeSpeech.bargeInAction(speaking: false, aecActive: false, text: "사파리 열어") == .normal, "W6: normal speech when not speaking")
+    // Regression: macOS Voice Processing exposes discrete 3ch (BT) / 9ch (built-in) inputs where default channelMap is [-1] (silence).
+    if #available(macOS 26.0, *) {
+        let dst16k = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16000, channels: 1, interleaved: true)!
+        for chCount in [3, 9] {
+            let layout = AVAudioChannelLayout(layoutTag: kAudioChannelLayoutTag_DiscreteInOrder | UInt32(chCount))!
+            let vpSrc = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48000, interleaved: false, channelLayout: layout)
+            let conv = EyeVoice.makeConverter(from: vpSrc, to: dst16k)
+            expect(conv != nil && conv?.channelMap == [0], "EyeVoice: discrete \(chCount)ch VP converter maps ch0 -> mono instead of [-1] silence")
+            if let conv, let inBuf = AVAudioPCMBuffer(pcmFormat: vpSrc, frameCapacity: 4096) {
+                inBuf.frameLength = 4096
+                if let ch = inBuf.floatChannelData {
+                    for c in 0..<chCount {
+                        for i in 0..<4096 {
+                            ch[c][i] = c == 0 ? Float(sin(2.0 * Double.pi * 440.0 * Double(i) / 48000.0) * 0.5) : 0
+                        }
+                    }
+                }
+                let out = EyeVoice.convert(inBuf, conv, to: dst16k)
+                var peak: Int32 = 0
+                if let p = out?.int16ChannelData {
+                    for i in 0..<Int(out?.frameLength ?? 0) { peak = max(peak, abs(Int32(p[0][i]))) }
+                }
+                expect((out?.frameLength ?? 0) > 1000 && peak > 10000, "EyeVoice: discrete \(chCount)ch VP audio converts to non-silent 16kHz PCM (peak=\(peak))")
+                // Verify active-channel fallback when channel 0 is silent and speech sits on a later channel.
+                if let ch = inBuf.floatChannelData {
+                    for c in 0..<chCount {
+                        for i in 0..<4096 {
+                            ch[c][i] = c == chCount - 1 ? Float(sin(2.0 * Double.pi * 440.0 * Double(i) / 48000.0) * 0.5) : 0
+                        }
+                    }
+                    let picked = EyeVoice.activeChannel(in: inBuf, current: 0)
+                    expect(picked == chCount - 1, "EyeVoice: activeChannel finds active channel \(chCount - 1) when ch0 is silent")
+                    conv.channelMap = [NSNumber(value: picked)]
+                    let out2 = EyeVoice.convert(inBuf, conv, to: dst16k)
+                    var peak2: Int32 = 0
+                    if let p = out2?.int16ChannelData {
+                        for i in 0..<Int(out2?.frameLength ?? 0) { peak2 = max(peak2, abs(Int32(p[0][i]))) }
+                    }
+                    expect(peak2 > 10000, "EyeVoice: remapped channel \(picked) produces non-silent PCM (peak=\(peak2))")
+                }
+            }
+        }
+    }
+    var stallCheck = EyeSpeech.Phrase()
+    _ = stallCheck.heard("사파리", final: false, at: t0)
+    expect(stallCheck.remainingStall(now: t0.addingTimeInterval(1.0)) == EyeSpeech.Phrase.stall - 1.0, "EyeSpeech: remainingStall tracks volatile deadline")
 
     // W10: EyeHearing — 40-sentence misheard + clean voice benchmark (>=85% intent accuracy, <=2 false corrections).
     let w10Apps: [EyeAppInfo] = [

@@ -141,6 +141,13 @@ public enum EyeSpeech {
             return max(0, EyeSpeech.pauseDuration(for: pending) - elapsed)
         }
 
+        /// Remaining delay until `stalled` should fire, or nil when nothing volatile is waiting.
+        func remainingStall(now: Date) -> TimeInterval? {
+            guard !volatile.isEmpty else { return nil }
+            let elapsed = now.timeIntervalSince(lastHeard)
+            return max(0, Self.stall - elapsed)
+        }
+
         /// The finished sentence once the speaker has paused for `pauseDuration(for: pending)`, else nil.
         mutating func take(now: Date) -> Heard? {
             let need = EyeSpeech.pauseDuration(for: pending)
@@ -191,7 +198,12 @@ public enum EyeSpeech {
     private var synthesizer: AVSpeechSynthesizer?
     private var ttsID = 0
     private var analyzer: SpeechAnalyzer?
+    private var targetFormat: AVAudioFormat?
+    private var inputFormat: AVAudioFormat?
     private var input: AsyncStream<AnalyzerInput>.Continuation?
+    private var configObserver: NSObjectProtocol?
+    private var restartTask: Task<Void, Never>?
+    private var recentRestarts: [Date] = []
     private var tasks: [Task<Void, Never>] = []
     private var pauseTimer: Task<Void, Never>?
     private var stallTimer: Task<Void, Never>?
@@ -205,6 +217,7 @@ public enum EyeSpeech {
         generation += 1
         let mine = generation
         listening = true
+        recentRestarts = []
         var live: Bool { generation == mine }
         do {
             switch AVCaptureDevice.authorizationStatus(for: .audio) {
@@ -232,6 +245,7 @@ public enum EyeSpeech {
             try await analyzer.start(inputSequence: stream)
             guard live else { await analyzer.cancelAndFinishNow(); return }
             self.analyzer = analyzer
+            targetFormat = format
             input = continuation
             tasks.append(Task { [weak self] in
                 do {
@@ -244,47 +258,127 @@ public enum EyeSpeech {
                     self.fail(L("받아쓰기가 멈췄어요: ", "Transcription stopped: ") + error.localizedDescription)
                 }
             })
-            let engine = AVAudioEngine()
-            let node = engine.inputNode
-            // W6: enable Voice Processing AEC so TTS played through this same engine is cancelled from the mic.
-            do {
-                try node.setVoiceProcessingEnabled(true)
-                aecActive = node.isVoiceProcessingEnabled
-            } catch {
-                aecActive = false
-            }
-            let player = AVAudioPlayerNode()
-            engine.attach(player)
-            engine.connect(player, to: engine.mainMixerNode, format: nil)
-            let natural = node.outputFormat(forBus: 0)
-            guard natural.sampleRate > 0, let converter = AVAudioConverter(from: natural, to: format) else {
-                throw Why(L("마이크를 찾지 못했어요.", "No microphone found."))
-            }
-            node.installTap(onBus: 0, bufferSize: 4096, format: natural) { buffer, _ in
-                if let converted = Self.convert(buffer, converter, to: format) { continuation.yield(AnalyzerInput(buffer: converted)) }
-            }
-            engine.prepare()
-            try engine.start()
-            self.engine = engine
-            self.player = player
+            try startAudioEngine(format: format, continuation: continuation, mine: mine, enableVP: true)
         } catch {
             guard live else { return }
             fail((error as? Why)?.text ?? error.localizedDescription)
         }
     }
 
-    public func stop() {
-        generation += 1
-        listening = false
-        stopSpeaking()
-        pauseTimer?.cancel(); pauseTimer = nil
-        stallTimer?.cancel(); stallTimer = nil
-        specTimer?.cancel(); specTimer = nil
+    private func startAudioEngine(format: AVAudioFormat, continuation: AsyncStream<AnalyzerInput>.Continuation, mine: Int, enableVP: Bool) throws {
+        teardownAudioEngine()
+        let engine = AVAudioEngine()
+        let node = engine.inputNode
+        // W6: enable Voice Processing AEC so TTS played through this same engine is cancelled from the mic.
+        if enableVP {
+            do {
+                try node.setVoiceProcessingEnabled(true)
+                aecActive = node.isVoiceProcessingEnabled
+            } catch {
+                aecActive = false
+            }
+        } else {
+            aecActive = false
+        }
+        var natural = node.outputFormat(forBus: 0)
+        if natural.sampleRate <= 0 && aecActive {
+            // Some audio routes report an invalid format with VP enabled; retry without VP rather than failing.
+            try? node.setVoiceProcessingEnabled(false)
+            aecActive = false
+            natural = node.outputFormat(forBus: 0)
+        }
+        let player = AVAudioPlayerNode()
+        engine.attach(player)
+        engine.connect(player, to: engine.mainMixerNode, format: nil)
+        natural = node.outputFormat(forBus: 0)
+        guard natural.sampleRate > 0, let converter = Self.makeConverter(from: natural, to: format) else {
+            throw Why(L("마이크를 찾지 못했어요.", "No microphone found."))
+        }
+        let trackActiveChannel = natural.channelCount > 1 && format.channelCount == 1 && converter.channelMap.count == 1
+        var mappedChannel = converter.channelMap.first?.intValue ?? 0
+        node.installTap(onBus: 0, bufferSize: 4096, format: natural) { buffer, _ in
+            if trackActiveChannel {
+                let active = Self.activeChannel(in: buffer, current: mappedChannel)
+                if active != mappedChannel {
+                    mappedChannel = active
+                    converter.channelMap = [NSNumber(value: active)]
+                }
+            }
+            if let converted = Self.convert(buffer, converter, to: format) { continuation.yield(AnalyzerInput(buffer: converted)) }
+        }
+        engine.prepare()
+        try engine.start()
+        self.engine = engine
+        self.player = player
+        self.inputFormat = natural
+        // Rebuild the audio graph only if a real route change stopped the engine or changed the input format.
+        configObserver = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.listening, self.generation == mine, let eng = self.engine else { return }
+                let liveFormat = eng.inputNode.outputFormat(forBus: 0)
+                if eng.isRunning, let prev = self.inputFormat,
+                   prev.sampleRate == liveFormat.sampleRate, prev.channelCount == liveFormat.channelCount {
+                    return
+                }
+                self.scheduleAudioRestart(mine: mine)
+            }
+        }
+    }
+
+    private func teardownAudioEngine() {
+        if let obs = configObserver { NotificationCenter.default.removeObserver(obs); configObserver = nil }
         engine?.inputNode.removeTap(onBus: 0)
         engine?.stop()
         engine = nil
         player = nil
+        inputFormat = nil
         aecActive = false
+    }
+
+    private func scheduleAudioRestart(mine: Int) {
+        let now = Date()
+        recentRestarts = recentRestarts.filter { now.timeIntervalSince($0) < 10 }
+        if recentRestarts.count >= 5 {
+            fail(L("오디오 장치가 계속 바뀌어 듣기를 멈췄어요.", "Audio device kept changing; stopped listening."))
+            return
+        }
+        recentRestarts.append(now)
+        let preferVP = recentRestarts.count <= 3
+        restartTask?.cancel()
+        stopSpeaking()
+        teardownAudioEngine()
+        restartTask = Task { [weak self] in
+            let delays: [UInt64] = [250_000_000, 500_000_000, 1_000_000_000]
+            var lastError: Error?
+            for (attempt, delay) in delays.enumerated() {
+                try? await Task.sleep(nanoseconds: delay)
+                guard !Task.isCancelled, let self, self.listening, self.generation == mine,
+                      let format = self.targetFormat, let continuation = self.input else { return }
+                do {
+                    // On the final retry (or after repeated route changes), fall back to non-VP so Bluetooth handoffs recover.
+                    let useVP = preferVP && attempt < delays.count - 1
+                    try self.startAudioEngine(format: format, continuation: continuation, mine: mine, enableVP: useVP)
+                    return
+                } catch {
+                    lastError = error
+                }
+            }
+            guard let self, self.listening, self.generation == mine else { return }
+            self.fail((lastError as? Why)?.text ?? lastError?.localizedDescription ?? L("마이크를 찾지 못했어요.", "No microphone found."))
+        }
+    }
+
+    public func stop() {
+        generation += 1
+        listening = false
+        restartTask?.cancel(); restartTask = nil
+        recentRestarts = []
+        stopSpeaking()
+        pauseTimer?.cancel(); pauseTimer = nil
+        stallTimer?.cancel(); stallTimer = nil
+        specTimer?.cancel(); specTimer = nil
+        teardownAudioEngine()
+        targetFormat = nil
         input?.finish()
         input = nil
         if let analyzer { Task { await analyzer.cancelAndFinishNow() } }
@@ -324,7 +418,7 @@ public enum EyeSpeech {
                     let playBuf: AVAudioPCMBuffer
                     if pcm.format == outFormat {
                         playBuf = pcm
-                    } else if let conv = AVAudioConverter(from: pcm.format, to: outFormat),
+                    } else if let conv = Self.makeConverter(from: pcm.format, to: outFormat),
                               let converted = Self.convert(pcm, conv, to: outFormat) {
                         playBuf = converted
                     } else {
@@ -383,30 +477,38 @@ public enum EyeSpeech {
         rescheduleTimers(mine: generation, turnID: tid, shown: shown, now: now)
     }
 
-    // W7: exact cancellable timers replacing the 200 ms polling loop.
+    // W7: exact cancellable timers replacing the 200 ms polling loop; loop until Date() actually crosses the deadline
+    // so sub-millisecond Task.sleep jitter never leaves a finalized phrase stranded.
     private func rescheduleTimers(mine: Int, turnID: UUID, shown: String, now: Date) {
         pauseTimer?.cancel(); pauseTimer = nil
         stallTimer?.cancel(); stallTimer = nil
         specTimer?.cancel(); specTimer = nil
 
-        if let wait = phrase.remainingPause(now: now) {
+        if phrase.remainingPause(now: now) != nil {
             pauseTimer = Task { [weak self] in
-                if wait > 0 { try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000)) }
-                guard !Task.isCancelled, let self, self.generation == mine else { return }
-                if let done = self.phrase.take(now: Date()) {
-                    self.hearing?(self.phrase.shown)
-                    self.heard?(done)
+                while !Task.isCancelled {
+                    guard let self, self.generation == mine else { return }
+                    if let done = self.phrase.take(now: Date()) {
+                        self.hearing?(self.phrase.shown)
+                        self.heard?(done)
+                        return
+                    }
+                    guard let rem = self.phrase.remainingPause(now: Date()) else { return }
+                    try? await Task.sleep(nanoseconds: UInt64(max(0.01, rem + 0.01) * 1_000_000_000))
                 }
             }
         }
-        if !phrase.volatile.isEmpty {
-            let stallDelay = EyeSpeech.Phrase.stall
+        if phrase.remainingStall(now: now) != nil {
             stallTimer = Task { [weak self] in
-                try? await Task.sleep(nanoseconds: UInt64(stallDelay * 1_000_000_000))
-                guard !Task.isCancelled, let self, self.generation == mine else { return }
-                if let stalled = self.phrase.stalled(now: Date()) {
-                    self.hearing?(self.phrase.shown)
-                    self.heard?(stalled)
+                while !Task.isCancelled {
+                    guard let self, self.generation == mine else { return }
+                    if let stalled = self.phrase.stalled(now: Date()) {
+                        self.hearing?(self.phrase.shown)
+                        self.heard?(stalled)
+                        return
+                    }
+                    guard let rem = self.phrase.remainingStall(now: Date()) else { return }
+                    try? await Task.sleep(nanoseconds: UInt64(max(0.02, rem + 0.02) * 1_000_000_000))
                 }
             }
         }
@@ -427,6 +529,44 @@ public enum EyeSpeech {
     static let noMicrophone = L("마이크 권한이 없어요. 설정 › 일반 › 권한에서 켜세요.", "No microphone permission. Turn it on in Settings › General › Permissions.")
 
     private struct Why: Error { let text: String; init(_ text: String) { self.text = text } }
+
+    /// Creates an audio converter and fixes CoreAudio's default `[-1]` (silence) channelMap for discrete multi-channel
+    /// Voice Processing formats (e.g. 9 ch built-in, 3 ch Bluetooth, `kAudioChannelLayoutTag_DiscreteInOrder | N`).
+    nonisolated static func makeConverter(from source: AVAudioFormat, to target: AVAudioFormat) -> AVAudioConverter? {
+        guard let converter = AVAudioConverter(from: source, to: target) else { return nil }
+        let outCount = Int(target.channelCount)
+        if source.channelCount > 0 && outCount > 0 && converter.channelMap.contains(where: { $0.intValue < 0 }) {
+            converter.channelMap = Array(repeating: NSNumber(value: 0), count: outCount)
+        }
+        return converter
+    }
+
+    /// Returns an active input channel index when the currently mapped channel is silent while another channel carries audio.
+    nonisolated static func activeChannel(in buffer: AVAudioPCMBuffer, current: Int) -> Int {
+        let count = Int(buffer.format.channelCount)
+        let frames = Int(buffer.frameLength)
+        guard count > 1, frames > 0, let channels = buffer.floatChannelData else { return current }
+        func peak(_ ch: Int) -> Float {
+            guard ch >= 0 && ch < count else { return 0 }
+            let ptr = channels[ch]
+            var best: Float = 0
+            var i = 0
+            while i < frames {
+                let v = abs(ptr[i])
+                if v > best { best = v }
+                i += 8
+            }
+            return best
+        }
+        if peak(current) > 1e-6 { return current }
+        var bestCh = current
+        var bestVal: Float = 1e-4
+        for c in 0..<count where c != current {
+            let p = peak(c)
+            if p > bestVal { bestVal = p; bestCh = c }
+        }
+        return bestCh
+    }
 
     // The microphone's format (often 48 kHz stereo float) to the transcriber's (16 kHz mono); runs on the audio thread.
     nonisolated static func convert(_ buffer: AVAudioPCMBuffer, _ converter: AVAudioConverter, to format: AVAudioFormat) -> AVAudioPCMBuffer? {

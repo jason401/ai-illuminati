@@ -78,6 +78,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PhoneUsage {
         // What the removed Google Drive left (settings, drive.log, its Keychain login); first, before the sidebar reads
         // its folded rows (Discussion loads SidebarFold).
         DriveCleanup.start()
+        // The one model list (AIModels): each engine says what it has on disk; the models window and roles read it.
+        ModelSources.registerAll()
         // The old per-chat Spaces (<room>.work/space.json) become Spaces of their own, once (Space.swift).
         SpaceStore.migrateLegacy()
         SpaceStore.pruneDrafts()

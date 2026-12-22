@@ -11,5 +11,5 @@ for NAME in AILocalization AIAccounts AIRuntime AIWorkspace; do
   xcrun swiftc -swift-version 5 -O -parse-as-library -module-name $NAME -emit-module -emit-module-path "$OUT/modules/$NAME.swiftmodule" \
     -emit-library -static -o "$OUT/modules/lib$NAME.a" -I "$OUT/modules" app/modules/$NAME/*.swift
 done
-xcrun swiftc -swift-version 5 -O -I "$OUT/modules" "$OUT"/modules/lib{AILocalization,AIAccounts,AIRuntime,AIWorkspace}.a "$PWD/tools/illuminati_agent/main.swift" -o "$OUT/illuminati-agent"
+xcrun swiftc -swift-version 5 -O -I "$OUT/modules" "$OUT"/modules/lib{AILocalization,AIAccounts,AIModels,AIRuntime,AIWorkspace}.a "$PWD/tools/illuminati_agent/main.swift" -o "$OUT/illuminati-agent"
 echo "$OUT/illuminati-agent"

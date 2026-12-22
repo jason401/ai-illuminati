@@ -25,15 +25,15 @@ Feature and design notes live in `docs/`; read them only when the task needs the
 
 ## Module rules (모듈 유지 규칙)
 Each `app/modules/<Name>/` is a Swift module; others see only its `public` names. Owners, arrows = may import:
-- `AILocalization` L(), AppLanguage · `AIAccounts` accounts, folders, Enterprise lock (both import nothing)
-- `AISpaces` Spaces saving, checks, isolated web view → Accounts, Localization
-- `AIRuntime` runs the CLIs, sessions, usage, local model; decides no permission → Accounts, Localization
+- `AILocalization` L(), AppLanguage · `AIAccounts` accounts, folders, Enterprise lock (no imports)
+- `AISpaces` Spaces saving, checks, web view → Accounts, Localization
+- `AIModels` local model list, roles, who uses a model; data only → Accounts, Localization
+- `AIRuntime` runs the CLIs, sessions, usage, local models; decides no permission → + Models
 - `AIWorkspace` folder rules, backups/Undo, AutoGuard (whole), tool gateway types → + Runtime
 - `AIProjects` Git work, approvals, TODO board and scheduler, project info → + Workspace
-- `AIChatRecords` chat values, pictures, dropped files, collab log, disk report → Accounts, Localization, Runtime, Workspace
+- `AIChatRecords` chat values, pictures, dropped files, collab log, disk report → as Projects
 - `AIChat` chats, Discussion, routing, meetings, ask_ai, chat window → + Projects, Spaces, ChatRecords
-- `AIIntegrations` outside MCP, Mac control → Accounts, Localization, Workspace (Runtime
-  only through Workspace's interface)
+- `AIIntegrations` outside MCP, Mac control → Accounts, Localization, Workspace (Runtime via its interface)
 - `AIRemote` iPhone page and its 127.0.0.1 server → Localization
 - `AIAssistant` lane, persona and wakes → Accounts, Localization, Workspace
 - App: UI, settings, startup and wiring; only it imports Integrations.

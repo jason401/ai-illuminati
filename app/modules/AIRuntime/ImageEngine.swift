@@ -3,6 +3,7 @@ import CoreGraphics
 import ImageIO
 import AIAccounts
 import AILocalization
+import AIModels
 
 // Pictures drawn on this Mac by the app's own MLX picture engine (app resources `mlx_image`, run by mlx_cluster.py
 // `serve --engine image`). Its server is a local server entry like an MLX model (LocalServer.swift): it takes the local
@@ -79,11 +80,22 @@ public enum ImageEngine {
                          strength: (defaults["strength"] as? NSNumber)?.doubleValue)
         }
     }
-    // The default picture model (● in the models window): the one picked there, else the first one this app can run.
-    // A picture names another with --model / "model:"; an edit goes to one that edits (model(for:)).
+    // The default picture model (● in the models window): the `image.draw` role, else the first one this app can run.
+    // Before roles it was the `pictureModel` setting: moved into the role once and left as it is for an older app.
+    // A picture names another with --model / "model:"; an edit goes to the `image.edit` role's model, else one that edits
+    // (model(for:)).
     public static var preferred: String? {
-        get { UserDefaults.app.string(forKey: "pictureModel") }
-        set { UserDefaults.app.set(newValue, forKey: "pictureModel") }
+        get { repo(of: .imageDraw, oldKey: "pictureModel") }
+        set { ModelStore.set(.imageDraw, to: newValue.map { ModelRecord.id(.image, $0) }) }
+    }
+    public static var preferredEdit: String? {
+        get { repo(of: .imageEdit, oldKey: nil) }
+        set { ModelStore.set(.imageEdit, to: newValue.map { ModelRecord.id(.image, $0) }) }
+    }
+    static func repo(of role: ModelRole, oldKey: String?) -> String? {
+        if let oldKey { ModelStore.migrate(role, oldKey: oldKey, oldValue: UserDefaults.app.string(forKey: oldKey), engine: .image) }
+        let prefix = ModelRecord.Engine.image.rawValue + ":"
+        return ModelStore.model(for: role).flatMap { $0.hasPrefix(prefix) ? String($0.dropFirst(prefix.count)) : nil }
     }
     // Settings by AI → Illuminati's picture maker: where this Mac's picture model stands when an AI's reply asks for a
     // picture (Discussion.pictureDrawers). Last (the default): after the cloud picture makers with enough usage left;
@@ -119,6 +131,7 @@ public enum ImageEngine {
         let unknown = settings.model != nil && named == nil ? settings.model : nil
         guard settings.edit == true else { return (named ?? chosen, unknown) }
         if let named, named.edits { return (named, unknown) }
+        if let picked = installed().first(where: { $0.supported && $0.edits && $0.repo == preferredEdit }) { return (picked, unknown) }
         if let standard = chosen, standard.edits { return (standard, unknown) }
         return (installed().first { $0.supported && $0.edits }, unknown)
     }
@@ -209,6 +222,7 @@ public enum ImageEngine {
         }
         parsed.settings.model = nil
         let model = picked ?? standard
+        ModelStore.touch(ModelRecord.id(.image, model.repo))
         var start: (rgb: Data, width: Int, height: Int)?
         if let source {
             guard model.img2img else {

@@ -113,6 +113,13 @@ EyeEngine.Answer.totalMS | let totalMS: Int
 EyeEngine.Answer.valid | let valid: Bool
 EyeEngine.Answer.x | let x: Double?
 EyeEngine.Answer.y | let y: Double?
+EyeEngine.Entry | struct Entry
+EyeEngine.Entry.init(from:) | init(from decoder: any Decoder) throws
+EyeEngine.Entry.profile | let profile: [String : Double]?
+EyeEngine.Entry.repo | let repo: String
+EyeEngine.Entry.summary | var summary: String { get }
+EyeEngine.Entry.title | let title: String
+EyeEngine.Entry.verified | let verified: Bool?
 EyeEngine.Failure | struct Failure
 EyeEngine.Failure.message | let message: String
 EyeEngine.Fed | struct Fed
@@ -129,7 +136,15 @@ EyeEngine.Priority.init(rawValue:) | init?(rawValue: String)
 EyeEngine.Priority.normal | case normal
 EyeEngine.Priority.preAction | case preAction
 EyeEngine.Priority.speechStart | case speechStart
+EyeEngine.Profile | struct Profile
+EyeEngine.Profile.budget | var budget: Int
+EyeEngine.Profile.contextCrop | var contextCrop: Bool
+EyeEngine.Profile.measured | var measured: Bool
+EyeEngine.Profile.rekeyShare | var rekeyShare: Double
+EyeEngine.Profile.values | var values: [String : Double] { get }
+EyeEngine.catalog | static var catalog: [EyeEngine.Entry] { get }
 EyeEngine.checkpoint(_:) | static func checkpoint(_ name: String = "clean") -> Result<Int, EyeEngine.Failure>
+EyeEngine.choices | static var choices: [String] { get }
 EyeEngine.decide(goal:note:maxTokens:fromCheckpoint:restoreAfter:) | static func decide(goal: String?, note: String = "", maxTokens: Int = 64, fromCheckpoint: String? = nil, restoreAfter: Bool = false) -> Result<EyeEngine.Answer, EyeEngine.Failure>
 EyeEngine.delta(_:note:priority:budget:allowMulti:saveCheckpoint:) | static func delta(_ crops: [(png: Data, rect: CGRect)], note: String = "", priority: EyeEngine.Priority = .normal, budget: Int = 640, allowMulti: Bool = false, saveCheckpoint: String? = nil) -> Result<EyeEngine.Fed, EyeEngine.Failure>
 EyeEngine.engineReady | static var engineReady: Bool { get }
@@ -138,7 +153,7 @@ EyeEngine.isOn | static var isOn: Bool { get }
 EyeEngine.keyframe(png:screen:note:budget:priority:instructions:saveCheckpoint:) | static func keyframe(png: Data, screen: CGSize, note: String = "", budget: Int = 1280, priority: EyeEngine.Priority = .normal, instructions: String = "", saveCheckpoint: String? = nil) -> Result<EyeEngine.Fed, EyeEngine.Failure>
 EyeEngine.model | static var model: String { get set }
 EyeEngine.modelReady(_:) | static func modelReady(_ repo: String) -> Bool
-EyeEngine.models | static let models: [String]
+EyeEngine.profile(_:) | static func profile(_ repo: String) -> EyeEngine.Profile
 EyeEngine.pull(_:cancellation:progress:) | static func pull(_ repo: String, cancellation: DebateCancellation, progress: @escaping (Double?) -> Void) -> String?
 EyeEngine.rekeyShare(_:) | static func rekeyShare(_ repo: String) -> Double
 EyeEngine.reset() | static func reset()
@@ -241,6 +256,7 @@ ImageEngine.model(for:) | static func model(for settings: PictureSettings) -> (m
 ImageEngine.model(named:) | static func model(named name: String) -> ImageEngine.Model?
 ImageEngine.order | static var order: ImageEngine.Order { get set }
 ImageEngine.preferred | static var preferred: String? { get set }
+ImageEngine.preferredEdit | static var preferredEdit: String? { get set }
 ImageEngine.pull(_:cancellation:progress:) | static func pull(_ repo: String, cancellation: DebateCancellation, progress: @escaping (String, Double?) -> Void) -> String?
 ImageEngine.remove(_:) | static func remove(_ repo: String) -> String?
 ImageEngine.startingPicture(_:) | static func startingPicture(_ request: String) -> String?
@@ -640,6 +656,8 @@ MLXCluster.unpair() | static func unpair()
 MLXCluster.update(progress:) | static func update(progress: @escaping (String) -> Void) -> (done: Bool, summary: String)
 MLXCluster.validRepo(_:) | static func validRepo(_ repo: String) -> Bool
 MLXCluster.versionName(_:) | static func versionName(_ venv: String) -> String
+ModelSources | enum ModelSources
+ModelSources.registerAll() | static func registerAll()
 NativePermission | struct NativePermission
 NativePermission.blockedPath | let blockedPath: String?
 NativePermission.call | let call: String

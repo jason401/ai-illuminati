@@ -48,7 +48,7 @@ assert call < screens < start and s.count('ChatScreensApp.connect()') == 1, 'mai
 import os
 integ = sorted(glob.glob('app/modules/AIIntegrations/*.swift'))
 assert integ and not [f for f in integ if re.search(r'\bToolProvider\b|\bToolHub\b|\bToolContext\b', Path(f).read_text())], 'no tool provider in AIIntegrations'
-assert Path('app/modules/AIIntegrations/dependencies').read_text().split() == ['AIAccounts', 'AILocalization', 'AIRuntime', 'AIWorkspace']
+assert Path('app/modules/AIIntegrations/dependencies').read_text().split() == ['AIAccounts', 'AILocalization', 'AIRuntime', 'AIWorkspace', 'AIModels']  # AIModels: AIRuntime's interface
 assert [f for f in glob.glob('app/modules/*/*.swift') if re.search(r'^import AIIntegrations', Path(f).read_text(), re.M)] == [], 'feature modules do not import AIIntegrations'
 assert 'extension ExternalMCP: @retroactive ToolProvider' in Path('app/macos/ExternalMCPTools.swift').read_text(), 'the app makes the outside servers a provider'
 # AI Face is one of the outside servers (the user adds it), started after the bridge's socket; no link or socket of its own.

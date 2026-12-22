@@ -1,0 +1,86 @@
+ModelChoices | struct ModelChoices
+ModelChoices.added | var added: [ModelRecord]
+ModelChoices.init() | init()
+ModelChoices.init(from:) | init(from decoder: any Decoder) throws
+ModelChoices.lastUsed | var lastUsed: [String : Date]
+ModelChoices.migrated | var migrated: Set<String>
+ModelChoices.pinned | var pinned: Set<String>
+ModelChoices.profiles | var profiles: [String : [String : Double]]
+ModelChoices.roles | var roles: [String : String]
+ModelChoices.verified | var verified: Set<String>
+ModelRecord | struct ModelRecord
+ModelRecord.Engine | enum Engine
+ModelRecord.Engine.audio | case audio
+ModelRecord.Engine.eye | case eye
+ModelRecord.Engine.image | case image
+ModelRecord.Engine.init(rawValue:) | init?(rawValue: String)
+ModelRecord.Engine.mlx | case mlx
+ModelRecord.Engine.ollama | case ollama
+ModelRecord.Engine.server | case server
+ModelRecord.Engine.system | case system
+ModelRecord.Engine.title | var title: String { get }
+ModelRecord.Engine.venv | case venv
+ModelRecord.Status | enum Status
+ModelRecord.Status.experimental | case experimental
+ModelRecord.Status.init(rawValue:) | init?(rawValue: String)
+ModelRecord.Status.unsupported | case unsupported
+ModelRecord.Status.verified | case verified
+ModelRecord.Task | enum Task
+ModelRecord.Task.chat | case chat
+ModelRecord.Task.eyeAction | case eyeAction
+ModelRecord.Task.imageDraw | case imageDraw
+ModelRecord.Task.imageEdit | case imageEdit
+ModelRecord.Task.init(rawValue:) | init?(rawValue: String)
+ModelRecord.Task.music | case music
+ModelRecord.Task.runtime | case runtime
+ModelRecord.Task.stt | case stt
+ModelRecord.Task.tts | case tts
+ModelRecord.Task.vision | case vision
+ModelRecord.bytes | var bytes: Int64?
+ModelRecord.engine | var engine: ModelRecord.Engine
+ModelRecord.id | var id: String { get }
+ModelRecord.id(_:_:) | static func id(_ engine: ModelRecord.Engine, _ name: String) -> String
+ModelRecord.init(engine:name:title:tasks:bytes:path:installed:status:profile:removable:) | init(engine: ModelRecord.Engine, name: String, title: String? = nil, tasks: Set<ModelRecord.Task>, bytes: Int64? = nil, path: String? = nil, installed: Bool, status: ModelRecord.Status = .verified, profile: [String : Double] = [:], removable: Bool = true)
+ModelRecord.init(from:) | init(from decoder: any Decoder) throws
+ModelRecord.installed | var installed: Bool
+ModelRecord.lastUsed | var lastUsed: Date?
+ModelRecord.name | var name: String
+ModelRecord.path | var path: String?
+ModelRecord.profile | var profile: [String : Double]
+ModelRecord.removable | var removable: Bool
+ModelRecord.shortTitle(_:) | static func shortTitle(_ name: String) -> String
+ModelRecord.status | var status: ModelRecord.Status
+ModelRecord.tasks | var tasks: Set<ModelRecord.Task>
+ModelRecord.title | var title: String
+ModelRole | struct ModelRole
+ModelRole.all | static let all: [ModelRole]
+ModelRole.engines | let engines: Set<ModelRecord.Engine>
+ModelRole.eyePointer | static let eyePointer: ModelRole
+ModelRole.fits(_:) | func fits(_ record: ModelRecord) -> Bool
+ModelRole.id | let id: String
+ModelRole.imageDraw | static let imageDraw: ModelRole
+ModelRole.imageEdit | static let imageEdit: ModelRole
+ModelRole.init(id:task:engines:) | init(id: String, task: ModelRecord.Task, engines: Set<ModelRecord.Engine>)
+ModelRole.musicGen | static let musicGen: ModelRole
+ModelRole.task | let task: ModelRecord.Task
+ModelRole.title | var title: String { get }
+ModelStore | enum ModelStore
+ModelStore.add(_:) | static func add(_ record: ModelRecord)
+ModelStore.candidates(for:in:) | static func candidates(for role: ModelRole, in records: [ModelRecord]) -> [ModelRecord]
+ModelStore.change(_:) | @discardableResult static func change(_ edit: (inout ModelChoices) -> Void) -> Bool
+ModelStore.choices | static var choices: ModelChoices { get }
+ModelStore.file | static var file: URL { get }
+ModelStore.forget(_:) | static func forget(_ modelID: String)
+ModelStore.markVerified(_:_:) | static func markVerified(_ modelID: String, _ ok: Bool)
+ModelStore.migrate(_:oldKey:oldValue:engine:) | static func migrate(_ role: ModelRole, oldKey: String, oldValue: String?, engine: ModelRecord.Engine)
+ModelStore.model(for:) | static func model(for role: ModelRole) -> String?
+ModelStore.pin(_:_:) | static func pin(_ modelID: String, _ on: Bool)
+ModelStore.register(_:_:) | static func register(_ name: String, _ read: @escaping () -> [ModelRecord])
+ModelStore.scan(now:) | static func scan(now: Date = Date()) -> [ModelRecord]
+ModelStore.set(_:to:) | static func set(_ role: ModelRole, to modelID: String?)
+ModelStore.setProfile(_:_:) | static func setProfile(_ modelID: String, _ profile: [String : Double]?)
+ModelStore.sourceNames | static var sourceNames: [String] { get }
+ModelStore.touch(_:now:) | static func touch(_ modelID: String, now: Date = Date())
+ModelStore.unused(_:accounts:now:) | static func unused(_ records: [ModelRecord], accounts: [Account], now: Date = Date()) -> [ModelRecord]
+ModelStore.unusedDays | static let unusedDays: Int
+ModelStore.usedBy(_:accounts:) | static func usedBy(_ record: ModelRecord, accounts: [Account]) -> [String]

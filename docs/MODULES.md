@@ -77,6 +77,8 @@ below cover it.
   colors/titles, the TODO seam, one-field helpers, the chat's picture and routing helpers). The file is guarded (G7).
 - G1: `AIIntegrations` → `AIRuntime` is interface-only (`AIRuntime*` in the graph): Swift must see a module a
   dependency's public interface names.
+- G1: `AIModels*` on every module above AIRuntime (2026-12-22): a non-resilient module's imports must be loadable by its
+  users, so they declare it without importing it (an `internal import` in AIRuntime did not remove the need).
 - S2: `AILocalization` has no internal name (only `L()` and `AppLanguage`, all public): its boundary file says `# none:`.
 - G2: `AILocalization` had no contract test; step M added `localization_contract.swift` rather than an exception.
 
@@ -239,7 +241,8 @@ The map below is the final ownership; step reports are in `docs/modules-history.
 | AIAccounts | accounts, paths, save format, test-home isolation | none |
 | AILocalization | L(), AppLanguage | none |
 | AISpaces | Space storage, versions, checks, isolated WebView | AIAccounts, AILocalization |
-| AIRuntime | CLI execution, Stop, sessions, streams, usage, local models | AIAccounts, AILocalization |
+| AIModels | the local model list, roles (which model a feature uses), uses, models.json; data only | AIAccounts, AILocalization |
+| AIRuntime | CLI execution, Stop, sessions, streams, usage, local models | AIAccounts, AILocalization, AIModels |
 | AIWorkspace | folder permissions, documents bridge, backup/Undo, whole AutoGuard, tool types, disk sizes | AIAccounts, AILocalization, AIRuntime |
 | AIProjects | Git work, repository locks, approvals, TODO storage/scheduling, project info/creation; Git/Plan/Task/TodoAdd/ProjectMaker providers | AIAccounts, AILocalization, AIRuntime, AIWorkspace |
 | AIChatRecords | chat record values (pictures, documents, sync origins…), the chats/ path, dropped files, collab log, disk report; no providers; knows no Discussion | AIAccounts, AILocalization, AIRuntime, AIWorkspace |
@@ -247,19 +250,20 @@ The map below is the final ownership; step reports are in `docs/modules-history.
 | AIIntegrations | external MCP connections and their sign-in (AI Face is one the user adds), Codex's MCP switch, Mac control; no providers | AIAccounts, AILocalization, AIRuntime (interface only), AIWorkspace |
 | AIRemote | the iPhone page and its 127.0.0.1 server (key check, HTTP parsing); knows no chat | AILocalization |
 | AIAssistant | assistant identity, lane, wake schedule, and scoped tool policy | AIAccounts, AILocalization, AIWorkspace, AIRuntime (interface only) |
-| App (app/macos) | startup, menu/settings, screens, update/login, wiring and explicit provider list; ExternalMCP conformance | all eleven modules, each imported directly by the files that use it |
+| App (app/macos) | startup, menu/settings, screens, update/login, wiring and explicit provider list; ExternalMCP conformance | all twelve modules, each imported directly by the files that use it |
 
 Arrows mean imports, from caller to dependency (all direct edges are in the table):
 
 ```text
-App            -> all eleven modules directly
+App            -> all twelve modules directly
 AIChat         -> AIChatRecords, AIProjects, AISpaces, AIWorkspace, AIRuntime, AIAccounts, AILocalization
 AIChatRecords  -> AIWorkspace, AIRuntime, AIAccounts, AILocalization
 AIProjects     -> AIWorkspace, AIRuntime, AIAccounts, AILocalization
 AIIntegrations -> AIWorkspace, AIRuntime, AIAccounts, AILocalization
 AIAssistant    -> AIWorkspace, AIAccounts, AILocalization, AIRuntime (interface only)
 AIWorkspace    -> AIRuntime, AIAccounts, AILocalization
-AIRuntime      -> AIAccounts, AILocalization
+AIRuntime      -> AIModels, AIAccounts, AILocalization
+AIModels       -> AIAccounts, AILocalization
 AISpaces       -> AIAccounts, AILocalization
 AIRemote       -> AILocalization
 AIAccounts     -> {}
@@ -267,6 +271,7 @@ AILocalization -> {}
 ```
 
 No feature module imports AIIntegrations. Projects imports no Chat; Runtime imports no Workspace.
+Every module that imports AIRuntime declares `AIModels*` (interface only): Swift loads a dependency's imports too.
 `tools/check_module_dependencies.py` compares each module's dependencies and real imports with this fixed direction
 map before compilation. It rejects undeclared imports, forbidden declarations even if they would compile, unknown
 modules, duplicate or unused declarations and cycles. Missing dependencies means an empty list. AIIntegrations'
@@ -339,7 +344,7 @@ A does not relocate it or alter AutoGuard, permissions, signing, install or rele
 - A module may use only the modules named in its `dependencies` file (one per line; an empty file: none), and only
   edges allowed by `tools/module_graph.txt` (G1). They are built
   first, and the compiler sees only theirs, so an import of any other module fails the build. Now
-  `AISpaces` → `AIAccounts`, `AILocalization`; `AIRuntime` → `AIAccounts`, `AILocalization`; `AIWorkspace` → `AIAccounts`,
+  `AISpaces` → `AIAccounts`, `AILocalization`; `AIModels` → `AIAccounts`, `AILocalization`; `AIRuntime` → `AIAccounts`, `AILocalization`, `AIModels`; `AIWorkspace` → `AIAccounts`,
   `AILocalization`, `AIRuntime`; `AIProjects` → `AIAccounts`, `AILocalization`, `AIRuntime`, `AIWorkspace`; `AIChatRecords` → `AIAccounts`, `AILocalization`, `AIRuntime`, `AIWorkspace`; `AIChat` → those five, `AISpaces` and `AIChatRecords` (Chat uses
   Projects, never the other way: Projects names no chat type since P0); `AIIntegrations` → `AIAccounts`, `AILocalization`,
   `AIRuntime` (only because `AIWorkspace`'s interface names it), `AIWorkspace` (declared; nothing in the module needs it since Drive was removed, 2026-11-25), used by the app only; the other two use none. No circles (the script refuses them).
@@ -436,6 +441,26 @@ Chat notices (`localizedNotice`) belong to the chat: `ChatWindow.swift`.
 
 Public: `AppLanguage` (`current`, `resolve`, `locale`, its cases) and `L`. That is the whole file.
 
+### AIModels (`app/modules/AIModels/`: AIModels, ModelStore), 2026-12-22
+The one list of models on this Mac and the user's choices about them: which model each role uses (`eye.pointer`,
+`image.draw`, `image.edit`, `music.gen`), pins, last use, models added by name, profile changes, checks passed. Data and
+rules only, under AIRuntime: the engines register readers of their files (`ModelSources`), so no Runtime internals open
+up, and a later helper app (Eye) links only this small module. Installed, size and place are never saved: every scan reads
+the disk, so models added or removed outside the app (`ollama rm`, `hf`) keep the list right.
+| Promise | Users (files) | Module test | User tests (mode2.swift unless named) |
+|---|---|---|---|
+| `models.json` in `AccountStore.supportDir` (test home in tests), pretty and sorted; unknown keys ignored, missing ones empty; an unreadable file is set aside | ModelsWindow, EyeEngine, ImageEngine | contract | testModelSources (models_app.swift) |
+| Roles: a pick survives; an old setting (`eyeModel`, `pictureModel`) moves in once, never over a pick, and stays for older apps | EyeEngine.model, ImageEngine.preferred/preferredEdit, ModelsWindow | contract | testEye, testImageEngine |
+| `scan`: each source's records once, added models not on disk as not installed, saved status/profile/last use joined | ModelsWindow, EyeEngine (choices) | contract | testModelSources |
+| `usedBy`/`unused`: roles and local accounts are uses; clean-up = installed, deletable, unpinned, unused 30 days | ModelsWindow (delete check, clean-up list) | contract | testModelSources |
+
+Public: `ModelRecord` (its `Engine`, `Task`, `Status`, fields, init, `id`, `shortTitle`) and `ModelRole` (`id`, `task`,
+`engines`, `title`, `fits`, the four roles, `all`): what the window shows and the engines fill. `ModelChoices` (its fields
+and init: the saved file; the window reads pins and last use). `ModelStore`: `file`, `unusedDays`, `choices`, `change`
+(one locked edit and save), `model(for:)`/`set` (roles), `migrate`, `touch`, `pin`, `usedBy`, `unused`, `register`/
+`sourceNames`/`scan` (the list), `add`/`forget`/`markVerified`/`setProfile` (added models), `candidates` (a role's menu).
+Internal: `touchEvery` (a use is written once a minute), `uses` (which account runs a record), the cache and encoders.
+
 ### AISpaces (`app/modules/AISpaces/`: Space, SpaceLibrary, SpaceTemplates, SpaceWeb)
 Depends on `AIAccounts` (`AccountStore.supportDir`: where `spaces/` is) and `AILocalization`. UI and chat callers are in AIChat since C1:
 `SpaceView.swift` (sidebar, the Space window, `extension Discussion` for Space actions), `Solo.swift` (chat side:
@@ -486,7 +511,7 @@ Public names and why (everything else stays internal: `SpaceCheck`, `SpaceRules`
   `makeCoordinator`, `Coordinator`), `SpaceMigrator.run` (an enum: the page behind it and its WebKit delegate methods
   stay inside).
 
-### AIRuntime (`app/modules/AIRuntime/`: Answerer, CodexAppServer, Cancellation, NativeSessions, Local, LocalServer, LocalAgent, LocalAgentTools, LocalWeb, MLXCluster, ImageEngine, EyeEngine, EyeCloud, CloudPick, LocalGauge, Usage, TokenUsage, TokenSync, Zstd, CloudModels, CloudModelCatalog)
+### AIRuntime (`app/modules/AIRuntime/`: Answerer, CodexAppServer, Cancellation, NativeSessions, Local, LocalServer, LocalAgent, LocalAgentTools, LocalWeb, MLXCluster, ImageEngine, EyeEngine, EyeCloud, ModelSources, CloudPick, LocalGauge, Usage, TokenUsage, TokenSync, Zstd, CloudModels, CloudModelCatalog)
 Runs one AI's command line tool for one prompt and hands back its answer; keeps its sessions; runs the local model
 (Ollama); reads usage. Depends on `AIAccounts` (accounts, their environment and folders, `AccountStore.home`) and
 `AILocalization`; it cannot import Workspace, Projects, Chat, Face or ToolHub (they are app files, not modules), and it
@@ -670,16 +695,27 @@ streams `LocalStream`/`PullStream`, `LocalModel.ask` and the Ollama requests):
   multiples of 32 and a gentler img2img default for Qwen, so the panel's preview and the crop match the server).
   `PictureSettings.model`/`edit` (`--model`, `--edit N`, the AIs' "model:" and "edit: image N" lines) and their init;
   `PictureMade.repo`/`edit` (kept with the picture: its Copy names the model and the edit).
+  2026-12-22, roles (AIModels): `preferred` reads and writes the `image.draw` role (the old `pictureModel` setting moved in
+  once), `preferredEdit` the `image.edit` role (the edit's model when it edits; the models window's roles tab).
   2026-12-15, one way to the picture models: `Order`/`order` (Settings by AI → Illuminati's picture maker, off/last/first:
   where this Mac's picture model stands among the cloud picture makers; read by AIChat's pictureDrawers, set by the App's grid).
 - `EyeEngine` (2026-12-21, Eye of Providence's model, `app/resources/mlx_eye`, run by the helper's `serve --engine eye`
-  in its own eye venv): `models`/`model` (the panel's model menu), `rekeyShare` (how much of the screen may change before
+  in its own eye venv): `choices`/`model` (the panel's model menu; 2026-12-22 `models` became `choices`: the "eye" list of
+  local_models.json, `Entry`/`catalog`, then Eye models the user added in the models window; `model` is the AIModels
+  `eye.pointer` role, the old `eyeModel` setting moved in once), `Profile`/`profile` (2026-12-22: the keyframe budget,
+  context or exact crops and re-key share per model, from the list's measured values with the user's changes on top;
+  the App loop reads them instead of "is it the first model"), `rekeyShare` (how much of the screen may change before
   the app sends a keyframe instead of parts: the 2B model cannot point inside parts), `isOn` (the panel's state; while on,
   `LocalServer.pairBlock` refuses other local models with its words, so a TODO waits, and `stopAll` keeps it unless
   quitting or `eye: true`, the model folder moving), `engineReady`/`modelReady`/`install`/`pull` (the panel's setup
   buttons), `start`/`stop`, and the steps `keyframe`/`delta`/`decide`/`reset` with `Fed`, `Answer` and `Failure` (the App
   loop sends pictures and turns an answer into an action for AIIntegrations' `EyeHands`). Its port, start command, account
   and HTTP stay internal. `LocalServer.stopAll(eye:)`: LocalStorage stops it before moving the model folder.
+- `ModelSources` (2026-12-22, `ModelSources.swift`: `registerAll`): the App registers AIRuntime's readers of the disk with
+  AIModels' list at start (Ollama manifests, the Hugging Face cache as Eye and MLX records, picture manifests, the
+  engines' venvs, Apple's speech recognition). Each reads files only (no helper run, nothing started); the readers and
+  the use notes (`touch` from `LocalServer.ask`, Ollama's `ask`, `ImageEngine.draw`, `EyeEngine.start`) stay internal.
+  Tested in testModelSources (models_app.swift).
 - `CloudPick` (2026-12-22, `CloudPick.swift`: `Pick` (`account`, `model`, `effort`, init), `smallWords`, `smallModel`,
   `best`, `online`, `title`): the cheapest connected cloud model of each kind in the caller's order (Claude Haiku, a small
   ChatGPT model, Gemini Flash-Lite only while Google answers), moved down from AIChat's RouteJudge so Eye of Providence's

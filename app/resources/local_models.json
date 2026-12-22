@@ -37,5 +37,10 @@
   "images": [
     {"title": "Z-Image Turbo", "repo": "Tongyi-MAI/Z-Image-Turbo", "sizeGB": 5.8, "downloadGB": 32.9, "note": "Alibaba Tongyi · 6B · converted to 4-bit here (the 33 GB original is removed after) · 768x768 about 80 s, 1024x1024 about 2.5 min on an M4 16 GB · English prompts · weak at text in pictures", "noteKo": "Alibaba Tongyi · 6B · 이 Mac에서 4-bit로 변환(원본 33GB는 변환 후 삭제) · M4 16GB에서 768x768 약 80초, 1024x1024 약 2.5분 · 영어 프롬프트 · 그림 속 글자는 약함"},
     {"title": "Qwen-Image 2.1 Turbo", "repo": "Qwen/Qwen-Image-2.1-Turbo", "sizeGB": 10.5, "downloadGB": 32.4, "note": "Alibaba Qwen · 7B DiT + Qwen3-VL 8B · research and evaluation use only (Qwen Research License) · converted to 4-bit here one part at a time (each original part is removed after) · follows prompts better than Z-Image, better text in pictures, transparent backgrounds · slower", "noteKo": "Alibaba Qwen · DiT 7B + Qwen3-VL 8B · 연구·평가용만 (Qwen Research License) · 부품씩 받아 이 Mac에서 4-bit로 변환(원본은 부품마다 삭제) · Z-Image보다 지시를 잘 따르고 그림 속 글자·투명 배경 가능 · 더 느림"}
+  ],
+  "eye": [
+    {"title": "Qwen3.5 2B", "repo": "mlx-community/Qwen3.5-2B-4bit", "verified": true, "profile": {"budget": 960, "contextCrop": 1, "rekeyShare": 0.35}, "note": "Default · best full-screen pointer on the M3 Pro fixture", "noteKo": "기본 · M3 Pro fixture에서 전체 화면 지목이 가장 정확"},
+    {"title": "Qwen3.5 4B", "repo": "mlx-community/Qwen3.5-4B-4bit", "verified": true, "profile": {"budget": 1280, "contextCrop": 0, "rekeyShare": 0.35}, "note": "Larger, slower", "noteKo": "더 크고 느림"},
+    {"title": "Qwen3.5 0.8B", "repo": "mlx-community/Qwen3.5-0.8B-4bit", "verified": true, "profile": {"budget": 1280, "contextCrop": 0, "rekeyShare": 0.004}, "note": "Smallest, for low memory", "noteKo": "가장 작음, 메모리가 적을 때"}
   ]
 }

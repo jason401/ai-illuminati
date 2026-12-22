@@ -1,6 +1,7 @@
 import Foundation
 import AIAccounts
 import AILocalization
+import AIModels
 
 // Models on this Mac, through Ollama (https://ollama.com); models Ollama cannot run go through LocalServer.swift. Any Ollama model can be an entry in Accounts: picked in
 // the Ollama models window (a recommended list kept in app/resources/local_models.json and refreshed from GitHub,
@@ -574,6 +575,7 @@ public enum LocalModel {
         if let missing = LocalStorage.ollamaMissingReason() {
             return .failure(.failed(missing))
         }
+        ModelStore.touch(ModelRecord.id(.ollama, variant.model))
         guard ensureServer() else {
             return .failure(.failed(LocalStorage.ollamaMissingReason() ?? (binary == nil ? L("Ollama가 설치돼 있지 않아요. 설정 → 계정 → 계정 추가 → 로컬 모델 (내 Mac)에서 설치하세요.", "Ollama is not installed. Install a model in Settings → Accounts → Add account → Local Models (this Mac).")
                                     : L("Ollama를 켜지 못했어요.", "Could not start Ollama."))))

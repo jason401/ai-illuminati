@@ -3,6 +3,7 @@ import AVFoundation
 import ImageIO
 import AIAccounts
 import AILocalization
+import AIModels
 @testable import AIChat
 @testable import AIRuntime
 @testable import AIIntegrations
@@ -141,7 +142,26 @@ func testEye() {
     }
     expect(EyeHands.clickLabel("Click the Refresh button") == "refresh" && EyeHands.clickLabel("검색 버튼 눌러") == "검색",
            "click commands extract literal labels")
-    expect(EyeEngine.rekeyShare(EyeEngine.models[2]) == 0.004, "0.8B is not 8B")
+    // The eye list moved from code to local_models.json: the three models keep exactly the values the code gave them
+    // (2B: budget 960 and context crops; the others 1280 and exact crops; re-key share 0.35, 0.35, 0.004).
+    let old: [(String, Int, Bool, Double)] = [("mlx-community/Qwen3.5-2B-4bit", 960, true, 0.35), ("mlx-community/Qwen3.5-4B-4bit", 1280, false, 0.35),
+                                              ("mlx-community/Qwen3.5-0.8B-4bit", 1280, false, 0.004)]
+    expect(Array(EyeEngine.choices.prefix(3)) == old.map(\.0), "the eye list keeps its three models in order")
+    for (repo, budget, crop, share) in old {
+        let p = EyeEngine.profile(repo)
+        expect(p.budget == budget && p.contextCrop == crop && p.rekeyShare == share && p.measured, "\(repo) keeps its measured profile")
+    }
+    expect(EyeEngine.rekeyShare(EyeEngine.choices[2]) == 0.004, "0.8B is not 8B")
+    let unknown = EyeEngine.profile("someone/Other-8B-4bit")
+    expect(unknown.budget == 1280 && !unknown.contextCrop && unknown.rekeyShare == 0.35 && !unknown.measured, "a model without a profile gets the defaults, unmeasured")
+    // The old `eyeModel` setting moves into the eye.pointer role once; the role wins after that.
+    UserDefaults.app.set("mlx-community/Qwen3.5-4B-4bit", forKey: "eyeModel")
+    expect(EyeEngine.model == "mlx-community/Qwen3.5-4B-4bit" && ModelStore.model(for: .eyePointer) == "eye:mlx-community/Qwen3.5-4B-4bit", "the old setting is moved into the role")
+    EyeEngine.model = "mlx-community/Qwen3.5-0.8B-4bit"
+    expect(EyeEngine.model == "mlx-community/Qwen3.5-0.8B-4bit" && UserDefaults.app.string(forKey: "eyeModel") == "mlx-community/Qwen3.5-4B-4bit",
+           "a pick goes to the role and leaves the old key for an older app")
+    ModelStore.set(.eyePointer, to: nil)
+    expect(EyeEngine.model == EyeEngine.choices[0], "no pick: the first of the list")
     let bad = EyeEngine.Answer.from(["action": ["do": "wait"], "valid": false])
     expect(bad.action == "wait" && !bad.valid && bad.point == nil, "an answer that did not fit is a wait")
     expect(EyeEngine.command(repo: "a/b'c").hasSuffix("serve --engine eye --model 'a/bc' --port \(EyeEngine.port)"), "the start command quotes the repo")
@@ -152,7 +172,7 @@ func testEye() {
     EyeEngine.mark(true)
     let refusal = LocalServer.pairBlock(for: nil)
     expect(refusal.map(LocalServer.isPairBlock) == true, "another local model is refused while Eye is on")
-    expect(LocalServer.pairBlock(for: EyeEngine.account(EyeEngine.models[0])) == nil, "Eye's own server is not refused")
+    expect(LocalServer.pairBlock(for: EyeEngine.account(EyeEngine.choices[0])) == nil, "Eye's own server is not refused")
     EyeEngine.mark(false)
     expect(LocalServer.pairBlock(for: nil) == nil, "off: nothing in the way")
 

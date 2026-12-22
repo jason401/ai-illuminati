@@ -6,6 +6,7 @@ import PDFKit
 import CryptoKit
 import AIAccounts
 import AILocalization
+import AIModels
 import AISpaces
 @testable import AIRuntime
 @testable import AIWorkspace
@@ -3516,8 +3517,19 @@ func testImageEngine() {
            && ImageEngine.model(for: .init(from: "3", model: "z-image", edit: true)).model?.repo == "Qwen/Qwen-Image-2.1-Turbo",
            "--model for one picture; an unknown name is reported; an edit goes to the model that edits")
     ImageEngine.preferred = "Qwen/Qwen-Image-2.1-Turbo"
-    expect(ImageEngine.chosen?.repo == "Qwen/Qwen-Image-2.1-Turbo", "the picked default draws")
+    expect(ImageEngine.chosen?.repo == "Qwen/Qwen-Image-2.1-Turbo" && ModelStore.model(for: .imageDraw) == "image:Qwen/Qwen-Image-2.1-Turbo",
+           "the picked default draws; the pick is the image.draw role")
+    ImageEngine.preferred = nil
+    // Before roles the pick was the `pictureModel` setting: it moves into the role once and stays for an older app.
+    ModelStore.change { $0.migrated.remove("pictureModel") }
+    UserDefaults.app.set("Qwen/Qwen-Image-2.1-Turbo", forKey: "pictureModel")
+    expect(ImageEngine.chosen?.repo == "Qwen/Qwen-Image-2.1-Turbo" && UserDefaults.app.string(forKey: "pictureModel") != nil, "the old pick is moved into the role")
+    ImageEngine.preferred = nil
     UserDefaults.app.removeObject(forKey: "pictureModel")
+    expect(ImageEngine.chosen?.repo == "Tongyi-MAI/Z-Image-Turbo", "moved once: a removed role pick is not filled again")
+    ImageEngine.preferredEdit = "Tongyi-MAI/Z-Image-Turbo"
+    expect(ImageEngine.model(for: .init(from: "3", edit: true)).model?.repo == "Qwen/Qwen-Image-2.1-Turbo", "the image.edit role's model must edit")
+    ImageEngine.preferredEdit = nil
     let edit = PictureSettings.typed("put a red hat on the cat --edit 3")
     expect(edit.settings.from == "3" && edit.settings.edit == true && edit.errors.isEmpty && edit.request == "put a red hat on the cat\nedit: 3"
            && ImageEngine.parse(edit.request).settings == edit.settings, "--edit N names the picture and makes it an edit: \(edit)")
@@ -4876,6 +4888,7 @@ runTest("testMacHands", testMacHands)
 runTest("testMacHandsReview", testMacHandsReview)
 runTest("testMacElements", testMacElements)
 runTest("testEye", testEye)
+runTest("testModelSources", testModelSources)
 runTest("testEyeIntent", testEyeIntent)
 runTest("testRuntimeThroughApp", testRuntimeThroughApp)
 runTest("testLocalHandsThroughApp", testLocalHandsThroughApp)

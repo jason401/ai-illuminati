@@ -341,6 +341,7 @@ public enum LocalServer {
         guard let address = account.server.flatMap(Self.address), let model = account.model, !model.isEmpty else {
             return .failure(.failed(L("로컬 서버 주소나 모델 이름이 비어 있거나 이 Mac이 아니에요.", "The local server address or model name is missing or not on this Mac.")))
         }
+        ModelSources.touch(account)
         let deadline = Date().addingTimeInterval(timeout)
         var waiting = false
         while LocalModel.gate.wait(timeout: .now() + 0.2) == .timedOut {

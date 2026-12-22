@@ -597,8 +597,9 @@ enum EyeBrainMode: String, CaseIterable {
         guard !branchDirty, eyes.needsUpdate(since: []) else { return }
         let versions = eyes.versions()
         let share = keySeen.isEmpty || rekeyOnChange ? 1.0 : eyes.share(since: keySeen)
-        let rects = share >= EyeEngine.rekeyShare(EyeEngine.model) ? [] : eyes.rects(since: shown, unit: unit)
-        let needsKey = !hasCleanCheckpoint || share >= EyeEngine.rekeyShare(EyeEngine.model) || rects.count > Self.maxCrops
+        let profile = EyeEngine.profile(EyeEngine.model)   // the model's measured budget, crop and re-key share
+        let rects = share >= profile.rekeyShare ? [] : eyes.rects(since: shown, unit: unit)
+        let needsKey = !hasCleanCheckpoint || share >= profile.rekeyShare || rects.count > Self.maxCrops
         if needsKey {
             if !allowKeyframe {
                 // During speech, avoid a slow full keyframe: send a single merged bounding box crop and save C atomically.
@@ -615,7 +616,7 @@ enum EyeBrainMode: String, CaseIterable {
             }
             guard let png = eyes.png() else { return }
             let size = eyes.screen.size
-            let budget = EyeEngine.model == EyeEngine.models[0] ? 960 : 1280
+            let budget = profile.budget
             let instr = EyeInstructions.promptSuffix(for: self.instructions)
             let r = await Task.detached { EyeEngine.keyframe(png: png, screen: size, budget: budget, priority: priority, instructions: instr, saveCheckpoint: "clean") }.value
             guard !Task.isCancelled, self.eyes === eyes, !branchDirty else { return }
@@ -629,7 +630,7 @@ enum EyeBrainMode: String, CaseIterable {
         guard !rects.isEmpty else { return }
         let budget = priority == .background ? 384 : 640
         let crops = rects.compactMap { raw -> (png: Data, rect: CGRect)? in
-            let rect = EyeEngine.model == EyeEngine.models[0] ? EyeTiles.context(raw, in: eyes.screen.size) : raw.integral
+            let rect = profile.contextCrop ? EyeTiles.context(raw, in: eyes.screen.size) : raw.integral
             return eyes.png(rect).map { (png: $0, rect: rect) }
         }
         guard !crops.isEmpty else { return }
@@ -1792,14 +1793,15 @@ enum EyeBrainMode: String, CaseIterable {
         lastCrop = nil
         let versions = eyes.versions()
         let share = keySeen.isEmpty || rekeyOnChange ? 1 : eyes.share(since: keySeen)
-        let rects = share >= EyeEngine.rekeyShare(EyeEngine.model) ? [] : eyes.rects(since: shown, unit: unit)
-        if share >= EyeEngine.rekeyShare(EyeEngine.model) || rects.count > Self.maxCrops {
+        let profile = EyeEngine.profile(EyeEngine.model)
+        let rects = share >= profile.rekeyShare ? [] : eyes.rects(since: shown, unit: unit)
+        if share >= profile.rekeyShare || rects.count > Self.maxCrops {
             guard let png = eyes.png() else { say(L("화면을 아직 못 받았어요.", "No screen frame yet.")); return nil }
             say(L("화면 전체를 보는 중", "Looking at the whole screen"))
             let size = eyes.screen.size
             lastCrop = (png, CGRect(origin: .zero, size: size))
-            // The 2B fixture retained 10/10 at 960 px, then fell to 5/10 at 768.
-            let budget = EyeEngine.model == EyeEngine.models[0] ? 960 : 1280
+            // The 2B fixture retained 10/10 at 960 px, then fell to 5/10 at 768 (its profile in local_models.json).
+            let budget = profile.budget
             let instr = EyeInstructions.promptSuffix(for: self.instructions)
             let saveCP = saveClean ? "clean" : nil
             let r = await Task.detached { EyeEngine.keyframe(png: png, screen: size, budget: budget, priority: .preAction, instructions: instr, saveCheckpoint: saveCP) }.value
@@ -1814,7 +1816,7 @@ enum EyeBrainMode: String, CaseIterable {
         }
         guard !rects.isEmpty else { return (.nothing, nil) }
         let crops = rects.compactMap { raw in
-            let rect = EyeEngine.model == EyeEngine.models[0] ? EyeTiles.context(raw, in: eyes.screen.size) : raw.integral
+            let rect = profile.contextCrop ? EyeTiles.context(raw, in: eyes.screen.size) : raw.integral
             return eyes.png(rect).map { (png: $0, rect: rect) }
         }
         guard crops.count == rects.count else { keySeen = []; return (.nothing, nil) }
@@ -2031,7 +2033,7 @@ private final class EyeWindow: NSPanel {
         power.bezelStyle = .rounded; power.controlSize = .small; power.target = self; power.action = #selector(powerPressed)
         setup.bezelStyle = .rounded; setup.controlSize = .small; setup.target = self; setup.action = #selector(setupPressed)
         model.controlSize = .small
-        model.addItems(withTitles: EyeEngine.models.map { LocalServer.title(for: $0) })
+        model.addItems(withTitles: EyeEngine.choices.map { LocalServer.title(for: $0) })
         model.target = self; model.action = #selector(modelPicked)
         speedPicker.controlSize = .small
         speedPicker.addItems(withTitles: EyeSpeed.allCases.map(\.title))
@@ -2135,7 +2137,10 @@ private final class EyeWindow: NSPanel {
         guard window != nil else { return }
         let engine = EyeEngine.engineReady, repo = EyeEngine.model, have = EyeEngine.modelReady(repo)
         let cloudReady = c.cloud != nil || (!c.isOn && c.cloudPick() != nil)
-        model.selectItem(at: EyeEngine.models.firstIndex(of: repo) ?? 0)
+        // The list grows when a vision model is added for Eye in the models window.
+        let choices = EyeEngine.choices, titles = choices.map { LocalServer.title(for: $0) }
+        if model.itemTitles != titles { model.removeAllItems(); model.addItems(withTitles: titles) }
+        model.selectItem(at: choices.firstIndex(of: repo) ?? 0)
         speedPicker.selectItem(at: EyeSpeed.allCases.firstIndex(of: c.speed) ?? 1)
         stop.isEnabled = c.state == .working
         setup.isEnabled = !c.busy && !c.isOn
@@ -2216,7 +2221,8 @@ private final class EyeWindow: NSPanel {
     @objc private func setupPressed() { EyeEngine.engineReady ? controller.pullModel() : controller.install() }
     @objc private func modelPicked() {
         let i = model.indexOfSelectedItem
-        if EyeEngine.models.indices.contains(i) { controller.objectWillChange.send(); EyeEngine.model = EyeEngine.models[i] }
+        let choices = EyeEngine.choices
+        if choices.indices.contains(i) { controller.objectWillChange.send(); EyeEngine.model = choices[i] }
         refresh()
     }
     @objc private func speedPicked() {

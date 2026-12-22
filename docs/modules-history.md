@@ -681,3 +681,13 @@ T4's `@_exported import AIChatRecords` in `AIChat/ChatApp.swift` is gone (remove
 re-export: chat_contract, chat_links, chat_search, device_sync, project_work, render_chat, todo_work), so import
 lines again show who uses a module. No graph or guard change (App is outside `module_graph.txt`; AIChat already
 declared the edge). S1 snapshots unchanged: `@_exported` re-exports names but does not change AIChat's own public API.
+
+### AIModels: the one local model list under AIRuntime (2026-12-22)
+
+New module `AIModels` (model records, roles such as `eye.pointer`/`image.draw`, uses, `models.json`) with the user's
+approval in chat ("우리 계획한거 전부 수정 진행하자" after the plan `app-refactor-plan.md` named the new module and graph
+change). Graph: `AIModels: AIAccounts AILocalization`, `AIRuntime` + `AIModels`, and `AIModels*` (interface only) on every
+module above AIRuntime: Swift's non-resilient modules make users load a dependency's imports (`missing required module
+'AIModels'` in AIWorkspace), and `internal import` in AIRuntime did not remove it. `tools/module_guard.sha256` updated for
+`module_graph.txt` only. Checks: fast G1-G7, the module contract, testEye (the three Eye models keep their exact budget,
+crop and re-key values), testModelSources, testImageEngine.

@@ -794,7 +794,7 @@ private struct SettingsAction: View {
                         EyeEngine.model = $0
                         eye.panel.refresh()
                     })) {
-                        ForEach(EyeEngine.models, id: \.self) { Text(LocalServer.title(for: $0)).tag($0) }
+                        ForEach(EyeEngine.choices, id: \.self) { Text(LocalServer.title(for: $0)).tag($0) }
                     }.labelsHidden().disabled(eye.isOn || eye.busy)
                     if !EyeEngine.engineReady {
                         Button(L("엔진 설치", "Install Engine")) { eye.panel.show(focus: false); eye.install() }.disabled(eye.busy)

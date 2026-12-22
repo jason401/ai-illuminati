@@ -2,6 +2,7 @@ import Foundation
 import CoreGraphics
 import AIAccounts
 import AILocalization
+import AIModels
 
 // Eye of Providence's model: a small vision model on this Mac (app resources `mlx_eye`, run by mlx_cluster.py
 // `serve --engine eye` in its own eye venv) that keeps one conversation about the screen. The app sends a keyframe of
@@ -13,17 +14,68 @@ import AILocalization
 public enum EyeEngine {
     static var port = 8091                     // tests move it
     static var address: String { "http://127.0.0.1:\(port)" }
-    // The default is the best full-screen pointer on the M3 Pro fixture. A crop requires independent verification.
-    public static let models = ["mlx-community/Qwen3.5-2B-4bit", "mlx-community/Qwen3.5-4B-4bit", "mlx-community/Qwen3.5-0.8B-4bit"]
+    // The "eye" list of local_models.json (each with its measured profile), then vision models the user added for Eye
+    // in the models window (AIModels, experimental until checked). The first is the default: the best full-screen
+    // pointer on the M3 Pro fixture.
+    public struct Entry: Codable, Equatable {
+        public let title: String
+        public let repo: String
+        public let verified: Bool?
+        public let profile: [String: Double]?
+        let note: String?
+        let noteKo: String?
+        public var summary: String { L(noteKo ?? note ?? "", note ?? "") }
+    }
+    private struct CatalogFile: Codable { let eye: [Entry]? }
+    // Kept in the app as well: the list on GitHub may be from an app before the "eye" key, and a file without it falls through.
+    static let builtIn = [Entry(title: "Qwen3.5 2B", repo: "mlx-community/Qwen3.5-2B-4bit", verified: true,
+                                profile: ["budget": 960, "contextCrop": 1, "rekeyShare": 0.35], note: nil, noteKo: nil)]
+    public static var catalog: [Entry] {
+        for url in [LocalModel.cachedCatalog, LocalModel.bundledCatalog].compactMap({ $0 }) {
+            if let data = try? Data(contentsOf: url), let list = (try? JSONDecoder().decode(CatalogFile.self, from: data))?.eye, !list.isEmpty { return list }
+        }
+        return builtIn
+    }
+    public static var choices: [String] {
+        var list = catalog.map(\.repo)
+        for r in ModelStore.choices.added where r.engine == .eye && !list.contains(r.name) && MLXCluster.validRepo(r.name) { list.append(r.name) }
+        return list
+    }
+    /// The model of the `eye.pointer` role; before roles, the `eyeModel` setting (moved into the role once and left as
+    /// it is for an older app); else the first of the list.
     public static var model: String {
-        get { UserDefaults.app.string(forKey: "eyeModel").flatMap { MLXCluster.validRepo($0) ? $0 : nil } ?? models[0] }
-        set { UserDefaults.app.set(newValue, forKey: "eyeModel") }
+        get {
+            ModelStore.migrate(.eyePointer, oldKey: "eyeModel", oldValue: UserDefaults.app.string(forKey: "eyeModel"), engine: .eye)
+            let id = ModelStore.model(for: .eyePointer) ?? ""
+            let prefix = ModelRecord.Engine.eye.rawValue + ":"
+            let repo = id.hasPrefix(prefix) ? String(id.dropFirst(prefix.count)) : ""
+            return MLXCluster.validRepo(repo) ? repo : choices[0]
+        }
+        set { ModelStore.set(.eyePointer, to: ModelRecord.id(.eye, newValue)) }
     }
-    // Share of changed tiles since the last keyframe. The app verifies local clicks and reacquires
-    // the full display for unverified coordinates. Match entire model-size components (0.8B != 8B).
-    public static func rekeyShare(_ repo: String) -> Double {
-        !Set(repo.split(separator: "-")).isDisjoint(with: ["2B", "4B", "8B", "9B"]) ? 0.35 : 0.004
+
+    /// How the app feeds a model: the keyframe's image budget, whether a changed part is cropped with context around it
+    /// (EyeTiles.context) or exactly, and the share of changed tiles that sends a new keyframe instead of parts.
+    public struct Profile: Equatable {
+        public var budget: Int
+        public var contextCrop: Bool
+        public var rekeyShare: Double
+        public var measured: Bool               // false: a model the list has no measurement for (the defaults below)
+        public var values: [String: Double] { ["budget": Double(budget), "contextCrop": contextCrop ? 1 : 0, "rekeyShare": rekeyShare] }
     }
+    /// The list's measured values, with the user's changes from the models window on top. A model without any gets
+    /// 1280 and exact crops, and the old rule for the re-key share: the app verifies local clicks and reacquires the full
+    /// display for unverified coordinates; whole model-size parts are matched (0.8B is not 8B).
+    public static func profile(_ repo: String) -> Profile {
+        let entry = catalog.first { $0.repo == repo }
+        var values = entry?.profile ?? [:]
+        values.merge(ModelStore.choices.profiles[ModelRecord.id(.eye, repo)] ?? [:]) { _, mine in mine }
+        let guessShare = !Set(repo.split(separator: "-")).isDisjoint(with: ["2B", "4B", "8B", "9B"]) ? 0.35 : 0.004
+        return Profile(budget: values["budget"].map { Int($0) } ?? 1280, contextCrop: (values["contextCrop"] ?? 0) != 0,
+                       rekeyShare: values["rekeyShare"] ?? guessShare,
+                       measured: entry?.verified == true || ModelStore.choices.verified.contains(ModelRecord.id(.eye, repo)))
+    }
+    public static func rekeyShare(_ repo: String) -> Double { profile(repo).rekeyShare }
 
     private static let lock = NSLock()
     private static var running = false
@@ -87,6 +139,7 @@ public enum EyeEngine {
             if Date() > deadline { return L("다른 대화의 로컬 모델이 끝나지 않았어요.", "The local model did not finish another chat.") }
         }
         defer { LocalModel.gate.signal() }
+        ModelStore.touch(ModelRecord.id(.eye, repo))
         let account = account(repo)
         if let why = LocalServer.pairBlock(for: account) { return why }
         LocalModel.unloadOllama()

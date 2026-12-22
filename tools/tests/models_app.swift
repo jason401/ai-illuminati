@@ -1,0 +1,58 @@
+import Foundation
+import AIAccounts
+import AIModels
+@testable import AIRuntime
+
+// The one model list through AIRuntime's sources (ModelSources): fake Ollama manifests, a Hugging Face cache with an
+// Eye model, a text model and a stopped download, a converted picture model and two venvs, all in the test home.
+// models_contract.swift checks the list's own rules with hand-made records.
+func testModelSources() {
+    let fm = FileManager.default
+    func write(_ path: String, _ text: String) {
+        try! fm.createDirectory(atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+        try! text.write(toFile: path, atomically: true, encoding: .utf8)
+    }
+    let ollama = AccountStore.home + "/.ollama/models/manifests"
+    let hub = MLXCluster.hub, images = ImageEngine.folder, venvs = MLXCluster.home
+    defer { for p in [ollama, hub, venvs] { try? fm.removeItem(atPath: p) } }
+    write(ollama + "/registry.ollama.ai/library/gemma4/e4b", #"{"config": {"size": 500}, "layers": [{"size": 4000000000}]}"#)
+    func snapshot(_ repo: String, blob: String = "a") {
+        let base = hub + "/models--" + repo.replacingOccurrences(of: "/", with: "--")
+        write(base + "/snapshots/abc/config.json", "{}")
+        write(base + "/blobs/" + blob, String(repeating: "x", count: 4096))
+    }
+    snapshot("mlx-community/Qwen3.5-2B-4bit")
+    snapshot("mlx-community/Qwen3-8B-4bit")
+    snapshot("someone/Half-4bit", blob: "b.incomplete")
+    write(hub + "/models--no-config/snapshots/abc/readme", "")
+    write(images + "/Tongyi-MAI--Z-Image-Turbo/manifest.json",
+          #"{"format": 1, "family": "z-image", "bytes": 5800000000, "source": {"repo": "Tongyi-MAI/Z-Image-Turbo"}, "can": ["draw", "img2img"]}"#)
+    write(venvs + "/venv-0.30-0.28/.ready", #"{"mlx": "0.30", "mlx_lm": "0.28"}"#)
+    write(venvs + "/eye-venv-0.3/bin/python", "")
+    write(venvs + "/other/.ready", "{}")
+
+    ModelSources.registerAll()
+    let list = ModelStore.scan()
+    func one(_ id: String) -> ModelRecord? { list.first { $0.id == id } }
+    expect(one("ollama:gemma4:e4b").map { $0.installed && $0.bytes == 4_000_000_500 && $0.tasks.contains(.chat) } == true, "Ollama's manifests: \(list.map(\.id))")
+    expect(one("eye:mlx-community/Qwen3.5-2B-4bit").map { $0.installed && $0.tasks == [.vision, .eyeAction] && $0.profile["budget"] == 960 && $0.status == .verified } == true,
+           "an Eye model of the list is an eye record with its profile")
+    expect(one("eye:mlx-community/Qwen3.5-4B-4bit").map { !$0.installed } == true, "Eye models not on disk are listed for the role to get")
+    expect(one("mlx:mlx-community/Qwen3.5-2B-4bit") == nil, "a repo shows once")
+    expect(one("mlx:mlx-community/Qwen3-8B-4bit").map { $0.installed && $0.status == .verified && ($0.bytes ?? 0) > 0 } == true, "an MLX text model of the list")
+    expect(one("mlx:someone/Half-4bit").map { !$0.installed && $0.status == .experimental } == true, "a stopped download is not installed")
+    expect(!list.contains { $0.name == "no-config" || $0.name.hasPrefix("no/") }, "a cache folder without a config is no model")
+    expect(one("image:Tongyi-MAI/Z-Image-Turbo").map { $0.tasks == [.imageDraw] && $0.status == .verified } == true, "a converted picture model draws")
+    expect(one("venv:venv-0.30-0.28")?.installed == true && one("venv:eye-venv-0.3")?.installed == false && one("venv:other") == nil,
+           "the engines' venvs show, ready or not; other folders do not")
+    expect(one("system:apple-speech").map { !$0.removable } == true, "the OS's speech recognition is shown, never deleted")
+    expect(ModelStore.candidates(for: .eyePointer, in: list).first?.id == "eye:mlx-community/Qwen3.5-2B-4bit", "the Eye role's choices, installed first")
+    expect(ModelStore.candidates(for: .imageEdit, in: list).isEmpty, "Z-Image does not edit")
+
+    // Uses: an answer of a local account, a picture, Eye's start (EyeEngine.start, LocalServer.ask, ImageEngine.draw).
+    let mlx = MLXCluster.account(repo: "mlx-community/Qwen3-8B-4bit", title: "Qwen3 8B", pair: false, pipeline: false)
+    ModelStore.change { $0.lastUsed["mlx:mlx-community/Qwen3-8B-4bit"] = nil }
+    ModelSources.touch(mlx)
+    expect(ModelStore.choices.lastUsed["mlx:mlx-community/Qwen3-8B-4bit"] != nil, "an MLX answer is a use of its model")
+    expect(ModelStore.usedBy(one("mlx:mlx-community/Qwen3-8B-4bit")!, accounts: [mlx]) == [mlx.name], "the MLX account uses its model")
+}

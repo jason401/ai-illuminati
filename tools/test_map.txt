@@ -6,6 +6,7 @@
 # Paths not listed here, guard devices and shared code always give ALL.
 app/modules/AIAccounts/	ALL every part stores data through it (test home, accounts.json); a narrower list would guess
 app/modules/AILocalization/	ALL nearly every file uses L()
+app/modules/AIModels/	ALL AIRuntime's engines read their roles through it (Eye, pictures) and AIRuntime gives ALL
 app/modules/AIRuntime/	ALL every chat and project run starts a CLI through it (cancellation, sessions, process groups)
 app/modules/AIWorkspace/	ALL folder rules and AutoGuard are under every tool call; a missed test would weaken isolation
 app/modules/AIChatRecords/	ALL AIChat (all of it) reads and writes every chat record value through it
@@ -19,6 +20,7 @@ app/macos/GitBranches.swift	testGitBranches
 tools/tests/mac_hands.swift	testMacHands testMacHandsReview
 tools/tests/mac_elements.swift	testMacElements
 tools/tests/eye.swift	testEye
+tools/tests/models_app.swift	testModelSources
 tools/tests/eye_intent.swift	testEyeIntent
 app/macos/ExternalMCPTools.swift	testToolHub testExternalMCP testRemoteMCP testMCPFiles
 app/macos/MendeleyTools.swift	testToolHub testMendeley testMendeleySave testMendeleyFolders testMendeleyDocuments testMendeleyAnnotations testMendeleyReference

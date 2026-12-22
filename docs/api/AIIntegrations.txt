@@ -82,6 +82,8 @@ ExternalMCP.tools() | func tools() -> [[String : Any]]
 ExternalMCP.tools(for:readOnly:) | func tools(for account: Account?, readOnly: Bool = false) -> [[String : Any]]
 ExternalMCP.usedBy(_:_:) | static func usedBy(_ name: String, _ account: Account) -> Bool
 ExternalMCP.usedByAssistant(_:) | static func usedByAssistant(_ name: String) -> Bool
+EyeAnswer | struct EyeAnswer
+EyeAnswer.init(action:mark:point:destination:direction:keys:text:valid:raw:prefillMS:decodeMS:needKeyframe:) | init(action: String, mark: Int?, point: CGPoint?, destination: CGPoint?, direction: String?, keys: String?, text: String?, valid: Bool, raw: String, prefillMS: Int, decodeMS: Int, needKeyframe: Bool)
 EyeAppInfo | struct EyeAppInfo
 EyeAppInfo.bundleID | let bundleID: String
 EyeAppInfo.init(bundleID:name:names:path:) | init(bundleID: String, name: String, names: [String], path: String = "")
@@ -105,6 +107,18 @@ EyeApps.match(_:in:) | static func match(_ said: String, in apps: [EyeAppInfo]) 
 EyeApps.name(for:) | func name(for bundleID: String) -> String
 EyeApps.refresh() | func refresh()
 EyeApps.shared | static let shared: EyeApps
+EyeBrain | protocol EyeBrain : Sendable
+EyeBrain.checkpoint(_:) | func checkpoint(_ name: String) -> Result<Int, EyeFailure>
+EyeBrain.decide(goal:note:maxTokens:fromCheckpoint:restoreAfter:) | func decide(goal: String, note: String, maxTokens: Int, fromCheckpoint: String?, restoreAfter: Bool) -> Result<EyeAnswer, EyeFailure>
+EyeBrain.delta(_:priority:budget:allowMulti:saveCheckpoint:) | func delta(_ crops: [(png: Data, rect: CGRect)], priority: EyePriority, budget: Int, allowMulti: Bool, saveCheckpoint: String?) -> Result<EyeFeed, EyeFailure>
+EyeBrain.isOn | var isOn: Bool { get }
+EyeBrain.keyframe(png:screen:budget:priority:instructions:saveCheckpoint:) | func keyframe(png: Data, screen: CGSize, budget: Int, priority: EyePriority, instructions: String, saveCheckpoint: String?) -> Result<EyeFeed, EyeFailure>
+EyeBrain.profile | var profile: EyeProfile { get }
+EyeBrain.reset() | func reset()
+EyeBrain.restore(_:) | func restore(_ name: String) -> Result<Int, EyeFailure>
+EyeBrain.start(progress:completion:) | @MainActor func start(progress: @escaping @MainActor (String) -> Void, completion: @escaping @MainActor (String?) -> Void)
+EyeBrain.starting | @MainActor var starting: Bool { get }
+EyeBrain.stop() | @MainActor func stop()
 EyeBundle | struct EyeBundle
 EyeBundle.actions | let actions: [EyeHands.Action]
 EyeBundle.validate(_:) | static func validate(_ actions: [EyeHands.Action]) -> EyeBundle?
@@ -120,6 +134,10 @@ EyeEscGuard.init() | init()
 EyeEscGuard.press(at:) | mutating func press(at now: Date = Date()) -> Bool
 EyeEscGuard.reset() | mutating func reset()
 EyeEscGuard.window | static let window: TimeInterval
+EyeFailure | struct EyeFailure
+EyeFailure.init(_:) | init(_ message: String)
+EyeFeed | struct EyeFeed
+EyeFeed.init(tokens:visionMS:prefillMS:unitPoints:needKeyframe:skipped:) | init(tokens: Int, visionMS: Int, prefillMS: Int, unitPoints: Double?, needKeyframe: Bool, skipped: Bool)
 EyeHands | enum EyeHands
 EyeHands.Action | enum Action
 EyeHands.Action.click(_:right:double:) | case click(CGPoint, right: Bool, double: Bool)
@@ -253,6 +271,78 @@ EyeOutcome.shown(_:) | case shown(String)
 EyeOutcome.stopped(_:) | case stopped(String)
 EyeOutcome.terminal | var terminal: Bool { get }
 EyeOutcome.working(_:) | case working(String)
+EyePriority | enum EyePriority
+EyePriority.appChange | case appChange
+EyePriority.background | case background
+EyePriority.preAction | case preAction
+EyePriority.speechStart | case speechStart
+EyeProfile | struct EyeProfile
+EyeProfile.init(budget:contextCrop:rekeyShare:) | init(budget: Int, contextCrop: Bool, rekeyShare: Double)
+EyeRun | @MainActor final class EyeRun
+EyeRun.State | enum State
+EyeRun.State.failed(_:) | case failed(String)
+EyeRun.State.idle | case idle
+EyeRun.State.loading | case loading
+EyeRun.State.off | case off
+EyeRun.State.working | case working
+EyeRun.actionLimit(_:) | nonisolated static func actionLimit(_ n: Int) -> Int
+EyeRun.cancelSpeculation(discard:) | @MainActor func cancelSpeculation(discard: Bool)
+EyeRun.cloudLimit | nonisolated static let cloudLimit: Int
+EyeRun.handleEarlyClause(turnID:text:) | @MainActor func handleEarlyClause(turnID: UUID, text: String)
+EyeRun.init(host:brain:) | @MainActor init(host: any EyeRunHost, brain: any EyeBrain)
+EyeRun.instructionsChanged() | @MainActor func instructionsChanged()
+EyeRun.lagSummary | @MainActor var lagSummary: String { get }
+EyeRun.lastVisibleLabels | @MainActor var lastVisibleLabels: [String] { get }
+EyeRun.locked | @MainActor var locked: Bool { get }
+EyeRun.say(_:) | @MainActor func say(_ text: String)
+EyeRun.scope | @MainActor var scope: UUID? { get }
+EyeRun.speechStarted() | @MainActor func speechStarted()
+EyeRun.start() | @MainActor func start()
+EyeRun.startLocalEngine() | @MainActor func startLocalEngine()
+EyeRun.startSpeculativeDecide(turnID:text:) | @MainActor func startSpeculativeDecide(turnID: UUID, text: String)
+EyeRun.status | @MainActor var status: String { get }
+EyeRun.stop() | @MainActor func stop()
+EyeRun.stopGoal(_:) | @MainActor func stopGoal(_ why: String)
+EyeRun.submit(_:voice:as:) | @discardableResult @MainActor func submit(_ text: String, voice: Bool, as given: EyeSpeech.Heard? = nil) -> UUID?
+EyeRun.turns | @MainActor var turns: EyeTurns { get }
+EyeRunHost | @MainActor protocol EyeRunHost : AnyObject
+EyeRunHost.cancelCloud() | @MainActor func cancelCloud()
+EyeRunHost.chatBusy | @MainActor var chatBusy: (() -> Bool)? { get }
+EyeRunHost.cloudMarks | @MainActor var cloudMarks: Int { get }
+EyeRunHost.cloudOnline | @MainActor var cloudOnline: Bool { get }
+EyeRunHost.cloudTitle | @MainActor var cloudTitle: String? { get }
+EyeRunHost.decideCloud(png:screen:goal:note:) | @MainActor func decideCloud(png: Data, screen: CGSize, goal: String, note: String) async -> Result<EyeAnswer, EyeFailure>?
+EyeRunHost.display | @MainActor var display: Int { get }
+EyeRunHost.fallBackToLocal(_:) | @MainActor func fallBackToLocal(_ why: String) -> String
+EyeRunHost.handsOn | @MainActor var handsOn: Bool { get }
+EyeRunHost.hearing | @MainActor var hearing: String { get }
+EyeRunHost.instructions | @MainActor var instructions: String { get }
+EyeRunHost.isOn | @MainActor var isOn: Bool { get }
+EyeRunHost.isSubmitting(_:) | @MainActor func isSubmitting(_ event: NSEvent) -> Bool
+EyeRunHost.limit | @MainActor var limit: Int { get }
+EyeRunHost.overlay | @MainActor var overlay: any EyeRunOverlay { get }
+EyeRunHost.placePanel() | @MainActor func placePanel()
+EyeRunHost.record | @MainActor var record: ((UUID, String?, String) -> UUID?)? { get }
+EyeRunHost.refreshPanel() | @MainActor func refreshPanel()
+EyeRunHost.selectCloud() | @MainActor func selectCloud() -> String?
+EyeRunHost.setContextWords(_:) | @MainActor func setContextWords(_ labels: [String])
+EyeRunHost.sound | @MainActor var sound: Bool { get }
+EyeRunHost.speakAnswer(_:) | @MainActor func speakAnswer(_ text: String)
+EyeRunHost.speakAnswers | @MainActor var speakAnswers: Bool { get }
+EyeRunHost.speed | @MainActor var speed: EyeSpeed { get }
+EyeRunHost.state | @MainActor var state: EyeRun.State { get set }
+EyeRunHost.stopWatchingEscape() | @MainActor func stopWatchingEscape()
+EyeRunHost.turnOff(why:) | @MainActor func turnOff(why: String?)
+EyeRunHost.usingCloud | @MainActor var usingCloud: Bool { get }
+EyeRunHost.watchEscape(scope:) | @MainActor func watchEscape(scope: UUID)
+EyeRunOverlay | @MainActor protocol EyeRunOverlay : AnyObject
+EyeRunOverlay.applyStyle(from:) | @MainActor func applyStyle(from text: String) -> Bool
+EyeRunOverlay.clearAll() | @MainActor func clearAll() -> Int
+EyeRunOverlay.hideCursor() | @MainActor func hideCursor()
+EyeRunOverlay.lastPointed | @MainActor var lastPointed: (mark: EyeMark?, point: CGPoint)? { get }
+EyeRunOverlay.showBubble(text:on:) | @discardableResult @MainActor func showBubble(text: String, on display: CGRect?) -> UUID
+EyeRunOverlay.showCursor(at:) | @MainActor func showCursor(at point: CGPoint)
+EyeRunOverlay.showPointer(rect:text:mark:) | @discardableResult @MainActor func showPointer(rect: CGRect, text: String, mark: EyeMark?) -> UUID
 EyeScreen | final class EyeScreen
 EyeScreen.changed | var changed: (([CGRect]) -> Void)?
 EyeScreen.changed(at:since:radius:) | func changed(at point: CGPoint, since seen: [Int], radius: CGFloat = 24) -> Bool

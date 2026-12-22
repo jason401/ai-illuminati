@@ -434,6 +434,13 @@ extension Discussion {
         change(room, save: true) { $0.goal = goal }
         resumeGoal(room, fresh: true)
     }
+    // How many cards show right above the goal card in this chat: TODO cards, approval and sub-room cards, the message box's
+    // waiting line (one, however many messages wait).
+    func cardsAboveGoal(_ room: UUID, requests: [ProjectApproval] = ProjectCenter.shared.requests, todos: [TodoItem] = TodoStore.shared.snapshot.items) -> Int {
+        requests.filter { $0.room == room || splitPlans[$0.id]?.room == room }.count + gatheredApprovals(room, requests).count + openSplits(room).count
+            + todos.filter { ($0.state == .review || $0.state == .needsYou) && ($0.room == room || $0.originRoom == room) }.count
+            + ((conversation(room).queued ?? []).isEmpty && (steering[room] ?? []).isEmpty ? 0 : 1)
+    }
     // Ends the goal for good (the goal card's … menu): kept in the chat file as finished, nothing starts again.
     func dropGoal(_ room: UUID) {
         guard var goal = conversation(room).goal, goal.finishedAt == nil else { return }
@@ -444,72 +451,128 @@ extension Discussion {
     }
 }
 
+// When the goal card folds and unfolds by itself: it unfolds once when the user has something to do or the goal stops (more
+// blocked items, pausedBy set), folds once when another card shows up above the message box (approval, sub-rooms, TODO, waiting
+// messages) so the chat keeps its room in a 480pt window, and both at once unfold: missing what the user must do is worse.
+// Otherwise the user's own fold stays until the state changes again; a card going away unfolds nothing.
+enum GoalFoldRule {
+    struct Key: Equatable {
+        var paused: String?
+        var blocked: Int
+        init(paused: String? = nil, blocked: Int = 0) { self.paused = paused; self.blocked = blocked }
+        init(_ goal: ChatGoal) { self.init(paused: goal.pausedBy, blocked: goal.blocked.count) }
+    }
+    // What the card last saw in a room (onChange compares it): which goal, its key, how many cards above it.
+    struct Seen: Equatable {
+        var room: UUID
+        var goal: UUID
+        var key: Key
+        var others: Int
+    }
+    // A room seen for the first time (a new goal, another chat opened, the app started) unfolds only when the goal waits for the
+    // user's part or stopped by an error: an item blocked while the AIs go on, or the user's own pause, is nothing new to act on.
+    // `others`: how many cards show above it; one more (also while another already shows) folds it.
+    static func unfolded(_ unfolded: Bool, last: Key?, now: Key, others: Int, othersBefore: Int) -> Bool {
+        let changed = last.map { ($0.paused == nil && now.paused != nil) || now.blocked > $0.blocked } ?? (now.paused == "blocked" || now.paused == "error")
+        if changed { return true }
+        if others > othersBefore { return false }
+        return unfolded
+    }
+}
+
 // Right above the message box, outside the scroll, while the chat's goal is not finished: one list (the goal's items), the item in
-// progress with what runs in it now, and pause / go on; ending it is in the … menu. Folded by default.
-// (Unfolded in an ObservableObject: this Mac's Command Line Tools cannot build SwiftUI's @State macro.)
-private final class GoalFold: ObservableObject { @Published var unfolded = GoalDock.startsUnfolded }
+// progress with what runs in it now, and pause / go on; ending it is in the … menu. Folded by default (GoalFoldRule).
+// (Fold state in an ObservableObject: this Mac's Command Line Tools cannot build SwiftUI's @State macro.) Kept per chat while
+// the app runs, outside the view: the board, a Space or another chat in between does not unfold what the user folded.
+final class GoalFold: ObservableObject {
+    static let shared = GoalFold()
+    @Published private var open: [UUID: Bool] = [:]
+    private var seen: [UUID: GoalFoldRule.Seen] = [:]
+    func unfolded(_ room: UUID) -> Bool { open[room] ?? GoalDock.startsUnfolded }
+    func toggle(_ room: UUID) { open[room] = !unfolded(room) }
+    func see(_ now: GoalFoldRule.Seen) {
+        // A new goal in the chat starts over: folded, seen for the first time.
+        var last = seen[now.room]
+        if last != nil && last?.goal != now.goal { last = nil; open[now.room] = nil }
+        seen[now.room] = now
+        let next = GoalFoldRule.unfolded(unfolded(now.room), last: last?.key, now: now.key, others: now.others, othersBefore: last?.others ?? 0)
+        if next != unfolded(now.room) { open[now.room] = next }
+    }
+}
 struct GoalDock: View {
     @ObservedObject var discussion: Discussion
-    @StateObject private var fold = GoalFold()
+    @ObservedObject private var center = ProjectCenter.shared
+    @ObservedObject private var todos = TodoStore.shared
+    @ObservedObject private var layout = ChatLayout.shared
+    @ObservedObject private var fold = GoalFold.shared
     static var startsUnfolded = false   // previews
-    static let shownRows = 6
+    // Unfolded rows before the list scrolls: fewer in a short window, where approval cards and the message box need the room.
+    static func shownRows(short: Bool) -> Int { short ? 3 : 6 }
 
     var body: some View {
         let chat = discussion.current
         if let goal = chat.goal, goal.finishedAt == nil {
             // Only a turn still running has live steps; times count up only then (like the turn's Steps card).
             let turn = chat.turns.last.flatMap { $0.status.isEmpty ? nil : $0 }
+            let seen = GoalFoldRule.Seen(room: chat.id, goal: goal.id, key: .init(goal), others: discussion.cardsAboveGoal(chat.id, requests: center.requests, todos: todos.snapshot.items))
             TimelineView(.periodic(from: .now, by: turn != nil ? 1 : 3600)) { context in
-                card(goal, sub: Self.sub(turn?.plan), running: turn != nil, now: context.date)
+                card(goal, sub: Self.sub(turn?.plan), running: turn != nil, now: context.date, unfolded: fold.unfolded(chat.id))
             }
+            .onAppear { fold.see(seen) }
+            .onChange(of: seen) { fold.see($0) }
         }
     }
 
-    private func card(_ goal: ChatGoal, sub: (text: String, since: Date?)?, running: Bool, now: Date) -> some View {
+    private func card(_ goal: ChatGoal, sub: (text: String, since: Date?)?, running: Bool, now: Date, unfolded: Bool) -> some View {
         let doing = goal.items.first { $0.state == .doing }
         let count = "Goal \(goal.doneCount)/\(goal.items.count)"
+        let phase = Self.phase(goal), shownRows = Self.shownRows(short: layout.short)
         return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
                 // The whole line folds and unfolds (the chevron alone is too small to hit); a button keeps keyboard and VoiceOver.
-                Button { withAnimation(.easeInOut(duration: 0.15)) { fold.unfolded.toggle() } } label: { HStack(spacing: 8) {
-                    Image(systemName: "target").foregroundStyle(goal.pausedBy == nil ? Color.accentColor : Color.orange)
-                    if fold.unfolded {
+                Button { withAnimation(.easeInOut(duration: 0.15)) { fold.toggle(discussion.currentID) } } label: { HStack(spacing: 8) {
+                    Self.icon(phase)
+                    if unfolded {
                         Text(count + " · " + goal.title).font(.system(size: 12, weight: .semibold)).lineLimit(1)
                     } else {
                         Text(count).font(.system(size: 12, weight: .semibold)).fixedSize()
                         // Paused, or waiting for a usage reset: why it waits, not an item that looks in progress.
                         if let state = Self.state(goal) {
-                            Text(state).foregroundStyle(.secondary).lineLimit(1)
+                            Text(state).foregroundStyle(phase == .error ? Color.red : Color.secondary).lineLimit(1)
                         } else {
                             if let doing { Text("#\(doing.id) " + doing.text).lineLimit(1) }
                             if let sub { Text("· " + sub.text).foregroundStyle(.secondary).lineLimit(1) }
                         }
                     }
                     Spacer(minLength: 4)
-                    if !fold.unfolded, let doing, let time = Self.duration(doing, now: now, running: running) {
+                    if !unfolded, phase == .running, let doing, let time = Self.duration(doing, now: now, running: running) {
                         Text(time).foregroundStyle(.secondary).monospacedDigit()
                     }
-                    Image(systemName: fold.unfolded ? "chevron.down" : "chevron.up").font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
+                    Image(systemName: unfolded ? "chevron.down" : "chevron.up").font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
                 }.contentShape(Rectangle()) }
                 .buttonStyle(.plain)
-                .help(fold.unfolded ? L("접기", "Fold") : L("체크리스트 보기", "Show the checklist"))
+                .help(unfolded ? L("접기", "Fold") : (goal.pauseReason.map { $0 + "\n" } ?? "") + L("체크리스트 보기", "Show the checklist"))
                 buttons(goal)
             }
             .font(.system(size: 12))
-            if fold.unfolded {
+            if unfolded {
+                // Why it waits stays in sight above the list (an error's reason is not in any row).
+                if phase != .running, let state = Self.state(goal) {
+                    Text(state).font(.system(size: 11)).foregroundStyle(phase == .error ? Color.red : Color.secondary).lineLimit(2).padding(.leading, 22)
+                }
                 let rows = VStack(alignment: .leading, spacing: 4) {
                     // Several items may be doing at once: what runs now goes under the first, as in the folded line.
                     ForEach(goal.items) { item in row(item, sub: item.id == doing?.id ? sub : nil, running: running, now: now) }
                 }
-                if goal.items.count > Self.shownRows {
-                    // Six rows, and the line of what runs now under the item in progress.
+                if goal.items.count > shownRows {
+                    // Six rows (three in a short window), and the line of what runs now under the item in progress.
                     ScrollView { rows.frame(maxWidth: .infinity, alignment: .leading) }
-                        .frame(height: CGFloat(Self.shownRows) * 19 + (running && doing != nil && sub != nil ? 18 : 0))
+                        .frame(height: CGFloat(shownRows) * 19 + (running && doing != nil && sub != nil ? 18 : 0))
                 } else { rows }
             }
         }
         .padding(.horizontal, 10).padding(.vertical, 6)
-        .background(Color.accentColor.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
+        .background(Self.tint(phase).opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
         .padding(.bottom, 2)
     }
 
@@ -567,13 +630,52 @@ struct GoalDock: View {
         return (step.text, step.started)
     }
 
-    static func state(_ goal: ChatGoal) -> String? {
+    // The folded line's look by state: working, going on at a time (every AI out of usage), waiting for the user, stopped by an
+    // error, paused by the user.
+    enum Phase: Equatable { case running, resumes, waiting, error, paused }
+    static func phase(_ goal: ChatGoal) -> Phase {
         switch goal.pausedBy {
-        case "user": return L("멈춤", "paused")
-        case "blocked": return L("네 확인 기다리는 중", "waiting for you")
-        case "error": return L("오류로 멈춤: ", "stopped by an error: ") + (goal.pauseReason ?? "")
-        default: return goal.resumeAt.map { L("\(ChatTime.stamp($0))에 이어서", "goes on at \(ChatTime.stamp($0))") }
+        case nil: return goal.resumeAt == nil ? .running : .resumes
+        case "blocked": return .waiting
+        case "error": return .error
+        default: return .paused
         }
+    }
+    static func state(_ goal: ChatGoal) -> String? {
+        switch phase(goal) {
+        case .running: return nil
+        case .resumes: return goal.resumeAt.map { L("\(ChatTime.stamp($0))에 이어서", "goes on at \(ChatTime.stamp($0))") }
+        case .waiting:
+            let mine = L("네가 할 일 \(goal.blocked.count)개", "\(goal.blocked.count) for you")
+            return firstLine(goal.blocked.first?.reason).map { mine + " · " + $0 } ?? mine
+        case .error: return L("오류: ", "Error: ") + (firstLine(goal.pauseReason) ?? L("알 수 없음", "unknown"))
+        case .paused: return L("멈춤", "paused")
+        }
+    }
+    // One line of a reason, its start only (the line truncates the rest; the full text is in the row or the help).
+    static func firstLine(_ text: String?) -> String? {
+        guard let line = text?.split(whereSeparator: \.isNewline).first?.trimmingCharacters(in: .whitespaces), !line.isEmpty else { return nil }
+        return line.count > 80 ? String(line.prefix(80)) + "…" : line
+    }
+    static func tint(_ phase: Phase) -> Color {
+        switch phase {
+        case .running, .resumes: return .accentColor
+        case .waiting: return .orange
+        case .error: return .red
+        case .paused: return .gray
+        }
+    }
+    static func icon(_ phase: Phase) -> some View {
+        let symbol: String = {
+            switch phase {
+            case .running: return "target"
+            case .resumes: return "clock"
+            case .waiting: return "hand.raised.fill"
+            case .error: return "exclamationmark.triangle.fill"
+            case .paused: return "pause.circle.fill"
+            }
+        }()
+        return Image(systemName: symbol).foregroundStyle(tint(phase)).frame(width: 14)
     }
     static func mark(_ state: ChatGoal.Item.State) -> some View {
         let (symbol, color): (String, Color) = {

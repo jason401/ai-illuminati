@@ -16,6 +16,7 @@ enum ChatViewSize {
     // Smallest window: room for the chat or the TODO board (its rows fold onto more lines) on their own. The sidebar
     // sits beside them only while they keep that width (`sidebarFits`); narrower, it slides over them.
     static let minSize = NSSize(width: 560, height: 480)
+    static let shortHeight: CGFloat = 600   // below it the goal card unfolds 3 rows, not 6 (approval cards need the room)
     static let sidebarWidth: CGFloat = 250
     static let sidebarChatRowHeight: CGFloat = 30
     static let sidebarCompactRowHeight: CGFloat = 26
@@ -216,8 +217,9 @@ struct ChatView<Model: ChatSettings>: View {
         }
         .background(GeometryReader { geometry in
             Color.clear
-                .onAppear { layout.measure(geometry.size.width) }
+                .onAppear { layout.measure(geometry.size.width); layout.measure(height: geometry.size.height) }
                 .onChange(of: geometry.size.width) { layout.measure($0) }
+                .onChange(of: geometry.size.height) { layout.measure(height: $0) }
         })
         .onAppear {
             let chats = discussion
@@ -3497,6 +3499,8 @@ final class ChatLayout: ObservableObject {
     @Published private(set) var macFitAlone = true
     @Published private(set) var todoFit = true
     @Published private(set) var todoFitAlone = true
+    @Published private(set) var short = false   // under 600pt high: the goal card unfolds fewer rows
+
 
     func measure(_ width: CGFloat) {
         let isWide = width >= ChatViewSize.sidebarFits
@@ -3515,6 +3519,10 @@ final class ChatLayout: ObservableObject {
         let todoAlone = beside >= ChatViewSize.infoBeside
         if todo != todoFit { todoFit = todo }
         if todoAlone != todoFitAlone { todoFitAlone = todoAlone }
+    }
+    func measure(height: CGFloat) {
+        let isShort = height < ChatViewSize.shortHeight
+        if isShort != short { short = isShort }
     }
 }
 

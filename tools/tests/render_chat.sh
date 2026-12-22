@@ -18,12 +18,12 @@ if [[ ${2-} == --answers-panel ]]; then
       "$PREVIEW_DIR/render" "$OUTPUT_DIR/answers-$WIDTH" --digest --answers-panel
   done
 elif [[ ${2-} == --goal ]]; then
-  # The goal card above the message box and the Goal turns' one-line steps, folded and unfolded, working and paused (one build for all four).
-  for OPEN in 0 1; do
-    for PAUSED in 0 1; do
-      AI_ILLUMINATI_TEST_HOME="$PREVIEW_DIR/goal-$OPEN-$PAUSED" CHAT_GOAL_OPEN="$OPEN" CHAT_GOAL_TURN_OPEN="$OPEN" CHAT_GOAL_PAUSED="$PAUSED" \
-        "$PREVIEW_DIR/render" "$OUTPUT_DIR/goal-open$OPEN-paused$PAUSED" --progress --goal
-    done
+  # The goal card above the message box and the Goal turns' one-line steps (one build for all): working folded and unfolded, waiting
+  # for the user (unfolds by itself), with an approval card (folds by itself), stopped by an error, unfolded in a 480pt window.
+  for CASE in "folded 0 - 720" "open 1 - 720" "waiting 0 blocked 720" "approval 1 approval 720" "error 0 error 720" "short 1 - 480"; do
+    read NAME OPEN STATE HEIGHT <<< "$CASE"
+    AI_ILLUMINATI_TEST_HOME="$PREVIEW_DIR/goal-$NAME" CHAT_GOAL_OPEN="$OPEN" CHAT_GOAL_TURN_OPEN="$([[ $NAME == open ]] && echo 1 || echo 0)" \
+      CHAT_GOAL_STATE="$STATE" CHAT_HEIGHT="$HEIGHT" "$PREVIEW_DIR/render" "$OUTPUT_DIR/goal-$NAME" --progress --goal
   done
 elif [[ ${2-} == --side-panels ]]; then
   for WIDTH in 1040 1300; do

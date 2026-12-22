@@ -116,7 +116,8 @@ import AIWorkspace
         }
         if CommandLine.arguments.contains("--goal") {
             // The goal card above the message box: 7 items in every state, one in progress with a project_run line in its step.
-            // CHAT_GOAL_OPEN=1: unfolded; CHAT_GOAL_PAUSED=1: paused by an error.
+            // CHAT_GOAL_OPEN=1: unfolded; CHAT_GOAL_STATE=error (stopped by an error), blocked (waiting for the user: unfolds by
+            // itself) or approval (an approval card in the chat: folds by itself).
             var goal = ChatGoal(title: "Goal card above the message box", items: ChatGoal.parseItems([
                 ["text": "Add started/ended to goal items"], ["text": "Make the GoalDock card"], ["text": "Move it above the message box"],
                 ["text": "Microphone permission on the real Mac"], ["text": "Old iPhone layout"], ["text": "Render previews"], ["text": "Commit and push"]])!)
@@ -130,7 +131,20 @@ import AIWorkspace
             set(2, .doing, started: 380)
             set(3, .blocked, started: nil); goal.items[3].reason = "Grant the microphone permission in System Settings"
             set(4, .skipped, started: nil); goal.items[4].reason = "iPhone는 이번에 빼"
-            if ProcessInfo.processInfo.environment["CHAT_GOAL_PAUSED"] == "1" { goal.pausedBy = "error"; goal.pauseReason = "socket closed" }
+            switch ProcessInfo.processInfo.environment["CHAT_GOAL_STATE"] {
+            case "error": goal.pausedBy = "error"; goal.pauseReason = "Claude (School): socket closed while answering"
+            case "blocked":
+                // Every other item done: only the user's part is left.
+                for i in [2, 5, 6] { set(i, .done, started: 300, ended: 60) }
+                goal.items[2].evidence = "commit 85de65b"; goal.items[5].evidence = "render_chat.sh --goal"; goal.items[6].evidence = "commit 1a2b3c4"
+                goal.settle()
+            case "approval":
+                var request = ProjectApproval(room: conversation.id, run: UUID(), title: "프로젝트 실행 / Run project command",
+                                              detail: "Runs outside the AI sandbox as your user.\n/bin/zsh tools/tests/run_mode2.sh")
+                request.command = "test: /bin/zsh tools/tests/run_mode2.sh"
+                ProjectCenter.shared.requests = [request]
+            default: break
+            }
             conversation.goal = goal
             if var plan = turn.plan, let i = plan.firstIndex(where: { $0.status == .doing }) {
                 plan[i].sub = "[3/7] swift tests"; plan[i].subStarted = now.addingTimeInterval(-47); turn.plan = plan

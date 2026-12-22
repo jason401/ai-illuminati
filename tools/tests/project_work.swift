@@ -3169,6 +3169,58 @@ func testChatGoal() {
     expect(GoalDock.sub([step])?.text == "[2/5] swift tests" && GoalDock.sub([step])?.since == t2, "its project_run line")
     expect(GoalDock.sub([step, WorkStep(text: "Review: B", status: .doing)])?.text == "Review: B" && GoalDock.sub([WorkStep(text: "x", status: .done)]) == nil
            && GoalDock.sub(nil) == nil, "an app step in progress; nothing in progress: no line")
+    // The card folds and unfolds by itself (GoalFoldRule): once on a change, then the user's own fold stays.
+    typealias Key = GoalFoldRule.Key
+    let working = Key(), oneBlocked = Key(blocked: 1)
+    expect(GoalFoldRule.unfolded(false, last: working, now: oneBlocked, others: 0, othersBefore: 0)
+           && GoalFoldRule.unfolded(false, last: oneBlocked, now: Key(blocked: 2), others: 0, othersBefore: 0), "more blocked items unfold it")
+    expect(GoalFoldRule.unfolded(false, last: working, now: Key(paused: "error"), others: 0, othersBefore: 0)
+           && GoalFoldRule.unfolded(false, last: working, now: Key(paused: "user"), others: 0, othersBefore: 0)
+           && GoalFoldRule.unfolded(false, last: oneBlocked, now: Key(paused: "blocked", blocked: 1), others: 0, othersBefore: 0), "stopping unfolds it")
+    expect(!GoalFoldRule.unfolded(false, last: oneBlocked, now: oneBlocked, others: 0, othersBefore: 0)
+           && !GoalFoldRule.unfolded(false, last: Key(paused: "blocked", blocked: 1), now: Key(paused: "error", blocked: 1), others: 0, othersBefore: 0)
+           && !GoalFoldRule.unfolded(false, last: Key(blocked: 2), now: oneBlocked, others: 0, othersBefore: 0), "folded again by the user: stays until it changes again")
+    expect(!GoalFoldRule.unfolded(true, last: working, now: working, others: 1, othersBefore: 0)
+           && GoalFoldRule.unfolded(true, last: working, now: working, others: 1, othersBefore: 1)
+           && !GoalFoldRule.unfolded(false, last: working, now: working, others: 0, othersBefore: 1), "another card folds it once; its going away unfolds nothing")
+    expect(!GoalFoldRule.unfolded(true, last: working, now: working, others: 2, othersBefore: 1)
+           && GoalFoldRule.unfolded(true, last: working, now: working, others: 1, othersBefore: 2), "one more card while another shows folds it again; one fewer does not")
+    expect(GoalFoldRule.unfolded(false, last: working, now: Key(paused: "blocked", blocked: 1), others: 1, othersBefore: 0)
+           && GoalFoldRule.unfolded(true, last: working, now: oneBlocked, others: 1, othersBefore: 0), "both at once: unfolded, the user's part comes first")
+    expect(!GoalFoldRule.unfolded(false, last: working, now: working, others: 0, othersBefore: 0)
+           && GoalFoldRule.unfolded(true, last: working, now: working, others: 0, othersBefore: 0), "neither: the fold stays as it was")
+    expect(!GoalFoldRule.unfolded(false, last: nil, now: working, others: 0, othersBefore: 0)
+           && !GoalFoldRule.unfolded(false, last: nil, now: oneBlocked, others: 0, othersBefore: 0)
+           && !GoalFoldRule.unfolded(false, last: nil, now: Key(paused: "user"), others: 0, othersBefore: 0)
+           && GoalFoldRule.unfolded(false, last: nil, now: Key(paused: "blocked", blocked: 1), others: 1, othersBefore: 0)
+           && GoalFoldRule.unfolded(false, last: nil, now: Key(paused: "error"), others: 0, othersBefore: 0)
+           && !GoalFoldRule.unfolded(true, last: nil, now: working, others: 1, othersBefore: 0), "first seen: unfolded only when it waits for the user or stopped by an error")
+    // Kept per chat outside the view; a new goal in the chat starts folded again.
+    let fold = GoalFold(), foldRoom = UUID(), firstGoal = UUID()
+    fold.see(.init(room: foldRoom, goal: firstGoal, key: working, others: 0)); fold.toggle(foldRoom)
+    fold.see(.init(room: foldRoom, goal: firstGoal, key: working, others: 0))
+    let keptOpen = fold.unfolded(foldRoom)
+    fold.see(.init(room: foldRoom, goal: UUID(), key: working, others: 0))
+    expect(keptOpen && !fold.unfolded(foldRoom) && !fold.unfolded(UUID()), "the user's fold stays; a new goal starts folded")
+    fold.see(.init(room: foldRoom, goal: firstGoal, key: Key(paused: "error"), others: 0))
+    expect(fold.unfolded(foldRoom), "a new goal already stopped by an error unfolds")
+    expect(GoalDock.shownRows(short: false) == 6 && GoalDock.shownRows(short: true) == 3, "a short window unfolds three rows")
+    let layout = ChatLayout()
+    layout.measure(height: 480); let short480 = layout.short
+    layout.measure(height: 720)
+    expect(short480 && !layout.short, "under 600pt is short")
+    // The folded line by state.
+    var look = ChatGoal(title: "t", items: ChatGoal.parseItems([["text": "a"], ["text": "b"]])!)
+    expect(GoalDock.phase(look) == .running && GoalDock.state(look) == nil, "working: the item in progress, no state")
+    look.resumeAt = t1
+    expect(GoalDock.phase(look) == .resumes && GoalDock.state(look)?.contains(ChatTime.stamp(t1)) == true, "goes on at a time")
+    look.items[1].move(to: .blocked); look.items[1].reason = "마이크 권한을 켜 줘\n시스템 설정에서"; look.pausedBy = "blocked"
+    expect(GoalDock.phase(look) == .waiting && GoalDock.state(look) == L("네가 할 일 1개 · 마이크 권한을 켜 줘", "1 for you · 마이크 권한을 켜 줘"), "waiting for the user: how many and the first reason")
+    look.pausedBy = "error"; look.pauseReason = "socket closed\ntrace"
+    expect(GoalDock.phase(look) == .error && GoalDock.state(look) == L("오류: socket closed", "Error: socket closed"), "an error: its reason, one line")
+    look.pausedBy = "user"
+    expect(GoalDock.phase(look) == .paused && GoalDock.state(look) == L("멈춤", "paused")
+           && GoalDock.firstLine(String(repeating: "가", count: 100))?.count == 81 && GoalDock.firstLine("  ") == nil, "paused by the user; a long reason is cut")
 
     let root = URL(fileURLWithPath: AccountStore.home).appendingPathComponent("goal-project-" + UUID().uuidString)
     try! FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -3334,6 +3386,18 @@ func testChatGoal() {
     settle { again.conversation(room).goal?.pausedBy == "blocked" && !again.anyRunning }
     expect(again.conversation(room).turns.last?.question.hasPrefix(ChatGoal.resumeMark) == true && again.conversation(room).turns.last?.final == "After the restart."
            && again.conversation(room).goal?.items.map(\.state) == [.done, .blocked], "after a restart the open goal goes on by itself")
+    // Cards above the goal card in this chat fold it: an approval, a TODO waiting for the user, a waiting message.
+    expect(chat.cardsAboveGoal(room, requests: [], todos: []) == 0, "nothing above the goal card")
+    let approvalHere = ProjectApproval(room: room, run: UUID(), title: "Run", detail: "fixture")
+    expect(chat.cardsAboveGoal(room, requests: [approvalHere], todos: []) == 1
+           && chat.cardsAboveGoal(room, requests: [ProjectApproval(room: UUID(), run: UUID(), title: "Run", detail: "fixture")], todos: []) == 0, "an approval card in this chat only")
+    var waitingTodo = TodoItem(listID: UUID(), title: "Check"); waitingTodo.state = .review; waitingTodo.originRoom = room
+    var readyTodo = waitingTodo; readyTodo.state = .ready
+    expect(chat.cardsAboveGoal(room, requests: [], todos: [waitingTodo]) == 1 && chat.cardsAboveGoal(room, requests: [], todos: [readyTodo]) == 0, "a TODO card waiting for the user")
+    chat.change(room) { $0.queued = [QueuedMessage(text: "next"), QueuedMessage(text: "and this")] }
+    expect(chat.cardsAboveGoal(room, requests: [], todos: []) == 1 && chat.cardsAboveGoal(room, requests: [approvalHere], todos: [waitingTodo]) == 3,
+           "the message box's waiting line counts once; cards add up")
+    chat.change(room) { $0.queued = nil }
     again.dropGoal(room); chat.dropGoal(room)
     print("PASS: chat goal (checklist rules, sent back while open, another AI then blocked, usage reset, Stop pauses, failure waits, restart goes on)")
 }

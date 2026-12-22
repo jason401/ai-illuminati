@@ -691,3 +691,20 @@ module above AIRuntime: Swift's non-resilient modules make users load a dependen
 'AIModels'` in AIWorkspace), and `internal import` in AIRuntime did not remove it. `tools/module_guard.sha256` updated for
 `module_graph.txt` only. Checks: fast G1-G7, the module contract, testEye (the three Eye models keep their exact budget,
 crop and re-key values), testModelSources, testImageEngine.
+
+### S3 sizes fail instead of warning (2026-12-22)
+
+Guard change approved by the user in chat ("우리 계획한거 전부 수정 진행하자", plan `app-refactor-plan.md` step G and
+`app-scaling-strategy.md` ②(b)). The old S3 only warned when `app/macos` passed 10% over `# baseline-lines` 7,054 in
+`tools/app_files.txt`; it stood at 22,080 (about 3×) and nobody acted. Now (`tools/size_limits.txt`, hashed): every
+`app/macos` and module Swift file ≤ 1,500 lines, every module ≤ 25% of all module lines; the 7 files over 1,500
+(ChatWindow 4,963, Settings 3,506, RemotePage 3,355, Discussion 2,439, Todo 2,277, EyeApp 2,248, AIProjects/Skills
+1,822) and AIChat (37.53% → ceiling 37.6) keep today's size as a ceiling that only goes down; over one fails.
+`python3 tools/check_modules.py sizes --lower` lowers ceilings after code shrinks and rewrites only that file's line in
+`tools/module_guard.sha256` (it refuses when the file differs from its recorded hash). S3 needs no compiler, so it runs
+in fast (pre-commit) and still in slow. `# baseline-lines` is no longer read. Hashes added: `tools/size_limits.txt`,
+`tools/tests/test_size_limits.py`; changed: `tools/check_modules.py`. Checks: fast G1-G7+S3, slow S1-S3,
+`test_size_limits` (8 cases) and `test_module_dependencies`. Falsified in a copy: Settings.swift +1 line, a new
+1,501-line AIRuntime file and AIChat +100 lines each fail; a hand-raised ceiling fails G7 and `--lower` refuses it;
+ChatWindow −500 lines warns, then `--lower` sets 4,463 and AIChat 37.2 and fast passes. The AIChat split measure that
+set AIChat's ceiling: `docs/aichat-split-measure.md` (all three candidates NO-GO).

@@ -49,7 +49,7 @@ A failing check means the code changes, not the check. If a check must change, w
 | G7 guard hashes (fast) | sha256 of the guard files and run_mode2's `# >>> module checks` blocks (exactly two) against `tools/module_guard.sha256`; update with `zsh tools/check_modules.sh guard` | quietly weakening a guard: the change shows in the same commit |
 | S1 API snapshots (slow) | each module's public declarations (`swift-symbolgraph-extract`, public and open, no synthesized members, sorted text) equal `docs/api/<Name>.txt`; update with `zsh tools/check_modules.sh snapshot` | bulk `public` slipping by unseen |
 | S2 boundaries (slow) | each `boundary` line (`code<TAB>name[<TAB>hidden]`) compiled outside the module must fail with exactly the "inaccessible due to 'internal'" (or, hidden, "cannot find … in scope" for a type that exists inside) error and no other | boundary checks that pass for another reason |
-| S3 App size (slow, warning) | `app/macos` lines over 10% above `# baseline-lines` in `tools/app_files.txt` | the App growing inside its files |
+| S3 sizes (fast and slow, no compiler) | every `app/macos/*.swift` and `app/modules/*/*.swift` ≤ 1,500 lines, every module ≤ 25% of all module lines (`tools/size_limits.txt`, a reason per line); a file or module already over keeps its size of 2026-12-22 as a ceiling that only goes down; over a cap or ceiling **fails**. `python3 tools/check_modules.py sizes` lists them; after code shrinks (S3 warns) `sizes --lower` lowers the ceilings and its own hash line; a higher ceiling, a new exception or a cap is a guard change (hashed, G7) | one file or module becoming where everything goes; a size warning nobody acts on |
 
 G4 stays a warning (T5, 2026-11-13). It becomes a failure (a guard change: the user approves) only when all hold, not after
 a time or a number of commits: (1) no false hit on correct code: a full `check_modules.sh` run warns 0 times, and an
@@ -330,8 +330,10 @@ These are app-internal seams: no new module or public symbol.
 | Settings.swift: pure default-chat-rule migration and account/model choice transformations | split by AIChat/AIAccounts/AIRuntime ownership | preserve UserDefaults keys, per-instance test settings and the App's ChatSettings conformance |
 
 App cleanup (Settings.swift 2,351 lines and the rest of `app/macos`, 7,402 lines on 2026-11-15, counted as in the size
-line above) is outside the modules follow-up (T5). Look again when `app/macos` grows more than 10% above the S3 baseline
-(7,054 → over 7,759 lines), i.e. when S3 warns.
+line above) is outside the modules follow-up (T5). The old S3 warned only above `# baseline-lines` (7,054) in
+`tools/app_files.txt` and was about 3× over (22,080) when it was replaced on 2026-12-22: the App total is no longer
+limited, its files are. Settings.swift (3,506) and EyeApp.swift (2,248) have ceilings; AIChat's share 37.6 % (its split
+candidates are NO-GO: `docs/aichat-split-measure.md`).
 
 Startup, ToolHub, ChatLinksApp/ChatScreensApp, RunConditions.app, settings/windows/menu, notifications, login and
 updater remain App composition or platform work. Gemini allowWeb in RunConditionsApp still expresses App policy;

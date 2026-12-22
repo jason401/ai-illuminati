@@ -97,6 +97,7 @@ public struct ChatTurn: Identifiable, Codable, Equatable {
     // With route opinion and several answers: one AI's summary of all of them, shown first with the answers folded under it
     // (Discussion.digestOpinions). `final`/`moreAnswers` keep the answers themselves, as before.
     public var digest: String?
+    public var digestStances: [String: String]?  // speaker name → 1~3단어 입장 (nil: 없음); the names are answerNames (Column.name)
     public var digestBy: String?
     public var digestAccountID: String?
     public var digestModel: String?

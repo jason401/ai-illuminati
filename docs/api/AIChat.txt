@@ -215,6 +215,7 @@ ChatTurn.digest | var digest: String?
 ChatTurn.digestAccountID | var digestAccountID: String?
 ChatTurn.digestBy | var digestBy: String?
 ChatTurn.digestModel | var digestModel: String?
+ChatTurn.digestStances | var digestStances: [String : String]?
 ChatTurn.endReason | var endReason: String?
 ChatTurn.entries | var entries: [ChatTurn.Entry]
 ChatTurn.error | var error: String?

@@ -2163,10 +2163,12 @@ func testOpinionDigest() {
     chat.configure { $0.mode = 0 }
     var asked: [(String, String)] = [], digests: [(String, String, WorkspaceBinding)] = []
     var failing: Set<String> = [], digestFails = false
+    // The summary ends with the stances block the chips read (digestPrompt); one line names nobody who answered.
+    var digestReply = "결론: B가 낫다.\n\n갈린 점: DC는 A, DX는 B.\n\n[stances]\n\(chat.label(c))=A\n\(chat.label(x)) = B\nNobody=C"
     chat.workspaceAnswer = { account, prompt, view, _, _ in recording {
         if prompt.contains("[VIEWS SUMMARY]") {
             digests.append((account.id, prompt, view))
-            return digestFails ? .failure(.timedOut) : .success("결론: B가 낫다.\n\n갈린 점: DC는 A, DX는 B.")
+            return digestFails ? .failure(.timedOut) : .success(digestReply)
         }
         asked.append((account.id, prompt))
         return failing.contains(account.id) ? .failure(.failed("down")) : .success("\(account.name) says \(account.id == c.id ? "A, because it is simpler" : "B, because it is faster").")
@@ -2185,20 +2187,24 @@ func testOpinionDigest() {
     expect(two?.routeChoice == .all && Set(asked.map(\.0)) == [c.id, x.id], "two AIs give views: \(asked.map(\.0))")
     expect(digests.count == 1 && digests[0].0 == x.id && two?.digest == "결론: B가 낫다.\n\n갈린 점: DC는 A, DX는 B." && two?.digestBy == chat.label(x)
            && two?.digestAccountID == x.id && two?.error == nil && two?.status == "", "a summary by the AI with the most usage left")
+    expect(two?.digestStances == [chat.label(c): "A", chat.label(x): "B"] && Set(two?.answerNames ?? []) == Set(two?.digestStances?.keys.map { $0 } ?? []),
+           "the stances block is taken off the summary and kept by column name: \(String(describing: two?.digestStances))")
     let prompt = digests.first?.1 ?? ""
     expect(prompt.contains("2명 의견 줘: A냐 B냐") && prompt.contains("### \(chat.label(c))\nDC says A, because it is simpler.")
            && prompt.contains("### \(chat.label(x))\nDX says B, because it is faster.") && prompt.contains("Do not settle a split by majority")
-           && prompt.contains("For you to decide"), "the summary gets the question and every answer by name")
+           && prompt.contains("For you to decide") && prompt.contains("[stances]\n<name>="), "the summary gets the question and every answer by name")
     expect(digests.first?.2.roots.allSatisfy { $0.writable != true } == true && digests.first?.2.project == nil, "the summary only reads")
     expect(Set([two?.final ?? ""] + (two?.moreAnswers?.map(\.text) ?? [])) == ["DC says A, because it is simpler.", "DX says B, because it is faster."]
            && two?.answersOpen == nil && two?.routeNote?.contains(chat.label(x)) == true, "the answers stay as they were, folded, and the note names who summed up")
 
     // The next message reads the summary instead of every answer.
     let context = Discussion.transcript([two!])
-    expect(context.contains("결론: B가 낫다.") && !context.contains("DC says A") && !context.contains("DX says B"), "context: the summary, not the answers")
+    expect(context.contains("결론: B가 낫다.") && !context.contains("DC says A") && !context.contains("DX says B") && !context.contains("[stances]"),
+           "context: the summary, not the answers nor the stances")
     asked = []
     _ = hold("고마워")
-    expect(asked.first?.1.contains("결론: B가 낫다.") == true && asked.first?.1.contains("DC says A") == false, "the next answer reads the summary")
+    expect(asked.first?.1.contains("결론: B가 낫다.") == true && asked.first?.1.contains("DC says A") == false
+           && asked.first?.1.contains("[stances]") == false, "the next answer reads the summary")
 
     // Folding is kept with the turn, the chat does not move up.
     let turnID = two!.id
@@ -2221,6 +2227,16 @@ func testOpinionDigest() {
            && failed?.routeNote?.contains(chat.label(x)) == false && failed?.status == "", "a failed summary: the answers as before")
     expect(Discussion.transcript([failed!]).contains("DC says A"), "no summary: the context keeps the answers")
     digestFails = false
+
+    // Only the stances block, no summary: no summary at all, as before.
+    digestReply = "[stances]\n\(chat.label(c))=A\n\(chat.label(x))=B"; digests = []
+    let bare = hold("2명 의견 줘: I냐 J냐")
+    expect(digests.count == 1 && bare?.digest == nil && bare?.digestStances == nil && bare?.error == nil && bare?.moreAnswers?.count == 1,
+           "only a stances block: no summary")
+    // No block (an older writer, a broken format): the summary as it came, no stances.
+    digestReply = "결론: 그대로."; digests = []
+    let plain = hold("2명 의견 줘: K냐 L냐")
+    expect(plain?.digest == "결론: 그대로." && plain?.digestStances == nil, "no stances block: the summary, no stances")
 
     // Off in Settings → Chat: no summary.
     model.opinionDigest = false; digests = []
@@ -2249,8 +2265,33 @@ func testOpinionDigest() {
     // A synced copy keeps the summary and the fold.
     var synced = two!; synced.answersOpen = true
     let copy = try? JSONDecoder().decode(ChatTurn.self, from: JSONEncoder().encode(synced))
-    expect(copy?.digest == two?.digest && copy?.digestBy == two?.digestBy && copy?.answersOpen == true, "the summary and the fold travel with the turn")
-    print("PASS: opinion digest (most usage left sums up, answers kept and folded, summary in the context, one answer / failure / off / members: as before, older turns, synced copy)")
+    expect(copy?.digest == two?.digest && copy?.digestBy == two?.digestBy && copy?.answersOpen == true && copy?.digestStances == two?.digestStances,
+           "the summary, its stances and the fold travel with the turn")
+    testSplitStances()
+    print("PASS: opinion digest (most usage left sums up, answers kept and folded, summary in the context, stances off the text, one answer / failure / stances only / off / members: as before, older turns, synced copy)")
+}
+
+// The summary's "[stances]" block (Route.swift, splitStances): cut off the text, only known names, spaces evened out.
+func testSplitStances() {
+    let names = ["Claude (학교)", "Gemini", "ChatGPT (개인)"]
+    let good = Discussion.splitStances("요약 본문.\n\n[stances]\nClaude (학교)=찬성\nGemini=반대\nChatGPT (개인)= 조건부 찬성 \n", names: names)
+    expect(good.text == "요약 본문." && good.stances == ["Claude (학교)": "찬성", "Gemini": "반대", "ChatGPT (개인)": "조건부 찬성"], "stances: a good block \(good)")
+    let none = Discussion.splitStances("요약만.\n[stance] 없음", names: names)
+    expect(none.text == "요약만.\n[stance] 없음" && none.stances == nil, "stances: no block, the text as it was")
+    let mixed = Discussion.splitStances("본문\n  [STANCES]  \nGrok=찬성\nGemini=\nClaude (학교)=이 입장은 스무 글자를 훌쩍 넘는 아주 긴 설명이다\nChatGPT (개인)=for", names: names)
+    expect(mixed.text == "본문" && mixed.stances == ["ChatGPT (개인)": "for"], "stances: unknown names, empty and long stances dropped \(mixed)")
+    let spaced = Discussion.splitStances("본문\n[stances]\n Claude  (학교) = 찬성\nChatGPT\t(개인)=반대\n-Gemini=찬성", names: names)
+    expect(spaced.stances == ["Claude (학교)": "찬성", "ChatGPT (개인)": "반대"], "stances: spaces evened out, keyed by the given name, nothing else loosened \(spaced)")
+    let crlf = Discussion.splitStances("첫 줄\r\n둘째 줄\r\n\r\n[stances]\r\nGemini=반대\r\n", names: names)
+    expect(crlf.text == "첫 줄\r\n둘째 줄" && crlf.stances == ["Gemini": "반대"], "stances: CRLF text kept as written \(crlf)")
+    let broken = Discussion.splitStances("본문\n[stances]\n찬성 반대", names: names)
+    expect(broken.text == "본문" && broken.stances == nil, "stances: nothing readable is nil, the block still cut")
+    let last = Discussion.splitStances("[stances] 설명하는 본문\n[stances]\nGemini=x\n\n```text\n[stances]\nGemini=반대\n```", names: names)
+    expect(last.text == "[stances] 설명하는 본문\n[stances]\nGemini=x" && last.stances == ["Gemini": "반대"], "stances: the last block, its fence taken off \(last)")
+    let code = Discussion.splitStances("```\ncode\n```\n[stances]\nGemini=반대", names: names)
+    expect(code.text == "```\ncode\n```", "stances: the summary's own closing fence stays")
+    let only = Discussion.splitStances("[stances]\nGemini=반대", names: names)
+    expect(only.text.isEmpty && only.stances == ["Gemini": "반대"], "stances: a block alone leaves no text")
 }
 
 // Two-layer locks (docs/SUBROOM_PLAN.md 2): one writer per work tree, so two work trees of one repository are written

@@ -1135,6 +1135,9 @@ one public init) is a saved value too.
 Since 2026-11-15: `ChatTurn.digest`/`digestBy`/`digestAccountID`/`digestModel` (opinion mode: one AI's summary of the
 answers, Route.swift, digestOpinions) and `answersOpen` (its answers unfolded) are optional fields, so older chats read as before and a
 synced copy shows the summary and the fold; `final`/`moreAnswers` keep the answers themselves.
+Since 2026-12-22: `ChatTurn.digestStances` (optional): each answerer's stance in 1 to 3 words, read from the summary's closing
+`[stances]` block (Route.swift, splitStances; the block itself is cut from `digest`) and keyed by `answerNames`, for the answer chips;
+public like the other saved turn fields, so a synced copy carries it. nil: no block, a broken one, or an older turn.
 
 Since 2026-11-16: `ChatTurn.cutOff` (optional): `final` is a reply cut off before its end (the CLI was killed, failed or
 timed out, the usage ran out with nobody left, the app quit). The chat says so with Try again, and the next answer's context

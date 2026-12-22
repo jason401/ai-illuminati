@@ -505,6 +505,12 @@ extension Discussion {
         Do not settle a split by majority: weigh the reasons, and say plainly when a claim is wrong and why. Add as little
         of your own as you can. Do not use tools, read files or search: the answers below are all you need. No preamble,
         no "TL;DR" line.
+        At the very end, after the summary, add this block exactly as shown, one line for each AI that answered, with its
+        name exactly as in its "###" heading below, and nothing after it:
+        [stances]
+        <name>=<its stance in 1 to 3 words, in the language of the user's message>
+        (e.g. "Claude (School)=for", "Gemini=against", "ChatGPT (Personal)=for, if cheap"; in Korean 찬성, 반대, 조건부 찬성.
+        When the message is not a for-or-against question, give the core of that answer in 1 to 3 words.)
 
         [User's message]
         \(question)
@@ -514,6 +520,36 @@ extension Discussion {
         """
     }
 
+    // The summary's closing "[stances]" block (digestPrompt) taken off the text, so neither the chat nor the next context
+    // shows it, and read into name → stance for the answer chips. Only the names asked about count, spaces evened out; a
+    // stance over 20 characters is dropped. A broken or missing block quietly gives nil: the chips then show names only.
+    static func splitStances(_ raw: String, names: [String]) -> (text: String, stances: [String: String]?) {
+        // Lines as slices of `raw` ("\r\n" is one Character), so the text before the block stays exactly as written.
+        func lines(_ s: Substring) -> [Substring] { s.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) }
+        let all = lines(raw[...])
+        guard let start = all.lastIndex(where: { $0.trimmingCharacters(in: .whitespaces).lowercased() == "[stances]" }) else {
+            return (raw, nil)
+        }
+        var text = raw[..<all[start].startIndex]
+        func trim() { while text.last?.isWhitespace == true { text.removeLast() } }
+        trim()
+        // A block the writer put in a code fence leaves its opening fence behind (an odd fence, unlike a summary's own code).
+        func fence(_ s: Substring) -> Bool { s.trimmingCharacters(in: .whitespaces).hasPrefix("```") }
+        let kept = lines(text)
+        if let last = kept.last, fence(last), kept.filter(fence).count % 2 == 1 { text = text[..<last.startIndex]; trim() }
+        func even(_ s: String) -> String { s.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
+        let known = Dictionary(names.map { (even($0), $0) }) { a, _ in a }
+        var stances: [String: String] = [:]
+        for line in all[(start + 1)...] {
+            guard let eq = line.firstIndex(of: "=") else { continue }
+            let name = line[..<eq].trimmingCharacters(in: .whitespaces)
+            let stance = line[line.index(after: eq)...].trimmingCharacters(in: .whitespaces)
+            guard let key = known[even(name)], !stance.isEmpty, stance.count <= 20, stances[key] == nil else { continue }
+            stances[key] = stance
+        }
+        return (String(text), stances.isEmpty ? nil : stances)
+    }
+
     // On the worker's queue after every answer is in; `answers` are the good ones in the order they were called.
     func digestOpinions(question: String, answers: [(Account, String)], rules: String, binding: WorkspaceBinding,
                         cancellation: DebateCancellation, id: UUID, index: Int) {
@@ -521,15 +557,26 @@ extension Discussion {
               let writer = Self.digestWriter(answers.map(\.0), usage: model.latestUsage) else { return }
         let name = label(writer)
         changeTurn(id, index) { $0.status = L("\(name)가 의견을 정리하는 중…", "\(name) is summing up the views…") }
-        let prompt = Self.digestPrompt(question: question, answers: answers.map { (label($0.0), $0.1) }, rules: rules)
+        let names = answers.map { label($0.0) }
+        let prompt = Self.digestPrompt(question: question, answers: zip(names, answers).map { ($0, $1.1) }, rules: rules)
         let ran = AnswerModel()
         let result = peerAnswer(writer, prompt: prompt, view: Self.sideView(binding), room: id, timeout: Self.digestTimeout,
                                 token: cancellation, ran: ran)
         guard !cancellation.isCancelled, case .success(let raw) = result else { return }
-        let text = Self.extractState(raw).reply.trimmingCharacters(in: .whitespacesAndNewlines)
+        let split = Self.splitStances(Self.extractState(raw).reply, names: names)
+        let text = split.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         let model = ran.name
+        let ids = answers.map(\.0.id)
         changeTurn(id, index, save: true) { t in
+            // The chips look stances up by the column's name (answerNames, saved when the AIs were called): keyed by that.
+            t.digestStances = split.stances.map { stances in
+                Dictionary(zip(ids, names).compactMap { id, asked -> (String, String)? in
+                    guard let stance = stances[asked] else { return nil }
+                    let k = t.answerOrder?.firstIndex(of: id)
+                    return (k.flatMap { k in t.answerNames?.indices.contains(k) == true ? t.answerNames![k] : nil } ?? asked, stance)
+                }) { a, _ in a }
+            }
             t.digest = text; t.digestBy = name; t.digestAccountID = writer.id; t.digestModel = model
             if let note = t.routeNote { t.routeNote = note + L(" · \(name)가 정리", " · summed up by \(name)") }
         }

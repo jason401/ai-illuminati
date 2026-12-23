@@ -358,6 +358,19 @@ enum EyeBrainMode: String, CaseIterable {
         }
         return events
     }
+    /// 9/9: the same account, model and run conditions look at the settled screen once more after a `done` (EyeCloud.check).
+    func verifyCloud(png: Data, screen: CGSize, goal: String, done: String) async -> Result<EyeReached, EyeFailure>? {
+        // The account may have lost the screen (its rule turned off, removed, Auto left) since the step: then no check.
+        guard let pick = cloud, brainMode == .auto, CloudPick.online,
+              let now = cloudSource?().accounts.first(where: { $0.id == pick.account.id }), EyeCloud.allowed(now) else { return nil }
+        let token = DebateCancellation()
+        cloudCancel = token
+        let run = Self.cloudRun(pick.account)
+        let found = await Task.detached { EyeCloud.check(pick, png: png, screen: screen, goal: goal, done: done, run: run, cancellation: token) }.value
+        if cloudCancel === token { cloudCancel = nil }
+        guard !token.isCancelled else { return nil }
+        return found.map { EyeReached(reached: $0.reached, why: $0.why) }.mapError { EyeFailure($0.message) }
+    }
     func cancelCloud() {
         cloudCancel?.cancel(); cloudCancel = nil
     }

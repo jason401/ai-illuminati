@@ -282,6 +282,8 @@ EyePriority.preAction | case preAction
 EyePriority.speechStart | case speechStart
 EyeProfile | struct EyeProfile
 EyeProfile.init(budget:contextCrop:rekeyShare:) | init(budget: Int, contextCrop: Bool, rekeyShare: Double)
+EyeReached | struct EyeReached
+EyeReached.init(reached:why:) | init(reached: Bool, why: String)
 EyeRun | @MainActor final class EyeRun
 EyeRun.State | enum State
 EyeRun.State.failed(_:) | case failed(String)
@@ -339,6 +341,7 @@ EyeRunHost.state | @MainActor var state: EyeRun.State { get set }
 EyeRunHost.stopWatchingEscape() | @MainActor func stopWatchingEscape()
 EyeRunHost.turnOff(why:) | @MainActor func turnOff(why: String?)
 EyeRunHost.usingCloud | @MainActor var usingCloud: Bool { get }
+EyeRunHost.verifyCloud(png:screen:goal:done:) | @MainActor func verifyCloud(png: Data, screen: CGSize, goal: String, done: String) async -> Result<EyeReached, EyeFailure>?
 EyeRunHost.watchEscape(scope:) | @MainActor func watchEscape(scope: UUID)
 EyeRunOverlay | @MainActor protocol EyeRunOverlay : AnyObject
 EyeRunOverlay.applyStyle(from:) | @MainActor func applyStyle(from text: String) -> Bool

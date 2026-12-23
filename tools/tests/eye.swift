@@ -1019,20 +1019,21 @@ final class FakeEyeBrain: EyeBrain, @unchecked Sendable {
 /// verifyStep (always confirmed); `latest` the marks read again before a cloud mark action (4/9; nil: not read). Failures go through EyeRecovery as in the loop; a stop ends with the plain reason
 /// (EyeRun words it with EyeStepCheck.failureLine). `answer` is a FakeEyeBrain's decide or a cloud step through
 /// FakeClaude. The outcome, and every action performed.
-func eyeGoal(_ goal: String, marks: EyeMarkSnapshot?, cloud: Bool, limit: Int = 15, apps: [EyeAppInfo] = [],
-             answer: (String) -> Result<EyeAnswer, EyeFailure>,
+func eyeGoal(_ goal: String, marks: EyeMarkSnapshot?, cloud: Bool, limit: Int = 15, apps: [EyeAppInfo] = [], asking: Bool = false,
+             answer: (String) -> Result<EyeAnswer, EyeFailure>, check: ((String) -> Result<EyeReached, EyeFailure>?)? = nil,
              guarded: (EyeHands.Action) -> String? = { _ in nil }, latest: (() -> EyeMarkSnapshot?)? = nil,
              perform: (EyeHands.Action) -> (ran: Bool, message: String) = { _ in (true, "Done") }) -> (EyeOutcome, [EyeHands.Action]) {
-    eyeGoalLines(goal, marks: marks, cloud: cloud, limit: limit, apps: apps, answers: { answer($0).map { [$0] } },
-                 guarded: guarded, latest: latest, perform: perform)
+    eyeGoalLines(goal, marks: marks, cloud: cloud, limit: limit, apps: apps, asking: asking, answers: { answer($0).map { [$0] } },
+                 check: check, guarded: guarded, latest: latest, perform: perform)
 }
 
 /// The same skeleton for calls that answer several lines (6/9): a call only when the last call's lines are used up (each
 /// counted under the goal's cap of calls), the next line only while the line before changed nothing it did not expect.
 /// `screen` is the test's injection of what verifyStep and the screen show after an action: the share changed outside
-/// what it expected and whether its check failed (default: nothing else changed, confirmed).
-func eyeGoalLines(_ goal: String, marks: EyeMarkSnapshot?, cloud: Bool, limit: Int = 15, apps: [EyeAppInfo] = [],
-                  answers: (String) -> Result<[EyeAnswer], EyeFailure>,
+/// what it expected and whether its check failed (default: nothing else changed, confirmed). `asking` is the loop's
+/// question mode; `check` (9/9) is EyeRunHost.verifyCloud given the done's text: nil leaves the done unchecked.
+func eyeGoalLines(_ goal: String, marks: EyeMarkSnapshot?, cloud: Bool, limit: Int = 15, apps: [EyeAppInfo] = [], asking: Bool = false,
+                  answers: (String) -> Result<[EyeAnswer], EyeFailure>, check: ((String) -> Result<EyeReached, EyeFailure>?)? = nil,
                   guarded: (EyeHands.Action) -> String? = { _ in nil }, latest: (() -> EyeMarkSnapshot?)? = nil,
                   screen changes: (EyeHands.Action) -> (outside: Double, unconfirmed: Bool) = { _ in (0, false) },
                   perform: (EyeHands.Action) -> (ran: Bool, message: String) = { _ in (true, "Done") }) -> (EyeOutcome, [EyeHands.Action]) {
@@ -1057,11 +1058,14 @@ func eyeGoalLines(_ goal: String, marks: EyeMarkSnapshot?, cloud: Bool, limit: I
             }
         }
         var first: EyeHands.Action, second: EyeHands.Action?
-        switch tally.next(a, screen: screen, marks: marks, asking: false, pointing: false, cloud: cloud, limit: limit,
+        switch tally.next(a, screen: screen, marks: marks, asking: asking, pointing: false, cloud: cloud, limit: limit,
                           apps: { EyeApps.match($0, in: apps) }) {
         case .act(let one, let then): first = one; second = then
         case .wait: continue
-        case .done(let text): return (.done(text), performed)
+        case .done(let text):
+            // As the loop (9/9): a cloud done after an action is checked on the settled screen; not reached goes on.
+            if let check, tally.check(cloud: cloud, asking: asking, pointing: false, limit: limit), tally.checked(check(text)) { continue }
+            return (.done(text), performed)
         case .say(let text): return (.answered(text), performed)
         case .ask(let text): return (.asked(text), performed)
         case .point(_, _, _, let shown): return (.shown(shown), performed)
@@ -1286,6 +1290,110 @@ func testEyeCloudCLI() {
            && fourCalls[1].prompt.contains("Done so far: click #7; ") && fourCalls[1].prompt.contains("; click #8; "),
            "fake CLI: four lines run from one call, the done on the second: \(fourRan) \(callsAtAction) \(fourCalls.map(\.prompt.count))")
     testEyeStreaming(fake, pick: pick, png: png, form: form, check: checkCall)
+    testEyeDoneCheck(fake, pick: pick, png: png, marks: marks, check: checkCall)
+}
+
+/// 9/9: a cloud `done` after an action is looked at once more on the settled screen (EyeCloud.check, as the App's
+/// verifyCloud makes it): not reached goes back to the model with "Not done yet: <why>", reached or a failed check ends
+/// the goal as done, two checks a goal at most. No check in question mode, before any action, or on the local model.
+private func testEyeDoneCheck(_ fake: FakeClaude, pick: CloudPick.Pick, png: Data, marks: EyeMarkSnapshot,
+                              check checkCall: (FakeClaude.Call?, String) -> Void) {
+    let display = marks.display, goal = "To에 San Francisco 입력해"
+    func steps(_ note: String) -> Result<[EyeAnswer], EyeFailure> {
+        fake.use {
+            EyeCloud.decide(pick, png: png, screen: display.size, goal: goal, note: note, instructions: "", run: RunConditions.app(pick.account),
+                            cancellation: DebateCancellation())
+        }.map { $0.map(LocalEyeBrain.answer) }.mapError { EyeFailure($0.message) }
+    }
+    // As EyeController.verifyCloud: the same account and run conditions, its own short prompt.
+    func verify(_ done: String, wait: TimeInterval = EyeCloud.checkTimeout) -> Result<EyeReached, EyeFailure>? {
+        fake.use {
+            EyeCloud.check(pick, png: png, screen: display.size, goal: goal, done: done, run: RunConditions.app(pick.account),
+                           cancellation: DebateCancellation(), wait: wait)
+        }.map { EyeReached(reached: $0.reached, why: $0.why) }.mapError { EyeFailure($0.message) }
+    }
+    let clickType = "{\"action\": \"click_type\", \"mark\": 7, \"text\": \"San Francisco\"}"
+    let typedTo: [EyeHands.Action] = [.mark(7, label: "To", right: false, double: false), .type("San Francisco")]
+
+    // done → reached false → the model goes on → done → reached true.
+    fake.scenario([clickType, "{\"action\": \"done\", \"text\": \"입력했어\"}",
+                   "{\"reached\": false, \"why\": \"The To field still shows SF; the list is open\"}",
+                   "{\"action\": \"key\", \"keys\": \"return\"}", "{\"action\": \"done\", \"text\": \"ok\"}",
+                   "```json\n{\"reached\": true, \"why\": \"To shows San Francisco\"}\n```"])
+    let (end, ran) = eyeGoalLines(goal, marks: marks, cloud: true, answers: steps, check: { verify($0) })
+    let calls = fake.calls()
+    calls.enumerated().forEach { checkCall($0.element, "done check call \($0.offset + 1)") }
+    expect(end == .done("ok") && ran == typedTo + [.key("return")] && calls.count == 6,
+           "done check: not reached goes on, the second done is reached: \(end) \(ran) \(calls.count)")
+    if calls.count == 6 {
+        let checks = [calls[2].prompt, calls[5].prompt]
+        expect(checks.allSatisfy { $0.contains("You check another model's work") && $0.hasSuffix("Goal: " + goal) && !$0.contains("\"action\"") }
+               && checks[0].contains("It said the goal is done: 입력했어") && checks[1].contains("done: ok"),
+               "done check: its own prompt with the goal and what the model said: \(checks)")
+        expect(calls[3].prompt.contains("Not done yet: The To field still shows SF; the list is open")
+               && calls[3].prompt.contains("Done so far: type; click #7"),
+               "done check: the next step reads why it is not done: \(calls[3].prompt.suffix(300))")
+    }
+
+    // A check that times out, or answers no verdict, believes the done.
+    fake.scenario([clickType, "{\"action\": \"done\", \"text\": \"입력했어\"}", nil])
+    let began = Date()
+    let (lateEnd, _) = eyeGoalLines(goal, marks: marks, cloud: true, answers: steps, check: { verify($0, wait: 2) })
+    let lateCalls = fake.calls()
+    expect(lateEnd == .done("입력했어") && lateCalls.count == 3 && Date().timeIntervalSince(began) < 20,
+           "done check: a timed-out check is done: \(lateEnd) \(lateCalls.count)")
+    checkCall(lateCalls.last, "timed-out check")
+    fake.scenario([clickType, "{\"action\": \"done\", \"text\": \"입력했어\"}", "It looks finished to me."])
+    let (proseEnd, _) = eyeGoalLines(goal, marks: marks, cloud: true, answers: steps, check: { verify($0) })
+    expect(proseEnd == .done("입력했어") && fake.calls().count == 3, "done check: a reply with no verdict is done: \(proseEnd)")
+
+    // Question mode: the answer is said (or done) without a check call.
+    fake.scenario(["{\"action\": \"say\", \"text\": \"To is empty\"}"])
+    let (sayEnd, _) = eyeGoalLines("To에 뭐 있어?", marks: marks, cloud: true, asking: true, answers: steps, check: { verify($0) })
+    expect(sayEnd == .answered("To is empty") && fake.calls().count == 1, "question mode: say, no check call")
+    fake.scenario(["{\"action\": \"done\"}"])
+    let (askDone, _) = eyeGoalLines("To에 뭐 있어?", marks: marks, cloud: true, asking: true, answers: steps, check: { verify($0) })
+    expect(askDone == .done("") && fake.calls().count == 1, "question mode: done, no check call: \(fake.calls().count)")
+
+    // The conditions, on EyeGoalState alone: an action ran, no question or guidance, cloud, two a goal, a call left.
+    var tally = EyeGoalState()
+    expect(!tally.check(cloud: true, asking: false, pointing: false, limit: 15), "no check before any action ran")
+    tally.did(.key("return"), summary: "key return", message: "Done", ran: true, checked: "")
+    expect(!tally.check(cloud: true, asking: true, pointing: false, limit: 15) && !tally.check(cloud: true, asking: false, pointing: true, limit: 15)
+           && !tally.check(cloud: false, asking: false, pointing: false, limit: 15) && tally.checks == 0 && tally.calls == 0,
+           "no check in question or guidance mode, nor on the local model")
+    expect(tally.check(cloud: true, asking: false, pointing: false, limit: 15) && tally.check(cloud: true, asking: false, pointing: false, limit: 15)
+           && !tally.check(cloud: true, asking: false, pointing: false, limit: 15) && tally.checks == 2 && tally.calls == 2,
+           "two checks a goal, each a call under the cap")
+    expect(!tally.checked(nil) && !tally.checked(.failure(EyeFailure("late"))) && !tally.checked(.success(EyeReached(reached: true, why: "ok")))
+           && tally.checked(.success(EyeReached(reached: false, why: ""))) && tally.note.hasPrefix("Not done yet: "),
+           "only a check that says not reached goes on")
+    var full = EyeGoalState()
+    full.did(.key("return"), summary: "key return", message: "Done", ran: true, checked: "")
+    while full.call(cloud: true, limit: 15) == nil {}
+    expect(!full.check(cloud: true, asking: false, pointing: false, limit: 15), "no check when the goal's calls are used up")
+
+    // Two not-reached checks, then the third done is believed; the local model never checks.
+    let brain = FakeEyeBrain([.success(FakeEyeBrain.answer("key", text: "cmd+l")), .success(FakeEyeBrain.answer("done", text: "1")),
+                              .success(FakeEyeBrain.answer("key", text: "return")), .success(FakeEyeBrain.answer("done", text: "2")),
+                              .success(FakeEyeBrain.answer("done", text: "3"))])
+    var asked: [String] = []
+    let (thirdEnd, _) = eyeGoal("g", marks: nil, cloud: true, answer: { brain.decide(goal: "g", note: $0, maxTokens: 64, fromCheckpoint: nil, restoreAfter: false) },
+                                check: { asked.append($0); return .success(EyeReached(reached: false, why: "not yet")) })
+    expect(thirdEnd == .done("3") && asked == ["1", "2"] && brain.asked.count == 5 && brain.asked[2].note.hasSuffix("Not done yet: not yet"),
+           "two checks a goal, then done is believed: \(thirdEnd) \(asked)")
+    let local = FakeEyeBrain([.success(FakeEyeBrain.answer("key", text: "cmd+l")), .success(FakeEyeBrain.answer("done", text: "ok"))])
+    var localChecks = 0
+    let (localEnd, _) = eyeGoal("g", marks: nil, cloud: false, answer: { local.decide(goal: "g", note: $0, maxTokens: 64, fromCheckpoint: nil, restoreAfter: false) },
+                                check: { _ in localChecks += 1; return nil })
+    expect(localEnd == .done("ok") && localChecks == 0, "the local model's done is not checked")
+
+    // The verdict reader: a line or a fence, a real true or false only.
+    expect(EyeCloud.reached("Sure.\n{\"reached\": false, \"why\": \"x\"}") == EyeCloud.Reached(reached: false, why: "x")
+           && EyeCloud.reached("```json\n{\"reached\": true}\n```") == EyeCloud.Reached(reached: true, why: "")
+           && EyeCloud.reached("{\"reached\": \"true\"}") == nil && EyeCloud.reached("{\"reached\": 1}") == nil
+           && EyeCloud.reached("{\"action\": \"done\"}") == nil && EyeCloud.reached("yes") == nil,
+           "the check's reply: reached as a JSON true or false")
 }
 
 /// 7/9: Claude's lines as it writes them. The fake CLI writes three lines 1.5 s apart as stream-json deltas: the first

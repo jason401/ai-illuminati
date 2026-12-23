@@ -2,45 +2,6 @@ import AppKit
 import AIAccounts
 import AILocalization
 
-// No text, window metadata, audio, coordinates or images. Keep the current and previous 2 MiB on this Mac.
-struct EyeTiming: Encodable {
-    let kind: String
-    let visionMS, prefillMS, decodeMS, tokens, decisionMS: Int
-    var executionMS: Int?
-    var approvalMS = 0
-    var ttfaMS, callTTFAMS: Int?                 // 7/9: the goal's first action after its request; a cloud call's after its start
-    var executed = false
-    static let queue = DispatchQueue(label: "eye.timing", qos: .utility)
-    func write() { Self.append(self) }
-    static func append<Row: Encodable>(_ row: Row) {
-        queue.async {
-            let folder = URL(fileURLWithPath: AccountStore.home).appendingPathComponent("Library/Logs/AI Illuminati")
-            let file = folder.appendingPathComponent("eye.jsonl")
-            let fm = FileManager.default
-            do {
-                try fm.createDirectory(at: folder, withIntermediateDirectories: true)
-                if (try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0 >= 2_097_152 {
-                    let old = folder.appendingPathComponent("eye.previous.jsonl")
-                    if fm.fileExists(atPath: old.path) { try fm.removeItem(at: old) }
-                    try fm.moveItem(at: file, to: old)
-                }
-                if !fm.fileExists(atPath: file.path) { fm.createFile(atPath: file.path, contents: nil, attributes: [.posixPermissions: 0o600]) }
-                let handle = try FileHandle(forWritingTo: file)
-                defer { try? handle.close() }
-                try handle.seekToEnd()
-                try handle.write(contentsOf: JSONEncoder().encode(row) + Data([10]))
-            } catch { NSLog("Eye timing log unavailable") }
-        }
-    }
-}
-
-/// How late the main thread ran Eye's probe, over the last 5 minutes, alone and while a chat streams (the plan's §13).
-struct EyeLagRow: Encodable {
-    var kind = "main_lag"
-    let p50MS, p95MS, maxMS, samples: Int
-    let chatP95MS, chatMaxMS, chatSamples: Int
-}
-
 // A goal's loop: wait for the screen to settle, show the model what changed (a keyframe when the model cannot point
 // inside changes or much changed, else only the changed parts), take one action, repeat until done, ask, Esc, the
 // action limit or the time limit. With no goal the model is not asked at all.
@@ -1039,7 +1000,20 @@ struct EyeLagRow: Encodable {
                     host.overlay.showBubble(text: text, on: eyes.screen)
                     if voiceTurn && host.speakAnswers { host.speakAnswer(text) }
                     return .answered(text)
-                case .done(let text): timing.write(); return .done(text)
+                case .done(let text):
+                    timing.write()
+                    // 9/9: a cloud done after an action is looked at once more on the settled screen (twice a goal).
+                    if usingCloud, tally.check(cloud: true, asking: askingMode, pointing: pointingMode, limit: host.limit) {
+                        dropCall()                   // the done's call may still be writing: stop it before the check's
+                        await settle(longer: true)
+                        guard live else { return gone }
+                        say("☁︎ " + L("끝났는지 확인하는 중", "Checking it is done"))
+                        var found: Result<EyeReached, EyeFailure>?   // no picture: the done is believed
+                        if let png = eyes.png() { found = await host.verifyCloud(png: png, screen: eyes.screen.size, goal: goal, done: text) }
+                        guard live else { return gone }
+                        if tally.checked(found) { log(tally.note); keySeen = []; continue }
+                    }
+                    return .done(text)
                 case .ask(let question): timing.write(); return .asked(question)
                 case .stop(let why): timing.write(); return .failed(why)
                 case .cannot(let raw, let why):

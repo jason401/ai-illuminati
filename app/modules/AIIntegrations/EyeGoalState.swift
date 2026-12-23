@@ -19,7 +19,7 @@ struct EyeGoalState {
         case act(EyeHands.Action, then: EyeHands.Action?)
     }
 
-    private(set) var waits = 0, actions = 0, calls = 0
+    private(set) var waits = 0, actions = 0, calls = 0, checks = 0
     /// 6/9: the later lines of the last cloud call, run in order while the screen does only what each line before expected.
     private(set) var queue: [EyeAnswer] = []
     private var lines: [String] = []             // the call's lines done so far, for the note when the rest is dropped
@@ -84,6 +84,23 @@ struct EyeGoalState {
         guard calls < cap else { return L("클라우드 호출 \(cap)번을 넘어서 멈췄어.", "Stopped after \(cap) cloud calls.") }
         calls += 1
         return nil
+    }
+    /// 9/9: most checks of a cloud `done` a goal; a `done` after them is believed.
+    static let maxChecks = 2
+    /// 9/9: a cloud `done` is checked on the settled screen when an action ran in this goal, it is no question or guidance
+    /// (`asking`, `pointing`), fewer than `maxChecks` were made and a call is left under the goal's cap (the check counts).
+    mutating func check(cloud: Bool, asking: Bool, pointing: Bool, limit: Int) -> Bool {
+        guard cloud, !asking, !pointing, lastRan != nil, checks < Self.maxChecks, call(cloud: true, limit: limit) == nil else { return false }
+        checks += 1
+        return true
+    }
+    /// The check's result: true when the goal goes on (not reached: the model reads why); a failure, a timeout or a
+    /// cancel (nil) believes the `done`.
+    mutating func checked(_ result: Result<EyeReached, EyeFailure>?) -> Bool {
+        guard case .success(let found)? = result, !found.reached else { return false }
+        queue = []
+        note = "Not done yet: " + (found.why.isEmpty ? "the goal is not reached on the screen." : found.why)
+        return true
     }
     /// A call's answers (never empty): the first runs now, the rest wait in `queue`.
     mutating func plan(_ answers: [EyeAnswer]) -> EyeAnswer? {

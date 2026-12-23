@@ -114,7 +114,13 @@ EyeCheck.Result.total | let total: Int
 EyeCheck.fixture | static var fixture: EyeCheck.Fixture? { get }
 EyeCheck.run(repo:png:fixture:cancellation:progress:) | static func run(repo: String, png: Data, fixture: EyeCheck.Fixture, cancellation: DebateCancellation?, progress: @escaping (String) -> Void) -> Result<EyeCheck.Result, EyeEngine.Failure>
 EyeCloud | enum EyeCloud
+EyeCloud.Reached | struct Reached
+EyeCloud.Reached.init(reached:why:) | init(reached: Bool, why: String)
+EyeCloud.Reached.reached | let reached: Bool
+EyeCloud.Reached.why | let why: String
 EyeCloud.allowed(_:) | static func allowed(_ account: Account) -> Bool
+EyeCloud.check(_:png:screen:goal:done:run:cancellation:wait:) | static func check(_ pick: CloudPick.Pick, png: Data, screen: CGSize, goal: String, done: String, run: RunConditions, cancellation: DebateCancellation, wait: TimeInterval = checkTimeout) -> Result<EyeCloud.Reached, EyeEngine.Failure>
+EyeCloud.checkTimeout | static let checkTimeout: TimeInterval
 EyeCloud.decide(_:png:screen:goal:note:instructions:run:cancellation:wait:) | static func decide(_ pick: CloudPick.Pick, png: Data, screen: CGSize, goal: String, note: String, instructions: String, run: RunConditions, cancellation: DebateCancellation, wait: TimeInterval = timeout) -> Result<[EyeEngine.Answer], EyeEngine.Failure>
 EyeCloud.decideStreaming(_:png:screen:goal:note:instructions:run:cancellation:wait:lines:) | static func decideStreaming(_ pick: CloudPick.Pick, png: Data, screen: CGSize, goal: String, note: String, instructions: String, run: RunConditions, cancellation: DebateCancellation, wait: TimeInterval = timeout, lines: @escaping ([EyeEngine.Answer]) -> Void) -> Result<[EyeEngine.Answer], EyeEngine.Failure>
 EyeCloud.marks | static let marks: Int

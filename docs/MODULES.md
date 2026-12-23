@@ -760,6 +760,12 @@ streams `LocalStream`/`PullStream`, `LocalModel.ask` and the Ollama requests):
   none, one word with a host; javascript:, file:, other schemes and spaces are an invalid wait), and `parseAll` cuts after
   it (a page loads). Public because the App's `LocalEyeBrain.answer` copies it into `EyeAnswer` (new `url`, defaulted
   nil in its public init so the local model's answers stay as they were). The local model has no open_url.
+  `check`, `Reached` and `checkTimeout` (2026-12-23, 9/9): a `done` from the cloud model was believed at once; now the
+  loop asks the same account and model once more with the settled screen and its own short prompt (goal, the done's text,
+  answer `{"reached": true|false, "why": "..."}`), the picture under the same 0600/0700 rules (`decide` and `check` share
+  the internal `send`). An unreadable reply is a failure, which the loop treats as done. Public because the App's
+  verifyCloud calls it (`checkTimeout`, 20 s, is its default wait); testEyeCloudCLI's testEyeDoneCheck runs it through the
+  fake claude.
 - `LocalStorage` (2026-12-05, `LocalStorage.swift`: `Kind`, `State`, `Entry`, `Backup`, `Status`, `Progress`, `MoveResult`,
   `status`, `ollamaMissingReason`, `hasOllamaManifests`, `ollamaOnDisk`, `usesVolume`, `restartOllamaIfNeeded`, `move`, `returnToInternal`,
   `deleteBackups`, `formatBytes`; `ollamaOnDisk` 2026-12-15: Settings → Accounts' installed list reads Ollama's models and sizes from
@@ -1752,6 +1758,13 @@ screen changed, rest dropped." and looks again; a point-based line still needs i
 `EyeRun.cloudLimit` now counts calls (8 a goal), with 20 actions at the setting's 15 (a lower setting caps the actions).
 `EyeRun.goalLimits` (actions, waits, calls of a goal) is public so Settings shows the cloud's real caps beside the
 setting. testEyeCloudCLI's testEyeLines drives it with a fake brain.
+`EyeReached` and `EyeRunHost.verifyCloud` (2026-12-23, 9/9): after a cloud `done`, when an action ran in the goal and it
+is no question or guidance, the loop settles, takes a new screenshot and asks the App (EyeCloud.check, same account and
+model) whether the goal is reached. Not reached: the model reads "Not done yet: <why>" and the loop goes on; reached, a
+failure, a timeout or a cancel: done. Two checks a goal (`EyeGoalState.check`/`checked`, internal), each under the goal's
+cap of calls; a later done is believed. The local model is never checked. Public because the App answers the call;
+testEyeDoneCheck drives it with the fake CLI and a fake brain. `EyeTiming` and `EyeLagRow` (internal) moved from
+`EyeRun.swift` to `EyeTiming.swift` to keep the loop file under its size cap.
 `EyeCloudEvent` (2026-12-23, 7/9: `lines`, `end`) and the new `EyeRunHost.decideCloud` returning an
 `AsyncStream<EyeCloudEvent>`: the App's call hands Claude's lines on while the model writes (EyeCloud.decideStreaming),
 then its end (every answer, the error, or nil when cancelled). Public because the App makes the stream and the loop reads

@@ -857,3 +857,259 @@ private func testEyeCloud() {
            && EyeOverlay.onDisplay(CGRect(x: 100, y: 100, width: 50, height: 20), frame: mainFrame, mainHeight: 982),
            "each display draws only its own marks")
 }
+
+/// Eye's cloud step through the CLI, with tools/tests/fake_claude.py in place of claude (Answerer.toolForTests): the
+/// call EyeCloud.decide makes (the picture a 0600 file in a 0700 folder of the call, gone after it, no session kept, the
+/// account's own folder in the test home), the reply read (EyeCloud.parse → LocalEyeBrain.answer) and made an action
+/// (EyeAnswerMap, EyeGoalState). Scenarios: click_type, open_app, a reply that is no JSON (a wait), no reply in time.
+/// The real ~/.claude is never named: every call gets an account folder inside AccountStore.home.
+private struct FakeClaude {
+    let dir: URL, script: URL
+    struct Call { let args: [String]; let prompt: String; let pictures: Int; let configDir: String?; let files: [[String: String]] }
+    init() {
+        let fm = FileManager.default
+        dir = URL(fileURLWithPath: AccountStore.home).appendingPathComponent("eye-fake-claude-\(UUID().uuidString)")
+        try! fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        let fake = URL(fileURLWithPath: fm.currentDirectoryPath).appendingPathComponent("tools/tests/fake_claude.py").path
+        script = dir.appendingPathComponent("claude")
+        try! "#!/bin/sh\nexec /usr/bin/python3 -I '\(fake)' '\(dir.path)' \"$@\"\n".write(to: script, atomically: true, encoding: .utf8)
+        try! fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
+    }
+    /// The replies, in call order: a text (finish) or nil (no answer: it hangs until stopped).
+    func scenario(_ replies: [String?]) {
+        let steps: [[String: Any]] = replies.map { $0.map { ["reply": $0, "end": "finish"] } ?? ["end": "hang"] }
+        try! JSONSerialization.data(withJSONObject: steps).write(to: dir.appendingPathComponent("scenario.json"))
+        try? FileManager.default.removeItem(at: dir.appendingPathComponent("calls"))
+    }
+    func calls() -> [Call] {
+        let folder = dir.appendingPathComponent("calls")
+        return ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).sorted().compactMap { name in
+            guard let data = try? Data(contentsOf: folder.appendingPathComponent(name)),
+                  let o = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
+            return Call(args: o["args"] as? [String] ?? [], prompt: o["prompt"] as? String ?? "", pictures: o["pictures"] as? Int ?? 0,
+                        configDir: o["config_dir"] as? String, files: o["files"] as? [[String: String]] ?? [])
+        }
+    }
+    func use<T>(_ body: () -> T) -> T {
+        let marker = ProcessInfo.processInfo.environment["AI_ILLUMINATI_PROJECT_PROCESS"]
+        unsetenv("AI_ILLUMINATI_PROJECT_PROCESS")
+        Answerer.toolForTests = script.path
+        defer {
+            Answerer.toolForTests = nil
+            if let marker { setenv("AI_ILLUMINATI_PROJECT_PROCESS", marker, 1) }
+        }
+        return body()
+    }
+}
+
+/// A fake EyeBrain for loop scenarios (3/9, 6/9, 9/9): each decide gives the next scripted answer (then waits, as an
+/// unreadable answer) and keeps the goal and note it got. Feeds and checkpoints always succeed and cost nothing.
+final class FakeEyeBrain: EyeBrain, @unchecked Sendable {
+    private let lock = NSLock()
+    private var answers: [Result<EyeAnswer, EyeFailure>]
+    private var heard: [(goal: String, note: String)] = []
+    init(_ answers: [Result<EyeAnswer, EyeFailure>]) { self.answers = answers }
+    var asked: [(goal: String, note: String)] { lock.lock(); defer { lock.unlock() }; return heard }
+    let profile = EyeProfile(budget: 1024, contextCrop: false, rekeyShare: 0.3)
+    var isOn: Bool { true }
+    @MainActor var starting: Bool { false }
+    @MainActor func start(progress: @escaping @MainActor (String) -> Void, completion: @escaping @MainActor (String?) -> Void) { completion(nil) }
+    @MainActor func stop() {}
+    func keyframe(png: Data, screen: CGSize, budget: Int, priority: EyePriority, instructions: String,
+                  saveCheckpoint: String?) -> Result<EyeFeed, EyeFailure> { .success(Self.fed) }
+    func delta(_ crops: [(png: Data, rect: CGRect)], priority: EyePriority, budget: Int, allowMulti: Bool,
+               saveCheckpoint: String?) -> Result<EyeFeed, EyeFailure> { .success(Self.fed) }
+    func decide(goal: String, note: String, maxTokens: Int, fromCheckpoint: String?, restoreAfter: Bool) -> Result<EyeAnswer, EyeFailure> {
+        lock.lock(); defer { lock.unlock() }
+        heard.append((goal, note))
+        return answers.isEmpty ? .success(Self.answer("wait", valid: false)) : answers.removeFirst()
+    }
+    func checkpoint(_ name: String) -> Result<Int, EyeFailure> { .success(0) }
+    func restore(_ name: String) -> Result<Int, EyeFailure> { .success(0) }
+    func reset() {}
+    static let fed = EyeFeed(tokens: 0, visionMS: 0, prefillMS: 0, unitPoints: nil, needKeyframe: false, skipped: false)
+    static func answer(_ action: String, mark: Int? = nil, point: CGPoint? = nil, keys: String? = nil, text: String? = nil,
+                       valid: Bool = true) -> EyeAnswer {
+        EyeAnswer(action: action, mark: mark, point: point, destination: nil, direction: nil, keys: keys, text: text, valid: valid,
+                  raw: "{\"action\": \"\(action)\"}", prefillMS: 0, decodeMS: 0, needKeyframe: false)
+    }
+}
+
+/// The goal loop without the screen. EyeRun.loop cannot run here: it needs a captured display (EyeScreen, Screen
+/// Recording), AX marks and EyeHands (Accessibility, cards). So this runs its skeleton around what does not:
+/// real are EyeGoalState (answer → action and bundle, wait and action limits, the same input twice, the note and the
+/// steps done so far the model reads) and EyeAnswerMap; faked are looking (fixed `marks`, no re-look on change), the
+/// label check, guardAction and its cards, perform (`perform` says whether it ran) and verifyStep (always confirmed).
+/// Not the loop's: an action not done ends here with `perform`'s message, while EyeRun retries its own "screen changed"
+/// (staleAgain) and words other failures with EyeStepCheck.failureLine; a shared rule for both is 3/9 (EyeRecovery).
+/// `answer` is a FakeEyeBrain's decide or a cloud step through FakeClaude. The outcome, and every action performed.
+func eyeGoal(_ goal: String, marks: EyeMarkSnapshot?, cloud: Bool, limit: Int = 15, apps: [EyeAppInfo] = [],
+             answer: (String) -> Result<EyeAnswer, EyeFailure>,
+             perform: (EyeHands.Action) -> (ran: Bool, message: String) = { _ in (true, "Done") }) -> (EyeOutcome, [EyeHands.Action]) {
+    var tally = EyeGoalState(), performed: [EyeHands.Action] = []
+    let screen = marks?.display ?? CGRect(x: 0, y: 0, width: 1512, height: 982)
+    let markNote = marks.map { EyeMarks.promptLines($0) }.flatMap { $0.isEmpty ? nil : $0 + "\n" } ?? ""
+    for _ in 0..<30 {
+        let a: EyeAnswer
+        switch answer(tally.told(context: "", marks: markNote)) {
+        case .success(let value): a = value
+        case .failure(let f): return (.failed(f.message), performed)
+        }
+        let first: EyeHands.Action, second: EyeHands.Action?
+        switch tally.next(a, screen: screen, marks: marks, asking: false, pointing: false, cloud: cloud, limit: limit,
+                          apps: { EyeApps.match($0, in: apps) }) {
+        case .act(let one, let then): first = one; second = then
+        case .wait: continue
+        case .done(let text): return (.done(text), performed)
+        case .say(let text): return (.answered(text), performed)
+        case .ask(let text): return (.asked(text), performed)
+        case .point(_, _, _, let shown): return (.shown(shown), performed)
+        case .stop(let why): return (.failed(why), performed)
+        }
+        if let why = tally.begin(first, cloud: cloud, limit: limit) { return (.failed(why), performed) }
+        let result = perform(first)
+        performed.append(first)
+        if result.ran, let second, tally.beginSecond() {
+            let next = perform(second)
+            performed.append(second)
+            guard next.ran else { return (.failed(next.message), performed) }
+            tally.didSecond(second)
+        }
+        // As the loop: a mark is named by its number, any other model action by its raw answer.
+        let summary: String
+        if case .mark = first { summary = EyeGoalState.name(first) } else { summary = a.raw }
+        tally.did(summary, message: result.message, ran: result.ran, checked: "")
+        if !result.ran { return (.failed(result.message), performed) }
+    }
+    return (.failed("too many steps"), performed)
+}
+
+func testEyeCloudCLI() {
+    let fake = FakeClaude()
+    let realClaude = NSHomeDirectory() + "/.claude"
+    // The real ~/.claude stays as it was: the names in it, before and after (only listed, nothing in it read).
+    let claudeBefore = try? FileManager.default.contentsOfDirectory(atPath: realClaude).sorted()
+    defer {
+        expect((try? FileManager.default.contentsOfDirectory(atPath: realClaude).sorted()) == claudeBefore,
+               "the real ~/.claude is unchanged")
+    }
+    expect(!AccountStore.home.hasPrefix(NSHomeDirectory() + "/Library/Application Support/AI Illuminati") && AccountStore.home != NSHomeDirectory(),
+           "the test runs in its own home")
+    let folder = AccountStore.home + "/eye-cli-account"
+    try? FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+    let account = Account(id: "eye-cli-\(UUID().uuidString)", provider: .claude, name: "개인", dir: folder)
+    let pick = CloudPick.Pick(account: account, model: "haiku", effort: "low")
+    let display = CGRect(x: 0, y: 0, width: 1512, height: 982)
+    let marks = EyeMarkSnapshot(appBundle: "com.apple.Safari", appPID: 1, display: display,
+                                marks: [EyeMark(number: 7, role: "AXTextField", label: "To", box: CGRect(x: 100, y: 100, width: 200, height: 24))])
+    let apps = [EyeAppInfo(bundleID: "com.apple.calculator", name: "Calculator", names: ["Calculator", "계산기"])]
+    let ctx = CGContext(data: nil, width: 300, height: 200, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                        bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue)!
+    ctx.setFillColor(CGColor(red: 0.9, green: 0.9, blue: 0.9, alpha: 1)); ctx.fill(CGRect(x: 0, y: 0, width: 300, height: 200))
+    let data = NSMutableData()
+    let out = CGImageDestinationCreateWithData(data, "public.png" as CFString, 1, nil)!
+    CGImageDestinationAddImage(out, ctx.makeImage()!, nil); CGImageDestinationFinalize(out)
+    let png = data as Data
+    // One cloud step as EyeController.decideCloud makes it (its run conditions, its conversion), `wait` seconds at most.
+    func step(_ goal: String, note: String, wait: TimeInterval = EyeCloud.timeout) -> Result<EyeAnswer, EyeFailure> {
+        fake.use {
+            EyeCloud.decide(pick, png: png, screen: display.size, goal: goal, note: note, instructions: "", run: RunConditions.app(account),
+                            cancellation: DebateCancellation(), wait: wait)
+        }.map(LocalEyeBrain.answer).mapError { EyeFailure($0.message) }
+    }
+    // Every call: its account folder in the test home (never ~/.claude), one PNG as a 0600 file in a 0700 folder of the
+    // call, removed when the call ends, and no session kept.
+    func checkCall(_ call: FakeClaude.Call?, _ name: String) {
+        guard let call else { return expect(false, "\(name): the fake CLI was called") }
+        expect(call.configDir == folder && !(call.configDir ?? "").hasPrefix(realClaude)
+               && !call.args.contains { $0.contains(realClaude) }, "\(name): the account's own folder in the test home, never ~/.claude")
+        expect(call.args.contains("--no-session-persistence") && !call.args.contains("--resume") && !call.args.contains("--session-id"),
+               "\(name): no session is kept")
+        expect(call.args.contains("haiku") && call.args.contains("--input-format"), "\(name): the picked small model, the picture on the input")
+        expect(call.pictures == 1 && call.files.count == 1 && call.files.first?["mode"] == "0o600" && call.files.first?["folder_mode"] == "0o700",
+               "\(name): one picture, a 0600 file in a 0700 folder: \(call.files)")
+        let path = call.files.first?["path"] ?? "/"
+        expect(!FileManager.default.fileExists(atPath: path) && !FileManager.default.fileExists(atPath: (path as NSString).deletingLastPathComponent),
+               "\(name): the picture and its folder are gone after the call")
+    }
+
+    // 1. click_type in a fence: one call, the mark clicked, then typed (the 1/9 bug ended here).
+    fake.scenario(["Sure.\n```json\n{\"action\": \"click_type\", \"mark\": 7, \"text\": \"San Francisco\"}\n```"])
+    let typed = step("To에 San Francisco 입력해", note: EyeMarks.promptLines(marks) + "\n")
+    let typedCall = fake.calls()
+    checkCall(typedCall.first, "click_type")
+    expect(typedCall.count == 1 && typedCall[0].prompt.contains("Goal: To에 San Francisco 입력해") && typedCall[0].prompt.contains("\"To\""),
+           "click_type: one call with the goal and the numbered controls")
+    if case .success(let a) = typed {
+        var tally = EyeGoalState()
+        expect(a.action == "click_type" && a.mark == 7 && a.text == "San Francisco" && a.valid, "click_type: the reply read")
+        expect(EyeAnswerMap.action(a, screen: display, marks: marks) == .mark(7, label: "To", right: false, double: false)
+               && tally.next(a, screen: display, marks: marks, asking: false, pointing: false, cloud: true, limit: 15)
+                  == .act(.mark(7, label: "To", right: false, double: false), then: .type("San Francisco")),
+               "click_type: the mark clicked, then the text typed")
+    } else { expect(false, "click_type: an answer came") }
+
+    // 2. open_app: the named app's bundle.
+    fake.scenario(["{\"action\": \"open_app\", \"app\": \"Calculator\"}"])
+    let opened = step("계산기 열어", note: "")
+    checkCall(fake.calls().first, "open_app")
+    if case .success(let a) = opened {
+        expect(EyeAnswerMap.action(a, screen: display, marks: nil, apps: { EyeApps.match($0, in: apps) }) == .openApp("com.apple.calculator"),
+               "open_app: Calculator's bundle")
+    } else { expect(false, "open_app: an answer came") }
+
+    // 3. No JSON: a wait marked invalid, never an action.
+    fake.scenario(["I would click the To field first."])
+    let prose = step("To 눌러", note: "")
+    checkCall(fake.calls().first, "no JSON")
+    if case .success(let a) = prose {
+        var tally = EyeGoalState()
+        expect(a.action == "wait" && !a.valid && EyeAnswerMap.action(a, screen: display, marks: marks) == nil
+               && tally.next(a, screen: display, marks: marks, asking: false, pointing: false, cloud: true, limit: 15) == .wait(invalid: true),
+               "no JSON: an invalid wait")
+    } else { expect(false, "no JSON: still an answer (a wait)") }
+
+    // 4. No reply in time: the CLI is stopped and the step says the cloud was late; the picture is gone too.
+    fake.scenario([nil])
+    let began = Date()
+    let late = step("To 눌러", note: "", wait: 2)
+    expect(Date().timeIntervalSince(began) < 15, "time out: stopped near its wait, not the fake's 120 s")
+    checkCall(fake.calls().first, "time out")
+    if case .failure(let f) = late {
+        expect(f.message == L("클라우드 답이 늦어요.", "The cloud model did not answer in time."), "time out: the cloud was late (\(f.message))")
+    } else { expect(false, "time out: a failure") }
+
+    // The loop's decisions with a fake brain: click_type then done. The second answer reads the steps done so far
+    // (the typing first, as the loop records a bundle) and the result; the cloud's 2 waits end a goal on the third.
+    let brain = FakeEyeBrain([.success(FakeEyeBrain.answer("click_type", mark: 7, text: "San Francisco")), .success(FakeEyeBrain.answer("done", text: "입력했어"))])
+    let (end, ran) = eyeGoal("To에 San Francisco 입력해", marks: marks, cloud: true) { note in
+        brain.decide(goal: "To에 San Francisco 입력해", note: note, maxTokens: 64, fromCheckpoint: nil, restoreAfter: false)
+    }
+    expect(end == .done("입력했어") && ran == [.mark(7, label: "To", right: false, double: false), .type("San Francisco")],
+           "fake brain: click_type clicks and types, then done")
+    expect(brain.asked.count == 2 && brain.asked[0].note.contains("#7") && !brain.asked[0].note.contains("Done")
+           && brain.asked[1].note.contains("Done so far: type; click #7") && brain.asked[1].note.hasSuffix("Done: Done"),
+           "fake brain: the second answer reads what was done: \(brain.asked.map(\.note))")
+    let idle = FakeEyeBrain([])
+    let (idleEnd, _) = eyeGoal("g", marks: nil, cloud: true) { idle.decide(goal: "g", note: $0, maxTokens: 64, fromCheckpoint: nil, restoreAfter: false) }
+    expect(idleEnd == .failed(L("할 일을 찾지 못했어.", "Found nothing to do.")) && idle.asked.count == 3, "fake brain: a cloud goal ends on its third wait")
+    let twice = FakeEyeBrain([.success(FakeEyeBrain.answer("key", text: "cmd+l")), .success(FakeEyeBrain.answer("key", text: "cmd+l"))])
+    let (twiceEnd, twiceRan) = eyeGoal("g", marks: nil, cloud: true) { twice.decide(goal: "g", note: $0, maxTokens: 64, fromCheckpoint: nil, restoreAfter: false) }
+    expect(twiceEnd == .failed(L("같은 동작을 되풀이하려 해서 멈췄어.", "Stopped before repeating the same input.")) && twiceRan == [.key("cmd+l")],
+           "fake brain: the same input twice stops")
+    let refused = FakeEyeBrain([.success(FakeEyeBrain.answer("click_type", mark: 7, text: "x"))])
+    let (refusedEnd, refusedRan) = eyeGoal("g", marks: marks, cloud: true, answer: { refused.decide(goal: "g", note: $0, maxTokens: 64, fromCheckpoint: nil, restoreAfter: false) },
+                                           perform: { _ in (false, "The app or target changed.") })
+    expect(refusedEnd == .failed("The app or target changed.") && refusedRan.count == 1, "fake brain: a first half not done ends the goal before typing")
+    let capped = FakeEyeBrain([.success(FakeEyeBrain.answer("click_type", mark: 7, text: "x"))])
+    let (_, cappedRan) = eyeGoal("g", marks: marks, cloud: true, limit: 1) { capped.decide(goal: "g", note: $0, maxTokens: 64, fromCheckpoint: nil, restoreAfter: false) }
+    expect(cappedRan == [.mark(7, label: "To", right: false, double: false)], "fake brain: a bundle's second half counts under the same cap")
+
+    // The same loop on cloud steps through the fake CLI: the second prompt carries what the first step did.
+    fake.scenario(["{\"action\": \"click_type\", \"mark\": 7, \"text\": \"San Francisco\"}", "{\"action\": \"done\", \"text\": \"ok\"}"])
+    let (cliEnd, cliRan) = eyeGoal("To에 San Francisco 입력해", marks: marks, cloud: true) { step("To에 San Francisco 입력해", note: $0) }
+    let cliCalls = fake.calls()
+    cliCalls.enumerated().forEach { checkCall($0.element, "loop call \($0.offset + 1)") }
+    expect(cliEnd == .done("ok") && cliRan.count == 2 && cliCalls.count == 2 && cliCalls[1].prompt.contains("Done so far: type; click #7"),
+           "fake CLI loop: two calls, the second told what was done")
+}

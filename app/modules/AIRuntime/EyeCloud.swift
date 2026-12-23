@@ -138,9 +138,10 @@ public enum EyeCloud {
     }
 
     /// One step: the screen (a PNG at points, `screen` its size) to the picked model; its answer, or why not.
-    /// `cancellation` stops the CLI at once (a new request, "멈춰", Off).
+    /// `cancellation` stops the CLI at once (a new request, "멈춰", Off); `wait` is shorter only in tests.
     public static func decide(_ pick: CloudPick.Pick, png: Data, screen: CGSize, goal: String, note: String, instructions: String,
-                              run: RunConditions, cancellation: DebateCancellation) -> Result<EyeEngine.Answer, EyeEngine.Failure> {
+                              run: RunConditions, cancellation: DebateCancellation,
+                              wait: TimeInterval = timeout) -> Result<EyeEngine.Answer, EyeEngine.Failure> {
         let folder = URL(fileURLWithPath: Answerer.chatDir).appendingPathComponent("eye-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: folder) }
         let file = folder.appendingPathComponent("screen.png")
@@ -152,7 +153,7 @@ public enum EyeCloud {
         } catch { return .failure(EyeEngine.Failure(message: L("화면을 보낼 준비를 못 했어요.", "Could not prepare the screen to send."))) }
         let started = Date()
         let result = Answerer.ask(pick.account, prompt: prompt(goal: goal, note: note, screen: screen, instructions: instructions),
-                                  timeout: timeout, cancellation: cancellation, images: [file],
+                                  timeout: wait, cancellation: cancellation, images: [file],
                                   run: run.tagged("eye").picking(model: pick.model, effort: pick.effort))
         switch result {
         case .success(let text): return .success(parse(text, screen: screen, ms: Int(Date().timeIntervalSince(started) * 1000)))

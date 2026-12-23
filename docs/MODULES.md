@@ -737,7 +737,9 @@ streams `LocalStream`/`PullStream`, `LocalModel.ask` and the Ollama requests):
   line share (personal Claude or Codex, the account's screen rule not off); `parse` reads the reply's JSON leniently
   (fences, strings for numbers, missing fields: an invalid wait); `decide` writes a 0600 picture in a 0700 folder, calls
   `Answerer.ask` without session or progress (Claude `--no-session-persistence`, Codex `--ephemeral`, usage kind `eye`)
-  and removes it. The picture shrinking and the prompt's wording stay inside. Tested in testEye.
+  and removes it; its `wait` (default `timeout`, 2026-12-23) is shorter only in testEyeCloudCLI, which runs `decide` through a
+  fake claude (tools/tests/fake_claude.py). The picture shrinking and the prompt's wording stay inside. Tested in testEye
+  and testEyeCloudCLI.
 - `LocalStorage` (2026-12-05, `LocalStorage.swift`: `Kind`, `State`, `Entry`, `Backup`, `Status`, `Progress`, `MoveResult`,
   `status`, `ollamaMissingReason`, `hasOllamaManifests`, `ollamaOnDisk`, `usesVolume`, `restartOllamaIfNeeded`, `move`, `returnToInternal`,
   `deleteBackups`, `formatBytes`; `ollamaOnDisk` 2026-12-15: Settings → Accounts' installed list reads Ollama's models and sizes from

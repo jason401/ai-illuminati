@@ -111,20 +111,7 @@ struct EyeLagRow: Encodable {
     private var speculative: (turnID: UUID, text: String, answer: EyeAnswer, marks: EyeMarkSnapshot?, at: Date)?
     private var specTask: Task<Void, Never>?
     private var recent: (goal: String, action: String, at: Date)?
-    private static func name(_ action: EyeHands.Action) -> String {
-        switch action {
-        case .click(_, let right, let twice): return right ? "right_click" : twice ? "double_click" : "click"
-        case .unverifiedClick(_, let right, let twice): return right ? "right_click" : twice ? "double_click" : "click_unverified"
-        case .mark(let n, _, let right, let twice): return (right ? "right_click" : twice ? "double_click" : "click") + " #\(n)"
-        case .drag: return "drag"
-        case .openApp(let name): return "open_app " + name
-        case .openURL: return "open_url"
-        case .scroll(_, let up): return up ? "scroll up" : "scroll down"
-        case .type: return "type"
-        case .key(let keys): return "key " + keys
-        case .quitApp: return "quit_app"
-        }
-    }
+    private static func name(_ action: EyeHands.Action) -> String { EyeGoalState.name(action) }
 
     public func instructionsChanged() { rekeyOnChange = true }
     public func speechStarted() { triggerVision(priority: .speechStart) }
@@ -756,7 +743,7 @@ struct EyeLagRow: Encodable {
             started.timeIntervalSince(item.at) < 60
                 ? "Past request for reference only, never repeat it: \(item.goal) (last input: \(item.action)).\n" : nil
         } ?? "")
-        var note = "", waits = 0, actions = 0, done: [String] = []
+        var tally = EyeGoalState()                  // answers to actions, limits and what the model reads next
         var staleRetries = 0                          // a cloud step thrown away because the screen changed (paid each time)
         func staleAgain() -> Bool { if !usingCloud { return false }; staleRetries += 1; return staleRetries > 2 }
         let restless = L("화면이 계속 바뀌어 멈췄어.", "The screen kept changing, so I stopped.")
@@ -767,13 +754,12 @@ struct EyeLagRow: Encodable {
         var live: Bool { self.scope == scope && self.generation == gen && !Task.isCancelled }
         var paused: TimeInterval = 0
         var previousTick = Date.distantPast
-        var previousAction: EyeHands.Action?
         while live {
             if Date().timeIntervalSince(started) - paused > Self.goalTime { return .failed(L("시간이 다 됐어 (3분).", "Out of time (3 min).")) }
             paused += await waitForQuiet()
             guard live else { return gone }
             // W11: a brand-new goal (or rule step) decides immediately on warm screen memory even if nothing changed.
-            let firstDecision = actions == 0 && waits == 0 && previousTick == .distantPast
+            let firstDecision = tally.actions == 0 && tally.waits == 0 && previousTick == .distantPast
             // A cloud step also looks again 3 s after the last look when nothing changed (a wait, an action with no visible effect).
             let again = usingCloud && Date().timeIntervalSince(previousTick) >= 3
             guard firstDecision || step < ruled || (Date().timeIntervalSince(previousTick) >= 1 && (eyes.needsUpdate(since: shown) || keySeen.isEmpty || again)) else {
@@ -786,7 +772,7 @@ struct EyeLagRow: Encodable {
             if !hearing.isEmpty || lastUserInput > looked { continue }
             let before = eyes.versions()
             let observed = EyeHands.observe(display: eyes.screen)
-            let since = actions == 0 && waits == 0 && previousTick == .distantPast ? started : max(started, pendingSince ?? looked)
+            let since = tally.actions == 0 && tally.waits == 0 && previousTick == .distantPast ? started : max(started, pendingSince ?? looked)
             pendingSince = nil
             let action: EyeHands.Action
             var timing: EyeTiming
@@ -924,7 +910,7 @@ struct EyeLagRow: Encodable {
                     keySeen = versions; shown = versions
                     fed = .keyframe; cost = nil
                     let markNote = currentMarks.map { EyeMarks.promptLines($0) }.flatMap { $0.isEmpty ? nil : $0 + "\n" } ?? ""
-                    let told = context + (done.isEmpty ? "" : "Done so far: " + done.joined(separator: "; ") + "\n") + markNote + note
+                    let told = tally.told(context: context, marks: markNote)
                     say("☁︎ " + L("판단하는 중 · ", "Deciding · ") + title)
                     guard live else { return gone }
                     if !hearing.isEmpty || userActed(since: looked) { continue }   // nothing paid yet: look again once quiet
@@ -964,7 +950,7 @@ struct EyeLagRow: Encodable {
                     let markNote = currentMarks.map { EyeMarks.promptLines($0) }.flatMap { $0.isEmpty ? nil : $0 + "\n" } ?? ""
                     say(L("판단하는 중", "Deciding"))
                     let fresh = fed == .keyframe
-                    let told = ((fresh || !goalBranched) ? context + (done.isEmpty ? "" : "Done so far: " + done.joined(separator: "; ") + "\n") : "") + markNote + note
+                    let told = tally.told(context: context, marks: markNote, full: fresh || !goalBranched)
                     let useClean = !goalBranched && hasCleanCheckpoint
                     branchDirty = true
                     goalBranched = true
@@ -991,62 +977,28 @@ struct EyeLagRow: Encodable {
                                    prefillMS: (cost?.prefillMS ?? 0) + a.prefillMS, decodeMS: a.decodeMS,
                                    tokens: cost?.tokens ?? 0, decisionMS: decision)
                 rekeyOnChange = a.needKeyframe
-                switch a.action {
-                case "point":
+                let next = tally.next(a, screen: eyes.screen, marks: currentMarks, asking: askingMode, pointing: pointingMode,
+                                      cloud: usingCloud, limit: host.limit)
+                let proposed: EyeHands.Action
+                switch next {
+                case .act(let first, let then): proposed = first; bundledSecond = then
+                case .point(let rect, let caption, let mark, let shown):
                     timing.write()
-                    let caption = a.text.flatMap { $0.isEmpty ? nil : $0 } ?? L("여기", "Here")
-                    if let n = a.mark, let hit = currentMarks?.mark(n) {
-                        host.overlay.showPointer(rect: hit.box, text: caption, mark: hit)
-                        return .shown(hit.label)
-                    }
-                    if let p = a.point {
-                        let global = CGPoint(x: eyes.screen.minX + p.x, y: eyes.screen.minY + p.y)
-                        host.overlay.showPointer(rect: CGRect(x: global.x - 24, y: global.y - 24, width: 48, height: 48), text: caption, mark: nil)
-                        return .shown(caption)
-                    }
-                    return .failed(L("화면에 표시할 위치를 찾지 못했어.", "Could not find where to point on screen."))
-                case "say":
+                    host.overlay.showPointer(rect: rect, text: caption, mark: mark)
+                    return .shown(shown)
+                case .say(let text):
                     timing.write()
-                    let text = a.text.flatMap { $0.isEmpty ? nil : $0 } ?? L("화면에서 확실히 못 찾았어.", "I could not find that clearly on screen.")
                     host.overlay.showBubble(text: text, on: eyes.screen)
                     if voiceTurn && host.speakAnswers { host.speakAnswer(text) }
                     return .answered(text)
-                case "done":
+                case .done(let text): timing.write(); return .done(text)
+                case .ask(let question): timing.write(); return .asked(question)
+                case .stop(let why): timing.write(); return .failed(why)
+                case .wait(let invalid):
                     timing.write()
-                    let text = a.text ?? ""
-                    if askingMode && !text.isEmpty {
-                        host.overlay.showBubble(text: text, on: eyes.screen)
-                        if voiceTurn && host.speakAnswers { host.speakAnswer(text) }
-                        return .answered(text)
-                    }
-                    return .done(text)
-                case "ask":
-                    timing.write()
-                    return .asked(a.text.flatMap { $0.isEmpty ? nil : $0 } ?? L("무엇을 할까?", "What should I do?"))
-                case "wait":
-                    timing.write()
-                    waits += 1
-                    say(L("기다림", "Waiting") + (a.valid ? "" : L(" (해석 실패)", " (invalid answer)")))
-                    if waits > Self.goalLimits(cloud: usingCloud, limit: host.limit).waits { return .failed(L("할 일을 찾지 못했어.", "Found nothing to do.")) }
+                    say(L("기다림", "Waiting") + (invalid ? L(" (해석 실패)", " (invalid answer)") : ""))
                     if !fresh { keySeen = [] }
-                    note = ""
                     continue
-                default: break
-                }
-                if pointingMode {
-                    timing.write()
-                    return .failed(L("안내 요청에서는 누르지 않아. 위치를 찾지 못했어.", "Guidance never clicks; could not locate the target."))
-                }
-                if askingMode {
-                    timing.write()
-                    return .failed(L("질문 답하기에서는 화면을 조작하지 않아. 화면에서 확실히 못 찾았어.", "Questions never interact with the screen; could not find the answer clearly."))
-                }
-                guard a.valid, let proposed = self.action(a, eyes, marks: currentMarks) else {
-                    timing.write()
-                    return .failed(L("모델이 고른 행동을 할 수 없어: ", "The model's action cannot be done: ") + String(a.raw.prefix(80)))
-                }
-                if let bundle = self.bundle(a, eyes, marks: currentMarks), bundle.actions.count == 2 {
-                    bundledSecond = bundle.actions[1]
                 }
                 let global = verified.map { CGPoint(x: eyes.screen.minX + $0.x, y: eyes.screen.minY + $0.y) }
                 if case .mark = proposed {
@@ -1072,16 +1024,7 @@ struct EyeLagRow: Encodable {
             defer { timing.write() }
             let ms = " · \(timing.decisionMS) ms"
             let name = Self.name(action)
-            let cap = Self.goalLimits(cloud: usingCloud, limit: host.limit).actions
-            guard actions < cap else { return .failed(L("행동 \(cap)번을 넘어서 멈췄어.", "Stopped after \(cap) actions.")) }
-            if action == previousAction {
-                switch action {
-                case .scroll: break
-                default: return .failed(L("같은 동작을 되풀이하려 해서 멈췄어.", "Stopped before repeating the same input."))
-                }
-            }
-            previousAction = action
-            actions += 1
+            if let why = tally.begin(action, cloud: usingCloud, limit: host.limit) { return .failed(why) }
             // A rule step is already on the second line; the model's actions add theirs.
             let index = direct != nil ? (stepOffset + step) : (turns.turn(scope)?.understood.count ?? 0)
             if direct == nil { turns.add(scope, EyeStep(Self.describe(action), .doing)) }
@@ -1161,8 +1104,7 @@ struct EyeLagRow: Encodable {
                 // re-observe fresh AX focus and run full guardAction + perform on sub-step 2 without weakening any safety check.
                 // The second half only after the first was confirmed and the user took nothing over meanwhile; it counts
                 // as an action of its own.
-                if let second = bundledSecond, stepVerificationNote.isEmpty, !userActed(since: looked), actions < cap {
-                    actions += 1
+                if let second = bundledSecond, stepVerificationNote.isEmpty, !userActed(since: looked), tally.beginSecond() {
                     try? await Task.sleep(nanoseconds: 120_000_000)
                     guard live else { return gone }
                     let secondLooked = Date()
@@ -1202,21 +1144,19 @@ struct EyeLagRow: Encodable {
                     }
                     _ = await verifyStep(second, before: beforeSecondState, sinceVersions: beforeSecond, eyes: eyes)
                     lastDoneSummaries.append(Self.name(second))
-                    done.append(Self.name(second))
+                    tally.didSecond(second)
                 }
                 if direct != nil {
                     step += 1
                     if step >= ruled && !modelled && appendedClauses.isEmpty { return .done(result.message) }
                     if case .openApp(let app) = action { await waitForFront(app) }
-                    done.append(summary + stepVerificationNote)
-                    note = "Done: " + result.message + stepVerificationNote
+                    tally.didRule(summary, message: result.message, checked: stepVerificationNote)
                     continue
                 }
                 if EyeHands.clickLabel(goal) != nil && appendedClauses.isEmpty { return .done(result.message) }
             }
-            done = Array((done + [summary + (result.done ? stepVerificationNote : " (not done)")]).suffix(6))
             // The model hears what happened; a refusal by the user or Esc ends the goal.
-            note = (result.done ? "Done: " : "Not done: ") + result.message + stepVerificationNote
+            tally.did(summary, message: result.message, ran: result.done, checked: stepVerificationNote)
             if !result.done {
                 if result.message == stale, direct == nil, name != "type", name != "drag" {
                     if staleAgain() { return .failed(restless) }
@@ -1226,25 +1166,6 @@ struct EyeLagRow: Encodable {
             }
         }
         return gone
-    }
-
-    private func action(_ a: EyeAnswer, _ eyes: AnyObject, marks: EyeMarkSnapshot? = nil) -> EyeHands.Action? {
-        guard #available(macOS 14.0, *), let eyes = eyes as? EyeScreen else { return nil }
-        return EyeAnswerMap.action(a, screen: eyes.screen, marks: marks)
-    }
-
-    /// W13: validates a short same-target bundle (`click_type` or `key_type`) from a model answer.
-    private func bundle(_ a: EyeAnswer, _ eyes: AnyObject, marks: EyeMarkSnapshot? = nil) -> EyeBundle? {
-        guard let text = a.text, !text.isEmpty else { return nil }
-        switch a.action {
-        case "click_type":
-            guard let n = a.mark, let hit = marks?.mark(n) else { return nil }
-            return EyeBundle.validate([.mark(n, label: hit.label, right: false, double: false), .type(text)])
-        case "key_type":
-            guard let keys = a.keys else { return nil }
-            return EyeBundle.validate([.key(keys), .type(text)])
-        default: return nil
-        }
     }
 
     /// W13: polls up to 1.5 s after a step for the expected signal (front app, window title, AX focus/value, or screen).

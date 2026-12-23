@@ -59,6 +59,7 @@ The `stable` branch has everything below except the items marked **(Beta)**, whi
 - AI Face: a mood per chat, timer and the face's own tools.
 - Mac control: screenshots, clicks and typing, with off / ask / on per AI.
 - **(Beta)** Eye: a model's `click_type` on a numbered control is done (click, then type) instead of ending "The model's action cannot be done"; every answer the cloud prompt shows is tested to become an action.
+- **(Beta)** Eye: tests run a cloud step through a fake `claude` (call, picture file and its removal, reply, action) and the goal loop's decisions with a fake brain; those decisions moved out of the screen loop unchanged.
 - Spaces: mini-apps a chat makes and edits, exported as standalone HTML.
 - **(Beta)** Assistant web: it searches and reads pages without a card; where a link came from and whether the turn read private writing decide direct read, a clean web run (web tools only, a checked 600-character goal) or skip; 5 searches and 6 reads a turn, 3 and 3 alone (docs/ASSISTANT.md "Web").
 

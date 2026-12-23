@@ -470,6 +470,6 @@ public enum EyeHands {
             result = await MacControl.perform("mac_key", ["keys": "cmd+q"], scope: scope)
         }
         let text = ((result["content"] as? [[String: Any]])?.first?["text"] as? String) ?? ""
-        return (result["isError"] as? Bool != true, text)
+        return (result["isError"] as? Bool != true, EyeToolText.forEye(text))
     }
 }

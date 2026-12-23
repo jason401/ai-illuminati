@@ -213,6 +213,10 @@ public enum EyeIntents {
         }
 
         // Search: "날씨 검색해", "search for cats", "애플 찾아와".
+        if let what = searchWords(original) {
+            if what.lowercased().hasSuffix("버튼") { return .locate(label(what)) }
+            return .search(what)
+        }
         for verb in searchVerbs where c.hasSuffix(verb) && c.count > verb.count {
             let what = stripParticle(stripTail(original, words: searchVerbs), ["를", "을", "에서", "로", "으로"])
             if what.lowercased().hasSuffix("버튼") { return .locate(label(what)) }
@@ -355,6 +359,18 @@ public enum EyeIntents {
             if !latin.isEmpty { return "https://" + latin + tld }
         }
         return nil
+    }
+
+    // The spoken command after the search words, however it is spaced or glued: "(좀/한 번) 검색(을) (좀) 해/해봐/해 줘/해주세요/하기".
+    static let searchTail = #"(?:\s*(?:좀|한\s*번))*\s*검색\s*(?:을|를)?\s*(?:좀|한\s*번)?\s*(?:해\s*(?:주실래요|주세요|줄래|줘요|줘봐|줘|봐요|봐|요)?|하기|하자|해라)?\s*(?:좀)?$"#
+    /// The words to search for when the clause ends in "검색…": "오늘 뉴스 검색 좀 해봐" → "오늘 뉴스". The last "검색" is
+    /// the command, so a query that names 검색 itself keeps it ("검색 기록 검색해" → "검색 기록"); words inside the query
+    /// stay as said ("\"나 좀 봐\" 검색해" → 나 좀 봐). nil otherwise.
+    static func searchWords(_ s: String) -> String? {
+        let t = s.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: ".!?~")))
+        guard let r = t.range(of: searchTail, options: .regularExpression), r.lowerBound > t.startIndex else { return nil }
+        let what = unquote(stripParticle(String(t[..<r.lowerBound]), ["를", "을", "에서", "로", "으로"]))
+        return what.isEmpty ? nil : what
     }
 
     static func stripTail(_ s: String, words: [String]) -> String {

@@ -82,4 +82,47 @@ func testEyeIntent() {
     expect(EyeIntents.compact("사파리 좀 열어 주세요.") == "사파리열어", "spacing and polite endings")
     expect(EyeIntents.clickLabel("Click the Refresh button") == "refresh" && EyeIntents.clickLabel("검색 버튼 눌러") == "검색"
            && EyeIntents.clickLabel("로그인 버튼을 눌러줘") == "로그인" && EyeIntents.clickLabel("사파리 열어") == nil, "click labels")
+
+    // Search words lose the spoken command after them ("검색 좀 해봐", "검색을 해줘", "검색하기") and a "좀"/"한 번" just
+    // before it, spaced or glued; a query that names 검색 itself keeps it (only the last 검색 is the command), and so do
+    // words inside a quoted query.
+    let searches: [(String, String)] = [
+        ("Safari 켜서 오늘 뉴스 검색 좀 해봐", "open:safari | search:오늘 뉴스"), ("날씨 검색을 해줘", "search:날씨"),
+        ("오늘 뉴스 좀 검색해 주세요", "search:오늘 뉴스"), ("고양이 영상 검색하기", "search:고양이 영상"),
+        ("맛집 검색 한번 해봐", "search:맛집"), ("서울 날씨 검색 해 줘", "search:서울 날씨"),
+        ("검색 기록 지우는 법 검색해줘", "search:검색 기록 지우는 법"), ("구글 검색 순위 검색 좀 해 줘", "search:구글 검색 순위"),
+        ("오늘 뉴스좀 검색해줘", "search:오늘 뉴스"), ("오늘 뉴스 한 번 검색해줘", "search:오늘 뉴스"), ("날씨를 좀 검색해", "search:날씨"),
+        ("\"나 좀 봐\" 검색해줘", "search:나 좀 봐"),
+    ]
+    for (said, want) in searches {
+        let got = EyeIntents.parse(said, isApp: isApp).map(\.intent.code).joined(separator: " | ")
+        expect(got == want, "search tail: \(said) → \(got) (want \(want))")
+    }
+}
+
+// MacControl's results name chat AIs' tools; what EyeHands.perform hands Eye's panel and model leaves those out.
+func testEyeToolText() {
+    let cases: [(String, String)] = [
+        ("Open app · Safari. The screen changed: take mac_screenshot again.", "Open app · Safari."),
+        ("앱 열기 · Safari. 화면이 바뀌었으니 mac_screenshot을 다시 찍으세요.", "앱 열기 · Safari."),
+        ("The point is outside the newest screenshot. Take mac_screenshot again and use its pixels.", "The point is outside the newest screenshot."),
+        ("Safari · front window\nNo elements: this app shares almost nothing through Accessibility. Use mac_screenshot (ocr: true for its text only).",
+         "Safari · front window\nNo elements: this app shares almost nothing through Accessibility."),
+        ("요소가 없어요: 이 앱은 손쉬운 사용 정보를 거의 주지 않아요. mac_screenshot(ocr: true면 글자만)을 쓰세요.", "요소가 없어요: 이 앱은 손쉬운 사용 정보를 거의 주지 않아요."),
+        ("'Foo' 앱을 찾지 못했어요. mac_windows로 이름을 확인하세요.", "'Foo' 앱을 찾지 못했어요."),
+        ("#4 is not a text field. Use mac_click.", "#4 is not a text field."),
+        ("Open address https://apple.com · Safari", "Open address https://apple.com · Safari"),
+        ("Open app · mac_helper. The screen changed: take mac_screenshot again.", "Open app · mac_helper."),
+    ]
+    for (chat, eye) in cases {
+        let got = EyeToolText.forEye(chat)
+        expect(got == eye, "Eye text: \(chat) → \(got)")
+    }
+    for chat in ["#3 is not in the newest mac_ui list. Look again with mac_ui.", "#3 요소가 최근 mac_ui 목록에 없어요. mac_ui로 다시 보세요.",
+                 "element is a #number from mac_ui (a positive whole number).", "element(mac_ui의 #번호)나 x, y를 주세요.",
+                 "Safari · no change since the last mac_ui", "Look again with mac_ui."] {
+        let got = EyeToolText.forEye(chat)
+        expect(!got.isEmpty && !got.contains("mac_"), "no tool name for Eye: \(chat) → \(got)")
+    }
+    expect(EyeToolText.forEye("#3 is not in the newest mac_ui list. Look again with mac_ui.").contains("#3"), "the element number stays")
 }

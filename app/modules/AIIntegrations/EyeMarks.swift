@@ -348,6 +348,16 @@ public enum EyeMarks {
         return near.count == 1 ? near[0] : nil
     }
 
+    /// 4/9: a cloud answer names a mark of the look seconds ago; `old` in a snapshot read just before acting: the same
+    /// label and role (case and spacing aside), the nearest box center when several. nil: it is gone.
+    public static func relocate(_ old: EyeMark, in snapshot: EyeMarkSnapshot) -> EyeMark? {
+        let label = EyeApps.compact(old.label)
+        guard !label.isEmpty else { return nil }
+        func gap(_ m: EyeMark) -> CGFloat { hypot(m.box.midX - old.box.midX, m.box.midY - old.box.midY) }
+        return snapshot.marks.filter { $0.role == old.role && EyeApps.compact($0.label) == label }
+            .min { gap($0) < gap($1) }
+    }
+
     /// Picks the newest row/cell using parsed dates rather than visual top-to-bottom order.
     public static func newestRow(in marks: [EyeMark]) -> EyeMark? {
         let dated = marks.filter { ($0.role == "row" || $0.role == "cell") && $0.dateRank != nil }

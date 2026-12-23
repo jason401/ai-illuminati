@@ -257,6 +257,7 @@ EyeMarks.newestRow(in:) | static func newestRow(in marks: [EyeMark]) -> EyeMark?
 EyeMarks.parseDateRank(_:now:) | static func parseDateRank(_ text: String, now: Date = Date()) -> Double?
 EyeMarks.promptLines(_:) | static func promptLines(_ snapshot: EyeMarkSnapshot) -> String
 EyeMarks.readBudget | static let readBudget: TimeInterval
+EyeMarks.relocate(_:in:) | static func relocate(_ old: EyeMark, in snapshot: EyeMarkSnapshot) -> EyeMark?
 EyeMarks.select(_:goal:display:limit:) | static func select(_ candidates: [EyeMark], goal: String, display: CGRect, limit: Int = maxCount) -> [EyeMark]
 EyeMinimizedFilter | enum EyeMinimizedFilter
 EyeMinimizedFilter.allow(_:isApp:) | static func allow(_ text: String, isApp: (String) -> Bool) -> Bool

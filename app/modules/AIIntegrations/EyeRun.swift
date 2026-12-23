@@ -754,6 +754,7 @@ struct EyeLagRow: Encodable {
         var live: Bool { self.scope == scope && self.generation == gen && !Task.isCancelled }
         var paused: TimeInterval = 0
         var previousTick = Date.distantPast
+        var settleMore = false                      // 4/9: a cloud action ran; its next look waits for a finished screen
         while live {
             if Date().timeIntervalSince(started) - paused > Self.goalTime { return .failed(L("시간이 다 됐어 (3분).", "Out of time (3 min).")) }
             paused += await waitForQuiet()
@@ -767,16 +768,17 @@ struct EyeLagRow: Encodable {
                 continue
             }
             let looked = Date()
-            await settle()
+            await settle(longer: settleMore)
+            settleMore = false
             guard live else { return gone }
             if !hearing.isEmpty || lastUserInput > looked { continue }
             let before = eyes.versions()
-            let observed = EyeHands.observe(display: eyes.screen)
+            var observed = EyeHands.observe(display: eyes.screen)
             let since = tally.actions == 0 && tally.waits == 0 && previousTick == .distantPast ? started : max(started, pendingSince ?? looked)
             pendingSince = nil
-            let action: EyeHands.Action
+            var action: EyeHands.Action
             var timing: EyeTiming
-            let summary: String
+            var summary: String
             guard eyes.needsUpdate(since: []) else {
                 try? await Task.sleep(nanoseconds: 50_000_000)
                 continue
@@ -1027,6 +1029,29 @@ struct EyeLagRow: Encodable {
                     summary = a.raw
                 }
             }
+            // 4/9: a cloud answer comes seconds after the look. The marks are read again just before acting and the chosen
+            // one found by its label and role; its new number and box, and the screen from now, are what the checks compare.
+            var looks: [Int]?
+            if usingCloud, direct == nil, case .mark(let n, _, let right, let double) = action, let seenMarks = currentMarks, let old = seenMarks.mark(n) {
+                let now = eyes.versions()
+                let latest = await EyeMarks.collect(display: eyes.screen, goal: goal, png: eyes.png(), limit: host.cloudMarks, unnamed: true)
+                guard live else { return gone }
+                guard let latest, latest.appPID == seenMarks.appPID, let hit = EyeMarks.relocate(old, in: latest) else {
+                    timing.write()
+                    // No Accessibility access reads no marks either: that ends the goal, as in guardAction (3/9).
+                    let why = Self.unsafeStale(action, EyeRecovery.targetChanged) ?? EyeRecovery.targetGone
+                    switch recovery.next(.guarded(why), step: EyeRecovery.describe(action), before: tally.lastRan, isDirect: false, cloud: true) {
+                    case .retry(let note): tally.retry(note, forget: true); keySeen = []; continue
+                    case .stop(let end): return .failed(end)
+                    }
+                }
+                currentMarks = latest
+                EyeHands.registerMarks(latest, scope: hands)
+                action = .mark(hit.number, label: hit.label, right: right, double: double)
+                summary = Self.name(action)
+                observed = EyeHands.observe(display: eyes.screen)
+                looks = now
+            }
             defer { timing.write() }
             let ms = " · \(timing.decisionMS) ms"
             let name = Self.name(action)
@@ -1051,7 +1076,7 @@ struct EyeLagRow: Encodable {
             default: points = []
             }
             let local = points.map { CGPoint(x: $0.x - eyes.screen.minX, y: $0.y - eyes.screen.minY) }
-            let versions = direct == nil ? shown : before
+            let versions = looks ?? (direct == nil ? shown : before)
             let stale = EyeRecovery.screenChanged
             var cardStart: Date?
             var cardTime: TimeInterval = 0
@@ -1102,12 +1127,13 @@ struct EyeLagRow: Encodable {
             guard self.scope == scope else { return gone }
             timing.approvalMS = Int(cardTime * 1000)
             timing.executed = result.done
+            settleMore = usingCloud && result.done
             if result.done { timing.executionMS = Int(Date().timeIntervalSince(since) * 1000) - timing.approvalMS }
             turns.mark(scope, step: index, result.done ? .done : .failed)
             // W13: verify expected post-step signal (app/title/focus/value/screen) within 1.5 s.
             var stepVerificationNote = ""
             if result.done {
-                let verified = await verifyStep(action, before: beforeState, sinceVersions: before, eyes: eyes)
+                let verified = await verifyStep(action, before: beforeState, sinceVersions: looks ?? before, eyes: eyes)
                 if case .unconfirmed = verified {
                     stepVerificationNote = L(" (확인 못 함)", " (unconfirmed)")
                     currentMarks = nil
@@ -1335,9 +1361,10 @@ struct EyeLagRow: Encodable {
         while Date() < drawn, !Task.isCancelled, Date().timeIntervalSince(lastChange) < 0.3 { try? await Task.sleep(nanoseconds: 50_000_000) }
     }
 
-    // Briefly settle (at most one capture interval): an action's result is shown once, not half-drawn.
-    private func settle() async {
-        let until = Date().addingTimeInterval(0.25)
+    // Briefly settle (at most one capture interval): an action's result is shown once, not half-drawn. After a cloud
+    // action (4/9) up to 1.5 s more while the screen still changes: its next answer takes seconds and should see the end.
+    private func settle(longer: Bool = false) async {
+        let until = Date().addingTimeInterval(longer ? 1.75 : 0.25)
         while Date() < until, Date().timeIntervalSince(lastChange) < 0.12, !Task.isCancelled {
             try? await Task.sleep(nanoseconds: 30_000_000)
         }

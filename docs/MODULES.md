@@ -1524,6 +1524,10 @@ MacControl cards or blocks; `EyeStepState`, `EyeStepOutcome`, `EyeStepCheck` (`t
 `EyeBundle.validate(_:)` permits only same-target 2-step bundles (`click/mark+type`, `cmd+l/cmd+f+type`) while keeping
 per-substep AX focus and `guardAction` checks; `EyeHands.isCardFreeEarly(_:)` guards mid-speech early execution so
 sensitive apps never pop approval cards during speech; tested in mode2 `testEye` and `test_mlx_eye.py`.
+Eye cloud target found again (2026-12-23, 4/9): `EyeMarks.relocate(_:in:)` finds the mark a cloud answer chose (seconds
+after the look) in the marks EyeRun reads again just before acting: the same label and role, the nearest box when several,
+nil when gone (EyeRecovery's recoverable "target gone"). Public because it is the pure part of that step, tested in mode2
+`testEyeRecovery` without a screen.
 
 Eye of Providence (2026-12-21): `EyeScreen` (macOS 14+) streams the main display at 1x points with ScreenCaptureKit, AI
 Illuminati's own windows left out, and counts a 16-point tile as changed only when its pixels differ; `versions`,

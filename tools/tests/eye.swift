@@ -940,12 +940,12 @@ final class FakeEyeBrain: EyeBrain, @unchecked Sendable {
 /// real are EyeGoalState (answer → action and bundle, wait and action limits, the same input twice, the note and the
 /// steps done so far the model reads) and EyeAnswerMap; faked are looking (fixed `marks`, no re-look on change), the
 /// label check, guardAction and its cards (`guarded` gives its refusal), perform (`perform` says whether it ran) and
-/// verifyStep (always confirmed). Failures go through EyeRecovery as in the loop; a stop ends with the plain reason
+/// verifyStep (always confirmed); `latest` the marks read again before a cloud mark action (4/9; nil: not read). Failures go through EyeRecovery as in the loop; a stop ends with the plain reason
 /// (EyeRun words it with EyeStepCheck.failureLine). `answer` is a FakeEyeBrain's decide or a cloud step through
 /// FakeClaude. The outcome, and every action performed.
 func eyeGoal(_ goal: String, marks: EyeMarkSnapshot?, cloud: Bool, limit: Int = 15, apps: [EyeAppInfo] = [],
              answer: (String) -> Result<EyeAnswer, EyeFailure>,
-             guarded: (EyeHands.Action) -> String? = { _ in nil },
+             guarded: (EyeHands.Action) -> String? = { _ in nil }, latest: (() -> EyeMarkSnapshot?)? = nil,
              perform: (EyeHands.Action) -> (ran: Bool, message: String) = { _ in (true, "Done") }) -> (EyeOutcome, [EyeHands.Action]) {
     var tally = EyeGoalState(), recovery = EyeRecovery(), performed: [EyeHands.Action] = []
     let screen = marks?.display ?? CGRect(x: 0, y: 0, width: 1512, height: 982)
@@ -956,7 +956,7 @@ func eyeGoal(_ goal: String, marks: EyeMarkSnapshot?, cloud: Bool, limit: Int = 
         case .success(let value): a = value
         case .failure(let f): return (.failed(f.message), performed)
         }
-        let first: EyeHands.Action, second: EyeHands.Action?
+        var first: EyeHands.Action, second: EyeHands.Action?
         switch tally.next(a, screen: screen, marks: marks, asking: false, pointing: false, cloud: cloud, limit: limit,
                           apps: { EyeApps.match($0, in: apps) }) {
         case .act(let one, let then): first = one; second = then
@@ -971,6 +971,16 @@ func eyeGoal(_ goal: String, marks: EyeMarkSnapshot?, cloud: Bool, limit: Int = 
             case .retry(let note): tally.retry(note, forget: false); continue
             case .stop(let end): return (.failed(end == EyeRecovery.restless ? end : why), performed)
             }
+        }
+        // As the loop (4/9): a cloud mark is found again in the marks read just before acting, or it is gone.
+        if cloud, let latest, case .mark(let n, _, let right, let double) = first, let old = marks?.mark(n) {
+            guard let now = latest(), now.appPID == marks?.appPID, let hit = EyeMarks.relocate(old, in: now) else {
+                switch recovery.next(.guarded(EyeRecovery.targetGone), step: EyeRecovery.describe(first), before: tally.lastRan, isDirect: false, cloud: true) {
+                case .retry(let note): tally.retry(note, forget: true); continue
+                case .stop(let end): return (.failed(end), performed)
+                }
+            }
+            first = .mark(hit.number, label: hit.label, right: right, double: double)
         }
         let step = EyeRecovery.describe(first)
         if let why = tally.begin(first, cloud: cloud, limit: limit) {
@@ -1229,6 +1239,26 @@ func testEyeRecovery() {
     expect(localR.used == 0 && localR.next(.guarded(R.screenChanged), step: "s", before: nil, isDirect: false, cloud: false) == .retry(""),
            "local: not counted")
 
+    // 4/9: the mark a cloud answer chose, found again in the marks read just before acting (label and role, nearest box).
+    let area = CGRect(x: 0, y: 0, width: 1512, height: 982)
+    func snap(_ marks: [EyeMark]) -> EyeMarkSnapshot { EyeMarkSnapshot(appBundle: "com.apple.Safari", appPID: 1, display: area, marks: marks) }
+    let chosen = EyeMark(number: 5, role: "AXButton", label: "Close", box: CGRect(x: 300, y: 100, width: 24, height: 24))
+    let moved = EyeMarks.relocate(chosen, in: snap([EyeMark(number: 5, role: "AXButton", label: "Close", box: CGRect(x: 300, y: 260, width: 24, height: 24))]))
+    expect(moved?.number == 5 && moved?.box.minY == 260, "relocate: moved, the new box")
+    let renumbered = EyeMarks.relocate(chosen, in: snap([EyeMark(number: 1, role: "AXButton", label: "Cookie settings", box: CGRect(x: 40, y: 60, width: 90, height: 24)),
+                                                        EyeMark(number: 2, role: "AXStaticText", label: "Close", box: CGRect(x: 300, y: 100, width: 24, height: 24)),
+                                                        EyeMark(number: 9, role: "AXButton", label: " close", box: CGRect(x: 302, y: 104, width: 24, height: 24))]))
+    expect(renumbered?.number == 9, "relocate: a new number; the same role only, case and spacing aside: \(String(describing: renumbered?.number))")
+    expect(EyeMarks.relocate(chosen, in: snap([EyeMark(number: 5, role: "AXButton", label: "Accept all", box: chosen.box),
+                                               EyeMark(number: 6, role: "AXStaticText", label: "Close", box: chosen.box)])) == nil
+           && EyeMarks.relocate(chosen, in: snap([])) == nil, "relocate: gone")
+    let reply = EyeMark(number: 4, role: "AXButton", label: "Reply", box: CGRect(x: 600, y: 420, width: 60, height: 24))
+    let twins = snap([EyeMark(number: 2, role: "AXButton", label: "Reply", box: CGRect(x: 600, y: 120, width: 60, height: 24)),
+                      EyeMark(number: 7, role: "AXButton", label: "Reply", box: CGRect(x: 600, y: 470, width: 60, height: 24))])
+    expect(EyeMarks.relocate(reply, in: twins)?.number == 7, "relocate: of two with the same label, the nearer one")
+    expect(cloud(.guarded(R.targetGone)) == .retry("Not done: click #5 \"Close\" — \(R.targetGone.trimmingCharacters(in: CharacterSet(charactersIn: "."))). Before it: \(before). Look at the new screen and choose again.")
+           && !R.isFinal(R.targetGone), "a gone target goes back to the model")
+
     // The loop skeleton (the 2/9 frame): cookie banner accepted, then "close" #5 meets a changed target. The goal goes on:
     // the second call reads the Not done line, then the model clicks it again (allowed: it was not done) and is done.
     let display = CGRect(x: 0, y: 0, width: 1512, height: 982)
@@ -1260,6 +1290,20 @@ func testEyeRecovery() {
     expect(firstEnd == .done("ok") && firstRan.isEmpty && first.asked.count == 2
            && first.asked[1].note.hasSuffix("Not done: click #5 \"Close\" — \(trimmed). Look at the new screen and choose again."),
            "skeleton: 1st answer click #5 → target changed → 2nd call's note has Not done: \(first.asked.map(\.note))")
+    // 4/9 in the loop: while the answer came, a banner pushed "Close" down and renumbered it; the click goes to its new
+    // number. Then it is gone before the next one: the model reads why and finishes.
+    let shifted = snap([EyeMark(number: 1, role: "AXStaticText", label: "Cookie notice", box: CGRect(x: 0, y: 0, width: 1512, height: 60)),
+                        EyeMark(number: 8, role: "AXButton", label: "Close", box: CGRect(x: 300, y: 160, width: 24, height: 24))])
+    var reads = [shifted, snap([marks.marks[0]])]
+    let later = FakeEyeBrain([.success(FakeEyeBrain.answer("click", mark: 5)), .success(FakeEyeBrain.answer("click", mark: 5)),
+                              .success(FakeEyeBrain.answer("done", text: "ok"))])
+    let (laterEnd, laterRan) = eyeGoal("모달 닫아", marks: marks, cloud: true,
+                                       answer: { later.decide(goal: "g", note: $0, maxTokens: 64, fromCheckpoint: nil, restoreAfter: false) },
+                                       latest: { reads.isEmpty ? nil : reads.removeFirst() })
+    expect(laterEnd == .done("ok") && laterRan == [.mark(8, label: "Close", right: false, double: false)]
+           && later.asked.count == 3 && later.asked[2].note.contains("Not done: click #5 \"Close\" — \(R.targetGone.trimmingCharacters(in: CharacterSet(charactersIn: "."))).")
+           && later.asked[2].note.contains("Before it: click #8 \"Close\" (confirmed)."),
+           "skeleton: moved and renumbered, then gone: \(laterRan) \(later.asked.map(\.note))")
     // The same on the local model: unchanged, the goal ends there.
     let localBrain = FakeEyeBrain([.success(FakeEyeBrain.answer("click", mark: 5))])
     let (localEnd, _) = eyeGoal("모달 닫아", marks: marks, cloud: false,

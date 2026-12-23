@@ -20,6 +20,8 @@ struct EyeRecovery {
     static var screenChanged: String { L("화면이 바뀌어 다시 확인해요.", "Screen changed. Checking again.") }
     /// EyeHands.guardAction's own: the front app or the control moved or went away.
     static var targetChanged: String { L("앱이나 조작 대상이 바뀌었어요.", "The app or target changed.") }
+    /// 4/9: the mark a cloud answer chose is no longer on the screen read just before acting (EyeMarks.relocate).
+    static var targetGone: String { L("고른 대상이 화면에서 사라졌어요.", "The chosen target is gone from the screen.") }
     static var repeating: String { L("같은 동작을 되풀이하려 해서 멈췄어.", "Stopped before repeating the same input.") }
 
     private(set) var used = 0, repeats = 0

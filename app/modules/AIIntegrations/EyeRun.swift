@@ -744,8 +744,8 @@ struct EyeLagRow: Encodable {
                 ? "Past request for reference only, never repeat it: \(item.goal) (last input: \(item.action)).\n" : nil
         } ?? "")
         var tally = EyeGoalState()                  // answers to actions, limits and what the model reads next
-        var staleRetries = 0                          // a cloud step thrown away because the screen changed (paid each time)
-        func staleAgain() -> Bool { if !usingCloud { return false }; staleRetries += 1; return staleRetries > 2 }
+        var recovery = EyeRecovery()                  // 3/9: a cloud step the model can fix goes back to it, 3 times a goal
+        func staleAgain() -> Bool { usingCloud && !recovery.spend() }   // a paid answer thrown away counts too
         let restless = L("화면이 계속 바뀌어 멈췄어.", "The screen kept changing, so I stopped.")
         var goalBranched = false
         var askingMode = false
@@ -994,6 +994,12 @@ struct EyeLagRow: Encodable {
                 case .done(let text): timing.write(); return .done(text)
                 case .ask(let question): timing.write(); return .asked(question)
                 case .stop(let why): timing.write(); return .failed(why)
+                case .cannot(let raw, let why):
+                    timing.write()
+                    switch recovery.next(.cannot(why), step: raw, before: tally.lastRan, isDirect: false, cloud: usingCloud) {
+                    case .retry(let note): tally.retry(note, forget: false); keySeen = []; continue
+                    case .stop(let end): return .failed(end == EyeRecovery.restless ? end : why)
+                    }
                 case .wait(let invalid):
                     timing.write()
                     say(L("기다림", "Waiting") + (invalid ? L(" (해석 실패)", " (invalid answer)") : ""))
@@ -1024,7 +1030,14 @@ struct EyeLagRow: Encodable {
             defer { timing.write() }
             let ms = " · \(timing.decisionMS) ms"
             let name = Self.name(action)
-            if let why = tally.begin(action, cloud: usingCloud, limit: host.limit) { return .failed(why) }
+            if let why = tally.begin(action, cloud: usingCloud, limit: host.limit) {
+                guard why == EyeRecovery.repeating else { return .failed(why) }
+                // The same input again: not done twice; the model hears it was done (once, then the goal ends).
+                switch recovery.next(.repeated, step: EyeRecovery.describe(action), before: tally.lastRan, isDirect: direct != nil, cloud: usingCloud) {
+                case .retry(let note): tally.retry(note, forget: false); keySeen = []; continue
+                case .stop(let end): return .failed(end)
+                }
+            }
             // A rule step is already on the second line; the model's actions add theirs.
             let index = direct != nil ? (stepOffset + step) : (turns.turn(scope)?.understood.count ?? 0)
             if direct == nil { turns.add(scope, EyeStep(Self.describe(action), .doing)) }
@@ -1039,7 +1052,7 @@ struct EyeLagRow: Encodable {
             }
             let local = points.map { CGPoint(x: $0.x - eyes.screen.minX, y: $0.y - eyes.screen.minY) }
             let versions = direct == nil ? shown : before
-            let stale = L("화면이 바뀌어 다시 확인해요.", "Screen changed. Checking again.")
+            let stale = EyeRecovery.screenChanged
             var cardStart: Date?
             var cardTime: TimeInterval = 0
             let check: () -> String? = { [weak self] in
@@ -1067,15 +1080,22 @@ struct EyeLagRow: Encodable {
                     self.host.refreshPanel()
                 } else if let cardStart { cardTime += Date().timeIntervalSince(cardStart) }
             }) {
-                if reason == stale {
+                if reason == stale && direct != nil {
                     turns.mark(scope, step: index, .cancelled)
-                    if direct != nil { return .failed(L("화면이 바뀌어 입력을 취소했어.", "Screen changed. Input cancelled.")) }
-                    if staleAgain() { return .failed(restless) }
+                    return .failed(L("화면이 바뀌어 입력을 취소했어.", "Screen changed. Input cancelled."))
+                }
+                let reason = usingCloud ? Self.unsafeStale(action, reason) ?? reason : reason
+                switch recovery.next(.guarded(reason), step: EyeRecovery.describe(action), before: tally.lastRan, isDirect: direct != nil, cloud: usingCloud) {
+                case .retry(let note):
+                    turns.mark(scope, step: index, .cancelled)
+                    tally.retry(note, forget: usingCloud)
                     keySeen = []
                     continue
+                case .stop(let end):
+                    turns.mark(scope, step: index, reason == stale ? .cancelled : .failed)
+                    if end == EyeRecovery.restless { return .failed(reason == stale ? restless : end) }
+                    return .failed(EyeStepCheck.failureLine(stepIndex: index, label: Self.describe(action), why: reason))
                 }
-                turns.mark(scope, step: index, .failed)
-                return .failed(EyeStepCheck.failureLine(stepIndex: index, label: Self.describe(action), why: reason))
             }
             let beforeState = EyeStepCheck.capture(screenChanged: false)
             let result = await EyeHands.perform(action, scope: hands)
@@ -1105,6 +1125,13 @@ struct EyeLagRow: Encodable {
                 // The second half only after the first was confirmed and the user took nothing over meanwhile; it counts
                 // as an action of its own.
                 if let second = bundledSecond, stepVerificationNote.isEmpty, !userActed(since: looked), tally.beginSecond() {
+                    // The first half is recorded as done before the model hears why the second was not.
+                    func secondFailed(_ failure: EyeRecovery.Failure) -> EyeRecovery.Verdict {
+                        tally.did(action, summary: summary, message: result.message, ran: true, checked: stepVerificationNote)
+                        let verdict = recovery.next(failure, step: EyeRecovery.describe(second), before: tally.lastRan, isDirect: false, cloud: true)
+                        if case .retry(let note) = verdict { tally.retry(note, forget: true) }
+                        return verdict
+                    }
                     try? await Task.sleep(nanoseconds: 120_000_000)
                     guard live else { return gone }
                     let secondLooked = Date()
@@ -1132,6 +1159,10 @@ struct EyeLagRow: Encodable {
                             self.host.refreshPanel()
                         } else if let card2Start { card2Time += Date().timeIntervalSince(card2Start) }
                     }) {
+                        // Cloud: the first half stays done; nothing was typed yet, so the model looks again (3/9).
+                        if usingCloud, case .retry = secondFailed(.guarded(Self.unsafeStale(second, why2) ?? why2)) {
+                            turns.mark(scope, step: secondIdx, .cancelled); keySeen = []; continue
+                        }
                         turns.mark(scope, step: secondIdx, .failed)
                         return .failed(EyeStepCheck.failureLine(stepIndex: secondIdx, label: Self.describe(second), why: why2))
                     }
@@ -1140,32 +1171,48 @@ struct EyeLagRow: Encodable {
                     timing.approvalMS += Int(card2Time * 1000)
                     turns.mark(scope, step: secondIdx, res2.done ? .done : .failed)
                     if !res2.done {
+                        if usingCloud, case .retry = secondFailed(.notDone(res2.message, partial: EyeRecovery.midway(second, res2.message))) { keySeen = []; continue }
                         return .failed(EyeStepCheck.failureLine(stepIndex: secondIdx, label: Self.describe(second), why: res2.message))
                     }
-                    _ = await verifyStep(second, before: beforeSecondState, sinceVersions: beforeSecond, eyes: eyes)
+                    let verified2 = await verifyStep(second, before: beforeSecondState, sinceVersions: beforeSecond, eyes: eyes)
                     lastDoneSummaries.append(Self.name(second))
-                    tally.didSecond(second)
+                    if case .unconfirmed = verified2 { tally.didSecond(second, checked: L(" (확인 못 함)", " (unconfirmed)")) } else { tally.didSecond(second) }
                 }
                 if direct != nil {
                     step += 1
                     if step >= ruled && !modelled && appendedClauses.isEmpty { return .done(result.message) }
                     if case .openApp(let app) = action { await waitForFront(app) }
-                    tally.didRule(summary, message: result.message, checked: stepVerificationNote)
+                    tally.didRule(action, summary: summary, message: result.message, checked: stepVerificationNote)
                     continue
                 }
                 if EyeHands.clickLabel(goal) != nil && appendedClauses.isEmpty { return .done(result.message) }
             }
             // The model hears what happened; a refusal by the user or Esc ends the goal.
-            tally.did(summary, message: result.message, ran: result.done, checked: stepVerificationNote)
+            tally.did(action, summary: summary, message: result.message, ran: result.done, checked: stepVerificationNote)
             if !result.done {
-                if result.message == stale, direct == nil, name != "type", name != "drag" {
-                    if staleAgain() { return .failed(restless) }
-                    keySeen = []; continue
+                switch recovery.next(.notDone(result.message, partial: EyeRecovery.midway(action, result.message)), step: EyeRecovery.describe(action), before: tally.lastRan,
+                                     isDirect: direct != nil, cloud: usingCloud) {
+                case .retry(let note): tally.retry(note, forget: usingCloud); keySeen = []; continue
+                case .stop(let end):
+                    if end == EyeRecovery.restless { return .failed(result.message == stale ? restless : end) }
+                    return .failed(EyeStepCheck.failureLine(stepIndex: index, label: Self.describe(action), why: result.message))
                 }
-                return .failed(EyeStepCheck.failureLine(stepIndex: index, label: Self.describe(action), why: result.message))
             }
         }
         return gone
+    }
+
+    /// guardAction says "target changed" also when Accessibility access went away or typing would go into a password
+    /// field: those are no target change to look at again, so their own (final) reason.
+    @MainActor static func unsafeStale(_ action: EyeHands.Action, _ why: String) -> String? {
+        guard why == EyeRecovery.targetChanged else { return nil }
+        if !AXIsProcessTrusted() { return L("손쉬운 사용 권한과 앞의 앱을 확인하세요.", "Check Accessibility access and the front app.") }
+        switch action {
+        case .type, .key:
+            if MacControl.secureFocus() { return L("비밀번호 칸에는 입력할 수 없어요.", "Password fields cannot be typed into.") }
+        default: break
+        }
+        return nil
     }
 
     /// W13: polls up to 1.5 s after a step for the expected signal (front app, window title, AX focus/value, or screen).

@@ -939,14 +939,15 @@ final class FakeEyeBrain: EyeBrain, @unchecked Sendable {
 /// Recording), AX marks and EyeHands (Accessibility, cards). So this runs its skeleton around what does not:
 /// real are EyeGoalState (answer → action and bundle, wait and action limits, the same input twice, the note and the
 /// steps done so far the model reads) and EyeAnswerMap; faked are looking (fixed `marks`, no re-look on change), the
-/// label check, guardAction and its cards, perform (`perform` says whether it ran) and verifyStep (always confirmed).
-/// Not the loop's: an action not done ends here with `perform`'s message, while EyeRun retries its own "screen changed"
-/// (staleAgain) and words other failures with EyeStepCheck.failureLine; a shared rule for both is 3/9 (EyeRecovery).
-/// `answer` is a FakeEyeBrain's decide or a cloud step through FakeClaude. The outcome, and every action performed.
+/// label check, guardAction and its cards (`guarded` gives its refusal), perform (`perform` says whether it ran) and
+/// verifyStep (always confirmed). Failures go through EyeRecovery as in the loop; a stop ends with the plain reason
+/// (EyeRun words it with EyeStepCheck.failureLine). `answer` is a FakeEyeBrain's decide or a cloud step through
+/// FakeClaude. The outcome, and every action performed.
 func eyeGoal(_ goal: String, marks: EyeMarkSnapshot?, cloud: Bool, limit: Int = 15, apps: [EyeAppInfo] = [],
              answer: (String) -> Result<EyeAnswer, EyeFailure>,
+             guarded: (EyeHands.Action) -> String? = { _ in nil },
              perform: (EyeHands.Action) -> (ran: Bool, message: String) = { _ in (true, "Done") }) -> (EyeOutcome, [EyeHands.Action]) {
-    var tally = EyeGoalState(), performed: [EyeHands.Action] = []
+    var tally = EyeGoalState(), recovery = EyeRecovery(), performed: [EyeHands.Action] = []
     let screen = marks?.display ?? CGRect(x: 0, y: 0, width: 1512, height: 982)
     let markNote = marks.map { EyeMarks.promptLines($0) }.flatMap { $0.isEmpty ? nil : $0 + "\n" } ?? ""
     for _ in 0..<30 {
@@ -965,21 +966,52 @@ func eyeGoal(_ goal: String, marks: EyeMarkSnapshot?, cloud: Bool, limit: Int = 
         case .ask(let text): return (.asked(text), performed)
         case .point(_, _, _, let shown): return (.shown(shown), performed)
         case .stop(let why): return (.failed(why), performed)
+        case .cannot(let raw, let why):
+            switch recovery.next(.cannot(why), step: raw, before: tally.lastRan, isDirect: false, cloud: cloud) {
+            case .retry(let note): tally.retry(note, forget: false); continue
+            case .stop(let end): return (.failed(end == EyeRecovery.restless ? end : why), performed)
+            }
         }
-        if let why = tally.begin(first, cloud: cloud, limit: limit) { return (.failed(why), performed) }
+        let step = EyeRecovery.describe(first)
+        if let why = tally.begin(first, cloud: cloud, limit: limit) {
+            guard why == EyeRecovery.repeating else { return (.failed(why), performed) }
+            switch recovery.next(.repeated, step: step, before: tally.lastRan, isDirect: false, cloud: cloud) {
+            case .retry(let note): tally.retry(note, forget: false); continue
+            case .stop(let end): return (.failed(end), performed)
+            }
+        }
+        if let why = guarded(first) {
+            switch recovery.next(.guarded(why), step: step, before: tally.lastRan, isDirect: false, cloud: cloud) {
+            case .retry(let note): tally.retry(note, forget: cloud); continue
+            case .stop(let end): return (.failed(end), performed)
+            }
+        }
         let result = perform(first)
         performed.append(first)
         if result.ran, let second, tally.beginSecond() {
             let next = perform(second)
             performed.append(second)
-            guard next.ran else { return (.failed(next.message), performed) }
+            guard next.ran else {
+                if cloud {
+                    tally.did(first, summary: EyeGoalState.name(first), message: result.message, ran: true, checked: "")
+                    let verdict = recovery.next(.notDone(next.message, partial: EyeRecovery.midway(second, next.message)),
+                                                step: EyeRecovery.describe(second), before: tally.lastRan, isDirect: false, cloud: true)
+                    if case .retry(let note) = verdict { tally.retry(note, forget: true); continue }
+                }
+                return (.failed(next.message), performed)
+            }
             tally.didSecond(second)
         }
         // As the loop: a mark is named by its number, any other model action by its raw answer.
         let summary: String
         if case .mark = first { summary = EyeGoalState.name(first) } else { summary = a.raw }
-        tally.did(summary, message: result.message, ran: result.ran, checked: "")
-        if !result.ran { return (.failed(result.message), performed) }
+        tally.did(first, summary: summary, message: result.message, ran: result.ran, checked: "")
+        if !result.ran {
+            switch recovery.next(.notDone(result.message, partial: EyeRecovery.midway(first, result.message)), step: step, before: tally.lastRan, isDirect: false, cloud: cloud) {
+            case .retry(let note): tally.retry(note, forget: cloud); continue
+            case .stop(let end): return (.failed(end), performed)
+            }
+        }
     }
     return (.failed("too many steps"), performed)
 }
@@ -1093,14 +1125,18 @@ func testEyeCloudCLI() {
     let idle = FakeEyeBrain([])
     let (idleEnd, _) = eyeGoal("g", marks: nil, cloud: true) { idle.decide(goal: "g", note: $0, maxTokens: 64, fromCheckpoint: nil, restoreAfter: false) }
     expect(idleEnd == .failed(L("할 일을 찾지 못했어.", "Found nothing to do.")) && idle.asked.count == 3, "fake brain: a cloud goal ends on its third wait")
-    let twice = FakeEyeBrain([.success(FakeEyeBrain.answer("key", text: "cmd+l")), .success(FakeEyeBrain.answer("key", text: "cmd+l"))])
+    // 3/9: the same input again is not done; the model hears it was done, and a second time ends the goal.
+    let twice = FakeEyeBrain(Array(repeating: .success(FakeEyeBrain.answer("key", text: "cmd+l")), count: 3))
     let (twiceEnd, twiceRan) = eyeGoal("g", marks: nil, cloud: true) { twice.decide(goal: "g", note: $0, maxTokens: 64, fromCheckpoint: nil, restoreAfter: false) }
-    expect(twiceEnd == .failed(L("같은 동작을 되풀이하려 해서 멈췄어.", "Stopped before repeating the same input.")) && twiceRan == [.key("cmd+l")],
-           "fake brain: the same input twice stops")
+    expect(twiceEnd == .failed(L("같은 동작을 되풀이하려 해서 멈췄어.", "Stopped before repeating the same input.")) && twiceRan == [.key("cmd+l")]
+           && twice.asked.count == 3 && twice.asked[2].note.hasSuffix("You already did key cmd+l; it is done. Choose the next step."),
+           "fake brain: the same input again is told once, then stops: \(twice.asked.map(\.note))")
     let refused = FakeEyeBrain([.success(FakeEyeBrain.answer("click_type", mark: 7, text: "x"))])
+    let notAllowed = L("허락을 받지 못했어요.", "Not allowed.")
     let (refusedEnd, refusedRan) = eyeGoal("g", marks: marks, cloud: true, answer: { refused.decide(goal: "g", note: $0, maxTokens: 64, fromCheckpoint: nil, restoreAfter: false) },
-                                           perform: { _ in (false, "The app or target changed.") })
-    expect(refusedEnd == .failed("The app or target changed.") && refusedRan.count == 1, "fake brain: a first half not done ends the goal before typing")
+                                           perform: { _ in (false, notAllowed) })
+    expect(refusedEnd == .failed(notAllowed) && refusedRan.count == 1 && refused.asked.count == 1,
+           "fake brain: a first half the user refused ends the goal before typing")
     let capped = FakeEyeBrain([.success(FakeEyeBrain.answer("click_type", mark: 7, text: "x"))])
     let (_, cappedRan) = eyeGoal("g", marks: marks, cloud: true, limit: 1) { capped.decide(goal: "g", note: $0, maxTokens: 64, fromCheckpoint: nil, restoreAfter: false) }
     expect(cappedRan == [.mark(7, label: "To", right: false, double: false)], "fake brain: a bundle's second half counts under the same cap")
@@ -1112,4 +1148,142 @@ func testEyeCloudCLI() {
     cliCalls.enumerated().forEach { checkCall($0.element, "loop call \($0.offset + 1)") }
     expect(cliEnd == .done("ok") && cliRan.count == 2 && cliCalls.count == 2 && cliCalls[1].prompt.contains("Done so far: type; click #7"),
            "fake CLI loop: two calls, the second told what was done")
+}
+
+/// 3/9: EyeRecovery's classes (cloud, local, rule step), its limits, and the loop skeleton: a click whose target changed
+/// goes back to the model with a "Not done" line instead of ending the goal.
+func testEyeRecovery() {
+    typealias R = EyeRecovery
+    let changed = L("앱이나 조작 대상이 바뀌었어요.", "The app or target changed.")   // EyeHands.guardAction's stale
+    let before = "click #3 \"Accept all\" (confirmed)"
+    func cloud(_ f: R.Failure) -> R.Verdict { R.classify(reason: f, step: "click #5 \"Close\"", before: before, isDirect: false, cloud: true) }
+    func local(_ f: R.Failure) -> R.Verdict { R.classify(reason: f, step: "click #5 \"Close\"", before: nil, isDirect: false, cloud: false) }
+    func isRetry(_ v: R.Verdict) -> Bool { if case .retry = v { return true }; return false }
+
+    // Cloud: what the model can fix goes back to it with the action, its label, the step before and its check.
+    let trimmed = changed.trimmingCharacters(in: CharacterSet(charactersIn: "."))
+    expect(cloud(.guarded(changed)) == .retry("Not done: click #5 \"Close\" — \(trimmed). Before it: \(before). Look at the new screen and choose again."),
+           "cloud: guardAction's stale is a Not done note: \(cloud(.guarded(changed)))")
+    expect(cloud(.guarded(R.screenChanged)) != .stop(R.screenChanged) && isRetry(cloud(.guarded(R.screenChanged))), "cloud: the loop's own stale too")
+    if case .retry(let note) = cloud(.cannot("The model's action cannot be done: {}")) {
+        expect(note.hasPrefix("Not done: click #5") && note.hasSuffix("choose again."), "cloud: an answer with no action: \(note)")
+    } else { expect(false, "cloud: an answer with no action is retried") }
+    expect(isRetry(cloud(.notDone("Could not find target #5.", partial: false))), "cloud: an action not done")
+    expect(isRetry(cloud(.notDone(L("그 자리의 버튼이 바뀌었어요. 화면을 다시 보세요.", "What is at that point has changed. Look at the screen again."), partial: false))),
+           "cloud: what is at the point changed")
+    expect(cloud(.repeated) == .retry("You already did click #5 \"Close\"; it is done. Choose the next step."), "cloud: the same input again")
+    expect(cloud(.notDone(changed, partial: true)) == .stop(changed), "cloud: typing or a drag cut midway still ends the goal")
+    expect(R.midway(.type("x"), R.screenChanged) && R.midway(.drag(.zero, to: CGPoint(x: 9, y: 9)), changed)
+           && !R.midway(.type("x"), L("줄바꿈은 입력하지 않아요. Return은 key로 따로 눌러요.", "No newlines in typing: Return is its own key."))
+           && !R.midway(.key("cmd+l"), changed), "midway: only typing or a drag stopped by a change; a refusal before any event did nothing")
+    expect(isRetry(cloud(.cannot("The model's action cannot be done: {\"action\": \"open_app\", \"app\": \"1Password\"}"))),
+           "cloud: the model's own words in an unusable answer are no refusal (1Password)")
+    expect(R.classify(reason: .repeated, step: "click #5 \"Close\"", before: "click #5 \"Close\" (unconfirmed)", isDirect: false, cloud: true)
+           == .retry("You already did click #5 \"Close\" (unconfirmed); it is not done twice. Check the new screen and choose the next step."),
+           "cloud: the same input again after an unconfirmed step says so")
+    var bundle = EyeGoalState()
+    bundle.didSecond(.type("San Francisco"), checked: " (unconfirmed)")
+    bundle.did(.mark(7, label: "To", right: false, double: false), summary: "click #7", message: "Done", ran: true, checked: "")
+    expect(bundle.lastRan == "click #7 \"To\" (confirmed) then type (unconfirmed)", "the step before: both halves of a bundle with their checks: \(bundle.lastRan ?? "")")
+
+    // Never tried again: the user's no, Esc/Stop, permission, safety refusals (both languages).
+    let finals = ["Not allowed.", "허락을 받지 못했어요.",
+                  "Not allowed (refused or no answer in 60 seconds). Do not retry; say in your result that permission was not given.",
+                  "허락을 못 받았어요(거절 또는 60초 무응답). 다시 시도하지 말고 결과에 \"허락을 못 받았다\"고 남기세요.",
+                  "The user did not allow this app in this answer. Do not retry; say so in your result.",
+                  "The user stopped it.", "사용자가 멈췄어요.", "Mac control for this answer has ended.",
+                  "Accessibility access is off. In AI Settings, turn on Accessibility for AI Illuminati.", "손쉬운 사용 권한과 앞의 앱을 확인하세요.",
+                  "Check Accessibility access and the front app.", "Screen Recording access is off. Use AI Settings to turn it on.",
+                  "This AI has this feature off (AI Settings).", "Password fields cannot be typed into. Ask the user to type it themselves.",
+                  "Stopped: the app changed or a password field took the focus.", "An AI Illuminati window covers the target.",
+                  "Another AI (Codex) is using the screen. Try again after its answer ends.",
+                  "The user kept using the mouse or keyboard. Try again a little later."]
+    for why in finals {
+        expect(cloud(.guarded(why)) == .stop(why) && cloud(.notDone(why, partial: false)) == .stop(why), "final: \(why)")
+    }
+    for why in ["That key is not allowed: cmd+w", "Could not find target #5.", "Could not verify the Accessibility target.", changed] {
+        expect(!R.isFinal(why), "not final: \(why)")
+    }
+
+    // A rule step (direct) never recovers; the local model keeps its old rule (its own stale only, no note).
+    expect(R.classify(reason: .guarded(R.screenChanged), step: "x", before: nil, isDirect: true, cloud: true) == .stop(R.screenChanged)
+           && R.classify(reason: .notDone("Could not find target #5.", partial: false), step: "x", before: nil, isDirect: true, cloud: true)
+              == .stop("Could not find target #5."), "direct: stops")
+    expect(local(.guarded(R.screenChanged)) == .retry("") && local(.notDone(R.screenChanged, partial: false)) == .retry("")
+           && local(.notDone(R.screenChanged, partial: true)) == .stop(R.screenChanged), "local: its own stale is looked at again")
+    expect(local(.guarded(changed)) == .stop(changed) && local(.cannot("c")) == .stop("c") && local(.repeated) == .stop(R.repeating)
+           && local(.notDone("Could not find target #5.", partial: false)) == .stop("Could not find target #5."), "local: everything else stops")
+
+    // Limits: three recoveries a goal (a thrown-away paid answer counts), the same input again once; local uncounted.
+    var r = R()
+    for i in 1...3 { expect(isRetry(r.next(.guarded(changed), step: "s", before: nil, isDirect: false, cloud: true)), "recovery \(i)") }
+    expect(r.next(.guarded(changed), step: "s", before: nil, isDirect: false, cloud: true) == .stop(R.restless), "the fourth stops")
+    var spent = R()
+    expect(spent.spend() && spent.spend() && isRetry(spent.next(.cannot("c"), step: "s", before: nil, isDirect: false, cloud: true))
+           && spent.next(.cannot("c"), step: "s", before: nil, isDirect: false, cloud: true) == .stop(R.restless), "a thrown-away answer counts")
+    var twice = R()
+    expect(isRetry(twice.next(.repeated, step: "s", before: nil, isDirect: false, cloud: true))
+           && twice.next(.repeated, step: "s", before: nil, isDirect: false, cloud: true) == .stop(R.repeating), "the same input again: once")
+    var localR = R()
+    for _ in 1...10 { _ = localR.next(.guarded(R.screenChanged), step: "s", before: nil, isDirect: false, cloud: false) }
+    expect(localR.used == 0 && localR.next(.guarded(R.screenChanged), step: "s", before: nil, isDirect: false, cloud: false) == .retry(""),
+           "local: not counted")
+
+    // The loop skeleton (the 2/9 frame): cookie banner accepted, then "close" #5 meets a changed target. The goal goes on:
+    // the second call reads the Not done line, then the model clicks it again (allowed: it was not done) and is done.
+    let display = CGRect(x: 0, y: 0, width: 1512, height: 982)
+    let marks = EyeMarkSnapshot(appBundle: "com.apple.Safari", appPID: 1, display: display,
+                                marks: [EyeMark(number: 3, role: "AXButton", label: "Accept all", box: CGRect(x: 100, y: 100, width: 80, height: 24)),
+                                        EyeMark(number: 5, role: "AXButton", label: "Close", box: CGRect(x: 300, y: 100, width: 24, height: 24))])
+    let close = EyeHands.Action.mark(5, label: "Close", right: false, double: false)
+    let brain = FakeEyeBrain([.success(FakeEyeBrain.answer("click", mark: 3)), .success(FakeEyeBrain.answer("click", mark: 5)),
+                              .success(FakeEyeBrain.answer("click", mark: 5)), .success(FakeEyeBrain.answer("done", text: "닫았어"))])
+    var guards = 0
+    let (end, ran) = eyeGoal("쿠키 배너 수락하고 모달 닫아", marks: marks, cloud: true,
+                             answer: { brain.decide(goal: "g", note: $0, maxTokens: 64, fromCheckpoint: nil, restoreAfter: false) },
+                             guarded: { action in
+                                 guard action == close else { return nil }
+                                 guards += 1
+                                 return guards == 1 ? changed : nil
+                             })
+    let notes = brain.asked.map(\.note)
+    expect(end == .done("닫았어") && ran == [.mark(3, label: "Accept all", right: false, double: false), close],
+           "skeleton: the goal goes on after the target changed: \(end) \(ran)")
+    expect(notes.count == 4 && notes[2].contains("Not done: click #5 \"Close\" — \(trimmed).")
+           && notes[2].contains("Before it: click #3 \"Accept all\" (confirmed).") && notes[2].hasSuffix("Look at the new screen and choose again."),
+           "skeleton: the call after the change reads the Not done line: \(notes)")
+    // The first answer itself: click #5, target changed, the second call has the Not done line.
+    let first = FakeEyeBrain([.success(FakeEyeBrain.answer("click", mark: 5)), .success(FakeEyeBrain.answer("done", text: "ok"))])
+    let (firstEnd, firstRan) = eyeGoal("모달 닫아", marks: marks, cloud: true,
+                                       answer: { first.decide(goal: "g", note: $0, maxTokens: 64, fromCheckpoint: nil, restoreAfter: false) },
+                                       guarded: { _ in changed })
+    expect(firstEnd == .done("ok") && firstRan.isEmpty && first.asked.count == 2
+           && first.asked[1].note.hasSuffix("Not done: click #5 \"Close\" — \(trimmed). Look at the new screen and choose again."),
+           "skeleton: 1st answer click #5 → target changed → 2nd call's note has Not done: \(first.asked.map(\.note))")
+    // The same on the local model: unchanged, the goal ends there.
+    let localBrain = FakeEyeBrain([.success(FakeEyeBrain.answer("click", mark: 5))])
+    let (localEnd, _) = eyeGoal("모달 닫아", marks: marks, cloud: false,
+                                answer: { localBrain.decide(goal: "g", note: $0, maxTokens: 64, fromCheckpoint: nil, restoreAfter: false) },
+                                guarded: { _ in changed })
+    expect(localEnd == .failed(changed) && localBrain.asked.count == 1, "skeleton: the local model still ends on the target change")
+    // A target that keeps changing: three recoveries, then the goal ends.
+    let restless = FakeEyeBrain(Array(repeating: .success(FakeEyeBrain.answer("click", mark: 5)), count: 5))
+    let (restlessEnd, _) = eyeGoal("모달 닫아", marks: marks, cloud: true,
+                                   answer: { restless.decide(goal: "g", note: $0, maxTokens: 64, fromCheckpoint: nil, restoreAfter: false) },
+                                   guarded: { _ in changed })
+    expect(restlessEnd == .failed(R.restless) && restless.asked.count == 4, "skeleton: the fourth failure ends the goal")
+    // A click_type whose typing is refused before any key goes out: the click stays done, the model hears why.
+    let half = FakeEyeBrain([.success(FakeEyeBrain.answer("click_type", mark: 5, text: "x")), .success(FakeEyeBrain.answer("done", text: "ok"))])
+    let tooLong = L("한 번에 1000자까지 입력할 수 있어요.", "Up to 1000 characters at a time.")   // refused before any event
+    let (halfEnd, halfRan) = eyeGoal("모달 닫아", marks: marks, cloud: true,
+                                     answer: { half.decide(goal: "g", note: $0, maxTokens: 64, fromCheckpoint: nil, restoreAfter: false) },
+                                     perform: { action in if case .type = action { return (false, tooLong) }; return (true, "Done") })
+    expect(halfEnd == .done("ok") && halfRan == [close, .type("x")] && half.asked.count == 2
+           && half.asked[1].note.contains("Not done: type — ") && half.asked[1].note.contains("Before it: click #5 \"Close\" (confirmed)."),
+           "skeleton: a second half refused before typing goes back with the first half done: \(half.asked.map(\.note))")
+    // An answer that maps to no action goes back too.
+    let unknown = FakeEyeBrain([.success(FakeEyeBrain.answer("click", mark: 99)), .success(FakeEyeBrain.answer("done", text: "ok"))])
+    let (unknownEnd, _) = eyeGoal("모달 닫아", marks: marks, cloud: true) { unknown.decide(goal: "g", note: $0, maxTokens: 64, fromCheckpoint: nil, restoreAfter: false) }
+    expect(unknownEnd == .done("ok") && unknown.asked.count == 2 && unknown.asked[1].note.contains("Not done: "),
+           "skeleton: an answer with no action is told and looked at again: \(unknown.asked.map(\.note))")
 }

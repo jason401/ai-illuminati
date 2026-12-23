@@ -269,7 +269,7 @@ public enum EyeHands {
     // The point is known only after inference. Pin it before asking permission, then test again at dispatch.
     @MainActor public static func guardAction(_ action: Action, scope: UUID, seen: Observation,
                                               check: @escaping () -> String?, card: @escaping (Bool) -> Void) -> String? {
-        let stale = L("앱이나 조작 대상이 바뀌었어요.", "The app or target changed.")
+        let stale = EyeRecovery.targetChanged
         let covered = L("AI Illuminati 창이 대상을 가리고 있어요.", "An AI Illuminati window covers the target.")
         let point: CGPoint?
         var destination: CGPoint?

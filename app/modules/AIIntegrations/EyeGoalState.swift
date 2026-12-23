@@ -13,6 +13,7 @@ struct EyeGoalState {
         case ask(String)
         case wait(invalid: Bool)
         case stop(String)
+        case cannot(raw: String, why: String)   // an answer that maps to no action: EyeRecovery decides
         case act(EyeHands.Action, then: EyeHands.Action?)
     }
 
@@ -20,6 +21,9 @@ struct EyeGoalState {
     /// What happened in the last step, for the model ("Done: …", "Not done: …"); empty after a wait.
     private(set) var note = ""
     private(set) var done: [String] = []
+    /// The last action that ran and its check, for a recovery note ("click #3 \"Accept\" (confirmed)").
+    private(set) var lastRan: String?
+    private var secondRan: String?
     private var previous: EyeHands.Action?
     private var cap = 0                          // the cap of the last begin, also for its bundle's second half
 
@@ -60,7 +64,7 @@ struct EyeGoalState {
             return .stop(L("질문 답하기에서는 화면을 조작하지 않아. 화면에서 확실히 못 찾았어.", "Questions never interact with the screen; could not find the answer clearly."))
         }
         guard a.valid, let proposed = EyeAnswerMap.action(a, screen: screen, marks: marks, apps: apps) else {
-            return .stop(L("모델이 고른 행동을 할 수 없어: ", "The model's action cannot be done: ") + String(a.raw.prefix(80)))
+            return .cannot(raw: String(a.raw.prefix(80)), why: L("모델이 고른 행동을 할 수 없어: ", "The model's action cannot be done: ") + String(a.raw.prefix(80)))
         }
         let second = Self.bundle(a, marks: marks).flatMap { $0.actions.count == 2 ? $0.actions[1] : nil }
         return .act(proposed, then: second)
@@ -74,7 +78,7 @@ struct EyeGoalState {
         if action == previous {
             switch action {
             case .scroll: break
-            default: return L("같은 동작을 되풀이하려 해서 멈췄어.", "Stopped before repeating the same input.")
+            default: return EyeRecovery.repeating
             }
         }
         previous = action
@@ -87,16 +91,33 @@ struct EyeGoalState {
         actions += 1
         return true
     }
-    mutating func didSecond(_ action: EyeHands.Action) { done.append(Self.name(action)) }
+    /// A bundle's second half done; `checked` is its verifyStep note.
+    mutating func didSecond(_ action: EyeHands.Action, checked: String = "") {
+        done.append(Self.name(action))
+        secondRan = Self.name(action) + Self.confirmed(checked)
+    }
     /// A rule step done; `checked` is verifyStep's note (empty when confirmed).
-    mutating func didRule(_ summary: String, message: String, checked: String) {
+    mutating func didRule(_ action: EyeHands.Action, summary: String, message: String, checked: String) {
         done.append(summary + checked)
         note = "Done: " + message + checked
+        ran(action, checked: checked)
     }
     /// The model's action ran (or not): the last six steps and the result, for the next answer.
-    mutating func did(_ summary: String, message: String, ran: Bool, checked: String) {
+    mutating func did(_ action: EyeHands.Action, summary: String, message: String, ran: Bool, checked: String) {
         done = Array((done + [summary + (ran ? checked : " (not done)")]).suffix(6))
         note = (ran ? "Done: " : "Not done: ") + message + checked
+        if ran { self.ran(action, checked: checked) } else { secondRan = nil }
+    }
+    private mutating func ran(_ action: EyeHands.Action, checked: String) {
+        lastRan = EyeRecovery.describe(action) + Self.confirmed(checked) + (secondRan.map { " then " + $0 } ?? "")
+        secondRan = nil
+    }
+    private static func confirmed(_ checked: String) -> String { checked.isEmpty ? " (confirmed)" : " (unconfirmed)" }
+    /// A failure the goal recovers from (EyeRecovery): the model reads `note` next. An action not done may come again
+    /// (`forget`); the same input again stays refused.
+    mutating func retry(_ note: String, forget: Bool) {
+        if forget { previous = nil }
+        if !note.isEmpty { self.note = note }
     }
 
     /// W13: a short same-target bundle (`click_type` or `key_type`) from a model answer.

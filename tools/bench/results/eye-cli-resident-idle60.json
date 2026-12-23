@@ -1,0 +1,356 @@
+{
+ "date": "2026-12-23 16:30",
+ "cli": "2.1.300 (Claude Code)",
+ "flags": [
+  "-p",
+  "--tools",
+  "",
+  "--no-session-persistence",
+  "--safe-mode",
+  "--strict-mcp-config",
+  "--mcp-config",
+  "{\"mcpServers\":{}}",
+  "--no-chrome",
+  "--input-format",
+  "stream-json",
+  "--output-format",
+  "stream-json",
+  "--verbose",
+  "--include-partial-messages",
+  "--model",
+  "haiku",
+  "--effort",
+  "low"
+ ],
+ "screen_px": [
+  1280,
+  831
+ ],
+ "prompt_chars": 5586,
+ "summary": {
+  "spare": {
+   "n": 4,
+   "errors": 0,
+   "first_token_s": {
+    "p50": 1.55,
+    "p90": 2.1,
+    "min": 1.37,
+    "max": 2.3
+   },
+   "result_s": {
+    "p50": 1.83,
+    "p90": 2.34,
+    "min": 1.74,
+    "max": 2.52
+   },
+   "exit_s": {
+    "p50": 2.49,
+    "p90": 2.95,
+    "min": 2.4,
+    "max": 3.12
+   },
+   "api_s": {
+    "p50": 1.8,
+    "p90": 2.31,
+    "min": 1.7,
+    "max": 2.49
+   },
+   "overhead_s": {
+    "p50": 0.03,
+    "p90": 0.04,
+    "min": 0.03,
+    "max": 0.04
+   },
+   "tail_s": {
+    "p50": 0.65,
+    "p90": 0.67,
+    "min": 0.6,
+    "max": 0.67
+   },
+   "init_s": {
+    "p50": 0.02,
+    "p90": 0.02,
+    "min": 0.01,
+    "max": 0.02
+   },
+   "idle_s": {
+    "p50": 60.1,
+    "p90": 60.1,
+    "min": 60.1,
+    "max": 60.1
+   },
+   "rss_mb": {
+    "p50": 205.0,
+    "p90": 205.0,
+    "min": 204,
+    "max": 205
+   },
+   "input": {
+    "p50": 2.0,
+    "min": 2,
+    "max": 2
+   },
+   "cache_read": {
+    "p50": 2348.0,
+    "min": 2348,
+    "max": 2348
+   },
+   "cache_write": {
+    "p50": 4279.0,
+    "min": 4279,
+    "max": 4279
+   },
+   "output": {
+    "p50": 236.0,
+    "min": 223,
+    "max": 369
+   }
+  },
+  "cold": {
+   "n": 4,
+   "errors": 0,
+   "first_token_s": {
+    "p50": 2.11,
+    "p90": 2.28,
+    "min": 1.82,
+    "max": 2.33
+   },
+   "result_s": {
+    "p50": 2.42,
+    "p90": 2.56,
+    "min": 2.12,
+    "max": 2.61
+   },
+   "exit_s": {
+    "p50": 3.29,
+    "p90": 3.36,
+    "min": 2.89,
+    "max": 3.37
+   },
+   "api_s": {
+    "p50": 1.87,
+    "p90": 1.98,
+    "min": 1.59,
+    "max": 1.98
+   },
+   "overhead_s": {
+    "p50": 0.57,
+    "p90": 0.62,
+    "min": 0.49,
+    "max": 0.63
+   },
+   "tail_s": {
+    "p50": 0.77,
+    "p90": 0.9,
+    "min": 0.76,
+    "max": 0.95
+   },
+   "init_s": {
+    "p50": 0.21,
+    "p90": 0.21,
+    "min": 0.21,
+    "max": 0.21
+   },
+   "input": {
+    "p50": 2.0,
+    "min": 2,
+    "max": 2
+   },
+   "cache_read": {
+    "p50": 2348.0,
+    "min": 2348,
+    "max": 2348
+   },
+   "cache_write": {
+    "p50": 4279.0,
+    "min": 4279,
+    "max": 4279
+   },
+   "output": {
+    "p50": 253.0,
+    "min": 216,
+    "max": 279
+   }
+  }
+ },
+ "clear_s": null,
+ "new_session_folders": 0,
+ "account_files_changed": [
+  ".claude.json",
+  "backups/.claude.json.backup.1798010238875",
+  "backups/.claude.json.backup.1798010306438",
+  "backups/.claude.json.backup.1798010569997",
+  "backups/.claude.json.backup.1798010630936",
+  "backups/.claude.json.backup.1798010809724",
+  "backups/.claude.json.backup.1798010875440",
+  "backups/.claude.json.backup.1798010941312",
+  "backups/.claude.json.backup.1798011007784"
+ ],
+ "accounts_json_unchanged": true,
+ "rows": {
+  "spare": [
+   {
+    "first_token_s": 1.65,
+    "init_s": 0.014,
+    "result_s": 1.909,
+    "api_s": 1.877,
+    "overhead_s": 0.032,
+    "error": false,
+    "input": 2,
+    "cache_read": 2348,
+    "cache_write": 4279,
+    "output": 223,
+    "verb": "done",
+    "reply_chars": 146,
+    "reply_sha": "ea8abec232",
+    "idle_s": 60.1,
+    "rss_mb": 205,
+    "exit_s": 2.555,
+    "tail_s": 0.646,
+    "mode": "spare",
+    "step": 1
+   },
+   {
+    "first_token_s": 1.458,
+    "init_s": 0.016,
+    "result_s": 1.739,
+    "api_s": 1.704,
+    "overhead_s": 0.035,
+    "error": false,
+    "input": 2,
+    "cache_read": 2348,
+    "cache_write": 4279,
+    "output": 223,
+    "verb": "done",
+    "reply_chars": 158,
+    "reply_sha": "04a6d5889c",
+    "idle_s": 60.1,
+    "rss_mb": 204,
+    "exit_s": 2.396,
+    "tail_s": 0.657,
+    "mode": "spare",
+    "step": 2
+   },
+   {
+    "first_token_s": 1.373,
+    "init_s": 0.016,
+    "result_s": 1.754,
+    "api_s": 1.723,
+    "overhead_s": 0.031,
+    "error": false,
+    "input": 2,
+    "cache_read": 2348,
+    "cache_write": 4279,
+    "output": 249,
+    "verb": "done",
+    "reply_chars": 186,
+    "reply_sha": "e01d32dd8d",
+    "idle_s": 60.1,
+    "rss_mb": 205,
+    "exit_s": 2.426,
+    "tail_s": 0.672,
+    "mode": "spare",
+    "step": 3
+   },
+   {
+    "first_token_s": 2.296,
+    "init_s": 0.016,
+    "result_s": 2.525,
+    "api_s": 2.49,
+    "overhead_s": 0.035,
+    "error": false,
+    "input": 2,
+    "cache_read": 2348,
+    "cache_write": 4279,
+    "output": 369,
+    "verb": "done",
+    "reply_chars": 156,
+    "reply_sha": "2706a08c7d",
+    "idle_s": 60.1,
+    "rss_mb": 205,
+    "exit_s": 3.125,
+    "tail_s": 0.6,
+    "mode": "spare",
+    "step": 4
+   }
+  ],
+  "cold": [
+   {
+    "first_token_s": 2.334,
+    "init_s": 0.213,
+    "result_s": 2.609,
+    "api_s": 1.979,
+    "overhead_s": 0.63,
+    "error": false,
+    "input": 2,
+    "cache_read": 2348,
+    "cache_write": 4279,
+    "output": 279,
+    "verb": "done",
+    "reply_chars": 186,
+    "reply_sha": "3d0975005b",
+    "exit_s": 3.373,
+    "tail_s": 0.764,
+    "mode": "cold",
+    "step": 1
+   },
+   {
+    "first_token_s": 2.144,
+    "init_s": 0.215,
+    "result_s": 2.458,
+    "api_s": 1.972,
+    "overhead_s": 0.486,
+    "error": false,
+    "input": 2,
+    "cache_read": 2348,
+    "cache_write": 4279,
+    "output": 251,
+    "verb": "done",
+    "reply_chars": 171,
+    "reply_sha": "ef3cf90e56",
+    "exit_s": 3.231,
+    "tail_s": 0.773,
+    "mode": "cold",
+    "step": 2
+   },
+   {
+    "first_token_s": 2.079,
+    "init_s": 0.21,
+    "result_s": 2.386,
+    "api_s": 1.776,
+    "overhead_s": 0.61,
+    "error": false,
+    "input": 2,
+    "cache_read": 2348,
+    "cache_write": 4279,
+    "output": 255,
+    "verb": "done",
+    "reply_chars": 160,
+    "reply_sha": "5ed85556cd",
+    "exit_s": 3.341,
+    "tail_s": 0.955,
+    "mode": "cold",
+    "step": 3
+   },
+   {
+    "first_token_s": 1.822,
+    "init_s": 0.215,
+    "result_s": 2.116,
+    "api_s": 1.595,
+    "overhead_s": 0.521,
+    "error": false,
+    "input": 2,
+    "cache_read": 2348,
+    "cache_write": 4279,
+    "output": 216,
+    "verb": "done",
+    "reply_chars": 162,
+    "reply_sha": "c76604782a",
+    "exit_s": 2.892,
+    "tail_s": 0.776,
+    "mode": "cold",
+    "step": 4
+   }
+  ]
+ }
+}

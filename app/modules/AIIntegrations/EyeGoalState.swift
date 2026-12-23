@@ -89,6 +89,8 @@ struct EyeGoalState {
         lines = []
         return answers.first
     }
+    /// 7/9: lines of the last call that came while its first ones ran.
+    mutating func add(_ more: [EyeAnswer]) { queue += more }
     /// The next line of the last call, taken off the queue.
     mutating func queued() -> EyeAnswer? { queue.isEmpty ? nil : queue.removeFirst() }
     /// More than this share of the screen changed outside what a line expected (its field, its focus): the rest is stale.
@@ -97,10 +99,15 @@ struct EyeGoalState {
     /// its check failed. True when the next line may run; otherwise the rest is dropped and the model reads why.
     mutating func goOn(outside: Double, unconfirmed: Bool) -> Bool {
         guard !queue.isEmpty else { return false }
-        if outside <= Self.unexpected && !unconfirmed { return true }
+        if Self.fits(outside: outside, unconfirmed: unconfirmed) { return true }
+        drop()
+        return false
+    }
+    static func fits(outside: Double, unconfirmed: Bool) -> Bool { outside <= unexpected && !unconfirmed }
+    /// The call's other lines (come or still coming) are stale: the model reads what was done.
+    mutating func drop() {
         queue = []
         note = "Did: " + lines.joined(separator: ", ") + "; screen changed, rest dropped."
-        return false
     }
 
     /// Before an action runs (a rule step's or the model's): why not (the goal's action cap, the same input twice), or nil

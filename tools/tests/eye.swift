@@ -903,7 +903,7 @@ private func testEyeCloud() {
 /// The real ~/.claude is never named: every call gets an account folder inside AccountStore.home.
 private struct FakeClaude {
     let dir: URL, script: URL
-    struct Call { let args: [String]; let prompt: String; let pictures: Int; let configDir: String?; let files: [[String: String]] }
+    struct Call { let args: [String]; let prompt: String; let pictures: Int; let configDir: String?; let files: [[String: String]]; let pid: Int32 }
     init() {
         let fm = FileManager.default
         dir = URL(fileURLWithPath: AccountStore.home).appendingPathComponent("eye-fake-claude-\(UUID().uuidString)")
@@ -916,6 +916,10 @@ private struct FakeClaude {
     /// The replies, in call order: a text (finish) or nil (no answer: it hangs until stopped).
     func scenario(_ replies: [String?]) {
         let steps: [[String: Any]] = replies.map { $0.map { ["reply": $0, "end": "finish"] } ?? ["end": "hang"] }
+        self.steps(steps)
+    }
+    /// The calls' steps as fake_claude.py reads them (7/9: "stream", pieces at their times).
+    func steps(_ steps: [[String: Any]]) {
         try! JSONSerialization.data(withJSONObject: steps).write(to: dir.appendingPathComponent("scenario.json"))
         try? FileManager.default.removeItem(at: dir.appendingPathComponent("calls"))
     }
@@ -925,7 +929,7 @@ private struct FakeClaude {
             guard let data = try? Data(contentsOf: folder.appendingPathComponent(name)),
                   let o = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
             return Call(args: o["args"] as? [String] ?? [], prompt: o["prompt"] as? String ?? "", pictures: o["pictures"] as? Int ?? 0,
-                        configDir: o["config_dir"] as? String, files: o["files"] as? [[String: String]] ?? [])
+                        configDir: o["config_dir"] as? String, files: o["files"] as? [[String: String]] ?? [], pid: (o["pid"] as? Int).map(Int32.init) ?? 0)
         }
     }
     func use<T>(_ body: () -> T) -> T {
@@ -1255,6 +1259,134 @@ func testEyeCloudCLI() {
     expect(fourEnd == .done("ok") && fourRan.count == 4 && callsAtAction == [1, 1, 1, 1] && fourCalls.count == 2
            && fourCalls[1].prompt.contains("Done so far: click #7; ") && fourCalls[1].prompt.contains("; click #8; "),
            "fake CLI: four lines run from one call, the done on the second: \(fourRan) \(callsAtAction) \(fourCalls.map(\.prompt.count))")
+    testEyeStreaming(fake, pick: pick, png: png, form: form, check: checkCall)
+}
+
+/// 7/9: Claude's lines as it writes them. The fake CLI writes three lines 1.5 s apart as stream-json deltas: the first
+/// line reaches the caller (EyeCloud.decideStreaming) and is acted on (EyeCloudCall into EyeGoalState's queue, as the loop)
+/// before the answer ends, the later ones join the queue as they come; a call stopped while it writes leaves no process.
+private func testEyeStreaming(_ fake: FakeClaude, pick: CloudPick.Pick, png: Data, form: EyeMarkSnapshot,
+                              check: (FakeClaude.Call?, String) -> Void) {
+    let display = form.display
+    let pieces: [[String: Any]] = [["text": "{\"action\": \"click\", \"mark\": 7}\n", "pause": 0],
+                                   ["text": "{\"action\": \"type\", \"text\": \"SFO\"}\n", "pause": 1.5],
+                                   ["text": "{\"action\": \"click\", \"mark\": 8}", "pause": 1.5]]
+    func spin(_ seconds: TimeInterval, until done: () -> Bool) {
+        let deadline = Date().addingTimeInterval(seconds)
+        while Date() < deadline && !done() { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+    }
+    // As EyeController.decideCloud: decideStreaming on its own thread, its lines and then its end as events.
+    func events(_ token: DebateCancellation) -> AsyncStream<EyeCloudEvent> {
+        var out: AsyncStream<EyeCloudEvent>.Continuation!
+        let stream = AsyncStream<EyeCloudEvent> { out = $0 }
+        let sink = out!
+        Thread.detachNewThread {
+            let answer = EyeCloud.decideStreaming(pick, png: png, screen: display.size, goal: "SFO", note: "", instructions: "",
+                                                  run: RunConditions.app(pick.account), cancellation: token) { sink.yield(.lines($0.map(LocalEyeBrain.answer))) }
+            sink.yield(.end(token.isCancelled ? nil : answer.map { $0.map(LocalEyeBrain.answer) }.mapError { EyeFailure($0.message) }))
+            sink.finish()
+        }
+        return stream
+    }
+
+    // decideStreaming alone: each line once, as it comes; the result all three, the streamed ones first.
+    fake.steps([["stream": pieces, "end": "finish"]])
+    var given: [(at: Date, actions: [String])] = []
+    let lock = NSLock(), began = Date()
+    let whole = fake.use {
+        EyeCloud.decideStreaming(pick, png: png, screen: display.size, goal: "SFO", note: "", instructions: "",
+                                 run: RunConditions.app(pick.account), cancellation: DebateCancellation()) { lines in
+            lock.lock(); given.append((Date(), lines.map(\.action))); lock.unlock()
+        }
+    }
+    let ended = Date()
+    let call = fake.calls().first
+    check(call, "stream")
+    expect(call?.args.contains("--include-partial-messages") == true && call?.args.contains("--chrome") == false
+           && call?.args.contains("--no-chrome") == true, "stream: partial messages asked, no Chrome: \(call?.args ?? [])")
+    expect(given.map(\.actions) == [["click"], ["type"]] && (given.first.map { ended.timeIntervalSince($0.at) > 2.5 } ?? false)
+           && (given.first.map { $0.at.timeIntervalSince(began) } ?? 99) < ended.timeIntervalSince(began) - 2.5,
+           "stream: the first line came 3 s before the answer ended, each finished line once: \(given.map { ($0.actions, $0.at.timeIntervalSince(began)) }) end \(ended.timeIntervalSince(began))")
+    if case .success(let all) = whole {
+        expect(all.map(\.action) == ["click", "type", "click"] && all[0].mark == 7 && all[2].mark == 8 && all[0].decodeMS < all[2].decodeMS,
+               "stream: the result is every line, the first with its own earlier time: \(all.map { ($0.action, $0.decodeMS) })")
+    } else { expect(false, "stream: an answer came") }
+    // decide (no lines wanted) reads the same reply whole, without partial messages.
+    fake.steps([["stream": pieces, "end": "finish"]])
+    let plain = fake.use {
+        EyeCloud.decide(pick, png: png, screen: display.size, goal: "SFO", note: "", instructions: "", run: RunConditions.app(pick.account),
+                        cancellation: DebateCancellation())
+    }
+    expect(fake.calls().first?.args.contains("--include-partial-messages") == false && (try? plain.get().count) == 3,
+           "decide: the whole reply, no partial messages")
+
+    // The loop's way (EyeCloudCall.next for the first line, then nextLine before each later one, as EyeRun.loop): the
+    // first action runs while the CLI still writes.
+    MainActor.assumeIsolated {
+        let unset = ProcessInfo.processInfo.environment["AI_ILLUMINATI_PROJECT_PROCESS"]
+        unsetenv("AI_ILLUMINATI_PROJECT_PROCESS")
+        Answerer.toolForTests = fake.script.path
+        defer { Answerer.toolForTests = nil; if let unset { setenv("AI_ILLUMINATI_PROJECT_PROCESS", unset, 1) } }
+        let from = EyeHands.Action.mark(7, label: "From", right: false, double: false), to = EyeHands.Action.mark(8, label: "To", right: false, double: false)
+        // One goal on one call: each action recorded with whether the CLI still ran; `acting` is the action itself (it
+        // may take long), `fits` what the screen did after it. Ends with the last nextLine's result.
+        func run(_ call: EyeCloudCall, token: DebateCancellation, acting: @escaping (EyeHands.Action) async -> Void = { _ in },
+                 fits: @escaping () -> Bool = { true }) -> (acted: [(at: Date, action: EyeHands.Action, running: Bool)], end: String) {
+            var acted: [(at: Date, action: EyeHands.Action, running: Bool)] = [], end: String?
+            Task { @MainActor in
+                var tally = EyeGoalState()
+                guard case .lines(let first) = await call.next(), var a = tally.plan(first) else { end = "no line"; return }
+                while true {
+                    if case .act(let action, _) = tally.next(a, screen: display, marks: form, asking: false, pointing: false, cloud: true, limit: 15) {
+                        acted.append((Date(), action, call.running))
+                        await acting(action)
+                        tally.did(action, summary: EyeGoalState.name(action), message: "Done", ran: true, checked: "")
+                    }
+                    switch await call.nextLine(&tally, fits: fits, cancel: { token.cancel() }) {
+                    case .line(let next): a = next; continue
+                    case .none: end = "none"
+                    case .dropped: end = "dropped: " + tally.note
+                    }
+                    break
+                }
+            }
+            spin(20) { end != nil }
+            return (acted, end ?? "still running")
+        }
+        fake.steps([["stream": pieces, "end": "finish"]])
+        let token = DebateCancellation()
+        let goal = run(EyeCloudCall(events(token)), token: token)
+        expect(goal.acted.map(\.action) == [from, .type("SFO"), to] && goal.acted.first?.running == true && goal.acted[1].running
+               && !goal.acted[2].running && goal.end == "none",
+               "loop: the first two actions while the CLI still writes, the third from its end: \(goal.acted.map { ($0.action, $0.running) }) \(goal.end)")
+        if let first = goal.acted.first?.at, let last = goal.acted.last?.at {
+            expect(last.timeIntervalSince(first) > 2.5, "loop: the first action did not wait for the whole answer (\(last.timeIntervalSince(first)) s)")
+        }
+
+        // The CLI ends while the first action still runs: the lines it wrote last still run (not a new paid call).
+        let soon: [String: Any] = ["text": pieces[1]["text"]!, "pause": 0.3]
+        fake.steps([["stream": [pieces[0], soon], "end": "finish"]])
+        let quick = DebateCancellation(), quickCall = EyeCloudCall(events(quick))
+        let slow = run(quickCall, token: quick, acting: { _ in while quickCall.running { try? await Task.sleep(nanoseconds: 50_000_000) } })
+        expect(slow.acted.map(\.action) == [from, .type("SFO")] && slow.acted.first?.running == true && slow.end == "none",
+               "loop: a line that came while the first action ran is still done after the call ended: \(slow.acted.map { ($0.action, $0.running) }) \(slow.end)")
+
+        // The screen changes while the next line is still being written: the rest is dropped, the CLI stopped at once
+        // (cancelCloud), its process and picture gone, without waiting for the call's time out.
+        fake.steps([["stream": Array(pieces.prefix(1)), "end": "hang"]])
+        let stop = DebateCancellation(), hung = EyeCloudCall(events(stop))
+        var changedAt = Date.distantFuture
+        let dropped = run(hung, token: stop, acting: { _ in changedAt = Date().addingTimeInterval(0.5) }, fits: { Date() < changedAt })
+        let hungCall = fake.calls().first
+        spin(5) { !hung.running && (hungCall.map { kill($0.pid, 0) != 0 } ?? true) }
+        expect(dropped.acted.map(\.action) == [from] && dropped.end == "dropped: Did: click #7; screen changed, rest dropped."
+               && Date().timeIntervalSince(changedAt) < 5 && stop.isCancelled && !hung.running,
+               "cancel: a changed screen while the next line is written drops it and stops the call: \(dropped.end)")
+        expect(hungCall.map { $0.pid > 0 && kill($0.pid, 0) != 0 && errno == ESRCH } == true, "cancel: no fake CLI process is left (pid \(hungCall?.pid ?? 0))")
+        let path = hungCall?.files.first?["path"] ?? "/"
+        spin(5) { !FileManager.default.fileExists(atPath: (path as NSString).deletingLastPathComponent) }
+        expect(!FileManager.default.fileExists(atPath: (path as NSString).deletingLastPathComponent), "cancel: the picture's folder is gone")
+    }
 }
 
 /// 6/9: a cloud call's lines run one by one; the rest is dropped when the screen changed beyond what the line before

@@ -340,17 +340,23 @@ enum EyeBrainMode: String, CaseIterable {
         cloud = pick
         return CloudPick.title(pick)
     }
-    func decideCloud(png: Data, screen: CGSize, goal: String, note: String) async -> Result<[EyeAnswer], EyeFailure>? {
-        guard let pick = cloud else { return nil }
+    /// 7/9: Claude's lines go to the loop as each is written (EyeCloud.decideStreaming); ChatGPT's come whole at the end.
+    func decideCloud(png: Data, screen: CGSize, goal: String, note: String) -> AsyncStream<EyeCloudEvent> {
+        var out: AsyncStream<EyeCloudEvent>.Continuation!
+        let events = AsyncStream<EyeCloudEvent> { out = $0 }
+        guard let pick = cloud else { out.yield(.end(nil)); out.finish(); return events }
         let token = DebateCancellation()
         cloudCancel = token
-        let run = Self.cloudRun(pick.account), instr = EyeInstructions.promptSuffix(for: instructions)
-        let answer = await Task.detached {
-            EyeCloud.decide(pick, png: png, screen: screen, goal: goal, note: note, instructions: instr, run: run, cancellation: token)
-        }.value
-        if cloudCancel === token { cloudCancel = nil }
-        guard !token.isCancelled else { return nil }
-        return answer.map { $0.map(LocalEyeBrain.answer) }.mapError { EyeFailure($0.message) }
+        let run = Self.cloudRun(pick.account), instr = EyeInstructions.promptSuffix(for: instructions), sink = out!
+        let ended: @MainActor @Sendable () -> Void = { [weak self] in if self?.cloudCancel === token { self?.cloudCancel = nil } }
+        Task.detached {
+            let answer = EyeCloud.decideStreaming(pick, png: png, screen: screen, goal: goal, note: note, instructions: instr, run: run,
+                                                  cancellation: token) { sink.yield(.lines($0.map(LocalEyeBrain.answer))) }
+            sink.yield(.end(token.isCancelled ? nil : answer.map { $0.map(LocalEyeBrain.answer) }.mapError { EyeFailure($0.message) }))
+            sink.finish()
+            await ended()
+        }
+        return events
     }
     func cancelCloud() {
         cloudCancel?.cancel(); cloudCancel = nil

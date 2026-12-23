@@ -38,6 +38,7 @@ Answerer.Failure.missingTool | case missingTool
 Answerer.Failure.timedOut | case timedOut
 Answerer.ask(_:prompt:timeout:cancellation:images:web:session:run:progress:) | static func ask(_ account: Account, prompt: String, timeout: TimeInterval = 240, cancellation: DebateCancellation? = nil, images: [URL] = [], web: Bool = false, session: NativeSessionCall? = nil, run: RunConditions, progress: ((AnswerProgress) -> Void)? = nil) -> Result<String, Answerer.Failure>
 Answerer.chromeTools | static let chromeTools: String
+Answerer.stream(_:prompt:timeout:cancellation:images:run:onText:) | static func stream(_ account: Account, prompt: String, timeout: TimeInterval = 240, cancellation: DebateCancellation? = nil, images: [URL] = [], run: RunConditions, onText: @escaping (String) -> Void) -> Result<String, Answerer.Failure>
 Answerer.toolForTests | static var toolForTests: String?
 ClaudeUsage | enum ClaudeUsage
 ClaudeUsage.forget(_:) | static func forget(_ account: Account)
@@ -115,6 +116,7 @@ EyeCheck.run(repo:png:fixture:cancellation:progress:) | static func run(repo: St
 EyeCloud | enum EyeCloud
 EyeCloud.allowed(_:) | static func allowed(_ account: Account) -> Bool
 EyeCloud.decide(_:png:screen:goal:note:instructions:run:cancellation:wait:) | static func decide(_ pick: CloudPick.Pick, png: Data, screen: CGSize, goal: String, note: String, instructions: String, run: RunConditions, cancellation: DebateCancellation, wait: TimeInterval = timeout) -> Result<[EyeEngine.Answer], EyeEngine.Failure>
+EyeCloud.decideStreaming(_:png:screen:goal:note:instructions:run:cancellation:wait:lines:) | static func decideStreaming(_ pick: CloudPick.Pick, png: Data, screen: CGSize, goal: String, note: String, instructions: String, run: RunConditions, cancellation: DebateCancellation, wait: TimeInterval = timeout, lines: @escaping ([EyeEngine.Answer]) -> Void) -> Result<[EyeEngine.Answer], EyeEngine.Failure>
 EyeCloud.marks | static let marks: Int
 EyeCloud.most | static let most: Int
 EyeCloud.parse(_:screen:ms:) | static func parse(_ reply: String, screen: CGSize, ms: Int = 0) -> EyeEngine.Answer

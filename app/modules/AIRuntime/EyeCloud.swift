@@ -85,13 +85,18 @@ public enum EyeCloud {
     /// in the reply, as before, when no line is one): at most `most`, cut before an answer that does not fit or before a
     /// verb that must stand `alone` (that verb is kept only as the first and only answer). Empty when nothing fits.
     public static func parseAll(_ reply: String, screen: CGSize, ms: Int = 0) -> [EyeEngine.Answer] {
+        parseAll(reply, screen: screen, ms: ms, whole: true)
+    }
+    /// `whole` false: the finished lines of a reply still being written (7/9), without the one-object fallback, so what
+    /// they give is always the start of what the whole reply gives.
+    static func parseAll(_ reply: String, screen: CGSize, ms: Int, whole: Bool) -> [EyeEngine.Answer] {
         // A line counts only when it is all one object: JSON inside a sentence ("never press {…}") is not an action.
         var found = reply.split(whereSeparator: \.isNewline).compactMap { line -> ([String: Any], String)? in
             let bare = line.trimmingCharacters(in: .whitespaces)
             guard bare.hasPrefix("{"), bare.hasSuffix("}") else { return nil }
             return object(Substring(bare)).map { ($0, bare) }
         }
-        if found.isEmpty, let whole = object(Substring(reply)) { found = [(whole, reply)] }
+        if whole, found.isEmpty, let whole = object(Substring(reply)) { found = [(whole, reply)] }
         var answers: [EyeEngine.Answer] = []
         for (value, raw) in found {
             let a = answer(value, raw: raw, screen: screen, ms: ms)
@@ -193,6 +198,24 @@ public enum EyeCloud {
     public static func decide(_ pick: CloudPick.Pick, png: Data, screen: CGSize, goal: String, note: String, instructions: String,
                               run: RunConditions, cancellation: DebateCancellation,
                               wait: TimeInterval = timeout) -> Result<[EyeEngine.Answer], EyeEngine.Failure> {
+        call(pick, png: png, screen: screen, goal: goal, note: note, instructions: instructions, run: run, cancellation: cancellation,
+             wait: wait, lines: nil)
+    }
+
+    /// 7/9: `decide`, and Claude's lines as soon as each is written (stream-json with partial messages): `lines` gets the
+    /// new answers in order, on a background thread, while the model writes on (its `decodeMS` is when its line came). A
+    /// line is never given twice nor past `parseAll`'s cut. The result is every answer, as `decide`, the ones given first.
+    /// ChatGPT (Codex) answers whole: `lines` is never called and the loop runs the result.
+    public static func decideStreaming(_ pick: CloudPick.Pick, png: Data, screen: CGSize, goal: String, note: String, instructions: String,
+                                       run: RunConditions, cancellation: DebateCancellation, wait: TimeInterval = timeout,
+                                       lines: @escaping ([EyeEngine.Answer]) -> Void) -> Result<[EyeEngine.Answer], EyeEngine.Failure> {
+        call(pick, png: png, screen: screen, goal: goal, note: note, instructions: instructions, run: run, cancellation: cancellation,
+             wait: wait, lines: lines)
+    }
+
+    private static func call(_ pick: CloudPick.Pick, png: Data, screen: CGSize, goal: String, note: String, instructions: String,
+                             run: RunConditions, cancellation: DebateCancellation, wait: TimeInterval,
+                             lines give: (([EyeEngine.Answer]) -> Void)?) -> Result<[EyeEngine.Answer], EyeEngine.Failure> {
         let folder = URL(fileURLWithPath: Answerer.chatDir).appendingPathComponent("eye-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: folder) }
         let file = folder.appendingPathComponent("screen.png")
@@ -203,14 +226,40 @@ public enum EyeCloud {
             }
         } catch { return .failure(EyeEngine.Failure(message: L("화면을 보낼 준비를 못 했어요.", "Could not prepare the screen to send."))) }
         let started = Date()
-        let result = Answerer.ask(pick.account, prompt: prompt(goal: goal, note: note, screen: screen, instructions: instructions),
-                                  timeout: wait, cancellation: cancellation, images: [file],
-                                  run: run.tagged("eye").picking(model: pick.model, effort: pick.effort))
+        let asked = prompt(goal: goal, note: note, screen: screen, instructions: instructions)
+        let conditions = run.tagged("eye").picking(model: pick.model, effort: pick.effort)
+        let feed = give.map { LineFeed(screen: screen, started: started, give: $0) }
+        let result = feed.map { feed in
+            Answerer.stream(pick.account, prompt: asked, timeout: wait, cancellation: cancellation, images: [file], run: conditions, onText: feed.read)
+        } ?? Answerer.ask(pick.account, prompt: asked, timeout: wait, cancellation: cancellation, images: [file], run: conditions)
         switch result {
-        case .success(let text): return .success(lines(text, screen: screen, ms: Int(Date().timeIntervalSince(started) * 1000)))
+        case .success(let text):
+            let all = lines(text, screen: screen, ms: Int(Date().timeIntervalSince(started) * 1000))
+            guard let given = feed?.given, !given.isEmpty else { return .success(all) }
+            return .success(given + all.dropFirst(given.count))
         case .failure(.timedOut): return .failure(EyeEngine.Failure(message: L("클라우드 답이 늦어요.", "The cloud model did not answer in time.")))
         case .failure(.missingTool): return .failure(EyeEngine.Failure(message: L("\(pick.account.provider.title) 도구가 없어요.", "\(pick.account.provider.title)'s tool is missing.")))
         case .failure(.failed(let why)): return .failure(EyeEngine.Failure(message: why))
+        }
+    }
+
+    /// A reply as it is written: its finished lines (up to the last newline) read again each time, the new answers given.
+    final class LineFeed {
+        private let screen: CGSize, started: Date, give: ([EyeEngine.Answer]) -> Void
+        private let lock = NSLock()
+        private var sent: [EyeEngine.Answer] = []
+        init(screen: CGSize, started: Date, give: @escaping ([EyeEngine.Answer]) -> Void) {
+            self.screen = screen; self.started = started; self.give = give
+        }
+        var given: [EyeEngine.Answer] { lock.lock(); defer { lock.unlock() }; return sent }
+        func read(_ text: String) {
+            guard let end = text.lastIndex(where: \.isNewline) else { return }
+            lock.lock()
+            let all = EyeCloud.parseAll(String(text[..<end]), screen: screen, ms: Int(Date().timeIntervalSince(started) * 1000), whole: false)
+            let new = all.count > sent.count ? Array(all[sent.count...]) : []
+            sent += new
+            lock.unlock()
+            if !new.isEmpty { give(new) }
         }
     }
 

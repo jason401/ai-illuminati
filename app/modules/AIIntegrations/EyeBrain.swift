@@ -88,10 +88,18 @@ public struct EyeAnswer: Sendable {
     var cloudOnline: Bool { get }
     var cloudTitle: String? { get }
     func selectCloud() -> String?
-    /// One paid call's answers in order, never empty (6/9: the loop runs them one by one); nil when cancelled.
-    func decideCloud(png: Data, screen: CGSize, goal: String, note: String) async -> Result<[EyeAnswer], EyeFailure>?
+    /// One paid call as it goes (7/9): Claude's lines while it writes on, then the end (EyeCloudEvent); the loop runs the
+    /// first line at once and the others one by one (6/9). `cancelCloud` stops it.
+    func decideCloud(png: Data, screen: CGSize, goal: String, note: String) -> AsyncStream<EyeCloudEvent>
     func cancelCloud()
     func fallBackToLocal(_ why: String) -> String
+}
+
+/// 7/9: one cloud call as it goes: lines already written (in order, each once), then its end: every answer (the lines
+/// sent first, then the rest; never empty), why it failed, or nil when it was cancelled.
+public enum EyeCloudEvent: Sendable {
+    case lines([EyeAnswer])
+    case end(Result<[EyeAnswer], EyeFailure>?)
 }
 
 /// The App owns the overlay windows and the last target they displayed.

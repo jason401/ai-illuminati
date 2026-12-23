@@ -8,6 +8,7 @@ struct EyeTiming: Encodable {
     let visionMS, prefillMS, decodeMS, tokens, decisionMS: Int
     var executionMS: Int?
     var approvalMS = 0
+    var ttfaMS, callTTFAMS: Int?                 // 7/9: the goal's first action after its request; a cloud call's after its start
     var executed = false
     static let queue = DispatchQueue(label: "eye.timing", qos: .utility)
     func write() { Self.append(self) }
@@ -759,6 +760,9 @@ struct EyeLagRow: Encodable {
         var settleMore = false                      // 4/9: a cloud action ran; its next look waits for a finished screen
         var callMarks: EyeMarkSnapshot?              // 6/9: the marks the last cloud call saw, for its later lines
         var lineCheck: EyeLineCheck?                 // 6/9: what the line that just ran expected to change
+        var cloudCall: EyeCloudCall?                 // 7/9: the last call, its lines still coming while it runs
+        var acted = false                            // 7/9: the goal's first action (TTFA) began
+        func dropCall() { if cloudCall?.running == true { host.cancelCloud() }; cloudCall = nil }
         while live {
             if Date().timeIntervalSince(started) - paused > Self.goalTime { return .failed(L("시간이 다 됐어 (3분).", "Out of time (3 min).")) }
             paused += await waitForQuiet()
@@ -880,10 +884,18 @@ struct EyeLagRow: Encodable {
                 var line: EyeAnswer?
                 if let check = lineCheck {
                     lineCheck = nil
-                    if usingCloud, tally.goOn(outside: eyes.share(since: check.versions, outside: check.expected),
-                                              unconfirmed: check.unconfirmed || userActed(since: check.at)) {
-                        line = tally.queued()
-                    } else if usingCloud { log(L("화면이 바뀌어 남은 줄을 버렸어", "Screen changed; the answer's other lines dropped")) }
+                    // 7/9: a line still being written is waited for while the screen stays as the line before expected.
+                    if usingCloud, let call = cloudCall {
+                        let fits = { EyeGoalState.fits(outside: eyes.share(since: check.versions, outside: check.expected),
+                                                       unconfirmed: check.unconfirmed || self.userActed(since: check.at)) }
+                        let next = await call.nextLine(&tally, fits: fits, cancel: { host.cancelCloud() })
+                        guard live else { return gone }
+                        switch next {
+                        case .line(let queued): line = queued
+                        case .dropped: log(L("화면이 바뀌어 남은 줄을 버렸어", "Screen changed; the answer's other lines dropped")); cloudCall = nil
+                        case .none: break
+                        }
+                    }
                 }
                 let specHit: (answer: EyeAnswer, marks: EyeMarkSnapshot?)?
                 if !goalBranched, let spec = speculative {
@@ -941,21 +953,27 @@ struct EyeLagRow: Encodable {
                     guard live else { return gone }
                     if !hearing.isEmpty || userActed(since: looked) { continue }   // nothing paid yet: look again once quiet
                     if let why = tally.call(cloud: true, limit: host.limit) { return .failed(why) }
-                    let answer = await host.decideCloud(png: png, screen: size, goal: goal, note: told)
-                    guard live, let answer else { return gone }
+                    dropCall()                       // a call still writing lines planned on a screen that went wrong
+                    let call = EyeCloudCall(host.decideCloud(png: png, screen: size, goal: goal, note: told))
+                    cloudCall = call
+                    let arrival = await call.next()   // 7/9: the first finished line, while the model writes on
+                    guard live else { return gone }
                     // B2: only a click, a key or a scroll of the user throws away a paid answer, not a hand resting on the mouse.
                     if !hearing.isEmpty || userActed(since: looked) {
+                        dropCall()
                         if staleAgain() { return .failed(restless) }   // each thrown-away answer was paid for
                         continue
                     }
-                    switch answer {
-                    case .success(let lines):
+                    switch arrival {
+                    case .lines(let lines):
                         guard let first = tally.plan(lines) else { continue }
                         a = first
                         callMarks = currentMarks
-                    case .failure(let f):
+                    case .failed(let f):
                         if !host.cloudOnline { return .failed(host.fallBackToLocal(L("오프라인이 됐어", "Went offline"))) }
                         return .failed(L("클라우드 오류 · ", "Cloud error · ") + f.message)
+                    case .cancelled: return gone
+                    case .over, .stopped: continue
                     }
                 } else {
                     guard let fedRes = await feed(eyes, saveClean: !goalBranched) else { return live ? .failed(status) : gone }
@@ -1153,8 +1171,14 @@ struct EyeLagRow: Encodable {
             let beforeState = EyeStepCheck.capture(screenChanged: false)
             // 6/9: only before a cloud line with more to come (the local model and rule steps do as before).
             let lineStart = Date()
-            let lineFrom = usingCloud && direct == nil && !tally.queue.isEmpty ? eyes.versions() : nil
+            let coming = !tally.queue.isEmpty || cloudCall?.more == true   // 7/9: lines still coming count too
+            let lineFrom = usingCloud && direct == nil && coming ? eyes.versions() : nil
             let focusBefore = lineFrom != nil ? EyeStepCheck.focusFrame() : nil
+            if !acted { acted = true; timing.ttfaMS = Int(Date().timeIntervalSince(started) * 1000) }
+            if usingCloud, direct == nil, let call = cloudCall, call.firstActionMS == nil {
+                call.firstActionMS = Int(Date().timeIntervalSince(call.started) * 1000); timing.callTTFAMS = call.firstActionMS
+            }
+            let firstNote = timing.ttfaMS.map { L(" · 첫 행동 \($0) ms", " · first action \($0) ms") } ?? ""
             let result = await EyeHands.perform(action, scope: hands)
             guard self.scope == scope else { return gone }
             timing.approvalMS = Int(cardTime * 1000)
@@ -1174,8 +1198,8 @@ struct EyeLagRow: Encodable {
             }
             // Wait for the UI to settle before another decision.
             lastChange = Date()
-            log(result.message + stepVerificationNote + ms)
-            say(result.message + stepVerificationNote)
+            log(result.message + stepVerificationNote + ms + firstNote)
+            say(result.message + stepVerificationNote + firstNote)
             if result.done {
                 recent = (String(goal.prefix(160)), name, Date())
                 lastDoneSummaries.append(summary)
@@ -1247,7 +1271,7 @@ struct EyeLagRow: Encodable {
                 if EyeHands.clickLabel(goal) != nil && appendedClauses.isEmpty { return .done(result.message) }
             }
             // 6/9: more lines of this call wait; the next look first compares the screen with what this one expected.
-            if result.done, let lineFrom, !tally.queue.isEmpty {
+            if result.done, let lineFrom, !tally.queue.isEmpty || cloudCall?.more == true {
                 let box = { () -> CGRect? in if case .mark(let n, _, _, _) = action { return currentMarks?.mark(n)?.box }; return nil }()
                 lineCheck = EyeLineCheck(versions: lineFrom, at: lineStart, unconfirmed: lineUnconfirmed || !stepVerificationNote.isEmpty,
                                          expected: EyeLineCheck.expected(points: local, box: box, focus: [focusBefore, EyeStepCheck.focusFrame()], screen: eyes.screen))

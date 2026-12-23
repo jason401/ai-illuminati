@@ -101,6 +101,7 @@ public struct RunConditions {
     // The assistant's isolated search (LocalWeb.aiSearch): with web, search only. Claude gets WebSearch alone (no WebFetch,
     // no Chrome, no CLAUDE.md), Codex the cached index (web_search="cached", no live pages) and no shell; others refuse.
     public var searchOnly = false
+    var textOnly = false                           // `stream`: the progress wanted is the reply's text alone, every piece at once; no Chrome
     public struct ScreenTools {
         var arguments: (([String], URL) throws -> [String])?   // plain chats only; folders already have a bridge
         var finish: () -> Void
@@ -209,6 +210,20 @@ public enum Answerer {
             DispatchQueue.global(qos: .utility).async { Illuminati.measured(picked.account, stats: measured) }
             let note = moved.map { Illuminati.movedNote($0.from, spec, $0.why, reason: $0.reason) } ?? (picked.squeezed ? Illuminati.squeezedNote : nil)
             return .success(note.map { $0 + "\n\n" + text } ?? text)
+        }
+    }
+
+    /// Claude: `ask` with the reply so far each time Claude writes a piece of it (`onText`, the whole text, on a background
+    /// thread; stream-json with partial messages), for a caller that acts on a finished line while the rest is written (Eye,
+    /// 7/9). Same timeout, cancellation and result as `ask`; no Chrome and no other progress. Any other AI answers whole
+    /// through `ask` and `onText` is never called (Codex reports finished steps only).
+    public static func stream(_ account: Account, prompt: String, timeout: TimeInterval = 240, cancellation: DebateCancellation? = nil,
+                              images: [URL] = [], run: RunConditions, onText: @escaping (String) -> Void) -> Result<String, Failure> {
+        guard account.provider == .claude else { return ask(account, prompt: prompt, timeout: timeout, cancellation: cancellation, images: images, run: run) }
+        var run = run
+        run.textOnly = true
+        return ask(account, prompt: prompt, timeout: timeout, cancellation: cancellation, images: images, run: run) { update in
+            if case .text(let text) = update { onText(text) }
         }
     }
 
@@ -411,7 +426,7 @@ public enum Answerer {
         case .claude:
             binary = ClaudeUsage.binary
             // Chrome (Claude in Chrome extension) only in answers the user watches, never in background calls.
-            let chrome = !searchOnly && progress != nil && AICapabilities.rule(account, .chrome) == .on
+            let chrome = !searchOnly && progress != nil && !run.textOnly && AICapabilities.rule(account, .chrome) == .on
             let webTools = searchOnly ? "WebSearch" : "WebSearch,WebFetch"   // a page read would let a query out another way
             let allowed = (web ? [webTools] : []) + (chrome ? [Self.chromeTools] : [])
             let tools = (web ? ["--tools", webTools] : ["--tools", ""]) + (allowed.isEmpty ? [] : ["--allowedTools", allowed.joined(separator: ",")])
@@ -610,7 +625,7 @@ public enum Answerer {
         // Read both pipes while it runs (a full pipe would stop the tool).
         var stdout = Data(), stderr = Data(), raw = Data()
         let stdoutLock = NSLock()
-        let parser = streamed ? StreamParser(provider: account.provider, report: progress!) : nil
+        let parser = streamed ? StreamParser(provider: account.provider, every: run.textOnly ? 0 : 0.08, report: progress!) : nil
         if let steer { parser?.observe = steer.saw }
         let turn = server.map { plan in
             CodexTurn(plan: plan, prompt: prompt, cwd: plan.cwd ?? executionDirectory.path, input: inputPipe!.fileHandleForWriting,
@@ -849,6 +864,7 @@ final class StreamParser {
     private var text = ""
     private var separate = false
     private var lastSent = Date.distantPast
+    private let every: TimeInterval                // the shortest gap between two text updates
     private struct ClaudeAgent {
         let parent: String?
         let background: Bool
@@ -857,8 +873,9 @@ final class StreamParser {
     private var activeAgents: [String: ClaudeAgent] = [:]
     var observe: (([String: Any]) -> Void)?   // every event, before it is read for progress (steering)
 
-    init(provider: Account.Provider, report: @escaping (AnswerProgress) -> Void) {
+    init(provider: Account.Provider, every: TimeInterval = 0.08, report: @escaping (AnswerProgress) -> Void) {
         self.provider = provider
+        self.every = every
         self.report = report
     }
 
@@ -1009,8 +1026,8 @@ final class StreamParser {
                 guard let delta = event["delta"] as? [String: Any], delta["type"] as? String == "text_delta", let piece = delta["text"] as? String else { return }
                 if separate { text += "\n\n"; separate = false }
                 text += piece
-                // At most about 12 updates a second: each one redraws the chat.
-                if Date().timeIntervalSince(lastSent) > 0.08 { lastSent = Date(); report(.text(text)) }
+                // At most about 12 updates a second: each one redraws the chat (`stream`: every piece, a line is acted on).
+                if every == 0 || Date().timeIntervalSince(lastSent) > every { lastSent = Date(); report(.text(text)) }
             case "message_stop":
                 if !text.isEmpty { report(.text(text)) }
             default: break

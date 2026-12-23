@@ -122,6 +122,9 @@ EyeBrain.stop() | @MainActor func stop()
 EyeBundle | struct EyeBundle
 EyeBundle.actions | let actions: [EyeHands.Action]
 EyeBundle.validate(_:) | static func validate(_ actions: [EyeHands.Action]) -> EyeBundle?
+EyeCloudEvent | enum EyeCloudEvent
+EyeCloudEvent.end(_:) | case end(Result<[EyeAnswer], EyeFailure>?)
+EyeCloudEvent.lines(_:) | case lines([EyeAnswer])
 EyeDockEdge | enum EyeDockEdge
 EyeDockEdge.center | case center
 EyeDockEdge.init(rawValue:) | init?(rawValue: String)
@@ -313,7 +316,7 @@ EyeRunHost.chatBusy | @MainActor var chatBusy: (() -> Bool)? { get }
 EyeRunHost.cloudMarks | @MainActor var cloudMarks: Int { get }
 EyeRunHost.cloudOnline | @MainActor var cloudOnline: Bool { get }
 EyeRunHost.cloudTitle | @MainActor var cloudTitle: String? { get }
-EyeRunHost.decideCloud(png:screen:goal:note:) | @MainActor func decideCloud(png: Data, screen: CGSize, goal: String, note: String) async -> Result<[EyeAnswer], EyeFailure>?
+EyeRunHost.decideCloud(png:screen:goal:note:) | @MainActor func decideCloud(png: Data, screen: CGSize, goal: String, note: String) -> AsyncStream<EyeCloudEvent>
 EyeRunHost.display | @MainActor var display: Int { get }
 EyeRunHost.fallBackToLocal(_:) | @MainActor func fallBackToLocal(_ why: String) -> String
 EyeRunHost.handsOn | @MainActor var handsOn: Bool { get }

@@ -594,6 +594,11 @@ streams `LocalStream`/`PullStream`, `LocalModel.ask` and the Ollama requests):
 - `Answerer.chromeTools`: Claude in Chrome's allow rule. Answerer adds `--chrome` and this rule only for a Claude
   account whose Chrome setting is "on" and only in answers with progress; Workspace's folder rules keep it when they
   replace `--allowedTools` (they see `--chrome` in the original arguments). Checked in run_conditions (testCapabilityLaunches).
+- `Answerer.stream` (2026-12-23, Eye 7/9): `ask` for a caller that acts on the reply while it is written. Claude gets
+  stream-json with partial messages and `onText` the whole text after every piece (no 80 ms throttle, a finished line
+  must not wait for the next piece); the same timeout, cancellation and result, no Chrome (internal
+  `RunConditions.textOnly`) and no other progress. Other providers answer whole through `ask`. Public because
+  AIRuntime's EyeCloud is its first caller but the App may stream another one-shot call later; checked in testEyeCloudCLI.
 - `Answerer.toolForTests`: the only public test hook, so `runtime_contract.swift` can run a fake CLI from outside; the
   app never sets it (run_mode2 stage 1 checks that no app file names it).
 - `DebateCancellation` (`init`, `isCancelled`, `child`, `attach`, `detach`, `cancel`, `end`): the app makes the tokens
@@ -745,6 +750,11 @@ streams `LocalStream`/`PullStream`, `LocalModel.ask` and the Ollama requests):
   `parseAll` reads them in order and cuts before a line that does not fit or a verb that must stand alone (done, ask,
   say, wait, point), while `parse` stays the first of them. Since 6/9 `decide` returns them all (never empty: an invalid
   wait when nothing fits) and the loop runs them in order. Public because the App's decideCloud and the tests read them.
+  `decideStreaming` (2026-12-23, 7/9): `decide` through `Answerer.stream`, handing each finished line's answers on (a
+  line up to its newline, read with the internal `parseAll(whole: false)`, which skips the one-object fallback so the lines
+  given are always the start of the whole reply's); its result is every answer, the given ones first with their own
+  `decodeMS` (when the line came). Codex answers whole. Public because the App's decideCloud calls it; testEyeCloudCLI's
+  testEyeStreaming runs it through a fake claude that writes three lines 1.5 s apart.
 - `LocalStorage` (2026-12-05, `LocalStorage.swift`: `Kind`, `State`, `Entry`, `Backup`, `Status`, `Progress`, `MoveResult`,
   `status`, `ollamaMissingReason`, `hasOllamaManifests`, `ollamaOnDisk`, `usesVolume`, `restartOllamaIfNeeded`, `move`, `returnToInternal`,
   `deleteBackups`, `formatBytes`; `ollamaOnDisk` 2026-12-15: Settings → Accounts' installed list reads Ollama's models and sizes from
@@ -1737,6 +1747,15 @@ screen changed, rest dropped." and looks again; a point-based line still needs i
 `EyeRun.cloudLimit` now counts calls (8 a goal), with 20 actions at the setting's 15 (a lower setting caps the actions).
 `EyeRun.goalLimits` (actions, waits, calls of a goal) is public so Settings shows the cloud's real caps beside the
 setting. testEyeCloudCLI's testEyeLines drives it with a fake brain.
+`EyeCloudEvent` (2026-12-23, 7/9: `lines`, `end`) and the new `EyeRunHost.decideCloud` returning an
+`AsyncStream<EyeCloudEvent>`: the App's call hands Claude's lines on while the model writes (EyeCloud.decideStreaming),
+then its end (every answer, the error, or nil when cancelled). Public because the App makes the stream and the loop reads
+it. The loop's internal `EyeCloudCall` takes the first line as soon as it comes and runs it; the later ones join
+`EyeGoalState.queue` as they come (the next line's 6/9 check waits for one while the call still writes). A screen that
+changed beyond what a line expected drops the rest and `cancelCloud` stops the CLI; so does a new call. eye.jsonl gets
+`ttfaMS` (the goal's first action after its request, also on the panel: "첫 행동 … ms") and `callTTFAMS` (a cloud call's
+first action after the call began). testEyeStreaming checks the first action runs while the fake CLI still writes and that
+a call stopped while it writes leaves no process.
 
 ### AIRemote (`app/modules/AIRemote/`: AIRemote, RemotePage, RemotePush), 2026-11-17
 The iPhone page (Settings → Chat → Connect iPhone, `app/macos/PhoneAccess.swift`): a small HTTP/1.1 server on 127.0.0.1 only

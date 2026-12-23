@@ -88,7 +88,8 @@ public struct EyeAnswer: Sendable {
     var cloudOnline: Bool { get }
     var cloudTitle: String? { get }
     func selectCloud() -> String?
-    func decideCloud(png: Data, screen: CGSize, goal: String, note: String) async -> Result<EyeAnswer, EyeFailure>?
+    /// One paid call's answers in order, never empty (6/9: the loop runs them one by one); nil when cancelled.
+    func decideCloud(png: Data, screen: CGSize, goal: String, note: String) async -> Result<[EyeAnswer], EyeFailure>?
     func cancelCloud()
     func fallBackToLocal(_ why: String) -> String
 }

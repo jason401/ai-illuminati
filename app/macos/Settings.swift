@@ -820,7 +820,7 @@ private struct SettingsAction: View {
                 SettingsRow(title: L("목표당 행동 수", "Actions per goal")) {
                     Stepper("\(eye.limit)", value: $eye.limit, in: 1...15).disabled(eye.state == .working)
                     if eye.brainMode == .auto {
-                        Text(L("클라우드는 최대 \(EyeController.cloudLimit)", "cloud at most \(EyeController.cloudLimit)")).foregroundStyle(.secondary)
+                        Text(L("클라우드는 호출 최대 \(EyeController.cloudLimit)번 · 행동 \(EyeRun.goalLimits(cloud: true, limit: eye.limit).actions)번", "cloud at most \(EyeController.cloudLimit) calls · \(EyeRun.goalLimits(cloud: true, limit: eye.limit).actions) actions")).foregroundStyle(.secondary)
                     }
                     Spacer()
                     Button(L("패널 열기", "Open Panel")) { eye.panel.show(focus: true) }

@@ -160,6 +160,23 @@ public enum EyeStepCheck {
         return EyeStepState(frontBundle: bundle, windowTitle: title, focusedRole: role, focusedValue: value, screenChanged: screenChanged)
     }
 
+    /// The focused element's frame in global points (6/9: where a key or typing is expected to change the screen).
+    @MainActor static func focusFrame() -> CGRect? {
+        guard AXIsProcessTrusted() else { return nil }
+        let sys = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(sys, 0.25)
+        var ref: CFTypeRef?, position: CFTypeRef?, size: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(sys, kAXFocusedUIElementAttribute as CFString, &ref) == .success,
+              let ref, CFGetTypeID(ref) == AXUIElementGetTypeID() else { return nil }
+        let el = ref as! AXUIElement
+        var p = CGPoint.zero, s = CGSize.zero
+        guard AXUIElementCopyAttributeValue(el, kAXPositionAttribute as CFString, &position) == .success,
+              AXUIElementCopyAttributeValue(el, kAXSizeAttribute as CFString, &size) == .success,
+              let position, let size, CFGetTypeID(position) == AXValueGetTypeID(), CFGetTypeID(size) == AXValueGetTypeID(),
+              AXValueGetValue(position as! AXValue, .cgPoint, &p), AXValueGetValue(size as! AXValue, .cgSize, &s) else { return nil }
+        return CGRect(origin: p, size: s)
+    }
+
     /// Formats a step-numbered failure message for panel line 3: e.g. "② 최신 메일 열기 · 목록이 안 보임".
     public static func failureLine(stepIndex: Int, label: String, why: String) -> String {
         let circled = ["①", "②", "③", "④", "⑤", "⑥", "⑦", "⑧", "⑨", "⑩", "⑪", "⑫", "⑬", "⑭", "⑮"]

@@ -6,6 +6,7 @@
     "test-only-eye": {"executable": "/usr/bin/env", "args": ["AI_ILLUMINATI_TEST_ONLY=testEye,testEyeIntent,testPeerReview,testRouteJudged", "/bin/zsh", "tools/tests/run_mode2.sh"]},
     "test-only-eye-recovery": {"executable": "/usr/bin/env", "args": ["AI_ILLUMINATI_TEST_ONLY=testEye,testEyeCloudCLI,testEyeRecovery,testEyeIntent", "/bin/zsh", "tools/tests/run_mode2.sh"]},
     "test-affected-eye-many": {"executable": "/bin/zsh", "args": ["tools/tests/run_mode2.sh", "--affected", "app/modules/AIRuntime/EyeCloud.swift", "docs/MODULES.md", "docs/api/AIRuntime.txt", "tools/tests/eye.swift"]},
+    "test-shard-eye-queued": {"executable": "/usr/bin/env", "args": ["AI_ILLUMINATI_TEST_JOBS=1", "AI_ILLUMINATI_TEST_ONLY=testIlluminati,testMacHands,testMacHandsReview,testMacElements,testEye,testEyeCloudCLI,testEyeRecovery,testModelSources,testEyeIntent,testRuntimeThroughApp,testIlluminatiFallback,testWebPush,testChatLinks,testTodoFailureRecovery,testPaperProject,testAgentRooms,testProjectHandoff,testDisconnectProjectFolder,testStartTurn,testQueuedMessages", "/bin/zsh", "tools/tests/run_mode2.sh"]},
     "test-only-eye-cli": {"executable": "/usr/bin/env", "args": ["AI_ILLUMINATI_TEST_ONLY=testEyeCloudCLI", "/bin/zsh", "tools/tests/run_mode2.sh"]},
     "render-todo-goal": {"executable": "/bin/zsh", "args": ["tools/tests/render_chat.sh", "/tmp/ai-chat-todo-goal", "--todo-goal"]},
     "test-only-chat-goal": {"executable": "/usr/bin/env", "args": ["AI_ILLUMINATI_TEST_ONLY=testChatGoal", "/bin/zsh", "tools/tests/run_mode2.sh"]},

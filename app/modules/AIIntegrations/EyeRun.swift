@@ -64,11 +64,13 @@ struct EyeLagRow: Encodable {
     private var usingCloud: Bool { host.usingCloud }
 
     public nonisolated static func actionLimit(_ n: Int) -> Int { (1...15).contains(n) ? n : 15 }
-    /// A cloud step costs seconds and quota: at most this many actions and 2 waits per goal (the local model 15 and 6).
+    /// A cloud call costs seconds and quota: at most this many calls and 2 waits per goal. One call may carry up to
+    /// EyeCloud.most actions (6/9), so a cloud goal acts up to 20 times at the setting's 15 (a lower setting is its own
+    /// cap). The local model: the setting's actions and 6 waits, its calls uncounted. Settings shows the cloud's.
     public nonisolated static let cloudLimit = 8
-    private nonisolated static let cloudWaits = 2, localWaits = 6
-    nonisolated static func goalLimits(cloud: Bool, limit: Int) -> (actions: Int, waits: Int) {
-        cloud ? (min(limit, cloudLimit), cloudWaits) : (limit, localWaits)
+    private nonisolated static let cloudActions = 20, cloudWaits = 2, localWaits = 6
+    public nonisolated static func goalLimits(cloud: Bool, limit: Int) -> (actions: Int, waits: Int, calls: Int) {
+        cloud ? (limit >= 15 ? cloudActions : limit, cloudWaits, cloudLimit) : (limit, localWaits, .max)
     }
     static let goalTime: TimeInterval = 180
 
@@ -755,6 +757,8 @@ struct EyeLagRow: Encodable {
         var paused: TimeInterval = 0
         var previousTick = Date.distantPast
         var settleMore = false                      // 4/9: a cloud action ran; its next look waits for a finished screen
+        var callMarks: EyeMarkSnapshot?              // 6/9: the marks the last cloud call saw, for its later lines
+        var lineCheck: EyeLineCheck?                 // 6/9: what the line that just ran expected to change
         while live {
             if Date().timeIntervalSince(started) - paused > Self.goalTime { return .failed(L("시간이 다 됐어 (3분).", "Out of time (3 min).")) }
             paused += await waitForQuiet()
@@ -763,7 +767,7 @@ struct EyeLagRow: Encodable {
             let firstDecision = tally.actions == 0 && tally.waits == 0 && previousTick == .distantPast
             // A cloud step also looks again 3 s after the last look when nothing changed (a wait, an action with no visible effect).
             let again = usingCloud && Date().timeIntervalSince(previousTick) >= 3
-            guard firstDecision || step < ruled || (Date().timeIntervalSince(previousTick) >= 1 && (eyes.needsUpdate(since: shown) || keySeen.isEmpty || again)) else {
+            guard firstDecision || step < ruled || lineCheck != nil || (Date().timeIntervalSince(previousTick) >= 1 && (eyes.needsUpdate(since: shown) || keySeen.isEmpty || again)) else {
                 try? await Task.sleep(nanoseconds: 50_000_000)
                 continue
             }
@@ -786,6 +790,7 @@ struct EyeLagRow: Encodable {
             var direct: EyeHands.Action?
             var bundledSecond: EyeHands.Action?
             var currentMarks: EyeMarkSnapshot?
+            var lineSeen: [Int]?                    // a queued line's screen from now; its points keep the call's picture
             // Pull in any mid-flight appended clauses ("그리고 새 탭도").
             if !appendedClauses.isEmpty {
                 let extraClauses = appendedClauses
@@ -870,6 +875,16 @@ struct EyeLagRow: Encodable {
                                    decisionMS: Int(Date().timeIntervalSince(since) * 1000))
             } else {
                 // W7: reuse a matching speculative decide ONLY for the same voice turn, empty context, fresh (<10s), unchanged screen.
+                // 6/9: the last call's next line runs at once, unless the line before changed the screen beyond what it
+                // expected, its check failed or the user acted since: then the rest is dropped and the model looks again.
+                var line: EyeAnswer?
+                if let check = lineCheck {
+                    lineCheck = nil
+                    if usingCloud, tally.goOn(outside: eyes.share(since: check.versions, outside: check.expected),
+                                              unconfirmed: check.unconfirmed || userActed(since: check.at)) {
+                        line = tally.queued()
+                    } else if usingCloud { log(L("화면이 바뀌어 남은 줄을 버렸어", "Screen changed; the answer's other lines dropped")) }
+                }
                 let specHit: (answer: EyeAnswer, marks: EyeMarkSnapshot?)?
                 if !goalBranched, let spec = speculative {
                     speculative = nil
@@ -885,7 +900,16 @@ struct EyeLagRow: Encodable {
                 let a: EyeAnswer
                 let fed: Fed
                 let cost: EyeFeed?
-                if let specHit {
+                if let line {
+                    // Its marks and points are the call's: the mark is found again below (4/9), the checks compare from now.
+                    fed = .keyframe; cost = nil
+                    previousTick = looked
+                    currentMarks = callMarks
+                    if let callMarks { EyeHands.registerMarks(callMarks, scope: hands) }
+                    lastCrop = eyes.png().map { ($0, CGRect(origin: .zero, size: eyes.screen.size)) }
+                    keySeen = eyes.versions(); lineSeen = keySeen
+                    a = line
+                } else if let specHit {
                     fed = .nothing; cost = nil
                     currentMarks = specHit.marks
                     if let currentMarks { EyeHands.registerMarks(currentMarks, scope: hands) }
@@ -916,6 +940,7 @@ struct EyeLagRow: Encodable {
                     say("☁︎ " + L("판단하는 중 · ", "Deciding · ") + title)
                     guard live else { return gone }
                     if !hearing.isEmpty || userActed(since: looked) { continue }   // nothing paid yet: look again once quiet
+                    if let why = tally.call(cloud: true, limit: host.limit) { return .failed(why) }
                     let answer = await host.decideCloud(png: png, screen: size, goal: goal, note: told)
                     guard live, let answer else { return gone }
                     // B2: only a click, a key or a scroll of the user throws away a paid answer, not a hand resting on the mouse.
@@ -924,7 +949,10 @@ struct EyeLagRow: Encodable {
                         continue
                     }
                     switch answer {
-                    case .success(let value): a = value
+                    case .success(let lines):
+                        guard let first = tally.plan(lines) else { continue }
+                        a = first
+                        callMarks = currentMarks
                     case .failure(let f):
                         if !host.cloudOnline { return .failed(host.fallBackToLocal(L("오프라인이 됐어", "Went offline"))) }
                         return .failed(L("클라우드 오류 · ", "Cloud error · ") + f.message)
@@ -1076,7 +1104,7 @@ struct EyeLagRow: Encodable {
             default: points = []
             }
             let local = points.map { CGPoint(x: $0.x - eyes.screen.minX, y: $0.y - eyes.screen.minY) }
-            let versions = looks ?? (direct == nil ? shown : before)
+            let versions = looks ?? (direct == nil ? (local.isEmpty ? lineSeen ?? shown : shown) : before)
             let stale = EyeRecovery.screenChanged
             var cardStart: Date?
             var cardTime: TimeInterval = 0
@@ -1123,6 +1151,10 @@ struct EyeLagRow: Encodable {
                 }
             }
             let beforeState = EyeStepCheck.capture(screenChanged: false)
+            // 6/9: only before a cloud line with more to come (the local model and rule steps do as before).
+            let lineStart = Date()
+            let lineFrom = usingCloud && direct == nil && !tally.queue.isEmpty ? eyes.versions() : nil
+            let focusBefore = lineFrom != nil ? EyeStepCheck.focusFrame() : nil
             let result = await EyeHands.perform(action, scope: hands)
             guard self.scope == scope else { return gone }
             timing.approvalMS = Int(cardTime * 1000)
@@ -1132,6 +1164,7 @@ struct EyeLagRow: Encodable {
             turns.mark(scope, step: index, result.done ? .done : .failed)
             // W13: verify expected post-step signal (app/title/focus/value/screen) within 1.5 s.
             var stepVerificationNote = ""
+            var lineUnconfirmed = false
             if result.done {
                 let verified = await verifyStep(action, before: beforeState, sinceVersions: looks ?? before, eyes: eyes)
                 if case .unconfirmed = verified {
@@ -1202,7 +1235,7 @@ struct EyeLagRow: Encodable {
                     }
                     let verified2 = await verifyStep(second, before: beforeSecondState, sinceVersions: beforeSecond, eyes: eyes)
                     lastDoneSummaries.append(Self.name(second))
-                    if case .unconfirmed = verified2 { tally.didSecond(second, checked: L(" (확인 못 함)", " (unconfirmed)")) } else { tally.didSecond(second) }
+                    if case .unconfirmed = verified2 { tally.didSecond(second, checked: L(" (확인 못 함)", " (unconfirmed)")); lineUnconfirmed = true } else { tally.didSecond(second) }
                 }
                 if direct != nil {
                     step += 1
@@ -1212,6 +1245,12 @@ struct EyeLagRow: Encodable {
                     continue
                 }
                 if EyeHands.clickLabel(goal) != nil && appendedClauses.isEmpty { return .done(result.message) }
+            }
+            // 6/9: more lines of this call wait; the next look first compares the screen with what this one expected.
+            if result.done, let lineFrom, !tally.queue.isEmpty {
+                let box = { () -> CGRect? in if case .mark(let n, _, _, _) = action { return currentMarks?.mark(n)?.box }; return nil }()
+                lineCheck = EyeLineCheck(versions: lineFrom, at: lineStart, unconfirmed: lineUnconfirmed || !stepVerificationNote.isEmpty,
+                                         expected: EyeLineCheck.expected(points: local, box: box, focus: [focusBefore, EyeStepCheck.focusFrame()], screen: eyes.screen))
             }
             // The model hears what happened; a refusal by the user or Esc ends the goal.
             tally.did(action, summary: summary, message: result.message, ran: result.done, checked: stepVerificationNote)

@@ -743,8 +743,8 @@ streams `LocalStream`/`PullStream`, `LocalModel.ask` and the Ollama requests):
   JSON line each, so sure steps on one screen share a call of about 7 s (Skyscanner's Safari, ⌘L, address, Return were
   four calls; with no line after open_app they can be two);
   `parseAll` reads them in order and cuts before a line that does not fit or a verb that must stand alone (done, ask,
-  say, wait, point), while `parse` stays the first of them for the loop, which still runs one per step until 6/9 hands
-  the rest on. Public because the App's decideCloud and the tests read them.
+  say, wait, point), while `parse` stays the first of them. Since 6/9 `decide` returns them all (never empty: an invalid
+  wait when nothing fits) and the loop runs them in order. Public because the App's decideCloud and the tests read them.
 - `LocalStorage` (2026-12-05, `LocalStorage.swift`: `Kind`, `State`, `Entry`, `Backup`, `Status`, `Progress`, `MoveResult`,
   `status`, `ollamaMissingReason`, `hasOllamaManifests`, `ollamaOnDisk`, `usesVolume`, `restartOllamaIfNeeded`, `move`, `returnToInternal`,
   `deleteBackups`, `formatBytes`; `ollamaOnDisk` 2026-12-15: Settings → Accounts' installed list reads Ollama's models and sizes from
@@ -1729,6 +1729,14 @@ words), `EyeRun` and `EyeRun.State` (runs a goal; the phase and failure the pane
 settings, chat, voice, UI events and the cloud calls) and `EyeRunOverlay` (App-owned overlay windows and the last pointed
 target). The cloud brain stays an App call per step (account choice and CLI cancellation, no checkpoints). These seams are
 where a later Eye helper app would cut. Tested in testEye, testEyeIntent, testMacHands, testMacElements.
+`EyeRunHost.decideCloud` (2026-12-23, 6/9) gives a call's answers in order, never empty: the loop keeps the later lines in
+`EyeGoalState.queue` (internal) and runs them one by one, each through the 4/9 relocate, guardAction and verifyStep, while
+the line before changed no more than 2% of the screen outside its point, control box and focused field (`EyeLineCheck`,
+`EyeScreen.share(since:outside:)`, internal) and was confirmed; otherwise the rest is dropped, the model reads "Did: …;
+screen changed, rest dropped." and looks again; a point-based line still needs its point unchanged since the call.
+`EyeRun.cloudLimit` now counts calls (8 a goal), with 20 actions at the setting's 15 (a lower setting caps the actions).
+`EyeRun.goalLimits` (actions, waits, calls of a goal) is public so Settings shows the cloud's real caps beside the
+setting. testEyeCloudCLI's testEyeLines drives it with a fake brain.
 
 ### AIRemote (`app/modules/AIRemote/`: AIRemote, RemotePage, RemotePush), 2026-11-17
 The iPhone page (Settings → Chat → Connect iPhone, `app/macos/PhoneAccess.swift`): a small HTTP/1.1 server on 127.0.0.1 only

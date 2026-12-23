@@ -182,6 +182,11 @@ public final class EyeScreen: NSObject, SCStreamOutput, SCStreamDelegate, @unche
             return tiles.share(since: seen, excluding: skip)
         }
     }
+    /// 6/9: the share of the screen changed since `seen` outside `areas` (display points), moving tiles included: a page
+    /// changing in steps is a change too.
+    func share(since seen: [Int], outside areas: [CGRect]) -> Double {
+        lock.withLock { tiles.share(since: seen, outside: areas) }
+    }
     /// Changed places since `seen`, merged, snapped to `unit` points and cut to the screen. Moving tiles excluded unless `includeMoving`.
     public func rects(since seen: [Int], unit: Double, includeMoving: Bool = false) -> [CGRect] {
         lock.withLock {
@@ -264,6 +269,9 @@ public struct EyeTiles: Equatable {
         if versions.isEmpty { return 0 }
         let changed = excluding.isEmpty ? changedIndices(since: seen) : changedIndices(since: seen).filter { !excluding.contains($0) }
         return Double(changed.count) / Double(versions.count)
+    }
+    func share(since seen: [Int], outside areas: [CGRect]) -> Double {
+        share(since: seen, excluding: areas.reduce(into: Set<Int>()) { $0.formUnion(indices(in: $1)) })
     }
     public func rects(since seen: [Int], unit: Double, excluding: Set<Int> = []) -> [CGRect] {
         let bounds = CGRect(x: 0, y: 0, width: width, height: height)

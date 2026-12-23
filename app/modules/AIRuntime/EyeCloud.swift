@@ -106,9 +106,14 @@ public enum EyeCloud {
         return answers
     }
 
-    /// The reply's first action (`valid` false, a wait, when it does not fit): the loop still runs one per step.
+    /// The reply's first action (`valid` false, a wait, when it does not fit).
     public static func parse(_ reply: String, screen: CGSize, ms: Int = 0) -> EyeEngine.Answer {
-        parseAll(reply, screen: screen, ms: ms).first ?? answer([:], raw: reply, screen: screen, ms: ms)
+        lines(reply, screen: screen, ms: ms)[0]
+    }
+    /// `parseAll`, or the one invalid wait when nothing fits: never empty.
+    static func lines(_ reply: String, screen: CGSize, ms: Int) -> [EyeEngine.Answer] {
+        let all = parseAll(reply, screen: screen, ms: ms)
+        return all.isEmpty ? [answer([:], raw: reply, screen: screen, ms: ms)] : all
     }
 
     /// The JSON object from a text's first "{" to its last "}", when it has an action.
@@ -182,11 +187,12 @@ public enum EyeCloud {
         }
     }
 
-    /// One step: the screen (a PNG at points, `screen` its size) to the picked model; its answer, or why not.
+    /// One step: the screen (a PNG at points, `screen` its size) to the picked model; its answers in order (6/9: the loop
+    /// runs them one by one; never empty, an invalid wait when nothing fits), or why not.
     /// `cancellation` stops the CLI at once (a new request, "멈춰", Off); `wait` is shorter only in tests.
     public static func decide(_ pick: CloudPick.Pick, png: Data, screen: CGSize, goal: String, note: String, instructions: String,
                               run: RunConditions, cancellation: DebateCancellation,
-                              wait: TimeInterval = timeout) -> Result<EyeEngine.Answer, EyeEngine.Failure> {
+                              wait: TimeInterval = timeout) -> Result<[EyeEngine.Answer], EyeEngine.Failure> {
         let folder = URL(fileURLWithPath: Answerer.chatDir).appendingPathComponent("eye-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: folder) }
         let file = folder.appendingPathComponent("screen.png")
@@ -201,7 +207,7 @@ public enum EyeCloud {
                                   timeout: wait, cancellation: cancellation, images: [file],
                                   run: run.tagged("eye").picking(model: pick.model, effort: pick.effort))
         switch result {
-        case .success(let text): return .success(parse(text, screen: screen, ms: Int(Date().timeIntervalSince(started) * 1000)))
+        case .success(let text): return .success(lines(text, screen: screen, ms: Int(Date().timeIntervalSince(started) * 1000)))
         case .failure(.timedOut): return .failure(EyeEngine.Failure(message: L("클라우드 답이 늦어요.", "The cloud model did not answer in time.")))
         case .failure(.missingTool): return .failure(EyeEngine.Failure(message: L("\(pick.account.provider.title) 도구가 없어요.", "\(pick.account.provider.title)'s tool is missing.")))
         case .failure(.failed(let why)): return .failure(EyeEngine.Failure(message: why))

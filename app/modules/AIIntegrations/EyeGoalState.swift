@@ -1,9 +1,11 @@
 import CoreGraphics
+import Foundation
 import AILocalization
 
-/// The goal loop's part that needs no screen (EyeRun.loop): what one model answer leads to, the action and wait limits,
-/// and what the model reads next (`told`). The loop keeps what needs the screen and the Mac: looking, marks, the
-/// label check, guardAction and its cards, perform and verifyStep. testEyeCloudCLI drives this with a fake EyeBrain.
+/// The goal loop's part that needs no screen (EyeRun.loop): what one model answer leads to, the action, wait and call
+/// limits, what the model reads next (`told`) and a cloud call's later lines (`queue`, 6/9). The loop keeps what needs the
+/// screen and the Mac: looking, marks, the label check, guardAction and its cards, perform and verifyStep.
+/// testEyeCloudCLI drives this with a fake EyeBrain.
 struct EyeGoalState {
     /// What the loop does with an answer. Every case but `act` ends the step (and, but for `wait`, the goal).
     enum Next: Equatable {
@@ -17,7 +19,11 @@ struct EyeGoalState {
         case act(EyeHands.Action, then: EyeHands.Action?)
     }
 
-    private(set) var waits = 0, actions = 0
+    private(set) var waits = 0, actions = 0, calls = 0
+    /// 6/9: the later lines of the last cloud call, run in order while the screen does only what each line before expected.
+    private(set) var queue: [EyeAnswer] = []
+    private var lines: [String] = []             // the call's lines done so far, for the note when the rest is dropped
+    private var secondName: String?
     /// What happened in the last step, for the model ("Done: …", "Not done: …"); empty after a wait.
     private(set) var note = ""
     private(set) var done: [String] = []
@@ -70,6 +76,33 @@ struct EyeGoalState {
         return .act(proposed, then: second)
     }
 
+    /// Before a paid call: why not (the goal's cap of calls), or nil and it counts.
+    mutating func call(cloud: Bool, limit: Int) -> String? {
+        let cap = EyeRun.goalLimits(cloud: cloud, limit: limit).calls
+        guard calls < cap else { return L("클라우드 호출 \(cap)번을 넘어서 멈췄어.", "Stopped after \(cap) cloud calls.") }
+        calls += 1
+        return nil
+    }
+    /// A call's answers (never empty): the first runs now, the rest wait in `queue`.
+    mutating func plan(_ answers: [EyeAnswer]) -> EyeAnswer? {
+        queue = Array(answers.dropFirst())
+        lines = []
+        return answers.first
+    }
+    /// The next line of the last call, taken off the queue.
+    mutating func queued() -> EyeAnswer? { queue.isEmpty ? nil : queue.removeFirst() }
+    /// More than this share of the screen changed outside what a line expected (its field, its focus): the rest is stale.
+    static let unexpected = 0.02
+    /// Before the next queued line: the share of the screen the last line changed outside what it expected, and whether
+    /// its check failed. True when the next line may run; otherwise the rest is dropped and the model reads why.
+    mutating func goOn(outside: Double, unconfirmed: Bool) -> Bool {
+        guard !queue.isEmpty else { return false }
+        if outside <= Self.unexpected && !unconfirmed { return true }
+        queue = []
+        note = "Did: " + lines.joined(separator: ", ") + "; screen changed, rest dropped."
+        return false
+    }
+
     /// Before an action runs (a rule step's or the model's): why not (the goal's action cap, the same input twice), or nil
     /// and it counts.
     mutating func begin(_ action: EyeHands.Action, cloud: Bool, limit: Int) -> String? {
@@ -95,6 +128,7 @@ struct EyeGoalState {
     mutating func didSecond(_ action: EyeHands.Action, checked: String = "") {
         done.append(Self.name(action))
         secondRan = Self.name(action) + Self.confirmed(checked)
+        secondName = Self.name(action) + (checked.isEmpty ? "" : " (unconfirmed)")
     }
     /// A rule step done; `checked` is verifyStep's note (empty when confirmed).
     mutating func didRule(_ action: EyeHands.Action, summary: String, message: String, checked: String) {
@@ -106,16 +140,18 @@ struct EyeGoalState {
     mutating func did(_ action: EyeHands.Action, summary: String, message: String, ran: Bool, checked: String) {
         done = Array((done + [summary + (ran ? checked : " (not done)")]).suffix(6))
         note = (ran ? "Done: " : "Not done: ") + message + checked
-        if ran { self.ran(action, checked: checked) } else { secondRan = nil }
+        if ran { self.ran(action, checked: checked) } else { secondRan = nil; secondName = nil }
     }
     private mutating func ran(_ action: EyeHands.Action, checked: String) {
         lastRan = EyeRecovery.describe(action) + Self.confirmed(checked) + (secondRan.map { " then " + $0 } ?? "")
-        secondRan = nil
+        lines.append(Self.name(action) + (checked.isEmpty ? "" : " (unconfirmed)") + (secondName.map { " then " + $0 } ?? ""))
+        secondRan = nil; secondName = nil
     }
     private static func confirmed(_ checked: String) -> String { checked.isEmpty ? " (confirmed)" : " (unconfirmed)" }
     /// A failure the goal recovers from (EyeRecovery): the model reads `note` next. An action not done may come again
     /// (`forget`); the same input again stays refused.
     mutating func retry(_ note: String, forget: Bool) {
+        queue = []                               // the call's later lines were planned on a screen that went wrong
         if forget { previous = nil }
         if !note.isEmpty { self.note = note }
     }
@@ -148,5 +184,21 @@ struct EyeGoalState {
         case .key(let keys): return "key " + keys
         case .quitApp: return "quit_app"
         }
+    }
+}
+
+/// 6/9: what a line of a cloud call was expected to change, compared before the call's next line runs (EyeGoalState.goOn).
+struct EyeLineCheck {
+    let versions: [Int]                          // the screen's tiles just before the line ran
+    let at: Date                                 // when it ended: the user's input since then drops the rest
+    let unconfirmed: Bool                        // verifyStep could not confirm it (or its bundle's second half)
+    let expected: [CGRect]                       // display points
+
+    /// Around its points (24 pt), its control's box and the focused field before and after (global points in). A focus
+    /// larger than a quarter of the screen (a web page, a document) says nothing about where the line acted.
+    static func expected(points: [CGPoint], box: CGRect?, focus: [CGRect?], screen: CGRect) -> [CGRect] {
+        let fields = focus.compactMap { $0 }.filter { $0.width * $0.height <= screen.width * screen.height / 4 }
+        return points.map { CGRect(x: $0.x - 24, y: $0.y - 24, width: 48, height: 48) }
+            + ([box].compactMap { $0 } + fields).map { $0.insetBy(dx: -8, dy: -8).offsetBy(dx: -screen.minX, dy: -screen.minY) }
     }
 }

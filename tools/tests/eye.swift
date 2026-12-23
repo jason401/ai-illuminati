@@ -866,9 +866,11 @@ private func testEyeCloud() {
     let little = png(800, 500)
     expect(EyeCloud.shrunk(little) == little, "a small screen goes unchanged")
 
-    // Limits: a cloud goal at most 8 actions and 2 waits; the local one keeps 15 and 6.
-    expect(EyeRun.goalLimits(cloud: true, limit: 15) == (8, 2) && EyeRun.goalLimits(cloud: true, limit: 5) == (5, 2)
-           && EyeRun.goalLimits(cloud: false, limit: 15) == (15, 6), "cloud goals have tighter limits")
+    // Limits (6/9): a cloud goal at most 8 calls, 20 actions and 2 waits (a setting below 15 is its actions' cap); the
+    // local one keeps 15 actions and 6 waits, its calls uncounted.
+    expect(EyeRun.goalLimits(cloud: true, limit: 15) == (20, 2, 8) && EyeRun.goalLimits(cloud: true, limit: 5) == (5, 2, 8)
+           && EyeRun.goalLimits(cloud: false, limit: 15) == (15, 6, .max) && EyeRun.goalLimits(cloud: false, limit: 5) == (5, 6, .max),
+           "cloud goals count calls; the local model's limits are unchanged")
 
     // Marks: 60 for the cloud; a Korean goal ranks the English button; the screen's text is read when AX names nothing asked.
     var crowd: [EyeMark] = []
@@ -944,7 +946,15 @@ final class FakeEyeBrain: EyeBrain, @unchecked Sendable {
     private let lock = NSLock()
     private var answers: [Result<EyeAnswer, EyeFailure>]
     private var heard: [(goal: String, note: String)] = []
+    private var replies: [[EyeAnswer]] = []
     init(_ answers: [Result<EyeAnswer, EyeFailure>]) { self.answers = answers }
+    /// A cloud brain whose calls answer several lines (6/9): each call the next scripted lines (then a wait).
+    convenience init(lines: [[EyeAnswer]]) { self.init([]); replies = lines }
+    func call(goal: String, note: String) -> Result<[EyeAnswer], EyeFailure> {
+        lock.lock(); defer { lock.unlock() }
+        heard.append((goal, note))
+        return .success(replies.isEmpty ? [Self.answer("wait", valid: false)] : replies.removeFirst())
+    }
     var asked: [(goal: String, note: String)] { lock.lock(); defer { lock.unlock() }; return heard }
     let profile = EyeProfile(budget: 1024, contextCrop: false, rekeyShare: 0.3)
     var isOn: Bool { true }
@@ -983,14 +993,38 @@ func eyeGoal(_ goal: String, marks: EyeMarkSnapshot?, cloud: Bool, limit: Int = 
              answer: (String) -> Result<EyeAnswer, EyeFailure>,
              guarded: (EyeHands.Action) -> String? = { _ in nil }, latest: (() -> EyeMarkSnapshot?)? = nil,
              perform: (EyeHands.Action) -> (ran: Bool, message: String) = { _ in (true, "Done") }) -> (EyeOutcome, [EyeHands.Action]) {
+    eyeGoalLines(goal, marks: marks, cloud: cloud, limit: limit, apps: apps, answers: { answer($0).map { [$0] } },
+                 guarded: guarded, latest: latest, perform: perform)
+}
+
+/// The same skeleton for calls that answer several lines (6/9): a call only when the last call's lines are used up (each
+/// counted under the goal's cap of calls), the next line only while the line before changed nothing it did not expect.
+/// `screen` is the test's injection of what verifyStep and the screen show after an action: the share changed outside
+/// what it expected and whether its check failed (default: nothing else changed, confirmed).
+func eyeGoalLines(_ goal: String, marks: EyeMarkSnapshot?, cloud: Bool, limit: Int = 15, apps: [EyeAppInfo] = [],
+                  answers: (String) -> Result<[EyeAnswer], EyeFailure>,
+                  guarded: (EyeHands.Action) -> String? = { _ in nil }, latest: (() -> EyeMarkSnapshot?)? = nil,
+                  screen changes: (EyeHands.Action) -> (outside: Double, unconfirmed: Bool) = { _ in (0, false) },
+                  perform: (EyeHands.Action) -> (ran: Bool, message: String) = { _ in (true, "Done") }) -> (EyeOutcome, [EyeHands.Action]) {
     var tally = EyeGoalState(), recovery = EyeRecovery(), performed: [EyeHands.Action] = []
+    var lineCheck: (outside: Double, unconfirmed: Bool)?
     let screen = marks?.display ?? CGRect(x: 0, y: 0, width: 1512, height: 982)
     let markNote = marks.map { EyeMarks.promptLines($0) }.flatMap { $0.isEmpty ? nil : $0 + "\n" } ?? ""
     for _ in 0..<30 {
+        var line: EyeAnswer?
+        if let check = lineCheck {
+            lineCheck = nil
+            if tally.goOn(outside: check.outside, unconfirmed: check.unconfirmed) { line = tally.queued() }
+        }
         let a: EyeAnswer
-        switch answer(tally.told(context: "", marks: markNote)) {
-        case .success(let value): a = value
-        case .failure(let f): return (.failed(f.message), performed)
+        if let line { a = line } else {
+            if let why = tally.call(cloud: cloud, limit: limit) { return (.failed(why), performed) }
+            switch answers(tally.told(context: "", marks: markNote)) {
+            case .success(let lines):
+                guard let first = tally.plan(lines) else { continue }
+                a = first
+            case .failure(let f): return (.failed(f.message), performed)
+            }
         }
         var first: EyeHands.Action, second: EyeHands.Action?
         switch tally.next(a, screen: screen, marks: marks, asking: false, pointing: false, cloud: cloud, limit: limit,
@@ -1034,7 +1068,10 @@ func eyeGoal(_ goal: String, marks: EyeMarkSnapshot?, cloud: Bool, limit: Int = 
         }
         let result = perform(first)
         performed.append(first)
-        if result.ran, let second, tally.beginSecond() {
+        // As the loop: the first half checked first; an unconfirmed one keeps its second half from running.
+        let seen: (outside: Double, unconfirmed: Bool) = result.ran ? changes(first) : (0, false)
+        var unconfirmed = seen.unconfirmed, outside = seen.outside
+        if result.ran, let second, !seen.unconfirmed, tally.beginSecond() {
             let next = perform(second)
             performed.append(second)
             guard next.ran else {
@@ -1046,12 +1083,16 @@ func eyeGoal(_ goal: String, marks: EyeMarkSnapshot?, cloud: Bool, limit: Int = 
                 }
                 return (.failed(next.message), performed)
             }
-            tally.didSecond(second)
+            let after = changes(second)
+            unconfirmed = after.unconfirmed
+            outside = max(outside, after.outside)
+            tally.didSecond(second, checked: after.unconfirmed ? " (unconfirmed)" : "")
         }
         // As the loop: a mark is named by its number, any other model action by its raw answer.
         let summary: String
         if case .mark = first { summary = EyeGoalState.name(first) } else { summary = a.raw }
-        tally.did(first, summary: summary, message: result.message, ran: result.ran, checked: "")
+        tally.did(first, summary: summary, message: result.message, ran: result.ran, checked: seen.unconfirmed ? " (unconfirmed)" : "")
+        if result.ran, cloud, !tally.queue.isEmpty { lineCheck = (outside, unconfirmed) }
         if !result.ran {
             switch recovery.next(.notDone(result.message, partial: EyeRecovery.midway(first, result.message)), step: step, before: tally.lastRan, isDirect: false, cloud: cloud) {
             case .retry(let note): tally.retry(note, forget: cloud); continue
@@ -1089,11 +1130,14 @@ func testEyeCloudCLI() {
     CGImageDestinationAddImage(out, ctx.makeImage()!, nil); CGImageDestinationFinalize(out)
     let png = data as Data
     // One cloud step as EyeController.decideCloud makes it (its run conditions, its conversion), `wait` seconds at most.
-    func step(_ goal: String, note: String, wait: TimeInterval = EyeCloud.timeout) -> Result<EyeAnswer, EyeFailure> {
+    func steps(_ goal: String, note: String, wait: TimeInterval = EyeCloud.timeout) -> Result<[EyeAnswer], EyeFailure> {
         fake.use {
             EyeCloud.decide(pick, png: png, screen: display.size, goal: goal, note: note, instructions: "", run: RunConditions.app(account),
                             cancellation: DebateCancellation(), wait: wait)
-        }.map(LocalEyeBrain.answer).mapError { EyeFailure($0.message) }
+        }.map { $0.map(LocalEyeBrain.answer) }.mapError { EyeFailure($0.message) }
+    }
+    func step(_ goal: String, note: String, wait: TimeInterval = EyeCloud.timeout) -> Result<EyeAnswer, EyeFailure> {
+        steps(goal, note: note, wait: wait).map { $0[0] }
     }
     // Every call: its account folder in the test home (never ~/.claude), one PNG as a 0600 file in a 0700 folder of the
     // call, removed when the call ends, and no session kept.
@@ -1194,6 +1238,105 @@ func testEyeCloudCLI() {
     cliCalls.enumerated().forEach { checkCall($0.element, "loop call \($0.offset + 1)") }
     expect(cliEnd == .done("ok") && cliRan.count == 2 && cliCalls.count == 2 && cliCalls[1].prompt.contains("Done so far: type; click #7"),
            "fake CLI loop: two calls, the second told what was done")
+    testEyeLines(marks: marks)
+
+    // 6/9 through the fake CLI: one reply of four lines is four actions from one call (decide hands parseAll on).
+    let form = EyeMarkSnapshot(appBundle: "com.apple.Safari", appPID: 1, display: display,
+                               marks: [EyeMark(number: 7, role: "AXTextField", label: "From", box: CGRect(x: 100, y: 100, width: 200, height: 24)),
+                                       EyeMark(number: 8, role: "AXTextField", label: "To", box: CGRect(x: 100, y: 140, width: 200, height: 24))])
+    fake.scenario([["{\"action\": \"click\", \"mark\": 7}", "{\"action\": \"type\", \"text\": \"SFO\"}",
+                    "{\"action\": \"click\", \"mark\": 8}", "{\"action\": \"type\", \"text\": \"ICN\"}"].joined(separator: "\n"),
+                   "{\"action\": \"done\", \"text\": \"ok\"}"])
+    var callsAtAction: [Int] = []
+    let (fourEnd, fourRan) = eyeGoalLines("SFO에서 ICN", marks: form, cloud: true, answers: { steps("SFO에서 ICN", note: $0) },
+                                          perform: { _ in callsAtAction.append(fake.calls().count); return (true, "Done") })
+    let fourCalls = fake.calls()
+    fourCalls.enumerated().forEach { checkCall($0.element, "four lines call \($0.offset + 1)") }
+    expect(fourEnd == .done("ok") && fourRan.count == 4 && callsAtAction == [1, 1, 1, 1] && fourCalls.count == 2
+           && fourCalls[1].prompt.contains("Done so far: click #7; ") && fourCalls[1].prompt.contains("; click #8; "),
+           "fake CLI: four lines run from one call, the done on the second: \(fourRan) \(callsAtAction) \(fourCalls.map(\.prompt.count))")
+}
+
+/// 6/9: a cloud call's lines run one by one; the rest is dropped when the screen changed beyond what the line before
+/// expected or its check failed; the goal's caps count calls (8) and actions (20). A fake EyeBrain answers several lines
+/// per call; what the screen does after an action is injected (`screen`).
+private func testEyeLines(marks old: EyeMarkSnapshot) {
+    let display = old.display
+    let form = EyeMarkSnapshot(appBundle: "com.apple.Safari", appPID: 1, display: display,
+                               marks: [EyeMark(number: 7, role: "AXTextField", label: "From", box: CGRect(x: 100, y: 100, width: 200, height: 24)),
+                                       EyeMark(number: 8, role: "AXTextField", label: "To", box: CGRect(x: 100, y: 140, width: 200, height: 24))])
+    typealias A = FakeEyeBrain
+    let four = [A.answer("click", mark: 7), A.answer("type", text: "SFO"), A.answer("click", mark: 8), A.answer("type", text: "ICN")]
+    let from = EyeHands.Action.mark(7, label: "From", right: false, double: false), to = EyeHands.Action.mark(8, label: "To", right: false, double: false)
+
+    // Four lines: four actions, all from the first call; the second call reads all four done and answers done.
+    let brain = A(lines: [four, [A.answer("done", text: "입력했어")]])
+    var askedAtAction: [Int] = []
+    let (end, ran) = eyeGoalLines("SFO에서 ICN", marks: form, cloud: true, answers: { brain.call(goal: "g", note: $0) },
+                                  perform: { _ in askedAtAction.append(brain.asked.count); return (true, "Done") })
+    expect(end == .done("입력했어") && ran == [from, .type("SFO"), to, .type("ICN")] && askedAtAction == [1, 1, 1, 1] && brain.asked.count == 2,
+           "four lines: four actions from one call: \(ran) \(askedAtAction)")
+    expect(brain.asked[1].note.contains("Done so far: click #7; {\"action\": \"type\"}; click #8; {\"action\": \"type\"}") && brain.asked[1].note.hasSuffix("Done: Done"),
+           "four lines: the second call reads every line done: \(brain.asked.map(\.note))")
+
+    // The screen changed a lot after the second line: the third and fourth are dropped, the second call reads why.
+    let changed = A(lines: [four, [A.answer("done", text: "ok")]])
+    var acted = 0
+    let (changedEnd, changedRan) = eyeGoalLines("SFO에서 ICN", marks: form, cloud: true, answers: { changed.call(goal: "g", note: $0) },
+                                                screen: { _ in acted += 1; return (acted == 2 ? 0.3 : 0, false) })
+    expect(changedEnd == .done("ok") && changedRan == [from, .type("SFO")] && changed.asked.count == 2
+           && changed.asked[1].note.hasSuffix("Did: click #7, type; screen changed, rest dropped."),
+           "a big change after line 2: lines 3 and 4 dropped, a second call: \(changedRan) \(changed.asked.map(\.note))")
+    // A change within the expected 2% goes on; an unconfirmed line drops the rest too.
+    let small = A(lines: [four, [A.answer("done", text: "ok")]])
+    let (_, smallRan) = eyeGoalLines("g", marks: form, cloud: true, answers: { small.call(goal: "g", note: $0) },
+                                     screen: { _ in (EyeGoalState.unexpected, false) })
+    expect(smallRan.count == 4 && small.asked.count == 2, "a change of 2% or less outside what a line expected goes on")
+    let unsure = A(lines: [four, [A.answer("done", text: "ok")]])
+    let (_, unsureRan) = eyeGoalLines("g", marks: form, cloud: true, answers: { unsure.call(goal: "g", note: $0) },
+                                      screen: { _ in (0, true) })
+    expect(unsureRan == [from] && unsure.asked.count == 2 && unsure.asked[1].note.hasSuffix("Did: click #7 (unconfirmed); screen changed, rest dropped."),
+           "an unconfirmed line drops the rest: \(unsure.asked.map(\.note))")
+    // A line refused on the way goes back to the model (3/9) and its later lines are gone.
+    let refused = A(lines: [four, [A.answer("done", text: "ok")]])
+    let (refusedEnd, refusedRan) = eyeGoalLines("g", marks: form, cloud: true, answers: { refused.call(goal: "g", note: $0) },
+                                                guarded: { $0 == to ? L("앱이나 조작 대상이 바뀌었어요.", "The app or target changed.") : nil })
+    expect(refusedEnd == .done("ok") && refusedRan == [from, .type("SFO")] && refused.asked.count == 2
+           && refused.asked[1].note.contains("Not done: click #8"), "a refused line drops the rest: \(refusedRan)")
+
+    // Caps: 8 calls a cloud goal (one line each), 20 actions (four lines a call), a setting of 5 caps actions; local unchanged.
+    func scroll(_ i: Int) -> EyeAnswer { A.answer("scroll", point: CGPoint(x: 500, y: 300 + i)) }
+    let calls = A(lines: (0..<10).map { [scroll($0)] })
+    let (callsEnd, callsRan) = eyeGoalLines("g", marks: nil, cloud: true, answers: { calls.call(goal: "g", note: $0) })
+    expect(callsEnd == .failed(L("클라우드 호출 8번을 넘어서 멈췄어.", "Stopped after 8 cloud calls.")) && callsRan.count == 8 && calls.asked.count == 8,
+           "a cloud goal stops before its ninth call: \(callsEnd) \(callsRan.count)")
+    let many = A(lines: (0..<8).map { c in (0..<4).map { scroll(c * 4 + $0) } })
+    let (manyEnd, manyRan) = eyeGoalLines("g", marks: nil, cloud: true, answers: { many.call(goal: "g", note: $0) })
+    expect(manyEnd == .failed(L("행동 20번을 넘어서 멈췄어.", "Stopped after 20 actions.")) && manyRan.count == 20 && many.asked.count == 6,
+           "a cloud goal acts 20 times at most (5 calls of 4, the 6th call's first line stops): \(manyEnd) \(manyRan.count) \(many.asked.count)")
+    let low = A(lines: (0..<8).map { c in (0..<4).map { scroll(c * 4 + $0) } })
+    let (lowEnd, lowRan) = eyeGoalLines("g", marks: nil, cloud: true, limit: 5, answers: { low.call(goal: "g", note: $0) })
+    expect(lowEnd == .failed(L("행동 5번을 넘어서 멈췄어.", "Stopped after 5 actions.")) && lowRan.count == 5 && low.asked.count == 2,
+           "a setting of 5 caps a cloud goal's actions: \(lowEnd)")
+    let local = A((0..<20).map { .success(scroll($0)) })
+    let (localEnd, localRan) = eyeGoal("g", marks: nil, cloud: false) { local.decide(goal: "g", note: $0, maxTokens: 64, fromCheckpoint: nil, restoreAfter: false) }
+    expect(localEnd == .failed(L("행동 15번을 넘어서 멈췄어.", "Stopped after 15 actions.")) && localRan.count == 15 && local.asked.count == 16,
+           "the local model keeps 15 actions, one call each, calls uncounted")
+
+    // What a line expects to change: 24 pt around its point, its box and a field's focus (display points); a focus over a
+    // quarter of the screen is no field.
+    let screen = CGRect(x: 1512, y: 0, width: 1000, height: 800)
+    let areas = EyeLineCheck.expected(points: [CGPoint(x: 50, y: 60)], box: CGRect(x: 1612, y: 100, width: 200, height: 24),
+                                      focus: [CGRect(x: 1612, y: 100, width: 200, height: 24), CGRect(x: 1512, y: 0, width: 1000, height: 700), nil], screen: screen)
+    expect(areas == [CGRect(x: 26, y: 36, width: 48, height: 48), CGRect(x: 92, y: 92, width: 216, height: 40), CGRect(x: 92, y: 92, width: 216, height: 40)],
+           "expected areas: \(areas)")
+    var tiles = EyeTiles(width: 1000, height: 800)
+    let before = tiles.versions
+    _ = tiles.mark(tiles.indices(in: CGRect(x: 92, y: 92, width: 216, height: 40)))
+    expect(tiles.share(since: before, outside: areas) == 0 && tiles.share(since: before) > 0, "a change inside the field is expected")
+    _ = tiles.mark(tiles.indices(in: CGRect(x: 0, y: 400, width: 1000, height: 40)))
+    expect(abs(tiles.share(since: before, outside: areas) - Double(tiles.indices(in: CGRect(x: 0, y: 400, width: 1000, height: 40)).count) / Double(tiles.count)) < 1e-9
+           && tiles.share(since: before, outside: areas) > EyeGoalState.unexpected, "a band of the page outside the field counts: over 2%")
 }
 
 /// 3/9: EyeRecovery's classes (cloud, local, rule step), its limits, and the loop skeleton: a click whose target changed

@@ -62,7 +62,8 @@ The `stable` branch has everything below except the items marked **(Beta)**, whi
 - **(Beta)** Eye: tests run a cloud step through a fake `claude` (call, picture file and its removal, reply, action) and the goal loop's decisions with a fake brain; those decisions moved out of the screen loop unchanged.
 - **(Beta)** Eye: on a cloud step, a changed target, an answer that cannot be done, an action not done or the same input again goes back to the model with a "Not done" note (3 times a goal) instead of ending the goal; your no, Esc, missing permission and refused risky actions still end it.
 - **(Beta)** Eye: a cloud answer's numbered target is found again right before acting (it may have moved or been renumbered while the answer came; gone goes back to the model), and after a cloud action the next look waits up to 1.5 s more for the screen to stop changing.
-- **(Beta)** Eye: the cloud model may answer up to four actions at once, one per line (none after one that opens an app, page or dialog; done, ask, say, wait and point alone); for now Eye still does the first and looks again.
+- **(Beta)** Eye: the cloud model may answer up to four actions at once, one per line (none after one that opens an app, page or dialog; done, ask, say, wait and point alone).
+- **(Beta)** Eye: a cloud answer's lines are done one after another with every check, and the rest is dropped (the model looks again) when the screen changed beyond the last line's field or its result could not be confirmed; a cloud goal makes at most 8 calls and 20 actions.
 - Spaces: mini-apps a chat makes and edits, exported as standalone HTML.
 - **(Beta)** Assistant web: it searches and reads pages without a card; where a link came from and whether the turn read private writing decide direct read, a clean web run (web tools only, a checked 600-character goal) or skip; 5 searches and 6 reads a turn, 3 and 3 alone (docs/ASSISTANT.md "Web").
 

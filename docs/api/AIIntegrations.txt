@@ -289,6 +289,7 @@ EyeRun.State.working | case working
 EyeRun.actionLimit(_:) | nonisolated static func actionLimit(_ n: Int) -> Int
 EyeRun.cancelSpeculation(discard:) | @MainActor func cancelSpeculation(discard: Bool)
 EyeRun.cloudLimit | nonisolated static let cloudLimit: Int
+EyeRun.goalLimits(cloud:limit:) | nonisolated static func goalLimits(cloud: Bool, limit: Int) -> (actions: Int, waits: Int, calls: Int)
 EyeRun.handleEarlyClause(turnID:text:) | @MainActor func handleEarlyClause(turnID: UUID, text: String)
 EyeRun.init(host:brain:) | @MainActor init(host: any EyeRunHost, brain: any EyeBrain)
 EyeRun.instructionsChanged() | @MainActor func instructionsChanged()
@@ -312,7 +313,7 @@ EyeRunHost.chatBusy | @MainActor var chatBusy: (() -> Bool)? { get }
 EyeRunHost.cloudMarks | @MainActor var cloudMarks: Int { get }
 EyeRunHost.cloudOnline | @MainActor var cloudOnline: Bool { get }
 EyeRunHost.cloudTitle | @MainActor var cloudTitle: String? { get }
-EyeRunHost.decideCloud(png:screen:goal:note:) | @MainActor func decideCloud(png: Data, screen: CGSize, goal: String, note: String) async -> Result<EyeAnswer, EyeFailure>?
+EyeRunHost.decideCloud(png:screen:goal:note:) | @MainActor func decideCloud(png: Data, screen: CGSize, goal: String, note: String) async -> Result<[EyeAnswer], EyeFailure>?
 EyeRunHost.display | @MainActor var display: Int { get }
 EyeRunHost.fallBackToLocal(_:) | @MainActor func fallBackToLocal(_ why: String) -> String
 EyeRunHost.handsOn | @MainActor var handsOn: Bool { get }

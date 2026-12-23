@@ -1230,41 +1230,7 @@ struct EyeLagRow: Encodable {
 
     private func action(_ a: EyeAnswer, _ eyes: AnyObject, marks: EyeMarkSnapshot? = nil) -> EyeHands.Action? {
         guard #available(macOS 14.0, *), let eyes = eyes as? EyeScreen else { return nil }
-        if let n = a.mark, let hit = marks?.mark(n) {
-            switch a.action {
-            case "click": return .mark(n, label: hit.label, right: false, double: false)
-            case "double_click": return .mark(n, label: hit.label, right: false, double: true)
-            case "right_click": return .mark(n, label: hit.label, right: true, double: false)
-            default: return nil
-            }
-        }
-        if let p = a.point {
-            guard CGRect(origin: .zero, size: eyes.screen.size).contains(p) else { return nil }
-            let global = CGPoint(x: eyes.screen.minX + p.x, y: eyes.screen.minY + p.y)
-            switch a.action {
-            case "click": return .unverifiedClick(global, right: false, double: false)
-            case "double_click": return .unverifiedClick(global, right: false, double: true)
-            case "right_click": return .unverifiedClick(global, right: true, double: false)
-            case "drag":
-                guard let end = a.destination, CGRect(origin: .zero, size: eyes.screen.size).contains(end) else { return nil }
-                return .drag(global, to: CGPoint(x: end.x + eyes.screen.minX, y: end.y + eyes.screen.minY))
-            case "scroll": return .scroll(global, up: a.direction == "up")
-            default: return nil
-            }
-        }
-        switch a.action {
-        case "click_type":
-            guard let n = a.mark, let hit = marks?.mark(n) else { return nil }
-            return .mark(n, label: hit.label, right: false, double: false)
-        case "key_type":
-            return a.keys.map { .key($0) }
-        case "open_app":
-            guard let said = a.text, case .one(let info) = EyeApps.shared.match(said) else { return nil }
-            return .openApp(info.bundleID)
-        case "type": return a.text.map { .type($0) }
-        case "key": return a.text.map { .key($0) }
-        default: return nil
-        }
+        return EyeAnswerMap.action(a, screen: eyes.screen, marks: marks)
     }
 
     /// W13: validates a short same-target bundle (`click_type` or `key_type`) from a model answer.

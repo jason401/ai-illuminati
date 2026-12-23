@@ -58,6 +58,7 @@ The `stable` branch has everything below except the items marked **(Beta)**, whi
 - Mendeley built in: library search and reading, PDF check and save, reference check that adds a paper from a DOI or link with its free PDF, folders, notes and highlights; per-tool rules.
 - AI Face: a mood per chat, timer and the face's own tools.
 - Mac control: screenshots, clicks and typing, with off / ask / on per AI.
+- **(Beta)** Eye: a model's `click_type` on a numbered control is done (click, then type) instead of ending "The model's action cannot be done"; every answer the cloud prompt shows is tested to become an action.
 - Spaces: mini-apps a chat makes and edits, exported as standalone HTML.
 - **(Beta)** Assistant web: it searches and reads pages without a card; where a link came from and whether the turn read private writing decide direct read, a clean web run (web tools only, a checked 600-character goal) or skip; 5 searches and 6 reads a turn, 3 and 3 alone (docs/ASSISTANT.md "Web").
 

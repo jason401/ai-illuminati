@@ -93,6 +93,35 @@ func testEye() {
     expect(answer.action == "click" && answer.x == 854 && answer.point == CGPoint(x: 1291.2, y: 285.8) && answer.valid, "a click answer")
     let click = LocalEyeBrain.answer(answer)
     expect(click.point == answer.point && click.action == "click" && click.valid && click.raw == answer.raw, "the brain keeps screen points and the original action")
+    // Every answer line the cloud prompt shows, read like a reply (EyeCloud.parse → LocalEyeBrain.answer), becomes an action
+    // (EyeAnswerMap) unless the loop handles its verb itself. Lines come from the prompt, so a new verb is tested at once.
+    // c03514d: click_type with a mark fell to nil, so a correct Haiku answer ended "The model's action cannot be done".
+    let eyeScreen = CGRect(x: 1512, y: 0, width: 1512, height: 982)
+    let eyeMarks = EyeMarkSnapshot(appBundle: "com.apple.Safari", appPID: 1, display: eyeScreen,
+                                   marks: [EyeMark(number: 7, role: "AXTextField", label: "To", box: CGRect(x: 1600, y: 100, width: 200, height: 24))])
+    let looped: Set<String> = ["point", "say", "wait", "done", "ask"]
+    let calculator = [EyeAppInfo(bundleID: "com.apple.calculator", name: "Calculator", names: ["Calculator", "계산기"])]
+    let examples = EyeCloud.prompt(goal: "g", note: "", screen: eyeScreen.size).split(separator: "\n")
+        .map { $0.trimmingCharacters(in: .whitespaces) }.filter { $0.hasPrefix("{") && $0.contains("\"action\"") }
+    var mapped: [String: EyeHands.Action] = [:], covered: Set<String> = []
+    for line in examples {
+        let reply = line.replacingOccurrences(of: "[x2, y2]", with: "[600, 700]").replacingOccurrences(of: "[x, y]", with: "[500, 400]")
+        let parsed = LocalEyeBrain.answer(EyeCloud.parse(reply, screen: eyeScreen.size))
+        expect(parsed.valid, "the prompt's example parses: \(line)")
+        guard !looped.contains(parsed.action) else { continue }
+        covered.insert(parsed.action + (parsed.action.hasSuffix("click") && parsed.point != nil ? "(point)" : ""))
+        let action = EyeAnswerMap.action(parsed, screen: eyeScreen, marks: eyeMarks, apps: { EyeApps.match($0, in: calculator) })
+        expect(action != nil, "the prompt's example becomes an action: \(line)")
+        if let action { mapped[line] = action }
+    }
+    let actionVerbs: Set = ["click", "double_click", "right_click", "click(point)", "scroll", "type", "open_app", "drag", "key",
+                            "click_type", "key_type"]
+    expect(actionVerbs.isSubset(of: covered), "the prompt still shows every action verb: missing \(actionVerbs.subtracting(covered).sorted())")
+    expect(mapped["{\"action\": \"click_type\", \"mark\": 7, \"text\": \"...\"}"] == .mark(7, label: "To", right: false, double: false)
+           && mapped["{\"action\": \"key_type\", \"keys\": \"cmd+l\", \"text\": \"...\"}"] == .key("cmd+l")
+           && mapped["{\"action\": \"open_app\", \"app\": \"Calculator\"}"] == .openApp("com.apple.calculator")
+           && mapped["{\"action\": \"click\", \"point_2d\": [x, y]}"] == .unverifiedClick(CGPoint(x: 1512 + 756, y: 392.8), right: false, double: false),
+           "click_type clicks its mark first, key_type presses its keys first, a point is global on the display")
     // The rules' actions for one request (no screen needed): EyeIntents reads it, EyeHands.plain acts.
     func literal(_ said: String) -> EyeHands.Action? {
         let clauses = EyeIntents.parse(said, isApp: { EyeApps.shared.knows($0) })

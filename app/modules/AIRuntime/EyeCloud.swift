@@ -25,6 +25,8 @@ public enum EyeCloud {
     public static let most = 4
     /// Verbs that end a step on their own (they answer, wait or show), never part of a longer reply.
     static let alone: Set<String> = ["done", "ask", "say", "wait", "point"]
+    /// 8/9: verbs after which the screen is new (a page loads), so a line after them was written for the old screen.
+    static let last: Set<String> = ["open_url"]
 
     /// Who may see the screen: a personal account (never Enterprise), its own screen rule in AI Settings not off.
     public static func allowed(_ account: Account) -> Bool {
@@ -53,6 +55,7 @@ public enum EyeCloud {
         {"action": "scroll", "point_2d": [x, y], "direction": "down"}
         {"action": "type", "text": "..."}
         {"action": "open_app", "app": "Calculator"}
+        {"action": "open_url", "url": "https://www.skyscanner.com"}
         {"action": "drag", "point_2d": [x, y], "to": [x2, y2]}
         {"action": "key", "keys": "cmd+l"}
         {"action": "click_type", "mark": 7, "text": "..."}
@@ -66,9 +69,9 @@ public enum EyeCloud {
         what has no number.
         Each answer costs the user a few seconds: when a field must be clicked and then typed into, or a shortcut is \
         followed by typing, answer click_type or key_type to do both at once, and write the next lines when you are \
-        sure of them on this screen. Write no line after one that changes the screen a lot (open_app, a Return that \
+        sure of them on this screen. Write no line after one that changes the screen a lot (open_app, open_url, a Return that \
         opens a page, a click that opens a dialog or window), and no line you are not sure of. Done, ask, say, wait and \
-        point are always the only line.
+        point are always the only line. A website is never an app: open it with open_url.
         Use point (never click) when asked where something is or to show it. Use say to answer questions strictly from \
         what is visible on screen or in the text below; if unsure, say you could not find it on screen. Answer in the \
         user's language.
@@ -106,7 +109,7 @@ public enum EyeCloud {
                 break
             }
             answers.append(a)
-            if answers.count == most { break }
+            if answers.count == most || last.contains(a.action) { break }
         }
         return answers
     }
@@ -132,14 +135,14 @@ public enum EyeCloud {
     /// One object as the local model's answer (`valid` false, a wait, when it does not fit).
     static func answer(_ value: [String: Any], raw reply: String, screen: CGSize, ms: Int) -> EyeEngine.Answer {
         func answer(_ action: String, mark: Int? = nil, x: Double? = nil, y: Double? = nil, to: [Double]? = nil, dir: String? = nil,
-                    keys: String? = nil, text: String? = nil, valid: Bool) -> EyeEngine.Answer {
+                    keys: String? = nil, text: String? = nil, url: String? = nil, valid: Bool) -> EyeEngine.Answer {
             func point(_ u: Double, _ v: Double) -> CGPoint {
                 CGPoint(x: (min(1000, max(0, u)) * screen.width / 1000 * 10).rounded() / 10,
                         y: (min(1000, max(0, v)) * screen.height / 1000 * 10).rounded() / 10)
             }
             return EyeEngine.Answer(action: action, mark: mark, x: x, y: y, point: x.flatMap { x in y.map { point(x, $0) } },
                                     destination: to.flatMap { $0.count == 2 ? point($0[0], $0[1]) : nil }, direction: dir,
-                                    keys: keys, text: text, valid: valid, raw: String(reply.prefix(400)),
+                                    keys: keys, text: text, url: url, valid: valid, raw: String(reply.prefix(400)),
                                     prefillMS: 0, decodeMS: ms, totalMS: ms, needKeyframe: false)
         }
         let wait = answer("wait", valid: false)
@@ -176,6 +179,9 @@ public enum EyeCloud {
         case "open_app":
             guard let app = text("app") ?? text("text") else { return wait }
             return answer(verb, text: app, valid: true)
+        case "open_url":
+            guard let address = web(text("url") ?? text("text")) else { return wait }
+            return answer(verb, url: address, valid: true)
         case "key":
             guard let keys = text("keys") ?? text("text") else { return wait }
             return answer(verb, text: keys, valid: true)
@@ -190,6 +196,29 @@ public enum EyeCloud {
         default:
             return wait
         }
+    }
+
+    /// 8/9: a web address the model may open: http or https only (none given: https), one word with a host; nil for
+    /// anything else (javascript:, file:, mailto:, spaces), which the parser reads as an invalid wait.
+    static func web(_ said: String?) -> String? {
+        guard let said = said?.trimmingCharacters(in: .whitespacesAndNewlines), !said.isEmpty,
+              said.rangeOfCharacter(from: .whitespacesAndNewlines.union(.controlCharacters)) == nil else { return nil }
+        let lower = said.lowercased()
+        var address = said
+        if !lower.hasPrefix("http://") && !lower.hasPrefix("https://") {
+            // Any other scheme ("javascript:", "file://", "mailto:", "javascript:1") is refused; only a host with a dot
+            // (or localhost) and digits after its colon is a host and its port ("localhost:8080").
+            if let colon = lower.firstIndex(of: ":") {
+                let host = lower[..<colon], port = lower[lower.index(after: colon)...].prefix { !"/?#".contains($0) }
+                let named = host.contains(".") || host == "localhost"
+                if host.allSatisfy({ $0.isLetter || $0.isNumber || "+-.".contains($0) })
+                    && !(named && !port.isEmpty && port.allSatisfy(\.isASCII) && port.allSatisfy(\.isNumber)) { return nil }
+            }
+            address = "https://" + said
+        }
+        guard let parts = URLComponents(string: address), let scheme = parts.scheme?.lowercased(), ["http", "https"].contains(scheme),
+              let host = parts.host, !host.isEmpty, let url = parts.url else { return nil }
+        return url.absoluteString
     }
 
     /// One step: the screen (a PNG at points, `screen` its size) to the picked model; its answers in order (6/9: the loop

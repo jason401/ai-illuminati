@@ -138,6 +138,7 @@ EyeEngine.Answer.prefillMS | let prefillMS: Int
 EyeEngine.Answer.raw | let raw: String
 EyeEngine.Answer.text | let text: String?
 EyeEngine.Answer.totalMS | let totalMS: Int
+EyeEngine.Answer.url | var url: String?
 EyeEngine.Answer.valid | let valid: Bool
 EyeEngine.Answer.x | let x: Double?
 EyeEngine.Answer.y | let y: Double?

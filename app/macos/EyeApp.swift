@@ -88,7 +88,7 @@ import AIIntegrations
 
     nonisolated static func answer(_ a: EyeEngine.Answer) -> EyeAnswer {
         EyeAnswer(action: a.action, mark: a.mark, point: a.point, destination: a.destination, direction: a.direction,
-                  keys: a.keys, text: a.text, valid: a.valid, raw: a.raw, prefillMS: a.prefillMS,
+                  keys: a.keys, text: a.text, url: a.url, valid: a.valid, raw: a.raw, prefillMS: a.prefillMS,
                   decodeMS: a.decodeMS, needKeyframe: a.needKeyframe)
     }
 

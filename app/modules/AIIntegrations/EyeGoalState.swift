@@ -70,7 +70,9 @@ struct EyeGoalState {
             return .stop(L("질문 답하기에서는 화면을 조작하지 않아. 화면에서 확실히 못 찾았어.", "Questions never interact with the screen; could not find the answer clearly."))
         }
         guard a.valid, let proposed = EyeAnswerMap.action(a, screen: screen, marks: marks, apps: apps) else {
-            return .cannot(raw: String(a.raw.prefix(80)), why: L("모델이 고른 행동을 할 수 없어: ", "The model's action cannot be done: ") + String(a.raw.prefix(80)))
+            // 8/9: an app name that is no app (often a website: "skyscanner") gets its own note (EyeRecovery.missingApp).
+            let raw = a.valid && a.action == "open_app" ? a.text.map { EyeRecovery.openApp($0) } : nil
+            return .cannot(raw: raw ?? String(a.raw.prefix(80)), why: L("모델이 고른 행동을 할 수 없어: ", "The model's action cannot be done: ") + String(a.raw.prefix(80)))
         }
         let second = Self.bundle(a, marks: marks).flatMap { $0.actions.count == 2 ? $0.actions[1] : nil }
         return .act(proposed, then: second)

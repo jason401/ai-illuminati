@@ -38,6 +38,8 @@ enum EyeAnswerMap {
         case "open_app":
             guard let said = a.text, case .one(let info) = apps(said) else { return nil }
             return .openApp(info.bundleID)
+        // EyeCloud.web let only an http(s) address through; guardAction and its card still run on it.
+        case "open_url": return a.url.map { .openURL($0) }
         case "type": return a.text.map { .type($0) }
         case "key": return a.text.map { .key($0) }
         default: return nil

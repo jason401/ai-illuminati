@@ -52,7 +52,9 @@ struct EyeRecovery {
             }
             return .retry("You already did \(step); it is done. Choose the next step.")
         case .notDone(_, true): return .stop(why)
-        case .cannot: return .retry(notDone(step, "it cannot be done as given (no such control or app on this screen)", before: before))
+        case .cannot:
+            if let app = missingApp(step) { return .retry(notDone(step, "No app named \"\(app)\"; if it is a website use open_url", before: before)) }
+            return .retry(notDone(step, "it cannot be done as given (no such control or app on this screen)", before: before))
         case .guarded, .notDone: return .retry(notDone(step, why, before: before))
         }
     }
@@ -84,6 +86,13 @@ struct EyeRecovery {
     static func describe(_ action: EyeHands.Action) -> String {
         if case .mark(_, let label, _, _) = action, !label.isEmpty { return EyeGoalState.name(action) + " \"\(label.prefix(40))\"" }
         return EyeGoalState.name(action)
+    }
+
+    /// 8/9: the step of an open_app whose name matched no single installed app, and that name back from such a step.
+    static func openApp(_ name: String) -> String { "open_app \"" + name.prefix(60) + "\"" }
+    static func missingApp(_ step: String) -> String? {
+        guard step.hasPrefix("open_app \""), step.hasSuffix("\""), step.count > 11 else { return nil }
+        return String(step.dropFirst(10).dropLast())
     }
 
     private static func notDone(_ step: String, _ why: String, before: String?) -> String {

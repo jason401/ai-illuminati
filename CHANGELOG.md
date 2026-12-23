@@ -65,6 +65,7 @@ The `stable` branch has everything below except the items marked **(Beta)**, whi
 - **(Beta)** Eye: the cloud model may answer up to four actions at once, one per line (none after one that opens an app, page or dialog; done, ask, say, wait and point alone).
 - **(Beta)** Eye: a cloud answer's lines are done one after another with every check, and the rest is dropped (the model looks again) when the screen changed beyond the last line's field or its result could not be confirmed; a cloud goal makes at most 8 calls and 20 actions.
 - **(Beta)** Eye: with Claude, a cloud answer's first line is done as soon as it is written while the model writes on, not after the whole answer; a dropped rest stops that call at once, and the panel and eye.jsonl show the time to the first action.
+- **(Beta)** Eye: the cloud model can open a website with `open_url` (http or https only; no scheme gets https; javascript:, file: and spaces are refused), and an `open_app` that names no installed app goes back to the model with "No app named X; if it is a website use open_url".
 - Spaces: mini-apps a chat makes and edits, exported as standalone HTML.
 - **(Beta)** Assistant web: it searches and reads pages without a card; where a link came from and whether the turn read private writing decide direct read, a clean web run (web tools only, a checked 600-character goal) or skip; 5 searches and 6 reads a turn, 3 and 3 alone (docs/ASSISTANT.md "Web").
 

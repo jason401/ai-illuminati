@@ -48,13 +48,14 @@ public struct EyeAnswer: Sendable {
     let action: String, mark: Int?
     let point, destination: CGPoint?
     let direction, keys, text: String?
+    let url: String?                             // open_url's address, checked by EyeCloud.web
     let valid: Bool, raw: String
     let prefillMS, decodeMS: Int
     let needKeyframe: Bool
     public init(action: String, mark: Int?, point: CGPoint?, destination: CGPoint?, direction: String?, keys: String?,
-                text: String?, valid: Bool, raw: String, prefillMS: Int, decodeMS: Int, needKeyframe: Bool) {
+                text: String?, url: String? = nil, valid: Bool, raw: String, prefillMS: Int, decodeMS: Int, needKeyframe: Bool) {
         self.action = action; self.mark = mark; self.point = point; self.destination = destination
-        self.direction = direction; self.keys = keys; self.text = text; self.valid = valid; self.raw = raw
+        self.direction = direction; self.keys = keys; self.text = text; self.url = url; self.valid = valid; self.raw = raw
         self.prefillMS = prefillMS; self.decodeMS = decodeMS; self.needKeyframe = needKeyframe
     }
 }

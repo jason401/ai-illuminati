@@ -755,6 +755,11 @@ streams `LocalStream`/`PullStream`, `LocalModel.ask` and the Ollama requests):
   given are always the start of the whole reply's); its result is every answer, the given ones first with their own
   `decodeMS` (when the line came). Codex answers whole. Public because the App's decideCloud calls it; testEyeCloudCLI's
   testEyeStreaming runs it through a fake claude that writes three lines 1.5 s apart.
+  `EyeEngine.Answer.url` (2026-12-23, 8/9): the address of the prompt's `open_url` line (a website is never an app: a
+  local run's `open_app "skyscanner"` found no app), read by the internal `web` (http or https only, https added when
+  none, one word with a host; javascript:, file:, other schemes and spaces are an invalid wait), and `parseAll` cuts after
+  it (a page loads). Public because the App's `LocalEyeBrain.answer` copies it into `EyeAnswer` (new `url`, defaulted
+  nil in its public init so the local model's answers stay as they were). The local model has no open_url.
 - `LocalStorage` (2026-12-05, `LocalStorage.swift`: `Kind`, `State`, `Entry`, `Backup`, `Status`, `Progress`, `MoveResult`,
   `status`, `ollamaMissingReason`, `hasOllamaManifests`, `ollamaOnDisk`, `usesVolume`, `restartOllamaIfNeeded`, `move`, `returnToInternal`,
   `deleteBackups`, `formatBytes`; `ollamaOnDisk` 2026-12-15: Settings → Accounts' installed list reads Ollama's models and sizes from

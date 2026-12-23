@@ -83,7 +83,7 @@ ExternalMCP.tools(for:readOnly:) | func tools(for account: Account?, readOnly: B
 ExternalMCP.usedBy(_:_:) | static func usedBy(_ name: String, _ account: Account) -> Bool
 ExternalMCP.usedByAssistant(_:) | static func usedByAssistant(_ name: String) -> Bool
 EyeAnswer | struct EyeAnswer
-EyeAnswer.init(action:mark:point:destination:direction:keys:text:valid:raw:prefillMS:decodeMS:needKeyframe:) | init(action: String, mark: Int?, point: CGPoint?, destination: CGPoint?, direction: String?, keys: String?, text: String?, valid: Bool, raw: String, prefillMS: Int, decodeMS: Int, needKeyframe: Bool)
+EyeAnswer.init(action:mark:point:destination:direction:keys:text:url:valid:raw:prefillMS:decodeMS:needKeyframe:) | init(action: String, mark: Int?, point: CGPoint?, destination: CGPoint?, direction: String?, keys: String?, text: String?, url: String? = nil, valid: Bool, raw: String, prefillMS: Int, decodeMS: Int, needKeyframe: Bool)
 EyeAppInfo | struct EyeAppInfo
 EyeAppInfo.bundleID | let bundleID: String
 EyeAppInfo.init(bundleID:name:names:path:) | init(bundleID: String, name: String, names: [String], path: String = "")

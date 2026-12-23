@@ -199,6 +199,7 @@ public enum EyeEngine {
         public let direction: String?
         public let keys: String?
         public let text: String?
+        public var url: String? = nil          // open_url's address (8/9: the cloud's; the local model has no open_url)
         public let valid: Bool                 // false: the model's answer did not fit and counts as wait
         public let raw: String
         public let prefillMS: Int, decodeMS: Int

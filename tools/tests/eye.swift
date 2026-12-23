@@ -114,12 +114,13 @@ func testEye() {
         expect(action != nil, "the prompt's example becomes an action: \(line)")
         if let action { mapped[line] = action }
     }
-    let actionVerbs: Set = ["click", "double_click", "right_click", "click(point)", "scroll", "type", "open_app", "drag", "key",
+    let actionVerbs: Set = ["click", "double_click", "right_click", "click(point)", "scroll", "type", "open_app", "open_url", "drag", "key",
                             "click_type", "key_type"]
     expect(actionVerbs.isSubset(of: covered), "the prompt still shows every action verb: missing \(actionVerbs.subtracting(covered).sorted())")
     expect(mapped["{\"action\": \"click_type\", \"mark\": 7, \"text\": \"...\"}"] == .mark(7, label: "To", right: false, double: false)
            && mapped["{\"action\": \"key_type\", \"keys\": \"cmd+l\", \"text\": \"...\"}"] == .key("cmd+l")
            && mapped["{\"action\": \"open_app\", \"app\": \"Calculator\"}"] == .openApp("com.apple.calculator")
+           && mapped["{\"action\": \"open_url\", \"url\": \"https://www.skyscanner.com\"}"] == .openURL("https://www.skyscanner.com")
            && mapped["{\"action\": \"click\", \"point_2d\": [x, y]}"] == .unverifiedClick(CGPoint(x: 1512 + 756, y: 392.8), right: false, double: false),
            "click_type clicks its mark first, key_type presses its keys first, a point is global on the display")
     // The rules' actions for one request (no screen needed): EyeIntents reads it, EyeHands.plain acts.
@@ -808,6 +809,31 @@ private func testEyeCloud() {
         expect(a.action == "wait" && !a.valid, "an answer that does not fit is an invalid wait: \(bad)")
     }
     expect(EyeCloud.parse("{\"action\": \"say\", \"text\": \"3개야\"}", screen: screen).text == "3개야", "say keeps its words")
+    // 8/9: open_url opens http(s) only; no scheme gets https; another scheme or a space is an invalid wait.
+    func opened(_ url: String) -> String? {
+        let a = EyeCloud.parse("{\"action\": \"open_url\", \"url\": \"\(url)\"}", screen: screen)
+        return a.action == "open_url" && a.valid ? a.url : nil
+    }
+    expect(opened("https://www.skyscanner.com") == "https://www.skyscanner.com" && opened("www.skyscanner.com") == "https://www.skyscanner.com"
+           && opened("skyscanner.co.kr/flights?from=SFO") == "https://skyscanner.co.kr/flights?from=SFO"
+           && opened(" HTTP://Example.com/a ") == "HTTP://Example.com/a" && opened("localhost:8080/x") == "https://localhost:8080/x"
+           && opened("example.com:8443") == "https://example.com:8443",
+           "open_url: http(s) kept, no scheme gets https, a port is no scheme")
+    for bad in ["javascript:alert(1)", "JavaScript:alert(1)", "javascript:1", "file:123", "file:123/x", "mailto:1", "file:///etc/passwd", "file:/etc/hosts", "ftp://example.com", "mailto:a@b.com",
+                "data:text/html,hi", "https://www.sky scanner.com", "www.skyscanner.com hello", "", "   ", "https://", "//example.com"] {
+        let a = EyeCloud.parse("{\"action\": \"open_url\", \"url\": \"\(bad)\"}", screen: screen)
+        expect(a.action == "wait" && !a.valid && a.url == nil, "open_url refused, an invalid wait: \(bad)")
+    }
+    expect(EyeCloud.parse("{\"action\": \"open_url\"}", screen: screen).valid == false
+           && EyeAnswerMap.action(LocalEyeBrain.answer(EyeCloud.parse("{\"action\": \"open_url\", \"url\": \"apple.com\"}", screen: screen)),
+                                  screen: CGRect(origin: .zero, size: screen), marks: nil) == .openURL("https://apple.com"),
+           "open_url: no address is a wait; an address becomes openURL through the brain's answer")
+    // A page loads after open_url: a line after it was written for the old screen and is dropped (open_app keeps 5/9's rule).
+    let skyscanner = "{\"action\": \"open_url\", \"url\": \"skyscanner.com\"}"
+    let afterURL = EyeCloud.parseAll([skyscanner, "{\"action\": \"click\", \"mark\": 3}"].joined(separator: "\n"), screen: screen)
+    expect(afterURL.map(\.action) == ["open_url"], "nothing after open_url: \(afterURL.map(\.action))")
+    let beforeURL = EyeCloud.parseAll(["{\"action\": \"key\", \"keys\": \"cmd+t\"}", skyscanner].joined(separator: "\n"), screen: screen)
+    expect(beforeURL.map(\.action) == ["key", "open_url"], "open_url may end a reply: \(beforeURL.map(\.action))")
     // 5/9: up to four actions, one per line (Skyscanner's Safari, ⌘L, address, Return were four cloud calls of about 7 s).
     let safari = "{\"action\": \"open_app\", \"app\": \"Safari\"}", cmdL = "{\"action\": \"key\", \"keys\": \"cmd+l\"}"
     let address = "{\"action\": \"type\", \"text\": \"skyscanner.com\"}", enter = "{\"action\": \"key\", \"keys\": \"return\"}"
@@ -979,8 +1005,8 @@ final class FakeEyeBrain: EyeBrain, @unchecked Sendable {
     func reset() {}
     static let fed = EyeFeed(tokens: 0, visionMS: 0, prefillMS: 0, unitPoints: nil, needKeyframe: false, skipped: false)
     static func answer(_ action: String, mark: Int? = nil, point: CGPoint? = nil, keys: String? = nil, text: String? = nil,
-                       valid: Bool = true) -> EyeAnswer {
-        EyeAnswer(action: action, mark: mark, point: point, destination: nil, direction: nil, keys: keys, text: text, valid: valid,
+                       url: String? = nil, valid: Bool = true) -> EyeAnswer {
+        EyeAnswer(action: action, mark: mark, point: point, destination: nil, direction: nil, keys: keys, text: text, url: url, valid: valid,
                   raw: "{\"action\": \"\(action)\"}", prefillMS: 0, decodeMS: 0, needKeyframe: false)
     }
 }
@@ -1601,6 +1627,25 @@ func testEyeRecovery() {
     expect(firstEnd == .done("ok") && firstRan.isEmpty && first.asked.count == 2
            && first.asked[1].note.hasSuffix("Not done: click #5 \"Close\" — \(trimmed). Look at the new screen and choose again."),
            "skeleton: 1st answer click #5 → target changed → 2nd call's note has Not done: \(first.asked.map(\.note))")
+    // 8/9: open_app "skyscanner" (a website, no app) goes back to the model, which opens it with open_url.
+    let site = FakeEyeBrain([.success(FakeEyeBrain.answer("open_app", text: "skyscanner")),
+                             .success(FakeEyeBrain.answer("open_url", url: "https://www.skyscanner.com")),
+                             .success(FakeEyeBrain.answer("done", text: "열었어"))])
+    let calculatorApp = [EyeAppInfo(bundleID: "com.apple.calculator", name: "Calculator", names: ["Calculator"])]
+    let (siteEnd, siteRan) = eyeGoal("스카이스캐너 열어", marks: marks, cloud: true, apps: calculatorApp,
+                                     answer: { site.decide(goal: "g", note: $0, maxTokens: 64, fromCheckpoint: nil, restoreAfter: false) })
+    expect(siteEnd == .done("열었어") && siteRan == [.openURL("https://www.skyscanner.com")] && site.asked.count == 3
+           && site.asked[1].note.hasSuffix("Not done: open_app \"skyscanner\" — No app named \"skyscanner\"; if it is a website use open_url. Look at the new screen and choose again."),
+           "open_app of no app: the model reads to use open_url: \(siteEnd) \(siteRan) \(site.asked.map(\.note))")
+    expect(R.missingApp(R.openApp("Sky Scanner")) == "Sky Scanner" && R.missingApp("open_app \"\"") == nil && R.missingApp("click #5") == nil,
+           "the open_app step names its app")
+    // The local model keeps its stop, in the user's words (its parser has no open_url).
+    let localSite = FakeEyeBrain([.success(FakeEyeBrain.answer("open_app", text: "skyscanner"))])
+    let (siteLocalEnd, siteLocalRan) = eyeGoal("스카이스캐너 열어", marks: marks, cloud: false, apps: calculatorApp,
+                                       answer: { localSite.decide(goal: "g", note: $0, maxTokens: 64, fromCheckpoint: nil, restoreAfter: false) })
+    if case .failed(let why) = siteLocalEnd {
+        expect(siteLocalRan.isEmpty && localSite.asked.count == 1 && !why.contains("open_url"), "local: open_app of no app still ends the goal: \(why)")
+    } else { expect(false, "local: open_app of no app ends the goal: \(siteLocalEnd)") }
     // 4/9 in the loop: while the answer came, a banner pushed "Close" down and renumbered it; the click goes to its new
     // number. Then it is gone before the next one: the model reads why and finishes.
     let shifted = snap([EyeMark(number: 1, role: "AXStaticText", label: "Cookie notice", box: CGRect(x: 0, y: 0, width: 1512, height: 60)),

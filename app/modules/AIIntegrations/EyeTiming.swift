@@ -1,7 +1,7 @@
 import Foundation
 import AIAccounts
 
-// No text, window metadata, audio, coordinates or images. Keep the current and previous 2 MiB on this Mac.
+// No text (a stall keeps one last character), window metadata, audio, coordinates or images. Keep the current and previous 2 MiB on this Mac.
 struct EyeTiming: Encodable {
     let kind: String
     let visionMS, prefillMS, decodeMS, tokens, decisionMS: Int
@@ -38,4 +38,19 @@ struct EyeLagRow: Encodable {
     var kind = "main_lag"
     let p50MS, p95MS, maxMS, samples: Int
     let chatP95MS, chatMaxMS, chatSamples: Int
+}
+
+/// A transcriber stall (10): how long the held text was and its last character, never its words; kept: it went on as heard.
+struct EyeStallRow: Encodable {
+    var kind = "stall"
+    let chars, words: Int
+    let last: String
+    let kept: Bool
+    init(shown: String, heard: EyeSpeech.Heard) {
+        let t = shown.trimmingCharacters(in: .whitespacesAndNewlines)
+        chars = t.count
+        words = t.split(whereSeparator: \.isWhitespace).count
+        last = t.last.map(String.init) ?? ""
+        if case .unclear = heard { kept = false } else { kept = true }
+    }
 }

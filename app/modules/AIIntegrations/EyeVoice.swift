@@ -10,7 +10,7 @@ import AILocalization
 // `EyeSpeech` is the pure part (which words stop, when a sentence is finished), tested in mode2 testEye.
 public enum EyeSpeech {
     /// reply: a short yes or no ("응", "네", "ok"), an answer only when Eye has just asked. unclear: the transcriber stalled
-    /// mid-sentence; the panel says so instead of staying silent.
+    /// mid-sentence (a stalled whole sentence is a goal, `stalledSentence`); the panel says so instead of staying silent.
     public enum Heard: Equatable { case stop, goal(String), reply(String), unclear(String), nothing }
 
     /// W6 TTS barge-in / echo policy (pure, tested):
@@ -40,6 +40,31 @@ public enum EyeSpeech {
         if replies.contains(key) { return .reply(trimmed) }
         return key.count < 2 ? .nothing : .goal(trimmed)   // "음", "어", a cough
     }
+
+    /// The sentence a stalled transcript still gives (10): two words or more ending in an end mark or 줘/해/해봐/해줘/요/까.
+    /// A piece after the last end mark is left out only when it repeats words already said ("…검색 좀 해봐. 스카이 스캐너");
+    /// a new piece ("메일 보내줘. 아니 잠깐") or a cut-off sentence gives nil.
+    static func stalledSentence(_ text: String) -> String? {
+        func words(_ s: String) -> [String] {
+            s.lowercased().split(whereSeparator: \.isWhitespace).map { String($0.filter { $0.isLetter || $0.isNumber }) }.filter { !$0.isEmpty }
+        }
+        func whole(_ s: String) -> Bool {
+            let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard words(t).count >= 2 else { return false }
+            if [".", "?", "!"].contains(where: { t.hasSuffix($0) }) { return true }
+            let bare = t.trimmingCharacters(in: CharacterSet(charactersIn: ",~"))
+            return ["줘", "해", "해봐", "해줘", "요", "까"].contains { bare.hasSuffix($0) }
+        }
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if whole(t) { return t }
+        guard let mark = t.range(of: #"[.?!]\s"#, options: [.regularExpression, .backwards]) else { return nil }
+        let head = String(t[..<mark.upperBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+        let said = Set(words(head))
+        return whole(head) && words(String(t[mark.upperBound...])).allSatisfy(said.contains) ? head : nil
+    }
+
+    /// Letters and digits only, lowercased: two transcripts of one utterance compare equal across spaces and end marks.
+    static func key(_ text: String) -> String { String(text.lowercased().filter { $0.isLetter || $0.isNumber }) }
 
     /// Adaptive end-of-utterance silence threshold (W7): avoids cutting Korean mid-sentence pauses while staying fast
     /// on completed requests.
@@ -86,8 +111,11 @@ public enum EyeSpeech {
     /// from the last text change (not finalization arrival), early finalized connecting clauses, and stall detection.
     struct Phrase {
         static let pause: TimeInterval = 0.8
-        /// Words heard but never finished for this long: the panel asks to say it again.
+        /// Words heard but never finished for this long: a whole sentence goes on, else the panel asks to say it again.
         static let stall: TimeInterval = 5
+        /// How long the transcriber's late text of a sentence a stall already gave is dropped (it would run it twice).
+        static let late: TimeInterval = 10
+        private var given: (shown: String, held: String, at: Date)?
         private(set) var turnID = UUID()
         private(set) var pending = ""
         private(set) var volatile = ""
@@ -102,6 +130,12 @@ public enum EyeSpeech {
         /// Also returns a newly finalized connecting clause (deduplicated per turn) in `earlyClause` when available.
         mutating func heard(_ text: String, final: Bool, at now: Date, earlyClause: inout String?) -> Heard? {
             let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            // The held words' late final (or more of them as volatile) after a stall gave them; a new sentence ends this.
+            if let given, shown.isEmpty, now.timeIntervalSince(given.at) < Self.late {
+                let key = EyeSpeech.key(text)
+                if key.isEmpty || given.shown.contains(key) && (!final || key.count * 2 >= given.held.count) { return nil }
+            }
+            given = nil
             let beforeShown = shown
             if beforeShown.isEmpty && !text.isEmpty {
                 turnID = UUID()
@@ -159,10 +193,15 @@ public enum EyeSpeech {
             return EyeSpeech.heard(pending)
         }
 
-        /// What was heard when the transcriber stopped mid-sentence for `stall`, once; else nil.
+        /// What was heard when the transcriber stopped finalizing for `stall`, once; else nil. Apple's transcriber may hold
+        /// a whole sentence as volatile (23:38 build, no fastResults): that sentence is heard, only a cut-off one is unclear.
         mutating func stalled(now: Date) -> Heard? {
             guard !volatile.isEmpty, now.timeIntervalSince(lastHeard) >= Self.stall else { return nil }
             defer { clear() }
+            if let sentence = EyeSpeech.stalledSentence(shown) {
+                let heard = EyeSpeech.heard(sentence)
+                if heard != .nothing { given = (EyeSpeech.key(shown), EyeSpeech.key(volatile), now); return heard }
+            }
             return .unclear(shown)
         }
 
@@ -531,7 +570,9 @@ public enum EyeSpeech {
             stallTimer = Task { [weak self] in
                 while !Task.isCancelled {
                     guard let self, self.generation == mine else { return }
+                    let said = self.phrase.shown
                     if let stalled = self.phrase.stalled(now: Date()) {
+                        EyeTiming.append(EyeStallRow(shown: said, heard: stalled))
                         self.hearing?(self.phrase.shown)
                         self.heard?(stalled)
                         return

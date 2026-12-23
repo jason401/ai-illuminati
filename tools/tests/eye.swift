@@ -265,6 +265,45 @@ func testEye() {
     expect(stalled.stalled(now: t0.addingTimeInterval(4)) == nil, "still within the stall time")
     expect(stalled.stalled(now: t0.addingTimeInterval(EyeSpeech.Phrase.stall)) == .unclear("사파리 열") && stalled.shown.isEmpty
            && stalled.stalled(now: t0.addingTimeInterval(20)) == nil, "a stalled sentence is reported once")
+    // 10: a whole sentence held as volatile for the stall time is heard; a cut-off one or a single word is unclear.
+    func stall(_ said: String, final pending: String? = nil) -> EyeSpeech.Heard? {
+        var p = EyeSpeech.Phrase()
+        if let pending { _ = p.heard(pending, final: true, at: t0) }
+        _ = p.heard(said, final: false, at: t0)
+        return p.stalled(now: t0.addingTimeInterval(EyeSpeech.Phrase.stall))
+    }
+    let wholeStalls: [(said: String, pending: String?, goal: String)] = [
+        ("사파리 켜서 오늘 뉴스 검색 좀 해봐", nil, "사파리 켜서 오늘 뉴스 검색 좀 해봐"), ("유튜브 열어줘.", nil, "유튜브 열어줘"),
+        ("메일 확인해 줄 수 있어?", nil, "메일 확인해 줄 수 있어"), ("이거 뭐예요", nil, "이거 뭐예요"),
+        ("유튜브 검색해", "사파리 열고", "사파리 열고 유튜브 검색해"), ("2026 검색해", nil, "2026 검색해"),
+        ("스카이 스캐너 가서 서울에 있는 미국 인천 비행기 좀 검색 좀 해봐. 스카이 스캐너", nil, "스카이 스캐너 가서 서울에 있는 미국 인천 비행기 좀 검색 좀 해봐")]
+    for c in wholeStalls {
+        let got = stall(c.said, final: c.pending)
+        expect(got == .goal(c.goal), "a stalled whole sentence (end mark or 줘/해/해봐/요/까, 2 words+; a piece after the last end mark left out) is the goal: \(c.said) → \(String(describing: got))")
+    }
+    let cutStalls = ["스카이 스캐너 가서 서울에 있는 미국", "사파리 열고", "열어줘.", "해줘", ".", "유튜브 .", "메일 보내줘. 아니 잠깐"]
+    for said in cutStalls {
+        let got = stall(said)
+        expect(got == .unclear(said), "a cut-off sentence or one word stays unclear: \(said) → \(String(describing: got))")
+    }
+    expect(stall("그만 해.") == .stop, "a stalled stop word still stops")
+    // The transcriber's late final of the sentence a stall gave is not a second goal; a new sentence after it is.
+    var late = EyeSpeech.Phrase()
+    _ = late.heard("사파리 열고", final: true, at: t0)
+    _ = late.heard("유튜브 검색해", final: false, at: t0)
+    let lateGoal = late.stalled(now: t0.addingTimeInterval(EyeSpeech.Phrase.stall))
+    _ = late.heard("유튜브 검색해.", final: false, at: t0.addingTimeInterval(6))
+    _ = late.heard("유튜브 검색해.", final: true, at: t0.addingTimeInterval(6.5))
+    expect(lateGoal == .goal("사파리 열고 유튜브 검색해") && late.shown.isEmpty && late.take(now: t0.addingTimeInterval(9)) == nil,
+           "a stalled sentence's late final is dropped")
+    _ = late.heard("유튜브", final: true, at: t0.addingTimeInterval(7))
+    expect(late.shown.isEmpty, "a small piece of it too")
+    _ = late.heard("메일 열어줘", final: true, at: t0.addingTimeInterval(8))
+    expect(late.take(now: t0.addingTimeInterval(9)) == .goal("메일 열어줘"), "a new sentence after the stall is heard")
+    let stallRow = String(data: (try? JSONEncoder().encode(EyeStallRow(shown: "유튜브 열어줘.", heard: .goal("유튜브 열어줘")))) ?? Data(), encoding: .utf8) ?? ""
+    let rowKeeps = ["\"kind\":\"stall\"", "\"chars\":8", "\"words\":2", "\"kept\":true", "\"last\":\".\""].allSatisfy { stallRow.contains($0) }
+    expect(rowKeeps && !stallRow.contains("유튜브") && !stallRow.contains("열어"), "a stall row keeps length and last character, not the words: \(stallRow)")
+    expect(EyeStallRow(shown: "사파리 열", heard: .unclear("사파리 열")).kept == false, "an unclear stall is not kept")
 
     // Opening an app, said in many ways (W1/W3: open variants across all installed apps).
     for said in ["사파리 열어", "사파리 좀 열어줘", "사파리를 열어봐", "Safari 열어주세요", "계산기 켜줘", "계산기 실행해",

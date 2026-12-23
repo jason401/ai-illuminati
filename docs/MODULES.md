@@ -731,7 +731,7 @@ streams `LocalStream`/`PullStream`, `LocalModel.ask` and the Ollama requests):
   ChatGPT model, Gemini Flash-Lite only while Google answers), moved down from AIChat's RouteJudge so Eye of Providence's
   cloud brain (App) and the chat's message judge pick the same way; who is allowed stays with each caller. `online` is
   the one NWPathMonitor both read. Tested in testRouteJudged (project_work.swift) and testEye.
-- `EyeCloud` (2026-12-22, `EyeCloud.swift`: `timeout`, `marks`, `allowed`, `pick`, `prompt`, `parse`, `decide`): Eye's
+- `EyeCloud` (2026-12-22, `EyeCloud.swift`: `timeout`, `marks`, `most`, `allowed`, `pick`, `prompt`, `parse`, `parseAll`, `decide`): Eye's
   Auto brain. The App loop sends the whole screen of one step with its numbered controls and gets an `EyeEngine.Answer`
   back, so every check and card after it is the local model's. `allowed` is the privacy rule the App and its settings
   line share (personal Claude or Codex, the account's screen rule not off); `parse` reads the reply's JSON leniently
@@ -739,7 +739,12 @@ streams `LocalStream`/`PullStream`, `LocalModel.ask` and the Ollama requests):
   `Answerer.ask` without session or progress (Claude `--no-session-persistence`, Codex `--ephemeral`, usage kind `eye`)
   and removes it; its `wait` (default `timeout`, 2026-12-23) is shorter only in testEyeCloudCLI, which runs `decide` through a
   fake claude (tools/tests/fake_claude.py). The picture shrinking and the prompt's wording stay inside. Tested in testEye
-  and testEyeCloudCLI.
+  and testEyeCloudCLI. `most` and `parseAll` (2026-12-23, 5/9): the prompt lets one reply carry up to `most` (4) actions, one
+  JSON line each, so sure steps on one screen share a call of about 7 s (Skyscanner's Safari, ⌘L, address, Return were
+  four calls; with no line after open_app they can be two);
+  `parseAll` reads them in order and cuts before a line that does not fit or a verb that must stand alone (done, ask,
+  say, wait, point), while `parse` stays the first of them for the loop, which still runs one per step until 6/9 hands
+  the rest on. Public because the App's decideCloud and the tests read them.
 - `LocalStorage` (2026-12-05, `LocalStorage.swift`: `Kind`, `State`, `Entry`, `Backup`, `Status`, `Progress`, `MoveResult`,
   `status`, `ollamaMissingReason`, `hasOllamaManifests`, `ollamaOnDisk`, `usesVolume`, `restartOllamaIfNeeded`, `move`, `returnToInternal`,
   `deleteBackups`, `formatBytes`; `ollamaOnDisk` 2026-12-15: Settings → Accounts' installed list reads Ollama's models and sizes from

@@ -116,7 +116,9 @@ EyeCloud | enum EyeCloud
 EyeCloud.allowed(_:) | static func allowed(_ account: Account) -> Bool
 EyeCloud.decide(_:png:screen:goal:note:instructions:run:cancellation:wait:) | static func decide(_ pick: CloudPick.Pick, png: Data, screen: CGSize, goal: String, note: String, instructions: String, run: RunConditions, cancellation: DebateCancellation, wait: TimeInterval = timeout) -> Result<EyeEngine.Answer, EyeEngine.Failure>
 EyeCloud.marks | static let marks: Int
+EyeCloud.most | static let most: Int
 EyeCloud.parse(_:screen:ms:) | static func parse(_ reply: String, screen: CGSize, ms: Int = 0) -> EyeEngine.Answer
+EyeCloud.parseAll(_:screen:ms:) | static func parseAll(_ reply: String, screen: CGSize, ms: Int = 0) -> [EyeEngine.Answer]
 EyeCloud.pick(_:usage:online:models:) | static func pick(_ accounts: [Account], usage: [String : AIUsage], online: Bool = CloudPick.online, models: (Account) -> [String] = { CloudModels.choices($0).map(\.id) }) -> CloudPick.Pick?
 EyeCloud.prompt(goal:note:screen:instructions:) | static func prompt(goal: String, note: String, screen: CGSize, instructions: String = "") -> String
 EyeCloud.timeout | static let timeout: TimeInterval

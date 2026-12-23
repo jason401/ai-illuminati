@@ -7,10 +7,11 @@ import AILocalization
 
 // Eye of Providence's cloud brain: when the user chose Auto (Settings › Eye) and a personal Claude or ChatGPT account
 // allows the screen, each step sends the whole screen once, with the numbered controls, to that account's smallest model
-// (CloudPick: Claude Haiku, else a small ChatGPT model, low effort) and reads back one action in the same JSON the local
-// model writes (EyeEngine.Answer), so the App's checks and cards stay the same. Offline, or no such account, the local
-// model answers (EyeEngine). Nothing is kept: Claude runs with --no-session-persistence and Codex with --ephemeral (no
-// session, no progress), and the picture is a 0600 file in a 0700 folder of this call, removed when the call ends.
+// (CloudPick: Claude Haiku, else a small ChatGPT model, low effort) and reads back up to `most` actions, one per line, in
+// the same JSON the local model writes (EyeEngine.Answer), so the App's checks and cards stay the same. Offline, or no
+// such account, the local model answers (EyeEngine). Nothing is kept: Claude runs with --no-session-persistence and
+// Codex with --ephemeral (no session, no progress), and the picture is a 0600 file in a 0700 folder of this call, removed
+// when the call ends.
 // Gemini is left out: it reads pictures with a tool (two round trips) and has no flag that keeps no transcript.
 // It decides no permission: who may be picked is `allowed` (no Enterprise account, the account's screen rule not off).
 public enum EyeCloud {
@@ -20,6 +21,10 @@ public enum EyeCloud {
     static let longest: CGFloat = 1280
     /// The numbered controls a cloud model gets (the local model keeps EyeMarks.maxCount: its prompt grows each step).
     public static let marks = 60
+    /// Most actions one reply may carry: each answer costs about 7 s, and a plan longer than this goes stale on screen.
+    public static let most = 4
+    /// Verbs that end a step on their own (they answer, wait or show), never part of a longer reply.
+    static let alone: Set<String> = ["done", "ask", "say", "wait", "point"]
 
     /// Who may see the screen: a personal account (never Enterprise), its own screen rule in AI Settings not off.
     public static func allowed(_ account: Account) -> Bool {
@@ -37,9 +42,10 @@ public enum EyeCloud {
     /// screen), the user's instructions, what happened so far and the numbered controls (`note`), then the goal.
     public static func prompt(goal: String, note: String, screen: CGSize, instructions: String = "") -> String {
         """
-        You operate this Mac for the user, one action per answer. The attached picture is the whole screen now \
+        You operate this Mac for the user. The attached picture is the whole screen now \
         (\(Int(screen.width))×\(Int(screen.height)) points). Every position is on the whole screen, 0 to 1000 across and down.
-        Answer with one JSON object and nothing else (no tools, no explanation), one of:
+        Answer with JSON objects and nothing else (no tools, no explanation): one action per line, done in order, at \
+        most \(most) lines. Each line is one of:
         {"action": "click", "mark": 7}
         {"action": "double_click", "mark": 7}
         {"action": "right_click", "mark": 7}
@@ -59,7 +65,10 @@ public enum EyeCloud {
         When a numbered control fits, use its mark: your points are less exact than the numbers. Use point_2d only for \
         what has no number.
         Each answer costs the user a few seconds: when a field must be clicked and then typed into, or a shortcut is \
-        followed by typing, answer click_type or key_type to do both at once.
+        followed by typing, answer click_type or key_type to do both at once, and write the next lines when you are \
+        sure of them on this screen. Write no line after one that changes the screen a lot (open_app, a Return that \
+        opens a page, a click that opens a dialog or window), and no line you are not sure of. Done, ask, say, wait and \
+        point are always the only line.
         Use point (never click) when asked where something is or to show it. Use say to answer questions strictly from \
         what is visible on screen or in the text below; if unsure, say you could not find it on screen. Answer in the \
         user's language.
@@ -72,8 +81,46 @@ public enum EyeCloud {
         """
     }
 
-    /// The reply's first JSON object as the local model's answer (`valid` false, a wait, when it does not fit).
+    /// The reply's actions in order, one JSON object per line (also in a fence, other lines skipped; one object anywhere
+    /// in the reply, as before, when no line is one): at most `most`, cut before an answer that does not fit or before a
+    /// verb that must stand `alone` (that verb is kept only as the first and only answer). Empty when nothing fits.
+    public static func parseAll(_ reply: String, screen: CGSize, ms: Int = 0) -> [EyeEngine.Answer] {
+        // A line counts only when it is all one object: JSON inside a sentence ("never press {…}") is not an action.
+        var found = reply.split(whereSeparator: \.isNewline).compactMap { line -> ([String: Any], String)? in
+            let bare = line.trimmingCharacters(in: .whitespaces)
+            guard bare.hasPrefix("{"), bare.hasSuffix("}") else { return nil }
+            return object(Substring(bare)).map { ($0, bare) }
+        }
+        if found.isEmpty, let whole = object(Substring(reply)) { found = [(whole, reply)] }
+        var answers: [EyeEngine.Answer] = []
+        for (value, raw) in found {
+            let a = answer(value, raw: raw, screen: screen, ms: ms)
+            guard a.valid else { break }
+            if alone.contains(a.action) {
+                if answers.isEmpty { answers.append(a) }
+                break
+            }
+            answers.append(a)
+            if answers.count == most { break }
+        }
+        return answers
+    }
+
+    /// The reply's first action (`valid` false, a wait, when it does not fit): the loop still runs one per step.
     public static func parse(_ reply: String, screen: CGSize, ms: Int = 0) -> EyeEngine.Answer {
+        parseAll(reply, screen: screen, ms: ms).first ?? answer([:], raw: reply, screen: screen, ms: ms)
+    }
+
+    /// The JSON object from a text's first "{" to its last "}", when it has an action.
+    static func object(_ text: Substring) -> [String: Any]? {
+        guard let start = text.firstIndex(of: "{"), let end = text.lastIndex(of: "}"), start < end,
+              let value = (try? JSONSerialization.jsonObject(with: Data(text[start...end].utf8))) as? [String: Any],
+              value["action"] is String else { return nil }
+        return value
+    }
+
+    /// One object as the local model's answer (`valid` false, a wait, when it does not fit).
+    static func answer(_ value: [String: Any], raw reply: String, screen: CGSize, ms: Int) -> EyeEngine.Answer {
         func answer(_ action: String, mark: Int? = nil, x: Double? = nil, y: Double? = nil, to: [Double]? = nil, dir: String? = nil,
                     keys: String? = nil, text: String? = nil, valid: Bool) -> EyeEngine.Answer {
             func point(_ u: Double, _ v: Double) -> CGPoint {
@@ -86,9 +133,7 @@ public enum EyeCloud {
                                     prefillMS: 0, decodeMS: ms, totalMS: ms, needKeyframe: false)
         }
         let wait = answer("wait", valid: false)
-        guard let start = reply.firstIndex(of: "{"), let end = reply.lastIndex(of: "}"), start < end,
-              let value = (try? JSONSerialization.jsonObject(with: Data(reply[start...end].utf8))) as? [String: Any],
-              let verb = (value["action"] as? String)?.lowercased() else { return wait }
+        guard let verb = (value["action"] as? String)?.lowercased() else { return wait }
         func number(_ any: Any?) -> Double? {
             if let n = any as? NSNumber { return n.doubleValue }
             return (any as? String).flatMap { Double($0.trimmingCharacters(in: CharacterSet(charactersIn: "# "))) }

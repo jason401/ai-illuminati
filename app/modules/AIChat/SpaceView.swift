@@ -73,7 +73,7 @@ extension Discussion {
         SpaceRefiner.check()
         guard SpaceStore.shared.manifest(id) != nil else { return }
         commitComposing()
-        viewingRemote = nil; viewingBoard = false; sidebarOverlay = false
+        viewingRemote = nil; viewingBoard = false
         viewingSpace = id
     }
 

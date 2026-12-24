@@ -104,9 +104,6 @@ extension Discussion {
         Enterprise.permits(account, lock: lock(of: room))
     }
 
-    // The open chat's lock (for picking accounts).
-    var currentLock: EnterpriseLock? { lock(of: currentID) }
-
     // Locks a chat for `organization`, by the user only (the chat menu). It cannot be undone. Its copy on iCloud
     // is taken down (no Enterprise chat is shared to other Macs by default; the app hears it as `ChatStore.links.locked`).
     func lockEnterprise(_ room: UUID, organization: EnterpriseLock) {

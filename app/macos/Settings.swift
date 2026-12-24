@@ -707,7 +707,7 @@ private struct SettingsAction: View {
     }
 }
 
-@MainActor private struct EyeSettingsTab: View {
+@MainActor struct EyeSettingsTab: View {
     let model: AppModel
     @ObservedObject var eye = EyeController.shared
 
@@ -3386,63 +3386,6 @@ struct StorageListView: View {
                 .help(L("Finder에서 보기", "Show in Finder"))
         }
         .padding(.horizontal, 14).padding(.vertical, 7)
-    }
-}
-
-// One Settings window with toolbar tabs, reused.
-final class SettingsWindow {
-    static var wantedTab: Int?   // the next show opens this tab (2: Accounts, 4: MCP)
-    private static weak var shown: SettingsWindow?
-    // Settings is open on Accounts (MLXStore keeps the link card fresh only then, or while the models window is open).
-    static var accountsShown: Bool { shown.map { $0.window?.isVisible == true && $0.tabs?.selectedTabViewItemIndex == 2 } ?? false }
-    private var window: NSWindow?
-    private var tabs: NSTabViewController?
-    static let size = NSSize(width: 334, height: 420)
-
-    private func tab<V: View>(_ content: V, symbol: String) -> NSTabViewItem {
-        let size = Self.size
-        let host = NSHostingController(rootView: content.frame(width: size.width, height: size.height))
-        host.sizingOptions = []
-        host.view.frame = NSRect(origin: .zero, size: size)
-        host.preferredContentSize = size
-        let item = NSTabViewItem(viewController: host)
-        item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-        return item
-    }
-
-    func updateLanguage() {
-        guard let items = tabs?.tabViewItems, items.count == 6 else { return }
-        for (item, title) in zip(items, [L("일반", "General"), L("모양", "Appearance"), L("계정", "Accounts"), L("채팅", "Chat"), "MCP", "Eye"]) {
-            item.label = title
-            item.viewController?.title = title
-        }
-        if let selected = tabs?.tabView.selectedTabViewItem { window?.title = selected.label }
-    }
-
-    func show(model: AppModel, discussion: Discussion) {
-        if window == nil {
-            let t = NSTabViewController()
-            t.tabStyle = .toolbar
-            t.addTabViewItem(tab(GeneralSettingsTab(model: model), symbol: "gearshape"))
-            t.addTabViewItem(tab(AppearanceSettingsTab(model: model), symbol: "paintbrush"))
-            t.addTabViewItem(tab(AccountsSettingsTab(model: model), symbol: "person.2"))
-            t.addTabViewItem(tab(ChatSettingsTab(model: model, discussion: discussion), symbol: "bubble.left.and.bubble.right"))
-            t.addTabViewItem(tab(MCPSettingsTab(model: model), symbol: "puzzlepiece.extension"))
-            MainActor.assumeIsolated { t.addTabViewItem(tab(EyeSettingsTab(model: model), symbol: "eye")) }
-            tabs = t
-            let w = NSWindow(contentViewController: t)
-            w.styleMask = [.titled, .closable, .miniaturizable]
-            w.setContentSize(Self.size)
-            w.isReleasedWhenClosed = false
-            w.center()
-            window = w
-            updateLanguage()
-        }
-        if let wanted = Self.wantedTab, wanted < tabs?.tabViewItems.count ?? 0 { tabs?.selectedTabViewItemIndex = wanted }
-        Self.wantedTab = nil
-        Self.shown = self
-        NSApp.activate(ignoringOtherApps: true)
-        window?.makeKeyAndOrderFront(nil)
     }
 }
 

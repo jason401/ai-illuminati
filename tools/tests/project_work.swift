@@ -3801,3 +3801,25 @@ func testTodoGoal() {
     try! store.cancel(probe.id)
     print("PASS: TODO goal (app checklist, goal_set refused, task_done waits for open items, sent back in the turn, kept across attempts, change request item, no stand-in quote, no goal turns in a TODO chat, no-steps TODO sets its own, review checklist, no progress then blocked, task_ask ends, ended goal)")
 }
+
+// The chat sidebar: pinned is saved, and a narrow window widens to the left by what the sidebar lacks.
+func testSidebarPin() {
+    let old = UserDefaults.app.object(forKey: SidebarPin.pinnedKey)
+    defer { UserDefaults.app.set(old, forKey: SidebarPin.pinnedKey) }
+    UserDefaults.app.removeObject(forKey: SidebarPin.pinnedKey)
+    expect(SidebarPin().pinned, "the sidebar starts pinned")
+    SidebarPin().pinned = false
+    expect(!SidebarPin().pinned, "unpinning is kept for the next start")
+
+    let fits = ChatViewSize.sidebarFits
+    let screen = NSRect(x: 0, y: 0, width: 1440, height: 900)
+    let narrow = NSRect(x: 600, y: 100, width: 560, height: 600)
+    let wider = SidebarPin.widened(narrow, content: 560, visible: screen)
+    expect(wider == NSRect(x: 600 - (fits - 560), y: 100, width: fits, height: 600), "widens to the left, the chat stays put")
+    let atEdge = SidebarPin.widened(NSRect(x: 0, y: 100, width: 560, height: 600), content: 560, visible: screen)
+    expect(atEdge?.minX == 0 && atEdge?.width == fits, "at the screen's left edge it widens to the right")
+    expect(SidebarPin.widened(NSRect(x: 0, y: 0, width: 700, height: 600), content: 700, visible: NSRect(x: 0, y: 0, width: 760, height: 900)) == nil,
+           "no room on the screen: nil (the sidebar floats)")
+    expect(SidebarPin.widened(NSRect(x: 0, y: 0, width: 900, height: 600), content: 900, visible: screen) == NSRect(x: 0, y: 0, width: 900, height: 600),
+           "wide enough already: unchanged")
+}

@@ -2,7 +2,8 @@
 # A new App file needs a line here with its reason; first check whether a module owns the work (AGENTS.md "Module rules").
 # File sizes are tools/size_limits.txt's (S3: a cap per file and per module, ceilings that only go down).
 main.swift app start: menu, AppDelegate, the real data folder, connects the modules
-Settings.swift AppModel and the Settings window (account list, options)
+Settings.swift AppModel and the Settings tabs (account list, options)
+SettingsWindow.swift screen: the Settings window and its tab bar (six tabs of one width)
 Permissions.swift settings: the macOS permissions the app uses, read for General's Permissions card
 SkillsWindow.swift screen: Settings > Skills & Memory > Manage skills (global and project skills, on/off per skill or all)
 AISettingsGrid.swift screen: Settings by AI, one window with every AI's chat switches (AIs down, settings across)

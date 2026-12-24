@@ -89,6 +89,7 @@ struct ChatView<Model: ChatSettings>: View {
     // Which side panels fit. Kept apart from the window size so resizing rebuilds the views only when one
     // of these changes, not on every frame of the drag.
     @ObservedObject private var layout = ChatLayout.shared
+    @ObservedObject private var pin = SidebarPin.shared
     @ObservedObject private var sync = DeviceSync.shared
     @ObservedObject private var connect = MacConnect.shared
     @ObservedObject private var approvals = ProjectCenter.shared
@@ -107,7 +108,8 @@ struct ChatView<Model: ChatSettings>: View {
         // ⌘F: find in the open chat (again: back to the words).
         let findKey = Button("") { discussion.findOpen = true; discussion.findFocus += 1 }
             .keyboardShortcut("f", modifiers: .command).opacity(0).frame(width: 0, height: 0).accessibilityHidden(true)
-        let inline = wide && !discussion.sidebarHidden
+        let inline = wide && pin.pinned
+        let overSidebar = !inline && (pin.pinned && pin.floating || pin.peek)   // floating (no dim, until unpinned) or peeking
         // The notes sit beside the chat when it keeps at least `wide` points, else they slide over it.
         let notesInline = inline ? layout.notesFit : layout.notesFitAlone
         let inboxShown = discussion.inboxShown
@@ -137,13 +139,13 @@ struct ChatView<Model: ChatSettings>: View {
                 findKey
                 HStack(spacing: 0) {
                     if inline {
-                        sidebar
+                        sidebar()
                         Divider().opacity(0.5)
                     }
                     // Never wider than what is left: something too wide is cut on the right, the sidebar stays whole.
                     Group {
                         if discussion.viewingAssistant { ChatApp.screens.assistant(discussion) }
-                        else { chat(sidebarShown: inline, wide: wide, notesShown: panel == .notes, todoShown: todoProject != nil) }
+                        else { chat(notesShown: panel == .notes, todoShown: todoProject != nil) }
                     }
                         .frame(minWidth: 0, maxWidth: .infinity).clipped()
                     if panel != .none && notesInline {
@@ -163,46 +165,15 @@ struct ChatView<Model: ChatSettings>: View {
                         ChatApp.screens.todoPanel(discussion, todoProject).frame(width: ChatViewSize.panelWidth)
                     }
                 }
-                if let todoProject, !todoInline {
-                    HStack(spacing: 0) {
-                        Spacer(minLength: 0)
-                        ChatApp.screens.todoPanel(discussion, todoProject).frame(width: ChatViewSize.panelWidth)
-                            .background(Color(nsColor: .windowBackgroundColor))
-                            .shadow(color: .black.opacity(0.25), radius: 12)
-                    }
+                if overSidebar {
+                    // Under the right panels. Its top redraws the sidebar button where it was, to pin or hide from here.
+                    slidOver(sidebar(top: 40).overlay(alignment: .topLeading) { sidebarButton(cover: true).padding(.leading, 12).frame(height: 40) }
+                        .onHover { pin.hover("panel", $0, holds: discussion.sidebarSearching) }, from: .leading)
                 }
-                if inboxShown && !notesInline {
-                    HStack(spacing: 0) {
-                        Spacer(minLength: 0)
-                        InboxPanel(discussion: discussion) { discussion.inboxShown = false }
-                            .background(Color(nsColor: .windowBackgroundColor))
-                            .shadow(color: .black.opacity(0.25), radius: 12)
-                    }
-                }
-                if let macShown, !macInline {
-                    HStack(spacing: 0) {
-                        Spacer(minLength: 0)
-                        MacPanel(device: macShown, sync: sync)
-                            .background(Color(nsColor: .windowBackgroundColor))
-                            .shadow(color: .black.opacity(0.25), radius: 12)
-                    }
-                }
-                if panel != .none && !notesInline {
-                    HStack(spacing: 0) {
-                        Spacer(minLength: 0)
-                        chatPanel(room: room, answer: answer)
-                            .background(Color(nsColor: .windowBackgroundColor))
-                            .shadow(color: .black.opacity(0.25), radius: 12)
-                    }
-                }
-                if !wide && discussion.sidebarOverlay {
-                    // Click outside to close, like the desktop apps.
-                    Color.black.opacity(0.18).contentShape(Rectangle())
-                        .onTapGesture { discussion.sidebarOverlay = false }
-                    sidebar
-                        .background(Color(nsColor: .windowBackgroundColor))
-                        .shadow(color: .black.opacity(0.25), radius: 12)
-                }
+                if let todoProject, !todoInline { slidOver(ChatApp.screens.todoPanel(discussion, todoProject).frame(width: ChatViewSize.panelWidth)) }
+                if inboxShown && !notesInline { slidOver(InboxPanel(discussion: discussion) { discussion.inboxShown = false }) }
+                if let macShown, !macInline { slidOver(MacPanel(device: macShown, sync: sync)) }
+                if panel != .none && !notesInline { slidOver(chatPanel(room: room, answer: answer)) }
                 if photoShown, let image = photo.image {
                     PhotoOverlay(item: image) { photo.image = nil }
                 }
@@ -235,10 +206,11 @@ struct ChatView<Model: ChatSettings>: View {
                 discussion.answersPanel = nil
             }
         }
-        .onChange(of: discussion.currentID) { _ in discussion.viewingAssistant = false; discussion.sidebarOverlay = false; photo.image = nil }
+        .onChange(of: discussion.currentID) { _ in discussion.viewingAssistant = false; photo.image = nil }
+        // Wide again: a floating sidebar goes beside the chat, and a peek ends (else it would return when narrow again).
+        .onChange(of: wide) { if $0 { pin.floating = false; pin.close() } }
         .onChange(of: discussion.viewingAssistant) {
             if $0 {
-                discussion.sidebarOverlay = false
                 discussion.notesPanelOpened = false
                 discussion.todoPanelOpened = false
                 discussion.inboxShown = false
@@ -247,8 +219,8 @@ struct ChatView<Model: ChatSettings>: View {
             }
         }
         .onChange(of: discussion.viewingBoard) { if $0 { discussion.viewingAssistant = false } }
-        // The sliding sidebar (a narrow window) closes too, so it does not cover the inbox opened from it.
-        .onChange(of: discussion.inboxShown) { if $0 { connect.shown = nil; discussion.notesPanelOpened = false; discussion.sidebarOverlay = false; discussion.todoPanelOpened = false } }
+        // A peeking sidebar closes too, so it does not cover the inbox opened from it.
+        .onChange(of: discussion.inboxShown) { if $0 { connect.shown = nil; discussion.notesPanelOpened = false; pin.close(); discussion.todoPanelOpened = false } }
         .onChange(of: connect.shown) { if $0 != nil { discussion.inboxShown = false; discussion.notesPanelOpened = false; discussion.todoPanelOpened = false } }
         // Leaving the chat (another Mac's chat, the board or a Space) closes the photo, so it does not come back later.
         .onChange(of: discussion.viewingRemote == nil) { if !$0 { discussion.viewingAssistant = false }; photo.image = nil }
@@ -279,7 +251,7 @@ struct ChatView<Model: ChatSettings>: View {
     }
 
     // Pinned, Working and Unread stay above the project and recent chat list.
-    private var sidebar: some View {
+    private func sidebar(top: CGFloat = 16) -> some View {
         let chats = discussion.listedConversations.filter {
             $0.hasContent && (!discussion.sidebarSearching || ChatSearch.passes($0, side: discussion.searchSide, kind: discussion.searchKind))
         }
@@ -290,7 +262,7 @@ struct ChatView<Model: ChatSettings>: View {
             : SidebarProjects.group(chats, todo: todos.snapshot, pinned: folds.pinnedProjects, names: projectInfo.names)
         return VStack(alignment: .leading, spacing: 0) {
             // The title bar above is macOS's own; it moves the window (no drag view of ours there).
-            Color.clear.frame(height: 16)
+            Color.clear.frame(height: top)
             VStack(alignment: .leading, spacing: 1) {
                 ChatApp.screens.assistantRow(discussion)
                 SidebarRow(discussion: discussion, title: L("새 대화", "New chat"), symbol: "square.and.pencil") {
@@ -1115,16 +1087,29 @@ struct ChatView<Model: ChatSettings>: View {
         }
     }
 
-    private func chat(sidebarShown: Bool, wide: Bool, notesShown: Bool, todoShown: Bool) -> some View {
+    // A panel over the window's side, with a shadow; a click beside it reaches what is under it.
+    private func slidOver<V: View>(_ panel: V, from edge: HorizontalEdge = .trailing) -> some View {
+        HStack(spacing: 0) {
+            if edge == .trailing { Spacer(minLength: 0) }
+            panel.background(Color(nsColor: .windowBackgroundColor)).shadow(color: .black.opacity(0.25), radius: 12)
+            if edge == .leading { Spacer(minLength: 0) }
+        }
+    }
+
+    // Click: pin or hide. Resting on it peeks (SidebarPin).
+    private func sidebarButton(cover: Bool = false) -> some View {
+        Button(action: { pin.click() }) { Image(systemName: "sidebar.left").frame(width: 24, height: 24) }
+            .buttonStyle(.plainHit).foregroundColor(pin.showsPinned ? .accentColor : .secondary)
+            .help(pin.showsPinned ? L("사이드바 숨기기", "Hide sidebar") : L("사이드바 고정 (올려두면 잠깐 보여요)", "Pin sidebar (rest the pointer here to peek)"))
+            .onHover { pin.hover(cover ? "cover" : "button", $0) }
+    }
+
+    private func chat(notesShown: Bool, todoShown: Bool) -> some View {
         VStack(spacing: 0) {
             // Every mode shares the plain chat's layout; a team mode only adds a pill and a settings chip
             // in the message box.
             HStack(spacing: 8) {
-                Button(action: {
-                    if wide { discussion.sidebarHidden.toggle() } else { discussion.sidebarOverlay.toggle() }
-                }) { Image(systemName: "sidebar.left").frame(width: 24, height: 24) }
-                    .buttonStyle(.plainHit).foregroundColor(.secondary)
-                    .help(sidebarShown ? L("사이드바 숨기기", "Hide sidebar") : L("사이드바 보기", "Show sidebar"))
+                sidebarButton()
                 if discussion.viewingBoard, let project = discussion.boardProject {
                     // A project folder: its Project info with the TODO panel's button, or its whole board with the way back.
                     if discussion.boardTab == .todo {
@@ -2656,28 +2641,6 @@ private struct VoteResultView: View {
         .padding(12)
         .background(Color(nsColor: .controlBackgroundColor))
         .cornerRadius(10)
-    }
-}
-
-// A borderless icon in the chat's top bar, shaded while hovered.
-private struct HeaderIconButton: View {
-    @ObservedObject var discussion: Discussion
-    let symbol: String
-    let help: String
-    let action: () -> Void
-    private var hovered: Bool { discussion.hoverKey == "header." + symbol }
-
-    var body: some View {
-        Button(action: action) {
-            Image(systemName: symbol).font(.system(size: 14))
-                .frame(width: 28, height: 28)
-                .background(hovered ? Color.primary.opacity(0.07) : .clear, in: RoundedRectangle(cornerRadius: 7))
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plainHit).foregroundColor(.secondary)
-        .onHover { discussion.hover("header." + symbol, $0) }
-        .help(help)
-        .accessibilityLabel(help)
     }
 }
 

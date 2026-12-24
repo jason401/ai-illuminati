@@ -374,10 +374,10 @@ import AIWorkspace
             window.titlebarSeparatorStyle = .none; window.titleVisibility = .hidden
             window.appearance = NSAppearance(named: appearance)
             window.contentMinSize = ChatViewSize.minSize
-            // CHAT_WIDTH renders a narrow window (CHAT_HEIGHT a taller one); CHAT_SIDEBAR=1 opens the sliding sidebar there, 0 hides the sidebar.
+            // CHAT_WIDTH renders a narrow window (CHAT_HEIGHT a taller one); CHAT_SIDEBAR=1 peeks the sidebar there, 0 unpins it.
             let width = Double(ProcessInfo.processInfo.environment["CHAT_WIDTH"] ?? "") ?? 1040
-            chat.sidebarOverlay = ProcessInfo.processInfo.environment["CHAT_SIDEBAR"] == "1"
-            chat.sidebarHidden = ProcessInfo.processInfo.environment["CHAT_SIDEBAR"] == "0"
+            SidebarPin.shared.peek = ProcessInfo.processInfo.environment["CHAT_SIDEBAR"] == "1"
+            SidebarPin.shared.pinned = ProcessInfo.processInfo.environment["CHAT_SIDEBAR"] != "0"
             let height = Double(ProcessInfo.processInfo.environment["CHAT_HEIGHT"] ?? "") ?? 720
             window.setContentSize(NSSize(width: width, height: height))
             for _ in 0..<5 { host.view.layoutSubtreeIfNeeded(); window.displayIfNeeded(); RunLoop.main.run(until: Date().addingTimeInterval(0.04)) }

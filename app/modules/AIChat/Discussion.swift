@@ -495,9 +495,6 @@ public final class Discussion: ObservableObject {
     @Published var sidebarSearch = ""
     @Published var searchSide = ChatSearch.SideFilter.all
     @Published var searchKind = ChatSearch.KindFilter.all
-    // Sidebar: hidden by the button in a wide window; in a narrow window it slides over the chat instead.
-    @Published var sidebarHidden = false
-    @Published var sidebarOverlay = false
     // The transcript's end is out of view: the chat shows a jump-to-bottom button above the message box.
     @Published var awayFromBottom = false
     // Long chats draw only the latest turns; scrolling to the top adds earlier ones. Display only:

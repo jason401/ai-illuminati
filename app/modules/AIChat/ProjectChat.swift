@@ -352,23 +352,6 @@ extension Discussion {
         alert.addButton(withTitle: L("허용", "Allow")); alert.addButton(withTitle: L("취소", "Cancel"))
         return alert.runModal() == .alertFirstButtonReturn
     }
-    func configureProject() {
-        guard !running, configuration.mode == 0 else { return }
-        if current.workspace?.project != nil {
-            change(currentID, save: true) { $0.workspace?.project = nil; $0.workspace?.fullAuto = nil }
-            return
-        }
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true; panel.canChooseFiles = false; panel.allowsMultipleSelection = false
-        panel.message = L("Git 프로젝트 최상위 폴더를 선택하세요.", "Choose the top-level Git project folder.")
-        guard panel.runModal() == .OK, let folder = panel.url else { return }
-        do {
-            let found = try ProjectProcess.inspect(folder.path)
-            guard Self.allowProjectWork(found), let project = identifyHere(found) else { return }
-            change(currentID, save: true) { $0.workspace = ProjectWork.linking($0.workspace, to: project, first: false) }
-        } catch { attachmentError = error.localizedDescription }
-    }
-
     // + → Documents project…: a folder (new or existing, not Git) of papers, slides and figures becomes a project with its
     // own sidebar folder and TODO board. This chat links to it, full auto like "Link folder", with a backup before each answer.
     func linkDocumentsProject() {

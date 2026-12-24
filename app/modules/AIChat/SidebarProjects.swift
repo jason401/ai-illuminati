@@ -299,7 +299,7 @@ extension Discussion {
     public func openBoard(project: String?, tab: BoardTab? = nil) {
         commitComposing()
         if !viewingBoard || boardProject != project { todoPanelOpened = false }
-        viewingRemote = nil; viewingSpace = nil; boardProject = project; viewingBoard = true; sidebarOverlay = false
+        viewingRemote = nil; viewingSpace = nil; boardProject = project; viewingBoard = true
         boardTab = project == nil ? .todo : tab ?? .info
     }
     public func showBoardTab(_ tab: BoardTab) { boardTab = tab }

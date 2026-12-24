@@ -12,16 +12,6 @@ extension Discussion {
     // While the chat answers a message can still be sent: it waits (Discussion.enqueue).
     var canSend: Bool { (running || runningRooms.count < Self.maxRunning) && !importingMaterials && current.meetingOf == nil && (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !pendingImages.isEmpty) }
 
-    func chooseImages() {
-        guard !running else { return }
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.image]
-        panel.allowsMultipleSelection = true
-        panel.canChooseDirectories = false
-        guard panel.runModal() == .OK else { return }
-        for url in panel.urls { importImageFile(url) }
-    }
-
     // Pictures may be added while the chat answers: the message waits in the queue (send) with them.
     func importImageFile(_ url: URL) {
         let access = url.startAccessingSecurityScopedResource()

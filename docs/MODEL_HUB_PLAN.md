@@ -70,7 +70,7 @@ M8·M9는 M7 결과와 상관없이 가치가 있다. M10은 M8 뒤면 된다(M9
   - local: Local*, MLXCluster, ImageEngine, EyeEngine, EyeCheck, PictureSettings, ModelSources, Illuminati, Zstd
   - common: Answerer, Cancellation, Usage, TokenUsage, TokenSync
   - **EyeCloud는 따로 본다.** Eye의 프롬프트·응답 규칙이라 AIIntegrations(Eye 쪽)로 옮기는 게 맞는지 같이 판단.
-- **산출물:** `docs/aimodels-split-measure.md` — 묶음별 줄 수, 방향별 public으로 열어야 하는 이름 목록, GO/NO-GO, common에서 떼야 할 타입 목록(`Failure`, `DebateCancellation`, `AnswerProgress`, `RunConditions`, `ToolHome` 후보).
+- **산출물:** `docs/three-part-measure.md`(2026-12-25, THREE_PART_PLAN P0-1과 같이 잼. 처음 이름은 `aimodels-split-measure.md`) — 묶음별 줄 수, 방향별 public으로 열어야 하는 이름 목록, GO/NO-GO, common에서 떼야 할 타입 목록(`Failure`, `DebateCancellation`, `AnswerProgress`, `RunConditions`, `ToolHome` 후보).
 - **GO 기준(제안):** 방향마다 새로 public으로 여는 이름 30개 이하, 그리고 cloud↔local이 서로를 직접 부르지 않음(공통 타입 경유만). AIChat 측정 때 46~235개가 NO-GO였던 것과 비교 가능하게.
 - **완료 확인:** 문서에 숫자와 이름 목록이 있고, 측정 스크립트가 같은 HEAD에서 다시 돌리면 같은 숫자.
 - TODO 1개.

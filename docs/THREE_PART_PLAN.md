@@ -250,6 +250,7 @@ A~C는 모듈을 새로 만들지 않는다(C4 빼고). 동작이 같아야 통�
   - AIWorkspace의 `LocalAgent.Output`, `Answerer.chromeTools` 쓰임.
 - 측정 스크립트는 `tools/probes/three_part_measure.py`로 남겨서 같은 HEAD에서 같은 숫자가 나오게 한다.
 - 완료: 문서에 숫자와 이름 목록, AIEye·AICloud/AILocal 각각의 GO/NO-GO 예비 판단이 있다.
+- 결과(2026-12-25, HEAD 77c2fa1): `docs/three-part-measure.md`. AIEye 예비 GO(C5는 조건부), AILocal 조건부 GO, AICloud 예비 NO-GO(M9 뒤 D0에서 재측정).
 
 **P0-2 G8 "모델 직접 호출" 검사 (경고 전용, 가드 변경이라 승인 필요)**
 - `tools/check_modules.py`에 fast 검사 하나를 추가한다. `tools/model_access.txt`(새 파일)의 규칙을 읽는다: `범위<TAB>금지 이름 정규식<TAB>이유`.

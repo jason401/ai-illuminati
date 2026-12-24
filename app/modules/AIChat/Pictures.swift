@@ -65,7 +65,7 @@ enum Pictures {
             numbers, labels or arrows must be exact. \(how)\(macLast ? localLine() : "")
             """
             : "Pictures: only when the user asks for a picture, drawing, diagram, chart, logo or other visual, include one. \(how)"
-        // Claude's result is only the text after its last tool call (Answerer.wholeAnswer keeps the earlier text, too).
+        // Claude's result is only the text after its last tool call (ClaudeCLI.wholeAnswer keeps the earlier text, too).
         return """
         \(when)\(local || delegate || !(paints ?? (provider == .codex)) ? "\nWrite picture blocks in your last text, after all your tool calls." : "")
         To show an image file in your folders (a plot, a slide preview, a mockup), call show_image with its path and write the marker it returns \

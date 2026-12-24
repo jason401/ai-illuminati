@@ -3661,7 +3661,7 @@ func testImageEngine() {
     }
     func ended(_ text: String) -> String { line(["type": "result", "result": text]) }
     func whole(_ answer: String, _ events: [String], from: Int = 0, to: Int = 0) -> String {
-        Answerer.wholeAnswer(answer, stream: events.joined(separator: "\n"), from: from, to: to)
+        ClaudeCLI.wholeAnswer(answer, stream: events.joined(separator: "\n"), from: from, to: to)
     }
     let tool = line(["type": "assistant", "parent_tool_use_id": NSNull(), "message": ["content": [["type": "tool_use", "name": "set_expression", "input": [:]]]]])
     let block = "```picture\nA cat asleep on a whale\nratio: 16:9\n```", svgBlock = "```svg\n<svg viewBox='0 0 1 1'></svg>\n```"
@@ -4884,6 +4884,7 @@ func testLocalStorage() {
 
 runTest("testIlluminati", testIlluminati)
 runTest("testRunConditions", testRunConditions)
+runTest("testClaudeCLI", testClaudeCLI)
 runTest("testMacHands", testMacHands)
 runTest("testMacHandsReview", testMacHandsReview)
 runTest("testMacElements", testMacElements)

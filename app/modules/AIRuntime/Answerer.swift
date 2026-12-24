@@ -387,9 +387,6 @@ public enum Answerer {
         let modelGeneration: UUID? = catalog.flatMap { $0.signingIn ? nil : $0.generation }
         let outFile = chatDir + "/answer-\(UUID().uuidString).txt"
         defer { try? FileManager.default.removeItem(atPath: outFile) }
-        let binary: String?
-        var arguments: [String]
-        var inputData: Data?
         if account.isLocal {
             // A model that thinks takes minutes on this Mac: it gets at least LocalThinking.longWait.
             let thinking = LocalThinking.level(account, hard: run.thinkHard, quick: run.usageKind == "routing")
@@ -422,60 +419,9 @@ public enum Answerer {
         let searchOnly = web && run.searchOnly
         if searchOnly && !account.provider.traits.searchOnly { return .failure(.failed("Only Claude and Codex search without reading pages.")) }
         run.beforeStart?()
-        switch account.provider {
-        case .claude:
-            binary = ClaudeUsage.binary
-            // Chrome (Claude in Chrome extension) only in answers the user watches, never in background calls.
-            let chrome = !searchOnly && progress != nil && !run.textOnly && AICapabilities.rule(account, .chrome) == .on
-            let webTools = searchOnly ? "WebSearch" : "WebSearch,WebFetch"   // a page read would let a query out another way
-            let allowed = (web ? [webTools] : []) + (chrome ? [Self.chromeTools] : [])
-            let tools = (web ? ["--tools", webTools] : ["--tools", ""]) + (allowed.isEmpty ? [] : ["--allowedTools", allowed.joined(separator: ",")])
-            arguments = ["-p", prompt] + tools + ["--no-session-persistence",
-                         "--safe-mode", "--strict-mcp-config", "--mcp-config", "{\"mcpServers\":{}}", chrome ? "--chrome" : "--no-chrome"]
-            if let session {
-                arguments.removeAll { $0 == "--no-session-persistence" }
-                arguments += [session.resume ? "--resume" : "--session-id", session.id,
-                              "--output-format", "stream-json", "--verbose", "--permission-mode", "dontAsk"]
-                // Every call, resumed or not: after a compaction Claude rebuilds the system prompt from this flag.
-                if let system = session.system { arguments += ["--append-system-prompt", system] }
-            }
-        case .codex:
-            binary = CodexUsage.binary
-            // --search belongs before "exec" (it is a top-level option).
-            let search = web && !searchOnly ? ["--search"] : []
-            let disabledSearch = webAllowed ? [] : ["-c", "web_search=\"disabled\""]
-            let cachedSearch = searchOnly ? ["-c", "web_search=\"cached\""] : []
-            let disabledShell = terminalAllowed && run.screenTools?.arguments == nil && !searchOnly ? [] : ["-c", "features.shell_tool=false"]
-            arguments = disabledShell + disabledSearch + cachedSearch + search + ["exec", "--skip-git-repo-check", "--sandbox", "read-only", "--ephemeral",
-                         "--color", "never", "-C", chatDir, "-o", outFile, prompt]
-            if let session {
-                arguments = disabledShell + ["-c", "sandbox_mode=\"read-only\"", "-c", "approval_policy=\"never\"",
-                             "-c", web ? (searchOnly ? "web_search=\"cached\"" : "web_search=\"live\"") : "web_search=\"disabled\""]
-                if let system = session.system { arguments += ["-c", "developer_instructions=" + tomlString(system)] }
-                arguments.append("exec")
-                if session.resume { arguments += ["resume"] }
-                arguments += ["--json", "--skip-git-repo-check", "-o", outFile]
-                if session.resume { arguments.append(session.id) }
-                arguments.append(prompt)
-            }
-        case .gemini:
-            binary = ToolHome.agyInstalled ? ToolHome.path + "/.local/bin/agy" : nil
-            let note = webAllowed ? GeminiLinks.toolNote : "[도구 안내] 웹 검색과 웹 페이지 읽기, 터미널 명령과 파일 수정은 이 실행에서 꺼져 있어요.\n\n"
-            arguments = ["-p", pictureNote + (run.folders == nil ? note : "") + prompt, "--sandbox", "--disable-slash-commands",
-                         "--print-timeout", "\(Int(timeout) - 10)s", "--output-format", "stream-json"]
-        case .ollama:
-            return .failure(.missingTool)   // answered above, without a CLI
-        }
-        arguments = run.prefix + arguments
+        let cli = CLIAdapters.adapter(account.provider)
         // Stream: Claude's JSON events carry the text as it is written, Codex's each finished step.
         let streamed = progress != nil && account.provider.traits.streams
-        if streamed && account.provider == .claude {
-            if !arguments.contains("--output-format") { arguments += ["--output-format", "stream-json", "--verbose"] }
-            arguments.append("--include-partial-messages")
-        }
-        if streamed && account.provider == .codex && !arguments.contains("--json"), let exec = arguments.firstIndex(of: "exec") {
-            arguments.insert("--json", at: exec + 1)
-        }
         let chatDirectory = URL(fileURLWithPath: chatDir)
         let screenDirectory = run.screenTools?.arguments == nil ? nil : chatDirectory.appendingPathComponent("screen-\(UUID().uuidString)")
         defer { if let screenDirectory { try? FileManager.default.removeItem(at: screenDirectory) } }
@@ -491,61 +437,91 @@ public enum Answerer {
         // of this call, not the chat's own one, so nothing of it stays behind.
         let geminiScreen = account.provider == .gemini && screenDirectory != nil && geminiDirectory == nil && session == nil && run.folders == nil
         if geminiScreen, let screenDirectory { executionDirectory = screenDirectory }
-        do {
-            if let geminiDirectory {
-                // Register the hook root before linked folders. Keep the previous plain chat root available.
-                arguments += try GeminiLinks.restrictedArguments(in: geminiDirectory, terminal: terminalAllowed, web: webAllowed)
-                if run.folders == nil && geminiPictures == nil { arguments += ["--add-dir", chatDirectory.path] }
-            }
-            if let geminiPictures { arguments += ["--add-dir", geminiPictures.path] }
-            if geminiScreen && geminiPictures == nil { arguments += ["--add-dir", chatDirectory.path] }
-            if let folders = run.folders { arguments = try folders.arguments(arguments, executionDirectory, web) }
-            if let screenDirectory, let setup = run.screenTools?.arguments {
-                arguments = try setup(arguments, account.provider == .gemini ? executionDirectory : screenDirectory)
-            }
-        } catch { return .failure(.failed("Workspace setup failed: " + error.localizedDescription)) }
-        // Steering: the input stays open (stream-json) and Claude says which messages it read (replayed).
-        let steering = account.provider == .claude && streamed && launchForTests == nil ? run.steering : nil
-        // Permission questions: `manual` instead of `dontAsk` (a call with its own mode, bypassPermissions, keeps it),
-        // answered on the open input. Measured with Claude Code 2.1.300: `manual` is the mode that asks.
-        let modes = arguments.indices.filter { arguments[$0] == "--permission-mode" && $0 + 1 < arguments.count }
-        let asks = account.provider == .claude && streamed && run.permission != nil && modes.allSatisfy { arguments[$0 + 1] == "dontAsk" }
-        if asks {
-            for i in modes { arguments[i + 1] = "manual" }
-            if modes.isEmpty { arguments += ["--permission-mode", "manual"] }
-            arguments += ["--permission-prompt-tool", "stdio"]
+        let runIn = executionDirectory
+        // The linked folders and Mac tools, applied in the middle of the tool's arguments.
+        func workspace(_ arguments: [String]) throws -> [String] {
+            var arguments = arguments
+            do {
+                if let geminiDirectory {
+                    // Register the hook root before linked folders. Keep the previous plain chat root available.
+                    arguments += try GeminiLinks.restrictedArguments(in: geminiDirectory, terminal: terminalAllowed, web: webAllowed)
+                    if run.folders == nil && geminiPictures == nil { arguments += ["--add-dir", chatDirectory.path] }
+                }
+                if let geminiPictures { arguments += ["--add-dir", geminiPictures.path] }
+                if geminiScreen && geminiPictures == nil { arguments += ["--add-dir", chatDirectory.path] }
+                if let folders = run.folders { arguments = try folders.arguments(arguments, runIn, web) }
+                if let screenDirectory, let setup = run.screenTools?.arguments {
+                    arguments = try setup(arguments, account.provider == .gemini ? runIn : screenDirectory)
+                }
+            } catch { throw Failure.failed("Workspace setup failed: " + error.localizedDescription) }
+            return arguments
         }
-        let channel = steering ?? (asks && launchForTests == nil ? SteerChannel() : nil)
-        if !images.isEmpty || steering != nil || asks {
+        let call = CLICall(prompt: prompt, images: images, web: web, searchOnly: searchOnly, session: session, run: run, model: model, effort: effort,
+                           timeout: timeout, chatDir: chatDir,
+                           permissions: .init(terminal: terminalAllowed, web: webAllowed, chrome: AICapabilities.rule(account, .chrome) == .on),
+                           watched: progress != nil, streamed: streamed, live: launchForTests == nil, workspace: workspace)
+        let binary: String?
+        var arguments: [String]
+        var inputData: Data?
+        let channel: SteerChannel?, asks: Bool, unlogged: Bool, askedJSON: Bool
+        if let cli {
+            binary = cli.binary
+            do {
+                let built = try cli.arguments(call)
+                arguments = built.arguments; inputData = built.input; channel = built.channel
+                asks = built.asks; unlogged = built.unlogged; askedJSON = built.askedJSON
+            } catch let failure as Failure { return .failure(failure) } catch { return .failure(.failed(error.localizedDescription)) }
+        } else {
+            switch account.provider {
+            case .codex:
+                binary = CodexUsage.binary
+                // --search belongs before "exec" (it is a top-level option).
+                let search = web && !searchOnly ? ["--search"] : []
+                let disabledSearch = webAllowed ? [] : ["-c", "web_search=\"disabled\""]
+                let cachedSearch = searchOnly ? ["-c", "web_search=\"cached\""] : []
+                let disabledShell = terminalAllowed && run.screenTools?.arguments == nil && !searchOnly ? [] : ["-c", "features.shell_tool=false"]
+                arguments = disabledShell + disabledSearch + cachedSearch + search + ["exec", "--skip-git-repo-check", "--sandbox", "read-only", "--ephemeral",
+                             "--color", "never", "-C", chatDir, "-o", outFile, prompt]
+                if let session {
+                    arguments = disabledShell + ["-c", "sandbox_mode=\"read-only\"", "-c", "approval_policy=\"never\"",
+                                 "-c", web ? (searchOnly ? "web_search=\"cached\"" : "web_search=\"live\"") : "web_search=\"disabled\""]
+                    if let system = session.system { arguments += ["-c", "developer_instructions=" + tomlString(system)] }
+                    arguments.append("exec")
+                    if session.resume { arguments += ["resume"] }
+                    arguments += ["--json", "--skip-git-repo-check", "-o", outFile]
+                    if session.resume { arguments.append(session.id) }
+                    arguments.append(prompt)
+                }
+            case .gemini:
+                binary = ToolHome.agyInstalled ? ToolHome.path + "/.local/bin/agy" : nil
+                let note = webAllowed ? GeminiLinks.toolNote : "[도구 안내] 웹 검색과 웹 페이지 읽기, 터미널 명령과 파일 수정은 이 실행에서 꺼져 있어요.\n\n"
+                arguments = ["-p", pictureNote + (run.folders == nil ? note : "") + prompt, "--sandbox", "--disable-slash-commands",
+                             "--print-timeout", "\(Int(timeout) - 10)s", "--output-format", "stream-json"]
+            case .claude, .ollama:
+                return .failure(.missingTool)   // Claude: its adapter above; this Mac: answered above, without a CLI
+            }
+            arguments = run.prefix + arguments
+            if streamed && account.provider == .codex && !arguments.contains("--json"), let exec = arguments.firstIndex(of: "exec") {
+                arguments.insert("--json", at: exec + 1)
+            }
+            do { arguments = try workspace(arguments) } catch let failure as Failure { return .failure(failure) } catch { return .failure(.failed(error.localizedDescription)) }
             if account.provider == .codex && !images.isEmpty {
                 arguments.removeLast()
                 for url in images { arguments += ["--image", url.path] }
                 arguments += ["--", prompt]
-            } else if account.provider == .claude {
-                arguments.remove(at: 1)
-                arguments += ["--input-format", "stream-json"] + (steering != nil ? ["--replay-user-messages"] : [])
-                if session == nil && !arguments.contains("--output-format") { arguments += ["--output-format", "stream-json", "--verbose"] }
-                do {
-                    let pictures = try images.map { url -> [String: Any] in
-                        ["type": "image", "source": ["type": "base64", "media_type": "image/png", "data": try Data(contentsOf: url).base64EncodedString()]]
-                    }
-                    inputData = SteerLink.line(prompt, images: pictures).map { asks ? SteerLink.initialize + $0 : $0 }
-                } catch { return .failure(.failed("Could not read an attached image.")) }
             }
+            if inputData == nil && account.provider != .gemini {
+                arguments[arguments.count - 1] = "-"
+                inputData = Data(prompt.utf8)
+            }
+            // A call that leaves no session log returns its usage as JSON, recorded below (TokenLedger.recordApp).
+            // Codex JSON events omit the model; visible answers need its turn_context log.
+            // Auxiliary calls without progress keep their ephemeral usage-recording behavior.
+            if account.provider == .codex && progress != nil && run.screenTools == nil { arguments.removeAll { $0 == "--ephemeral" } }
+            unlogged = account.provider == .codex && arguments.contains("--ephemeral")
+            if unlogged && account.provider == .codex && !arguments.contains("--json"), let exec = arguments.firstIndex(of: "exec") { arguments.insert("--json", at: exec + 1) }
+            channel = nil; asks = false; askedJSON = false
         }
-        if inputData == nil && account.provider != .gemini {
-            if account.provider == .claude { arguments.remove(at: 1) }
-            else { arguments[arguments.count - 1] = "-" }
-            inputData = Data(prompt.utf8)
-        }
-        // A call that leaves no session log returns its usage as JSON, recorded below (TokenLedger.recordApp).
-        // Codex JSON events omit the model; visible answers need its turn_context log.
-        // Auxiliary calls without progress keep their ephemeral usage-recording behavior.
-        if account.provider == .codex && progress != nil && run.screenTools == nil { arguments.removeAll { $0 == "--ephemeral" } }
-        let unlogged = account.provider == .claude ? arguments.contains("--no-session-persistence") : account.provider == .codex && arguments.contains("--ephemeral")
-        let askedJSON = unlogged && account.provider == .claude && !arguments.contains("--output-format")
-        if askedJSON { arguments += ["--output-format", "json"] }
-        if unlogged && account.provider == .codex && !arguments.contains("--json"), let exec = arguments.firstIndex(of: "exec") { arguments.insert("--json", at: exec + 1) }
         arguments = CloudModels.apply(arguments, provider: account.provider, model: model)
         arguments = CloudEffort.apply(arguments, provider: account.provider, level: effort, model: model)
         // Codex with progress: app-server instead of exec, so its approval requests reach the caller (CodexAppServer).
@@ -564,20 +540,7 @@ public enum Answerer {
             process.arguments = arguments
         }
         var executionEnvironment = run.environment(account.environment)
-        // The app's own memory (MemoryStore, project memory) is the only one: Claude Code's auto memory would be a second,
-        // hidden one per account folder that no other AI reads and no cleanup sees.
-        if account.provider == .claude { executionEnvironment["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1" }
-        if account.provider == .claude, run.searchOnly { executionEnvironment["CLAUDE_CODE_DISABLE_CLAUDE_MDS"] = "1" }
-        if account.provider == .claude, run.screenTools != nil {
-            if run.folders == nil {
-                executionEnvironment["CLAUDE_CODE_DISABLE_CLAUDE_MDS"] = "1"
-                executionEnvironment["CLAUDE_CODE_DISABLE_FILE_MENTIONS"] = "1"
-            }
-        }
-        if streamed && account.provider == .claude {
-            // Older CLIs can ignore the environment option without rejecting an unknown flag.
-            executionEnvironment["CLAUDE_CODE_FORWARD_SUBAGENT_TEXT"] = "1"
-        }
+        if let cli { executionEnvironment.merge(cli.environment(call)) { $1 } }
         process.environment = executionEnvironment
         process.currentDirectoryURL = executionDirectory
         if let launchForTests {
@@ -706,25 +669,22 @@ public enum Answerer {
             }
             text = turn.answer
         }
-        if (account.provider == .claude || account.provider == .gemini) && arguments.contains("--output-format") {
+        if let cli {
+            switch cli.result(output: output, outFile: outFile, call: call,
+                              end: CLIEnd(arguments: arguments, stderr: stderr, status: process.terminationStatus, steer: steer, askedJSON: askedJSON)) {
+            case .text(let answer): text = answer
+            case .failed(let message): return .failure(.failed(modelNote + reason(String(message.trimmingCharacters(in: .whitespacesAndNewlines).suffix(300)))))
+            }
+        } else if account.provider == .gemini && arguments.contains("--output-format") {
             let results = text.split(separator: "\n").compactMap { line -> [String: Any]? in
                 guard let data = String(line).data(using: .utf8), let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
                 if json["type"] as? String == "result" { return json }
-                return account.provider == .gemini ? GeminiEvents.result(json) : nil
+                return GeminiEvents.result(json)
             }
-            // With steering, background agents can wake Claude for more results after the first one (SteerLink.answer).
-            let result = steer.map { SteerLink.answer(results, cutAt: $0.cutOff ? $0.results : nil) } ?? results.last
-            // JSON asked only for the usage, and the tool answered in plain text: that text is the answer.
-            if result == nil && askedJSON && process.terminationStatus == 0 {
-                text = output
-            } else if let result, result["is_error"] as? Bool != true, let answer = result["result"] as? String {
-                // Steering may join two results into a new one (no match): its text starts in the first and ends in the last.
-                func said(_ i: Int) -> String { ((results[i]["result"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
-                let chosen = results.lastIndex { ($0["result"] as? String) == answer }
-                let first = chosen ?? results.indices.first { !said($0).isEmpty && answer.hasPrefix(said($0)) } ?? results.count - 1
-                text = account.provider == .claude ? wholeAnswer(answer, stream: output, from: first, to: chosen ?? results.count - 1) : answer
+            if let result = results.last, result["is_error"] as? Bool != true, let answer = result["result"] as? String {
+                text = answer
             } else {
-                let message = (result?["result"] as? String) ?? String(data: stderr, encoding: .utf8) ?? "Session response failed."
+                let message = (results.last?["result"] as? String) ?? String(data: stderr, encoding: .utf8) ?? "Session response failed."
                 return .failure(.failed(modelNote + reason(String(message.trimmingCharacters(in: .whitespacesAndNewlines).suffix(300)))))
             }
         }
@@ -736,13 +696,14 @@ public enum Answerer {
         if let progress {
             let events = turn != nil || arguments.contains("--json") || arguments.contains("stream-json")
             let name: String?
-            if account.provider == .codex || account.provider == .gemini {
+            if let cli { name = cli.reportedModel(output, events: events) }
+            else {
                 name = CloudModels.logged(output, provider: account.provider,
                     home: account.provider == .codex ? (executionEnvironment["CODEX_HOME"] ?? account.dir ?? AccountStore.home + "/.codex")
                         : AccountStore.home + "/.gemini/antigravity-cli/brain",
                     since: began, directory: executionDirectory.path)
                     ?? CloudModels.reported(output, provider: account.provider, events: events)
-            } else { name = CloudModels.reported(output, provider: account.provider, events: events) }
+            }
             // Empty means checked but unknown; nil on older saved replies remains absent.
             if let name { report(.model(name), to: progress) }
             else if account.provider == .codex || account.provider == .gemini { report(.model(""), to: progress) }
@@ -762,61 +723,6 @@ extension Answerer {
 
     // A steered call writes into a pipe Claude may have closed: an error to handle, not a signal that ends the app.
     static let ignoreBrokenPipe: Void = { signal(SIGPIPE, SIG_IGN) }()
-}
-
-extension Answerer {
-    // Claude's result holds only what it wrote after its last tool call, so a body written before a tool (a face, a memory
-    // note, a file read) was lost and only a closing line was kept. The answer is everything the main conversation wrote
-    // for the result events it came from, in order, as Claude Code shows it; subagents' text stays out. `from`…`to`: those
-    // result events (one unless steering joined two), counted among the stream's result events. A part said again later
-    // (an answer written twice around a tool) is kept once, the later; a JSON answer stays as it is. When the stream does
-    // not hold what the result said, the result is all there is.
-    static func wholeAnswer(_ answer: String, stream: String, from: Int, to: Int) -> String {
-        let trimmed = answer.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.hasPrefix("{") || trimmed.hasPrefix("```json") || (try? JSONSerialization.jsonObject(with: Data(trimmed.utf8))) is [Any] { return answer }
-        func squash(_ text: String) -> String { text.filter { !$0.isWhitespace } }
-        // Per result event: its messages' text (blocks of one message id joined as written) and its own result.
-        var messages: [[(id: String?, text: String)]] = [[]], said: [String] = []
-        scan: for line in stream.split(separator: "\n") {
-            guard let data = line.data(using: .utf8), let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
-            switch json["type"] as? String {
-            case "result":
-                said.append((json["result"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines))
-                if said.count > to { break scan }
-                messages.append([])
-            case "assistant":
-                guard json["parent_tool_use_id"] == nil || json["parent_tool_use_id"] is NSNull,
-                      let message = json["message"] as? [String: Any], let content = message["content"] as? [[String: Any]] else { continue }
-                let text = content.compactMap { $0["type"] as? String == "text" ? $0["text"] as? String : nil }.joined()
-                guard !text.isEmpty else { continue }
-                let id = message["id"] as? String, g = messages.count - 1
-                if let id, messages[g].last?.id == id { messages[g][messages[g].count - 1].text += text } else { messages[g].append((id, text)) }
-            default: continue
-            }
-        }
-        guard said.count > to, squash(trimmed) == squash(from == to ? said[to] : said[from] + said[to]) else { return answer }
-        var parts: [String] = []
-        for r in from == to ? [to] : [from, to] {
-            var texts = messages[r].map { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) }
-            if let last = texts.last, squash(last) == squash(said[r]) { texts.removeLast() }
-            parts += texts + [said[r]]
-        }
-        let block = try! NSRegularExpression(pattern: "```[ \\t]*(?:picture[ \\t]*|svg[^\\n]*)\\n[\\s\\S]*?```", options: [.caseInsensitive])
-        func blocks(_ text: String) -> [String] {
-            block.matches(in: text, range: NSRange(text.startIndex..., in: text)).compactMap { Range($0.range, in: text).map { String(text[$0]) } }
-        }
-        var kept: [String] = []
-        for (i, part) in parts.enumerated() {
-            let later = parts[(i + 1)...], flat = squash(part)
-            if flat.isEmpty || later.contains(where: { squash($0).contains(flat) }) { continue }
-            // A picture block drawn again later is drawn once, where it comes last.
-            var text = part
-            for piece in blocks(part) where later.contains(where: { $0.contains(piece) }) { text = text.replacingOccurrences(of: piece, with: "") }
-            text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !text.isEmpty { kept.append(text) }
-        }
-        return kept.joined(separator: "\n\n")
-    }
 }
 
 public enum AnswerProgress {
@@ -854,29 +760,19 @@ public struct AgentProgress {
     }
 }
 
-// Turns a CLI's JSON lines into progress. Claude: text deltas of the main conversation, every message in order
-// (like Answerer.wholeAnswer), and tool starts. Codex: finished agent messages
+// Turns a CLI's JSON lines into progress. Claude: its adapter (ClaudeCLI.streamEvent). Codex: finished agent messages
 // and the start of commands, tool calls and searches (its configuration warnings are skipped).
 final class StreamParser {
     private let provider: Account.Provider
-    private let report: (AnswerProgress) -> Void
+    private let cli: CLIAdapter?
     private var pending = Data()
-    private var text = ""
-    private var separate = false
-    private var lastSent = Date.distantPast
-    private let every: TimeInterval                // the shortest gap between two text updates
-    private struct ClaudeAgent {
-        let parent: String?
-        let background: Bool
-        var taskID: String?
-    }
-    private var activeAgents: [String: ClaudeAgent] = [:]
+    private var state: StreamState
     var observe: (([String: Any]) -> Void)?   // every event, before it is read for progress (steering)
 
     init(provider: Account.Provider, every: TimeInterval = 0.08, report: @escaping (AnswerProgress) -> Void) {
         self.provider = provider
-        self.every = every
-        self.report = report
+        self.cli = CLIAdapters.adapter(provider)
+        self.state = StreamState(every: every, report: report)
     }
 
     func feed(_ chunk: Data) {
@@ -896,157 +792,24 @@ final class StreamParser {
         return L("작업 중…", "Working…") + " (" + tool + ")"
     }
 
-    private func handleClaudeAssistant(_ content: [[String: Any]], parent: String?) {
-        if let parent {
-            guard activeAgents[parent] != nil else { return }
-            // Complete assistant messages carry the subagent text and tool inputs.
-            var messageText = ""
-            for block in content {
-                switch block["type"] as? String {
-                case "text":
-                    messageText += block["text"] as? String ?? ""
-                case "tool_use":
-                    guard let name = block["name"] as? String else { continue }
-                    if !messageText.isEmpty {
-                        report(.agent(.init(toolUseID: parent, kind: .text, text: messageText)))
-                        messageText = ""
-                    }
-                    let input = block["input"] as? [String: Any] ?? [:]
-                    let summary = Self.claudeToolSummary(input)
-                    report(.agent(.init(toolUseID: parent, kind: .tool, text: summary, toolName: name)))
-                    if name == "Agent" || name == "Task" {
-                        startClaudeAgent(block, input: input, parent: parent)
-                    }
-                default: break
-                }
-            }
-            if !messageText.isEmpty {
-                report(.agent(.init(toolUseID: parent, kind: .text, text: messageText)))
-            }
-            return
-        }
-
-        for block in content where block["type"] as? String == "tool_use" {
-            let input = block["input"] as? [String: Any]
-            switch block["name"] as? String {
-            case "TodoWrite":
-                report(.todos(input?["todos"]))
-            case "Agent", "Task":
-                startClaudeAgent(block, input: input ?? [:], parent: nil)
-            default: break
-            }
-        }
-    }
-
-    private func startClaudeAgent(_ block: [String: Any], input: [String: Any], parent: String?) {
-        guard let id = block["id"] as? String, !id.isEmpty, activeAgents[id] == nil else { return }
-        activeAgents[id] = ClaudeAgent(parent: parent, background: input["run_in_background"] as? Bool == true)
-        report(.agent(.init(toolUseID: id, kind: .started, description: input["description"] as? String,
-                            subagentType: input["subagent_type"] as? String, prompt: input["prompt"] as? String)))
-    }
-
-    private static func claudeToolSummary(_ input: [String: Any]) -> String? {
-        for key in ["command", "file_path", "path", "pattern", "query"] {
-            if let value = input[key] as? String { return String(value.prefix(120)) }
-        }
-        guard !input.isEmpty, let data = try? JSONSerialization.data(withJSONObject: input, options: [.sortedKeys]) else { return nil }
-        return String(String(decoding: data, as: UTF8.self).prefix(120))
-    }
-
-    private func finishClaudeAgents(_ content: [[String: Any]], parent: String?) {
-        for block in content where block["type"] as? String == "tool_result" {
-            guard let id = block["tool_use_id"] as? String, let agent = activeAgents[id], agent.parent == parent else { continue }
-            let failed = block["is_error"] as? Bool == true
-            // A successful background tool result only acknowledges launch.
-            guard !agent.background || failed else { continue }
-            let result = block["content"] as? String ?? (block["content"] as? [[String: Any]])?
-                .compactMap { $0["type"] as? String == "text" ? $0["text"] as? String : nil }
-                .joined(separator: "\n")
-            finishClaudeAgent(id, text: result, failed: failed)
-        }
-    }
-
-    private func finishClaudeAgent(_ id: String, text: String?, failed: Bool) {
-        guard activeAgents.removeValue(forKey: id) != nil else { return }
-        report(.agent(.init(toolUseID: id, kind: .finished, text: text.map { String($0.prefix(300)) }, failed: failed)))
-    }
-
-    private func handleClaudeTask(_ json: [String: Any]) {
-        let toolUseID = json["tool_use_id"] as? String
-        switch json["subtype"] as? String {
-        case "task_started":
-            guard let id = toolUseID, activeAgents[id]?.background == true,
-                  let taskID = json["task_id"] as? String, !taskID.isEmpty else { return }
-            activeAgents[id]?.taskID = taskID
-        case "task_notification":
-            guard let status = json["status"] as? String, ["completed", "failed", "stopped"].contains(status) else { return }
-            let id = toolUseID ?? (json["task_id"] as? String).flatMap { taskID in
-                activeAgents.first { $0.value.taskID == taskID }?.key
-            }
-            guard let id, activeAgents[id]?.background == true else { return }
-            finishClaudeAgent(id, text: json["summary"] as? String, failed: status != "completed")
-        default: break
-        }
-    }
-
     private func handle(_ json: [String: Any]) {
+        if let cli { return cli.streamEvent(json, into: &state) }
         switch provider {
-        case .claude:
-            let type = json["type"] as? String
-            let rawParent = json["parent_tool_use_id"]
-            let isMain = rawParent == nil || rawParent is NSNull
-            let parent = rawParent as? String
-            guard isMain || parent?.isEmpty == false else { return }
-            if type == "system" {
-                handleClaudeTask(json)
-                return
-            }
-            if type == "assistant" || type == "user" {
-                guard let content = (json["message"] as? [String: Any])?["content"] as? [[String: Any]] else { return }
-                if type == "assistant" {
-                    handleClaudeAssistant(content, parent: parent)
-                } else {
-                    finishClaudeAgents(content, parent: parent)
-                }
-                return
-            }
-            // A result ends what the answer of that result shows; a woken Claude (steering) starts a new one.
-            if isMain, type == "result" { text = ""; separate = false; return }
-            guard isMain, type == "stream_event", let event = json["event"] as? [String: Any] else { return }
-            switch event["type"] as? String {
-            case "message_start":
-                // The text of every message stays (a body written before a tool call is part of the answer); a new one
-                // starts a new paragraph.
-                separate = !text.isEmpty
-            case "content_block_start":
-                if let block = event["content_block"] as? [String: Any], block["type"] as? String == "tool_use", let name = block["name"] as? String {
-                    report(.activity(Self.activity(tool: name)))
-                }
-            case "content_block_delta":
-                guard let delta = event["delta"] as? [String: Any], delta["type"] as? String == "text_delta", let piece = delta["text"] as? String else { return }
-                if separate { text += "\n\n"; separate = false }
-                text += piece
-                // At most about 12 updates a second: each one redraws the chat (`stream`: every piece, a line is acted on).
-                if every == 0 || Date().timeIntervalSince(lastSent) > every { lastSent = Date(); report(.text(text)) }
-            case "message_stop":
-                if !text.isEmpty { report(.text(text)) }
-            default: break
-            }
         case .codex:
             guard let item = json["item"] as? [String: Any], let kind = item["type"] as? String else { return }
             if json["type"] as? String == "item.completed", kind == "agent_message", let message = item["text"] as? String {
-                text = message
-                report(.text(text))
+                state.text = message
+                state.report(.text(state.text))
             } else if json["type"] as? String == "item.started" {
                 switch kind {
-                case "command_execution": report(.activity(L("명령 실행 중…", "Running a command…")))
-                case "mcp_tool_call": report(.activity(Self.activity(tool: item["tool"] as? String ?? "tool")))
-                case "web_search": report(.activity(Self.activity(tool: "web_search")))
-                case "file_change": report(.activity(Self.activity(tool: "file_change")))
+                case "command_execution": state.report(.activity(L("명령 실행 중…", "Running a command…")))
+                case "mcp_tool_call": state.report(.activity(Self.activity(tool: item["tool"] as? String ?? "tool")))
+                case "web_search": state.report(.activity(Self.activity(tool: "web_search")))
+                case "file_change": state.report(.activity(Self.activity(tool: "file_change")))
                 default: break
                 }
             }
-        case .gemini, .ollama:
+        case .claude, .gemini, .ollama:
             break
         }
     }

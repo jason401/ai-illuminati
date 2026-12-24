@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Module guards (docs/MODULES.md "Rules"). Run through tools/check_modules.sh.
 
-fast                 G2-G7 and S3 sizes from the files alone (no compiler); G1 is check_module_dependencies.py.
+fast                 G2-G8 and S3 sizes from the files alone (no compiler); G1 is check_module_dependencies.py.
 slow MODULES TMP [CACHE]  S1 public API snapshots, S2 boundary files on modules built by build_modules.sh, and S3 again;
                      CACHE is the compiler module cache (default TMP/guard-cache; run_mode2 passes its shared one).
 sizes [--lower]      S3's file and module sizes against tools/size_limits.txt; --lower lowers its ceilings after code shrinks.
@@ -21,12 +21,14 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 from check_module_dependencies import code_only  # noqa: E402
+from model_access import model_report  # noqa: E402
 from affected_tests import check as test_map_problems  # noqa: E402
 
 MODULES = ROOT / "app/modules"
 GUARD = ROOT / "tools/module_guard.sha256"
 # The guard devices themselves (G7): changing one shows up as a hash change in the same commit.
 GUARDED = ["tools/check_modules.sh", "tools/check_modules.py", "tools/check_module_dependencies.py",
+           "tools/model_access.py", "tools/model_access.txt", "tools/tests/test_model_access.py",
            "tools/tests/test_module_dependencies.py", "tools/module_graph.txt", "tools/module_extensions.txt",
            "tools/build_modules.sh", "tools/setup_dev.sh", ".githooks/pre-commit", ".githooks/pre-push",
            "tools/affected_tests.py", "tools/size_limits.txt", "tools/tests/test_size_limits.py"]
@@ -173,6 +175,14 @@ def g7_guard():
     if changed:
         failures.append(f"G7 guard devices changed: {', '.join(changed)}. A guard change needs the user's approval; then "
                         "`zsh tools/check_modules.sh guard > tools/module_guard.sha256` in the same commit")
+
+
+def g8_model_access():
+    """Track migration to ModelHub. Matches only warn."""
+    try:
+        warnings.extend(model_report(ROOT))
+    except (ValueError, OSError) as error:
+        failures.append(f"G8 {error}")
 
 
 # Slow checks: on modules built by build_modules.sh.
@@ -375,8 +385,8 @@ def report(label):
 if __name__ == "__main__":
     command = sys.argv[1] if len(sys.argv) > 1 else "fast"
     if command == "fast":
-        g2_required_files(); g3_app_files(); g4_extensions(); g5_testable(); g6_documents(); g7_guard(); s3_sizes()
-        report("module guards G2-G7 (required files, App files, extensions, @testable, documents, guard hashes), S3 sizes")
+        g2_required_files(); g3_app_files(); g4_extensions(); g5_testable(); g6_documents(); g7_guard(); g8_model_access(); s3_sizes()
+        report("module guards G2-G8 (required files, App files, extensions, @testable, documents, guard hashes, model access), S3 sizes")
     elif command == "slow":
         built, tmp = sys.argv[2], sys.argv[3]
         cache = sys.argv[4] if len(sys.argv) > 4 else f"{tmp}/guard-cache"

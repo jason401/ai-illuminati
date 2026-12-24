@@ -708,3 +708,9 @@ in fast (pre-commit) and still in slow. `# baseline-lines` is no longer read. Ha
 1,501-line AIRuntime file and AIChat +100 lines each fail; a hand-raised ceiling fails G7 and `--lower` refuses it;
 ChatWindow −500 lines warns, then `--lower` sets 4,463 and AIChat 37.2 and fast passes. The AIChat split measure that
 set AIChat's ceiling: `docs/aichat-split-measure.md` (all three candidates NO-GO).
+
+### G8 direct model access (2026-12-25)
+
+With user approval, P0-2 adds a warning to the fast checks and runs `test_model_access.py` in run_mode2 stage 1.
+G7 covers the counter, rules and test. The eight scopes and initial counts are in
+[`three-part-measure.md`](three-part-measure.md) §7.

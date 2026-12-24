@@ -4,9 +4,11 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
+import check_modules as guards  # noqa: E402
 from model_access import model_counts, model_report  # noqa: E402
 
 
@@ -42,6 +44,21 @@ class ModelAccess(unittest.TestCase):
                 counts = dict(model_counts(self.root))
                 self.assertEqual(counts["app/modules/AIChat"], {"Chat.swift": expected})
 
+    def test_matches_only_warn(self):
+        self.write("app/modules/AIChat/Chat.swift", ".claude")
+        with patch.multiple(guards, ROOT=self.root, warnings=[], failures=[]):
+            guards.g8_model_access()
+            self.assertEqual(guards.failures, [])
+            self.assertIn("G8 total: 1", guards.warnings)
+
+    def test_bad_rules_preserve_other_failures(self):
+        for row in ["missing fields", "app/modules/AIChat\t(\tbad regex"]:
+            self.write("tools/model_access.txt", "# rules\n" + row)
+            with patch.multiple(guards, ROOT=self.root, warnings=[], failures=["G7 changed"]):
+                guards.g8_model_access()
+                self.assertEqual(guards.failures[0], "G7 changed")
+                self.assertTrue(guards.failures[1].startswith("G8 tools/model_access.txt:2:"))
+
     def test_scope_and_file_totals(self):
         files = ["app/modules/AIChat/Chat.swift", "app/modules/AIIntegrations/EyeRun.swift",
                  "app/modules/AIProjects/Project.swift", "app/modules/AIWorkspace/Tools.swift",
@@ -61,6 +78,7 @@ class ModelAccess(unittest.TestCase):
         report = list(model_report(self.root))
         self.assertIn("G8 app/modules/AIChat: 4 (Chat.swift=3, More.swift=1)", report)
         self.assertIn("G8 app/macos/ToolHub.swift: 0", report)
+        self.assertEqual(report[-1], "G8 total: 22")
 
 
 if __name__ == "__main__":

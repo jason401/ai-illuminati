@@ -190,6 +190,7 @@ stage "[1/12] Module guards and the data folder rule"
 # >>> module checks (hashed in tools/module_guard.sha256: changing them needs the user's approval)
 limit 60 zsh tools/check_modules.sh fast
 PYTHONDONTWRITEBYTECODE=1 limit 60 python3 tools/tests/test_module_dependencies.py
+PYTHONDONTWRITEBYTECODE=1 limit 60 python3 tools/tests/test_model_access.py
 # <<< module checks
 # The hooks run the same checks before each commit and push; they are installed once by tools/setup_dev.sh.
 [[ "$(git config --get core.hooksPath 2>/dev/null)" == .githooks ]] || echo "WARN: git hooks are not installed: zsh tools/setup_dev.sh" >&2

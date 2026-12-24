@@ -1,6 +1,6 @@
 #!/bin/zsh
 # Module guards (docs/MODULES.md "Rules"); a failing check means the code changes, not the check.
-#   fast              G1-G7: graph, required files, App files, extensions (warning), @testable, documents, guard hashes.
+#   fast              G1-G8: graph, required files, App files, extensions (warning), @testable, documents, guard hashes, model access (warning).
 #                     No compiler, a few seconds: the pre-commit hook and run_mode2 stage 1.
 #   slow MODULES TMP [CACHE]  S1 public API snapshots, S2 boundary files, S3 App size, on modules built by
 #                     build_modules.sh (run_mode2 stage 2); CACHE: the compiler module cache (default TMP/guard-cache).

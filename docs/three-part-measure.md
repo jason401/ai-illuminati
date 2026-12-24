@@ -210,8 +210,8 @@ Settings 4, EyeOverlay 1, RunConditionsApp 1 / EyeCloud public 6: EyeApp 3, EyeM
 
 G5는 문자열 보간 `\(...)` 안의 코드까지 가린다. 예를 들어 AIChat의 `Pictures.swift:73`에 있는
 `.codex`와 `Debate.swift:292`의 `.ollama`는 빠진다. 따라서 0건이 되어도 보간 안의 참조는 별도 확인이 필요하다.
-이 측정 시점에는 G8을 fast 검사에 연결하기 전이다. 가드 변경 승인 후 `zsh tools/check_modules.sh`의
-G8 출력과 위 방식의 집계를 대조한다.
+`zsh tools/check_modules.sh`의 G8 경고는 같은 측정기로 8개 범위의 합계와 참조가 있는 파일별 건수를
+출력한다. 마지막 `G8 total`을 아래 기준값 575건과 비교하면 된다.
 
 | 범위 | 파일 수 | 모델 타입 | provider 상수 | Illuminati 멤버 | 합계 |
 |---|---:|---:|---:|---:|---:|

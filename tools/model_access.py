@@ -17,7 +17,11 @@ def model_counts(root=ROOT):
         if len(fields) != 3 or not all(field.strip() for field in fields):
             raise ValueError(f"tools/model_access.txt:{number}: expected scope<TAB>regex<TAB>reason")
         scope, pattern, _ = fields
-        scopes.setdefault(scope, []).append(re.compile(pattern))
+        try:
+            regex = re.compile(pattern)
+        except re.error as error:
+            raise ValueError(f"tools/model_access.txt:{number}: {error}") from error
+        scopes.setdefault(scope, []).append(regex)
 
     for scope, patterns in scopes.items():
         files = (root / scope).glob("*.swift") if (root / scope).is_dir() else root.glob(scope)
@@ -29,12 +33,16 @@ def model_counts(root=ROOT):
 
 
 def model_report(root=ROOT):
+    total = 0
     for scope, counts in model_counts(root):
         if not counts:
             yield f"G8 {scope}: no Swift files"
             continue
         files = ", ".join(f"{name}={n}" for name, n in counts.items() if n)
-        yield f"G8 {scope}: {sum(counts.values())}" + (f" ({files})" if files else "")
+        subtotal = sum(counts.values())
+        total += subtotal
+        yield f"G8 {scope}: {subtotal}" + (f" ({files})" if files else "")
+    yield f"G8 total: {total}"
 
 
 if __name__ == "__main__":

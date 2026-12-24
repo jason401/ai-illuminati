@@ -371,6 +371,7 @@ A1~A6은 `docs/MODEL_HUB_PLAN.md` M8·M9와 같다. 그 문서의 "바꾸는 곳
 - AIChatRecords: `NativeSessions.directory` 2, `PictureMade` 3 → 창구.
 
 **B9 잠그기 (가드 변경 승인)**
+- G8은 문자열 보간 `\(...)` 안의 코드도 가린다. 0건을 확인할 때 보간 안의 직접 참조는 따로 점검한다([측정 기준](three-part-measure.md) 7절).
 - G8의 AIChat·Projects·Workspace·ChatRecords 줄을 경고 → 실패로 바꾼다.
 - Answerer를 쓰는 곳이 App 모델 창 말고 없으면 `Answerer`를 internal로 만든다. 그러면 `app/modules/AIRuntime/boundary`의 지금 두 줄(`_ = Answerer.chatDir	chatDir`, `_ = Answerer.launchForTests	launchForTests`)은 "inaccessible"이 아니라 "cannot find" 오류를 내서 S2가 실패한다. 그래서 두 줄을 `_ = Answerer.self	Answerer	hidden` 한 줄로 바꾼다. App 모델 창이 Answerer를 써야 하면 internal로 못 만드니, 그때는 G8로만 막는다.
 
@@ -422,6 +423,7 @@ A1~A6은 `docs/MODEL_HUB_PLAN.md` M8·M9와 같다. 그 문서의 "바꾸는 곳
 - 완료: App의 `Eye*.swift` 0개. 실기: 패널 열기, 목표 1번(클라우드), 로컬 1번, 음성 1번, Mac 도구로 채팅에서 mac_click 1번.
 
 **C6 잠그기 (가드 변경 승인)**: G8의 Eye 범위를 `app/modules/AIEye`로 바꾸고 실패로.
+B9와 같이 Eye의 문자열 보간 안에 남은 직접 참조도 따로 확인한다.
 
 **C7 (조건부, 계획 대상 아님)** Helpers/Eye.app: H probe 결과(TCC 분리, 서명 유지)가 나오면 따로 계획한다. AIEye 모듈이 있으면 helper는 그 모듈을 그대로 링크하면 돼서 이 계획과 충돌하지 않는다.
 

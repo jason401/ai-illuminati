@@ -49,7 +49,7 @@ public enum Enterprise {
     // Every cloud AI (Gemini too) follows its Enterprise mark in Settings; models on this Mac join every chat.
     public static func permits(_ account: Account, lock: EnterpriseLock?) -> Bool {
         guard let lock else { return true }
-        if account.provider == .ollama { return true }
+        if account.isLocal { return true }
         if lock.isPersonal { return !account.isSchool }
         return account.isSchool && organization(account.name) == lock.organization
     }
@@ -57,7 +57,7 @@ public enum Enterprise {
     // The organizations a chat may be locked for: one per name among the Enterprise accounts.
     static func organizations(_ accounts: [Account]) -> [EnterpriseLock] {
         var seen = Set<String>()
-        return accounts.filter { $0.provider != .ollama && $0.isSchool }.compactMap { account in
+        return accounts.filter { $0.isCloud && $0.isSchool }.compactMap { account in
             let key = organization(account.name)
             guard !key.isEmpty, seen.insert(key).inserted else { return nil }
             return EnterpriseLock(organization: key, name: organizationName(account.name), lockedAt: Date())

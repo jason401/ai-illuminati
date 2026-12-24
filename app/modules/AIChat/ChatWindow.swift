@@ -2064,7 +2064,7 @@ struct ChatView<Model: ChatSettings>: View {
     private var collaborationControls: some View {
         ScrollView(.horizontal, showsIndicators: true) {
             HStack {
-                ForEach(discussion.model.accounts.filter { $0.provider != .ollama || discussion.model.localEnabled }, id: \.id) { account in
+                ForEach(discussion.model.accounts.filter { $0.isCloud || discussion.model.localEnabled }, id: \.id) { account in
                     HStack(spacing: 3) {
                         Toggle(discussion.label(account), isOn: Binding(
                             get: { discussion.configuration.accountIDs?.contains(account.id) ?? false },
@@ -2072,8 +2072,8 @@ struct ChatView<Model: ChatSettings>: View {
                                 var selected = config.accountIDs ?? []
                                 selected.removeAll { $0 == account.id }
                                 // A local model takes the place of the other one checked (only one fits in memory).
-                                if enabled && account.provider == .ollama {
-                                    selected.removeAll { id in discussion.model.accounts.contains { $0.id == id && $0.provider == .ollama } }
+                                if enabled && account.isLocal {
+                                    selected.removeAll { id in discussion.model.accounts.contains { $0.id == id && $0.isLocal } }
                                 }
                                 if enabled { selected.append(account.id) }
                                 config.accountIDs = selected
@@ -2317,7 +2317,7 @@ struct ChatView<Model: ChatSettings>: View {
                     Button((config.leadID == nil ? "✓ " : "") + L("자동 (앱이 정하고 유지)", "Automatic (the app picks and keeps one)")) {
                         discussion.configure { $0.leadID = nil }
                     }
-                    ForEach(members.filter { id in !project || discussion.model.accounts.contains { $0.id == id && [.claude, .codex, .gemini].contains($0.provider) } }, id: \.self) { id in
+                    ForEach(members.filter { id in !project || discussion.model.accounts.contains { $0.id == id && $0.isCloud } }, id: \.self) { id in
                         Button((config.leadID == id ? "✓ " : "") + name(id)) { discussion.configure { $0.leadID = id } }
                     }
                 }
@@ -2363,7 +2363,7 @@ struct ChatView<Model: ChatSettings>: View {
     // account's setting in Settings by AI. Kept until changed; picking another account or Auto sets it back to Auto.
     @ViewBuilder private var modelChip: some View {
         let account = pickedAccount
-        if let account, account.provider != .ollama {
+        if let account, account.isCloud {
             let room = discussion.currentID
             let picked = discussion.configuration.model
             CloudModelPicker(account: account, picked: picked,
@@ -2420,7 +2420,7 @@ struct ChatView<Model: ChatSettings>: View {
         .onAppear { if let account, Illuminati.isIt(account) { modelChoices.readMemory() } }
         // The chip stays on screen while the AI chip changes, so switching to Illuminati reads too (a click with no hover).
         .onChange(of: account?.id) { _ in if let account, Illuminati.isIt(account) { modelChoices.readMemory() } }
-        .disabled(account == nil || account.map { $0.provider == .ollama && !Illuminati.isIt($0) } == true)
+        .disabled(account == nil || account.map { $0.isLocal && !Illuminati.isIt($0) } == true)
         .help(account == nil ? L("모델: 계정을 하나 고르면 그 계정의 모델을 정할 수 있어요", "Model: pick one account to choose its model")
               : L("이 채팅에서 쓸 모델. 계정을 바꾸거나 자동으로 돌리면 모델도 자동이 돼요.", "The model for this chat. Changing the account, or setting it to automatic, sets the model back to automatic."))
     }

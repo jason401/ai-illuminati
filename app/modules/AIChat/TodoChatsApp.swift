@@ -34,7 +34,7 @@ extension Discussion: TodoChats {
         return (hands, cloud.lead)
     }
     func onlyLocal(_ allowed: [String]) -> Bool {
-        !allowed.isEmpty && allowed.allSatisfy { id in model.accounts.contains { $0.id == id && $0.provider == .ollama } }
+        !allowed.isEmpty && allowed.allSatisfy { id in model.accounts.contains { $0.id == id && $0.isLocal } }
     }
     // Show the lowest usage threshold among the accounts that can take this TODO.
     public func noCrew(_ allowed: [String], lock: EnterpriseLock?) -> String {
@@ -49,7 +49,7 @@ extension Discussion: TodoChats {
             return L("로컬 모델의 작업을 검수할 클라우드 AI(남은 사용량 \(bar.percent) 이상, \"자동으로 부르기\" 켜짐)를 기다려요\(bar.note).",
                      "Waiting for a cloud AI to check the local model's work (\(bar.percent) usage left, \"Picked automatically\" on)\(bar.note).")
         }
-        let able = model.accounts.filter { [.claude, .codex, .gemini].contains($0.provider) && Enterprise.permits($0, lock: lock) && (allowed.isEmpty || allowed.contains($0.id)) }
+        let able = model.accounts.filter { $0.isCloud && Enterprise.permits($0, lock: lock) && (allowed.isEmpty || allowed.contains($0.id)) }
         let bar = AutoPick.todoBar(able, usage: model.latestUsage)
         return TodoScheduler.noCrew(allowed, accounts: model.accounts, lock: lock, percent: bar.percent, note: bar.note)
     }
@@ -128,7 +128,7 @@ extension TodoScheduler {
     public static func noCrew(_ allowed: [String], accounts: [Account], lock: EnterpriseLock?, percent: String? = nil, note: String = "") -> String {
         let pct = percent ?? "\(Int(threshold))%"
         guard !allowed.isEmpty else { return L("남은 사용량이 \(pct) 이상인 Claude/Codex/Gemini 계정이 없어서 기다려요\(note).", "Waiting for a Claude/Codex/Gemini account with \(pct) usage left\(note).") }
-        let picked = accounts.filter { allowed.contains($0.id) && [.claude, .codex, .gemini].contains($0.provider) }
+        let picked = accounts.filter { allowed.contains($0.id) && $0.isCloud }
         if picked.isEmpty { return L("고른 AI 계정이 모두 없어졌어요. 보드에서 일할 AI를 다시 골라 주세요.", "The picked AI accounts are gone. Pick the AIs again on the board.") }
         if !picked.contains(where: { Enterprise.permits($0, lock: lock) }) {
             return L("고른 AI가 이 프로젝트의 잠금(Enterprise·개인)에 맞지 않아요. 일할 AI를 다시 골라 주세요.", "The picked AIs are not allowed by this project's lock (Enterprise or personal). Pick them again.")

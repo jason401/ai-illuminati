@@ -46,9 +46,13 @@ extension Discussion {
         pendingImages.append(item)
         attachmentError = nil
         // While answering configure() waits; flushQueue switches the leader when the queued message starts.
-        if configuration.leader == .gemini {
-            configure { config in config.leader = config.participants.contains(.claude) ? .claude : .codex }
-        }
+        selectImageLeader(room: currentID)
+    }
+
+    // File-based image input needs an inline leader. Keep the existing Claude-first fallback.
+    func selectImageLeader(room: UUID) {
+        guard configuration(of: room).leader.traits.pictures == .files else { return }
+        configure(room: room) { config in config.leader = config.participants.contains(.claude) ? .claude : .codex }
     }
 
     func removePendingImage(_ item: ChatImage) {

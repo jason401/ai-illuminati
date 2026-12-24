@@ -33,7 +33,7 @@ public enum ProjectMemoryCleanupLink {
             let lock = enterpriseLock ?? locks.compactMap { $0 }.first
             let team = Discussion.meetingTeam(discussion.model.accounts, usage: discussion.model.latestUsage,
                                               picks: discussion.model.autoTeamPicks) {
-                ($0.provider != .ollama || discussion.model.localEnabled) && Enterprise.permits($0, lock: lock)
+                ($0.isCloud || discussion.model.localEnabled) && Enterprise.permits($0, lock: lock)
             }
             guard team.count >= 2 else { continue }
             let since = ProjectMemoryCleanup.last(group.id)?.at ?? .distantPast
@@ -62,7 +62,7 @@ public enum ProjectMemoryCleanupLink {
         let worker = discussion.backgroundMeetingWorker(room, cancellation: token)
         worker.prepareMeeting(room: room, binding: WorkspaceBinding(roots: []), appCalled: true)
         let rules = discussion.model.chatRules.trimmingCharacters(in: .whitespacesAndNewlines)
-        let leader = team.first { [.claude, .codex, .gemini].contains($0.provider) }?.provider ?? team[0].provider
+        let leader = team.first { $0.isCloud }?.provider ?? team[0].provider
         let notes = ProjectMemoryStore.shared.notes(group.id), uses = ProjectMemoryStore.shared.usage(group.id)
         DispatchQueue.global(qos: .utility).async {
             var applied = false

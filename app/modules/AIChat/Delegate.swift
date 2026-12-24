@@ -178,7 +178,7 @@ extension Discussion {
     // one of each kind first), with at least AutoPick.threshold of the 5-hour limit left; others than the main room's AI
     // first. Fewer AIs than parts: they take the parts in turn.
     func subTeam(_ count: Int, asker: String?, room: UUID) -> [Account] {
-        let able = model.accounts.filter { [.claude, .codex, .gemini].contains($0.provider) }
+        let able = model.accounts.filter { $0.isCloud }
         func pick(_ from: [Account]) -> [Account] {
             Self.meetingTeam(from, usage: model.latestUsage, most: count, picks: model.autoTeamPicks) { self.autoAllowed($0, room: room) }
                 .filter { AutoPick.fiveHour(self.model.latestUsage[$0.id]) >= AutoPick.threshold }

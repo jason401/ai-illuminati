@@ -493,7 +493,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PhoneUsage {
                 var copy = usage
                 copy.account = account
                 // The local model has no limit: its full bars stay in the menu bar only; here it shows "—" like a missing limit.
-                if account.provider == .ollama, copy.fiveHour != nil || copy.weekly != nil {
+                if account.isLocal, copy.fiveHour != nil || copy.weekly != nil {
                     copy.fiveHour = nil
                     copy.weekly = nil
                     copy.extras.insert(L("한도 없음", "No limit"), at: 0)
@@ -520,7 +520,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PhoneUsage {
     }
 
     private func label(for usage: AIUsage) -> String {
-        if let account = usage.account, account.provider == .ollama { return LocalModel.shortName(account) }   // its card has the engine tag
+        if let account = usage.account, account.isLocal { return LocalModel.shortName(account) }   // its card has the engine tag
         let name = usage.account?.name ?? usage.name
         guard let kind = usage.account?.provider.title else { return name }
         return name.hasPrefix(kind) ? name : "\(kind) · \(name)"

@@ -82,7 +82,7 @@ struct LocalChip: View {
     // The model on this Mac a chat answers with: the last turn's reply when it is a local one (a cloud reply there:
     // none), else the entry picked for the chat or the one that answered last.
     static func account(in discussion: Discussion, _ chat: Conversation) -> Account? {
-        let local = discussion.model.accounts.filter { $0.provider == .ollama }
+        let local = discussion.model.accounts.filter { $0.isLocal }
         guard !local.isEmpty else { return nil }
         if let turn = chat.turns.last {
             let speakers = turn.entries.reversed().map { ($0.accountID, $0.speaker) } + (turn.finalBy.map { [(nil, $0)] } ?? [])

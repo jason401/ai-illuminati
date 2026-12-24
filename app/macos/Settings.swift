@@ -212,12 +212,12 @@ final class AppModel: ObservableObject {
     @Published var autoPullMain: Bool {
         didSet { defaults.set(autoPullMain, forKey: "autoPullMain") }
     }
-    var pictureMakers: [Account] { accounts.filter { $0.provider != .ollama && isPictureMaker($0) } }
+    var pictureMakers: [Account] { accounts.filter { $0.isCloud && isPictureMaker($0) } }
     func isPictureMaker(_ account: Account) -> Bool {
-        [.codex, .gemini].contains(account.provider) ? !pictureMakersOff.contains(account.id) : pictureMakersOn.contains(account.id)
+        account.provider.traits.paints ? !pictureMakersOff.contains(account.id) : pictureMakersOn.contains(account.id)
     }
     func setPictureMaker(_ account: Account, _ on: Bool) {
-        if [.codex, .gemini].contains(account.provider) {
+        if account.provider.traits.paints {
             if on { pictureMakersOff.remove(account.id) } else { pictureMakersOff.insert(account.id) }
         } else if on { pictureMakersOn.insert(account.id) } else { pictureMakersOn.remove(account.id) }
     }
@@ -270,7 +270,7 @@ final class AppModel: ObservableObject {
 
     // New entry with a default name (renamed in Settings), then that tool's login opens in Terminal.
     func add(_ provider: Account.Provider) {
-        if provider == .ollama { return LocalModelsWindow.shared.show(model: self) }
+        if provider.traits.kind == .local { return LocalModelsWindow.shared.show(model: self) }
         let name: String
         if provider == .gemini {
             name = "Gemini"
@@ -288,7 +288,7 @@ final class AppModel: ObservableObject {
     // and the list. A list that cannot be saved is tried again at the next start; chats and TODOs read old ids as
     // Illuminati's (Illuminati.alias).
     static func movedToIlluminati(_ list: [Account], defaults: UserDefaults) -> [Account] {
-        let old = list.filter { $0.provider == .ollama && !Illuminati.isIt($0) }
+        let old = list.filter { $0.isLocal && !Illuminati.isIt($0) }
         guard !old.isEmpty else { return list }
         let support = URL(fileURLWithPath: AccountStore.supportDir)
         let copy = support.appendingPathComponent("accounts.pre-illuminati.json")
@@ -399,7 +399,7 @@ final class AppModel: ObservableObject {
     static func loginTitle(_ account: Account) -> String {
         Illuminati.isIt(account) ? L("모델 고르기·받기·지우기…", "Pick, download, delete models…")
             : LocalServer.isServer(account) ? L("서버 설정…", "Server settings…")
-            : account.provider == .ollama ? L("다시 받기·업데이트", "Download again or update") : L("로그인…", "Sign in…")
+            : account.isLocal ? L("다시 받기·업데이트", "Download again or update") : L("로그인…", "Sign in…")
     }
 
     func login(_ account: Account) {
@@ -410,7 +410,7 @@ final class AppModel: ObservableObject {
             LocalModelsWindow.shared.show(model: self)
             return LocalModelStore.shared.editServer(account)
         }
-        if account.provider == .ollama {
+        if account.isLocal {
             if LocalModel.binary == nil { LocalModel.install(LocalModel.variant(account)) } else { LocalModelStore.shared.pull(LocalModel.variant(account).model) }
             return
         }
@@ -459,7 +459,7 @@ final class AppModel: ObservableObject {
     // Removing only takes it off the list; the login stays where the tool keeps it.
     func remove(_ account: Account) {
         NSApp.activate(ignoringOtherApps: true)
-        if !Illuminati.isIt(account) && account.provider == .ollama && account.server == nil { return removeLocal(account) }
+        if !Illuminati.isIt(account) && account.isLocal && account.server == nil { return removeLocal(account) }
         let alert = NSAlert()
         alert.messageText = L("'\(account.name)'을 목록에서 뺄까요?", "Remove “\(account.name)” from the list?")
         alert.informativeText = Illuminati.isIt(account)
@@ -2081,7 +2081,7 @@ private struct MCPSettings: View {
                             "Gmail: connect with Google sign-in. Searching and reading mail always run; drafts, labels, trash, spam and filters ask each time. Sending, replying and forwarding are not available yet (make a draft, then send it in Gmail)."))
             }
             Divider()
-            MendeleyRow(accounts: model.accounts.filter { $0.provider != .ollama }, setup: { mendeleyDraft.open() }, showTools: { mendeleyDraft.showingTools = true })
+            MendeleyRow(accounts: model.accounts.filter { $0.isCloud }, setup: { mendeleyDraft.open() }, showTools: { mendeleyDraft.showingTools = true })
         }
         // mcp.json: servers another app's Connect registered (AI Face's, the way it writes Claude desktop's config). The same
         // rows and rules as the user's own; a new one waits switched off, and only that app adds or removes it.
@@ -2150,7 +2150,7 @@ private struct MCPSettings: View {
     }
 
     private func row(_ server: MCPServerEntry) -> some View {
-        MCPServerRow(server: server, status: external.status[server.name], accounts: model.accounts.filter { $0.provider != .ollama }, edit: { draft.open(server) },
+        MCPServerRow(server: server, status: external.status[server.name], accounts: model.accounts.filter { $0.isCloud }, edit: { draft.open(server) },
                      enterKey: { draft.open(server, askKey: true) }, showTools: { tools.server = server.name })
     }
 
@@ -3059,7 +3059,7 @@ private struct AccountRow: View {
                 HStack(spacing: 4) {
                     status
                     Text(Illuminati.isIt(account) ? L("모델 \(model.localEntries.count)개", "\(model.localEntries.count) models")
-                         : account.provider == .ollama ? LocalModel.engine(account) : account.provider.title).foregroundStyle(.secondary)
+                         : account.isLocal ? LocalModel.engine(account) : account.provider.title).foregroundStyle(.secondary)
                     // Only Enterprise accounts get a mark, here so the name keeps the whole first line;
                     // the switch itself sits in Settings by AI.
                     if isSchool {
@@ -3071,7 +3071,7 @@ private struct AccountRow: View {
                             .help(enterpriseHelp)
                             .padding(.leading, 2)
                     }
-                    if account.provider == .ollama {
+                    if account.isLocal {
                         Text("·").foregroundStyle(.secondary)
                         // How long the model stays in memory after a reply (closing the chat window unloads it anyway); a
                         // two-Mac model has its own, longer time, and the window does not unload it.
@@ -3117,7 +3117,7 @@ private struct AccountRow: View {
                 }
                 Divider()
                 Button(L("목록에서 빼기…", "Remove from list…")) { model.remove(account) }
-                if account.provider == .ollama && account.server == nil && !Illuminati.isIt(account) {
+                if account.isLocal && account.server == nil && !Illuminati.isIt(account) {
                     Button(L("이 Mac에서 지우기…", "Delete from this Mac…")) { model.deleteLocal(account) }
                 }
             } label: {

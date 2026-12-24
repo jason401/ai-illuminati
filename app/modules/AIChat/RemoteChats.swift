@@ -479,7 +479,7 @@ public enum RemoteChats {
         var out: [String: Any] = [
             "members": members, "names": members.compactMap { id in accounts.first { $0.id == id }.map { d.label($0) } },
             "model": picked ?? NSNull(), "modelTitle": picked.map { p in selected?.title ?? account.map { CloudModels.choiceTitle($0, id: p, fallback: p) } ?? p } ?? L("자동", "Auto"),
-            "models": choices.map { ["id": $0.id, "title": $0.title] }, "modelOff": account == nil || choices.isEmpty && account?.provider == .ollama,
+            "models": choices.map { ["id": $0.id, "title": $0.title] }, "modelOff": account == nil || choices.isEmpty && account?.isLocal == true,
             "effort": level ?? NSNull(), "effortTitle": CloudEffort.title(level),
             "efforts": levels.map { ["id": $0, "title": CloudEffort.title($0)] }, "effortOff": levels.isEmpty]
         if let account {
@@ -491,7 +491,7 @@ public enum RemoteChats {
             if picked != nil, selected == nil, status.hasList {
                 out["modelMissing"] = L("현재 목록에 없음", "Not in the current list")
             }
-            out["canRefreshModels"] = account.provider == .codex || account.provider == .gemini
+            out["canRefreshModels"] = canRefreshCloudModels(account)
         }
         return out
     }
@@ -527,7 +527,7 @@ public enum RemoteChats {
             if let expected = body["modelAccount"] as? String, expected != account?.id {
                 return L("계정이 바뀌었어요. 모델 메뉴를 다시 열어 주세요.", "The account changed. Reopen the models menu.")
             }
-            guard let account, account.provider != .ollama || Illuminati.isIt(account) else { return L("계정을 하나 고르면 모델을 정할 수 있어요.", "Pick one account to choose its model.") }
+            guard let account, account.isCloud || Illuminati.isIt(account) else { return L("계정을 하나 고르면 모델을 정할 수 있어요.", "Pick one account to choose its model.") }
             if pick.isEmpty { d.pickModel(nil, room: room); return nil }
             guard ChatModelChoices.shared.choices(account).contains(where: { $0.id == pick }) else { return L("그 계정에 없는 모델이에요.", "That account has no such model.") }
             d.pickModel(pick, room: room)
@@ -817,10 +817,8 @@ public enum RemoteChats {
                 return L("사진을 첨부할 수 없습니다.", "Could not attach the photo.")
             }
         }
-        // Like addImage: a Gemini leader cannot see pictures (while answering, flushQueue switches it).
-        if !images.isEmpty, !running, d.configuration(of: room).leader == .gemini {
-            d.configure(room: room) { config in config.leader = config.participants.contains(.claude) ? .claude : .codex }
-        }
+        // While answering, flushQueue switches the leader.
+        if !images.isEmpty, !running { d.selectImageLeader(room: room) }
         let message = QueuedMessage(text: text, images: images.isEmpty ? nil : images, mentions: mentions.isEmpty ? nil : mentions, route: nil)
         if running { d.enqueue(message, room: room); return nil }
         let ready = d.prepare(message, room: room)

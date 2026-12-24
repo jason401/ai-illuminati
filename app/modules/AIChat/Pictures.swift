@@ -19,9 +19,6 @@ import AISpaces
 // Pictures are stored with the chat like attached photos (chats/<id>.assets, deleted with the chat)
 // and are passed to every AI that speaks afterwards, so they can look at and critique them.
 enum Pictures {
-    // Providers whose CLI has an image generation tool. Gemini's is used only while it is a picture maker.
-    static func paints(_ provider: Account.Provider) -> Bool { provider == .codex || provider == .gemini }
-
     // What each AI is told about making pictures. `delegate`: a picture maker (Settings by AI) draws for this AI,
     // which writes a ```picture request block instead of drawing. `paints`: it draws with its image generation tool.
     // `local`: the picture model on this Mac draws (ImageEngine): an English paragraph and a ratio line, no text in it.
@@ -150,7 +147,7 @@ enum Pictures {
 
     // What a picture maker made for one request: new image files of its image tool, else the SVG in its reply.
     static func made(by maker: Account, reply: String, since: Date) -> [Data] {
-        paints(maker.provider) ? newImages(maker, since: since).compactMap { try? Data(contentsOf: $0) }
+        maker.provider.traits.paints ? newImages(maker, since: since).compactMap { try? Data(contentsOf: $0) }
             : svgBlocks(in: reply).prefix(1).compactMap { render(svg: $0.svg) }
     }
 

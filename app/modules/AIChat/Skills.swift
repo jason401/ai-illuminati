@@ -308,7 +308,7 @@ public final class SkillLink: ToolProvider {
     }
 
     func rule(_ account: Account, room: UUID, binding: WorkspaceBinding, question: String) -> String {
-        let local = account.provider == .ollama
+        let local = account.isLocal
         guard local || binding.offersChatTools else { return "" }
         var context = ToolContext(room: room, roots: binding.roots,
                                   projectRun: binding.projectRunID, projectGeneration: binding.projectGeneration, asker: account,
@@ -391,7 +391,7 @@ public final class SkillLink: ToolProvider {
     }
 
     private func mayPropose(_ proposal: Proposal, scope: Scope, context: ToolContext) -> Bool {
-        guard context.origin == .member, context.allowsSkillEdits, context.asker?.provider != .ollama,
+        guard context.origin == .member, context.allowsSkillEdits, context.asker?.isLocal != true,
               scope.chat.meetingOf == nil, scope.chat.agentOf == nil, scope.turn.mode == 0 else { return false }
         if context.projectRun != nil {
             guard let run = ProjectWork.run(for: context), !run.todoWasSplit,

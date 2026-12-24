@@ -556,7 +556,7 @@ extension Discussion {
             return pause(last.error ?? L("지난 자동 턴에서 진전이 없었어요.", "The last turn the app started moved nothing."))
         }
         // A model on this Mac picked for the chat does not keep goals (a cloud AI checks its work): no turn that could not move.
-        if let picked = configuration(of: room).soloAccountID, model.accounts.first(where: { $0.id == picked })?.provider == .ollama {
+        if let picked = configuration(of: room).soloAccountID, model.accounts.first(where: { $0.id == picked })?.isLocal == true {
             return pause(L("로컬 모델이 골라져 있어서 Goal을 이어서 하지 않아요. 클라우드 AI를 고르고 계속을 눌러 주세요.",
                            "A local model is picked, so the goal does not go on. Pick a cloud AI and press Go on."))
         }

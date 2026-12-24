@@ -93,7 +93,7 @@ extension RunConditions {
             }
         }
         if !knowledgeSandbox.isEmpty { run.wrapper = (run.wrapper ?? []) + knowledgeSandbox }
-        if account.provider == .ollama, workspace.binding.origin != .consulted {
+        if account.isLocal, workspace.binding.origin != .consulted {
             var context = ToolContext(room: workspace.room, roots: workspace.binding.roots,
                                       projectRun: workspace.binding.projectRunID, projectGeneration: workspace.binding.projectGeneration, asker: account,
                                       turn: MemoryLink.shared.newestTurn(workspace.room), origin: workspace.binding.origin ?? .member)
@@ -116,7 +116,7 @@ extension RunConditions {
         func plain(_ path: String) -> String { URL(fileURLWithPath: path).standardizedFileURL.path }
         let own = plain(AccountStore.supportDir + "/chats/\(workspace.room.uuidString).work/files"), spaces = plain(SpaceStore.root.path)
         let linked = workspace.binding.roots.filter { $0.directory && ![own, spaces].contains(plain($0.path)) }
-        if account.provider == .ollama, LocalHands.enabled(account) {
+        if account.isLocal, LocalHands.enabled(account) {
             run.hands = { cancellation, size in
                 let directory = NativeSessions.directory(workspace.room)
                 guard let bridge = try? answering.fileBridge(in: directory, tools: ToolHub.workspaceLink, cancellation: cancellation) else { return nil }
@@ -241,7 +241,7 @@ struct LocalToolsApp {
         guard let chat = Thread.isMainThread ? lookup() : DispatchQueue.main.sync(execute: lookup) else {
             return LocalAgent.Output("{\"error\": \"web_search failed: \(why.replacingOccurrences(of: "\"", with: "'")) No cloud AI may search for this chat.\"}", failed: true)
         }
-        let able = AccountStore.load().filter { [.claude, .codex, .gemini].contains($0.provider) && AICapabilities.rule($0, .web) != .off
+        let able = AccountStore.load().filter { $0.isCloud && AICapabilities.rule($0, .web) != .off
             && picks[$0.id] != false && Enterprise.permits($0, lock: chat.enterpriseLock) }
         let prompt = """
         Search the web for: \(query)

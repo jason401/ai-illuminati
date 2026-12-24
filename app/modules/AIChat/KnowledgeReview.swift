@@ -1008,7 +1008,7 @@ public enum KnowledgeReviewLink {
             // 24h fallback ("Ollama가 켜져 있으면 Ollama도"): intentionally checks `localEnabled` rather than `autoPicked`
             // (matching Solo.lastResort), because Ollama defaults to off in automatic teams (`autoTeamPicks`).
             let locals = discussion.model.localEnabled ? discussion.model.accounts.filter { account in
-                account.provider == .ollama && Enterprise.permits(account, lock: nil)
+                account.isLocal && Enterprise.permits(account, lock: nil)
                 && discussion.model.latestUsage[account.id]?.needsLogin != true && !MLXCluster.isPair(account)
                 && !cloudTeam.contains(where: { $0.id == account.id })
             } : []
@@ -1069,7 +1069,7 @@ public enum KnowledgeReviewLink {
         let worker = discussion.backgroundMeetingWorker(room, cancellation: token)
         worker.prepareMeeting(room: room, binding: WorkspaceBinding(roots: []), appCalled: true)
         let rules = discussion.model.chatRules.trimmingCharacters(in: .whitespacesAndNewlines)
-        let leader = team.first { [.claude, .codex, .gemini].contains($0.provider) }?.provider ?? team[0].provider
+        let leader = team.first { $0.isCloud }?.provider ?? team[0].provider
         let partialNote = partial ? "\nNote: This is a partial review (fewer than two cloud companies were available)." : ""
         let snapshot = MemoryStore.shared.snapshot
         // Decided as the review starts, from the uses so far; applied with the review's record so its Undo covers them.

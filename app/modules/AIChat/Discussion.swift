@@ -191,7 +191,7 @@ public final class Discussion: ObservableObject {
 
     // `account` draws with its image tool: ChatGPT always, Gemini while it is a picture maker.
     func paints(_ account: Account) -> Bool {
-        account.provider == .codex || (account.provider == .gemini && model.pictureMakers.contains { $0.id == account.id })
+        account.provider.traits.paints && (account.provider == .codex || model.pictureMakers.contains { $0.id == account.id })
     }
 
     // Collects the pictures in one AI reply (numbered in order, stored with the chat). Each ```picture request goes to
@@ -235,7 +235,7 @@ public final class Discussion: ObservableObject {
                     guard permits(maker, room: id) else { excluded.insert(maker.id); continue }
                     if let index { changeTurn(id, index) { $0.status = L("\(self.label(maker))가 그림 그리는 중…", "\(self.label(maker)) is drawing…") } }
                     let started = Date()
-                    switch debateAnswer(maker, Pictures.makerPrompt(block.request, paints: Pictures.paints(maker.provider)), 600, token, false) {
+                    switch debateAnswer(maker, Pictures.makerPrompt(block.request, paints: maker.provider.traits.paints), 600, token, false) {
                     case .success(let reply):
                         let made = Pictures.made(by: maker, reply: reply, since: started)
                         if made.isEmpty { excluded.insert(maker.id); tried.append(label(maker)) } else { files = made }
@@ -817,10 +817,8 @@ public final class Discussion: ObservableObject {
         let sent = Set(queue.prefix(batch.count).map(\.id))
         let questions = batch.map(\.question).filter { !$0.isEmpty }
         let merged = PendingInputs.merged(questions.isEmpty ? [L("첨부한 이미지를 설명해줘.", "Describe the attached images.")] : questions)
-        // Pictures added while answering could not switch a Gemini leader then (addImage).
-        if batch.contains(where: { !$0.images.isEmpty }), configuration(of: room).leader == .gemini {
-            configure(room: room) { config in config.leader = config.participants.contains(.claude) ? .claude : .codex }
-        }
+        // Pictures added while answering could not switch the leader then (addImage).
+        if batch.contains(where: { !$0.images.isEmpty }) { selectImageLeader(room: room) }
         var note: String?
         switch sendToTodo(.init(question: merged, mentioned: batch[0].mentioned, picked: batch[0].picked, images: batch.flatMap(\.images)), room: room) {
         case .failed(let reason): return reason
@@ -1471,7 +1469,7 @@ public final class Discussion: ObservableObject {
         // this one message.
         if plain { settleMembers(room: id) }
         // @ two local models in one message: they would load in turn (only one fits); the message stays in the box.
-        if mentioned.filter({ name in model.accounts.contains { $0.id == name && $0.provider == .ollama } }).count >= 2 {
+        if mentioned.filter({ name in model.accounts.contains { $0.id == name && $0.isLocal } }).count >= 2 {
             return L("로컬 모델은 한 메시지에 하나만 부를 수 있어요. @ 로컬 모델을 하나만 남겨 주세요.",
                      "Only one local model can be called per message. Keep one @ local model.")
         }
@@ -1516,12 +1514,12 @@ public final class Discussion: ObservableObject {
         let sorting = !meeting && (judging || (forced != nil && project && plain) || (forced == .all && autoMembers) || autoViews)
         // Two or more picked with @ in a project chat and no way picked: their opinions, read only, never work.
         let pickedOpinion = plain && project && mentioned.count >= 2 && forced == nil
-        let opinionLead = crew?.lead ?? standing.first { id in model.accounts.contains { $0.id == id && [.claude, .codex, .gemini].contains($0.provider) } } ?? standing.first
+        let opinionLead = crew?.lead ?? standing.first { id in model.accounts.contains { $0.id == id && $0.isCloud } } ?? standing.first
         let opinionMembers = !mentioned.isEmpty ? mentioned : opinionLead.map { lead in [lead] + standing.filter { $0 != lead } } ?? []
         let doers = mentioned.isEmpty ? called : Array(mentioned.prefix(1))
         let checkers = handLocal != nil || mentioned.isEmpty ? reviewers : mentioned.count >= 2 ? Array(mentioned.dropFirst())
             : autoReview ? autoCheckers : project ? memberIDs(room: id).filter { member in
-                member != mentioned[0] && model.accounts.contains { $0.id == member && [.claude, .codex, .gemini].contains($0.provider) && permits($0, room: id) }
+                member != mentioned[0] && model.accounts.contains { $0.id == member && $0.isCloud && permits($0, room: id) }
                 && model.latestUsage[member]?.needsLogin != true && (model.latestUsage[member]?.leftNow ?? 50) > 0
             } : []
         // Who works and who checks, shown above the answer: "Work · Qwen works, Claude (auto) reviews".
@@ -1805,12 +1803,12 @@ public final class Discussion: ObservableObject {
             let skipped = configuration.voteSkippedIDs ?? []
             // Two-Mac MLX models start only when asked by name: a vote would take the other Mac for one ballot.
             let voters = model.accounts.filter { account in
-                !skipped.contains(account.id) && (account.provider != .ollama || model.localEnabled && !MLXCluster.isPair(account))
+                !skipped.contains(account.id) && (account.isCloud || model.localEnabled && !MLXCluster.isPair(account))
                 && model.latestUsage[account.id]?.needsLogin != true && (model.latestUsage[account.id]?.leftNow ?? 50) > 0
             }
             // One Gemma at most (only one fits in memory): the first one not turned off for this vote.
-            let gemma = voters.first { $0.provider == .ollama }
-            return voters.filter { $0.provider != .ollama || $0.id == gemma?.id }
+            let gemma = voters.first { $0.isLocal }
+            return voters.filter { $0.isCloud || $0.id == gemma?.id }
         }
         if Self.modernModes && configuration.mode == 3 {
             let picked = model.accounts.filter { account in
@@ -1842,7 +1840,7 @@ public final class Discussion: ObservableObject {
     public func label(_ account: Account) -> String {
         // Illuminati is "Illuminati" (its model shows beside the reply); an entry of the old kind (one model) "Local (Qwen3 8B)".
         if Illuminati.isIt(account) { return account.name.isEmpty ? Illuminati.name : account.name }
-        if account.provider == .ollama {
+        if account.isLocal {
             var name = account.name
             for tail in [" (내 Mac)", " (this Mac)"] where name.hasSuffix(tail) { name = String(name.dropLast(tail.count)) }
             return L("로컬", "Local") + " (\(name))"

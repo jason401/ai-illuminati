@@ -76,13 +76,13 @@ struct AISettingsGrid: View {
 
     private func applies(_ column: Column, _ account: Account) -> Bool {
         switch column {
-        case .model: return account.provider != .ollama || Illuminati.isIt(account)
-        case .enterprise: return account.provider != .ollama
-        case .effort: return account.provider != .ollama || !LocalThinking.levels(for: account).isEmpty
-        case .auto: return Discussion.meets(account) || account.provider == .ollama
+        case .model: return account.isCloud || Illuminati.isIt(account)
+        case .enterprise: return account.isCloud
+        case .effort: return account.provider.traits.effort || !LocalThinking.levels(for: account).isEmpty
+        case .auto: return Discussion.meets(account) || account.isLocal
         case .pictures: return true
         case .menuBar: return true
-        case .hands: return account.provider == .ollama
+        case .hands: return account.isLocal
         }
     }
 
@@ -247,9 +247,10 @@ struct AISettingsGrid: View {
 
     private func applies(_ capability: AICapability, _ account: Account) -> Bool {
         switch capability {
-        case .terminal, .outside, .screen, .input, .apps: return account.provider != .ollama || Illuminati.isIt(account)
+        case .terminal, .outside, .screen, .input, .apps: return account.isCloud || Illuminati.isIt(account)
         case .web: return true
-        case .chrome, .userSettings: return account.provider == .claude
+        case .chrome: return account.provider == .claude
+        case .userSettings: return account.provider.traits.userSettings
         }
     }
 
@@ -334,13 +335,13 @@ struct AISettingsGrid: View {
             case .model:
                 if Illuminati.isIt(account) { IlluminatiModelMenu(model: model) } else { CloudModelMenu(account: account) }
             case .effort:
-                if account.provider == .ollama {
+                if account.isLocal {
                     LocalThinkingMenu(account: account, small: true).help(LocalThinkingMenu.help)
                 } else {
                     CloudEffortMenu(account: account).help(column.help)
                 }
             case .auto:
-                let off = account.provider == .ollama && !model.localEnabled
+                let off = account.isLocal && !model.localEnabled
                 toggle(column, account, Binding(get: { Discussion.autoPicked(account, picks: model.autoTeamPicks) },
                                                 set: { model.autoTeamPicks[account.id] = $0 }))
                     .disabled(off)
@@ -349,7 +350,7 @@ struct AISettingsGrid: View {
                 toggle(column, account, Binding(get: { model.accounts.first { $0.id == account.id }?.isSchool ?? false },
                                                 set: { model.setSchool(account.id, $0) }))
             case .pictures:
-                if account.provider == .ollama {
+                if account.isLocal {
                     LocalPictureOrderMenu(title: account.name + " · " + column.title)
                         .disabled(!model.localEnabled)
                         .help(model.localEnabled ? column.help : IlluminatiModelMenu.offNote)

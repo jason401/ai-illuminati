@@ -449,7 +449,7 @@ extension Discussion {
                         binding: WorkspaceBinding, fresh: String? = nil, keepState: Bool = false, note: String = "") {
         guard let selected = binding.project else { finish(id, index, error: "No project selected."); return }
         var preferred = mentions.first ?? config.soloAccountID
-        let pickedLocal = model.accounts.first { $0.id == preferred && $0.provider == .ollama }
+        let pickedLocal = model.accounts.first { $0.id == preferred && $0.isLocal }
         let workers = TodoStore.shared.current.workers(room: id)
         if let pickedLocal {
             let name = label(pickedLocal)
@@ -661,7 +661,7 @@ extension Discussion {
         // A cloud reviewer that may check and commit a local model's work now: allowed in this chat and signed in.
         func finisherOK(_ reviewerID: String) -> Bool {
             guard let account = model.accounts.first(where: { $0.id == reviewerID }) else { return false }
-            return [.claude, .codex, .gemini].contains(account.provider) && permits(account, room: id)
+            return account.isCloud && permits(account, room: id)
                 && model.latestUsage[reviewerID]?.needsLogin != true && (model.latestUsage[reviewerID]?.leftNow ?? 50) > 0
         }
         // request_review (Peer.swift): the lead asks for the review during its answer, before its one full test. Without
@@ -671,7 +671,7 @@ extension Discussion {
         if let start, pickedLocal == nil, let session = activePeerSession, session.review {
             let snapshot = start
             PeerLink.shared.offerReview(session) { [weak self] asker, summary in
-                guard let self, let asker, [.claude, .codex, .gemini].contains(asker.provider) else { return "No review runs for this AI. Go on." }
+                guard let self, let asker, asker.isCloud else { return "No review runs for this AI. Go on." }
                 return self.requestedReview(requested, id: id, index: index, worker: asker, reviewers: reviewers, binding: workspace, root: reviewRoot,
                                             start: snapshot, question: question + goalChecklist(), summary: summary, token: cancellation) { text, status in
                     run.setAppStep(0, text, status)
@@ -680,13 +680,13 @@ extension Discussion {
             run.reviewPending = { !requested.requested && snapshot.changes(root: reviewRoot) != nil }
         }
         while !cancellation.isCancelled && Date() < run.deadline && !run.activeExpired {
-            let eligible = model.accounts.filter { [.claude, .codex, .gemini].contains($0.provider) && !excluded.contains($0.id) && Enterprise.permits($0, lock: chatLock) && (workers?.contains($0.id) ?? true) }
+            let eligible = model.accounts.filter { $0.isCloud && !excluded.contains($0.id) && Enterprise.permits($0, lock: chatLock) && (workers?.contains($0.id) ?? true) }
             let account = pickedLocal ?? preferred.flatMap { wanted in eligible.first { $0.id == wanted } }
                 ?? AutoPick.choose(workers == nil ? eligible.filter { !autoOff.contains($0.id) } : eligible, usage: model.latestUsage, lock: chatLock, current: config.lastSoloAccountID)
             guard let account else {
                 // Every AI out of usage with the goal open: the next turn starts by itself at the first reset (GoalRun).
                 if goalOn, lastError == nil, GoalLink.shared.goal(run: run.id)?.active == true,
-                   let soon = Self.usableAgain(model.accounts.filter { [.claude, .codex, .gemini].contains($0.provider) && Enterprise.permits($0, lock: chatLock)
+                   let soon = Self.usableAgain(model.accounts.filter { $0.isCloud && Enterprise.permits($0, lock: chatLock)
                                                 && (workers?.contains($0.id) ?? true) && (workers != nil || !autoOff.contains($0.id)) }, usage: model.latestUsage) {
                     GoalLink.shared.change(run: run.id) { $0.resumeAt = soon }
                     end(L("모든 AI의 사용량이 떨어졌어요. Goal은 \(ChatTime.stamp(soon))에 자동으로 이어서 해요. 파일 변경은 보존했어요.",
@@ -722,11 +722,11 @@ extension Discussion {
                                                   project: ProjectPart(root: selected.root, fullAuto: fullAuto, rules: projectRules, folderless: selected.isFolderless, documents: selected.isDocuments), chat: id)
                 if offersRequest { instruction += ChatInputRequest.rule }
                 if !extraNote.isEmpty { instruction += "\n" + extraNote }
-                if account.provider == .ollama { instruction += "\n" + Self.localWorkNote }
+                if account.isLocal { instruction += "\n" + Self.localWorkNote }
                 if keepState { instruction += "\n" + Self.stateRule(current: Self.loadState(id)) }
                 if goalOn { instruction += "\n" + ChatGoal.note(GoalLink.shared.goal(run: run.id), fullAuto: fullAuto, todo: todo != nil) }
                 instruction += "\n[Verified app checkpoint; do not repeat completed operations blindly]\n" + checkpoint + extra
-                let brief = self.briefPrompt(account, chat: id, history: history, question: question).map { account.provider == .ollama ? $0 + "\n\n" + Self.localWorkNote : $0 }
+                let brief = self.briefPrompt(account, chat: id, history: history, question: question).map { account.isLocal ? $0 + "\n\n" + Self.localWorkNote : $0 }
                 let prompt = brief ?? Self.soloContext(rules: rules, transcript: transcript) + "\n[SOLO TURN]\n" + instruction
                 let freshPrompt = brief == nil ? fresh.map { Self.soloContext(rules: rules, transcript: $0) + "\n[SOLO TURN]\n" + instruction } : nil
                 let generation = run.generation
@@ -842,7 +842,7 @@ extension Discussion {
                 }
                 // A model on this Mac made the change and did not commit it (stage 6): a cloud reviewer reads the
                 // diff, fixes what is wrong, runs the tests, commits and reports, in the same turn and with the same backup.
-                if account.provider == .ollama {
+                if account.isLocal {
                     if cancellation.isCancelled {
                         end(L("프로젝트 작업을 중지했습니다. 로컬 모델이 고친 내용은 commit하지 않고 보존했어요.", "Project work stopped. The local model's changes are kept, not committed.")); return
                     }
@@ -884,7 +884,7 @@ extension Discussion {
                 // Members who review: when this answer changed the project, one of them reads the changes and the
                 // lead fixes what is right, once, in the same turn (with the same backup and project lock).
                 // Not when the lead already asked with request_review (its fixes came in the same answer).
-                if let start, account.provider != .ollama, !requested.requested, !cancellation.isCancelled {
+                if let start, account.isCloud, !requested.requested, !cancellation.isCancelled {
                     run.endAttempt()
                     run.nextAttempt()
                     var reviewer: String?, reviewOK = false
@@ -959,7 +959,7 @@ extension Discussion {
                 // the fix note is a cloud prompt, and the next answer gets the errors anyway.
                 let touchedPaper = paperTouched()
                 if touchedPaper, var check = PaperProject.check(root: selected.root, token: cancellation) {
-                    if check.errors > 0, account.provider != .ollama {
+                    if check.errors > 0, account.isCloud {
                         run.endAttempt(); run.nextAttempt()
                         workspace.projectGeneration = run.generation; activeWorkspace = workspace
                         checkpoint = run.checkpoint("Work done by " + speaker + "; paper_check found errors. Fix them; do not redo finished steps.")

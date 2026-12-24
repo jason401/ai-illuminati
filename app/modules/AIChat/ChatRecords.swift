@@ -261,10 +261,10 @@ public enum SpeechLength {
 // `summary` is a few lines about everything so far; it is what the AIs get as context.
 public struct ChatConfiguration: Codable {
     public var mode = 1
-    public var order: [Account.Provider] = [.claude, .codex, .gemini]
+    public var order: [Account.Provider]
     // Every cloud AI takes part by default (Gemini too since it got the app's tools); chats that saved a list keep it.
-    public var participants: [Account.Provider] = [.claude, .codex, .gemini]
-    public var leader: Account.Provider = .claude
+    public var participants: [Account.Provider]
+    public var leader: Account.Provider
     public var maxTurns: Int?    // old total limit, no longer used
     public var turnsPerAI: Int?  // mode 3: turns each AI may speak (default 4)
     public var speechLength: Int? // discussion modes: characters per AI turn (no limit by default, or 400 / 800 / 1500)
@@ -294,7 +294,7 @@ public struct ChatConfiguration: Codable {
     public var lastReviewAt: Date?
     public var nextReviewAt: Date?
     public var pendingReview: String?
-    public init(mode: Int = 1, order: [Account.Provider] = [.claude, .codex, .gemini], participants: [Account.Provider] = [.claude, .codex, .gemini], leader: Account.Provider = .claude, maxTurns: Int? = nil, turnsPerAI: Int? = nil, speechLength: Int? = nil, keepSessions: Bool? = nil, modeVersion: Int? = nil, accountIDs: [String]? = nil, leaderAccountID: String? = nil, voteSkippedIDs: [String]? = nil, soloAccountID: String? = nil, lastSoloAccountID: String? = nil, memberIDs: [String]? = nil, leadID: String? = nil, school: Bool? = nil, peerReview: Bool? = nil, peerAccountID: String? = nil, lastReviewSHA: String? = nil, lastReviewAt: Date? = nil, nextReviewAt: Date? = nil, pendingReview: String? = nil) {
+    public init(mode: Int = 1, order: [Account.Provider] = Account.Provider.allCases.filter { $0.traits.kind == .cloud }, participants: [Account.Provider] = Account.Provider.allCases.filter { $0.traits.kind == .cloud }, leader: Account.Provider = .claude, maxTurns: Int? = nil, turnsPerAI: Int? = nil, speechLength: Int? = nil, keepSessions: Bool? = nil, modeVersion: Int? = nil, accountIDs: [String]? = nil, leaderAccountID: String? = nil, voteSkippedIDs: [String]? = nil, soloAccountID: String? = nil, lastSoloAccountID: String? = nil, memberIDs: [String]? = nil, leadID: String? = nil, school: Bool? = nil, peerReview: Bool? = nil, peerAccountID: String? = nil, lastReviewSHA: String? = nil, lastReviewAt: Date? = nil, nextReviewAt: Date? = nil, pendingReview: String? = nil) {
         self.mode = mode
         self.order = order
         self.participants = participants

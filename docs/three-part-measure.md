@@ -233,8 +233,41 @@ G8 전체는 575 → 517건이다. 집계에서 빠지는 `Debate.swift` 문자�
 - `Solo.swift` (42 → 2) · `spaceDrawers`는 지정한 그림 계정이 없을 때 Codex만 후보로 쓴다.
   `composeInstruction`의 Claude 전용 “Run commands only to look”은 9/40에서 어댑터의 `promptNotes`로 옮긴다.
   `runSolo`의 YouTube 계정 선택은 `traits.youtube`을 쓰고 Gemini 안내 문구와 도구 설명은 유지했다.
-  `spaceDrawers`는 `traits.paints`를 쓴다. 다음 A2 대상인 `Pictures.swift`와 `Discussion.swift`에는 같은 판정을 하는 `Pictures.paints`가 남아 있다.
+  `spaceDrawers`는 `traits.paints`를 쓴다. A2b에서 `Pictures.swift`와 `Discussion.swift`의 `Pictures.paints`도 이 trait으로 통합했다.
 - `Route.swift` (9 → 1) · `RouteJudging.status`의 Gemini 전용 Google 연결 안내를 유지했다.
   `RouteJudge.pick`은 클라우드 provider를 선언 순서(Claude → Codex → Gemini)로 시도한다. 이 순서는 `testRouteJudged`가 검사한다.
 - `Debate.swift` (5 → 4) · `Discussion.aiNames`의 네 키는 사용자가 부른 이름과 별칭을 각 provider에 연결한다.
 - `Peer.swift` (9 → 0) · `choose`와 `pick`에서 다른 회사를 우선하거나 회사별로 한 명씩 고르는 비교는 유지했다.
+
+### A2b 교체 후
+
+P0-1과 같은 `code_only`와 `tools/model_access.txt`의 provider 식으로 세면 AIChat은
+**191 → 133 → 29건**(P0-1 → A2a → A2b)이다. G8 AIChat 전체는 384 → 280건,
+8개 범위 합계는 **517 → 413건**(−104)이다. 별도로 M8의 단순 검색
+`rg 'provider (==|!=) \.' app -g '*.swift' | wc -l`은 A2b 전후 168 → 112줄이다.
+
+AIChat에 남은 29건 중 7건은 위 A2a 목록과 같다. 나머지 22건은 다음과 같다.
+
+| 파일 | 건수 | 유지한 이유 |
+|---|---:|---|
+| AIColorWindow | 1 | 색상 편집 창의 초기 선택은 Claude |
+| Attachments | 3 | 파일로 이미지를 받는 리더를 바꿀 때 Claude가 참가하면 Claude, 아니면 Codex. Mac·대기열·iPhone이 같은 함수를 쓴다 |
+| ChatRecords | 1 | 기본 리더는 Claude. 순서와 참가자 기본값은 선언 순서의 클라우드 전체이며 저장된 목록은 그대로 읽는다 |
+| ChatWindow | 5 | 과거 로컬 발화자 이름 복원 1건과 provider별 기본 색 4건 |
+| Discussion | 4 | 그림 도구가 있어도 Codex만 항상 쓰고 나머지는 그림 계정 설정을 따른다. 구 모드 참가 스위치 3개는 각각 특정 회사에 대응한다 |
+| Pictures | 6 | 별도 지정이 없을 때 Codex 전용 그림 프롬프트와 파일 수집 기본값 2건, 생성 파일 위치와 세션별 수집 처리 4건 |
+| SpaceView | 2 | Space 수정 프롬프트와 계정 선택 표시의 Codex 전용 그림 처리 |
+
+`Pictures.rule`의 문자열 보간 안에도 Codex 전용 그림 블록 안내 조건 1건이 있다(집계 외).
+회사 간 동등성 비교와 provider별 프롬프트 문구는 유지했다. B7에서 남은 상수를 정리할 때도
+`Discussion.paints`의 본인 답변용 정책과 Settings의 그림 계정 지정은 구분해야 한다.
+
+App 대상 네 파일과 Workspace에 남은 상수는 37건이다. 이 중 Workspace만 G8 범위다.
+
+| 파일 | 건수 | 유지한 이유 |
+|---|---:|---|
+| Settings | 6 | Gemini 중복 추가 방지·전용 추가 절차, 로컬 계정 생성 시 저장할 provider, 회사별 계정 추가 버튼 3개 |
+| AISettingsGrid | 1 | Claude in Chrome 지원. 사용자 설정 허용 여부와 별개다 |
+| RunConditionsApp | 6 | Codex MCP 비활성화·자격 증명 차단·승인 정책, Gemini 설정 파일의 웹 권한, Claude·Codex의 native 승인 카드. 카드 지원 여부는 세션이나 검색 기능으로 판정하지 않는다 |
+| main | 12 | 사용량 판독기 4개, ChatGPT 중복 로그인 경고, 메뉴 막대 약칭 3개와 색 4개 |
+| Workspace | 12 | `screenArguments`와 `arguments`의 CLI별 도구 연결·권한 인자 및 로컬 무처리 각 4건, Codex 관리 정책 조회·고정 4건 |

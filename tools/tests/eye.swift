@@ -789,6 +789,7 @@ func testEye() {
         }
     }
     testEyeCloud()
+    testEyeModelChoice()
     MainActor.assumeIsolated {
         // Headless check (no desktop NSPanel shown): off-state minimize stays hidden and turnOff clears overlays.
         let eye = EyeController.shared
@@ -798,6 +799,129 @@ func testEye() {
         eye.turnOff()
         expect(!eye.panel.isMinimized && !eye.panel.isVisible && EyeOverlay.shared.items.isEmpty,
                "explicit turnOff clears overlays and never leaves a pill")
+    }
+}
+
+// Eye's model menu (EyeModelChoice, EyeConsent, EyeCloud's pick, unusable and entries): the old settings move over
+// unchanged, Auto · accurate's order, a picked model that cannot answer stops with nothing sent elsewhere, school accounts
+// and Gemini never get the screen, and the result line names the model.
+private func testEyeModelChoice() {
+    // The saved choice: the old "local" and "auto" mean what they did; a new install or garbage stays local.
+    expect(EyeModelChoice(saved: "local") == .local && EyeModelChoice(saved: "auto") == .autoFast && EyeModelChoice(saved: nil) == .local
+           && EyeModelChoice(saved: "cloud:") == .local && EyeModelChoice(saved: "cloud:abc|--model") == .local && EyeModelChoice(saved: "xyz") == .local,
+           "old local/auto kept; new install or unknown: local")
+    for c in [EyeModelChoice.autoFast, .autoAccurate, .local, .cloud(account: "claude-1|x", model: "sonnet")] {
+        expect(EyeModelChoice(saved: c.saved) == c, "a choice saves and reads back: \(c.saved)")
+    }
+
+    let claude = Account(id: "eye-mc-c-\(UUID().uuidString)", provider: .claude, name: "개인")
+    let codex = Account(id: "eye-mc-x-\(UUID().uuidString)", provider: .codex, name: "개인")
+    let school = Account(id: "eye-mc-s-\(UUID().uuidString)", provider: .codex, name: "학교")
+    let gemini = Account(id: "eye-mc-g-\(UUID().uuidString)", provider: .gemini, name: "개인")
+    for a in [claude, codex, school, gemini] { AICapabilities.set(.ask, for: a, .screen) }
+    let list = ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna", "gpt-image-2"]
+    let models: (Account) -> [String] = { $0.provider == .claude ? ["fable", "opus", "sonnet", "haiku"] : list }
+    var out = AIUsage(name: "u"); out.fiveHour = UsageWindow(usedPercent: 100, resetsAt: nil)
+    let all = [gemini, school, codex, claude]
+
+    // Auto · accurate: Sonnet, then Terra (else Sol), an account without a mid model skipped; fast stays as it was.
+    let acc = EyeCloud.pick(all, usage: [:], online: true, accurate: true, models: models)
+    expect(acc?.account.id == claude.id && acc?.model == "sonnet" && acc?.effort == "low", "accurate: Claude Sonnet first")
+    let accNext = EyeCloud.pick(all, usage: [claude.id: out], online: true, accurate: true, models: models)
+    expect(accNext?.account.id == codex.id && accNext?.model == "gpt-6.1-terra", "accurate: Claude out of usage, ChatGPT Terra")
+    expect(EyeCloud.pick(all, usage: [claude.id: out], online: true, accurate: true, models: { _ in ["gpt-6.2-sol", "gpt-6-luna"] })?.model == "gpt-6.2-sol"
+           && EyeCloud.pick(all, usage: [claude.id: out], online: true, accurate: true, models: { _ in ["gpt-6-luna"] }) == nil,
+           "no Terra: Sol; no mid model at all: none (the local model), never a small one")
+    expect(EyeCloud.pick(all, usage: [:], online: true, models: models)?.model == "haiku", "fast: Haiku as before")
+    expect(EyeCloud.pick(all, usage: [:], online: true, accurate: true, models: models, consented: { $0.id != claude.id })?.account.id == codex.id,
+           "an account the user did not agree to is never picked")
+    expect(EyeCloud.midModel(["gemini-3-pro", "gpt-6-terrace"]) == nil && EyeCloud.midModel(["x-sol-2"]) == "x-sol-2", "whole name parts only")
+
+    // A picked model: why not, in words; nil when it may. The menu and each step ask the same.
+    expect(EyeCloud.unusable(claude, model: "sonnet", usage: [:], online: true, models: models) == nil, "a ready model")
+    expect(EyeCloud.unusable(nil, model: "sonnet", usage: [:], online: true) != nil, "a removed account")
+    expect(EyeCloud.unusable(school, model: "gpt-6-luna", usage: [:], online: true, models: models) != nil
+           && EyeCloud.unusable(gemini, model: "gemini-3-flash", usage: [:], online: true, models: { _ in ["gemini-3-flash"] }) != nil,
+           "school accounts and Gemini never")
+    expect(EyeCloud.unusable(claude, model: "sonnet", usage: [:], online: false, models: models) != nil
+           && EyeCloud.unusable(claude, model: "sonnet", usage: [claude.id: out], online: true, models: models) != nil,
+           "offline, no usage")
+    var login = AIUsage(name: "u"); login.needsLogin = true
+    expect(EyeCloud.unusable(claude, model: "sonnet", usage: [claude.id: login], online: true, models: models) != nil, "sign in again")
+    expect(EyeCloud.unusable(claude, model: "fable", usage: [:], online: true, broken: [EyeCloud.key(claude, "fable"): "credits"], models: models) == "credits"
+           && EyeCloud.unusable(codex, model: "gpt-9", usage: [:], online: true, models: models) != nil
+           && EyeCloud.unusable(codex, model: "gpt-image-2", usage: [:], online: true, models: models) != nil,
+           "a model that refused, one not in the list, a picture model")
+    expect(EyeCloud.needsCredits("Fable 5.1 requires usage credits. Switch to another model") && !EyeCloud.needsCredits("{\"action\": \"wait\"}"),
+           "Fable's credits reply is recognized")
+
+    // The menu: personal accounts only, picture models left out, tags from the bench, school and Gemini named as excluded.
+    let choices: (Account) -> [CloudModels.Choice] = { a in models(a).map { CloudModels.Choice(id: $0, title: $0.capitalized) } }
+    let entries = EyeCloud.entries(all, usage: [claude.id: out], online: true, choices: choices)
+    expect(!entries.contains { $0.account.id == school.id || $0.account.id == gemini.id || $0.model == "gpt-image-2" }, "never school, Gemini or a picture model")
+    expect(entries.first { $0.model == "sonnet" }?.unusable != nil && entries.first { $0.model == "gpt-6.1-terra" }?.unusable == nil,
+           "a Claude with no usage is grey, ChatGPT is not")
+    expect(EyeCloud.tag("sonnet") == .recommended && EyeCloud.tag("haiku") == .fast && EyeCloud.tag("gpt-6.1-terra") == .accurate
+           && EyeCloud.tag("mlx-community/Qwen3.5-9B-4bit") == .bestLocal && EyeCloud.tag("mlx-community/Qwen3.5-2B-4bit") == .light
+           && EyeCloud.tag("mlx-community/Qwen3.5-4B-4bit") == nil && EyeCloud.tag("gpt-7-nova") == nil, "tags only for what the bench measured")
+    expect(EyeCloud.benchNote("sonnet", title: "Sonnet 5.5")?.contains("20/20") == true && EyeCloud.benchNote("gpt-7-nova", title: "x") == nil, "numbers in the tooltip")
+    expect(Set(EyeCloud.excluded(all).map(\.account.id)) == [school.id, gemini.id], "school and Gemini are named as not available")
+
+    // Consent: the old one agreement becomes the small models' for the personal accounts; accurate or a picked model asks again.
+    let folder = NSTemporaryDirectory() + "eye-consent-\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: folder + "/defaults")!
+    defaults.set(true, forKey: EyeConsent.oldKey)
+    expect(EyeConsent.read(accounts: [], defaults: defaults).isEmpty && defaults.dictionary(forKey: EyeConsent.key) == nil, "no accounts yet: nothing moved or lost")
+    let moved = EyeConsent.read(accounts: all, defaults: defaults)
+    expect(moved == [claude.id: "small", codex.id: "small"], "the old agreement moved to the personal accounts: \(moved)")
+    expect(EyeConsent.covers(moved, claude.id, any: false) && !EyeConsent.covers(moved, claude.id, any: true) && !EyeConsent.covers(moved, school.id, any: false),
+           "small covers Auto · fast only")
+    EyeConsent.agree([claude.id], any: true, defaults: defaults)
+    EyeConsent.agree([claude.id], any: false, defaults: defaults)
+    expect(EyeConsent.read(accounts: all, defaults: defaults)[claude.id] == "any", "a wider agreement is never narrowed")
+    try? FileManager.default.removeItem(atPath: folder)
+
+    // The result line names the model that decided.
+    var shown = EyeTurns()
+    let t = shown.begin("출발지 칸 클릭", voice: false)
+    shown.judged(t, "Sonnet 5.5")
+    _ = shown.finish(t, .done("됐어"))
+    expect(EyePanel.lines(shown.turn(t), hearing: "", silent: false).result.hasSuffix(" · Sonnet 5.5"), "the result line ends with the model")
+
+    MainActor.assumeIsolated {
+        // The controller: a picked model that cannot answer stops; nothing goes to another account or the local model.
+        let eye = EyeController.shared
+        let savedChoice = UserDefaults.app.string(forKey: "eyeBrain"), savedConsent = UserDefaults.app.dictionary(forKey: EyeConsent.key)
+        let savedSource = eye.cloudSource
+        UserDefaults.app.set([claude.id: "any", codex.id: "any"], forKey: EyeConsent.key)
+        var usage: [String: AIUsage] = [:]
+        eye.cloudSource = { (all, usage) }
+        eye.setChoice(.cloud(account: claude.id, model: "sonnet"))
+        expect(eye.choice == .cloud(account: claude.id, model: "sonnet") && UserDefaults.app.string(forKey: "eyeBrain") == eye.choice.saved,
+               "off: the pick is saved at once")
+        expect(eye.cloudPick()?.model == "sonnet" && eye.cloudPick()?.account.id == claude.id, "the picked account and model")
+        usage[claude.id] = out
+        expect(eye.cloudPick() == nil && eye.selectCloud() == nil && eye.pickedProblem != nil, "out of usage: no pick at all, never ChatGPT")
+        let said = eye.cloudUnavailable("x")
+        expect(eye.cloud == nil && eye.choice.isFixedCloud && said.contains(eye.pickedProblem ?? "?"), "it stops with why and stays picked: \(said)")
+        expect(eye.menuRows().contains { if case .recheck = $0.kind { return true }; return false }, "the menu offers Check Again")
+        expect(!eye.cloudFailed("Fable 5.1 requires usage credits"), "a picked model's failure never moves on")
+        // Auto · fast moves on and says so.
+        UserDefaults.app.set([claude.id: "small", codex.id: "small"], forKey: EyeConsent.key)
+        usage = [:]
+        eye.setChoice(.autoFast)
+        expect(eye.selectCloud() != nil && eye.cloud?.model == "haiku", "Auto · fast: Haiku")
+        usage[claude.id] = out
+        let moved = eye.selectCloud()
+        expect(eye.cloud?.account.id == codex.id && moved?.contains(" → ") == true && eye.modelTitle.contains(" → "), "Haiku out: ChatGPT, with a note: \(moved ?? "")")
+        // Accurate needs the wider agreement: small ones are not enough, so nothing is picked without asking.
+        expect(EyeConsent.covers(EyeConsent.read(accounts: all), codex.id, any: true) == false, "small consent does not cover accurate")
+        eye.setChoice(.local)
+        expect(eye.choice == .local && eye.cloudPick() == nil, "back to local: nothing is picked")
+        eye.cloudSource = savedSource
+        UserDefaults.app.set(savedChoice, forKey: "eyeBrain")
+        UserDefaults.app.set(savedConsent, forKey: EyeConsent.key)
+        eye.turnOff()
     }
 }
 

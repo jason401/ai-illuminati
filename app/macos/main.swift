@@ -204,6 +204,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PhoneUsage {
         }
         EyeController.shared.chatBusy = { [weak self] in !(self?.discussion.runningRooms.isEmpty ?? true) }
         EyeController.shared.cloudSource = { [weak self] in (self?.model.accounts ?? [], self?.model.latestUsage ?? [:]) }
+        EyeController.shared.openModels = { [weak self] in
+            guard let self else { return }
+            LocalModelsWindow.shared.show(model: self.model, tab: .roles)
+        }
         EyeController.shared.onState = { [weak self] on in
             self?.panel.content.eyeOn = on
             LocalWatch.shared.refresh()

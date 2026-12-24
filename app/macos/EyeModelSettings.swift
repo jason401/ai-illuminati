@@ -1,0 +1,227 @@
+import AppKit
+import SwiftUI
+import AIAccounts
+import AILocalization
+@preconcurrency import AIRuntime
+
+// Eye's model menu, one list for the panel's second line and Settings › Eye › Model: Auto · fast and Auto · accurate,
+// each personal Claude or ChatGPT account's models that Eye supports (AIRuntime's EyeCloud.entries, the same check every
+// step of a picked model runs), the local models this Mac has, and the accounts that never get the screen, grey with why.
+// Tags come from the 2026-12 bench; its numbers are only in the tooltips (they belong to that date and those screens).
+
+/// The accounts the user agreed to send Eye's screen to, and how far: "small" (Auto · fast's small models) or "any"
+/// (Auto · accurate and a picked model). Saved as [account id: scope] under "eyeCloudConsent"; the old one agreement
+/// ("eyeCloudAgreed", Auto's smallest models) becomes "small" for the personal Claude and ChatGPT accounts there are.
+enum EyeConsent {
+    static let key = "eyeCloudConsent", oldKey = "eyeCloudAgreed"
+
+    /// Personal Claude and ChatGPT accounts: the ones Auto may ever send to (their screen rule is checked per step).
+    static func personal(_ accounts: [Account]) -> [Account] {
+        accounts.filter { [.claude, .codex].contains($0.provider) && !$0.isSchool }
+    }
+    /// The agreements, the old one moved over once (only when the accounts are known, so none is lost at start).
+    static func read(accounts: [Account], defaults: UserDefaults = .app) -> [String: String] {
+        if let saved = defaults.dictionary(forKey: key) as? [String: String] { return saved }
+        guard defaults.bool(forKey: oldKey), !accounts.isEmpty else { return [:] }
+        let moved = Dictionary(personal(accounts).map { ($0.id, "small") }, uniquingKeysWith: { a, _ in a })
+        defaults.set(moved, forKey: key)
+        return moved
+    }
+    static func covers(_ consent: [String: String], _ account: String, any: Bool) -> Bool {
+        consent[account] == "any" || (!any && consent[account] == "small")
+    }
+    static func agree(_ accounts: [String], any: Bool, defaults: UserDefaults = .app) {
+        var all = defaults.dictionary(forKey: key) as? [String: String] ?? [:]
+        for id in accounts where all[id] != "any" { all[id] = any ? "any" : "small" }
+        defaults.set(all, forKey: key)
+    }
+}
+
+/// One row of the menu.
+struct EyeMenuRow: Identifiable {
+    enum Kind { case header, pick(EyeModelChoice, repo: String?), info, recheck, manage }
+    let id: String
+    let kind: Kind
+    let title: String
+    var detail: String? = nil       // the order, a tag, or why it cannot be picked
+    var tip: String? = nil          // the bench's numbers
+    var enabled = true
+    var checked = false
+}
+
+extension EyeController {
+    /// The menu's rows, in order (EyeController owns the choice; the rows are only what the menu shows).
+    func menuRows() -> [EyeMenuRow] {
+        let (accounts, usage) = cloudSource?() ?? ([], [:])
+        var rows: [EyeMenuRow] = []
+        for auto in [EyeModelChoice.autoFast, .autoAccurate] {
+            rows.append(EyeMenuRow(id: auto.saved, kind: .pick(auto, repo: nil), title: auto.autoTitle, detail: auto.autoOrder,
+                                   tip: auto == .autoAccurate ? L("목표마다 조금 느리지만 더 정확한 모델 순서", "A little slower a step, more accurate models") : nil,
+                                   checked: choice == auto))
+        }
+        let entries = EyeCloud.entries(accounts, usage: usage, broken: broken)
+        var group: String?
+        for entry in entries {
+            if group != entry.account.id {
+                group = entry.account.id
+                rows.append(EyeMenuRow(id: "h-" + entry.account.id, kind: .header,
+                                       title: Self.who(entry.account) + " · ☁︎ " + L("화면을 이 계정으로 보냄", "the screen goes to this account")))
+            }
+            let pick = EyeModelChoice.cloud(account: entry.account.id, model: entry.model)
+            rows.append(EyeMenuRow(id: pick.saved, kind: .pick(pick, repo: nil), title: entry.title, detail: entry.unusable ?? entry.tag?.title,
+                                   tip: entry.unusable ?? EyeCloud.benchNote(entry.model, title: entry.title), enabled: entry.unusable == nil,
+                                   checked: choice == pick))
+        }
+        // A picked model no longer in any list (account removed, model gone): shown, never swapped for another.
+        if case .cloud(let id, let model) = choice, !entries.contains(where: { $0.account.id == id && $0.model == model }) {
+            rows.append(EyeMenuRow(id: choice.saved, kind: .pick(choice, repo: nil), title: model, detail: pickedProblem ?? L("사용 불가", "Unavailable"),
+                                   enabled: false, checked: true))
+        }
+        rows.append(EyeMenuRow(id: "h-local", kind: .header, title: L("이 Mac · 화면이 Mac 밖으로 나가지 않음", "This Mac · the screen never leaves it")))
+        let installed = EyeEngine.engineReady ? EyeEngine.choices.filter(EyeEngine.modelReady) : []
+        for repo in installed {
+            let title = LocalServer.title(for: repo)
+            rows.append(EyeMenuRow(id: "local:" + repo, kind: .pick(.local, repo: repo), title: title, detail: EyeCloud.tag(repo)?.title,
+                                   tip: EyeCloud.benchNote(repo, title: title), checked: choice == .local && EyeEngine.model == repo))
+        }
+        if installed.isEmpty {
+            rows.append(EyeMenuRow(id: "local-none", kind: .info, title: !EyeEngine.engineReady ? L("엔진 없음", "No engine") : L("받은 모델 없음", "No model installed"),
+                                   detail: L("모델 관리…에서 받기", "Get one in Manage Models…"), enabled: false))
+        }
+        let excluded = EyeCloud.excluded(accounts)
+        if !excluded.isEmpty {
+            rows.append(EyeMenuRow(id: "h-none", kind: .header, title: L("쓸 수 없음", "Not available")))
+            for (account, why) in excluded {
+                rows.append(EyeMenuRow(id: "x-" + account.id, kind: .info, title: Self.who(account), detail: why, tip: why, enabled: false))
+            }
+        }
+        // A picked model that cannot answer, or one a refused call greyed out: check connection, permission and usage again.
+        if pickedProblem != nil || !broken.isEmpty {
+            rows.append(EyeMenuRow(id: "recheck", kind: .recheck, title: L("다시 확인", "Check Again"),
+                                   detail: pickedProblem, tip: L("연결·권한·사용량과 모델 목록만 다시 봐요. 행동을 다시 하지 않아요.", "Looks at connection, permission, usage and the model lists again; no action is redone.")))
+        }
+        rows.append(EyeMenuRow(id: "manage", kind: .manage, title: L("모델 관리…", "Manage Models…")))
+        return rows
+    }
+
+    /// What the menu button says: Auto with the model it would use now, a picked model, or the local one.
+    var choiceTitle: String {
+        switch choice {
+        case .autoFast, .autoAccurate:
+            let now = (cloud ?? (isOn ? nil : cloudPick())).map(Self.modelTitle) ?? (isOn || !localReady ? L("로컬", "local") : LocalServer.title(for: EyeEngine.model))
+            return choice.autoTitle + " — " + now
+        case .cloud(let id, let model):
+            let account = (cloudSource?().accounts ?? []).first { $0.id == id }
+            let title = account.map { Self.who($0) + " · " + Self.modelTitle(CloudPick.Pick(account: $0, model: model, effort: nil)) } ?? model
+            return "☁︎ " + title + (pickedProblem == nil ? "" : " — " + L("사용 불가", "unavailable"))
+        case .local:
+            return LocalServer.title(for: EyeEngine.model)
+        }
+    }
+
+    /// The menu's pick, from the panel or the settings card.
+    func picked(_ row: EyeMenuRow) {
+        switch row.kind {
+        case .pick(let choice, let repo): setChoice(choice, local: repo)
+        case .manage: openModels?()
+        case .recheck: recheck()
+        case .header, .info: break
+        }
+    }
+}
+
+/// The panel's menu as an AppKit menu: a pull-down whose first item is the button's title.
+@MainActor enum EyeModelMenu {
+    static func fill(_ menu: NSMenu, rows: [EyeMenuRow], title: String, target: AnyObject, action: Selector) {
+        menu.removeAllItems()
+        menu.addItem(withTitle: title, action: nil, keyEquivalent: "")
+        for row in rows {
+            switch row.kind {
+            case .header:
+                if menu.items.count > 1 { menu.addItem(.separator()) }
+                let item = NSMenuItem(title: row.title, action: nil, keyEquivalent: "")
+                item.isEnabled = false
+                item.attributedTitle = NSAttributedString(string: row.title, attributes: [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.secondaryLabelColor])
+                menu.addItem(item)
+            case .manage, .recheck:
+                if menu.items.last?.representedObject as? String != "recheck" { menu.addItem(.separator()) }
+                fallthrough
+            case .pick, .info:
+                let item = NSMenuItem(title: row.title, action: row.enabled ? action : nil, keyEquivalent: "")
+                item.target = target
+                item.isEnabled = row.enabled
+                item.state = row.checked ? .on : .off
+                item.toolTip = row.tip
+                item.representedObject = row.id
+                if let detail = row.detail {
+                    let text = NSMutableAttributedString(string: row.title, attributes: [.font: NSFont.menuFont(ofSize: 0)])
+                    text.append(NSAttributedString(string: "   " + detail, attributes: [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.secondaryLabelColor]))
+                    item.attributedTitle = text
+                }
+                item.setAccessibilityLabel([row.title, row.detail].compactMap { $0 }.joined(separator: ", "))
+                menu.addItem(item)
+            }
+        }
+    }
+}
+
+/// Settings › Eye › Model: the same menu, the offline local model (Auto only), who decides now and the bench line.
+@MainActor struct EyeModelCard: View {
+    @ObservedObject var eye: EyeController
+
+    var body: some View {
+        SettingsCard(title: L("판단 모델", "Model"),
+                     help: L("자동 · 빠름: Haiku → ChatGPT 소형 → 로컬. 자동 · 정확: Sonnet → Terra(없으면 Sol) → 로컬. 직접 고른 클라우드 모델은 못 쓰면 멈추고 다른 계정·모델로 보내지 않아요. 로컬 모델은 화면이 이 Mac 밖으로 나가지 않아요. 클라우드는 모델이 필요한 단계마다 화면을 보내고 구독 사용량을 써요. 학교·회사 계정, Gemini, AI별 권한에서 '화면'이 꺼진 계정은 쓰지 않아요. 앱 열기·스크롤·단축키 같은 규칙 단계는 모델 없이 바로 해요.",
+                             "Auto · fast: Haiku → small ChatGPT → local. Auto · accurate: Sonnet → Terra (else Sol) → local. A cloud model you pick stops when it cannot answer and nothing goes to another account or model. A local model keeps the screen on this Mac. A cloud model gets the screen at each step that needs a model and uses your subscription. School or work accounts, Gemini and accounts whose Screen permission is off are never used. Rule steps (opening apps, scrolling, shortcuts) need no model.")) {
+            let rows = eye.menuRows()
+            SettingsRow(title: L("모델", "Model")) {
+                Menu {
+                    ForEach(rows) { row in
+                        switch row.kind {
+                        case .header: Divider(); Text(row.title)
+                        case .manage, .recheck: Divider(); Button(row.title) { eye.picked(row) }.help(row.tip ?? "")
+                        case .pick, .info:
+                            Button { eye.picked(row) } label: {
+                                if row.checked { Image(systemName: "checkmark") }
+                                Text(row.title + (row.detail.map { "   " + $0 } ?? ""))
+                            }.disabled(!row.enabled).help(row.tip ?? "")
+                        }
+                    }
+                } label: { Text(eye.choiceTitle).lineLimit(1).truncationMode(.middle) }
+                    .disabled(!eye.canSwitch)
+                    .help(eye.canSwitch ? "" : L("작업 중에는 바꿀 수 없어요", "Locked while Eye is working"))
+            }
+            SettingsRow(title: L("오프라인용 로컬", "Local when offline")) {
+                Text(LocalServer.title(for: EyeEngine.model)).foregroundStyle(eye.choice.isAuto ? .primary : .secondary)
+                if !EyeEngine.engineReady {
+                    Button(L("엔진 설치", "Install Engine")) { eye.panel.show(focus: false); eye.install() }.disabled(eye.busy || eye.isOn)
+                } else if !EyeEngine.modelReady(EyeEngine.model) {
+                    Button(L("모델 받기", "Get Model")) { eye.panel.show(focus: false); eye.pullModel() }.disabled(eye.busy || eye.isOn)
+                }
+                Spacer()
+                Button(L("모델 관리…", "Manage Models…")) { eye.openModels?() }
+            }
+            Text(eye.choice.isFixedCloud ? L("직접 고른 클라우드 모델은 못 쓰면 멈춰서 로컬을 쓰지 않아요", "A picked cloud model stops instead of using the local one")
+                 : eye.choice.isAuto ? L("자동일 때 클라우드를 못 쓰면 이 모델을 써요", "Auto uses it when no cloud model can answer")
+                 : L("지금 판단하는 모델이에요", "It decides now"))
+                .font(.system(size: 11)).foregroundStyle(.secondary).padding(.horizontal, 10)
+            Divider()
+            VStack(alignment: .leading, spacing: 3) {
+                Text(eye.brainLine)
+                if let note = benchLine { Text(note) }
+                Text(L("목표당 클라우드 호출 최대 \(EyeController.cloudLimit)번", "At most \(EyeController.cloudLimit) cloud calls a goal"))
+            }
+            .font(.system(size: 11)).foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 10).padding(.vertical, 6)
+        }
+    }
+
+    /// The bench line of the model that decides (or would): the same words as its tooltip.
+    private var benchLine: String? {
+        if let pick = eye.cloud ?? eye.cloudPick() { return EyeCloud.benchNote(pick.model ?? "", title: EyeController.modelTitle(pick)) }
+        if case .cloud(_, let model) = eye.choice { return EyeCloud.benchNote(model, title: model) }
+        return EyeCloud.benchNote(EyeEngine.model, title: LocalServer.title(for: EyeEngine.model))
+    }
+}

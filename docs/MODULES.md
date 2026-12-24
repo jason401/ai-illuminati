@@ -766,6 +766,14 @@ streams `LocalStream`/`PullStream`, `LocalModel.ask` and the Ollama requests):
   the internal `send`). An unreadable reply is a failure, which the loop treats as done. Public because the App's
   verifyCloud calls it (`checkTimeout`, 20 s, is its default wait); testEyeCloudCLI's testEyeDoneCheck runs it through the
   fake claude.
+  Eye's model menu (2026-12-24): `pick(accurate:consented:)` adds Auto · accurate (Claude Sonnet, then a mid ChatGPT
+  model, `midWords`/`midModel`: Terra, else Sol; never CloudPick.best, which the chat's message judge shares) and the
+  accounts the user agreed to; `unusable` is the one check the panel's menu, the settings card and every step of a picked
+  model ask (removed, school, Gemini, screen off, a model that refused (`key`, `needsCredits`: Fable's "requires usage
+  credits" reply, now a failure in the internal `send`), not in the list, offline, sign-in, no usage), sending nothing;
+  `supports` keeps picture and voice models out; `entries` (`Entry`) and `excluded` are the menu's rows; `Tag`, `tag` and
+  `benchNote` carry the 2026-12 bench (tags in the menu, numbers only in tooltips). Public because the App builds the
+  menu and the choice from them. Tested in testEye (testEyeModelChoice).
 - `LocalStorage` (2026-12-05, `LocalStorage.swift`: `Kind`, `State`, `Entry`, `Backup`, `Status`, `Progress`, `MoveResult`,
   `status`, `ollamaMissingReason`, `hasOllamaManifests`, `ollamaOnDisk`, `usesVolume`, `restartOllamaIfNeeded`, `move`, `returnToInternal`,
   `deleteBackups`, `formatBytes`; `ollamaOnDisk` 2026-12-15: Settings → Accounts' installed list reads Ollama's models and sizes from
@@ -1765,6 +1773,16 @@ failure, a timeout or a cancel: done. Two checks a goal (`EyeGoalState.check`/`c
 cap of calls; a later done is believed. The local model is never checked. Public because the App answers the call;
 testEyeDoneCheck drives it with the fake CLI and a fake brain. `EyeTiming` and `EyeLagRow` (internal) moved from
 `EyeRun.swift` to `EyeTiming.swift` to keep the loop file under its size cap.
+Eye's model menu (2026-12-24): the user picks Auto · fast, Auto · accurate, one cloud account's model or a local model
+(the App's `EyeModelChoice`). `EyeRunHost.fallBackToLocal` became `cloudUnavailable` (the App decides: Auto moves to the
+local model, a picked model stops and nothing else is called), with `cloudFailed` (a model that needs usage credits is
+greyed out; true when Auto has another one, so the loop looks again), `verifyBlocked` (the done's account lost the screen
+since the step: the goal fails as not checked instead of believing the done) and `modelTitle` (the step's model, or
+Auto's move "Haiku 못 씀(…) → Luna"), which the loop records in the turn (`EyeTurn.model`, `EyeTurns.judged`) for the
+panel's result line. `EyeRun.quiet` (no goal, question, hearing check or start pending) is when the menu may switch while
+Eye is on; `EyeRun.startLocalEngine(restart:done:)` restarts with another local model and hands a failure back so the App
+returns to the previous choice; `EyeRun.leaveLocal` stops the local engine and its screen memory when a cloud model takes
+over. Public because the App's controller calls them. Tested in testEye (testEyeModelChoice).
 `EyeCloudEvent` (2026-12-23, 7/9: `lines`, `end`) and the new `EyeRunHost.decideCloud` returning an
 `AsyncStream<EyeCloudEvent>`: the App's call hands Claude's lines on while the model writes (EyeCloud.decideStreaming),
 then its end (every answer, the error, or nil when cancelled). Public because the App makes the stream and the loop reads

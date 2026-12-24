@@ -300,12 +300,14 @@ EyeRun.init(host:brain:) | @MainActor init(host: any EyeRunHost, brain: any EyeB
 EyeRun.instructionsChanged() | @MainActor func instructionsChanged()
 EyeRun.lagSummary | @MainActor var lagSummary: String { get }
 EyeRun.lastVisibleLabels | @MainActor var lastVisibleLabels: [String] { get }
+EyeRun.leaveLocal() | @MainActor func leaveLocal()
 EyeRun.locked | @MainActor var locked: Bool { get }
+EyeRun.quiet | @MainActor var quiet: Bool { get }
 EyeRun.say(_:) | @MainActor func say(_ text: String)
 EyeRun.scope | @MainActor var scope: UUID? { get }
 EyeRun.speechStarted() | @MainActor func speechStarted()
 EyeRun.start() | @MainActor func start()
-EyeRun.startLocalEngine() | @MainActor func startLocalEngine()
+EyeRun.startLocalEngine(restart:done:) | @MainActor func startLocalEngine(restart: Bool = false, done: (@MainActor (String?) -> Void)? = nil)
 EyeRun.startSpeculativeDecide(turnID:text:) | @MainActor func startSpeculativeDecide(turnID: UUID, text: String)
 EyeRun.status | @MainActor var status: String { get }
 EyeRun.stop() | @MainActor func stop()
@@ -315,18 +317,20 @@ EyeRun.turns | @MainActor var turns: EyeTurns { get }
 EyeRunHost | @MainActor protocol EyeRunHost : AnyObject
 EyeRunHost.cancelCloud() | @MainActor func cancelCloud()
 EyeRunHost.chatBusy | @MainActor var chatBusy: (() -> Bool)? { get }
+EyeRunHost.cloudFailed(_:) | @MainActor func cloudFailed(_ why: String) -> Bool
 EyeRunHost.cloudMarks | @MainActor var cloudMarks: Int { get }
 EyeRunHost.cloudOnline | @MainActor var cloudOnline: Bool { get }
 EyeRunHost.cloudTitle | @MainActor var cloudTitle: String? { get }
+EyeRunHost.cloudUnavailable(_:) | @MainActor func cloudUnavailable(_ why: String) -> String
 EyeRunHost.decideCloud(png:screen:goal:note:) | @MainActor func decideCloud(png: Data, screen: CGSize, goal: String, note: String) -> AsyncStream<EyeCloudEvent>
 EyeRunHost.display | @MainActor var display: Int { get }
-EyeRunHost.fallBackToLocal(_:) | @MainActor func fallBackToLocal(_ why: String) -> String
 EyeRunHost.handsOn | @MainActor var handsOn: Bool { get }
 EyeRunHost.hearing | @MainActor var hearing: String { get }
 EyeRunHost.instructions | @MainActor var instructions: String { get }
 EyeRunHost.isOn | @MainActor var isOn: Bool { get }
 EyeRunHost.isSubmitting(_:) | @MainActor func isSubmitting(_ event: NSEvent) -> Bool
 EyeRunHost.limit | @MainActor var limit: Int { get }
+EyeRunHost.modelTitle | @MainActor var modelTitle: String { get }
 EyeRunHost.overlay | @MainActor var overlay: any EyeRunOverlay { get }
 EyeRunHost.placePanel() | @MainActor func placePanel()
 EyeRunHost.record | @MainActor var record: ((UUID, String?, String) -> UUID?)? { get }
@@ -341,6 +345,7 @@ EyeRunHost.state | @MainActor var state: EyeRun.State { get set }
 EyeRunHost.stopWatchingEscape() | @MainActor func stopWatchingEscape()
 EyeRunHost.turnOff(why:) | @MainActor func turnOff(why: String?)
 EyeRunHost.usingCloud | @MainActor var usingCloud: Bool { get }
+EyeRunHost.verifyBlocked() | @MainActor func verifyBlocked() -> String?
 EyeRunHost.verifyCloud(png:screen:goal:done:) | @MainActor func verifyCloud(png: Data, screen: CGSize, goal: String, done: String) async -> Result<EyeReached, EyeFailure>?
 EyeRunHost.watchEscape(scope:) | @MainActor func watchEscape(scope: UUID)
 EyeRunOverlay | @MainActor protocol EyeRunOverlay : AnyObject
@@ -445,6 +450,7 @@ EyeTurn.corrected | var corrected: String?
 EyeTurn.ended | var ended: Date?
 EyeTurn.heard | var heard: String
 EyeTurn.id | let id: UUID
+EyeTurn.model | var model: String?
 EyeTurn.outcome | var outcome: EyeOutcome
 EyeTurn.started | let started: Date
 EyeTurn.steps | var steps: String { get }
@@ -457,6 +463,7 @@ EyeTurns.begin(_:voice:id:at:) | mutating func begin(_ heard: String, voice: Boo
 EyeTurns.corrected(_:_:at:) | mutating func corrected(_ id: UUID, _ text: String, at now: Date = Date())
 EyeTurns.finish(_:_:at:) | @discardableResult mutating func finish(_ id: UUID, _ outcome: EyeOutcome, at now: Date = Date()) -> Bool
 EyeTurns.init() | init()
+EyeTurns.judged(_:_:at:) | mutating func judged(_ id: UUID, _ model: String, at now: Date = Date())
 EyeTurns.last | var last: EyeTurn? { get }
 EyeTurns.mark(_:last:at:) | mutating func mark(_ id: UUID, last state: EyeStep.State, at now: Date = Date())
 EyeTurns.mark(_:step:_:at:) | mutating func mark(_ id: UUID, step index: Int, _ state: EyeStep.State, at now: Date = Date())

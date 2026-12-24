@@ -151,16 +151,46 @@ import AILocalization
         }
     }
 
-    public func startLocalEngine() {
-        guard isOn, !usingCloud, !brain.isOn, !brain.starting else { return }
+    /// The local model takes over (Auto's cloud fell away, or the user picked it while Eye was on). `restart`: another
+    /// local model was picked, so the running one stops first. `done` gets why it failed (nil: ready); without it a
+    /// failure turns Eye off. New goals wait while it loads (the state is loading); a draft in the panel stays.
+    public func startLocalEngine(restart: Bool = false, done: (@MainActor (String?) -> Void)? = nil) {
+        guard isOn, !usingCloud, !brain.starting else { return }
+        func ready() {
+            keySeen = []; shown = []; cleanShown = []; hasCleanCheckpoint = false; branchDirty = false
+            // The display changed while it loaded (resetDisplay waits for a start): capture again, which goes idle itself.
+            if screen == nil { if suspended.isEmpty { startScreen() } } else {
+                state = .idle
+                startVision()
+                say(L("로컬 모델로 준비됨", "Ready with the local model"))
+            }
+            done?(nil)
+        }
+        if brain.isOn, !restart { return ready() }
+        if restart { stopVision(); brain.stop() }   // the brain's stop and start run in order on its queue
         state = .loading
         brain.start(progress: say) { [self] why in
-            if let why { host.turnOff(why: why); return }
-            keySeen = []; shown = []; cleanShown = []; hasCleanCheckpoint = false; branchDirty = false
+            guard let why else { return ready() }
+            guard let done else { host.turnOff(why: why); return }
             state = .idle
-            startVision()
-            say(L("로컬 모델로 준비됨", "Ready with the local model"))
+            done(why)
         }
+    }
+
+    /// A cloud model takes over from the local one while Eye is on: the local engine Eye started stops, with its screen
+    /// memory (the cloud model keeps none).
+    public func leaveLocal() {
+        stopVision()
+        brain.stop()
+        keySeen = []; shown = []; cleanShown = []; hasCleanCheckpoint = false; branchDirty = false
+    }
+
+    /// Nothing is going on that a model change would cut: no goal, no question or hearing check waiting for its answer
+    /// (they expire after 2 minutes), nothing starting.
+    public var quiet: Bool {
+        let now = Date()
+        return scope == nil && state != .working && state != .loading && !brain.starting && turns.open.isEmpty
+            && asked.map { now.timeIntervalSince($0.at) >= 120 } != false && pendingHearing.map { now.timeIntervalSince($0.at) >= 120 } != false
     }
 
     @available(macOS 14.0, *)
@@ -723,6 +753,7 @@ import AILocalization
         var lineCheck: EyeLineCheck?                 // 6/9: what the line that just ran expected to change
         var cloudCall: EyeCloudCall?                 // 7/9: the last call, its lines still coming while it runs
         var acted = false                            // 7/9: the goal's first action (TTFA) began
+        var switched: String?                        // Auto moved to another model this goal (the result line's note)
         func dropCall() { if cloudCall?.running == true { host.cancelCloud() }; cloudCall = nil }
         while live {
             if Date().timeIntervalSince(started) - paused > Self.goalTime { return .failed(L("시간이 다 됐어 (3분).", "Out of time (3 min).")) }
@@ -903,7 +934,11 @@ import AILocalization
                     let versions = eyes.versions()
                     guard let png = eyes.png() else { return .failed(L("화면을 아직 못 받았어.", "No screen yet.")) }
                     // Offline now, or the account ran out: the local model takes over (rule steps never needed either).
-                    guard let title = host.selectCloud() else { return .failed(host.fallBackToLocal(L("클라우드 모델을 쓸 수 없어", "No cloud model now"))) }
+                    // A model the user picked stops here instead (cloudUnavailable): nothing else is called.
+                    guard let title = host.selectCloud() else { return .failed(host.cloudUnavailable(L("클라우드 모델을 쓸 수 없어", "No cloud model now"))) }
+                    let judge = host.modelTitle
+                    if judge.contains(" → ") { switched = judge }   // Auto moved on: the result line keeps saying so
+                    turns.judged(scope, switched ?? judge)
                     let size = eyes.screen.size
                     lastCrop = (png, CGRect(origin: .zero, size: size))
                     keySeen = versions; shown = versions
@@ -931,7 +966,8 @@ import AILocalization
                         a = first
                         callMarks = currentMarks
                     case .failed(let f):
-                        if !host.cloudOnline { return .failed(host.fallBackToLocal(L("오프라인이 됐어", "Went offline"))) }
+                        if !host.cloudOnline { return .failed(host.cloudUnavailable(L("오프라인이 됐어", "Went offline"))) }
+                        if host.cloudFailed(f.message) { continue }   // Auto: that model is greyed out, the next one answers
                         return .failed(L("클라우드 오류 · ", "Cloud error · ") + f.message)
                     case .cancelled: return gone
                     case .over, .stopped: continue
@@ -963,6 +999,7 @@ import AILocalization
                     let useClean = !goalBranched && hasCleanCheckpoint
                     branchDirty = true
                     goalBranched = true
+                    turns.judged(scope, host.modelTitle)
                     let maxTok = askingMode ? 120 : 64
                     let answer = await Task.detached { [brain] in brain.decide(goal: goal, note: told, maxTokens: maxTok, fromCheckpoint: useClean ? "clean" : nil, restoreAfter: false) }.value
                     guard live else { return gone }
@@ -1007,6 +1044,7 @@ import AILocalization
                         dropCall()                   // the done's call may still be writing: stop it before the check's
                         await settle(longer: true)
                         guard live else { return gone }
+                        if let why = host.verifyBlocked() { return .failed(L("완료 확인 불가 · ", "Could not check it is done · ") + why) }
                         say("☁︎ " + L("끝났는지 확인하는 중", "Checking it is done"))
                         var found: Result<EyeReached, EyeFailure>?   // no picture: the done is believed
                         if let png = eyes.png() { found = await host.verifyCloud(png: png, screen: eyes.screen.size, goal: goal, done: text) }

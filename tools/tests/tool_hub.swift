@@ -1090,15 +1090,15 @@ func testAssistantResearch() {
         center.recordTool("ai-face__mail_read", arguments: [:], result: ["content": [["type": "text", "text": "OTP 739204 from boss.private@corp.example"]]],
                           seconds: 0, for: room)
         listed = names(hub.handle(["op": "tools", "session": hub.register(room: room, roots: [], origin: .consulted, assistant: .user)]))
-        started = call("web_research", ["goal": "Opening hours of Café Lumière, 210 Castro St, Mountain View on 2026-12-24 (me@user.example). OTP 739204, contact boss.private@corp.example"])
+        started = call("web_research", ["goal": "Opening hours of Café Lumière, 210 Castro St, Mountain View on 2031-03-14 (me@user.example). OTP 739204, contact boss.private@corp.example"])
     }
-    _ = center.send("Find the opening hours of Café Lumière at 210 Castro St, Mountain View for 2026-12-24, results to me@user.example")
+    _ = center.send("Find the opening hours of Café Lumière at 210 Castro St, Mountain View for 2031-03-14, results to me@user.example")
     wait("the research's tainted wake ran") { turns.contains { $0.profile == .tainted } && center.working == nil }
     body = nil
     expect(listed.contains("web_research"), "the user's turn lists web_research: \(listed)")
     expect(text(started).hasPrefix(mark + "clean_web_run #1 took this over (2 private detail(s)"), "web_research starts the clean run at once: \(text(started))")
     let start = center.messages.first { $0.trigger == "research" && $0.research?.removed == 2 }
-    expect(start.map { $0.text.contains("210 Castro St") && $0.text.contains("2026-12-24") && $0.text.contains("me@user.example")
+    expect(start.map { $0.text.contains("210 Castro St") && $0.text.contains("2031-03-14") && $0.text.contains("me@user.example")
         && !$0.text.contains("739204") && !$0.text.contains("boss.private") } == true,
            "the lane shows the whole checked goal with the places taken out: \(start?.text ?? "none")")
     let launch = lock.withLock { launched.first }

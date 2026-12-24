@@ -54,6 +54,8 @@ public struct EyeTurn: Equatable, Identifiable {
     public let started: Date
     public var changed: Date
     public var ended: Date?
+    /// The model that decided the turn's last step (a cloud or local model's title); nil when only rules acted.
+    public var model: String? = nil
 
     /// The panel's second line: ① Safari 열기 ✓ ② …
     public var steps: String {
@@ -97,6 +99,7 @@ public struct EyeTurns {
 
     public mutating func understood(_ id: UUID, _ steps: [EyeStep], at now: Date = Date()) { change(id, at: now) { $0.understood = steps } }
     public mutating func corrected(_ id: UUID, _ text: String, at now: Date = Date()) { change(id, at: now) { $0.corrected = text } }
+    public mutating func judged(_ id: UUID, _ model: String, at now: Date = Date()) { change(id, at: now) { $0.model = model } }
     public mutating func add(_ id: UUID, _ step: EyeStep, at now: Date = Date()) { change(id, at: now) { $0.understood.append(step) } }
     public mutating func mark(_ id: UUID, last state: EyeStep.State, at now: Date = Date()) {
         change(id, at: now) { if !$0.understood.isEmpty { $0.understood[$0.understood.count - 1].state = state } }

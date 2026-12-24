@@ -10,12 +10,13 @@ import AIIntegrations
 // said or typed there is done by a vision model looking at the screen (AIIntegrations' EyeScreen) and acting through
 // MacControl's checks (EyeHands). This file only connects them: the goal's loop, the ears (EyeVoice) and the panel.
 //
-// The brain (Settings › Eye, `EyeBrainMode`): Local only (the default) is the small model on this Mac (AIRuntime's
-// EyeEngine), which keeps a warm memory of the screen. Auto, after the user agreed once, sends the whole screen of each
-// step to the cheapest personal cloud model that may see the screen (AIRuntime's EyeCloud: Claude Haiku, then a small
-// ChatGPT model) and needs nothing installed; offline or with no such account it falls back to the local model. Rule
-// steps (EyeIntents: open an app, scroll, keys, a unique label) need no model in either. While the cloud brain is on the
-// panel says so and to whom the screen goes.
+// The brain (Settings › Eye and the panel's menu, `EyeModelChoice`): a local model (the default) is the small model on
+// this Mac (AIRuntime's EyeEngine), which keeps a warm memory of the screen. Auto · fast (Claude Haiku, then a small
+// ChatGPT model) and Auto · accurate (Sonnet, then Terra or Sol), after the user agreed for those accounts, send the whole
+// screen of each step to a personal cloud model that may see the screen (AIRuntime's EyeCloud) and need nothing
+// installed; offline or with no such account they fall back to the local model. One account's model picked by the user
+// stops when it cannot answer: nothing goes to another account or the local model. Rule steps (EyeIntents: open an app,
+// scroll, keys, a unique label) need no model. While a cloud model decides the panel says to whom the screen goes.
 //
 // Voice: while the panel is up and Eye is on, the microphone listens unless muted (the mic button, ⌘D). A finished
 // sentence is the goal; one said while a goal runs replaces it; "멈춰", "그만" or "stop" alone stops it. The user's own
@@ -106,14 +107,41 @@ import AIIntegrations
     nonisolated func reset() { EyeEngine.reset() }
 }
 
-/// Which model decides Eye's steps (Settings › Eye). Auto sends the screen out, so it starts only after the user agreed.
-enum EyeBrainMode: String, CaseIterable {
-    case local, auto
-    var title: String {
-        switch self {
-        case .local: return L("로컬만 (화면을 밖으로 보내지 않음)", "Local only (the screen stays on this Mac)")
-        case .auto: return L("자동 (경량 클라우드 우선 · 오프라인 시 로컬)", "Auto (small cloud model first · local when offline)")
+/// Which model decides Eye's steps (Settings › Eye and the panel's menu). Auto · fast is the old Auto (Claude Haiku, a
+/// small ChatGPT model, then local); Auto · accurate is Sonnet, then Terra or Sol, then local; `cloud` is one account's
+/// model and nothing else (it stops when that one cannot answer); `local` is the eye.pointer role's model on this Mac.
+/// A cloud choice sends the screen out, so it is kept only after the user agreed (EyeConsent).
+/// Saved under "eyeBrain": "local" and "auto" as before, "accurate", "cloud:<account id>|<model>" (the account's id, never
+/// its name, so a renamed account stays the same and a removed one shows as unusable instead of picking another).
+enum EyeModelChoice: Hashable {
+    case autoFast, autoAccurate, cloud(account: String, model: String), local
+
+    init(saved: String?) {
+        switch saved ?? "" {
+        case "auto": self = .autoFast
+        case "accurate": self = .autoAccurate
+        case let s where s.hasPrefix("cloud:"):
+            let rest = s.dropFirst("cloud:".count)
+            if let bar = rest.lastIndex(of: "|"), !rest[..<bar].isEmpty, CloudModels.valid(String(rest[rest.index(after: bar)...])) {
+                self = .cloud(account: String(rest[..<bar]), model: String(rest[rest.index(after: bar)...]))
+            } else { self = .local }
+        default: self = .local       // a new install, or an unknown value: nothing leaves this Mac
         }
+    }
+    var saved: String {
+        switch self {
+        case .autoFast: return "auto"
+        case .autoAccurate: return "accurate"
+        case .cloud(let account, let model): return "cloud:\(account)|\(model)"
+        case .local: return "local"
+        }
+    }
+    var isAuto: Bool { self == .autoFast || self == .autoAccurate }
+    var isFixedCloud: Bool { if case .cloud = self { return true }; return false }
+    var autoTitle: String { self == .autoAccurate ? L("자동 · 정확", "Auto · accurate") : L("자동 · 빠름", "Auto · fast") }
+    /// The order an Auto choice tries, as the menu shows it.
+    var autoOrder: String {
+        self == .autoAccurate ? L("Sonnet → Terra → 로컬", "Sonnet → Terra → local") : L("Haiku → ChatGPT 소형 → 로컬", "Haiku → small ChatGPT → local")
     }
 }
 
@@ -133,11 +161,15 @@ enum EyeBrainMode: String, CaseIterable {
         didSet { UserDefaults.app.set(limit, forKey: "eyeLimit") }
     }
     nonisolated static let cloudLimit = EyeRun.cloudLimit
-    @Published private(set) var brainMode = EyeBrainMode(rawValue: UserDefaults.app.string(forKey: "eyeBrain") ?? "") ?? .local
+    @Published private(set) var choice = EyeModelChoice(saved: UserDefaults.app.string(forKey: "eyeBrain"))
     /// The cloud model this session's steps go to; nil: the local model.
     @Published private(set) var cloud: CloudPick.Pick?
+    /// Models that refused a call this session ("<account id>|<model>" → why), grey in the menu (Fable's usage credits).
+    @Published private(set) var broken: [String: String] = [:]
     /// The app's accounts and their usage, for the cloud pick (set by the app).
     var cloudSource: (() -> (accounts: [Account], usage: [String: AIUsage]))?
+    /// Opens the models window (set by the app): the menu's Manage Models… and the settings card's button.
+    var openModels: (() -> Void)?
     private var cloudCancel: DebateCancellation?
     @Published var voiceLanguage = UserDefaults.app.string(forKey: "eyeVoiceLanguage") ?? EyeSpeech.languages[0].id {
         didSet { UserDefaults.app.set(voiceLanguage, forKey: "eyeVoiceLanguage"); restartEars() }
@@ -277,7 +309,12 @@ enum EyeBrainMode: String, CaseIterable {
         askHandsOnce()
         guard #available(macOS 14.0, *) else { state = .failed(L("Eye of Providence는 macOS 14 이상에서 쓸 수 있어요.", "Eye of Providence needs macOS 14 or later.")); return }
         let pick = cloudPick()
-        if pick == nil, brainMode == .auto, !localReady { state = .failed(cloudMissing); say(cloudMissing); return }
+        // A model the user picked that cannot answer: stop with why, never another account or the local model.
+        if pick == nil, choice.isFixedCloud {
+            let why = pickedProblem ?? cloudMissing
+            state = .failed(why); say(why); return
+        }
+        if pick == nil, choice.isAuto, !localReady { state = .failed(cloudMissing); say(cloudMissing); return }
         cloud = pick
         run.start()
     }
@@ -285,10 +322,38 @@ enum EyeBrainMode: String, CaseIterable {
     // MARK: The brain
 
     var localReady: Bool { EyeEngine.engineReady && EyeEngine.modelReady(EyeEngine.model) }
-    /// The cloud model Auto would use now; nil when Local only, offline or no account may see the screen.
+    private var source: (accounts: [Account], usage: [String: AIUsage]) { cloudSource?() ?? ([], [:]) }
+    /// The cloud model the choice would use now; nil when local, offline, no account may see the screen, or the picked
+    /// model cannot answer (`pickedProblem` says why).
     func cloudPick() -> CloudPick.Pick? {
-        guard brainMode == .auto, let source = cloudSource?() else { return nil }
-        return EyeCloud.pick(source.accounts, usage: source.usage)
+        let s = source
+        switch choice {
+        case .local: return nil
+        case .autoFast, .autoAccurate:
+            let accurate = choice == .autoAccurate, consent = EyeConsent.read(accounts: s.accounts)
+            let models: (Account) -> [String] = { CloudModels.choices($0).map(\.id) }
+            // An account whose Auto model refused a call (usage credits) is skipped, as one without usage.
+            return EyeCloud.pick(s.accounts, usage: s.usage, accurate: accurate, models: models, consented: { account in
+                guard EyeConsent.covers(consent, account.id, any: accurate) else { return false }
+                let ids = models(account)
+                let model = account.provider == .claude ? (accurate ? "sonnet" : "haiku") : (accurate ? EyeCloud.midModel(ids) : CloudPick.smallModel(ids))
+                return model.map { self.broken[EyeCloud.key(account, $0)] == nil } ?? true
+            })
+        case .cloud(let id, let model):
+            guard pickedProblem == nil, let account = s.accounts.first(where: { $0.id == id }) else { return nil }
+            return CloudPick.Pick(account: account, model: model, effort: "low")
+        }
+    }
+    /// Why the model the user picked cannot take the screen now (the same check as the menu's); nil when it can or the
+    /// choice is not one model.
+    var pickedProblem: String? {
+        guard case .cloud(let id, let model) = choice else { return nil }
+        let s = source, account = s.accounts.first { $0.id == id }
+        if let why = EyeCloud.unusable(account, model: model, usage: s.usage, broken: broken) { return why }
+        if let account, !EyeConsent.covers(EyeConsent.read(accounts: s.accounts), account.id, any: true) {
+            return L("이 계정으로 화면을 보내는 데 동의하지 않았어요", "You have not agreed to send the screen to this account")
+        }
+        return nil
     }
     var canTurnOn: Bool { localReady || cloudPick() != nil }
     /// Why Auto has no cloud model now.
@@ -298,29 +363,152 @@ enum EyeBrainMode: String, CaseIterable {
             : L("오프라인이고 로컬 모델이 없어요. 연결을 확인하거나 설정 › Eye에서 로컬 모델을 받아 주세요.",
                 "Offline, and no local model is installed. Check the connection or get the local model in Settings › Eye.")
     }
-    /// The settings line: who decides now.
+    /// The settings line: who decides now, and what happens when it cannot.
     var brainLine: String {
-        if let cloud, isOn { return L("지금 사용: ", "Now: ") + CloudPick.title(cloud) + L(" · 화면을 이 계정으로 보내요", " · the screen goes to this account") }
-        if brainMode == .auto, let pick = cloudPick() { return L("켜면 사용: ", "When on: ") + CloudPick.title(pick) + L(" · 화면을 이 계정으로 보내요", " · the screen goes to this account") }
+        let goes = L(" · 화면을 이 계정으로 보내요", " · the screen goes to this account")
+        if let cloud, isOn { return L("지금 사용: ", "Now: ") + CloudPick.title(cloud) + goes + stopsLine }
+        if let pick = cloudPick() { return L("켜면 사용: ", "When on: ") + CloudPick.title(pick) + goes + stopsLine }
+        if let why = pickedProblem { return L("지금 못 씀: ", "Cannot use now: ") + why + stopsLine }
         let local = L("로컬: ", "Local: ") + LocalServer.title(for: EyeEngine.model) + (localReady ? "" : L(" (받지 않음)", " (not installed)"))
-        return brainMode == .auto ? local + " · " + (CloudPick.online ? L("화면을 볼 수 있는 개인 계정이 없어요", "no personal account may see the screen") : L("오프라인", "offline")) : local
+        return choice.isAuto ? local + " · " + (CloudPick.online ? L("화면을 볼 수 있는 개인 계정이 없어요", "no personal account may see the screen") : L("오프라인", "offline"))
+            : local + L(" · 화면이 Mac 밖으로 나가지 않아요", " · the screen never leaves this Mac")
     }
-    /// Auto sends the screen out: the first time it asks, and Auto stays off unless the user agrees.
-    func setBrainMode(_ mode: EyeBrainMode) {
-        guard mode != brainMode, !isOn, !busy else { return }
-        if mode == .auto, !UserDefaults.app.bool(forKey: "eyeCloudAgreed") {
-            let alert = NSAlert()
-            alert.messageText = L("화면을 클라우드 AI로 보낼까요?", "Send the screen to a cloud AI?")
-            alert.informativeText = L("자동에서는 모델이 필요한 단계마다 화면 전체(열려 있는 메일·메신저·문서 포함)와 화면의 버튼 이름을 개인 Claude 또는 ChatGPT 계정의 가장 작은 모델로 보내요. 학교·회사(Enterprise) 계정과 AI별 권한에서 '화면'이 꺼진 계정은 쓰지 않고, 기록을 남기지 않는 방식으로 부르며, 보낸 사진은 바로 지워요. 구독 사용량이 쓰여요. 오프라인이면 로컬 모델을 써요.",
-                                      "In Auto, each step that needs a model sends the whole screen (open mail, messages and documents included) and its button names to the smallest model of a personal Claude or ChatGPT account. Enterprise (school or work) accounts and accounts whose Screen permission is off are never used; the call keeps no session and the picture is deleted at once. It uses your subscription. Offline, the local model answers.")
-            alert.addButton(withTitle: L("동의하고 자동 사용", "Agree and use Auto"))
-            alert.addButton(withTitle: L("취소", "Cancel"))
-            guard alert.runModal() == .alertFirstButtonReturn else { objectWillChange.send(); return }
-            UserDefaults.app.set(true, forKey: "eyeCloudAgreed")
+    private var stopsLine: String {
+        choice.isFixedCloud ? "\n" + L("못 쓰면 멈춤 · 다른 계정·모델로 보내지 않아요", "Stops when it cannot answer · never sent to another account or model") : ""
+    }
+    /// The menu may change the model now: Eye is off, or on with nothing going on (no goal, no voice being heard, no
+    /// card or question waiting, nothing starting or installing).
+    var canSwitch: Bool { !busy && hearing.isEmpty && (!isOn || (state == .idle && run.quiet)) }
+
+    /// The menu's pick (the panel's or the settings card's). A cloud choice first asks the accounts it may send the
+    /// screen to that the user has not agreed to (cancel keeps the old choice). While Eye is on and quiet it switches at
+    /// once: a late answer is dropped, the local engine starts or stops, and the choice is saved only once that worked;
+    /// a failure goes back to the old choice (`revert`). `repo` is a local model of the menu (the eye.pointer role).
+    func setChoice(_ new: EyeModelChoice, local repo: String? = nil) {
+        let oldRepo = EyeEngine.model, newRepo = repo ?? oldRepo
+        // The same choice again: asks the accounts added since, and Auto that fell back to local tries the cloud again.
+        if new == choice, newRepo == oldRepo {
+            guard choice.isAuto, canSwitch, agree(to: new) else { return }
+            if isOn, cloud == nil, let pick = cloudPick() {
+                cloud = pick
+                run.leaveLocal()
+                say(L("준비됨 · ☁︎ ", "Ready · ☁︎ ") + CloudPick.title(pick))
+            }
+            objectWillChange.send(); panel.refresh()
+            return
         }
-        brainMode = mode
-        UserDefaults.app.set(mode.rawValue, forKey: "eyeBrain")
+        guard canSwitch else {
+            objectWillChange.send(); panel.refresh()
+            return say(L("작업이 끝난 뒤에 모델을 바꿀 수 있어요", "Change the model once the work is done"))
+        }
+        guard agree(to: new) else { objectWillChange.send(); panel.refresh(); return }
+        let old = choice
+        guard isOn else {
+            if newRepo != oldRepo { EyeEngine.model = newRepo }
+            choice = new
+            return save()
+        }
+        // On a model the user picked that cannot answer now: not switched, the old one stays.
+        let before = choice
+        choice = new
+        let pick = cloudPick()
+        if pick == nil, new.isFixedCloud {
+            let why = pickedProblem ?? cloudMissing
+            choice = before
+            objectWillChange.send(); panel.refresh()
+            return say(why)
+        }
+        cancelCloud()
+        let wasLocal = cloud == nil
+        if newRepo != oldRepo { EyeEngine.model = newRepo }
+        if let pick {
+            cloud = pick
+            if wasLocal { run.leaveLocal() }
+            say(L("준비됨 · ☁︎ ", "Ready · ☁︎ ") + CloudPick.title(pick))
+            return save()
+        }
+        // To the local model (picked, or Auto with no cloud model now): the engine starts (again with a new model).
+        guard localReady else {
+            choice = before
+            if newRepo != oldRepo { EyeEngine.model = oldRepo }
+            objectWillChange.send(); panel.refresh()
+            return say(cloudMissing)
+        }
+        cloud = nil
+        let restart = wasLocal && newRepo != oldRepo
+        run.startLocalEngine(restart: restart) { [weak self] why in
+            guard let self else { return }
+            guard let why else { return self.save() }
+            self.revert(to: old, repo: oldRepo, why: why)
+        }
         panel.refresh()
+    }
+    private func save() {
+        UserDefaults.app.set(choice.saved, forKey: "eyeBrain")
+        objectWillChange.send()
+        panel.refresh()
+    }
+    /// The local model did not start: back to the old choice; when that fails too, Eye turns off with why.
+    private func revert(to old: EyeModelChoice, repo oldRepo: String, why: String) {
+        let failed = L("모델을 바꾸지 못했어요: ", "Could not change the model: ") + why
+        choice = old
+        if EyeEngine.model != oldRepo { EyeEngine.model = oldRepo }
+        if let pick = cloudPick() {
+            cloud = pick
+            state = .idle
+            say(failed + " · " + L("이전 선택으로 돌아갔어요", "Back to the previous choice"))
+        } else if old == .local || old.isAuto, localReady {
+            run.startLocalEngine(restart: true) { [weak self] again in
+                guard let self else { return }
+                if let again { self.turnOff(why: failed + " · " + again) } else { self.say(failed + " · " + L("이전 모델로 돌아갔어요", "Back to the previous model")) }
+            }
+        } else {
+            turnOff(why: failed)
+        }
+        objectWillChange.send()
+        panel.refresh()
+    }
+
+    /// The accounts a cloud choice may send the screen to that the user has not agreed to yet, asked once for all of them,
+    /// with the model, that every step sends it again and that it uses the subscription. True when nothing is missing or
+    /// the user agreed.
+    private func agree(to new: EyeModelChoice) -> Bool {
+        let s = source, consent = EyeConsent.read(accounts: s.accounts)
+        let any = new != .autoFast
+        let accounts: [Account]
+        let model: String
+        switch new {
+        case .local: return true
+        case .autoFast:
+            accounts = EyeConsent.personal(s.accounts)
+            model = L("가장 작은 모델(Claude Haiku, ChatGPT 소형)", "smallest model (Claude Haiku, a small ChatGPT model)")
+        case .autoAccurate:
+            accounts = EyeConsent.personal(s.accounts)
+            model = L("중형 모델(Claude Sonnet, ChatGPT Terra 또는 Sol)", "mid model (Claude Sonnet, ChatGPT Terra or Sol)")
+        case .cloud(let id, let picked):
+            accounts = s.accounts.filter { $0.id == id }
+            model = accounts.first.map { account in CloudModels.choices(account).first { $0.id == picked }?.title ?? picked } ?? picked
+        }
+        let missing = accounts.filter { !EyeConsent.covers(consent, $0.id, any: any) }
+        guard !missing.isEmpty else { return true }
+        let names = missing.map(Self.who).joined(separator: ", ")
+        let alert = NSAlert()
+        alert.messageText = L("화면을 클라우드 AI로 보낼까요?", "Send the screen to a cloud AI?")
+        alert.informativeText = L("모델이 필요한 단계마다 화면 전체(열려 있는 메일·메신저·문서 포함)와 화면의 버튼 이름을 아래 계정의 \(model)로 보내요. 한 목표에 최대 \(Self.cloudLimit)번 보내고, 끝났는지 확인할 때도 보내요. 기록을 남기지 않는 방식으로 부르고 보낸 사진은 바로 지워요. 구독 사용량이 쓰이고, 큰 모델일수록 많이 써요. 학교·회사 계정과 AI별 권한에서 '화면'이 꺼진 계정은 쓰지 않아요.\n\n계정: \(names)",
+                                  "Each step that needs a model sends the whole screen (open mail, messages and documents included) and its button names to the \(model) of the accounts below: up to \(Self.cloudLimit) times a goal, and once more to check it is done. The call keeps no session and the picture is deleted at once. It uses your subscription, a bigger model more. School or work accounts and accounts whose Screen permission is off are never used.\n\nAccounts: \(names)")
+        alert.addButton(withTitle: L("동의하고 사용", "Agree and Use"))
+        alert.addButton(withTitle: L("취소", "Cancel"))
+        guard alert.runModal() == .alertFirstButtonReturn else { return false }
+        EyeConsent.agree(missing.map(\.id), any: any)
+        return true
+    }
+    /// "Claude (개인)": an account as the panel names it.
+    nonisolated static func who(_ account: Account) -> String {
+        account.name.hasPrefix(account.provider.title) ? account.name : "\(account.provider.title) (\(account.name))"
+    }
+    /// "Sonnet 5.5": a pick's model as its account's list names it.
+    nonisolated static func modelTitle(_ pick: CloudPick.Pick) -> String {
+        pick.model.map { model in CloudModels.choices(pick.account).first { $0.id == model }?.title ?? model } ?? pick.account.provider.title
     }
     /// The run conditions of a cloud step: the app's plain ones (no folders, no Mac tools), and for Codex no shell and
     /// no web either, so one answer is one model reply.
@@ -335,11 +523,25 @@ enum EyeBrainMode: String, CaseIterable {
     var cloudTitle: String? { cloud.map { CloudPick.title($0) } }
     var cloudMarks: Int { EyeCloud.marks }
     var cloudOnline: Bool { CloudPick.online }
+    /// Who decides the next step: Auto picks again before each paid call (usage, sign-in, permission may have changed) and
+    /// says when it moved on ("Haiku 못 씀(사용량 0) → Luna"); a picked model is checked again, never replaced.
     func selectCloud() -> String? {
+        switched = nil
         guard let pick = cloudPick() else { return nil }
+        let before = cloud
         cloud = pick
-        return CloudPick.title(pick)
+        guard choice.isAuto, let before, before != pick else { return CloudPick.title(pick) }
+        // Back to an earlier one of the order (its usage came back): no note.
+        let s = source
+        guard let why = EyeCloud.unusable(s.accounts.first { $0.id == before.account.id }, model: before.model ?? "", usage: s.usage, broken: broken)
+        else { return CloudPick.title(pick) }
+        switched = Self.modelTitle(before) + L(" 못 씀(", " unavailable (") + why + ") → " + Self.modelTitle(pick)
+        return Self.modelTitle(before) + L(" 못 씀(", " unavailable (") + why + ") → " + CloudPick.title(pick)
     }
+    /// Auto moved on at the last selectCloud: "Haiku 5.5 못 씀(사용량이 남지 않았어요) → GPT-6-Luna".
+    private var switched: String?
+    /// The model of this step, for the turn's result line ("Sonnet 5.5", "Qwen3.5 4B"), or Auto's move.
+    var modelTitle: String { switched ?? cloud.map(Self.modelTitle) ?? LocalServer.title(for: EyeEngine.model) }
     /// 7/9: Claude's lines go to the loop as each is written (EyeCloud.decideStreaming); ChatGPT's come whole at the end.
     func decideCloud(png: Data, screen: CGSize, goal: String, note: String) -> AsyncStream<EyeCloudEvent> {
         var out: AsyncStream<EyeCloudEvent>.Continuation!
@@ -360,9 +562,8 @@ enum EyeBrainMode: String, CaseIterable {
     }
     /// 9/9: the same account, model and run conditions look at the settled screen once more after a `done` (EyeCloud.check).
     func verifyCloud(png: Data, screen: CGSize, goal: String, done: String) async -> Result<EyeReached, EyeFailure>? {
-        // The account may have lost the screen (its rule turned off, removed, Auto left) since the step: then no check.
-        guard let pick = cloud, brainMode == .auto, CloudPick.online,
-              let now = cloudSource?().accounts.first(where: { $0.id == pick.account.id }), EyeCloud.allowed(now) else { return nil }
+        // Offline: no check (the done is believed, as before). Lost permission stops before this (verifyBlocked).
+        guard let pick = cloud, verifyBlocked() == nil, CloudPick.online else { return nil }   // Auto offline: believed
         let token = DebateCancellation()
         cloudCancel = token
         let run = Self.cloudRun(pick.account)
@@ -374,9 +575,37 @@ enum EyeBrainMode: String, CaseIterable {
     func cancelCloud() {
         cloudCancel?.cancel(); cloudCancel = nil
     }
-    /// The cloud brain cannot answer (offline, no account left): the local model takes over when installed. The words for
-    /// the turn's result.
-    func fallBackToLocal(_ why: String) -> String {
+    /// 9/9: the step's model must check its own done; the account lost the screen since the step (its rule turned off,
+    /// removed) or the user moved to the local model: why no check may run, so the done is not believed.
+    func verifyBlocked() -> String? {
+        guard let pick = cloud else { return L("클라우드 모델이 아니에요", "Not a cloud model") }
+        // A picked model checks its own done or none does: offline, no usage or signed out ends here too.
+        if choice.isFixedCloud, let why = pickedProblem { return why }
+        guard let now = source.accounts.first(where: { $0.id == pick.account.id }) else { return L("계정이 없어요 (삭제됨)", "The account is gone") }
+        return EyeCloud.allowed(now) ? nil : L("AI별 권한에서 '화면'이 꺼졌어요", "Screen was turned off in AI Settings")
+    }
+    /// The menu's Check Again: models greyed out by a refused call get another try, and the lists are read again;
+    /// nothing is sent (the next step checks connection, permission and usage).
+    func recheck() {
+        broken = [:]
+        for account in source.accounts where [.claude, .codex].contains(account.provider) && !account.isSchool { CloudModels.refreshCatalog(account) }
+        objectWillChange.send(); panel.refresh()
+        say(pickedProblem.map { L("아직 못 씀: ", "Still unavailable: ") + $0 } ?? L("다시 확인했어요", "Checked again"))
+    }
+    /// A cloud call failed: a model that needs usage credits is greyed out. True when Auto has another model to try now.
+    func cloudFailed(_ why: String) -> Bool {
+        guard EyeCloud.needsCredits(why), let pick = cloud, let model = pick.model else { return false }
+        broken[EyeCloud.key(pick.account, model)] = L("usage credits가 필요해요", "Needs usage credits")
+        panel.refresh()
+        return choice.isAuto && cloudPick() != nil
+    }
+    /// The cloud brain cannot answer (offline, no account left). Auto: the local model takes over when installed. A
+    /// model the user picked: it stops with why, nothing else is called. The words for the turn's result.
+    func cloudUnavailable(_ why: String) -> String {
+        if choice.isFixedCloud {
+            return why + " · " + (pickedProblem ?? cloudMissing) + " · "
+                + L("다른 계정·모델로 보내지 않았어. 패널의 모델 메뉴에서 [다시 확인]하거나 모델을 바꿔줘.", "Nothing was sent to another account or model. Use Check Again or pick another model in the panel's model menu.")
+        }
         // No local model: Auto stays, and the next request tries the cloud again (back online, usage reset).
         guard localReady else { return why + " · " + cloudMissing }
         cloud = nil
@@ -580,7 +809,7 @@ private final class EyeWindow: NSPanel {
 // The panel: Spotlight-like, it takes typing without making AI Illuminati the front app, so the app the user was in
 // stays in front for Eye to act on. AI Illuminati's windows are left out of Eye's screen, so the panel never counts as
 // a change, and MacControl never clicks it.
-@MainActor final class EyePanel: NSObject, NSTextFieldDelegate, NSWindowDelegate {
+@MainActor final class EyePanel: NSObject, NSTextFieldDelegate, NSWindowDelegate, NSMenuDelegate {
     private unowned let controller: EyeController
     private var window: NSPanel?
     private var pill: NSPanel?
@@ -732,9 +961,14 @@ private final class EyeWindow: NSPanel {
         understoodLine.textColor = .secondaryLabelColor
         power.bezelStyle = .rounded; power.controlSize = .small; power.target = self; power.action = #selector(powerPressed)
         setup.bezelStyle = .rounded; setup.controlSize = .small; setup.target = self; setup.action = #selector(setupPressed)
+        // One menu for every model (EyeModelSettings.swift): rebuilt each time it opens, its button names the choice.
         model.controlSize = .small
-        model.addItems(withTitles: EyeEngine.choices.map { LocalServer.title(for: $0) })
-        model.target = self; model.action = #selector(modelPicked)
+        model.pullsDown = true
+        model.menu?.delegate = self
+        model.cell?.lineBreakMode = .byTruncatingMiddle
+        model.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        model.widthAnchor.constraint(lessThanOrEqualToConstant: 330).isActive = true
+        model.setAccessibilityLabel(L("판단 모델", "Model"))
         speedPicker.controlSize = .small
         speedPicker.addItems(withTitles: EyeSpeed.allCases.map(\.title))
         speedPicker.target = self; speedPicker.action = #selector(speedPicked)
@@ -837,18 +1071,18 @@ private final class EyeWindow: NSPanel {
         guard window != nil else { return }
         let engine = EyeEngine.engineReady, repo = EyeEngine.model, have = EyeEngine.modelReady(repo)
         let cloudReady = c.cloud != nil || (!c.isOn && c.cloudPick() != nil)
-        // The list grows when a vision model is added for Eye in the models window.
-        let choices = EyeEngine.choices, titles = choices.map { LocalServer.title(for: $0) }
-        if model.itemTitles != titles { model.removeAllItems(); model.addItems(withTitles: titles) }
-        model.selectItem(at: choices.firstIndex(of: repo) ?? 0)
+        if model.numberOfItems == 0 { model.addItem(withTitle: "") }
+        model.setTitle(c.choiceTitle)
+        model.toolTip = c.canSwitch ? c.brainLine : L("작업 중에는 모델을 바꿀 수 없어요", "The model is locked while Eye works")
         speedPicker.selectItem(at: EyeSpeed.allCases.firstIndex(of: c.speed) ?? 1)
         stop.isEnabled = c.state == .working
         setup.isEnabled = !c.busy && !c.isOn
-        model.isEnabled = setup.isEnabled
-        setup.isHidden = (engine && have) || cloudReady   // the local model is then only the offline fallback
+        model.isEnabled = c.canSwitch
+        setup.isHidden = (engine && have) || cloudReady || c.choice.isFixedCloud   // the local model is then only the offline fallback
         setup.title = !engine ? L("엔진 설치", "Install Engine") : L("모델 받기", "Get Model")
         power.title = c.isOn ? L("끄기", "Turn Off") : L("켜기", "Turn On")
-        power.isEnabled = c.isOn || ((engine && have) || cloudReady) && !c.busy
+        // A picked cloud model that cannot answer still turns on far enough to say why.
+        power.isEnabled = c.isOn || ((engine && have) || cloudReady || c.choice.isFixedCloud) && !c.busy
         goal.isEnabled = true
         mic.isHidden = !c.voiceAvailable
         mic.image = NSImage(systemSymbolName: c.voiceWanted ? "mic.fill" : "mic.slash", accessibilityDescription: L("마이크", "Mic"))
@@ -866,9 +1100,11 @@ private final class EyeWindow: NSPanel {
         case .failed: title = "⚠︎ " + L("멈춤", "Stopped")
         }
         let open = c.turns.last.map { !$0.outcome.terminal } ?? false
-        // B1: while the cloud brain is on, the panel always says the screen leaves this Mac and to whom.
-        let sent = c.isOn ? c.cloud.map { "☁︎ " + L("외부 전송 · ", "Sent out · ") + CloudPick.title($0) } : nil
-        state.stringValue = title + (sent.map { " · " + $0 } ?? "") + (open || c.status.isEmpty ? "" : " · " + c.status)
+        // B1: while the cloud brain is on, the panel always says the screen leaves this Mac and to whom (the model is
+        // on the second line); a local model says nothing leaves.
+        let sent = c.isOn ? c.cloud.map { "☁︎ " + L("화면 전송: ", "Screen to: ") + EyeController.who($0.account) } : nil
+        let kept = c.isOn && c.cloud == nil ? L("외부 전송 없음", "Stays on this Mac") : nil
+        state.stringValue = title + ((sent ?? kept).map { " · " + $0 } ?? "") + (open || c.status.isEmpty ? "" : " · " + c.status)
         state.toolTip = [sent ?? "", c.status, c.lagSummary].filter { !$0.isEmpty }.joined(separator: "\n")
         let lines = Self.lines(c.turns.last, hearing: c.hearing, silent: c.turns.silent(now: Date()))
         heardLine.stringValue = lines.heard
@@ -902,7 +1138,7 @@ private final class EyeWindow: NSPanel {
         guard let turn else { return (heard, "", "") }
         let understood = !turn.understood.isEmpty ? turn.steps
             : turn.outcome.terminal ? "" : "→ " + L("화면을 보고 판단", "Deciding from the screen")
-        let result = turn.outcome.line + (silent ? " · " + L("생각하는 중", "still thinking") : "")
+        let result = turn.outcome.line + (turn.model.map { " · " + $0 } ?? "") + (silent ? " · " + L("생각하는 중", "still thinking") : "")
         return (heard, understood, result)
     }
 
@@ -919,10 +1155,12 @@ private final class EyeWindow: NSPanel {
     }
     @objc private func powerPressed() { controller.isOn ? controller.turnOff() : controller.turnOn() }
     @objc private func setupPressed() { EyeEngine.engineReady ? controller.pullModel() : controller.install() }
-    @objc private func modelPicked() {
-        let i = model.indexOfSelectedItem
-        let choices = EyeEngine.choices
-        if choices.indices.contains(i) { controller.objectWillChange.send(); EyeEngine.model = choices[i] }
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        EyeModelMenu.fill(menu, rows: controller.menuRows(), title: controller.choiceTitle, target: self, action: #selector(modelPicked(_:)))
+    }
+    @objc private func modelPicked(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String, let row = controller.menuRows().first(where: { $0.id == id }) else { return }
+        controller.picked(row)
         refresh()
     }
     @objc private func speedPicked() {

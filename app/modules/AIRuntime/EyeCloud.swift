@@ -5,9 +5,10 @@ import UniformTypeIdentifiers
 import AIAccounts
 import AILocalization
 
-// Eye of Providence's cloud brain: when the user chose Auto (Settings › Eye) and a personal Claude or ChatGPT account
-// allows the screen, each step sends the whole screen once, with the numbered controls, to that account's smallest model
-// (CloudPick: Claude Haiku, else a small ChatGPT model, low effort) and reads back up to `most` actions, one per line, in
+// Eye of Providence's cloud brain: when the user chose a cloud model (Settings › Eye or the panel's menu: Auto · fast,
+// CloudPick's Claude Haiku else a small ChatGPT model; Auto · accurate, Sonnet else Terra or Sol; or one account's model)
+// and a personal Claude or ChatGPT account allows the screen, each step sends the whole screen once, with the numbered
+// controls, to that model at low effort and reads back up to `most` actions, one per line, in
 // the same JSON the local model writes (EyeEngine.Answer), so the App's checks and cards stay the same. Offline, or no
 // such account, the local model answers (EyeEngine). Nothing is kept: Claude runs with --no-session-persistence and
 // Codex with --ephemeral (no session, no progress), and the picture is a 0600 file in a 0700 folder of this call, removed
@@ -34,10 +35,144 @@ public enum EyeCloud {
     }
 
     /// The account and model for the next step; nil when offline or no account may (Eye then uses its local model).
-    public static func pick(_ accounts: [Account], usage: [String: AIUsage], online: Bool = CloudPick.online,
-                            models: (Account) -> [String] = { CloudModels.choices($0).map(\.id) }) -> CloudPick.Pick? {
+    /// Auto · fast is the chat's cheapest pick (Claude Haiku, then a small ChatGPT model); Auto · accurate is Claude
+    /// Sonnet, then a mid ChatGPT model (`midModel`: Terra, else Sol), an account without one skipped. Of each kind the
+    /// account with the most usage left. `consented`: the accounts the user agreed to send the screen to (the App's).
+    public static func pick(_ accounts: [Account], usage: [String: AIUsage], online: Bool = CloudPick.online, accurate: Bool = false,
+                            models: (Account) -> [String] = { CloudModels.choices($0).map(\.id) },
+                            consented: (Account) -> Bool = { _ in true }) -> CloudPick.Pick? {
         guard online else { return nil }
-        return CloudPick.best(accounts, usage: usage, providers: [.claude, .codex], allowed: allowed, models: models)
+        return withoutActuallyEscaping(consented) { consented in
+            let may: (Account) -> Bool = { allowed($0) && consented($0) }
+            return accurate ? mid(accounts, usage: usage, allowed: may, models: models)
+                : CloudPick.best(accounts, usage: usage, providers: [.claude, .codex], allowed: may, models: models)
+        }
+    }
+    private static func mid(_ accounts: [Account], usage: [String: AIUsage], allowed may: (Account) -> Bool,
+                            models: (Account) -> [String]) -> CloudPick.Pick? {
+        // Not CloudPick.best: the chat's message judge shares it and must stay on the small models.
+        func left(_ account: Account) -> Double { usage[account.id]?.leftNow ?? 50 }
+        for provider in [Account.Provider.claude, .codex] {
+            let ready = accounts.enumerated().filter { $0.element.provider == provider && may($0.element) && usage[$0.element.id]?.needsLogin != true && left($0.element) > 0 }
+                .sorted { left($0.element) != left($1.element) ? left($0.element) > left($1.element) : $0.offset < $1.offset }.map(\.element)
+            for account in ready {
+                if provider == .claude { return CloudPick.Pick(account: account, model: "sonnet", effort: "low") }
+                if let mid = midModel(models(account)) { return CloudPick.Pick(account: account, model: mid, effort: "low") }
+            }
+        }
+        return nil
+    }
+
+    // MARK: The model the user picked (Settings › Eye, the panel's menu)
+
+    /// Name words of mid ChatGPT models for Auto · accurate, in order: both answered all 20 bench steps (2026-12), Terra
+    /// (made for screen work) faster.
+    public static let midWords = ["terra", "sol"]
+    /// The first mid model a catalog lists; nil: none. Whole parts of the name only, as CloudPick.smallModel.
+    public static func midModel(_ ids: [String]) -> String? {
+        for word in midWords { if let id = ids.first(where: { parts($0).contains(word) }) { return id } }
+        return nil
+    }
+    static func parts(_ id: String) -> [String] { id.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init) }
+    /// Catalog models that cannot read a screen and answer in text (pictures, voice, search): never in Eye's menu.
+    static let notForEye = ["image", "audio", "realtime", "tts", "transcribe", "embedding", "search"]
+    /// Whether Eye can send the screen to this model of this kind of account (Claude's four, ChatGPT's text models).
+    public static func supports(_ provider: Account.Provider, model: String) -> Bool {
+        switch provider {
+        case .claude: return true
+        case .codex: return Set(parts(model)).isDisjoint(with: notForEye)
+        case .gemini, .ollama: return false
+        }
+    }
+
+    /// Why this account and model cannot take the screen now, in the user's words; nil when it can. The panel's menu,
+    /// the settings card and every step of a model the user picked ask this same question, so a model the menu offers is
+    /// one the step may call. `broken`: "<account id>|<model>" → why, models that refused a call (usage credits).
+    /// It checks no picture: nothing is sent.
+    public static func unusable(_ account: Account?, model: String, usage: [String: AIUsage], online: Bool = CloudPick.online,
+                                broken: [String: String] = [:],
+                                models: (Account) -> [String] = { CloudModels.choices($0).map(\.id) }) -> String? {
+        guard let account else { return L("계정이 없어요 (삭제됨)", "The account is gone") }
+        if account.isSchool { return L("학교·회사 계정은 화면을 받지 않아요", "School and work accounts never get the screen") }
+        guard supports(account.provider, model: model) else {
+            return account.provider == .gemini ? L("Gemini는 지원하지 않아요", "Gemini is not supported") : L("화면을 읽지 못하는 모델이에요", "This model cannot read the screen")
+        }
+        if AICapabilities.rule(account, .screen) == .off { return L("AI별 권한에서 '화면'이 꺼져 있어요", "Screen is off in AI Settings") }
+        if let why = broken[key(account, model)] { return why }
+        let listed = models(account)
+        if !listed.isEmpty, !listed.contains(model) { return L("이 계정의 모델 목록에 없어요", "Not in this account's model list") }
+        guard online else { return L("오프라인이에요", "Offline") }
+        if usage[account.id]?.needsLogin == true { return L("다시 로그인해야 해요", "Sign in again") }
+        if let left = usage[account.id]?.leftNow, left <= 0 { return L("사용량이 남지 않았어요", "No usage left") }
+        return nil
+    }
+    /// The key of `broken`.
+    public static func key(_ account: Account, _ model: String) -> String { account.id + "|" + model }
+    /// A reply or failure that says the model needs usage credits (Claude Fable on a subscription answers this as text).
+    public static func needsCredits(_ text: String) -> Bool { text.lowercased().contains("usage credits") }
+
+    /// One model in the menu: its account, id, title, bench tag and why it cannot be picked now (nil: it can).
+    public struct Entry: Equatable {
+        public let account: Account, model: String, title: String, tag: Tag?, unusable: String?
+        public static func == (a: Entry, b: Entry) -> Bool {
+            a.account.id == b.account.id && a.model == b.model && a.title == b.title && a.tag == b.tag && a.unusable == b.unusable
+        }
+    }
+    /// The menu's cloud models: each personal Claude or ChatGPT account (in the accounts' order) with every model its list
+    /// has that Eye supports. School accounts and Gemini have no entries (`excluded` names them).
+    public static func entries(_ accounts: [Account], usage: [String: AIUsage], online: Bool = CloudPick.online, broken: [String: String] = [:],
+                               choices: (Account) -> [CloudModels.Choice] = CloudModels.choices) -> [Entry] {
+        accounts.filter { [.claude, .codex].contains($0.provider) && !$0.isSchool }.flatMap { account -> [Entry] in
+            let list = choices(account), ids = list.map(\.id)
+            return list.filter { supports(account.provider, model: $0.id) }.map { choice in
+                Entry(account: account, model: choice.id, title: choice.title, tag: tag(choice.id),
+                      unusable: unusable(account, model: choice.id, usage: usage, online: online, broken: broken, models: { _ in ids }))
+            }
+        }
+    }
+    /// Accounts that never get Eye's screen, with why: school or work, and Gemini (it reads pictures through a tool).
+    public static func excluded(_ accounts: [Account]) -> [(account: Account, why: String)] {
+        accounts.compactMap { account in
+            if account.provider == .ollama { return nil }
+            if account.isSchool { return (account, L("학교 계정은 화면을 받지 않음", "School accounts never get the screen")) }
+            if account.provider == .gemini { return (account, L("지원 안 함", "Not supported")) }
+            return nil
+        }
+    }
+
+    /// A model's tag in the menu, from the 2026-12 bench (`bench`); nil for a model it did not measure.
+    public enum Tag: String, Sendable {
+        case fast, accurate, recommended, heavy, bestLocal, light
+        public var title: String {
+            switch self {
+            case .fast: return L("빠름", "Fast")
+            case .accurate: return L("정확", "Accurate")
+            case .recommended: return L("추천", "Recommended")
+            case .heavy: return L("사용량 많음", "Uses more")
+            case .bestLocal: return L("로컬 중 최고", "Best local")
+            case .light: return L("가벼움", "Light")
+            }
+        }
+    }
+    /// Bench of 2026-12 (20 still screens, the first action, this prompt, 60 marks, effort low): name word → (right of 20,
+    /// median seconds per step, tag). Local Qwen3.5 sizes are matched with "qwen3", "5" and the size.
+    static let bench: [(words: [String], right: Int, seconds: Double, tag: Tag?)] = [
+        (["haiku"], 17, 2.2, .fast), (["sonnet"], 20, 2.9, .recommended), (["opus"], 20, 3.4, .heavy),
+        (["luna"], 18, 4.5, .fast), (["terra"], 20, 4.0, .accurate), (["sol"], 20, 4.4, .accurate), (["astra"], 20, 5.7, .heavy),
+        (["qwen3", "5", "9b"], 13, 16.4, .bestLocal), (["qwen3", "5", "4b"], 9, 6.3, nil), (["qwen3", "5", "2b"], 4, 2.3, .light),
+    ]
+    static func measured(_ model: String) -> (words: [String], right: Int, seconds: Double, tag: Tag?)? {
+        let have = Set(parts(model))
+        return bench.first { Set($0.words).isSubset(of: have) }
+    }
+    /// The bench tag of a cloud model id or a local repo; nil when the bench has none.
+    public static func tag(_ model: String) -> Tag? { measured(model)?.tag }
+    /// The tooltip: the bench's numbers and what they are; nil when the bench has none.
+    public static func benchNote(_ model: String, title: String) -> String? {
+        measured(model).map { b in
+            L("\(title) · \(b.right)/20 · 한 걸음 \(String(format: "%.1f", b.seconds))초 · 2026-12 정지 화면 첫 행동 20문제 · 여러 걸음 성공률은 아직 안 잼",
+              "\(title) · \(b.right)/20 · \(String(format: "%.1f", b.seconds)) s a step · 2026-12, the first action on 20 still screens · whole tasks not measured yet")
+        }
     }
 
     /// What the cloud model reads: the rules (the local model's, mlx_eye/engine.py SYSTEM, for one picture of the whole
@@ -273,6 +408,9 @@ public enum EyeCloud {
             Answerer.stream(pick.account, prompt: asked, timeout: wait, cancellation: cancellation, images: [file], run: conditions, onText: onText)
         } ?? Answerer.ask(pick.account, prompt: asked, timeout: wait, cancellation: cancellation, images: [file], run: conditions)
         switch result {
+        // Fable on a subscription answers this as its reply: a failure, so the App greys the model out.
+        case .success(let text) where needsCredits(text) && EyeCloud.parseAll(text, screen: CGSize(width: 1000, height: 1000)).isEmpty:
+            return .failure(EyeEngine.Failure(message: L("이 모델은 usage credits가 필요해요", "This model needs usage credits")))
         case .success(let text): return .success(text)
         case .failure(.timedOut): return .failure(EyeEngine.Failure(message: L("클라우드 답이 늦어요.", "The cloud model did not answer in time.")))
         case .failure(.missingTool): return .failure(EyeEngine.Failure(message: L("\(pick.account.provider.title) 도구가 없어요.", "\(pick.account.provider.title)'s tool is missing.")))

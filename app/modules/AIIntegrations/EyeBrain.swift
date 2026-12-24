@@ -88,6 +88,10 @@ public struct EyeAnswer: Sendable {
     var cloudMarks: Int { get }
     var cloudOnline: Bool { get }
     var cloudTitle: String? { get }
+    /// The model of the step about to be decided (cloud or local), for the turn's result line.
+    var modelTitle: String { get }
+    /// Before each paid call: who answers (Auto picks again and names a change; a model the user picked is checked
+    /// again). nil: none may now, and `cloudUnavailable` says what happens.
     func selectCloud() -> String?
     /// One paid call as it goes (7/9): Claude's lines while it writes on, then the end (EyeCloudEvent); the loop runs the
     /// first line at once and the others one by one (6/9). `cancelCloud` stops it.
@@ -95,8 +99,16 @@ public struct EyeAnswer: Sendable {
     /// 9/9: the model said `done` (its text); the same account and model look at the settled screen once more and say
     /// whether the goal is reached. nil when it was cancelled (`cancelCloud`) or no cloud model is picked.
     func verifyCloud(png: Data, screen: CGSize, goal: String, done: String) async -> Result<EyeReached, EyeFailure>?
+    /// 9/9: why the done's check may not run (the account lost the screen since the step); nil when it may. Then the
+    /// goal fails as not checked: never believed, never sent to another account.
+    func verifyBlocked() -> String?
     func cancelCloud()
-    func fallBackToLocal(_ why: String) -> String
+    /// A cloud call failed (its message): the App greys out a model that needs usage credits. True: Auto has another
+    /// model, so the loop looks again; false: the step fails with the message.
+    func cloudFailed(_ why: String) -> Bool
+    /// No cloud model may answer now: the App decides. Auto moves to the local model; a model the user picked stops and
+    /// nothing else is called. The words of the turn's result.
+    func cloudUnavailable(_ why: String) -> String
 }
 
 /// 7/9: one cloud call as it goes: lines already written (in order, each once), then its end: every answer (the lines

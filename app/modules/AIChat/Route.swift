@@ -370,7 +370,7 @@ struct RouteJudge {
     let account: Account
     let model: String?
     let effort: String?
-    var local: Bool { account.provider == .ollama }
+    var local: Bool { account.isLocal }
 
     // The small-model words and pick are AIRuntime's CloudPick, shared with Eye of Providence.
     static var smallWords: [String] { CloudPick.smallWords }
@@ -384,11 +384,13 @@ struct RouteJudge {
     static func pick(_ accounts: [Account], usage: [String: AIUsage], online: Bool, allowed: (Account) -> Bool,
                      models: (Account) -> [String], googleReachable: () -> Bool,
                      answerer: Account?, tier: (Account) -> LocalModel.Tier) -> RouteJudge? {
-        if online, let best = CloudPick.best(accounts, usage: usage, providers: [.claude, .codex, .gemini], allowed: allowed,
+        // Provider declaration order is the judge preference order.
+        let cloud = Account.Provider.allCases.filter { $0.traits.kind == .cloud }
+        if online, let best = CloudPick.best(accounts, usage: usage, providers: cloud, allowed: allowed,
                                              models: models, googleReachable: googleReachable) {
             return RouteJudge(account: best.account, model: best.model, effort: best.effort)
         }
-        if let answerer, answerer.provider == .ollama, allowed(answerer), tier(answerer) == .large {
+        if let answerer, answerer.isLocal, allowed(answerer), tier(answerer) == .large {
             return RouteJudge(account: answerer, model: nil, effort: nil)
         }
         return nil
@@ -405,7 +407,7 @@ public enum RouteJudging {
 
     // Without a chat's company lock and without asking Google (the main thread): Gemini is named as "when it answers".
     public static func status(_ accounts: [Account], usage: [String: AIUsage]) -> String {
-        let judge = RouteJudge.pick(accounts, usage: usage, online: RouteJudge.online, allowed: { $0.provider != .ollama },
+        let judge = RouteJudge.pick(accounts, usage: usage, online: RouteJudge.online, allowed: { $0.isCloud },
                                     models: { CloudModels.choices($0).map(\.id) }, googleReachable: { true }, answerer: nil, tier: { _ in .small })
         guard let judge else {
             return L("판정할 AI가 없어요 · 규칙으로 정해요(로컬 모델이 답할 땐 16B 이상이면 그 모델이 판정)",
@@ -424,7 +426,7 @@ extension Discussion {
     func routeJudgeFor(room: UUID, answerer: Account?) -> RouteJudge? {
         if RouteJudging.rulesOnly { return nil }
         return RouteJudge.pick(model.accounts, usage: model.latestUsage, online: RouteJudge.online,
-                        allowed: { self.permits($0, room: room) && ($0.provider != .ollama || self.model.localEnabled) },
+                        allowed: { self.permits($0, room: room) && ($0.isCloud || self.model.localEnabled) },
                         models: { CloudModels.choices($0).map(\.id) }, googleReachable: GeminiUsage.googleReachable,
                         answerer: answerer, tier: { LocalModel.tier($0) })
     }
@@ -668,7 +670,7 @@ extension Discussion {
 
     // The answerer with the most usage left; a model on this Mac and accounts signed out or out of usage do not sum up.
     static func digestWriter(_ answered: [Account], usage: [String: AIUsage]) -> Account? {
-        answered.filter { $0.provider != .ollama && usage[$0.id]?.needsLogin != true && (usage[$0.id]?.leftNow ?? 50) > 0 }
+        answered.filter { $0.isCloud && usage[$0.id]?.needsLogin != true && (usage[$0.id]?.leftNow ?? 50) > 0 }
             .max { (usage[$0.id]?.leftNow ?? 50) < (usage[$1.id]?.leftNow ?? 50) }
     }
 

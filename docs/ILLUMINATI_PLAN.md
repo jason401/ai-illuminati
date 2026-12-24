@@ -124,7 +124,7 @@ Illuminati  (계정 1개, provider rawValue는 그대로 "ollama")
 | 회의·여러 의견·투표 (`meets`, `meetingTeam`) | `.ollama` 빠짐 | 들어감. 직접 부를 때도 "Illuminati 켬"(`localEnabled`) 검사는 남김 (Meeting.swift:34) |
 | 회의 진행자 (Meeting.swift:151) | 클라우드 우선 | 다른 AI와 같은 순위 규칙 |
 | 자동 답 후보·TODO 짝 (`AutoPick.candidates` Solo.swift:93, `todoCrew` 58) | `.ollama` 빠짐 | 들어감, 순위는 아래 "자동 순위" |
-| 검수·프로젝트 작업 (`Solo.crew`, `ProjectChat.eligible` 556, `Peer.kinds`, `Delegate.subTeam` 170) | 로컬은 검수 안 함, 하위방 안 감 | 다른 AI와 같음 |
+| 검수·프로젝트 작업 (`Solo.crew`, `ProjectChat.eligible` 556, `Peer.kinds`는 A2a에서 삭제하고 `Peer.available`의 `isCloud`로 대체, `Delegate.subTeam` 170) | 로컬은 검수 안 함, 하위방 안 감 | 다른 AI와 같음 |
 | TODO (`TodoChatsApp.swift:32,52,121`) | `local-ok`만 | 다른 AI와 같음. 시작할 때 모델 고정 |
 | 맥 조작 (`MacControl.enabled`, MacControl.swift:19) | `.ollama` 막힘 | 권한 칸을 따름 |
 | ask_ai 받는 쪽 | 로컬 없음 | 들어감 |

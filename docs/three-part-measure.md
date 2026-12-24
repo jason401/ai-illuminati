@@ -224,3 +224,17 @@ G5는 문자열 보간 `\(...)` 안의 코드까지 가린다. 예를 들어 AIC
 | `app/macos/AssistantApp.swift` | 1/1 | 2 | 11 | 2 | 15 |
 | `app/macos/ToolHub.swift` | 1/1 | 0 | 2 | 0 | 2 |
 | **합계** | **34/110** | **283** | **225** | **67** | **575** |
+
+## A2 남은 것
+
+A2a에서 G8 기준 provider 상수는 네 파일 합계 65 → 7건이다. AIChat 전체는 191 → 133건,
+G8 전체는 575 → 517건이다. 집계에서 빠지는 `Debate.swift` 문자열 보간의 로컬 판정 3곳도 `isLocal`로 바꿨다.
+
+- `Solo.swift` (42 → 2) · `spaceDrawers`는 지정한 그림 계정이 없을 때 Codex만 후보로 쓴다.
+  `composeInstruction`의 Claude 전용 “Run commands only to look”은 9/40에서 어댑터의 `promptNotes`로 옮긴다.
+  `runSolo`의 YouTube 계정 선택은 `traits.youtube`을 쓰고 Gemini 안내 문구와 도구 설명은 유지했다.
+  `spaceDrawers`는 `traits.paints`를 쓴다. 다음 A2 대상인 `Pictures.swift`와 `Discussion.swift`에는 같은 판정을 하는 `Pictures.paints`가 남아 있다.
+- `Route.swift` (9 → 1) · `RouteJudging.status`의 Gemini 전용 Google 연결 안내를 유지했다.
+  `RouteJudge.pick`은 클라우드 provider를 선언 순서(Claude → Codex → Gemini)로 시도한다. 이 순서는 `testRouteJudged`가 검사한다.
+- `Debate.swift` (5 → 4) · `Discussion.aiNames`의 네 키는 사용자가 부른 이름과 별칭을 각 provider에 연결한다.
+- `Peer.swift` (9 → 0) · `choose`와 `pick`에서 다른 회사를 우선하거나 회사별로 한 명씩 고르는 비교는 유지했다.

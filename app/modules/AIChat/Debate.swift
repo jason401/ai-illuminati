@@ -159,7 +159,7 @@ extension Discussion {
     }
 
     private func debateSpeech(_ account: Account, rules: String, focus: String, transcript: String, opening: Bool, cleanup: Bool) -> String {
-        if account.provider == .ollama && !LocalModel.fullPrompt(Illuminati.resolve(account).account) {
+        if account.isLocal && !LocalModel.fullPrompt(Illuminati.resolve(account).account) {
             return localSpeech(account, focus: focus, transcript: transcript, opening: opening, cleanup: cleanup)
         }
         return """
@@ -170,7 +170,7 @@ extension Discussion {
         Speak only as yourself. Never write, imagine, or quote a statement on another AI's behalf.
         \(SpeechLength.rule(activeSpeechLength)) (this overrides other length rules).
         Speak in \(cleanup ? L("Korean", "English") : "the language of the latest user message unless they request another language").
-        \(cleanup ? "" : account.provider == .ollama ? Self.localSearchRule : Self.searchRule)
+        \(cleanup ? "" : account.isLocal ? Self.localSearchRule : Self.searchRule)
         \(activeAdversarial ? "This is a critical debate: identify the strongest opposing interpretation, concrete failure cases and missing controls in other claims. Defend claims with evidence, rebut ideas rigorously, never attack people or invent disagreement. Do not agree merely to end the discussion." : "")
         \(opening
             ? "This is the opening round: every AI answers at the same time without seeing the others. Give your best answer to the question with its main reason."
@@ -181,7 +181,7 @@ extension Discussion {
               When another AI is right, say so briefly and build on it. Change your own view freely if the discussion shows a better one.
               No attacks, no repeating, no separate summary.
               """)
-        \(cleanup ? "Use only the project material supplied above. Do not change files or run commands." : account.provider == .ollama
+        \(cleanup ? "Use only the project material supplied above. Do not change files or run commands." : account.isLocal
             ? (activeMeeting ? "This is a meeting: you may read the folders listed above (read only). Do not change files or run commands." : "Do not change files or run commands.")
             : activeMeeting ? "This is a meeting: you may read the folders listed above (read only) and search the web. Do not change files or run commands."
             : "Use only web search and reading web pages. Do not change files or run commands.")
@@ -289,7 +289,7 @@ extension Discussion {
                contradicted with another source counts as verified. Saying "unverified" without searching does not make it unverified.
             2. Find the most important thing the answer still lacks: missing evidence or data, an unchecked number, an unanswered part of
                the question, a perspective nobody covered, or a real disagreement that changes the answer.
-            3. Give that as a task to the AI best placed to do it. \(Self.searchNote(team.filter { $0.provider == .ollama }.map(key)))
+            3. Give that as a task to the AI best placed to do it. \(Self.searchNote(team.filter { $0.isLocal }.map(key)))
                The focus is a task ("search…", "find…", "calculate…", "propose…", "check…"),
                never "rebut X". One or two sentences, under 250 characters.
             If the latest user message asks for a particular AI to speak, give that AI the turn.

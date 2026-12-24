@@ -255,7 +255,7 @@ A~C는 모듈을 새로 만들지 않는다(C4 빼고). 동작이 같아야 통�
 - `tools/check_modules.py`에 fast 검사 하나를 추가한다. `tools/model_access.txt`(새 파일)의 규칙을 읽는다: `범위<TAB>금지 이름 정규식<TAB>이유`.
   ```
   app/modules/AIChat	\b(CloudPick|EyeEngine|EyeCloud|ImageEngine|PictureSettings|LocalModel|LocalChat|LocalGauge|LocalWatch|LocalStats|LocalHands|MLXCluster|CloudModels|CloudEffort|NativeSessions|Answerer)\b	창구(ModelHub)로
-  app/modules/AIChat	(?<![\w"/~])\.(claude|codex|gemini|ollama)\b	provider 상수 대신 info.kind / abilities
+  app/modules/AIChat	(?<![\w"/~])\.(claude|codex|gemini|ollama)\b|\bProvider\.(claude|codex|gemini|ollama)\b	provider 상수 대신 info.kind / abilities
   app/modules/AIChat	\bIlluminati\.(?!id\b|name\b)	로컬 AI 항목은 info/models로
   app/modules/AIIntegrations/Eye*.swift	(같은 목록)
   app/modules/AIProjects	(같은 목록)
@@ -266,7 +266,7 @@ A~C는 모듈을 새로 만들지 않는다(C4 빼고). 동작이 같아야 통�
   app/macos/ToolHub.swift	(같은 목록)
   ```
 - App의 **모델 화면과 시작 코드**(ModelsEngines, ModelsRoles, LocalModels, MLXModels, LocalHUD, Login의 Ollama 설치, UsagePanel, MenuCards, TokenStats, Settings의 로컬 모델 탭, main.swift의 시작·종료)는 ①의 관리 화면이라 범위에서 뺀다. 그 목록은 `tools/model_access.txt`에 이유와 함께 적는다.
-- 매칭 전에 주석과 문자열을 지운다(G5가 쓰는 방식). `~/.claude` 경로 문자열이 걸리지 않게. 반대로 `Account.Provider.claude`처럼 이름을 붙인 형태는 걸리게. 이 두 경우를 검사 자체의 테스트(`tools/test_module_dependencies.py` 옆)에 넣는다.
+- 매칭 전에 주석과 문자열을 지운다(G5가 쓰는 방식). `~/.claude` 경로 문자열이 걸리지 않게. 반대로 `Account.Provider.claude`처럼 이름을 붙인 형태는 걸리게(앞 글자가 `r`이라 첫 식의 lookbehind에 빠지므로 `\bProvider\.` 식을 따로 둔다). 이 두 경우를 검사 자체의 테스트(`tools/test_module_dependencies.py` 옆)에 넣는다.
 - 처음에는 G4처럼 **경고만** 하고 파일별 개수를 찍는다. 이 숫자가 B·C 단계의 진행 막대가 된다. 0이 된 범위부터 실패로 바꾼다(B9, C6. 매번 승인).
 - D4 뒤에도 남긴다. graph가 AICloud·AILocal import는 막지만, AIRuntime에 남는 public 이름(예: 창구 아래의 Answerer 잔여)이나 App 기능 연결 파일은 graph로 못 막는다.
 - 완료: `zsh tools/check_modules.sh`가 개수를 찍고, `tools/module_guard.sha256` 갱신, MODULES.md Guards 표에 G8 줄 추가.
@@ -397,7 +397,7 @@ A1~A6은 `docs/MODEL_HUB_PLAN.md` M8·M9와 같다. 그 문서의 "바꾸는 곳
 **C2b Eye 실행을 창구로**
 - `LocalEyeBrain`(30~115행)은 `ModelHub.screenSession(eye.pointer 모델)` 위에서 Eye 타입으로 바꾸는 일만 남긴다.
 - `decideCloud`(546~561행)·`verifyCloud`(563~580행): `ModelHub.stream(ref, request)`·`ask(ref, request)` + `EyePrompt`. `request.ephemeral = true`, 그림은 `request.images`. `EyeCloud.decide/decideStreaming/check`와 `Answerer.chatDir` 사용(397행)이 없어진다.
-- `EyeCheck.swift`(67줄, 고정 화면 채점)는 Eye의 평가 도구라 AIIntegrations로 옮기고(C4에서 AIEye로), 로컬 실행은 `screenSession`으로.
+- `EyeCheck.swift`(67줄, 고정 화면 채점)는 이 단계에서 AIRuntime에 둔다. AIIntegrations는 AIRuntime를 직접 import할 수 없어서(graph의 `AIRuntime*`은 인터페이스만) 옮기면 `ModelHub.screenSession`을 못 부른다. C4에서 AIEye(AIRuntime import 가능)로 옮기면서 `EyeEngine` 호출을 `screenSession`으로 바꾼다.
 - 테스트: `testEyeCloud`, `testEyeCloudCLI`, `testEyeRecovery` 그대로. 실기: 빠름·정확·고정·로컬 각 1번.
 - 끝나면 G8의 `app/macos/Eye*.swift` = 0, AIRuntime의 `EyeCloud.swift`에는 A9로 흡수할 일반 부분만 남는다(A9가 먼저 끝났으면 파일 삭제).
 
@@ -408,7 +408,7 @@ A1~A6은 `docs/MODEL_HUB_PLAN.md` M8·M9와 같다. 그 문서의 "바꾸는 곳
 
 **C4 AIEye 모듈 만들기 (새 모듈·graph 변경: 승인 필요)**
 - `zsh tools/new_module.sh AIEye`. `dependencies`: AIAccounts AILocalization AIModels AIRuntime.
-- 옮기는 파일(git mv, 내용 변경 없이 접근 수준만): AIIntegrations의 `Eye*.swift` 17개, `MacControl.swift`, `MacElements.swift`, C1의 `EyePrompt.swift`·`EyeBench.swift`, C2b에서 옮긴 `EyeCheck.swift`.
+- 옮기는 파일(git mv, 내용 변경 없이 접근 수준만): AIIntegrations의 `Eye*.swift` 17개, `MacControl.swift`, `MacElements.swift`, C1의 `EyePrompt.swift`·`EyeBench.swift`, C3의 `EyeAppLink`. AIRuntime의 `EyeCheck.swift`도 AIEye로 옮기고 `EyeEngine` 직접 호출을 `ModelHub.screenSession`으로 바꾼다.
 - public으로 열 이름은 지금 AIIntegrations가 App에 연 Eye·MacControl 이름 그대로다(`docs/api/AIIntegrations.txt`에서 옮겨 `docs/api/AIEye.txt`로). 새로 여는 이름은 P0-1 측정 목록 안에서만.
 - App 쪽: ToolHub·Settings·AISettingsGrid·RunConditionsApp·EyeApp의 `import AIIntegrations` 중 Eye·MacControl용은 `import AIEye`로.
 - `tools/module_graph.txt`에 AIEye 줄, `tools/tests/eye_contract.swift`, `app/modules/AIEye/boundary`(예: `_ = EyeRun.loop	loop`처럼 internal 확인 2~3줄), MODULES.md "### AIEye" 절, AGENTS.md Module rules에 한 줄(G6: 2,000자 이내 유지), `tools/test_map.txt`.
@@ -433,14 +433,17 @@ A1~A6은 `docs/MODEL_HUB_PLAN.md` M8·M9와 같다. 그 문서의 "바꾸는 곳
 **D1 실행 계약 값을 AIModels로 (AIModels 약속 변경: 승인)**
 - `RunConditions`(Answerer.swift 77~128행), `DebateCancellation`(Cancellation.swift) → `RunCancellation`, `AnswerProgress`·`AgentProgress`(822~858행) → `RunProgress`, `Answerer.Failure` → `ModelFailure`, `AIUsage`·`UsageWindow`(Usage.swift 7~45행), `LocalAgent.Output`, `ToolHome`(6~16행, 확인 필요)를 옮긴다.
 - 취소 토큰 먼저: 지금 `DebateCancellation`은 `Process` 배열을 갖고 `cancel()`에서 끝낸다(Cancellation.swift 6~30행). AIModels로 내리기 전에 "취소될 때 부를 closure 등록(`onCancel`) + 해제" 방식으로 바꾸고, `attach(_ process:)`는 AIRuntime의 static 함수(`ProcessCancel.attach(process, to: token)`)로 옮긴다. `attach`를 부르는 곳 수는 P0-1에서 센다.
+- `RunConditions`는 그대로 못 내린다. 필드가 `LocalModel.Tier`·`LocalHands.Tools`(`hands`), `SteerChannel`(`steering`), `NativePermission`·`NativeVerdict`(`permission`), `ScreenTools`, `Folders`, `DebateCancellation`을 직접 쓴다(Answerer.swift 77~128행). 그래서 D1을 둘로 나눈다. **D1a**: 취소 토큰을 closure 방식으로 바꾸고, 필드마다 값 타입이면 AIModels로 같이 내리고(`LocalModel.Tier` → `ModelTier`, 값이면 `NativePermission`·`NativeVerdict`), 프로세스·세션을 잡는 것(`SteerChannel`, `LocalHands.Tools`, `ScreenTools`)은 AIModels의 작은 protocol로 바꿔 AICloud·AILocal이 구현하게 한다. protocol로 못 바꾸는 것이 남으면 그 필드를 `RunConditions`에서 빼서 AIRuntime의 `RunHooks`로 옮기고 `ModelRequest`가 둘을 같이 담는다. **D1b**: 그 뒤 타입 이동.
 - AIRuntime에 `public typealias DebateCancellation = RunCancellation` 등을 남긴다. 그래서 AIProjects(55곳)·AIChat(44곳)은 이 TODO에서 안 고친다. typealias 정리는 E단계 뒤 별도.
 - AGENTS.md·MODULES.md의 AIModels 설명: "모델 목록·role·선택값·실행 계약 값. 프로세스·네트워크 없음".
+
+D2·D3는 각자 자기 모듈의 `module_graph.txt` 줄, AIRuntime 줄의 새 의존, `dependencies`, `module_guard.sha256`을 그 TODO에서 같이 바꾼다. 그래야 그 TODO의 빌드와 G1이 통과한다. D4는 ②·③ 줄 정리와 최종 확인만 한다.
 
 **D2 AILocal 모듈 (새 모듈: 승인)**: Local, LocalAgent, LocalAgentTools, LocalGauge, LocalHands, LocalServer, LocalStorage, LocalTuning, LocalWeb, MLXCluster, ImageEngine, EyeEngine, PictureSettings, ModelSources, Illuminati, Zstd, LocalResolver, LocalScreenSession (약 7.7k줄).
 
 **D3 AICloud 모듈 (새 모듈: 승인)**: CLIAdapter·ClaudeCLI·CodexCLI·GeminiCLI, CloudModels, CloudModelCatalog, CloudPick 잔여, CloudResolver, CodexAppServer, NativeSessions, Steering, 쿼터 읽기(Usage.swift의 CodexUsage·ClaudeUsage·GeminiUsage) (약 3k줄).
 
-**D4 AIRuntime = 창구만**: ModelHub, Answerer(internal), TokenUsage·TokenSync, 등록. graph·dependencies·guard hash를 한 commit에서 2.2절로 바꾼다. 확인: `docs/api/AIRuntime.txt`(S1)에 AICloud·AILocal 타입 이름이 없고, ②·③의 `dependencies`에 `AICloud*`·`AILocal*`이 필요 없다(2.3 규칙). G8은 남긴다(P0-2).
+**D4 AIRuntime = 창구만**: ModelHub, Answerer(internal), TokenUsage·TokenSync, 등록. 남은 graph·dependencies(②·③ 줄)·guard hash를 2.2절과 같게 맞춘다. 확인: `docs/api/AIRuntime.txt`(S1)에 AICloud·AILocal 타입 이름이 없고, ②·③의 `dependencies`에 `AICloud*`·`AILocal*`이 필요 없다(2.3 규칙). G8은 남긴다(P0-2).
 
 **D5 문서**: MODULES.md 모듈 지도·그래프, AGENTS.md Module rules, `docs/api/*.txt`, PERF_BASELINE 방식으로 앱 시작 시간 비교.
 
@@ -504,9 +507,10 @@ A1~A6은 `docs/MODEL_HUB_PLAN.md` M8·M9와 같다. 그 문서의 "바꾸는 곳
 | 33 | A11 모델 창 클라우드 시안 | 12 | **시안 승인** |
 | 34 | A12 모델 창 클라우드 구현 | 33, 26 | – |
 | 35 | D0 재측정 → GO/NO-GO | 24, 32 | **판단 승인** |
-| 36 | D1 실행 계약 값 → AIModels | 35 | **AIModels 약속 변경** |
-| 37 | D2 AILocal | 36 | **새 모듈** |
-| 38 | D3 AICloud | 36 | **새 모듈** |
+| 36 | D1a 취소 토큰 closure 방식 + RunConditions 의존 분리 | 35 | **AIModels 약속 변경** |
+| 36b | D1b 실행 계약 값 → AIModels 이동 | 36 | – |
+| 37 | D2 AILocal | 36b | **새 모듈** |
+| 38 | D3 AICloud | 36b | **새 모듈** |
 | 39 | D4 AIRuntime 창구만 + graph 최종 | 37, 38 | **graph 변경** |
 | 40 | D5 문서·시작 시간 | 39 | – |
 | 41+ | E단계 (별도 계획 문서 승인 뒤) | 24 | **계획 승인** |

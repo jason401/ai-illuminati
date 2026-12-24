@@ -98,7 +98,7 @@ M8·M9는 M7 결과와 상관없이 가치가 있다. M10은 M8 뒤면 된다(M9
   ```
 - **바꾸는 곳 (기계적, trait 질문인 것만):**
   - Answerer.swift: 400(maxPromptBytes), 405(pictures == .files), 423(searchOnly), 471(streams), 393/163/240/256(kind == .local)
-  - EyeCloud.swift 31: `traits.noTranscriptFlag && traits.pictures == .inline`
+  - EyeCloud.swift 31: `traits.noTranscriptFlag && traits.pictures == .inline && !account.isSchool && AICapabilities.rule(account, .screen) != .off`. 학교 계정 제외와 화면 권한 조건은 그대로 두고, 학교 계정·화면 off 계정이 false인 회귀 테스트를 둔다
   - AICapabilities.swift 22/28: `traits.userSettings`
   - Solo.swift 14곳, Settings.swift 10곳, AISettingsGrid 6곳, RunConditionsApp 6곳 중 kind/streams 질문인 것
   - `provider == .ollama` → `provider.traits.kind == .local` 또는 `account.isLocal` 편의 속성

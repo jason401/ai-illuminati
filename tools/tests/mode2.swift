@@ -4885,6 +4885,7 @@ func testLocalStorage() {
 runTest("testIlluminati", testIlluminati)
 runTest("testRunConditions", testRunConditions)
 runTest("testClaudeCLI", testClaudeCLI)
+runTest("testCodexCLI", testCodexCLI)
 runTest("testMacHands", testMacHands)
 runTest("testMacHandsReview", testMacHandsReview)
 runTest("testMacElements", testMacElements)

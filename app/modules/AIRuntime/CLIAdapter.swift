@@ -3,8 +3,8 @@ import AIAccounts
 
 // What one provider's command line tool needs to be known for: its program, its arguments and environment, how its
 // output is read, its stream events, the model it says it ran and the pictures it drew. Answerer keeps the rest
-// (cancellation, time limit, the process, steering, progress). Claude is here (A3); Codex and Gemini still answer
-// through Answerer's own branches until A4/A5 move them (docs/MODEL_HUB_PLAN.md M9).
+// (cancellation, time limit, the process, steering, progress, running Codex's app-server). Claude (A3) and Codex (A4)
+// are here; Gemini still answers through Answerer's own branch until A5 moves it (docs/MODEL_HUB_PLAN.md M9).
 protocol CLIAdapter {
     var binary: String? { get }
     /// The tool's arguments and standard input for this call, in the order the tool reads them. Throws Answerer.Failure.
@@ -14,9 +14,13 @@ protocol CLIAdapter {
     /// The answer in the tool's output, or why it failed (the raw message; Answerer adds the model and the signal).
     func result(output: String, outFile: String, call: CLICall, end: CLIEnd) -> CLIAnswer
     func streamEvent(_ json: [String: Any], into state: inout StreamState)
-    func reportedModel(_ output: String, events: Bool) -> String?
-    /// Pictures its own image tool saved since the call started (only these sessions' folders when known).
-    func newPictures(since: Date, sessions: Set<String>?) -> [URL]
+    /// The model the finished call says it ran (its log, else its output).
+    func reportedModel(_ output: String, events: Bool, ran: CLIRan) -> String?
+    /// Pictures the account's own image tool saved since the call started (only these sessions' folders when known).
+    func newPictures(_ account: Account, since: Date, sessions: Set<String>?) -> [URL]
+    /// A server to run this call instead (Codex's app-server, with progress), decided on the final arguments; nil: the
+    /// arguments as they are. Answerer runs it.
+    func appServer(_ arguments: [String], call: CLICall) -> CodexAppServer.Plan?
     /// What the prompt tells this AI about its tools.
     func promptNotes(terminal: Bool) -> String
 }
@@ -33,6 +37,7 @@ struct CLICall {
     var effort: String?
     var timeout: TimeInterval
     var chatDir: String
+    var outFile: String              // where a tool that writes its answer to a file puts it (Codex -o)
     var permissions: Permissions
     var watched: Bool                // the caller shows progress
     var streamed: Bool               // progress, from a provider that streams
@@ -64,6 +69,14 @@ struct CLIEnd {
 
 enum CLIAnswer { case text(String), failed(String) }
 
+/// Where a finished call ran, for finding its own log.
+struct CLIRan {
+    var account: Account
+    var environment: [String: String]
+    var since: Date
+    var directory: String
+}
+
 /// A stream parser's state, kept between events (StreamParser).
 struct StreamState {
     var text = ""
@@ -77,11 +90,20 @@ struct StreamState {
 // Each provider's adapter. Here, not as `Account.Provider.cli`: logic in an extension of AIAccounts' type is against the
 // module rules (AGENTS.md, G4).
 enum CLIAdapters {
-    /// nil: this Mac's models (LocalModel/LocalServer), and Codex and Gemini until their adapters come (A4/A5).
+    /// nil: this Mac's models (LocalModel/LocalServer), and Gemini until its adapter comes (A5).
     static func adapter(_ provider: Account.Provider) -> CLIAdapter? {
         switch provider {
         case .claude: return ClaudeCLI()
-        case .codex, .gemini, .ollama: return nil
+        case .codex: return CodexCLI()
+        case .gemini, .ollama: return nil
         }
+    }
+}
+
+// The pictures an AI's own image tool saved during an answer, for the chat (Pictures.newImages) until ModelHub takes
+// the call (A10). `sessions`: only these Codex threads' folders; nil: every folder changed since `since`.
+public enum CLIPictures {
+    public static func new(_ account: Account, since: Date, sessions: Set<String>?) -> [URL] {
+        CLIAdapters.adapter(account.provider)?.newPictures(account, since: since, sessions: sessions) ?? []
     }
 }

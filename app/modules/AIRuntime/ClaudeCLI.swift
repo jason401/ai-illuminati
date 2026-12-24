@@ -106,8 +106,9 @@ struct ClaudeCLI: CLIAdapter {
         }
     }
 
-    func reportedModel(_ output: String, events: Bool) -> String? { CloudModels.reported(output, provider: .claude, events: events) }
-    func newPictures(since: Date, sessions: Set<String>?) -> [URL] { [] }
+    func reportedModel(_ output: String, events: Bool, ran: CLIRan) -> String? { CloudModels.reported(output, provider: .claude, events: events) }
+    func newPictures(_ account: Account, since: Date, sessions: Set<String>?) -> [URL] { [] }
+    func appServer(_ arguments: [String], call: CLICall) -> CodexAppServer.Plan? { nil }
     func promptNotes(terminal: Bool) -> String { "" }
 
     // Claude's result holds only what it wrote after its last tool call, so a body written before a tool (a face, a memory

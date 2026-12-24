@@ -457,7 +457,7 @@ public enum Answerer {
             return arguments
         }
         let call = CLICall(prompt: prompt, images: images, web: web, searchOnly: searchOnly, session: session, run: run, model: model, effort: effort,
-                           timeout: timeout, chatDir: chatDir,
+                           timeout: timeout, chatDir: chatDir, outFile: outFile,
                            permissions: .init(terminal: terminalAllowed, web: webAllowed, chrome: AICapabilities.rule(account, .chrome) == .on),
                            watched: progress != nil, streamed: streamed, live: launchForTests == nil, workspace: workspace)
         let binary: String?
@@ -473,61 +473,23 @@ public enum Answerer {
             } catch let failure as Failure { return .failure(failure) } catch { return .failure(.failed(error.localizedDescription)) }
         } else {
             switch account.provider {
-            case .codex:
-                binary = CodexUsage.binary
-                // --search belongs before "exec" (it is a top-level option).
-                let search = web && !searchOnly ? ["--search"] : []
-                let disabledSearch = webAllowed ? [] : ["-c", "web_search=\"disabled\""]
-                let cachedSearch = searchOnly ? ["-c", "web_search=\"cached\""] : []
-                let disabledShell = terminalAllowed && run.screenTools?.arguments == nil && !searchOnly ? [] : ["-c", "features.shell_tool=false"]
-                arguments = disabledShell + disabledSearch + cachedSearch + search + ["exec", "--skip-git-repo-check", "--sandbox", "read-only", "--ephemeral",
-                             "--color", "never", "-C", chatDir, "-o", outFile, prompt]
-                if let session {
-                    arguments = disabledShell + ["-c", "sandbox_mode=\"read-only\"", "-c", "approval_policy=\"never\"",
-                                 "-c", web ? (searchOnly ? "web_search=\"cached\"" : "web_search=\"live\"") : "web_search=\"disabled\""]
-                    if let system = session.system { arguments += ["-c", "developer_instructions=" + tomlString(system)] }
-                    arguments.append("exec")
-                    if session.resume { arguments += ["resume"] }
-                    arguments += ["--json", "--skip-git-repo-check", "-o", outFile]
-                    if session.resume { arguments.append(session.id) }
-                    arguments.append(prompt)
-                }
             case .gemini:
                 binary = ToolHome.agyInstalled ? ToolHome.path + "/.local/bin/agy" : nil
                 let note = webAllowed ? GeminiLinks.toolNote : "[도구 안내] 웹 검색과 웹 페이지 읽기, 터미널 명령과 파일 수정은 이 실행에서 꺼져 있어요.\n\n"
                 arguments = ["-p", pictureNote + (run.folders == nil ? note : "") + prompt, "--sandbox", "--disable-slash-commands",
                              "--print-timeout", "\(Int(timeout) - 10)s", "--output-format", "stream-json"]
-            case .claude, .ollama:
-                return .failure(.missingTool)   // Claude: its adapter above; this Mac: answered above, without a CLI
+            case .claude, .codex, .ollama:
+                return .failure(.missingTool)   // Claude, Codex: their adapters above; this Mac: answered above, without a CLI
             }
             arguments = run.prefix + arguments
-            if streamed && account.provider == .codex && !arguments.contains("--json"), let exec = arguments.firstIndex(of: "exec") {
-                arguments.insert("--json", at: exec + 1)
-            }
             do { arguments = try workspace(arguments) } catch let failure as Failure { return .failure(failure) } catch { return .failure(.failed(error.localizedDescription)) }
-            if account.provider == .codex && !images.isEmpty {
-                arguments.removeLast()
-                for url in images { arguments += ["--image", url.path] }
-                arguments += ["--", prompt]
-            }
-            if inputData == nil && account.provider != .gemini {
-                arguments[arguments.count - 1] = "-"
-                inputData = Data(prompt.utf8)
-            }
-            // A call that leaves no session log returns its usage as JSON, recorded below (TokenLedger.recordApp).
-            // Codex JSON events omit the model; visible answers need its turn_context log.
-            // Auxiliary calls without progress keep their ephemeral usage-recording behavior.
-            if account.provider == .codex && progress != nil && run.screenTools == nil { arguments.removeAll { $0 == "--ephemeral" } }
-            unlogged = account.provider == .codex && arguments.contains("--ephemeral")
-            if unlogged && account.provider == .codex && !arguments.contains("--json"), let exec = arguments.firstIndex(of: "exec") { arguments.insert("--json", at: exec + 1) }
-            channel = nil; asks = false; askedJSON = false
+            channel = nil; asks = false; unlogged = false; askedJSON = false
         }
         arguments = CloudModels.apply(arguments, provider: account.provider, model: model)
         arguments = CloudEffort.apply(arguments, provider: account.provider, level: effort, model: model)
         // Codex with progress: app-server instead of exec, so its approval requests reach the caller (CodexAppServer).
         let codexPermission = run.codexApprovalPolicyForRequests == nil ? nil : run.permission
-        let approvalForRequests = codexPermission == nil ? nil : run.codexApprovalPolicyForRequests
-        let server = account.provider == .codex && streamed ? CodexAppServer.plan(arguments, approvalForRequests: approvalForRequests) : nil
+        let server = cli?.appServer(arguments, call: call)
         if let server { arguments = server.arguments }
         guard let binary = toolForTests ?? binary ?? (launchForTests == nil ? nil : "<cli>") else { return .failure(.missingTool) }
 
@@ -660,7 +622,6 @@ public enum Answerer {
         if let session { session.observe(text) }
         if unlogged { TokenLedger.recordApp(account, output: output, model: model, kind: run.usageKind, folder: executionDirectory.path) }
         if let modelGeneration { CloudModels.noteSeen(text, account: account, picked: model, generation: modelGeneration) }
-        if account.provider == .codex, let file = try? String(contentsOfFile: outFile, encoding: .utf8) { text = file }
         if let turn {
             // Only a completed turn is an answer: a server that ends without turn/completed leaves a message half way.
             if !turn.succeeded {
@@ -668,8 +629,7 @@ public enum Answerer {
                 return .failure(.failed(modelNote + reason(String((why.isEmpty ? L("Codex가 답을 끝내지 않고 멈췄어요.", "Codex stopped before it finished the answer.") : why).suffix(300)))))
             }
             text = turn.answer
-        }
-        if let cli {
+        } else if let cli {
             switch cli.result(output: output, outFile: outFile, call: call,
                               end: CLIEnd(arguments: arguments, stderr: stderr, status: process.terminationStatus, steer: steer, askedJSON: askedJSON)) {
             case .text(let answer): text = answer
@@ -696,11 +656,9 @@ public enum Answerer {
         if let progress {
             let events = turn != nil || arguments.contains("--json") || arguments.contains("stream-json")
             let name: String?
-            if let cli { name = cli.reportedModel(output, events: events) }
+            if let cli { name = cli.reportedModel(output, events: events, ran: CLIRan(account: account, environment: executionEnvironment, since: began, directory: executionDirectory.path)) }
             else {
-                name = CloudModels.logged(output, provider: account.provider,
-                    home: account.provider == .codex ? (executionEnvironment["CODEX_HOME"] ?? account.dir ?? AccountStore.home + "/.codex")
-                        : AccountStore.home + "/.gemini/antigravity-cli/brain",
+                name = CloudModels.logged(output, provider: account.provider, home: AccountStore.home + "/.gemini/antigravity-cli/brain",
                     since: began, directory: executionDirectory.path)
                     ?? CloudModels.reported(output, provider: account.provider, events: events)
             }
@@ -760,17 +718,14 @@ public struct AgentProgress {
     }
 }
 
-// Turns a CLI's JSON lines into progress. Claude: its adapter (ClaudeCLI.streamEvent). Codex: finished agent messages
-// and the start of commands, tool calls and searches (its configuration warnings are skipped).
+// Turns a CLI's JSON lines into progress through the provider's adapter (ClaudeCLI/CodexCLI.streamEvent).
 final class StreamParser {
-    private let provider: Account.Provider
     private let cli: CLIAdapter?
     private var pending = Data()
     private var state: StreamState
     var observe: (([String: Any]) -> Void)?   // every event, before it is read for progress (steering)
 
     init(provider: Account.Provider, every: TimeInterval = 0.08, report: @escaping (AnswerProgress) -> Void) {
-        self.provider = provider
         self.cli = CLIAdapters.adapter(provider)
         self.state = StreamState(every: every, report: report)
     }
@@ -793,24 +748,6 @@ final class StreamParser {
     }
 
     private func handle(_ json: [String: Any]) {
-        if let cli { return cli.streamEvent(json, into: &state) }
-        switch provider {
-        case .codex:
-            guard let item = json["item"] as? [String: Any], let kind = item["type"] as? String else { return }
-            if json["type"] as? String == "item.completed", kind == "agent_message", let message = item["text"] as? String {
-                state.text = message
-                state.report(.text(state.text))
-            } else if json["type"] as? String == "item.started" {
-                switch kind {
-                case "command_execution": state.report(.activity(L("명령 실행 중…", "Running a command…")))
-                case "mcp_tool_call": state.report(.activity(Self.activity(tool: item["tool"] as? String ?? "tool")))
-                case "web_search": state.report(.activity(Self.activity(tool: "web_search")))
-                case "file_change": state.report(.activity(Self.activity(tool: "file_change")))
-                default: break
-                }
-            }
-        case .claude, .gemini, .ollama:
-            break
-        }
+        cli?.streamEvent(json, into: &state)
     }
 }

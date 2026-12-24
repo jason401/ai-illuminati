@@ -396,7 +396,7 @@ enum Pictures {
     static func newImages(_ account: Account, since: Date, sessions: [String]? = nil) -> [URL] {
         let ids = sessions.flatMap { $0.isEmpty ? nil : Set($0) }
         switch account.provider {
-        case .codex: return newCodexImages(account, since: since, threads: ids)
+        case .codex: return CLIPictures.new(account, since: since, sessions: ids)
         case .gemini: return newGeminiImages(since: since, conversations: ids.map { Set($0.map { $0.lowercased() }) })
         case .claude, .ollama: return []
         }
@@ -431,23 +431,6 @@ enum Pictures {
                 where ["png", "jpg", "jpeg", "webp"].contains(url.pathExtension.lowercased())
                     && (try? url.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true {
                 if let date = changed(url) { found.append((url, date)) }
-            }
-        }
-        return found.sorted { $0.1 < $1.1 }.map(\.0)
-    }
-
-    // generated_images/<thread>/…: with `threads`, only those threads' folders.
-    static func newCodexImages(_ account: Account, since: Date, threads: Set<String>? = nil) -> [URL] {
-        let folder = URL(fileURLWithPath: account.codexHome).appendingPathComponent("generated_images")
-        let keys: [URLResourceKey] = [.contentModificationDateKey, .isRegularFileKey]
-        var found: [(URL, Date)] = []
-        for root in threads.map({ $0.sorted().map { folder.appendingPathComponent($0) } }) ?? [folder] {
-            guard let walker = FileManager.default.enumerator(at: root, includingPropertiesForKeys: keys) else { continue }
-            for case let url as URL in walker where ["png", "jpg", "jpeg", "webp"].contains(url.pathExtension.lowercased()) {
-                let values = try? url.resourceValues(forKeys: Set(keys))
-                if values?.isRegularFile == true, let date = values?.contentModificationDate, date >= since.addingTimeInterval(-2) {
-                    found.append((url, date))
-                }
             }
         }
         return found.sorted { $0.1 < $1.1 }.map(\.0)

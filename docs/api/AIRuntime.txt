@@ -40,6 +40,8 @@ Answerer.ask(_:prompt:timeout:cancellation:images:web:session:run:progress:) | s
 Answerer.chromeTools | static let chromeTools: String
 Answerer.stream(_:prompt:timeout:cancellation:images:run:onText:) | static func stream(_ account: Account, prompt: String, timeout: TimeInterval = 240, cancellation: DebateCancellation? = nil, images: [URL] = [], run: RunConditions, onText: @escaping (String) -> Void) -> Result<String, Answerer.Failure>
 Answerer.toolForTests | static var toolForTests: String?
+CLIPictures | enum CLIPictures
+CLIPictures.new(_:since:sessions:) | static func new(_ account: Account, since: Date, sessions: Set<String>?) -> [URL]
 ClaudeUsage | enum ClaudeUsage
 ClaudeUsage.forget(_:) | static func forget(_ account: Account)
 ClaudeUsage.read(_:) | static func read(_ account: Account) -> AIUsage

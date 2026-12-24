@@ -225,7 +225,7 @@ extension Discussion {
                     .mapError { SpaceBad(reason: Self.describe($0)) }
             }, made: {
                 // Pictures ChatGPT made in this answer and those already in the page go in for their markers.
-                draws ? Pictures.newCodexImages(account, since: started).prefix(SpacePictures.perAnswer).compactMap { Pictures.spaceDataURL($0) } : []
+                draws ? Pictures.newImages(account, since: started).prefix(SpacePictures.perAnswer).compactMap { Pictures.spaceDataURL($0) } : []
             }, said: { Self.extractState($0).reply })
             DispatchQueue.main.async {
                 guard refiner.cancels[id] === cancel else { return }

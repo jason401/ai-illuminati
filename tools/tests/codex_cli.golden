@@ -1,0 +1,872 @@
+== plain
+result: captured
+exec: <cli>
+arg: "-c"
+arg: "model_reasoning_effort=\"medium\""
+arg: "exec"
+arg: "--json"
+arg: "--skip-git-repo-check"
+arg: "--sandbox"
+arg: "read-only"
+arg: "--ephemeral"
+arg: "--color"
+arg: "never"
+arg: "-C"
+arg: "$TEST_HOME/.ai-illuminati/chat"
+arg: "-o"
+arg: "$TEST_HOME/.ai-illuminati/chat/answer-<uuid>.txt"
+arg: "-"
+dir: $TEST_HOME/.ai-illuminati/chat
+group: false
+in: "Say hi."
+== web
+result: captured
+exec: <cli>
+arg: "-c"
+arg: "model_reasoning_effort=\"medium\""
+arg: "--search"
+arg: "exec"
+arg: "--json"
+arg: "--skip-git-repo-check"
+arg: "--sandbox"
+arg: "read-only"
+arg: "--ephemeral"
+arg: "--color"
+arg: "never"
+arg: "-C"
+arg: "$TEST_HOME/.ai-illuminati/chat"
+arg: "-o"
+arg: "$TEST_HOME/.ai-illuminati/chat/answer-<uuid>.txt"
+arg: "-"
+dir: $TEST_HOME/.ai-illuminati/chat
+group: false
+in: "Say hi."
+== search-only
+result: captured
+exec: <cli>
+arg: "-c"
+arg: "model_reasoning_effort=\"medium\""
+arg: "-c"
+arg: "features.shell_tool=false"
+arg: "-c"
+arg: "web_search=\"cached\""
+arg: "exec"
+arg: "--json"
+arg: "--skip-git-repo-check"
+arg: "--sandbox"
+arg: "read-only"
+arg: "--ephemeral"
+arg: "--color"
+arg: "never"
+arg: "-C"
+arg: "$TEST_HOME/.ai-illuminati/chat"
+arg: "-o"
+arg: "$TEST_HOME/.ai-illuminati/chat/answer-<uuid>.txt"
+arg: "-"
+dir: $TEST_HOME/.ai-illuminati/chat
+group: false
+in: "Say hi."
+== search-only-no-web
+result: captured
+exec: <cli>
+arg: "-c"
+arg: "model_reasoning_effort=\"medium\""
+arg: "exec"
+arg: "--json"
+arg: "--skip-git-repo-check"
+arg: "--sandbox"
+arg: "read-only"
+arg: "--ephemeral"
+arg: "--color"
+arg: "never"
+arg: "-C"
+arg: "$TEST_HOME/.ai-illuminati/chat"
+arg: "-o"
+arg: "$TEST_HOME/.ai-illuminati/chat/answer-<uuid>.txt"
+arg: "-"
+dir: $TEST_HOME/.ai-illuminati/chat
+group: false
+in: "Say hi."
+== web-rule-off
+result: captured
+exec: <cli>
+arg: "-c"
+arg: "model_reasoning_effort=\"medium\""
+arg: "-c"
+arg: "features.shell_tool=false"
+arg: "-c"
+arg: "web_search=\"disabled\""
+arg: "exec"
+arg: "--json"
+arg: "--skip-git-repo-check"
+arg: "--sandbox"
+arg: "read-only"
+arg: "--ephemeral"
+arg: "--color"
+arg: "never"
+arg: "-C"
+arg: "$TEST_HOME/.ai-illuminati/chat"
+arg: "-o"
+arg: "$TEST_HOME/.ai-illuminati/chat/answer-<uuid>.txt"
+arg: "-"
+dir: $TEST_HOME/.ai-illuminati/chat
+group: false
+in: "Say hi."
+== search-only-web-rule-off
+result: captured
+exec: <cli>
+arg: "-c"
+arg: "model_reasoning_effort=\"medium\""
+arg: "-c"
+arg: "features.shell_tool=false"
+arg: "-c"
+arg: "web_search=\"disabled\""
+arg: "exec"
+arg: "--json"
+arg: "--skip-git-repo-check"
+arg: "--sandbox"
+arg: "read-only"
+arg: "--ephemeral"
+arg: "--color"
+arg: "never"
+arg: "-C"
+arg: "$TEST_HOME/.ai-illuminati/chat"
+arg: "-o"
+arg: "$TEST_HOME/.ai-illuminati/chat/answer-<uuid>.txt"
+arg: "-"
+dir: $TEST_HOME/.ai-illuminati/chat
+group: false
+in: "Say hi."
+== terminal-rule-off
+result: captured
+exec: <cli>
+arg: "-c"
+arg: "model_reasoning_effort=\"medium\""
+arg: "-c"
+arg: "features.shell_tool=false"
+arg: "--search"
+arg: "exec"
+arg: "--json"
+arg: "--skip-git-repo-check"
+arg: "--sandbox"
+arg: "read-only"
+arg: "--ephemeral"
+arg: "--color"
+arg: "never"
+arg: "-C"
+arg: "$TEST_HOME/.ai-illuminati/chat"
+arg: "-o"
+arg: "$TEST_HOME/.ai-illuminati/chat/answer-<uuid>.txt"
+arg: "-"
+dir: $TEST_HOME/.ai-illuminati/chat
+group: false
+in: "Say hi."
+== progress
+result: captured
+exec: <cli>
+arg: "-c"
+arg: "model_reasoning_effort=\"medium\""
+arg: "-c"
+arg: "sandbox_mode=\"read-only\""
+arg: "-c"
+arg: "approval_policy=\"never\""
+arg: "app-server"
+dir: $TEST_HOME/.ai-illuminati/chat
+group: false
+in: "Say hi."
+== progress-web
+result: captured
+exec: <cli>
+arg: "-c"
+arg: "model_reasoning_effort=\"medium\""
+arg: "-c"
+arg: "sandbox_mode=\"read-only\""
+arg: "-c"
+arg: "web_search=\"live\""
+arg: "-c"
+arg: "approval_policy=\"never\""
+arg: "app-server"
+dir: $TEST_HOME/.ai-illuminati/chat
+group: false
+in: "Say hi."
+== progress-search-only
+result: captured
+exec: <cli>
+arg: "-c"
+arg: "model_reasoning_effort=\"medium\""
+arg: "-c"
+arg: "features.shell_tool=false"
+arg: "-c"
+arg: "web_search=\"cached\""
+arg: "-c"
+arg: "sandbox_mode=\"read-only\""
+arg: "-c"
+arg: "approval_policy=\"never\""
+arg: "app-server"
+dir: $TEST_HOME/.ai-illuminati/chat
+group: false
+in: "Say hi."
+== progress-web-rule-off
+result: captured
+exec: <cli>
+arg: "-c"
+arg: "model_reasoning_effort=\"medium\""
+arg: "-c"
+arg: "features.shell_tool=false"
+arg: "-c"
+arg: "web_search=\"disabled\""
+arg: "-c"
+arg: "sandbox_mode=\"read-only\""
+arg: "-c"
+arg: "approval_policy=\"never\""
+arg: "app-server"
+dir: $TEST_HOME/.ai-illuminati/chat
+group: false
+in: "Say hi."
+== progress-permission
+result: captured
+exec: <cli>
+arg: "-c"
+arg: "model_reasoning_effort=\"medium\""
+arg: "-c"
+arg: "sandbox_mode=\"read-only\""
+arg: "-c"
+arg: "approval_policy=\"on-request\""
+arg: "app-server"
+dir: $TEST_HOME/.ai-illuminati/chat
+group: false
+in: "Say hi."
+== progress-permission-no-policy
+result: captured
+exec: <cli>
+arg: "-c"
+arg: "model_reasoning_effort=\"medium\""
+arg: "-c"
+arg: "sandbox_mode=\"read-only\""
+arg: "-c"
+arg: "approval_policy=\"never\""
+arg: "app-server"
+dir: $TEST_HOME/.ai-illuminati/chat
+group: false
+in: "Say hi."
+== progress-permission-own-policy
+result: captured
+exec: <cli>
+arg: "-c"
+arg: "model_reasoning_effort=\"medium\""
+arg: "-c"
+arg: "sandbox_mode=\"read-only\""
+arg: "-c"
+arg: "approval_policy=\"untrusted\""
+arg: "app-server"
+dir: $TEST_HOME/.ai-illuminati/chat
+group: false
+in: "Say hi."
+== session-new
+result: captured
+exec: <cli>
+arg: "-c"
+arg: "model_reasoning_effort=\"medium\""
+arg: "-c"
+arg: "sandbox_mode=\"read-only\""
+arg: "-c"
+arg: "approval_policy=\"never\""
+arg: "-c"
+arg: "web_search=\"disabled\""
+arg: "exec"
+arg: "--json"
+arg: "--skip-git-repo-check"
+arg: "-o"
+arg: "$TEST_HOME/.ai-illuminati/chat/answer-<uuid>.txt"
+arg: "-"
+dir: $ROOT
+group: false
+in: "Say hi."
+== session-new-system
+result: captured
+exec: <cli>
+arg: "-c"
+arg: "model_reasoning_effort=\"medium\""
+arg: "-c"
+arg: "sandbox_mode=\"read-only\""
+arg: "-c"
+arg: "approval_policy=\"never\""
+arg: "-c"
+arg: "web_search=\"disabled\""
+arg: "-c"
+arg: "developer_instructions=\"Be \\\"brief\\\".\\nNo / slashes.\""
+arg: "exec"
+arg: "--json"
+arg: "--skip-git-repo-check"
+arg: "-o"
+arg: "$TEST_HOME/.ai-illuminati/chat/answer-<uuid>.txt"
+arg: "-"
+dir: $ROOT
+group: false
+in: "Say hi."
+== session-new-web
+result: captured
+exec: <cli>
+arg: "-c"
+arg: "model_reasoning_effort=\"medium\""
+arg: "-c"
+arg: "sandbox_mode=\"read-only\""
+arg: "-c"
+arg: "approval_policy=\"never\""
+arg: "-c"
+arg: "web_search=\"live\""
+arg: "exec"
+arg: "--json"
+arg: "--skip-git-repo-check"
+arg: "-o"
+arg: "$TEST_HOME/.ai-illuminati/chat/answer-<uuid>.txt"
+arg: "-"
+dir: $ROOT
+group: false
+in: "Say hi."
+== session-search-only
+result: captured
+exec: <cli>
+arg: "-c"
+arg: "model_reasoning_effort=\"medium\""
+arg: "-c"
+arg: "features.shell_tool=false"
+arg: "-c"
+arg: "sandbox_mode=\"read-only\""
+arg: "-c"
+arg: "approval_policy=\"never\""
+arg: "-c"
+arg: "web_search=\"cached\""
+arg: "exec"
+arg: "resume"
+arg: "--json"
+arg: "--skip-git-repo-check"
+arg: "-o"
+arg: "$TEST_HOME/.ai-illuminati/chat/answer-<uuid>.txt"
+arg: "<session>"
+arg: "-"
+dir: $ROOT
+group: false
+in: "Say hi."
+== session-resume-system-progress
+result: captured
+exec: <cli>
+arg: "-c"
+arg: "model_reasoning_effort=\"medium\""
+arg: "-c"
+arg: "sandbox_mode=\"read-only\""
+arg: "-c"
+arg: "approval_policy=\"never\""
+arg: "-c"
+arg: "web_search=\"live\""
+arg: "-c"
+arg: "developer_instructions=\"Be brief.\""
+arg: "app-server"
+dir: $ROOT
+group: false
+in: "Say hi."
+== session-resume-permission
+result: captured
+exec: <cli>
+arg: "-c"
+arg: "model_reasoning_effort=\"medium\""
+arg: "-c"
+arg: "sandbox_mode=\"read-only\""
+arg: "-c"
+arg: "approval_policy=\"on-request\""
+arg: "-c"
+arg: "web_search=\"disabled\""
+arg: "app-server"
+dir: $ROOT
+group: false
+in: "Say hi."
+== images
+result: captured
+exec: <cli>
+arg: "-c"
+arg: "model_reasoning_effort=\"medium\""
+arg: "exec"
+arg: "--json"
+arg: "--skip-git-repo-check"
+arg: "--sandbox"
+arg: "read-only"
+arg: "--ephemeral"
+arg: "--color"
+arg: "never"
+arg: "-C"
+arg: "$TEST_HOME/.ai-illuminati/chat"
+arg: "-o"
+arg: "$TEST_HOME/.ai-illuminati/chat/answer-<uuid>.txt"
+arg: "--image"
+arg: "$ROOT/dot.png"
+arg: "--"
+arg: "-"
+dir: $TEST_HOME/.ai-illuminati/chat
+group: false
+in: "Say hi."
+== images-two-progress
+result: captured
+exec: <cli>
+arg: "-c"
+arg: "model_reasoning_effort=\"medium\""
+arg: "-c"
+arg: "sandbox_mode=\"read-only\""
+arg: "-c"
+arg: "approval_policy=\"never\""
+arg: "app-server"
+dir: $TEST_HOME/.ai-illuminati/chat
+group: false
+in: "Say hi."
+== images-session
+result: captured
+exec: <cli>
+arg: "-c"
+arg: "model_reasoning_effort=\"medium\""
+arg: "-c"
+arg: "sandbox_mode=\"read-only\""
+arg: "-c"
+arg: "approval_policy=\"never\""
+arg: "-c"
+arg: "web_search=\"disabled\""
+arg: "exec"
+arg: "resume"
+arg: "--json"
+arg: "--skip-git-repo-check"
+arg: "-o"
+arg: "$TEST_HOME/.ai-illuminati/chat/answer-<uuid>.txt"
+arg: "<session>"
+arg: "--image"
+arg: "$ROOT/dot.png"
+arg: "--"
+arg: "-"
+dir: $ROOT
+group: false
+in: "Say hi."
+== images-session-progress
+result: captured
+exec: <cli>
+arg: "-c"
+arg: "model_reasoning_effort=\"medium\""
+arg: "-c"
+arg: "sandbox_mode=\"read-only\""
+arg: "-c"
+arg: "approval_policy=\"never\""
+arg: "-c"
+arg: "web_search=\"disabled\""
+arg: "-c"
+arg: "developer_instructions=\"Be brief.\""
+arg: "app-server"
+dir: $ROOT
+group: false
+in: "Say hi."
+== model-effort
+result: captured
+exec: <cli>
+arg: "-c"
+arg: "model_reasoning_effort=\"low\""
+arg: "-c"
+arg: "model=\"gpt-5.5\""
+arg: "exec"
+arg: "--json"
+arg: "--skip-git-repo-check"
+arg: "--sandbox"
+arg: "read-only"
+arg: "--ephemeral"
+arg: "--color"
+arg: "never"
+arg: "-C"
+arg: "$TEST_HOME/.ai-illuminati/chat"
+arg: "-o"
+arg: "$TEST_HOME/.ai-illuminati/chat/answer-<uuid>.txt"
+arg: "-"
+dir: $TEST_HOME/.ai-illuminati/chat
+group: false
+in: "Say hi."
+== model-effort-session-progress
+result: captured
+exec: <cli>
+arg: "-c"
+arg: "model_reasoning_effort=\"xhigh\""
+arg: "-c"
+arg: "model=\"gpt-5.5-mini\""
+arg: "-c"
+arg: "sandbox_mode=\"read-only\""
+arg: "-c"
+arg: "approval_policy=\"never\""
+arg: "-c"
+arg: "web_search=\"disabled\""
+arg: "app-server"
+dir: $ROOT
+group: false
+in: "Say hi."
+== think-hard
+result: captured
+exec: <cli>
+arg: "-c"
+arg: "model_reasoning_effort=\"high\""
+arg: "exec"
+arg: "--json"
+arg: "--skip-git-repo-check"
+arg: "--sandbox"
+arg: "read-only"
+arg: "--ephemeral"
+arg: "--color"
+arg: "never"
+arg: "-C"
+arg: "$TEST_HOME/.ai-illuminati/chat"
+arg: "-o"
+arg: "$TEST_HOME/.ai-illuminati/chat/answer-<uuid>.txt"
+arg: "-"
+dir: $TEST_HOME/.ai-illuminati/chat
+group: false
+in: "Say hi."
+== think-harder-progress
+result: captured
+exec: <cli>
+arg: "-c"
+arg: "model_reasoning_effort=\"xhigh\""
+arg: "-c"
+arg: "sandbox_mode=\"read-only\""
+arg: "-c"
+arg: "approval_policy=\"never\""
+arg: "app-server"
+dir: $TEST_HOME/.ai-illuminati/chat
+group: false
+in: "Say hi."
+== folders
+result: captured
+exec: <cli>
+arg: "-c"
+arg: "model_reasoning_effort=\"medium\""
+arg: "--search"
+arg: "exec"
+arg: "--json"
+arg: "--skip-git-repo-check"
+arg: "--sandbox"
+arg: "read-only"
+arg: "--ephemeral"
+arg: "--color"
+arg: "never"
+arg: "-C"
+arg: "$TEST_HOME/.ai-illuminati/chat"
+arg: "-o"
+arg: "$TEST_HOME/.ai-illuminati/chat/answer-<uuid>.txt"
+arg: "--add-dir"
+arg: "$ROOT/linked"
+arg: "--run-in"
+arg: "stateless"
+arg: "--web"
+arg: "true"
+arg: "-"
+dir: $ROOT/linked/stateless-<uuid>
+group: false
+in: "Say hi."
+in: "If native workspace read tools are unavailable because of managed policy, request data from the host instead of guessing."
+in: "Return ONLY JSON {\"workspace_reads\":[{\"path\":\"absolute linked file path\",\"start\":1,\"end\":5,\"images\":false}]} and wait."
+in: "The host reads only linked files and returns data. This does not grant tools or bypass managed policy."
+in: "Do not request writes or commands through this protocol. Request only needed ranges. After receiving requested data, answer the original task normally; do not return an empty request list. For an explicitly exhaustive file review, request a whole file range together instead of one page per request."
+in: "For text and code files start/end are line numbers; for PDFs and slides they are pages. If a result has next_offset, it was cut there: request the same range again with \"offset\": next_offset for the rest."
+in: "If a result has read_failed, that one path was wrong: use its similar paths or list the folder, and request again."
+== folders-progress
+result: captured
+exec: <cli>
+arg: "-c"
+arg: "model_reasoning_effort=\"medium\""
+arg: "exec"
+arg: "--json"
+arg: "--skip-git-repo-check"
+arg: "--sandbox"
+arg: "read-only"
+arg: "--color"
+arg: "never"
+arg: "-C"
+arg: "$TEST_HOME/.ai-illuminati/chat"
+arg: "-o"
+arg: "$TEST_HOME/.ai-illuminati/chat/answer-<uuid>.txt"
+arg: "--add-dir"
+arg: "$ROOT/linked"
+arg: "--run-in"
+arg: "stateless"
+arg: "--web"
+arg: "false"
+arg: "-c"
+arg: "sandbox_mode=\"workspace-write\""
+arg: "-"
+dir: $ROOT/linked/stateless-<uuid>
+group: false
+in: "Say hi."
+in: "If native workspace read tools are unavailable because of managed policy, request data from the host instead of guessing."
+in: "Return ONLY JSON {\"workspace_reads\":[{\"path\":\"absolute linked file path\",\"start\":1,\"end\":5,\"images\":false}]} and wait."
+in: "The host reads only linked files and returns data. This does not grant tools or bypass managed policy."
+in: "Do not request writes or commands through this protocol. Request only needed ranges. After receiving requested data, answer the original task normally; do not return an empty request list. For an explicitly exhaustive file review, request a whole file range together instead of one page per request."
+in: "For text and code files start/end are line numbers; for PDFs and slides they are pages. If a result has next_offset, it was cut there: request the same range again with \"offset\": next_offset for the rest."
+in: "If a result has read_failed, that one path was wrong: use its similar paths or list the folder, and request again."
+== folders-session-progress
+result: captured
+exec: <cli>
+arg: "-c"
+arg: "model_reasoning_effort=\"medium\""
+arg: "-c"
+arg: "sandbox_mode=\"read-only\""
+arg: "-c"
+arg: "approval_policy=\"never\""
+arg: "-c"
+arg: "web_search=\"disabled\""
+arg: "-c"
+arg: "developer_instructions=\"Be brief.\""
+arg: "exec"
+arg: "resume"
+arg: "--json"
+arg: "--skip-git-repo-check"
+arg: "-o"
+arg: "$TEST_HOME/.ai-illuminati/chat/answer-<uuid>.txt"
+arg: "<session>"
+arg: "--add-dir"
+arg: "$ROOT/linked"
+arg: "--run-in"
+arg: "$ROOT"
+arg: "--web"
+arg: "false"
+arg: "-"
+dir: $ROOT
+group: false
+in: "Say hi."
+in: "If native workspace read tools are unavailable because of managed policy, request data from the host instead of guessing."
+in: "Return ONLY JSON {\"workspace_reads\":[{\"path\":\"absolute linked file path\",\"start\":1,\"end\":5,\"images\":false}]} and wait."
+in: "The host reads only linked files and returns data. This does not grant tools or bypass managed policy."
+in: "Do not request writes or commands through this protocol. Request only needed ranges. After receiving requested data, answer the original task normally; do not return an empty request list. For an explicitly exhaustive file review, request a whole file range together instead of one page per request."
+in: "For text and code files start/end are line numbers; for PDFs and slides they are pages. If a result has next_offset, it was cut there: request the same range again with \"offset\": next_offset for the rest."
+in: "If a result has read_failed, that one path was wrong: use its similar paths or list the folder, and request again."
+== folders-unknown-flag-progress
+result: captured
+exec: <cli>
+arg: "-c"
+arg: "model_reasoning_effort=\"medium\""
+arg: "exec"
+arg: "--json"
+arg: "--skip-git-repo-check"
+arg: "--sandbox"
+arg: "read-only"
+arg: "--color"
+arg: "never"
+arg: "-C"
+arg: "$TEST_HOME/.ai-illuminati/chat"
+arg: "-o"
+arg: "$TEST_HOME/.ai-illuminati/chat/answer-<uuid>.txt"
+arg: "--add-dir"
+arg: "$ROOT/linked"
+arg: "--run-in"
+arg: "stateless"
+arg: "--web"
+arg: "false"
+arg: "--unknown"
+arg: "-"
+dir: $ROOT/linked/stateless-<uuid>
+group: false
+in: "Say hi."
+in: "If native workspace read tools are unavailable because of managed policy, request data from the host instead of guessing."
+in: "Return ONLY JSON {\"workspace_reads\":[{\"path\":\"absolute linked file path\",\"start\":1,\"end\":5,\"images\":false}]} and wait."
+in: "The host reads only linked files and returns data. This does not grant tools or bypass managed policy."
+in: "Do not request writes or commands through this protocol. Request only needed ranges. After receiving requested data, answer the original task normally; do not return an empty request list. For an explicitly exhaustive file review, request a whole file range together instead of one page per request."
+in: "For text and code files start/end are line numbers; for PDFs and slides they are pages. If a result has next_offset, it was cut there: request the same range again with \"offset\": next_offset for the rest."
+in: "If a result has read_failed, that one path was wrong: use its similar paths or list the folder, and request again."
+== screen
+result: captured
+exec: <cli>
+arg: "-c"
+arg: "model_reasoning_effort=\"medium\""
+arg: "-c"
+arg: "features.shell_tool=false"
+arg: "exec"
+arg: "--json"
+arg: "--skip-git-repo-check"
+arg: "--sandbox"
+arg: "read-only"
+arg: "--ephemeral"
+arg: "--color"
+arg: "never"
+arg: "-C"
+arg: "$TEST_HOME/.ai-illuminati/chat"
+arg: "-o"
+arg: "$TEST_HOME/.ai-illuminati/chat/answer-<uuid>.txt"
+arg: "--screen"
+arg: "screen"
+arg: "-"
+dir: $TEST_HOME/.ai-illuminati/chat
+group: false
+in: "Say hi."
+== screen-progress
+result: captured
+exec: <cli>
+arg: "-c"
+arg: "model_reasoning_effort=\"medium\""
+arg: "-c"
+arg: "features.shell_tool=false"
+arg: "exec"
+arg: "--json"
+arg: "--skip-git-repo-check"
+arg: "--sandbox"
+arg: "read-only"
+arg: "--ephemeral"
+arg: "--color"
+arg: "never"
+arg: "-C"
+arg: "$TEST_HOME/.ai-illuminati/chat"
+arg: "-o"
+arg: "$TEST_HOME/.ai-illuminati/chat/answer-<uuid>.txt"
+arg: "--screen"
+arg: "screen"
+arg: "-"
+dir: $TEST_HOME/.ai-illuminati/chat
+group: false
+in: "Say hi."
+== screen-folders-progress
+result: captured
+exec: <cli>
+arg: "-c"
+arg: "model_reasoning_effort=\"medium\""
+arg: "-c"
+arg: "features.shell_tool=false"
+arg: "exec"
+arg: "--json"
+arg: "--skip-git-repo-check"
+arg: "--sandbox"
+arg: "read-only"
+arg: "--ephemeral"
+arg: "--color"
+arg: "never"
+arg: "-C"
+arg: "$TEST_HOME/.ai-illuminati/chat"
+arg: "-o"
+arg: "$TEST_HOME/.ai-illuminati/chat/answer-<uuid>.txt"
+arg: "--add-dir"
+arg: "$ROOT/linked"
+arg: "--run-in"
+arg: "stateless"
+arg: "--web"
+arg: "false"
+arg: "--screen"
+arg: "screen"
+arg: "-"
+dir: $ROOT/linked/stateless-<uuid>
+group: false
+in: "Say hi."
+in: "If native workspace read tools are unavailable because of managed policy, request data from the host instead of guessing."
+in: "Return ONLY JSON {\"workspace_reads\":[{\"path\":\"absolute linked file path\",\"start\":1,\"end\":5,\"images\":false}]} and wait."
+in: "The host reads only linked files and returns data. This does not grant tools or bypass managed policy."
+in: "Do not request writes or commands through this protocol. Request only needed ranges. After receiving requested data, answer the original task normally; do not return an empty request list. For an explicitly exhaustive file review, request a whole file range together instead of one page per request."
+in: "For text and code files start/end are line numbers; for PDFs and slides they are pages. If a result has next_offset, it was cut there: request the same range again with \"offset\": next_offset for the rest."
+in: "If a result has read_failed, that one path was wrong: use its similar paths or list the folder, and request again."
+== screen-finish-only
+result: captured
+exec: <cli>
+arg: "-c"
+arg: "model_reasoning_effort=\"medium\""
+arg: "exec"
+arg: "--json"
+arg: "--skip-git-repo-check"
+arg: "--sandbox"
+arg: "read-only"
+arg: "--ephemeral"
+arg: "--color"
+arg: "never"
+arg: "-C"
+arg: "$TEST_HOME/.ai-illuminati/chat"
+arg: "-o"
+arg: "$TEST_HOME/.ai-illuminati/chat/answer-<uuid>.txt"
+arg: "-"
+dir: $TEST_HOME/.ai-illuminati/chat
+group: false
+in: "Say hi."
+== screen-finish-only-progress
+result: captured
+exec: <cli>
+arg: "-c"
+arg: "model_reasoning_effort=\"medium\""
+arg: "-c"
+arg: "sandbox_mode=\"read-only\""
+arg: "-c"
+arg: "approval_policy=\"never\""
+arg: "app-server"
+dir: $TEST_HOME/.ai-illuminati/chat
+group: false
+in: "Say hi."
+== prefix
+result: captured
+exec: <cli>
+arg: "-c"
+arg: "model_reasoning_effort=\"medium\""
+arg: "-c"
+arg: "model_reasoning_summary=\"none\""
+arg: "exec"
+arg: "--json"
+arg: "--skip-git-repo-check"
+arg: "--sandbox"
+arg: "read-only"
+arg: "--ephemeral"
+arg: "--color"
+arg: "never"
+arg: "-C"
+arg: "$TEST_HOME/.ai-illuminati/chat"
+arg: "-o"
+arg: "$TEST_HOME/.ai-illuminati/chat/answer-<uuid>.txt"
+arg: "-"
+dir: $TEST_HOME/.ai-illuminati/chat
+group: false
+in: "Say hi."
+== prefix-images-progress
+result: captured
+exec: <cli>
+arg: "-c"
+arg: "model_reasoning_effort=\"medium\""
+arg: "-c"
+arg: "sandbox_mode=\"read-only\""
+arg: "-c"
+arg: "web_search=\"live\""
+arg: "-c"
+arg: "approval_policy=\"never\""
+arg: "app-server"
+dir: $TEST_HOME/.ai-illuminati/chat
+group: false
+in: "Say hi."
+== wrapper-group-environment
+result: captured
+exec: /usr/bin/env
+arg: "-i"
+arg: "<cli>"
+arg: "-c"
+arg: "model_reasoning_effort=\"medium\""
+arg: "-c"
+arg: "sandbox_mode=\"read-only\""
+arg: "-c"
+arg: "approval_policy=\"never\""
+arg: "-c"
+arg: "web_search=\"disabled\""
+arg: "exec"
+arg: "--json"
+arg: "--skip-git-repo-check"
+arg: "-o"
+arg: "$TEST_HOME/.ai-illuminati/chat/answer-<uuid>.txt"
+arg: "-"
+dir: $ROOT
+group: true
+env+: CLI_ADAPTER_TEST="1"
+in: "Say hi."
+== events
+report: "activity: Running a command…"
+report: "activity: Reading files…"
+report: "activity: Working… (tool)"
+report: "activity: Searching the web…"
+report: "activity: Writing files…"
+report: "text: First."
+report: "text: Second."
+== answer-file
+result: "from the file"
+== answer-no-file
+result: "{\"type\": \"thread.started\", \"thread_id\": \"11111111-2222-3333-4444-555555555555\"}\n{\"type\": \"item.completed\", \"item\": {\"type\": \"agent_message\", \"text\": \"from events\"}}"
+== answer-fails
+result: failure "failed(\"codex broke\")"
+== answer-file-fails
+result: failure "failed(\"codex broke\")"
+== answer-session
+result: "from the file"

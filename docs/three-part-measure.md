@@ -201,3 +201,26 @@ Settings 4, EyeOverlay 1, RunConditionsApp 1 / EyeCloud public 6: EyeApp 3, EyeM
 - **AILocal: 조건부 GO.** D1(값 이동) + `CloudEffort.title` 끊기 + `LocalWeb`의 `Answerer.ask` 주입이 끝나면 common→local 19로 기준 안이다. D0에서 다시 잰다.
 - **AICloud: 지금은 NO-GO.** common→cloud 45는 M9 전 모양이다. `askOnce`의 Codex app-server·steering·native session 처리가 Answerer.swift에 있어서 생긴 숫자라, M9 어댑터가 그 부분을 cloud로 가져가면 줄어야 한다. M10 뒤에 D0에서 이 스크립트를 다시 돌린다. 30을 넘으면 THREE_PART_PLAN의 "NO-GO일 때"(파일 이름 접두사로만 정리)를 따른다.
 - 이 숫자는 B·C 단계가 시작되기 전 것이다. D0 재측정은 같은 명령으로 하고, 이 문서의 표와 비교한다.
+
+## 7. P0-2 모델 직접 참조 기준값 (2026-12-25, Swift 소스 efcbf93)
+
+이 절은 `python3 -B tools/model_access.py`로 따로 쟀다. G5의 `code_only`로 주석과 문자열을 가린 뒤
+`tools/model_access.txt`의 정규식에 일치하는 이름을 출현할 때마다 센다. 한 줄에 두 번 나오면 2건이다.
+실행 시 호출 횟수와는 다르다. 파일 수는 참조가 있는 파일 수 / 검사한 Swift 파일 수다.
+
+G5는 문자열 보간 `\(...)` 안의 코드까지 가린다. 예를 들어 AIChat의 `Pictures.swift:73`에 있는
+`.codex`와 `Debate.swift:292`의 `.ollama`는 빠진다. 따라서 0건이 되어도 보간 안의 참조는 별도 확인이 필요하다.
+이 측정 시점에는 G8을 fast 검사에 연결하기 전이다. 가드 변경 승인 후 `zsh tools/check_modules.sh`의
+G8 출력과 위 방식의 집계를 대조한다.
+
+| 범위 | 파일 수 | 모델 타입 | provider 상수 | Illuminati 멤버 | 합계 |
+|---|---:|---:|---:|---:|---:|
+| `app/modules/AIChat` | 25/61 | 188 | 191 | 63 | 442 |
+| `app/modules/AIIntegrations/Eye*.swift` | 1/17 | 0 | 1 | 0 | 1 |
+| `app/modules/AIProjects` | 2/15 | 0 | 2 | 2 | 4 |
+| `app/modules/AIWorkspace` | 1/7 | 2 | 12 | 0 | 14 |
+| `app/modules/AIChatRecords` | 1/5 | 2 | 0 | 0 | 2 |
+| `app/macos/Eye*.swift` | 2/3 | 89 | 6 | 0 | 95 |
+| `app/macos/AssistantApp.swift` | 1/1 | 2 | 11 | 2 | 15 |
+| `app/macos/ToolHub.swift` | 1/1 | 0 | 2 | 0 | 2 |
+| **합계** | **34/110** | **283** | **225** | **67** | **575** |

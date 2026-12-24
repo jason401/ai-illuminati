@@ -10,14 +10,14 @@ public enum CloudModels {
     static let key = "cloudModels"   // [account id: model name]
 
     public static func model(_ account: Account, defaults: UserDefaults = .app) -> String? {
-        guard account.provider != .ollama, let name = (defaults.dictionary(forKey: key) as? [String: String])?[account.id],
+        guard !account.isLocal, let name = (defaults.dictionary(forKey: key) as? [String: String])?[account.id],
               valid(name) else { return nil }
         return name
     }
 
     // A call's model: a chat's pick when it is a model name, else the account's own (Settings by AI).
     public static func model(_ account: Account, picked: String?, defaults: UserDefaults = .app) -> String? {
-        if account.provider != .ollama, let picked, valid(picked) { return picked }
+        if !account.isLocal, let picked, valid(picked) { return picked }
         return model(account, defaults: defaults)
     }
 
@@ -303,7 +303,7 @@ public enum CloudEffort {
     }
 
     public static func picked(_ account: Account, defaults: UserDefaults = .app) -> String? {
-        guard account.provider != .ollama, let level = (defaults.dictionary(forKey: key) as? [String: String])?[account.id],
+        guard !account.isLocal, let level = (defaults.dictionary(forKey: key) as? [String: String])?[account.id],
               accepts(level, provider: account.provider) else { return nil }
         return level
     }

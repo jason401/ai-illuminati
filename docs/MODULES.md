@@ -403,7 +403,7 @@ while no test runs; the next run rebuilds it and is slower once): `rm -rf ~/Libr
 The guard changes behind `--affected`, the cache, `-j` and contracts at once (T2, O1, O2, O5-A, O5-B) are in `docs/modules-history.md`.
 Guard changes (run_mode2's module block, guard files) are recorded with date and approval in `docs/modules-history.md`, not here.
 
-### AIAccounts (`app/modules/AIAccounts/Accounts.swift`)
+### AIAccounts (`app/modules/AIAccounts/Accounts.swift`, `ProviderTraits.swift`)
 | Promise | Users (files) | Module test | User tests (mode2.swift unless named) |
 |---|---|---|---|
 | Test home: only `main.swift` picks the real home; others get `AI_ILLUMINATI_TEST_HOME` or a throwaway one; `UserDefaults.app` follows | every file that stores data (`supportDir`, `accountsDir`, `home`, `.app`): Settings, Discussion, ProjectWork, Updater, ExternalMCP, Local, RemoteMCP (Keychain or file), … | contract: test home | run_mode2 stage 1 (rule), stage 3 `real_home.swift`, "test home and settings kept apart", final real `accounts.json` check |
@@ -420,6 +420,7 @@ Guard changes (run_mode2's module block, guard files) are recorded with date and
 | New account: private (0700) folder, Codex login in a file there, one Gemini entry | Settings `AppModel.add` | contract: new accounts | none |
 | `EnterpriseLock` (a stored value only; the rules stay in Enterprise.swift): here so `SpaceManifest` can keep it | Enterprise, Discussion, Solo, Todo, SpaceView, AISpaces | none | "an Enterprise Space is changed only by its organization", Enterprise lock |
 | Capability choices are saved in `UserDefaults.app` per account ID and capability. Missing or unknown choices use defaults (terminal, outside-the-sandbox requests and web on, the others off). | Settings by AI | contract: defaults, account and capability isolation, fresh process read | none |
+| `Account.Provider.traits` (2026-12-25, A1): one table of what each provider does (kind, streams, searchOnly, pictures, effort, sessions, ephemeral, userSettings, catalog, maxPromptBytes, paints, youtube); the only `switch` over the provider for these questions; `Account.isCloud`/`isLocal` read its kind | Answerer, EyeCloud, CloudModels, Local, LocalHands, LocalServer, ModelSources, AICapabilities | contract: provider traits | testEye (EyeCloud.allowed: Enterprise, screen off, Gemini, local never), every Answerer path per provider |
 
 `AICapability` and `CapabilityRule` are public so Settings by AI can list the choices and AIRuntime and AIWorkspace
 can share the same types. `AICapabilities.rule` is the shared read API and `AICapabilities.set` is the settings
@@ -431,6 +432,10 @@ always `.off` for Enterprise and non-Claude accounts, enforced in both `AICapabi
 Read by AIWorkspace's `WorkspaceInvocation.arguments` to optionally merge hooks, `permissions.allow`/`deny` and personal
 `mcpServers` from `AccountStore.home` (`~/.claude/settings.json` and `~/.claude.json`, isolated to `AI_ILLUMINATI_TEST_HOME`
 in tests).
+`ProviderTraits` (`Kind`, `Pictures`, `Catalog`, the fields), `Account.Provider.traits`, `Account.isCloud`, `Account.isLocal`
+(2026-12-25, A1 of docs/THREE_PART_PLAN.md): "does this provider do X" was asked as `provider == .x` in many modules;
+public so AIRuntime, AIChat and App ask the one table instead. Data only: how a CLI does it (arguments, parsing) stays in
+AIRuntime. Names follow `ModelAbility` (plan 2.3): `ephemeral` is the plan's no-transcript flag, `sessions` its resumable session.
 
 ### AILocalization (`app/modules/AILocalization/Language.swift`)
 Only `L()` and `AppLanguage`: every part uses them, so they depend on nothing (no shared "Core" module).

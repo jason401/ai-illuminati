@@ -936,6 +936,18 @@ private func testEyeCloud() {
     for a in [claude, school, codex, gemini] { AICapabilities.set(.ask, for: a, .screen) }
     expect(EyeCloud.allowed(claude) && EyeCloud.allowed(codex) && !EyeCloud.allowed(school) && !EyeCloud.allowed(gemini),
            "screen on (ask counts): personal Claude and ChatGPT; Enterprise and Gemini never")
+    // The provider part reads ProviderTraits now (ephemeral, inline pictures); the school and screen rules stay on top.
+    let schoolCodex = Account(id: "eye-cloud-sx-\(UUID().uuidString)", provider: .codex, name: "개인", school: true)
+    let off = Account(id: "eye-cloud-o-\(UUID().uuidString)", provider: .codex, name: "개인")
+    let local = Account(id: "eye-cloud-l-\(UUID().uuidString)", provider: .ollama, name: "Illuminati")
+    for a in [schoolCodex, local] { AICapabilities.set(.on, for: a, .screen) }
+    AICapabilities.set(.on, for: off, .screen); AICapabilities.set(.off, for: off, .screen)
+    AICapabilities.set(.on, for: gemini, .screen)
+    expect(!EyeCloud.allowed(schoolCodex) && !EyeCloud.allowed(off) && !EyeCloud.allowed(gemini) && !EyeCloud.allowed(local),
+           "never the screen: an Enterprise ChatGPT with screen on, a screen-off account, Gemini or this Mac's models")
+    expect(Account.Provider.allCases.filter { $0.traits.ephemeral && $0.traits.pictures == .inline } == [.claude, .codex],
+           "only Claude and ChatGPT run without a transcript and take pictures inline")
+    AICapabilities.set(.ask, for: gemini, .screen)
     let models: (Account) -> [String] = { _ in ["gpt-6.3-astra", "gpt-6-luna"] }
     let first = EyeCloud.pick([gemini, school, codex, claude], usage: [:], online: true, models: models)
     expect(first?.account.id == claude.id && first?.model == "haiku" && first?.effort == "low", "Claude Haiku first, low effort")

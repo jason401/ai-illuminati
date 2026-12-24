@@ -28,7 +28,7 @@ public enum LocalServer {
         return parts.string
     }
 
-    public static func isServer(_ account: Account) -> Bool { account.provider == .ollama && account.server != nil }
+    public static func isServer(_ account: Account) -> Bool { account.isLocal && account.server != nil }
 
     // A new entry. The id says the model and the port, so the same model on two servers are two entries.
     public static func account(title: String, address: String, model: String, command: String?) -> Account {

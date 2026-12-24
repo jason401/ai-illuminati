@@ -31,7 +31,8 @@ public enum EyeCloud {
 
     /// Who may see the screen: a personal account (never Enterprise), its own screen rule in AI Settings not off.
     public static func allowed(_ account: Account) -> Bool {
-        [.claude, .codex].contains(account.provider) && !account.isSchool && AICapabilities.rule(account, .screen) != .off
+        account.provider.traits.ephemeral && account.provider.traits.pictures == .inline && !account.isSchool
+            && AICapabilities.rule(account, .screen) != .off
     }
 
     /// The account and model for the next step; nil when offline or no account may (Eye then uses its local model).

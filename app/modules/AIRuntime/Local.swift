@@ -73,7 +73,7 @@ public enum LocalModel {
     // facts (AIChat's Discussion.briefPrompt) and then no file-reading protocol either; large gets the full one.
     // Since Illuminati (2026-12-03) there is no choice per model; the old `localPrompt` key is no longer read.
     public enum Prompt: String, CaseIterable { case auto, full, facts, brief }
-    public static func prompt(_ account: Account) -> Prompt { account.provider == .ollama ? .auto : .full }
+    public static func prompt(_ account: Account) -> Prompt { account.isLocal ? .auto : .full }
     public static func keepAliveName(_ minutes: Int) -> String {
         minutes == 0 ? L("답 끝나면 바로", "Right after each reply") : L("\(minutes)분", "\(minutes) min")
     }
@@ -243,7 +243,7 @@ public enum LocalModel {
         // This entry's model is the one in memory.
         // Illuminati with no model picked: any model on this Mac is its.
         public func isFor(_ entry: Account) -> Bool {
-            guard entry.provider == .ollama else { return false }
+            guard entry.isLocal else { return false }
             if Illuminati.unresolved(entry) { return true }
             if entry.server != nil { return server && (account.map { $0 == LocalServer.entryID(entry) } ?? (name == entry.model)) }
             return !server && LocalModel.matches(name, LocalModel.variant(entry).model)
@@ -650,7 +650,7 @@ public enum LocalThinking {
 
     // What this account's model takes; empty: no menu, nothing sent.
     public static func levels(for account: Account) -> [String] {
-        guard account.provider == .ollama, account.server == nil || MLXCluster.isMLX(account) else { return [] }
+        guard account.isLocal, account.server == nil || MLXCluster.isMLX(account) else { return [] }
         return stepped(account) ? steps : switches
     }
     static func stepped(_ account: Account) -> Bool { LocalModel.variant(account).model.lowercased().contains("gpt-oss") }

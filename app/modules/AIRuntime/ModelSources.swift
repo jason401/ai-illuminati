@@ -18,7 +18,7 @@ public enum ModelSources {
 
     /// Notes a use of the model a local account runs (Ollama or an MLX server; other servers are not in the list).
     static func touch(_ account: Account) {
-        guard account.provider == .ollama, let model = account.model, !model.isEmpty else { return }
+        guard account.isLocal, let model = account.model, !model.isEmpty else { return }
         if account.server == nil { ModelStore.touch(ModelRecord.id(.ollama, model)) }
         else if MLXCluster.isMLX(account) { ModelStore.touch(ModelRecord.id(.mlx, model)) }
     }

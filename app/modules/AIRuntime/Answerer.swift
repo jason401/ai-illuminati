@@ -160,7 +160,7 @@ public enum Answerer {
                                    quick: Illuminati.quickKinds.contains(run.usageKind ?? ""))
         var picked = Illuminati.resolve(account, room: run.room, picked: run.model, need: need)
         guard var spec = picked.spec else {
-            let prompt = account.provider == .ollama ? LocalChat.fitted(prompt, tier: LocalModel.tier(account)) : prompt
+            let prompt = account.isLocal ? LocalChat.fitted(prompt, tier: LocalModel.tier(account)) : prompt
             return answer(account, prompt: prompt, timeout: timeout, cancellation: cancellation, images: images, web: web, session: session, run: run, progress: progress)
         }
         let statsLock = NSLock()
@@ -237,7 +237,7 @@ public enum Answerer {
         // A model on this Mac with hands (LocalHands) works on the linked folders with the tool loop, not the read protocol.
         // A model that took no tools (nil) answers with the one reply below. The loop sends no pictures yet, so an answer
         // with pictures attached takes the one reply too, which shows them to a vision model.
-        if account.provider == .ollama, images.isEmpty, LocalHands.usable(account), let open = run.hands, let tools = open(cancellation, LocalModel.tier(account)) {
+        if account.isLocal, images.isEmpty, LocalHands.usable(account), let open = run.hands, let tools = open(cancellation, LocalModel.tier(account)) {
             let answer = LocalHands.answer(account, prompt: prompt, tools: tools, timeout: timeout, cancellation: cancellation, run: run, progress: progress)
             tools.close()
             if let answer { return answer }
@@ -253,8 +253,8 @@ public enum Answerer {
         For text and code files start/end are line numbers; for PDFs and slides they are pages. If a result has next_offset, it was cut there: request the same range again with "offset": next_offset for the rest.
         If a result has read_failed, that one path was wrong: use its similar paths or list the folder, and request again.
         """
-        let readSkill = account.provider == .ollama ? run.readSkill : nil
-        let editSkill = account.provider == .ollama ? run.editSkill : nil
+        let readSkill = account.isLocal ? run.readSkill : nil
+        let editSkill = account.isLocal ? run.editSkill : nil
         let editNames = ["skill_save", "skill_delete"]
         var current = prompt + "\n" + instruction
         var currentImages = images, call = session
@@ -390,19 +390,19 @@ public enum Answerer {
         let binary: String?
         var arguments: [String]
         var inputData: Data?
-        if account.provider == .ollama {
+        if account.isLocal {
             // A model that thinks takes minutes on this Mac: it gets at least LocalThinking.longWait.
             let thinking = LocalThinking.level(account, hard: run.thinkHard, quick: run.usageKind == "routing")
             let wait = LocalThinking.thinks(thinking) ? max(timeout, LocalThinking.longWait) : timeout
             if LocalServer.isServer(account) { return LocalServer.ask(account, prompt: prompt, images: images, timeout: wait, cancellation: cancellation, thinking: thinking, progress: progress) }
             return LocalModel.ask(LocalModel.variant(account), prompt: prompt, images: images, timeout: wait, cancellation: cancellation, thinking: thinking, progress: progress)
         }
-        if account.provider == .gemini && prompt.utf8.count > 180000 { return .failure(.failed("Gemini input is too large for this CLI. Use a smaller task or Claude/ChatGPT.")) }
-        // Gemini reads pictures as files: copy them into a folder for this call and name them in the prompt.
+        if let most = account.provider.traits.maxPromptBytes, prompt.utf8.count > most { return .failure(.failed("\(account.provider.title) input is too large for this CLI. Use a smaller task or Claude/ChatGPT.")) }
+        // Gemini reads pictures as files (`pictures == .files`): copy them into a folder for this call and name them in the prompt.
         var geminiPictures: URL?
         defer { if let geminiPictures { try? FileManager.default.removeItem(at: geminiPictures) } }
         var pictureNote = ""
-        if !images.isEmpty && account.provider == .gemini {
+        if !images.isEmpty && account.provider.traits.pictures == .files {
             let folder = URL(fileURLWithPath: chatDir).appendingPathComponent("gemini-pictures-\(UUID().uuidString)")
             do {
                 try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
@@ -420,7 +420,7 @@ public enum Answerer {
         let webAllowed = AICapabilities.rule(account, .web) != .off
         let web = web && webAllowed
         let searchOnly = web && run.searchOnly
-        if searchOnly && ![.claude, .codex].contains(account.provider) { return .failure(.failed("Only Claude and Codex search without reading pages.")) }
+        if searchOnly && !account.provider.traits.searchOnly { return .failure(.failed("Only Claude and Codex search without reading pages.")) }
         run.beforeStart?()
         switch account.provider {
         case .claude:
@@ -468,7 +468,7 @@ public enum Answerer {
         }
         arguments = run.prefix + arguments
         // Stream: Claude's JSON events carry the text as it is written, Codex's each finished step.
-        let streamed = progress != nil && account.provider != .gemini
+        let streamed = progress != nil && account.provider.traits.streams
         if streamed && account.provider == .claude {
             if !arguments.contains("--output-format") { arguments += ["--output-format", "stream-json", "--verbose"] }
             arguments.append("--include-partial-messages")

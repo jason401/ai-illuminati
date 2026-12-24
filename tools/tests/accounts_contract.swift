@@ -147,6 +147,18 @@ expect(Account(id: "s", provider: .claude, name: "Claude (학교)", dir: nil).is
        && !Account(id: "g", provider: .gemini, name: "Gemini (학교)", dir: nil).isSchool
        && Account(id: "g", provider: .gemini, name: "Gemini (학교)", dir: nil, school: true).isSchool, "Enterprise accounts (an unmarked Gemini is personal)")
 
+// Provider traits: the one table of "does this provider do X" (what the old `provider == .x` checks asked).
+let providers = Account.Provider.allCases
+expect(providers.filter { !$0.traits.streams } == [.gemini] && providers.filter(\.traits.searchOnly) == [.claude, .codex]
+       && providers.filter { $0.traits.pictures == .files } == [.gemini] && providers.filter(\.traits.userSettings) == [.claude]
+       && providers.filter(\.traits.ephemeral) == [.claude, .codex] && providers.filter(\.traits.paints) == [.codex, .gemini]
+       && providers.filter(\.traits.youtube) == [.gemini] && providers.map(\.traits.maxPromptBytes) == [nil, nil, 180_000, nil]
+       && providers.filter(\.traits.effort) == [.claude, .codex, .gemini] && providers.filter(\.traits.sessions) == [.claude, .codex]
+       && providers.map(\.traits.catalog) == [.fixed, .appServer, .list, .disk]
+       && providers.filter { $0.traits.kind == .local } == [.ollama], "provider traits")
+expect(Account(id: "l", provider: .ollama, name: "Illuminati").isLocal && !Account(id: "l", provider: .ollama, name: "Illuminati").isCloud
+       && Account(id: "g", provider: .gemini, name: "G").isCloud && !Account(id: "g", provider: .gemini, name: "G").isLocal, "isLocal / isCloud")
+
 // New accounts: a private folder each; Codex keeps its login in a file there.
 let made = AccountStore.newAccount(provider: .codex, name: "ChatGPT 2")
 let mode = (try? fm.attributesOfItem(atPath: made.dir ?? ""))?[.posixPermissions] as? Int
@@ -155,4 +167,4 @@ expect(made.dir == AccountStore.accountsDir + "/" + made.id && mode == 0o700
 expect(AccountStore.newAccount(provider: .gemini, name: "G").id == AccountStore.gemini.id, "Gemini is always the one entry")
 expect(made.school == false && !AccountStore.newAccount(provider: .claude, name: "Claude (학교)").isSchool
        && AccountStore.newAccount(provider: .gemini, name: "G").school == false, "a new account is personal until marked Enterprise")
-print("PASS: AIAccounts promises (test home, save format, old lists, unreadable list, backups, environment, Keychain name, new accounts)")
+print("PASS: AIAccounts promises (test home, save format, old lists, unreadable list, backups, environment, Keychain name, provider traits, new accounts)")

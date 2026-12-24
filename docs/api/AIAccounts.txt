@@ -19,6 +19,7 @@ Account.Provider.gemini | case gemini
 Account.Provider.init(rawValue:) | init?(rawValue: String)
 Account.Provider.ollama | case ollama
 Account.Provider.title | var title: String { get }
+Account.Provider.traits | var traits: ProviderTraits { get }
 Account.claudeKeychainService | var claudeKeychainService: String { get }
 Account.codexHome | var codexHome: String { get }
 Account.dir | var dir: String?
@@ -26,6 +27,8 @@ Account.environment | var environment: [String : String] { get }
 Account.id | var id: String
 Account.init(from:) | init(from decoder: any Decoder) throws
 Account.init(id:provider:name:dir:school:model:server:serverCommand:) | init(id: String, provider: Account.Provider, name: String, dir: String? = nil, school: Bool? = nil, model: String? = nil, server: String? = nil, serverCommand: String? = nil)
+Account.isCloud | var isCloud: Bool { get }
+Account.isLocal | var isLocal: Bool { get }
 Account.isSchool | var isSchool: Bool { get }
 Account.model | var model: String?
 Account.name | var name: String
@@ -59,4 +62,29 @@ EnterpriseLock.init(organization:name:lockedAt:) | init(organization: String, na
 EnterpriseLock.lockedAt | var lockedAt: Date
 EnterpriseLock.name | var name: String
 EnterpriseLock.organization | var organization: String
+ProviderTraits | struct ProviderTraits
+ProviderTraits.Catalog | enum Catalog
+ProviderTraits.Catalog.appServer | case appServer
+ProviderTraits.Catalog.disk | case disk
+ProviderTraits.Catalog.fixed | case fixed
+ProviderTraits.Catalog.list | case list
+ProviderTraits.Kind | enum Kind
+ProviderTraits.Kind.cloud | case cloud
+ProviderTraits.Kind.local | case local
+ProviderTraits.Pictures | enum Pictures
+ProviderTraits.Pictures.files | case files
+ProviderTraits.Pictures.inline | case inline
+ProviderTraits.Pictures.none | case none
+ProviderTraits.catalog | let catalog: ProviderTraits.Catalog
+ProviderTraits.effort | let effort: Bool
+ProviderTraits.ephemeral | let ephemeral: Bool
+ProviderTraits.kind | let kind: ProviderTraits.Kind
+ProviderTraits.maxPromptBytes | let maxPromptBytes: Int?
+ProviderTraits.paints | let paints: Bool
+ProviderTraits.pictures | let pictures: ProviderTraits.Pictures
+ProviderTraits.searchOnly | let searchOnly: Bool
+ProviderTraits.sessions | let sessions: Bool
+ProviderTraits.streams | let streams: Bool
+ProviderTraits.userSettings | let userSettings: Bool
+ProviderTraits.youtube | let youtube: Bool
 extension Foundation: UserDefaults.app | static var app: UserDefaults { get }

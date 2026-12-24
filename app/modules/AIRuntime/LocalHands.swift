@@ -13,7 +13,7 @@ public enum LocalHands {
     // Stage 8: on unless turned off. A small model gets only the looking tools (the user's call on 2026-12-03, RunConditionsApp);
     // a model that cannot take tools falls back to the one reply (`answer`).
     public static func enabled(_ account: Account, defaults: UserDefaults = .app) -> Bool {
-        account.provider == .ollama && (defaults.dictionary(forKey: key) as? [String: Bool])?[account.id] != false
+        account.isLocal && (defaults.dictionary(forKey: key) as? [String: Bool])?[account.id] != false
     }
 
     /// Hands on and a model that takes tools (or one not known yet), so the answer gets the tool loop and its prompt
@@ -25,7 +25,7 @@ public enum LocalHands {
     // What Ollama says (/api/show capabilities), else what the model showed: its first loop request was refused over
     // tools (`refusedTools`, kept in Illuminati's list). nil: not known, the loop is tried.
     static func takesTools(_ account: Account) -> Bool? {
-        guard account.provider == .ollama, !Illuminati.unresolved(account) else { return nil }
+        guard account.isLocal, !Illuminati.unresolved(account) else { return nil }
         let spec = Illuminati.spec(of: account)
         if sendForTests == nil, !LocalServer.isServer(account), let said = LocalModel.details(LocalModel.variant(account).model).tools {
             if let spec, spec.tools != said { Illuminati.update(spec.id) { $0.tools = said } }
@@ -42,7 +42,7 @@ public enum LocalHands {
     }
 
     public static func set(_ on: Bool, for account: Account, defaults: UserDefaults = .app) {
-        guard account.provider == .ollama else { return }
+        guard account.isLocal else { return }
         var saved = defaults.dictionary(forKey: key) as? [String: Bool] ?? [:]
         saved[account.id] = on
         defaults.set(saved, forKey: key)

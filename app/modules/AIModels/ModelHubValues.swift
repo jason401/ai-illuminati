@@ -102,6 +102,7 @@ public enum ModelChoice: Codable, Hashable {
 
 /// Criteria a feature passes on each pick/candidates call.
 public struct ModelAsk {
+    public var answerer: Account?                                // resolved local participant for chat.judge, if any
     public var need: Set<ModelAbility>
     public var allowed: (Account) -> Bool                          // Enterprise lock, consent, screen permission: feature's own rule
     public var score: ((ModelInfo) -> Double?)?                    // task-specific score (Eye bench); nil uses ModelHub's order

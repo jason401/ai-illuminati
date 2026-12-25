@@ -11,6 +11,7 @@ ModelAbility.web | case web
 ModelAbility.youtube | case youtube
 ModelAsk | struct ModelAsk
 ModelAsk.allowed | var allowed: (Account) -> Bool
+ModelAsk.answerer | var answerer: Account?
 ModelAsk.init(need:allowed:score:skip:) | init(need: Set<ModelAbility> = [], allowed: @escaping (Account) -> Bool = { _ in true }, score: ((ModelInfo) -> Double?)? = nil, skip: Set<String> = [])
 ModelAsk.need | var need: Set<ModelAbility>
 ModelAsk.score | var score: ((ModelInfo) -> Double?)?

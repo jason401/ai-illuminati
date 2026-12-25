@@ -475,6 +475,7 @@ ModelHub values (`ModelHubValues.swift`, 2026-12-25, A7): `ModelKind` (`cloud`/`
 `cloud(accountID:model:effort:)`), `ModelInfo` (one row of the model list and capability summary), `ModelChoice` (`auto`/`fixed`/
 `localOnly` plus `saved`/`init?(saved:)` for `models.json` `roles`), `ModelAsk` (per-call pick criteria), `ModelPick`
 (`picked`/`unavailable`/`none`), and `ModelTurn` (role+text turn value for local prompt encoding without AIChat types).
+`ModelAsk.answerer` (A8) lets chat identify the resolved local account answering this turn so the judge reuses only that model.
 Internal: `touchEvery` (a use is written once a minute), `uses` (which account runs a record), `ModelRole.allows`,
 `ModelTier.savedName`, the cache and encoders.
 
@@ -756,6 +757,10 @@ streams `LocalStream`/`PullStream`, `LocalModel.ask` and the Ollama requests):
   `fixture`, `run`): the Eye tab's Check of an added model on the drawn screen of `mlx_eye/check.json` (the App draws it at
   points); 4 of 5 clicks in their boxes (12 pt margin) mark it verified in AIModels. Scoring is internal (`point`, `hit`).
   Tested in testModelSources.
+- `ModelHub` (A8, 2026-12-25) exposes `pick` for features to request a role, and `choice` and `set` for settings and
+  menus to share its saved selection. `update(accounts:usage:)` lets App startup feed the same account and usage
+  snapshots as the menu, including sign-outs, without polling credentials on a pick. CloudResolver and LocalResolver
+  stay internal. A fixed selection fails closed. Tested in testModelHub (models_app.swift).
 - `CloudPick` (2026-12-22, `CloudPick.swift`: `Pick` (`account`, `model`, `effort`, init), `smallWords`, `smallModel`,
   `best`, `online`, `title`): the cheapest connected cloud model of each kind in the caller's order (Claude Haiku, a small
   ChatGPT model, Gemini Flash-Lite only while Google answers), moved down from AIChat's RouteJudge so Eye of Providence's

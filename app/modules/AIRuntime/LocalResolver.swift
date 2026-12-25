@@ -1,0 +1,62 @@
+import AIAccounts
+import AILocalization
+import AIModels
+
+enum LocalResolver {
+    static func pick(_ role: ModelRole, _ ask: ModelAsk) -> ModelPick {
+        let none = ModelPick.none(L("사용할 로컬 모델이 없어요", "No local model available"))
+        guard role.kinds.contains(.local) else { return none }
+        if role == .chatJudge {
+            // Only reuse the model this turn will load. Never start a different large model just to judge.
+            guard let account = ask.answerer, account.isLocal, !Illuminati.unresolved(account),
+                  !account.isSchool, ask.allowed(account), LocalModel.tier(account, probe: false) == .large else { return none }
+            let spec = Illuminati.spec(of: account) ?? Illuminati.spec(account)
+            var abilities: Set<ModelAbility> = [.streams]
+            if spec.vision == true { abilities.insert(.vision) }
+            if spec.tools != false { abilities.insert(.tools) }
+            guard ask.need.isSubset(of: abilities), !ask.skip.contains(spec.id) else { return none }
+            return .picked(ModelInfo(ref: .local(recordID: spec.id), title: spec.title, shortTitle: spec.title,
+                                     kind: .local, company: account.provider, tier: .large, abilities: abilities,
+                                     personal: true, pair: spec.isPair, promptBudget: LocalModel.budget(.large).context), note: nil)
+        }
+        if role == .eyeStep || role == .eyePointer {
+            let id = ModelRecord.id(.eye, EyeEngine.model)
+            return info(id, role: role, ask: ask).map { .picked($0, note: nil) } ?? none
+        }
+        return none
+    }
+
+    static func fixed(_ id: String, role: ModelRole, ask: ModelAsk) -> ModelPick {
+        guard let row = info(id, role: role, ask: ask) else {
+            return .unavailable(L("고른 로컬 모델을 쓸 수 없어요", "The selected local model is unavailable"))
+        }
+        return .picked(row, note: nil)
+    }
+
+    private static func info(_ id: String, role: ModelRole, ask: ModelAsk) -> ModelInfo? {
+        guard !ask.skip.contains(id) else { return nil }
+        let record: ModelRecord
+        let account: Account
+        if id.hasPrefix("eye:") {
+            let repo = String(id.dropFirst("eye:".count))
+            guard MLXCluster.validRepo(repo), EyeEngine.engineReady, EyeEngine.modelReady(repo) else { return nil }
+            record = ModelRecord(engine: .eye, name: repo, tasks: [.vision, .eyeAction], installed: true)
+            account = EyeEngine.account(repo)
+        } else {
+            guard let found = ModelStore.scan().first(where: { $0.id == id && $0.installed && $0.status != .unsupported }) else { return nil }
+            record = found
+            account = Illuminati.account
+        }
+        guard role.fits(record), ask.allowed(account) else { return nil }
+        var abilities = Set<ModelAbility>()
+        if record.tasks.contains(.vision) { abilities.insert(.vision) }
+        if record.tasks.contains(.eyeAction) { abilities.insert(.ephemeral) }
+        if record.tasks.contains(.chat) { abilities.insert(.streams) }
+        if record.tasks.contains(.imageDraw) { abilities.insert(.pictures) }
+        guard ask.need.isSubset(of: abilities) else { return nil }
+        let size = LocalModel.tier(model: record.name, parameters: nil)
+        let tier: ModelTier = size == .large ? .large : size == .medium ? .medium : .small
+        return ModelInfo(ref: .local(recordID: id), title: record.title, shortTitle: ModelRecord.shortTitle(record.name),
+                         kind: .local, company: account.provider, tier: tier, abilities: abilities, personal: true)
+    }
+}

@@ -25,6 +25,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PhoneUsage {
         self.chat.show(discussion: self.discussion)
         if let room { self.discussion.open(room) }
     }
+    private var modelObservation: AnyCancellable?
     private var approvalObservation: AnyCancellable?
     // The menu bar text without the waiting-approval count (see showPending).
     private var baseTitle = NSAttributedString(string: "")
@@ -80,6 +81,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PhoneUsage {
         DriveCleanup.start()
         // The one model list (AIModels): each engine says what it has on disk; the models window and roles read it.
         ModelSources.registerAll()
+        modelObservation = model.$accounts.combineLatest(model.$latestUsage)
+            .sink { ModelHub.update(accounts: $0.0, usage: $0.1) }
         // The old per-chat Spaces (<room>.work/space.json) become Spaces of their own, once (Space.swift).
         SpaceStore.migrateLegacy()
         SpaceStore.pruneDrafts()

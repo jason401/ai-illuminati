@@ -4,6 +4,126 @@ import AIAccounts
 import AIModels
 @testable import AIRuntime
 
+// Keep the pre-A8 results as literals too: both compatibility wrappers now call the same resolver.
+func testModelHub() {
+    let roles: [ModelRole] = [.chatJudge, .eyeStep, .eyePointer]
+    let old = ModelStore.choices
+    defer {
+        ModelStore.change { choices in
+            for role in roles { choices.roles[role.id] = old.roles[role.id] }
+            choices.migrated = old.migrated
+        }
+        ModelHub.update(accounts: [], usage: [:])
+    }
+    let c = Account(id: "hub-c", provider: .claude, name: "C")
+    let d = Account(id: "hub-d", provider: .claude, name: "D")
+    let x = Account(id: "hub-x", provider: .codex, name: "X")
+    let y = Account(id: "hub-y", provider: .codex, name: "Y")
+    let g = Account(id: "hub-g", provider: .gemini, name: "G")
+    let work = Account(id: "hub-w", provider: .claude, name: "W", school: true)
+    let screens = [c, d, x, y, work].map { ($0, AICapabilities.rule($0, .screen)) }
+    defer { for (account, rule) in screens { AICapabilities.set(rule, for: account, .screen) } }
+    for (account, _) in screens { AICapabilities.set(.ask, for: account, .screen) }
+    func models(_ a: Account) -> [String] {
+        if a == x { return ["gpt-sol", "gpt-luna", "gpt-terra"] }
+        if a == y { return ["gpt-pro"] }
+        if a == g { return ["gemini-flash", "gemini-flash-lite"] }
+        return ["haiku", "sonnet"]
+    }
+    func reading(_ left: Double, login: Bool = false) -> AIUsage {
+        var u = AIUsage(name: "fixture")
+        u.weekly = UsageWindow(usedPercent: 100 - left, resetsAt: nil)
+        u.needsLogin = login
+        return u
+    }
+    func pick(_ role: ModelRole, _ accounts: [Account], _ usage: [String: AIUsage] = [:], ask: ModelAsk = ModelAsk(),
+              online: Bool = true, google: Bool = true) -> ModelPick {
+        ModelHub.pick(role, ask, accounts: accounts, usage: usage, online: online, models: models, googleReachable: { google })
+    }
+    func ref(_ result: ModelPick) -> ModelRef? {
+        if case .picked(let row, _) = result { return row.ref }
+        return nil
+    }
+    func unavailable(_ result: ModelPick) -> Bool {
+        if case .unavailable(let why) = result { return !why.isEmpty }
+        return false
+    }
+    func cloud(_ a: Account, _ model: String?) -> ModelRef {
+        .cloud(accountID: a.id, model: model, effort: a == g ? nil : "low")
+    }
+    func legacy(_ p: CloudPick.Pick?) -> ModelRef? {
+        p.map { .cloud(accountID: $0.account.id, model: $0.model, effort: $0.effort) }
+    }
+    ModelHub.set(.chatJudge, .auto(.small))
+    let luna = cloud(x, "gpt-luna"), terra = cloud(x, "gpt-terra")
+    let rows: [([Account], [String: AIUsage], ModelRef?, ModelRef?)] = [
+        ([g, x, c], [c.id: reading(1)], cloud(c, "haiku"), cloud(c, "sonnet")),
+        ([c, d], [d.id: reading(90)], cloud(d, "haiku"), cloud(d, "sonnet")),
+        ([d, c], [:], cloud(d, "haiku"), cloud(d, "sonnet")),
+        ([c, x], [c.id: reading(0)], luna, terra),
+        ([c, x], [c.id: reading(90, login: true)], luna, terra),
+        ([x, y], [y.id: reading(80)], cloud(y, nil), terra),
+        ([x, y], [x.id: reading(51)], luna, terra),
+        ([y], [:], cloud(y, nil), nil),
+        ([x, g], [x.id: reading(0)], cloud(g, "gemini-flash-lite"), nil),
+        ([c], [c.id: reading(0)], nil, nil)
+    ]
+    for (accounts, usage, small, medium) in rows {
+        let fast = CloudPick.best(accounts, usage: usage, providers: [.claude, .codex, .gemini],
+                                  allowed: { _ in true }, models: models, googleReachable: { true })
+        expect(legacy(fast) == small && ref(pick(.chatJudge, accounts, usage)) == small, "small pick \(accounts.map(\.id))")
+        ModelHub.set(.eyeStep, .auto(.small))
+        let quick = EyeCloud.pick(accounts, usage: usage, online: true, accurate: false, models: models)
+        let eyeSmall = small == cloud(g, "gemini-flash-lite") ? nil : small
+        expect(legacy(quick) == eyeSmall && ref(pick(.eyeStep, accounts, usage)) == eyeSmall, "fast Eye \(accounts.map(\.id))")
+        ModelHub.set(.eyeStep, .auto(.medium))
+        let accurate = EyeCloud.pick(accounts, usage: usage, online: true, accurate: true, models: models)
+        expect(legacy(accurate) == medium && ref(pick(.eyeStep, accounts, usage)) == medium, "medium pick \(accounts.map(\.id))")
+    }
+    expect(ref(pick(.chatJudge, [g], google: false)) == nil, "no browser login when Google is unreachable")
+    expect(ref(pick(.chatJudge, [work, x])) == luna && ref(pick(.eyeStep, [work, x])) == terra, "exclude Enterprise")
+    let scored = ModelAsk(score: { $0.ref == terra ? 20 : 10 })
+    expect(ref(pick(.eyeStep, [c, x], ask: scored)) == terra, "score first")
+    expect(ref(pick(.eyeStep, [c, x], ask: ModelAsk(skip: [EyeCloud.key(c, "sonnet")]))) == terra, "skip failed model")
+    expect(ref(pick(.chatJudge, [c, x], ask: ModelAsk(allowed: { $0 == x }))) == luna, "respect caller's filter")
+    let fixed = ModelRef.cloud(accountID: c.id, model: "sonnet", effort: "high")
+    ModelHub.set(.eyeStep, .fixed(fixed))
+    expect(ModelHub.choice(.eyeStep) == .fixed(fixed) && ref(pick(.eyeStep, [c, x])) == fixed, "preserve effort")
+    let empty = [c.id: reading(0)]
+    ModelHub.update(accounts: [c, x], usage: empty)
+    expect(unavailable(ModelHub.pick(.eyeStep, ModelAsk())) && unavailable(pick(.eyeStep, [c, x], empty)), "fixed quota zero")
+    expect(unavailable(pick(.eyeStep, [c, x], [c.id: reading(90, login: true)])), "fixed signed out")
+    expect(unavailable(pick(.eyeStep, [c, x], ask: ModelAsk(skip: [EyeCloud.key(c, "sonnet")]))), "fixed needs credits")
+    expect(unavailable(pick(.eyeStep, [x])) && unavailable(pick(.eyeStep, [c, x], online: false)), "fixed deleted or offline")
+    let prior = CloudModels.model(c)
+    defer { CloudModels.set(prior, for: c) }
+    CloudModels.set("sonnet", for: c)
+    ModelHub.set(.eyeStep, .fixed(cloud(c, nil)))
+    expect(unavailable(pick(.eyeStep, [c, x], ask: ModelAsk(skip: [EyeCloud.key(c, "sonnet")]))), "account default needs credits")
+    ModelHub.set(.eyeStep, .fixed(cloud(work, "sonnet")))
+    expect(unavailable(pick(.eyeStep, [work, c])), "fixed Enterprise")
+    var ask = ModelAsk()
+    ask.answerer = Account(id: "ollama:hub-32b", provider: .ollama, name: "Big", model: "hub-32b")
+    expect(ref(pick(.chatJudge, [c], ask: ask, online: false)) == .local(recordID: "ollama:hub-32b"), "offline large answerer")
+    ask.answerer?.model = "hub-8b"
+    expect(ref(pick(.chatJudge, [c], ask: ask, online: false)) == nil, "no medium local judge")
+    let repo = "fixture/Eye-2B", folder = ModelSources.hubFolder(repo)
+    try! FileManager.default.createDirectory(atPath: folder + "/snapshots/v1", withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(atPath: folder) }
+    let pointer = ModelRef.local(recordID: ModelRecord.id(.eye, repo))
+    ModelHub.set(.eyePointer, .fixed(pointer))
+    ModelHub.set(.eyeStep, .auto(.small))
+    expect(unavailable(pick(.eyePointer, [])) && ref(pick(.eyeStep, [c], online: false)) == nil, "Eye needs its engine too")
+    let engine = MLXCluster.home + "/eye-venv-hub"
+    try! FileManager.default.createDirectory(atPath: engine, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(atPath: engine) }
+    try! Data().write(to: URL(fileURLWithPath: engine + "/.ready"))
+    expect(ref(pick(.eyeStep, [c], online: false)) == pointer, "offline Eye uses the pointer model")
+    ModelHub.set(.eyeStep, .localOnly)
+    expect(ref(ModelHub.pick(.eyeStep, ModelAsk())) == pointer, "local-only Eye")
+    print("PASS: ModelHub cloud parity, fixed privacy, scores, effort and offline choices")
+}
+
 // The one model list through AIRuntime's sources (ModelSources): fake Ollama manifests, a Hugging Face cache with an
 // Eye model, a text model and a stopped download, a converted picture model and two venvs, all in the test home.
 // models_contract.swift checks the list's own rules with hand-made records.

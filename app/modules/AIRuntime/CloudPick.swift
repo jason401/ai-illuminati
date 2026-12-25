@@ -20,9 +20,7 @@ public enum CloudPick {
     // The smallest model a catalog lists (of that kind the first: catalogs list the newest first); nil: none looks small,
     // and the account's own model answers, with low effort. Whole parts of the name only: "gemini" holds "mini".
     public static func smallModel(_ ids: [String]) -> String? {
-        func parts(_ id: String) -> [String] { id.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init) }
-        for word in smallWords { if let id = ids.first(where: { parts($0).contains(word) }) { return id } }
-        return nil
+        CloudResolver.firstModel(ids, words: smallWords)
     }
 
     // The first kind in `providers` with a ready account; Gemini only while `googleReachable` (agy opens a browser
@@ -30,16 +28,8 @@ public enum CloudPick {
     public static func best(_ accounts: [Account], usage: [String: AIUsage], providers: [Account.Provider],
                             allowed: (Account) -> Bool, models: (Account) -> [String],
                             googleReachable: () -> Bool = { false }) -> Pick? {
-        func left(_ account: Account) -> Double { usage[account.id]?.leftNow ?? 50 }
-        for provider in providers {
-            let ready = accounts.filter { $0.provider == provider && allowed($0) && usage[$0.id]?.needsLogin != true && left($0) > 0 }
-            guard let best = ready.enumerated().max(by: { left($0.element) != left($1.element) ? left($0.element) < left($1.element) : $0.offset > $1.offset })?.element else { continue }
-            // Its small model, as its CLI knows it (CLIAdapter.quickPick).
-            if let quick = CLIAdapters.adapter(provider)?.quickPick({ models(best) }, googleReachable: googleReachable) {
-                return Pick(account: best, model: quick.model, effort: quick.effort)
-            }
-        }
-        return nil
+        CloudResolver.best(accounts, usage: usage, providers: providers, tier: .small, allowed: allowed,
+                           models: models, googleReachable: googleReachable)
     }
 
     // Whether this Mac has a network path now, so an offline Mac goes straight to its local model instead of waiting out

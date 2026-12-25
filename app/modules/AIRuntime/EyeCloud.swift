@@ -43,38 +43,20 @@ public enum EyeCloud {
                             models: (Account) -> [String] = { CloudModels.choices($0).map(\.id) },
                             consented: (Account) -> Bool = { _ in true }) -> CloudPick.Pick? {
         guard online else { return nil }
-        return withoutActuallyEscaping(consented) { consented in
-            let may: (Account) -> Bool = { allowed($0) && consented($0) }
-            return accurate ? mid(accounts, usage: usage, allowed: may, models: models)
-                : CloudPick.best(accounts, usage: usage, providers: [.claude, .codex], allowed: may, models: models)
-        }
-    }
-    private static func mid(_ accounts: [Account], usage: [String: AIUsage], allowed may: (Account) -> Bool,
-                            models: (Account) -> [String]) -> CloudPick.Pick? {
-        // Not CloudPick.best: the chat's message judge shares it and must stay on the small models.
-        func left(_ account: Account) -> Double { usage[account.id]?.leftNow ?? 50 }
-        for provider in [Account.Provider.claude, .codex] {
-            let ready = accounts.enumerated().filter { $0.element.provider == provider && may($0.element) && usage[$0.element.id]?.needsLogin != true && left($0.element) > 0 }
-                .sorted { left($0.element) != left($1.element) ? left($0.element) > left($1.element) : $0.offset < $1.offset }.map(\.element)
-            for account in ready {
-                if provider == .claude { return CloudPick.Pick(account: account, model: "sonnet", effort: "low") }
-                if let mid = midModel(models(account)) { return CloudPick.Pick(account: account, model: mid, effort: "low") }
-            }
-        }
-        return nil
+        return CloudResolver.best(accounts, usage: usage, providers: [.claude, .codex], tier: accurate ? .medium : .small,
+                                  allowed: { allowed($0) && consented($0) }, models: models)
     }
 
     // MARK: The model the user picked (Settings › Eye, the panel's menu)
 
     /// Name words of mid ChatGPT models for Auto · accurate, in order: both answered all 20 bench steps (2026-12), Terra
     /// (made for screen work) faster.
-    public static let midWords = ["terra", "sol"]
+    public static let midWords = CloudResolver.midWords
     /// The first mid model a catalog lists; nil: none. Whole parts of the name only, as CloudPick.smallModel.
     public static func midModel(_ ids: [String]) -> String? {
-        for word in midWords { if let id = ids.first(where: { parts($0).contains(word) }) { return id } }
-        return nil
+        CloudResolver.midModel(ids)
     }
-    static func parts(_ id: String) -> [String] { id.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init) }
+    static func parts(_ id: String) -> [String] { CloudResolver.parts(id) }
     /// Catalog models that cannot read a screen and answer in text (pictures, voice, search): never in Eye's menu.
     static let notForEye = ["image", "audio", "realtime", "tts", "transcribe", "embedding", "search"]
     /// Whether Eye can send the screen to this model of this kind of account (Claude's four, ChatGPT's text models).

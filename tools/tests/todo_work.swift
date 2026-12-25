@@ -2789,7 +2789,7 @@ func testTodoChatMessage() {
         guard current.contains("TODO: chatty") else { return .success("You're welcome.") }
         let room = store.current.items.first { $0.state == .running }?.room ?? UUID()
         let context = ToolContext(room: room, roots: binding.roots, projectRun: binding.projectRunID, projectGeneration: binding.projectGeneration)
-        func done(_ summary: String) -> Result<String, Answerer.Failure> { _ = todoDone(["summary": summary], context: context); return .success(summary) }
+        func done(_ summary: String) -> Result<String, ModelFailure> { _ = todoDone(["summary": summary], context: context); return .success(summary) }
         if current.hasPrefix("and docs") { return done("Docs too") }
         if current.hasPrefix("add docs") { return done("Docs") }
         if current.hasPrefix("TODO: chatty") && current.contains("later please") { return done("Later") }

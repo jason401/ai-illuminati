@@ -67,6 +67,8 @@ public struct SessionStore {
 extension ModelHub {
     /// Claude in Chrome's tools (`--chrome`); folder rules keep this allow rule when they replace the list.
     public static let chromeTools = Answerer.chromeTools
+    /// Tests: the program started as the AI's own tool (a fake CLI) instead of the installed one (Answerer.toolForTests).
+    public static var toolForTests: String? { get { Answerer.toolForTests } set { Answerer.toolForTests = newValue } }
     fileprivate static let native = NativeSessions()
 
     /// The account's chat model answers (Answerer.ask).

@@ -69,7 +69,7 @@ public enum LocalHands {
     // nil: the model took no tools (its first request failed before any call: a model Ollama runs without tool support,
     // a template that refuses them), so the caller answers with the one reply instead.
     static func answer(_ account: Account, prompt: String, tools: Tools, timeout: TimeInterval, cancellation: DebateCancellation?,
-                       run: RunConditions, progress: ((AnswerProgress) -> Void)?) -> Result<String, Answerer.Failure>? {
+                       run: RunConditions, progress: ((AnswerProgress) -> Void)?) -> Result<String, ModelFailure>? {
         guard LocalModel.enabled || sendForTests != nil else {
             return .failure(.failed(L("Illuminati가 꺼져 있어요. 설정 → 채팅 → AI별 설정의 모델 칸에서 켤 수 있어요.", "Illuminati is turned off. Turn it on in the Model column of Settings → Chat → Settings by AI.")))
         }

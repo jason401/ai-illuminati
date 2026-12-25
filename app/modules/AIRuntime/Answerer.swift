@@ -66,17 +66,17 @@ public struct RunConditions {
 
 // Asks one AI one prompt through its own command line tool, logged in with the subscription
 // (no API keys). Answers only: every tool is started with file editing and commands turned off,
-// in an empty folder (~/.ai-illuminati/chat).
-public enum Answerer {
+// in an empty folder (~/.ai-illuminati/chat). Internal (B9): everything outside AIRuntime asks through ModelHub.
+enum Answerer {
     static let chatDir: String = {
         let dir = AccountStore.home + "/.ai-illuminati/chat"
         try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         return dir
     }()
 
-    public enum Failure: Error { case missingTool, failed(String), timedOut }
+    typealias Failure = ModelFailure
     /// Claude in Chrome's tools (`--chrome`); folder rules keep this allow rule when they replace the list.
-    public static let chromeTools = "mcp__claude-in-chrome__*"
+    static let chromeTools = "mcp__claude-in-chrome__*"
     /// Tests: stands in for the AI inside the file-request loop (gets the prompt, returns its reply).
     static var replyForTests: ((String) -> Result<String, Failure>)?
     /// What a call would start: the program, its arguments and environment, its folder, and whether its whole
@@ -86,12 +86,12 @@ public enum Answerer {
     /// Tests: gets the launch instead of starting it, and gives the tool's reply (a missing tool counts as "<cli>").
     static var launchForTests: ((Launch) -> Result<String, Failure>)?
     /// Tests: the program started as the AI's own tool (a fake CLI), instead of the installed one.
-    public static var toolForTests: String?
+    static var toolForTests: String?
 
     // web: lets the AI search the web and read pages (nothing else: no files, no commands).
     // progress: the reply so far and what the AI is doing, while it works (Claude sends text as it is
     // written; Codex sends each finished step). Called on a background thread.
-    public static func ask(_ account: Account, prompt: String, timeout: TimeInterval = 240, cancellation: DebateCancellation? = nil,
+    static func ask(_ account: Account, prompt: String, timeout: TimeInterval = 240, cancellation: DebateCancellation? = nil,
                     images: [URL] = [], web: Bool = false, session: NativeSessionCall? = nil, run: RunConditions,
                     progress: ((AnswerProgress) -> Void)? = nil) -> Result<String, Failure> {
         // Illuminati: its model for this answer first (the pick, the chat's earlier one, else by memory), so everything
@@ -157,7 +157,7 @@ public enum Answerer {
     /// thread; stream-json with partial messages), for a caller that acts on a finished line while the rest is written (Eye,
     /// 7/9). Same timeout, cancellation and result as `ask`; no Chrome and no other progress. Any other AI answers whole
     /// through `ask` and `onText` is never called (Codex reports finished steps only).
-    public static func stream(_ account: Account, prompt: String, timeout: TimeInterval = 240, cancellation: DebateCancellation? = nil,
+    static func stream(_ account: Account, prompt: String, timeout: TimeInterval = 240, cancellation: DebateCancellation? = nil,
                               images: [URL] = [], run: RunConditions, onText: @escaping (String) -> Void) -> Result<String, Failure> {
         guard CLIAdapters.adapter(account.provider)?.streamsText == true else { return ask(account, prompt: prompt, timeout: timeout, cancellation: cancellation, images: images, run: run) }
         var run = run
@@ -561,7 +561,7 @@ extension Answerer {
 
 // New execution-contract names (A7): the types themselves move to AIModels in D1.
 public typealias RunProgress = AnswerProgress
-public typealias ModelFailure = Answerer.Failure
+public enum ModelFailure: Error { case missingTool, failed(String), timedOut }
 
 public enum AnswerProgress {
     case text(String)      // the reply so far (the whole text, not only the new part)

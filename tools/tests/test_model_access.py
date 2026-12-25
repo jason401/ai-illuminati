@@ -44,12 +44,33 @@ class ModelAccess(unittest.TestCase):
                 counts = dict(model_counts(self.root))
                 self.assertEqual(counts["app/modules/AIChat"], {"Chat.swift": expected})
 
-    def test_matches_only_warn(self):
-        self.write("app/modules/AIChat/Chat.swift", ".claude")
+    def test_open_scopes_warn(self):
+        self.write("app/macos/EyeApp.swift", ".claude")
         with patch.multiple(guards, ROOT=self.root, warnings=[], failures=[]):
             guards.g8_model_access()
             self.assertEqual(guards.failures, [])
             self.assertIn("G8 total: 1", guards.warnings)
+
+    def test_locked_scopes_fail(self):
+        locked = ["app/modules/AIChat/Chat.swift", "app/modules/AIProjects/Project.swift", "app/modules/AIWorkspace/Tools.swift",
+                  "app/modules/AIChatRecords/Values.swift", "app/macos/AssistantApp.swift", "app/macos/ToolHub.swift"]
+        for path in locked:
+            with self.subTest(path=path):
+                self.write(path, "let pick = CloudPick.best()")
+                with patch.multiple(guards, ROOT=self.root, warnings=[], failures=[]):
+                    guards.g8_model_access()
+                    self.assertEqual(len(guards.failures), 1, guards.failures)
+                    self.assertIn(f"{Path(path).name}=1", guards.failures[0])
+                    self.assertIn("G8 total: 1", guards.warnings)
+                self.write(path, "let pick = ModelHub.pick(.chatJudge, ask)")
+        with patch.multiple(guards, ROOT=self.root, warnings=[], failures=[]):
+            guards.g8_model_access()
+            self.assertEqual(guards.failures, [])
+
+    def test_fail_field(self):
+        self.write("tools/model_access.txt", "app/modules/AIChat\tX\twhy\twarn\n")
+        with self.assertRaisesRegex(ValueError, "model_access.txt:1:"):
+            dict(model_counts(self.root))
 
     def test_bad_rules_preserve_other_failures(self):
         for row in ["missing fields", "app/modules/AIChat\t(\tbad regex"]:
@@ -75,10 +96,11 @@ class ModelAccess(unittest.TestCase):
                          {Path(path).name: 3 for path in files})
         self.write("app/modules/AIChat/More.swift", "Provider.gemini")
         self.write("app/macos/ToolHub.swift", "paths.claude")
-        report = list(model_report(self.root))
+        report, locked = model_report(self.root)
         self.assertIn("G8 app/modules/AIChat: 4 (Chat.swift=3, More.swift=1)", report)
         self.assertIn("G8 app/macos/ToolHub.swift: 0", report)
         self.assertEqual(report[-1], "G8 total: 22")
+        self.assertEqual(len(locked), 5)  # locked scopes still matching: not the two Eye ones (C6) nor ToolHub (now 0)
 
 
 if __name__ == "__main__":

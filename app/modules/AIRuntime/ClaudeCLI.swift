@@ -52,7 +52,7 @@ struct ClaudeCLI: CLIAdapter {
                     ["type": "image", "source": ["type": "base64", "media_type": "image/png", "data": try Data(contentsOf: url).base64EncodedString()]]
                 }
                 inputData = SteerLink.line(prompt, images: pictures).map { asks ? SteerLink.initialize + $0 : $0 }
-            } catch { throw Answerer.Failure.failed("Could not read an attached image.") }
+            } catch { throw ModelFailure.failed("Could not read an attached image.") }
         }
         if inputData == nil {
             arguments.remove(at: 1)

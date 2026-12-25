@@ -186,8 +186,8 @@ public final class NativeSessions {
 
     public func ask(_ account: Account, room: UUID, prompt: String, images: [URL], timeout: TimeInterval,
              token: DebateCancellation, web: Bool, speaker: String, appendContext: Bool = false, fresh: String? = nil, persist: Bool = true,
-             invoke: (String, [URL], NativeSessionCall?) -> Result<String, Answerer.Failure>,
-             note: (String) -> Void) -> Result<String, Answerer.Failure> {
+             invoke: (String, [URL], NativeSessionCall?) -> Result<String, ModelFailure>,
+             note: (String) -> Void) -> Result<String, ModelFailure> {
         if !persist {
             // Leave the previous session available. It can catch up from the chat's history once screen viewing is off.
             note(L("맥 조작 도구: 이번 답은 CLI 세션을 이어 쓰거나 저장하지 않아요.", "Mac tools: this turn neither reuses nor saves a CLI session."))

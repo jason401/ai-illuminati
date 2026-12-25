@@ -194,12 +194,12 @@ public enum ImageEngine {
     // `source`: the starting picture of img2img (an attached photo or one found in the chat for "from:"), cropped to the
     // picture's shape and scaled here. A request with "from:" but no source draws from its words, the line named in `ignored`.
     public static func draw(_ request: String, source: URL? = nil, cancellation: DebateCancellation?, progress: ((AnswerProgress) -> Void)?,
-                            steps: ((Int, Int) -> Void)? = nil) -> Result<Picture, Answerer.Failure> {
+                            steps: ((Int, Int) -> Void)? = nil) -> Result<Picture, ModelFailure> {
         draw(request, repo: nil, source: source, cancellation: cancellation, progress: progress, steps: steps)
     }
     // `repo`: the model ModelHub.draw was given, in place of the one the request names or the default.
     static func draw(_ request: String, repo: String?, source: URL?, cancellation: DebateCancellation?, progress: ((AnswerProgress) -> Void)?,
-                     steps: ((Int, Int) -> Void)?) -> Result<Picture, Answerer.Failure> {
+                     steps: ((Int, Int) -> Void)?) -> Result<Picture, ModelFailure> {
         guard LocalModel.enabled else {
             return .failure(.failed(L("내 Mac 모델이 꺼져 있어요. 메뉴 막대나 설정에서 켤 수 있어요.", "Models on this Mac are turned off. Turn them on from the menu bar or Settings.")))
         }

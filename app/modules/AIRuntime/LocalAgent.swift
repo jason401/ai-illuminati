@@ -38,12 +38,12 @@ public enum LocalAgent {
         public init() {}
     }
     // One request (the JSON body) → the decoded reply. `http(address:)` is the real one; tests give a fake model.
-    public typealias Send = ([String: Any], TimeInterval, DebateCancellation?) -> Result<[String: Any], Answerer.Failure>
+    public typealias Send = ([String: Any], TimeInterval, DebateCancellation?) -> Result<[String: Any], ModelFailure>
 
     // `earlier`: the chat's earlier turns, user and assistant in turn, before the task; they stay through folding.
     public static func run(model: String, system: String, earlier: [[String: String]] = [], task: String, tools: [Tool], send: Send,
                            limits: Limits = Limits(), cancellation: DebateCancellation? = nil,
-                           events: ((Event) -> Void)? = nil) -> Result<String, Answerer.Failure> {
+                           events: ((Event) -> Void)? = nil) -> Result<String, ModelFailure> {
         var messages: [[String: Any]] = [["role": "system", "content": system]] + earlier.map { $0 as [String: Any] } + [["role": "user", "content": task]]
         let front = messages.count   // the brief, the earlier turns and the task: never folded
         // Stage 8: a plan the model keeps with todo_list; it goes into the summary when the middle of a long run is folded.

@@ -32,15 +32,6 @@ AnswerProgress.stats(_:) | case stats(LocalStats)
 AnswerProgress.text(_:) | case text(String)
 AnswerProgress.todos(_:) | case todos(Any?)
 AnswerStats | typealias AnswerStats = LocalStats
-Answerer | enum Answerer
-Answerer.Failure | enum Failure
-Answerer.Failure.failed(_:) | case failed(String)
-Answerer.Failure.missingTool | case missingTool
-Answerer.Failure.timedOut | case timedOut
-Answerer.ask(_:prompt:timeout:cancellation:images:web:session:run:progress:) | static func ask(_ account: Account, prompt: String, timeout: TimeInterval = 240, cancellation: DebateCancellation? = nil, images: [URL] = [], web: Bool = false, session: NativeSessionCall? = nil, run: RunConditions, progress: ((AnswerProgress) -> Void)? = nil) -> Result<String, Answerer.Failure>
-Answerer.chromeTools | static let chromeTools: String
-Answerer.stream(_:prompt:timeout:cancellation:images:run:onText:) | static func stream(_ account: Account, prompt: String, timeout: TimeInterval = 240, cancellation: DebateCancellation? = nil, images: [URL] = [], run: RunConditions, onText: @escaping (String) -> Void) -> Result<String, Answerer.Failure>
-Answerer.toolForTests | static var toolForTests: String?
 CLIPictures | enum CLIPictures
 CLIPictures.new(_:since:sessions:) | static func new(_ account: Account, since: Date, sessions: Set<String>?) -> [URL]
 CLIPrompt | enum CLIPrompt
@@ -313,7 +304,7 @@ ImageEngine.Order.off | case off
 ImageEngine.Picture | typealias Picture = ModelPicture
 ImageEngine.catalog | static var catalog: [ImageEngine.Entry] { get }
 ImageEngine.chosen | static var chosen: ImageEngine.Model? { get }
-ImageEngine.draw(_:source:cancellation:progress:steps:) | static func draw(_ request: String, source: URL? = nil, cancellation: DebateCancellation?, progress: ((AnswerProgress) -> Void)?, steps: ((Int, Int) -> Void)? = nil) -> Result<ImageEngine.Picture, Answerer.Failure>
+ImageEngine.draw(_:source:cancellation:progress:steps:) | static func draw(_ request: String, source: URL? = nil, cancellation: DebateCancellation?, progress: ((AnswerProgress) -> Void)?, steps: ((Int, Int) -> Void)? = nil) -> Result<ImageEngine.Picture, ModelFailure>
 ImageEngine.installed() | static func installed() -> [ImageEngine.Model]
 ImageEngine.model(for:) | static func model(for settings: PictureSettings) -> (model: ImageEngine.Model?, unknown: String?)
 ImageEngine.model(named:) | static func model(named name: String) -> ImageEngine.Model?
@@ -342,7 +333,7 @@ LocalAgent.Output | struct Output
 LocalAgent.Output.failed | var failed: Bool
 LocalAgent.Output.init(_:failed:) | init(_ text: String, failed: Bool = false)
 LocalAgent.Output.text | var text: String
-LocalAgent.Send | typealias Send = ([String : Any], TimeInterval, DebateCancellation?) -> Result<[String : Any], Answerer.Failure>
+LocalAgent.Send | typealias Send = ([String : Any], TimeInterval, DebateCancellation?) -> Result<[String : Any], ModelFailure>
 LocalAgent.Tool | struct Tool
 LocalAgent.Tool.aliases | var aliases: [String]
 LocalAgent.Tool.description | var description: String
@@ -353,7 +344,7 @@ LocalAgent.Tool.run | var run: ([String : Any]) -> LocalAgent.Output
 LocalAgent.codingBrief(folder:check:) | static func codingBrief(folder: String, check: String?) -> String
 LocalAgent.hermesTools(folder:checks:bridge:) | static func hermesTools(folder: String, checks: Bool = false, bridge: @escaping LocalAgent.Bridge) -> [LocalAgent.Tool]
 LocalAgent.http(address:) | static func http(address: String) -> LocalAgent.Send
-LocalAgent.run(model:system:earlier:task:tools:send:limits:cancellation:events:) | static func run(model: String, system: String, earlier: [[String : String]] = [], task: String, tools: [LocalAgent.Tool], send: LocalAgent.Send, limits: LocalAgent.Limits = Limits(), cancellation: DebateCancellation? = nil, events: ((LocalAgent.Event) -> Void)? = nil) -> Result<String, Answerer.Failure>
+LocalAgent.run(model:system:earlier:task:tools:send:limits:cancellation:events:) | static func run(model: String, system: String, earlier: [[String : String]] = [], task: String, tools: [LocalAgent.Tool], send: LocalAgent.Send, limits: LocalAgent.Limits = Limits(), cancellation: DebateCancellation? = nil, events: ((LocalAgent.Event) -> Void)? = nil) -> Result<String, ModelFailure>
 LocalAgent.shortBrief(folder:check:) | static func shortBrief(folder: String, check: String?) -> String
 LocalChat | enum LocalChat
 LocalChat.encode(_:small:) | static func encode(_ chat: String, small: String) -> String
@@ -728,7 +719,10 @@ MLXCluster.update(progress:) | static func update(progress: @escaping (String) -
 MLXCluster.validRepo(_:) | static func validRepo(_ repo: String) -> Bool
 MLXCluster.versionName(_:) | static func versionName(_ venv: String) -> String
 ModelCatalogEntry | typealias ModelCatalogEntry = ImageEngine.Entry
-ModelFailure | typealias ModelFailure = Answerer.Failure
+ModelFailure | enum ModelFailure
+ModelFailure.failed(_:) | case failed(String)
+ModelFailure.missingTool | case missingTool
+ModelFailure.timedOut | case timedOut
 ModelHub | enum ModelHub
 ModelHub.ask(_:_:cancel:) | static func ask(_ ref: ModelRef, _ request: ModelRequest, cancel: RunCancellation?) -> Result<String, ModelFailure>
 ModelHub.ask(_:_:cancel:progress:) | static func ask(_ account: Account, _ request: ModelRequest, cancel: RunCancellation?, progress: ((RunProgress) -> Void)?) -> Result<String, ModelFailure>
@@ -802,6 +796,7 @@ ModelHub.set(_:_:) | static func set(_ role: ModelRole, _ choice: ModelChoice)
 ModelHub.setChatModel(_:_:) | static func setChatModel(_ account: Account, _ ref: ModelRef)
 ModelHub.startingPicture(_:) | static func startingPicture(_ request: String) -> String?
 ModelHub.stream(_:_:cancel:onText:) | static func stream(_ ref: ModelRef, _ request: ModelRequest, cancel: RunCancellation?, onText: @escaping (String) -> Void) -> Result<String, ModelFailure>
+ModelHub.toolForTests | static var toolForTests: String? { get set }
 ModelHub.unloadLocalWhenIdle(busy:reopened:) | static func unloadLocalWhenIdle(busy: @escaping () -> Bool, reopened: @escaping () -> Bool)
 ModelHub.update(accounts:usage:) | static func update(accounts: [Account], usage: [String : AIUsage])
 ModelHub.usage(_:) | static func usage(_ account: Account) -> AIUsage?
@@ -834,7 +829,7 @@ NativePermission.summary | let summary: String?
 NativePermission.tool | let tool: String
 NativeSessionCall | final class NativeSessionCall
 NativeSessions | final class NativeSessions
-NativeSessions.ask(_:room:prompt:images:timeout:token:web:speaker:appendContext:fresh:persist:invoke:note:) | func ask(_ account: Account, room: UUID, prompt: String, images: [URL], timeout: TimeInterval, token: DebateCancellation, web: Bool, speaker: String, appendContext: Bool = false, fresh: String? = nil, persist: Bool = true, invoke: (String, [URL], NativeSessionCall?) -> Result<String, Answerer.Failure>, note: (String) -> Void) -> Result<String, Answerer.Failure>
+NativeSessions.ask(_:room:prompt:images:timeout:token:web:speaker:appendContext:fresh:persist:invoke:note:) | func ask(_ account: Account, room: UUID, prompt: String, images: [URL], timeout: TimeInterval, token: DebateCancellation, web: Bool, speaker: String, appendContext: Bool = false, fresh: String? = nil, persist: Bool = true, invoke: (String, [URL], NativeSessionCall?) -> Result<String, ModelFailure>, note: (String) -> Void) -> Result<String, ModelFailure>
 NativeSessions.directory(_:) | static func directory(_ room: UUID) -> URL
 NativeSessions.eligible(_:) | static func eligible(_ account: Account) -> Bool
 NativeSessions.init() | init()

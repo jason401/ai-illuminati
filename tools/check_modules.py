@@ -178,11 +178,14 @@ def g7_guard():
 
 
 def g8_model_access():
-    """Track migration to ModelHub. Matches only warn."""
+    """Track migration to ModelHub: counts warn, rows marked `fail` (scopes already at 0) fail."""
     try:
-        warnings.extend(model_report(ROOT))
+        counted, locked = model_report(ROOT)
     except (ValueError, OSError) as error:
         failures.append(f"G8 {error}")
+        return
+    warnings.extend(counted)
+    failures.extend(locked)
 
 
 # Slow checks: on modules built by build_modules.sh.

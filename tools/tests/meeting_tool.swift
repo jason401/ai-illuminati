@@ -48,7 +48,7 @@ func testMeetingTool() {
     var speakers: [(String, WorkspaceBinding)] = [], moderations: [String] = [], finals: [String] = []
 
     // The meeting's own speeches, moderation and result (answers that are not the chat's own).
-    func meetingReply(_ account: Account, _ prompt: String, _ binding: WorkspaceBinding, _ token: DebateCancellation) -> Result<String, Answerer.Failure>? {
+    func meetingReply(_ account: Account, _ prompt: String, _ binding: WorkspaceBinding, _ token: DebateCancellation) -> Result<String, ModelFailure>? {
         if prompt.contains("[MEETING RESULT]") {
             lock.lock(); finals.append(prompt); lock.unlock()
             return .success("결론: A로 가자.\n이견: 없음.")

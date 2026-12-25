@@ -47,7 +47,7 @@ A failing check means the code changes, not the check. If a check must change, w
 | G5 `@testable` (fast) | none in `app/macos` or `*_contract.swift` (comments and strings ignored) | app files using insides through the test build's `-enable-testing` |
 | G6 documents (fast) | the backticked `AI…` names in AGENTS.md "Module rules" and the `### AI…` sections under "Module map" here equal the module folders; that section ≤ 2,000 characters; AGENTS.md + CLAUDE.md ≤ 25,000 (the app passes 30,000, AGENTS.md first); `tools/test_map.txt` has a line per module, real test names only, and every test a module's rows below name (`tools/affected_tests.py`, guarded too) | stale rule documents; a selective run that skips a named test |
 | G7 guard hashes (fast) | sha256 of the guard files and run_mode2's `# >>> module checks` blocks (exactly two) against `tools/module_guard.sha256`; update with `zsh tools/check_modules.sh guard` | quietly weakening a guard: the change shows in the same commit |
-| G8 direct model access (fast, **warning**) | counts references to model types, provider constants and `Illuminati` members except `id` and `name` by scope and Swift file (`tools/model_access.txt`), with a total. Like G5, ignores comments and strings including interpolation | direct dependencies going unnoticed during the ModelHub migration |
+| G8 direct model access (fast, **warning**; locked scopes **fail**) | counts references to model types, provider constants and `Illuminati` members except `id` and `name` by scope and Swift file (`tools/model_access.txt`), with a total. Like G5, ignores comments and strings including interpolation (check `\(...)` by hand). Rows marked `fail` fail on any match: AIChat, AIProjects, AIWorkspace, AIChatRecords, AssistantApp and ToolHub since B9 (2026-12-25); the Eye scopes only warn until C6 | direct dependencies going unnoticed during the ModelHub migration; a scope already moved to ModelHub sliding back |
 | S1 API snapshots (slow) | each module's public declarations (`swift-symbolgraph-extract`, public and open, no synthesized members, sorted text) equal `docs/api/<Name>.txt`; update with `zsh tools/check_modules.sh snapshot` | bulk `public` slipping by unseen |
 | S2 boundaries (slow) | each `boundary` line (`code<TAB>name[<TAB>hidden]`) compiled outside the module must fail with exactly the "inaccessible due to 'internal'" (or, hidden, "cannot find … in scope" for a type that exists inside) error and no other | boundary checks that pass for another reason |
 | S3 sizes (fast and slow, no compiler) | every `app/macos/*.swift` and `app/modules/*/*.swift` ≤ 1,500 lines, every module ≤ 25% of all module lines (`tools/size_limits.txt`, a reason per line); a file or module already over keeps its size of 2026-12-22 as a ceiling that only goes down; over a cap or ceiling **fails**. `python3 tools/check_modules.py sizes` lists them; after code shrinks (S3 warns) `sizes --lower` lowers the ceilings and its own hash line; a higher ceiling, a new exception or a cap is a guard change (hashed, G7) | one file or module becoming where everything goes; a size warning nobody acts on |
@@ -576,10 +576,14 @@ decides no permission: what to start with comes in a `RunConditions` the caller 
 | Token counts from the CLI logs (read only), by UTC hour, model, session and working folder (kept in `token-usage.json`, version 3): a Claude message once with each field at its highest (a grown later line adds only the rise, in its first line's hour; one counted in another file is not counted again); a Codex session (the UUID in its file name) up to its highest running total once wherever it is (sessions, archived_sessions, `.jsonl.zst` read by the module's own zstd decoder, copies), reasoning a part of output; Gemini (agy) model steps with no account; only new lines read later; a rewritten log counted from what it has now; a deleted log keeps its sums; the older format's deleted logs stay as day sums (`legacy`) and their archived copy adds only what came after; unused tool folders = outside the app split by the program that wrote them; app calls without a log (Claude `--no-session-persistence` asks `--output-format json`, Codex `--ephemeral` asks `--json`; plain text still answers) recorded once from the CLI's usage with `RunConditions.usageKind` (`token-usage-app.jsonl`) | TokenStats window, Answerer | "a Claude message split over lines counts once …", "a grown message adds only the rise …", "a message already counted in another file …", "a Codex running total …", "the archived .zst copy of a session adds only what came after", "a copy of a session adds nothing", "a broken .zst …", "a deleted log keeps its sums", "a rewritten log …", "Gemini's model steps are counted with no account …", "outside the app …", "app calls without a log are counted once …", "the older format's deleted logs stay as day sums", "an archived copy of an old-format session …", "a worktree's project is its repository" | testTokenStats, testRunConditions (the added output flags) |
 | Every Mac's ledgers (TokenSync, version 2): each Mac writes only its own whole file with a revision; syncing again changes nothing; a correction replaces the old copy; a half-synced file keeps the last whole copy; version 1 files read as day sums; a session on two Macs counts once (`TokenLedger.together`) | TokenStats window | "another Mac's ledger comes back whole …", "syncing again changes nothing", "a correction (fewer tokens) replaces the old copy", "a half-synced file …", "an older app's daily sums …", "a session on two Macs counts once …" | testTokenStats |
 
-Public names and why (everything else stays internal: `Answerer.chatDir`/`askOnce`/`launchForTests`/`replyForTests`,
+Public names and why (everything else stays internal: `Answerer` itself since B9 (below),
 `StreamParser`, `NativeSessions.split`/`load`/`save`, `CloudModels.apply`/`noteSeen`, `ClaudeUsage.binary`, the HTTP
 streams `LocalStream`/`PullStream`, `LocalModel.ask` and the Ollama requests):
-- `Answerer.ask`, `Answerer.Failure`, `AnswerProgress`: the one way in, its result and its progress (every caller).
+- `Answerer` is internal (B9, 2026-12-25): no file outside AIRuntime names it (App's web search fallback in
+  RunConditionsApp asks `ModelHub.ask`; no model window uses it), so features run models only through ModelHub
+  (`ask`, `stream`, `chromeTools`, `toolForTests` wrap it). S2 checks `Answerer` as a hidden type.
+- `ModelFailure` (`missingTool`, `failed`, `timedOut`; was `Answerer.Failure`), `AnswerProgress`: every call's result and
+  its progress (every caller).
   `AnswerProgress.model`: actual ID from the answering call (Claude stream, Codex thread log/current turn_context,
   Gemini conversation log/final PLANNER_RESPONSE; Codex assistant event as fallback). Sent once before success;
   empty means checked but unavailable, nil on older stored replies remains absent. The chat saves it beside the name.
@@ -626,20 +630,20 @@ streams `LocalStream`/`PullStream`, `LocalModel.ask` and the Ollama requests):
 - `SteerChannel` (`init`, `live`, `offer`, `close`, `onRead`): the chat hands messages sent while it answers to the running
   answer and gets back what was read and what was not; strings only, so the runtime knows no chat type. Its call side
   (`attach`, `detach`, `tools`, `read`) and `SteerLink` stay internal.
-- `Answerer.chromeTools`: Claude in Chrome's allow rule. Answerer adds `--chrome` and this rule only for a Claude
+- `ModelHub.chromeTools` (`Answerer.chromeTools`): Claude in Chrome's allow rule. Answerer adds `--chrome` and this rule only for a Claude
   account whose Chrome setting is "on" and only in answers with progress; Workspace's folder rules keep it when they
   replace `--allowedTools` (they see `--chrome` in the original arguments). Checked in run_conditions (testCapabilityLaunches).
-- `Answerer.stream` (2026-12-23, Eye 7/9): `ask` for a caller that acts on the reply while it is written. Claude gets
+- `Answerer.stream` (2026-12-23, Eye 7/9; internal since B9, outside callers use `ModelHub.stream`): `ask` for a caller that acts on the reply while it is written. Claude gets
   stream-json with partial messages and `onText` the whole text after every piece (no 80 ms throttle, a finished line
   must not wait for the next piece); the same timeout, cancellation and result, no Chrome (internal
   `RunConditions.textOnly`) and no other progress. Other providers answer whole through `ask`. Public because
   AIRuntime's EyeCloud is its first caller but the App may stream another one-shot call later; checked in testEyeCloudCLI.
-- `Answerer.toolForTests`: the only public test hook, so `runtime_contract.swift` can run a fake CLI from outside; the
-  app never sets it (run_mode2 stage 1 checks that no app file names it).
+- `ModelHub.toolForTests` (B9; `Answerer.toolForTests` before): the only public test hook, so `runtime_contract.swift` can run a
+  fake CLI from outside; the app never sets it (run_mode2 stage 1 checks that no app file names it).
 - `DebateCancellation` (`init`, `isCancelled`, `child`, `attach`, `detach`, `cancel`, `end`): the app makes the tokens
   and stops its own processes the same way (project commands in ProjectWork, document reading in MaterialReader and
   Workspace, the updater).
-- `RunCancellation` (`= DebateCancellation`), `RunProgress` (`= AnswerProgress`), `ModelFailure` (`= Answerer.Failure`)
+- `RunCancellation` (`= DebateCancellation`), `RunProgress` (`= AnswerProgress`), `ModelFailure` (its own enum since B9)
   (2026-12-25, A7): execution-contract aliases so ModelHub (A8–A10) and feature migrations (B/C) use the target names now
   while the underlying types move to `AIModels` in D1.
 - `NativeSessionCall` (the type only: `ask` hands one to the caller's closure, which passes it back), `NativeSessions`

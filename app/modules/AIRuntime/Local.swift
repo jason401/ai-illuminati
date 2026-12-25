@@ -567,7 +567,7 @@ public enum LocalModel {
     // One reply from POST /api/chat, streamed: each line carries the next piece of text.
     // `thinking`: LocalThinking.level for this call (nil: nothing sent, Ollama's own default).
     static func ask(_ variant: Variant = legacy[0], prompt: String, images: [URL], timeout: TimeInterval, cancellation: DebateCancellation?,
-                    thinking: String? = nil, progress: ((AnswerProgress) -> Void)?) -> Result<String, Answerer.Failure> {
+                    thinking: String? = nil, progress: ((AnswerProgress) -> Void)?) -> Result<String, ModelFailure> {
         let begun = Date()   // LocalStats: the wait for the first word counts the queue and loading too
         guard enabled else {
             return .failure(.failed(L("Illuminati가 꺼져 있어요. 설정 → 채팅 → AI별 설정의 모델 칸에서 켤 수 있어요.", "Illuminati is turned off. Turn it on in the Model column of Settings → Chat → Settings by AI.")))

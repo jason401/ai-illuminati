@@ -28,7 +28,7 @@ struct GeminiCLI: CLIAdapter {
                 pictures = folder
                 place.removed.append(folder)
                 place.promptNote = "[Attached images] Open and look at these image files, in order (Image 1, Image 2, …): " + paths.joined(separator: ", ") + "\n\n"
-            } catch { throw Answerer.Failure.failed("Could not prepare images for Gemini.") }
+            } catch { throw ModelFailure.failed("Could not prepare images for Gemini.") }
         }
         // Never put a launch-specific rule in a shared workspace or the user's agy settings.
         let restricted = !terminalAllowed || !webAllowed

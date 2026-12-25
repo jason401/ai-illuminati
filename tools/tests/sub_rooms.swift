@@ -60,7 +60,7 @@ func testDelegate() {
     expect(DelegateLink.shared.host === chat, "the chats' host serves the sub-room tools")
     let lock = NSLock()
     // Each repository's fake AI: (account, prompt, context, token) → reply. Sub-rooms are found by their work tree.
-    var scripts: [String: (Account, String, ToolContext, DebateCancellation) -> Result<String, Answerer.Failure>] = [:]
+    var scripts: [String: (Account, String, ToolContext, DebateCancellation) -> Result<String, ModelFailure>] = [:]
     var mains: [String: UUID] = [:]
     func room(for root: String) -> (main: UUID, room: UUID, sub: Bool)? {
         lock.lock(); let known = mains; lock.unlock()
@@ -70,7 +70,7 @@ func testDelegate() {
         }
         return nil
     }
-    var subScript: (Account, String, ToolContext, String, DebateCancellation) -> Result<String, Answerer.Failure> = { _, _, _, _, _ in .success("?") }
+    var subScript: (Account, String, ToolContext, String, DebateCancellation) -> Result<String, ModelFailure> = { _, _, _, _, _ in .success("?") }
     chat.fakeModels.onWorkspace = { account, prompt, binding, token, _ in
         let root = binding.project?.root ?? ""
         guard let found = room(for: root) else { return .success("unknown room") }

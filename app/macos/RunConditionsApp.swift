@@ -254,7 +254,7 @@ struct LocalToolsApp {
         """
         for cloud in able.prefix(2) {
             if cancellation?.isCancelled == true { break }
-            if case .success(let text) = Answerer.ask(cloud, prompt: prompt, timeout: 240, cancellation: cancellation, web: true, run: RunConditions.app(cloud)),
+            if case .success(let text) = ModelHub.ask(cloud, ModelRequest(prompt: prompt, web: true, timeout: 240, run: RunConditions.app(cloud)), cancel: cancellation, progress: nil),
                !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 return LocalAgent.Output("[searched by \(cloud.provider.title) (\(cloud.name)): SearXNG on this Mac was not ready]\n" + text)
             }

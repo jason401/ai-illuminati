@@ -48,7 +48,7 @@ case "$FAKE_MODE" in
 esac
 """#.write(to: script, atomically: true, encoding: .utf8)
 try! fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
-Answerer.toolForTests = script.path
+ModelHub.toolForTests = script.path
 
 let claude = Account(id: "claude-rt", provider: .claude, name: "Claude", dir: AccountStore.accountsDir + "/claude-rt")
 let codex = Account(id: "codex-rt", provider: .codex, name: "Codex", dir: AccountStore.accountsDir + "/codex-rt")
@@ -78,29 +78,34 @@ func gone(_ name: String, within seconds: Double = 3) -> Bool {
     return false
 }
 func clear() { for name in ["args", "stdin", "pid", "child", "stray", "cwd", "rpc.jsonl", "answers.json", "interrupted"] { try? fm.removeItem(at: fake.appendingPathComponent(name)) } }
-func failure(_ result: Result<String, Answerer.Failure>) -> Answerer.Failure? { if case .failure(let f) = result { return f }; return nil }
+func failure(_ result: Result<String, ModelFailure>) -> ModelFailure? { if case .failure(let f) = result { return f }; return nil }
+// Answerer is internal (B9): answers go through ModelHub.ask, which hands every argument on to it.
+func hubAsk(_ account: Account, prompt: String, timeout: TimeInterval = 240, cancellation: RunCancellation? = nil, images: [URL] = [],
+            session: ModelSession? = nil, run: RunConditions, progress: ((RunProgress) -> Void)? = nil) -> Result<String, ModelFailure> {
+    ModelHub.ask(account, ModelRequest(prompt: prompt, images: images, session: session, timeout: timeout, run: run), cancel: cancellation, progress: progress)
+}
 
 // The caller's preparation runs once per start, before the tool; not at all for a stopped token.
 var prepared = 0
 var prepare = run("fail"); prepare.beforeStart = { prepared += 1 }
-_ = Answerer.ask(claude, prompt: "hi", run: prepare)
+_ = hubAsk(claude, prompt: "hi", run: prepare)
 expect(prepared == 1, "beforeStart runs once before the tool starts")
 
 // Errors: the tool's own message (its last 300 letters) on a failed exit; a tool that cannot start is "missing".
 clear()
-if case .failed(let why)? = failure(Answerer.ask(claude, prompt: "hi", run: run("fail"))) { expect(why.contains("boom from the tool"), "a failed tool's message is passed on") }
+if case .failed(let why)? = failure(hubAsk(claude, prompt: "hi", run: run("fail"))) { expect(why.contains("boom from the tool"), "a failed tool's message is passed on") }
 else { expect(false, "a tool that exits with an error is a failure") }
-Answerer.toolForTests = fake.appendingPathComponent("not-there").path
-if case .missingTool? = failure(Answerer.ask(claude, prompt: "hi", run: run("fail"))) {} else { expect(false, "a tool that cannot start is missingTool") }
-Answerer.toolForTests = script.path
+ModelHub.toolForTests = fake.appendingPathComponent("not-there").path
+if case .missingTool? = failure(hubAsk(claude, prompt: "hi", run: run("fail"))) {} else { expect(false, "a tool that cannot start is missingTool") }
+ModelHub.toolForTests = script.path
 
 // Stop: a cancelled token starts nothing; Stop while it runs ends the tool and what it started, at once.
 clear()
 let stopped = DebateCancellation(); stopped.cancel()
-if case .failed("Cancelled")? = failure(Answerer.ask(claude, prompt: "hi", cancellation: stopped, run: run("sleep"))) {} else { expect(false, "a stopped token gives Cancelled") }
+if case .failed("Cancelled")? = failure(hubAsk(claude, prompt: "hi", cancellation: stopped, run: run("sleep"))) {} else { expect(false, "a stopped token gives Cancelled") }
 expect(!fm.fileExists(atPath: fake.appendingPathComponent("args").path), "a stopped token starts no tool")
 var stoppedPrepare = run("sleep"); stoppedPrepare.beforeStart = { prepared += 1 }
-_ = Answerer.ask(claude, prompt: "hi", cancellation: stopped, run: stoppedPrepare)
+_ = hubAsk(claude, prompt: "hi", cancellation: stopped, run: stoppedPrepare)
 expect(prepared == 1, "a stopped token runs no preparation")
 clear()
 let token = DebateCancellation()
@@ -108,7 +113,7 @@ DispatchQueue.global().asyncAfter(deadline: .now() + 0.8) { token.cancel() }
 var started = Date()
 // It fails; "Cancelled" when the runtime sees the Stop first, the tool's own exit when the tool ends first (both
 // happen: callers look at the token, not at the message).
-expect(failure(Answerer.ask(claude, prompt: "hi", timeout: 60, cancellation: token, run: run("sleep"))) != nil, "Stop fails the answer")
+expect(failure(hubAsk(claude, prompt: "hi", timeout: 60, cancellation: token, run: run("sleep"))) != nil, "Stop fails the answer")
 expect(Date().timeIntervalSince(started) < 5, "Stop ends the answer at once")
 // Two layers: the tool's own group ends with it (Foundation starts it as a group leader); a program that left
 // that group is found by parent and ended on its own. Each is checked apart.
@@ -121,14 +126,14 @@ clear()
 let marked = DebateCancellation()
 DispatchQueue.global().asyncAfter(deadline: .now() + 0.8) { marked.cancel() }
 started = Date()
-expect(failure(Answerer.ask(claude, prompt: "hi", timeout: 60, cancellation: marked, run: run("sleep", marker: true))) != nil, "Stop fails a marked answer")
+expect(failure(hubAsk(claude, prompt: "hi", timeout: 60, cancellation: marked, run: run("sleep", marker: true))) != nil, "Stop fails a marked answer")
 expect(Date().timeIntervalSince(started) < 5 && gone("pid") && gone("child"), "Stop ends a marked tool's whole group")
 if let stray = pid("stray") { kill(stray, SIGKILL) }   // outside the group: the marker's group kill comes first (as before)
 
 // Time out: the tool and its children are ended, the answer is timedOut.
 clear()
 started = Date()
-if case .timedOut? = failure(Answerer.ask(claude, prompt: "hi", timeout: 1.5, run: run("sleep"))) {} else { expect(false, "a slow tool times out") }
+if case .timedOut? = failure(hubAsk(claude, prompt: "hi", timeout: 1.5, run: run("sleep"))) {} else { expect(false, "a slow tool times out") }
 expect(Date().timeIntervalSince(started) < 6, "the time limit is kept")
 expect(gone("pid") && gone("child"), "a timed-out tool and its children are ended")
 expect(gone("stray"), "a timed-out tool's program in a group of its own is ended too")
@@ -136,10 +141,10 @@ expect(gone("stray"), "a timed-out tool's program in a group of its own is ended
 // Process group: when the conditions say so, everything left in the tool's group is stopped after a good answer;
 // without it, a program the tool left behind is not the runtime's to stop.
 clear()
-expect((try? Answerer.ask(claude, prompt: "hi", run: run("group", group: true)).get()) == "left one", "a grouped call still answers")
+expect((try? hubAsk(claude, prompt: "hi", run: run("group", group: true)).get()) == "left one", "a grouped call still answers")
 expect(gone("child"), "the process group is stopped when the call ends")
 clear()
-expect((try? Answerer.ask(claude, prompt: "hi", run: run("group")).get()) == "left one", "an ungrouped call answers")
+expect((try? hubAsk(claude, prompt: "hi", run: run("group")).get()) == "left one", "an ungrouped call answers")
 Thread.sleep(forTimeInterval: 0.3)
 expect(alive(pid("child")), "without a process group nothing else is stopped")
 if let child = pid("child") { kill(child, SIGKILL) }
@@ -151,7 +156,7 @@ func events(_ account: Account, _ lines: [String], mode: String) -> ([String], S
     try! (lines.joined(separator: "\n") + "\n").write(to: fake.appendingPathComponent("stream.jsonl"), atomically: true, encoding: .utf8)
     var seen: [String] = [], main = false
     let lock = NSLock()
-    let answer = try? Answerer.ask(account, prompt: "hi", run: run(mode), progress: { update in
+    let answer = try? hubAsk(account, prompt: "hi", run: run(mode), progress: { update in
         lock.lock(); defer { lock.unlock() }
         if Thread.isMainThread { main = true }
         switch update {
@@ -346,7 +351,7 @@ asking.permission = { question in
     questionLock.lock(); questions.append(question); questionLock.unlock()
     return ["Bash", "Write"].contains(question.tool) ? .allow : .deny("no")
 }
-expect((try? Answerer.ask(codex, prompt: "hi", run: asking) { _ in }.get()) == "approved", "an answer that asked goes on to its end")
+expect((try? hubAsk(codex, prompt: "hi", run: asking) { _ in }.get()) == "approved", "an answer that asked goes on to its end")
 let approvedArgs = read("args").split(separator: "\n").map(String.init)
 expect(approvedArgs.contains("approval_policy=\"on-request\"") && !approvedArgs.contains("approval_policy=\"never\""),
        "a sandboxed Codex asks (on-request) when someone answers: \(approvedArgs)")
@@ -364,7 +369,7 @@ expect(asked.count == 4 && asked[1].input["host"] as? String == "PyPI.org" && as
 expect(Set(asked.map(\.call)).count == 1 && asked.allSatisfy { $0.over() }, "one call's questions share its card limit and end with it")
 clear()
 var silent = run("approve"); silent.prefix = ["-c", "sandbox_mode=\"workspace-write\"", "-c", "approval_policy=\"never\""]
-expect((try? Answerer.ask(codex, prompt: "hi", run: silent) { _ in }.get()) == "approved", "nobody to ask: the answer still ends")
+expect((try? hubAsk(codex, prompt: "hi", run: silent) { _ in }.get()) == "approved", "nobody to ask: the answer still ends")
 let refused = (try? JSONSerialization.jsonObject(with: Data(read("answers.json").utf8))) as? [String: [String: Any]] ?? [:]
 expect(["command", "network", "file", "odd"].allSatisfy { refused[$0]?["decision"] as? String == "decline" }
        && read("args").contains("approval_policy=\"never\""), "without a question to ask, every approval is declined and the policy stays: \(refused)")
@@ -382,7 +387,7 @@ var managedAsking = asking
 managedAsking.prefix = []
 managedAsking.folders = managedFolders
 managedAsking.codexApprovalPolicyForRequests = "untrusted"
-let managedAnswer = Answerer.ask(codex, prompt: "hi", run: managedAsking) { _ in }
+let managedAnswer = hubAsk(codex, prompt: "hi", run: managedAsking) { _ in }
 expect((try? managedAnswer.get()) == "approved", "managed Codex answers with an allowed asking policy: \(managedAnswer)")
 let managedArgs = read("args").split(separator: "\n")
 expect(managedArgs.contains("approval_policy=\"untrusted\"") && !managedArgs.contains("approval_policy=\"on-request\"")
@@ -393,7 +398,7 @@ managedSilent.prefix = []
 managedSilent.folders = managedFolders
 managedSilent.codexApprovalPolicyForRequests = nil
 managedSilent.permission = { _ in expect(false, "a forbidden approval cannot reach the caller"); return .deny("no") }
-let managedSilentAnswer = Answerer.ask(codex, prompt: "hi", run: managedSilent) { _ in }
+let managedSilentAnswer = hubAsk(codex, prompt: "hi", run: managedSilent) { _ in }
 expect((try? managedSilentAnswer.get()) == "approved", "managed Codex answers without asking when its policy forbids it: \(managedSilentAnswer)")
 let managedSilentArgs = read("args").split(separator: "\n")
 let managedRefused = (try? JSONSerialization.jsonObject(with: Data(read("answers.json").utf8))) as? [String: [String: Any]] ?? [:]
@@ -406,13 +411,13 @@ clear()
 let stopTurn = DebateCancellation()
 DispatchQueue.global().asyncAfter(deadline: .now() + 0.8) { stopTurn.cancel() }
 started = Date()
-if case .failed("Cancelled")? = failure(Answerer.ask(codex, prompt: "hi", timeout: 60, cancellation: stopTurn, run: run("hang")) { _ in }) {}
+if case .failed("Cancelled")? = failure(hubAsk(codex, prompt: "hi", timeout: 60, cancellation: stopTurn, run: run("hang")) { _ in }) {}
 else { expect(false, "Stop fails a Codex app-server answer") }
 expect(Date().timeIntervalSince(started) < 5 && read("interrupted").contains("\"turn-1\"") && gone("pid"),
        "Stop interrupts the turn, then ends app-server: \(read("interrupted"))")
 // A failed turn: its error, not the retry note before it.
 clear()
-if case .failed(let why)? = failure(Answerer.ask(codex, prompt: "hi", run: run("turnfail")) { _ in }) { expect(why.contains("usage limit"), "a failed turn's error is passed on: \(why)") }
+if case .failed(let why)? = failure(hubAsk(codex, prompt: "hi", run: run("turnfail")) { _ in }) { expect(why.contains("usage limit"), "a failed turn's error is passed on: \(why)") }
 else { expect(false, "a failed turn is a failure") }
 // Stop while a card is open: the card closes, the request is declined, and an allow given after Stop is never sent.
 clear()
@@ -426,7 +431,7 @@ stopAsking.permission = { question in
     return .allow
 }
 DispatchQueue.global().asyncAfter(deadline: .now() + 0.8) { stopAsk.cancel() }
-if case .failed("Cancelled")? = failure(Answerer.ask(codex, prompt: "hi", timeout: 60, cancellation: stopAsk, run: stopAsking) { _ in }) {}
+if case .failed("Cancelled")? = failure(hubAsk(codex, prompt: "hi", timeout: 60, cancellation: stopAsk, run: stopAsking) { _ in }) {}
 else { expect(false, "Stop with an open card fails the answer") }
 Thread.sleep(forTimeInterval: 0.3)
 let stopAnswers = rpc().filter { ($0["id"] as? Int) == 200 && $0["method"] == nil }.map { ($0["result"] as? [String: Any])?["decision"] as? String ?? "?" }
@@ -436,21 +441,21 @@ expect(stopAnswers == ["decline"] && closedByStop, "Stop closes the open card an
 clear()
 let early = DebateCancellation()
 DispatchQueue.global().asyncAfter(deadline: .now() + 0.8) { early.cancel() }
-if case .failed("Cancelled")? = failure(Answerer.ask(codex, prompt: "hi", timeout: 60, cancellation: early, run: run("lateturn")) { _ in }) {}
+if case .failed("Cancelled")? = failure(hubAsk(codex, prompt: "hi", timeout: 60, cancellation: early, run: run("lateturn")) { _ in }) {}
 else { expect(false, "Stop fails an answer whose turn only started") }
 expect(read("interrupted").contains("\"turn-early\""), "the turn's id from turn/started is interrupted: \(read("interrupted"))")
 // Stop before the turn has an id: it is interrupted when turn/started comes after Stop.
 clear()
 let beforeID = DebateCancellation()
 DispatchQueue.global().asyncAfter(deadline: .now() + 0.6) { beforeID.cancel() }
-if case .failed("Cancelled")? = failure(Answerer.ask(codex, prompt: "hi", timeout: 60, cancellation: beforeID, run: run("lateid")) { _ in }) {}
+if case .failed("Cancelled")? = failure(hubAsk(codex, prompt: "hi", timeout: 60, cancellation: beforeID, run: run("lateid")) { _ in }) {}
 else { expect(false, "Stop before the turn's id fails the answer") }
 expect(read("interrupted").contains("\"turn-late\""), "a turn whose id comes after Stop is still interrupted: \(read("interrupted"))")
 // Stop while the thread starts: no turn is started after it.
 clear()
 let beforeThread = DebateCancellation()
 DispatchQueue.global().asyncAfter(deadline: .now() + 0.6) { beforeThread.cancel() }
-if case .failed("Cancelled")? = failure(Answerer.ask(codex, prompt: "hi", timeout: 60, cancellation: beforeThread, run: run("slowthread")) { _ in }) {}
+if case .failed("Cancelled")? = failure(hubAsk(codex, prompt: "hi", timeout: 60, cancellation: beforeThread, run: run("slowthread")) { _ in }) {}
 else { expect(false, "Stop while the thread starts fails the answer") }
 Thread.sleep(forTimeInterval: 0.3)
 expect(!rpc().contains { $0["method"] as? String == "turn/start" }, "no turn/start after Stop: \(rpc().compactMap { $0["method"] as? String })")
@@ -464,19 +469,19 @@ resolving.permission = { question in
     questionLock.lock(); resolvedClosed = question.over(); questionLock.unlock()
     return .allow
 }
-expect((try? Answerer.ask(codex, prompt: "hi", run: resolving) { _ in }.get()) == "resolved", "an answer whose request Codex resolved goes on")
+expect((try? hubAsk(codex, prompt: "hi", run: resolving) { _ in }.get()) == "resolved", "an answer whose request Codex resolved goes on")
 questionLock.lock(); let closedByCodex = resolvedClosed; questionLock.unlock()
 expect(closedByCodex && !rpc().contains { ($0["id"] as? Int) == 400 && $0["method"] == nil }, "the resolved request's card closes, nothing is sent for it")
 // A server that ends without turn/completed (exit 0) did not finish: its message so far is not the answer.
 clear()
-if case .failed? = failure(Answerer.ask(codex, prompt: "hi", run: run("early")) { _ in }) {}
+if case .failed? = failure(hubAsk(codex, prompt: "hi", run: run("early")) { _ in }) {}
 else { expect(false, "an answer without turn/completed is a failure") }
 // A file change whose files are unknown, or one asking for a whole folder, is declined without a card.
 clear()
 var oddFiles = run("fileodd"); oddFiles.prefix = ["-c", "sandbox_mode=\"workspace-write\""]
 var fileQuestions = 0
 oddFiles.permission = { _ in questionLock.lock(); fileQuestions += 1; questionLock.unlock(); return .allow }
-expect((try? Answerer.ask(codex, prompt: "hi", run: oddFiles) { _ in }.get()) == "ok", "declined file changes: the answer still ends")
+expect((try? hubAsk(codex, prompt: "hi", run: oddFiles) { _ in }.get()) == "ok", "declined file changes: the answer still ends")
 let oddAnswers = (try? JSONSerialization.jsonObject(with: Data(read("answers.json").utf8))) as? [String: [String: Any]] ?? [:]
 questionLock.lock(); let fileAsked = fileQuestions; questionLock.unlock()
 expect(fileAsked == 0 && ["unknown", "root"].allSatisfy { oddAnswers[$0]?["decision"] as? String == "decline" },
@@ -486,7 +491,7 @@ clear()
 var ephemeral = run("appserver"); ephemeral.screenTools = RunConditions.ScreenTools(finish: {})
 let appLedger = AccountStore.supportDir + "/token-usage-app.jsonl"
 expect(!fm.fileExists(atPath: appLedger), "the app's token ledger starts empty here")
-_ = Answerer.ask(codex, prompt: "hi", run: ephemeral.tagged("appserver-test")) { _ in }
+_ = hubAsk(codex, prompt: "hi", run: ephemeral.tagged("appserver-test")) { _ in }
 let ledgerLine = ((try? String(contentsOfFile: appLedger, encoding: .utf8)) ?? "")
     .split(separator: "\n").last { $0.contains("appserver-test") }.map(String.init) ?? ""
 expect(sent("thread/start")?["ephemeral"] as? Bool == true && ledgerLine.contains("\"codex-rt\"") && ledgerLine.contains("\"output\":7") && ledgerLine.contains("\"cacheRead\":20"),
@@ -521,7 +526,7 @@ let geminiAccount = Account(id: "gemini-rt", provider: .gemini, name: "Gemini")
 func modelAnswer(_ account: Account, scenario: String = "") -> (String?, [String]) {
     var names: [String] = []
     let lock = NSLock()
-    let result = Answerer.ask(account, prompt: "hi", run: run(account.provider == .codex ? "modelcodex" : "modelgemini", turn: scenario)) {
+    let result = hubAsk(account, prompt: "hi", run: run(account.provider == .codex ? "modelcodex" : "modelgemini", turn: scenario)) {
         if case .model(let name) = $0 { lock.lock(); names.append(name); lock.unlock() }
     }
     return (try? result.get(), names)
@@ -539,17 +544,18 @@ let failedG = modelAnswer(geminiAccount, scenario: "fail")
 expect(failedG.0 == nil && failedG.1.isEmpty, "failed Gemini result emits no successful model")
 let agyG = modelAnswer(geminiAccount, scenario: "agy")
 expect(agyG.0 == "gemini model answer" && agyG.1 == ["gemini-actual"], "agy's own event stream is decoded with its model: \(agyG)")
-let agyFailed = Answerer.ask(geminiAccount, prompt: "hi", run: run("modelgemini", turn: "agyfail")) { _ in }
+let agyFailed = hubAsk(geminiAccount, prompt: "hi", run: run("modelgemini", turn: "agyfail")) { _ in }
 if case .failure(.failed(let why)) = agyFailed { expect(why.contains("print timeout"), "agy's error reaches the user: \(why)") }
 else { expect(false, "agy ERROR status is a failure: \(agyFailed)") }
 
 // Sessions: a new session is saved in the room's ownership.json (the format older app versions wrote and read),
 // the next call resumes it with only what is new, and a file from an older version is read as it is.
+// Turns go through SessionStore.ask so their session reaches ModelHub.ask; `sessions` reads the same files.
 let sessions = NativeSessions(), room = UUID(), sid = UUID().uuidString
-func ask(_ context: String, _ account: Account = claude, sid: String, mode: String = "session", turn: String, appendContext: Bool = false) -> Result<String, Answerer.Failure> {
-    sessions.ask(account, room: room, prompt: context + "\n[MODE3 SPEECH]\nanswer", images: [], timeout: 30, token: DebateCancellation(), web: false,
+func ask(_ context: String, _ account: Account = claude, sid: String, mode: String = "session", turn: String, appendContext: Bool = false) -> Result<String, ModelFailure> {
+    SessionStore.ask(account, room: room, prompt: context + "\n[MODE3 SPEECH]\nanswer", images: [], timeout: 30, token: DebateCancellation(), web: false,
                  speaker: "Claude", appendContext: appendContext, invoke: { text, images, call in
-        Answerer.ask(account, prompt: text, timeout: 30, images: images, session: call, run: run(mode, sid: sid, turn: turn))
+        hubAsk(account, prompt: text, timeout: 30, images: images, session: call, run: run(mode, sid: sid, turn: turn))
     }, note: { _ in })
 }
 clear()
@@ -580,9 +586,9 @@ try! """
 """.write(to: NativeSessions.directory(oldRoom).appendingPathComponent("ownership.json"), atomically: true, encoding: .utf8)
 expect(sessions.pinnedAccount(.codex, room: oldRoom) == "codex-rt", "an older ownership.json is read")
 clear()
-let resumed = sessions.ask(codex, room: oldRoom, prompt: "old\n\nmore\n[MODE3 SPEECH]\nspeak", images: [], timeout: 30, token: DebateCancellation(), web: false,
+let resumed = SessionStore.ask(codex, room: oldRoom, prompt: "old\n\nmore\n[MODE3 SPEECH]\nspeak", images: [], timeout: 30, token: DebateCancellation(), web: false,
                            speaker: "Codex", invoke: { text, images, call in
-    return Answerer.ask(codex, prompt: text, timeout: 30, images: images, session: call, run: run("codexsession", sid: oldSession, turn: ""))
+    return hubAsk(codex, prompt: text, timeout: 30, images: images, session: call, run: run("codexsession", sid: oldSession, turn: ""))
 }, note: { _ in })
 expect((try? resumed.get()) == "codex session answer", "a resumed Codex session answers")
 let codexArgs = read("args").split(separator: "\n").map(String.init)
@@ -590,9 +596,9 @@ expect(read("cwd").trimmingCharacters(in: .newlines).hasSuffix("/" + oldID.uuidS
 expect(codexArgs.contains("resume") && codexArgs.contains(oldSession) && !read("stdin").contains("old"), "Codex resumes with exec resume <id> and only what is new: \(codexArgs)")
 // The same session in an answer the user watches: app-server's thread/resume with the saved id, only what is new.
 clear()
-let watched = sessions.ask(codex, room: oldRoom, prompt: "old\n\nmore\n\nnewest\n[MODE3 SPEECH]\nspeak", images: [], timeout: 30, token: DebateCancellation(), web: false,
+let watched = SessionStore.ask(codex, room: oldRoom, prompt: "old\n\nmore\n\nnewest\n[MODE3 SPEECH]\nspeak", images: [], timeout: 30, token: DebateCancellation(), web: false,
                            speaker: "Codex", invoke: { text, images, call in
-    return Answerer.ask(codex, prompt: text, timeout: 30, images: images, session: call, run: run("appserver")) { _ in }
+    return hubAsk(codex, prompt: text, timeout: 30, images: images, session: call, run: run("appserver")) { _ in }
 }, note: { _ in })
 let resumedText = ((sent("turn/start")?["input"] as? [[String: Any]])?.first?["text"] as? String) ?? ""
 expect((try? watched.get()) == "second" && sent("thread/resume")?["threadId"] as? String == oldSession && sent("thread/start") == nil
@@ -602,8 +608,8 @@ expect(sessions.pinnedAccount(.codex, room: oldRoom) == "codex-rt", "the resumed
 clear()
 let stop = DebateCancellation()
 var calls = 0
-_ = sessions.ask(claude, room: room, prompt: "source\n\nnew part\n\nmore\n[SOLO TURN]\nanswer", images: [], timeout: 30, token: stop, web: false, speaker: "Claude",
-                 invoke: { text, images, call in calls += 1; stop.cancel(); return Answerer.ask(claude, prompt: text, cancellation: stop, session: call, run: run("session")) }, note: { _ in })
+_ = SessionStore.ask(claude, room: room, prompt: "source\n\nnew part\n\nmore\n[SOLO TURN]\nanswer", images: [], timeout: 30, token: stop, web: false, speaker: "Claude",
+                 invoke: { text, images, call in calls += 1; stop.cancel(); return hubAsk(claude, prompt: text, cancellation: stop, session: call, run: run("session")) }, note: { _ in })
 expect(calls == 1 && records().last?["valid"] as? Bool == false, "a stopped session answer is not retried and the session is rebuilt next time")
 // Fixed instructions (before the turn marker) go as the system prompt on every call, never in the text; the CLI's own
 // compaction keeps the same session; changed fixed instructions start a new one.
@@ -612,10 +618,10 @@ do {
     func fixedAsk(_ context: String, fixed: String = "FIXED RULES 9137", turnPart: String, mode: String = "session", provider: Account = claude) -> [String] {
         clear()
         let prompt = context + "\n[SOLO TURN]\n" + fixed + "\n" + NativeSessions.turnMarker + "\n" + turnPart
-        _ = sessions.ask(provider, room: fixedRoom, prompt: prompt, images: [], timeout: 30, token: DebateCancellation(), web: false, speaker: "Claude",
+        _ = SessionStore.ask(provider, room: fixedRoom, prompt: prompt, images: [], timeout: 30, token: DebateCancellation(), web: false, speaker: "Claude",
                          invoke: { text, images, call in
             expect(!text.contains(fixed) && text.contains("[SOLO TURN]") && text.contains(turnPart), "the session text has the turn part, not the fixed one: \(text)")
-            return Answerer.ask(provider, prompt: text, timeout: 30, images: images, session: call, run: run(mode, sid: fixedSID, turn: "f"))
+            return hubAsk(provider, prompt: text, timeout: 30, images: images, session: call, run: run(mode, sid: fixedSID, turn: "f"))
         }, note: { _ in })
         return read("args").split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
     }
@@ -741,7 +747,7 @@ func steered(_ mode: String, offerOn: @escaping (AnswerProgress) -> Bool) -> (St
     var conditions = run(mode); conditions.steering = channel
     var offered = false
     let started = Date()
-    let result = Answerer.ask(claude, prompt: "first prompt", timeout: 20, run: conditions, progress: { update in
+    let result = hubAsk(claude, prompt: "first prompt", timeout: 20, run: conditions, progress: { update in
         if !offered && offerOn(update) { offered = true; expect(channel.live && channel.offer("change course"), "a running call takes a message") }
     })
     let took = Date().timeIntervalSince(started)
@@ -822,7 +828,7 @@ do {
         suggested.append(question.suggestions); lock.unlock()
         return question.tool == "Bash" ? .allow : .deny("no network")
     }
-    let result = Answerer.ask(claude, prompt: "work", timeout: 20, run: conditions, progress: { _ in })
+    let result = hubAsk(claude, prompt: "work", timeout: 20, run: conditions, progress: { _ in })
     let args = read("args").split(separator: "\n").map(String.init)
     expect((try? result.get()) == "asked twice", "a call that asks still gives its answer: \(result)")
     expect(args.contains("manual") && !args.contains("dontAsk") && args.contains("--permission-prompt-tool") && args.contains("stdio")
@@ -897,7 +903,7 @@ do {
     background.folders = mode("dontAsk")
     background.permission = { question in lock.lock(); asked.append(question.tool + "@" + question.call); lock.unlock(); return .allow }
     lock.lock(); asked = []; lock.unlock()
-    _ = Answerer.ask(claude, prompt: "work", timeout: 20, run: background, progress: { _ in })
+    _ = hubAsk(claude, prompt: "work", timeout: 20, run: background, progress: { _ in })
     expect(read("stdin").split(separator: "\n").map(String.init) == ["bg:allow", "wake:allow", "eof"],
            "a question from background work after the first result is answered, so is one from the wake-up after it, and the input closes at the wake-up's result: \(read("stdin"))")
     lock.lock()
@@ -909,7 +915,7 @@ do {
     var twoTasks = run("bgask2")
     twoTasks.folders = mode("dontAsk")
     twoTasks.permission = background.permission
-    _ = Answerer.ask(claude, prompt: "work", timeout: 20, run: twoTasks, progress: { _ in })
+    _ = hubAsk(claude, prompt: "work", timeout: 20, run: twoTasks, progress: { _ in })
     expect(read("stdin").split(separator: "\n").map(String.init) == ["wake1:allow", "wake2:allow", "eof"],
            "a wake-up while Claude still lists a task does not close the input; the last one's question is answered: \(read("stdin"))")
     // The user's own MCP servers go in a 0600 claude-mcp-<id>.json (Workspace): removed when the call ends.
@@ -921,11 +927,11 @@ do {
         if let i = args.firstIndex(of: "--mcp-config") { args[i + 1] = mcpFile } else { args += ["--mcp-config", mcpFile] }
         return args + ["--permission-mode", "dontAsk"]
     }, read: { _, _, _ in ("", []) })
-    _ = Answerer.ask(claude, prompt: "work", timeout: 5, run: conditions, progress: { _ in })
+    _ = hubAsk(claude, prompt: "work", timeout: 5, run: conditions, progress: { _ in })
     expect(read("args").contains(mcpFile) && !fm.fileExists(atPath: mcpFile), "a personal MCP file is gone when the call ends")
     // Its own mode (full access: bypassPermissions) is kept, and without progress nothing is asked.
     conditions.folders = mode("bypassPermissions")
-    _ = Answerer.ask(claude, prompt: "work", timeout: 5, run: conditions, progress: { _ in })
+    _ = hubAsk(claude, prompt: "work", timeout: 5, run: conditions, progress: { _ in })
     let bypass = read("args").split(separator: "\n").map(String.init)
     expect(bypass.contains("bypassPermissions") && !bypass.contains("manual") && !bypass.contains("--permission-prompt-tool"), "full access keeps its mode: \(bypass)")
 }
@@ -1358,22 +1364,22 @@ LocalHands.sendForTests = agentModel([["tool_calls": [agentCall("h1", "read_file
                                       ["content": "Fixed add()."]])
 UserDefaults.app.set(false, forKey: "localEnabled")   // the reply without hands fails at once instead of asking Ollama
 LocalHands.set(false, for: handsAccount)
-let handsOff = Answerer.ask(handsAccount, prompt: "fix add", run: handsRun)
+let handsOff = hubAsk(handsAccount, prompt: "fix add", run: handsRun)
 expect(handsOpened == 0 && agentBodies.isEmpty, "with hands off the loop is not used and the hands are not opened: \(handsOff)")
 LocalHands.set(true, for: handsAccount)
 var handsActivities: [String] = []
-let handsAnswer = Answerer.ask(handsAccount, prompt: "fix add", run: handsRun) { if case .activity(let text) = $0 { handsActivities.append(text) } }
+let handsAnswer = hubAsk(handsAccount, prompt: "fix add", run: handsRun) { if case .activity(let text) = $0 { handsActivities.append(text) } }
 let handsTools = ((agentBodies.first?["tools"] as? [[String: Any]]) ?? []).compactMap { ($0["function"] as? [String: Any])?["name"] as? String }
 expect((try? handsAnswer.get()) == "Fixed add()." && handsFiles.files["/w/calc.py"] == "def add(a, b):\n    return a + b\n" && handsOpened == 1 && handsClosed == 1,
        "with hands on the answer is the loop's: it read and patched through the bridge, opened and closed once: \(handsAnswer)")
 expect(handsTools == ["read_file", "search_files", "patch", "write_file", "run_check", "delegate_task", "clarify", "todo_list"] && handsActivities.count == 2 && handsActivities[1].contains("calc.py"),
        "Hermes's tools, run_check for the project's test, the helper, the question and the task list, and what it does is shown: \(handsTools) \(handsActivities)")
 expect(((agentBodies.first?["messages"] as? [[String: Any]])?.first?["content"] as? String ?? "").hasPrefix("You are a coding agent working in the folder /w."), "the short coding brief leads the system prompt")
-_ = Answerer.ask(handsAccount, prompt: "what is in this picture?", images: [URL(fileURLWithPath: home + "/no-picture.png")], run: handsRun)
+_ = hubAsk(handsAccount, prompt: "what is in this picture?", images: [URL(fileURLWithPath: home + "/no-picture.png")], run: handsRun)
 expect(handsOpened == 1, "an answer with pictures attached skips the loop (it sends no pictures) and takes the one reply, which shows them")
 agentBodies = []; handsWrites = false
 LocalHands.sendForTests = agentModel([["content": "It subtracts."]])
-let handsRead = Answerer.ask(handsAccount, prompt: LocalChat.encode(system: "Be brief.", turns: [(user: "hi", assistant: "hello")], user: "what does add do?"), run: handsRun)
+let handsRead = hubAsk(handsAccount, prompt: LocalChat.encode(system: "Be brief.", turns: [(user: "hi", assistant: "hello")], user: "what does add do?"), run: handsRun)
 let handsReadTools = ((agentBodies.first?["tools"] as? [[String: Any]]) ?? []).compactMap { ($0["function"] as? [String: Any])?["name"] as? String }
 let handsMessages = agentBodies.first?["messages"] as? [[String: Any]] ?? []
 expect((try? handsRead.get()) == "It subtracts." && !handsReadTools.contains("patch") && !handsReadTools.contains("write_file")
@@ -1385,7 +1391,7 @@ let smallHands = Account(id: "hands-small", provider: .ollama, name: "Small", mo
 LocalHands.set(true, for: smallHands)
 agentBodies = []
 LocalHands.sendForTests = agentModel([["content": "It subtracts."]])
-_ = Answerer.ask(smallHands, prompt: "what does add do?", run: handsRun)
+_ = hubAsk(smallHands, prompt: "what does add do?", run: handsRun)
 let smallTools = ((agentBodies.first?["tools"] as? [[String: Any]]) ?? []).compactMap { ($0["function"] as? [String: Any])?["name"] as? String }
 expect(smallTools == ["read_file", "search_files", "run_check"], "a small model gets no delegate_task, clarify or todo_list: \(smallTools)")
 LocalHands.set(false, for: smallHands)

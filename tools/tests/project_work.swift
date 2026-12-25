@@ -2364,7 +2364,7 @@ func testOpinionDigest() {
     let chat = Discussion(model: model)
     chat.configure { $0.mode = 0 }
     var asked: [(String, String)] = [], digests: [(String, String, WorkspaceBinding)] = []
-    var failing: Set<String> = [], digestFailure: Answerer.Failure?, stopDigest = false
+    var failing: Set<String> = [], digestFailure: ModelFailure?, stopDigest = false
     // The summary ends with the stances block the chips read (digestPrompt); one line names nobody who answered.
     var digestReply = "결론: B가 낫다.\n\n갈린 점: DC는 A, DX는 B.\n\n[stances]\n\(chat.label(c))=A\n\(chat.label(x)) = B\nNobody=C"
     chat.fakeModels.onWorkspace = { account, prompt, view, token, _ in recording {
@@ -2838,7 +2838,7 @@ func testLocalLeadPicked() {
     chat.change(chat.currentID) { $0.workspace = WorkspaceBinding(roots: [WorkspaceRoot(path: root.path, directory: true)], project: project) }
     let room = chat.currentID
     var asked: [String] = []
-    var localFailure: Answerer.Failure?
+    var localFailure: ModelFailure?
     chat.fakeModels.onWorkspace = { account, prompt, _, _, _ in recording {
         if prompt.hasPrefix("[REVIEW]") { return .success("No issues") }
         asked.append(account.id)
@@ -3432,8 +3432,8 @@ func testChatGoal() {
     Discussion.goalResumeDelay = 0.05; Discussion.goalResetMargin = 0; Discussion.goalLaunchDelay = 0.05
     defer { (Discussion.goalResumeDelay, Discussion.goalResetMargin, Discussion.goalLaunchDelay) = delays }
     var calls: [String] = [], prompts: [String] = [], n = 0
-    var handler: (Account, String, ToolContext, DebateCancellation) -> Result<String, Answerer.Failure> = { _, _, _, _ in .success("x") }
-    let answer: (Account, String, WorkspaceBinding, DebateCancellation, ((AnswerProgress) -> Void)?) -> Result<String, Answerer.Failure> = { account, prompt, binding, token, _ in
+    var handler: (Account, String, ToolContext, DebateCancellation) -> Result<String, ModelFailure> = { _, _, _, _ in .success("x") }
+    let answer: (Account, String, WorkspaceBinding, DebateCancellation, ((AnswerProgress) -> Void)?) -> Result<String, ModelFailure> = { account, prompt, binding, token, _ in
         if prompt.hasPrefix("[REVIEW]") { return .success("No issues.") }
         calls.append(account.id); prompts.append(prompt); n += 1
         return handler(account, prompt, ToolContext(room: room, roots: binding.roots, projectRun: binding.projectRunID, projectGeneration: binding.projectGeneration, asker: account), token)
@@ -3655,7 +3655,7 @@ func testTodoGoal() {
     let chat = Discussion(model: model)
     let scheduler = TodoScheduler(discussion: chat, store: store)
     var calls: [String] = [], n = 0, reviews: [String] = []
-    var handler: (String, ToolContext) -> Result<String, Answerer.Failure> = { _, _ in .success("x") }
+    var handler: (String, ToolContext) -> Result<String, ModelFailure> = { _, _ in .success("x") }
     chat.fakeModels.onWorkspace = { account, prompt, binding, _, _ in
         if prompt.hasPrefix("[REVIEW]") { reviews.append(prompt); return .success("No issues.") }
         calls.append(account.id); n += 1

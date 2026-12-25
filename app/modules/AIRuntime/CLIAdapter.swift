@@ -9,9 +9,9 @@ import AIAccounts
 protocol CLIAdapter {
     var binary: String? { get }
     /// What the call makes for itself before its arguments and where it runs (Gemini: its pictures copied into a folder its
-    /// prompt names, a folder for its tool rules). Throws Answerer.Failure.
+    /// prompt names, a folder for its tool rules). Throws ModelFailure.
     func place(_ setup: CLISetup) throws -> CLIPlace
-    /// The tool's arguments and standard input for this call, in the order the tool reads them. Throws Answerer.Failure.
+    /// The tool's arguments and standard input for this call, in the order the tool reads them. Throws ModelFailure.
     func arguments(_ call: CLICall) throws -> CLIArguments
     /// Set over the account's environment (after RunConditions.environment).
     func environment(_ call: CLICall) -> [String: String]
@@ -77,7 +77,7 @@ struct CLICall {
     var watched: Bool                // the caller shows progress
     var streamed: Bool               // progress, from a provider that streams
     var live: Bool                   // a process is started (not Answerer.launchForTests)
-    /// The linked folders and Mac tools, applied by Answerer in the middle of the arguments. Throws Answerer.Failure.
+    /// The linked folders and Mac tools, applied by Answerer in the middle of the arguments. Throws ModelFailure.
     var workspace: ([String]) throws -> [String]
     var place = CLIPlace()
 

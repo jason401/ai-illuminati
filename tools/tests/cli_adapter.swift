@@ -153,7 +153,7 @@ func claudeCLICapture() -> String {
         var launches: [Answerer.Launch] = []
         Answerer.launchForTests = { launch in launches.append(launch); return .success("captured") }
         let session = c.session.map { NativeSessionCall(id: sessionID, resume: $0.resume, directory: root, system: $0.system) }
-        let result: Result<String, Answerer.Failure>
+        let result: Result<String, ModelFailure>
         if c.stream {
             result = Answerer.stream(c.account, prompt: "Say hi.", timeout: 60, images: c.images, run: run) { _ in }
         } else {

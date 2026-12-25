@@ -200,7 +200,7 @@ public enum LocalServer {
     // kIOGPUCommandBufferCallbackErrorTimeout): the server stays up but answers nothing more, and the reply came back
     // empty, cut or never (the time ran out). Why it failed instead, which Illuminati.startFailure counts as a model that
     // did not run (it sits out, another answers). The helper logs the other Mac's rank stopping with its last error line.
-    static func stalled<T>(_ account: Account, _ result: Result<T, Answerer.Failure>) -> String? {
+    static func stalled<T>(_ account: Account, _ result: Result<T, ModelFailure>) -> String? {
         guard case .failure(let failure) = result, MLXCluster.isMLX(account) else { return nil }
         switch failure {
         case .failed(let why) where why == "Cancelled": return nil
@@ -332,7 +332,7 @@ public enum LocalServer {
     // (most local servers read no pictures and say so in different ways).
     // `thinking`: LocalThinking.level for this call (MLX only; nil sends nothing).
     static func ask(_ account: Account, prompt: String, images: [URL], timeout: TimeInterval, cancellation: DebateCancellation?,
-                    thinking: String? = nil, progress: ((AnswerProgress) -> Void)?) -> Result<String, Answerer.Failure> {
+                    thinking: String? = nil, progress: ((AnswerProgress) -> Void)?) -> Result<String, ModelFailure> {
         if cancellation?.isCancelled == true { return .failure(.failed("Cancelled")) }
         let begun = Date()   // LocalStats: the wait for the first word counts the queue and the server's start too
         guard LocalModel.enabled else {
@@ -427,7 +427,7 @@ public enum LocalServer {
 
     private struct Call { let model: String; let limit: Int; let usage: Bool; let thinking: String?; let sampling: LocalModel.Sampling?; let begun: Date }
     private static func send(_ address: String, _ call: Call, messages: [[String: String]], pictures: [[String: Any]],
-                             deadline: Date, cancellation: DebateCancellation?, progress: ((AnswerProgress) -> Void)?) -> Result<String, Answerer.Failure> {
+                             deadline: Date, cancellation: DebateCancellation?, progress: ((AnswerProgress) -> Void)?) -> Result<String, ModelFailure> {
         let (model, thinking) = (call.model, call.thinking)
         var sent: [[String: Any]] = messages
         if !pictures.isEmpty, let text = messages.last?["content"] { sent[sent.count - 1]["content"] = [["type": "text", "text": text]] + pictures }

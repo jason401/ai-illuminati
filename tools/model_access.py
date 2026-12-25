@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Count direct model references by scope and Swift file (P0-2)."""
+"""Count direct model references by scope and Swift file (P0-2); rows marked `fail` are locked (B9)."""
 import re
 from pathlib import Path
 
@@ -8,43 +8,61 @@ from check_module_dependencies import code_only
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def model_counts(root=ROOT):
+def model_rules(root=ROOT):
+    """scope -> [(regex, locked)]: `scope<TAB>regex<TAB>reason[<TAB>fail]`."""
     scopes = {}
     for number, line in enumerate((root / "tools/model_access.txt").read_text().splitlines(), 1):
         if not line.strip() or line.lstrip().startswith("#"):
             continue
         fields = line.split("\t")
-        if len(fields) != 3 or not all(field.strip() for field in fields):
-            raise ValueError(f"tools/model_access.txt:{number}: expected scope<TAB>regex<TAB>reason")
-        scope, pattern, _ = fields
+        if len(fields) not in (3, 4) or not all(field.strip() for field in fields) or fields[3:] not in ([], ["fail"]):
+            raise ValueError(f"tools/model_access.txt:{number}: expected scope<TAB>regex<TAB>reason[<TAB>fail]")
+        scope, pattern = fields[:2]
         try:
             regex = re.compile(pattern)
         except re.error as error:
             raise ValueError(f"tools/model_access.txt:{number}: {error}") from error
-        scopes.setdefault(scope, []).append(regex)
+        scopes.setdefault(scope, []).append((regex, len(fields) == 4))
+    return scopes
 
-    for scope, patterns in scopes.items():
+
+def model_matches(root=ROOT):
+    """scope -> {file: (all references, references to locked rows)}."""
+    for scope, rules in model_rules(root).items():
         files = (root / scope).glob("*.swift") if (root / scope).is_dir() else root.glob(scope)
         counts = {}
         for path in sorted(files):
             code = code_only(path.read_text())
-            counts[path.name] = sum(1 for pattern in patterns for _ in pattern.finditer(code))
+            found = [(locked, sum(1 for _ in regex.finditer(code))) for regex, locked in rules]
+            counts[path.name] = (sum(n for _, n in found), sum(n for locked, n in found if locked))
         yield scope, counts
 
 
+def model_counts(root=ROOT):
+    for scope, counts in model_matches(root):
+        yield scope, {name: n for name, (n, _) in counts.items()}
+
+
 def model_report(root=ROOT):
-    total = 0
-    for scope, counts in model_counts(root):
+    """(warnings, failures): every scope's count, and the locked rows' references."""
+    warnings, failures, total = [], [], 0
+    for scope, counts in model_matches(root):
         if not counts:
-            yield f"G8 {scope}: no Swift files"
+            warnings.append(f"G8 {scope}: no Swift files")
             continue
-        files = ", ".join(f"{name}={n}" for name, n in counts.items() if n)
-        subtotal = sum(counts.values())
+        files = ", ".join(f"{name}={n}" for name, (n, _) in counts.items() if n)
+        subtotal = sum(n for n, _ in counts.values())
         total += subtotal
-        yield f"G8 {scope}: {subtotal}" + (f" ({files})" if files else "")
-    yield f"G8 total: {total}"
+        warnings.append(f"G8 {scope}: {subtotal}" + (f" ({files})" if files else ""))
+        locked = ", ".join(f"{name}={n}" for name, (_, n) in counts.items() if n)
+        if locked:
+            failures.append(f"G8 {scope} is locked to ModelHub but reaches models directly: {locked} "
+                            "(tools/model_access.txt; check with python3 tools/model_access.py)")
+    warnings.append(f"G8 total: {total}")
+    return warnings, failures
 
 
 if __name__ == "__main__":
-    for line in model_report():
+    warnings, failures = model_report()
+    for line in warnings + failures:
         print(line)

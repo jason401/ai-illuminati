@@ -1383,7 +1383,7 @@ do {
     let lock = NSLock()
     var writerPrompts: [String] = [], makers: [String] = [], makerPrompts: [String] = []
     var failing: Set<String> = ["maker-s-codex"]
-    let writer: (String) -> Result<String, Answerer.Failure> = { prompt in
+    let writer: (String) -> Result<String, ModelFailure> = { prompt in
         lock.lock(); writerPrompts.append(prompt); lock.unlock()
         return .success("개념도예요.\n```picture\nA lens focusing light, labels 'lens' and 'focus'\n```\n끝.")
     }
@@ -1449,7 +1449,7 @@ do {
            "a Gemini maker paints itself; the others ask it")
     let png = Pictures.render(svg: "<svg viewBox='0 0 10 10'><rect width='10' height='10' fill='green'/></svg>")!
     var makers: [String] = [], makerPrompts: [String] = []
-    let writer: Result<String, Answerer.Failure> = .success("그림이에요.\n```picture\nA transducer and its focus, label 'focus'\n```")
+    let writer: Result<String, ModelFailure> = .success("그림이에요.\n```picture\nA transducer and its focus, label 'focus'\n```")
     chat.fakeModels.onWorkspace = { _, _, _, _, _ in writer }
     chat.fakeModels.onAnswer = { account, prompt, _, _, _ in
         guard prompt.contains("[PICTURE REQUEST]") else { return writer }
@@ -1492,7 +1492,7 @@ do {
     let room = chat.currentID
     let png = Pictures.render(svg: "<svg viewBox='0 0 10 10'><rect width='10' height='10' fill='red'/></svg>")!
     var drawers: [String] = [], attached: [[URL]] = [], prompts: [String] = [], failing: Set<String> = []
-    func draw(_ account: Account) -> Result<String, Answerer.Failure> {
+    func draw(_ account: Account) -> Result<String, ModelFailure> {
         drawers.append(account.id)
         if failing.contains(account.id) { return .failure(.failed("You've hit your usage limit (429)")) }
         let folder = account.codexHome + "/generated_images/t"

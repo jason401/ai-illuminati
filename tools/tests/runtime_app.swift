@@ -7,7 +7,7 @@ import AISpaces
 @testable import AIChat
 
 // The Runtime's promises through the app's own way in: `Discussion.requestDebate` builds `RunConditions.app` and the
-// folder rules, and a fake command line tool (Answerer.toolForTests) is started as the AI's own. runtime_contract.swift
+// folder rules, and a fake command line tool (ModelHub.toolForTests) is started as the AI's own. runtime_contract.swift
 // checks the same promises with hand-made conditions; the app's other tests skip the process (launchForTests,
 // replyForTests, fake sessions), so without this file six of them were caught only by the module's own test:
 // Stop (F1), the process group at the end (F2), the time limit (F3), a stopped session (F6), a program that left the
@@ -49,9 +49,9 @@ func testRuntimeThroughApp() {
     // that apart): taken off here, so each layer is the one under test.
     let marker = ProcessInfo.processInfo.environment["AI_ILLUMINATI_PROJECT_PROCESS"]
     unsetenv("AI_ILLUMINATI_PROJECT_PROCESS")
-    Answerer.toolForTests = script.path
+    ModelHub.toolForTests = script.path
     defer {
-        Answerer.toolForTests = nil
+        ModelHub.toolForTests = nil
         if let marker { setenv("AI_ILLUMINATI_PROJECT_PROCESS", marker, 1) }
     }
 
@@ -80,7 +80,7 @@ func testRuntimeThroughApp() {
         return { lock.lock(); defer { lock.unlock() }; return at }
     }
     func leftovers() { for name in ["pid", "child", "stray"] { if let pid = pid(name) { kill(pid, SIGKILL) } } }
-    func failure(_ result: Result<String, Answerer.Failure>) -> Answerer.Failure? { if case .failure(let f) = result { return f }; return nil }
+    func failure(_ result: Result<String, ModelFailure>) -> ModelFailure? { if case .failure(let f) = result { return f }; return nil }
 
     let root = URL(fileURLWithPath: AccountStore.home).appendingPathComponent("runtime-app-root")
     try? fm.createDirectory(at: root, withIntermediateDirectories: true)
@@ -205,7 +205,7 @@ func testLocalHandsThroughApp() {
         ["content": "Fixed add()."]]
     var sent: [[String: Any]] = []
     LocalHands.sendForTests = { body, _, _ in sent.append(body); return .success(["choices": [["message": replies.isEmpty ? ["content": ""] : replies.removeFirst()]]]) }
-    let answer = Answerer.ask(account, prompt: "fix add in calc.py", run: run)
+    let answer = ModelHub.ask(account, ModelRequest(prompt: "fix add in calc.py", run: run), cancel: nil, progress: nil)
     let results = (sent.last?["messages"] as? [[String: Any]] ?? []).filter { $0["role"] as? String == "tool" }.compactMap { $0["content"] as? String }
     expect((try? answer.get()) == "Fixed add()." && (try? String(contentsOf: work.appendingPathComponent("calc.py"), encoding: .utf8)) == "def add(a, b):\n    return a + b\n"
            && results.first?.hasPrefix("1|def add(a, b):") == true && results.last?.contains("+    return a + b") == true
@@ -305,7 +305,7 @@ func testLocalToolsStage8() {
         ["content": "<tool_call><function=write_file><parameter=path>a.txt</parameter><parameter=content>beta\n</parameter></function></tool_call>"],
         ["tool_calls": [call("t7", "clarify", #"{"question": "Keep alpha too?", "choices": ["yes", "no"]}"#)]],
         ["content": "I need one answer from you."]])
-    let answer = Answerer.ask(account, prompt: "write beta to a.txt", run: run)
+    let answer = ModelHub.ask(account, ModelRequest(prompt: "write beta to a.txt", run: run), cancel: nil, progress: nil)
     let results = (bodies.last?["messages"] as? [[String: Any]] ?? []).filter { $0["role"] as? String == "tool" }.compactMap { $0["content"] as? String }
     let offered = ((bodies.first?["tools"] as? [[String: Any]]) ?? []).compactMap { ($0["function"] as? [String: Any])?["name"] as? String }
     expect(offered.contains("tool_search") && offered.contains("tool_call") && !offered.contains("project_memory_search") && offered.contains("todo_list"),
@@ -324,7 +324,7 @@ func testLocalToolsStage8() {
         ["tool_calls": [call("d2", "read_file", #"{"path": "a.txt"}"#)]],
         ["content": "a.txt says beta."],
         ["content": "It says beta."]])
-    let delegated = Answerer.ask(account, prompt: "what is in a.txt?", run: run)
+    let delegated = ModelHub.ask(account, ModelRequest(prompt: "what is in a.txt?", run: run), cancel: nil, progress: nil)
     let helperTools = ((bodies.count > 1 ? bodies[1]["tools"] as? [[String: Any]] : nil) ?? []).compactMap { ($0["function"] as? [String: Any])?["name"] as? String }
     let delegateResult = (bodies.last?["messages"] as? [[String: Any]] ?? []).last { $0["role"] as? String == "tool" }?["content"] as? String ?? ""
     expect((try? delegated.get()) == "It says beta." && delegateResult == "a.txt says beta." && helperTools.contains("read_file") && !helperTools.contains("write_file")
@@ -333,7 +333,7 @@ func testLocalToolsStage8() {
     // A model that takes no tools (its first request fails before any call): the one reply answers instead.
     bodies = []
     LocalHands.sendForTests = { body, _, _ in bodies.append(body); return .failure(.failed("registry.ollama.ai/library/gemma3 does not support tools")) }
-    let fellBack = Answerer.ask(account, prompt: "hi", run: run)
+    let fellBack = ModelHub.ask(account, ModelRequest(prompt: "hi", run: run), cancel: nil, progress: nil)
     var fellText = ""
     if case .failure(let why) = fellBack { fellText = "\(why)" }
     expect(bodies.count == 1 && !fellText.isEmpty && !fellText.contains("does not support tools"),

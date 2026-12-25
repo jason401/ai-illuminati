@@ -498,6 +498,7 @@ D2·D3는 각자 자기 모듈의 `module_graph.txt` 줄, AIRuntime 줄의 새 �
 - 37/40(D2) 결과(2026-12-26, HEAD 60c53f9): D0 재측정 "결정: NO-GO"라 할 일 없음. AILocal 모듈·graph·dependencies·guard hash·contract·문서는 바꾸지 않았다(로컬 파일은 36/40의 AIRuntime `Local*` 접두사로 정리됨).
 
 **D3 AICloud 모듈 (새 모듈: 승인)**: CLIAdapter·ClaudeCLI·CodexCLI·GeminiCLI, CloudModels, CloudModelCatalog, CloudPick 잔여, CloudResolver, CodexAppServer, NativeSessions, Steering, 쿼터 읽기(Usage.swift의 CodexUsage·ClaudeUsage·GeminiUsage) (약 3k줄).
+- 38/40(D3) 결과(2026-12-26, HEAD fae4af1): D0 재측정 "결정: NO-GO"라 할 일 없음. AICloud 모듈·graph·dependencies·guard hash·contract·문서는 바꾸지 않았다(클라우드 파일은 36/40의 AIRuntime `CLI*`·`Cloud*` 접두사로 정리됨).
 
 **D4 AIRuntime = 창구만**: ModelHub, Answerer(internal), TokenUsage·TokenSync, 등록. 남은 graph·dependencies(②·③ 줄)·guard hash를 2.2절과 같게 맞춘다. 확인: `docs/api/AIRuntime.txt`(S1)에 AICloud·AILocal 타입 이름이 없고, ②·③의 `dependencies`에 `AICloud*`·`AILocal*`이 필요 없다(2.3 규칙). G8은 남긴다(P0-2).
 

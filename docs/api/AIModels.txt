@@ -1,3 +1,26 @@
+LocalLoad | struct LocalLoad
+LocalLoad.Memory | struct Memory
+LocalLoad.Memory.free | let free: Int64
+LocalLoad.Memory.init(total:used:model:free:swap:pressure:) | init(total: Int64, used: Int64, model: Int64, free: Int64, swap: Int64, pressure: LocalLoad.Pressure)
+LocalLoad.Memory.model | let model: Int64
+LocalLoad.Memory.pressure | let pressure: LocalLoad.Pressure
+LocalLoad.Memory.swap | let swap: Int64
+LocalLoad.Memory.total | let total: Int64
+LocalLoad.Memory.used | let used: Int64
+LocalLoad.Pressure | enum Pressure
+LocalLoad.Pressure.critical | case critical
+LocalLoad.Pressure.init(rawValue:) | init?(rawValue: Int)
+LocalLoad.Pressure.normal | case normal
+LocalLoad.Pressure.warn | case warn
+LocalLoad.accountID | let accountID: String?
+LocalLoad.answering | let answering: Bool
+LocalLoad.engine | let engine: String?
+LocalLoad.init(model:title:engine:accountID:pair:answering:until:memory:) | init(model: String? = nil, title: String? = nil, engine: String? = nil, accountID: String? = nil, pair: Bool = false, answering: Bool = false, until: Date? = nil, memory: LocalLoad.Memory? = nil)
+LocalLoad.memory | let memory: LocalLoad.Memory?
+LocalLoad.model | let model: String?
+LocalLoad.pair | let pair: Bool
+LocalLoad.title | let title: String?
+LocalLoad.until | let until: Date?
 ModelAbility | enum ModelAbility
 ModelAbility.effort | case effort
 ModelAbility.ephemeral | case ephemeral

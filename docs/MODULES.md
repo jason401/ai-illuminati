@@ -476,6 +476,8 @@ ModelHub values (`ModelHubValues.swift`, 2026-12-25, A7): `ModelKind` (`cloud`/`
 `localOnly` plus `saved`/`init?(saved:)` for `models.json` `roles`), `ModelAsk` (per-call pick criteria), `ModelPick`
 (`picked`/`unavailable`/`none`), and `ModelTurn` (role+text turn value for local prompt encoding without AIChat types).
 `ModelAsk.answerer` (A8) lets chat identify the resolved local account answering this turn so the judge reuses only that model.
+`LocalLoad` (A9, with `Memory`, `Pressure` and an init): the local model in memory and the Mac's memory as plain values, so
+the chat's local chip can read ModelHub's summary without AIRuntime's LocalWatch/LocalGauge types in its signatures.
 Internal: `touchEvery` (a use is written once a minute), `uses` (which account runs a record), `ModelRole.allows`,
 `ModelTier.savedName`, the cache and encoders.
 
@@ -761,6 +763,14 @@ streams `LocalStream`/`PullStream`, `LocalModel.ask` and the Ollama requests):
   menus to share its saved selection. `update(accounts:usage:)` lets App startup feed the same account and usage
   snapshots as the menu, including sign-outs, without polling credentials on a pick. CloudResolver and LocalResolver
   stay internal. A fixed selection fails closed. Tested in testModelHub (models_app.swift).
+  A9 (2026-12-25) adds the list and capability calls features read instead of the catalogs: `models(for:)` (a cloud
+  account's CloudModels.choices or the local AI's Illuminati.models as `ModelInfo`, tiers by the small/mid name words and
+  LocalModel.tier, abilities by provider traits and the model's values), `info(_:)` for an account (the model it answers
+  with) and for a `ModelRef`, `candidates(_:_:)` (a role's menu rows, grey ones with `unusable`; the general form of
+  EyeCloud.entries/excluded), `usage(_:)` (the menu's last reading), `online` and `localLoad`. `unusable` holds only
+  every model's reasons (sign-in, no usage, a failed model, not listed, offline; CloudResolver.unusable, which
+  EyeCloud.unusable now calls after its own); consent and screen permission stay with the feature (`ModelAsk.allowed`).
+  Tested in testModelHubList (Eye's menu rows = `candidates(.eyeStep)`; `models(for:)` = the catalogs).
 - `CloudPick` (2026-12-22, `CloudPick.swift`: `Pick` (`account`, `model`, `effort`, init), `smallWords`, `smallModel`,
   `best`, `online`, `title`): the cheapest connected cloud model of each kind in the caller's order (Claude Haiku, a small
   ChatGPT model, Gemini Flash-Lite only while Google answers), moved down from AIChat's RouteJudge so Eye of Providence's

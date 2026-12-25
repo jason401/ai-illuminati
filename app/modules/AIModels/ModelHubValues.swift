@@ -127,3 +127,29 @@ public struct ModelTurn: Codable, Hashable {
     public let text: String
     public init(role: String, text: String) { self.role = role; self.text = text }
 }
+
+/// The local model in memory and what it takes of this Mac now (the chat's local chip), from the one memory reader.
+/// `model` nil: nothing in memory, or local models are off.
+public struct LocalLoad: Equatable {
+    public enum Pressure: Int { case normal, warn, critical }
+    /// Bytes. `used` is Activity Monitor's Memory Used; `model` the model's part of it; `free` what is left.
+    public struct Memory: Equatable {
+        public let total: Int64, used: Int64, model: Int64, free: Int64, swap: Int64
+        public let pressure: Pressure
+        public init(total: Int64, used: Int64, model: Int64, free: Int64, swap: Int64, pressure: Pressure) {
+            self.total = total; self.used = used; self.model = model; self.free = free; self.swap = swap; self.pressure = pressure
+        }
+    }
+    public let model: String?, title: String?, engine: String?
+    public let accountID: String?                                  // a server entry's id, when the app started it
+    public let pair: Bool                                          // two-Mac MLX
+    public let answering: Bool
+    public let until: Date?                                        // when it leaves memory; nil while it stays
+    public let memory: Memory?
+
+    public init(model: String? = nil, title: String? = nil, engine: String? = nil, accountID: String? = nil, pair: Bool = false,
+                answering: Bool = false, until: Date? = nil, memory: Memory? = nil) {
+        self.model = model; self.title = title; self.engine = engine; self.accountID = accountID; self.pair = pair
+        self.answering = answering; self.until = until; self.memory = memory
+    }
+}

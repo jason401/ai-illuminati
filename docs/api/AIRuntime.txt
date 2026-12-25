@@ -724,10 +724,17 @@ MLXCluster.validRepo(_:) | static func validRepo(_ repo: String) -> Bool
 MLXCluster.versionName(_:) | static func versionName(_ venv: String) -> String
 ModelFailure | typealias ModelFailure = Answerer.Failure
 ModelHub | enum ModelHub
+ModelHub.candidates(_:_:) | static func candidates(_ role: ModelRole, _ ask: ModelAsk) -> [ModelInfo]
 ModelHub.choice(_:) | static func choice(_ role: ModelRole) -> ModelChoice
+ModelHub.info(_:) | static func info(_ account: Account) -> ModelInfo
+ModelHub.info(_:) | static func info(_ ref: ModelRef) -> ModelInfo?
+ModelHub.localLoad | static var localLoad: LocalLoad { get }
+ModelHub.models(for:) | static func models(for account: Account) -> [ModelInfo]
+ModelHub.online | static var online: Bool { get }
 ModelHub.pick(_:_:) | static func pick(_ role: ModelRole, _ ask: ModelAsk) -> ModelPick
 ModelHub.set(_:_:) | static func set(_ role: ModelRole, _ choice: ModelChoice)
 ModelHub.update(accounts:usage:) | static func update(accounts: [Account], usage: [String : AIUsage])
+ModelHub.usage(_:) | static func usage(_ account: Account) -> AIUsage?
 ModelSources | enum ModelSources
 ModelSources.registerAll() | static func registerAll()
 ModelSources.remove(_:) | static func remove(_ record: ModelRecord) -> String?

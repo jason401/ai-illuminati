@@ -34,26 +34,28 @@ enum LocalResolver {
     }
 
     private static func info(_ id: String, role: ModelRole, ask: ModelAsk) -> ModelInfo? {
-        guard !ask.skip.contains(id) else { return nil }
-        let record: ModelRecord
-        let account: Account
+        guard !ask.skip.contains(id), let (record, account) = found(id), role.fits(record), ask.allowed(account) else { return nil }
+        let row = row(id, record, account)
+        return ask.need.isSubset(of: row.abilities) ? row : nil
+    }
+
+    /// The installed, ready model of this record id and the account that runs it; nil when it cannot run here.
+    static func found(_ id: String) -> (record: ModelRecord, account: Account)? {
         if id.hasPrefix("eye:") {
             let repo = String(id.dropFirst("eye:".count))
             guard MLXCluster.validRepo(repo), EyeEngine.engineReady, EyeEngine.modelReady(repo) else { return nil }
-            record = ModelRecord(engine: .eye, name: repo, tasks: [.vision, .eyeAction], installed: true)
-            account = EyeEngine.account(repo)
-        } else {
-            guard let found = ModelStore.scan().first(where: { $0.id == id && $0.installed && $0.status != .unsupported }) else { return nil }
-            record = found
-            account = Illuminati.account
+            return (ModelRecord(engine: .eye, name: repo, tasks: [.vision, .eyeAction], installed: true), EyeEngine.account(repo))
         }
-        guard role.fits(record), ask.allowed(account) else { return nil }
+        guard let found = ModelStore.scan().first(where: { $0.id == id && $0.installed && $0.status != .unsupported }) else { return nil }
+        return (found, Illuminati.account)
+    }
+
+    static func row(_ id: String, _ record: ModelRecord, _ account: Account) -> ModelInfo {
         var abilities = Set<ModelAbility>()
         if record.tasks.contains(.vision) { abilities.insert(.vision) }
         if record.tasks.contains(.eyeAction) { abilities.insert(.ephemeral) }
         if record.tasks.contains(.chat) { abilities.insert(.streams) }
         if record.tasks.contains(.imageDraw) { abilities.insert(.pictures) }
-        guard ask.need.isSubset(of: abilities) else { return nil }
         let size = LocalModel.tier(model: record.name, parameters: nil)
         let tier: ModelTier = size == .large ? .large : size == .medium ? .medium : .small
         return ModelInfo(ref: .local(recordID: id), title: record.title, shortTitle: ModelRecord.shortTitle(record.name),

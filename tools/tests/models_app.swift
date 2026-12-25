@@ -124,6 +124,142 @@ func testModelHub() {
     print("PASS: ModelHub cloud parity, fixed privacy, scores, effort and offline choices")
 }
 
+// A9: the list and capability rows. Eye's menu (EyeModelSettings) and `candidates(.eyeStep)` list the same accounts,
+// models and grey ones; `models(for:)` is CloudModels.choices or Illuminati.models row for row.
+func testModelHubList() {
+    let c = Account(id: "list-c", provider: .claude, name: "C")
+    let d = Account(id: "list-d", provider: .claude, name: "D")
+    let x = Account(id: "list-x", provider: .codex, name: "X")
+    let off = Account(id: "list-off", provider: .codex, name: "Off")
+    let g = Account(id: "list-g", provider: .gemini, name: "G")
+    let work = Account(id: "list-w", provider: .claude, name: "W", school: true)
+    let local = Illuminati.account
+    let all = [c, d, x, off, g, work, local]
+    let screens = [c, d, x, off, work].map { ($0, AICapabilities.rule($0, .screen)) }
+    defer { for (account, rule) in screens { AICapabilities.set(rule, for: account, .screen) } }
+    for (account, _) in screens { AICapabilities.set(.ask, for: account, .screen) }
+    AICapabilities.set(.off, for: off, .screen)
+    func reading(_ left: Double, login: Bool = false) -> AIUsage {
+        var u = AIUsage(name: "fixture")
+        u.weekly = UsageWindow(usedPercent: 100 - left, resetsAt: nil)
+        u.needsLogin = login
+        return u
+    }
+    let usage = [d.id: reading(50, login: true), x.id: reading(0)]
+    func choices(_ a: Account) -> [CloudModels.Choice] {
+        if a.provider == .codex { return [.init(id: "gpt-luna", title: "Luna"), .init(id: "gpt-image-2", title: "Image"), .init(id: "gpt-terra", title: "Terra")] }
+        if a.provider == .gemini { return [.init(id: "gemini-flash", title: "Flash"), .init(id: "gemini-pro", title: "Pro")] }
+        return CloudModels.choices(a)
+    }
+    // Eye's own rules stay Eye's: it passes the screen rule as `allowed`, failed models as `skip`.
+    let broken = [EyeCloud.key(c, "opus"): "This model needs usage credits"]
+    let ask = ModelAsk(allowed: { $0.isLocal || AICapabilities.rule($0, .screen) != .off }, skip: Set(broken.keys))
+    func key(_ row: ModelInfo) -> String {
+        switch row.ref {
+        case .cloud(let id, let model, _): return id + "|" + (model ?? "")
+        case .local(let id): return id
+        }
+    }
+    func rows(_ list: [ModelInfo]) -> [String] { list.map { key($0) + ($0.unusable == nil ? "" : " grey") } }
+    func entryRows(_ entries: [EyeCloud.Entry]) -> [String] {
+        entries.map { $0.account.id + "|" + $0.model + ($0.unusable == nil ? "" : " grey") }
+    }
+    let excluded = EyeCloud.excluded(all).map { $0.account.id + "| grey" }
+    for online in [true, false] {
+        let hub = ModelHub.candidates(.eyeStep, ask, accounts: all, usage: usage, online: online, choices: choices, local: [])
+        let menu = entryRows(EyeCloud.entries(all, usage: usage, online: online, broken: broken, choices: choices)) + excluded
+        expect(Set(rows(hub)) == Set(menu) && rows(hub.filter { $0.abilities.isEmpty == false }) == entryRows(EyeCloud.entries(all, usage: usage, online: online, broken: broken, choices: choices)),
+               "Eye's cloud rows (online \(online)): \(rows(hub)) vs \(menu)")
+    }
+    let hub = ModelHub.candidates(.eyeStep, ask, accounts: all, usage: usage, online: true, choices: choices, local: [])
+    expect(hub.first { key($0) == x.id + "|gpt-luna" }?.unusable != nil && !hub.contains { key($0).hasPrefix(x.id + "|gpt-image") },
+           "no usage left greys; a model that cannot read the screen is left out")
+    expect(hub.first { key($0) == g.id + "|" }?.unusable != nil && hub.first { key($0) == work.id + "|" }?.personal == false,
+           "Gemini and school accounts are one grey row each")
+    expect(ModelHub.candidates(.chatJudge, ModelAsk(), accounts: [g], usage: [:], online: true, choices: choices, local: []).map(key)
+           == [g.id + "|gemini-flash", g.id + "|gemini-pro"], "the judge lists Gemini's models")
+
+    // The panel's real menu, with the app's own lists (catalogs and this Mac's Eye models).
+    let repo = "fixture/List-Eye-2B", folder = ModelSources.hubFolder(repo), engine = MLXCluster.home + "/eye-venv-list"
+    try! FileManager.default.createDirectory(atPath: folder + "/snapshots/v1", withIntermediateDirectories: true)
+    try! FileManager.default.createDirectory(atPath: engine, withIntermediateDirectories: true)
+    try! Data().write(to: URL(fileURLWithPath: engine + "/.ready"))
+    defer { for p in [folder, engine] { try? FileManager.default.removeItem(atPath: p) } }
+    ModelStore.add(ModelRecord(engine: .eye, name: repo, tasks: [.vision, .eyeAction], installed: true))
+    defer { ModelStore.forget(ModelRecord.id(.eye, repo)) }
+    MainActor.assumeIsolated {
+        let eye = EyeController.shared, saved = eye.cloudSource
+        defer { eye.cloudSource = saved }
+        eye.cloudSource = { (all, usage) }
+        var menu: [String] = []
+        for row in eye.menuRows() {
+            switch row.kind {
+            case .pick(.cloud(let id, let model), _) where !(row.checked && !row.enabled): menu.append(id + "|" + model + (row.enabled ? "" : " grey"))
+            case .pick(.local, let repo?): menu.append(ModelRecord.id(.eye, repo) + (row.enabled ? "" : " grey"))
+            case .info where row.id.hasPrefix("x-"): menu.append(String(row.id.dropFirst(2)) + "| grey")
+            default: break
+            }
+        }
+        let live = ModelHub.candidates(.eyeStep, ModelAsk(allowed: ask.allowed), accounts: all, usage: usage, online: CloudPick.online,
+                                       choices: CloudModels.choices, local: ModelHub.localModels(.eyeStep))
+        expect(Set(rows(live)) == Set(menu) && menu.contains(ModelRecord.id(.eye, repo)), "the panel's menu = candidates: \(rows(live)) vs \(menu)")
+    }
+
+    // models(for:): the same lists, with tiers by name words and abilities by kind and model.
+    for account in [c, x, g] {
+        let list = ModelHub.models(for: account, usage: usage, online: true, skip: [], choices: choices)
+        expect(list.map(key) == choices(account).map { account.id + "|" + $0.id } && list.map(\.shortTitle) == choices(account).map(\.title),
+               "models(for: \(account.provider)) = CloudModels.choices")
+    }
+    let codex = ModelHub.models(for: x, usage: usage, online: true, skip: [], choices: choices)
+    expect(codex.map(\.tier) == [.small, .large, .medium] && codex.allSatisfy { $0.unusable != nil && $0.personal },
+           "tiers by smallWords and midWords, no usage left: \(codex.map(\.tier))")
+    expect(!codex[1].abilities.contains(.vision) && codex[0].abilities.isSuperset(of: [.vision, .ephemeral, .pictures]), "abilities: kind + model")
+    let claude = ModelHub.models(for: c, usage: [:], online: true, skip: [EyeCloud.key(c, "sonnet")], choices: choices)
+    expect(claude.first { $0.shortTitle.lowercased().contains("haiku") }?.tier == .small
+           && claude.first { key($0) == c.id + "|sonnet" }.map { $0.tier == .medium && $0.unusable != nil } == true,
+           "Claude: Haiku small, Sonnet medium; a failed model is grey")
+    expect(ModelHub.models(for: work, usage: [:], online: true, skip: [], choices: choices).allSatisfy { !$0.personal }, "school is not personal")
+    let gem = ModelHub.models(for: g, usage: [:], online: true, skip: [], choices: choices)
+    expect(gem.map(\.tier) == [.small, .large] && gem.allSatisfy { $0.promptBudget == 180_000 && $0.abilities.contains(.youtube) },
+           "Gemini: budget and YouTube")
+    expect(ModelHub.models(for: c, usage: [:], online: false, skip: [], choices: choices).allSatisfy { $0.unusable != nil }, "offline greys")
+
+    let before = Illuminati.models
+    defer { Illuminati.save(before) }
+    Illuminati.save([])
+    expect(ModelHub.models(for: local).isEmpty && ModelHub.info(local).unusable != nil, "no local model: nothing made up")
+    Illuminati.save([Illuminati.Spec(id: "list-big", model: "qwen3:32b", title: "Qwen3 32B", tools: false),
+                     Illuminati.Spec(id: "list-eye", model: "gemma3:4b", title: "Gemma3 4B", vision: true)])
+    let mine = ModelHub.models(for: local)
+    expect(mine.map(\.ref) == Illuminati.models.map { .local(recordID: $0.id) } && mine.map(\.title) == Illuminati.models.map(\.title),
+           "models(for: Illuminati) = Illuminati.models")
+    expect(mine.map(\.tier) == [.large, .small] && mine[0].abilities == [.streams] && mine[1].abilities == [.streams, .tools, .vision]
+           && mine.map(\.promptBudget) == [LocalModel.budget(.large).context, LocalModel.budget(.small).context] && mine.allSatisfy { !$0.pair },
+           "local tiers, record values and budgets")
+    expect(ModelHub.info(.local(recordID: "list-big"))?.title == "Qwen3 32B" && ModelHub.info(.local(recordID: "list-none")) == nil, "info(ref) local")
+
+    // info, usage and the local load.
+    ModelHub.update(accounts: [c, x], usage: usage)
+    defer { ModelHub.update(accounts: [], usage: [:]) }
+    expect(ModelHub.usage(x)?.leftNow == 0 && ModelHub.usage(c) == nil, "usage is the menu's reading")
+    expect(ModelHub.info(.cloud(accountID: c.id, model: "sonnet", effort: "low"))?.ref == .cloud(accountID: c.id, model: "sonnet", effort: "low")
+           && ModelHub.info(.cloud(accountID: d.id, model: "sonnet", effort: nil)) == nil, "info(ref) cloud, a gone account nil")
+    let prior = CloudModels.model(c)
+    defer { CloudModels.set(prior, for: c) }
+    CloudModels.set("haiku", for: c)
+    expect(ModelHub.info(c).tier == .small && ModelHub.info(c).ref == .cloud(accountID: c.id, model: nil, effort: nil), "info(account): its set model")
+    expect(ModelHub.info(x).unusable != nil, "info(account) says why it cannot answer")
+    expect(ModelHub.localLoad(nil, nil, answering: false) == LocalLoad(), "nothing in memory")
+    var loaded = LocalModel.Loaded(name: "qwen3:32b", title: "Qwen3 32B", bytes: 20, until: nil)
+    loaded.server = true; loaded.mlx = true; loaded.pair = true
+    let memory = LocalGauge.memory(totalGB: 64, usedGB: 40, modelGB: 20, swapGB: 0, pressure: 2)
+    let load = ModelHub.localLoad(loaded, memory, answering: true)
+    expect(load.model == "qwen3:32b" && load.engine == "MLX ×2" && load.pair && load.answering && load.memory?.pressure == .warn
+           && load.memory?.free == memory.free && load.memory?.model == memory.model, "the local load")
+    print("PASS: ModelHub list = Eye's menu, models(for:) = the catalogs, tiers, abilities, info, usage and local load")
+}
+
 // The one model list through AIRuntime's sources (ModelSources): fake Ollama manifests, a Hugging Face cache with an
 // Eye model, a text model and a stopped download, a converted picture model and two venvs, all in the test home.
 // models_contract.swift checks the list's own rules with hand-made records.

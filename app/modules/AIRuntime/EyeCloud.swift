@@ -77,16 +77,11 @@ public enum EyeCloud {
             return account.provider == .gemini ? L("Gemini는 지원하지 않아요", "Gemini is not supported") : L("화면을 읽지 못하는 모델이에요", "This model cannot read the screen")
         }
         if AICapabilities.rule(account, .screen) == .off { return L("AI별 권한에서 '화면'이 꺼져 있어요", "Screen is off in AI Settings") }
-        if let why = broken[key(account, model)] { return why }
-        let listed = models(account)
-        if !listed.isEmpty, !listed.contains(model) { return L("이 계정의 모델 목록에 없어요", "Not in this account's model list") }
-        guard online else { return L("오프라인이에요", "Offline") }
-        if usage[account.id]?.needsLogin == true { return L("다시 로그인해야 해요", "Sign in again") }
-        if let left = usage[account.id]?.leftNow, left <= 0 { return L("사용량이 남지 않았어요", "No usage left") }
-        return nil
+        // The rest is every model's (ModelHub's list asks the same).
+        return CloudResolver.unusable(account, model: model, usage: usage, online: online, broken: broken, listed: models(account))
     }
     /// The key of `broken`.
-    public static func key(_ account: Account, _ model: String) -> String { account.id + "|" + model }
+    public static func key(_ account: Account, _ model: String) -> String { CloudResolver.key(account, model) }
     /// A reply or failure that says the model needs usage credits (Claude Fable on a subscription answers this as text).
     public static func needsCredits(_ text: String) -> Bool { text.lowercased().contains("usage credits") }
 

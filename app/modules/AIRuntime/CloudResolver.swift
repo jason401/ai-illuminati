@@ -106,8 +106,18 @@ enum CloudResolver {
         if name == "haiku" || CloudPick.smallModel(ids) != nil { tier = .small }
         else if name == "sonnet" || midModel(ids) != nil { tier = .medium }
         else { tier = .large }
+        return ModelInfo(ref: .cloud(accountID: account.id, model: pick.model, effort: pick.effort),
+                         title: account.name + (name.map { " · " + $0 } ?? ""), shortTitle: name ?? account.name,
+                         kind: .cloud, company: account.provider, tier: tier, abilities: abilities(account.provider, model: name),
+                         personal: !account.isSchool, promptBudget: traits.maxPromptBytes)
+    }
+
+    /// The kind's traits, and vision when this model reads pictures (the only ability that depends on the model).
+    /// `model` nil: the account's default, unnamed (every kind reads pictures then).
+    static func abilities(_ provider: Account.Provider, model: String?) -> Set<ModelAbility> {
+        let traits = provider.traits
         var abilities: Set<ModelAbility> = [.tools, .web]
-        if traits.pictures == .files || CLIAdapters.adapter(account.provider)?.readsScreen(model: name ?? "") == true {
+        if traits.pictures == .files || CLIAdapters.adapter(provider)?.readsScreen(model: model ?? "") == true {
             abilities.insert(.vision)
         }
         if traits.paints { abilities.insert(.pictures) }
@@ -117,9 +127,21 @@ enum CloudResolver {
         if traits.effort { abilities.insert(.effort) }
         if traits.ephemeral { abilities.insert(.ephemeral) }
         if traits.youtube { abilities.insert(.youtube) }
-        return ModelInfo(ref: .cloud(accountID: account.id, model: pick.model, effort: pick.effort),
-                         title: account.name + (name.map { " · " + $0 } ?? ""), shortTitle: name ?? account.name,
-                         kind: .cloud, company: account.provider, tier: tier, abilities: abilities,
-                         personal: !account.isSchool, promptBudget: traits.maxPromptBytes)
+        return abilities
     }
+
+    /// Why this account's model cannot answer now, in the user's words; nil when it can. Not a feature's own rule
+    /// (consent, screen permission): callers check those first. `broken`: `key` → why, models that refused a call
+    /// (usage credits). `listed`: the account's model list (empty: not known, never a reason).
+    static func unusable(_ account: Account, model: String?, usage: [String: AIUsage], online: Bool,
+                         broken: [String: String], listed: [String]) -> String? {
+        if let model, let why = broken[key(account, model)] { return why }
+        if let model, !listed.isEmpty, !listed.contains(model) { return L("이 계정의 모델 목록에 없어요", "Not in this account's model list") }
+        guard online else { return L("오프라인이에요", "Offline") }
+        if usage[account.id]?.needsLogin == true { return L("다시 로그인해야 해요", "Sign in again") }
+        if let left = usage[account.id]?.leftNow, left <= 0 { return L("사용량이 남지 않았어요", "No usage left") }
+        return nil
+    }
+    /// "<account id>|<model>": a model that failed (`broken`, `ModelAsk.skip`).
+    static func key(_ account: Account, _ model: String) -> String { account.id + "|" + model }
 }

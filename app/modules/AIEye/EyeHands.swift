@@ -29,7 +29,10 @@ public enum EyeSpeed: String, CaseIterable, Sendable {
 public enum EyeHands {
     public static let accountID = "eye-of-providence"
     /// The account MacControl checks: its own rules in AI Settings' terms (input, apps), "ask" until the user changes it.
-    public static var account: Account { Account(id: accountID, provider: .ollama, name: "Eye of Providence", model: "eye") }
+    /// A model on this Mac by kind, not by provider name (G8): the traits table always has one local provider.
+    public static var account: Account {
+        Account(id: accountID, provider: Account.Provider.allCases.first { $0.traits.kind == .local }!, name: "Eye of Providence", model: "eye")
+    }
 
     public enum Action: Equatable {
         case click(CGPoint, right: Bool, double: Bool)

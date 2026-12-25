@@ -23,7 +23,7 @@ public enum MacControl {
     /// Any Mac tool for this account: viewing (on), or hands (ask or on). Of the models on this Mac only Illuminati (by its
     /// switches, off until turned on); an entry of the old kind has none.
     public static func enabled(_ account: Account?) -> Bool {
-        guard let account, account.provider != .ollama || account.id == "illuminati-ai" || account.id == EyeHands.accountID else { return false }
+        guard let account, account.isCloud || account.id == "illuminati-ai" || account.id == EyeHands.accountID else { return false }
         return AICapabilities.rule(account, .screen) == .on || AICapabilities.rule(account, .input) != .off
             || AICapabilities.rule(account, .apps) != .off
     }

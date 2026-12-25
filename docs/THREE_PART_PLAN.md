@@ -495,6 +495,7 @@ B9와 같이 Eye의 문자열 보간 안에 남은 직접 참조도 따로 확�
 D2·D3는 각자 자기 모듈의 `module_graph.txt` 줄, AIRuntime 줄의 새 의존, `dependencies`, `module_guard.sha256`을 그 TODO에서 같이 바꾼다. 그래야 그 TODO의 빌드와 G1이 통과한다. D4는 ②·③ 줄 정리와 최종 확인만 한다.
 
 **D2 AILocal 모듈 (새 모듈: 승인)**: Local, LocalAgent, LocalAgentTools, LocalGauge, LocalHands, LocalServer, LocalStorage, LocalTuning, LocalWeb, MLXCluster, ImageEngine, EyeEngine, PictureSettings, ModelSources, Illuminati, Zstd, LocalResolver, LocalScreenSession (약 7.7k줄).
+- 37/40(D2) 결과(2026-12-26, HEAD 60c53f9): D0 재측정 "결정: NO-GO"라 할 일 없음. AILocal 모듈·graph·dependencies·guard hash·contract·문서는 바꾸지 않았다(로컬 파일은 36/40의 AIRuntime `Local*` 접두사로 정리됨).
 
 **D3 AICloud 모듈 (새 모듈: 승인)**: CLIAdapter·ClaudeCLI·CodexCLI·GeminiCLI, CloudModels, CloudModelCatalog, CloudPick 잔여, CloudResolver, CodexAppServer, NativeSessions, Steering, 쿼터 읽기(Usage.swift의 CodexUsage·ClaudeUsage·GeminiUsage) (약 3k줄).
 

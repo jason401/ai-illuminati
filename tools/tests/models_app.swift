@@ -188,9 +188,9 @@ func testModelHubList() {
     ModelStore.add(ModelRecord(engine: .eye, name: repo, tasks: [.vision, .eyeAction], installed: true))
     defer { ModelStore.forget(ModelRecord.id(.eye, repo)) }
     MainActor.assumeIsolated {
-        let eye = EyeController.shared, saved = eye.cloudSource
-        defer { eye.cloudSource = saved }
-        eye.cloudSource = { (all, usage) }
+        let eye = EyeController.shared, saved = eye.link
+        defer { eye.link = saved }
+        eye.link = TestEyeLink(source: { (all, usage) })
         var menu: [String] = []
         for row in eye.menuRows() {
             switch row.kind {

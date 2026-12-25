@@ -571,7 +571,7 @@ D2·D3는 각자 자기 모듈의 `module_graph.txt` 줄, AIRuntime 줄의 새 �
 ## 7. 확인 안 한 것 / 가정
 
 - 1.2절 숫자는 단어 일치라 주석·문자열이 섞였다. 특히 provider 상수 약 200은 `~/.claude` 같은 경로를 포함한다. P0-1에서 코드만 다시 센다.
-- `EyeController`가 AppModel에서 읽는 이름 수(C3 seam 크기)는 아직 안 셌다. 크면 C3이 TODO 2개가 된다.
+- `EyeController`가 AppModel에서 읽는 이름 수(C3 seam 크기): 3개(`accounts`, `latestUsage`, `updater`), App closure 5개(three-part-measure 4절). C3은 TODO 1개로 끝났다(28/40).
 - `Illuminati.*` 71곳 중 창구 함수로 바뀌는 비율은 추정이다. `alias/isOld`(옛 기록 이름)는 창구에 두는 게 맞는지 B5에서 다시 판단한다.
 - `ToolHome`을 D1에서 AIModels로 보낼지는 그 쓰임(App 3곳)을 안 읽었다.
 - LocalAgent·LocalWeb(로컬 모델이 도구로 답하는 부분)는 AILocal로 분류했다. SearXNG를 쓰는 비서(AIAssistant 1곳)가 걸리는지는 D0 측정에서 본다.

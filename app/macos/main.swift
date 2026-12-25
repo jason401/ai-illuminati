@@ -202,20 +202,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PhoneUsage {
         }
         TokenStatsModel.shared.start(model)
         model.refreshLoginItemStatus()
-        EyeController.shared.record = { [weak self] turn, goal, line in
-            self?.discussion.recordEye(turn, goal: goal, line: line)
-        }
-        EyeController.shared.chatBusy = { [weak self] in !(self?.discussion.runningRooms.isEmpty ?? true) }
-        EyeController.shared.cloudSource = { [weak self] in (self?.model.accounts ?? [], self?.model.latestUsage ?? [:]) }
-        EyeController.shared.openModels = { [weak self] in
-            guard let self else { return }
-            LocalModelsWindow.shared.show(model: self.model, tab: .roles)
-        }
-        EyeController.shared.onState = { [weak self] on in
-            self?.panel.content.eyeOn = on
-            LocalWatch.shared.refresh()
-            self?.model.updater.resumeWhenIdle()
-        }
+        EyeController.shared.link = self   // the app lives as long as Eye: its one way into the app (EyeAppLink)
         EyeController.shared.installHotKey()   // ⌃Space (or ⌥⌘E): Eye of Providence's panel
     }
 
@@ -548,6 +535,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PhoneUsage {
     @objc private func openChat() { chat.show(discussion: discussion) }
     private func openApprovals() { approvals.show() }
 
+}
+
+/// What Eye's controller reads from the app (C3): its only way in, so EyeController can leave App.
+extension AppDelegate: EyeAppLink {
+    var eyeSource: (accounts: [Account], usage: [String: AIUsage]) { (model.accounts, model.latestUsage) }
+    func eyeRun(_ account: Account) -> RunConditions { .app(account) }
+    func recordEye(_ turn: UUID, goal: String?, line: String) -> UUID? { discussion.recordEye(turn, goal: goal, line: line) }
+    var eyeChatBusy: Bool { !discussion.runningRooms.isEmpty }
+    func openEyeModels() { LocalModelsWindow.shared.show(model: model, tab: .roles) }
+    func eyeChanged(on: Bool) {
+        panel.content.eyeOn = on
+        LocalWatch.shared.refresh()
+        model.updater.resumeWhenIdle()
+    }
 }
 
 // Only the app itself uses the real accounts and settings; tests and previews never call this.

@@ -55,7 +55,7 @@ struct EyeMenuRow: Identifiable {
 extension EyeController {
     /// The menu's rows, in order (EyeController owns the choice; the rows are only what the menu shows).
     func menuRows() -> [EyeMenuRow] {
-        let (accounts, usage) = cloudSource?() ?? ([], [:])
+        let (accounts, usage) = link?.eyeSource ?? ([], [:])
         var rows: [EyeMenuRow] = []
         for tier in [ModelTier.small, .medium] {
             let auto = ModelChoice.auto(tier)
@@ -129,7 +129,7 @@ extension EyeController {
             return Self.autoTitle(tier) + " — " + now
         case .fixed(.cloud(let id, let model, _)):
             let model = model ?? ""
-            let account = (cloudSource?().accounts ?? []).first { $0.id == id }
+            let account = (link?.eyeSource.accounts ?? []).first { $0.id == id }
             let title = account.map { Self.who($0) + " · " + Self.modelTitle($0, model) } ?? model
             return "☁︎ " + title + (pickedProblem == nil ? "" : " — " + L("사용 불가", "unavailable"))
         case .localOnly, .fixed(.local):
@@ -141,7 +141,7 @@ extension EyeController {
     func picked(_ row: EyeMenuRow) {
         switch row.kind {
         case .pick(let choice, let repo): setChoice(choice, local: repo)
-        case .manage: openModels?()
+        case .manage: link?.openEyeModels()
         case .recheck: recheck()
         case .header, .info: break
         }
@@ -218,7 +218,7 @@ extension EyeController {
                     Button(L("모델 받기", "Get Model")) { eye.panel.show(focus: false); eye.pullModel() }.disabled(eye.busy || eye.isOn)
                 }
                 Spacer()
-                Button(L("모델 관리…", "Manage Models…")) { eye.openModels?() }
+                Button(L("모델 관리…", "Manage Models…")) { eye.link?.openEyeModels() }
             }
             Text(eye.isFixedCloud ? L("직접 고른 클라우드 모델은 못 쓰면 멈춰서 로컬을 쓰지 않아요", "A picked cloud model stops instead of using the local one")
                  : eye.isAuto ? L("자동일 때 클라우드를 못 쓰면 이 모델을 써요", "Auto uses it when no cloud model can answer")

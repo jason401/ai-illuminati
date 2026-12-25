@@ -14,6 +14,22 @@ import AIModels
 // stop words, when a said sentence is finished, its own events against the user's mouse, and who holds ⌃Space.
 // The stream itself, the model, the microphone and real clicks need Screen Recording, MLX, a microphone and Accessibility:
 // tools/eye_bench.py and by hand.
+/// The app's side of Eye (AppDelegate in the app) as closures; the rest answers as no app did.
+@MainActor final class TestEyeLink: EyeAppLink {
+    let source: () -> (accounts: [Account], usage: [String: AIUsage])
+    let record: (UUID, String?, String) -> UUID?
+    init(source: @escaping () -> (accounts: [Account], usage: [String: AIUsage]) = { ([], [:]) },
+         record: @escaping (UUID, String?, String) -> UUID? = { _, _, _ in nil }) {
+        self.source = source; self.record = record
+    }
+    var eyeSource: (accounts: [Account], usage: [String: AIUsage]) { source() }
+    func eyeRun(_ account: Account) -> RunConditions { .app(account) }
+    func recordEye(_ turn: UUID, goal: String?, line: String) -> UUID? { record(turn, goal, line) }
+    var eyeChatBusy: Bool { false }
+    func openEyeModels() {}
+    func eyeChanged(on: Bool) {}
+}
+
 func testEye() {
     expect(EyeRun.actionLimit(-1) == 15 && EyeRun.actionLimit(3) == 3 && EyeRun.actionLimit(100) == 15, "action limit is bounded")
     var motion = EyeMotion()
@@ -352,7 +368,7 @@ func testEye() {
     // Every request gets a result, also when Eye is off (it is off in tests): no silent path.
     MainActor.assumeIsolated {
         let eye = EyeController.shared
-        eye.record = { _, _, _ in UUID() }
+        eye.link = TestEyeLink(record: { _, _, _ in UUID() })
         let off = eye.submit("사파리 열어", voice: true)
         expect(off.flatMap { eye.turns.turn($0) }.map { if case .failed(let why) = $0.outcome { return why.contains(L("꺼져", "off")) }; return false } == true,
                "off: the turn says Eye is off")
@@ -366,7 +382,7 @@ func testEye() {
         let unclear = eye.submit("사파리 열", voice: true, as: .unclear("사파리 열"))
         expect(unclear.flatMap { eye.turns.turn($0) }.map { if case .failed = $0.outcome { return true }; return false } == true, "an unclear sentence is answered")
         expect(eye.turns.open.isEmpty, "no request is left without a result")
-        eye.record = nil
+        eye.link = nil
     }
 
     // Main-thread lag percentiles.
@@ -901,10 +917,10 @@ private func testEyeModelChoice() {
         // The controller: a picked model that cannot answer stops; nothing goes to another account or the local model.
         let eye = EyeController.shared
         let savedChoice = ModelStore.choices.roles[ModelRole.eyeStep.id], savedConsent = UserDefaults.app.dictionary(forKey: EyeConsent.key)
-        let savedSource = eye.cloudSource
+        let savedLink = eye.link
         UserDefaults.app.set([claude.id: "any", codex.id: "any"], forKey: EyeConsent.key)
         var usage: [String: AIUsage] = [:]
-        eye.cloudSource = { (all, usage) }
+        eye.link = TestEyeLink(source: { (all, usage) })
         let sonnet = ModelChoice.fixed(.cloud(accountID: claude.id, model: "sonnet", effort: "low"))
         eye.setChoice(sonnet)
         expect(eye.choice == sonnet && ModelHub.choice(.eyeStep) == eye.choice, "off: the pick is saved at once")
@@ -927,7 +943,7 @@ private func testEyeModelChoice() {
         expect(EyeConsent.covers(EyeConsent.read(accounts: all), codex.id, any: true) == false, "small consent does not cover accurate")
         eye.setChoice(.localOnly)
         expect(eye.choice == .localOnly && eye.cloudPick() == nil, "back to local: nothing is picked")
-        eye.cloudSource = savedSource
+        eye.link = savedLink
         ModelStore.change { $0.roles[ModelRole.eyeStep.id] = savedChoice }
         UserDefaults.app.set(savedConsent, forKey: EyeConsent.key)
         eye.turnOff()
@@ -973,16 +989,16 @@ private func testEyeBrainMove() {
 
     MainActor.assumeIsolated {
         let eye = EyeController.shared
-        let savedSource = eye.cloudSource, savedConsent = UserDefaults.app.dictionary(forKey: EyeConsent.key)
+        let savedLink = eye.link, savedConsent = UserDefaults.app.dictionary(forKey: EyeConsent.key)
         defer {
-            eye.cloudSource = savedSource
+            eye.link = savedLink
             UserDefaults.app.set(savedConsent, forKey: EyeConsent.key)
             eye.setChoice(.localOnly)
             eye.turnOff()
         }
         UserDefaults.app.set([claude.id: "any", codex.id: "any", work.id: "any"], forKey: EyeConsent.key)
         var usage: [String: AIUsage] = [:]
-        eye.cloudSource = { (all, usage) }
+        eye.link = TestEyeLink(source: { (all, usage) })
         func ref(_ pick: CloudPick.Pick?) -> String { pick.map { "\($0.account.id)|\($0.model ?? "")|\($0.effort ?? "")" } ?? "none" }
         func ref(_ pick: EyeController.CloudStep?) -> String { pick.map { "\($0.account.id)|\($0.model ?? "")|\($0.effort ?? "")" } ?? "none" }
         // The same pick as before for each moved value: Auto as EyeCloud.pick chose, the fixed one itself, local none.
@@ -1009,7 +1025,7 @@ private func testEyeBrainMove() {
         usage = [:]
         // Enterprise: Auto never picks it; picked, it stops; the menu names it as not available, never as a model.
         let workSonnet = ModelChoice.fixed(.cloud(accountID: work.id, model: "sonnet", effort: "low"))
-        eye.cloudSource = { ([work, codex], usage) }
+        eye.link = TestEyeLink(source: { ([work, codex], usage) })
         eye.setChoice(.auto(.small))
         expect(eye.cloudPick()?.account.id == codex.id, "Auto skips the Enterprise Claude: \(ref(eye.cloudPick()))")
         eye.setChoice(workSonnet)
@@ -1018,7 +1034,7 @@ private func testEyeBrainMove() {
             expect(false, "the hub refuses a picked Enterprise model")
         }
         // The menu lists what EyeCloud.entries and excluded listed, greyed the same way.
-        eye.cloudSource = { (all, usage) }
+        eye.link = TestEyeLink(source: { (all, usage) })
         eye.setChoice(.localOnly)
         usage[claude.id] = out
         AICapabilities.set(.off, for: claude, .screen)
@@ -1213,14 +1229,14 @@ func eyeCloudDecide(_ pick: CloudPick.Pick, png: Data, screen: CGSize, goal: Str
                     cancellation: DebateCancellation = DebateCancellation(), wait: TimeInterval = EyePrompt.timeout,
                     lines give: (([EyeAnswer]) -> Void)? = nil) -> Result<[EyeAnswer], EyeFailure> {
     let feed = EyePrompt.LineFeed(screen: screen, give: give)
-    let prompt = EyePrompt.prompt(goal: goal, note: note, screen: screen), run = EyeController.cloudRun(pick.account)
+    let prompt = EyePrompt.prompt(goal: goal, note: note, screen: screen), run = EyeController.cloudRun(pick.account, base: .app(pick.account))
     let ref = ModelRef.cloud(accountID: pick.account.id, model: pick.model, effort: pick.effort)
     return EyeController.sendCloud(ref, accountTitle: pick.account.provider.title, png: png, prompt: prompt, run: run,
                                    cancel: cancellation, wait: wait, onText: give == nil ? nil : feed.read).map(feed.whole)
 }
 func eyeCloudCheck(_ pick: CloudPick.Pick, png: Data, screen: CGSize, goal: String, done: String,
                    wait: TimeInterval = EyePrompt.checkTimeout) -> Result<EyeReached, EyeFailure> {
-    let prompt = EyePrompt.checkPrompt(goal: goal, done: done, screen: screen), run = EyeController.cloudRun(pick.account)
+    let prompt = EyePrompt.checkPrompt(goal: goal, done: done, screen: screen), run = EyeController.cloudRun(pick.account, base: .app(pick.account))
     let ref = ModelRef.cloud(accountID: pick.account.id, model: pick.model, effort: pick.effort)
     return EyeController.sendCloud(ref, accountTitle: pick.account.provider.title, png: png, prompt: prompt, run: run,
                                    cancel: DebateCancellation(), wait: wait, onText: nil).flatMap { text in
@@ -1831,15 +1847,15 @@ private func testEyeStreaming(_ fake: FakeClaude, pick: CloudPick.Pick, png: Dat
         // 27/40: EyeController.decideCloud (streaming + cancelCloud on screen change) and verifyCloud directly through
         // ModelHub.stream/ask, plus Codex plainPrefix in cloudRun.
         let codex = Account(id: "eye-cli-codex", provider: .codex, name: "개인")
-        let codexPrefix = EyeController.cloudRun(codex).prefix
+        let codexPrefix = EyeController.cloudRun(codex, base: .app(codex)).prefix
         expect(codexPrefix.contains("features.shell_tool=false") && codexPrefix.contains("web_search=\"disabled\""),
                "cloudRun disables Codex shell and web search via ModelHub.plainPrefix: \(codexPrefix)")
         let eye = EyeController.shared
-        let savedSource = eye.cloudSource, savedChoice = ModelStore.choices.roles[ModelRole.eyeStep.id]
+        let savedLink = eye.link, savedChoice = ModelStore.choices.roles[ModelRole.eyeStep.id]
         let savedConsent = UserDefaults.app.dictionary(forKey: EyeConsent.key)
         let savedRule = AICapabilities.rule(pick.account, .screen)
         defer {
-            eye.cloudSource = savedSource
+            eye.link = savedLink
             ModelStore.change { $0.roles[ModelRole.eyeStep.id] = savedChoice }
             UserDefaults.app.set(savedConsent, forKey: EyeConsent.key)
             AICapabilities.set(savedRule, for: pick.account, .screen)
@@ -1848,7 +1864,7 @@ private func testEyeStreaming(_ fake: FakeClaude, pick: CloudPick.Pick, png: Dat
         }
         AICapabilities.set(.ask, for: pick.account, .screen)
         UserDefaults.app.set([pick.account.id: "any"], forKey: EyeConsent.key)
-        eye.cloudSource = { ([pick.account], [:]) }
+        eye.link = TestEyeLink(source: { ([pick.account], [:]) })
         eye.setChoice(.fixed(.cloud(accountID: pick.account.id, model: pick.model, effort: pick.effort)))
         expect(eye.selectCloud() != nil, "controller selects the fake Claude account")
         // decideCloud streams the first line before the CLI finishes, and cancelCloud stops a hung call on screen change.

@@ -134,9 +134,10 @@ import AIIntegrations
     static let shared = EyeController()
     typealias State = EyeRun.State
     private lazy var run = EyeRun(host: self, brain: LocalEyeBrain())
-    @Published var state = State.off { didSet { panel.refresh(); updateEars(); onState?(isOn) } }
-    var record: ((UUID, String?, String) -> UUID?)?
-    var onState: ((Bool) -> Void)?
+    @Published var state = State.off { didSet { panel.refresh(); updateEars(); link?.eyeChanged(on: isOn) } }
+    /// The app around Eye (set at start; nil in tests): accounts and usage, the chat record, chat busy, the models window.
+    var link: (any EyeAppLink<[String: AIUsage], RunConditions>)?
+    var record: ((UUID, String?, String) -> UUID?)? { link.map { link in { link.recordEye($0, goal: $1, line: $2) } } }
     var busy: Bool { state == .working || state == .loading || pulling != nil || installing }
     @Published private(set) var installing = false
     @Published var display = UserDefaults.app.integer(forKey: "eyeDisplay") {
@@ -161,10 +162,6 @@ import AIIntegrations
     @Published private(set) var cloud: CloudStep?
     /// Models that refused a call this session ("<account id>|<model>" → why), grey in the menu (Fable's usage credits).
     @Published private(set) var broken: [String: String] = [:]
-    /// The app's accounts and their usage, for the cloud pick (set by the app).
-    var cloudSource: (() -> (accounts: [Account], usage: [String: AIUsage]))?
-    /// Opens the models window (set by the app): the menu's Manage Models… and the settings card's button.
-    var openModels: (() -> Void)?
     private var cloudCancel: RunCancellation?
     @Published var voiceLanguage = UserDefaults.app.string(forKey: "eyeVoiceLanguage") ?? EyeSpeech.languages[0].id {
         didSet { UserDefaults.app.set(voiceLanguage, forKey: "eyeVoiceLanguage"); restartEars() }
@@ -211,8 +208,8 @@ import AIIntegrations
     @Published var dockEdge: EyeDockEdge = EyeDockEdge(rawValue: UserDefaults.app.string(forKey: "eyeDockEdge") ?? "") ?? .center {
         didSet { UserDefaults.app.set(dockEdge.rawValue, forKey: "eyeDockEdge") }
     }
-    /// Whether a chat is answering now; set by the app, for the main-thread measurement.
-    var chatBusy: (() -> Bool)?
+    /// Whether a chat is answering now, for the main-thread measurement.
+    var chatBusy: (() -> Bool)? { link.map { link in { link.eyeChatBusy } } }
     private var handler: EventHandlerRef?
     private var escGuard = EyeEscGuard()
     private var escWatch: [Any] = []
@@ -320,7 +317,7 @@ import AIIntegrations
     }
     nonisolated static func screenRef(_ repo: String) -> ModelRef { .local(recordID: ModelRecord.id(.eye, repo)) }
     var localReady: Bool { ModelHub.screenEngineReady && ModelHub.screenModelReady(ModelHub.screenModel) }
-    private var source: (accounts: [Account], usage: [String: AIUsage]) { cloudSource?() ?? ([], [:]) }
+    private var source: (accounts: [Account], usage: [String: AIUsage]) { link?.eyeSource ?? ([], [:]) }
 
     /// The old "eyeBrain" setting as the eye.step role's choice: "auto" Auto · fast, "accurate" Auto · accurate,
     /// "cloud:<account id>|<model>" that model at low effort (as every step called it); a new install or an unknown value
@@ -586,10 +583,10 @@ import AIIntegrations
     nonisolated static func title(_ pick: CloudStep) -> String {
         who(pick.account) + (pick.model.map { " · " + modelTitle(pick.account, $0) } ?? "")
     }
-    /// The run conditions of a cloud step: the app's plain ones (no folders, no Mac tools), and for Codex no shell and
-    /// no web either, so one answer is one model reply.
-    nonisolated static func cloudRun(_ account: Account) -> RunConditions {
-        var run = RunConditions.app(account)
+    /// The run conditions of a cloud step: the app's plain ones (`base`: no folders, no Mac tools), and for Codex no shell
+    /// and no web either, so one answer is one model reply.
+    nonisolated static func cloudRun(_ account: Account, base: RunConditions) -> RunConditions {
+        var run = base
         run.prefix += ModelHub.plainPrefix(account)
         return run
     }
@@ -649,7 +646,8 @@ import AIIntegrations
         guard let pick = cloud else { out.yield(.end(nil)); out.finish(); return events }
         let token = RunCancellation()
         cloudCancel = token
-        let run = Self.cloudRun(pick.account), instr = EyeInstructions.promptSuffix(for: instructions), sink = out!
+        let run = Self.cloudRun(pick.account, base: link?.eyeRun(pick.account) ?? RunConditions())
+        let instr = EyeInstructions.promptSuffix(for: instructions), sink = out!
         let ref = pick.ref, accountTitle = pick.account.provider.title
         let ended: @MainActor @Sendable () -> Void = { [weak self] in if self?.cloudCancel === token { self?.cloudCancel = nil } }
         Task.detached {
@@ -669,7 +667,8 @@ import AIIntegrations
         guard let pick = cloud, verifyBlocked() == nil, ModelHub.online else { return nil }   // Auto offline: believed
         let token = RunCancellation()
         cloudCancel = token
-        let run = Self.cloudRun(pick.account), ref = pick.ref, accountTitle = pick.account.provider.title
+        let run = Self.cloudRun(pick.account, base: link?.eyeRun(pick.account) ?? RunConditions())
+        let ref = pick.ref, accountTitle = pick.account.provider.title
         let found = await Task.detached {
             let prompt = EyePrompt.checkPrompt(goal: goal, done: done, screen: screen)
             return Self.sendCloud(ref, accountTitle: accountTitle, png: png, prompt: prompt, run: run,
@@ -880,7 +879,7 @@ import AIIntegrations
         say(L("엔진 설치 중", "Installing the engine"))
         Task.detached {
             let why = ModelHub.installScreenEngine { text in Task { @MainActor in EyeController.shared.say(text) } }
-            await MainActor.run { EyeController.shared.installing = false; EyeController.shared.onState?(false); EyeController.shared.say(why ?? L("엔진 설치 끝", "Engine installed")) }
+            await MainActor.run { EyeController.shared.installing = false; EyeController.shared.link?.eyeChanged(on: false); EyeController.shared.say(why ?? L("엔진 설치 끝", "Engine installed")) }
         }
     }
 
@@ -896,7 +895,7 @@ import AIIntegrations
             }
             await MainActor.run {
                 EyeController.shared.pulling = nil
-                EyeController.shared.onState?(false)
+                EyeController.shared.link?.eyeChanged(on: false)
                 EyeController.shared.say(why ?? L("모델 받음", "Model ready"))
             }
         }

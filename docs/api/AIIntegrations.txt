@@ -90,6 +90,15 @@ EyeAppInfo.init(bundleID:name:names:path:) | init(bundleID: String, name: String
 EyeAppInfo.name | let name: String
 EyeAppInfo.names | let names: [String]
 EyeAppInfo.path | let path: String
+EyeAppLink | @MainActor protocol EyeAppLink<Usage, Run>
+EyeAppLink.Run | associatedtype Run
+EyeAppLink.Usage | associatedtype Usage
+EyeAppLink.eyeChanged(on:) | @MainActor func eyeChanged(on: Bool)
+EyeAppLink.eyeChatBusy | @MainActor var eyeChatBusy: Bool { get }
+EyeAppLink.eyeRun(_:) | @MainActor func eyeRun(_ account: Account) -> Self.Run
+EyeAppLink.eyeSource | @MainActor var eyeSource: (accounts: [Account], usage: Self.Usage) { get }
+EyeAppLink.openEyeModels() | @MainActor func openEyeModels()
+EyeAppLink.recordEye(_:goal:line:) | @MainActor func recordEye(_ turn: UUID, goal: String?, line: String) -> UUID?
 EyeAppMatch | enum EyeAppMatch
 EyeAppMatch.ambiguous(_:) | case ambiguous([EyeAppInfo])
 EyeAppMatch.none | case none

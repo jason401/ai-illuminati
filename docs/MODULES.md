@@ -1951,6 +1951,15 @@ the step's time always was). Public because the App hands them to EyeCloud's cal
 provider named); `score(_:accurate:)` (nil unmeasured; fast: the quickest step, accurate: the most right, then the quickest,
 so Auto's orders Haiku before Luna and Sonnet, Terra, Sol stay) is what 26/40 passes as `ModelAsk.score`. Public because the App's
 Eye menu shows the tags and tooltips. Both tested in testEye and testEyeCloudCLI (same inputs and expectations as before).
+`EyeAppLink` (2026-12-26, 28/40 C3: `eyeSource`, `eyeRun(_:)`, `recordEye(_:goal:line:)`, `eyeChatBusy`, `openEyeModels()`,
+`eyeChanged(on:)`): what the App's EyeController reads from the app, in place of its five closures (`cloudSource`, `record`,
+`chatBusy`, `openModels`, `onState`) and its call of the App's `RunConditions.app` for a cloud step (`cloudRun` now adds
+the plain prefix to the link's `base`); AppDelegate implements it and sets `EyeController.link` at start, so the controller
+names no other App type and can leave App with this file (AIEye). `Usage` and `Run` are primary associated types because
+AIIntegrations imports no AIRuntime (`AIUsage`, `RunConditions`); the App's link is
+`EyeAppLink<[String: AIUsage], RunConditions>`. EyeRunHost's
+`record`/`chatBusy` stay and read the link. Public because the App implements it; tests use a closure link
+(`TestEyeLink`). Tested in testEye and testEyeCloudCLI.
 Eye's model menu (2026-12-24): the user picks Auto · fast, Auto · accurate, one cloud account's model or a local model
 (the App's `EyeModelChoice`, since 26/40 the eye.step role's `ModelChoice`). `EyeRunHost.fallBackToLocal` became `cloudUnavailable` (the App decides: Auto moves to the
 local model, a picked model stops and nothing else is called), with `cloudFailed` (a model that needs usage credits is

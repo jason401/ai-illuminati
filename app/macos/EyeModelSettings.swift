@@ -2,12 +2,14 @@ import AppKit
 import SwiftUI
 import AIAccounts
 import AILocalization
+import AIModels
 @preconcurrency import AIRuntime
 import AIIntegrations
 
 // Eye's model menu, one list for the panel's second line and Settings › Eye › Model: Auto · fast and Auto · accurate,
-// each personal Claude or ChatGPT account's models that Eye supports (AIRuntime's EyeCloud.entries, the same check every
-// step of a picked model runs), the local models this Mac has, and the accounts that never get the screen, grey with why.
+// each personal Claude or ChatGPT account's models that Eye supports (the model hub's eye.step candidates, greyed with
+// the same check every step of a picked model runs), the local models this Mac has, and the accounts that never get the
+// screen, grey with why.
 // Tags come from the 2026-12 bench; its numbers are only in the tooltips (they belong to that date and those screens).
 
 /// The accounts the user agreed to send Eye's screen to, and how far: "small" (Auto · fast's small models) or "any"
@@ -40,7 +42,7 @@ enum EyeConsent {
 
 /// One row of the menu.
 struct EyeMenuRow: Identifiable {
-    enum Kind { case header, pick(EyeModelChoice, repo: String?), info, recheck, manage }
+    enum Kind { case header, pick(ModelChoice, repo: String?), info, recheck, manage }
     let id: String
     let kind: Kind
     let title: String
@@ -55,46 +57,59 @@ extension EyeController {
     func menuRows() -> [EyeMenuRow] {
         let (accounts, usage) = cloudSource?() ?? ([], [:])
         var rows: [EyeMenuRow] = []
-        for auto in [EyeModelChoice.autoFast, .autoAccurate] {
-            rows.append(EyeMenuRow(id: auto.saved, kind: .pick(auto, repo: nil), title: auto.autoTitle, detail: auto.autoOrder,
-                                   tip: auto == .autoAccurate ? L("목표마다 조금 느리지만 더 정확한 모델 순서", "A little slower a step, more accurate models") : nil,
+        for tier in [ModelTier.small, .medium] {
+            let auto = ModelChoice.auto(tier)
+            rows.append(EyeMenuRow(id: auto.saved, kind: .pick(auto, repo: nil), title: Self.autoTitle(tier), detail: Self.autoOrder(tier),
+                                   tip: tier == .medium ? L("목표마다 조금 느리지만 더 정확한 모델 순서", "A little slower a step, more accurate models") : nil,
                                    checked: choice == auto))
         }
-        let entries = EyeCloud.entries(accounts, usage: usage, broken: broken)
-        var group: String?
-        for entry in entries {
-            if group != entry.account.id {
-                group = entry.account.id
-                rows.append(EyeMenuRow(id: "h-" + entry.account.id, kind: .header,
-                                       title: Self.who(entry.account) + " · ☁︎ " + L("화면을 이 계정으로 보냄", "the screen goes to this account")))
+        // Every model is listed, also the accounts not agreed to yet: picking one asks (agree). Grey: Eye's own check.
+        let listed = ModelHub.candidates(.eyeStep, ModelAsk(need: [.vision, .ephemeral], skip: Set(broken.keys)), accounts: accounts, usage: usage)
+        var group: String?, shown = Set<String>(), local: [String] = [], excluded: [EyeMenuRow] = []
+        for row in listed {
+            switch row.ref {
+            case .local(let id):
+                local.append(String(id.dropFirst(ModelRecord.id(.eye, "").count)))
+            case .cloud(let id, let model, _):
+                guard let account = accounts.first(where: { $0.id == id }) else { continue }
+                // An account that never gets the screen: school or work, or a kind that keeps a transcript (Gemini).
+                guard let model else {
+                    let why = account.isSchool ? L("학교 계정은 화면을 받지 않음", "School accounts never get the screen") : L("지원 안 함", "Not supported")
+                    excluded.append(EyeMenuRow(id: "x-" + id, kind: .info, title: Self.who(account), detail: why, tip: why, enabled: false))
+                    continue
+                }
+                if group != id {
+                    group = id
+                    rows.append(EyeMenuRow(id: "h-" + id, kind: .header,
+                                           title: Self.who(account) + " · ☁︎ " + L("화면을 이 계정으로 보냄", "the screen goes to this account")))
+                }
+                let pick = ModelChoice.fixed(.cloud(accountID: id, model: model, effort: "low"))
+                // Eye's own words first (its screen rule, a refused call's reason), then the hub's (sign-in, usage, list, offline).
+                let why = AICapabilities.rule(account, .screen) == .off ? L("AI별 권한에서 '화면'이 꺼져 있어요", "Screen is off in AI Settings")
+                    : broken[id + "|" + model] ?? row.unusable
+                shown.insert(id + "|" + model)
+                rows.append(EyeMenuRow(id: pick.saved, kind: .pick(pick, repo: nil), title: row.shortTitle, detail: why ?? EyeBench.tag(model)?.title,
+                                       tip: why ?? EyeBench.benchNote(model, title: row.shortTitle), enabled: why == nil, checked: choice == pick))
             }
-            let pick = EyeModelChoice.cloud(account: entry.account.id, model: entry.model)
-            rows.append(EyeMenuRow(id: pick.saved, kind: .pick(pick, repo: nil), title: entry.title, detail: entry.unusable ?? EyeBench.tag(entry.model)?.title,
-                                   tip: entry.unusable ?? EyeBench.benchNote(entry.model, title: entry.title), enabled: entry.unusable == nil,
-                                   checked: choice == pick))
         }
         // A picked model no longer in any list (account removed, model gone): shown, never swapped for another.
-        if case .cloud(let id, let model) = choice, !entries.contains(where: { $0.account.id == id && $0.model == model }) {
+        if let (id, model) = fixedCloud, !shown.contains(id + "|" + model) {
             rows.append(EyeMenuRow(id: choice.saved, kind: .pick(choice, repo: nil), title: model, detail: pickedProblem ?? L("사용 불가", "Unavailable"),
                                    enabled: false, checked: true))
         }
         rows.append(EyeMenuRow(id: "h-local", kind: .header, title: L("이 Mac · 화면이 Mac 밖으로 나가지 않음", "This Mac · the screen never leaves it")))
-        let installed = EyeEngine.engineReady ? EyeEngine.choices.filter(EyeEngine.modelReady) : []
-        for repo in installed {
+        for repo in local {
             let title = LocalServer.title(for: repo)
-            rows.append(EyeMenuRow(id: "local:" + repo, kind: .pick(.local, repo: repo), title: title, detail: EyeBench.tag(repo)?.title,
-                                   tip: EyeBench.benchNote(repo, title: title), checked: choice == .local && EyeEngine.model == repo))
+            rows.append(EyeMenuRow(id: "local:" + repo, kind: .pick(.localOnly, repo: repo), title: title, detail: EyeBench.tag(repo)?.title,
+                                   tip: EyeBench.benchNote(repo, title: title), checked: !isAuto && !isFixedCloud && EyeEngine.model == repo))
         }
-        if installed.isEmpty {
+        if local.isEmpty {
             rows.append(EyeMenuRow(id: "local-none", kind: .info, title: !EyeEngine.engineReady ? L("엔진 없음", "No engine") : L("받은 모델 없음", "No model installed"),
                                    detail: L("모델 관리…에서 받기", "Get one in Manage Models…"), enabled: false))
         }
-        let excluded = EyeCloud.excluded(accounts)
         if !excluded.isEmpty {
             rows.append(EyeMenuRow(id: "h-none", kind: .header, title: L("쓸 수 없음", "Not available")))
-            for (account, why) in excluded {
-                rows.append(EyeMenuRow(id: "x-" + account.id, kind: .info, title: Self.who(account), detail: why, tip: why, enabled: false))
-            }
+            rows += excluded
         }
         // A picked model that cannot answer, or one a refused call greyed out: check connection, permission and usage again.
         if pickedProblem != nil || !broken.isEmpty {
@@ -108,14 +123,15 @@ extension EyeController {
     /// What the menu button says: Auto with the model it would use now, a picked model, or the local one.
     var choiceTitle: String {
         switch choice {
-        case .autoFast, .autoAccurate:
+        case .auto(let tier):
             let now = (cloud ?? (isOn ? nil : cloudPick())).map(Self.modelTitle) ?? (isOn || !localReady ? L("로컬", "local") : LocalServer.title(for: EyeEngine.model))
-            return choice.autoTitle + " — " + now
-        case .cloud(let id, let model):
+            return Self.autoTitle(tier) + " — " + now
+        case .fixed(.cloud(let id, let model, _)):
+            let model = model ?? ""
             let account = (cloudSource?().accounts ?? []).first { $0.id == id }
             let title = account.map { Self.who($0) + " · " + Self.modelTitle(CloudPick.Pick(account: $0, model: model, effort: nil)) } ?? model
             return "☁︎ " + title + (pickedProblem == nil ? "" : " — " + L("사용 불가", "unavailable"))
-        case .local:
+        case .localOnly, .fixed(.local):
             return LocalServer.title(for: EyeEngine.model)
         }
     }
@@ -193,7 +209,7 @@ extension EyeController {
                     .help(eye.canSwitch ? "" : L("작업 중에는 바꿀 수 없어요", "Locked while Eye is working"))
             }
             SettingsRow(title: L("오프라인용 로컬", "Local when offline")) {
-                Text(LocalServer.title(for: EyeEngine.model)).foregroundStyle(eye.choice.isAuto ? .primary : .secondary)
+                Text(LocalServer.title(for: EyeEngine.model)).foregroundStyle(eye.isAuto ? .primary : .secondary)
                 if !EyeEngine.engineReady {
                     Button(L("엔진 설치", "Install Engine")) { eye.panel.show(focus: false); eye.install() }.disabled(eye.busy || eye.isOn)
                 } else if !EyeEngine.modelReady(EyeEngine.model) {
@@ -202,8 +218,8 @@ extension EyeController {
                 Spacer()
                 Button(L("모델 관리…", "Manage Models…")) { eye.openModels?() }
             }
-            Text(eye.choice.isFixedCloud ? L("직접 고른 클라우드 모델은 못 쓰면 멈춰서 로컬을 쓰지 않아요", "A picked cloud model stops instead of using the local one")
-                 : eye.choice.isAuto ? L("자동일 때 클라우드를 못 쓰면 이 모델을 써요", "Auto uses it when no cloud model can answer")
+            Text(eye.isFixedCloud ? L("직접 고른 클라우드 모델은 못 쓰면 멈춰서 로컬을 쓰지 않아요", "A picked cloud model stops instead of using the local one")
+                 : eye.isAuto ? L("자동일 때 클라우드를 못 쓰면 이 모델을 써요", "Auto uses it when no cloud model can answer")
                  : L("지금 판단하는 모델이에요", "It decides now"))
                 .font(.system(size: 11)).foregroundStyle(.secondary).padding(.horizontal, 10)
             Divider()
@@ -222,7 +238,7 @@ extension EyeController {
     /// The bench line of the model that decides (or would): the same words as its tooltip.
     private var benchLine: String? {
         if let pick = eye.cloud ?? eye.cloudPick() { return EyeBench.benchNote(pick.model ?? "", title: EyeController.modelTitle(pick)) }
-        if case .cloud(_, let model) = eye.choice { return EyeBench.benchNote(model, title: model) }
+        if let (_, model) = eye.fixedCloud { return EyeBench.benchNote(model, title: model) }
         return EyeBench.benchNote(EyeEngine.model, title: LocalServer.title(for: EyeEngine.model))
     }
 }

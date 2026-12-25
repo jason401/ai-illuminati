@@ -194,8 +194,8 @@ func testModelHubList() {
         var menu: [String] = []
         for row in eye.menuRows() {
             switch row.kind {
-            case .pick(.cloud(let id, let model), _) where !(row.checked && !row.enabled): menu.append(id + "|" + model + (row.enabled ? "" : " grey"))
-            case .pick(.local, let repo?): menu.append(ModelRecord.id(.eye, repo) + (row.enabled ? "" : " grey"))
+            case .pick(.fixed(.cloud(let id, let model?, _)), _) where !(row.checked && !row.enabled): menu.append(id + "|" + model + (row.enabled ? "" : " grey"))
+            case .pick(.localOnly, let repo?): menu.append(ModelRecord.id(.eye, repo) + (row.enabled ? "" : " grey"))
             case .info where row.id.hasPrefix("x-"): menu.append(String(row.id.dropFirst(2)) + "| grey")
             default: break
             }

@@ -790,6 +790,7 @@ func testEye() {
     }
     testEyeCloud()
     testEyeModelChoice()
+    testEyeBrainMove()
     MainActor.assumeIsolated {
         // Headless check (no desktop NSPanel shown): off-state minimize stays hidden and turnOff clears overlays.
         let eye = EyeController.shared
@@ -802,16 +803,19 @@ func testEye() {
     }
 }
 
-// Eye's model menu (EyeModelChoice, EyeConsent, EyeCloud's pick, unusable and entries): the old settings move over
+// Eye's model menu (the eye.step role's ModelChoice, EyeConsent, EyeCloud's pick, unusable and entries): the old settings move over
 // unchanged, Auto · accurate's order, a picked model that cannot answer stops with nothing sent elsewhere, school accounts
 // and Gemini never get the screen, and the result line names the model.
 private func testEyeModelChoice() {
     // The saved choice: the old "local" and "auto" mean what they did; a new install or garbage stays local.
-    expect(EyeModelChoice(saved: "local") == .local && EyeModelChoice(saved: "auto") == .autoFast && EyeModelChoice(saved: nil) == .local
-           && EyeModelChoice(saved: "cloud:") == .local && EyeModelChoice(saved: "cloud:abc|--model") == .local && EyeModelChoice(saved: "xyz") == .local,
+    let brain = EyeController.brainChoice
+    expect(brain("local") == .localOnly && brain("auto") == .auto(.small) && brain(nil) == .localOnly
+           && brain("cloud:") == .localOnly && brain("cloud:abc|--model") == .localOnly && brain("xyz") == .localOnly,
            "old local/auto kept; new install or unknown: local")
-    for c in [EyeModelChoice.autoFast, .autoAccurate, .local, .cloud(account: "claude-1|x", model: "sonnet")] {
-        expect(EyeModelChoice(saved: c.saved) == c, "a choice saves and reads back: \(c.saved)")
+    expect(brain("accurate") == .auto(.medium) && brain("cloud:claude-1|x|sonnet") == .fixed(.cloud(accountID: "claude-1|x", model: "sonnet", effort: "low")),
+           "accurate, and one account's model at low effort (the account id up to the last bar)")
+    for c in [ModelChoice.auto(.small), .auto(.medium), .localOnly, .fixed(.cloud(accountID: "claude-1", model: "sonnet", effort: "low"))] {
+        expect(ModelChoice(saved: c.saved) == c, "a choice saves and reads back: \(c.saved)")
     }
 
     let claude = Account(id: "eye-mc-c-\(UUID().uuidString)", provider: .claude, name: "개인")
@@ -896,37 +900,137 @@ private func testEyeModelChoice() {
     MainActor.assumeIsolated {
         // The controller: a picked model that cannot answer stops; nothing goes to another account or the local model.
         let eye = EyeController.shared
-        let savedChoice = UserDefaults.app.string(forKey: "eyeBrain"), savedConsent = UserDefaults.app.dictionary(forKey: EyeConsent.key)
+        let savedChoice = ModelStore.choices.roles[ModelRole.eyeStep.id], savedConsent = UserDefaults.app.dictionary(forKey: EyeConsent.key)
         let savedSource = eye.cloudSource
         UserDefaults.app.set([claude.id: "any", codex.id: "any"], forKey: EyeConsent.key)
         var usage: [String: AIUsage] = [:]
         eye.cloudSource = { (all, usage) }
-        eye.setChoice(.cloud(account: claude.id, model: "sonnet"))
-        expect(eye.choice == .cloud(account: claude.id, model: "sonnet") && UserDefaults.app.string(forKey: "eyeBrain") == eye.choice.saved,
-               "off: the pick is saved at once")
+        let sonnet = ModelChoice.fixed(.cloud(accountID: claude.id, model: "sonnet", effort: "low"))
+        eye.setChoice(sonnet)
+        expect(eye.choice == sonnet && ModelHub.choice(.eyeStep) == eye.choice, "off: the pick is saved at once")
         expect(eye.cloudPick()?.model == "sonnet" && eye.cloudPick()?.account.id == claude.id, "the picked account and model")
         usage[claude.id] = out
         expect(eye.cloudPick() == nil && eye.selectCloud() == nil && eye.pickedProblem != nil, "out of usage: no pick at all, never ChatGPT")
         let said = eye.cloudUnavailable("x")
-        expect(eye.cloud == nil && eye.choice.isFixedCloud && said.contains(eye.pickedProblem ?? "?"), "it stops with why and stays picked: \(said)")
+        expect(eye.cloud == nil && eye.isFixedCloud && said.contains(eye.pickedProblem ?? "?"), "it stops with why and stays picked: \(said)")
         expect(eye.menuRows().contains { if case .recheck = $0.kind { return true }; return false }, "the menu offers Check Again")
         expect(!eye.cloudFailed("Fable 5.1 requires usage credits"), "a picked model's failure never moves on")
         // Auto · fast moves on and says so.
         UserDefaults.app.set([claude.id: "small", codex.id: "small"], forKey: EyeConsent.key)
         usage = [:]
-        eye.setChoice(.autoFast)
+        eye.setChoice(.auto(.small))
         expect(eye.selectCloud() != nil && eye.cloud?.model == "haiku", "Auto · fast: Haiku")
         usage[claude.id] = out
         let moved = eye.selectCloud()
         expect(eye.cloud?.account.id == codex.id && moved?.contains(" → ") == true && eye.modelTitle.contains(" → "), "Haiku out: ChatGPT, with a note: \(moved ?? "")")
         // Accurate needs the wider agreement: small ones are not enough, so nothing is picked without asking.
         expect(EyeConsent.covers(EyeConsent.read(accounts: all), codex.id, any: true) == false, "small consent does not cover accurate")
-        eye.setChoice(.local)
-        expect(eye.choice == .local && eye.cloudPick() == nil, "back to local: nothing is picked")
+        eye.setChoice(.localOnly)
+        expect(eye.choice == .localOnly && eye.cloudPick() == nil, "back to local: nothing is picked")
         eye.cloudSource = savedSource
-        UserDefaults.app.set(savedChoice, forKey: "eyeBrain")
+        ModelStore.change { $0.roles[ModelRole.eyeStep.id] = savedChoice }
         UserDefaults.app.set(savedConsent, forKey: EyeConsent.key)
         eye.turnOff()
+    }
+}
+
+// 26/40: the old "eyeBrain" moves into the eye.step role once (its key stays) and each of its four values picks what it
+// did; a picked model with no usage never goes to another account; Enterprise accounts never get the screen; the menu
+// lists the same models and grey ones as before (EyeCloud.entries and excluded), now from ModelHub.candidates.
+private func testEyeBrainMove() {
+    let claude = Account(id: "eye-bm-c-\(UUID().uuidString)", provider: .claude, name: "개인")
+    let codex = Account(id: "eye-bm-x-\(UUID().uuidString)", provider: .codex, name: "개인")
+    let work = Account(id: "eye-bm-w-\(UUID().uuidString)", provider: .claude, name: "회사", school: true)
+    let gemini = Account(id: "eye-bm-g-\(UUID().uuidString)", provider: .gemini, name: "개인")
+    let all = [gemini, work, codex, claude]
+    let rules = all.map { ($0, AICapabilities.rule($0, .screen)) }
+    for a in all { AICapabilities.set(.ask, for: a, .screen) }
+    var out = AIUsage(name: "u"); out.fiveHour = UsageWindow(usedPercent: 100, resetsAt: nil)
+    let old = ModelStore.choices
+    let folder = NSTemporaryDirectory() + "eye-brain-\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: folder + "/defaults")!
+    defer {
+        ModelStore.change { $0.roles[ModelRole.eyeStep.id] = old.roles[ModelRole.eyeStep.id]; $0.migrated = old.migrated }
+        for (a, rule) in rules { AICapabilities.set(rule, for: a, .screen) }
+        try? FileManager.default.removeItem(atPath: folder)
+    }
+    func move(_ value: String?) -> ModelChoice {
+        ModelStore.change { $0.roles[ModelRole.eyeStep.id] = nil; $0.migrated.remove(EyeController.brainKey) }
+        defaults.set(value, forKey: EyeController.brainKey)
+        return EyeController.savedChoice(defaults: defaults)
+    }
+    let fixed = ModelChoice.fixed(.cloud(accountID: claude.id, model: "sonnet", effort: "low"))
+    let cases: [(String?, ModelChoice)] = [("auto", .auto(.small)), ("accurate", .auto(.medium)), ("cloud:\(claude.id)|sonnet", fixed),
+                                           ("local", .localOnly), (nil, .localOnly)]
+    for (value, want) in cases {
+        expect(move(value) == want && ModelHub.choice(.eyeStep) == want, "eyeBrain \(value ?? "nil") becomes \(want.saved)")
+        expect(defaults.string(forKey: EyeController.brainKey) == value, "the old key stays: \(value ?? "nil")")
+    }
+    defaults.set("auto", forKey: EyeController.brainKey)
+    expect(EyeController.savedChoice(defaults: defaults) == .localOnly, "moved once: a later old value does not win over the role")
+    ModelStore.change { $0.roles[ModelRole.eyeStep.id] = ModelChoice.auto(.medium).saved; $0.migrated.remove(EyeController.brainKey) }
+    expect(EyeController.savedChoice(defaults: defaults) == .auto(.medium), "a role already set is never overwritten")
+
+    MainActor.assumeIsolated {
+        let eye = EyeController.shared
+        let savedSource = eye.cloudSource, savedConsent = UserDefaults.app.dictionary(forKey: EyeConsent.key)
+        defer {
+            eye.cloudSource = savedSource
+            UserDefaults.app.set(savedConsent, forKey: EyeConsent.key)
+            eye.setChoice(.localOnly)
+            eye.turnOff()
+        }
+        UserDefaults.app.set([claude.id: "any", codex.id: "any", work.id: "any"], forKey: EyeConsent.key)
+        var usage: [String: AIUsage] = [:]
+        eye.cloudSource = { (all, usage) }
+        func ref(_ pick: CloudPick.Pick?) -> String { pick.map { "\($0.account.id)|\($0.model ?? "")|\($0.effort ?? "")" } ?? "none" }
+        // The same pick as before for each moved value: Auto as EyeCloud.pick chose, the fixed one itself, local none.
+        let models: (Account) -> [String] = { CloudModels.choices($0).map(\.id) }
+        for (value, want) in cases {
+            eye.setChoice(move(value))
+            let before: CloudPick.Pick?
+            switch value {
+            case "auto": before = EyeCloud.pick(all, usage: usage, accurate: false, models: models)
+            case "accurate": before = EyeCloud.pick(all, usage: usage, accurate: true, models: models)
+            case let v? where v.hasPrefix("cloud:"): before = CloudPick.Pick(account: claude, model: "sonnet", effort: "low")
+            default: before = nil
+            }
+            expect(eye.choice == want && ref(eye.cloudPick()) == ref(before), "eyeBrain \(value ?? "nil"): \(ref(eye.cloudPick())) == \(ref(before))")
+        }
+        // A picked model out of usage: unavailable, never ChatGPT (also straight from the hub, without Eye's own check).
+        eye.setChoice(fixed)
+        usage[claude.id] = out
+        if case .unavailable = eye.brainPick() {} else { expect(false, "a picked model out of usage is unavailable") }
+        if case .unavailable = ModelHub.pick(.eyeStep, ModelAsk(), accounts: all, usage: usage, choice: fixed) {} else {
+            expect(false, "the hub never moves a picked model to another account")
+        }
+        expect(eye.cloudPick() == nil && eye.selectCloud() == nil && !eye.cloudFailed("Fable 5.1 requires usage credits"), "nothing else is called")
+        usage = [:]
+        // Enterprise: Auto never picks it; picked, it stops; the menu names it as not available, never as a model.
+        let workSonnet = ModelChoice.fixed(.cloud(accountID: work.id, model: "sonnet", effort: "low"))
+        eye.cloudSource = { ([work, codex], usage) }
+        eye.setChoice(.auto(.small))
+        expect(eye.cloudPick()?.account.id == codex.id, "Auto skips the Enterprise Claude: \(ref(eye.cloudPick()))")
+        eye.setChoice(workSonnet)
+        if case .unavailable = eye.brainPick() {} else { expect(false, "a picked Enterprise model is unavailable") }
+        if case .unavailable = ModelHub.pick(.eyeStep, ModelAsk(), accounts: [work, codex], usage: usage, choice: workSonnet) {} else {
+            expect(false, "the hub refuses a picked Enterprise model")
+        }
+        // The menu lists what EyeCloud.entries and excluded listed, greyed the same way.
+        eye.cloudSource = { (all, usage) }
+        eye.setChoice(.localOnly)
+        usage[claude.id] = out
+        AICapabilities.set(.off, for: claude, .screen)
+        let rows = eye.menuRows()
+        let picks = rows.compactMap { row -> String? in
+            guard case .pick(let c, _) = row.kind, let (id, model) = EyeController.fixedCloud(c) else { return nil }
+            return "\(id)|\(model)|\(row.title)|\(row.enabled ? "" : row.detail ?? "?")"
+        }
+        let entries = EyeCloud.entries(all, usage: usage).map { "\($0.account.id)|\($0.model)|\($0.title)|\($0.unusable ?? "")" }
+        expect(!picks.isEmpty && picks == entries && picks.allSatisfy { !$0.hasPrefix(claude.id) || $0.hasSuffix(L("AI별 권한에서 '화면'이 꺼져 있어요", "Screen is off in AI Settings")) },
+               "menu models = EyeCloud.entries (no usage, screen off): \(picks) vs \(entries)")
+        let none = rows.filter { $0.id.hasPrefix("x-") }.map { "\($0.id.dropFirst(2))|\($0.detail ?? "")" }
+        expect(none == EyeCloud.excluded(all).map { "\($0.account.id)|\($0.why)" }, "not available = EyeCloud.excluded: \(none)")
     }
 }
 

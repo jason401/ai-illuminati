@@ -24,23 +24,24 @@ public enum ModelHub {
     }
 
     /// Picks from explicit accounts and usage readings (a chat's model or Settings status on the main thread).
-    /// `probe`: false skips network reachability checks (e.g. Google for Gemini) so UI code never blocks.
+    /// `probe`: false skips network reachability checks (e.g. Google for Gemini) so UI code never blocks. `choice`: one
+    /// not saved yet instead of the role's (Eye's menu tries a new one and saves it only once the switch worked).
     public static func pick(_ role: ModelRole, _ ask: ModelAsk, accounts: [Account], usage: [String: AIUsage],
-                            probe: Bool = true) -> ModelPick {
+                            probe: Bool = true, choice: ModelChoice? = nil) -> ModelPick {
         pick(role, ask, accounts: accounts, usage: usage, online: CloudPick.online,
              models: { CloudModels.choices($0).map(\.id) },
-             googleReachable: probe ? GeminiUsage.googleReachable : { true })
+             googleReachable: probe ? GeminiUsage.googleReachable : { true }, choice: choice)
     }
 
     static func pick(_ role: ModelRole, _ ask: ModelAsk, accounts: [Account], usage: [String: AIUsage], online: Bool,
-                     models: (Account) -> [String], googleReachable: () -> Bool) -> ModelPick {
+                     models: (Account) -> [String], googleReachable: () -> Bool, choice picked: ModelChoice? = nil) -> ModelPick {
         if role.engines == [.image] { return LocalResolver.picture(role, ask) }
         let eye = role == .eyeStep
         func allowed(_ account: Account) -> Bool {
             account.isCloud && !account.isSchool && (!eye || EyeCloud.allowed(account)) && ask.allowed(account)
         }
         let need = needs(role, ask)
-        switch choice(role) {
+        switch picked ?? choice(role) {
         case .fixed(.cloud(let id, let model, let effort)):
             // A fixed choice never reaches either fallback, even if the account disappeared.
             guard let account = accounts.first(where: { $0.id == id }) else {
@@ -126,8 +127,11 @@ public enum ModelHub {
     /// from `choice(role)`.
     public static func candidates(_ role: ModelRole, _ ask: ModelAsk) -> [ModelInfo] {
         let snapshot = lock.withLock { latest }
-        return candidates(role, ask, accounts: snapshot.accounts, usage: snapshot.usage, online: CloudPick.online,
-                          choices: CloudModels.choices, local: localModels(role))
+        return candidates(role, ask, accounts: snapshot.accounts, usage: snapshot.usage)
+    }
+    /// The same from explicit accounts and usage readings, as `pick` takes them (Eye's menu and its steps read one source).
+    public static func candidates(_ role: ModelRole, _ ask: ModelAsk, accounts: [Account], usage: [String: AIUsage]) -> [ModelInfo] {
+        candidates(role, ask, accounts: accounts, usage: usage, online: CloudPick.online, choices: CloudModels.choices, local: localModels(role))
     }
     static func candidates(_ role: ModelRole, _ ask: ModelAsk, accounts: [Account], usage: [String: AIUsage], online: Bool,
                            choices: (Account) -> [CloudModels.Choice],

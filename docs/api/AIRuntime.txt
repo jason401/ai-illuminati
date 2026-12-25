@@ -709,6 +709,7 @@ ModelHub.assistantEngine(_:listed:) | static func assistantEngine(_ account: Acc
 ModelHub.assistantPrefix(_:mcpOff:) | static func assistantPrefix(_ account: Account, mcpOff: () -> [String]) -> [String]?
 ModelHub.canRefreshModels(_:) | static func canRefreshModels(_ account: Account) -> Bool
 ModelHub.candidates(_:_:) | static func candidates(_ role: ModelRole, _ ask: ModelAsk) -> [ModelInfo]
+ModelHub.candidates(_:_:accounts:usage:) | static func candidates(_ role: ModelRole, _ ask: ModelAsk, accounts: [Account], usage: [String : AIUsage]) -> [ModelInfo]
 ModelHub.catalog | static var catalog: [ModelCatalogEntry] { get }
 ModelHub.chatModel(_:) | static func chatModel(_ account: Account) -> ModelRef
 ModelHub.choice(_:) | static func choice(_ role: ModelRole) -> ModelChoice
@@ -757,7 +758,7 @@ ModelHub.pairTwin(of:) | static func pairTwin(of id: String) -> String?
 ModelHub.peerMemory | static var peerMemory: (memory: PeerMemory, at: Date)? { get }
 ModelHub.peerName | static var peerName: String { get }
 ModelHub.pick(_:_:) | static func pick(_ role: ModelRole, _ ask: ModelAsk) -> ModelPick
-ModelHub.pick(_:_:accounts:usage:probe:) | static func pick(_ role: ModelRole, _ ask: ModelAsk, accounts: [Account], usage: [String : AIUsage], probe: Bool = true) -> ModelPick
+ModelHub.pick(_:_:accounts:usage:probe:choice:) | static func pick(_ role: ModelRole, _ ask: ModelAsk, accounts: [Account], usage: [String : AIUsage], probe: Bool = true, choice: ModelChoice? = nil) -> ModelPick
 ModelHub.pictureModel(_:) | static func pictureModel(_ role: ModelRole) -> PictureModel?
 ModelHub.pictureModel(for:) | static func pictureModel(for options: PictureOptions) -> (model: PictureModel?, unknown: String?)
 ModelHub.pictureModel(named:) | static func pictureModel(named name: String) -> PictureModel?

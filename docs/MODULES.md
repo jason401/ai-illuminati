@@ -786,6 +786,11 @@ streams `LocalStream`/`PullStream`, `LocalModel.ask` and the Ollama requests):
   every model's reasons (sign-in, no usage, a failed model, not listed, offline; CloudResolver.unusable, which
   EyeCloud.unusable now calls after its own); consent and screen permission stay with the feature (`ModelAsk.allowed`).
   Tested in testModelHubList (Eye's menu rows = `candidates(.eyeStep)`; `models(for:)` = the catalogs).
+  C2a (2026-12-25, 26/40): `pick(_:_:accounts:usage:probe:choice:)` takes a choice not saved yet (Eye's menu tries a new
+  one while Eye is on and saves it only once the switch worked; nil: the role's), and `candidates(_:_:accounts:usage:)`
+  reads the same explicit accounts and usage as that `pick`, so Eye's menu and its steps read one source. Tested in
+  testEye (testEyeBrainMove: the old `eyeBrain` values pick as before, a picked model with no usage or an Enterprise one
+  is unavailable, the menu = EyeCloud.entries/excluded).
   A10 (2026-12-25) adds running a model through the hub, thin calls over the old paths (callers move in B and C):
   `ModelRequest` (Answerer.ask's arguments as one value plus `ephemeral`; here, not in AIModels, until RunConditions moves in
   D1), `ask(_:_:cancel:progress:)` for an account and `ask(_:_:cancel:)`/`stream(_:_:cancel:onText:)` for a `ModelRef` (a
@@ -1931,7 +1936,7 @@ provider named); `score(_:accurate:)` (nil unmeasured; fast: the quickest step, 
 so Auto's orders Haiku before Luna and Sonnet, Terra, Sol stay) is what 26/40 passes as `ModelAsk.score`. Public because the App's
 Eye menu shows the tags and tooltips. Both tested in testEye and testEyeCloudCLI (same inputs and expectations as before).
 Eye's model menu (2026-12-24): the user picks Auto · fast, Auto · accurate, one cloud account's model or a local model
-(the App's `EyeModelChoice`). `EyeRunHost.fallBackToLocal` became `cloudUnavailable` (the App decides: Auto moves to the
+(the App's `EyeModelChoice`, since 26/40 the eye.step role's `ModelChoice`). `EyeRunHost.fallBackToLocal` became `cloudUnavailable` (the App decides: Auto moves to the
 local model, a picked model stops and nothing else is called), with `cloudFailed` (a model that needs usage credits is
 greyed out; true when Auto has another one, so the loop looks again), `verifyBlocked` (the done's account lost the screen
 since the step: the goal fails as not checked instead of believing the done) and `modelTitle` (the step's model, or
